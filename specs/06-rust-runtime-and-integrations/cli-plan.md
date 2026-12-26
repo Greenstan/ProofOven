@@ -61,9 +61,9 @@ All commands scattered across Modules 01–08 are unified into six clean workflo
 
 | Command | Synopsis & Key Flags | Purpose & Output |
 | :--- | :--- | :--- |
-| **`oven run`** | `oven run <file.oven> [--scenario <file.povs>] [--seed <hex>] [--redact-secrets] [--save-trace <path>]` | Deterministic single-run multi-party execution displaying rich side-by-side `PartyView` tables (inputs, random coins, nonces, sent/received messages, RO transcript, state deltas, verification events, and cost metrics). |
+| **`oven run`** | `oven run <file.oven> [--scenario <file.scenario.oven>] [--seed <hex>] [--redact-secrets] [--save-trace <path>]` | Deterministic single-run multi-party execution displaying rich side-by-side `PartyView` tables (inputs, random coins, nonces, sent/received messages, RO transcript, state deltas, verification events, and cost metrics). |
 | **`oven sweep`** | `oven sweep <file.oven> --runs <N> [--grid <param=a..b>] [--seed <hex>] [--threads <N>] [--out <file.parquet>]` | Parallel Rayon + `pulp` SIMD Monte Carlo & parameter-grid sweep with live multi-bar progress, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and inline terminal sparklines. |
-| **`oven trace`** | `oven trace <file.oven \| trace.povtrace.*> [--tui] [--dap-stdio] [--breakpoint <spec>]` | Interactive terminal time-travel debugger (`step_into` down to S-box/gate/NTT, `step_over`, `step_out`, `step_back`, `jump_to`, `fork_from`, side-by-side per-party views, nonce-reuse alerts). `--dap-stdio` exposes `proofoven-dap` for editor integration. |
+| **`oven trace`** | `oven trace <file.oven \| trace.oventrace.*> [--tui] [--dap-stdio] [--breakpoint <spec>]` | Interactive terminal time-travel debugger (`step_into` down to S-box/gate/NTT, `step_over`, `step_out`, `step_back`, `jump_to`, `fork_from`, side-by-side per-party views, nonce-reuse alerts). `--dap-stdio` exposes `proofoven-dap` for editor integration. |
 
 ### 3.4 Group 4 — Dedicated Cryptanalysis & Complexity Estimation (Modules 04 & 05)
 
@@ -137,7 +137,7 @@ To make debugging cryptographic proofs feel as clear as `rustc`'s borrow checker
    - **`OracleModelViolation`:** Classical-only oracle trick (e.g., `RO.query_list` inspection or non-separated domain tags) invoked under `QROM` or `STD` threat model.
    - **`AdequacyCollapse`:** Model Adequacy Gate caught stateful single-round collapse, protocol-to-experiment BLAKE3 drift, or simulator honest-state taint leak (`UNDERBAKED`).
    - **`WeakBitSecurityOrTightnessCollapse`:** Theorem verified, but classical or quantum $\lambda_{\text{prov}}$ falls below `--target-bits` due to an under-sized parameter or a non-tight reduction edge (`BURNT (WEAK)`), explicitly attributing lost bits per hop ($\log_2 L_k$, $\alpha_k = 1/2$ root loss, $\Delta t_k$ overhead) and naming the bottleneck assumption.
-4. **Reproducible Witness & Drill-Down Hook:** When a concrete trace or witness exists, prints a compact visual attack flow, confirms `[RE-EXECUTED & VERIFIED]`, saves the artifact to `.proofoven/artifacts/<hash>.povtrace.jsonl`, and prints the exact one-line command to step through it (`oven trace .proofoven/artifacts/... --tui`).
+4. **Reproducible Witness & Drill-Down Hook:** When a concrete trace or witness exists, prints a compact visual attack flow, confirms `[RE-EXECUTED & VERIFIED]`, saves the artifact to `.proofoven/artifacts/<hash>.oventrace.jsonl`, and prints the exact one-line command to step through it (`oven trace .proofoven/artifacts/... --tui`).
 5. **Actionable Crypto Repair Recipe:** Proposes concrete, domain-accurate fixes (e.g., *"1. Upgrade `Ψ_L` from `Soundness` to `KnowledgeSoundness`; 2. Insert `verify zkpVfy(vk, stmt, π) else abort` before line 84; 3. Or bump `MLWE` rank `k: 2 → 3` to reach 134.2 quantum bits"*).
 
 ---
@@ -212,7 +212,7 @@ To make debugging cryptographic proofs feel as clear as `rustc`'s borrow checker
 │    Round 2: Client* ──(A_2 = [g^0, ...], π_2 = ⊥)──► Server [ACCEPTED!]    │
 │    Effect : Malicious Client learns server set element membership outside  │
 │             ideal leakage F_IPSICA.leakage(|X ∩ Y|).                       │
-│    Replay : oven trace .proofoven/artifacts/wit_9a3f.povtrace.jsonl --tui  │
+│    Replay : oven trace .proofoven/artifacts/wit_9a3f.oventrace.jsonl --tui │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ Defect #2 [E_REDUCTION_FALSIFIED] — Assumption Does Not Follow Reduction   │
 │   Hop H₁ → H₂ (Prop. A.2): Claimed |Pr[H₁] - Pr[H₂]| ≤ Adv_DDH + negl(λ)  │

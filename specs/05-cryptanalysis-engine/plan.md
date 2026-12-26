@@ -61,15 +61,17 @@ flowchart TD
     P3 --> O3
 ```
 
-### Workspace Crate Structure
+### Workspace Module Structure (Inside `proofoven-cryptanalysis` & `proofoven-lean-bridge`)
 
-| Crate | Responsibility | Key Dependencies / Bindings |
-| :--- | :--- | :--- |
-| `po-cryptanalysis-core` | Common traits (`AttackStrategy`, `Witness`, `SolverBudget`), IR adapters, portfolio runner, witness verifier, JSON/SARIF report emitter. | `tokio`, `rayon`, `serde`, `rug` (GMP/MPFR) |
-| `po-nt-algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | `rug`, `flatter` (IPC/FFI), `fplll` (FFI/IPC), `msolve` (IPC) |
-| `po-sym-search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | `highs`, `good_lp`, `rustsat-cadical`, `rustsat-kissat`, `bitwuzla-sys`, `z3` |
-| `po-proto-falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), Horn-clause & MSR symbolic engine, vulnerability detectors, reduction counterexample finder. | `z3`, `cvc5` (IPC/SMT-LIB2), custom Horn/MSR engine |
-| `po-lean-cert` | Generates Lean 4 proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verifier. | Lean 4 toolchain (`lake`, `lean`) |
+To keep the workspace strictly **MIT/Apache-2.0** (Module 06 Green License Tier, enforced by `cargo deny`), all four pillars live as internal modules of workspace crate **`proofoven-cryptanalysis`** (with Lean certification routed through **`proofoven-lean-bridge`**), using permissive Rust arithmetic crates in-process and isolating LGPL/GPL libraries (`flatter`, `fplll`, `msolve`, `FLINT`) strictly behind supervised IPC worker processes:
+
+| Module | Workspace Crate | Responsibility | Key Dependencies / Isolated IPC Backends |
+| :--- | :--- | :--- | :--- |
+| `po-cryptanalysis-core` | `proofoven-cryptanalysis::core` | Common traits (`AttackStrategy`, `Witness`, `SolverBudget`), IR adapters, portfolio runner, witness verifier, JSON/SARIF report emitter. | `tokio`, `rayon`, `serde`, `crypto-bigint`, `num-bigint` *(MIT/Apache-2.0)* |
+| `po-nt-algebra` | `proofoven-cryptanalysis::nt_algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | `crypto-bigint`, `num-bigint`, `ark-ff`, `ark-poly`; **IPC workers:** `flatter`, `fplll`, `msolve`, `FLINT` |
+| `po-sym-search` | `proofoven-cryptanalysis::sym_search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | `highs`, `good_lp`, `rustsat-cadical`, `rustsat-kissat`; **IPC workers:** `Bitwuzla`, `Z3` *(opt. BYOL Gurobi `.mps`)* |
+| `po-proto-falsify` | `proofoven-cryptanalysis::proto_falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), Horn-clause & MSR symbolic engine, vulnerability detectors, reduction counterexample finder. | **IPC workers:** `Z3`, `cvc5` (SMT-LIB2), native Rust Horn/MSR engine |
+| `po-lean-cert` | `proofoven-lean-bridge::lrat_cert` | Generates Lean 4 proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verifier. | Lean 4 toolchain (`lake`, `lean`) via persistent LSP worker |
 
 ---
 
@@ -78,7 +80,7 @@ flowchart TD
 Designed for direct use by researchers and cryptographic auditors against concrete keys, ciphertexts, signature transcripts, and proposed parameter sets.
 
 ### 3.1 Input Model & Arbitrary-Precision Arithmetic
-All big-integer and finite-field operations use `rug` (GMP bindings) and modular polynomial arithmetic over $\mathbb{Z}[x]$, $\mathbb{Z}_N[x]$, and $\mathbb{F}_p[x]$ (with fast NTT/Karatsuba multiplication and Half-GCD). Concrete inputs are parsed into typed `ConcreteTarget` variants (`RsaInstance`, `RsaBroadcastSet`, `DiscreteLogInstance`, `EcdsaSignatureBatch`, `LweInstance`, `KnapsackInstance`, `PolySystemFp`).
+All in-process big-integer and finite-field operations use **permissive MIT/Apache-2.0 Rust crates** (`crypto-bigint`, `num-bigint`, `ark-ff`, `ark-poly` — keeping the core binary 100% free of LGPL `rug`/GMP static linkage, per Module 06) with modular polynomial arithmetic over $\mathbb{Z}[x]$, $\mathbb{Z}_N[x]$, and $\mathbb{F}_p[x]$ (fast NTT/Karatsuba multiplication and Half-GCD). When extreme multi-thousand-bit polynomial factorization or root-finding benefits from C speed, `po-nt-algebra` optionally dispatches over the Tier-2 IPC worker boundary to `FLINT` or `msolve`. Concrete inputs are parsed into typed `ConcreteTarget` variants (`RsaInstance`, `RsaBroadcastSet`, `DiscreteLogInstance`, `EcdsaSignatureBatch`, `LweInstance`, `KnapsackInstance`, `PolySystemFp`).
 
 ### 3.2 RSA & Modular Polynomial Attacks
 
@@ -91,7 +93,7 @@ All big-integer and finite-field operations use `rug` (GMP bindings) and modular
      $$g_{u,v}(x) = N^{m-v} x^u f(x)^v \quad (0 \le v < m,\; 0 \le u < \delta) \quad \text{and} \quad h_i(x) = x^i f(x)^m \quad (0 \le i < t)$$
      scaled by $X^j$ in column $j$.
    - **Lattice Reduction Strategy:** Dispatch the resulting integer basis in FPLLL format to **`flatter`** first (Ryan & Heninger’s iterated compression excels on high-dimension, huge-entry Coppersmith lattices), automatically escalating to **`fplll` BKZ-$\beta$** ($\beta \in \{20, 30, 40\}$) if the shortest vector exceeds the Howgrave–Graham norm bound $N^m / \sqrt{\dim}$.
-   - **Root Extraction:** Extract exact integer roots of the shortest vector polynomial $h(x) \in \mathbb{Z}[x]$ via `rug`/FLINT root-finding; for bivariate/multivariate variants (e.g., partial key exposure, Boneh–Durfee), collect algebraically independent short polynomials and solve via resultant elimination or **`msolve`**.
+   - **Root Extraction:** Extract exact integer roots of the shortest vector polynomial $h(x) \in \mathbb{Z}[x]$ via native Rust (`num-bigint`) / optional `FLINT` IPC root-finding; for bivariate/multivariate variants (e.g., partial key exposure, Boneh–Durfee), collect algebraically independent short polynomials and solve via resultant elimination or **`msolve`** IPC.
    - **Built-in Recipes:**
      - *Stereotyped Messages:* Known prefix/suffix of $m$ with small $e$.
      - *Partial Key Exposure:* Given $\ge \frac{1}{4}\log_2 N$ MSBs or LSBs of prime factor $p$ (or partial bits of $d$), recover full factorization $(p, q)$.
@@ -112,8 +114,8 @@ All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z
 
 | Backend | Role in `po-nt-algebra` | Integration Mechanism |
 | :--- | :--- | :--- |
-| **`flatter`** (`keeganryan/flatter`) | Primary fast lattice reducer (iterated compression, default RHF `1.0219`); handles Coppersmith and high-dim/huge-entry bases orders of magnitude faster than classical LLL. | Subprocess / C++ FFI speaking standard FPLLL matrix format (`[[...]]`), exposing `-rhf`, `-alpha`, `-delta`, `-logcond`. |
-| **`fplll`** (`fplll/fplll`) | Deep reduction (progressive BKZ-$\beta$, $\beta \in [20, 60]$), Babai’s Nearest Plane CVP, Kannan’s Embedding, and exact SVP enumeration. | C++ FFI (`cxx` crate) or persistent worker IPC in FPLLL matrix format. |
+| **`flatter`** (`keeganryan/flatter`) | Primary fast lattice reducer (iterated compression, default RHF `1.0219`); handles Coppersmith and high-dim/huge-entry bases orders of magnitude faster than classical LLL. | Isolated Tier-2 IPC subprocess speaking standard FPLLL matrix format (`[[...]]`), exposing `-rhf`, `-alpha`, `-delta`, `-logcond` (LGPL-3.0 isolation per Module 06). |
+| **`fplll`** (`fplll/fplll`) | Deep reduction (progressive BKZ-$\beta$, $\beta \in [20, 60]$), Babai’s Nearest Plane CVP, Kannan’s Embedding, and exact SVP enumeration. | Persistent Tier-2 IPC worker speaking FPLLL matrix format (LGPL-2.1+ isolation per Module 06). |
 
 **Concrete Lattice Attack Modules:**
 - **Hidden Number Problem (HNP) for Biased / Leaked ECDSA & DSA Nonces:**

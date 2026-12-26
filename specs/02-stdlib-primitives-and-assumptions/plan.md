@@ -28,26 +28,26 @@ This specification defines **Module 2**, which turns that architecture into a co
 
 ProofOven treats every cryptographic artifact—from an 8-bit S-box to a multi-round reactive MPC functionality—as a **typed, composable component node** with explicit ports, state, randomness, oracle dependencies, cost grades, and assumption requirements.
 
-### 2.1 Dual-Mode Authoring: Visual Canvas ↔ `.cryp` DSL
+### 2.1 Dual-Mode Authoring: Visual Canvas ↔ `.oven` DSL
 
-The visual circuit/protocol builder (planned IDE / UI pane) and the textbook-style `.cryp` language share **one canonical Typed Component IR (`ComponentIR`)**. Every visual drag/drop/wire operation serializes losslessly to `.cryp` source, and every `.cryp` module renders directly as a block diagram with live port types, assumption badges, and security-bound overlays.
+The visual circuit/protocol builder (Module 07 Visual Studio) and the textbook-style `.oven` language share **one canonical Typed IR (`proofoven-ir`)**. Every visual drag/drop/wire operation serializes losslessly to `.oven` source, and every `.oven` module renders directly as a block diagram with live port types, assumption badges, and security-bound overlays.
 
 ```text
-  Visual Circuit / Protocol Builder           Textual .cryp DSL
+  Visual Circuit / Protocol Builder           Textual .oven DSL
   (drag blocks, wire typed ports,    ◄────►   (component / primitive /
    inspect Adv(t, q) per edge)                 protocol / functionality)
                 │                                        │
                 └──────────────┬─────────────────────────┘
                                ▼
-              Canonical Component IR (Rust crate: po-ir)
-              ├── Bit/Word Stratum     (S-boxes, ARX, rounds, GF(2ⁿ))
-              ├── Algebraic Stratum    (Z_p, F_q, G, pairings, R_q, lattices)
-              └── Protocol Stratum     (reactive packages, state, F, Π, ThreatModel)
+              Canonical Typed IR (Rust crate: proofoven-ir)
+              ├── BitWordIR   (S-boxes, ARX, rounds, GF(2ⁿ))
+              ├── AlgLatQIR   (Z_p, F_q, G, pairings, R_q, lattices, qubits)
+              └── ProtoIR     (reactive packages, state, F, Π, ThreatModel)
                                │
          ┌─────────────────────┼─────────────────────┬────────────────────┐
          ▼                     ▼                     ▼                    ▼
   (a) Exec Rust         (b) Solver Enc.       (c) E-Graph Rules    (d) Lean 4 Core
-  (KATs, sweeps)       (DDT/LAT/MILP/SMT)    (certified rewrites)  (OracleComp/Pkg)
+  (KATs, sweeps)       (DDT/LAT/MILP/SMT)    (certified rewrites)  (StatePkg/VCVio)
 ```
 
 Users may freely mix **white-box** custom blocks (authored from scratch in Bit/Word, Algebraic, or Protocol IR) with **black-box** stdlib components (whose internal construction is either expanded for cryptanalysis/code-gen or abstracted behind their security interface for game hopping).
@@ -77,43 +77,43 @@ Every component node exposes a typed signature partitioned into **seven port kin
 | **Randomness / Noise Port** | `rand` | Explicitly typed sampling distribution (uniform, discrete Gaussian, Bernoulli) | `rand e: DiscreteGauss[σ = 3.2]` |
 | **Assumption & Cost Effect** | `uses assumption`, `cost` | Required hardness assumptions, runtime/query budgets, and concrete advantage output | `uses assumption DDH[G]`, `cost q_ro ≤ q` |
 
-#### Example: Composing a Protocol with Both Built-In & Custom Blocks (`.cryp`)
+#### Example: Composing a Protocol with Both Built-In & Custom Blocks (`.oven`)
 
-```cryp
-import std.pk.elgamal as ElGamal
-import std.zk.sigma_bullets as SigmaBullets
-import std.oracle.rom as ROM
-import std.assump.{DDH, DLOG}
+```oven
+use std::pk::ElGamal;
+use std::zk::SigmaBullets;
+use std::oracle::ROM;
+use std::assump::{DDH, DLOG};
 
-protocol MyThresholdIPsiCa(
-    param λ: SecParam = 128,
-    param δ: Nat,                     // adaptive round budget
-    param G: PrimeOrderGroup[λ],
-    slot H: ROM.Oracle[Domain<"ipsica/w">, Bits[*], G.Scalar],
-    slot ZKP: SigmaBullets.Relation   // required trait: HVZK + KnowledgeSoundness
-)
-  implements F_I_PSI_CA(δ)
-  requires ZKP.KnowledgeSoundness     // adequacy gate: bare Soundness rejected!
-  uses assumption DDH[G], DLOG[G]
-  threat MaliciousStatic(corrupt ∈ {S, L})
+protocol MyThresholdIPsiCa<
+    secparam λ = 128,
+    δ: Nat,                           // adaptive round budget
+    G: PrimeOrderGroup<λ>,
+    H: ROM::Oracle<Domain<"ipsica/w">, Bits<*>, G::Scalar>,
+    ZKP: SigmaBullets::Relation       // required trait: HVZK + KnowledgeSoundness
+>
+  realizes F_I_PSI_CA<δ>
+  requires ZKP::KnowledgeSoundness    // adequacy gate: bare Soundness rejected!
+  uses assumption DDH<G>, DLOG<G>
+  threat MaliciousStatic(corrupt in {S, L})
 {
-    component enc = ElGamal.ThresholdExp(G, n = 2, t = 2)
-    component pf  = ZKP.instantiate(enc.rel_reenc_mul)
+    component enc = ElGamal::ThresholdExp<G>(n = 2, t = 2);
+    component pf  = ZKP::instantiate(enc.rel_reenc_mul);
 
     // Wire ports; compiler verifies group match G, domain separation of H,
-    // and enforces ZKP.verify on every state transition.
-    oracle round_step(sid: Sid, msg: enc.Ciphertext, π: pf.Proof) -> Response {
-        require pf.verify(sid, msg, π) else abort
-        let w = H.query(tag("ipsica/w"), msg.nonce)
-        state[sid].acc = enc.hom_add(state[sid].acc, enc.scalar_mul(msg, w))
-        return enc.partial_dec(state[sid].acc)
+    // and enforces zkpVfy on every state transition.
+    oracle round_step(sid: Sid, msg: enc::Ciphertext, π: pf::Proof) -> Response ! Abort {
+        verify pf.verify(sid, msg, π) else abort;
+        let w = H.query(tag("ipsica/w"), msg.nonce);
+        state[sid].acc = enc.hom_add(state[sid].acc, enc.scalar_mul(msg, w));
+        enc.partial_dec(state[sid].acc)
     }
 }
 ```
 
 ### 2.4 Static Composition & Adequacy Gates
 
-When components are wired together (visually or textually), `po-typeck` and `po-adequacy` enforce six invariants before any proof or simulation runs:
+When components are wired together (visually or textually), `proofoven-ir` (type/effect checking) and `proofoven-prover` (adequacy gate) enforce six invariants before any proof or simulation runs:
 
 1. **Trait & Security-Property Subsumption:** Filling a `slot` requiring `KnowledgeSoundness` (with `Extract`) with a primitive that only declares `Soundness` is a hard compile error—directly preventing the I-PSI-CA Def. 3 bug ([`case-study-i-psi-ca.md`](../../docs/case-study-i-psi-ca.md)).
 2. **Algebraic & Domain Compatibility:** Incompatible groups (e.g., wiring a `HiddenOrderGroup` into a `PrimeOrderGroup` slot, or pairing `G₁` with `G₂` in an asymmetric Type-3 pairing without a homomorphism), mismatched moduli/NTT dimensions, or wrong bit widths are rejected statically.
@@ -256,10 +256,8 @@ In ProofOven, hardness assumptions are **not** prose comments or bare Lean axiom
 
 ### 4.1 Anatomy of an `AssumptionDecl`
 
-```cryp
-assumption DDH<G: PrimeOrderGroup[λ]>(
-    param λ: SecParam
-) {
+```oven
+assumption DDH<secparam λ, G: PrimeOrderGroup<λ>> {
     family:       GroupBased
     class:        Decisional
     model:        Classical                 // Classical | Quantum | PostQuantum
@@ -347,7 +345,7 @@ During E-graph / proof checking, each `Computational` hop supplies:
 4. Explicit tightness factor `c` (e.g., Forking Lemma gives `ε' ≥ ε(ε/q - 1/|Ch|)` and doubles runtime `t' ≈ 2t + O(1)`, NOT `c = 1`!).
 
 #### Step 3: Concrete Complexity & Security Budget Calculator
-For every proved theorem, `proofoven bounds <Target> --lambda 128 --t 2^80 --q-ro 2^64` evaluates the symbolic `BoundExpr` AST and emits a structured breakdown:
+For every proved theorem, `oven estimate <Target> --target-bits 128 --t 2^80 --q-ro 2^64` evaluates the symbolic `BoundExpr` AST and emits a structured breakdown:
 
 ```text
 Security Budget: MyThresholdIPsiCa (λ = 128, δ = 2^16 rounds, t = 2^80, q_ro = 2^64)
@@ -447,38 +445,38 @@ Breaking an assumption (e.g., a cryptanalytic break paper published against `SIK
 ### 5.4 Researcher Publishing Workflow
 
 ```text
-1. proofoven new primitive my-scheme --layer L2 --family lattice
-2. Author .cryp spec + fill L0/L1 slots + declare `uses assumption`
+1. oven init my-scheme --template primitive
+2. Author .oven spec + fill L0/L1 slots + declare `uses assumption`
 3. Add (a) exec/reference + KATs, (b) solver encodings, (c) rewrites, (d) Lean 4 proof
-4. proofoven check --all:
+4. oven bake --level L3 && oven test --tier pr:
      ├── Typecheck + Adequacy check + Assumption-cone lint
      ├── Exec KATs + differential fuzz (reference vs. fast)
      ├── Solver consistency check (DDT/LAT/SMT vs. exec)
      ├── E-graph rewrite soundness cross-check
      └── Lean 4 zero-sorry + `#print axioms` audit
-5. proofoven publish (signs manifest + spec_digest + uploads to registry)
+5. oven publish (signs manifest + spec_digest + uploads to registry)
 ```
 
 ---
 
 ## 6. Staged Implementation Plan & Acceptance Criteria
 
-Aligned with the 5-stage roadmap in [`../../README.md`](../../README.md):
+Aligned with the master execution timeline in [`../ROADMAP.md`](../ROADMAP.md) (Phases 0–5):
 
-| Phase | Target Roadmap Stage | Concrete Deliverables | Acceptance Criteria |
+| Phase | Target `ROADMAP.md` Phase | Concrete Deliverables | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| **M2.1: Contract & Assumption Core** | Stage 1 (Core) | `po-ir` component ports, `po-assump` schema + reduction graph, `po-stdlib-contract` manifest parser, initial Lean 4 `Package`/`OracleComp`/`Assumption` defs | Compiles `PRF`, `ElGamal`, `DDH`, `DLOG`, `OTP`, `Shamir` with assumption-cone checking & Lean theorem generation |
-| **M2.2: MVP Benchmark Primitives** | Stage 1–2 | Full `Certified` 4-rep bundles for ProofOven's 6 MVP benchmarks: `PRF`/`IND-CPA`, `ElGamal`/`DDH`, `Schnorr`/`Fiat–Shamir`/`ROM`, `Threshold Exp-ElGamal` + `Σ-Bullets` (`I-PSI-CA`), `OTP`/`Shamir`, `DES`/`ChaCha20`/`SPECK` | All 6 MVP proofs typecheck in Lean 4 with zero extra axioms; I-PSI-CA `KnowledgeSoundness` & dropped-term checks trigger as designed |
-| **M2.3: Symmetric & Solver Expansion** | Stage 3–4 | `po-solver-gen` for DDT/LAT/BCT → MILP/SAT/CP; `AES`, `SHA-2/3`, `Poseidon`, `Poly1305`, `AEAD`; SMT protocol-falsification encodings for `OT`, `ECDH`, `ZK` | Reduced-round `DES`/`ChaCha20`/`SPECK` differential trails reproduced & verified; SMT catches synthetic replay/missing-`zkpVfy` mutants |
-| **M2.4: PQ, Quantum, ZKP & MPC/FHE** | Stage 4 | `ML-KEM`, `ML-DSA`, `SLH-DSA`, `LWE`/`MLWE`/`SIS`/`MSIS`, `QROM` + semi-classical `O2H`, `Groth16`/`PLONK`/`STARK`/`Nova`, `BGW`/`GMW`/`SPDZ`/`PSI`, `BFV`/`CKKS`/`TFHE` (`VerifiedSpec` → `Audited`) | Concrete parameter calculator produces accurate BKZ/Grover/Forking budgets; `post_quantum` lint rejects classical-only protocols |
-| **M2.5: Registry & Advanced Frontiers** | Stage 5 | Federated registry + `SecSemVer` checker + advisory engine + `proofoven audit`; `VerifiedSpec` interfaces for `iO`/`FE`/`ABE`/`VDF`/`TLP`/`WE` + JLS21 assumption graph | Third-party researcher can publish a custom primitive, pass CI gates, and receive automated advisory alerts when a mocked assumption is broken |
+| **M2.1: Contract & Assumption Core** | Phase 0 (Months 1–2) | `proofoven-ir` component ports, `po-assump` schema + reduction graph, stdlib manifest parser, initial Lean 4 `StatePkg`/`Assumption` defs | Compiles `PRF`, `ElGamal`, `DDH`, `DLOG`, `OTP`, `Shamir` with assumption-cone checking & Lean theorem generation |
+| **M2.2: MVP Benchmark Primitives** | Phases 1–2 (Months 3–9, V1.0) | Full `Certified` 4-rep bundles for V1.0 benchmarks: `PRF`/`IND-CPA`, `ElGamal`/`DDH`, `Schnorr`/`Fiat–Shamir`/`ROM`, `Threshold Exp-ElGamal` + `Σ-Bullets` (`I-PSI-CA-E`), `OTP`/`Shamir` | All V1.0 proofs `✓ BAKED` in Lean 4 with zero extra axioms; I-PSI-CA `KnowledgeSoundness` & dropped-term checks trigger as designed |
+| **M2.3: Symmetric & Solver Expansion** | Phase 3 (Months 10–14, V1.5) | `po-solver-gen` for DDT/LAT/BCT → MILP/SAT/CP; `AES`, `DES`, `ChaCha20`, `SPECK`, `SHA-2/3`, `Ascon`, `Poseidon2`, `Poly1305`, `AEAD`, `ML-KEM`/`ML-DSA`/`SLH-DSA`, `LWE`/`MLWE`/`SIS`/`RSA` | Reduced-round `DES`/`ChaCha20`/`SPECK` differential trails reproduced & verified; AES-4r LRAT bound certified; `lattice-estimator` PQC budgets green |
+| **M2.4: QROM, ZKP & MPC/FHE** | Phase 4 (Months 15–19, V2.0) | `QROM` Layer-1 Unruh & semi-classical `O2H`, `Groth16`/`PLONK`/`STARK`, `BGW`/`GMW`/`SPDZ`/`PSI`, `BFV`/`CKKS`/`TFHE` (`VerifiedSpec` → `Audited`) | Concrete parameter calculator produces accurate BKZ/Grover/O2H budgets; `post_quantum` lint rejects classical-only protocols |
+| **M2.5: Registry & Advanced Frontiers** | Phase 5 (Months 20–30+, V3.0+) | Federated registry + `SecSemVer` checker + advisory engine + `oven audit`; `VerifiedSpec` interfaces for `iO`/`FE`/`ABE`/`VDF`/`TLP`/`WE`/`Nova` + JLS21 assumption graph | Third-party researcher can publish a custom primitive, pass CI gates, and receive automated advisory alerts when a mocked assumption is broken |
 
 ---
 
 ## 7. Open Design Questions
 
-1. **Lean 4 Base Alignment (`VCVio` vs. custom thin core):** Should `LeanInterfaceRep` directly depend on `Verified-zkEVM/VCVio` as its `OracleComp` substrate (faster velocity, shared zkEVM ecosystem) or wrap it behind a thin `ProofOven.Core` adapter so breaking VCVio updates don't ripple across `std.*`? *(Recommended: thin adapter over VCVio.)*
-2. **Aeneas Extraction Coverage:** Which L0/L2 primitives (e.g., `AES`, `ChaCha20`, `Poly1305`, `Poseidon`, `ML-KEM` NTT) should target mandatory Aeneas Rust→Lean functional equivalence in M2.2 vs. deferring to M2.3?
-3. **Concrete Estimator Source of Truth:** Should concrete lattice/code attack bounds be vendored as versioned static tables generated from the Malb/Albrecht `lattice-estimator`, or invoked dynamically via an optional plugin? *(Recommended: pinned versioned JSON profiles + optional live plugin for reproducibility.)*
-4. **Visual Circuit Builder Format:** Should layout coordinates live in a sidecar `.cryp.layout` file so textual diffs of `.cryp` specs remain clean for Git/paper-audit workflows? *(Recommended: yes, sidecar layout file.)*
-5. **Solver Certificate Verification:** For UNSAT/infeasible symmetric bounds (e.g., "no 4-round differential trail with weight < W"), should ProofOven support optional DRAT/LRAT proof checking for SAT and exact-rational verification for MILP dual bounds in Lean 4?
+1. **Lean 4 Base Alignment (`VCVio` vs. custom thin core):** Resolved in [Module 04](../04-security-prover-and-complexity/plan.md) — minimal custom `ProofOven.Kernel` reactive core + bidirectional `ProofOven.Interop.VCVio` adapter.
+2. **Aeneas Extraction Coverage:** Which L0/L2 primitives (e.g., `AES`, `ChaCha20`, `Poly1305`, `Poseidon`, `ML-KEM` NTT) should target mandatory Aeneas Rust→Lean functional equivalence in Phase 5 vs. earlier?
+3. **Concrete Estimator Source of Truth:** Resolved in Module 04/06 — pinned versioned estimator profiles plus warm supervised IPC workers for `lattice-estimator` and `CryptographicEstimators`.
+4. **Visual Circuit Builder Format:** Resolved in Module 07 — layout coordinates live in a sidecar `.oven.layout.json` file so textual diffs of `.oven` specs remain clean for Git/paper-audit workflows.
+5. **Solver Certificate Verification:** Resolved in Modules 05 & 08 — UNSAT active S-box bounds are certified via CaDiCaL LRAT proofs checked in Lean 4 (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verification for tight MILP relaxations.

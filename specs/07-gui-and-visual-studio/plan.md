@@ -2,7 +2,7 @@
 
 **Status:** Draft Specification  
 **Target Path:** `specs/07-gui-and-visual-studio/plan.md`  
-**Related Modules:** Core DSL & AST (`01`), Formal Engine / Game-Hop Rewriter (`02`), Lean Certificate Export (`03`), Cryptanalysis & Solver Backends (`04`), Complexity & Bit-Security Estimator (`05`), LaTeX / `cryptocode` Exporter (`06`)
+**Related Modules:** Language & IR (`01`), Stdlib & Assumptions (`02`), Execution, Tracing & LaTeX (`03`), Security Prover & Complexity (`04`), Cryptanalysis Engine (`05`), Rust Runtime & `oven` CLI (`06`)
 
 ---
 
@@ -12,7 +12,7 @@ ProofOven's Visual Studio / GUI Workbench lowers the barrier to authoring, debug
 
 **Core Principles:**
 1. **Zero Lock-In (`.oven` Is the Single Source of Truth):** Every visual node, wire, protocol lane, and parameter knob maps deterministically to valid `.oven` source code via a bidirectional CST (concrete syntax tree) sync layer. Comments, formatting, and hand-edited constructs are preserved.
-2. **Shared Rust Core Everywhere:** GUI, CLI, batch CI runner, and IDE LSP extension all link against the same Rust crates (`proofoven-syntax`, `proofoven-hir`, `proofoven-exec`, `proofoven-solver`, `proofoven-proof`, `proofoven-latex`). Zero divergent semantics between visual and headless workflows.
+2. **Shared Rust Core Everywhere:** GUI, `oven` CLI, batch CI runner, and IDE LSP extension all link against the same Module 06 canonical Rust crates (`proofoven-syntax`, `proofoven-ir`, `proofoven-eval`, `proofoven-rewrite`, `proofoven-prover`, `proofoven-cryptanalysis`, `proofoven-lean-bridge`, `proofoven-latex`, `proofoven-gui-core`). Zero divergent semantics between visual and headless workflows.
 3. **Inspectable Down to the Bit:** Cryptographers can scrub time `t = 0 .. T`, step *into* nested subcomponents (round → S-box → Boolean gates / field ops), and inspect each party's exact view (inputs, random coins, nonces, RO tables, corruption model).
 4. **Non-Blocking Streaming Architecture:** Heavy solver runs (LLL/BKZ, MILP/SAT, parameter sweeps) and multi-million-event execution traces stream incrementally over binary IPC with backpressure, cancellation tokens, and virtualized rendering.
 
@@ -59,14 +59,14 @@ flowchart TB
         CANCEL["CancellationToken Registry"]
     end
 
-    subgraph CORE["Shared Rust Core Workspace"]
+    subgraph CORE["Shared Rust Core Workspace (Module 06 Canonical Crates)"]
         direction TB
         SYN["proofoven-syntax\n(Lossless CST, Formatter, LSP)"]
-        HIR["proofoven-hir\n(Typed Circuit & Protocol IR)"]
-        EXEC["proofoven-exec\n(Deterministic Step Tracer)"]
-        PRV["proofoven-proof\n(Game-Hop DAG & Lean Bridge)"]
-        EST["proofoven-complexity\n(Classical & Quantum Estimator)"]
-        SOLV["proofoven-solver\n(CRT, Coppersmith, LLL/BKZ, MILP/SAT)"]
+        IR["proofoven-ir\n(3-Layer Typed IR + Salsa DB)"]
+        EVAL["proofoven-eval\n(Deterministic Step Tracer, Views & Sweeps)"]
+        PRV["proofoven-prover + proofoven-rewrite\n(Game-Hop DAG, Complexity & egg)"]
+        LEAN["proofoven-lean-bridge\n(Lean 4 Kernel & VCVio Bridge)"]
+        SOLV["proofoven-cryptanalysis\n(CRT, Coppersmith, LLL/BKZ, MILP/SAT)"]
         TEX["proofoven-latex\n(cryptocode / TikZ Generator)"]
     end
 
@@ -75,10 +75,10 @@ flowchart TB
     UI --> CANCEL
     CMD --> CORE
     CHAN --> CORE
-    CANCEL --> EXEC & SOLV & EST
+    CANCEL --> EVAL & SOLV & PRV & LEAN
 
     VSC["Optional VS Code Extension"] -.->|"LSP (stdio)"| SYN
-    CLI["proofoven CLI / CI"] -.-> CORE
+    CLI["oven CLI / CI (proofoven-cli)"] -.-> CORE
 ```
 
 ---
@@ -205,7 +205,7 @@ pub enum StreamFrameHeader {
 ### 4.3 Streaming Strategies per Workload
 
 1. **Huge Execution Traces (10⁵–10⁷+ steps):**
-   - Rust `proofoven-exec` executes deterministically and writes compressed columnar trace chunks (with periodic state checkpoints every `K` steps, e.g., `K = 1024`) to a scratch store (`mmap`-backed).
+   - Rust `proofoven-eval` (`trace` module) executes deterministically and writes compressed columnar trace chunks (with periodic state checkpoints every `K` steps, e.g., `K = 1024`) to a scratch store (`mmap`-backed).
    - The frontend **never** loads the entire trace. Scrubbing the timeline requests `get_trace_window(run_id, start_t, end_t, depth)`; Rust replays from the nearest checkpoint if needed and returns an Arrow batch strictly covering the viewport window.
    - Trace timeline, RO query tables, and transcript logs use **virtualized windowing** (e.g., `@tanstack/react-virtual`).
 2. **Live Solver Progress (LLL/BKZ, Coppersmith, MILP/SAT):**
@@ -225,7 +225,7 @@ pub enum StreamFrameHeader {
 | Phase | Deliverable | Key Acceptance Criteria |
 | :--- | :--- | :--- |
 | **M1: Shell & Two-Way Core** | Tauri 2 skeleton, `ts-rs` IPC bindings, CodeMirror 6 `.oven` editor, Library Browser, minimal React Flow sync | Editing text updates graph; dragging/connecting updates `.oven` while preserving comments; sidecar layout saved separately |
-| **M2: Trace & Party Views** | `proofoven-exec` checkpointed trace writer, Arrow windowing, timeline scrubber, Step Into/Over/Out, Per-Party View Panels | Smooth 60 fps scrubbing over a 100k-step trace; expand Round 3 → S-box 4 bits; RO table & coin reuse alerts visible |
+| **M2: Trace & Party Views** | `proofoven-eval` (`trace`) checkpointed trace writer, Arrow windowing, timeline scrubber, Step Into/Over/Out, Per-Party View Panels | Smooth 60 fps scrubbing over a 100k-step trace; expand Round 3 → S-box 4 bits; RO table & coin reuse alerts visible |
 | **M3: Proof DAG & Complexity** | Interactive Game-Hop DAG, hop edge diff viewer, Lean status badges, Canvas/uPlot bit-security & bottleneck plotter | Clicking any hop shows exact rewrite diff & Lean line; dragging `n`/`q` knobs updates classical/quantum curves live |
 | **M4: Cryptanalysis Lab & LaTeX** | Runners for CRT, Coppersmith, LLL/BKZ, MILP/SAT trail finder + active S-box heatmap, `cryptocode`/TikZ preview & export | Cancelable live solver progress; clickable heatmap jumps to Trace Inspector; clean IACR/IEEE `.tex`/SVG export |
 | **M5: Companion VS Code Extension** | Thin LSP client wrapping `proofoven-lsp` + "Open in ProofOven Studio" command | Shared diagnostics/autocomplete in VS Code; zero duplicated engine logic |

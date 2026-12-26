@@ -2,7 +2,8 @@
 
 **Status:** Architectural Specification (v1.0)  
 **Target Stack:** Rust Compiler / Simulation / Cryptanalysis Engine + Lean 4 Certifying Core  
-**File Extension:** `.oven`
+**File Extension:** `.oven`  
+**Companion Sub-Plans:** [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md) *(Complete Unambiguous EBNF, Operator Precedence, L0–L3 Proof/Scenario/Hint DSL & Diagnostic Code Registry)* · [`textbook-and-research-coverage.md`](textbook-and-research-coverage.md)
 
 ---
 
@@ -52,7 +53,7 @@ ProofOven supports dual math/ASCII notation so files can be authored in any IDE 
 | :--- | :--- | :--- | :--- |
 | Uniform / Distribution Sample | `x <-$ D` | `x ←$ D` | Probabilistic draw from `Dist<T>` |
 | Bitvector Concatenation | `a \|\| b` | `a ‖ b` | Concatenates `Bits<m>` and `Bits<n>` into `Bits<m+n>` |
-| Bitwise XOR / Direct Sum | `a ^ b` | `a ⊕ b` | XOR on `Bits<n>` / `Word<w>` |
+| Bitwise XOR / Direct Sum | `a xor b` / `a ^^ b` | `a ⊕ b` | XOR on `Bits<n>` / `Word<w>` *(note: `^` is strictly exponentiation `g^a`, `2^λ`, `X^n` — see [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md#23-resolving-the-classic-crypto--ambiguity-precedence-table))* |
 | Rotate Left / Right | `x <<< k`, `x >>> k` | `x ⋘ k`, `x ⋙ k` | Cyclic bit rotation |
 | Tensor Product | `a ** b` | `a ⊗ b` | Quantum state/unitary or vector tensor product |
 | Adjoint / Dagger | `adjoint(U)` | `U†` | Conjugate transpose of a unitary |
@@ -813,7 +814,9 @@ module AES128 {
 
 ---
 
-### Example (b): Multi-Round Protocol & Ideal Functionality — I-PSI-CA-E
+### Example (b): Multi-Round Protocol & Ideal Functionality — Semi-Honest Imbalanced PSI-CA Variant
+
+> **Note:** Below is a compact semi-honest variant illustrating Layer 3 (`ProtoIR`) + Layer 2 (`AlgLatQIR`) composition. For the **canonical reactive $\delta$-round malicious `I-PSI-CA-E` benchmark** (matching `docs/case-study-i-psi-ca.md` with threshold Exp-ElGamal, $\Sigma$-Bullets `KnowledgeSoundness`, `verify zkpVfy`, `scenario`, and L2→L3 `proof`/`refine` blocks), see [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md#6-canonical-flagship-example-reactive-δ-round-malicious-i-psi-ca-e).
 
 Demonstrates Layer 3 (`ProtoIR`) composing with Layer 2 (`AlgLatQIR`): **Imbalanced / Interactive Private Set Intersection Cardinality with Encrypted Output (`I-PSI-CA-E`)**. A Client with small set $X$ ($|X| = m$) and a Server with large set $Y$ ($|Y| = n \gg m$) interact over authenticated channels using a Random Oracle (`F_RO`), Diffie-Hellman blinding, and additive/exponential ElGamal encryption over a prime-order cyclic group $\mathbb{G}$ so the Client learns only an ElGamal ciphertext encrypting $|X \cap Y|$ (decryptable jointly or by a designated evaluator) while leaking only $(m, n)$.
 

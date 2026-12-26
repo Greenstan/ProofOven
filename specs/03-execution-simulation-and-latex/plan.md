@@ -3,8 +3,8 @@
 
 **Status:** Draft Specification  
 **Module Path:** `specs/03-execution-simulation-and-latex/plan.md`  
-**Owner Crates:** `proofoven-exec`, `proofoven-adv`, `proofoven-trace`, `proofoven-latex`  
-**Core Dependencies:** ProofOven Typed Core IR (Module 1), Lean 4 Certifying Core & Theorem Registry (Module 2), GUI/CLI Consumers (Module 4)
+**Owner Crates (Module 06 Canonical Workspace):** `proofoven-eval` (internal modules: `exec`, `adv`, `trace`, `dap`) and `proofoven-latex`  
+**Core Dependencies:** `proofoven-ir` (Module 01), Lean 4 Certifying Core & Theorem Registry (Module 04), `proofoven-cli` (`oven`) & `proofoven-gui-core` (Modules 06 & 07)
 
 ---
 
@@ -267,9 +267,12 @@ pub trait OracleBackend: Send {
 
 ```text
 crates/
-├── proofoven-exec/      # Party VM, scheduler, channel models, oracles, RNG tree, Rayon runner
-├── proofoven-adv/       # AdversaryStrategy trait, attack combinators, scenario DSL parser, monitors
-├── proofoven-trace/     # Hierarchical event model, checkpoint/delta store, DAP server, JSONL/Arrow/Parquet
+├── proofoven-eval/
+│   └── src/
+│       ├── exec/        # Party VM, scheduler, channel models, oracles, RNG tree, Rayon runner
+│       ├── adv/         # AdversaryStrategy trait, attack combinators, scenario DSL runner, monitors
+│       ├── trace/       # Hierarchical event model, checkpoint/delta store, JSONL/Arrow/Parquet
+│       └── dap/         # Time-travel debugger protocol (proofoven-dap)
 └── proofoven-latex/     # DocIR, macro registry, cryptocode/algorithm2e/TikZ/table backends, drift checker
 ```
 
@@ -365,7 +368,7 @@ Alongside individual `PartyView`s, the engine produces a `RunTranscript` contain
 
 ### 2.4 Adversarial Strategies & Live Scenario Scripting
 
-Adversarial behavior is expressed either in Rust (for complex adaptive/algebraic attacks) or in declarative ProofOven scenario scripts (`.povs` / embedded `scenario {}` blocks):
+Adversarial behavior is expressed either in Rust (for complex adaptive/algebraic attacks) or in declarative ProofOven `scenario {}` blocks (inline in `.oven` files or standalone `.scenario.oven` files):
 
 ```rust
 pub trait AdversaryStrategy: Send {
@@ -390,7 +393,7 @@ pub trait AdversaryStrategy: Send {
 | **`CrossSessionReflect`** | Forwards a message from `SessionId(1)` into `SessionId(2)` with swapped roles. | Domain separation, transcript session ID inclusion. |
 | **`CovertCheatAttempt { at_round }`** | Triggers the covert cheating branch to verify detection probability matches claimed deterrence $\varepsilon$. | Empirical detection rate within Wilson CI of $\varepsilon$. |
 
-#### Example Scenario Script (`.povs`)
+#### Example Scenario Block (`.oven` / `.scenario.oven`)
 
 ```text
 scenario "ipsica_replay_and_nonce_reuse" {
@@ -512,9 +515,9 @@ The debugger implements a JSON-RPC/DAP-compatible protocol over stdio or WebSock
 
 | Format | Extension | Layout & Compression | Target Consumers |
 | :--- | :--- | :--- | :--- |
-| **JSON Lines** | `.povtrace.jsonl` | One UTF-8 JSON `TraceEvent` per line, header line with `schema_version`, `core_ir_hash`, `master_seed`, `run_metadata`. Optional Zstd streaming (`.jsonl.zst`). | CLI inspection, `jq`, CI artifacts, small debugging traces. |
-| **Apache Arrow IPC / Parquet** | `.povtrace.arrow` / `.povtrace.parquet` | Columnar schema with dictionary-encoded strings (`name`, `domain`, `slot`, `role`), `UInt64` indexes (`seq_no`, `parent_seq`, `lamport_ts`), nested `Struct`/`List` columns for `cost` and `args`, Zstd compression, row-group statistics on `(round, party_id, kind)` for predicate pushdown. | High-volume GUI timeline viewers, Python/DuckDB/Polars cryptanalysis notebooks, multi-run Monte Carlo analytics. |
-| **Blob Sidecar / Dedup Store** | `.povblobs` (content-addressed) | Large byte payloads (e.g., FHE ciphertexts, polynomials, ZKP proofs > 256 B) stored once keyed by `SHA-256` and referenced by 32-byte digest from trace rows. | Prevents trace bloat when identical ciphertexts traverse multiple hops. |
+| **JSON Lines** | `.oventrace.jsonl` | One UTF-8 JSON `TraceEvent` per line, header line with `schema_version`, `core_ir_hash`, `master_seed`, `run_metadata`. Optional Zstd streaming (`.jsonl.zst`). | CLI inspection (`oven trace`), `jq`, CI artifacts, small debugging traces. |
+| **Apache Arrow IPC / Parquet** | `.oventrace.arrow` / `.oventrace.parquet` | Columnar schema with dictionary-encoded strings (`name`, `domain`, `slot`, `role`), `UInt64` indexes (`seq_no`, `parent_seq`, `lamport_ts`), nested `Struct`/`List` columns for `cost` and `args`, Zstd compression, row-group statistics on `(round, party_id, kind)` for predicate pushdown. | High-volume GUI timeline viewers, Python/DuckDB/Polars cryptanalysis notebooks, multi-run Monte Carlo analytics. |
+| **Blob Sidecar / Dedup Store** | `.ovenblobs` (content-addressed) | Large byte payloads (e.g., FHE ciphertexts, polynomials, ZKP proofs > 256 B) stored once keyed by `SHA-256` and referenced by 32-byte digest from trace rows. | Prevents trace bloat when identical ciphertexts traverse multiple hops. |
 
 **Secret Redaction Mode:** Exporting with `--redact-secrets` replaces values marked `#[secret]` in Core IR with deterministic salted tags (`<redacted:sha256_prefix>`) so execution traces can be safely shared in bug reports or papers without leaking witness/key material while preserving equality relations (e.g., still detecting nonce reuse!).
 
@@ -537,11 +540,11 @@ Optional Trace    ─┘         │                                          �
 1. **Embedded Provenance Header:** Every generated `.tex` fragment begins with deterministic machine-readable metadata:
    ```latex
    % GENERATED BY ProofOven v0.3 — DO NOT EDIT MANUALLY
-   % ProofOven-Source: protocols/ipsica_e.pov#Fig4
+   % ProofOven-Source: protocols/ipsica_e.oven#Fig4
    % ProofOven-IR-SHA256: 9f4c8b1e...
    % ProofOven-Lean-Theorem: IPSICA_E.malicious_uc_security (status=verified, hash=3a21d0c...)
    ```
-2. **Lockfile & CI Gate:** `proofoven latex --check` regenerates all registered outputs in memory and fails with a unified diff if any committed `.tex` file diverges or if a referenced Lean 4 proof regressed.
+2. **Lockfile & CI Gate:** `oven latex --check` regenerates all registered outputs in memory and fails with a unified diff if any committed `.tex` file diverges or if a referenced Lean 4 proof regressed.
 3. **Proof-Status Guardrails:** Theorems in the Lean 4 registry carry a status (`Verified`, `AxiomParameterized { axioms }`, `Incomplete` / `sorry`, `EmpiricalOnly`). When compiling tables, incomplete proofs automatically wrap their badge in `\POUnverified{WIP}` (rendered in red warning text in draft builds and able to fail `--strict-camera-ready` builds).
 4. **Author-Overridable Macro Registry (`proofoven-style.sty`):** ProofOven emits semantic macros (`\poEnc`, `\poHash`, `\poCard`, `\poSecParam`, `\poAdv`) instead of hardcoded font styles, letting authors restyle an entire paper in one `.sty` file without breaking synchronization.
 5. **Safe Escaping:** All DSL identifiers and trace strings pass through a strict LaTeX sanitizer escaping `_`, `&`, `%`, `#`, `$`, `{`, `}`, `~`, `^`, and `\` outside explicitly validated math AST nodes.
@@ -566,7 +569,7 @@ For venues that disallow or prefer not to use `cryptocode`:
 - **Sequence / Message-Flow Diagrams (`tikz`):**
   - Vertical participant swimlanes (plus optional dashed lane for Ideal Functionality $\mathcal{F}$ / Random Oracle $\mathcal{O}$).
   - Horizontal round brackets ($\text{Round } 1 \dots \delta$), sync/async arrow styling, and inline byte-size annotations drawn directly from `ProtocolSpec` or measured `RunTranscript`.
-  - **Execution Trace Overlay Mode:** Pass `--overlay-trace run_42.povtrace.jsonl` to render an actual simulated attack (e.g., red dashed arrows for replayed/injected messages, orange badges for covert cheating checks, cross mark `×` at abort point, callout box showing concrete redacted values).
+  - **Execution Trace Overlay Mode:** Pass `--overlay-trace run_42.oventrace.jsonl` to render an actual simulated attack (e.g., red dashed arrows for replayed/injected messages, orange badges for covert cheating checks, cross mark `×` at abort point, callout box showing concrete redacted values).
 - **Subcomponent Dataflow Diagrams (`tikz`):**
   - Compiles nested Core IR subcomponents (e.g., Feistel round, AES SPN pipeline, polynomial NTT multiplication tree, ZKP commit–challenge–response box) using layered DAG layout (deterministic Sugiyama ranking).
   - Optional trace-annotated mode prints live input/output bitstrings or field elements on edges at a selected `seq_no`.
@@ -595,9 +598,9 @@ $\mathsf{I\text{-}PSI\text{-}CA\text{-}E}$ & ROM & Semi-Honest ($C, S$) & DDH & 
 
 > **Note:** The snippet below is an illustrative $\delta$-round **I-PSI-CA-E**-style protocol (iterative/extended private set intersection cardinality over $\delta$ update rounds using blinded PRF/DH evaluation and encrypted cardinality aggregation) demonstrating ProofOven DSL → `cryptocode` LaTeX compilation.
 
-#### Input: ProofOven DSL (`protocols/ipsica_e.pov`)
+#### Input: ProofOven DSL (`protocols/ipsica_e.oven`)
 
-```text
+```oven
 #[latex(fig_label = "fig:ipsica-e", style = "cryptocode", caption = "Protocol I-PSI-CA-E over $\\delta$ rounds.")]
 protocol IPSICA_E(delta: usize, kappa: SecParam) {
     parties {
@@ -651,7 +654,7 @@ protocol IPSICA_E(delta: usize, kappa: SecParam) {
 
 ```latex
 % GENERATED BY ProofOven v0.3 — DO NOT EDIT MANUALLY
-% ProofOven-Source: protocols/ipsica_e.pov#IPSICA_E
+% ProofOven-Source: protocols/ipsica_e.oven#IPSICA_E
 % ProofOven-IR-SHA256: e4f19a7c2b03d8e5...
 % Required: \usepackage[advantage, operators, keys, sets, adversary, primitives, events, lambda]{cryptocode}
 
@@ -713,12 +716,12 @@ protocol IPSICA_E(delta: usize, kappa: SecParam) {
    - Running with the same `(master_seed, run_id)` on 1 thread vs. 16 Rayon threads yields byte-identical `PartyView`s and `TraceEvent` hashes.
    - `jump_to(t)` followed by `inspect_view(p, t)` equals forward execution halted at `t` for arbitrary randomized $t$.
 2. **Differential Testing Against Lean 4 Core:**
-   - For small finite parameters (toy fields, small groups, $\delta \le 3$), compare final `PartyView` outputs and transcripts between the Rust `proofoven-exec` engine and the executable Lean 4 reference evaluator.
+   - For small finite parameters (toy fields, small groups, $\delta \le 3$), compare final `PartyView` outputs and transcripts between the Rust `proofoven-eval` engine and the executable Lean 4 reference evaluator.
 3. **Adversarial Scenario Regression Suite:**
    - Automated scenarios verifying that honest protocols *pass* clean runs, *abort* on replay/malformed/cross-session reflection attacks, *flag* injected nonce reuse, and empirically match covert deterrence $\varepsilon$ within a 99% Wilson CI.
 4. **LaTeX Compilation & Zero-Drift CI Tests:**
    - Every golden `.tex` output (for `cryptocode`, `algorithm2e`, `algpseudocode`, TikZ, and `booktabs` tables) is compiled end-to-end with `tectonic` / `latexmk -pdf -halt-on-error` asserting zero LaTeX errors and zero severe overfull-`\hbox` warnings (> 5 pt).
-   - Snapshot drift test ensures `proofoven latex --check` exits non-zero on any single-character manual edit or Lean proof status downgrade.
+   - Snapshot drift test ensures `oven latex --check` exits non-zero on any single-character manual edit or Lean proof status downgrade.
 
 ---
 
@@ -726,10 +729,10 @@ protocol IPSICA_E(delta: usize, kappa: SecParam) {
 
 | Milestone | Scope & Key Deliverables | Exit Criteria |
 | :--- | :--- | :--- |
-| **M3.1 — Core Execution Engine** | `proofoven-exec`: `PartyId`/role VM, `CorruptionPolicy` (Honest/SemiHonest/Malicious/Covert/FailStop, Static/Adaptive), sync/async `ChannelModel`, `StandardRom` + `ProgrammableRom`, HKDF/ChaCha20 RNG tree. | Execute 2-party and $N$-party protocols deterministically; produce complete `PartyView` JSON. |
-| **M3.2 — Sweeps & Adversary Library** | Rayon Monte Carlo runner (`SweepConfig`), Welford/Wilson stats, `proofoven-adv` trait + `.povs` scenario parser + built-in attack combinators, `ObservableRom` + bounded `QuantumRom`, Real-vs-Ideal `Distinguisher` hook. | 10k-run parallel sweep + replay/malformed/nonce-reuse/covert-cheat test suite green. |
-| **M3.3 — Hierarchical Tracing & Debugger** | `proofoven-trace`: nested `TraceEvent` tree, keyframe/delta store, `proofoven-dap` server (step-into/over/out/back, `jump_to`, `fork_from`, invariant breakpoints), JSONL + Arrow IPC + Parquet + blob dedup + secret redaction. | Sub-20 ms random seek on 1M-event trace; `proptest` seek/forward equivalence green. |
-| **M3.4 — LaTeX Compiler (`cryptocode` & Tables)** | `proofoven-latex`: `DocIR`, `proofoven-style.sty`, `cryptocode` backend (procedures, games, `\pcbox` diffs, multi-party arrows), Lean 4 Theorem Registry table sync, provenance hashes & `--check` drift gate. | I-PSI-CA-E example compiles cleanly via `latexmk`/`tectonic`; drift gate verified in CI. |
+| **M3.1 — Core Execution Engine** | `proofoven-eval::exec`: `PartyId`/role VM, `CorruptionPolicy` (Honest/SemiHonest/Malicious/Covert/FailStop, Static/Adaptive), sync/async `ChannelModel`, `StandardRom` + `ProgrammableRom`, HKDF/ChaCha20 RNG tree. | Execute 2-party and $N$-party protocols deterministically; produce complete `PartyView` JSON. |
+| **M3.2 — Sweeps & Adversary Library** | Rayon Monte Carlo runner (`SweepConfig`), Welford/Wilson stats, `proofoven-eval::adv` trait + `.oven` `scenario` parser + built-in attack combinators, `ObservableRom` + bounded `QuantumRom`, Real-vs-Ideal `Distinguisher` hook. | 10k-run parallel sweep + replay/malformed/nonce-reuse/covert-cheat test suite green. |
+| **M3.3 — Hierarchical Tracing & Debugger** | `proofoven-eval::trace` & `dap`: nested `TraceEvent` tree, keyframe/delta store, `proofoven-dap` server (step-into/over/out/back, `jump_to`, `fork_from`, invariant breakpoints), JSONL + Arrow IPC + Parquet + blob dedup + secret redaction. | Sub-20 ms random seek on 1M-event trace; `proptest` seek/forward equivalence green. |
+| **M3.4 — LaTeX Compiler (`cryptocode` & Tables)** | `proofoven-latex`: `DocIR`, `proofoven-style.sty`, `cryptocode` backend (procedures, games, `\pcbox` diffs, multi-party arrows), Lean 4 Theorem Registry table sync, provenance hashes & `oven latex --check` drift gate. | I-PSI-CA-E example compiles cleanly via `latexmk`/`tectonic`; drift gate verified in CI. |
 | **M3.5 — Alternate LaTeX & TikZ Trace Overlays** | `algorithm2e` / `algpseudocode` backends, TikZ sequence diagram backend (with `--overlay-trace` attack highlighting), TikZ subcomponent dataflow DAG layout. | All diagrams compile cleanly and render both static specs and live attack trace overlays. |
 
 ---
@@ -740,4 +743,4 @@ protocol IPSICA_E(delta: usize, kappa: SecParam) {
 2. **Core IR Secret Annotation Semantics:** Should `#[secret]` propagate via compiler taint tracking into `StateMutation` and `OracleCall` trace payloads automatically for `--redact-secrets`?
 3. **N-Party `cryptocode` Layout Threshold:** For protocols with $N > 4$ parties, should the `cryptocode` backend auto-switch from multi-column message arrows (`\sendmessagerightx`) to single-column party procedures or TikZ sequence diagrams?
 4. **Live Rust Plugin Boundary for Custom Adversaries:** Should custom user `AdversaryStrategy` implementations run as compiled Rust crates, sandboxed WASM modules, or both (WASM for GUI safety, native Rust for max Monte Carlo speed)?
-5. **Arrow Schema Versioning:** Should `.povtrace.parquet` embed the Core IR AST snapshot inline as file-level key-value metadata to keep archived traces fully self-contained years later?
+5. **Arrow Schema Versioning:** Should `.oventrace.parquet` embed the Core IR AST snapshot inline as file-level key-value metadata to keep archived traces fully self-contained years later?
