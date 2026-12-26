@@ -1,0 +1,257 @@
+# Module 5: ProofOven Cryptanalysis & Attack Engine (`proofoven-cryptanalysis`)
+
+## 1. Executive Summary & Architectural Role
+
+Module 5 is ProofOven’s **falsification, concrete cryptanalysis, and certified-bound engine**. While ProofOven’s proof modules attempt to construct machine-checked security proofs in Lean 4, Module 5 operates as the adversarial counterpart: it systematically attempts to **break concrete keys and parameter sets**, **discover symmetric distinguishers and trails**, **certify tight cryptanalytic lower bounds in Lean 4**, and **synthesize protocol-level attacks and counterexamples to flawed security reductions**.
+
+Module 5 is orchestrated in **Rust** (`proofoven-cryptanalysis`) and unifies three pillars under a single portfolio scheduler, common IR interfaces, and strict **witness-verification discipline**:
+
+1. **Pillar 1 — Number-Theoretic, Algebraic & Key/Value Cryptanalysis (`po-nt-algebra`):** Concrete key, plaintext, and secret recovery against weak asymmetric/algebraic parameter sets (RSA, DL/EC, ECDSA/DSA, LWE/NTRU, Knapsack, Arithmetization-Oriented hashes) backed by `flatter`, `fplll`, and `msolve`.
+2. **Pillar 2 — Automated Symmetric Cryptanalysis (`po-sym-search`):** Automatic compilation of ProofOven’s Bit/Word IR into MILP (`HiGHS`/`Gurobi`), SAT (`CaDiCaL`/`Kissat`), SMT (`Bitwuzla`/`Z3`), and CP models (inspired by `CLAASP`, `CASCADA`, `CryptoSMT`, and `YAARX`), paired with NIST SP 800-22 statistical testing and **Lean 4 LRAT/Farkas certified active S-box lower bounds**.
+3. **Pillar 3 — Protocol-Level Falsification & Attack Synthesis (`po-proto-falsify`):** Bounded Model Checking + SMT (`Z3`/`cvc5`) and unbounded symbolic trace search (Horn clauses / Multiset Rewriting inspired by ProVerif and Tamarin) with dedicated detectors for replay, reflection, Frozen Heart (weak Fiat–Shamir), malleability, nonce reuse, missing `zkpVfy`, and broken reduction lemmas (e.g., I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug).
+
+> **Zero False-Positive Contract:** Every synthesized attack (`AttackWitness`, `DifferentialTrail`, `CounterexampleTrace`) is independently re-executed by a minimal Rust verifier against the target primitive or protocol semantics before being reported. Conversely, every negative claim ("no trail of weight $< W$") is backed by a machine-checkable proof artifact (LRAT / Farkas dual) verified in Lean 4.
+
+---
+
+## 2. System Architecture & Rust Crate Layout
+
+```mermaid
+flowchart TD
+    subgraph Inputs["ProofOven IR & Concrete Inputs"]
+        I1["Concrete Artifacts<br/>(Keys, Ciphertexts, Sigs, Nonces)"]
+        I2["Bit/Word IR<br/>(SPN, Feistel, ARX, Sponge)"]
+        I3["Algebraic / Group IR<br/>(AO Hashes, Poly Systems)"]
+        I4["Protocol & Game IR<br/>(Roles, Oracles, Reductions)"]
+    end
+
+    subgraph Core["proofoven-cryptanalysis (Rust Orchestrator)"]
+        SCHED["Portfolio Scheduler & Resource Budgets<br/>(Tokio + Rayon, Deterministic Seeds)"]
+        P1["Pillar 1: po-nt-algebra<br/>NT, Lattice & Algebraic Suite"]
+        P2["Pillar 2: po-sym-search<br/>Bit/Word IR → MILP/SAT/SMT/CP"]
+        P3["Pillar 3: po-proto-falsify<br/>BMC+SMT & Horn/MSR Falsifier"]
+    end
+
+    subgraph Backends["Native Solver & CAS Backends (FFI / IPC)"]
+        B1["flatter / fplll<br/>(LLL, BKZ, CVP, SVP)"]
+        B2["msolve<br/>(F4 / FGLM Gröbner)"]
+        B3["HiGHS / Gurobi<br/>(MILP)"]
+        B4["CaDiCaL / Kissat<br/>(CDCL SAT + LRAT)"]
+        B5["Bitwuzla / Z3 / cvc5<br/>(QF_BV & Protocol SMT)"]
+    end
+
+    subgraph Outputs["Verified Artifacts"]
+        O1["AttackWitness<br/>(Re-executed & Confirmed)"]
+        O2["Lean 4 Bound Theorem<br/>(Std.Tactic.BVDecide.LRAT)"]
+        O3["CounterexampleTrace<br/>(Replayable Protocol/Game Trace)"]
+    end
+
+    I1 & I3 --> SCHED
+    I2 --> SCHED
+    I4 --> SCHED
+    SCHED --> P1 & P2 & P3
+
+    P1 --> B1 & B2
+    P2 --> B3 & B4 & B5
+    P3 --> B5
+    P3 -. "Nonce Reuse / Weak Params" .-> P1
+
+    P1 --> O1
+    P2 --> O1 & O2
+    P3 --> O3
+```
+
+### Workspace Crate Structure
+
+| Crate | Responsibility | Key Dependencies / Bindings |
+| :--- | :--- | :--- |
+| `po-cryptanalysis-core` | Common traits (`AttackStrategy`, `Witness`, `SolverBudget`), IR adapters, portfolio runner, witness verifier, JSON/SARIF report emitter. | `tokio`, `rayon`, `serde`, `rug` (GMP/MPFR) |
+| `po-nt-algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | `rug`, `flatter` (IPC/FFI), `fplll` (FFI/IPC), `msolve` (IPC) |
+| `po-sym-search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | `highs`, `good_lp`, `rustsat-cadical`, `rustsat-kissat`, `bitwuzla-sys`, `z3` |
+| `po-proto-falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), Horn-clause & MSR symbolic engine, vulnerability detectors, reduction counterexample finder. | `z3`, `cvc5` (IPC/SMT-LIB2), custom Horn/MSR engine |
+| `po-lean-cert` | Generates Lean 4 proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verifier. | Lean 4 toolchain (`lake`, `lean`) |
+
+---
+
+## 3. Pillar 1: Number-Theoretic, Algebraic & Key/Value Cryptanalysis (`po-nt-algebra`)
+
+Designed for direct use by researchers and cryptographic auditors against concrete keys, ciphertexts, signature transcripts, and proposed parameter sets.
+
+### 3.1 Input Model & Arbitrary-Precision Arithmetic
+All big-integer and finite-field operations use `rug` (GMP bindings) and modular polynomial arithmetic over $\mathbb{Z}[x]$, $\mathbb{Z}_N[x]$, and $\mathbb{F}_p[x]$ (with fast NTT/Karatsuba multiplication and Half-GCD). Concrete inputs are parsed into typed `ConcreteTarget` variants (`RsaInstance`, `RsaBroadcastSet`, `DiscreteLogInstance`, `EcdsaSignatureBatch`, `LweInstance`, `KnapsackInstance`, `PolySystemFp`).
+
+### 3.2 RSA & Modular Polynomial Attacks
+
+1. **CRT / Håstad Broadcast Attack (Low Public Exponent $e$):**
+   - **Plain broadcast:** Given $k \ge e$ pairs $(c_i, N_i)$ with $c_i \equiv m^e \pmod{N_i}$ and $\gcd(N_i, N_j) = 1$ (if $\gcd(N_i, N_j) > 1$, immediately trigger batch-GCD factor recovery), compute $C \equiv m^e \pmod{\prod N_i}$ via Garner’s CRT and extract the exact integer $e$-th root $m = \lfloor C^{1/e} \rfloor$.
+   - **Linearly padded broadcast:** For $c_i \equiv (a_i m + b_i)^e \pmod{N_i}$, combine via CRT into a monic univariate polynomial $g(x) \equiv 0 \pmod{\prod N_i}$ of degree $e$ and delegate to the Coppersmith engine.
+
+2. **Coppersmith’s Method (Univariate & Multivariate Small Roots):**
+   - Implements **Howgrave–Graham’s** lattice reformulation: given monic $f(x) \in \mathbb{Z}_N[x]$ of degree $\delta$ and root bound $X \approx N^{1/\delta - \epsilon}$, construct shift polynomials
+     $$g_{u,v}(x) = N^{m-v} x^u f(x)^v \quad (0 \le v < m,\; 0 \le u < \delta) \quad \text{and} \quad h_i(x) = x^i f(x)^m \quad (0 \le i < t)$$
+     scaled by $X^j$ in column $j$.
+   - **Lattice Reduction Strategy:** Dispatch the resulting integer basis in FPLLL format to **`flatter`** first (Ryan & Heninger’s iterated compression excels on high-dimension, huge-entry Coppersmith lattices), automatically escalating to **`fplll` BKZ-$\beta$** ($\beta \in \{20, 30, 40\}$) if the shortest vector exceeds the Howgrave–Graham norm bound $N^m / \sqrt{\dim}$.
+   - **Root Extraction:** Extract exact integer roots of the shortest vector polynomial $h(x) \in \mathbb{Z}[x]$ via `rug`/FLINT root-finding; for bivariate/multivariate variants (e.g., partial key exposure, Boneh–Durfee), collect algebraically independent short polynomials and solve via resultant elimination or **`msolve`**.
+   - **Built-in Recipes:**
+     - *Stereotyped Messages:* Known prefix/suffix of $m$ with small $e$.
+     - *Partial Key Exposure:* Given $\ge \frac{1}{4}\log_2 N$ MSBs or LSBs of prime factor $p$ (or partial bits of $d$), recover full factorization $(p, q)$.
+     - *Franklin–Reiter Related-Message Attack:* Given $c_1 \equiv m^e \pmod N$, $c_2 \equiv (am+b)^e \pmod N$, compute $\gcd(x^e - c_1, (ax+b)^e - c_2) \in \mathbb{Z}_N[x]$ using subquadratic Half-GCD.
+
+3. **Wiener & Boneh–Durfee Small Private Exponent Attacks:**
+   - **Wiener ($d < \frac{1}{3} N^{1/4}$):** Exact continued-fraction expansion of $e/N$; each convergent $k/d$ is tested by checking whether $\phi(N) = (ed - 1)/k$ yields integer roots to $x^2 - (N - \phi(N) + 1)x + N = 0$. Includes Verheul–van Tilborg extension for slightly larger $d$.
+   - **Boneh–Durfee ($d < N^{0.292}$):** Automatically formulates the bivariate modular equation $x(A + y) + 1 \equiv 0 \pmod e$ (where $A = N + 1$), builds the Herrmann–May / Boneh–Durfee sublattice (with geometrically progressive $x$- and $y$-shifts), reduces via `flatter`/`fplll`, and solves the bivariate system over $\mathbb{Z}[x, y]$ via resultant / `msolve`.
+
+### 3.3 Discrete Logarithm Attacks & Asymptotic Cost Modeling
+All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z}_p^*$, prime-order and twisted Edwards elliptic curves, and finite-field multiplicative subgroups:
+- **Pohlig–Hellman:** Factors group order $n = \prod p_i^{e_i}$ (trial division + Pollard-rho + ECM), projects $g, h$ into prime-power subgroups of order $p_i^{e_i}$, solves each sub-DLP via BSGS/Pollard-rho, and lifts via Hensel/CRT.
+- **Baby-Step Giant-Step (BSGS):** Memory-bounded $O(\sqrt{n})$ implementation with compact open-addressing hash tables (storing truncated 64-bit group-element tags + collision verification).
+- **Pollard’s Rho & Pollard’s Kangaroo (Lambda):** Multi-threaded via `rayon` using **distinguished points** (trailing zero bits) and Brent’s cycle detection; Kangaroo mode targets bounded-interval DLPs $x \in [a, b]$ (e.g., short exponents, small-value Pedersen commitments) in $O(\sqrt{b - a})$ group operations.
+- **Index Calculus & NFS/TNFS Cost Modeling:** For large prime fields $\mathbb{F}_p^*$ and pairing-friendly curves (BN, BLS12, BW6), implements concrete bit-security estimators using $L_N[1/3, c]$ GNFS, Special NFS, and Tower NFS (Kim–Barbulescu) complexity models to flag under-sized group parameters during audits.
+
+### 3.4 Lattice Cryptanalysis (`flatter` & `fplll` Bindings)
+
+| Backend | Role in `po-nt-algebra` | Integration Mechanism |
+| :--- | :--- | :--- |
+| **`flatter`** (`keeganryan/flatter`) | Primary fast lattice reducer (iterated compression, default RHF `1.0219`); handles Coppersmith and high-dim/huge-entry bases orders of magnitude faster than classical LLL. | Subprocess / C++ FFI speaking standard FPLLL matrix format (`[[...]]`), exposing `-rhf`, `-alpha`, `-delta`, `-logcond`. |
+| **`fplll`** (`fplll/fplll`) | Deep reduction (progressive BKZ-$\beta$, $\beta \in [20, 60]$), Babai’s Nearest Plane CVP, Kannan’s Embedding, and exact SVP enumeration. | C++ FFI (`cxx` crate) or persistent worker IPC in FPLLL matrix format. |
+
+**Concrete Lattice Attack Modules:**
+- **Hidden Number Problem (HNP) for Biased / Leaked ECDSA & DSA Nonces:**
+  - Given $m$ signatures $(r_i, s_i, h_i)$ over curve order $n$ where nonces $k_i$ leak $\ell$ known bits (MSB, LSB, or contiguous middle bits, or biased $k_i < B < n$), rewrite each signature as $k_i \equiv t_i d + u_i \pmod n$.
+  - Construct the Kannan-embedding lattice (with centering shift $B/2$ to halve the target vector norm) and run a progressive reduction schedule (`flatter` $\to$ `fplll` BKZ-20 $\to$ BKZ-30 $\to$ BKZ-40).
+  - Automatically check candidate short vectors against the public key $Q = dG$ (also handles implicit-elimination variants for 2-bit/3-bit bias with large $m$).
+- **Knapsack / Subset-Sum:** Implements the CJLOSS (Coster–Joux–LaMacchia–Odlyzko–Schnorr–Stern) lattice formulation for low-density subset-sum instances ($d < 0.9408$), using `flatter` + BKZ to recover binary solution vectors.
+- **Weak LWE / NTRU Instances:** Implements Primal uSVP (Kannan embedding) and Dual lattice attacks on concrete small/medium LWE $(A, b = As + e \bmod q)$ and NTRU $(h = g/f \bmod q)$ instances, paired with a Rust port of core Lattice Estimator cost formulas (BKZ core-SVP sieving costs) for auditing production parameter sets.
+
+### 3.5 Algebraic & Polynomial Attacks (`msolve` Integration)
+- **`msolve` Backend (`algebraic-solving/msolve`):** Interfaces with `msolve`’s `neogb` (matrix-based F4 algorithm in `degrevlex` order), FGLM basis conversion, and zero-dimensional root isolation over $\mathbb{F}_p$ and $\mathbb{Q}$. ProofOven serializes polynomial ideals directly into `msolve`’s native input format and parses rational/prime-field solutions back into `AttackWitness` records.
+- **Linearization & XL (eXtended Linearization):** Native Rust sparse linear algebra engine over $\mathbb{F}_p$ (structured Gaussian elimination + Block Wiedemann) for overdefined multivariate quadratic (MQ) systems.
+- **Arithmetization-Oriented (AO) Hash & Cipher Attacks (Poseidon, Poseidon2, MiMC, Rescue-Prime):**
+  - Compiles ProofOven’s Algebraic IR directly into symbolic polynomial systems over $\mathbb{F}_p$ (introducing intermediate state variables per S-box $x^\alpha$ to keep degree low, or univariate elimination for MiMC).
+  - **Interpolation Attack:** Tracks algebraic degree growth $d(r)$ across rounds; when $d(r) < p$, runs fast NTT-based Lagrange interpolation over $\mathbb{F}_p$ to recover the univariate polynomial representation and invert/distinguish reduced-round instances.
+  - **Gröbner Basis Attack & Complexity Modeling:** Runs concrete reduced-round solving via `msolve` and computes Macaulay-matrix degree-of-regularity ($D_{\text{reg}}$) estimates $O\left(\binom{n + D_{\text{reg}}}{D_{\text{reg}}}^\omega\right)$ to flag insufficient full/partial rounds in ZK-friendly hash parameters.
+
+---
+
+## 4. Pillar 2: Automated Symmetric Cryptanalysis (`po-sym-search`)
+
+Draws directly on the design lessons of **`CLAASP`** (`Crypto-TII/claasp`), **`CASCADA`** (`ranea/CASCADA`), **`CryptoSMT`** (`kste/cryptosmt`), and **`YAARX`** (`vesselinux/yaarx`), re-architected in Rust for high-throughput model generation and formal Lean 4 certification.
+
+### 4.1 Bit/Word IR Ingestion
+ProofOven’s Bit/Word IR represents any symmetric primitive (SPN: AES, PRESENT, SKINNY, GIFT; Feistel: DES, SIMON; ARX: ChaCha, Salsa20, SPECK; Sponge/Permutation: Keccak, Ascon) as a typed SSA DAG of round components:
+- `SBox { width, lut }` (4-bit to 8-bit lookup tables)
+- `LinearLayer { matrix_gf2, branch_number }` (bit permutations, MixColumns/MDS matrices, LFSRs)
+- `ModAdd { width }`, `Xor { width }`, `And { width }`, `RotL/RotR { width, amount }`, `Shift`, `ConstAdd`
+- `KeySchedule` (enabling both single-key and related-key models).
+
+### 4.2 Automatic IR-to-Solver Compilers
+
+| Backend | Rust Crate / Interface | Encoding Strategy | Best-Fit Attack Families |
+| :--- | :--- | :--- | :--- |
+| **MILP** | `highs` / `good_lp` (+ optional `gurobi` feature) | Convex-hull H-representation of S-box DDT/LAT minimized via greedy inequality selection (Sun et al. / Boura–Coggia); MDS branch-number cuts; dummy-variable XOR constraints; objective minimizes active S-boxes or $-\log_2 p$ weight. | Active S-box bounds, truncated differentials, division-property integrals, boomerang BCT. |
+| **SAT** | `rustsat-cadical`, `rustsat-kissat` | Espresso / Quine–McCluskey prime-implicant CNF for S-boxes; exact Lipmaa–Moriai `xdp+` bit-level CNF for modular addition; sequential-counter / totalizer cardinality constraints (Sinz) for weight $\sum w_i \le k$. | Bit-level differential/linear trails, ARX trails, **Lean 4 LRAT certified lower bounds**. |
+| **SMT** | `bitwuzla-sys`, `z3` | `QF_BV` bit-vector models (CASCADA / CryptoSMT style) for exact `xdp+`, `lm+`, and Rotational-XOR `rx_dp+` without manual bit-blasting. | ARX differential/linear/RX trails, impossible differentials, zero-correlation hulls. |
+| **CP** | OR-Tools CP-SAT / MiniZinc IPC | Table constraints for 4/8-bit S-boxes and global constraints for word-level truncated propagation. | Word-level truncated trails, boomerang switching layers. |
+
+### 4.3 Automated Cryptanalytic Attack Families
+
+1. **Differential & Truncated Differential Trails:**
+   - Single-trail optimal search (iterative weight tightening $W = 1, 2, \dots$ until SAT, or MILP minimization).
+   - **Differential Effect / Trail Clustering:** Once an optimal trail $(\Delta_{\text{in}} \to \Delta_{\text{out}})$ is found, fix endpoints and enumerate additional high-probability trails via blocking clauses to compute the true differential probability $\sum_i 2^{-w_i}$.
+2. **Linear & Zero-Correlation Hulls:**
+   - LAT-based linear trail search minimizing correlation weight $-\log_2 |\text{cor}|^2$.
+   - **Zero-Correlation Linear Hulls:** Miss-in-the-middle UNSAT check proving that no valid linear trail connects input mask $\Gamma_{\text{in}}$ to output mask $\Gamma_{\text{out}}$ (CASCADA-style `QF_BV` / SAT UNSAT query).
+3. **Impossible Differential & Boomerang / Rectangle Distinguishers:**
+   - **Impossible Differentials:** Automated search over unit/truncated input-output pairs $(\Delta_{\text{in}}, \Delta_{\text{out}})$ where forward and backward propagation yield `UNSAT` in SAT/SMT/MILP, confirming probability $0$.
+   - **Boomerang & Sandwich Attacks:** Models $E = E_1 \circ E_m \circ E_0$ using the **Boomerang Connectivity Table (BCT)** (Cid et al.) for the middle switching layer $E_m$, preventing incompatible boomerang trails and optimizing combined probability $p^2 q^2 r$.
+4. **Rotational-XOR (RX) Cryptanalysis for ARX:**
+   - Encodes the Ashur–Liu RX-differential probability formula through modular addition (`rx_dp+`) in `Bitwuzla` (`QF_BV`) and SAT, accounting for rotation-invariant differences and round-constant injection corrections for SPECK, ChaCha, and SipHash.
+5. **Integral / Division-Property Trails:**
+   - Implements bit-based **Division Property** (Todo / Xiang et al. MILP encoding) modeling `COPY`, `XOR`, `AND`, and S-box ANF propagation to automatically detect balanced output bits (integral distinguishers) after $r$ rounds.
+6. **Statistical & Avalanche Battery (NIST SP 800-22 Style):**
+   - Pure-Rust, SIMD-friendly implementation of core NIST SP 800-22 tests (Frequency/Monobit, Block Frequency, Runs, Longest Run of Ones, Binary Matrix Rank, Spectral/DFT, Non-Overlapping Template, Linear Complexity, Serial, Approximate Entropy, Cumulative Sums) plus **Strict Avalanche Criterion (SAC)** and **Bit Independence Criterion (BIC)** heatmaps across reduced rounds.
+
+### 4.4 Lean 4 Certified Active S-Box & Trail Lower Bounds
+
+A defining capability of ProofOven is turning solver UNSAT results into **machine-checked Lean 4 theorems** rather than trusting unverified solver logs:
+
+```mermaid
+flowchart LR
+    IR["Bit/Word IR<br/>(R-round Cipher)"] --> ENC["Verified Encoder<br/>(CNF + Cardinality W < B)"]
+    ENC --> CAD["CaDiCaL<br/>(--lrat proof output)"]
+    CAD -- "SAT" --> WIT["Concrete Trail Witness<br/>(Re-verified on Cipher)"]
+    CAD -- "UNSAT + .lrat" --> LEAN["Lean 4 Kernel<br/>(Std.Tactic.BVDecide.LRAT)"]
+    LEAN --> THM["Machine-Checked Theorem<br/>(Active S-Boxes >= B)"]
+```
+
+- **SAT-to-LRAT Pipeline:** To certify "every non-zero $R$-round differential trail has $\ge B$ active S-boxes" (or weight $\ge W$), `po-sym-search` emits a DIMACS CNF instance together with a Lean 4 specification proving that any valid Bit/Word IR trail with $< B$ active S-boxes satisfies the CNF. **CaDiCaL** solves the CNF with native **LRAT** proof logging enabled. On `UNSAT`, `po-lean-cert` invokes Lean 4’s kernel-verified LRAT checker (`Std.Tactic.BVDecide.LRAT` / `bv_decide` reflection) to discharge the theorem with zero trusted solver TCB.
+- **MILP Dual Certification (Secondary Path):** For word-level MILP models (e.g., AES 4-round $\ge 25$ active S-boxes), `po-lean-cert` extracts exact rational Farkas / LP-relaxation dual multipliers from `HiGHS` and checks the linear inequality combination inside Lean 4 (`linarith` / rational arithmetic reflection) when the LP relaxation itself is tight.
+
+---
+
+## 5. Pillar 3: Protocol-Level Falsification & Attack Synthesis (`po-proto-falsify`)
+
+Targets multi-round cryptographic protocols, zero-knowledge proofs, MPC/PSI protocols, and claimed security reductions before or alongside formal proof attempts.
+
+### 5.1 Dual Verification & Falsification Architecture
+
+1. **Bounded Model Checking (BMC) + SMT (`Z3` / `cvc5`):**
+   - Unrolls $k$ concurrent sessions of a Protocol IR specification with a symbolic Dolev–Yao network adversary, fresh nonce/key generation, and algebraic equational theories (DH commutativity, XOR, homomorphic/malleable ciphertexts, bilinear pairings).
+   - Encodes security properties (secrecy, injective agreement/authentication, soundness, replay resistance) as negated reachability assertions.
+   - When `SAT`, extracts a **concrete minimal attack trace** (exact message interleaving, adversary substitutions, and term derivations) and re-simulates it against the protocol executable semantics.
+
+2. **Unbounded Symbolic Trace Search (Horn Clauses & Multiset Rewriting):**
+   - **Horn Clause Engine (ProVerif-inspired):** Compiles Protocol IR to first-order Horn clauses over attacker knowledge `attacker(M)` and protocol events `event(e)`, running ordered resolution with saturation to detect unbounded-session secrecy/correspondence violations.
+   - **Multiset Rewriting (MSR) Engine (Tamarin-inspired):** Compiles stateful protocols (mutable replay caches, counters, epoch keys, multi-round PSI/MPC state machines) to labeled MSR rules `[L] --[A]-> [R]` with backward constraint solving and induction heuristics, enabling exact reasoning over **stateful replay** and **freshness** across arbitrary session counts.
+
+### 5.2 Concrete Automated Vulnerability Detectors
+
+| Detector | Target Bug Class | Detection Mechanism & Synthesized Artifact |
+| :--- | :--- | :--- |
+| **`ReplayDetector`** | Replay attacks (e.g., **non-replay-resistant PSI-CA**) | Multi-session MSR / BMC unrolling with persistent server state: checks whether replaying a previously observed client message $m_1$ into session $s_2$ (after server set update $S_1 \to S_2$) is accepted and leaks $\Delta|X \cap S|$ or bypasses authentication. Emits a 2-session replay trace. |
+| **`ReflectionDetector`** | Reflection & oracle-mirroring attacks | Symmetric-role BMC search testing if outbound challenge/message from initiator $A$ in session $s_1$ can be fed back to $A$ acting as responder in concurrent session $s_2$ to forge authentication. |
+| **`FrozenHeartDetector`** | **Frozen Heart** (weak Fiat–Shamir transform) | Static dataflow + symbolic soundness check over ZKP / Sigma-protocol IR: verifies that the Fiat–Shamir hash transcript absorbs *all* public statement inputs $x$, CRS/parameters, and prover first-round commitments $a$ prior to challenge $c = H(\dots)$. If any public input or commitment is omitted, synthesizes an explicit forging adversary trace (e.g., choosing $c, z$ first and solving for $a$ or choosing malicious $x$ post-challenge). |
+| **`MalleabilityDetector`** | Ciphertext / signature / commitment malleability | Equational theory rewrite rules for textbook RSA, ElGamal, unauthenticated CBC/CTR, ECDSA $(r, -s \bmod n)$, and homomorphic commitments; checks if adversary can derive a distinct valid message $m' \neq m$ accepted by honest verifier without knowing secrets. |
+| **`NonceReuseDetector`** | Nonce reuse, missing domain separation, biased nonces | Symbolic freshness & taint analysis verifying every signature/AEAD/ZKP invocation uses a distinct, freshly sampled nonce bound to session context. On detection, **hands off** to Pillar 1 (`po-nt-algebra`) to demonstrate concrete secret-key recovery via HNP/algebraic elimination. |
+| **`MissingVerifyDetector`** | Missing `zkpVfy`, MAC/sig verification, or subgroup checks | Control-flow dominance + symbolic reachability checking that every untrusted proof/group element is dominated by `zkpVfy(vk, x, \pi) = \top` and prime-order subgroup validation before state update or output release. Synthesizes a malformed-proof acceptance trace. |
+| **`ReductionFalsifier`** | **Broken security reductions & probability-bound bugs** (e.g., **I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug**) | Translates a claimed game-hop or reduction lemma from ProofOven’s Game IR into a finite-domain / small-parameter probabilistic model (exact rational probability via weighted model counting / SMT over finite sets). Searches for an adversarial strategy $\mathcal{A}$ and input distribution where the concrete distinguishing/guessing advantage strictly violates the claimed bound (e.g., $\Pr[\text{Guess}] = 1/4$ contradicting a claimed negligible bound or misstated $1/2$-vs-$1/4$ hybrid transition), returning a concrete counterexample adversary and exact rational probability witness before Lean 4 proof effort is wasted. |
+
+---
+
+## 6. Cross-Pillar Synergies & Verification Pipeline
+
+Module 5’s three pillars are orchestrated as a closed-loop pipeline rather than isolated utilities:
+- **Protocol $\to$ Number-Theoretic Handoff:** When `po-proto-falsify` detects nonce reuse, low-entropy nonces, small-subgroup elements, or textbook RSA in a protocol spec, it automatically instantiates a concrete target for `po-nt-algebra` (e.g., HNP lattice attack via `flatter`/`fplll` or Pohlig–Hellman) to produce an end-to-end key-recovery witness.
+- **Symmetric $\to$ Algebraic Handoff:** For arithmetization-oriented primitives (Poseidon/MiMC), `po-sym-search` checks differential/linear/integral properties while `po-nt-algebra` runs interpolation and `msolve` Gröbner basis attacks on the same IR.
+- **Falsification $\to$ Lean 4 Proof Loop:** Before ProofOven’s proof-synthesis module attempts a costly formal proof of a protocol or cipher bound, Module 5 runs a fast bounded falsification pass (configurable budget, e.g., 30–300 s). If a bug is found (e.g., missing `zkpVfy` or the I-PSI-CA `1/4` reduction bug), the proof attempt aborts immediately with a concrete counterexample; if UNSAT is proven for a cipher bound, the LRAT/Farkas certificate feeds directly into Lean 4.
+
+### Unified Output Schema (`CryptanalysisReport`)
+Every run emits a deterministic JSON/SARIF report containing:
+- `status`: `Broken { witness } | BoundCertified { lean_theorem, certificate_path } | Inconclusive { budget_exhausted }`
+- `verification`: Independent re-execution checksum confirming the witness reproduces on the target primitive/protocol.
+- `repro_seed` & `solver_versions`: Exact versions of `flatter`, `fplll`, `msolve`, `HiGHS`, `CaDiCaL`, `Bitwuzla`, `Z3`, and `Lean 4`.
+
+---
+
+## 7. Implementation Roadmap & Benchmark Suite
+
+### Phase 1: Core Orchestrator & Pillar 1 (`po-nt-algebra`)
+- Implement `po-cryptanalysis-core` portfolio runner, budget enforcement, and witness verifier.
+- Build `flatter` + `fplll` FPLLL-format adapters and `msolve` polynomial-system adapter.
+- Implement RSA suite (Håstad, Coppersmith, Franklin–Reiter, Wiener, Boneh–Durfee), DL suite (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), ECDSA HNP, Knapsack, LWE/NTRU, and AO interpolation/Gröbner attacks.
+
+### Phase 2: Pillar 2 (`po-sym-search`) & Lean 4 LRAT Certification
+- Build Bit/Word IR $\to$ MILP (`highs`/`good_lp`), SAT (`rustsat-cadical`/`rustsat-kissat`), and SMT (`bitwuzla-sys`) compilers.
+- Implement DDT/LAT convex-hull & prime-implicant generators, Lipmaa–Moriai `xdp+`, RX `rx_dp+`, BCT sandwich models, and division-property MILP models.
+- Implement NIST SP 800-22 + SAC/BIC statistical suite.
+- Build `po-lean-cert` exporting CaDiCaL LRAT proofs to Lean 4 (`Std.Tactic.BVDecide.LRAT`) and Farkas duals for MILP bounds.
+
+### Phase 3: Pillar 3 (`po-proto-falsify`)
+- Implement Protocol/Game IR $\to$ BMC+SMT (`Z3`/`cvc5`) unroller and Horn-clause / MSR symbolic engines.
+- Implement all seven detectors (`ReplayDetector`, `ReflectionDetector`, `FrozenHeartDetector`, `MalleabilityDetector`, `NonceReuseDetector`, `MissingVerifyDetector`, `ReductionFalsifier`).
+
+### Phase 4: End-to-End Validation Benchmark Suite
+Every pillar is gated by automated regression tests against known cryptographic benchmarks:
+- **Pillar 1:** Concrete Håstad ($e=3$), Coppersmith partial-$p$ (50% MSBs), Wiener ($d < N^{0.24}$), Boneh–Durfee ($d \approx N^{0.28}$), ECDSA HNP (4-bit MSB nonce leak over P-256), reduced-round MiMC/Poseidon interpolation & `msolve` key recovery.
+- **Pillar 2:** AES 4-round $\ge 25$ active S-boxes (Lean 4 certified), PRESENT/SKINNY/SPECK-32 optimal differential & linear trails matching published literature, ChaCha RX trails, Keccak/Ascon division-property integral distinguishers.
+- **Pillar 3:** Needham–Schroeder-Lowe reflection/MITM, Frozen Heart weak Fiat–Shamir Schnorr/Plonk forgery, non-replay-resistant PSI-CA 2-session replay leak, missing `zkpVfy` acceptance trace, and automated falsification of the I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug.

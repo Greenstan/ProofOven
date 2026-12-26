@@ -1,51 +1,35 @@
 # ProofOven
 
-**ProofOven** is a unified cryptographic specification, verification, adequacy-checking, and cryptanalysis framework designed to verify both **game-based** and **simulation-based (UC / Constructive Cryptography)** security—alongside **information-theoretic**, **statistical**, and **computational** bounds.
+**ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio—built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core.
 
-## Vision & Architecture
+## Master Specification & Module Plans
 
-Rather than writing a brand-new interactive theorem prover kernel from scratch, ProofOven uses a **custom textbook-style crypto DSL + Rust compiler & solver engines** backed by **Lean 4 + Mathlib** as the certifying referee:
+Start with the master specification: **[`specs/SPEC.md`](specs/SPEC.md)**
 
-```text
-  User's custom syntax (e.g., .cryp)
-  ├── Bit/Word IR   (S-boxes, ARX, rounds, GF(2ⁿ))
-  ├── Algebraic IR  (fields, groups, polynomials, lattices)
-  └── Protocol IR   (parties, reactive state, F, Π, threat model)
-                │
-                ▼
-     Compiler & Analysis Engine (Rust)
-     ├── Adequacy & Bound Checker (blocks weak single-round shortcuts)
-     ├── E-Graph / Rewrite Engine (deterministic game hopping, IT blinding)
-     ├── Falsification Engine (SMT / bounded model checking / CEGIS)
-     ├── Symmetric Cryptanalysis Engine (MILP / SAT / CP trail search)
-     └── (Optional) Native Rust Codegen for executable specs & tests
-                │
-                ▼
-        Lean 4 Certifying Core
-        (Reactive Packages, pRHL, Simulation, Cost-Graded Bounds)
-```
+| Module | Directory & Plans |
+| :--- | :--- |
+| **01. Language & Unified Typed IR** | [`specs/01-language-and-ir/plan.md`](specs/01-language-and-ir/plan.md) · [`textbook-and-research-coverage.md`](specs/01-language-and-ir/textbook-and-research-coverage.md) |
+| **02. Stdlib, Primitives & Assumptions** | [`specs/02-stdlib-primitives-and-assumptions/plan.md`](specs/02-stdlib-primitives-and-assumptions/plan.md) · [`catalog.md`](specs/02-stdlib-primitives-and-assumptions/catalog.md) |
+| **03. Multi-Party Execution, Simulation & LaTeX** | [`specs/03-execution-simulation-and-latex/plan.md`](specs/03-execution-simulation-and-latex/plan.md) |
+| **04. Security Prover, Proof Graph & Complexity** | [`specs/04-security-prover-and-complexity/plan.md`](specs/04-security-prover-and-complexity/plan.md) |
+| **05. Cryptanalysis & Attack Engine** | [`specs/05-cryptanalysis-engine/plan.md`](specs/05-cryptanalysis-engine/plan.md) |
+| **06. Rust Runtime & External Tooling Report** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
+| **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |
+
+## Additional Documentation
+
+- [`docs/architecture.md`](docs/architecture.md) — Early architecture summary
+- [`docs/alternatives.md`](docs/alternatives.md) — High-level tool comparison matrix
+- [`docs/case-study-i-psi-ca.md`](docs/case-study-i-psi-ca.md) — Benchmark #1 proof audit (Incremental PSI-CA)
 
 ## Repository Layout
 
-- `docs/` — Architecture blueprint, tool comparison matrix, and case studies
-  - [`docs/architecture.md`](docs/architecture.md) — Core IR, engines, and staged roadmap
-  - [`docs/alternatives.md`](docs/alternatives.md) — Comparison & reuse strategy across VCVio, EasyCrypt, SSProve, IPDL, CryptHOL, Cryptol, Aeneas, etc.
-  - [`docs/case-study-i-psi-ca.md`](docs/case-study-i-psi-ca.md) — Proof audit of Incremental PSI-CA (why automated adequacy + proof checking catches both modeling and reduction bugs)
-- `compiler/` — *(planned)* Rust frontend (lexer, parser, typechecker, typed IR, E-graph & solver encoders)
-- `lean/` — *(planned)* Minimal Lean 4 certifying library (reactive packages, IT/statistical/computational bounds, checked certificates)
-- `specs/` — *(planned)* Native batteries-included primitive & ideal functionality library
-- `benchmarks/` — Target benchmarks driving the MVP design:
-  - `benchmarks/i-psi-ca/` — Multi-round reactive simulation benchmark (I-PSI-CA-E / I-PSI-CA-BF)
-  - `benchmarks/symmetric/` — Reduced-round symmetric trail-search benchmarks (DES / ChaCha / SPECK)
-
-## Roadmap
-
-1. **Stage 1 (Core):** Unified IR + Reactive Packages in Lean 4 + adequacy checker enforcing simulation-based definitions for stateful multi-round protocols.
-2. **Stage 2 (Automation):** Deterministic E-graph rewriting (framing, lazy/eager RO, bijective blinding, bad-event, hybrid lifting) + exact concrete bound algebra.
-3. **Stage 3 (Falsification):** Bounded SMT/symbolic protocol attack finder (replay, malleability, missing `zkpVfy`, broken reduction branches).
-4. **Stage 4 (Symmetric & Codegen):** Bit/Word IR with MILP/SAT trail search + optional Rust codegen / Aeneas bridge.
-5. **Stage 5 (Paper Auditing):** LaTeX/PDF-to-DSL front-end where ProofOven acts as a strict automated reviewer referee.
+- `specs/` — Master specification (`SPEC.md`) and 7 modular engineering plans + web tooling report
+- `docs/` — Overview docs and case studies
+- `compiler/` — *(planned)* 10-crate Rust compiler, execution, prover, cryptanalysis, and LaTeX workspace
+- `lean/` — *(planned)* Lean 4 + Mathlib certifying core (reactive packages, IT/stat/comp bounds, QROM/O2H, LRAT checker, VCVio bridge)
+- `benchmarks/` — Target validation benchmarks (`i-psi-ca/`, `symmetric/`)
 
 ## License
 
-TBD
+TBD (Core Rust workspace designed for MIT / Apache-2.0 with subprocess/IPC isolation for LGPL/GPL external solvers)
