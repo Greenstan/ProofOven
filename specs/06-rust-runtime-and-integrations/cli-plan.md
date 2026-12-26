@@ -1,0 +1,324 @@
+# ProofOven Module 6 — Rich CLI & Terminal Workbench Specification (`oven` / `proofoven-cli`)
+
+> **Parent Module:** [`specs/06-rust-runtime-and-integrations/plan.md`](plan.md) (`crates/proofoven-cli`)  
+> **Companion Plans:** Master Spec ([`specs/SPEC.md`](../SPEC.md)), Timeline & Priority Tiers ([`specs/ROADMAP.md`](../ROADMAP.md)), Prover & Adequacy ([`specs/04-security-prover-and-complexity/plan.md`](../04-security-prover-and-complexity/plan.md)), Cryptanalysis ([`specs/05-cryptanalysis-engine/plan.md`](../05-cryptanalysis-engine/plan.md)), Visual Studio ([`specs/07-gui-and-visual-studio/plan.md`](../07-gui-and-visual-studio/plan.md)), Verification Suite ([`specs/08-verification-and-test-suite/plan.md`](../08-verification-and-test-suite/plan.md)).  
+> **Binary Name:** `oven` (canonical short command) with `proofoven` installed as an identical alias/symlink.
+
+---
+
+## 1. Architectural Placement & Design Philosophy
+
+Because ProofOven deliberately ships the **Tauri 2 Visual Studio GUI in Phase 4 (V2.0)** so the core language, execution engine, adequacy gate, and Lean 4 kernel prove out first (`ROADMAP.md` Risk Control #1), **`proofoven-cli` (`oven`) is the primary daily-driver user interface for Phases 0–3 (V0.1–V1.5)** and the permanent automation, CI, SSH/cluster, and power-user interface thereafter.
+
+### Why `proofoven-cli` Lives in Module 06 (With This Dedicated Sub-Plan)
+- `crates/proofoven-cli` is crate #10 of the Module 06 Rust workspace, sitting directly atop `proofoven-gui-core` (shared `salsa` incremental DB, cancellation tokens, streaming `rtrb` trace rings, and supervised IPC worker pools).
+- Keeping the CLI strictly as a thin, zero-logic presentation and orchestration shell over the shared Rust crates guarantees **identical semantics** across CLI, TUI, CI, LSP, and the Phase-4 Tauri 2 Studio.
+
+### Core UX Principles
+1. **Rich by Default, Never Plain-Text Dumps:** Interactive terminals receive structured Unicode box-drawing cards, 24-bit TrueColor / 256-color semantic palettes, annotated multi-span source diagnostics, live multi-stage progress pipelines, Unicode game-hop trees, terminal color-block active S-box heatmaps, and Braille-dot bit-security curves—plus an optional full-screen interactive **`--tui`** workbench (`ratatui`) for exploring proof DAGs, traces, and attacks without leaving the terminal.
+2. **Oven-Themed Verdicts Mapped 1-to-1 to Formal Semantics:** Every `oven bake` run terminates in an unmistakable, color-coded oven verdict (**`BAKED`**, **`PAR-BAKED`**, **`UNDERBAKED`**, **`BURNT (WEAK)`**, **`BURNT`**, or **`RAW`**) that maps deterministically to ProofOven's formal L0–L3 levels, Adequacy Gate, Cryptanalysis Witness Verifier, Lean 4 Kernel, and Concrete Bit-Security Engine.
+3. **Forensic Clarity When Something Burns:** Whenever a protocol is **`BURNT`** (broken or weak) or **`UNDERBAKED`**, the CLI shows *exactly* how it broke: the failing game-hop edge, which assumption failed to discharge the reduction (and why), any re-executed concrete attack/counterexample witness, the bottleneck assumption & tightness gap, and an actionable crypto-native repair recipe.
+4. **Scriptable & CI-Native:** Automatically degrades gracefully when piped or under `NO_COLOR=1`, and supports `--format json` and `--format sarif` with stable, distinct process exit codes for GitHub Actions, GitLab CI, and conference artifact evaluation.
+
+---
+
+## 2. The Oven Verdict System (Formal Semantics & Exit Codes)
+
+The oven theme is not cosmetic—each verdict is a strict, machine-checkable semantic contract shared between `oven bake`, `oven test`, and CI gates:
+
+| Oven Verdict | Terminal Badge & Palette | Formal Semantic Meaning | Exact Trigger Conditions | Exit Code |
+| :--- | :--- | :--- | :--- | :---: |
+| **`BAKED`** | `✓ BAKED` *(Warm Gold / Emerald)* | **Certified Secure** under declared assumptions & threat model | **L3** complete: zero `admit_hop`, Lean 4 kernel verified, `#print axioms` clean, AND either Information-Theoretic ($\varepsilon = 0$ / stat $\ge \lambda_{\text{target}}$) OR Computational with $\lambda_{\text{prov}} \ge \lambda_{\text{target}}$ (classical & quantum when `--quantum`). | `0` |
+| **`PAR-BAKED`** | `◐ PAR-BAKED` *(Amber / Warm Yellow)* | **Valid Proof Outline / Partial** (no attacks found) | **L2** outline (or Tier-3 Lean fallback): Adequacy Gate passed, checked hops & bound algebra valid, zero attacks found, but $\ge 1$ open `admit_hop` or Lean `sorry` remains. | `0` *(or `2` with `--strict`)* |
+| **`UNDERBAKED`** | `◔ UNDERBAKED` *(Tangerine / Cyan-Amber)* | **Inadequate Model / Missing Ingredients / Timeout** | Blocked by **Model Adequacy Gate** (Gates 1–4: stateful single-round collapse, protocol-to-experiment drift, weak primitive capability like `Soundness` instead of `KnowledgeSoundness`, QROM-vs-ROM mismatch, simulator leak), missing assumption declaration, or solver budget exhausted (`Inconclusive`). | `3` |
+| **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` *(Deep Burnt Orange)* | **Weak / Marginal Security** given assumptions & parameters | Proof/reduction is structurally valid (or no concrete break found), **but** concrete bit-security falls below `--target-bits` (e.g., RSA-1024 ~80-bit, 3DES Sweet32 $2^{32}$, small LWE ~71-bit, or **tightness collapse** where $q_H$/$\delta$-round/forking loss drops $\lambda_{\text{prov}}$ below target). | `4` |
+| **`BURNT`** | `🔥 BURNT` *(Crimson Red)* | **Broken Protocol or Falsified Reduction** | Independently re-executed concrete `AttackWitness` (key/plaintext recovery, forgery, replay, Frozen Heart, nonce reuse, HNP, differential/linear distinguisher), **or** `ReductionFalsifier` counterexample (e.g., I-PSI-CA `1/4` bug), **or** a reduction hop fails because an assumption cannot discharge it (escaping secret, broken inequality, colliding domain tags). | `5` |
+| **`RAW`** | `✗ RAW` *(Bright Red)* | **Compilation / Static Typing Failure** | Failed before baking: syntax error, type mismatch, linear quantum cloning (`E_TYPE_LINEAR_USE_AFTER_MOVE`), constant-time secret-branch violation, or invalid IR. | `1` |
+
+---
+
+## 3. Complete CLI Command Taxonomy (`oven` / `proofoven`)
+
+All commands scattered across Modules 01–08 are unified into six clean workflow groups under `oven`:
+
+### 3.1 Group 1 — Project, Compilation & Static Analysis
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds `ProofOven.toml`, starter `.oven` spec, `lean/` bridge manifest, and `.gitignore`. |
+| **`oven compile`** | `oven compile <file.oven> [--level L0\|L1\|L2\|L3] [--emit ir\|rust\|lean\|all] [--out <dir>] [--verify-aeneas] [--release]` | Compiles `.oven` through lexer/CST → dependent-lite, linear-quantum, graded-cost & constant-time checker → canonical BLAKE3-hashed 3-layer `TypedIR` (`BitWordIR`, `AlgLatQIR`, `ProtoIR`). Emits requested artifacts:<br>• `--emit ir`: canonical `.ovenir` bundle + layer/effect/cost summary card.<br>• `--emit rust`: Aeneas-clean pure Rust crate (`no_std`, zero `unsafe`); `--verify-aeneas` chains `Charon` → `Aeneas` → Lean 4.<br>• `--emit lean`: standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module. |
+| **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Ultra-fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, cost-grade, and Model Adequacy Gate check without running solvers or codegen. `--watch` re-checks live on file save. |
+| **`oven fmt`** | `oven fmt [<paths...>] [--check]` | Lossless CST formatter preserving comments, ASCII/Unicode style preferences, and alignment. |
+| **`oven lint`** | `oven lint <file.oven> [--deny-warnings]` | Crypto-specific static lints: domain-separation reuse, missing subgroup checks, non-constant-time secret branches, unconsumed linear values, draft `sketch_op` markers. |
+
+### 3.2 Group 2 — Baking (Flagship Security Prover, Adequacy, Falsification & Bit-Security)
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven bake`** | `oven bake <file.oven> [--level L1\|L2\|L3] [--scenario <id\|all>] [--target-bits <N>] [--quantum] [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]` | Runs the complete 5-stage security baking pipeline (Section 4) and renders the rich Verdict Card (`BAKED` / `PAR-BAKED` / `UNDERBAKED` / `BURNT (WEAK)` / `BURNT` / `RAW`) with full reduction autopsy, assumption mismatch traces, attack witnesses, concrete bit-security breakdown, and crypto repair recipes. |
+
+### 3.3 Group 3 — Execution, Simulation & Interactive Debugging (Module 03)
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven run`** | `oven run <file.oven> [--scenario <file.povs>] [--seed <hex>] [--redact-secrets] [--save-trace <path>]` | Deterministic single-run multi-party execution displaying rich side-by-side `PartyView` tables (inputs, random coins, nonces, sent/received messages, RO transcript, state deltas, verification events, and cost metrics). |
+| **`oven sweep`** | `oven sweep <file.oven> --runs <N> [--grid <param=a..b>] [--seed <hex>] [--threads <N>] [--out <file.parquet>]` | Parallel Rayon + `pulp` SIMD Monte Carlo & parameter-grid sweep with live multi-bar progress, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and inline terminal sparklines. |
+| **`oven trace`** | `oven trace <file.oven \| trace.povtrace.*> [--tui] [--dap-stdio] [--breakpoint <spec>]` | Interactive terminal time-travel debugger (`step_into` down to S-box/gate/NTT, `step_over`, `step_out`, `step_back`, `jump_to`, `fork_from`, side-by-side per-party views, nonce-reuse alerts). `--dap-stdio` exposes `proofoven-dap` for editor integration. |
+
+### 3.4 Group 4 — Dedicated Cryptanalysis & Complexity Estimation (Modules 04 & 05)
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven attack`** *(alias: **`oven burn`**)* | `oven attack <file.oven \| target.json> [--pillar nt\|sym\|proto\|all] [--attack <name>] [--budget <sec>] [--certify-lrat] [--tui]` | Direct adversarial cryptanalysis: Pillar 1 (Håstad/CRT, Coppersmith, Wiener/Boneh–Durfee, DLOG, `flatter`/`fplll` HNP, `msolve` Gröbner), Pillar 2 (MILP/SAT/SMT symmetric differential/linear/boomerang/RX/division trails + terminal active S-box heatmap + Lean 4 LRAT lower-bound cert), Pillar 3 (BMC+SMT & Horn/MSR protocol falsifiers). |
+| **`oven estimate`** | `oven estimate <file.oven> [--target-bits 128\|192\|256] [--quantum] [--synthesize-params] [--plot]` | Standalone concrete classical/quantum break-cost & tightness calculator (`lattice-estimator`, GNFS, Pollard-$\rho$, Cheon, Grover/BHT/Shor). `--plot` renders terminal Braille bit-security curves highlighting the bottleneck assumption; `--synthesize-params` outputs minimum parameter tables for 128/192/256-bit security. |
+
+### 3.5 Group 5 — Publication & Zero-Drift LaTeX Export (Module 03)
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven latex`** | `oven latex <file.oven> [--style cryptocode\|algorithm2e\|algpseudocode\|tikz] [--overlay-trace <trace>] [--out <dir>] [--check] [--strict-camera-ready]` | Compiles zero-drift Overleaf-ready `.tex` fragments, TikZ sequence/dataflow diagrams, and Lean-synchronized bound tables with BLAKE3 provenance headers. `--check` acts as the CI drift gate; `--strict-camera-ready` fails on `\PODraft` or `\POUnverified`. |
+
+### 3.6 Group 6 — Verification Suites, Toolchain Ops & Studio Bridge (Modules 06, 07 & 08)
+
+| Command | Synopsis & Key Flags | Purpose & Output |
+| :--- | :--- | :--- |
+| **`oven test`** | `oven test [--tier pr\|nightly\|weekly] [--filter <glob>] [--junit <path>]` | Runs KATs (NIST/RFC/Wycheproof), differential checks, CST/LaTeX round-trip checks, and the 56+ case Tri-Spectrum Broken/Weak/Strong suite. |
+| **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Executes the 14 mandatory soundness mutation operators (`MUT-*`) and prints a rich mutant kill matrix. |
+| **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies `#print axioms` hygiene and the 1-to-1 bijection between `proofoven-rewrite` rules and `RewriteSoundness.lean`. |
+| **`oven bench`** | `oven bench --workloads <list\|all> [--compare <tools>] [--out <json>]` | Runs the reproducible Nix/Docker cross-tool benchmark harness and prints median/p95/CI comparison tables. |
+| **`oven exotic-scorecard`** | `oven exotic-scorecard [--min-avg 16.5] [--out <md>]` | Evaluates the 24-protocol exotic completeness suite and renders the 5-axis (0–20) scorecard. |
+| **`oven verify-artifact`** | `oven verify-artifact <bundle-or-dir> [--badge-out <svg>]` | *(Phase 5)* Conference artifact reviewer command: reproduces compilation, L3 Lean certs, KATs, and LaTeX provenance hashes, issuing a signed verification summary. |
+| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, Tier-1 permissive solvers (`Z3`, `Bitwuzla`, `CaDiCaL`, `HiGHS`), optional Tier-2 IPC packs (`flatter`, `fplll`, `msolve`, `lattice-estimator`, `tectonic`), license isolation status, and L2 BLAKE3 cache health. |
+| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm solver pools (`Lean 4` LSP, Sage `lattice-estimator`, `Z3`/`Bitwuzla`) and the content-addressed disk cache. |
+| **`oven studio`** | `oven studio [<file.oven>]` | *(Phase 4 / V2.0)* Opens the project or focused file in the Tauri 2 ProofOven Visual Studio GUI. |
+| **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completions via `clap_complete`. |
+
+### 3.7 Global Flags (Available on Every Command)
+- `--format rich|plain|json|sarif` (defaults to `rich` on interactive TTY, `plain` when piped)
+- `--color auto|always|never` (strictly honors `NO_COLOR` and `CLICOLOR_FORCE`)
+- `--quiet` / `-q` and `--verbose` / `-v` (`-vv` enables structured `tracing` solver telemetry)
+- `--cache-dir <path>` / `--no-cache` (controls L2 BLAKE3 disk cache)
+- `--threads <N>` / `--timeout <secs>` (hard resource and wall-clock caps passed into `ExecContext`)
+
+---
+
+## 4. Deep Dive: The `oven bake` Pipeline & Burnt Forensics Engine
+
+When a user runs `oven bake protocol.oven`, `proofoven-cli` drives a deterministic 5-stage pipeline over `proofoven-gui-core` with live terminal progress updates, structured cancellation (`Ctrl-C` cleanly terminates child solver workers via `CancellationToken`), and rich forensic reporting.
+
+```mermaid
+flowchart LR
+    S0["Stage 1: Pre-Heat\nCompile + Type/Linearity +\nModel Adequacy Gate (1–4)"] -->|"Compile Error"| RAW["✗ RAW (Exit 1)"]
+    S0 -->|"Adequacy Defect"| UNDER["◔ UNDERBAKED (Exit 3)\n+ Missing Ingredient Recipe"]
+    S0 -->|"Adequate + Scenario Matrix"| S1["Stage 2: Taste Test\nFast Bounded Falsifier\n(BMC/SMT, ReductionFalsifier, Sym)"]
+    S1 -->|"Re-Executed Attack /\nBroken Reduction"| BURNT["🔥 BURNT (Exit 5)\n+ Hop Autopsy & Witness"]
+    S1 -->|"No Fast Attack"| S2["Stage 3: Bake\nDeterministic Prover\n(egg E-Graph, Assump Match,\nδ-Hybrid, CEGIS Sim)"]
+    S2 -->|"Hop Fails / Secret Escapes /\nAssump Mismatch"| BURNT
+    S2 -->|"Open admit_hop (L2)"| PAR["◐ PAR-BAKED (Exit 0/2)"]
+    S2 -->|"Budget Exhausted"| UNDER
+    S2 -->|"Full Certificate"| S3["Stage 4: Temp Check\nLean 4 Kernel Cert +\n#print axioms Audit"]
+    S3 -->|"Kernel Reject / Axiom Fail"| BURNT
+    S3 -->|"Verified BoundAST"| S4["Stage 5: Bit-Security Probe\nConcrete Complexity &\nTightness Estimators"]
+    S4 -->|"IT or λ_prov ≥ Target"| BAKED["✓ BAKED (Exit 0)\nCertified Security Dossier"]
+    S4 -->|"λ_prov < Target or\nTightness Collapse"| WEAK["⚠ BURNT (WEAK) (Exit 4)\n+ Bottleneck & Param Fix"]
+```
+
+### 4.1 What the "Burnt Forensics" Report Explains (Broken vs. Weak)
+
+To make debugging cryptographic proofs feel as clear as `rustc`'s borrow checker, every `BURNT` or `UNDERBAKED` verdict populates a structured `ForensicDiagnosis` object rendered in the terminal (and serialized identically in `--format json|sarif`):
+
+1. **Failure Classification & Exact Source Span:** Pinpoints the `.oven` lines using `miette`/`ariadne` multi-file span underlines (e.g., protocol handler line vs. assumption declaration line vs. hybrid hop line).
+2. **Game-Hop Chain & Failing Transition:** Renders the proof sequence inline (`H₀ (Real) ──✓──► H₁ ──✗──► H₂ ... H_δ (Ideal)`) so the user sees immediately *which* hop succeeded, *which* hop burned, and *which* downstream hops were skipped.
+3. **Assumption & Reduction Mismatch Diagnosis** (structured `BurnCause` variants):
+   - **`AssumptionCapabilityGap`:** Required capability (e.g., `KnowledgeSoundness.Extract`, `ProgROM`, `StraightLineExtract`, `IND-CCA2`) is missing from the declared primitive assumption (e.g., only `Soundness`, `NonProgrammableROM`, or `IND-CPA`).
+   - **`ReductionSecretEscape`:** Pattern-directed assumption matching (`L_A → R_A`) failed because a secret variable inside `L_A` escapes into the reduction context `R` (shows exact variable, allocation site, and escaping use site!).
+   - **`ReductionBoundFalsified`:** `ReductionFalsifier` found a finite-domain adversary `A*` and input distribution whose exact rational advantage strictly exceeds the claimed hop bound (e.g., `Adv = 1/4 = 0.25 > claimed negl(λ)` in I-PSI-CA Appendix A).
+   - **`ConcreteAttackWitness`:** Pillar 1/2/3 cryptanalysis synthesized and **re-executed** a concrete break (key recovery, forgery, replay trace, Frozen Heart, nonce reuse, HNP lattice vector, differential trail) against `proofoven-eval`.
+   - **`OracleModelViolation`:** Classical-only oracle trick (e.g., `RO.query_list` inspection or non-separated domain tags) invoked under `QROM` or `STD` threat model.
+   - **`AdequacyCollapse`:** Model Adequacy Gate caught stateful single-round collapse, protocol-to-experiment BLAKE3 drift, or simulator honest-state taint leak (`UNDERBAKED`).
+   - **`WeakBitSecurityOrTightnessCollapse`:** Theorem verified, but classical or quantum $\lambda_{\text{prov}}$ falls below `--target-bits` due to an under-sized parameter or a non-tight reduction edge (`BURNT (WEAK)`), explicitly attributing lost bits per hop ($\log_2 L_k$, $\alpha_k = 1/2$ root loss, $\Delta t_k$ overhead) and naming the bottleneck assumption.
+4. **Reproducible Witness & Drill-Down Hook:** When a concrete trace or witness exists, prints a compact visual attack flow, confirms `[RE-EXECUTED & VERIFIED]`, saves the artifact to `.proofoven/artifacts/<hash>.povtrace.jsonl`, and prints the exact one-line command to step through it (`oven trace .proofoven/artifacts/... --tui`).
+5. **Actionable Crypto Repair Recipe:** Proposes concrete, domain-accurate fixes (e.g., *"1. Upgrade `Ψ_L` from `Soundness` to `KnowledgeSoundness`; 2. Insert `verify zkpVfy(vk, stmt, π) else abort` before line 84; 3. Or bump `MLWE` rank `k: 2 → 3` to reach 134.2 quantum bits"*).
+
+---
+
+## 5. Rich Visual Output Specifications (Terminal Mockups)
+
+### 5.1 `oven compile` — Rich Compilation & IR Card
+
+```text
+╭─ ProofOven Compile ────────────────────────────────────────── [L3 · 38ms] ─╮
+│ Source   protocols/ipsica_e.oven   (BLAKE3: e4f19a7c2b03d8e5)              │
+│ Status   ✓ COMPILED (0 errors, 0 warnings)                                 │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Stratified Typed IR Summary                                                │
+│  • BitWordIR :  0 tables,  2 helper fns  (constant-time: ✓ clean)          │
+│  • AlgLatQIR :  2 algebras (Ristretto255, Zq<p>),  9 fns (linear-Q: n/a)   │
+│  • ProtoIR   :  1 functionality (F_IPSICA), 1 protocol (IPSICA_E), 2 roles │
+│  • Effects   :  Prob, State<Set>, Oracle<RO, ProgROM>, Net<AuthChan>, Abort│
+│  • Cost Grade:  rounds = δ,  RO_queries = O(δ·|X|),  group_exps = O(δ·|X|) │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Emitted Artifacts                                                          │
+│  → target/oven/ipsica_e.ovenir           (42.8 KiB, canonical IR)          │
+│  → target/oven/lean/IPSICA_E.lean        (18.4 KiB, StatePkg module)       │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
+
+### 5.2 `oven bake` — `✓ BAKED` (Certified Secure)
+
+```text
+╭─ ProofOven Bake ────────────────────────────────────────── ✓ BAKED [4.82s] ╮
+│ Target    IPSICA_E realizes F_IPSICA    Level: L3 (Certified)              │
+│ Threat    Malicious(Client) × SemiHonest(Server) · Static · δ-Round · ROM  │
+│ Digest    IR e4f19a7c · Lean Kernel v4.16 · Axioms: [propext, choice, quot]│
+├────────────────────────────────────────────────────────────────────────────┤
+│ Scenario Matrix (3 cells)                                                  │
+│  ✓ [S1] Honest × Honest          Correctness (Exact)            0.12s      │
+│  ✓ [S2] SemiHonest × SemiHonest  Subsumed by S3 (Dominated)     —          │
+│  ✓ [S3] Malicious(C) × SH(S)     Reactive Sim (Lean 4 ✓)        4.41s      │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Certified Game-Hop Chain [S3]                                              │
+│  Real(Π) ─[egg:lazy-RO]→ H₁ ─[extract:Ψ_L]→ H₂ ─[δ-hyb:DDH]→ Ideal(F∘Sim) │
+│   Bound: Adv(A) ≤ δ·Adv_DDH(t + t_R) + Adv_KS(Ψ_L) + (q_H² + δ²)/2^256     │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Concrete Bit-Security (Target: 128-bit Classical · δ=1024, q_H=2^40)       │
+│  Assumption    Direct Bits   Loss     Provable Bits   Estimator            │
+│  DDH (Rist255)   126.4 b    -10.0 b      116.4 b*     Pollard-ρ            │
+│  Ψ_L (Σ-Bullet)  126.4 b     -0.0 b      126.4 b      Pollard-ρ            │
+│  Stat (RO/Coll)  176.0 b     -0.0 b      176.0 b      Birthday             │
+│  Overall Provable: 128.1 b (curve: P-384) · Tightness Gap: 10.0 b (δ-hyb)  │
+│  Bottleneck: DDH via δ-round hybrid hop H₂ → Ideal                         │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
+
+### 5.3 `oven bake` — `🔥 BURNT` (Broken Reduction & Missing Check)
+
+```text
+╭─ ProofOven Bake ────────────────────────────────────────── 🔥 BURNT [0.94s] ╮
+│ Target    IPSICA_E_Draft realizes F_IPSICA   Level: L2 → ABORTED           │
+│ Verdict   BURNT (2 fatal defects: 1 attack witness, 1 broken reduction)    │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Game-Hop Autopsy [S3: Malicious(Client) × SemiHonest(Server)]              │
+│  Real(Π) ──✓ [lazy-RO]──► H₁ ──✗ BURNT [extract:Ψ_L]──► H₂ ··· Ideal       │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Defect #1 [E_PROOF_SIM_FAIL / W_MISSING_ZKP_VFY] — Concrete Attack Found   │
+│   ╭─[protocols/ipsica_draft.oven:82:13]                                    │
+│ 81│   Server: {                                                            │
+│ 82│       T_t <- [ a^{k_s} | a in A_t ];                                   │
+│   │       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ untrusted A_t processed without    │
+│   │                                     dominating zkpVfy(vk, A_t, π_t)    │
+│   ╰─                                                                       │
+│   Re-Executed Attack Witness [VERIFIED via proofoven-eval, seed=0x50524f]: │
+│    Round 2: Client* ──(A_2 = [g^0, ...], π_2 = ⊥)──► Server [ACCEPTED!]    │
+│    Effect : Malicious Client learns server set element membership outside  │
+│             ideal leakage F_IPSICA.leakage(|X ∩ Y|).                       │
+│    Replay : oven trace .proofoven/artifacts/wit_9a3f.povtrace.jsonl --tui  │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Defect #2 [E_REDUCTION_FALSIFIED] — Assumption Does Not Follow Reduction   │
+│   Hop H₁ → H₂ (Prop. A.2): Claimed |Pr[H₁] - Pr[H₂]| ≤ Adv_DDH + negl(λ)  │
+│   Why it failed:                                                           │
+│    • Capability mismatch: Sim_C calls Extract(r) at line 118, but declared │
+│      assumption `Ψ_L` only provides `Soundness` (missing `KnowledgeSound`).│
+│    • Finite-domain falsifier (|U|=4): concrete adversary A* guesses bit    │
+│      with exact advantage 1/4 (0.25) > claimed bound 0.00 (unconditioned   │
+│      event in round-transition hybrid).                                    │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Repair Recipe                                                              │
+│  1. Add `verify ZKP.VerifyExp(g, A_t, pi_t) else abort` before line 82.    │
+│  2. Upgrade assumption `Ψ_L` from `Soundness` → `KnowledgeSoundness`.      │
+│  3. Condition hybrid transition H₁→H₂ on non-collision event `E_fresh`.    │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
+
+### 5.4 `oven bake` — `⚠ BURNT (WEAK)` (Below Bit-Security Threshold / Tightness Collapse)
+
+```text
+╭─ ProofOven Bake ─────────────────────────────────── ⚠ BURNT (WEAK) [6.15s] ╮
+│ Target    ToyMLKEM_FO (n=256, k=2, q=3329, η=2)  Target: 128-bit Quantum   │
+│ Verdict   Lean 4 Proof ✓ Verified, but concrete security is BELOW TARGET   │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Concrete Bit-Security Breakdown (QROM · MAXDEPTH=2^64, q_H=2^64)           │
+│  Component       Direct(C/Q)   Reduction Loss   Provable(C/Q)  Status      │
+│  MLWE(k=2,η=2)   118.2 / 107.4   -0.0 b          118.2 / 107.4  ✗ < 128 b  │
+│  FO-O2H (SC)       —           -21.0 b (√q_H)     97.2 /  86.4  ✗ < 128 b  │
+│  Bottleneck      MLWE Core-SVP (Quantum 2^{0.265β}) + Semi-Classical O2H   │
+│  Tightness Gap   21.0 bits lost at hop H₂ → H₃ (QROM SC-O2H root loss)     │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Recommended Parameter Fix (`oven estimate --synthesize-params`)            │
+│  • Bump module rank `k: 2 → 3` (ML-KEM-768) for 164.1 Q-bits direct        │
+│    (or `k: 4` for ≥ 128 Q-bits *provable* under SC-O2H loss).              │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
+
+---
+
+## 6. Interactive Terminal Workbench (`--tui` Mode)
+
+Passing `--tui` to `oven bake`, `oven trace`, or `oven attack` launches a responsive, keyboard-first **`ratatui`** terminal application (providing visual exploration in Phases 1–3, long before the Tauri 2 desktop GUI ships in Phase 4):
+
+- **Baking TUI (`oven bake --tui`):**
+  - Left pane: Scenario Matrix + navigable Game-Hop DAG (green/amber/crimson nodes).
+  - Top-right pane: Structural side-by-side diff of the selected game hop (`H_i` vs `H_{i+1}`) with rewrite rule, assumption, and Lean certificate line—or highlighted `BURNT` assumption mismatch.
+  - Bottom-right pane: Concrete Bit-Security table, Braille complexity curve, and Repair Recipe.
+- **Time-Travel Trace TUI (`oven trace --tui`):**
+  - Top bar: Timeline scrubber `t = 0 .. T` with round markers and breakpoint indicators.
+  - Left pane: Collapsible hierarchical execution tree (`Round → Party → Subcomponent → S-Box / NTT / Oracle`).
+  - Right panes: Side-by-side live `PartyView` inspectors (`Inputs`, `Coins`, `Nonces`, `Transcript`, `RO Table`, `State Diff`), with `i`/`o`/`u`/`b` keys for `step_into`, `step_over`, `step_out`, `step_back`, and `f` for `fork_from`.
+- **Cryptanalysis TUI (`oven attack --tui`):**
+  - Live solver portfolio progress (MILP/SAT/SMT/flatter/msolve), Unicode 24-bit color-block **Active S-Box Heatmap** (rounds × byte/word lanes), and verified `AttackWitness` inspector.
+
+---
+
+## 7. Rust Crate Design & Dependencies (`crates/proofoven-cli`)
+
+All CLI dependencies strictly satisfy ProofOven's **Green License Tier (`MIT OR Apache-2.0`)** enforced by `cargo deny`:
+
+| Dependency | License | Role in `proofoven-cli` |
+| :--- | :--- | :--- |
+| **`clap` (v4) + `clap_complete`** | MIT OR Apache-2.0 | Declarative subcommands, help formatting, shell completions |
+| **`miette` + `ariadne`** | Apache-2.0 / MIT | Multi-span annotated `.oven` error & Burnt Forensics source rendering |
+| **`ratatui` + `crossterm`** | MIT | Full-screen interactive `--tui` mode (proof DAG, trace debugger, heatmaps, Braille plots) |
+| **`indicatif` + `console`** | MIT | Live multi-stage oven baking spinners, Rayon sweep progress bars, TTY/color detection |
+| **`owo-colors`** | MIT | Zero-allocation TrueColor / ANSI styling with `NO_COLOR` compliance |
+| **`comfy-table`** | MIT | Responsive Unicode box-drawing cards and alignment-safe tables |
+| **`serde_json` / `serde-sarif`** | MIT OR Apache-2.0 | Stable `--format json` and `--format sarif` CI reports |
+
+### Internal Module Layout (`crates/proofoven-cli/src/`)
+```text
+crates/proofoven-cli/src/
+├── main.rs               # Entrypoint, clap dispatch, global format/color/cancellation setup
+├── commands/
+│   ├── init.rs           # oven init
+│   ├── compile.rs        # oven compile, check, fmt, lint
+│   ├── bake.rs           # oven bake (5-stage pipeline orchestrator)
+│   ├── exec.rs           # oven run, sweep, trace
+│   ├── cryptanalysis.rs  # oven attack (burn), estimate
+│   ├── latex.rs          # oven latex
+│   ├── verify.rs         # oven test, mutate, audit-axioms, bench, exotic-scorecard, verify-artifact
+│   └── ops.rs            # oven doctor, workers, studio, completions
+├── verdict.rs            # OvenVerdict enum (Baked/ParBaked/Underbaked/BurntWeak/Burnt/Raw) & exit codes
+├── render/
+│   ├── theme.rs          # TrueColor/256-color/NO_COLOR palettes & terminal capability detection
+│   ├── forensics.rs      # Burnt Forensics renderer (hop chain, assumption autopsy, witness, repair recipe)
+│   ├── tables.rs         # Scenario matrix, PartyView, bit-security & parameter synthesis tables
+│   ├── plots.rs          # Braille bit-security curves, sparklines, color-block active S-box heatmaps
+│   └── sarif.rs          # JSON & SARIF v2.1 serializers
+└── tui/
+    ├── app.rs            # Shared ratatui event loop & CancellationToken bridge
+    ├── bake_view.rs      # Interactive Game-Hop DAG + hop diff + complexity TUI
+    ├── trace_view.rs     # Interactive time-travel subcomponent & PartyView TUI
+    └── attack_view.rs    # Interactive cryptanalysis portfolio & heatmap TUI
+```
+
+---
+
+## 8. Phased CLI Delivery Timeline (Aligned with `ROADMAP.md`)
+
+| Phase | Target Version | CLI & Rich Terminal Deliverables | Go/No-Go Verification Gate |
+| :--- | :--- | :--- | :--- |
+| **Phase 0** *(Months 1–2)* | V0.1 | `oven` binary (`proofoven` alias), `init`, `compile --emit ir`, `check` (`--watch`), `fmt`, `lint`, `doctor`; `miette`/`ariadne` rich diagnostics (`RAW` & initial `UNDERBAKED`); `--format json`. | `oven compile` parses/typechecks `OTP`, `Shamir`, `ElGamal`, `Schnorr`, `I-PSI-CA-E` in `< 50 ms` with rich IR summary cards; snapshot tests pass on TTY & `NO_COLOR`. |
+| **Phase 1** *(Months 3–5)* | V0.5 | `oven run` (rich `PartyView` cards), `oven sweep` (multi-bar Rayon progress + CI stats), `oven trace` (CLI step-through + initial `ratatui` `--tui`), `oven latex` (Overleaf fragments + `--check`), **`oven bake --level L1`** (Adequacy Gate + fast bounded falsifier emitting first **`🔥 BURNT`** forensics reports with re-executed replay / Frozen Heart / `1/4` witnesses). | `oven bake` burns broken `I-PSI-CA` drafts with annotated source spans, re-executed witness replay command, and repair hints; `oven latex --check` green. |
+| **Phase 2** *(Months 6–9)* | **V1.0** | Full **`oven bake`** (L2 `◐ PAR-BAKED`, L3 `✓ BAKED`, `◔ UNDERBAKED`, `⚠ BURNT (WEAK)`, `🔥 BURNT`) with full Game-Hop DAG autopsy, assumption-mismatch diagnostics, repair recipes, and **`oven bake --tui`**; `oven compile --emit lean`; `oven estimate` (Pollard-$\rho$/GNFS); `oven test`, `oven mutate`, `oven audit-axioms`; `--format sarif` & shell completions. | End-to-end `✓ BAKED` Lean 4 certs on `OTP`, `Shamir`, `ElGamal`, `Schnorr`, `I-PSI-CA-E`; 100% of 14 `MUT-*` mutants emit exact expected `BURNT`/`UNDERBAKED` exit codes & diagnostics. |
+| **Phase 3** *(Months 10–14)* | V1.5 | Full **`oven attack` / `oven burn`** (Pillar 1 key/lattice recovery + Pillar 2 MILP/SAT/SMT symmetric trails with terminal color-block active S-box heatmaps & Lean LRAT certs + `--tui`); `oven estimate --synthesize-params --plot` (PQC `lattice-estimator` + Braille bit-security curves); `oven workers` warm-pool management for Tier-2 IPC engines. | `oven bake` flags under-sized MLWE / 3DES / RSA-1024 as `⚠ BURNT (WEAK)` with exact bit-security & parameter fixes; `oven attack` recovers biased ECDSA keys via `flatter` and certifies AES-4r LRAT bounds. |
+| **Phase 4** *(Months 15–19)* | V2.0 | **`oven studio`** launcher (CLI ↔ Tauri 2 Visual Studio handoff); QROM O2H & quantum `MAXDEPTH` curves in `oven bake` / `oven estimate`; **`oven bench`** reproducible Nix/Docker cross-tool benchmark runner. | Seamless CLI → Studio handoff; QROM FO-transform `✓ BAKED` with quantum bit-security curves; published benchmark tables from `oven bench`. |
+| **Phase 5** *(Months 20–30+)* | V3.0+ | **`oven compile --emit rust --verify-aeneas`** (Charon → Aeneas → Lean 4); **`oven exotic-scorecard`** (24-protocol rubric); **`oven verify-artifact`** (Conference Artifact Verification CLI/Badge). | Verified Rust codegen via Aeneas; 24-protocol exotic scorecard green; zero-touch conference artifact verification badge flow. |

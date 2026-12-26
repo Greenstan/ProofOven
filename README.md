@@ -13,7 +13,7 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 | **03. Multi-Party Execution, Simulation & LaTeX** | [`specs/03-execution-simulation-and-latex/plan.md`](specs/03-execution-simulation-and-latex/plan.md) |
 | **04. Security Prover, Proof Graph & Complexity** | [`specs/04-security-prover-and-complexity/plan.md`](specs/04-security-prover-and-complexity/plan.md) |
 | **05. Cryptanalysis & Attack Engine** | [`specs/05-cryptanalysis-engine/plan.md`](specs/05-cryptanalysis-engine/plan.md) |
-| **06. Rust Runtime & External Tooling Report** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
+| **06. Rust Runtime, Rich CLI/TUI & Tooling** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`cli-plan.md`](specs/06-rust-runtime-and-integrations/cli-plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
 | **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |
 | **08. Verification, Benchmarks & Exotic Test Suite** | [`specs/08-verification-and-test-suite/plan.md`](specs/08-verification-and-test-suite/plan.md) · [`benchmark-and-exotic-matrix.md`](specs/08-verification-and-test-suite/benchmark-and-exotic-matrix.md) |
 

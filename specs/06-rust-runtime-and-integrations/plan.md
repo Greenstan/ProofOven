@@ -1,7 +1,9 @@
 # ProofOven Module 6 — Rust Runtime & External Engines Architecture Plan
 
-> **Companion Document:** See [web-tooling-report.md](file:///Users/jaffermahdi/Desktop/Development/ProofOven/specs/06-rust-runtime-and-integrations/web-tooling-report.md) for the full 49+ tool catalog, URLs, licenses, and Reuse/Wrap/Benchmark/Skip verdicts.  
-> **Goal:** Deliver a blazing-fast, incremental, permissively licensed Rust core (`MIT OR Apache-2.0`) that cleanly orchestrates external SMT/SAT/MILP/CAS/lattice solvers and Lean 4 (`VCVio`) proof checking with strong process/licensing isolation.
+> **Companion Documents:**  
+> - [cli-plan.md](cli-plan.md) — Detailed specification of the rich **`oven` (`proofoven`) CLI & `ratatui` TUI workbench**, `oven compile`, `oven bake` (`BAKED` / `PAR-BAKED` / `UNDERBAKED` / `BURNT (WEAK)` / `BURNT` / `RAW`) forensics, complete command taxonomy, exit codes, and phased timeline.  
+> - [web-tooling-report.md](web-tooling-report.md) — Full 49+ tool catalog, URLs, licenses, and Reuse/Wrap/Benchmark/Skip verdicts.  
+> **Goal:** Deliver a blazing-fast, incremental, permissively licensed Rust core (`MIT OR Apache-2.0`) that cleanly orchestrates external SMT/SAT/MILP/CAS/lattice solvers and Lean 4 (`VCVio`) proof checking with strong process/licensing isolation and a rich daily-driver CLI/TUI experience.
 
 ---
 
@@ -22,7 +24,7 @@ flowchart TD
     LEAN["proofoven-lean-bridge<br/>(VCVio codegen, Lean 4 IPC, Aeneas/hax pipeline)"]
     LATEX["proofoven-latex<br/>(Paper-ready LaTeX games, pseudocode, tables, TikZ/plots)"]
     GUICORE["proofoven-gui-core<br/>(Salsa host, LSP/RPC state, streaming trace views, cancellation)"]
-    CLI["proofoven-cli<br/>(Subcommands, CI batch runner, worker supervision)"]
+    CLI["proofoven-cli (`oven`)<br/>(Rich CLI & ratatui TUI: compile, bake, run, trace, attack, latex, CI)"]
 
     IR --> SYN
     EVAL --> IR
@@ -60,7 +62,7 @@ flowchart TD
 | **`proofoven-lean-bridge`** | Emits clean, human-readable **Lean 4** + **`Mathlib4`** + **`VCVio`** proofs (`OracleComp`, `simulateQ`, `evalDist`). Manages persistent Lean 4 worker process (LSP/JSON-RPC), `.olean` incremental caching, proof-check status parsing, and optional **`Aeneas`/`Charon`** (or **`hax`**) Rust-code verification pipeline. | `serde_json`, `tokio`, `blake3` (cache keys), `tempfile` | MIT / Apache-2.0 |
 | **`proofoven-latex`** | Deterministic LaTeX exporter: Cryptocode-style game-hop sequences, reduction pseudocode, security-bound theorem statements, parameter-sweep tables, and PGFPlots/TikZ complexity curves derived directly from verified IR & evaluation artifacts. | `tera` or typed AST printer | MIT / Apache-2.0 |
 | **`proofoven-gui-core`** | Shared stateful orchestration engine powering desktop/Tauri/web/IDE clients: owns the `salsa::Database`, background job scheduler, cancellation tokens, live ring-buffer trace subscription, diffing, provenance manifest, and LSP server adapter. | `salsa`, `crossbeam-channel`, `tower-lsp`, `tokio`, `tracing` | MIT / Apache-2.0 |
-| **`proofoven-cli`** | Headless CLI (`proofoven check`, `eval`, `sweep`, `attack`, `prove`, `lean`, `export-latex`, `workers status/doctor`, `codegen-rust`). CI-friendly JSON/SARIF exit codes and external engine discovery/sandboxing. | `clap`, `indicatif`, `miette`/`ariadne` | MIT / Apache-2.0 |
+| **`proofoven-cli`** | Rich terminal CLI & interactive TUI workbench (`oven` / `proofoven` alias — see [`cli-plan.md`](cli-plan.md)): `compile`, flagship `bake` (`BAKED`/`PAR-BAKED`/`UNDERBAKED`/`BURNT (WEAK)`/`BURNT`/`RAW` with hop autopsy, assumption-mismatch diagnostics & repair recipes), `check`, `fmt`, `lint`, `run`, `sweep`, `trace`, `attack`/`burn`, `estimate`, `latex`, `test`, `mutate`, `audit-axioms`, `bench`, `exotic-scorecard`, `doctor`, `workers`, `studio`. TrueColor cards, Braille plots, `--tui` mode, and CI JSON/SARIF exit codes. | `clap`, `clap_complete`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `console`, `owo-colors`, `comfy-table` | MIT / Apache-2.0 |
 
 ### 1.3 Workspace Manifest Skeleton (`Cargo.toml`)
 
@@ -102,6 +104,18 @@ egg = "0.9"
 egglog = "0.4"
 rustsat = "0.7"
 good_lp = { version = "1.10", default-features = false, features = ["highs"] }
+
+# Rich CLI & interactive TUI (Tier 0 permissive)
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
+ratatui = "0.29"
+crossterm = "0.28"
+miette = { version = "7.4", features = ["fancy"] }
+ariadne = "0.5"
+indicatif = "0.17"
+console = "0.15"
+owo-colors = "4.1"
+comfy-table = "7.1"
 
 # Crypto stdlib (Tier 0 permissive)
 ark-ff = "0.5"
@@ -272,7 +286,7 @@ ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard id
 
 | Tier | Licenses | Allowed Linking / Distribution | Engines in This Tier |
 | :--- | :--- | :--- | :--- |
-| **Green (Permissive Core)** | `MIT`, `Apache-2.0`, `BSD-3-Clause`, `BSD-2-Clause`, `ISC`, `Unicode-3.0`, `Zlib` | Static linking, direct Cargo dependencies, freely redistributed with attribution (`NOTICE` / `LICENSE`). | All 10 ProofOven crates, `Lean 4`, `Mathlib4`, `VCVio`, `Aeneas`/`Charon`, `hax`, `arkworks`, `halo2`, `plonky3`, `curve25519-dalek`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint`, `egg`, `egglog`, `rustsat`, `Z3`, `Bitwuzla`, `cvc5` *(built without GPL optional deps)*, `CaDiCaL`, `Kissat`, `HiGHS`, `good_lp`, `rayon`, `pulp`, `rtrb`, `salsa`, `SCIP` (v8.0.3+), `CryptoVerif` (CeCILL-B — BSD-like; verify notices). |
+| **Green (Permissive Core)** | `MIT`, `Apache-2.0`, `BSD-3-Clause`, `BSD-2-Clause`, `ISC`, `Unicode-3.0`, `Zlib` | Static linking, direct Cargo dependencies, freely redistributed with attribution (`NOTICE` / `LICENSE`). | All 10 ProofOven crates, `clap`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `owo-colors`, `comfy-table`, `Lean 4`, `Mathlib4`, `VCVio`, `Aeneas`/`Charon`, `hax`, `arkworks`, `halo2`, `plonky3`, `curve25519-dalek`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint`, `egg`, `egglog`, `rustsat`, `Z3`, `Bitwuzla`, `cvc5` *(built without GPL optional deps)*, `CaDiCaL`, `Kissat`, `HiGHS`, `good_lp`, `rayon`, `pulp`, `rtrb`, `salsa`, `SCIP` (v8.0.3+), `CryptoVerif` (CeCILL-B — BSD-like; verify notices). |
 | **Yellow (Source-Available / Patent Nuance)** | `BSD-3-Clause-Clear` | **Do not enable in default builds.** Gate behind an explicit non-default Cargo feature (`--features fhe-tfhe`) with clear documentation warning. | `tfhe-rs` (patent license consideration for commercial deployment). |
 | **Orange (Weak Copyleft — LGPL)** | `LGPL-2.1+`, `LGPL-3.0`, `LGPL-3.0-only`, `LGPL-3.0+` | **Never statically link into default core binaries.** Communicate exclusively over **separate executable subprocess / IPC** (JSON-RPC, stdio, temp files). Users install via external package manager or optional clearly separated plugin pack. | `lattice-estimator`, `flatter`, `fplll`, `FLINT`, `CADO-NFS`, `MP-SPDZ`, `rug` (GMP/MPFR/MPC), `malachite` (skipped). |
 | **Red (Strong Copyleft — GPL)** | `GPL-2.0+`, `GPL-3.0`, `GPL-3.0+` | **Strict process & distribution separation.** ProofOven core NEVER links, vendors, or imports GPL source. Invoked strictly as an **externally installed user binary** over IPC/CLI (like an editor invoking `gcc` or `git`). | `CLAASP`, `msolve`, `SageMath`, `ProVerif`, `Tamarin`, `Verifpal` (skipped). |
@@ -308,10 +322,10 @@ private = { ignore = true }
 
 | Phase | Scope | Key Deliverables & Exit Criteria |
 | :--- | :--- | :--- |
-| **Phase 1 — Core Spine** | `syntax`, `ir`, `eval`, `cli` | Salsa DB active; AST → typed IR; Rayon + `pulp` sweep benchmarked; `rtrb` trace ring buffer working; `arkworks`/`curve25519-dalek`/`ml-kem` stdlib eval green; `cargo deny check` passing. |
-| **Phase 2 — Rewriting & Solver Portfolio** | `rewrite`, `cryptanalysis` (Tier 1) | `egg`/`egglog` canonicalization passes; `rustsat`+`CaDiCaL`, `good_lp`+`HiGHS`, `Bitwuzla` & `Z3` supervised workers with L2 BLAKE3 disk cache; reproduce published differential/linear trails matching `CryptoSMT`/`CASCADA` benchmarks. |
-| **Phase 3 — Proofs & Lean 4 Bridge** | `prover`, `lean-bridge`, `latex` | Interactive game-hop planner; persistent Lean 4 LSP worker; end-to-end emitted `VCVio` proof checks clean in Lean 4 + Mathlib4; LaTeX game-hop/table export from verified IR. |
-| **Phase 4 — External IPC Packs & Verification Bridge** | `cryptanalysis` (Tier 2), `Aeneas`, `gui-core` | Warm Python/Sage IPC worker for `lattice-estimator`; `flatter`/`fplll`/`msolve`/`CLAASP` optional plugin adapters with full provenance; Charon + `Aeneas` demo verifying a ProofOven-generated pure-Rust cipher core in Lean 4; `proofoven-gui-core` streaming traces & LSP diagnostics. |
+| **Phase 1 — Core Spine & Rich CLI Foundation** | `syntax`, `ir`, `eval`, `cli` | Salsa DB active; AST → typed IR; `oven init`/`compile`/`check`/`run`/`sweep`/`trace` with rich `miette`/`comfy-table`/`indicatif` output & initial `ratatui` trace TUI; Rayon + `pulp` sweep benchmarked; `rtrb` trace ring buffer working; `arkworks`/`curve25519-dalek`/`ml-kem` stdlib eval green; `cargo deny check` passing. |
+| **Phase 2 — Rewriting, Solver Portfolio & `oven bake` / `attack`** | `rewrite`, `cryptanalysis` (Tier 1), `cli` | `egg`/`egglog` canonicalization passes; `rustsat`+`CaDiCaL`, `good_lp`+`HiGHS`, `Bitwuzla` & `Z3` supervised workers with L2 BLAKE3 disk cache; `oven bake` L1–L2 falsification & `🔥 BURNT` forensics reports (hop autopsy, witness replay, repair recipe) + `oven attack`/`burn` trails matching `CryptoSMT`/`CASCADA` benchmarks. |
+| **Phase 3 — Proofs, Lean 4 Bridge & Full `oven bake` Verdicts** | `prover`, `lean-bridge`, `latex`, `cli` | Full `oven bake` L3 (`✓ BAKED` / `◐ PAR-BAKED` / `◔ UNDERBAKED` / `⚠ BURNT (WEAK)` / `🔥 BURNT`) + `oven bake --tui` interactive Game-Hop DAG & hop diff viewer; persistent Lean 4 LSP worker; end-to-end emitted `VCVio`/reactive proof checks clean in Lean 4 + Mathlib4; `oven latex --check` zero-drift export; JSON/SARIF CI outputs. |
+| **Phase 4 — External IPC Packs, Verification Bridge & Studio Handoff** | `cryptanalysis` (Tier 2), `Aeneas`, `gui-core`, `cli` | Warm Python/Sage IPC worker for `lattice-estimator` (`oven estimate --synthesize-params --plot` Braille bit-security curves); `flatter`/`fplll`/`msolve`/`CLAASP` optional plugin adapters with full provenance (`oven workers`); `oven compile --emit rust --verify-aeneas` Charon + `Aeneas` demo; `proofoven-gui-core` streaming traces & LSP diagnostics + `oven studio` handoff. |
 
 ### Target Performance & Reliability Benchmarks
 - **Incremental edit → diagnostic latency:** < 50 ms (p95) via Salsa early cutoff.

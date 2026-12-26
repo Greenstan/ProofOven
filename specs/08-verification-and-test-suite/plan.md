@@ -334,14 +334,23 @@ ProofOven/
     └── suite/                       # Pillar 3: Nix flake, Dockerfiles, 18 workloads, Rust runner, baselines
 ```
 
-### 5.2 Harness CLI Integration (`proofoven-cli`)
+### 5.2 Harness CLI Integration (`proofoven-cli` / `oven`)
 
-All verification suites run through unified, CI-friendly subcommands emitting JUnit XML, SARIF, and JSON summary reports:
-- `proofoven test --tier pr|nightly|weekly [--filter <glob>] [--json-out report.json]`
-- `proofoven mutate --suite soundness --require-kill-rate 100`
-- `proofoven audit-axioms --lean-root lean/ --strict`
-- `proofoven bench --workloads all --compare easycrypt,ssprove,cryptol,claasp --out bench.json`
-- `proofoven exotic-scorecard --min-avg 16.5 --out scorecard.md`
+All verification suites run through unified, rich, CI-friendly `oven` subcommands (alias `proofoven`; see [`../06-rust-runtime-and-integrations/cli-plan.md`](../06-rust-runtime-and-integrations/cli-plan.md)) emitting rich terminal reports on TTY and JUnit XML, SARIF, or JSON summaries in CI:
+- `oven bake <file.oven> [--level L1|L2|L3] [--target-bits 128] [--format rich|json|sarif]` — End-to-end baking verdicts mapped 1-to-1 to the Tri-Spectrum & Mutation suites:
+  - Tier 3 Strong (`StrongCertified`) → **`✓ BAKED`** (exit `0`)
+  - L2 Outline → **`◐ PAR-BAKED`** (exit `0`, or `2` under `--strict`)
+  - Adequacy Gate Rejection → **`◔ UNDERBAKED`** (exit `3`)
+  - Tier 2 Weak/Marginal (`WeakQuantified`) → **`⚠ BURNT (WEAK)`** (exit `4`)
+  - Tier 1 Broken (`BrokenVerified`) / Broken Reduction → **`🔥 BURNT`** (exit `5`)
+  - Compile / Type / Linear-Quantum Failure → **`✗ RAW`** (exit `1`)
+- `oven test --tier pr|nightly|weekly [--filter <glob>] [--format json]`
+- `oven mutate --suite soundness --require-kill-rate 100`
+- `oven audit-axioms --lean-root lean/ --strict`
+- `oven bench --workloads all --compare easycrypt,ssprove,cryptol,claasp --out bench.json`
+- `oven exotic-scorecard --min-avg 16.5 --out scorecard.md`
+
+**CLI Snapshot & Exit-Code Regression Gate (Tier 1 PR CI):** Verifies `oven compile` and `oven bake` exit codes, `--format json`/`sarif` schema stability, and golden `insta` visual snapshots across both TrueColor TTY and `NO_COLOR=1` modes (ensuring Burnt Forensics reports always display the failing hop, mismatched assumption, witness replay command, and repair recipe cleanly).
 
 ### 5.3 Three-Tier CI Pipeline
 
