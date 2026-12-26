@@ -7,10 +7,10 @@ Module 5 is ProofOven’s **falsification, concrete cryptanalysis, and certified
 Module 5 is orchestrated in **Rust** (`proofoven-cryptanalysis`) and unifies three pillars under a single portfolio scheduler, common IR interfaces, and strict **witness-verification discipline**:
 
 1. **Pillar 1 — Number-Theoretic, Algebraic & Key/Value Cryptanalysis (`po-nt-algebra`):** Concrete key, plaintext, and secret recovery against weak asymmetric/algebraic parameter sets (RSA, DL/EC, ECDSA/DSA, LWE/NTRU, Knapsack, Arithmetization-Oriented hashes) backed by `flatter`, `fplll`, and `msolve`.
-2. **Pillar 2 — Automated Symmetric Cryptanalysis (`po-sym-search`):** Automatic compilation of ProofOven’s Bit/Word IR into MILP (`HiGHS`/`Gurobi`), SAT (`CaDiCaL`/`Kissat`), SMT (`Bitwuzla`/`Z3`), and CP models (inspired by `CLAASP`, `CASCADA`, `CryptoSMT`, and `YAARX`), paired with NIST SP 800-22 statistical testing and **Lean 4 LRAT/Farkas certified active S-box lower bounds**.
+2. **Pillar 2 — Automated Symmetric Cryptanalysis (`po-sym-search`):** Automatic compilation of ProofOven’s Bit/Word IR into MILP (`HiGHS`/`Gurobi`), SAT (`CaDiCaL`/`Kissat`), SMT (`Bitwuzla`/`Z3`), and CP models (inspired by `CLAASP`, `CASCADA`, `CryptoSMT`, and `YAARX`), paired with NIST SP 800-22 statistical testing and **Lean 4 LRAT-certified `MinTrailActiveSBoxes` / `MaxMarkovTrailWeight` lower bounds**.
 3. **Pillar 3 — Protocol-Level Falsification & Attack Synthesis (`po-proto-falsify`):** Bounded Model Checking + SMT (`Z3`/`cvc5`) and unbounded symbolic trace search (Horn clauses / Multiset Rewriting inspired by ProVerif and Tamarin) with dedicated detectors for replay, reflection, Frozen Heart (weak Fiat–Shamir), malleability, nonce reuse, missing `zkpVfy`, and broken reduction lemmas (e.g., I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug).
 
-> **Zero False-Positive Contract:** Every synthesized attack (`AttackWitness`, `DifferentialTrail`, `CounterexampleTrace`) is independently re-executed by a minimal Rust verifier against the target primitive or protocol semantics before being reported. Conversely, every negative claim ("no trail of weight $< W$") is backed by a machine-checkable proof artifact (LRAT / Farkas dual) verified in Lean 4.
+> **Zero False-Positive Contract:** Every synthesized attack (`AttackWitness`, `DifferentialTrail`, `CounterexampleTrace`) is independently re-executed by a minimal Rust verifier against the target primitive or protocol semantics before being reported. Conversely, every negative claim ("no single-characteristic trail of weight $< W$") is backed by a machine-checkable integer **LRAT** proof verified in Lean 4 (`Std.Tactic.BVDecide.LRAT`), with Markov / independent-round assumptions explicitly tagged in the theorem statement.
 
 ---
 
@@ -71,7 +71,7 @@ To keep the workspace strictly **MIT/Apache-2.0** (Module 06 Green License Tier,
 | `po-nt-algebra` | `proofoven-cryptanalysis::nt_algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | `crypto-bigint`, `num-bigint`, `ark-ff`, `ark-poly`; **IPC workers:** `flatter`, `fplll`, `msolve`, `FLINT` |
 | `po-sym-search` | `proofoven-cryptanalysis::sym_search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | `highs`, `good_lp`, `rustsat-cadical`, `rustsat-kissat`; **IPC workers:** `Bitwuzla`, `Z3` *(opt. BYOL Gurobi `.mps`)* |
 | `po-proto-falsify` | `proofoven-cryptanalysis::proto_falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), Horn-clause & MSR symbolic engine, vulnerability detectors, reduction counterexample finder. | **IPC workers:** `Z3`, `cvc5` (SMT-LIB2), native Rust Horn/MSR engine |
-| `po-lean-cert` | `proofoven-lean-bridge::lrat_cert` | Generates Lean 4 proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verifier. | Lean 4 toolchain (`lake`, `lean`) via persistent LSP worker |
+| `po-lean-cert` | `proofoven-lean-bridge::lrat_cert` | Generates Lean 4 `MinTrailActiveSBoxes` proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`). | Lean 4 toolchain (`lake`, `lean`) via persistent LSP worker |
 
 ---
 
@@ -187,7 +187,7 @@ flowchart LR
 ```
 
 - **SAT-to-LRAT Pipeline:** To certify "every non-zero $R$-round differential trail has $\ge B$ active S-boxes" (or weight $\ge W$), `po-sym-search` emits a DIMACS CNF instance together with a Lean 4 specification proving that any valid Bit/Word IR trail with $< B$ active S-boxes satisfies the CNF. **CaDiCaL** solves the CNF with native **LRAT** proof logging enabled. On `UNSAT`, `po-lean-cert` invokes Lean 4’s kernel-verified LRAT checker (`Std.Tactic.BVDecide.LRAT` / `bv_decide` reflection) to discharge the theorem with zero trusted solver TCB.
-- **MILP Dual Certification (Secondary Path):** For word-level MILP models (e.g., AES 4-round $\ge 25$ active S-boxes), `po-lean-cert` extracts exact rational Farkas / LP-relaxation dual multipliers from `HiGHS` and checks the linear inequality combination inside Lean 4 (`linarith` / rational arithmetic reflection) when the LP relaxation itself is tight.
+- **MILP Search → SAT-LRAT Certification Pipeline:** Because `HiGHS` uses floating-point (`f64`) simplex and branch-and-bound trees do not reduce to single exact rational Farkas duals without fragile rationalization, ProofOven uses a clean two-step architecture: **`HiGHS` MILP** rapidly discovers the tight minimum active S-box count $B$ (and upper-bound trail witness), and **`CaDiCaL` SAT (`--lrat`)** certifies `UNSAT` for weight $< B$, checked directly in Lean 4 via `Std.Tactic.BVDecide.LRAT` (`theorem MinTrailActiveSBoxes ≥ B`). This keeps floating-point tolerances completely out of the TCB while clearly labeling the theorem as a single-characteristic / Markov trail bound.
 
 ---
 
@@ -246,7 +246,7 @@ Every run emits a deterministic JSON/SARIF report containing:
 - Build Bit/Word IR $\to$ MILP (`highs`/`good_lp`), SAT (`rustsat-cadical`/`rustsat-kissat`), and SMT (`bitwuzla-sys`) compilers.
 - Implement DDT/LAT convex-hull & prime-implicant generators, Lipmaa–Moriai `xdp+`, RX `rx_dp+`, BCT sandwich models, and division-property MILP models.
 - Implement NIST SP 800-22 + SAC/BIC statistical suite.
-- Build `po-lean-cert` exporting CaDiCaL LRAT proofs to Lean 4 (`Std.Tactic.BVDecide.LRAT`) and Farkas duals for MILP bounds.
+- Build `po-lean-cert` exporting `CaDiCaL` LRAT proofs (from `HiGHS`-discovered bounds) to Lean 4 (`Std.Tactic.BVDecide.LRAT`).
 
 ### Phase 3: Pillar 3 (`po-proto-falsify`)
 - Implement Protocol/Game IR $\to$ BMC+SMT (`Z3`/`cvc5`) unroller and Horn-clause / MSR symbolic engines.

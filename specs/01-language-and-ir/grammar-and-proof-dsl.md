@@ -533,7 +533,7 @@ pub struct DiagnosticEnvelope {
 | **`E_LEAN_UNKNOWN_ASSUMP`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Emitted Lean certificate references an undeclared hypothesis (**`MUT-ASSUMP-DROP`**) |
 | **`E_LEAN_BOUND_MISMATCH`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Lean kernel rejects claimed concrete bound algebra / dropped term (**`MUT-IPSICA-QUARTER`**) |
 | **`E_LEAN_COST_MISMATCH`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Exported `ResourceGrade` undercounts `tick`s or oracle queries (**`MUT-COST-UNDERCOUNT`**) |
-| **`E_LEAN_LRAT_INVALID`** | Lean 4 LRAT | `🔥 BURNT` (`5`) | Corrupt LRAT proof or Farkas dual rejected by Lean kernel (**`MUT-LRAT-CORRUPT`**) |
+| **`E_LEAN_LRAT_INVALID`** | Lean 4 LRAT | `🔥 BURNT` (`5`) | Corrupt SAT LRAT proof rejected by Lean kernel (`Std.Tactic.BVDecide.LRAT`) (**`MUT-LRAT-CORRUPT`**) |
 | **`E_LEAN_AXIOM_AUDIT_FAIL`** | `AxiomAudit` | `🔥 BURNT` (`5`) | Forbidden `sorryAx` or unwhitelisted axiom found by `#print axioms` |
 | **`E_L3_ADMIT_FORBIDDEN`** | Rigor Gate | `◔ UNDERBAKED` (`3`) | `admit_hop` or `sketch_op` encountered under `--level L3` / `--strict` |
 | **`W_DRAFT_SKETCH`** | Rigor Gate | *(Warning)* | L0 `sketch_op` present; LaTeX output tagged `\PODraft` |

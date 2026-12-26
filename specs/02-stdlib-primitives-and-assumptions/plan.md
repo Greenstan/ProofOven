@@ -134,7 +134,7 @@ Every built-in stdlib primitive (and any third-party package claiming `VerifiedS
 pub struct PrimitiveBundle {
     pub id: ComponentId,                // e.g. "sym.cipher.aes"
     pub version: SecSemVer,             // e.g. 1.2.0
-    pub spec_digest: [u8; 32],          // SHA-256 of canonical ComponentIR
+    pub spec_digest: [u8; 32],          // BLAKE3 of canonical TypedIR
     pub maturity: MaturityTier,         // Experimental | VerifiedSpec | Audited | Certified
     pub interface: InterfaceDecl,       // Typed ports, traits, params, assumptions
 
@@ -388,7 +388,7 @@ This guarantees **soundness by construction**: inspecting the Lean proof's `#pri
 
 To grow into a living ecosystem where cryptographers publish new ciphers, PQ schemes, ZKP gadgets, FHE layers, and assumption reductions, ProofOven adopts a Cargo/Mathlib-hybrid package architecture.
 
-### 5.1 Package Structure & Manifest (`proofoven.toml`)
+### 5.1 Package Structure & Manifest (`ProofOven.toml`)
 
 ```toml
 [package]
@@ -479,4 +479,4 @@ Aligned with the master execution timeline in [`../ROADMAP.md`](../ROADMAP.md) (
 2. **Aeneas Extraction Coverage:** Which L0/L2 primitives (e.g., `AES`, `ChaCha20`, `Poly1305`, `Poseidon`, `ML-KEM` NTT) should target mandatory Aeneas Rust→Lean functional equivalence in Phase 5 vs. earlier?
 3. **Concrete Estimator Source of Truth:** Resolved in Module 04/06 — pinned versioned estimator profiles plus warm supervised IPC workers for `lattice-estimator` and `CryptographicEstimators`.
 4. **Visual Circuit Builder Format:** Resolved in Module 07 — layout coordinates live in a sidecar `.oven.layout.json` file so textual diffs of `.oven` specs remain clean for Git/paper-audit workflows.
-5. **Solver Certificate Verification:** Resolved in Modules 05 & 08 — UNSAT active S-box bounds are certified via CaDiCaL LRAT proofs checked in Lean 4 (`Std.Tactic.BVDecide.LRAT`) and Farkas dual verification for tight MILP relaxations.
+5. **Solver Certificate Verification:** Resolved in Modules 05 & 08 — `HiGHS` MILP discovers the tight active S-box bound $B$, and `CaDiCaL` SAT certifies `< B` UNSAT via an integer LRAT proof checked in Lean 4 (`Std.Tactic.BVDecide.LRAT`, theorem `MinTrailActiveSBoxes ≥ B`).

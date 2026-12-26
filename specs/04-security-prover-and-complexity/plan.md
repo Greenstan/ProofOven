@@ -188,9 +188,12 @@ Every rewrite rule in `egg` has a unique `RuleId` pointing to a pre-proved Lean 
 | **Group / Field / Pairing Algebra** | `(g^a)^b ↔ g^(a*b)`, `g^a * g^b ↔ g^(a+b)`, `e(g^a, h^b) ↔ e(g, h)^(a*b)`, `(x + y) - y ↔ x` | Typed algebraic structure (`CyclicGroup`, `Field`, `BilinearGroup`, `ModuleRing`) | `Algebra.group_simp` |
 | **Lazy / Eager RO** | Eager table pre-sampling $\leftrightarrow$ Lazy on-demand RO table `if x ∈ T then T[x] else (y ← $Y; T[x]:=y; y)` | Domain finite; adversary sees only RO interface | `RO.lazy_eager_equiv` |
 | **Package Algebra (SSP)** | `(P ∘ Q) ∘ R ↔ P ∘ (Q ∘ R)`, `(P₁ ∥ P₂) ∘ (Q₁ ∥ Q₂) ↔ (P₁ ∘ Q₁) ∥ (P₂ ∘ Q₂)`, dead-state pruning | Disjoint state footprints for `∥` | `SSP.comp_assoc`, `SSP.par_interchange` |
-| **Identical-Until-Bad** | `G_0 ≈ G_1` up to `Pr[bad]` (adds weighted edge `Δ = Pr[bad]` instead of zero-cost equivalence) | Syntactic AST identity outside `if bad then ...` branches | `GameHop.fundamental_lemma` |
+| **Identical-Until-Bad** *(Outer DAG Edge — NOT E-Class Merge)* | `G_0 ≈ G_1` up to `Pr[bad]` (strictly an outer weighted edge `Δ = Pr[bad]` in the Game-Hop DAG; never merged into an `egg` e-class!) | Syntactic AST identity outside `if bad then ...` branches | `GameHop.fundamental_lemma` |
 
-**Saturation Resource Caps:** To guarantee predictable latency and avoid e-graph blowup, saturation runs with strict deterministic budgets (`node_limit`, `iter_limit`, `time_limit`, and prioritized rule stratification: algebraic/framing rules first, blinding/RO-programming second, assumption-boundary factoring third).
+**E-Graph Soundness Invariants (Binder Safety & Zero-Loss Separation):**
+1. **Capture-Avoiding Binders:** `bind` and loop binders in `CryptoLang` use **De Bruijn indices** (or `egglog` scoped freshness relations) rather than raw capture-prone named symbols, preventing binder-capture mismatches during saturation.
+2. **Strictly Zero-Loss E-Classes:** `egg` merges **only $\varepsilon = 0$ equivalences** (algebraic + `PerfectIT` + SSP framing). Every lossy transition ($\Delta > 0$: `BadEvent`, `Statistical`, `AssumptionReduction`, `HybridLift`, `QromO2h`) is strictly a directed weighted edge in the outer Game-Hop DAG—never merged into an e-class.
+3. **Saturation Resource Caps:** To guarantee predictable latency and avoid e-graph blowup, saturation runs with strict deterministic budgets (`node_limit`, `iter_limit`, `time_limit`, and 4-stratum rule stratification — see [`lean-kernel-plan.md`](lean-kernel-plan.md)).
 
 ### 2.2 Pattern-Directed Assumption Matching (CryptoVerif-Style) & $\delta$-Round Hybrid Lifting
 
@@ -367,22 +370,17 @@ where:
 - $\alpha_k \in (0, 1]$ is the **root exponent loss** (e.g., $\alpha = 1$ for standard/hybrid reductions, $\alpha = 1/2$ for Forking Lemma or QROM O2H / Semi-Classical O2H).
 - $\varepsilon_{\text{stat}}$ collects all **additive statistical / bad-event terms** (e.g., collision bounds $q_H^2 / 2^{\ell+1}$, abort probabilities, Rényi-to-TVD terms).
 
-#### Unified Bit-Security Definition (Micciancio–Walter, EUROCRYPT 2018 + Tightness Accounting)
-Rather than conflating search and decision advantages, ProofOven distinguishes assumption game types per **Micciancio & Walter (2018)**:
-- **Search Games** (e.g., CDH, DL, Factoring, SIS, EUF-CMA, Key Recovery): bit-security $\lambda$ means every adversary $\mathcal{A}$ with runtime $T$ and success probability $\varepsilon$ satisfies $T / \varepsilon \ge 2^\lambda$, i.e., $\lambda = \min_{\mathcal{A}} \log_2(T / \varepsilon)$.
-- **Decision Games** (e.g., DDH, LWE/MLWE, IND-CPA, IND-CCA, PRF): bit-security $\lambda$ uses the quadratic advantage-to-time work factor $T / \varepsilon^2 \ge 2^\lambda$, i.e., $\lambda = \min_{\mathcal{A}} \log_2(T / \varepsilon^2)$ (eliminating trivial-distinguisher paradoxes and matching statistical Hellinger/TVD scaling).
+#### Dual Bit-Security Conventions (Bellare–Rogaway Fixed-Budget vs. Micciancio–Walter 2018)
+Because cryptography literature uses two distinct conventions that differ by a factor of 2 on decision-game hybrid losses, ProofOven explicitly parameterizes `--metric br-fixed | mw-workfactor` and computes $\lambda_{\text{prov}}$ by **numerically inverting the exact Lean-certified `BoundAST`** rather than approximate rules of thumb:
+- **`br-fixed` (Bellare–Rogaway Fixed-Budget Envelope, default for concrete protocol sizing):** Given deployment limits $(t_{\max}, \vec{q}_{\max}, \delta_{\max})$, requires $\text{Adv}^{\text{goal}}(t_{\max}, \vec{q}_{\max}) \le 2^{-\lambda_{\text{target}}}$ (a multiplicative hybrid factor $\delta$ costs $1 \log_2 \delta$ bits).
+- **`mw-workfactor` (Micciancio–Walter, EUROCRYPT 2018):**
+  - *Search Games* (CDH, DL, Factoring, SIS, EUF-CMA, Key Recovery): $T / \varepsilon \ge 2^\lambda \implies \lambda = \min_{\mathcal{A}} \log_2(T / \varepsilon)$.
+  - *Decision Games* (DDH, LWE/MLWE, IND-CPA, IND-CCA, PRF): quadratic work factor $T / \varepsilon^2 \ge 2^\lambda \implies \lambda = \min_{\mathcal{A}} \log_2(T / \varepsilon^2)$ (note: under `mw-workfactor`, a multiplicative hybrid factor $\delta$ in a decision game costs **$2 \log_2 \delta$ bits** because $\varepsilon$ is squared!).
 
-For every leaf assumption $A_k$ with cryptanalytic bit-security $\lambda_{A_k}(\vec{p})$ at parameter vector $\vec{p}$, the **Reduction-Certified Effective Bit-Security** contributed by term $k$ is computed directly by inverting the concrete inequality at the deployment profile $(q_{\max}, \delta_{\max}, U_{\max})$:
-- For a search goal with linear reduction ($\alpha_k = 1$, loss $L_k$, overhead $\Delta t_k$):
-  $$\lambda_{\text{prov}, k} \approx \lambda_{A_k}(\vec{p}) - \log_2 L_k - \log_2\!\left(1 + \frac{\Delta t_k}{t_{\text{crit}}}\right)$$
-- For a root-loss reduction ($\alpha_k = 1/2$, e.g., O2H or Forking Lemma):
-  $$\lambda_{\text{prov}, k} \approx \alpha_k \cdot \lambda_{A_k}(\vec{p}) - \log_2 L_k - \text{overhead\_penalty}$$
-- **Overall Protocol Provable Bit-Security:**
-  $$\lambda_{\text{prov}}(\vec{p}) = \min\!\left(\lambda_{\text{stat}}(\vec{p}),\; \min_{k=1\dots m} \lambda_{\text{prov}, k}(\vec{p})\right) - \log_2(m + 1)$$
-- **Dual Reporting (Chatterjee–Menezes–Sarkar Transparency):** ProofOven *always* reports **both**:
-  1. **Provable (Reduction-Tight) Bit-Security** $\lambda_{\text{prov}}$ (honoring every tightness loss $L_k, \alpha_k$ and reduction runtime overhead $\Delta t_k$), and
-  2. **Best-Known Direct Cryptanalytic Bit-Security** $\lambda_{\text{direct}} = \min_k \lambda_{A_k}(\vec{p})$ (ignoring proof looseness),
-  explicitly surfacing the **Tightness Gap** $\Delta_{\text{tight}} = \lambda_{\text{direct}} - \lambda_{\text{prov}}$ and attributing lost bits to specific edges of the Game-Hop DAG.
+For every leaf assumption $A_k$ with cryptanalytic bit-security $\lambda_{A_k}(\vec{p})$ at parameter vector $\vec{p}$, ProofOven inverts the exact inequality under the chosen metric to report:
+1. **Provable (Reduction-Tight) Bit-Security** $\lambda_{\text{prov}}$ (honoring every tightness loss $L_k, \alpha_k$, reduction runtime overhead $\Delta t_k$, and additive $\varepsilon_{\text{stat}}$), and
+2. **Best-Known Direct Cryptanalytic Bit-Security** $\lambda_{\text{direct}} = \min_k \lambda_{A_k}(\vec{p})$ (ignoring proof looseness),
+explicitly surfacing the **Tightness Gap** $\Delta_{\text{tight}} = \lambda_{\text{direct}} - \lambda_{\text{prov}}$, the active metric (`br-fixed` or `mw-workfactor`), and exact bits lost per edge of the Game-Hop DAG.
 
 ### 4.2 Cryptanalytic Cost Estimator Backends
 

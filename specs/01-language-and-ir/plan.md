@@ -745,7 +745,7 @@ module AES128 {
     @constant_time
     table AesSBox : SBox<8, 8> = synthesize(x: Byte) {
         let inv: Byte = if x == 0x00 { 0x00 } else { gf_cast(F256::inv(gf_cast(x))) };
-        inv ^ (inv <<< 1) ^ (inv <<< 2) ^ (inv <<< 3) ^ (inv <<< 4) ^ 0x63
+        inv ⊕ (inv <<< 1) ⊕ (inv <<< 2) ⊕ (inv <<< 3) ⊕ (inv <<< 4) ⊕ 0x63
     };
 
     fn sub_bytes(s: secret<State>) -> secret<State> ! Pure {
@@ -784,7 +784,7 @@ module AES128 {
     }
 
     fn add_round_key(s: secret<State>, rk: secret<State>) -> secret<State> ! Pure {
-        zip_with_2d(s, rk, |a, b| a ^ b)
+        zip_with_2d(s, rk, |a, b| a ⊕ b)
     }
 
     // Nested round component reusable in reduced-round cryptanalysis (e.g., 4-round Boomerang)
@@ -947,7 +947,7 @@ module PQC_And_ZKP {
     // ------------------------------------------------------------------
     // Part 1: ML-KEM-768 (Kyber) IND-CPA PKE Core over R_q = Z_3329[X]/(X^256+1)
     // ------------------------------------------------------------------
-    algebra Rq = PolyRing<Zq<3329>, X^256 + 1>;
+    algebra Rq = PolyRing<Zq<3329>, poly(X^256 + 1)>;
 
     const K: Nat = 3;
     const ETA1: Nat = 2;

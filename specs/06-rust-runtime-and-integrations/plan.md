@@ -59,7 +59,7 @@ flowchart TD
 | **`proofoven-rewrite`** | Equality saturation & algebraic/game-hop simplification using **`egg`** (classic fast rewrites) and **`egglog`** (multi-sorted/Datalog relational rules). Extracts minimal-cost forms and emits rewrite justification traces for Lean 4. | `egg`, `egglog`, `smallvec` | MIT |
 | **`proofoven-prover`** | Interactive & automated game-hopping engine: state-separating package composition, syntactic equivalence checks, hybrid arguments, lazy-sampling/ROM rewrites, concrete advantage accounting, proof-obligation generation. | `proofoven-ir`, `proofoven-rewrite`, `rustsat` *(optional solver dispatch trait)* | MIT / Apache-2.0 |
 | **`proofoven-cryptanalysis`** | Automated attack & complexity search: ARX/S-box differential/linear trails, active S-box MILP (**`good_lp` + `HiGHS`**), CNF/cardinality encodings (**`rustsat` + `CaDiCaL`/`Kissat`**), BV-SMT trail search (**`Bitwuzla`**, **`Z3`**, **`cvc5`**), IPC adapters for **`lattice-estimator`**, **`flatter`**, **`fplll`**, **`msolve`**, **`CLAASP`**, **`FLINT`**, **`CADO-NFS`**. | `rustsat`, `good_lp`, `highs`, `tokio` (IPC), `serde_json` *(isolated optional FFI/IPC backends)* | MIT / Apache-2.0 *(external LGPL/GPL strictly IPC)* |
-| **`proofoven-lean-bridge`** | Emits clean, human-readable **Lean 4** + **`Mathlib4`** + **`VCVio`** proofs (`OracleComp`, `simulateQ`, `evalDist`). Manages persistent Lean 4 worker process (LSP/JSON-RPC), `.olean` incremental caching, proof-check status parsing, and optional **`Aeneas`/`Charon`** (or **`hax`**) Rust-code verification pipeline. | `serde_json`, `tokio`, `blake3` (cache keys), `tempfile` | MIT / Apache-2.0 |
+| **`proofoven-lean-bridge`** | Emits clean, human-readable **Lean 4** + sliced **`Mathlib4`** proof certificates targeting **`ProofOven.Kernel`** (`StatePkg` / `GradedComp`, primary) with optional **`VCVio`** bidirectional interop (`OracleComp`, `simulateQ`, `evalDist`). Manages persistent Lean 4 worker process (LSP/JSON-RPC), precompiled `.olean` incremental caching, proof-check status parsing, and optional **`Aeneas`/`Charon`** (or **`hax`**) Rust-code verification pipeline. | `serde_json`, `tokio`, `blake3` (cache keys), `tempfile` | MIT / Apache-2.0 |
 | **`proofoven-latex`** | Deterministic LaTeX exporter: Cryptocode-style game-hop sequences, reduction pseudocode, security-bound theorem statements, parameter-sweep tables, and PGFPlots/TikZ complexity curves derived directly from verified IR & evaluation artifacts. | `tera` or typed AST printer | MIT / Apache-2.0 |
 | **`proofoven-gui-core`** | Shared stateful orchestration engine powering desktop/Tauri/web/IDE clients: owns the `salsa::Database`, background job scheduler, cancellation tokens, live ring-buffer trace subscription, diffing, provenance manifest, and LSP server adapter. | `salsa`, `crossbeam-channel`, `tower-lsp`, `tokio`, `tracing` | MIT / Apache-2.0 |
 | **`proofoven-cli`** | Rich terminal CLI & interactive TUI workbench (`oven` / `proofoven` alias — see [`cli-plan.md`](cli-plan.md)): `compile`, flagship `bake` (`BAKED`/`PAR-BAKED`/`UNDERBAKED`/`BURNT (WEAK)`/`BURNT`/`RAW` with hop autopsy, assumption-mismatch diagnostics & repair recipes), `check`, `fmt`, `lint`, `run`, `sweep`, `trace`, `attack`/`burn`, `estimate`, `latex`, `test`, `mutate`, `audit-axioms`, `bench`, `exotic-scorecard`, `doctor`, `workers`, `studio`. TrueColor cards, Braille plots, `--tui` mode, and CI JSON/SARIF exit codes. | `clap`, `clap_complete`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `console`, `owo-colors`, `comfy-table` | MIT / Apache-2.0 |
@@ -152,7 +152,7 @@ Interactive debugging, attack-trail streaming, and game-execution visualization 
 
 - **Single-Producer Single-Consumer (SPSC) lock-free ring (`rtrb`):**
   - Each worker thread writes fixed-size, cache-aligned `TraceEvent` POD structs (e.g., 64 bytes: `timestamp_ns`, `worker_id`, `event_kind`, `node_id: InternedId`, `payload: [u8; 40]` inline or offset into an append-only payload arena) directly into a pre-allocated ring buffer using `write_chunk_uninit` — **zero allocations, zero locks, zero copying**.
-  - A single aggregator thread drains all worker rings into either (a) a bounded rolling UI snapshot buffer (dropping or downsampling telemetry with explicit drop counters under backpressure — *never* blocking the hot solver/eval loop), or (b) an optional memory-mapped (`.potrace`) binary log for post-hoc replay.
+  - A single aggregator thread drains all worker rings into either (a) a bounded rolling UI snapshot buffer (dropping or downsampling telemetry with explicit drop counters under backpressure — *never* blocking the hot solver/eval loop), or (b) an optional memory-mapped (`.oventrace.arrow` / `.oventrace.jsonl`) binary log for post-hoc replay.
 - **Zero-copy IPC payloads (large matrices/traces):**
   - Large lattice bases, SAT DIMACS CNFs, or polynomial systems cross process boundaries via temporary `memfd` / temp-file paths or shared-memory segments rather than piping gigabytes of JSON over stdio.
 
@@ -293,7 +293,34 @@ ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard id
 | **Grey (Proprietary / Commercial)** | Commercial EULA | **Bring-your-own-license only.** ProofOven exports standard `.mps`/`.lp` files and invokes user-installed CLI; zero proprietary SDKs bundled. | `Gurobi`. |
 | **Review Required** | Dual/transitioned/academic (`EasyCrypt`: MIT vs. CeCILL-C in `easycrypt.opam`; `YAARX`: CC/academic) | Verify exact pinned-commit `LICENSE` file before wrapping; default to external subprocess invocation. | `EasyCrypt`, `qrhl-tool`, `YAARX` (formulas re-implemented from papers, no code copied). |
 
-### 6.2 Automated CI Enforcement (`deny.toml`)
+### 6.2 Automated CI Enforcement (`deny.toml`) & Zero-Friction Distribution (`ProofOven.toml` / `oven toolchain`)
+
+#### Canonical Project Manifest (`ProofOven.toml` + `proofoven.lock`)
+Every `.oven` workspace is anchored by `ProofOven.toml` (pinned deterministically by `proofoven.lock` using BLAKE3 digests):
+```toml
+[project]
+name = "ipsica-paper"
+version = "0.1.0"
+level = "L3"                          # Default progressive rigor level (L0..L3)
+
+[security]
+metric = "br-fixed"                   # "br-fixed" | "mw-workfactor"
+target_bits = 128
+quantum = false
+
+[latex]
+out_dir = "paper/oven_gen"
+style = "cryptocode"
+
+[lean]
+kernel_version = "0.1.0"              # Pulls precompiled ProofOven.Kernel .olean bundle
+```
+
+#### Zero-Friction Toolchain Distribution
+To ensure researchers never spend 30 minutes compiling Mathlib or C++ solvers locally:
+- **Core Release (`cargo-dist` / Homebrew / Nix):** Ships static `oven` binary + bundled Tier-1 permissive solvers (`Z3`, `Bitwuzla`, `CaDiCaL`, `HiGHS`).
+- **Precompiled `.olean` Cache (`oven toolchain install core-oleans`):** Downloads version-pinned, SHA-256-verified prebuilt `ProofOven.Kernel` `.olean` tarballs directly into `~/.cache/proofoven/oleans/`.
+- **Optional Tier-2 Packs (`oven toolchain install pqc|cryptanalysis|latex` or Devcontainer/Docker):** Installs isolated LGPL/GPL/Sage workers (`flatter`, `fplll`, `msolve`, `lattice-estimator`, `tectonic`) cleanly outside the MIT/Apache-2.0 core binary.
 
 Add `cargo-deny` to CI on day 1 to guarantee zero accidental copyleft leakage into the core workspace:
 

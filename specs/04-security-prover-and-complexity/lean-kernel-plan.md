@@ -153,6 +153,11 @@ structure StatePkg (I E : Interface) where
 5. **$\delta$-Round Hybrid Induction (`Hybrid.delta_round_lift`):** Given a family `H : Fin (δ + 1) → StatePkg I E` and a uniform step bound `∀ i : Fin δ, PkgIndist (H i.castSucc) (H i.succ) ε_step`, proves `PkgIndist (H 0) (H (Fin.last δ)) (δ * ε_step)` with exact runtime/query translation.
 6. **General Forking Lemma (`Forking.general_forking`):** Bellare–Neven (2006) concrete bound `ε_fork ≥ ε * (ε / q_H - 1 / |Ch|)` with runtime `2 * t + t_fork` for Fiat–Shamir / $\Sigma$-Bullets knowledge extraction.
 
+**Reactive Scope Clarity (V1.0 Atomic `StatePkg` vs. Phase 4–5 Re-Entrant Asynchronous UC):**
+- **V1.0 (`StatePkg` — `SSP_Realizes` / `Sim_Secure`):** `handler` executes atomically per turn (`on input` / `on recv`), which is exact for Game-Based proofs, SSP, and turn-based/synchronous multi-round reactive protocols (including `I-PSI-CA-E`, 2PC, OPRF, OT, KEMs, Signatures, Sigma/NIZK).
+- **Phase 4–5 (Resumption ITM + Coin-Tape Layer — Full Async `UC_Realizes`):** Adds small-step `Yield` continuations and explicit randomness-tape logging for arbitrary re-entrant multi-session asynchronous UC scheduling and adaptive-corruption-without-erasures (`CDNO` deniable encryption).
+- **Closing the Dual-Lowering TCB Gap:** `BitWordSem.lean`, `AlgLatQSem.lean`, and `ProtoSem.lean` expose computable Lean reference evaluators (`#eval` / compiled runner) differentially cross-checked against `proofoven-eval` on small KAT & `proptest` traces in Tier-1 PR CI to guarantee bit-exact alignment between Rust execution and Lean semantics.
+
 ### 3.3 Kernel-Enforced Model Adequacy (`Adequacy.lean`)
 
 The Anti-Shortcut Gate is enforced *twice*—fast in Rust (`proofoven-prover::adequacy`), and unbypassably inside Lean 4 types:
@@ -245,11 +250,13 @@ pub enum HopCertificate {
         query_var: SymbolId,
         find_bound: BoundAstCert,
     },
-    /// SAT LRAT or MILP Farkas cryptanalytic active S-box lower bound.
+    /// SAT LRAT cryptanalytic active S-box lower bound (HiGHS MILP finds B; CaDiCaL SAT proves < B UNSAT + LRAT).
     CryptanalyticBoundCert {
         target_fn: BitWordFnId,
+        theorem_kind: SymBoundKind,        // MinTrailActiveSBoxes | MaxMarkovTrailWeight (explicit Markov scope!)
         min_weight: u32,
-        proof_kind: BoundProofKind,        // Lrat { cnf_blake3, lrat_path } | Farkas { weights }
+        cnf_blake3: [u8; 32],
+        lrat_path: String,
     },
     /// L2 outline only (rejected with E_L3_ADMIT_FORBIDDEN under L3 / --strict).
     AdmitHop { from_game: GameId, to_game: GameId, reason: String, claimed_bound: BoundAstCert },
@@ -311,7 +318,7 @@ To make `oven bake` predictable (never hanging unpredictably and reliably burnin
 
 ### 5.1 Stratified `egg` Saturation & Secret-Isolation Factoring (`proofoven-prover`)
 
-Instead of firing all rewrite rules simultaneously (which causes e-graph blowup on multi-round protocols), saturation runs in **4 deterministic strata** with fixed per-stratum budgets (`node_limit`, `iter_limit`, `timeout_ms`) and deterministic tie-breaking by `(ast_cost, blake3_hash)`:
+Instead of firing all rewrite rules simultaneously (which causes e-graph blowup on multi-round protocols), saturation runs in **4 deterministic strata** with fixed per-stratum budgets (`node_limit`, `iter_limit`, `timeout_ms`), **De Bruijn / scoped binder indexing** (preventing capture bugs), **strictly zero-loss ($\varepsilon = 0$) e-classes** (all $\Delta > 0$ hops live solely as outer DAG edges), and deterministic tie-breaking by `(ast_cost, blake3_hash)`:
 
 | Stratum | Active Rule Families | Purpose | Typical Budget |
 | :---: | :--- | :--- | :--- |
@@ -367,7 +374,7 @@ Every Lean theorem emitted by `proofoven-lean-bridge` ends with `#proofoven_audi
 | :--- | :--- | :--- |
 | **Phase 0** *(Months 1–2)* | Initialize `lean/` Lake workspace with strict Mathlib leaf slicing; implement `Dist.lean`, `CostPoly.lean`, `Interface.lean`, `GradedComp.lean`, and `AxiomAudit.lean`. | `lake build ProofOven` succeeds cleanly; single-file leaf import load time `< 1.0 s`; zero `sorry`. |
 | **Phase 1** *(Months 3–5)* | Implement `ReductionFalsifier` (Stages F0–F2 with exact `BigRational` + `Z3`) and wire into `oven bake --level L1`. | Catches I-PSI-CA Appendix A `1/4` guessing bug & dropped advantage term in `< 2.0 s` with re-executed rational counterexample (`E_REDUCTION_FALSIFIED`). |
-| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean`, `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock, `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, and 4-stratum `egg` saturation + secret-isolation factoring. | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
-| **Phase 3** *(Months 10–14, V1.5)* | Add `CryptanalyticBoundCert` (`Std.Tactic.BVDecide.LRAT` + Farkas duals), `VCVioBridge.lean`, and CEGIS simulator templates emitting `ProofCertificateV1`. | AES-4r/PRESENT/Ascon active S-box lower bounds Lean-certified via LRAT; `VCVio` round-trip `evalDist` soundness theorem green. |
+| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock, `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching, and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
+| **Phase 3** *(Months 10–14, V1.5)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`), `VCVioBridge.lean`, and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT; `VCVio` round-trip `evalDist` soundness theorem green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
 | **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R) and `QromO2h` certificate emission. | ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
 | **Phase 5** *(Months 20–30+, V3.0+)* | Complete `ProofOven.Quantum.DensitySem` discharging Layer-1 O2H and classical-lift axioms from finite-dimensional Kraus/cq-state semantics. | Zero Phase-4 quantum axioms remaining in `#print axioms` for ML-KEM FO & BB84 QKD. |
