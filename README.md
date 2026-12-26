@@ -11,7 +11,7 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 | **01. Language, Grammar & Unified Typed IR** | [`specs/01-language-and-ir/plan.md`](specs/01-language-and-ir/plan.md) · [`grammar-and-proof-dsl.md`](specs/01-language-and-ir/grammar-and-proof-dsl.md) · [`textbook-and-research-coverage.md`](specs/01-language-and-ir/textbook-and-research-coverage.md) |
 | **02. Stdlib, Primitives & Assumptions** | [`specs/02-stdlib-primitives-and-assumptions/plan.md`](specs/02-stdlib-primitives-and-assumptions/plan.md) · [`catalog.md`](specs/02-stdlib-primitives-and-assumptions/catalog.md) |
 | **03. Multi-Party Execution, Simulation & LaTeX** | [`specs/03-execution-simulation-and-latex/plan.md`](specs/03-execution-simulation-and-latex/plan.md) |
-| **04. Security Prover, Proof Graph & Complexity** | [`specs/04-security-prover-and-complexity/plan.md`](specs/04-security-prover-and-complexity/plan.md) |
+| **04. Security Prover, Lean Kernel & Complexity** | [`specs/04-security-prover-and-complexity/plan.md`](specs/04-security-prover-and-complexity/plan.md) · [`lean-kernel-plan.md`](specs/04-security-prover-and-complexity/lean-kernel-plan.md) |
 | **05. Cryptanalysis & Attack Engine** | [`specs/05-cryptanalysis-engine/plan.md`](specs/05-cryptanalysis-engine/plan.md) |
 | **06. Rust Runtime, Rich CLI/TUI & Tooling** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`cli-plan.md`](specs/06-rust-runtime-and-integrations/cli-plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
 | **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |

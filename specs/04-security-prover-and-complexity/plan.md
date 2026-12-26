@@ -2,7 +2,8 @@
 
 **Status:** Architectural Specification (v1.0)  
 **Target Path:** `specs/04-security-prover-and-complexity/plan.md`  
-**Core Stack:** Rust Engine (`proofoven-prover`, `egg`, `z3`, `proofoven-complexity`) + Lean 4 Certifying Core (`ProofOven.Kernel`, `ProofOven.Quantum`) + Sandboxed Cryptanalytic Estimator Backends (`malb/lattice-estimator`, `Crypto-TII/CryptographicEstimators`, Native Rust Estimators)
+**Companion Sub-Plan:** [`lean-kernel-plan.md`](lean-kernel-plan.md) *(Lean 4 Certifying Core, Mathlib Import Slicing, `ProofCertificateV1` Wire Protocol, Stratified `egg` Search & `ReductionFalsifier` Algorithm)*  
+**Core Stack:** Rust Engine (`proofoven-prover`, `proofoven-rewrite`, `proofoven-lean-bridge`, `egg`, `z3`) + Lean 4 Certifying Core (`ProofOven.Kernel`, `ProofOven.Quantum`) + Sandboxed Cryptanalytic Estimator Backends (`malb/lattice-estimator`, `Crypto-TII/CryptographicEstimators`, Native Rust Estimators)
 
 ---
 
@@ -439,39 +440,38 @@ To make the architecture concrete, consider verifying an **Incremental Private S
 
 ## 6. Software Architecture, Module Layout & Integration Contracts
 
-### 6.1 Repository & Crate Structure
+### 6.1 Repository & Crate Structure (Aligned with Module 06 Canonical Workspace)
 
 ```text
 proofoven/
 ├── crates/
 │   ├── proofoven-ir/              # Shared typed ProtocolIr, Assumption, ThreatModel, BLAKE3 hashing
-│   ├── proofoven-adequacy/        # Section 1.4: Deterministic Model Adequacy Checker (Anti-Shortcut Gate)
-│   ├── proofoven-scenarios/       # Section 1.2–1.3: Scenario Matrix & Proof Obligation DAG Generator
-│   ├── proofoven-prover/          # Section 2: Rust LLM-free prover
-│   │   ├── src/egraph/            # egg/egglog CryptoLang, CryptoAnalysis, sound rewrite bank
+│   ├── proofoven-rewrite/         # Section 2.1: egg/egglog CryptoLang, CryptoAnalysis, sound rewrite bank
+│   ├── proofoven-prover/          # Sections 1, 2 & 4: Deterministic Rust prover & complexity engine
+│   │   ├── src/adequacy/          # Section 1.4: Deterministic Model Adequacy Checker (Anti-Shortcut Gate)
+│   │   ├── src/scenarios/         # Section 1.2–1.3: Scenario Matrix & Proof Obligation DAG Generator
 │   │   ├── src/matcher/           # CryptoVerif-style pattern matching, secrecy flow, reduction factoring
 │   │   ├── src/hybrid/            # δ-round & multi-user hybrid lifter
 │   │   ├── src/cegis/             # Simulator template grammar + z3/cvc5 CEGIS loop
 │   │   ├── src/hints/             # Tier-2 .pohint parser & validator
-│   │   └── src/emit_lean/         # Proof certificate -> Lean 4 source & tactic generator
-│   └── proofoven-complexity/      # Section 4: Tightness engine + cryptanalytic estimator adapters
-│       ├── src/tightness.rs       # Symbolic AdvBound/CostGrade solver, Micciancio-Walter bit-security
-│       ├── src/estimators/        # Native GNFS, Pollard-rho, Cheon, TNFS, Grover/BHT/Shor
-│       ├── src/bridges/           # Sandboxed JSON-RPC bridges: lattice-estimator, CryptographicEstimators
-│       └── src/synth.rs           # 128/192/256-bit parameter synthesizer & bottleneck attribution
+│   │   └── src/complexity/        # Section 4: Tightness engine + native & IPC estimator adapters + synth
+│   └── proofoven-lean-bridge/     # ProofCertificateV1 -> Lean 4 emitter, persistent LSP worker, LRAT/AxiomAudit
 └── lean/
     └── ProofOven/
         ├── Kernel/
-        │   ├── Interface.lean     # Interface, ResourceGrade, CostExpr
+        │   ├── CostPoly.lean      # Symbolic cost/query polynomials + ring normalizer
+        │   ├── Dist.lean          # Discrete SPMF, TVD, Rényi divergence
+        │   ├── Interface.lean     # Interface, ResourceGrade, DomainTag
         │   ├── GradedComp.lean    # GradedComp monad, SPMF evalDist, cost soundness
         │   ├── StatePkg.lean      # SSP reactive packages, comp/par, disjoint state framing
-        │   ├── Rewrites.lean      # 1-to-1 Lean lemmas for every egg RuleId
-        │   ├── Meta.lean          # Triangle ineq, Fundamental Lemma, δ-hybrid, UC composition
-        │   └── Adequacy.lean      # Kernel-level protocol-identity & simulator-isolation types
+        │   ├── Rewrites.lean      # 1-to-1 @[proofoven_rewrite_sound] lemmas for every egg RuleId
+        │   ├── Meta.lean          # Triangle ineq, Fundamental Lemma, δ-hybrid, Forking, UC composition
+        │   ├── Adequacy.lean      # Kernel-level protocol-identity & simulator-isolation types
+        │   └── BoundNorm.lean     # Certified non-negative real bound normalizer
         ├── Quantum/
         │   ├── QOracle.lean       # Superposition oracle model & query-depth grading
         │   ├── QromLifting.lean   # EasyPQC classical lifting, O2H, SC-O2H, DS-O2H, M&R
-        │   └── DensitySem.lean    # Phase-2 finite-dim cq-state / Kraus semantics for proving O2H
+        │   └── DensitySem.lean    # Phase-5 finite-dim cq-state / Kraus semantics for proving O2H
         └── Interop/
             └── VCVioBridge.lean   # Optional adapter to/from Verified-zkEVM/VCVio & ArkLib
 ```
@@ -494,11 +494,13 @@ proofoven/
    - *Post-Quantum / QROM:* ML-KEM (FO implicit rejection via Double-Sided / SC-O2H + `lattice-estimator`), PQ-OPRF / Lattice-PSI.
 3. **Estimator Cross-Validation:** Pin regression tests verifying `proofoven-complexity` matches published NIST FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA), NIST SP 800-57 (RSA/ECC), and `malb/lattice-estimator` reference vectors within $\pm 0.5$ bits.
 
-### 7.2 Phased Delivery Plan
-- **Phase 1 (Foundations & Anti-Shortcut Gate):** `proofoven-ir`, `proofoven-adequacy`, `proofoven-scenarios`, and `ProofOven.Kernel` (SSP `StatePkg`, `GradedComp`, core rewrite bank, Fundamental Lemma, $\delta$-hybrid lemma).
-- **Phase 2 (Deterministic Rust Prover):** `egg` e-graph saturation with explanation-to-Lean emitter, CryptoVerif-style pattern matcher, $\delta$-round hybrid lifter, and Tier-2 `.pohint` support.
-- **Phase 3 (CEGIS Simulator Synthesis & Complexity Engine):** Canonical 2PC/PSI/ZK CEGIS synthesizer, `proofoven-complexity` tightness solver, native GNFS/ECC/Grover/Shor estimators, and sandboxed `malb/lattice-estimator` + `CryptographicEstimators` workers.
-- **Phase 4 (Quantum Core & VCVio Interop):** `ProofOven.Quantum` Layer-1 QROM lifting (O2H / SC-O2H / DS-O2H), `VCVioBridge` for `ArkLib` reuse, and Layer-2 `DensitySem.lean` first-principles discharge of O2H axioms.
+### 7.2 Phased Delivery Plan (Aligned with `ROADMAP.md` Phases 0–5)
+See [`lean-kernel-plan.md`](lean-kernel-plan.md#7-phased-implementation-plan-aligned-with-roadmapmd-phases-05) for exact exit gates:
+- **Phase 0–1 (Foundations & Fast Falsification):** Sliced `ProofOven.Kernel` (`Dist`, `CostPoly`, `Interface`, `GradedComp`, `AxiomAudit`), warning-mode adequacy checks, and `ReductionFalsifier` (catching I-PSI-CA `1/4` bugs in `< 2 s`).
+- **Phase 2 (V1.0 — Full Adequacy, Deterministic Prover & Lean Core):** Full Anti-Shortcut Gate (Gates 1–4), Scenario Matrix, 4-stratum `egg` saturation + secret-isolation factoring, $\delta$-round hybrid lifter, `ProofCertificateV1` + warm Lean 4 LSP worker, `.pohint` support, and native Pollard-$\rho$/GNFS tightness accounting.
+- **Phase 3 (V1.5 — CEGIS, `VCVio` & PQC Estimators):** Canonical 2PC/PSI/ZK CEGIS synthesizer, bidirectional `VCVioBridge`, LRAT/Farkas Lean bounds, and sandboxed `malb/lattice-estimator` + `CryptographicEstimators` workers with 128/192/256-bit parameter synthesis.
+- **Phase 4 (V2.0 — QROM Layer 1):** `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1`: O2H, SC-O2H, DS-O2H, M&R) certifying ML-KEM FO transform under `--quantum`.
+- **Phase 5 (V3.0+ — Layer-2 Quantum Metatheory):** `DensitySem.lean` first-principles discharge of Phase-4 QROM axioms from finite-dimensional cq-state / Kraus semantics.
 
 ### 7.3 Key Technical Risks & Mitigations
 
