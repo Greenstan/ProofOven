@@ -170,6 +170,8 @@ The Anti-Shortcut Gate is enforced *twice*—fast in Rust (`proofoven-prover::ad
 - **`ProtocolDigest` Identity (`Gate 2`):** Every generated security theorem takes the exact lowered `RealPkg Π` term with a checked `protocolDigestEq : digest Π = 0x<blake3_hex>` certificate; swapping in a hand-edited `Π_toy` fails Lean typechecking (`E_ADEQ_PROTOCOL_IDENTITY_MISMATCH`).
 - **`SimIsolated` Interface Typing (`Gate 4`):** A simulator `Sim` for `Ideal F` has type `StatePkg (F.LeakageIface ⊕ TrapdoorIface) AdvViewIface`. Because `F`'s honest-party inputs are *not* in `F.LeakageIface`, a simulator **cannot even be typed** if it tries to read honest inputs or coins (`E_ADEQ_SIM_ISOLATION_VIOLATION`).
 - **`ReactiveHorizon` Indexing (`Gate 1`):** Functionalities with persistent mutable state carry `Horizon.MultiRound δ`, which cannot be passed to `OneShotGame` theorems (`E_ADEQ_STATEFUL_COLLAPSE`).
+- **`NonVacuousComplete` Obligation (`Gate 5`):** Every `✓ BAKED` theorem requires a companion completeness witness proving honest execution terminates without unconditional abort (`Pr[HonestRun Π ≠ abort ∧ Output = F] ≥ 1 - ε_correct`), blocking vacuous security proofs (`E_ADEQ_VACUOUS_PROTOCOL`).
+- **Presampling Tapes (`Clutch`/`Foxtrot`-style Asynchronous Sampling):** `StatePkg` supports optional presampling tape slots in `S` (coupling coins sampled lazily in Round $r_2$ by `Sim` against coins sampled eagerly in Round $r_1$ by `Real`), eliminating the biggest lockstep-pRHL pain point in multi-round reactive proofs.
 
 ### 3.4 Certified Rewrite Bijection Lock (`Rewrites.lean` ↔ `proofoven-rewrite`)
 
@@ -340,6 +342,9 @@ To make `oven bake` predictable (never hanging unpredictably and reliably burnin
 
 ### 5.1 Stratified `egg` Saturation & Secret-Isolation Factoring (`proofoven-prover`)
 
+**Fast Type-Directed Pre-Pass (`Owl`-Inspired, Phase 3) & Stratified `egg` Saturation:**
+Before invoking full equality saturation, an optional **`Owl`-style information-flow / secrecy-label pre-pass** (Phase 3) discharges routine KEM/AEAD/PRF/MAC confidentiality & authenticity obligations in milliseconds—leaving `egg` and Lean 4 for the creative algebraic, hybrid, and simulation hops.
+
 Instead of firing all rewrite rules simultaneously (which causes e-graph blowup on multi-round protocols), saturation runs in **4 deterministic strata** with fixed per-stratum budgets (`node_limit`, `iter_limit`, `timeout_ms`), **De Bruijn / scoped binder indexing** (preventing capture bugs), **strictly zero-loss ($\varepsilon = 0$) e-classes** (all $\Delta > 0$ hops live solely as outer DAG edges), and deterministic tie-breaking by `(ast_cost, blake3_hash)`:
 
 | Stratum | Active Rule Families | Purpose | Typical Budget |
@@ -349,7 +354,7 @@ Instead of firing all rewrite rules simultaneously (which causes e-graph blowup 
 | **S2** | Probabilistic Blinding / OTP reparam / Lazy↔Eager RO | Erase one-time masks and prepare oracle tables | 40k nodes / 400 ms |
 | **S3** | Assumption-Boundary Factoring (`L_A` pattern match + Secret Isolation) | Synthesize reduction wrapper $\mathcal{R}$ such that $G \equiv \mathcal{R} \circ L_A$ | 50k nodes / 600 ms |
 
-**Side-Condition Discharge:** Purely syntactic side-conditions (`free_vars`, `state_writes`, `is_uniform_fresh`) are checked in $O(1)$ via `CryptoAnalysis` e-class metadata. Arithmetic/domain-tag side-conditions (e.g., $x \neq y$, disjoint `Domain` prefixes, `SymNat` inequalities) are discharged by a bounded cached `Z3` query (50 ms cap).
+**Side-Condition Discharge & `lean-smt`:** Purely syntactic side-conditions (`free_vars`, `state_writes`, `is_uniform_fresh`) are checked in $O(1)$ via `CryptoAnalysis` e-class metadata. Arithmetic/domain-tag side-conditions (e.g., $x \neq y$, disjoint `Domain` prefixes, `SymNat` inequalities) are discharged by a bounded cached `Z3`/`cvc5` query (50 ms cap), with `cvc5` proof terms optionally reconstructed directly inside Lean 4 via **`ufmg-smite/lean-smt`** so SMT solvers remain 100% outside the TCB.
 
 **Secret-Isolation Failure → `E_PROVER_SECRET_ESCAPE`:**
 When S3 matches assumption pattern $L_A$ (e.g., `DDH` secrets `a, b`) inside game $G$, it computes the live dataflow escape set of $L_A$'s bound secrets into the surrounding context $\mathcal{R}$. If any secret variable escapes (e.g., `send(a + r)`), factoring aborts cleanly and populates `BurnCause::ReductionSecretEscape { assumption, secret_var, alloc_span, escape_span }` so `oven bake` prints the exact `🔥 BURNT` autopsy.

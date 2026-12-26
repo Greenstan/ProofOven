@@ -124,6 +124,10 @@ The **Model Adequacy Checker** runs *deterministically before proof search* and 
 - **Information-Flow Check:** Verifies via static taint/interface typing that simulator `S` only receives: (i) messages from corrupted parties, (ii) ideal leakage `F.leakage(C)` explicitly declared by `F`, and (iii) declared trapdoors of programmable setup (`CRS.td`, `RO.program`). Any covert read of honest party inputs or honest randomness is a hard type error in both Rust IR and Lean 4.
 - **Assumption Graph Acyclicity:** Verifies that no assumption in $\mathcal{A}$ depends circularly on $\Pi$ or on a weaker instantiation of itself, and that all query/runtime budgets in reductions are explicitly bounded.
 
+#### Gate 5: Mandatory Non-Vacuity & Completeness Check (`E_ADEQ_VACUOUS_PROTOCOL`)
+- **Why It Matters:** Without a non-vacuity check, an accidental protocol bug that causes an honest party to always abort (e.g., inverted `verify` condition) can satisfy security indistinguishability or safety *vacuously*!
+- **Enforcement Rule:** Before emitting `✓ BAKED`, ProofOven verifies that the all-honest Scenario Cell `S1` terminates without aborting and matches ideal functionality `F` with probability $\ge 1 - \varepsilon_{\text{correct}}$ (via deterministic execution on valid inputs at L1–L2, and a Lean 4 completeness theorem obligation at L3). Failure blocks certification with `E_ADEQ_VACUOUS_PROTOCOL` (`◔ UNDERBAKED`).
+
 ---
 
 ## 2. Deterministic, LLM-Free Proof Search Engine (Rust)
@@ -405,6 +409,21 @@ Given a verified protocol proof and target security profiles—**128-bit, 192-bi
    - Identifies the exact **Bottleneck Assumption** $k^* = \arg\min_k \lambda_{\text{prov}, k}$ (or `StatisticalTerm` if $\lambda_{\text{stat}}$ dominates).
    - Reports the **Tightest Concrete Attack** (algorithm name, BKZ blocksize $\beta$ or gate count, memory footprint $\log_2(\text{mem})$, cost model version).
    - Emits a **Hop-by-Hop Tightness Attribution Table** showing every game hop that lost bits (e.g., `Hop 3 (δ-hybrid over 2^20 updates): -20.0 bits`, `Hop 5 (QROM SC-O2H): -16.5 bits`), guiding protocol engineers on *where* to tighten either the protocol or the proof.
+
+### 4.4 Asymptotic Big-$O$ & Multi-Axis Algorithm Complexity Analyzer (`proofoven-prover::bigo`)
+
+Beyond cryptographic break-cost estimation, cryptographers constantly need the **algorithmic asymptotic complexity** ($O$, $\Theta$, $\Omega$) of their own constructions (prover time, verifier time, proof/communication size, round count, sequential depth, oracle queries, space, and quantum T-depth) for paper tables and scalability checks. Because `.oven` already lowers every function and protocol to typed loops, recurrences, and `CostExpr`, `proofoven-prover::bigo` provides a built-in, zero-drift Big-$O$ utility (`oven bigo` / `oven complexity`):
+
+1. **Static Symbolic Cost Inference & Big-$O$ Simplification:**
+   - Walks any `.oven` function, subcomponent, or multi-party protocol in `TypedIR`, extracting exact `CostExpr` cost recurrences across loops (`for i in 0..n`, `while cond @ expected_iters(e)`), calls, and divide-and-conquer recursion (solving standard Master-Theorem recurrences $T(n) = a T(n/b) + f(n)$ such as NTT / Bulletproofs IPA / Merkle trees and linear recurrences $T(n) = T(n-1) + f(n)$).
+   - Normalizes exact `CostExpr` terms into canonical **Big-$O$ / $\Theta$** expressions over declared symbolic parameters (`λ`, `δ`, `n`, `m`, `k`, `|X|`) across **all crypto resource axes**:
+     - *Compute Time* (and per-op breakdown: field muls, group exps, pairings, hashes, S-boxes)
+     - *Sequential Depth vs. Parallel Width* (e.g., `seq_depth = Θ(T)` for RSW VDFs)
+     - *Communication & Proof Size* (e.g., `O(log n)` group elements for Bulletproofs, `O(1)` for Groth16)
+     - *Round Complexity*, *Oracle Queries*, *Space / State*, and *Qubits / T-Depth*.
+2. **Empirical Scaling Cross-Check (`oven bigo --empirical`):**
+   - Runs `proofoven-eval` across a parameterized size sweep (e.g., $n \in \{8, 16, 32, 64, 128, 256\}$), counting exact deterministic IR primitive operations (zero CPU-jitter noise!), fits empirical scaling ($O(1), O(\log n), O(n), O(n \log n), O(n^2), O(2^n)$), and emits **`W_BIGO_MISMATCH`** if a declared `@ Cost { time: O(...) }` disagrees with static inference or observed op-count scaling.
+3. **Zero-Drift Paper Table Export:** Feeds directly into `proofoven-latex` (`oven latex --complexity-table`) to generate publication-ready Prover / Verifier / Communication / Round complexity tables synchronized with the `.oven` source.
 
 ---
 

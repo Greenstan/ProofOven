@@ -158,6 +158,8 @@ Researchers should not be blocked from prototyping a brand-new primitive while i
 | **`Certified`** | Required | Required (with certified table check) | Required (all rules Lean-proved) | Complete zero-`sorry` Lean 4 proofs | Full Lean kernel check + Aeneas (or fuzz+SMT) exec equivalence |
 
 > **Rule:** A `Certified` protocol may assume explicit **Layer-A hardness assumptions** (rendered as theorem hypotheses in Lean 4), **never** unproven `sorry`s, unverified rewrite rules, or ad-hoc Rust-only formulas.
+>
+> **Zero-Boilerplate Auto-Derivation Rule (Preventing the `hacspec` Cliff):** The 4-Representation Contract applies automatically to user-authored `.oven` primitives without forcing researchers to write 4 separate files! Any primitive written in `.oven` (`BitWordIR` / `AlgLatQIR`) **auto-compiles** from its single `.oven` body into: (a) executable evaluation in `proofoven-eval`, (b) DDT/LAT/MILP/SAT/SMT encodings, and (d) its functional Lean 4 definition. Manual `@kernel(rust = ..., lean = ...)` overrides are strictly optional performance/library bindings used by curated stdlib bundles (e.g., SIMD `arkworks`/`dalek`).
 
 ### 3.3 Representation (a): Fast Executable Rust (`ExecutableRep`)
 

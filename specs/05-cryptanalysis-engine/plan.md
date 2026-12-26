@@ -88,10 +88,10 @@ All in-process big-integer and finite-field operations use **permissive MIT/Apac
    - **Plain broadcast:** Given $k \ge e$ pairs $(c_i, N_i)$ with $c_i \equiv m^e \pmod{N_i}$ and $\gcd(N_i, N_j) = 1$ (if $\gcd(N_i, N_j) > 1$, immediately trigger batch-GCD factor recovery), compute $C \equiv m^e \pmod{\prod N_i}$ via Garner’s CRT and extract the exact integer $e$-th root $m = \lfloor C^{1/e} \rfloor$.
    - **Linearly padded broadcast:** For $c_i \equiv (a_i m + b_i)^e \pmod{N_i}$, combine via CRT into a monic univariate polynomial $g(x) \equiv 0 \pmod{\prod N_i}$ of degree $e$ and delegate to the Coppersmith engine.
 
-2. **Coppersmith’s Method (Univariate & Multivariate Small Roots):**
+2. **Coppersmith’s Method (Univariate & Multivariate Small Roots + `cuso`):**
    - Implements **Howgrave–Graham’s** lattice reformulation: given monic $f(x) \in \mathbb{Z}_N[x]$ of degree $\delta$ and root bound $X \approx N^{1/\delta - \epsilon}$, construct shift polynomials
      $$g_{u,v}(x) = N^{m-v} x^u f(x)^v \quad (0 \le v < m,\; 0 \le u < \delta) \quad \text{and} \quad h_i(x) = x^i f(x)^m \quad (0 \le i < t)$$
-     scaled by $X^j$ in column $j$.
+     scaled by $X^j$ in column $j$, plus optional Tier-2 IPC dispatch to **`cuso`** (Ryan–Heninger, CRYPTO 2023) for automated **multivariate Coppersmith** shift-polynomial lattice synthesis over arbitrary modular polynomial relations.
    - **Lattice Reduction Strategy:** Dispatch the resulting integer basis in FPLLL format to **`flatter`** first (Ryan & Heninger’s iterated compression excels on high-dimension, huge-entry Coppersmith lattices), automatically escalating to **`fplll` BKZ-$\beta$** ($\beta \in \{20, 30, 40\}$) if the shortest vector exceeds the Howgrave–Graham norm bound $N^m / \sqrt{\dim}$.
    - **Root Extraction:** Extract exact integer roots of the shortest vector polynomial $h(x) \in \mathbb{Z}[x]$ via native Rust (`num-bigint`) / optional `FLINT` IPC root-finding; for bivariate/multivariate variants (e.g., partial key exposure, Boneh–Durfee), collect algebraically independent short polynomials and solve via resultant elimination or **`msolve`** IPC.
    - **Built-in Recipes:**
@@ -116,6 +116,7 @@ All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z
 | :--- | :--- | :--- |
 | **`flatter`** (`keeganryan/flatter`) | Primary fast lattice reducer (iterated compression, default RHF `1.0219`); handles Coppersmith and high-dim/huge-entry bases orders of magnitude faster than classical LLL. | Isolated Tier-2 IPC subprocess speaking standard FPLLL matrix format (`[[...]]`), exposing `-rhf`, `-alpha`, `-delta`, `-logcond` (LGPL-3.0 isolation per Module 06). |
 | **`fplll`** (`fplll/fplll`) | Deep reduction (progressive BKZ-$\beta$, $\beta \in [20, 60]$), Babai’s Nearest Plane CVP, Kannan’s Embedding, and exact SVP enumeration. | Persistent Tier-2 IPC worker speaking FPLLL matrix format (LGPL-2.1+ isolation per Module 06). |
+| **`G6K`** (`fplll/g6k`, optional) | Stateful pump-and-sieve lattice reduction (`bgj1`/`bdgl`/`3-sieve`) for harder concrete LWE/NTRU/HNP instances where $\beta > 60$ exceeds enumeration limits. | Isolated Tier-2 GPL-2.0 IPC worker (strictly opt-in). |
 
 **Concrete Lattice Attack Modules:**
 - **Hidden Number Problem (HNP) for Biased / Leaked ECDSA & DSA Nonces:**
@@ -131,7 +132,7 @@ All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z
 - **Arithmetization-Oriented (AO) Hash & Cipher Attacks (Poseidon, Poseidon2, MiMC, Rescue-Prime):**
   - Compiles ProofOven’s Algebraic IR directly into symbolic polynomial systems over $\mathbb{F}_p$ (introducing intermediate state variables per S-box $x^\alpha$ to keep degree low, or univariate elimination for MiMC).
   - **Interpolation Attack:** Tracks algebraic degree growth $d(r)$ across rounds; when $d(r) < p$, runs fast NTT-based Lagrange interpolation over $\mathbb{F}_p$ to recover the univariate polynomial representation and invert/distinguish reduced-round instances.
-  - **Gröbner Basis Attack & Complexity Modeling:** Runs concrete reduced-round solving via `msolve` and computes Macaulay-matrix degree-of-regularity ($D_{\text{reg}}$) estimates $O\left(\binom{n + D_{\text{reg}}}{D_{\text{reg}}}^\omega\right)$ to flag insufficient full/partial rounds in ZK-friendly hash parameters.
+  - **Gröbner Basis Attack, CICO FreeLunch & Complexity Modeling:** Runs concrete reduced-round solving via `msolve` using **CICO (Constrained-Input Constrained-Output) subspace linearizations & first-round S-box skipping** (*Bariant et al., CRYPTO 2024 "Algebraic FreeLunch"*, `PESSCY` style) with weighted monomial orders (avoiding naive `degrevlex` Macaulay $D_{\text{reg}}$ overestimation) to audit ZK-friendly hash parameters accurately.
 
 ---
 
@@ -172,6 +173,8 @@ ProofOven’s Bit/Word IR represents any symmetric primitive (SPN: AES, PRESENT,
    - Implements bit-based **Division Property** (Todo / Xiang et al. MILP encoding) modeling `COPY`, `XOR`, `AND`, and S-box ANF propagation to automatically detect balanced output bits (integral distinguishers) after $r$ rounds.
 6. **Statistical & Avalanche Battery (NIST SP 800-22 Style):**
    - Pure-Rust, SIMD-friendly implementation of core NIST SP 800-22 tests (Frequency/Monobit, Block Frequency, Runs, Longest Run of Ones, Binary Matrix Rank, Spectral/DFT, Non-Overlapping Template, Linear Complexity, Serial, Approximate Entropy, Cumulative Sums) plus **Strict Avalanche Criterion (SAC)** and **Bit Independence Criterion (BIC)** heatmaps across reduced rounds.
+7. **Outer Key-Recovery, Key-Bridging & Invariant Screening *(Phase 3–5)*:**
+   - Extends bare inner distinguishers with **`Autoguess`**-style Guess-and-Determine / key-bridging reachability graphs and **`Zero`**-style unified outer key-recovery + inner distinguisher COP optimization ($E_{\text{before}} \circ E_{\text{dist}} \circ E_{\text{after}}$), plus fast **linear/quadratic invariant & subspace-trail screening** (catching Midori/PRINCE/CRAFT-class invariant collapses missed by single-trail active S-box bounds).
 
 ### 4.4 Lean 4 Certified Active S-Box & Trail Lower Bounds
 
@@ -217,6 +220,8 @@ Targets multi-round cryptographic protocols, zero-knowledge proofs, MPC/PSI prot
 | **`NonceReuseDetector`** | Nonce reuse, missing domain separation, biased nonces | Symbolic freshness & taint analysis verifying every signature/AEAD/ZKP invocation uses a distinct, freshly sampled nonce bound to session context. On detection, **hands off** to Pillar 1 (`po-nt-algebra`) to demonstrate concrete secret-key recovery via HNP/algebraic elimination. |
 | **`MissingVerifyDetector`** | Missing `zkpVfy`, MAC/sig verification, or subgroup checks | Control-flow dominance + symbolic reachability checking that every untrusted proof/group element is dominated by `zkpVfy(vk, x, \pi) = \top` and prime-order subgroup validation before state update or output release. Synthesizes a malformed-proof acceptance trace. |
 | **`ReductionFalsifier`** | **Broken security reductions & probability-bound bugs** (e.g., **I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug**) | Translates a claimed game-hop or reduction lemma from ProofOven’s Game IR into a finite-domain / small-parameter probabilistic model (exact rational probability via weighted model counting / SMT over finite sets). Searches for an adversarial strategy $\mathcal{A}$ and input distribution where the concrete distinguishing/guessing advantage strictly violates the claimed bound (e.g., $\Pr[\text{Guess}] = 1/4$ contradicting a claimed negligible bound or misstated $1/2$-vs-$1/4$ hybrid transition), returning a concrete counterexample adversary and exact rational probability witness before Lean 4 proof effort is wasted. |
+| **`UnderConstrainedCircuitDetector`** *(Phase 3)* | **Under-constrained ZK circuits** (>70% of real `zkbugs` exploits) | **`Picus`-style** signal-determinism / weak-uniqueness verifier over `AlgLatQIR` R1CS/PLONKish relations using **`cvc5` `QF_FF`** finite-field SMT: searches for $(x, w_1 \neq w_2)$ with $C(x, w_1) = C(x, w_2) = 0$ and differing public/output wires, emitting a verified witness-collision counterexample (`E_ZK_UNDERCONSTRAINED`). |
+| **`ConcurrentRosDetector`** *(Phase 3)* | **Concurrent linear-challenge / ROS attacks** (Blind Schnorr, naive 1-nonce MuSig2/FROST) | Checks multi-step `interactive oracle` protocols with `max_concurrency > 1` for linear challenge-response relations over $\mathbb{Z}_q$ lacking 2-nonce binding factors $\rho_i$, flagging **`E_PROTO_ROS_CONCURRENT_LINEAR`** and synthesizing a concrete small-$\ell$ Wagner $k$-sum forgery witness. |
 
 ---
 
@@ -227,11 +232,36 @@ Module 5’s three pillars are orchestrated as a closed-loop pipeline rather tha
 - **Symmetric $\to$ Algebraic Handoff:** For arithmetization-oriented primitives (Poseidon/MiMC), `po-sym-search` checks differential/linear/integral properties while `po-nt-algebra` runs interpolation and `msolve` Gröbner basis attacks on the same IR.
 - **Falsification $\to$ Lean 4 Proof Loop:** Before ProofOven’s proof-synthesis module attempts a costly formal proof of a protocol or cipher bound, Module 5 runs a fast bounded falsification pass (configurable budget, e.g., 30–300 s). If a bug is found (e.g., missing `zkpVfy` or the I-PSI-CA `1/4` reduction bug), the proof attempt aborts immediately with a concrete counterexample; if UNSAT is proven for a cipher bound, the LRAT/Farkas certificate feeds directly into Lean 4.
 
-### Unified Output Schema (`CryptanalysisReport`)
-Every run emits a deterministic JSON/SARIF report containing:
-- `status`: `Broken { witness } | BoundCertified { lean_theorem, certificate_path } | Inconclusive { budget_exhausted }`
+### 6.1 Open-World Extensibility: Modeling New Attacks & Detectors Without Forking the Compiler
+
+Because cryptography constantly discovers *new* attack families, Module 5 exposes a **two-tier extensibility mechanism** mirroring `.oven`'s open-world `algebra` and `assumption` design:
+
+1. **Tier 1 — Declarative User-Space `.oven` `detector` & `attack_model` Blocks *(Phase 3+)*:**
+   - Researchers write custom static/SMT detectors and solver-backed attack templates directly in `.oven` (and share them via packages!) over `BitWordIR`, `AlgLatQIR`, or `ProtoIR`:
+     ```oven
+     detector NoSubgroupCheck on ProtoIR {
+         match recv(_, elem: G) where !dominated_by(verify(in_prime_subgroup(elem))) =>
+             emit E_PROTO_UNVALIDATED_GROUP_ELEM("Unvalidated group element accepted")
+             with falsify_smt(elem.order == G::cofactor);
+     }
+
+     attack_model CicoFreeLunch on AlgLatQIR {
+         target: SpongePermutation<Fq>;
+         encode: polynomial_system(order = weighted_cico, skip_rounds = 1);
+         solve:  backend("msolve");
+         verify: reexecute_cico_preimage();
+     }
+     ```
+2. **Tier 2 — Pluggable `AttackStrategy` & `DetectorPlugin` Registry *(Phase 3+)*:**
+   - For novel heavy cryptanalytic algorithms (e.g., a new isogeny, lattice, or algebraic attack published in a future IACR paper), researchers register a Rust crate or sandboxed WASM/IPC plugin in `ProofOven.toml` (`[plugins.attacks]`) implementing `trait AttackStrategy` / `trait DetectorPlugin`. Plugins receive canonical `TypedIR`, may invoke any supervised Tier-1/2 solver (`Z3`, `cvc5`, `Bitwuzla`, `CaDiCaL`, `HiGHS`, `flatter`, `msolve`), and are automatically selectable via `oven attack --attack <name>` and `oven bake`.
+   - **Invariant:** Every witness emitted by a custom `detector`, `attack_model`, or plugin still passes the **Zero-False-Positive Witness Re-Execution Gate** against `proofoven-eval` before a `🔥 BURNT` verdict is emitted.
+
+### 6.2 Unified Output Schema & Strict Epistemic Horizon Receipts (`CryptanalysisReport`)
+Every run emits a deterministic JSON/SARIF report and terminal receipt that **never** claims `"Secure"` from bounded cryptanalysis:
+- `status`: `Broken { witness } | BoundCertified { theorem: MinTrailActiveSBoxes, assumptions: [MarkovSingleTrail, IndependentRoundKeys], lean_theorem, certificate_path } | NoAttackFoundWithinModel { model_horizon, searched_families, unmodeled_attack_classes, budget_exhausted }`
+- `epistemic_disclaimer`: Explicitly lists searched round/session horizons (e.g., `r ≤ 6/20 rounds`, `k ≤ 3 sessions`) and unmodeled threat classes (e.g., nonlinear invariants, weak-key subspace trails, novel algebraic geometry breaks) to prevent false confidence.
 - `verification`: Independent re-execution checksum confirming the witness reproduces on the target primitive/protocol.
-- `repro_seed` & `solver_versions`: Exact versions of `flatter`, `fplll`, `msolve`, `HiGHS`, `CaDiCaL`, `Bitwuzla`, `Z3`, and `Lean 4`.
+- `repro_seed` & `solver_versions`: Exact versions of `flatter`, `fplll`, `G6K`, `cuso`, `msolve`, `HiGHS`, `CaDiCaL`, `Bitwuzla`, `Z3`, `cvc5`, and `Lean 4`.
 
 ---
 

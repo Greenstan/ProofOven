@@ -171,4 +171,20 @@ Used for **fast native execution** (evaluating concrete schemes, generating test
 3. **Zero-Friction Pure-Rust Default Install vs. Power-User Packs:**
    - **Tier 0 (Default, 100% permissive Rust, zero external C/Python deps):** `arkworks`, `curve25519-dalek`, `ml-kem`, `libcrux`, `egg`/`egglog`, `rustsat`, `num-bigint`, `crypto-bigint`, `rayon`, `salsa`.
    - **Tier 1 (Bundled permissive C++ solver pack, MIT/BSD):** `Bitwuzla`, `Z3`, `cvc5`, `CaDiCaL`, `Kissat`, `HiGHS` (plus `Lean 4` via `elan` for proof checking).
-   - **Tier 2 (Optional out-of-process IPC packs — LGPL/GPL/Sage/Commercial):** `lattice-estimator` + `SageMath`, `flatter`, `fplll`, `msolve`, `FLINT`, `CLAASP`, `ProVerif`, `Tamarin`, `CryptoVerif`, `MP-SPDZ`, `CADO-NFS`, `tfhe-rs` (feature flag), `Gurobi` (user-supplied license).
+   - **Tier 2 (Optional out-of-process IPC packs — LGPL/GPL/Sage/Commercial):** `lattice-estimator` + `SageMath`, `flatter`, `fplll`, `G6K`, `cuso`, `msolve`, `FLINT`, `CLAASP`, `ProVerif`, `Tamarin`, `CryptoVerif`, `MP-SPDZ`, `CADO-NFS`, `tfhe-rs` (feature flag), `Gurobi` (user-supplied license).
+
+---
+
+## 9. Addendum — High-ROI Modern CAC, Lean 4 & Cryptanalysis Ecosystems (2023–2026 Survey)
+
+| Tool / Library | URL | License | Verdict | Strategic Value for ProofOven |
+| :--- | :--- | :--- | :---: | :--- |
+| **AWS `SampCert`** | https://github.com/leanprover/SampCert | Apache-2.0 | **Reuse** *(Lean layer)* | Battle-tested Lean 4 verified discrete Gaussian/Laplace & rejection-sampling lemmas (powers AWS Clean Rooms DP) — directly reusable for ML-DSA/Falcon rejection sampling & DP bounds. |
+| **`CompPoly` + `ArkLib` + `Clean`** | https://github.com/Verified-zkEVM/ArkLib · `CompPoly` · `clean` | Apache-2.0 / MIT | **Reuse** *(optional ZK pack)* | Solves Mathlib's `noncomputable Polynomial` trap (`CompPoly`) and provides off-the-shelf Lean 4 IOP/FRI/sumcheck/Fiat–Shamir formalizations alongside `VCVio`. |
+| **`ufmg-smite/lean-smt`** | https://github.com/ufmg-smite/lean-smt | Apache-2.0 | **Reuse** *(Lean tactic)* | Reconstructs `cvc5` SMT proofs inside the Lean 4 kernel so SMT side-condition discharges stay 100% outside the TCB. |
+| **`ProofFrog` (`FrogLang`)** | https://github.com/ProofFrog/ProofFrog | MIT | **Benchmark** *(UX reference)* | Closest modern UX cousin (pseudocode game-hopping + `cryptocode` export, though with an unverified Python TCB). Benchmark ProofOven's authoring ergonomics against it. |
+| **`Owl` / `OwlC`** & **`Lilac` / `Clutch` / `Foxtrot`** | https://github.com/secure-foundations/owl · https://github.com/logsem/clutch | MIT | **Design Blueprint** | `Owl` inspires ProofOven's Phase-3 fast info-flow pre-pass for standard KEM/AEAD/MAC hops; `Clutch`/`Foxtrot` inspire `StatePkg` presampling tapes for asynchronous lazy/eager coin coupling. |
+| **`Autoguess`, `Zero` & `TAGADA`** | https://github.com/hadipourh/autoguess · `hadipourh/zero` | MIT / Academic | **Design Blueprint / Benchmark** | Extends symmetric trail search to outer key-recovery + key-bridging (`Autoguess`/`Zero`) and word-level abstraction-refinement (`TAGADA`) for wide SPNs. |
+| **`cuso`** *(CRYPTO'23)* & **`G6K`** *(EUROCRYPT'19)* | https://github.com/keeganryan/cuso · https://github.com/fplll/g6k | LGPL-3.0 / GPL-2.0 | **Wrap** *(Tier-2 IPC)* | `cuso` automates multivariate Coppersmith shift lattices on top of `flatter`; `G6K` extends concrete lattice reduction via pump-and-sieve beyond `fplll`'s $\beta \approx 60$ enumeration cliff. |
+| **`CryptographicEstimators` (TII)** | https://github.com/Crypto-TII/CryptographicEstimators | Apache-2.0 | **Wrap / Reuse** | Permissive PQC concrete estimators for Code-based (SD/Rank-SD/HQC/McEliece), MQ, LPN, and PKP alongside `malb/lattice-estimator`. |
+| **`Picus`** & **`zksecurity/zkbugs`** | https://github.com/Veridise/Picus · https://github.com/zksecurity/zkbugs | MIT | **Design Blueprint / Benchmark** | `Picus` inspires `UnderConstrainedCircuitDetector` via our existing `cvc5` `QF_FF` backend; `zkbugs` (100+ real ZK exploits) serves as a Phase-3/4 benchmark corpus. |

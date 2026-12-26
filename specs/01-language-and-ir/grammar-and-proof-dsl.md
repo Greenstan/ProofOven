@@ -25,7 +25,7 @@ Every grammar rule is designed around six hard requirements:
 ### 2.1 Tokens & Keywords
 
 **Hard Keywords (Reserved):**
-`module`, `use`, `as`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `table`, `synthesize`, `scheme`, `impl`, `for`, `while`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `realizes`, `requires`, `uses`, `game`, `simulator`, `scenario`, `theorem`, `proof`, `refine`, `fn`, `let`, `mut`, `lin`, `in`, `if`, `else`, `match`, `return`, `verify`, `assert`, `abort`, `declassify`, `send`, `recv`, `output`, `leak`, `delay_deliver`, `apply`, `to`, `ctrl`, `adjoint`, `measure`, `discard`, `erase`, `corrupt`, `sketch_op`, `admit_hop`, `where`, `forall`, `exists`, `assuming`, `true`, `false`, `xor`, `tensor`.
+`module`, `use`, `as`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `table`, `synthesize`, `scheme`, `impl`, `for`, `while`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `realizes`, `requires`, `uses`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `theorem`, `proof`, `refine`, `fn`, `let`, `mut`, `lin`, `in`, `if`, `else`, `match`, `return`, `verify`, `assert`, `abort`, `declassify`, `send`, `recv`, `output`, `leak`, `delay_deliver`, `apply`, `to`, `ctrl`, `adjoint`, `measure`, `discard`, `erase`, `corrupt`, `sketch_op`, `admit_hop`, `where`, `forall`, `exists`, `assuming`, `true`, `false`, `xor`, `tensor`.
 
 **Contextual Keywords** *(only special in their specific declaration heads, freely usable as variable names like `round`, `state`, `key`, `msg`, `nonce`, `party`, `proof` elsewhere)*:
 `parties`, `party`, `cohort`, `state`, `leakage`, `channels`, `phase`, `round`, `on`, `input`, `inputs`, `heal`, `interactive`, `session_state`, `step`, `corruption_model`, `component`, `experiment`, `advantage`, `implies`, `family`, `class`, `model`, `idealized`, `falsifiable`, `status`, `quantum_status`, `hybrid_chain`, `hop`, `by`, `attack`, `monitor`, `invariants`, `network`, `seed`, `protocol`, `secret`, `public`, `bot`.
@@ -87,6 +87,7 @@ TopDecl         ::= ImportDecl | SecParamDecl | ConstDecl | TypeDecl
                   | SchemeDecl | ImplDecl | OracleDecl | OracleModelDecl
                   | AssumptionDecl | FunctionalityDecl | ProtocolDecl
                   | GameDecl | SimulatorDecl | ScenarioDecl
+                  | DetectorDecl | AttackModelDecl
                   | FnDecl | SketchOpDecl | TheoremDecl
 
 ImportDecl      ::= 'use' Path ('::' '{' ImportItem (',' ImportItem)* '}' | 'as' Ident)? ';'
@@ -206,6 +207,16 @@ InputBind       ::= Ident '.' Ident ('[' (Expr | Ident 'in' RangeExpr) ']')?
                     ('=' Expr | ('<-$' | '←$') Expr ('where' Expr)?) ';'
                   | Ident '.' 'coins' '(' StringLit (',' KeyValList)? ')' '=' Expr ';'  (* optional coin-tape pin *)
 
+(* Open-world user-defined vulnerability detectors & cryptanalytic attack templates *)
+DetectorDecl    ::= Attr* 'detector' Ident 'on' ('BitWordIR' | 'AlgLatQIR' | 'ProtoIR')
+                    '{' DetectorRule+ '}'
+DetectorRule    ::= 'match' Pattern ('where' Expr)? '=>'
+                    'emit' Ident '(' StringLit ')' ('with' Expr)? ';'
+
+AttackModelDecl ::= Attr* 'attack_model' Ident 'on' ('BitWordIR' | 'AlgLatQIR' | 'ProtoIR')
+                    '{' AttackModelItem+ '}'
+AttackModelItem ::= ('target' | 'encode' | 'solve' | 'verify') ':' Expr ';'
+
 (* ====================================================================== *)
 (* 5. THEOREMS, PROOF-SCRIPT DSL & ASYMPTOTIC-TO-CONCRETE REFINEMENT      *)
 (* ====================================================================== *)
@@ -296,7 +307,7 @@ Effect          ::= 'Pure' | 'Prob' | 'QuantumPure' | 'Quantum' | 'Abort'
                   | 'DP' '<' Expr ',' Expr '>'
                   | Path GenericArgs?                             (* open-world custom effect *)
 
-CostExpr        ::= 'Cost' '{' KeyValList '}'                     (* time, seq_depth, par_width, queries, max_concurrency, comm_bits, rounds, qubits, t_depth *)
+CostExpr        ::= 'Cost' '{' KeyValList '}'                     (* time, seq_depth, par_width, queries, max_concurrency, comm_bits, rounds, space, qubits, t_depth; accepts exact exprs or O(...)/Θ(...)/Ω(...) *)
 ```
 
 ### 3.1 External Tier-2 Hint File Grammar (`.pohint`)
@@ -547,6 +558,7 @@ pub struct DiagnosticEnvelope {
 | **`E_ADEQ_SIM_ISOLATION_VIOLATION`** | Adequacy Gate 4 | `◔ UNDERBAKED` (`3`) | Simulator accesses honest party private input or randomness (**`MUT-SIM-LEAK`**) |
 | **`E_ADEQ_UNDECLARED_ASSUMPTION`** | Adequacy Gate 4 | `◔ UNDERBAKED` (`3`) | Transitive assumption or idealized model (`ROM`/`AGM`) missing from `uses assumption` cone |
 | **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** | Adequacy Gate 4 | `◔ UNDERBAKED` (`3`) | `quantum_status = Broken` assumption (`DDH`/`RSA`) used under PQ threat without hybrid `\|` combiner |
+| **`E_ADEQ_VACUOUS_PROTOCOL`** | Adequacy Gate 5 | `◔ UNDERBAKED` (`3`) | Non-vacuity / completeness failure: honest execution aborts unconditionally or never produces valid `F` outputs |
 | **`E_PROVER_UNSAT_OBLIGATION`** | Proof Search | `🔥 BURNT` (`5`) | Reduction hop cannot be discharged under declared assumptions (**`MUT-ASSUMP-DROP`**) |
 | **`E_PROVER_SECRET_ESCAPE`** | Proof Search | `🔥 BURNT` (`5`) | Secret variable inside assumption pattern $L_A$ leaks into reduction context $\mathcal{R}$ |
 | **`E_PROVER_BUDGET_EXHAUSTED`** | Proof Search | `◔ UNDERBAKED` (`3`) | Deterministic E-graph / CEGIS / solver time or node limit reached (`Inconclusive`) |
@@ -554,6 +566,8 @@ pub struct DiagnosticEnvelope {
 | **`E_REDUCTION_FALSIFIED`** | `ReductionFalsifier` | `🔥 BURNT` (`5`) | Finite-domain adversary counterexample strictly violates claimed hop bound (**`MUT-IPSICA-QUARTER`**) |
 | **`E_PROTO_REPLAY_FOUND`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Re-executed multi-session replay trace accepted by honest party (**`MUT-REPLAY-GUARD`**) |
 | **`E_PROTO_REFLECTION_FOUND`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Re-executed cross-session reflection / MITM trace |
+| **`E_PROTO_ROS_CONCURRENT_LINEAR`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Concurrent multi-session linear challenge vulnerability (ROS / Wagner $k$-sum forgery in blind/threshold sigs) |
+| **`E_ZK_UNDERCONSTRAINED`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | `Picus`-style `cvc5` `QF_FF` witness-collision counterexample: distinct valid witnesses break circuit determinism |
 | **`E_FS_WEAK_TRANSCRIPT`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Frozen Heart: public statement/CRS/commitment omitted from Fiat–Shamir hash (**`MUT-FS-OMIT`**) |
 | **`E_NONCE_REUSE`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Nonce/IV reused across distinct invocations (**`MUT-NONCE-REUSE`**) |
 | **`E_CA_ATTACK_VERIFIED`** | `proofoven-cryptanalysis` | `🔥 BURNT` (`5`) | Re-executed concrete break (Håstad, Coppersmith, Wiener, HNP, differential/linear trail, IND-CPAᴰ) |
@@ -571,6 +585,7 @@ pub struct DiagnosticEnvelope {
 | **`W_KEY_OR_AUTH_BROKEN`** | Cryptanalysis | *(Paired w/ Error)* | Downstream concrete key/authentication recovery confirmed (**`MUT-NONCE-REUSE`**) |
 | **`W_UNUSED_ASSUMPTION`** | Assumption Cone | *(Warning)* | Declared assumption never consumed by any reduction hop |
 | **`W_EVOLVING_ASSUMPTION`** | Assumption Cone | *(Warning)* | Theorem depends on an `Evolving` or `Heuristic` assumption status |
+| **`W_BIGO_MISMATCH`** | Big-$O$ Analyzer | *(Warning)* | Declared `@ Cost { time: O(...) }` disagrees with static recurrence inference or empirical `oven bigo --empirical` scaling |
 
 ---
 
