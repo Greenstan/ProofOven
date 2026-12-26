@@ -33,7 +33,18 @@ ProofOven bridges the gap between **specification DSLs** (like Cryptol), **compu
 
 ---
 
-## 2. High-Level System Architecture
+## 2. Researcher Workflow: Progressive Formalization (L0 → L3)
+
+Real cryptographers iterate top-down on whiteboards, throwaway scripts, and Overleaf before formalizing. To match that natural workflow without sacrificing soundness, ProofOven uses **four progressive formalization levels** (detailed in [`ROADMAP.md`](ROADMAP.md)):
+
+- **L0 (Whiteboard Sketch):** Rough multi-party pseudocode + opaque `sketch_op` boxes + asymptotic `negl(λ)` → immediate mock execution, per-party views, and Overleaf-ready draft LaTeX (`\input{oven_gen/...}`, marked `\PODraft`).
+- **L1 (Runnable & Sanity-Checked):** Concrete algebra + corruption model + ideal functionality $\mathcal{F}$ → Rayon parameter sweeps, subcomponent tracing, and warning-mode Adequacy + bounded SMT falsification.
+- **L2 (Proof Outline):** Top-down hybrid sequence `Real (H₀) ~ H₁ ~ ... ~ Ideal` allowing `admit_hop` on routine steps → validates global reduction structure, catches broken reductions & dropped terms in seconds, and emits **crypto-native repair diagnostics** (e.g., *"Upgrade `Ψ_L` from `Soundness` to `KnowledgeSoundness` so `Sim_L` can extract `β`"*).
+- **L3 (Fully Certified):** Zero `admit_hop`, Lean 4 kernel-verified certificate, asymptotic-to-concrete bound refinement (`t, q, ε`), bit-security curves, and camera-ready verified LaTeX.
+
+---
+
+## 3. High-Level System Architecture
 
 ```mermaid
 flowchart TB
@@ -85,7 +96,7 @@ flowchart TB
 
 ---
 
-## 3. Module Specification Directory
+## 4. Module Specification Directory
 
 Each module has its own detailed engineering specification under `specs/`:
 
@@ -102,7 +113,7 @@ Each module has its own detailed engineering specification under `specs/`:
 
 ---
 
-## 4. Cross-Module Interface Contracts
+## 5. Cross-Module Interface Contracts
 
 To keep all 8 modules independently buildable and strictly synchronized:
 
@@ -115,7 +126,7 @@ To keep all 8 modules independently buildable and strictly synchronized:
 
 ---
 
-## 5. Build-vs-Reuse Summary (From 49+ Tool Web Survey)
+## 6. Build-vs-Reuse Summary (From 49+ Tool Web Survey)
 
 Full details live in [`06-rust-runtime-and-integrations/web-tooling-report.md`](06-rust-runtime-and-integrations/web-tooling-report.md).
 
@@ -130,36 +141,17 @@ Full details live in [`06-rust-runtime-and-integrations/web-tooling-report.md`](
 
 ---
 
-## 6. Phased Implementation Roadmap
+## 7. Phased Implementation Roadmap (Essentials vs. Phase 2 vs. Long Vision)
 
-### Phase 0 — Foundation & Skeleton (Months 1–2)
-- Initialize 10-crate Rust workspace (`Cargo.toml`, `deny.toml`, CI) and Lean 4 Lake project (`lean/`).
-- Implement `.oven` lexer/CST parser, core `BitWordIR` + `ProtoIR` data structures, and `salsa` incremental pipeline.
-- **Exit Criterion:** Parse & typecheck OTP, AES round, and `I-PSI-CA-E` specs into hashed `TypedIR`.
+See **[`ROADMAP.md`](ROADMAP.md)** for the full multi-year timeline, **Core Loop Essentials vs. Phase 2 vs. Nice-to-Haves** priority matrix, and Go/No-Go exit gates. At a glance:
 
-### Phase 1 — Execution, Views, Tracing & LaTeX Export (Months 2–4)
-- Build `proofoven-exec` (multi-party scheduler, Honest/Semi-Honest/Malicious policies, seeded RNG, Rayon sweeps) and `proofoven-trace` (hierarchical subcomponent stepping + JSONL/Arrow export).
-- Build `proofoven-latex` (`cryptocode` procedures, TikZ sequence diagrams, provenance hash lock).
-- **Exit Criterion:** Run `I-PSI-CA-E` over $\delta$ rounds and AES-128 S-box step-by-step, inspect all party views/coins/RO queries, and emit compiling `cryptocode` LaTeX matching Fig. 4.
-
-### Phase 2 — Adequacy Checker, Lean 4 Reactive Core & Deterministic Prover (Months 4–8)
-- Implement Model Adequacy Gate (anti-shortcut rules), Scenario Matrix generator, `egg` E-graph rewriter, pattern-directed assumption matcher, and $\delta$-round hybrid lifter.
-- Build minimal Lean 4 reactive package + graded-cost certifying core + `VCVio` interop bridge.
-- **Exit Criterion:** Automatically **reject** I-PSI-CA's weak single-round games & broken Appendix A reductions; **certify** (1) OTP & Shamir perfect IT ($\varepsilon = 0$), (2) PRF → IND-CPA, (3) ElGamal/DDH, (4) Schnorr/Fiat–Shamir, and (5) full multi-round `I-PSI-CA-E` simulation proof in Lean 4.
-
-### Phase 3 — Complexity Engine & Cryptanalysis Suite (Months 8–12)
-- Wire Lean `BoundAST` to Concrete Complexity & Break-Cost Calculator (`lattice-estimator`, GNFS, Pollard-$\rho$, Grover/BHT/Shor).
-- Implement Cryptanalysis Pillar 1 (CRT/Coppersmith/Wiener/DLOG/`flatter`/`fplll`/`msolve`), Pillar 2 (Bit/Word IR → MILP/SAT/SMT trails + Lean LRAT active S-box bounds), and Pillar 3 (BMC + Horn/MSR protocol falsifiers + `ReductionFalsifier`).
-- **Exit Criterion:** Automatically find reduced-round DES/SPECK/ChaCha differential trails, certify active S-box lower bounds in Lean 4, recover biased ECDSA nonces via `flatter`, falsify a replay-vulnerable PSI-CA & I-PSI-CA's `1/4` reduction bug, and report classical/quantum bit-security for ML-KEM & I-PSI-CA.
-
-### Phase 4 — Visual Studio GUI, PQC/QROM & Code Verification (Months 12–16)
-- Ship Tauri 2 ProofOven Studio (Library Browser, 2-way Visual Composer, Time-Travel Subcomponent/Party Debugger, Proof DAG & Diff Viewer, Complexity Curve Plotter, Active S-box Heatmap, Live LaTeX Preview) + companion VS Code LSP.
-- Add Two-Layer Quantum Core (QROM, O2H, Semi-Classical O2H, `DensitySem.lean` cq-states) and optional Rust codegen → `Charon` → `Aeneas` → Lean 4 bridge.
-- **Exit Criterion:** End-to-end visual design, execution, simulation proof, bit-security estimation, and LaTeX export of a post-quantum protocol (e.g., ML-KEM / FO transform in QROM) directly inside ProofOven Studio.
+- **Tier 1 — Core Loop & Essentials (Phases 0–2, V0.1–V1.0, Months 1–9):** `.oven` L0–L3 progressive formalization, Rust workspace (`salsa`, `exec`, `latex`, `falsify`, `rewrite`, `prover`, `lean-bridge`), multi-party views & Overleaf-ready `cryptocode` fragments, Model Adequacy Gate + crypto repair diagnostics, bounded SMT falsifier + `ReductionFalsifier`, `egg` E-graph rewriter + minimal Lean 4 reactive core, asymptotic-to-concrete refinement, 14 soundness mutation operators (100% kill-rate), and certified benchmarks (`OTP`/`Shamir` IT, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and full multi-round **`I-PSI-CA-E`**).
+- **Tier 2 — Phase 2 Platform Expansion (Phases 3–4, V1.5–V2.0, Months 10–19):** Full `BitWordIR` + MILP/SAT/SMT symmetric trail engine + Lean 4 LRAT active S-box bounds; Key/Value cryptanalysis (CRT/Coppersmith/Wiener/DLOG/`flatter`/`fplll`); PQC `lattice-estimator` + ML-KEM/ML-DSA/SLH-DSA + QROM Layer-1 O2H; bidirectional `VCVio` bridge; **Tauri 2 Visual Studio GUI** + VS Code LSP; 56-case Broken/Weak/Strong suite & reproducible Nix/Docker cross-tool benchmarks.
+- **Tier 3 — Long-Term Vision & Nice-to-Haves (Phase 5, V3.0+, Months 20–30+):** 2-way React Flow node composer & active S-box heatmap, Layer-2 `DensitySem.lean` quantum metatheory, `msolve` Gröbner/XL attacks, unbounded Horn/MSR engine, full 24-protocol Exotic Completeness Suite (iO, VDFs, QKD, Quantum Money, Mahadev CVQC, Path ORAM, Double Ratchet, MLS, FROST, PPML, Nova), optional Rust codegen → `Charon` → `Aeneas` → Lean 4, federated signed `SecSemVer` package registry, and conference artifact verification badges.
 
 ---
 
-## 7. Canonical Validation Benchmarks
+## 8. Canonical Validation Benchmarks
 
 | Benchmark | Tests Modules | Target ProofOven Result |
 | :--- | :--- | :--- |

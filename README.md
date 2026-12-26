@@ -4,7 +4,7 @@
 
 ## Master Specification & Module Plans
 
-Start with the master specification: **[`specs/SPEC.md`](specs/SPEC.md)**
+Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the prioritized long-vision execution plan **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Core Loop Essentials vs. Phase 2 vs. Nice-to-Haves).
 
 | Module | Directory & Plans |
 | :--- | :--- |
@@ -25,7 +25,7 @@ Start with the master specification: **[`specs/SPEC.md`](specs/SPEC.md)**
 
 ## Repository Layout
 
-- `specs/` — Master specification (`SPEC.md`) and 8 modular engineering plans + web tooling & benchmark matrices
+- `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + web tooling & benchmark matrices
 - `docs/` — Overview docs and case studies
 - `compiler/` — *(planned)* 10-crate Rust compiler, execution, prover, cryptanalysis, and LaTeX workspace
 - `lean/` — *(planned)* Lean 4 + Mathlib certifying core (reactive packages, IT/stat/comp bounds, QROM/O2H, LRAT checker, VCVio bridge)
