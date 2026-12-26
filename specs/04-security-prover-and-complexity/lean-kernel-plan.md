@@ -33,15 +33,17 @@ lean/
 ├── lakefile.toml                         # Pinned Mathlib4 commit + optional VCVio dependency
 └── ProofOven/
     ├── Kernel/                           # TIER A: Minimal imports (~30 Mathlib leaf files, <1s load)
-    │   ├── CostPoly.lean                 # Symbolic cost/query polynomials + certified ring normalizer
+    │   ├── CostExpr.lean                 # Symbolic cost/query expressions (pow/log2/sqrt) + normalizer
     │   ├── Dist.lean                     # Finite discrete sub-distributions (SPMF), TVD, Rényi div
     │   ├── Interface.lean                # Typed reactive Interface, OracleSpec, DomainTag
     │   ├── GradedComp.lean               # Free monad with State + Sample + Query + Tick + Abort
     │   ├── StatePkg.lean                 # SSP reactive packages, comp (∘), par (‖), framing
     │   ├── Adequacy.lean                 # Kernel-checked ProtocolDigest, SimIsolated, ReactiveHorizon
-    │   ├── Meta.lean                     # Triangle ineq, Fundamental Lemma, δ-hybrid, Forking, UC
+    │   ├── Meta.lean                     # Triangle ineq, Fundamental Lemma, δ-hybrid, Forking, TreeForking, UC
     │   ├── Rewrites.lean                 # @[proofoven_rewrite_sound] lemmas (1-to-1 with egg)
     │   └── BoundNorm.lean                # Fast certified non-negative real inequality checker
+    ├── Measure/                          # TIER B (Phase 3): Isolated continuous distributions (CKKS, continuous Laplace/Gaussian DP)
+    │   └── SMeasure.lean                 # MeasureTheory.SubProbabilityMeasure + SPMF.toSMeasure coercion
     ├── Quantum/                          # TIER B: Isolated quantum imports (never pulled by classical proofs!)
     │   ├── QOracle.lean                  # Superposition oracle interface + depth/query grading
     │   ├── QromLifting.lean              # Audited Phase-4 O2H / SC-O2H / DS-O2H / M&R rules
@@ -98,12 +100,16 @@ Instead, `ProofOven.Kernel.Dist` defines discrete **sub-probability mass functio
 ```lean
 namespace ProofOven.Kernel
 
-/-- Symbolic polynomial over non-negative reals for runtime and query accounting. -/
-inductive CostPoly (Var : Type) where
-  | const : ℕ → CostPoly Var
-  | var   : Var → CostPoly Var
-  | add   : CostPoly Var → CostPoly Var → CostPoly Var
-  | mul   : CostPoly Var → CostPoly Var → CostPoly Var
+/-- Symbolic cost & query expression (matches Rust `SymNat`, supporting O2H `sqrt`, IPA `log2`, and tree-extraction `pow`). -/
+inductive CostExpr (Var : Type) where
+  | const : ℕ → CostExpr Var
+  | var   : Var → CostExpr Var
+  | add   : CostExpr Var → CostExpr Var → CostExpr Var
+  | mul   : CostExpr Var → CostExpr Var → CostExpr Var
+  | pow   : CostExpr Var → CostExpr Var → CostExpr Var
+  | log2  : CostExpr Var → CostExpr Var
+  | sqrt  : CostExpr Var → CostExpr Var
+  | max   : CostExpr Var → CostExpr Var → CostExpr Var
   deriving DecidableEq, Repr
 
 /-- Typed reactive interface (small universe `Type 0` to keep composition universe-clean). -/
@@ -242,6 +248,22 @@ pub enum HopCertificate {
         boundary_end_steps: Vec<EggExplanationStep>,
         step_cert: Box<HopCertificate>,
     },
+    /// Multi-round (k_1, ..., k_μ)-tree special-soundness extraction (AFK21: Bulletproofs IPA / FRI).
+    TreeForking {
+        from_game: GameId,
+        to_game: GameId,
+        arities: Vec<SymNat>,
+        oracle: SymbolId,
+        bound: BoundAstCert,
+    },
+    /// Well-founded recursive proof induction (e.g., Nova / HyperNova IVC folding).
+    WellFoundedInduction {
+        from_game: GameId,
+        to_game: GameId,
+        measure: SymNat,
+        base_cert: Box<HopCertificate>,
+        step_cert: Box<HopCertificate>,
+    },
     /// QROM O2H / SC-O2H / DS-O2H / Measure-and-Reprogram hop.
     QromO2h {
         from_game: GameId,
@@ -372,9 +394,9 @@ Every Lean theorem emitted by `proofoven-lean-bridge` ends with `#proofoven_audi
 
 | Phase (`ROADMAP.md`) | Kernel, Wire Protocol & Search Deliverables | Hard Exit Gate |
 | :--- | :--- | :--- |
-| **Phase 0** *(Months 1–2)* | Initialize `lean/` Lake workspace with strict Mathlib leaf slicing; implement `Dist.lean`, `CostPoly.lean`, `Interface.lean`, `GradedComp.lean`, and `AxiomAudit.lean`. | `lake build ProofOven` succeeds cleanly; single-file leaf import load time `< 1.0 s`; zero `sorry`. |
+| **Phase 0** *(Months 1–2)* | Initialize `lean/` Lake workspace with strict Mathlib leaf slicing; implement `Dist.lean`, `CostExpr.lean`, `Interface.lean`, `GradedComp.lean`, and `AxiomAudit.lean`. | `lake build ProofOven` succeeds cleanly; single-file leaf import load time `< 1.0 s`; zero `sorry`. |
 | **Phase 1** *(Months 3–5)* | Implement `ReductionFalsifier` (Stages F0–F2 with exact `BigRational` + `Z3`) and wire into `oven bake --level L1`. | Catches I-PSI-CA Appendix A `1/4` guessing bug & dropped advantage term in `< 2.0 s` with re-executed rational counterexample (`E_REDUCTION_FALSIFIED`). |
 | **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock, `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching, and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
-| **Phase 3** *(Months 10–14, V1.5)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`), `VCVioBridge.lean`, and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT; `VCVio` round-trip `evalDist` soundness theorem green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
-| **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R) and `QromO2h` certificate emission. | ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
+| **Phase 3** *(Months 10–14, V1.5)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`), `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), `VCVioBridge.lean`, and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT; `VCVio` round-trip `evalDist` soundness theorem green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
+| **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R), `QromO2h` + `WellFoundedInduction` (IVC/Nova) certificate emission. | ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
 | **Phase 5** *(Months 20–30+, V3.0+)* | Complete `ProofOven.Quantum.DensitySem` discharging Layer-1 O2H and classical-lift axioms from finite-dimensional Kraus/cq-state semantics. | Zero Phase-4 quantum axioms remaining in `#print axioms` for ML-KEM FO & BB84 QKD. |

@@ -343,6 +343,7 @@ pub struct CostGrade {
     pub seq_depth: Option<SymNat>,
     pub par_width: Option<SymNat>,
     pub queries: BTreeMap<SymbolId, SymNat>,
+    pub max_concurrency: BTreeMap<SymbolId, SymNat>, // concurrent open oracle sessions (Blind Schnorr / FROST)
     pub comm_bits: Option<SymNat>,
     pub rounds: Option<SymNat>,
     pub qubits: Option<SymNat>,
@@ -355,15 +356,22 @@ pub enum IrType {
     Bool,
     // Layer 1: Bit/Word types
     Bits(SymNat),
+    DynamicBits,                                     // Bits<*> (streaming AEAD, sponges, FPE)
     Word(SymNat),
     Gf2 { deg: SymNat, poly: Vec<u8> },
     SBox { in_bits: u16, out_bits: u16 },
-    // Layer 2: Algebraic / Lattice / Quantum types
+    Share { inner: Box<IrType>, order: SymNat, domain: Option<SymbolId> }, // masked shares
+    // Layer 2: Algebraic / Continuous / Lattice / Quantum / Circuit types
+    Real,
+    Complex,
+    Float { exp_bits: u8, mant_bits: u8 },
+    FixedPoint { int_bits: u16, frac_bits: u16 },
     AlgElem(AlgebraId),
     PolyRing { base: AlgebraId, deg: SymNat, modulus_desc: String },
     Module { ring: AlgebraId, rank: SymNat },
     Matrix { ring: AlgebraId, rows: SymNat, cols: SymNat },
     Dist(Box<IrType>),
+    Circuit { input: Box<IrType>, output: Box<IrType> }, // reified circuits (iO, FE, WE, white-box)
     Qubit,
     QReg(SymNat),
     Unitary(SymNat),
@@ -398,11 +406,15 @@ pub struct SBoxTable {
     pub cryptanalysis_hints: Vec<String>, // e.g., ["ddt", "lat", "milp_ineq"]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputRole { Plaintext, Key, Tweak, Nonce, Const }
+
 #[derive(Clone, Debug)]
 pub struct BitWordFunc {
     pub id: BitWordFnId,
     pub name: SymbolId,
-    pub params: Vec<(ValueId, IrType)>,
+    pub params: Vec<(ValueId, IrType, InputRole)>,
+    pub key_schedule: Option<BitWordFnId>,           // enables related-key / related-tweakey analysis
     pub ret_ty: IrType,
     pub constant_time: bool,
     pub instructions: Vec<BitWordInstr>,
@@ -588,6 +600,7 @@ pub enum CorruptionBehavior {
 pub enum CorruptionTiming {
     Static,
     Adaptive { erasures: bool },
+    Mobile { per_epoch_budget: SymNat },             // healing / uncorruption (MLS PCS, DPSS)
 }
 
 #[derive(Clone, Debug)]
@@ -663,6 +676,7 @@ pub enum TriggerEvent {
     OnRecv { channel: SymbolId, msg: ValueId },
     OnRound { round_idx: u32 },
     OnCorrupt { party: SymbolId },
+    OnHeal { party: SymbolId },                      // mobile adversary / PCS epoch healing
     OnSimulatorMsg { param: ValueId },
 }
 
@@ -674,6 +688,9 @@ pub enum ProtoAction {
     EmitOutput { port: SymbolId, payload: ValueId, delayed: bool },
     EmitLeakage { payload: ValueId },
     UpdateState { field: SymbolId, val: ValueId },
+    JoinCohort { cohort: SymbolId, party: ValueId },
+    LeaveCohort { cohort: SymbolId, party: ValueId },
+    Declassify { val: ValueId, obligation_id: SymbolId },
     AbortProtocol { reason: String },
 }
 
@@ -681,7 +698,8 @@ pub enum ProtoAction {
 pub struct GameIr {
     pub id: SymbolId,
     pub oracles: Vec<(SymbolId, AlgFnId, OracleMode)>,
-    pub adversary_slot: (SymbolId, AdversaryClass),
+    pub interactive_oracles: Vec<SymbolId>,          // multi-step concurrent session oracles (Blind Schnorr / FROST)
+    pub adversaries: Vec<(SymbolId, AdversaryClass)>,// supports single & tripartite split games (Copy-Protection)
     pub main_fn: AlgFnId,
     pub cost_budget: CostGrade,
 }

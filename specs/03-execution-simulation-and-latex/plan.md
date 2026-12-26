@@ -395,11 +395,19 @@ pub trait AdversaryStrategy: Send {
 
 #### Example Scenario Block (`.oven` / `.scenario.oven`)
 
-```text
+```oven
 scenario "ipsica_replay_and_nonce_reuse" {
     protocol: IPSICA_E(delta = 4, set_size = 16)
     seed: 0xC0FFEE_2026
     network: { timing: sync, security: authenticated, rushing: true }
+
+    // Exact concrete values (`=`) and deterministically seeded random draws (`<-$`) mix freely:
+    inputs {
+        Server.set_Y = { 0x01:256, 0x02:256, 0x03:256 };
+        Client.set_X[r in 1..=4] <-$ Uniform<Set<Elem, 16>>
+            where |Client.set_X[r] ∩ Server.set_Y| == 2;
+        Client.coins("nonce_r2") = 0x0000_0001:256;   // optional exact coin-tape pin
+    }
 
     parties {
         Client: malicious(strategy: "replay_r2")

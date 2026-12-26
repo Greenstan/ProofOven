@@ -10,12 +10,13 @@
 
 This specification closes the gap between Module 01's high-level language sketch and an implementable **lossless CST parser (`proofoven-syntax`)**, **progressive L0–L3 elaborator (`proofoven-ir`)**, **proof/scenario DSL**, and **machine-checkable Diagnostic Code Registry** shared with `oven bake` and Module 08's mutation suite.
 
-Every grammar rule is designed around five hard requirements:
-1. **Unambiguous, Context-Free Parsing (`LL(k)` + Pratt Expressions):** Every construct parses deterministically into a lossless `rowan` CST with zero type-directed parse hacks and full comment/whitespace preservation (guaranteeing `.oven` ↔ CST ↔ Visual Composer ↔ LaTeX lossless round-tripping).
-2. **Textbook-Fidelity Math + ASCII Bijection:** Cryptographers can write Unicode math (`←$`, `⊕`, `⊗`, `∘`, `‖`, `†`, `∀`, `∃`, `λ`, `δ`, `⟨a, b⟩`) or plain ASCII (`<-$`, `xor`, `tensor`, `@>`, `||`, `adjoint`, `forall`, `exists`, `lambda`, `delta`, `<a, b>`) interchangeably—and `oven fmt --style unicode|ascii` converts losslessly between them.
-3. **Zero Escape Hatches Across All Crypto Frontiers:** Symmetric bit-level ciphers & masking, finite fields & pairings, PQC module lattices & Rényi smudging, linear quantum registers & QROM, ZKP/SNARK/IOP/folding, reactive multi-round UC/MPC/PSI, adaptive erasures, hybrid classical+PQ combiners (`A | B`), sequential-depth VDFs/TLPs, reified circuits for iO/FE/WE, FHE noise tracking, and graded differential privacy (`DP<ε, δ>`) all share one cohesive syntax.
-4. **First-Class Progressive Formalization (L0 → L3):** The same `.oven` file evolves cleanly from an L0 whiteboard sketch (`sketch_op`, `negl(λ)`) → L1 runnable & falsifiable spec (`scenario`) → L2 proof outline (`hybrid_chain`, `admit_hop`) → L3 Lean-certified concrete theorem (`refine`).
-5. **Single Canonical Diagnostic Contract:** Every compile, adequacy, reduction, cryptanalysis, complexity, and Lean kernel failure carries a stable code (`E_*` / `W_*`), deterministic `OvenVerdict` mapping, and structured repair payload.
+Every grammar rule is designed around six hard requirements:
+1. **Elegance, Minimality & Orthogonality First:** `.oven` should read like clean, publication-grade mathematics—never verbose boilerplate. Every feature reuses a tiny orthogonal core (e.g., `=` for concrete values vs. `<-$` / `←$` for random sampling everywhere—inside protocols, games, *and* scenario inputs; one `CostExpr` across Rust & Lean; one `verify ... else abort`; one `declassify ... by ...`).
+2. **Unambiguous, Context-Free Parsing (`LL(k)` + Pratt Expressions):** Every construct parses deterministically into a lossless `rowan` CST with zero type-directed parse hacks and full comment/whitespace preservation (guaranteeing `.oven` ↔ CST ↔ Visual Composer ↔ LaTeX lossless round-tripping).
+3. **Textbook-Fidelity Math + ASCII Bijection:** Cryptographers can write Unicode math (`←$`, `⊕`, `⊗`, `∘`, `‖`, `†`, `∀`, `∃`, `λ`, `δ`, `⟨a, b⟩`) or plain ASCII (`<-$`, `xor`, `tensor`, `@>`, `||`, `adjoint`, `forall`, `exists`, `lambda`, `delta`, `<a, b>`) interchangeably—and `oven fmt --style unicode|ascii` converts losslessly between them.
+4. **Zero Escape Hatches Across All Crypto Frontiers:** Symmetric bit-level ciphers & masking, finite fields & pairings, PQC module lattices & Rényi smudging, linear quantum registers & QROM, ZKP/SNARK/IOP/folding, reactive multi-round UC/MPC/PSI, adaptive erasures & mobile healing, hybrid classical+PQ combiners (`A | B`), sequential-depth VDFs/TLPs, reified circuits for iO/FE/WE, FHE noise tracking, and graded differential privacy (`DP<ε, δ>`) all share one cohesive syntax.
+5. **First-Class Progressive Formalization (L0 → L3):** The same `.oven` file evolves cleanly from an L0 whiteboard sketch (`sketch_op`, `negl(λ)`) → L1 runnable & falsifiable spec (`scenario` with exact or random `inputs`) → L2 proof outline (`hybrid_chain`, `admit_hop`) → L3 Lean-certified concrete theorem (`refine`).
+6. **Single Canonical Diagnostic Contract:** Every compile, adequacy, reduction, cryptanalysis, complexity, and Lean kernel failure carries a stable code (`E_*` / `W_*`), deterministic `OvenVerdict` mapping, and structured repair payload.
 
 ---
 
@@ -24,10 +25,10 @@ Every grammar rule is designed around five hard requirements:
 ### 2.1 Tokens & Keywords
 
 **Hard Keywords (Reserved):**
-`module`, `use`, `as`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `table`, `synthesize`, `scheme`, `impl`, `for`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `realizes`, `requires`, `uses`, `game`, `simulator`, `scenario`, `theorem`, `proof`, `refine`, `fn`, `let`, `mut`, `lin`, `in`, `if`, `else`, `match`, `return`, `verify`, `assert`, `abort`, `send`, `recv`, `output`, `leak`, `delay_deliver`, `apply`, `to`, `ctrl`, `adjoint`, `measure`, `discard`, `erase`, `corrupt`, `sketch_op`, `admit_hop`, `where`, `forall`, `exists`, `assuming`, `true`, `false`, `xor`, `tensor`.
+`module`, `use`, `as`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `table`, `synthesize`, `scheme`, `impl`, `for`, `while`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `realizes`, `requires`, `uses`, `game`, `simulator`, `scenario`, `theorem`, `proof`, `refine`, `fn`, `let`, `mut`, `lin`, `in`, `if`, `else`, `match`, `return`, `verify`, `assert`, `abort`, `declassify`, `send`, `recv`, `output`, `leak`, `delay_deliver`, `apply`, `to`, `ctrl`, `adjoint`, `measure`, `discard`, `erase`, `corrupt`, `sketch_op`, `admit_hop`, `where`, `forall`, `exists`, `assuming`, `true`, `false`, `xor`, `tensor`.
 
 **Contextual Keywords** *(only special in their specific declaration heads, freely usable as variable names like `round`, `state`, `key`, `msg`, `nonce`, `party`, `proof` elsewhere)*:
-`parties`, `party`, `state`, `leakage`, `channels`, `phase`, `round`, `on`, `input`, `corruption_model`, `component`, `experiment`, `advantage`, `implies`, `family`, `class`, `model`, `idealized`, `falsifiable`, `status`, `quantum_status`, `hybrid_chain`, `hop`, `by`, `attack`, `monitor`, `invariants`, `network`, `seed`, `protocol`, `secret`, `public`, `bot`.
+`parties`, `party`, `cohort`, `state`, `leakage`, `channels`, `phase`, `round`, `on`, `input`, `inputs`, `heal`, `interactive`, `session_state`, `step`, `corruption_model`, `component`, `experiment`, `advantage`, `implies`, `family`, `class`, `model`, `idealized`, `falsifiable`, `status`, `quantum_status`, `hybrid_chain`, `hop`, `by`, `attack`, `monitor`, `invariants`, `network`, `seed`, `protocol`, `secret`, `public`, `bot`.
 
 ### 2.2 Literals & Crypto-Specific Tokens
 
@@ -179,10 +180,15 @@ Trigger         ::= 'input' '(' Ident (',' Pattern)? ')'
                   | 'recv' '(' Ident ',' Pattern ')'
                   | 'round' '(' IntLit ')'
                   | 'corrupt' '(' Ident ')'
+                  | 'heal' '(' Ident ')'                          (* mobile adversary / PCS healing *)
                   | 'sim' '(' Pattern ')'
 
 GameDecl        ::= Attr* 'game' Ident GenericParams? '(' ParamList? ')'
-                    '->' Type ('!' EffectRow)? ('@' CostExpr)? Block
+                    '->' Type ('!' EffectRow)? ('@' CostExpr)? '{' GameMember* Stmt* '}'
+GameMember      ::= 'interactive' 'oracle' Ident '{'
+                      ('session_state' '{' FieldDecl* '}' ';'?)?
+                      ('step' IntLit '(' ParamList? ')' ('->' Type)? ('!' EffectRow)? Block)+
+                    '}'                                           (* concurrent multi-step oracles: Blind Schnorr / FROST *)
 
 SimulatorDecl   ::= Attr* 'simulator' Ident GenericParams?
                     'for' Path GenericArgs? 'realizing' Path GenericArgs?
@@ -192,9 +198,13 @@ ScenarioDecl    ::= Attr* 'scenario' StringLit '{' ScenarioItem* '}'
 ScenarioItem    ::= 'protocol' ':' Expr ';'?
                   | 'seed' ':' IntLit ';'?
                   | 'network' ':' '{' KeyValList '}' ';'?
+                  | 'inputs' '{' InputBind* '}'                   (* exact `=` OR random `<-$` / `←$` inputs! *)
                   | 'parties' '{' PartyCorruptBind* '}'
                   | 'attack' Ident '{' AttackRule* '}'
                   | 'monitor' 'invariants' '{' InvariantExpr* '}'
+InputBind       ::= Ident '.' Ident ('[' (Expr | Ident 'in' RangeExpr) ']')?
+                    ('=' Expr | ('<-$' | '←$') Expr ('where' Expr)?) ';'
+                  | Ident '.' 'coins' '(' StringLit (',' KeyValList)? ')' '=' Expr ';'  (* optional coin-tape pin *)
 
 (* ====================================================================== *)
 (* 5. THEOREMS, PROOF-SCRIPT DSL & ASYMPTOTIC-TO-CONCRETE REFINEMENT      *)
@@ -230,6 +240,9 @@ HopStrategy     ::= 'equiv' '(' ('egg' | 'auto') (',' KeyValList)? ')'
                   | 'hybrid_lift' '(' Ident 'in' RangeExpr ',' 'by' '=' HopStrategy ')'
                   | 'qrom_o2h' '(' 'mode' '=' Ident ',' 'queries' '=' Expr ')'
                   | 'forking' '(' 'oracle' '=' Ident ',' 'queries' '=' Expr ')'
+                  | 'tree_forking' '(' 'arities' '=' '[' Expr (',' Expr)* ']' ',' 'oracle' '=' Ident ')'  (* AFK21 IPA/FRI *)
+                  | 'induct' '(' 'measure' '=' Expr ',' 'base' '=' HopStrategy ',' 'step' '=' HopStrategy ')' (* IVC/Nova *)
+                  | 'quantum_rewind' '(' 'mode' '=' Ident (',' KeyValList)? ')'  (* Watrous / Unruh *)
                   | 'sim_synth' '(' 'template' '=' Ident (',' KeyValList)? ')'
                   | 'admit_hop' '(' 'reason' '=' StringLit (',' 'claimed_bound' '=' BoundExpr)? ')'
                   | 'lean_escape' '(' StringLit ')'
@@ -246,6 +259,7 @@ RefineItem      ::= 'params' '{' KeyValList '}' ';'?
 Stmt            ::= 'let' ('mut' | 'lin')? Pattern (':' Type)? '=' Expr ';'
                   | Pattern ('<-$' | '←$') Expr ';'
                   | Pattern '<-' 'measure' Expr ('in' Expr)? ';'
+                  | '(' Pattern ',' Pattern ')' '<-' 'measure_proj' Expr ('in' Expr)? ';'  (* projective: returns residual QReg *)
                   | 'apply' Expr 'to' Expr ';'
                   | 'ctrl' '(' Expr ')' Block
                   | 'adjoint' Block
@@ -253,17 +267,25 @@ Stmt            ::= 'let' ('mut' | 'lin')? Pattern (':' Type)? '=' Expr ';'
                   | 'erase' '(' Ident (',' Ident)* ')' ';'        (* forward-secret erasure *)
                   | 'verify' Expr ('else' 'abort' ('(' StringLit ')')?)? ';'
                   | 'assert' Expr ('else' 'abort' ('(' StringLit ')')?)? ';'
+                  | 'declassify' '(' Expr ')' 'by' PropExpr ';'   (* proof-obligated CT rejection sampling *)
                   | 'send' Ident ',' Expr ';'
                   | Pattern '<-' 'recv' Ident ';'
                   | 'output' '(' Ident ',' Expr ')' ';'
                   | 'leak' '(' ArgList ')' ';'
                   | 'delay_deliver' '(' Ident ',' Expr ')' ';'
                   | 'for' Ident 'in' RangeExpr Block
+                  | 'while' Expr ('@' 'expected_iters' '(' Expr ')')? Block   (* streaming / cycle-walking / rejection *)
                   | 'if' Expr Block ('else' (IfExpr | Block))?
                   | 'match' Expr '{' MatchArm* '}'
                   | 'return' Expr? ';'
                   | 'abort' ('(' StringLit ')')? ';'
                   | Expr ';'?
+
+TypeAtom        ::= 'Bits' '<' (SymNatExpr | '*') '>'             (* fixed-width OR dynamic `Bits<*>` *)
+                  | 'Word' '<' SymNatExpr '>' | 'Real' | 'Complex' | 'Float' | 'FixedPoint'
+                  | 'Share' '<' Type ',' SymNatExpr (',' Ident)? '>'
+                  | 'Circuit' '<' Type ',' Type '>' | 'Qubit' | 'QReg' '<' SymNatExpr '>'
+                  | Path GenericArgs?
 
 EffectRow       ::= Effect (',' Effect)* ('|' Ident)?
 Effect          ::= 'Pure' | 'Prob' | 'QuantumPure' | 'Quantum' | 'Abort'
@@ -274,7 +296,7 @@ Effect          ::= 'Pure' | 'Prob' | 'QuantumPure' | 'Quantum' | 'Abort'
                   | 'DP' '<' Expr ',' Expr '>'
                   | Path GenericArgs?                             (* open-world custom effect *)
 
-CostExpr        ::= 'Cost' '{' KeyValList '}'                     (* time, seq_depth, par_width, queries, comm_bits, rounds, qubits, t_depth *)
+CostExpr        ::= 'Cost' '{' KeyValList '}'                     (* time, seq_depth, par_width, queries, max_concurrency, comm_bits, rounds, qubits, t_depth *)
 ```
 
 ### 3.1 External Tier-2 Hint File Grammar (`.pohint`)
@@ -424,11 +446,18 @@ module IPSICA_E_Canonical<secparam λ = 128, δ: Nat> {
         }
     }
 
-    // 3. L1 Executable Adversarial Scenario (Replaces Legacy .povs)
+    // 3. L1 Executable Adversarial Scenario (Exact `=` & Random `<-$` Inputs!)
     scenario "ipsica_e_replay_check" {
         protocol: I_PSI_CA_E<m_max = 16, ZKP = SigmaBullets::Default>
         seed: 0xC0FFEE_2026
         network: { timing: sync, security: authenticated, rushing: true }
+        inputs {
+            // Mix exact concrete values and deterministically seeded random draws seamlessly:
+            S.InitSet = { 0x01:256, 0x02:256, 0x03:256 };
+            L.RoundUpdate[1] <-$ Uniform<Set<Elem, 8>>;
+            L.RoundUpdate[r in 2..=4] <-$ Uniform<Set<Elem, 8>>
+                where |L.RoundUpdate[r] ∩ S.InitSet| == 2;
+        }
         parties {
             L: malicious(strategy: "replay_r2")
             S: semi_honest
@@ -542,3 +571,22 @@ pub struct DiagnosticEnvelope {
 | **`W_KEY_OR_AUTH_BROKEN`** | Cryptanalysis | *(Paired w/ Error)* | Downstream concrete key/authentication recovery confirmed (**`MUT-NONCE-REUSE`**) |
 | **`W_UNUSED_ASSUMPTION`** | Assumption Cone | *(Warning)* | Declared assumption never consumed by any reduction hop |
 | **`W_EVOLVING_ASSUMPTION`** | Assumption Cone | *(Warning)* | Theorem depends on an `Evolving` or `Heuristic` assumption status |
+
+---
+
+## 8. Open-World Extensibility Roadmap (Tier B & Tier C — Strictly Phased Against Scope Creep)
+
+To keep V0.1–V1.0 (Phases 0–2) razor-focused on the daily-driver core loop while preserving a clean, non-breaking path to every cryptographic frontier, advanced domain extensions are strictly gated to **Phases 4–5** (see [`../ROADMAP.md`](../ROADMAP.md)):
+
+### Tier B — Phase 4–5 Protocol & Physical-Security Extensions
+- **Global UC (GUC) Shared Setups:** `global functionality G { access_policy: NonProgrammable | RestrictedProg(sid) }` + `GUC_Realizes(Π, F, G, sim)` exporting `G`'s environment port outside `Sim`.
+- **Stake-Weighted BFT Consensus & Partial Synchrony:** `CorruptionConstraint::Weighted { weight_fn, max_ratio, dynamic_epoch }`, `PartiallySynchronous { gst, delta }` lifted into `ProtoIR` with `OnTimeout`/`SetTimer`, plus `Safety`, `Liveness`, and `AccountableSafety` trace claims.
+- **Hardware Physical Security:** `FreshRand` & flip-flop `RegBarrier { stage }` in `BitWordIR` (glitches/transitions), active `Fault<Model, Budget>` (DFA/SIFA), and adaptive `Leak<Model, Budget>` + `active_mem(vars) { ... }` Only-Computation-Leaks (OCL) scoping.
+- **Unknown-Order & Non-Commutative Algebras:** Generalizing `CyclicGroup` → `Group { order: Known | Unknown, abelian, canonical_rep }` (Class Groups $\mathrm{Cl}(\Delta)$), `NonCommAlgebra`/`Order`/`Ideal` + `correspondence` (SQIsign/Deuring), and `Canonicalize`/`Equiv`.
+- **Quantum-Accessible Classical Oracles (`qIND-CPA` / `BZ`):** `QLiftOracle { callee, mode }` + `ProofOven.Quantum.QInterface` with linear quantum register ports.
+- **Rational Crypto, ASA Firewalls & Anonymous Mixnets:** `CorruptionBehavior::Rational { utility_fn }` + `ExpectedPayoff`, `CorruptionBehavior::Subverted` + `firewall W wraps Party`, `ChannelKind::Anonymous`/`MixNetwork` + `SendTo { delay_dist }` + discrete `Poisson`/`Geometric` cover traffic, `MinEntropy<T, k>` DRBG sources, and `LinearToken` PUF handles.
+
+### Tier C — Phase 5+ Frontier / Meta-Theoretic Extensions
+- **Preprocessing / Non-Uniform Adversaries (`AI-ROM`/`AI-QROM`):** `AdversaryClass::Preprocessing { offline, advice_bits, online }` + `offline {} online(advice) {}` games.
+- **Non-Black-Box Simulation & Impossibility Proofs:** `IrType::Code(T)` + `Simulator::NonBlackBox(code(adv))` + `BlackBoxSeparation` / relativized oracle claims.
+- **CV-QKD & Dynamic/Hybrid Symmetric Ciphers:** Symplectic covariance-matrix `CVReg<m>` in `ProofOven.Quantum`; runtime shifts `RotLDyn`, `DynTableLookup`, and `FieldBitDecomp` for $\mathbb{F}_p$+bit hybrid AO ciphers (Tip5, Reinforced Concrete).
