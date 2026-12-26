@@ -1,0 +1,364 @@
+# Module 08: Comprehensive Verification, Soundness, Cross-Tool Benchmark & Exotic Completeness Test Suite
+
+**Status:** Architectural Specification (v1.0)  
+**Target Path:** `specs/08-verification-and-test-suite/plan.md`  
+**Companion Matrix:** [`benchmark-and-exotic-matrix.md`](benchmark-and-exotic-matrix.md)  
+**Scope:** End-to-end verification of Modules 01–07 (`proofoven-syntax`, `proofoven-ir`, `proofoven-eval`, `proofoven-rewrite`, `proofoven-prover`, `proofoven-cryptanalysis`, `proofoven-lean-bridge`, `proofoven-latex`, `proofoven-gui-core`, `proofoven-cli`) and the Lean 4 certifying core (`ProofOven.Kernel`, `ProofOven.Quantum`, `ProofOven.Interop.VCVio`, `ProofOven.Metatheory`).
+
+---
+
+## 0. Executive Summary & Verification Thesis
+
+A cryptographic proof checker and cryptanalysis platform that occasionally accepts a flawed proof, misses a known attack, miscalculates bit-security, or silently drifts between spec, execution, and LaTeX is **worse than no tool at all**: it confers false mathematical certainty. Module 08 defines ProofOven's **Four-Pillar Verification & Benchmarking Architecture** so that every claim made by ProofOven is continuously audited by machine-checked metatheory, adversarial mutation testing, ground-truth cryptographic test suites, and reproducible head-to-head benchmarks.
+
+```mermaid
+flowchart TB
+    subgraph P1["Pillar 1: Language Soundness & Mutation Testing"]
+        M1["Lean 4 Metatheory\n(BitWordIR / AlgLatQIR / ProtoIR,\nE-Graph Rewrites, No-Cloning, Cost, LRAT)"]
+        M2["Adversarial Mutation Harness\n(14+ Soundness Mutants → 100% Kill Gate)"]
+        M3["Differential Execution & KATs\n(NIST ACVP, RFC, Wycheproof,\nRustCrypto / Cryptol / SageMath, Round-Trip)"]
+    end
+
+    subgraph P2["Pillar 2: Tri-Spectrum Crypto Suite"]
+        T1["Broken Tier\n(FAIL + Re-Executed Concrete Attack Witness)"]
+        T2["Weak / Marginal Tier\n(Exact Sub-128-Bit Cost, Tightness, Stat Bound)"]
+        T3["Strong Tier\n(KAT Pass + Perfect IT / ≥128–256-Bit Lean Cert)"]
+    end
+
+    subgraph P3["Pillar 3: Cross-Tool Benchmark Harness"]
+        B1["Docker / Nix Reproducible Runner\n(19 Peer Tools: Provers, Exec, Cryptanalysis)"]
+        B2["8 Core Metrics + Statistical Gates\n(LOC, Cold/Inc Time, RSS, Auto%, Ops/s, TTFA, LRAT)"]
+    end
+
+    subgraph P4["Pillar 4: Exotic Completeness Suite"]
+        E1["24 Unorthodox / Frontier Protocols\n(iO, QKD, VDF, ORAM, FROST, Nova, Anamorphic, PPML)"]
+        E2["5-Axis Completeness Rubric (0–20)\n(Zero Compiler Escape Hatches)"]
+    end
+
+    P1 & P2 & P3 & P4 --> CI["3-Tier CI Enforcement\n(PR Fast <8m | Nightly Full <60m | Weekly Bench <6h)"]
+```
+
+**Non-Negotiable Verification Invariants:**
+1. **Zero Unverified Rewrites or Silent Axioms:** Every `egg`/`egglog` rewrite rule in `proofoven-rewrite` has a mechanized Lean 4 soundness proof in `ProofOven.Metatheory.RewriteSoundness`. Every certified theorem passes an automated `#print axioms` gate forbidding `sorryAx` and undocumented axioms.
+2. **Zero False Positives on Broken Protocols (100% Mutation Kill Rate):** Soundness-critical mutation operators injected into valid protocols and proofs must *deterministically* fail verification with the exact expected diagnostic code.
+3. **Zero False Positives on Attacks:** Every `AttackWitness` emitted by `proofoven-cryptanalysis` (`po-nt-algebra`, `po-sym-search`, `po-proto-falsify`) is independently re-executed against `proofoven-eval` before a test passes.
+4. **Zero Silent Drift Across Representations:** Canonical BLAKE3 digests `H(Π)` guarantee bit-for-bit identity across `.oven` source, `TypedIR`, visual studio graph, Lean 4 security experiment, and exported `cryptocode`/TikZ LaTeX.
+
+---
+
+## 1. Pillar 1 — Language Soundness, Compiler Verification & Mutation Testing (Using Lean 4)
+
+### 1.1 Lean 4 Metatheory & Kernel-Checked Soundness (`lean/ProofOven/Metatheory/`)
+
+Rather than trusting informal prose arguments for the Rust compiler and proof-search engine, ProofOven formalizes the metatheory of its three IR layers and certifying interfaces directly in **Lean 4 + Mathlib4** under `lean/ProofOven/Metatheory/`.
+
+| Lean 4 Module | Formalized Property | Key Machine-Checked Theorems |
+| :--- | :--- | :--- |
+| `BitWordSem.lean` | Denotational & bit-exact operational semantics of `BitWordIR` (`Bits<n>`, S-box LUTs, ARX `ModAdd`/`Xor`/`RotL`, $\mathbb{F}_{2^n}$, constant-time taint flags). | `eval_bitword_det`: deterministic evaluation; `ct_noninterference`: secret-tainted values never influence branch conditions or memory indices; `sat_milp_encoding_sound`: CNF/MILP S-box DDT/LAT & Lipmaa–Moriai `xdp+` encodings over-approximate concrete trail transitions. |
+| `AlgLatQSem.lean` | Denotational semantics of `AlgLatQIR` (finite fields, polynomial rings `PolyRing<Zq<q>, f>`, elliptic groups/pairings, discrete Gaussians, cq-states & Kraus CPTNI superoperators via `ProofOven.Quantum.DensitySem`). | `ring_ntt_equiv`: NTT multiplication equals schoolbook ring multiplication; `kraus_trace_nonincreasing`: every well-typed quantum operation preserves positive semidefiniteness and $\text{Tr}(\mathcal{E}(\rho)) \le \text{Tr}(\rho)$; `pq_classical_lift_sound`: exact/TVD equivalence of classical packages lifts to quantum distinguishers. |
+| `ProtoSem.lean` | Operational and `SPMF` denotational semantics of `ProtoIR` (`StatePkg`, `GradedComp`, multi-party schedulers, corruption wrappers, UC environment composition). | `ssp_comp_assoc`, `ssp_par_disjoint_comm`, `ssp_whiskering`, `fundamental_lemma_sound`, `delta_round_hybrid_sound`, `uc_subfunctionality_compose`. |
+| `RewriteSoundness.lean` | Soundness of **every** E-graph rewrite rule registered in `proofoven-rewrite` (`CryptoLang`). | For every rule `r ∈ RewriteRegistry`: `theorem rule_r_sound : SideCond r P → evalDist (run D P) = evalDist (run D (apply r P))` (or exact TVD/bad-event bound for lossy rules). |
+| `LinearQuantumSoundness.lean` | Linear/affine ownership type-soundness for quantum registers (`Qubit`, `QReg<n>`). | `linear_preservation` & `linear_progress`: well-typed `AlgLatQIR` contexts split disjointly across tensor/composition; **No-Cloning Theorem (`no_cloning_static`)** proving no well-typed term duplicates an arbitrary linear qubit handle, and **No-Silent-Discard (`no_implicit_discard`)** requiring explicit `measure` or `trace_out`. |
+| `GradedCostSoundness.lean` | Soundness and monotonicity of static resource grades (`ResourceGrade`: ops, sequential depth, parallel width, per-oracle queries, qubit count). | `trace_cost_le_static_grade`: every concrete execution trace of `GradedComp` respects its static `ResourceGrade`; `cost_monotone_under_comp`: composing `C ∘ P` bounds compute by $t_C + t_P$ and queries by $\phi_C(q_P)$; `reduction_overhead_exact`: exported `BoundAST` overheads match Lean's `tick` count. |
+| `LRATSoundness.lean` | Soundness of cryptanalytic lower-bound certificates (`po-lean-cert`). | Wraps Lean 4's verified `Std.Tactic.BVDecide.LRAT` checker + Farkas dual linear-inequality checker: `lrat_unsat_implies_no_trail_lt_W` proving that UNSAT of the SAT/MILP active-S-box formula entails no differential/linear trail of weight $< W$ exists in `BitWordSem`. |
+| `VCVioBridgeSoundness.lean` | Bidirectional semantic fidelity of `ProofOven.Interop.VCVio`. | `toOracleComp_evalDist_eq` & `ofOracleComp_evalDist_eq`: exact `SPMF` preservation across stateless/single-oracle game translation between `StatePkg` and `VCVio`'s `OracleComp`. |
+| `AxiomAudit.lean` | Meta-level TCB hygiene verification. | Automated Lean 4 elaborator check over every exported kernel theorem verifying `#print axioms` contains *only* standard Lean foundations (`propext`, `Classical.choice`, `Quot.sound`) plus explicitly whitelisted, tagged Phase-1 quantum axioms (until discharged in Phase 4 Layer 2). |
+
+#### Rewrite Registry CI Lock (Zero Unproved Rewrites)
+To prevent `proofoven-rewrite` from ever accumulating an unverified `egg`/`egglog` rule, `proofoven-rewrite` exports its rule manifest (`rewrites.manifest.json`, containing rule ID, LHS/RHS patterns, side-conditions, and BLAKE3 hash) at build time. A CI check parses `lean/ProofOven/Metatheory/RewriteSoundness.lean` and asserts a **1-to-1 bijection** between registered Rust rewrite IDs and Lean 4 theorems proven without `sorry`.
+
+```lean
+-- Example contract enforced for every registered E-graph rewrite rule
+@[proofoven_rewrite_sound "rw_otp_mask_elim"]
+theorem rw_otp_mask_elim_sound
+    {n : Nat} (m : BitVec n) :
+    (do let k ← uniformBitVec n; pure (k ^^^ m)) = uniformBitVec n := by
+  -- Machine-checked bijection on BitVec n in Mathlib PMF
+  ...
+
+-- Example linear quantum type-soundness invariant
+theorem linear_quantum_no_cloning
+    {Γ : LinCtx} {e : AlgLatQTerm} {τ : Ty}
+    (ht : HasType Γ e τ) (hq : IsLinearQuantumVar Γ x) :
+    freeVarMultiplicity x e = 1 ∨ ExplicitlyMeasuredOrTraced x e := by
+  ...
+```
+
+#### Compiler Lowering & Translation Validation
+- **Frontend → IR Translation Validation:** Every lowering pass (`.oven` AST → HIR → `BitWordIR`/`AlgLatQIR`/`ProtoIR`) is tested via differential semantic evaluation on randomized well-typed programs (`proptest` generator over grammar fragments) verifying identical `PartyView` transcripts and output distributions before and after IR optimization.
+- **Optional Rust Codegen Verification (`Aeneas` / `Charon`):** For stdlib primitives compiled to native Rust via `proofoven-cli codegen-rust`, CI runs `Charon` → `Aeneas` → Lean 4 equivalence checks against the `BitWordSem`/`AlgLatQSem` specification.
+
+---
+
+### 1.2 Negative & Mutation Testing Harness (`tests/mutation/` — Zero False Positives)
+
+Proof systems often pass all positive tests while hiding subtle soundness bugs (vacuous premises, unguarded simplifications, broken adequacy checks). ProofOven runs an automated **Adversarial Mutation Harness** (`proofoven mutate`) that takes certified golden protocols/proofs, injects targeted cryptographic and proof-system defects, and asserts **100% deterministic rejection** with the exact expected diagnostic code and witness class.
+
+#### Mandatory Soundness Mutation Operators
+
+| Mutant ID | Target Golden Artifact(s) | Injected Defect | Required Blocking Stage | Expected Diagnostic Code | Expected Witness / Action |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`MUT-ZKP-DROP`** | `I-PSI-CA-E`, Schnorr-augmented MPC | Delete `zkpVfy(π, stmt)` check on server/verifier message handler | Adequacy Gate / Prover + `po-proto-falsify` | `E_PROOF_SIM_FAIL` + `W_MISSING_ZKP_VFY` | Re-executed malicious-client forging trace breaking ideal cardinality |
+| **`MUT-ASSUMP-DROP`** | `ElGamal`, `PRF→IND-CPA`, `ML-KEM` | Drop a required assumption term from `assumptions` list (e.g., remove `DDH` or `MLWE`) | Prover + Lean 4 Kernel | `E_PROVER_UNSAT_OBLIGATION` / `E_LEAN_UNKNOWN_ASSUMP` | Unresolved leaf node highlighted in Proof DAG |
+| **`MUT-WEAKEN-PRIM`** | `I-PSI-CA-E`, `ML-KEM-FO` | Downgrade `KnowledgeSoundness` → `Soundness`, `IND-CCA2` → `IND-CPA`, or `QROM` → `ROM` under quantum threat | Adequacy Gate 3 | `E_ADEQ_WEAK_PRIMITIVE` / `E_ADEQ_QUANTUM_RO_MISMATCH` | Exact missing capability (`Extract`, `DecOracle`, `QOracle`) |
+| **`MUT-IPSICA-QUARTER`** | `I-PSI-CA-E` (Prop. A.2 / A.3) | Inject the I-PSI-CA Appendix A `1/4` guessing/reduction bug (miscomputing distinguishing advantage factor / unconditioned event) | `ReductionFalsifier` + Lean 4 Kernel | `E_REDUCTION_FALSIFIED` / `E_LEAN_BOUND_MISMATCH` | Finite-domain adversary counterexample violating claimed inequality |
+| **`MUT-ROUND-COLLAPSE`** | `I-PSI-CA-E`, `DoubleRatchet` | Collapse stateful multi-round reactive `F` (`Setup`/`Update`/`Query`) into a single-round stateless IND game | Adequacy Gate 1 | `E_ADEQ_STATEFUL_COLLAPSE` | Lists stateful fields & cross-round data-dependence cycle |
+| **`MUT-TOY-DRIFT`** | `AES-GCM`, `I-PSI-CA-E`, `ML-KEM` | Substitute simplified `Π_toy` (removing domain tag, padding, or error branch) inside security experiment | Adequacy Gate 2 | `E_ADEQ_PROTOCOL_IDENTITY_MISMATCH` | Reports mismatched BLAKE3 digests `H(Π)` vs. `H(Π_toy)` |
+| **`MUT-FS-OMIT`** | `Schnorr-FS`, `Bulletproofs`, `PLONK` | Omit public statement, CRS, or first-round commitment from Fiat–Shamir hash input (Frozen Heart) | `po-proto-falsify` + Prover | `E_FS_WEAK_TRANSCRIPT` | Re-executed forged proof for false statement without witness |
+| **`MUT-NONCE-REUSE`** | `AES-GCM`, `ChaCha20-Poly1305`, `ECDSA` | Reuse nonce/IV across two distinct calls to `Enc` or `Sign` | `po-proto-falsify` + `po-nt-algebra` | `E_NONCE_REUSE` + `W_KEY_OR_AUTH_BROKEN` | Recovered GHASH key $H$ / Poly1305 $r$ / ECDSA private key $d$ |
+| **`MUT-QUBIT-CLONE`** | `BB84`, `QuantumMoney`, `QROM` | Duplicate linear `Qubit`/`QReg<n>` variable or read classical `RO.query_list` inside `QROM` | Typechecker (`proofoven-ir`) / Adequacy Gate 3 | `E_TYPE_LINEAR_USE_AFTER_MOVE` / `E_ADEQ_QROM_CLASSICAL_INSPECT` | Exact span of second linear use or forbidden classical RO trapdoor |
+| **`MUT-SIM-LEAK`** | `I-PSI-CA-E`, `Shamir-MPC` | Simulator reads honest party's private input or honest randomness directly | Adequacy Gate 4 + Lean 4 | `E_ADEQ_SIM_ISOLATION_VIOLATION` | Taint flow path from honest state to simulator output |
+| **`MUT-DOMSEP-COLLIDE`** | `ML-KEM-FO`, `BLS-Sig` | Set identical domain separation prefixes on two nominally independent RO instances $H_1, H_2$ | Adequacy Gate 3 | `E_ADEQ_DOMAIN_SEP_COLLISION` | Colliding prefix literal & both call sites |
+| **`MUT-COST-UNDERCOUNT`** | Any computational reduction | Drop a `tick` / oracle query count in exported `ResourceGrade` or claim tight loss $L = 1$ for a $\delta$-round hybrid | Lean 4 Kernel (`GradedCostSoundness`) | `E_LEAN_COST_MISMATCH` | Exact expected vs. claimed resource polynomial |
+| **`MUT-LRAT-CORRUPT`** | `AES-4r`, `PRESENT-5r` | Flip a literal/clause ID in an LRAT proof or perturb a Farkas dual weight | `po-lean-cert` (`Std.Tactic.BVDecide.LRAT`) | `E_LEAN_LRAT_INVALID` | Failing clause step index in Lean LRAT verifier |
+| **`MUT-REPLAY-GUARD`** | `I-PSI-CA-E`, `TLS-1.3-HS` | Strip session ID / round counter / challenge nonce check in party handler | `po-proto-falsify` (Horn/MSR) | `E_PROTO_REPLAY_FOUND` | Executable multi-session replay trace |
+
+**Mutation Harness Execution Contract:**
+- Every mutant runs in an isolated sandboxed workspace with deterministic seed (`--seed 0x50524F4F46`).
+- A mutant **fails the test suite (kills CI)** if: (a) ProofOven accepts it (`Verified`), (b) ProofOven crashes/panics without a structured diagnostic, or (c) ProofOven rejects it with an *unrelated* error (e.g., syntax error instead of `E_ADEQ_STATEFUL_COLLAPSE`).
+- **Required Mutation Kill Rate:** **100.0%** on all soundness-critical mutants in PR and Nightly CI.
+
+---
+
+### 1.3 Differential Execution, KAT Verification & Bidirectional Round-Trip Tests
+
+#### Known-Answer Test (KAT) & Edge-Case Vector Ingestion (`tests/kat/`)
+ProofOven's Rust execution runtime (`proofoven-eval`) and native stdlib primitives are continuously checked against pinned, checksum-verified vector bundles:
+
+| Vector Corpus | Pinned Coverage | Assertion Contract |
+| :--- | :--- | :--- |
+| **NIST CAVP / ACVP** | AES-128/192/256 (ECB/CBC/CTR/GCM), SHA-256/512, SHA3-256/512, SHAKE128/256, HMAC, HKDF, ECDSA (P-256/P-384), Ed25519, RSA-OAEP/PSS, **FIPS 203 (ML-KEM-512/768/1024)**, **FIPS 204 (ML-DSA-44/65/87)**, **FIPS 205 (SLH-DSA)**, **SP 800-232 (Ascon)** | 100% bit-exact output match on all valid vectors; exact rejection on all invalid decapsulation/verification vectors (including implicit rejection values in ML-KEM). |
+| **IETF RFC Vectors** | RFC 7748 (X25519/X448), RFC 8032 (Ed25519/Ed448), RFC 8439 (ChaCha20-Poly1305), RFC 9380 (Hash-to-Curve BLS12-381), RFC 9591 (FROST), BLAKE3 official vectors, Poseidon2 reference vectors | Bit-exact match on key agreement, signatures, tags, intermediate round states, and hash-to-curve coordinates. |
+| **Google Wycheproof** | Malformed DER/ASN.1, small-subgroup & low-order curve points, non-canonical scalars ($s \ge n$), point-at-infinity, short/long GCM tags, padding edge cases, malleable ECDSA/EdDSA signatures | 100% match on `valid` / `invalid` / `acceptable` classifications; zero panics or silent coercions. |
+
+#### Differential Cross-Execution Oracles
+Using `proptest` (randomized valid inputs + edge-case generators) and `cargo-fuzz` (nightly):
+1. **`proofoven-eval` vs. `RustCrypto` / `arkworks` / `curve25519-dalek`:** Direct in-process differential check for symmetric ciphers, hashes, AEAD, ECC, pairings, and PQC.
+2. **`proofoven-eval` (`BitWordIR`) vs. `Cryptol`:** Batch differential evaluation on bit-level SPN/Feistel/ARX round functions (AES, DES, PRESENT, SPECK, ChaCha, Keccak, Ascon) verifying bit-for-bit identical round traces.
+3. **`proofoven-eval` (`AlgLatQIR`) vs. `SageMath`:** Out-of-process worker differential check for polynomial rings $\mathbb{Z}_q[X]/(X^n+1)$, NTTs, finite-field extensions, pairings, and lattice arithmetic.
+
+#### Lossless Round-Trip Invariants (`tests/roundtrip/`)
+1. **`.oven` ↔ CST (`proofoven-syntax`):** `format(parse_cst(src)) == src` (exact byte preservation including comments/whitespace) and `lower(parse_cst(pretty(parse_cst(src)))) == lower(parse_cst(src))`.
+2. **`.oven` ↔ Visual Studio Composer (`proofoven-gui-core`):** Every canonical benchmark protocol is loaded into the Visual Composer graph representation (Module 07), serialized back to `.oven`, and re-lowered to `TypedIR`. Assertion: `BLAKE3(TypedIR_original) == BLAKE3(TypedIR_roundtrip)`.
+3. **`.oven` + Lean `BoundAST` → LaTeX (`proofoven-latex`):** Generated `.tex` files (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, bound tables) must:
+   - Embed the exact provenance comment `% proofoven-ir-blake3: <digest>` and `% proofoven-lean-cert: <digest>`,
+   - Compile with zero errors and zero overfull-math-fatal warnings under pinned `tectonic` / `latexmk -pdf`,
+   - Pass structural AST-to-LaTeX fidelity checks (no omitted rounds, variables, or advantage terms).
+
+---
+
+## 2. Pillar 2 — Tri-Spectrum Primitive & Protocol Validation Suite (Broken vs. Weak vs. Strong)
+
+ProofOven must behave accurately across the **entire cryptographic strength spectrum**—never Rubber-Stamping broken schemes, never over-claiming security for marginal parameters, and cleanly certifying modern and information-theoretic designs.
+
+### 2.1 Machine-Checkable Oracle Verdict Contract
+
+Every test case in `tests/tri_spectrum/` declares an expected `SuiteVerdict` manifest checked automatically by `proofoven test`:
+
+```rust
+pub enum ExpectedVerdict {
+    /// Tier 1 (Broken): MUST fail proof certification AND emit a re-executed concrete attack witness.
+    BrokenVerified {
+        expected_blocking_stage: Stage,         // AdequacyGate | Cryptanalysis | ProtocolFalsifier | Prover
+        expected_attack_class: AttackClass,     // KeyRecovery | PlaintextRecovery | Forgery | Collision | Replay | ReductionCounterexample | Distinguisher
+        require_reexecuted_witness: bool,       // Always `true` in Tier 1
+        max_time_to_first_attack_s: f64,
+    },
+    /// Tier 2 (Weak / Marginal): MUST NOT certify ≥128-bit security; MUST quantify concrete break cost / gap.
+    WeakQuantified {
+        classical_bits_range: (f64, f64),       // Expected bit-security interval [min, max]
+        quantum_bits_range: Option<(f64, f64)>, // Expected post-quantum bit-security interval
+        expected_bottleneck: String,            // e.g., "Sweet32-Birthday", "GNFS", "BKZ-CoreSVP", "NonTight-qH-Loss"
+        expected_tightness_gap_min: Option<f64>,
+    },
+    /// Tier 3 (Strong — IT & Modern): MUST pass all KATs AND emit Lean 4 certificate + verified BoundAST.
+    StrongCertified {
+        regime: SecurityRegime,                 // PerfectIT | StatisticalIT { min_bits } | Computational { min_classical_bits, min_quantum_bits }
+        require_lean_cert: bool,                // `true`
+        require_axiom_audit_clean: bool,        // `true`
+        require_lrat_sbox_bound: Option<u32>,   // For symmetric primitives with certified active S-box lower bounds
+    },
+}
+```
+
+### 2.2 Tier Summaries & Coverage Scope
+
+*(Full 56+ entry case-by-case matrix is specified in **Table A** of [`benchmark-and-exotic-matrix.md`](benchmark-and-exotic-matrix.md).)*
+
+1. **Tier 1 — Broken (Fail Proof + Verified Concrete Attack Witness):**
+   - **Asymmetric / Algebraic:** Textbook RSA (malleability + CRT/Håstad broadcast $e=3$, Wiener $d < \frac{1}{3}N^{1/4}$, Boneh–Durfee $d < N^{0.292}$, Coppersmith stereotyped message & partial-key exposure), small-subgroup ElGamal (Pohlig–Hellman key/bit recovery), biased-nonce ECDSA (4-bit/8-bit MSB leak recovered via `flatter` HNP), nonce-reuse ECDSA (direct algebraic private-key recovery), CKKS IND-CPAᴰ noise-leakage attack (exact secret-key recovery from approximate decryption oracle).
+   - **Symmetric / Modes / Hashes:** ECB mode (CPA distinguisher), CBC with PKCS#7 padding oracle (byte-by-byte plaintext recovery), MAC-then-Encrypt with distinct error oracles, AES-GCM & ChaCha20-Poly1305 nonce reuse (GHASH polynomial root / Poly1305 $r$ forgery witness), DES 16-round differential/linear characteristic & reduced-round key recovery, RC4 Fluhrer–Mantin–Shamir / Mantin keystream biases, MD5 chosen-prefix / Wang collision & SHA-1 SHAttered collision witness verification.
+   - **Protocols & Reductions:** Weak Fiat–Shamir ("Frozen Heart" omitted statement/commitment in Schnorr/PLONK), naive non-replay-resistant PSI-CA, I-PSI-CA Appendix A flaws (`1/4` guessing bug, dropped `zkpVfy`, single-round game collapse), naive concurrent MuSig2 (Wagner $k$-sum subexponential forgery without 2-nonce binding).
+
+2. **Tier 2 — Weak / Marginal (Exact Sub-128-Bit Concrete Break Cost / Tightness / Statistical Bound):**
+   - **Symmetric & Modes:** 3DES (Sweet32 $2^{32}$-block birthday bound + Meet-in-the-Middle $2^{112}$ key-recovery cost), reduced-round AES-3r / AES-4r (integral/square & truncated differential trails), ChaCha-4r / ChaCha-6r (differential-linear distinguishers), reduced-round SPECK-32/64 & PRESENT (exact trail weights via SAT/SMT).
+   - **Asymmetric & PQC:** RSA-1024 (GNFS ~80-bit classical, polynomial quantum Shor), P-192 / 160-bit ECC (Pollard-$\rho$ ~80–96-bit classical), small-parameter LWE/NTRU (e.g., $n=256, q=3329$ audited by `lattice-estimator` BKZ core-SVP at ~60–90 bits).
+   - **Statistical & Reduction Tightness:** Low-entropy PAKE / I-PSI-CA `bgp_ex` dictionary attack bound ($q_{\text{online}}/|\mathcal{D}|$), non-tight $q_H$-loss or forking-lemma ($\alpha = 1/2$) reductions where ProofOven surfaces the exact gap between the underlying assumption (e.g., 128-bit DL) and the provable reduction bound (e.g., ~64 bits before parameter inflation).
+
+3. **Tier 3 — Strong (Modern & Information-Theoretic):**
+   - **Information-Theoretic:** One-Time Pad (Perfect IT, $\varepsilon = 0$), Shamir $(t,n)$ Secret Sharing (Perfect IT, $\varepsilon = 0$), Carter–Wegman / Poly1305 universal hashing (Statistical IT), BB84 QKD (composable finite-key trace-distance bound).
+   - **Modern Symmetric & Hashes:** AES-128/256-GCM, ChaCha20-Poly1305, SHA-256, SHA3-256, Ascon-128a, BLAKE3, Poseidon2 (KATs + Lean 4 LRAT-certified active S-box lower bounds for AES-4r/PRESENT/Ascon + `msolve` Gröbner degree-of-regularity audit for Poseidon2).
+   - **Modern Classical Asymmetric & ZK:** X25519, Ed25519, ElGamal/DDH, Threshold Exponential ElGamal, RSA-OAEP-3072, RSA-PSS-3072, BLS12-381 signatures, Schnorr + Fiat–Shamir, Pedersen & KZG commitments, Bulletproofs / $\Sigma$-Bullets, Groth16 / PLONK, Nova folding IVC.
+   - **Post-Quantum, MPC, FHE & Timed:** ML-KEM-768/1024 + FO Transform in QROM (Semi-Classical/Double-Sided O2H + `lattice-estimator` classical/quantum bits), ML-DSA-65, SLH-DSA-128s, fixed multi-round `I-PSI-CA-E` & `I-PSI-CA-BF`, RSW Time-Lock Puzzles, TFHE / BFV leveled FHE.
+
+---
+
+## 3. Pillar 3 — Cross-Tool Performance & Ergonomics Benchmark Harness
+
+### 3.1 Reproducible Benchmark Architecture (`benchmarks/suite/`)
+
+To eliminate "works on my laptop" claims, all cross-tool benchmarks execute inside a **version-pinned Nix Flake + OCI/Docker container matrix** orchestrated by `benchmarks/suite/runner/` (a Rust CLI driver using cgroups v2 and `perf_event` / `getrusage`).
+
+```text
+benchmarks/suite/
+├── flake.nix                   # Reproducible pinned toolchains (Rust, Lean 4, Z3, Bitwuzla, CaDiCaL, HiGHS, flatter, fplll, msolve)
+├── containers/
+│   ├── Dockerfile.proofoven    # ProofOven release build (LTO, target-cpu=native disabled for fair baseline; optional AVX2 tier)
+│   ├── Dockerfile.provers      # EasyCrypt, EasyUC, SSProve (Coq/Rocq), IPDL, CryptHOL (Isabelle), VCVio (Lean 4), qrhl-tool, CryptoVerif, ProVerif, Tamarin
+│   ├── Dockerfile.specexec     # Cryptol, SAW, hacspec/hax, Python 3.12 + SageMath 10.x
+│   └── Dockerfile.cryptanalysis# CLAASP, CASCADA, CryptoSMT, fplll, flatter, lattice-estimator
+├── workloads/                  # Side-by-side semantically equivalent specs & proofs across ProofOven and peer tools
+│   ├── 01_otp_shamir/
+│   ├── 02_elgamal_ddh/
+│   ├── 03_prf_ind_cpa/
+│   ├── 04_schnorr_fs/
+│   ├── 05_ipsica_reactive/
+│   ├── 06_mlkem_fo_qrom/
+│   ├── 07_bb84_qkd/
+│   ├── 08_tls13_symbolic/
+│   ├── 09_aes_speck_chacha_trails/
+│   ├── 10_ecdsa_hnp_lattice/
+│   └── ... (18 total workloads — see Table B)
+├── runner/                     # Rust benchmark harness (warmup, isolation, cgroup peak RSS, statistical aggregator)
+└── baselines/                  # Committed historical JSON/Parquet baselines for CI regression gating
+```
+
+### 3.2 Competitor Tool Cohorts (19 Peer Tools)
+
+| Cohort | Pinned Competing Tools | Primary Axes Compared |
+| :--- | :--- | :--- |
+| **Game-Based, Reactive & Quantum Provers** | `EasyCrypt`, `EasyUC`, `SSProve`, `IPDL`, `CryptHOL`, `VCVio`, `qrhl-tool`, `CryptoVerif`, `ProVerif`, `Tamarin` | Proof LOC, cold check time, incremental re-check latency, peak RSS, automation ratio, quantum/reactive expressiveness, axiom footprint |
+| **Spec, Execution & Code Verification** | `Cryptol`, `SAW`, `hacspec`/`hax`, `Python`/`SageMath` | Spec LOC, execution & parameter-sweep throughput (ops/sec), time-travel trace overhead, code-verification latency |
+| **Cryptanalysis & Estimators** | `CLAASP`, `CASCADA`, `CryptoSMT`, `fplll`/`flatter`, `lattice-estimator` | Model-generation latency, Time-to-First-Attack (TTFA), solver wall-clock time, LRAT certification overhead, estimator accuracy |
+
+*(Full 18-workload head-to-head comparison targets and fairness notes are specified in **Table B** of [`benchmark-and-exotic-matrix.md`](benchmark-and-exotic-matrix.md).)*
+
+### 3.3 Exact Metrics & Measurement Definitions
+
+| # | Metric | Unit | Exact Collection Method |
+| :--- | :--- | :--- | :--- |
+| **M1** | **Normalized Spec & Proof LOC** | lines / tokens | Non-blank, non-comment, non-boilerplate-import lines (plus normalized AST/token count) across semantically identical theorem statements and assumptions. |
+| **M2** | **Cold Check Wall-Clock Time** | seconds (`s`) | Fresh empty cache (`rm -rf .proofoven-cache .lake/build` or tool equivalent), wall clock from CLI invocation to exit code `0`. |
+| **M3** | **Incremental Re-Check Latency** | milliseconds (`ms`) | Persistent daemon / `salsa` + `.olean` cache warm; apply a localized 1-line edit to a leaf lemma or parameter; measure time to updated diagnostic/proof badge. |
+| **M4** | **Peak Resident Set Size (RSS)** | `MiB` | Measured via Linux cgroup v2 `memory.peak` across the entire process tree (Rust driver + Lean worker + external solvers). |
+| **M5** | **Automation Ratio** | `%` | $(\text{Total Certified Proof Steps} - \text{User-Supplied Tactics/Hints}) / \text{Total Certified Proof Steps} \times 100\%$. |
+| **M6** | **Simulation / Sweep Throughput** | `ops/s` or `trials/s` | Throughput on fixed multi-party Monte Carlo / parameter-grid sweeps (1M rounds or $10^5$ protocol sessions) across 1 thread and $N$ threads. |
+| **M7** | **Time-to-First-Attack (TTFA)** | seconds (`s`) | Wall-clock time from launching `proofoven attack` (or peer tool) to an independently verified, re-executed `AttackWitness`. |
+| **M8** | **LRAT & Kernel Certification Time** | seconds (`s`) | Isolated time spent in Lean 4 kernel checking the emitted proof term and replaying LRAT/Farkas certificates. |
+
+### 3.4 Statistical Methodology & CI Regression Gates
+
+- **Hardware Pinning:** All CI benchmark numbers are recorded on a dedicated, non-burstable bare-metal or pinned-vCPU runner (e.g., 16-core x86_64 AVX2, 64 GiB RAM, NVMe tmpfs, turbo-boost disabled or logged, pinned CPU affinity via `taskset`).
+- **Warmup & Repetition Protocol:**
+  - Sub-10s workloads: $W = 3$ warmup runs, $N = 15$ measured trials.
+  - 10s–300s workloads: $W = 1$ warmup run, $N = 5$ measured trials.
+  - >300s heavy cryptanalysis workloads: $N = 3$ measured trials with fixed deterministic seeds.
+- **Reported Statistics:** Median, p95, Interquartile Range (IQR), Median Absolute Deviation (MAD), and 95% bootstrap confidence intervals for speedup ratios ($\text{Peer} / \text{ProofOven}$). Outliers >3×MAD are flagged (not silently dropped) in the benchmark report.
+- **Fairness Rules:**
+  - Competing tools receive the exact same CPU/RAM cgroup limits, solver timeouts, and underlying SAT/SMT solver versions where configurable (e.g., identical `CaDiCaL` / `Z3` / `HiGHS` versions).
+  - Both tools must prove *semantically equivalent* theorem statements (never comparing a single-round toy proof in one tool against a multi-round reactive proof in another).
+- **CI Performance Regression Gates:**
+  - **PR Gate (synthetic micro-benchmarks + core incremental latency):** Fails if `salsa` incremental re-check regresses >15% or `proofoven-eval` throughput drops >10% (statistically significant at $p < 0.01$ via Mann–Whitney U).
+  - **Weekly Full Suite Gate:** Fails if any headline cold check time regresses >10%, peak RSS increases >15%, or any automation ratio drops below the committed baseline in `benchmarks/suite/baselines/`.
+
+---
+
+## 4. Pillar 4 — Exotic, Niche & Unorthodox Protocol Completeness Suite
+
+Real-world cryptographic research routinely breaks the assumptions of narrow DSLs (requiring sequential-time lower bounds, entangled quantum registers, program obfuscation, oblivious memory trees, adaptive erasures, subliminal covert channels, or hybrid FHE+MPC+DP composition). Pillar 4 stress-tests ProofOven's open-world extensibility against **24 diverse exotic and frontier protocols** cataloged in **Table C** of [`benchmark-and-exotic-matrix.md`](benchmark-and-exotic-matrix.md).
+
+### 4.1 5-Axis Completeness Scoring Rubric (0–20 Points per Protocol)
+
+Each exotic protocol in `tests/exotic/` is automatically scored on five 0–4 axes (max **20 points**):
+
+| Axis | 0 (Missing) | 1 (Partial / Hack) | 2 (Functional) | 3 (Strong) | 4 (Complete / Gold) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1. Syntax & Type Expressibility** | Cannot be expressed in `.oven` | Requires compiler fork or `unsafe_axiom` escape hatch | Expressible in user-space `.oven` with boilerplate | Clean user-space `.oven` + algebraic/cost/quantum types | Idiomatic `.oven`, zero escape hatches, reusable stdlib module |
+| **2. Execution, Views & LaTeX** | Non-executable | Toy mock execution only | Concrete execution & party views work | Full subcomponent time-stepping + deterministic sweeps | Bit-exact execution + zero-drift compiling LaTeX (`cryptocode`/TikZ) |
+| **3. Model Adequacy Fidelity** | Gate crashes or silently passes broken model | Partial checks only | Catches basic structural errors | Enforces protocol-specific invariants (erasure, depth, QROM, extractability) | Zero false positives on valid model + 100% kill on protocol-specific broken mutant |
+| **4. Cryptanalysis / Falsification** | No attack check | Manual script only | Detects trivial misconfiguration | Automated falsifier catches non-trivial protocol mutant | Verified concrete `AttackWitness` on realistic exotic pitfall (e.g., adaptive erasure leak, concurrent Wagner attack) |
+| **5. Formal Proof & Complexity** | No proof/bound | Unchecked sketch | Proof DAG generated + complexity estimate | Lean 4 certified proof (with documented frontier assumptions) + concrete bit-security | Full Lean 4 certificate, clean `#print axioms`, tight concrete classical/quantum curves |
+
+### 4.2 Completeness Targets & Anti-Escape-Hatch Rule
+
+- **Anti-Escape-Hatch Rule:** Any exotic protocol that requires adding a hard-coded special case inside `proofoven-syntax` or `proofoven-ir` scores **at most 1/4 on Axis 1** and triggers an architectural review issue—forcing the feature into clean, general `.oven` type/effect/oracle abstractions.
+- **Release Gate Targets:**
+  - **Phase 2 Exit:** ≥6 exotic protocols expressible & adequacy-checked (score ≥10/20).
+  - **Phase 3 Exit:** ≥14 exotic protocols scoring ≥13/20 with falsifier coverage on their broken mutants.
+  - **Phase 4 Exit (v1.0):** All **24 exotic protocols** expressible with zero compiler escape hatches (Axis 1 ≥ 3/4), average score **≥16.5/20**, and ≥18/20 on flagship frontier protocols (RSW TLP, BB84 QKD, FROST/MuSig2, Path ORAM, RLWE-PIR, Nova IVC, Signal Double Ratchet, Hybrid FHE+MPC+DP PPML).
+
+---
+
+## 5. Repository Layout, Harness CLI & 3-Tier CI Architecture
+
+### 5.1 Directory Layout
+
+```text
+ProofOven/
+├── lean/
+│   └── ProofOven/
+│       ├── Kernel/                  # Trusted reactive SSP + cost core (Module 04)
+│       ├── Quantum/                 # QROM/O2H + DensitySem (Module 04)
+│       ├── Interop/VCVio.lean       # Bidirectional VCVio functor (Module 04/06)
+│       └── Metatheory/              # Module 08 Lean 4 soundness suite
+│           ├── BitWordSem.lean
+│           ├── AlgLatQSem.lean
+│           ├── ProtoSem.lean
+│           ├── RewriteSoundness.lean
+│           ├── LinearQuantumSoundness.lean
+│           ├── GradedCostSoundness.lean
+│           ├── LRATSoundness.lean
+│           ├── VCVioBridgeSoundness.lean
+│           └── AxiomAudit.lean
+├── tests/
+│   ├── kat/                         # Pinned NIST ACVP, RFC, Wycheproof bundles + SHA-256 lockfile
+│   ├── differential/                # proptest + RustCrypto / Cryptol / SageMath differential harnesses
+│   ├── mutation/                    # 14+ AST/IR mutation operators + expected diagnostic manifests
+│   ├── roundtrip/                   # CST ↔ Visual Composer ↔ LaTeX compile & hash-identity checks
+│   ├── tri_spectrum/
+│   │   ├── broken/                  # Tier 1: ≥18 broken schemes + witness-reexecution assertions
+│   │   ├── weak/                    # Tier 2: ≥12 marginal schemes + bit-security interval assertions
+│   │   └── strong/                  # Tier 3: ≥26 IT & modern schemes + Lean cert / LRAT assertions
+│   └── exotic/                      # Pillar 4: 24 exotic protocols + paired broken mutants + rubric scorer
+└── benchmarks/
+    └── suite/                       # Pillar 3: Nix flake, Dockerfiles, 18 workloads, Rust runner, baselines
+```
+
+### 5.2 Harness CLI Integration (`proofoven-cli`)
+
+All verification suites run through unified, CI-friendly subcommands emitting JUnit XML, SARIF, and JSON summary reports:
+- `proofoven test --tier pr|nightly|weekly [--filter <glob>] [--json-out report.json]`
+- `proofoven mutate --suite soundness --require-kill-rate 100`
+- `proofoven audit-axioms --lean-root lean/ --strict`
+- `proofoven bench --workloads all --compare easycrypt,ssprove,cryptol,claasp --out bench.json`
+- `proofoven exotic-scorecard --min-avg 16.5 --out scorecard.md`
+
+### 5.3 Three-Tier CI Pipeline
+
+| CI Tier | Trigger | Wall-Clock Budget | Exact Test Scope | Hard Merge / Release Gate |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tier 1: PR Fast Suite** | Every PR push / merge queue | **< 8 minutes** | Rust unit/integration tests; `cargo deny check` (license gate); incremental Lean 4 `Metatheory` + `RewriteSoundness` bijection + `#print axioms`; **all 14 soundness mutation operators** on fast golden fixtures (100% kill); core NIST/Wycheproof KATs; fast smoke slice of Broken/Weak/Strong (OTP, ElGamal, Frozen Heart, nonce-reuse GCM, biased ECDSA, I-PSI-CA adequacy); CST↔LaTeX round-trip; `salsa` incremental latency micro-bench. | 100% pass, 100% mutation kill, 0 new axioms, <15% incremental regression. |
+| **Tier 2: Nightly Full Suite** | Nightly (`02:00 UTC`) on `main` | **< 60 minutes** | Full **56+ case Tri-Spectrum Suite** (all Broken witnesses, all Weak estimator intervals, all Strong Lean certs + LRAT active S-box bounds); full NIST ACVP + Wycheproof + RFC KAT corpus; 10-minute `proptest` / `cargo-fuzz` differential runs vs. `RustCrypto`/`Cryptol`/`SageMath`; full mutation matrix across all golden protocols; Tauri Visual Studio headless Playwright round-trip tests; `Aeneas` codegen checks. | 100% pass; any newly failing test files an automated P0 regression issue with reproducer seed. |
+| **Tier 3: Weekly Benchmark & Exotic Suite** | Weekly (`Sun 04:00 UTC`) + pre-release tags | **< 6 hours** | Full **24-protocol Exotic Completeness Suite** + scorecard diff; deep MILP/SAT/BKZ cryptanalysis runs (AES-4r/ChaCha-6r/SPECK/Poseidon2 `msolve`); full **Docker/Nix Cross-Tool Benchmark Suite** against all 19 peer tools (with statistical CIs); updates historical trend dashboard and compares against `benchmarks/suite/baselines/`. | Exotic average ≥ phase target; ≤10% cold-check regression; ≤15% RSS regression; published reproducible artifact bundle. |
+
+---
+
+## 6. Phased Rollout Aligned with `SPEC.md` (Phases 0–4)
+
+| Phase (`SPEC.md`) | Timeline | Module 08 Verification & Benchmark Deliverables | Hard Phase Exit Gate |
+| :--- | :--- | :--- | :--- |
+| **Phase 0: Foundation & Skeleton** | Months 1–2 | Initialize `tests/` and `lean/ProofOven/Metatheory/` skeletons; implement CST round-trip tests; formalize `BitWordSem.lean` & `LinearQuantumSoundness.lean` core type-soundness; wire Tier 1 PR CI + `cargo deny`. | 100% CST lossless round-trip on OTP, AES round, and `I-PSI-CA-E`; linear qubit cloning (`MUT-QUBIT-CLONE`) rejected by compiler; PR CI < 5 min. |
+| **Phase 1: Execution, Views & LaTeX** | Months 2–4 | Stand up full NIST/RFC/Wycheproof KAT harness (`tests/kat/`); build differential runners vs. `RustCrypto`, `Cryptol`, and `SageMath`; automate LaTeX compilation & BLAKE3 provenance-hash checks; add `proofoven-eval` sweep throughput benchmarks vs. `Cryptol`/`SageMath`. | 100% KAT pass on Phase-1 stdlib primitives; 0 differential mismatches over $10^5$ random inputs; zero-drift LaTeX compiles cleanly for `I-PSI-CA-E` & AES-128. |
+| **Phase 2: Adequacy Gate, Lean Core & Prover** | Months 4–8 | Complete `ProtoSem.lean`, `RewriteSoundness.lean` (1-to-1 bijection CI lock), `GradedCostSoundness.lean`, `VCVioBridgeSoundness.lean`, and `AxiomAudit.lean`; activate full **14-operator Mutation Harness**; enable Strong IT & classical computational suite (OTP, Shamir, PRF→IND-CPA, ElGamal, Schnorr, `I-PSI-CA-E`); launch first prover benchmarks vs. `EasyCrypt`, `SSProve`, `VCVio`, `CryptoVerif`. | **100% mutation kill rate** (including `MUT-ROUND-COLLAPSE`, `MUT-TOY-DRIFT`, `MUT-ZKP-DROP`, `MUT-SIM-LEAK`); clean `#print axioms` on all Phase-2 Lean theorems; ≥6 exotic protocols scoring ≥10/20. |
+| **Phase 3: Complexity & Cryptanalysis** | Months 8–12 | Activate full **Tier 1 (Broken)** witness-reexecution suite and **Tier 2 (Weak)** bit-security interval suite; prove `LRATSoundness.lean` and certify active S-box bounds in Lean 4; enable `MUT-IPSICA-QUARTER`, `MUT-FS-OMIT`, `MUT-NONCE-REUSE`, `MUT-LRAT-CORRUPT`, `MUT-REPLAY-GUARD`; launch cryptanalysis benchmarks vs. `CLAASP`, `CASCADA`, `CryptoSMT`, `fplll`/`flatter`, `lattice-estimator`, `ProVerif`, `Tamarin`. | 100% of Tier 1 Broken cases (18/18) emit re-executed witnesses within TTFA budget; 100% of Tier 2 Weak cases within calibrated bit-security tolerance; ≥14 exotic protocols scoring ≥13/20. |
+| **Phase 4: Studio GUI, PQC/QROM & Codegen** | Months 12–16 | Complete `AlgLatQSem.lean` Layer-2 quantum soundness (discharging `SC-O2H` & `PQ.classical_equiv_lift` axioms); add QROM & PQC benchmarks vs. `qrhl-tool` and `EasyPQC`; add Visual Studio 2-way CST↔Graph Playwright round-trip suite and `Aeneas` Rust codegen verification; run full **24-protocol Exotic Completeness Suite** and publish full 19-tool reproducible benchmark report. | All 56+ Tri-Spectrum cases green; all **24 exotic protocols** expressible with zero escape hatches and avg score **≥16.5/20**; full 3-tier CI operational for v1.0 release. |

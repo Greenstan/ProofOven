@@ -98,18 +98,20 @@ Each module has its own detailed engineering specification under `specs/`:
 | **05** | **Cryptanalysis & Attack Engine** | [`05-cryptanalysis-engine/plan.md`](05-cryptanalysis-engine/plan.md) | CRT/Håstad, Coppersmith, Wiener/Boneh–Durfee, DLOG, `flatter`/`fplll` lattices (HNP/LWE), `msolve` Gröbner bases, MILP/SAT/SMT/CP symmetric trail search + Lean LRAT bounds, BMC + Horn/MSR protocol falsifiers |
 | **06** | **Rust Runtime & External Tooling** | [`06-rust-runtime-and-integrations/plan.md`](06-rust-runtime-and-integrations/plan.md)<br>[`06-rust-runtime-and-integrations/web-tooling-report.md`](06-rust-runtime-and-integrations/web-tooling-report.md) | 10-crate Rust workspace, `salsa`/`rayon`/`pulp`/`rtrb` runtime, supervised IPC solver pools, license-tiered `deny.toml` strategy, and 49+ tool web research report |
 | **07** | **Visual Studio / GUI Workbench** | [`07-gui-and-visual-studio/plan.md`](07-gui-and-visual-studio/plan.md) | Tauri 2 + React/TS studio: searchable primitive/assumption browser, 2-way synced circuit/protocol node composer, time-stepped S-box & per-party view debugger, proof DAG/diff inspector, complexity plotter, cryptanalysis heatmap & live LaTeX preview |
+| **08** | **Verification, Benchmarks & Exotic Test Suite** | [`08-verification-and-test-suite/plan.md`](08-verification-and-test-suite/plan.md)<br>[`08-verification-and-test-suite/benchmark-and-exotic-matrix.md`](08-verification-and-test-suite/benchmark-and-exotic-matrix.md) | Lean 4 language/compiler metatheory & rewrite soundness, 14 zero-false-positive mutation operators (100% kill-rate), NIST/RFC/Wycheproof KATs, 56-case Broken/Weak/Strong crypto suite, 18-workload cross-tool Nix/Docker benchmark harness (vs. 19 tools), and 24 exotic/unorthodox protocol completeness suite |
 
 ---
 
 ## 4. Cross-Module Interface Contracts
 
-To keep all 7 modules independently buildable and strictly synchronized:
+To keep all 8 modules independently buildable and strictly synchronized:
 
 1. **Single Canonical IR (`proofoven-ir`):** Every downstream engine—Execution (`03`), LaTeX (`03`), Adequacy & Prover (`04`), Cryptanalysis (`05`), Lean Bridge (`04`/`06`), and Visual Composer (`07`)—consumes the exact same BLAKE3-hashed `TypedIR` produced by `proofoven-syntax` (`01`). Protocol-to-experiment drift and LaTeX-to-code drift are eliminated by construction.
 2. **4-Representation Primitive Bundle (`02` ↔ `03`/`04`/`05`/`06`):** Every stdlib component registers a `PrimitiveBundle` binding executable Rust, solver encodings, E-graph rewrite rules, and Lean 4 interfaces, governed by maturity tiers (`Experimental` → `VerifiedSpec` → `Audited` → `Certified`).
 3. **Certified Bound AST (`04` ↔ `03`/`06`/`07`):** The Lean 4 kernel outputs a machine-checked `BoundAST` (either `Unconditional(ε)` for IT proofs or `Computational(Σ c_i · Adv_i(t_i, q_i) + ε_stat)`). Module 04's Complexity Engine turns that exact AST into classical/quantum bit-security curves; Module 03's LaTeX exporter renders it into publication tables; Module 07's GUI plots it live.
 4. **Zero-False-Positive Witness Verification (`05` ↔ `03`/`04`):** Any attack synthesized by Module 05 (key recovery, differential trail, replay trace, or broken reduction counterexample) is re-executed against Module 03's runtime before reporting, while negative security bounds (e.g., active S-box lower bounds) are certified via Lean 4's LRAT checker.
 5. **License-Clean IPC Boundary (`06`):** The core ProofOven Rust workspace stays **MIT/Apache-2.0**. Permissive solvers (`egg`, `Z3`, `Bitwuzla`, `CaDiCaL`, `HiGHS`, `SCIP`, `Lean 4`, `VCVio`, `Aeneas`, `arkworks`, `plonky3`) integrate directly or via Tier-1 packages; LGPL/GPL/Sage/commercial tools (`fplll`, `flatter`, `msolve`, `CLAASP`, `CASCADA`, `lattice-estimator`, `FLINT`, `Gurobi`) run strictly behind versioned subprocess/IPC workers (Tier-2 optional packs).
+6. **Zero-False-Positive Soundness & Regression Gate (`08`):** Every PR/Nightly/Weekly build enforces Lean 4 metatheory + `AxiomAudit`, 100% kill-rate across 14 proof/protocol mutation operators, NIST/RFC/Wycheproof KATs, 56 Broken/Weak/Strong primitive verdicts, 18 cross-tool benchmarks, and the 24-protocol exotic completeness scorecard.
 
 ---
 

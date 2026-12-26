@@ -15,6 +15,7 @@ Start with the master specification: **[`specs/SPEC.md`](specs/SPEC.md)**
 | **05. Cryptanalysis & Attack Engine** | [`specs/05-cryptanalysis-engine/plan.md`](specs/05-cryptanalysis-engine/plan.md) |
 | **06. Rust Runtime & External Tooling Report** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
 | **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |
+| **08. Verification, Benchmarks & Exotic Test Suite** | [`specs/08-verification-and-test-suite/plan.md`](specs/08-verification-and-test-suite/plan.md) · [`benchmark-and-exotic-matrix.md`](specs/08-verification-and-test-suite/benchmark-and-exotic-matrix.md) |
 
 ## Additional Documentation
 
@@ -24,7 +25,7 @@ Start with the master specification: **[`specs/SPEC.md`](specs/SPEC.md)**
 
 ## Repository Layout
 
-- `specs/` — Master specification (`SPEC.md`) and 7 modular engineering plans + web tooling report
+- `specs/` — Master specification (`SPEC.md`) and 8 modular engineering plans + web tooling & benchmark matrices
 - `docs/` — Overview docs and case studies
 - `compiler/` — *(planned)* 10-crate Rust compiler, execution, prover, cryptanalysis, and LaTeX workspace
 - `lean/` — *(planned)* Lean 4 + Mathlib certifying core (reactive packages, IT/stat/comp bounds, QROM/O2H, LRAT checker, VCVio bridge)
