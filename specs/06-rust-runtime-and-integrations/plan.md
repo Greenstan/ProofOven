@@ -243,17 +243,21 @@ To beat interpreted peers (Python) by **5×–25×** and match/beat hand-written
 3. **Hard Resource & Fuel Budgets:** Call depth, loop step count, heap allocation count, pure LUT memory, and optional JIT code cache enforce explicit caps (`max_steps`, `max_call_depth`, `max_heap_values`, `max_jit_bytes`), failing cleanly with structured diagnostics instead of OOM or stack overflow.
 4. **Zero Impact on Formal Soundness:** Runtime optimizations live strictly below `proofoven-eval` / `oven cook --to bin`; `oven bake` always checks canonical `TypedIR` → `egg` → Lean 4.
 
-#### Three Staged Optimization Tiers
-- **Stage A — 100% Safe Rust Fast VM & Lazy Startup (`#![forbid(unsafe_code)]`):**
-  1. **Lazy stdlib initialization** (`OnceLock` / on-demand namespace materialization) to cut CLI startup floor from `~10 ms` to `~3–4 ms`.
-  2. **Copy-on-Write (`Arc<Vec<Value>>` / `Arc<[u8]>`)** for `List`, `Bytes`, `Matrix`, and `Str` (O(1) refcount copy on `LoadLocal`, `Arc::make_mut` on mutation — zero deep clones, zero cycles).
-  3. **Compact safe `VmVal` (16 B)** with inline `i64` fast path (`Box<i128>` cold path), compact `Copy` opcodes, and fused local/immediate ops (`AddLocalImm`, `ShlLocalImm`, `AndLocalImm`, `XorLocalLocal`, `ForRangeStep`).
-  4. **Bounded leaf-function bytecode inlining** (`<= 24` ops, depth `<= 2`, growth `<= 2×`) and **protocol round-loop lowering to the VM** (eliminating AST-walker overhead on multi-round protocols).
-  5. **Opt-in pure finite-domain LUT synthesis (`fn(Byte) -> Byte`):** Only for statically proven pure, bounded functions (disabled whenever `@constant_time` is annotated; 256 B cap per function with bounded global LUT budget).
-- **Stage B — Safe Native Rust Transpilation in `oven cook --to rust / bin` (`#![forbid(unsafe_code)]`):**
-  - Lower `BitWordIR` and statically typed functions directly into safe, idiomatic Rust (`u8`, `u64`, `[u8; 16]`, checked or provably-in-bounds loops, zero `unsafe`) compiled with `rustc --release`, falling back to `proofoven-eval` only for dynamic/protocol features not yet lowered. Achieves full native Rust speed (`~3.4 ms`, `~1.9 MiB` RSS) with zero W^X executable-memory surface.
-- **Stage C — Optional Isolated Cranelift JIT (`proofoven-jit` feature-gated crate):**
-  - Strictly separate, opt-in crate (disabled during `oven bake` and untrusted runs). Uses `cranelift-jit`'s audited W^X allocator exclusively; compiles only pure numeric/`BitWordIR` leaf functions with injected loop-backedge fuel checks, a hard code-memory cap (e.g., 16 MiB), deterministic `JITModule` drop cleanup, and transparent fallback to Stage A VM on overflow/unsupported ops.
+#### Three Staged Optimization Tiers + Domain-Specific Crypto Passes
+- **Stage A — 100% Safe Rust Fast VM, Zero-Alloc EC & Lazy Startup (`#![forbid(unsafe_code)]` — Shipped in `431c77d`):**
+  1. **Lazy stdlib initialization** (`OnceLock` / on-demand namespace materialization).
+  2. **Copy-on-Write (`Arc<Value>`)** inside `VmVal` for `List`, `Bytes`, `Matrix`, and `Str` (O(1) refcount copy on `LoadLocal`, `Arc::make_mut` on mutation — zero deep clones, zero cycles).
+  3. **Compact safe `VmVal` (16 B) & `Op` (16 B)** with inline `i64` fast path (`Box<i128>` cold path) and fused local/immediate ops.
+  4. **Pure finite-domain LUT synthesis (`fn(Byte) -> Byte`):** Statically proven pure, bounded functions memoized lazily into `[Option<u8>; 256]` (disabled whenever `@constant_time` is annotated; 64 KiB global LUT cap).
+  5. **Zero-alloc stack-limb EC fields (`stdlib/crypto.rs`):** Montgomery `[u64; 4]` P-256 and radix-$2^{51}$ `[u64; 5]` Ed25519/Ristretto255 with fixed-base tables (expanded to `arkworks`/`curve25519-dalek`/`p256`/`ml-kem`/`libcrux` in Phase 3a).
+- **Stage B — Safe Native Rust Transpilation in `oven cook --to rust / bin` (`#![forbid(unsafe_code)]` — Shipped in `8f10835`):**
+  - Lower `BitWordIR` and statically typed functions directly into standalone `#![forbid(unsafe_code)]` Rust (`rust_codegen.rs`) compiled with `rustc -O`, falling back to `proofoven-eval` for dynamic/protocol code.
+- **Phase 3a–4 Domain-Specific Crypto Passes (Beating Naive Native Rust):**
+  - **`egg`-driven algebraic pre-codegen pass (Phase 3a):** Run a bounded algebraic simplification pass on `BitWordIR` before bytecode/`cook --to rust` emission to cancel redundant masks, rounds, and constants using existing verified rewrite rules.
+  - **`pulp` SIMD bitslicing + `rayon` sweeps (Phase 3a–3b):** Auto-vectorize DDT/LAT Walsh–Hadamard transforms, batch symmetric ciphers, and pure comprehensions across AVX2/AVX-512/NEON lanes.
+  - **Optional `wgpu` GPU kernels (Phase 3b–4):** Tier-A stdlib MSM/NTT/batch-exp/Merkle kernels (Phase 3b) and Tier-B WGSL `BitWordIR` sweeps (Phase 4), see §2.4.
+- **Stage C — Optional Isolated Cranelift JIT (`proofoven-jit` — Deferred / Opt-In Only):**
+  - Strictly separate, feature-gated crate (`--features jit`, disabled during `oven bake` and untrusted runs), deferred until a CPU-bound workload inside `oven roast`/`sweep` outgrows Stage A + `pulp` SIMD + `cook --to bin`. *(Cranelift AOT is skipped in favor of `rust_codegen.rs` + `rustc -O`.)*
 
 #### Mandatory Safety & Verification Gates (Required Before Merging Any Stage)
 1. **Bit-for-Bit Differential Equivalence:** `AST eval == Fast VM == cook --to bin == JIT` across `tests/phase01`, `tests/phase02_ergonomics`, and all benchmark workloads.
