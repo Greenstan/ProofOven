@@ -84,7 +84,7 @@ fn init_check_fmt_lint_attack_sweep_trace_test_repl_and_cook_check() {
         "protocol",
     ]);
     assert!(init_out.status.success(), "init stderr: {}", String::from_utf8_lossy(&init_out.stderr));
-    assert!(proj_dir.join("ProofOven.toml").exists());
+    assert!(proj_dir.join("ProofOven.kitchen").exists());
     assert!(proj_dir.join(".gitignore").exists());
 
     // check & fmt & lint

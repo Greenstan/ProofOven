@@ -311,27 +311,71 @@ ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard id
 | **Grey (Proprietary / Commercial)** | Commercial EULA | **Bring-your-own-license only.** ProofOven exports standard `.mps`/`.lp` files and invokes user-installed CLI; zero proprietary SDKs bundled. | `Gurobi`. |
 | **Review Required** | Dual/transitioned/academic (`EasyCrypt`: MIT vs. CeCILL-C in `easycrypt.opam`; `YAARX`: CC/academic) | Verify exact pinned-commit `LICENSE` file before wrapping; default to external subprocess invocation. | `EasyCrypt`, `qrhl-tool`, `YAARX` (formulas re-implemented from papers, no code copied). |
 
-### 6.2 Automated CI Enforcement (`deny.toml`) & Zero-Friction Distribution (`ProofOven.toml` / `oven toolchain`)
+### 6.2 Automated CI Enforcement (`deny.toml`) & Zero-Friction Distribution (`ProofOven.kitchen` / `oven toolchain`)
 
-#### Canonical Project Manifest (`ProofOven.toml` + `proofoven.lock`)
-Every `.oven` workspace is anchored by `ProofOven.toml` (pinned deterministically by `proofoven.lock` using BLAKE3 digests):
+#### Canonical Project Manifest (`ProofOven.kitchen` + `proofoven.lock`)
+Every `.oven` workspace is anchored by **`ProofOven.kitchen`** (a `.kitchen` config file using clean TOML syntax, pinned deterministically by `proofoven.lock` using BLAKE3 digests). Every section has sensible defaults so a minimal manifest needs only `[project]`, while CLI flags always override profile and manifest defaults (`CLI flags > --profile > ProofOven.kitchen > defaults`):
 ```toml
 [project]
 name = "ipsica-paper"
 version = "0.1.0"
+edition = "2026"
 level = "L3"                          # Default progressive rigor level (L0..L3)
+entry = "src/ipsica_e.oven"           # Default entrypoint for `oven roast` / `bake` / `cook`
+src_dirs = ["src"]
+test_dirs = ["tests"]
 
 [security]
+target_bits = 128                     # Threshold below which `oven bake` emits `⚠ BURNT (WEAK)`
 metric = "br-fixed"                   # "br-fixed" | "mw-workfactor"
-target_bits = 128
-quantum = false
+quantum = false                       # Enable QROM / post-quantum checks by default
+maxdepth = "2^64"                     # Phase 4 quantum depth cap
+strict = false                        # true -> fail on `◐ PAR-BAKED` / open `admit`
+falsify_budget_secs = 15              # L1 bounded falsifier time cap
 
-[latex]
+[exec]
+seed = "0x50524F4F46"                 # Reproducible RNG seed across collaborators & CI
+device = "auto"                       # "auto" | "cpu" | "gpu" (Phase 3-4)
+threads = 0                           # 0 = all CPU cores for Rayon `oven sweep`
+max_steps = 20_000_000                # Turing-complete loop guard
+property_trials = 1_000               # Default trials for inline `property` blocks
+allow_io_dirs = ["vectors/", "data/"] # Sandbox allow-list for `std.io`
+
+[cook.latex]
 out_dir = "paper/oven_gen"
-style = "cryptocode"
+style = "cryptocode"                  # "cryptocode" | "algorithm2e" | "tikz"
+bib = true                            # Auto-emit `oven_refs.bib` from stdlib citations
+strict_camera_ready = false           # true -> reject `\PODraft` / `\POUnverified`
 
-[lean]
+[cook.bin]                            # Phase 2 standalone native CLI executables
+out_dir = "target/oven/bin"
+release = true
+
+[cook.lean]                           # Phase 2 Lean 4 kernel bundle
+out_dir = "target/oven/lean"
 kernel_version = "0.1.0"              # Pulls precompiled ProofOven.Kernel .olean bundle
+
+[lint]
+deny_warnings = false
+ascii_only = true                     # Enforce keyboard-first ASCII on disk
+require_domain_sep = true             # Warn on untagged RandomOracle calls
+warn_bigo_mismatch = true
+
+[solvers]
+timeout_secs = 30
+max_memory_mib = 4096
+cache = true                          # L2 BLAKE3 disk cache
+tier2_packs = []                      # Explicit opt-in for LGPL/GPL IPC packs
+
+[dependencies]
+# my_gadgets = { path = "../my_gadgets" }
+
+[profile.camera-ready]                # Activated via `oven bake --profile camera-ready`
+level = "L3"
+strict = true
+deny_warnings = true
+strict_camera_ready = true
+falsify_budget_secs = 120
 ```
 
 #### Zero-Friction Toolchain Distribution

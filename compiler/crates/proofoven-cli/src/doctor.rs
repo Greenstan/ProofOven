@@ -37,7 +37,7 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let proofoven_toml = find_in_cwd_or_ancestors("ProofOven.toml");
+    let proofoven_kitchen = find_in_cwd_or_ancestors("ProofOven.kitchen");
     let lean_dir = find_in_cwd_or_ancestors("lean")
         .or_else(|| Path::new("../lean").exists().then(|| "../lean".to_string()));
     let lean_bin = probe_tool("lean", &["--version"]);
@@ -60,7 +60,7 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
                 "arch": std::env::consts::ARCH,
             },
             "project": {
-                "proofoven_toml": proofoven_toml,
+                "proofoven_kitchen": proofoven_kitchen,
                 "lean_dir": lean_dir,
             },
             "solvers": {
@@ -97,10 +97,10 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
     ];
     let s2 = vec![
         check(
-            proofoven_toml.is_some(),
+            proofoven_kitchen.is_some(),
             &format!(
-                "ProofOven.toml : {}",
-                proofoven_toml.as_deref().unwrap_or("not found in CWD/ancestors")
+                "ProofOven.kitchen : {}",
+                proofoven_kitchen.as_deref().unwrap_or("not found in CWD/ancestors")
             ),
         ),
         check(

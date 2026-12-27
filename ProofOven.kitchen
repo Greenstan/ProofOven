@@ -1,0 +1,53 @@
+# ProofOven Kitchen Manifest (.kitchen — TOML syntax)
+
+[project]
+name = "proofoven"
+version = "0.1.0"
+edition = "2026"
+level = "L1"
+src_dirs = ["benchmarks"]
+test_dirs = ["tests/phase01"]
+
+[security]
+target_bits = 128
+metric = "br-fixed"
+quantum = false
+strict = false
+falsify_budget_secs = 15
+
+[exec]
+seed = "0x50524F4F46303031"
+device = "auto"
+threads = 0
+max_steps = 20_000_000
+property_trials = 1_000
+allow_io_dirs = ["tests/", "benchmarks/"]
+
+[cook.latex]
+out_dir = "target/oven/latex"
+style = "cryptocode"
+bib = true
+strict_camera_ready = false
+
+[cook.lean]
+out_dir = "target/oven/lean"
+kernel_version = "0.1.0"
+
+[lint]
+deny_warnings = false
+ascii_only = true
+require_domain_sep = true
+warn_bigo_mismatch = true
+
+[solvers]
+timeout_secs = 30
+max_memory_mib = 4096
+cache = true
+tier2_packs = []
+
+[profile.camera-ready]
+level = "L3"
+strict = true
+deny_warnings = true
+strict_camera_ready = true
+falsify_budget_secs = 120

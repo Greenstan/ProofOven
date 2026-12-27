@@ -81,7 +81,7 @@ test "{name} sanity":
 
     let gitignore_content = "target/\n.proofoven/\n*.oventrace.jsonl\n";
     let main_oven = dir.join(format!("{name}.oven"));
-    let toml_path = dir.join("ProofOven.toml");
+    let toml_path = dir.join("ProofOven.kitchen");
     let gi_path = dir.join(".gitignore");
 
     for (p, content) in [

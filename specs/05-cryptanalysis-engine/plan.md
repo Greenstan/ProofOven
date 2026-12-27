@@ -253,7 +253,7 @@ Because cryptography constantly discovers *new* attack families, Module 5 expose
      }
      ```
 2. **Tier 2 — Pluggable `AttackStrategy` & `DetectorPlugin` Registry *(Phase 3+)*:**
-   - For novel heavy cryptanalytic algorithms (e.g., a new isogeny, lattice, or algebraic attack published in a future IACR paper), researchers register a Rust crate or sandboxed WASM/IPC plugin in `ProofOven.toml` (`[plugins.attacks]`) implementing `trait AttackStrategy` / `trait DetectorPlugin`. Plugins receive canonical `TypedIR`, may invoke any supervised Tier-1/2 solver (`Z3`, `cvc5`, `Bitwuzla`, `CaDiCaL`, `HiGHS`, `flatter`, `msolve`), and are automatically selectable via `oven attack --attack <name>` and `oven bake`.
+   - For novel heavy cryptanalytic algorithms (e.g., a new isogeny, lattice, or algebraic attack published in a future IACR paper), researchers register a Rust crate or sandboxed WASM/IPC plugin in `ProofOven.kitchen` (`[plugins.attacks]`) implementing `trait AttackStrategy` / `trait DetectorPlugin`. Plugins receive canonical `TypedIR`, may invoke any supervised Tier-1/2 solver (`Z3`, `cvc5`, `Bitwuzla`, `CaDiCaL`, `HiGHS`, `flatter`, `msolve`), and are automatically selectable via `oven attack --attack <name>` and `oven bake`.
    - **Invariant:** Every witness emitted by a custom `detector`, `attack_model`, or plugin still passes the **Zero-False-Positive Witness Re-Execution Gate** against `proofoven-eval` before a `🔥 BURNT` verdict is emitted.
 
 ### 6.2 Unified Output Schema & Strict Epistemic Horizon Receipts (`CryptanalysisReport`)

@@ -390,7 +390,7 @@ This guarantees **soundness by construction**: inspecting the Lean proof's `#pri
 
 To grow into a living ecosystem where cryptographers publish new ciphers, PQ schemes, ZKP gadgets, FHE layers, and assumption reductions, ProofOven adopts a Cargo/Mathlib-hybrid package architecture.
 
-### 5.1 Package Structure & Manifest (`ProofOven.toml`)
+### 5.1 Package Structure & Manifest (`ProofOven.kitchen`)
 
 ```toml
 [package]

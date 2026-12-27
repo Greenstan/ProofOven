@@ -130,7 +130,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
 | **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible Nix/Docker benchmark workloads |
 | **`oven diff`** | `oven diff <v1.oven> <v2.oven> [--format rich\|json]` | Semantic cryptographic diff highlighting changed assumptions, bit-security deltas, Big-$O$ shifts, and modified game-hop bounds |
-| **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.toml` project |
+| **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` (`.kitchen` TOML-syntax manifest) project |
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
