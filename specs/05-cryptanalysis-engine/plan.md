@@ -263,6 +263,16 @@ Every run emits a deterministic JSON/SARIF report and terminal receipt that **ne
 - `verification`: Independent re-execution checksum confirming the witness reproduces on the target primitive/protocol.
 - `repro_seed` & `solver_versions`: Exact versions of `flatter`, `fplll`, `G6K`, `cuso`, `msolve`, `HiGHS`, `CaDiCaL`, `Bitwuzla`, `Z3`, `cvc5`, and `Lean 4`.
 
+### 6.3 Two-Mode `oven attack` Architecture — Structural vs. Targeted Concrete Instance Auditing *(Phase 3.5 / V1.6)*
+To bridge design-time verification with concrete parameter and transcript auditing, `proofoven-cryptanalysis::targeted` (`#![forbid(unsafe_code)]`, `wasm32`-compatible) organizes `oven attack` into two complementary modes sharing the same `AttackWitness` and `EpistemicHorizonReceipt` contract:
+
+- **Mode A — Spec & Structural Auditing (Phase 1–3b, Shipped):** Audits `.oven` protocols, `zk_tx`/circuits, ciphers, and reduction proofs before deployment (replay, missing `zkpVfy`, Frozen Heart, concurrent ROS, $\text{AC}^4$ $\mathbb{F}_p$/SAT under-constrained ZK, bad reductions, weak S-boxes, legacy primitives). Static AST heuristics honestly emit `reexecuted_verified: false`.
+- **Mode B — Targeted Concrete Parameter & Trace Auditing (Phase 3.5):** Audits concrete instances (`RsaKey`, `RsaBroadcast`, `DiscreteLog`, `EcdsaHnp`, `SmallLwe`, `CustomSBox`, `CipherOracle`) extracted from:
+  1. `.oven` constants, `sbox` tables, or `scenario` bindings via `--target <symbol>`,
+  2. recorded `PartyView` simulation transcripts via `--from-trace <run.oventrace.jsonl>`,
+  3. inline `--param <k=v>` overrides or a schema-validated `target.json` bundle (plus optional inline `.oven` `attack_target` blocks).
+- **Dispatch & Zero-False-Positive Re-Verification:** Routes each `ConcreteTarget` to the existing pure-Rust `proofoven-lattice`, `proofoven-solver`, and `symmetric_trails` engines, requiring independent mathematical re-verification (`reexecuted_verified: true`) before emitting `BRK-RSA-WIENER`, `BRK-RSA-HASTAD`, `BRK-RSA-COPPERSMITH`, `BRK-RSA-GCD`, `BRK-DLP-SMALL`, `BRK-ECDSA-HNP`, `BRK-LWE-LATTICE`, `W_SYM_WEAK_SBOX`, or `CERT-LRAT`. Unbroken targets return exit `0` with dynamically populated `EpistemicHorizonReceipt` bounds reflecting the exact searched parameters.
+
 ---
 
 ## 7. Implementation Roadmap & Benchmark Suite (Re-Synced with `ROADMAP.md`)
@@ -274,9 +284,12 @@ Every run emits a deterministic JSON/SARIF report and terminal receipt that **ne
 - Ship Tier 0 pure-Rust **`proofoven-estimators`** and **`proofoven-lattice`** (`L²` / recursive LLL / BKZ / Babai CVP / Coppersmith) inside `po-nt-algebra` (Håstad, Coppersmith, Franklin–Reiter, Wiener, Boneh–Durfee, Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, ECDSA HNP, Knapsack, LWE/NTRU).
 - Build Bit/Word IR $\to$ MILP (bundled `highs`/`good_lp`) and SAT (bundled `rustsat-cadical`) compilers + `po-lean-cert` exporting `CaDiCaL` LRAT proofs to Lean 4 (`Std.Tactic.BVDecide.LRAT`).
 
-### Phase 3b — Pure-Rust `proofoven-solver` (`QF_BV`), ZK/ROS Detectors & Extensible Plugins (V1.5)
-- Ship pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT) and optional **`@pack/smt`** (`Z3`/`cvc5`/`Bitwuzla`) IPC pack.
-- Ship `Picus`-style `UnderConstrainedCircuitDetector` (`cvc5` `QF_FF` via `@pack/smt`), `ConcurrentRosDetector`, and open-world `.oven` `detector`/`attack_model` & `AttackStrategy` plugin registry.
+### Phase 3b — Pure-Rust `proofoven-solver` (`QF_BV`), ZK/ROS Detectors & Extensible Plugins (V1.5 — Shipped)
+- Ship pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT + bundled `CaDiCaL`/`HiGHS`) and optional **`@pack/smt`** (`Z3`/`cvc5`/`Bitwuzla`) IPC pack.
+- Ship 3-tier $\text{AC}^4$ $\mathbb{F}_p$ + SAT `UnderConstrainedCircuitDetector`, `ConcurrentRosDetector`, and open-world `.oven` `detector`/`attack_model` & `AttackStrategy` plugin registry.
+
+### Phase 3.5 — Targeted Concrete Instance & Trace Auditing + Docs/Website Sync (V1.6)
+- Ship `proofoven-cryptanalysis::targeted` (`ConcreteTarget` extraction from `--target <symbol>`, `--from-trace <run.oventrace.jsonl>`, `--param <k=v>`, and `target.json`), independent witness re-verification (`reexecuted_verified: true`), dynamic `EpistemicHorizonReceipt` searched-bound reporting, new `BRK-*` diagnostic codes, and synced `docs/` + `website/` documentation.
 
 ### Phase 4 — Solver Theory Expansion & Cross-Tool Benchmarks (V2.0)
 - Extend pure-Rust **`proofoven-solver`** to `QF_UFLIA` / `QF_LRA` / `QF_FF`.
