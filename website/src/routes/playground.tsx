@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   FileCode2,
   Flame,
   Gauge,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { Navbar } from '~/components/Navbar'
 import { OvenEditor } from '~/components/OvenEditor'
+import { tokenizeLatex, tokenizeLean } from '~/lib/artifact-highlight'
 import {
   decodeCodeFromHash,
   encodeCodeToHash,
@@ -245,6 +247,7 @@ function PlaygroundPage() {
     if (!runState?.result) return null
     if (runState.cmd === 'cook_latex' && runState.result.tex) {
       return {
+        kind: 'latex' as const,
         filename: 'proofoven_export.tex',
         label: 'Generated LaTeX (.tex)',
         content: String(runState.result.tex),
@@ -252,6 +255,7 @@ function PlaygroundPage() {
     }
     if (runState.cmd === 'bake_l2' && runState.result.lean_code) {
       return {
+        kind: 'lean' as const,
         filename: 'ProofOvenCert.lean',
         label: 'Generated Lean 4 Certificate (.lean)',
         content: String(runState.result.lean_code),
@@ -259,6 +263,35 @@ function PlaygroundPage() {
     }
     return null
   }, [runState])
+
+  const artifactTokens = useMemo(() => {
+    if (!generatedArtifact) return []
+    return generatedArtifact.kind === 'lean'
+      ? tokenizeLean(generatedArtifact.content)
+      : tokenizeLatex(generatedArtifact.content)
+  }, [generatedArtifact])
+
+  const handleOpenOverleaf = () => {
+    if (!generatedArtifact || generatedArtifact.kind !== 'latex') return
+    const form = document.createElement('form')
+    form.method = 'POST'
+    form.action = 'https://www.overleaf.com/docs'
+    form.target = '_blank'
+    form.rel = 'noopener noreferrer'
+    const snip = document.createElement('textarea')
+    snip.name = 'snip'
+    snip.value = generatedArtifact.content
+    snip.style.display = 'none'
+    form.appendChild(snip)
+    const name = document.createElement('input')
+    name.type = 'hidden'
+    name.name = 'snip_name'
+    name.value = generatedArtifact.filename
+    form.appendChild(name)
+    document.body.appendChild(form)
+    form.submit()
+    form.remove()
+  }
 
   const handleDownloadArtifact = () => {
     if (!generatedArtifact) return
@@ -585,6 +618,16 @@ function PlaygroundPage() {
                       {generatedArtifact.label}
                     </span>
                     <div className="flex items-center gap-2">
+                      {generatedArtifact.kind === 'latex' && (
+                        <button
+                          type="button"
+                          onClick={handleOpenOverleaf}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                          title="Compile & preview PDF in Overleaf (opens in new tab)"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" /> Open in Overleaf
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={handleCopyArtifact}
@@ -609,8 +652,18 @@ function PlaygroundPage() {
                       </button>
                     </div>
                   </div>
-                  <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-4 font-mono text-xs leading-relaxed text-[var(--po-text-1)]">
-                    {generatedArtifact.content}
+                  <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-4 font-mono text-xs leading-relaxed">
+                    {artifactTokens.map((tok, i) =>
+                      tok.kind === 'plain' ? (
+                        <span key={i} className="text-[var(--po-text-1)]">
+                          {tok.text}
+                        </span>
+                      ) : (
+                        <span key={i} className={`po-tok-${tok.kind}`}>
+                          {tok.text}
+                        </span>
+                      ),
+                    )}
                   </pre>
                 </div>
               ) : (
@@ -686,29 +739,42 @@ function StructuredOutput({ runState }: { runState: RunState }) {
           <div className="text-[11px] font-bold tracking-wider text-[var(--po-text-3)] uppercase">
             Tests ({res.tests.filter((t: any) => t.passed).length}/{res.tests.length} passed)
           </div>
-          {res.tests.map((t: any, idx: number) => (
-            <div
-              key={idx}
-              className="flex items-center justify-between rounded-lg border border-[var(--po-border-subtle)] bg-[var(--po-bg-soft)] px-3.5 py-2 text-xs"
-            >
-              <div className="flex items-center gap-2">
-                {t.passed ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                ) : (
-                  <XCircle className="h-4 w-4 text-red-500" />
-                )}
-                <span className="font-semibold text-[var(--po-text-1)]">{t.name}</span>
-                {t.error && (
-                  <span className="font-mono text-red-600 dark:text-red-400">
-                    — {t.error}
+          {res.tests.map((t: any, idx: number) => {
+            const testOutput: string[] = [
+              ...(Array.isArray(t.prints) ? t.prints : []),
+              ...(Array.isArray(t.logs) ? t.logs : []),
+            ]
+            return (
+              <div
+                key={idx}
+                className="overflow-hidden rounded-lg border border-[var(--po-border-subtle)] bg-[var(--po-bg-soft)] text-xs"
+              >
+                <div className="flex items-center justify-between px-3.5 py-2">
+                  <div className="flex items-center gap-2">
+                    {t.passed ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                    ) : (
+                      <XCircle className="h-4 w-4 text-red-500" />
+                    )}
+                    <span className="font-semibold text-[var(--po-text-1)]">{t.name}</span>
+                    {t.error && (
+                      <span className="font-mono text-red-600 dark:text-red-400">
+                        — {t.error}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-[var(--po-text-3)]">
+                    {typeof t.duration_ms === 'number' ? `${t.duration_ms.toFixed(1)} ms` : ''}
                   </span>
+                </div>
+                {testOutput.length > 0 && (
+                  <pre className="m-0 overflow-x-auto border-t border-[var(--po-border-subtle)] bg-[var(--po-code-bg)] px-3.5 py-2 font-mono text-[12px] leading-relaxed text-[var(--po-text-1)]">
+                    {testOutput.join('\n')}
+                  </pre>
                 )}
               </div>
-              <span className="font-mono text-[11px] text-[var(--po-text-3)]">
-                {typeof t.duration_ms === 'number' ? `${t.duration_ms.toFixed(1)} ms` : ''}
-              </span>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

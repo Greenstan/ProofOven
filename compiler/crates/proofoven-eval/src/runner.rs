@@ -39,6 +39,8 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 error: None,
                 shrunk_counterexample: None,
                 duration_ms,
+                prints: s.prints,
+                logs: s.logs,
             },
             Err(cf) => TestOutcome {
                 name: td.name.clone(),
@@ -48,6 +50,8 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 error: Some(cf.into_error_string()),
                 shrunk_counterexample: None,
                 duration_ms,
+                prints: s.prints,
+                logs: s.logs,
             },
         };
     }
@@ -74,6 +78,8 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 error: Some(err_msg),
                 shrunk_counterexample: Some(shrunk),
                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                prints: Vec::new(),
+                logs: Vec::new(),
             };
         }
         passed_trials += 1;
@@ -87,6 +93,8 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
         error: None,
         shrunk_counterexample: None,
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+        prints: Vec::new(),
+        logs: Vec::new(),
     }
 }
 

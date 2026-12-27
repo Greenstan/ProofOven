@@ -52,6 +52,10 @@ pub struct TestOutcome {
     pub error: Option<String>,
     pub shrunk_counterexample: Option<String>,
     pub duration_ms: f64,
+    #[serde(default)]
+    pub prints: Vec<String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

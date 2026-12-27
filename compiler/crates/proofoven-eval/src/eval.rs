@@ -1250,8 +1250,37 @@ impl EvalSession {
     fn eval_stmt_assert(&mut self, cond: &Spanned<Expr>, msg: Option<&str>) -> Result<Value, ControlFlow> {
         let ok = self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)?;
         if !ok {
-            let m = msg.unwrap_or("assertion failed");
-            return Err(ControlFlow::Error(format!("assertion failed: {m}")));
+            let base = match msg {
+                Some(m) if !m.is_empty() => format!("assertion failed: {m}"),
+                _ => "assertion failed".to_string(),
+            };
+            let detail = if let Expr::Binary { op, lhs, rhs } = &cond.node {
+                let op_str = match op {
+                    BinOp::Eq => Some("=="),
+                    BinOp::Ne => Some("!="),
+                    BinOp::Lt => Some("<"),
+                    BinOp::Le => Some("<="),
+                    BinOp::Gt => Some(">"),
+                    BinOp::Ge => Some(">="),
+                    _ => None,
+                };
+                if let Some(op_s) = op_str {
+                    let lv = self.eval_expr_cf(lhs).ok().map(|v| v.to_display_string());
+                    let rv = self.eval_expr_cf(rhs).ok().map(|v| v.to_display_string());
+                    match (lv, rv) {
+                        (Some(l), Some(r)) => Some(format!("left: {l} {op_s} right: {r}")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            return Err(ControlFlow::Error(match detail {
+                Some(d) => format!("{base} ({d})"),
+                None => base,
+            }));
         }
         Ok(Value::Unit)
     }
