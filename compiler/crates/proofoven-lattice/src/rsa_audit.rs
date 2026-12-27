@@ -452,3 +452,586 @@ pub fn coppersmith_factor_roots(
     }
     verified
 }
+
+// ---------------------------------------------------------------------------
+// Additional deterministic factoring / key-recovery primitives
+// ---------------------------------------------------------------------------
+
+fn verify_factor_pair(n: &BigInt, p: BigInt) -> Option<(BigInt, BigInt)> {
+    if p > BigInt::one() && &p < n && (n % &p).is_zero() {
+        let q = n / &p;
+        if q > BigInt::one() && &p * &q == *n {
+            return if p <= q { Some((p, q)) } else { Some((q, p)) };
+        }
+    }
+    None
+}
+
+fn sieve_primes(limit: u64) -> Vec<u64> {
+    if limit < 2 {
+        return Vec::new();
+    }
+    let mut is_prime = vec![true; (limit + 1) as usize];
+    is_prime[0] = false;
+    is_prime[1] = false;
+    let mut p = 2u64;
+    while p * p <= limit {
+        if is_prime[p as usize] {
+            let mut m = p * p;
+            while m <= limit {
+                is_prime[m as usize] = false;
+                m += p;
+            }
+        }
+        p += 1;
+    }
+    (2..=limit).filter(|&i| is_prime[i as usize]).collect()
+}
+
+/// Pollard's p-1 factorization with explicit B1/B2 bounds and a caller-owned
+/// operation budget. Deterministic (fixed base `2`).
+pub fn pollard_pm1_factor(
+    n: &BigInt,
+    b1: u64,
+    b2: u64,
+    max_ops: &mut u64,
+) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || n.is_even() {
+        return None;
+    }
+    let primes = sieve_primes(b2.max(b1));
+    let mut a = BigInt::from(2u32);
+    for &p in primes.iter().filter(|&&p| p <= b1) {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        let mut pk = p;
+        while pk <= b1 / p {
+            pk *= p;
+        }
+        a = a.modpow(&BigInt::from(pk), n);
+        let g = (&a - BigInt::one()).gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+        if g == *n {
+            return None;
+        }
+    }
+    // Stage 2: test primes in (b1, b2].
+    for &p in primes.iter().filter(|&&p| p > b1) {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        let ap = a.modpow(&BigInt::from(p), n);
+        let g = (&ap - BigInt::one()).gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+    }
+    None
+}
+
+fn lucas_v_mod(p_val: &BigInt, k: &BigInt, n: &BigInt, max_ops: &mut u64) -> Option<BigInt> {
+    // Companion matrix M = [[P, -1], [1, 0]]; V_k = trace(M^k).
+    let mut result = [[BigInt::one(), BigInt::zero()], [BigInt::zero(), BigInt::one()]];
+    let mut base = [
+        [mod_norm(p_val, n), mod_norm(&(-BigInt::one()), n)],
+        [BigInt::one(), BigInt::zero()],
+    ];
+    let mut e = k.clone();
+    let mul = |x: &[[BigInt; 2]; 2], y: &[[BigInt; 2]; 2]| -> [[BigInt; 2]; 2] {
+        [
+            [
+                mod_norm(&(&x[0][0] * &y[0][0] + &x[0][1] * &y[1][0]), n),
+                mod_norm(&(&x[0][0] * &y[0][1] + &x[0][1] * &y[1][1]), n),
+            ],
+            [
+                mod_norm(&(&x[1][0] * &y[0][0] + &x[1][1] * &y[1][0]), n),
+                mod_norm(&(&x[1][0] * &y[0][1] + &x[1][1] * &y[1][1]), n),
+            ],
+        ]
+    };
+    while e.is_positive() {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        if (&e & BigInt::one()) == BigInt::one() {
+            result = mul(&result, &base);
+        }
+        base = mul(&base, &base);
+        e >>= 1usize;
+    }
+    Some(mod_norm(&(&result[0][0] + &result[1][1]), n))
+}
+
+/// Williams' p+1 factorization with explicit B bound, deterministic parameter
+/// seeds, and budget accounting. Returns verified factors.
+pub fn williams_pp1_factor(
+    n: &BigInt,
+    b1: u64,
+    max_ops: &mut u64,
+) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || n.is_even() {
+        return None;
+    }
+    let primes = sieve_primes(b1);
+    let mut m = BigInt::one();
+    for &p in &primes {
+        let mut pk = p;
+        while pk <= b1 / p {
+            pk *= p;
+        }
+        m *= BigInt::from(pk);
+    }
+    for seed in [3u64, 5, 7, 11, 13, 17, 19, 23] {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        let v = lucas_v_mod(&BigInt::from(seed), &m, n, max_ops)?;
+        let g = (&v - BigInt::from(2u32)).gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+    }
+    None
+}
+
+fn rho_f(x: &BigInt, c: &BigInt, n: &BigInt) -> BigInt {
+    (x * x + c) % n
+}
+
+/// deterministic Pollard rho (Brent cycle detection) with one explicit seed.
+pub fn pollard_rho_factor(
+    n: &BigInt,
+    seed: u64,
+    max_ops: &mut u64,
+) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || n.is_even() {
+        return None;
+    }
+    if n.sqrt() * n.sqrt() == *n {
+        return verify_factor_pair(n, n.sqrt());
+    }
+    let c = BigInt::from((seed % 1000) + 1);
+    let mut y = BigInt::from(2u64 + (seed % 17));
+    let mut r = 1u64;
+    let mut q = BigInt::one();
+    let mut g = BigInt::one();
+    let mut x = y.clone();
+    let mut ys = y.clone();
+    let max_rounds = 64u64;
+    while g.is_one() {
+        x = y.clone();
+        for _ in 0..r {
+            if *max_ops == 0 {
+                return None;
+            }
+            *max_ops -= 1;
+            y = rho_f(&y, &c, n);
+        }
+        let mut k = 0u64;
+        while k < r && g.is_one() {
+            ys = y.clone();
+            let lim = (r - k).min(128);
+            for _ in 0..lim {
+                if *max_ops == 0 {
+                    return None;
+                }
+                *max_ops -= 1;
+                y = rho_f(&y, &c, n);
+                let diff = if x >= y { &x - &y } else { &y - &x };
+                q = (q * diff) % n;
+            }
+            g = q.gcd(n);
+            k += lim;
+        }
+        if r >= (1u64 << 40) || r > max_rounds * (1u64 << 20) {
+            return None;
+        }
+        r <<= 1;
+    }
+    if g == *n {
+        loop {
+            if *max_ops == 0 {
+                return None;
+            }
+            *max_ops -= 1;
+            ys = rho_f(&ys, &c, n);
+            let diff = if x >= ys { &x - &ys } else { &ys - &x };
+            g = diff.gcd(n);
+            if g > BigInt::one() {
+                break;
+            }
+        }
+    }
+    if g > BigInt::one() && &g < n {
+        verify_factor_pair(n, g)
+    } else {
+        None
+    }
+}
+
+// Montgomery x-only ECM arithmetic ------------------------------------------------
+
+fn ecm_xdbl(x: &BigInt, z: &BigInt, a24: &BigInt, n: &BigInt) -> (BigInt, BigInt) {
+    let t1 = mod_norm(&(x + z), n);
+    let t2 = mod_norm(&(x - z), n);
+    let t1sq = (&t1 * &t1) % n;
+    let t2sq = (&t2 * &t2) % n;
+    let xz = (&t1sq * &t2sq) % n;
+    let four_xz = (BigInt::from(4) * (x * z % n)) % n;
+    let z2 = (&four_xz * mod_norm(&(&t2sq + a24 * &four_xz), n)) % n;
+    (xz, z2)
+}
+
+fn ecm_xadd(
+    xp: &BigInt,
+    zp: &BigInt,
+    xq: &BigInt,
+    zq: &BigInt,
+    xdiff: &BigInt,
+    zdiff: &BigInt,
+    n: &BigInt,
+) -> (BigInt, BigInt) {
+    let a = mod_norm(&(xp + zp), n);
+    let b = mod_norm(&(xp - zp), n);
+    let c = mod_norm(&(xq + zq), n);
+    let d = mod_norm(&(xq - zq), n);
+    let da = (d * &a) % n;
+    let cb = (&c * &b) % n;
+    let sum = mod_norm(&(&da + &cb), n);
+    let diff = mod_norm(&(&da - &cb), n);
+    let x = mod_norm(&(zdiff * &sum * &sum), n);
+    let z = mod_norm(&(xdiff * &diff * &diff), n);
+    (x, z)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ecm_mul(
+    k: &BigInt,
+    x: &BigInt,
+    z: &BigInt,
+    a24: &BigInt,
+    n: &BigInt,
+    max_ops: &mut u64,
+) -> Option<(BigInt, BigInt)> {
+    if k <= &BigInt::one() {
+        return Some((x.clone(), z.clone()));
+    }
+    let bits = k.bits();
+    let (mut r0x, mut r0z) = (x.clone(), z.clone());
+    let (mut r1x, mut r1z) = ecm_xdbl(x, z, a24, n);
+    for i in (0..bits - 1).rev() {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        let bit = ((k >> i as usize) & BigInt::one()) == BigInt::one();
+        if !bit {
+            let (nx, nz) = ecm_xadd(&r0x, &r0z, &r1x, &r1z, x, z, n);
+            let (dx, dz) = ecm_xdbl(&r0x, &r0z, a24, n);
+            r0x = dx;
+            r0z = dz;
+            r1x = nx;
+            r1z = nz;
+        } else {
+            let (nx, nz) = ecm_xadd(&r0x, &r0z, &r1x, &r1z, x, z, n);
+            let (dx, dz) = ecm_xdbl(&r1x, &r1z, a24, n);
+            r0x = nx;
+            r0z = nz;
+            r1x = dx;
+            r1z = dz;
+        }
+    }
+    Some((r0x, r0z))
+}
+
+/// Deterministic Lenstra ECM using Montgomery curves (Suyama parameterization)
+/// with explicit bound B1, curve count, and budget. Returns verified factors.
+pub fn ecm_factor(
+    n: &BigInt,
+    b1: u64,
+    max_curves: u64,
+    max_ops: &mut u64,
+) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || n.is_even() {
+        return None;
+    }
+    let primes = sieve_primes(b1);
+    let mut l = BigInt::one();
+    for &p in &primes {
+        let mut pk = p;
+        while pk <= b1 / p {
+            pk *= p;
+        }
+        l *= BigInt::from(pk);
+    }
+    for curve in 0..max_curves {
+        if *max_ops == 0 {
+            return None;
+        }
+        let sigma = BigInt::from(6u64 + curve);
+        let u = (&sigma * &sigma - BigInt::from(5u32)) % n;
+        let v = (BigInt::from(4u32) * &sigma) % n;
+        let u3 = (&u * &u % n) * &u % n;
+        let v3 = (&v * &v % n) * &v % n;
+        let x = u3.clone();
+        let z = v3.clone();
+        if z.is_zero() || x.is_zero() {
+            continue;
+        }
+        // A = (v-u)^3 (3u+v) / (4 u^3 v) - 2 ; A24 = (A+2)/4 = (v-u)^3(3u+v)/(16 u^3 v)
+        let vu = mod_norm(&(&v - &u), n);
+        let vu3 = (&vu * &vu % n) * &vu % n;
+        let three_u_plus_v = mod_norm(&(BigInt::from(3u32) * &u + &v), n);
+        let numerator = (vu3 * three_u_plus_v) % n;
+        let denominator = (BigInt::from(16u32) * &u3 % n * &v) % n;
+        let Some(den_inv) = mod_inv(&denominator, n) else {
+            let g = denominator.gcd(n);
+            if let Some(pair) = verify_factor_pair(n, g) {
+                return Some(pair);
+            }
+            continue;
+        };
+        // (A+2)/4 = (v-u)^3(3u+v) / (16 u^3 v)
+        let a24 = (numerator * den_inv) % n;
+        let Some((_, rz)) = ecm_mul(&l, &x, &z, &a24, n, max_ops) else {
+            return None;
+        };
+        let g = rz.gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+    }
+    None
+}
+
+/// Recover RSA factors deterministically from a private exponent `d` using
+/// Miller's square-root-of-1 splitting with fixed bases.
+pub fn factor_from_private_exponent(n: &BigInt, e: &BigInt, d: &BigInt) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || d <= &BigInt::zero() {
+        return None;
+    }
+    let t = e * d - BigInt::one();
+    if !t.is_positive() {
+        return None;
+    }
+    let mut r = t.clone();
+    let mut s = 0u32;
+    while r.is_even() {
+        r >>= 1usize;
+        s += 1;
+    }
+    for base in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        let a = BigInt::from(base);
+        let g = a.gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+        let mut x = a.modpow(&r, n);
+        if x == BigInt::one() || x == n - BigInt::one() {
+            continue;
+        }
+        for _ in 0..s {
+            let y = (&x * &x) % n;
+            if y == BigInt::one() {
+                if x != BigInt::one() && x != n - BigInt::one() {
+                    let g = (&x - BigInt::one()).gcd(n);
+                    if let Some(pair) = verify_factor_pair(n, g) {
+                        return Some(pair);
+                    }
+                }
+                break;
+            }
+            if y == n - BigInt::one() {
+                break;
+            }
+            x = y;
+        }
+    }
+    None
+}
+
+/// Recover a factor from a CRT exponent `dp` or `dq` (with `e*dp == 1 mod p-1`)
+/// using fixed bases: `gcd(a^(e*dp-1) - 1, n)` exposes the corresponding prime.
+pub fn factor_from_crt_exponent(n: &BigInt, e: &BigInt, crt_exp: &BigInt) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || crt_exp <= &BigInt::zero() {
+        return None;
+    }
+    let t = e * crt_exp - BigInt::one();
+    if !t.is_positive() {
+        return None;
+    }
+    for base in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        let a = BigInt::from(base);
+        let g0 = a.gcd(n);
+        if g0 > BigInt::one() && &g0 < n {
+            return verify_factor_pair(n, g0);
+        }
+        let x = a.modpow(&t, n);
+        let g = (&x - BigInt::one()).gcd(n);
+        if g > BigInt::one() && &g < n {
+            return verify_factor_pair(n, g);
+        }
+    }
+    None
+}
+
+/// Bellcore CRT fault attack: given a faulty signature `s_faulty` over message
+/// `m` (or hash representative), `gcd(s_faulty^e - m, n)` exposes the prime
+/// whose CRT branch was not faulted.
+pub fn bellcore_fault_factor(
+    n: &BigInt,
+    e: &BigInt,
+    faulty_s: &BigInt,
+    message: &BigInt,
+) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || e <= &BigInt::one() {
+        return None;
+    }
+    let v = faulty_s.modpow(e, n) - mod_norm(message, n);
+    let g = v.gcd(n);
+    if g > BigInt::one() && &g < n {
+        return verify_factor_pair(n, g);
+    }
+    None
+}
+
+/// Detect the necessary ROCA/Infineon RSALib residue condition: for primes of
+/// the form `k*M + 65537^a mod M`, `n mod M` lies in the subgroup generated by
+/// `65537` modulo a primorial `M`. This is a heuristic policy warning only.
+pub fn roca_fingerprint(n: &BigInt) -> bool {
+    if n <= &BigInt::one() || n.is_even() {
+        return false;
+    }
+    let primes = [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
+    let mut m = BigInt::one();
+    for p in primes {
+        m *= BigInt::from(p);
+    }
+    let g = BigInt::from(65537u64) % &m;
+    let target = n % &m;
+    let mut cur = BigInt::one();
+    for _ in 0..500_000u64 {
+        if cur == target {
+            return true;
+        }
+        cur = (&cur * &g) % &m;
+        if cur == BigInt::one() {
+            return false;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Related-message (Franklin-Reiter) polynomial root extraction
+// ---------------------------------------------------------------------------
+
+fn poly_trim(p: &mut Vec<BigInt>, n: &BigInt) {
+    for c in p.iter_mut() {
+        *c = mod_norm(c, n);
+    }
+    while p.len() > 1 && p.last().is_some_and(Zero::is_zero) {
+        p.pop();
+    }
+}
+
+
+/// Compute `gcd(f, g)` over `Z_n[x]` assuming leading coefficients are
+/// invertible modulo `n`. Returns `Err(Some(factor))` when an inversion exposes
+/// a non-trivial factor of `n`.
+fn poly_gcd_mod(
+    f: &[BigInt],
+    g: &[BigInt],
+    n: &BigInt,
+) -> Result<Vec<BigInt>, Option<(BigInt, BigInt)>> {
+    let mut a = f.to_vec();
+    let mut b = g.to_vec();
+    poly_trim(&mut a, n);
+    poly_trim(&mut b, n);
+    if a.len() < b.len() {
+        std::mem::swap(&mut a, &mut b);
+    }
+    while !(b.len() == 1 && b[0].is_zero()) {
+        let Some(lc_inv) = mod_inv(b.last().unwrap(), n) else {
+            let lc = b.last().unwrap();
+            let g = lc.gcd(n);
+            return Err(verify_factor_pair(n, g));
+        };
+        let mut r = a.clone();
+        while r.len() >= b.len() && !(r.len() == 1 && r[0].is_zero()) {
+            let shift = r.len() - b.len();
+            let lead = mod_norm(r.last().unwrap(), n);
+            let q = mod_norm(&(lead * &lc_inv), n);
+            if q.is_zero() {
+                break;
+            }
+            for (i, bi) in b.iter().enumerate() {
+                r[shift + i] = mod_norm(&(&r[shift + i] - &q * bi), n);
+            }
+            poly_trim(&mut r, n);
+        }
+        a = b;
+        b = r;
+    }
+    Ok(a)
+}
+
+pub enum RelatedMessageResult {
+    Message(BigInt),
+    Factor(BigInt, BigInt),
+}
+
+/// Franklin-Reiter related-message attack: given `c1 = m^e mod n` and
+/// `c2 = (m + delta)^e mod n`, recovers `m` (or a factor of `n` if a leading
+/// coefficient is non-invertible).
+pub fn franklin_reiter_related(
+    n: &BigInt,
+    e: u32,
+    c1: &BigInt,
+    c2: &BigInt,
+    delta: &BigInt,
+) -> Option<RelatedMessageResult> {
+    if e < 2 || e > 16 || n <= &BigInt::one() {
+        return None;
+    }
+    let mut f = vec![BigInt::zero(); e as usize + 1];
+    f[0] = mod_norm(&(-c1), n);
+    f[e as usize] = BigInt::one();
+
+    // g(x) = (x + delta)^e - c2
+    let mut g = vec![BigInt::zero(); e as usize + 1];
+    let mut binom = BigInt::one();
+    for i in 0..=e as usize {
+        // C(e, i) * delta^(e-i)
+        let coeff = &binom * delta.pow((e as usize - i) as u32);
+        g[i] = mod_norm(&coeff, n);
+        if i < e as usize {
+            binom = binom * BigInt::from(e as usize - i) / BigInt::from(i + 1);
+        }
+    }
+    g[0] = mod_norm(&(&g[0] - c2), n);
+
+    let h = match poly_gcd_mod(&f, &g, n) {
+        Ok(h) => h,
+        Err(Some((p, q))) => return Some(RelatedMessageResult::Factor(p, q)),
+        Err(None) => return None,
+    };
+    if h.len() == 2 {
+        let Some(lc_inv) = mod_inv(&h[1], n) else { return None };
+        let root = mod_norm(&(-&h[0] * lc_inv), n);
+        if root.modpow(&BigInt::from(e), n) == mod_norm(c1, n)
+            && (&root + mod_norm(delta, n)).modpow(&BigInt::from(e), n)
+                == mod_norm(c2, n)
+        {
+            return Some(RelatedMessageResult::Message(root));
+        }
+    }
+    None
+}

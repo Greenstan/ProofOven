@@ -16,8 +16,11 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_lattice::{
-    babai_cvp, bkz_reduce, bsgs_mod_p, coppersmith_factor_roots, hastad_crt_root_check, lll_reduce,
-    pollard_rho_mod_p, solve_hnp_lattice, wiener_continued_fraction_check, HnpSample,
+    babai_cvp, bellcore_fault_factor, bkz_reduce, bsgs_mod_p, coppersmith_factor_roots,
+    coppersmith_small_root, ecm_factor, factor_from_crt_exponent, factor_from_private_exponent,
+    franklin_reiter_related, hastad_crt_root_check, lll_reduce, pollard_pm1_factor,
+    pollard_rho_factor, pollard_rho_mod_p, roca_fingerprint, solve_hnp_lattice,
+    wiener_continued_fraction_check, williams_pp1_factor, HnpSample, RelatedMessageResult,
 };
 use proofoven_syntax::Span;
 use serde::{Deserialize, Serialize};
@@ -231,6 +234,37 @@ pub struct RsaKeyTarget {
     pub partial_p_msb: Option<PartialPrimeHint>,
     #[serde(default)]
     pub partial_p_lsb: Option<PartialPrimeHint>,
+    // Partial private exponent / CRT exponent hints (`p_bits` carries total bit width).
+    #[serde(default)]
+    pub partial_d_msb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_d_lsb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_dp_msb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_dp_lsb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_dq_msb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_dq_lsb: Option<PartialPrimeHint>,
+    // Fault / Bellcore material.
+    #[serde(default, with = "bigint_opt")]
+    pub faulty_signature: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub signature: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub message: Option<BigInt>,
+    // Related ciphertext / padding / stereotyped plaintext fields.
+    #[serde(default, with = "bigint_opt")]
+    pub related_c: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub related_delta: Option<BigInt>,
+    #[serde(default)]
+    pub pad_bits: Option<usize>,
+    #[serde(default, with = "bigint_opt")]
+    pub message_prefix: Option<BigInt>,
+    #[serde(default)]
+    pub message_prefix_shift: Option<usize>,
 }
 
 impl RsaKeyTarget {
@@ -249,6 +283,20 @@ impl RsaKeyTarget {
             qinv: None,
             partial_p_msb: None,
             partial_p_lsb: None,
+            partial_d_msb: None,
+            partial_d_lsb: None,
+            partial_dp_msb: None,
+            partial_dp_lsb: None,
+            partial_dq_msb: None,
+            partial_dq_lsb: None,
+            faulty_signature: None,
+            signature: None,
+            message: None,
+            related_c: None,
+            related_delta: None,
+            pad_bits: None,
+            message_prefix: None,
+            message_prefix_shift: None,
         }
     }
 }
@@ -1024,11 +1072,11 @@ fn rsa_crt_checks(
     t: &RsaKeyTarget,
     policy: &AuditPolicy,
     budget: &mut AttackBudget,
-    checks: &mut Vec<CheckResult>,
-    witnesses: &mut Vec<AttackWitness>,
+    mut checks: &mut Vec<CheckResult>,
+    mut witnesses: &mut Vec<AttackWitness>,
     diagnostics: &mut Vec<DiagnosticEnvelope>,
-    searched: &mut Vec<String>,
-    bounds: &mut Vec<String>,
+    mut searched: &mut Vec<String>,
+    mut bounds: &mut Vec<String>,
 ) -> bool {
     let name = t.label.clone().unwrap_or_else(|| "rsa_key".to_string());
     let n_bits = t.n.bits();
@@ -1553,6 +1601,392 @@ fn rsa_crt_checks(
         }
     }
 
+    // Private-exponent / CRT-exponent leakage: recover factors directly.
+    let try_supplied_secret_factor = |attack_code: &str,
+                                         check_name: &str,
+                                         summary: &str,
+                                         steps: Vec<String>,
+                                         pair: Option<(BigInt, BigInt)>,
+                                         checks: &mut Vec<CheckResult>,
+                                         witnesses: &mut Vec<AttackWitness>| {
+        if let Some((p, q)) = pair
+            && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+            && !witnesses.iter().any(|w| w.attack_id == attack_code)
+        {
+            let w = build_witness(
+                attack_code,
+                "KeyRecovery",
+                &name,
+                summary,
+                format!("p=0x{:x}, q=0x{:x}", p, q),
+                steps,
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken(check_name, attack_code, summary));
+            witnesses.push(w);
+        }
+    };
+
+    if let Some(d) = &t.d {
+        if budget.remaining() == 0 || !budget.charge((n_bits / 64).max(4)) {
+            budget_skipped = true;
+            bounds.push("RSA factor recovery from supplied d skipped: budget exhausted".to_string());
+        } else {
+            searched.push("RSA factor recovery from supplied private exponent d (e*d-1 splitting)".to_string());
+            let pair = factor_from_private_exponent(&t.n, &t.e, d);
+            try_supplied_secret_factor(
+                "BRK-RSA-D-LEAK",
+                "RSA factor from private exponent",
+                &format!("RSA factors recovered for target `{name}` from supplied private exponent d"),
+                vec![
+                    "used e*d - 1 = 2^s * r and Miller square-root-of-1 splitting with fixed bases".to_string(),
+                    "verified recovered p*q == n".to_string(),
+                ],
+                pair,
+                &mut checks,
+                &mut witnesses,
+            );
+        }
+    }
+    if let Some(dp) = &t.dp {
+        if budget.remaining() == 0 || !budget.charge((n_bits / 64).max(4)) {
+            budget_skipped = true;
+            bounds.push("RSA factor recovery from supplied dp skipped: budget exhausted".to_string());
+        } else {
+            searched.push("RSA factor recovery from supplied dp (gcd(a^(e*dp)-a, n))".to_string());
+            let pair = factor_from_crt_exponent(&t.n, &t.e, dp);
+            try_supplied_secret_factor(
+                "BRK-RSA-CRT-EXPONENT-LEAK",
+                "RSA factor from CRT exponent dp",
+                &format!("RSA factors recovered for target `{name}` from supplied dp"),
+                vec![
+                    "computed gcd(a^(e*dp) - a, n) with fixed bases".to_string(),
+                    "verified recovered p*q == n".to_string(),
+                ],
+                pair,
+                &mut checks,
+                &mut witnesses,
+            );
+        }
+    }
+    if let Some(dq) = &t.dq {
+        if budget.remaining() == 0 || !budget.charge((n_bits / 64).max(4)) {
+            budget_skipped = true;
+            bounds.push("RSA factor recovery from supplied dq skipped: budget exhausted".to_string());
+        } else {
+            searched.push("RSA factor recovery from supplied dq (gcd(a^(e*dq)-a, n))".to_string());
+            let pair = factor_from_crt_exponent(&t.n, &t.e, dq);
+            try_supplied_secret_factor(
+                "BRK-RSA-CRT-EXPONENT-LEAK",
+                "RSA factor from CRT exponent dq",
+                &format!("RSA factors recovered for target `{name}` from supplied dq"),
+                vec![
+                    "computed gcd(a^(e*dq) - a, n) with fixed bases".to_string(),
+                    "verified recovered p*q == n".to_string(),
+                ],
+                pair,
+                &mut checks,
+                &mut witnesses,
+            );
+        }
+    }
+
+    // Partial CRT-exponent (dp/dq) hints: small-e direct Coppersmith over k in [1, e).
+    for (hint_opt, is_dq) in [
+        (&t.partial_dp_msb, false),
+        (&t.partial_dp_lsb, false),
+        (&t.partial_dq_msb, true),
+        (&t.partial_dq_lsb, true),
+    ] {
+        let Some(hint) = hint_opt else { continue };
+        let label = if is_dq { "dq" } else { "dp" };
+        let mode = if std::ptr::eq(hint_opt, if is_dq { &t.partial_dq_msb } else { &t.partial_dp_msb }) {
+            "msb"
+        } else {
+            "lsb"
+        };
+        let e_u32 = u32::try_from(&t.e).ok();
+        let Some(e_u32) = e_u32 else {
+            bounds.push(format!("RSA partial-{label} Coppersmith skipped: e does not fit u32"));
+            continue;
+        };
+        if !(2..=64).contains(&e_u32) {
+            bounds.push(format!(
+                "RSA partial-{label} Coppersmith skipped: small-e k-enumeration supports e <= 64 (got {e_u32})"
+            ));
+            continue;
+        }
+        let p_bits = hint.p_bits.unwrap_or((n_bits.div_ceil(2)) as usize);
+        if hint.bits == 0 || hint.bits >= p_bits {
+            checks.push(CheckResult::skipped(
+                "RSA partial CRT exponent hint",
+                format!("invalid {label} hint width {} for p_bits {}", hint.bits, p_bits),
+            ));
+            continue;
+        }
+        if budget.remaining() == 0 {
+            budget_skipped = true;
+            bounds.push(format!("RSA partial-{label} Coppersmith skipped: budget exhausted"));
+            continue;
+        }
+        searched.push(format!(
+            "RSA partial-{label} Coppersmith ({mode}, {e_u32}-way k enumeration)"
+        ));
+        let shift = p_bits - hint.bits;
+        let base = if mode == "msb" {
+            &hint.value << shift
+        } else {
+            hint.value.clone()
+        };
+        let scale = if mode == "msb" {
+            BigInt::one()
+        } else {
+            BigInt::one() << hint.bits
+        };
+        let x_bound = if mode == "msb" {
+            BigInt::one() << shift
+        } else {
+            BigInt::one() << shift
+        };
+        let denom = mod_norm(&(&t.e * &scale), &t.n);
+        let Some(inv_denom) = mod_inv(&denom, &t.n) else {
+            bounds.push(format!("RSA partial-{label} Coppersmith skipped: e*scale not invertible mod n"));
+            continue;
+        };
+        let mut found_pair = None;
+        for k in 1..u64::from(e_u32) {
+            if !budget.charge(1000) {
+                budget_skipped = true;
+                bounds.push(format!("RSA partial-{label} Coppersmith stopped at budget limit (k={k})"));
+                break;
+            }
+            let c0 = mod_norm(
+                &((&t.e * &base - BigInt::one() + BigInt::from(k)) * &inv_denom),
+                &t.n,
+            );
+            let coeffs = vec![c0, BigInt::one()];
+            let mut roots = Vec::new();
+            for (m, tt) in [(3usize, 3usize), (4, 4)] {
+                let mut r = coppersmith_factor_roots(&t.n, &coeffs, &x_bound, m, tt);
+                roots.append(&mut r);
+                roots.sort();
+                roots.dedup();
+                if !roots.is_empty() {
+                    break;
+                }
+            }
+            for r in roots {
+                let exp_candidate = &base + &scale * &r;
+                if let Some((p, q)) = factor_from_crt_exponent(&t.n, &t.e, &exp_candidate)
+                    && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+                {
+                    found_pair = Some((p, q));
+                    break;
+                }
+            }
+            if found_pair.is_some() {
+                break;
+            }
+        }
+        if let Some((p, q)) = found_pair {
+            let summary = format!(
+                "RSA factors recovered for target `{name}` from partial {label} via Coppersmith"
+            );
+            let w = build_witness(
+                "BRK-RSA-CRT-EXPONENT-LEAK",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}", p, q),
+                vec![
+                    format!("enumerated CRT multiplier k in [1,{e_u32}) with {mode} {label} hint"),
+                    "ran Coppersmith factor-root LLL and verified p*q == n".to_string(),
+                ],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken(
+                "RSA partial CRT exponent",
+                "BRK-RSA-CRT-EXPONENT-LEAK",
+                &summary,
+            ));
+            witnesses.push(w);
+        }
+    }
+
+    // Bellcore/CRT fault attack on a faulty signature.
+    if let Some(fs) = &t.faulty_signature {
+        let msg = t.message.clone().or_else(|| {
+            t.signature
+                .as_ref()
+                .map(|sig| sig.modpow(&t.e, &t.n))
+        });
+        if let Some(m) = msg {
+            if budget.remaining() == 0 || !budget.charge((n_bits / 64).max(4)) {
+                budget_skipped = true;
+                bounds.push("RSA Bellcore fault attack skipped: budget exhausted".to_string());
+            } else {
+                searched.push("RSA Bellcore CRT fault attack (gcd(s_faulty^e - m, n))".to_string());
+                let pair = bellcore_fault_factor(&t.n, &t.e, fs, &m);
+                try_supplied_secret_factor(
+                    "BRK-RSA-BELLCORE",
+                    "RSA Bellcore CRT fault",
+                    &format!("RSA factors recovered for target `{name}` via Bellcore CRT fault attack"),
+                    vec![
+                        "computed gcd(s_faulty^e - m, n)".to_string(),
+                        "verified recovered factors multiply to n".to_string(),
+                    ],
+                    pair,
+                    &mut checks,
+                    &mut witnesses,
+                );
+            }
+        } else {
+            bounds.push("RSA Bellcore fault attack not attempted: faulty_signature supplied without message or valid signature".to_string());
+        }
+    }
+
+    // Additional deterministic integer factoring methods: Pollard p-1, Williams
+    // p+1, Pollard rho, SQUFOF-style Fermat continuation, and ECM.
+    let factoring_cap_bits = 256u64;
+    if t.n.bits() > factoring_cap_bits {
+        bounds.push(format!(
+            "RSA Pollard p-1/p+1/rho/ECM factoring skipped: modulus {} bits exceeds deterministic cap {} bits",
+            t.n.bits(),
+            factoring_cap_bits
+        ));
+    } else if witnesses.is_empty() {
+        let attempt_factor = |attack_code: &str,
+                                  check_name: &str,
+                                  summary: &str,
+                                  steps: Vec<String>,
+                                  cost: u64,
+                                  f: &mut dyn FnMut(&mut u64) -> Option<(BigInt, BigInt)>,
+                                  budget: &mut AttackBudget,
+                                  budget_skipped: &mut bool,
+                                  bounds: &mut Vec<String>,
+                                  searched: &mut Vec<String>,
+                                  checks: &mut Vec<CheckResult>,
+                                  witnesses: &mut Vec<AttackWitness>| {
+            if *budget_skipped
+                || witnesses.iter().any(|w| w.attack_id == attack_code)
+            {
+                return;
+            }
+            if budget.remaining() == 0 || !budget.charge(cost) {
+                *budget_skipped = true;
+                bounds.push(format!("{check_name} skipped: budget exhausted"));
+                return;
+            }
+            searched.push(check_name.to_string());
+            let mut ops = budget.remaining().min(2_000_000);
+            let before = ops;
+            let pair = f(&mut ops);
+            budget.used_ops = budget.used_ops.saturating_add(before - ops);
+            if let Some((p, q)) = pair
+                && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+            {
+                let w = build_witness(
+                    attack_code,
+                    "KeyRecovery",
+                    &name,
+                    summary,
+                    format!("p=0x{:x}, q=0x{:x}", p, q),
+                    steps,
+                    rsa_repair(),
+                );
+                checks.push(CheckResult::broken(check_name, attack_code, summary));
+                witnesses.push(w);
+            }
+        };
+
+        attempt_factor(
+            "BRK-RSA-POLLARD-PM1",
+            "RSA Pollard p-1 factoring (B1=10000, B2=100000)",
+            &format!("RSA factor recovered for target `{name}` via Pollard p-1"),
+            vec!["computed stage-1/stage-2 exponent multiples and gcd(a^M - 1, n)".to_string(), "verified p*q == n".to_string()],
+            10_000,
+            &mut |ops| pollard_pm1_factor(&t.n, 10_000, 100_000, ops),
+            budget,
+            &mut budget_skipped,
+            &mut bounds,
+            &mut searched,
+            &mut checks,
+            &mut witnesses,
+        );
+        attempt_factor(
+            "BRK-RSA-WILLIAMS-PP1",
+            "RSA Williams p+1 factoring (B1=10000)",
+            &format!("RSA factor recovered for target `{name}` via Williams p+1"),
+            vec!["evaluated Lucas V_M(seed) mod n over primorial exponent and gcd(V-2, n)".to_string(), "verified p*q == n".to_string()],
+            10_000,
+            &mut |ops| williams_pp1_factor(&t.n, 10_000, ops),
+            budget,
+            &mut budget_skipped,
+            &mut bounds,
+            &mut searched,
+            &mut checks,
+            &mut witnesses,
+        );
+        attempt_factor(
+            "BRK-RSA-POLLARD-RHO",
+            "RSA Pollard rho factoring",
+            &format!("RSA factor recovered for target `{name}` via Pollard rho"),
+            vec!["ran deterministic Brent cycle detection with fixed seeds".to_string(), "verified p*q == n".to_string()],
+            10_000,
+            &mut |ops| {
+                for seed in 1..=32u64 {
+                    if *ops == 0 {
+                        return None;
+                    }
+                    if let Some(pair) = pollard_rho_factor(&t.n, seed, ops) {
+                        return Some(pair);
+                    }
+                }
+                None
+            },
+            budget,
+            &mut budget_skipped,
+            &mut bounds,
+            &mut searched,
+            &mut checks,
+            &mut witnesses,
+        );
+        attempt_factor(
+            "BRK-RSA-ECM",
+            "RSA Lenstra ECM factoring (B1=2000, 24 curves)",
+            &format!("RSA factor recovered for target `{name}` via deterministic ECM"),
+            vec!["evaluated Montgomery/Suyama curves over primitive stage-1 exponent".to_string(), "verified p*q == n".to_string()],
+            20_000,
+            &mut |ops| ecm_factor(&t.n, 2000, 24, ops),
+            budget,
+            &mut budget_skipped,
+            &mut bounds,
+            &mut searched,
+            &mut checks,
+            &mut witnesses,
+        );
+
+        // ROCA/Infineon RSALib fingerprint (warning only; no factor).
+        if budget.charge(1000) {
+            searched.push("RSA ROCA/Infineon RSALib residue fingerprint".to_string());
+            if roca_fingerprint(&t.n) {
+                let msg = format!(
+                    "RSA modulus for `{name}` matches the ROCA/Infineon RSALib subgroup fingerprint (heuristic, not a proof)"
+                );
+                checks.push(CheckResult::warning(
+                    "RSA ROCA fingerprint",
+                    "W_KEY_ROCA_FINGERPRINT",
+                    &msg,
+                ));
+                diagnostics.push(warning_diagnostic(
+                    "W_KEY_ROCA_FINGERPRINT",
+                    &msg,
+                    &["Replace the key; Infineon RSALib-generated RSA keys are practically factorable (ROCA, CVE-2017-15361)".to_string()],
+                ));
+            }
+        }
+    }
+
     // Partial prime bits via Howgrave-Graham/Coppersmith factor roots.
     if t.partial_p_msb.is_some() || t.partial_p_lsb.is_some() {
         let hints: Vec<(&str, &PartialPrimeHint)> = [
@@ -1676,6 +2110,134 @@ fn rsa_crt_checks(
         }
     }
 
+    // Related-message (Franklin-Reiter) and stereotyped/short-pad message recovery.
+    if let (Some(c), Some(c2), Some(delta)) = (&t.c, &t.related_c, &t.related_delta)
+        && let Ok(e_u32) = u32::try_from(&t.e)
+        && (2..=16).contains(&e_u32)
+    {
+        if budget.remaining() == 0 || !budget.charge(1000) {
+            budget_skipped = true;
+            bounds.push("RSA Franklin-Reiter related-message attack skipped: budget exhausted".to_string());
+        } else {
+            searched.push(format!("RSA Franklin-Reiter related-message attack (e={e_u32}, known delta)"));
+            match franklin_reiter_related(&t.n, e_u32, c, c2, delta) {
+                Some(RelatedMessageResult::Message(m)) => {
+                    let summary = format!(
+                        "RSA related-message plaintext recovered for target `{name}` via Franklin-Reiter"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-FRANKLIN-REITER",
+                        "MessageRecovery",
+                        &name,
+                        &summary,
+                        format!("m=0x{:x}", m),
+                        vec![
+                            format!("built f(x)=x^{e_u32}-c1 and g(x)=(x+delta)^{e_u32}-c2"),
+                            "computed polynomial gcd over Z_n[x] and verified both ciphertext equations".to_string(),
+                        ],
+                        vec!["Use randomized OAEP padding so related plaintexts do not share a polynomial relation".to_string()],
+                    );
+                    checks.push(CheckResult::broken("RSA Franklin-Reiter", "BRK-RSA-FRANKLIN-REITER", &summary));
+                    witnesses.push(w);
+                }
+                Some(RelatedMessageResult::Factor(p, q)) if verify_rsa_factors(&t.n, &t.e, &p, &q, None) => {
+                    let summary = format!(
+                        "RSA factors recovered for target `{name}` during Franklin-Reiter polynomial gcd"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-FRANKLIN-REITER",
+                        "KeyRecovery",
+                        &name,
+                        &summary,
+                        format!("p=0x{:x}, q=0x{:x}", p, q),
+                        vec![
+                            "leading coefficient inversion exposed a non-trivial factor of n".to_string(),
+                            "verified p*q == n".to_string(),
+                        ],
+                        rsa_repair(),
+                    );
+                    checks.push(CheckResult::broken("RSA Franklin-Reiter", "BRK-RSA-FRANKLIN-REITER", &summary));
+                    witnesses.push(w);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Stereotyped/short-pad recovery: known plaintext prefix + unknown low bits.
+    if let Some(c) = &t.c
+        && let Ok(e_u32) = u32::try_from(&t.e)
+        && (2..=11).contains(&e_u32)
+    {
+        let (prefix, unknown_bits) = if let (Some(pref), Some(shift)) =
+            (&t.message_prefix, t.message_prefix_shift)
+        {
+            (pref.clone(), shift)
+        } else if let Some(pad) = t.pad_bits {
+            (BigInt::zero(), pad)
+        } else {
+            (BigInt::zero(), 0)
+        };
+        if unknown_bits > 0 && unknown_bits < n_bits as usize {
+            if budget.remaining() == 0 || !budget.charge(1500) {
+                budget_skipped = true;
+                bounds.push("RSA stereotyped/short-pad Coppersmith attack skipped: budget exhausted".to_string());
+            } else {
+                searched.push(format!(
+                    "RSA stereotyped/short-pad Coppersmith small-root (prefix, {unknown_bits} unknown bits, e={e_u32})"
+                ));
+                let mut coeffs = Vec::with_capacity(e_u32 as usize + 1);
+                let mut binom = BigInt::one();
+                for i in 0..=e_u32 as usize {
+                    let coeff = &binom * prefix.pow((e_u32 as usize - i) as u32);
+                    let coeff = if i == 0 { mod_norm(&(&coeff - c), &t.n) } else { mod_norm(&coeff, &t.n) };
+                    coeffs.push(coeff);
+                    if i < e_u32 as usize {
+                        binom = binom * BigInt::from(e_u32 as usize - i) / BigInt::from(i + 1);
+                    }
+                }
+                let x_bound = (BigInt::one() << unknown_bits) - BigInt::one();
+                let mut roots = Vec::new();
+                for m in [2usize, 3] {
+                    let mut r = coppersmith_small_root(&t.n, &coeffs, &x_bound, m);
+                    roots.append(&mut r);
+                    roots.sort();
+                    roots.dedup();
+                    if !roots.is_empty() {
+                        break;
+                    }
+                }
+                let mut recovered_msg = None;
+                for r in roots {
+                    let m = &prefix + &r;
+                    if m.modpow(&t.e, &t.n) == mod_norm(c, &t.n) {
+                        recovered_msg = Some(m);
+                        break;
+                    }
+                }
+                if let Some(m) = recovered_msg {
+                    let summary = format!(
+                        "RSA stereotyped short-pad message recovered for target `{name}` via Coppersmith"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-STEREOTYPED",
+                        "MessageRecovery",
+                        &name,
+                        &summary,
+                        format!("m=0x{:x}", m),
+                        vec![
+                            format!("built monic polynomial (prefix+x)^{e_u32}-c mod n with {unknown_bits} unknown bits"),
+                            "ran Howgrave-Graham LLL small-root search and verified m^e == c (mod n)".to_string(),
+                        ],
+                        vec!["Use randomized OAEP padding; add full-width random padding to prevent stereotyped plaintext recovery".to_string()],
+                    );
+                    checks.push(CheckResult::broken("RSA stereo/short-pad", "BRK-RSA-STEREOTYPED", &summary));
+                    witnesses.push(w);
+                }
+            }
+        }
+    }
+
     // Small ciphertext / unpadded plaintext e-th root check.
     if let Some(c) = &t.c
         && let Ok(e_u32) = u32::try_from(&t.e)
@@ -1738,9 +2300,9 @@ fn audit_rsa_key(
     let mut searched = Vec::new();
     let mut bounds = Vec::new();
     let mut unmodeled = vec![
-        "RSA Boneh-Durfee d < N^0.292 and partial-d bit exposure".to_string(),
-        "ECM/NFS/QS factoring for large moduli".to_string(),
-        "Fault-injection / side-channel key recovery".to_string(),
+        "RSA Boneh-Durfee d < N^0.292 and partial-d bit exposure without full d".to_string(),
+        "Large-modulus NFS/QS factoring beyond deterministic ECM/Pollard budget caps".to_string(),
+        "Side-channel/fault models beyond a single Bellcore CRT fault signature".to_string(),
     ];
 
     let budget_skipped = rsa_crt_checks(
@@ -3533,6 +4095,19 @@ pub fn apply_target_params(
             assign_opt_big(params, &mut remaining, "dp", &mut t.dp)?;
             assign_opt_big(params, &mut remaining, "dq", &mut t.dq)?;
             assign_opt_big(params, &mut remaining, "qinv", &mut t.qinv)?;
+            assign_opt_big(params, &mut remaining, "faulty_signature", &mut t.faulty_signature)?;
+            assign_opt_big(params, &mut remaining, "signature", &mut t.signature)?;
+            assign_opt_big(params, &mut remaining, "message", &mut t.message)?;
+            assign_opt_big(params, &mut remaining, "related_c", &mut t.related_c)?;
+            assign_opt_big(params, &mut remaining, "related_delta", &mut t.related_delta)?;
+            assign_opt_usize(params, &mut remaining, "pad_bits", &mut t.pad_bits)?;
+            assign_opt_big(params, &mut remaining, "message_prefix", &mut t.message_prefix)?;
+            assign_opt_usize(
+                params,
+                &mut remaining,
+                "message_prefix_shift",
+                &mut t.message_prefix_shift,
+            )?;
         }
         ConcreteTarget::RsaBroadcast(t) => {
             if let Some(raw) = params.get("e") {

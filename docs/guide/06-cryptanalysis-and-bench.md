@@ -52,13 +52,14 @@ Beyond `.oven` spec auditing, `oven attack` performs **targeted concrete-instanc
 - **`target.json`** passed positionally or via `--target` (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`); `target.json` is also auto-detected next to the `.oven` file or in the current directory.
 - **`.oven` artifacts**: top-level maps/constants, `sbox` declarations (`--target sbox:name`), scenario execution (`--target scenario:name` or just the scenario name), and party views/trace events.
 - **Saved traces**: `--from-trace run.oventrace.jsonl` accepts both the v2 structured format (`meta`, `event`, `party_view` JSONL records emitted by `--save-trace`) and legacy v1 raw `TraceEvent` lines.
+- **RSA key files**: `--target` or a positional path can load PEM (`RSA PUBLIC KEY`, `PUBLIC KEY` SPKI, `RSA PRIVATE KEY`, PKCS#8 `PRIVATE KEY`), raw DER, or OpenSSH `ssh-rsa` public keys; encrypted keys and non-RSA keys are rejected explicitly.
 - **Strict overrides**: repeatable `--param KEY=VALUE` (rejected if a key is unknown for all targets) and `--select-key`.
 
 Target kinds (`kind` field in JSON, or inferred from map fields in `.oven`):
 
 | `kind` | Required fields | Targeted checks |
 | :--- | :--- | :--- |
-| `rsa_key` | `n`, `e` | CRT/key validation (`p*q=n`, probable primes, `e*d=1 mod lcm`, `dp/dq/qinv`, CRT decryption round-trip), small/even factors, trial division, Fermat, Wiener `d < N^0.292`, Coppersmith partial `p` MSB/LSB (when hint supplied), unpadded e-th root (when `c` supplied) |
+| `rsa_key` | `n`, `e` | CRT/key validation (`p*q=n`, probable primes, `e*d=1 mod lcm`, `dp/dq/qinv`, CRT decryption round-trip), small/even factors, trial division, Fermat, Wiener `d < (1/3) N^(1/4)`, Coppersmith partial `p` MSB/LSB (when hint supplied), unpadded e-th root (when `c` supplied) |
 | `rsa_broadcast` | `e`, `pairs: [{c, n}, ...]` | Håstad broadcast CRT e-th root recovery with independent re-encryption check |
 | `rsa_moduli` | `moduli: [...]` | Pairwise batch-GCD shared-prime recovery |
 | `discrete_log` | `g`, `h`, `p` (optional `order`, `order_bound`) | Bounded BSGS and Pohlig-Hellman/small-order DLP with independent verifier check `g^x == h (mod p)` |
@@ -74,6 +75,8 @@ Batch-GCD runs across all RSA targets in one invocation. Every emitted `AttackWi
 
 ```bash
 oven attack weak_rsa.json --format json                 # BRK-RSA-WIENER / CRT / GCD etc. (exit 5)
+oven attack key.pem --format json                       # Parse PEM/DER/OpenSSH RSA key files
+oven attack weak_rsa.der --format json                  # Raw DER RSA key file
 oven attack strong_rsa.json --format json               # NO ATTACK FOUND WITHIN MODEL (exit 0)
 oven attack keys.oven --target leak --param curve_order_q=2147483659
 oven attack --from-trace reuse.oventrace.jsonl --format json

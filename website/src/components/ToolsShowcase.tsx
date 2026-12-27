@@ -131,7 +131,7 @@ const TOOLS: ToolSpec[] = [
     panelKind: 'list',
     listItems: [
       { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE' },
-      { tag: 'target.json', text: 'Mode B RSA/CRT/batch-GCD, DLP, ECDSA HNP, LWE, S-box audits & --select-key' },
+      { tag: 'target.json', text: 'Mode B RSA/CRT/batch-GCD/Pollard/ECM/Coppersmith/Bellcore, PEM/DER/SSH keys, DLP, ECDSA HNP, LWE, S-box audits & --select-key' },
       { tag: '--from-trace', text: 'Extract concrete targets from v2 structured or legacy v1 .oventrace.jsonl' },
       { tag: '--pillar sym', text: 'MILP/SAT differential & linear trails, classical cipher breaks & ECB leaks' },
       { tag: '--pillar bv', text: 'Pure-Rust CDCL SAT solver with LRAT proofs and bit-vector bit-blasting' },

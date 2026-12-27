@@ -21,6 +21,7 @@ use proofoven_cryptanalysis::targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
     ConcreteTarget, KeyCandidate, SelectionPolicy,
 };
+use proofoven_cryptanalysis::targeted_keys::load_rsa_key_file;
 use proofoven_cryptanalysis::targeted_oven::{
     extract_targets_from_oven, extract_targets_from_trace, load_target_document, TargetDocument,
     TraceMetaV2,
@@ -1045,6 +1046,20 @@ fn load_target_json_request(path: &Path, params: &BTreeMap<String, String>) -> R
     })
 }
 
+fn load_key_file_request(
+    path: &Path,
+    params: &BTreeMap<String, String>,
+) -> Result<ConcreteRequest, String> {
+    let doc = load_rsa_key_file(path, params)?;
+    Ok(ConcreteRequest {
+        targets: doc.targets,
+        candidates: doc.candidates,
+        source_label: path.display().to_string(),
+        source_kind: "key_file",
+        trace_meta: None,
+    })
+}
+
 fn trace_request_from_path(
     path: &Path,
     params: &BTreeMap<String, String>,
@@ -1150,10 +1165,7 @@ fn resolve_concrete_request(
                     seed,
                 )?));
             }
-            return Err(format!(
-                "unsupported --target file `{}` (expected .json, .jsonl trace, or .oven)",
-                target_raw
-            ));
+            return Ok(Some(load_key_file_request(target_path, params)?));
         }
         if is_json_path(target_path) {
             return Err(format!(
@@ -1186,6 +1198,14 @@ fn resolve_concrete_request(
         }
         if f.is_file() && is_trace_path(f) {
             return Ok(Some(trace_request_from_path(f, params)?));
+        }
+        if f.is_file()
+            && !f
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("oven"))
+        {
+            return Ok(Some(load_key_file_request(f, params)?));
         }
     }
 

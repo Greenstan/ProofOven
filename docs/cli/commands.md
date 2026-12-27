@@ -134,7 +134,7 @@ oven bake hybrid_kem.oven --level L3 --target-bits 128 --quantum --strict --form
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 
 ```bash
-oven attack [file.oven | target.json | trace.jsonl] \
+oven attack [file.oven | target.json | trace.jsonl | key.pem] \
   [--pillar nt|sym|proto|zk|ros|bv|all] [--plugin <id>] \
   [--target <json-path | .oven-symbol | scenario:name | sbox:name>] \
   [--from-trace <trace.oventrace.jsonl>] [--param <KEY=VALUE>]... \
@@ -143,11 +143,11 @@ oven attack [file.oven | target.json | trace.jsonl] \
 
 Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
 
-Passing a concrete target (a `target.json`, `.oven` symbol/scenario/S-box, or saved trace) enables **Mode B targeted cryptanalysis**: concrete RSA/CRT, Håstad broadcast, batch-GCD, discrete-log, ECDSA/Schnorr nonce-reuse/HNP, small-LWE, and custom S-box audits with verifier-owned witnesses and dynamic horizons. `target.json` is also auto-discovered next to the `.oven` file or in the current directory.
+Passing a concrete target (a `target.json`, RSA key file, `.oven` symbol/scenario/S-box, or saved trace) enables **Mode B targeted cryptanalysis**: concrete RSA/CRT, factoring (Pollard p-1/p+1/rho, ECM, Fermat), partial prime/exponent Coppersmith leakage, Bellcore fault attacks, related/stereotyped message recovery, Håstad broadcast, batch-GCD, discrete-log, ECDSA/Schnorr nonce-reuse/HNP, small-LWE, and custom S-box audits with verifier-owned witnesses and dynamic horizons. `target.json` is also auto-discovered next to the `.oven` file or in the current directory.
 
 | Flag | Example | What It Does |
 | :--- | :--- | :--- |
-| `--target <path\|symbol>` | `--target weak_rsa.json`, `--target leak`, `--target sbox:toy` | Load a JSON target file (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`) or extract from `.oven` globals/scenarios/S-boxes |
+| `--target <path\|symbol>` | `--target weak_rsa.json`, `--target key.pem`, `--target leak`, `--target sbox:toy` | Load a JSON target file (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`), PEM/DER/OpenSSH RSA key file, or extract from `.oven` globals/scenarios/S-boxes |
 | `--from-trace <path>` | `--from-trace run.oventrace.jsonl` | Extract concrete keys/signatures from saved v2 structured traces or legacy v1 event traces |
 | `--param KEY=VALUE` | `--param curve_order_q=2147483659` | Repeatable strict override for target parameters (unknown keys are rejected) |
 | `--select-key` | `--select-key --target candidates.json` | Deterministically choose the strongest candidate passing policy + verified-attack + CRT checks; accepted **within policy and model**, never claimed "secure" |
@@ -159,6 +159,7 @@ oven attack withdraw.oven --pillar zk                          # Under-constrain
 oven attack schnorr.oven --pillar ros --plugin NoWeakSecParam  # Concurrent ROS + custom policy plugin
 
 oven attack weak_rsa.json --format json                        # Mode B concrete RSA break (exit 5)
+oven attack rsa_key.pem --format json                          # PEM/DER/OpenSSH RSA key-file target
 oven attack strong_rsa.json --format json                      # NO ATTACK FOUND WITHIN MODEL (exit 0)
 oven attack reuse.oventrace.jsonl --from-trace --format json   # Extract ECDSA samples from v2 trace
 oven attack candidates.json --select-key --format json         # Deterministic key selection + CRT validation

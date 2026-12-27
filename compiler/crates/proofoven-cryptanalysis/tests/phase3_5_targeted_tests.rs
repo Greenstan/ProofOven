@@ -686,3 +686,251 @@ fn cross_target_batch_gcd_is_budget_charged_and_honest() {
     }));
     assert!(rep.horizon.searched_attacks.iter().all(|s| !s.contains("cross-target batch-GCD")));
 }
+
+#[test]
+fn rsa_private_d_dp_dq_and_bellcore_recover_factors() {
+    use proofoven_lattice::{bellcore_fault_factor, factor_from_crt_exponent, factor_from_private_exponent};
+    let p = bi("1000003");
+    let q = bi("1500007");
+    let n = &p * &q;
+    let e = bi("65537");
+    let phi = (&p - BigInt::from(1)) * (&q - BigInt::from(1));
+    let d = mod_inv(&e, &phi).unwrap();
+    let (a, b) = factor_from_private_exponent(&n, &e, &d).expect("factor from d");
+    assert_eq!(&a * &b, n);
+
+    let dp = mod_inv(&e, &(&p - BigInt::from(1))).unwrap();
+    let (a, b) = factor_from_crt_exponent(&n, &e, &dp).expect("factor from dp");
+    assert_eq!(&a * &b, n);
+
+    // Bellcore: faulty signature matches m modulo q but not p.
+    let m = bi("1234567");
+    let dq = mod_inv(&e, &(&q - BigInt::from(1))).unwrap();
+    let m1 = m.modpow(&d, &p);
+    let m2 = (&m.modpow(&dq, &q) + BigInt::from(1)) % &q;
+    let qinv = mod_inv(&q, &p).unwrap();
+    let h = ((&m2 - &m1) * qinv) % &p;
+    let sf = &m1 + &h * &p;
+    let (f1, f2) = bellcore_fault_factor(&n, &e, &sf, &m).expect("bellcore factor");
+    assert_eq!(&f1 * &f2, n);
+
+    let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+    key.d = Some(d);
+    let rep = audit(&[ConcreteTarget::RsaKey(key)]);
+    assert!(rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-D-LEAK"));
+
+    let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+    key.faulty_signature = Some(sf);
+    key.message = Some(m);
+    let rep = audit(&[ConcreteTarget::RsaKey(key)]);
+    assert!(rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-BELLCORE"));
+}
+
+#[test]
+fn rsa_pollard_rho_pm1_pp1_ecm_helpers_verify_factors() {
+    use proofoven_lattice::{ecm_factor, pollard_pm1_factor, pollard_rho_factor, williams_pp1_factor};
+    // p-1 is 2^2 * 3 * 5 * 166667 (not smooth enough for B1=10000 on 166667,
+    // so choose a smaller smooth prime for p-1/p+1/rho/ECM).
+    let p = bi("100003"); // p-1 = 2 * 3 * 7 * 2381... not fully smooth; use 65537? 65536 = 2^16 smooth.
+    let q = bi("1000003");
+    let n = &p * &q;
+    let mut ops = 5_000_000u64;
+    let pair = pollard_rho_factor(&n, 1, &mut ops).expect("rho factor");
+    assert_eq!(&pair.0 * &pair.1, n);
+
+    let smooth_p = bi("65537");
+    let n2 = &smooth_p * &q;
+    let mut ops = 5_000_000u64;
+    let pair = pollard_pm1_factor(&n2, 100, 10000, &mut ops).expect("p-1 factor");
+    assert_eq!(&pair.0 * &pair.1, n2);
+
+    // 10007 + 1 = 10008 = 2^3 * 3^2 * 139 is smooth within B1=200.
+    let wp = bi("10007");
+    let wq = bi("1000003");
+    let wn = &wp * &wq;
+    let mut ops = 5_000_000u64;
+    let pair = williams_pp1_factor(&wn, 200, &mut ops).expect("p+1 factor");
+    assert_eq!(&pair.0 * &pair.1, wn);
+
+    let q3 = bi("2000003");
+    let p3 = bi("65537");
+    let n3 = &p3 * &q3;
+    let mut ops = 5_000_000u64;
+    let pair = ecm_factor(&n3, 2000, 24, &mut ops).expect("ecm factor");
+    assert_eq!(&pair.0 * &pair.1, n3);
+}
+
+#[test]
+fn rsa_franklin_reiter_and_stereotyped_recovery() {
+    let p = bi("1000003");
+    let q = bi("1500007");
+    let n = &p * &q;
+    let e = bi("3");
+    let m = bi("12345");
+    let delta = bi("7");
+    let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+    key.c = Some(m.modpow(&e, &n));
+    key.related_c = Some((&m + &delta).modpow(&e, &n));
+    key.related_delta = Some(delta);
+    let rep = audit(&[ConcreteTarget::RsaKey(key)]);
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-FRANKLIN-REITER")
+        .unwrap_or_else(|| panic!("checks={:?}", rep.targets[0].checks));
+    assert!(w.reexecuted_verified);
+
+    // Stereotyped small message: known high prefix, 16 unknown low bits.
+    let big_p = bi("1000000007");
+    let big_q = bi("1000000009");
+    let big_n = &big_p * &big_q;
+    let msg = bi("0x123456");
+    let mut key2 = RsaKeyTarget::public(big_n.clone(), e.clone());
+    key2.c = Some(msg.modpow(&e, &big_n));
+    key2.message_prefix = Some(bi("0x123400"));
+    key2.message_prefix_shift = Some(8);
+    let rep2 = audit(&[ConcreteTarget::RsaKey(key2)]);
+    let w2 = rep2
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-STEREOTYPED")
+        .unwrap_or_else(|| panic!("checks={:?}", rep2.targets[0].checks));
+    assert!(w2.recovered_secret.as_deref().unwrap().contains("123456"));
+}
+
+
+#[test]
+fn rsa_partial_dp_small_e_recovers_factor() {
+    use proofoven_cryptanalysis::targeted::PartialPrimeHint;
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let e = bi("5");
+    let dp = mod_inv(&e, &(&p - BigInt::from(1))).unwrap();
+    let p_bits = p.bits() as usize;
+    let known_bits = p_bits - 2;
+    let mut key = RsaKeyTarget::public(n, e);
+    key.partial_dp_msb = Some(PartialPrimeHint {
+        bits: known_bits,
+        value: &dp >> 2usize,
+        p_bits: Some(p_bits),
+    });
+    let rep = audit(&[ConcreteTarget::RsaKey(key)]);
+    assert!(
+        rep.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-CRT-EXPONENT-LEAK"),
+        "checks={:?}",
+        rep.targets[0].checks
+    );
+}
+
+#[test]
+fn rsa_keyfile_pem_spki_private_and_openssh_parse() {
+    use proofoven_cryptanalysis::targeted_keys::{load_rsa_key_file, parse_rsa_key_text};
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut v = vec![tag];
+        if content.len() < 128 {
+            v.push(content.len() as u8);
+        } else if content.len() < 256 {
+            v.extend([0x81, content.len() as u8]);
+        } else {
+            v.extend([0x82, (content.len() >> 8) as u8, content.len() as u8]);
+        }
+        v.extend_from_slice(content);
+        v
+    }
+    fn der_int(x: &BigInt) -> Vec<u8> {
+        let bytes = x.to_bytes_be().1;
+        let mut content = Vec::new();
+        if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+            content.push(0);
+        }
+        content.extend(bytes);
+        tlv(0x02, &content)
+    }
+    fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut content = Vec::new();
+        for p in parts {
+            content.extend_from_slice(p);
+        }
+        tlv(0x30, &content)
+    }
+    fn b64(bytes: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            out.push(T[(b[0] >> 2) as usize] as char);
+            out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 { T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { T[(b[2] & 63) as usize] as char } else { '=' });
+        }
+        out
+    }
+    let p = bi("1000003");
+    let q = bi("1000007");
+    let n = &p * &q;
+    let e = bi("65537");
+    let d = mod_inv(&e, &((&p - 1) * (&q - 1))).unwrap();
+    let dp = mod_inv(&e, &(&p - 1)).unwrap();
+    let dq = mod_inv(&e, &(&q - 1)).unwrap();
+    let qinv = mod_inv(&q, &p).unwrap();
+
+    let pub_seq = der_seq(&[der_int(&n), der_int(&e)]);
+    let spki = der_seq(&[
+        der_seq(&[tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]), tlv(0x05, &[])]),
+        tlv(0x03, &{
+            let mut b = vec![0];
+            b.extend(&pub_seq);
+            b
+        }),
+    ]);
+    let pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64(&spki)
+    );
+    let parsed = parse_rsa_key_text(&pem).unwrap();
+    assert_eq!(parsed.n, n);
+    assert_eq!(parsed.e, e);
+
+    let priv_seq = der_seq(&[
+        der_int(&BigInt::from(0)),
+        der_int(&n),
+        der_int(&e),
+        der_int(&d),
+        der_int(&p),
+        der_int(&q),
+        der_int(&dp),
+        der_int(&dq),
+        der_int(&qinv),
+    ]);
+    let pem_priv = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        b64(&priv_seq)
+    );
+    let parsed_priv = parse_rsa_key_text(&pem_priv).unwrap();
+    assert_eq!(parsed_priv.d, Some(d));
+
+    let mut blob = Vec::new();
+    let push_str = |blob: &mut Vec<u8>, s: &[u8]| {
+        blob.extend((s.len() as u32).to_be_bytes());
+        blob.extend_from_slice(s);
+    };
+    push_str(&mut blob, b"ssh-rsa");
+    push_str(&mut blob, &e.to_bytes_be().1);
+    let mut nbytes = n.to_bytes_be().1;
+    if nbytes.first().is_some_and(|b| b & 0x80 != 0) {
+        nbytes.insert(0, 0);
+    }
+    push_str(&mut blob, &nbytes);
+    let ssh = format!("ssh-rsa {} test@host", b64(&blob));
+    let parsed_ssh = parse_rsa_key_text(&ssh).unwrap();
+    assert_eq!(parsed_ssh.n, n);
+
+    let tmp = std::env::temp_dir().join("proofoven_test_rsa.pem");
+    std::fs::write(&tmp, &pem).unwrap();
+    let doc = load_rsa_key_file(&tmp, &BTreeMap::new()).unwrap();
+    assert_eq!(doc.targets.len(), 1);
+    let _ = std::fs::remove_file(&tmp);
+}

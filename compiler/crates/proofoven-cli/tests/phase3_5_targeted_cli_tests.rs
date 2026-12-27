@@ -400,3 +400,33 @@ fn attack_trace_rsa_crt_fields_and_partial_hint_are_extracted() {
     assert!(witnesses.iter().any(|w| w["attack_id"] == "BRK-RSA-CRT"));
     assert!(witnesses.iter().any(|w| w["attack_id"] == "BRK-RSA-COPPERSMITH"));
 }
+
+#[test]
+fn attack_key_file_pem_and_openssh_targets() {
+    let dir = temp_dir("keyfile");
+    let pem = write_file(
+        &dir,
+        "rsa.pem",
+        "-----BEGIN RSA PUBLIC KEY-----\nMAsCBAX4Uj8CAwEAAQ==\n-----END RSA PUBLIC KEY-----\n",
+    );
+    let out = run_oven(&["attack", pem.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "pem key");
+    assert_eq!(json["target_source_kind"], "key_file");
+    assert_eq!(json["concrete_audit"]["targets"][0]["target_kind"], "rsa_key");
+    assert!(json["concrete_audit"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["attack_id"] == "BRK-RSA-GCD" && w["reexecuted_verified"] == true));
+
+    let ssh = write_file(
+        &dir,
+        "rsa.pub",
+        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAABAX4Uj8= test@host\n",
+    );
+    let out = run_oven(&["attack", ssh.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "ssh key");
+    assert_eq!(json["concrete_audit"]["targets"][0]["target_kind"], "rsa_key");
+}

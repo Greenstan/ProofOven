@@ -36,6 +36,8 @@ fn kind_param_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "rsa_key" => &[
             "n", "e", "c", "p", "q", "d", "dp", "dq", "qinv",
+            "faulty_signature", "signature", "message", "related_c", "related_delta",
+            "pad_bits", "message_prefix", "message_prefix_shift",
         ],
         "rsa_broadcast" => &["e"],
         "rsa_moduli" => &["moduli"],
@@ -286,6 +288,22 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
                 t.qinv = map_big(m, "qinv");
                 t.partial_p_msb = m.get("partial_p_msb").and_then(partial_hint_from_value);
                 t.partial_p_lsb = m.get("partial_p_lsb").and_then(partial_hint_from_value);
+                t.partial_d_msb = m.get("partial_d_msb").and_then(partial_hint_from_value);
+                t.partial_d_lsb = m.get("partial_d_lsb").and_then(partial_hint_from_value);
+                t.partial_dp_msb = m.get("partial_dp_msb").and_then(partial_hint_from_value);
+                t.partial_dp_lsb = m.get("partial_dp_lsb").and_then(partial_hint_from_value);
+                t.partial_dq_msb = m.get("partial_dq_msb").and_then(partial_hint_from_value);
+                t.partial_dq_lsb = m.get("partial_dq_lsb").and_then(partial_hint_from_value);
+                t.faulty_signature = map_big(m, "faulty_signature").or_else(|| map_big(m, "faulty_s"));
+                t.signature = map_big(m, "signature").or_else(|| map_big(m, "s"));
+                t.message = map_big(m, "message").or_else(|| map_big(m, "m"));
+                t.related_c = map_big(m, "related_c").or_else(|| map_big(m, "c2"));
+                t.related_delta = map_big(m, "related_delta").or_else(|| map_big(m, "delta"));
+                t.pad_bits = map_big(m, "pad_bits").and_then(|b| b.to_usize());
+                t.message_prefix = map_big(m, "message_prefix").or_else(|| map_big(m, "prefix"));
+                t.message_prefix_shift = map_big(m, "message_prefix_shift")
+                    .or_else(|| map_big(m, "prefix_shift"))
+                    .and_then(|b| b.to_usize());
                 Some(ConcreteTarget::RsaKey(t))
             }
             "rsa_broadcast" => {
@@ -1146,6 +1164,20 @@ pub fn targets_from_views_and_trace(
                 t.partial_p_lsb = map
                     .get("partial_p_lsb")
                     .and_then(|x| partial_hint_from_text(x));
+                t.partial_d_msb = map.get("partial_d_msb").and_then(|x| partial_hint_from_text(x));
+                t.partial_d_lsb = map.get("partial_d_lsb").and_then(|x| partial_hint_from_text(x));
+                t.partial_dp_msb = map.get("partial_dp_msb").and_then(|x| partial_hint_from_text(x));
+                t.partial_dp_lsb = map.get("partial_dp_lsb").and_then(|x| partial_hint_from_text(x));
+                t.partial_dq_msb = map.get("partial_dq_msb").and_then(|x| partial_hint_from_text(x));
+                t.partial_dq_lsb = map.get("partial_dq_lsb").and_then(|x| partial_hint_from_text(x));
+                t.faulty_signature = map.get("faulty_signature").or_else(|| map.get("faulty_s")).and_then(|x| parse_bigint(x).ok());
+                t.signature = map.get("signature").and_then(|x| parse_bigint(x).ok());
+                t.message = map.get("message").and_then(|x| parse_bigint(x).ok());
+                t.related_c = map.get("related_c").or_else(|| map.get("c2")).and_then(|x| parse_bigint(x).ok());
+                t.related_delta = map.get("related_delta").or_else(|| map.get("delta")).and_then(|x| parse_bigint(x).ok());
+                t.pad_bits = map.get("pad_bits").and_then(|x| x.trim().parse().ok());
+                t.message_prefix = map.get("message_prefix").or_else(|| map.get("prefix")).and_then(|x| parse_bigint(x).ok());
+                t.message_prefix_shift = map.get("message_prefix_shift").or_else(|| map.get("prefix_shift")).and_then(|x| x.trim().parse().ok());
                 targets.push(ConcreteTarget::RsaKey(t));
             } else if let (Some(g), Some(h), Some(p)) = (
                 map.get("g").and_then(|x| parse_bigint(x).ok()),

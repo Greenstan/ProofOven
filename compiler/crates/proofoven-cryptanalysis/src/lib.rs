@@ -8,6 +8,7 @@ pub mod reduction_falsify;
 pub mod smt_z3;
 pub mod symmetric_trails;
 pub mod targeted;
+pub mod targeted_keys;
 pub mod targeted_oven;
 pub mod witness;
 pub mod zk_detectors;
