@@ -1,0 +1,100 @@
+// EX-23: zkML & Nova Folding Scheme (IVC)
+// Concrete SigmaBullets Pedersen commitment folding (C_fold = C1 + r * C2),
+// multi-step recursive IVC accumulator check, and Bulletproofs IPA verification.
+
+level L3
+import std.crypto.SHA256
+import std.ec.Ristretto255
+import std.zk.SigmaBullets
+
+module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex23-nova-ivc", style = "cryptocode")
+  protocol NovaIVCFolding
+    assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+  :
+    parties: [Prover, Verifier]
+    state: last_round = 0
+
+    round r in 1..=steps:
+      Prover:
+        C_W = SigmaBullets.pedersen_commit(w_step, r_w)
+        C_T = SigmaBullets.pedersen_commit(t_cross, r_t)
+        r_chal = SHA256(C_acc || C_W || C_T || r)
+        C_acc_next = C_acc + r_chal * C_W
+        pi_fold = SigmaBullets.prove("nova/ivc", w_acc_next)
+      Prover -> Verifier: (r, z_next, C_W, C_T, C_acc_next, pi_fold)
+
+      Verifier:
+        verify r == last_round + 1 else abort("replay")
+        verify SigmaBullets.verify("nova/ivc", pi_fold) else abort("invalid_ivc_fold")
+        last_round = r
+        acc_digest = SHA256(r || z_next || C_acc_next)
+      Verifier -> Prover: (r, acc_digest)
+
+  theorem nova_ivc_folding_soundness
+    assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+    claim: Real_Nova_IVC ~= Ideal_IVC_Extractor
+    bound: steps * Adv(DLOG(G)) + Adv(KnowledgeSoundness(SigmaBullets))
+  proof:
+    Real_Nova_IVC
+      ~> H_PedersenBind      by reduce DLOG(G) using Red_Nova_Binding                     | loss: steps * Adv(DLOG(G))
+      ~> Ideal_IVC_Extractor by reduce KnowledgeSoundness(SigmaBullets) using Red_Nova_IVC | loss: Adv(KnowledgeSoundness(SigmaBullets))
+
+  refine nova_ivc_folding_soundness:
+    profile: delta = 3, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex23_nova_ivc_pedersen_commitment_folding_and_recursive_step":
+  // 1) Step 1 & Step 2 relaxed R1CS witness commitments via SigmaBullets Pedersen
+  w1 = 17
+  r1 = 1001
+  C1 = SigmaBullets.pedersen_commit(w1, r1)
+  assert(Ristretto255.is_on_curve(C1))
+
+  w2 = 25
+  r2 = 2002
+  C2 = SigmaBullets.pedersen_commit(w2, r2)
+  assert(Ristretto255.is_on_curve(C2))
+
+  // 2) Nova folding step 1 -> 2 with Fiat-Shamir challenge r_fold1 = 7:
+  //    Verifier folds homomorphically: C_fold = C1 + r * C2
+  //    Prover folds witness & blinding: w_fold = w1 + r * w2, r_fold = r1 + r * r2
+  r_fold1 = 7
+  C_fold = C1 + r_fold1 * C2
+  w_fold = w1 + r_fold1 * w2
+  r_fold = r1 + r_fold1 * r2
+  assert(Ristretto255.is_on_curve(C_fold))
+  assert(C_fold == SigmaBullets.pedersen_commit(w_fold, r_fold))
+
+  // 3) Recursive IVC step 3: fold new instance (w3, r3, C3) into running accumulator C_fold
+  w3 = 41
+  r3 = 3003
+  C3 = SigmaBullets.pedersen_commit(w3, r3)
+  r_fold2 = 13
+
+  C_acc = C_fold + r_fold2 * C3
+  w_acc = w_fold + r_fold2 * w3
+  r_acc = r_fold + r_fold2 * r3
+  assert(C_acc == SigmaBullets.pedersen_commit(w_acc, r_acc))
+
+  // 4) Negative binding check: forged witness (w_acc + 1) MUST NOT match folded accumulator
+  assert(C_acc != SigmaBullets.pedersen_commit(w_acc + 1, r_acc))
+  assert(C_acc != SigmaBullets.pedersen_commit(w_acc, r_acc + 1))
+
+  // 5) Final IVC decider proof: Bulletproofs IPA + Schnorr proof over folded witness vector
+  a_vec = [w1, w2, w3, w_acc]
+  b_vec = [1, r_fold1, r_fold2, 1]
+  ipa = SigmaBullets.prove_ipa(a_vec, b_vec)
+  assert(ipa.n == 4)
+  assert(SigmaBullets.verify_ipa(ipa))
+  assert(SigmaBullets.verify_ipa(ipa.commitment, ipa))
+
+  pi_decider = SigmaBullets.prove("nova/ivc/step3", w_acc)
+  assert(SigmaBullets.verify("nova/ivc/step3", pi_decider))
+  assert(!SigmaBullets.verify("nova/ivc/step99", pi_decider))
+  print("EX-23 Nova IVC Folding verified")

@@ -1,0 +1,135 @@
+// EX-18: MLS TreeKEM (RFC 9420 Continuous Group Key Agreement)
+// Dynamic 4-member binary ratchet tree with cohort Group(4, threshold: 2),
+// Mobile corruption model, proactive on_heal(member), and epoch key derivation.
+
+level L3
+import std.text.Utf8
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+
+module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex18-mls-treekem", style = "cryptocode")
+  protocol MLS_TreeKEM
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat   Mobile(threshold: 1)
+  :
+    cohort Group(4, threshold: 2)
+    state: last_round = 0
+
+    round r in 1..=group_size:
+      Group:
+        path_secret <-$ Z_q
+        node_sk = SHA256(path_secret || r || "node")
+        node_pk = node_sk * G
+        copath_dh = path_secret * copath_pk
+        wrap_key = SHA256(copath_dh || r || "hpke_wrap")[0..16]
+        (ct_path, tag_path) = AES_GCM.encrypt(wrap_key, r, "mls:commit", path_secret)
+      Group -> Group: (r, node_pk, ct_path, tag_path)
+
+      Group:
+        verify r == last_round + 1 else abort("replay")
+        verify len(ct_path) > 0 else abort("empty_update_path")
+        last_round = r
+        epoch_secret = SHA256(prev_epoch_secret || root_secret || r)
+        confirm_tag = SHA256(epoch_secret || "mls_confirm")
+      Group -> Group: (r, confirm_tag)
+
+    on_heal(member):
+      fresh_leaf <-$ Z_q
+      healed_path = SHA256(fresh_leaf || member || "treekem_update")
+
+  theorem mls_treekem_cgka_security
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat Mobile(threshold: 1)
+    claim: Real_MLS_TreeKEM ~= Ideal_CGKA
+    bound: group_size * Adv(DDH(G)) + Adv(PRF(SHA256)) + Adv(IND_CPA(AES256_GCM))
+  proof:
+    Real_MLS_TreeKEM
+      ~> H_HPKE_Copath by reduce DDH(G) using Red_TreeKEM_HPKE             | loss: group_size * Adv(DDH(G))
+      ~> H_Path_KDF    by reduce PRF(SHA256) using Red_TreeKEM_KDF         | loss: Adv(PRF(SHA256))
+      ~> Ideal_CGKA    by reduce IND_CPA(AES256_GCM) using Red_TreeKEM_AEAD | loss: Adv(IND_CPA(AES256_GCM))
+
+  refine mls_treekem_cgka_security:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex18_mls_treekem_4member_ratchet_tree_and_epoch_derivation":
+  G = Ristretto255.generator()
+
+  // 4-leaf binary ratchet tree: leaves (0, 1) -> parent p01; leaves (2, 3) -> parent p23; (p01, p23) -> root
+  // Epoch 1: initial leaf & parent keys
+  sk_l0 = 10111
+  sk_l1 = 20231
+  sk_l2 = 30341
+  sk_l3 = 40459
+  sk_p01 = 50581
+  sk_p23 = 60689
+  pk_p23 = sk_p23 * G
+  assert(Ristretto255.is_on_curve(pk_p23))
+
+  // Member 0 issues UpdatePath commit for Epoch 1 -> derives p01 and root secrets
+  leaf0_commit1 = 70717
+  p01_secret1 = SHA256(Utf8("p01:e1:") || [leaf0_commit1])
+  root_secret1 = SHA256(p01_secret1 || Utf8("root:e1"))
+
+  // Encrypt root_secret1 to copath node p23 via Ristretto255 DH + AES-GCM
+  eph1 = 80819
+  eph1_pk = eph1 * G
+  dh_sender1 = eph1 * pk_p23
+  dh_copath1 = sk_p23 * eph1_pk
+  assert(dh_sender1 == dh_copath1)
+
+  wrap_k1 = SHA256(dh_sender1 || Utf8("mls-hpke-e1"))[0..16]
+  nonce1 = hex"1112131415161718191a1b1c"
+  (ct_root1, tag_root1) = AES_GCM.encrypt(wrap_k1, nonce1, "mls:epoch=1", root_secret1)
+
+  // Members 2 & 3 (under p23) decrypt root_secret1 and derive matching epoch1_secret
+  wrap_k1_rx = SHA256(dh_copath1 || Utf8("mls-hpke-e1"))[0..16]
+  dec_root1 = AES_GCM.decrypt(wrap_k1_rx, nonce1, "mls:epoch=1", ct_root1, tag_root1)
+  assert(dec_root1 == root_secret1)
+
+  init_secret = SHA256(Utf8("mls-group-init"))
+  epoch1_m0 = SHA256(init_secret || root_secret1 || Utf8("epoch:1"))
+  epoch1_m2 = SHA256(init_secret || dec_root1 || Utf8("epoch:1"))
+  assert(epoch1_m0 == epoch1_m2)
+
+  // Epoch 2: Member 0 performs proactive on_heal UpdatePath commit
+  leaf0_healed = 91921
+  p01_secret2 = SHA256(Utf8("p01:e2:") || [leaf0_healed])
+  root_secret2 = SHA256(p01_secret2 || Utf8("root:e2"))
+
+  eph2 = 95957
+  eph2_pk = eph2 * G
+  dh_sender2 = eph2 * pk_p23
+  dh_copath2 = sk_p23 * eph2_pk
+  assert(dh_sender2 == dh_copath2)
+
+  wrap_k2 = SHA256(dh_sender2 || Utf8("mls-hpke-e2"))[0..16]
+  nonce2 = hex"2122232425262728292a2b2c"
+  (ct_root2, tag_root2) = AES_GCM.encrypt(wrap_k2, nonce2, "mls:epoch=2", root_secret2)
+  dec_root2 = AES_GCM.decrypt(wrap_k2, nonce2, "mls:epoch=2", ct_root2, tag_root2)
+  assert(dec_root2 == root_secret2)
+
+  epoch2_secret = SHA256(epoch1_m0 || root_secret2 || Utf8("epoch:2"))
+  assert(epoch2_secret != epoch1_m0)
+
+  // Group application message encryption under Epoch 2 key
+  app_key2 = SHA256(epoch2_secret || Utf8("app_key"))[0..16]
+  app_nonce = hex"a1a2a3a4a5a6a7a8a9aaabac"
+  msg = Utf8("mls-epoch2:group-broadcast-ok")
+  (ct_app, tag_app) = AES_GCM.encrypt(app_key2, app_nonce, "mls:app:e2", msg)
+  assert(AES_GCM.decrypt(app_key2, app_nonce, "mls:app:e2", ct_app, tag_app) == msg)
+
+  // Epoch 3: Remove member 3 -> encrypt only to leaf 2 (blanking leaf 3 / p23)
+  pk_l2 = sk_l2 * G
+  eph3 = 99133
+  dh_only_l2 = eph3 * pk_l2
+  dh_wrong_l3 = sk_l3 * (eph3 * G)
+  assert(dh_only_l2 != dh_wrong_l3)
+  root_secret3 = SHA256(Utf8("root:e3:remove-l3") || dh_only_l2)
+  epoch3_secret = SHA256(epoch2_secret || root_secret3 || Utf8("epoch:3"))
+  assert(epoch3_secret != epoch2_secret)
+  print("EX-18 MLS TreeKEM verified")

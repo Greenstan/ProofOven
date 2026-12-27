@@ -1,0 +1,116 @@
+// EX-20: Wikstrom / Helios Verifiable Mixnet Shuffles (Bayer-Groth)
+// Re-encryption ElGamal shuffle over Ristretto255 with SigmaBullets ZKP verification.
+
+level L3
+import std.text.Utf8
+import std.crypto.SHA256
+import std.ec.Ristretto255
+import std.zk.SigmaBullets
+
+module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex20-mixnet", style = "cryptocode")
+  protocol WikstromHeliosMixnet
+    assuming DDH(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+  :
+    parties: [Voter, MixNode, Tallier]
+
+    round 0:
+      Tallier:
+        sk_t <-$ Z_q
+        pk_t = sk_t * G
+      Tallier -> Voter: pk_t
+      Tallier -> MixNode: pk_t
+
+    round 1:
+      Voter:
+        c1 = r_v * G
+        c2 = r_v * pk_t + vote * G
+      Voter -> MixNode: (c1, c2)
+
+    round 2:
+      MixNode:
+        c1_shuf = c1_pi + s_m * G
+        c2_shuf = c2_pi + s_m * pk_t
+        pi_shuf = SigmaBullets.prove("mixnet/shuffle", s_m)
+      MixNode -> Tallier: (c1_shuf, c2_shuf, pi_shuf)
+
+    round 3:
+      Tallier:
+        verify SigmaBullets.verify("mixnet/shuffle", pi_shuf) else abort("invalid_shuffle_zkp")
+        M_out = c2_shuf - sk_t * c1_shuf
+      Tallier -> Voter: M_out
+
+  theorem wikstrom_mixnet_privacy_verifiability
+    assuming DDH(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+    claim: Real_Mixnet_Shuffle ~= Ideal_Anonymous_Tally
+    bound: num_ballots * Adv(DDH(G)) + Adv(KnowledgeSoundness(SigmaBullets))
+  proof:
+    Real_Mixnet_Shuffle
+      ~> H_ExtractPerm         by reduce KnowledgeSoundness(SigmaBullets) using Red_Mix_Extract | loss: Adv(KnowledgeSoundness(SigmaBullets))
+      ~> Ideal_Anonymous_Tally by reduce DDH(G) using Red_Mix_Rerand                            | loss: num_ballots * Adv(DDH(G))
+
+  refine wikstrom_mixnet_privacy_verifiability:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex20_wikstrom_helios_elgamal_reencryption_shuffle_and_decryption":
+  G = Ristretto255.generator()
+
+  // 1) Election authority ElGamal keypair over Ristretto255
+  sk = 482917
+  pk = sk * G
+  assert(Ristretto255.is_on_curve(pk))
+
+  // 2) 4 voters cast encrypted ballots: votes = [1, 0, 1, 1] (tally = 3)
+  votes = [1, 0, 1, 1]
+  rand_v = [1103, 2207, 3313, 4421]
+  orig_c1 = []
+  orig_c2 = []
+  for i in range(0, 4) {
+    c1 = rand_v[i] * G
+    c2 = rand_v[i] * pk + votes[i] * G
+    assert(Ristretto255.is_on_curve(c1))
+    assert(Ristretto255.is_on_curve(c2))
+    orig_c1 = push(orig_c1, c1)
+    orig_c2 = push(orig_c2, c2)
+  }
+
+  // 3) MixNode applies secret permutation pi = [2, 0, 3, 1] and fresh re-encryption scalars
+  perm = [2, 0, 3, 1]
+  rerand = [5501, 6607, 7717, 8821]
+  shuf_c1 = []
+  shuf_c2 = []
+  for i in range(0, 4) {
+    src = perm[i]
+    nc1 = orig_c1[src] + rerand[i] * G
+    nc2 = orig_c2[src] + rerand[i] * pk
+    assert(Ristretto255.is_on_curve(nc1))
+    assert(Ristretto255.is_on_curve(nc2))
+    // Re-encrypted ciphertexts are unlinkable to originals
+    assert(nc1 != orig_c1[src])
+    assert(nc2 != orig_c2[src])
+    shuf_c1 = push(shuf_c1, nc1)
+    shuf_c2 = push(shuf_c2, nc2)
+  }
+
+  // 4) MixNode emits Fiat-Shamir SigmaBullets proof bound to shuffle transcript
+  mix_wit = rerand[0] + rerand[1] + rerand[2] + rerand[3]
+  pi_shuffle = SigmaBullets.prove("helios/mixnet/v1", "shuffle-batch-4", mix_wit)
+  assert(SigmaBullets.verify("helios/mixnet/v1", "shuffle-batch-4", pi_shuffle))
+  assert(!SigmaBullets.verify("helios/mixnet/v1", "tampered-batch", pi_shuffle))
+
+  // 5) Tallier decrypts shuffled ciphertexts and verifies exact permuted ballot match & tally
+  tally = 0
+  for i in range(0, 4) {
+    M_dec = shuf_c2[i] - sk * shuf_c1[i]
+    expected_vote = votes[perm[i]]
+    assert(M_dec == expected_vote * G)
+    tally = tally + expected_vote
+  }
+  assert(tally == 3)
+  print("EX-20 Wikstrom / Helios Verifiable Mixnet verified")

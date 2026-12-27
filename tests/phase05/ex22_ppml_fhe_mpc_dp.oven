@@ -1,0 +1,111 @@
+// EX-22: Hybrid FHE + MPC PPML with Differential Privacy (SIM-CDP)
+// Concrete Paillier homomorphic additive dot-product linear layer combined with
+// (eps, delta)-Differential Privacy noise injection and budget accounting.
+
+level L3
+import std.crypto.{Paillier, SHA256}
+
+module EX22_PPML_FHE_MPC_DP(secparam lambda = 128, queries = 4):
+  @latex(fig = "fig:ex22-ppml-dp", style = "cryptocode")
+  protocol Hybrid_PPML_FHE_MPC_DP
+    assuming DCR(RSA4096), PRF(SHA256)
+    threat semi-honest
+  :
+    parties: [Client, Server]
+
+    round 0:
+      Client:
+        (pk_p, sk_p) = Paillier.keygen(64)
+      Client -> Server: pk_p
+
+    round 1:
+      Client:
+        ct_x = Paillier.encrypt(pk_p, x_feat)
+      Client -> Server: ct_x
+
+    round 2:
+      Server:
+        ct_dot = paillier_hom_dot(pk_p, ct_x, w_model)
+        ct_noise = Paillier.encrypt(pk_p, eta_dp)
+        ct_out = paillier_hom_add(pk_p, ct_dot, ct_noise)
+        dp_receipt = SHA256(ct_out || eps_milli || delta_exp)
+      Server -> Client: (ct_out, dp_receipt)
+
+    round 3:
+      Client:
+        y_noisy = Paillier.decrypt(sk_p, ct_out)
+
+  theorem ppml_sim_cdp_composition
+    assuming DCR(RSA4096), PRF(SHA256)
+    threat semi-honest
+    claim: Real_PPML_DP ~= Ideal_DP_Inference
+    bound: queries * Adv(DCR(RSA4096)) + Adv(PRF(SHA256))
+  proof:
+    Real_PPML_DP
+      ~> H_EncryptedFeatures by reduce DCR(RSA4096) using Red_PPML_Paillier | loss: queries * Adv(DCR(RSA4096))
+      ~> H_PRG_Noise         by reduce PRF(SHA256) using Red_PPML_NoisePRG  | loss: Adv(PRF(SHA256))
+      ~> Ideal_DP_Inference  by stat_tvd (gaussian_dp_composition)          | loss: 0
+
+  refine ppml_sim_cdp_composition:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  N = RSA4096
+
+test "ex22_ppml_paillier_homomorphic_dot_product_and_dp_accounting":
+  // 1) Paillier key generation for additive homomorphic linear inference layer
+  (pk, sk) = Paillier.keygen(64)
+  (n, _) = pk
+  n_sq = n * n
+
+  // 2) Client encrypts 4-feature input vector x = [3, 5, 2, 7]
+  x = [3, 5, 2, 7]
+  w = [4, 1, 6, 2]
+  // Expected plaintext inner product: 3*4 + 5*1 + 2*6 + 7*2 = 12 + 5 + 12 + 14 = 43
+  ct_x = []
+  for i in range(0, 4) {
+    ct_x = push(ct_x, Paillier.encrypt(pk, x[i]))
+  }
+
+  // 3) Server evaluates homomorphic dot product: prod_i (ct_x[i] ^ w[i]) mod n^2
+  ct_dot = 1
+  for i in range(0, 4) {
+    term = mod_pow(ct_x[i], w[i], n_sq)
+    ct_dot = (ct_dot * term) % n_sq
+  }
+  dec_exact = Paillier.decrypt(sk, ct_dot)
+  assert(dec_exact == 43)
+
+  // 4) Server injects calibrated homomorphic DP noise eta_dp = 2 under Paillier
+  eta_dp = 2
+  ct_noise = Paillier.encrypt(pk, eta_dp)
+  ct_noisy = (ct_dot * ct_noise) % n_sq
+  y_noisy = Paillier.decrypt(sk, ct_noisy)
+  assert(y_noisy == 45)
+  assert(y_noisy == dec_exact + eta_dp)
+
+  // 5) Exact (eps, delta)-DP privacy budget accounting (scaled by 1000 for exact integer arithmetic):
+  //    Per-query L2 sensitivity Delta_2 = 10, Gaussian noise sigma = 40 -> per-query eps_q = 250 (0.25)
+  //    Basic composition over T = 4 queries: eps_total = 4 * 250 = 1000 (eps = 1.0 <= target 1.5),
+  //    delta_total = 4 * 10^-6 <= target 10^-5 (tracked in 10^-6 units).
+  l2_sens = 10
+  sigma_dp = 40
+  eps_per_query_milli = (l2_sens * 1000) / sigma_dp
+  assert(eps_per_query_milli == 250)
+
+  num_queries = 4
+  eps_total_milli = num_queries * eps_per_query_milli
+  eps_budget_milli = 1500
+  assert(eps_total_milli <= eps_budget_milli)
+
+  delta_per_query_micro = 1
+  delta_total_micro = num_queries * delta_per_query_micro
+  delta_budget_micro = 10
+  assert(delta_total_micro <= delta_budget_micro)
+
+  // 6) Client applies ReLU activation on decrypted noisy pre-activation
+  relu_out = y_noisy
+  if relu_out < 0 {
+    relu_out = 0
+  }
+  assert(relu_out == 45)
+  print("EX-22 Hybrid FHE+MPC PPML + DP verified")

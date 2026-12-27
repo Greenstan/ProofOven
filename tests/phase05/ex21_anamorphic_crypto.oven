@@ -1,0 +1,99 @@
+// EX-21: Anamorphic Cryptography & Subliminal Channels (Persiano-Phan-Yung)
+// Dual-functionality encryption: Dictator holding normal sk sees m_normal,
+// while Receiver holding double key dkey recovers hidden m_covert from ciphertext randomness.
+
+level L3
+import std.text.Utf8
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+
+module EX21_AnamorphicCrypto(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex21-anamorphic", style = "cryptocode")
+  protocol AnamorphicCrypto
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat adaptive
+  :
+    parties: [Sender, Receiver, Dictator]
+
+    round 0:
+      Receiver:
+        pk = sk_pub * G
+        dkey_commit = SHA256(dkey_shared || "anamorphic_setup")
+      Receiver -> Dictator: pk
+      Receiver -> Sender: (pk, dkey_commit)
+
+    round 1:
+      Sender:
+        (ct_cov, tag_cov) = AES_GCM.encrypt(dkey_shared, iv_pub, "anamorphic:cov", m_covert)
+        r_eph = SHA256(ct_cov || tag_cov)
+        R_pub = r_eph * G
+        k_norm = SHA256(r_eph * pk || "normal_kdf")[0..16]
+        (ct_norm, tag_norm) = AES_GCM.encrypt(k_norm, iv_pub, "normal:msg", m_normal)
+      Sender -> Receiver: (R_pub, ct_norm, tag_norm, ct_cov, tag_cov)
+      Sender -> Dictator: (R_pub, ct_norm, tag_norm, ct_cov, tag_cov)
+
+    round 2:
+      Dictator:
+        k_dict = SHA256(sk_pub * R_pub || "normal_kdf")[0..16]
+        m_seen = AES_GCM.decrypt(k_dict, iv_pub, "normal:msg", ct_norm, tag_norm)
+      Receiver:
+        m_hidden = AES_GCM.decrypt(dkey_shared, iv_pub, "anamorphic:cov", ct_cov, tag_cov)
+
+  theorem anamorphic_dictator_indistinguishability
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat adaptive
+    claim: Real_Anamorphic_View_With_SK ~= Standard_Encryption_View_With_SK
+    bound: Adv(IND_CPA(AES256_GCM)) + Adv(PRF(SHA256)) + Adv(DDH(G))
+  proof:
+    Real_Anamorphic_View_With_SK
+      ~> H_Covert_Random                  by reduce IND_CPA(AES256_GCM) using Red_Anamorphic_AEAD | loss: Adv(IND_CPA(AES256_GCM))
+      ~> H_Eph_Uniform                    by reduce PRF(SHA256) using Red_Anamorphic_PRF          | loss: Adv(PRF(SHA256))
+      ~> Standard_Encryption_View_With_SK by reduce DDH(G) using Red_Anamorphic_DDH               | loss: Adv(DDH(G))
+
+  refine anamorphic_dictator_indistinguishability:
+    profile: delta = 1, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex21_anamorphic_dual_channel_normal_and_covert_decryption":
+  G = Ristretto255.generator()
+
+  // 1) aGen: Receiver produces standard (pk, sk) surrendered to Dictator + secret double key dkey
+  sk = 619243
+  pk = sk * G
+  dkey = SHA256(Utf8("secret-double-key-ex21"))[0..16]
+  wrong_dkey = SHA256(Utf8("dictator-guess-key"))[0..16]
+
+  m_normal = Utf8("status:weather-is-sunny-today")
+  m_covert = Utf8("alert:extract-at-0300-north-gate")
+
+  // 2) aEnc: Sender embeds covert message in pseudorandom ciphertext slot via dkey
+  iv = hex"3132333435363738393a3b3c"
+  (ct_cov, tag_cov) = AES_GCM.encrypt(dkey, iv, "anamorphic:slot", m_covert)
+
+  // Derive ephemeral DH scalar bound to covert slot + encrypt normal message under pk
+  r_eph = 842109
+  R_pub = r_eph * G
+  shared_sender = r_eph * pk
+  k_norm_tx = SHA256(shared_sender || iv || Utf8("norm"))[0..16]
+  (ct_norm, tag_norm) = AES_GCM.encrypt(k_norm_tx, iv, "normal:channel", m_normal)
+
+  // 3) Dictator inspects ciphertext using surrendered normal secret key sk
+  shared_dictator = sk * R_pub
+  assert(shared_dictator == shared_sender)
+  k_norm_dict = SHA256(shared_dictator || iv || Utf8("norm"))[0..16]
+  m_dictator_sees = AES_GCM.decrypt(k_norm_dict, iv, "normal:channel", ct_norm, tag_norm)
+  assert(m_dictator_sees == m_normal)
+
+  // 4) Receiver uses dkey to recover covert message while normal channel remains consistent
+  m_receiver_covert = AES_GCM.decrypt(dkey, iv, "anamorphic:slot", ct_cov, tag_cov)
+  assert(m_receiver_covert == m_covert)
+  assert(m_receiver_covert != m_dictator_sees)
+
+  // 5) Covert ciphertext differs from encryption under wrong key (IND-CPA randomness)
+  (ct_other, tag_other) = AES_GCM.encrypt(wrong_dkey, iv, "anamorphic:slot", m_covert)
+  assert(ct_cov != ct_other)
+  assert(tag_cov != tag_other)
+  print("EX-21 Anamorphic Cryptography verified")

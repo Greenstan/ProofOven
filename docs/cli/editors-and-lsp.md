@@ -83,8 +83,10 @@ oven studio protocol.oven        # Launch Studio with a spec open
 
 ### Key Studio Capabilities
 
+- **2-Way CST-Synced `ProtocolNodeComposer`:** Interactive visual protocol builder ([`ProtocolNodeComposer.tsx`](https://github.com/Greenstan/ProofOven/blob/main/studio/src/components/ProtocolNodeComposer.tsx)) for adding, editing, and reordering protocol `parties`, `round`/`phase` blocks, and directed message arrows with lossless bidirectional synchronization directly to the `.oven` source buffer (preserving indentation, comments, and trailing theorems) plus click-to-jump line navigation.
 - **Interactive Visual Protocol Flow Diagram:** Live diagram canvas supporting both **Sequence Diagram** (message-exchange swimlanes across parties) and **Component Flow / Dataflow** (primitives and processing units) modes, with **click-to-jump** directly to the corresponding `.oven` source line and one-click **Export SVG**.
-- **41-Primitive Searchable Stdlib Picker:** Filterable palette covering 41 stdlib primitives with one-click full snippet or import-only insertion and automatic duplicate-import detection.
+- **Clickable AES 4×4 `ActiveSBoxHeatmap`:** Interactive symmetric-cryptanalysis visualizer ([`ActiveSBoxHeatmap.tsx`](https://github.com/Greenstan/ProofOven/blob/main/studio/src/components/ActiveSBoxHeatmap.tsx)) rendering per-round 4×4 AES state matrices (with built-in **Wide Trail 6r**, **Diagonal 6r**, and **Integral 4r** presets alongside live spec inspection). Clicking any state byte cell displays its FIPS 197 `SubBytes` output, input/output differentials, DDT count, differential weight bits, LAT maximum bias, and cumulative 4-round wide-trail active S-box lower bounds.
+- **41-Primitive Searchable Stdlib Picker:** Filterable palette covering stdlib primitives with one-click full snippet or import-only insertion and automatic duplicate-import detection.
 - **One-Click Workbench Actions:** Run **Roast**, **Bake (L0–L3)**, **Trace `--into-primitives`**, **Estimate** (classical & quantum), **Cook LaTeX**, and **Doctor**, with integrated Proof DAG / Game-Hop Inspector and Bit-Security panels.
 
 See also [CLI Commands Reference](commands.md) and [Diagnostics Reference](../reference/diagnostics.md).

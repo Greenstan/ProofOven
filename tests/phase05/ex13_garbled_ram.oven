@@ -1,0 +1,107 @@
+// EX-13: Garbled RAM (Lu-Ostrovsky / Garg-Lu-Ostrovsky)
+// Combines garbled CPU step circuits, fresh per-cycle wire labels, and
+// oblivious memory translation via Path ORAM (std.adv.PathORAM).
+
+level L3
+import std.text.Utf8
+import std.crypto.{AES_GCM, SHA256}
+import std.adv.PathORAM
+
+module EX13_GarbledRAM(secparam lambda = 128, cycles = 8):
+  @latex(fig = "fig:ex13-gram", style = "cryptocode")
+  protocol GarbledRAM
+    assuming PRF(SHA256), IND_CPA(AES256_GCM)
+    threat semi-honest
+  :
+    parties: [Client, Evaluator]
+    state: last_round = 0
+
+    round r in 1..=cycles:
+      Client:
+        k_master <-$ Bits(256)
+        lbl_in = SHA256(k_master || r || "wire_in")
+        lbl_out = SHA256(k_master || r || "wire_out")
+        (ct_step, tag_step) = AES_GCM.encrypt(lbl_in, r, "gram_step", lbl_out)
+      Client -> Evaluator: (r, ct_step, tag_step)
+
+      Evaluator:
+        verify r == last_round + 1 else abort("replay")
+        verify len(ct_step) > 0 else abort("empty_garbled_step")
+        last_round = r
+        step_digest = SHA256(r || ct_step || tag_step)
+      Evaluator -> Client: (r, step_digest)
+
+  lemma gram_wire_label_prf
+    assuming PRF(SHA256)
+    claim: Real_WireLabels ~= Ideal_RandomLabels
+    bound: Adv(PRF(SHA256))
+  proof:
+    Real_WireLabels
+      ~> Ideal_RandomLabels by reduce PRF(SHA256) using Red_WirePRF
+
+  theorem gram_oblivious_simulation
+    assuming PRF(SHA256), IND_CPA(AES256_GCM)
+    threat semi-honest
+    claim: Real_GRAM ~= Ideal_GRAM_Sim
+    bound: Adv(PRF(SHA256)) + cycles * Adv(IND_CPA(AES256_GCM))
+  proof:
+    Real_GRAM
+      ~> H_WireLabels   by reduce PRF(SHA256) using Red_WirePRF       | loss: Adv(PRF(SHA256))
+      ~> H_GarbledTbl   by reduce IND_CPA(AES256_GCM) using Red_GarbleAE | loss: cycles * Adv(IND_CPA(AES256_GCM))
+      ~> Ideal_GRAM_Sim by stat_tvd (oram_uniform_path_bound)         | loss: 0
+
+test "ex13_garbled_ram_path_oram_and_fresh_wire_labels":
+  // 1) Initialize oblivious RAM backing store (16 blocks, bucket size Z = 4)
+  st = PathORAM.init(16, 4)
+  assert(st.height == 4)
+  assert(st.num_leaves == 16)
+
+  // 2) Derive domain-separated per-cycle wire labels (no wire-label reuse across CPU cycles)
+  k_master = SHA256(Utf8("gram-master-seed-ex13"))
+  lbl_c1_0 = SHA256(k_master || Utf8("cycle:1:wire:0:bit:0"))
+  lbl_c1_1 = SHA256(k_master || Utf8("cycle:1:wire:0:bit:1"))
+  lbl_c2_0 = SHA256(k_master || Utf8("cycle:2:wire:0:bit:0"))
+  lbl_c2_1 = SHA256(k_master || Utf8("cycle:2:wire:0:bit:1"))
+  assert(lbl_c1_0 != lbl_c1_1)
+  assert(lbl_c1_0 != lbl_c2_0)
+  assert(lbl_c1_1 != lbl_c2_1)
+
+  // 3) Garble step-circuit transition tables with AES-GCM keyed by cycle wire labels
+  nonce1 = hex"0102030405060708090a0b0c"
+  nonce2 = hex"0c0b0a090807060504030201"
+  k_step1 = lbl_c1_1[0..16]
+  k_step2 = lbl_c2_0[0..16]
+  pt_val1 = Utf8("ram_word:addr=3:val=4242")
+  pt_val2 = Utf8("ram_word:addr=3:val=8484")
+
+  (ct1, tag1) = AES_GCM.encrypt(k_step1, nonce1, "gram:cycle=1", pt_val1)
+  (st1, wr1, path1, stash1) = PathORAM.access(st, "write", 3, (ct1, tag1))
+  assert(wr1 == (ct1, tag1))
+  assert(len(path1) == 5)
+  assert(stash1 < 16)
+
+  // 4) Evaluator reads encrypted garbled block from PathORAM and evaluates step 1
+  (st2, rd1, path2, stash2) = PathORAM.access(st1, "read", 3, 0)
+  (rd_ct1, rd_tag1) = rd1
+  dec1 = AES_GCM.decrypt(k_step1, nonce1, "gram:cycle=1", rd_ct1, rd_tag1)
+  assert(dec1 == pt_val1)
+  assert(len(path2) == 5)
+  assert(stash2 < 16)
+
+  // 5) Overwrite address 3 in cycle 2 with fresh wire label key and verify persistence + remapping
+  (ct2, tag2) = AES_GCM.encrypt(k_step2, nonce2, "gram:cycle=2", pt_val2)
+  (st3, _, _, _) = PathORAM.access(st2, "write", 3, (ct2, tag2))
+  assert(ct1 != ct2)
+
+  seen_leaves = []
+  cur = st3
+  for i in range(0, 10) {
+    (cur_next, rd2, p, _) = PathORAM.access(cur, "read", 3, 0)
+    cur = cur_next
+    (rd_ct2, rd_tag2) = rd2
+    dec2 = AES_GCM.decrypt(k_step2, nonce2, "gram:cycle=2", rd_ct2, rd_tag2)
+    assert(dec2 == pt_val2)
+    seen_leaves = push(seen_leaves, p[4])
+  }
+  assert(len(set(seen_leaves)) >= 3)
+  print("EX-13 Garbled RAM verified")

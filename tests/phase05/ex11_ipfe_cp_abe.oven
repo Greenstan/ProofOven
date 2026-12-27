@@ -1,0 +1,96 @@
+// EX-11: Inner-Product Functional Encryption (ABDP15 IPFE) & Threshold CP-ABE (BLS12-381)
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.{IPFE, ABE}
+import std.assump.{DDH, DBDH}
+
+module EX11_IPFE_and_CP_ABE(secparam lambda = 128, vec_dim = 4):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex11-ipfe-cp-abe", style = "cryptocode")
+  protocol IPFE_CPABE_Hybrid
+    assuming DDH(G), DBDH(BLS12_381)
+    threat   malicious colluding decryptors (PPT)
+  :
+    parties: [Authority, Encryptor, Decryptor]
+
+    round 1:
+      Authority:
+        (pk_ipfe, msk_ipfe) = IPFE.setup(vec_dim)
+        (pk_abe, msk_abe) = ABE.setup()
+        sk_y = IPFE.keygen(msk_ipfe, weights_y)
+        sk_attr = ABE.keygen(msk_abe, user_attrs)
+      Authority -> Encryptor: (pk_ipfe, pk_abe)
+      Authority -> Decryptor: (sk_y, sk_attr)
+
+    round 2:
+      Encryptor:
+        ct_ipfe = IPFE.encrypt(pk_ipfe, vec_x)
+        ct_abe = ABE.encrypt(pk_abe, policy_attrs, 2, secret_payload)
+      Encryptor -> Decryptor: (ct_ipfe, ct_abe)
+
+    round 3:
+      Decryptor:
+        ip_val = IPFE.decrypt(sk_y, ct_ipfe)
+        pt_abe = ABE.decrypt(sk_attr, ct_abe)
+        output (ip_val, pt_abe)
+
+  theorem ipfe_cpabe_collusion_security
+    assuming DDH(G), DBDH(BLS12_381)
+    threat   malicious colluding decryptors (PPT)
+    claim:   Real_IPFE_CPABE ~= Ideal_FunctionalAndPolicyLocked
+    bound:   Adv(DDH(G)) + Adv(DBDH(BLS12_381))
+  proof:
+    Real_IPFE_CPABE
+      ~> H_ipfe_ddh                  by reduce DDH(G) using Red_ABDP15_IPFE | loss: Adv(DDH(G))
+      ~> Ideal_FunctionalAndPolicyLocked by reduce DBDH(BLS12_381) using Red_BLS12_CPABE | loss: Adv(DBDH(BLS12_381))
+
+test "ex11_ipfe_exact_inner_product_and_cp_abe_collusion_resistance":
+  // 1) ABDP15 DDH Inner-Product Functional Encryption over Ristretto255
+  (pk_ip, msk_ip) = IPFE.setup(4)
+  x = [12, -35, 100, 7]
+  y1 = [3, 2, 5, -1]
+  y2 = [-10, -20, -30, -40]
+  y0 = [0, 0, 0, 0]
+
+  ct_ip = IPFE.encrypt(pk_ip, x)
+  sk_y1 = IPFE.keygen(msk_ip, y1)
+  sk_y2 = IPFE.keygen(msk_ip, y2)
+  sk_y0 = IPFE.keygen(msk_ip, y0)
+
+  // <x, y1> = 36 - 70 + 500 - 7 = 459
+  assert(IPFE.decrypt(sk_y1, ct_ip) == 459)
+  // <x, y2> = -120 + 700 - 3000 - 280 = -2700
+  assert(IPFE.decrypt(sk_y2, ct_ip) == -2700)
+  // <x, 0> = 0
+  assert(IPFE.decrypt(sk_y0, ct_ip) == 0)
+
+  // 2) BLS12-381 Threshold CP-ABE + Genuine Cryptographic Collusion Resistance
+  (pk_abe, msk_abe) = ABE.setup()
+  sk_alice = ABE.keygen(msk_abe, ["eng", "ts", "core"])
+  sk_bob   = ABE.keygen(msk_abe, ["eng"])
+  sk_carol = ABE.keygen(msk_abe, ["ts"])
+
+  policy = ["eng", "ts", "core"]
+  ct_abe = ABE.encrypt(pk_abe, policy, 2, "launch-codes-42")
+
+  // Alice satisfies 3 >= 2 attributes -> exact plaintext recovered
+  assert(ABE.decrypt(sk_alice, ct_abe) == "launch-codes-42")
+
+  // Bob (1 attr) and Carol (1 attr) individually fail threshold 2 -> None
+  assert(ABE.decrypt(sk_bob, ct_abe) == None)
+  assert(ABE.decrypt(sk_carol, ct_abe) == None)
+
+  // Real BLS12-381 collusion test: Bob and Carol receive independent randomizers (r_bob != r_carol)
+  // Merging Bob's "eng" attribute key with Carol's "ts" attribute key MUST fail pairing cancellation!
+  assert(sk_bob.D != sk_carol.D)
+  merged_attrs = {
+    "eng": sk_bob.attr_keys.eng,
+    "ts": sk_carol.attr_keys.ts
+  }
+  forged_collusion_sk = {
+    "D": sk_bob.D,
+    "attr_keys": merged_attrs
+  }
+  assert(ABE.decrypt(forged_collusion_sk, ct_abe) == None)

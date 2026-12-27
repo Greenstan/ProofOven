@@ -1,0 +1,134 @@
+// EX-15: Single-Server RLWE-PIR (SimplePIR / Spiral)
+// Lattice inner-product PIR with offline server hint H = D * A mod q,
+// online LWE query qu = A * s + e + Delta * e_col mod q, and ML-KEM-768 hybrid channel.
+
+level L3
+import std.crypto.{MLKEM, SHA256}
+
+module EX15_RLWE_SimplePIR(secparam lambda = 128, q = 3329, p = 16):
+  @latex(fig = "fig:ex15-simplepir", style = "cryptocode")
+  protocol SimplePIR_RLWE
+    assuming MLWE(768)
+    threat semi-honest
+  :
+    parties: [Client, Server]
+
+    round 0:
+      Server:
+        hint_H = mat_mul_mod(D, A, q)
+        (pk_kem, sk_kem) = MLKEM.keygen(768)
+      Server -> Client: (hint_H, pk_kem)
+
+    round 1:
+      Client:
+        (ct_kem, ss_c) = MLKEM.encaps(pk_kem)
+        qu = lwe_query(A, s_vec, e_vec, col_idx, Delta, q)
+      Client -> Server: (qu, ct_kem)
+
+    round 2:
+      Server:
+        ss_s = MLKEM.decaps(sk_kem, ct_kem)
+        ans = mat_vec_mod(D, qu, q)
+      Server -> Client: ans
+
+    round 3:
+      Client:
+        row_out = round_div(sub_mod(ans, mat_vec_mod(hint_H, s_vec, q), q), Delta, p)
+
+  theorem simplepir_rlwe_privacy
+    assuming MLWE(768)
+    threat semi-honest
+    claim: Real_SimplePIR_Query ~= Uniform_Zq_Vector
+    bound: Adv(MLWE(768))
+  proof:
+    Real_SimplePIR_Query
+      ~> H_LWE_Mask        by egg (bijective_reparam)
+      ~> Uniform_Zq_Vector by reduce MLWE(768) using Red_SimplePIR_MLWE | loss: Adv(MLWE(768))
+
+fn mod_q(x: Int, q: Int) -> Int:
+  r = x % q
+  if r < 0 {
+    return r + q
+  }
+  return r
+
+fn dot_mod(u: List, v: List, q: Int) -> Int:
+  acc = 0
+  for i in range(0, len(u)) {
+    acc = acc + u[i] * v[i]
+  }
+  return mod_q(acc, q)
+
+test "ex15_rlwe_simplepir_lattice_query_and_mlkem768":
+  // 1) ML-KEM-768 post-quantum KEM establishment for authenticated PIR channel
+  (ek, dk) = MLKEM.keygen(768)
+  (ct_kem, ss_client) = MLKEM.encaps(ek)
+  ss_server = MLKEM.decaps(dk, ct_kem)
+  assert(ss_client == ss_server)
+  assert(len(ss_client) == 32)
+
+  // 2) Concrete SimplePIR LWE parameters: q = 3329 (Kyber prime), p = 16, Delta = 208
+  q = 3329
+  p = 16
+  delta = 208
+
+  // 4x4 plaintext database matrix D with entries in 0..15
+  D = [
+    [3, 11, 7, 2],
+    [14, 5, 9, 1],
+    [0, 12, 15, 6],
+    [8, 4, 10, 13]
+  ]
+
+  // Public 4x3 LWE matrix A mod q
+  A = [
+    [1201, 437, 2890],
+    [773, 1988, 512],
+    [3104, 889, 1455],
+    [619, 2541, 1777]
+  ]
+
+  // Offline phase: Server computes hint H = D * A mod q (4x3 matrix)
+  H = []
+  for r in range(0, 4) {
+    h_row = []
+    for k in range(0, 3) {
+      acc = 0
+      for j in range(0, 4) {
+        acc = acc + D[r][j] * A[j][k]
+      }
+      h_row = push(h_row, mod_q(acc, q))
+    }
+    H = push(H, h_row)
+  }
+
+  // Online phase: Client queries every column col in 0..3 with secret s and small noise e
+  s = [1, 2, 1]
+  e = [2, -1, 1, -2]
+
+  for col in range(0, 4) {
+    qu = []
+    for j in range(0, 4) {
+      val = dot_mod(A[j], s, q) + e[j]
+      if j == col {
+        val = val + delta
+      }
+      qu = push(qu, mod_q(val, q))
+    }
+
+    // Server computes ans = D * qu mod q
+    ans = []
+    for r in range(0, 4) {
+      ans = push(ans, dot_mod(D[r], qu, q))
+    }
+
+    // Client removes hint * s and rounds by Delta to recover exact column D[*][col]
+    for r in range(0, 4) {
+      hs = dot_mod(H[r], s, q)
+      raw = mod_q(ans[r] - hs, q)
+      // Verify noise stays strictly within half-Delta decoding margin
+      recovered = ((raw + (delta / 2)) / delta) % p
+      assert(recovered == D[r][col])
+    }
+  }
+  print("EX-15 Single-Server RLWE SimplePIR verified")

@@ -3,10 +3,21 @@ import { resolve } from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import App from "../src/App";
+import ActiveSBoxHeatmap, {
+  buildActiveSBoxSummary,
+} from "../src/components/ActiveSBoxHeatmap";
 import ProtocolFlowDiagram, {
   parseDiagram,
   type SequenceModel,
 } from "../src/components/ProtocolFlowDiagram";
+import ProtocolNodeComposer, {
+  addMessageToSource,
+  addPartyToSource,
+  addRoundToSource,
+  editMessageInSource,
+  parseComposerModel,
+  reorderMessageInSource,
+} from "../src/components/ProtocolNodeComposer";
 import StdlibPicker, {
   STDLIB_CATALOG,
   insertPrimitiveIntoSource,
@@ -256,6 +267,8 @@ check("App renders cleanly via renderToStaticMarkup", () => {
   assert(html.includes("<svg"), "default ProtocolFlowDiagram SVG missing in App SSR");
   assert(html.includes("psi_ca.oven"), "default library file missing in App SSR");
   assert(html.includes("Bake (L3)"), "Bake button missing in App SSR");
+  assert(html.includes("Composer"), "Composer tab missing in App SSR");
+  assert(html.includes("S-Box Heatmap"), "S-Box Heatmap tab missing in App SSR");
 });
 
 check("StdlibPicker renders all primitives cleanly via renderToStaticMarkup", () => {
@@ -268,6 +281,127 @@ check("StdlibPicker renders all primitives cleanly via renderToStaticMarkup", ()
   assert(html.includes(`${STDLIB_CATALOG.length} primitives`), "primitive count label missing");
   assert(html.includes("AES_GCM") && html.includes("MLKEM") && html.includes("SigmaBullets"), "key primitives missing");
   assert(html.includes("Imported"), "already-imported state missing for AES_GCM");
+});
+
+// 5. ProtocolNodeComposer 2-Way CST-Synced round-trip tests
+console.log("\n[5] ProtocolNodeComposer 2-way CST source sync & SSR");
+
+const COMPOSER_FIXTURE = `// Preserve top comment!
+level L3
+import std.hash.SHA256
+
+protocol DemoExchange
+  assuming DDH(G)
+  threat active_mitm
+:
+  parties: [Alice, Bob]  // keep party comment
+
+  round 1:
+    Alice: x <-$ Z_q
+    Alice -> Bob: g^x  // first arrow
+
+  round 2:
+    Bob: y <-$ Z_q
+    Bob -> Alice: g^y
+
+theorem demo_sec : Computational {
+  bound: Adv_DDH(G);
+}
+`;
+
+check("ProtocolNodeComposer 2-way addParty/addRound/addMessage/edit/reorder preserves comments, level, imports, and theorem", () => {
+  const initial = parseComposerModel(COMPOSER_FIXTURE);
+  assertEq(initial.hasProtocol, true, "hasProtocol");
+  assertEq(initial.protocolName, "DemoExchange", "protocolName");
+  assertEq(initial.parties.join(","), "Alice,Bob", "initial parties");
+  assertEq(initial.rounds.length, 2, "initial round count");
+
+  // 1. Add party
+  let src = addPartyToSource(COMPOSER_FIXTURE, "Auditor");
+  assert(src.includes("parties: [Alice, Bob, Auditor]  // keep party comment"), "party spliced with trailing comment preserved");
+
+  // 2. Add round 3 before trailing theorem
+  src = addRoundToSource(src, "3", "round");
+  const idxRound3 = src.indexOf("round 3:");
+  const idxTheorem = src.indexOf("theorem demo_sec");
+  assert(idxRound3 > 0 && idxTheorem > idxRound3, "round 3 must be inserted inside protocol before trailing theorem");
+
+  // 3. Add two messages in round 3
+  src = addMessageToSource(src, 2, "Alice", "Auditor", "commit_tx");
+  src = addMessageToSource(src, 2, "Auditor", "Bob", "receipt_sig");
+
+  const afterAdd = parseComposerModel(src);
+  assertEq(afterAdd.rounds.length, 3, "round count after addRound");
+  assertEq(afterAdd.rounds[2].messages.length, 2, "messages in round 3");
+  assertEq(afterAdd.rounds[2].messages[0].payload, "commit_tx", "first msg in round 3");
+  assertEq(afterAdd.rounds[2].messages[1].payload, "receipt_sig", "second msg in round 3");
+
+  // 4. Edit first message in round 1 (preserving its trailing comment)
+  const r1MsgLine = afterAdd.rounds[0].messages[0].line;
+  src = editMessageInSource(src, r1MsgLine, "Alice", "Bob", "(g^x, nonce_a)");
+  assert(src.includes("Alice -> Bob: (g^x, nonce_a)  // first arrow"), "edited arrow preserves trailing comment");
+
+  // 5. Reorder the two messages in round 3
+  src = reorderMessageInSource(src, 2, 0, 1);
+  const afterReorder = parseComposerModel(src);
+  assertEq(afterReorder.rounds[2].messages[0].payload, "receipt_sig", "reordered first msg");
+  assertEq(afterReorder.rounds[2].messages[1].payload, "commit_tx", "reordered second msg");
+
+  // Verify non-protocol lines are preserved byte-for-byte
+  assert(src.includes("// Preserve top comment!"), "top comment preserved");
+  assert(src.includes("level L3"), "level preserved");
+  assert(src.includes("import std.hash.SHA256"), "import preserved");
+  assert(src.includes("Alice: x <-$ Z_q"), "local party statement preserved");
+  assert(src.includes("theorem demo_sec : Computational {\n  bound: Adv_DDH(G);\n}"), "trailing theorem preserved");
+});
+
+check("ProtocolNodeComposer renders cleanly via renderToStaticMarkup", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ProtocolNodeComposer, {
+      source: COMPOSER_FIXTURE,
+      fileName: "demo_exchange.oven",
+      onChangeSource: () => {},
+    })
+  );
+  assert(html.includes("DemoExchange"), "protocol name missing in composer SSR");
+  assert(html.includes("2-Way CST Synced"), "sync pill missing in composer SSR");
+  assert(html.includes("<svg"), "node-edge graph SVG missing in composer SSR");
+  assert(html.includes("Alice") && html.includes("Bob"), "party chips missing in composer SSR");
+});
+
+// 6. ActiveSBoxHeatmap model & SSR tests
+console.log("\n[6] ActiveSBoxHeatmap AES 4x4 grid, DDT/LAT summary & SSR");
+
+check("buildActiveSBoxSummary wide_trail_6r yields 6 rounds, 25 4-round active S-boxes, 30 total, max DDT=4, max |LAT|=16", () => {
+  const summary = buildActiveSBoxSummary("wide_trail_6r");
+  assertEq(summary.rounds, 6, "round count");
+  assertEq(summary.grids.length, 6, "grid count");
+  for (const g of summary.grids) {
+    assertEq(g.cells.length, 16, `round ${g.round} cell count (4x4)`);
+  }
+  assertEq(summary.fourRoundWideTrailActive, 25, "4-round Wide Trail active S-boxes");
+  assertEq(summary.totalActiveSBoxes, 30, "6-round total active S-boxes");
+  assertEq(summary.sboxMaxDdt, 4, "AES max DDT");
+  assertEq(summary.sboxMaxLatBias, 16, "AES max |LAT|");
+  assert(summary.cumulativeDiffProbLog2 <= -180, "6-round cumulative diff prob <= 2^-180");
+
+  // Cell toggle override updates active count dynamically
+  const toggled = buildActiveSBoxSummary("wide_trail_6r", { "1:0:1": true });
+  assertEq(toggled.totalActiveSBoxes, 31, "toggled active count");
+});
+
+check("ActiveSBoxHeatmap renders rounds 1..6 and DDT/LAT details cleanly via renderToStaticMarkup", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ActiveSBoxHeatmap, {
+      fileName: "w2_aes128_scratch.oven",
+    })
+  );
+  assert(html.includes("Active S-Box Cryptanalysis Heatmap"), "heatmap header missing");
+  assert(html.includes("Round 1") && html.includes("Round 6"), "rounds 1..6 missing");
+  assert(html.includes("4/256"), "max DDT summary missing");
+  assert(html.includes("16/256"), "max LAT summary missing");
+  assert(html.includes("Inspect"), "cell inspector panel missing");
+  assert(html.includes("4r Wide Trail"), "Wide Trail badge missing");
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed (total ${passed + failed})`);

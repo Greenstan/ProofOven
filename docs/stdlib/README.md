@@ -47,12 +47,31 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 | **`Shamir`** Secret Sharing | `std.crypto.Shamir` | `SECURE` *(IT)* | Infinite (`eps = 0`) for `< t` shares | Information-Theoretic (`IT`) | Threshold wallets, HSMs, BGW MPC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
 | **OT / PSI / PSI-CA / PSI-SUM / GC** | `std.mpc.*` | `SECURE` | 128 b classical (or PQ via MLWE/LPN) | DDH+ROM, MLWE, PRF/TCCR | Private contact discovery, ads, 2PC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
 | **`SigmaBullets`** *(concrete Ristretto255 Schnorr + IPA, `#![forbid(unsafe_code)]`)* / Pedersen / FS / `zk_tx` | `std.crypto.ZKP`, `std.zk.*` | `SECURE` *(classical; Q-broken)* | 128 b classical / 0 b Q (DLOG) | DLOG + ROM (Pedersen hiding is IT) | Confidential txs, range proofs, rollups | [zkp-and-commitments.md](zkp-and-commitments.md) |
-| **Traitor Tracing (`BSW06`/`PLBE`/`BZ14`)** | `std.adv.TraitorTracing` | `THEORETICAL (INTERFACE)` | 128 b classical (pairing/iO-dep) | SXDH/DLIN or LWE/iO | DRM, broadcast key forensics | [advanced-encryption-and-obfuscation.md](advanced-encryption-and-obfuscation.md) |
-| **Broadcast Enc / ABE / FE / `iO`** | `std.adv.*` | `THEORETICAL (INTERFACE)` | Param/assumption dependent | q-BDHE, LWE, DDH, JLS21 (`iO`) | Access-controlled cloud, research | [advanced-encryption-and-obfuscation.md](advanced-encryption-and-obfuscation.md) |
+| **Frontier Stdlib (`std.adv.*`, 11 concrete primitives)** | `std.adv.*` | `SECURE` / `STANDARDIZED` / `RESEARCH` | 126–128 b classical (or IT/PQ-dep) | DDH, SXDH, RSA/Unknown-Order, OWF, `iO` | PLBE, NNL01, ABDP15, BSW07, GGM, Wesolowski, RSW, RFC 9591 FROST, PathORAM | [advanced-encryption-and-obfuscation.md](advanced-encryption-and-obfuscation.md) |
 | **`std.classical.*`** (Caesar, Vigenere, Subst, Affine, Hill, RailFence) | `std.classical.*` | `TOY (EDUCATIONAL)` | `0 b — broken` | None (broken) | Teaching & cryptanalysis demos ONLY | [classical-and-legacy.md](classical-and-legacy.md) |
 | **`std.legacy.*`** (DES, DoubleDES, CBC_MAC, MD5, SHA1, RC4, ECB, TextbookRSA) | `std.legacy.*` | `BROKEN` | `0 b — broken` (or `<= 57 b`) | None (broken) | Historical audit & attack testing ONLY | [classical-and-legacy.md](classical-and-legacy.md) |
 | **`std.legacy.*`** (3DES, CBC-PKCS7, RSA-PKCS1v15) | `std.legacy.*` | `LEGACY (DEPRECATED)` | `<= 80–112 b` / `0 b Q` | Deprecated | Legacy interop ONLY (migrate ASAP) | [classical-and-legacy.md](classical-and-legacy.md) |
 | **`std.assump.*`** (`DDH`, `DLOG`, `IND-CPA`, `ZK`, `KS`, `LWE`/`MLWE`/`SIS`, `iO`) | `std.assump.*` | `THEORETICAL (INTERFACE)` | Calibrated via `oven estimate` | Core hardness taxonomy | Formal proofs & concrete bounds | [assumptions.md](assumptions.md) |
+
+---
+
+## Frontier Stdlib (`std.adv.*`) — Phase 5 Concrete Primitives
+
+All 11 frontier primitives in `std.adv.*` ship with concrete, pure-Rust `#![forbid(unsafe_code)]`, `wasm32`-compatible implementations in [`frontier.rs`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/src/stdlib/frontier.rs) (see [Advanced Encryption, Obfuscation & Frontier Primitives](advanced-encryption-and-obfuscation.md)):
+
+| Primitive | Import Path | Construction / Backend | Core Operations |
+| :--- | :--- | :--- | :--- |
+| **`TraitorTracing`** | `std.adv.TraitorTracing` | PLBE / BSW06 index-hiding over `Ristretto255` + AEAD | `setup`, `keygen`, `encrypt`, `encrypt_index`, `decrypt`, `trace_keys` |
+| **`BroadcastEnc`** | `std.adv.BroadcastEnc` | Public-key NNL01 Complete-Subtree subset-cover (`Ristretto255`) | `setup`, `keygen`, `encrypt`, `decrypt` |
+| **`IPFE`** | `std.adv.IPFE` | ABDP15 DDH Inner-Product FE over `Ristretto255` + BSGS | `setup`, `keygen`, `encrypt`, `decrypt` |
+| **`ABE`** | `std.adv.ABE` | BSW07 collusion-resistant threshold CP-ABE over `BLS12_381` | `setup`, `keygen`, `encrypt`, `decrypt` |
+| **`PuncturedPRF`** | `std.adv.PuncturedPRF` | 128-level SHA-256 GGM binary-tree copath | `keygen`, `eval`, `puncture`, `eval_punctured` |
+| **`iO`** | `std.adv.iO` | Executable obfuscation model + Sahai–Waters `iO`-PKE | `obfuscate`, `eval`, `check_equiv`, `sw_pke_keygen`, `sw_pke_encrypt`, `sw_pke_decrypt` |
+| **`VDF`** | `std.adv.VDF` | Wesolowski (2019) Verifiable Delay Function | `eval`, `verify`, `challenge_prime` |
+| **`TLP`** | `std.adv.TLP` | Rivest–Shamir–Wagner (1996) Time-Lock Puzzle | `setup`, `lock`, `unlock`, `trapdoor_unlock` |
+| **`FROST`** | `std.adv.FROST` | RFC 9591 2-round threshold Schnorr over `Ristretto255` | `keygen`, `nonce_commit`, `sign_share`, `aggregate`, `verify` |
+| **`AdaptorSig`** | `std.adv.AdaptorSig` | Schnorr adaptor signatures over `Ristretto255` | `keygen`, `gen_statement`, `pre_sign`, `pre_verify`, `adapt`, `verify`, `extract` |
+| **`PathORAM`** | `std.adv.PathORAM` | Stefanov et al. (2013) binary-tree ORAM with stash & eviction | `init`, `access` |
 
 ---
 
@@ -79,6 +98,7 @@ import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, tvd, entropy,
 import std.hash.{SHA256, SHA3_256, BLAKE3, HMAC_SHA256, Poseidon2}
 import std.crypto.{AES128, AES_GCM, ChaCha20, ChaCha20_Poly1305, AES_CMAC, AES_CFB, AES_OFB, AES_CTR, SHA256_trace, AES128_trace, ChaCha20_trace, MLKEM, Shamir, ElGamal, Rabin, GoldwasserMicali, Paillier, goldreich_levin_bit, ZKP, RandomOracle, merkle_root}
 import std.ec.{P256, Ristretto255, BLS12_381, batch_ec_mul}
+import std.adv.{TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, iO, VDF, TLP, FROST, AdaptorSig, PathORAM}
 import std.io                                   // Test/script harnesses ONLY (E_PROOF_IMPURE_IO in proofs)
 import std.assump.{DDH, DLOG, IND_CPA, ZK, KS, LWE, MLWE, SIS, iO}
 import std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP, RailFence} // Emits W_BROKEN_PRIMITIVE in protocols

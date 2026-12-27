@@ -1,0 +1,98 @@
+// EX-12: Path ORAM (Stefanov et al. CCS 2013) Oblivious Binary-Tree RAM with Stash & Eviction
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.PathORAM
+import std.assump.IND_CPA
+
+module EX12_Path_ORAM(secparam lambda = 136, num_blocks = 32, bucket_Z = 4):
+
+  functionality F_ORAM:
+    parties: Client, Server
+    state:   mem = empty_map
+
+    on input(Client, Access(op, addr, data)):
+      leak(access_count = 1)
+      deliver(Client, AccessResult(addr))
+
+  @latex(fig = "fig:ex12-path-oram", style = "cryptocode")
+  protocol PathORAM_ClientServer
+    realizes F_ORAM
+    assuming IND_CPA(AES_GCM)
+    threat   honest-but-curious storage server (PPT)
+  :
+    parties: [Client, Server]
+    state:   last_epoch = 0, oram_st = PathORAM.init(32, 4)
+
+    round 1:
+      Client:
+        epoch = last_epoch + 1
+        req_nonce <-$ Bits(128)
+        leaf_old = pos_map[addr]
+      Client -> Server: (epoch, req_nonce, leaf_old)
+
+    round 2:
+      Server:
+        verify epoch == last_epoch + 1 else abort("oram_replay")
+      Server -> Client: (epoch, req_nonce, enc_path_buckets)
+
+    round 3:
+      Client:
+        verify epoch == last_epoch + 1 else abort("oram_stale_path")
+        (oram_st, out_val, path_nodes, stash_sz) = PathORAM.access(oram_st, op, addr, data)
+        last_epoch = epoch
+      Client -> Server: (epoch, req_nonce, reencrypted_evicted_path)
+      Client:
+        output AccessResult(out_val)
+
+  theorem path_oram_access_pattern_obliviousness
+    assuming IND_CPA(AES_GCM)
+    threat   honest-but-curious storage server (PPT)
+    claim:   PathORAM_ClientServer realizes F_ORAM
+    bound:   num_blocks * Adv(IND_CPA(AES_GCM)) + 2^(-lambda)
+  proof:
+    case honest(Client, Server):
+      by egg (bijective_reparam)
+
+    case corrupt(Server) using Sim_UniformLeafPath:
+      Real(PathORAM_ClientServer)
+        ~> H_cpa_buckets            by reduce IND_CPA(AES_GCM) using Red_BucketReencrypt | loss: num_blocks * Adv(IND_CPA(AES_GCM))
+        ~> Ideal(Sim_UniformLeafPath) by stat_tvd (path_oram_stash_overflow_bound) | loss: 2^(-lambda)
+
+    check_bound max(case corrupt(Server)) <= claimed_bound
+
+test "ex12_path_oram_integrity_remapping_and_bounded_stash":
+  st = PathORAM.init(32, 4)
+  assert(st.height == 5)
+  assert(st.num_leaves == 32)
+
+  // 1) Write distinct values into all 32 blocks
+  for i in range(0, 32):
+    (st2, wr_val, path, stash_sz) = PathORAM.access(st, "write", i, i * 100 + 7)
+    st = st2
+    assert(wr_val == i * 100 + 7)
+    assert(len(path) == 6)
+    assert(path[0] == 1)
+    assert(stash_sz < 32)
+
+  // 2) Read back all 32 blocks and verify exact data integrity
+  for i in range(0, 32):
+    (st2, rd_val, path, stash_sz) = PathORAM.access(st, "read", i, 0)
+    st = st2
+    assert(rd_val == i * 100 + 7)
+    assert(len(path) == 6)
+    assert(stash_sz < 32)
+
+  // 3) Overwrite block 5 and read 12 times: value stays exact AND leaves remap uniformly!
+  (st_w, _, _, _) = PathORAM.access(st, "write", 5, "updated-secret-block")
+  st = st_w
+  seen_leaves = []
+  for _ in range(0, 12):
+    (st2, rd_val, path, stash_sz) = PathORAM.access(st, "read", 5, 0)
+    st = st2
+    assert(rd_val == "updated-secret-block")
+    assert(stash_sz < 32)
+    seen_leaves = push(seen_leaves, path[5])
+
+  // Across 12 independent remaps over 32 leaves, distinct leaves >= 4 holds with overwhelming probability
+  assert(len(set(seen_leaves)) >= 4)

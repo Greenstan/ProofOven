@@ -1,0 +1,97 @@
+// EX-19: FROST & MuSig2 Threshold / Multi-Signatures (RFC 9591)
+// Two-round commitment-binding threshold Schnorr signatures over Ristretto255
+// using std.adv.FROST with concurrent-session binding factors.
+
+level L3
+import std.adv.FROST
+import std.crypto.SHA256
+import std.ec.Ristretto255
+
+module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex19-frost-musig2", style = "cryptocode")
+  protocol FROST_MuSig2_Threshold
+    assuming DLOG(G), PRF(SHA256)
+    threat malicious static (1-of-3, PPT)
+  :
+    cohort Signers(3, threshold: 2)
+
+    round 0:
+      Signers:
+        (gpk, shares) = FROST.keygen(2, 3)
+      Signers -> Verifier: gpk
+
+    round 1:
+      Signers:
+        (nonces_i, comm_i) = FROST.nonce_commit(share_i)
+      Signers -> Coordinator: comm_i
+      Coordinator -> Signers: (comms, msg)
+
+    round 2:
+      Signers:
+        z_i = FROST.sign_share(share_i, nonces_i, comms, msg)
+      Signers -> Coordinator: z_i
+      Coordinator:
+        sig = FROST.aggregate(comms, shares_z, msg)
+      Coordinator -> Verifier: (msg, sig)
+
+    round 3:
+      Verifier:
+        verify FROST.verify(gpk, msg, sig) else abort("invalid_frost_sig")
+
+  theorem frost_euf_cma_security
+    assuming DLOG(G), PRF(SHA256)
+    threat malicious static (1-of-3, PPT)
+    claim: Real_FROST_Sign ~= Ideal_ThresholdSign
+    bound: Adv(DLOG(G)) + Adv(PRF(SHA256))
+  proof:
+    Real_FROST_Sign
+      ~> H_BindFactor        by reduce PRF(SHA256) using Red_FROST_Binding | loss: Adv(PRF(SHA256))
+      ~> Ideal_ThresholdSign by reduce DLOG(G) using Red_FROST_DL          | loss: Adv(DLOG(G))
+
+  refine frost_euf_cma_security:
+    profile: delta = 3, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex19_frost_rfc9591_2of3_threshold_sign_and_forgery_rejection":
+  // 1) Distributed 2-of-3 FROST key generation (RFC 9591 over Ristretto255)
+  (gpk, shares) = FROST.keygen(2, 3)
+  s1 = shares[0]
+  s2 = shares[1]
+  s3 = shares[2]
+  msg = "frost-rfc9591:treasury-spend-0x42"
+
+  // 2) Round 1: Nonce commitments for quorum {1, 2}
+  (n1, c1) = FROST.nonce_commit(s1)
+  (n2, c2) = FROST.nonce_commit(s2)
+  comms_12 = [c1, c2]
+
+  // 3) Round 2: Partial signatures with binding factor + aggregation + verification
+  z1 = FROST.sign_share(s1, n1, comms_12, msg)
+  z2 = FROST.sign_share(s2, n2, comms_12, msg)
+  sig_12 = FROST.aggregate(comms_12, [z1, z2], msg)
+  assert(FROST.verify(gpk, msg, sig_12))
+
+  // 4) Negative checks: forged message and tampered signature MUST fail FROST.verify
+  assert(!FROST.verify(gpk, "frost-rfc9591:forged-spend-0x99", sig_12))
+  (R_sig, z_sig) = sig_12
+  assert(!FROST.verify(gpk, msg, (R_sig, z_sig + 1)))
+
+  // 5) Alternative 2-of-3 quorum {2, 3} verifies under the exact same group public key
+  (n2b, c2b) = FROST.nonce_commit(s2)
+  (n3b, c3b) = FROST.nonce_commit(s3)
+  comms_23 = [c3b, c2b]
+  z2b = FROST.sign_share(s2, n2b, comms_23, msg)
+  z3b = FROST.sign_share(s3, n3b, comms_23, msg)
+  sig_23 = FROST.aggregate(comms_23, [z2b, z3b], msg)
+  assert(FROST.verify(gpk, msg, sig_23))
+
+  // 6) Under-threshold single signer {1} (< t = 2) MUST fail verification
+  (n_solo, c_solo) = FROST.nonce_commit(s1)
+  comms_solo = [c_solo]
+  z_solo = FROST.sign_share(s1, n_solo, comms_solo, msg)
+  sig_solo = FROST.aggregate(comms_solo, [z_solo], msg)
+  assert(!FROST.verify(gpk, msg, sig_solo))
+  print("EX-19 FROST & MuSig2 Threshold Signatures verified")

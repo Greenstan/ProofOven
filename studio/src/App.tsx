@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ActiveSBoxHeatmap from "./components/ActiveSBoxHeatmap";
 import ProtocolFlowDiagram from "./components/ProtocolFlowDiagram";
+import ProtocolNodeComposer from "./components/ProtocolNodeComposer";
 import StdlibPicker, {
   insertPrimitiveIntoSource,
   type StdlibPrimitive,
@@ -7,7 +9,13 @@ import StdlibPicker, {
 
 type RigorLevel = "L0" | "L1" | "L2" | "L3";
 type OvenAction = "roast" | "bake" | "trace" | "estimate" | "cook_latex" | "doctor";
-type InspectorTab = "protocol_diagram" | "proof_dag" | "bit_security" | "console";
+type InspectorTab =
+  | "protocol_diagram"
+  | "node_composer"
+  | "sbox_heatmap"
+  | "proof_dag"
+  | "bit_security"
+  | "console";
 type SidebarTab = "files" | "stdlib";
 
 interface LibraryEntry {
@@ -861,14 +869,26 @@ export default function App() {
           </div>
         </main>
 
-        {/* Right Inspector: Protocol Diagram, Proof DAG, Bit-Security, and Console */}
+        {/* Right Inspector: Protocol Diagram, Node Composer, S-Box Heatmap, Proof DAG, Bit-Security, and Console */}
         <section className="inspector-pane">
-          <div className="inspector-tabs">
+          <div className="inspector-tabs" style={{ flexWrap: "wrap" }}>
             <button
               className={`tab-btn ${activeTab === "protocol_diagram" ? "active" : ""}`}
               onClick={() => setActiveTab("protocol_diagram")}
             >
-              Protocol Diagram
+              Diagram
+            </button>
+            <button
+              className={`tab-btn ${activeTab === "node_composer" ? "active" : ""}`}
+              onClick={() => setActiveTab("node_composer")}
+            >
+              Composer
+            </button>
+            <button
+              className={`tab-btn ${activeTab === "sbox_heatmap" ? "active" : ""}`}
+              onClick={() => setActiveTab("sbox_heatmap")}
+            >
+              S-Box Heatmap
             </button>
             <button
               className={`tab-btn ${activeTab === "proof_dag" ? "active" : ""}`}
@@ -886,7 +906,7 @@ export default function App() {
               className={`tab-btn ${activeTab === "console" ? "active" : ""}`}
               onClick={() => setActiveTab("console")}
             >
-              Console / LaTeX
+              Console
             </button>
           </div>
 
@@ -901,6 +921,23 @@ export default function App() {
                 fileName={currentFile.name}
                 activeLine={activeLine}
                 onSelectLine={handleSelectLine}
+              />
+            )}
+            {activeTab === "node_composer" && (
+              <ProtocolNodeComposer
+                source={currentSource}
+                fileName={currentFile.name}
+                onChangeSource={(nextSource) => {
+                  setBuffers((prev) => ({ ...prev, [currentFile.id]: nextSource }));
+                  showToast("Synced Node Composer → .oven");
+                }}
+                onSelectLine={handleSelectLine}
+              />
+            )}
+            {activeTab === "sbox_heatmap" && (
+              <ActiveSBoxHeatmap
+                source={currentSource}
+                fileName={currentFile.name}
               />
             )}
             {activeTab === "proof_dag" && (

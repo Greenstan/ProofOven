@@ -205,23 +205,72 @@ Statically infers Big-$O$ / $\Theta$ bounds from `TypedIR`, optionally validates
 ## 4. Cooking Deliverables (`oven cook`)
 
 ```bash
-oven cook <file.oven> --to <latex|bin|lean|rust> \
+oven cook <file.oven> --to <latex|bin|lean|rust|ir> \
   [--entry <fn|protocol>] [--out <path>] \
   [--style cryptocode|algorithm2e|algpseudocode|tikz] \
   [--bib] [--overlay-trace <trace>] [--check] [--strict-camera-ready] \
-  [--certify] [--verify-aeneas] [--release]
+  [--verify] [--certify] [--verify-aeneas] [--release]
 ```
 
 | Target | Deliverable Produced | Key Flags |
 | :--- | :--- | :--- |
 | **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits companion BibTeX `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
 | **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted | `--entry <name>`, `--out <binary>`, `--release` |
-| **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>` |
-| **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` -> `Aeneas` -> Lean 4 | `--certify`, `--verify-aeneas`, `--release` |
+| **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>`, `--verify` |
+| **`--to rust`** | **Tier-0 Certified Codegen (`--certify`):** emits safe `#![forbid(unsafe_code)]` (`no_std`-friendly) Rust plus a companion Lean 4 translation-validation certificate (`<stem>.cert.lean`) binding `.oven`, `TypedIR`, and generated Rust via BLAKE3 provenance and verified live with `lake env lean` (strict failure if `--verify` is set and Lean is unavailable). **Tier-2 External Audit (`--verify-aeneas`):** invokes `@pack/verify-rust` (`charon` -> `aeneas` -> Lean 4) to audit generated or external Rust crates | `--certify`, `--verify`, `--verify-aeneas`, `--out <path>` |
+
+```bash
+# Tier-0 Lean 4 certified Rust codegen (<stem>.rs + <stem>.cert.lean)
+oven cook protocol.oven --to rust --certify --out build/
+
+# Tier-2 external Rust verification via @pack/verify-rust (Charon + Aeneas -> Lean 4)
+oven cook protocol.oven --to rust --verify-aeneas --out build/
+```
 
 ---
 
-## 5. Testing, Benchmarking, Workers & Toolchain Commands
+## 5. Exotic Completeness Scorecard & Conference Artifact Verification
+
+### `oven exotic-scorecard` — 24-Protocol Exotic Completeness Matrix (`EX-01`..`EX-24`)
+
+```bash
+oven exotic-scorecard [--dir <path>] [--format rich|plain|json]
+```
+
+Evaluates ProofOven's canonical **24-protocol Exotic Completeness Matrix (`EX-01`..`EX-24`)** — spanning RSW Time-Lock Puzzles, Wesolowski & Pietrzak VDFs, BB84 & E91 QKD, Public-Key Quantum Money, Quantum Copy-Protection, Mahadev CVQC, Sahai–Waters `iO` -> PKE, Witness Encryption, IPFE & CP-ABE, Path ORAM, Garbled RAM, IT & RLWE PIR, Deniable Encryption, Signal Double Ratchet, MLS TreeKEM, FROST & MuSig2, Helios/Wikström Mixnets, Anamorphic Crypto, PPML+DP, zkML/Nova IVC, and ZKCP/Adaptor Signatures — against the **5-Axis 0–20 Rubric** (`4` points per axis, defaulting to `tests/phase05`):
+
+| Axis | Points | What Is Evaluated |
+| :--- | :---: | :--- |
+| **1. Expressiveness & Typechecking** | `0–4` | `oven check` passes cleanly with zero syntax/type/linearity errors |
+| **2. Executable Correctness** | `0–4` | Inline `test`/`property` blocks and `oven roast` scenarios pass |
+| **3. Adequacy & Security Auditing** | `0–4` | Adequacy/lint hygiene and paired broken-mutant falsification (`oven attack`) |
+| **4. Proof / Bound / Complexity** | `0–4` | `oven bake` proof checking, bound algebra, and concrete bit-security estimation |
+| **5. LaTeX / Artifact Portability** | `0–4` | Valid synchronized `oven cook --to latex` fragment generation and drift check |
+
+### `oven verify-artifact` — Conference Artifact Verification & SVG Badges
+
+```bash
+oven verify-artifact <path> [--out-badge <badge.svg>] [--strict] [--lean-root <dir>] [--format rich|plain|json]
+```
+
+Audits a `.oven` file or full `ProofOven.kitchen` project directory end-to-end (checking syntax/types, Adequacy Gates, tests, falsifiers, and `oven bake` proofs) and emits an **`ArtifactBadgeV1`** receipt stamped with a content-addressed BLAKE3 digest:
+
+| Badge Tier | Criteria |
+| :--- | :--- |
+| **`Gold / Certified`** (`★ GOLD / CERTIFIED`) | Zero errors, zero attack witnesses, zero open `admit`s, L3 certified cleanly (and passes soundness mutation kill-rate + Lean 4 axiom hygiene audit when `--strict` is set) |
+| **`Silver / Functional`** (`◐ SILVER / FUNCTIONAL`) | Zero errors and zero attack witnesses, runnable/functional spec (e.g., L1/L2 outline or remaining open `admit`s) |
+| **`Failed`** (`ProofOven Unverified · Failed`) | Compilation error, Adequacy failure, verified attack witness, or failed `--strict` mutation/axiom audit |
+
+- **`--strict`**: additionally executes the soundness mutation suite (`MUT-*`) and live Lean 4 `#print axioms` / rewrite-bijection audit (override workspace path via `--lean-root <dir>`).
+- **`--out-badge <svg>`**: renders an editorial SVG conference verification badge carrying the badge tier and short BLAKE3 provenance hash.
+
+```bash
+oven verify-artifact paper_artifact/ --strict --out-badge paper_artifact/badge.svg
+```
+
+---
+
+## 6. Testing, Benchmarking, Workers & Toolchain Commands
 
 | Command | Synopsis | Purpose |
 | :--- | :--- | :--- |
@@ -236,6 +285,8 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
 | **`oven studio`** | `oven studio [<file.oven>] [--check] [--port <port>]` | Launches the ProofOven Tauri 2 Studio desktop workbench (`--check` probes Studio workspace, `oven` binary, `bun`/`npm`, and Lean 4 readiness; see [Editors & LSP](editors-and-lsp.md)) |
+| **`oven exotic-scorecard`** | `oven exotic-scorecard [--dir <path>]` | Evaluates the 24-protocol Exotic Completeness Matrix (`EX-01`..`EX-24`) on the 5-Axis 0–20 rubric |
+| **`oven verify-artifact`** | `oven verify-artifact <path> [--strict] [--out-badge <svg>] [--lean-root <dir>]` | End-to-end conference artifact verifier emitting `ArtifactBadgeV1` receipts (`Gold / Certified`, `Silver / Functional`, `Failed`) and SVG badges |
 | **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
 | **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager; supports `oven pantry install @pack/* --mirror <PATH\|file://>` for offline/local mirrors (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
 | **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
@@ -256,7 +307,7 @@ Exit codes are unchanged. The JSON `"verdict"` field on these commands is **depr
 
 ---
 
-## 6. Global Flags (Supported on All Commands)
+## 7. Global Flags (Supported on All Commands)
 
 - `--format rich|plain|json|sarif` — Output format (`rich` on interactive TTY, `plain` when piped)
 - `--color auto|always|never` — Respects `NO_COLOR` and `CLICOLOR_FORCE`

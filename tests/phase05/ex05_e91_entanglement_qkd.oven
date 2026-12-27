@@ -1,0 +1,77 @@
+// EX-05: Ekert-91 (E91) Entanglement-Based Device-Independent QKD (CHSH Bell Test)
+// 100% Keyboard ASCII ProofOven L3 Specification with Linear BellPair Qubits
+
+level L3
+import std.crypto.SHA256
+import std.bytes.to_bytes_be
+import std.assump.{NoCloning, TsirelsonCHSH}
+
+module EX05_E91_Entanglement_QKD(secparam lambda = 128):
+
+  @latex(fig = "fig:ex05-e91-qkd", style = "cryptocode")
+  protocol E91_EntanglementQKD
+    assuming NoCloning(BellPair), TsirelsonCHSH
+    threat   device-independent quantum eavesdropper (QPT)
+  :
+    parties: [Source, Alice, Bob]
+
+    round 1:
+      Source:
+        (q_a, q_b) = bell_pair()
+      Source -> Alice: q_a
+      Source -> Bob: q_b
+
+    round 2:
+      Alice:
+        m_a = measure(q_a)
+        a_angle <-$ Bits(2)
+      Bob:
+        m_b = measure(q_b)
+        b_angle <-$ Bits(2)
+      Alice -> Bob: a_angle
+      Bob -> Alice: b_angle
+
+    round 3:
+      Alice:
+        k_e91 = SHA256(m_a || a_angle || b_angle)
+        output EntangledKey(k_e91)
+
+  theorem e91_device_independent_security
+    assuming NoCloning(BellPair), TsirelsonCHSH
+    threat   device-independent quantum eavesdropper (QPT)
+    claim:   Real_E91_Key ~= Ideal_Uniform_DIQKD_Key
+    bound:   Adv(TsirelsonCHSH) + Adv(NoCloning(BellPair)) + 2^(-lambda / 2)
+  proof:
+    Real_E91_Key
+      ~> H_bell_violation       by reduce TsirelsonCHSH using Red_CHSH_MinEntropy | loss: Adv(TsirelsonCHSH)
+      ~> H_monogamy             by reduce NoCloning(BellPair) using Red_EntanglementMonogamy | loss: Adv(NoCloning(BellPair))
+      ~> Ideal_Uniform_DIQKD_Key by stat_tvd (leftover_hash_lemma) | loss: 2^(-lambda / 2)
+
+test "ex05_e91_chsh_bell_violation_and_key_extraction":
+  // Scaled integer arithmetic (scale = 1000) for CHSH parameter S = |E(a1,b1) + E(a1,b2) + E(a2,b1) - E(a2,b2)|
+  // 1) Classical local hidden-variable (LHV) strategies MUST satisfy S <= 2000 (CHSH bound 2.0)
+  for a1 in [-1, 1]:
+    for a2 in [-1, 1]:
+      for b1 in [-1, 1]:
+        for b2 in [-1, 1]:
+          s_lhv = (a1 * b1 + a1 * b2 + a2 * b1 - a2 * b2) * 1000
+          if s_lhv < 0:
+            s_lhv = -s_lhv
+          assert(s_lhv <= 2000)
+
+  // 2) Quantum Bell-state correlations at optimal angles (cos(pi/4) ~= 0.707 -> 707)
+  e_a1_b1 = 707
+  e_a1_b2 = 707
+  e_a2_b1 = 707
+  e_a2_b2 = -707
+  s_quantum = e_a1_b1 + e_a1_b2 + e_a2_b1 - e_a2_b2
+  // Tsirelson bound: 2 * sqrt(2) ~= 2.828 -> 2828 > 2000 confirms genuine entanglement
+  assert(s_quantum == 2828)
+  assert(s_quantum > 2000)
+
+  // 3) Key generation on matched measurement angles yields identical privacy-amplified keys
+  sifted_key_bits = 0xA5C3
+  k_alice = SHA256("e91-diqkd" || to_bytes_be(sifted_key_bits, 4) || to_bytes_be(s_quantum, 4))
+  k_bob   = SHA256("e91-diqkd" || to_bytes_be(sifted_key_bits, 4) || to_bytes_be(s_quantum, 4))
+  assert(k_alice == k_bob)
+  assert(len(k_alice) == 32)

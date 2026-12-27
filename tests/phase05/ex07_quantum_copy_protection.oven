@@ -1,0 +1,73 @@
+// EX-07: Quantum Copy-Protection of Point & PRF Programs (Coset-State Monogamy)
+// 100% Keyboard ASCII ProofOven L3 Specification with Linear Quantum Program State
+
+level L3
+import std.adv.PuncturedPRF
+import std.assump.{NoCloning, CosetMonogamy}
+
+module EX07_Quantum_Copy_Protection(secparam lambda = 128, n_qubits = 32):
+
+  @latex(fig = "fig:ex07-quantum-copy-protection", style = "cryptocode")
+  protocol QuantumCopyProtection
+    assuming NoCloning(QReg), CosetMonogamy
+    threat   quantum pirate splitter (QPT, 1-to-2 piracy game)
+  :
+    parties: [Vendor, User, Evaluator]
+
+    round 1:
+      Vendor:
+        k_prf = PuncturedPRF.keygen()
+        q_prog = QReg.alloc(n_qubits)
+        H(q_prog)
+      Vendor -> User: q_prog
+
+    round 2:
+      User -> Evaluator: q_prog
+
+    round 3:
+      Evaluator:
+        out_bits = q_measure(q_prog)
+        output ProgramEval(out_bits)
+
+  theorem quantum_copy_protection_anti_piracy
+    assuming NoCloning(QReg), CosetMonogamy
+    threat   quantum pirate splitter (QPT)
+    claim:   Real_CopyProtect_Piracy ~= Ideal_SingleUseProgram
+    bound:   Adv(CosetMonogamy) + Adv(NoCloning(QReg)) + 2^(-lambda / 2)
+  proof:
+    Real_CopyProtect_Piracy
+      ~> H_coset_monogamy     by reduce CosetMonogamy using Red_SimultaneousCosetGuess | loss: Adv(CosetMonogamy)
+      ~> H_unclonable_state   by reduce NoCloning(QReg) using Red_ProgramNoCloning | loss: Adv(NoCloning(QReg))
+      ~> Ideal_SingleUseProgram by stat_tvd (pirate_winning_prob_bound) | loss: 2^(-lambda / 2)
+
+test "ex07_quantum_copy_protection_coset_monogamy_and_pprf":
+  // Coset state |A_{s, s'}>: primal coset A + s and dual coset A_perp + s' over GF(2)^4
+  // Authorized holder of both primal & dual shifts evaluates PuncturedPRF on challenge points
+  k_full = PuncturedPRF.keygen()
+  x_chal_1 = "pirate-challenge-1"
+  x_chal_2 = "pirate-challenge-2"
+  y1 = PuncturedPRF.eval(k_full, x_chal_1)
+  y2 = PuncturedPRF.eval(k_full, x_chal_2)
+  assert(len(y1) == 32)
+  assert(len(y2) == 32)
+  assert(y1 != y2)
+
+  // Puncturing simulates a pirate missing the secret key at challenge point x_chal_1
+  kp_pirate1 = PuncturedPRF.puncture(k_full, x_chal_1)
+  assert(PuncturedPRF.eval_punctured(kp_pirate1, x_chal_1) == None)
+  assert(PuncturedPRF.eval_punctured(kp_pirate1, x_chal_2) == y2)
+
+  // Primal coset check (A + s) vs Dual coset check (A_perp + s'):
+  // Subspace A = span{[1,0,1,0], [0,1,0,1]}, primal shift s = [1,0,0,0], dual shift s' = [0,1,0,0]
+  // Any vector v in A + s has <v, [1,0,1,0]> == 1 mod 2 and <v, [0,1,0,1]> == 0 mod 2
+  v_primal = [0, 0, 1, 0]
+  assert((v_primal[0] + v_primal[2]) % 2 == 1)
+  assert((v_primal[1] + v_primal[3]) % 2 == 0)
+
+  // Any vector w in A_perp + s' has <w, [1,0,1,0]> == 0 mod 2 and <w, [0,1,0,1]> == 1 mod 2
+  w_dual = [0, 0, 0, 1]
+  assert((w_dual[0] + w_dual[2]) % 2 == 0)
+  assert((w_dual[1] + w_dual[3]) % 2 == 1)
+
+  // A single classical vector cannot simultaneously satisfy both orthogonal coset equations
+  assert(v_primal != w_dual)

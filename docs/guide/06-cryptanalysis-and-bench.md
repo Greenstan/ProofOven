@@ -33,6 +33,15 @@ ProofOven ships with a built-in Tier-0 pure-Rust SMT/SAT engine (`proofoven-solv
 
 Interactive 3-move linear identification and blind-signature protocols (such as plain Schnorr ID or blind Schnorr) become sub-exponentially / polynomial-time forgeable via Wagner's generalized birthday / Benhamouda et al. ROS attacks when executed with high concurrency (`@max_concurrency(> 1)` or `threat concurrent_ros`). Running `oven attack --pillar ros` detects unprotected concurrent linear challenge-response transcripts, emits **`E_PROTO_CONCURRENT_ROS`**, and recommends session/domain-bound Fiat-Shamir hashing or MuSig2-style multi-nonce commitments.
 
+### Tier-0 Clean-Room Symbolic Protocol Verifier (`proofoven-cryptanalysis::symbolic_msr`)
+
+Alongside bounded SMT and concrete falsifiers, ProofOven includes a built-in **pure-Rust, `#![forbid(unsafe_code)]`, `wasm32`-clean** symbolic Dolev–Yao protocol verifier (`proofoven-cryptanalysis::symbolic_msr`, zero external ProVerif/Tamarin dependencies required) combining two complementary engines:
+
+- **Dolev–Yao Equational Term Algebra:** Supports pairing, symmetric/asymmetric encryption, digital signatures, hashing, KDF, Diffie–Hellman exponentiation (`DhExp`), XOR, and bilinear pairings (`pair_e`), with equational normalization (DH commutativity, decryption cancellation, XOR AC-cancellation) and Robinson + finite-variant equational unification.
+- **Engine A (ProVerif-Style Horn-Clause Resolution):** Ordered resolution with subsumption pruning, explicit safety budgets, and derivation-tree trace reconstruction.
+- **Engine B (Tamarin-Style Stateful Multiset Rewriting / MSR):** Linear-fact consumption, Dolev–Yao intruder knowledge closure, pattern-guided active synthesis, and trace property verification for **Secrecy**, **Injective Agreement**, **Forward Secrecy (FS)**, **Post-Compromise Security (PCS)**, and **Revocation Enforcement**, plus automatic `.oven` `TypedIr` -> MSR lowering (`lower_ir_to_msr_models`, `analyze_ir_symbolic`).
+- **Verified Attack & Security Benchmark Suite:** Automatically **catches** classic and modern stateful breaks — **Needham–Schroeder Public-Key (NSPK) MITM**, **Denning–Sacco**, **unauthenticated Diffie–Hellman MITM**, **broken Signal PCS** (missing DH ratchet step), and **MLS remove-without-blanking** — while **verifying** repaired designs including **NSL** (Lowe-fixed Needham–Schroeder), **TLS 1.3 Forward Secrecy**, **Signal Double Ratchet PCS**, and **MLS TreeKEM blanking**.
+
 ### Zero-False-Positive Guarantee & Epistemic Horizon Receipts
 
 - **When an attack is found:** Every `AttackWitness` is re-executed against `proofoven-eval` before reporting `🔥 BURNT`.
@@ -221,15 +230,21 @@ oven bench psi_ca.oven --device gpu
 
 ---
 
-## 6. Binary Constant-Time Disassembly Audit (`scripts/check_binary_ct.sh`)
+## 6. Binary Constant-Time Disassembly Audit & `dudect` Welch's *t*-Test Suite (`scripts/check_binary_ct.sh`)
 
-To verify that LLVM release optimizations do not introduce secret-dependent variable-time division instructions into constant-time primitives, run the release disassembly audit:
+To verify that LLVM release optimizations neither emit secret-dependent variable-time division instructions nor introduce statistically distinguishable execution timing across secret classes, run the 4-stage release constant-time audit:
 
 ```bash
 ./scripts/check_binary_ct.sh
 ```
 
-The script compiles `proofoven-eval` in `--release` mode, disassembles `libproofoven_eval.rlib` with `objdump -d --demangle`, and audits constant-time EC and ML-KEM symbols (`ct_select*`, `u64x4_lt_ct`, `mlkem_ntt*`, `mlkem_barrett_reduce`) to assert **0 hardware `div`/`idiv`/`udiv`/`sdiv` instructions**, followed by release-mode constant-time and ML-KEM NTT test suites.
+1. **Release build & disassembly audit (`objdump -d --demangle`):** Compiles `proofoven-eval` in `--release` mode and inspects `libproofoven_eval.rlib` across constant-time EC and ML-KEM symbols (`ct_select*`, `u64x4_lt_ct`, `mlkem_ntt*`, `mlkem_barrett_reduce`) to assert **0 hardware `div`/`idiv`/`udiv`/`sdiv` instructions**.
+2. **Release-mode CT & ML-KEM NTT unit checks:** Executes `stage_a_safety_tests` (`test_constant_time`) and `phase3a_stdlib_and_rng_tests` (`test_mlkem_ntt`) under `--release`.
+3. **Statistical `dudect` Welch's *t*-test suite (`dudect_ct_tests`):** Implements the Reparaz–Balasch–Verbauwhede (`dudect`, DATE 2017) methodology in pure Rust (`compiler/crates/proofoven-eval/tests/dudect_ct_tests.rs`) with randomized Class-A/Class-B interleaving, 95th-percentile pooled tail cropping, and the standard `|t| <= 4.5` threshold (`p < 10^-5`). Audits:
+   - a **positive control leak detector** (`test_dudect_positive_control_detects_leak`) confirming that an intentionally variable-time branch reliably exceeds `|t| > 4.5`,
+   - **P-256 scalar multiplication** (`test_dudect_p256_scalar_mul`),
+   - **Ristretto255 scalar multiplication** (`test_dudect_ristretto255_scalar_mul`), and
+   - **ML-KEM decapsulation implicit rejection** (`test_dudect_mlkem_decaps_implicit_rejection`).
 
 ---
 

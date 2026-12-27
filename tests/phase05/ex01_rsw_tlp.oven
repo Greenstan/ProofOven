@@ -1,0 +1,59 @@
+// EX-01: Rivest-Shamir-Wagner (1996) Time-Lock Puzzles (TLP)
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.TLP
+import std.assump.{RSW, PRF}
+
+module EX01_RSW_TLP(secparam lambda = 128, delay_T = 250):
+
+  @latex(fig = "fig:ex01-rsw-tlp", style = "cryptocode")
+  protocol RSW_TimeLockPuzzle
+    assuming RSW(N, delay_T), PRF(SHA256)
+    threat   depth_bounded_parallel (depth < delay_T)
+  :
+    parties: [Sender, Solver]
+
+    round 1:
+      Sender:
+        (N, phi_N) = TLP.setup(p, q)
+        (a, c_enc) = TLP.lock(secret_bid, delay_T, N)
+      Sender -> Solver: (N, a, delay_T, c_enc)
+
+    round 2:
+      Solver:
+        recovered_bid = TLP.unlock(a, c_enc, delay_T, N)
+        output UnlockedBid(recovered_bid)
+
+  theorem rsw_tlp_sequential_secrecy
+    assuming RSW(N, delay_T), PRF(SHA256)
+    threat   depth_bounded_parallel (depth < delay_T)
+    claim:   Real_RSW_Puzzle ~= Ideal_Random_Locked_CT
+    bound:   Adv(RSW(N, delay_T)) + Adv(PRF(SHA256))
+  proof:
+    Real_RSW_Puzzle
+      ~> H_random_mask          by reduce RSW(N, delay_T) using Red_RepeatedSquaring | loss: Adv(RSW(N, delay_T))
+      ~> Ideal_Random_Locked_CT by reduce PRF(SHA256) using Red_KeyDeriv | loss: Adv(PRF(SHA256))
+
+test "ex01_rsw_tlp_lock_unlock_and_trapdoor":
+  // Two 64-bit primes -> 128-bit RSA modulus N
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi_N) = TLP.setup(p, q)
+  assert(N == p * q)
+  assert(phi_N == (p - 1) * (q - 1))
+
+  // Lock sealed-bid payload for T = 250 sequential squarings
+  T = 250
+  payload = "sealed-auction-bid-999"
+  (a, c_enc) = TLP.lock(payload, T, N)
+
+  // Sequential unlock and fast Euler-totient trapdoor unlock MUST match exact payload
+  pt_seq = TLP.unlock(a, c_enc, T, N)
+  pt_fast = TLP.trapdoor_unlock(a, c_enc, T, N, phi_N)
+  assert(pt_seq == payload)
+  assert(pt_fast == payload)
+
+  // Premature unlock (T - 1) and wrong trapdoor MUST fail cleanly (None)
+  assert(TLP.unlock(a, c_enc, T - 1, N) == None)
+  assert(TLP.trapdoor_unlock(a, c_enc, T, N, phi_N - 2) == None)

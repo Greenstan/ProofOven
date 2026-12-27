@@ -1,0 +1,28 @@
+// EX-17 Broken Mutant: Signal Double Ratchet WITHOUT on_heal(...)
+// Declares threat Mobile(threshold: 1) without an on_heal hook, so Adequacy Gate 6
+// MUST reject this protocol with E_ADEQ_MOBILE_MISSING_ON_HEAL (no PCS healing).
+
+level L3
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+
+module EX17_SignalDoubleRatchet_Mutant(secparam lambda = 128):
+  protocol SignalDoubleRatchetBroken
+    assuming DDH(Ristretto255), PRF(SHA256), IND_CPA(AES_GCM)
+    threat   Mobile(threshold: 1)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        a1 <-$ Z_q
+        DH_a1 = a1 * G
+        mk1 = SHA256(rk0 || a1)[0..16]
+        nonce1 <-$ Bits(96)
+        (ct1, tag1) = AES_GCM.encrypt(mk1, nonce1, "dr:broken", pt1)
+      Alice -> Bob: (DH_a1, nonce1, ct1, tag1)
+
+    round 2:
+      Bob:
+        pt1_b = AES_GCM.decrypt(mk1, nonce1, "dr:broken", ct1, tag1)
+      Bob -> Alice: pt1_b

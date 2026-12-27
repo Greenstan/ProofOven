@@ -1,0 +1,96 @@
+// EX-24: Zero-Knowledge Contingent Payments (ZKCP / Schnorr Adaptor Signatures)
+// Cross-domain fair exchange using std.adv.AdaptorSig + SigmaBullets witness proof
+// ensuring atomic payment iff Buyer extracts exact discrete-log witness_t.
+
+level L3
+import std.adv.AdaptorSig
+import std.zk.SigmaBullets
+import std.ec.Ristretto255
+
+module EX24_ZKCP_Adaptor(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex24-zkcp-adaptor", style = "cryptocode")
+  protocol ZKCP_Adaptor
+    assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+  :
+    parties: [Buyer, Seller, Ledger]
+
+    round 0:
+      Buyer:
+        (sk_b, pk_b) = AdaptorSig.keygen()
+      Buyer -> Seller: pk_b
+      Buyer -> Ledger: pk_b
+
+    round 1:
+      Seller:
+        (witness_t, stmt_T) = AdaptorSig.gen_statement()
+        pi_stmt = SigmaBullets.prove("zkcp/stmt", witness_t)
+      Seller -> Buyer: (stmt_T, pi_stmt)
+
+    round 2:
+      Buyer:
+        verify SigmaBullets.verify("zkcp/stmt", pi_stmt) else abort("invalid_stmt_zkp")
+        pre_sig = AdaptorSig.pre_sign(sk_b, stmt_T, tx_pay)
+      Buyer -> Seller: pre_sig
+
+    round 3:
+      Seller:
+        verify AdaptorSig.pre_verify(pk_b, stmt_T, tx_pay, pre_sig) else abort("invalid_presig")
+        full_sig = AdaptorSig.adapt(pre_sig, witness_t)
+      Seller -> Ledger: (tx_pay, full_sig)
+
+    round 4:
+      Ledger:
+        verify AdaptorSig.verify(pk_b, tx_pay, full_sig) else abort("invalid_ledger_sig")
+      Ledger -> Buyer: full_sig
+      Buyer:
+        extracted_t = AdaptorSig.extract(pre_sig, full_sig)
+
+  theorem zkcp_adaptor_atomic_fairness
+    assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
+    threat malicious static (1-of-2, PPT)
+    claim: Real_ZKCP_Adaptor ~= Ideal_Atomic_FairExchange
+    bound: Adv(DLOG(G)) + Adv(KnowledgeSoundness(SigmaBullets))
+  proof:
+    Real_ZKCP_Adaptor
+      ~> H_WitnessExtract          by reduce KnowledgeSoundness(SigmaBullets) using Red_ZKCP_StmtPoK | loss: Adv(KnowledgeSoundness(SigmaBullets))
+      ~> Ideal_Atomic_FairExchange by reduce DLOG(G) using Red_ZKCP_AdaptorUnforge                   | loss: Adv(DLOG(G))
+
+  refine zkcp_adaptor_atomic_fairness:
+    profile: delta = 1, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex24_zkcp_adaptor_signature_full_lifecycle_and_exact_witness_extraction":
+  // 1) Buyer generates Schnorr adaptor signing keypair; Seller generates witness_t and statement T = t*G
+  (sk_buyer, pk_buyer) = AdaptorSig.keygen()
+  (witness_t, stmt_T) = AdaptorSig.gen_statement()
+  (_, wrong_T) = AdaptorSig.gen_statement()
+  tx_pay = "ledger:pay:100_units:buyer->seller:tx#24"
+
+  // 2) Seller proves knowledge of adaptor statement witness via SigmaBullets
+  pi_stmt = SigmaBullets.prove("zkcp/adaptor/v1", witness_t)
+  assert(SigmaBullets.verify("zkcp/adaptor/v1", pi_stmt))
+  assert(!SigmaBullets.verify("zkcp/adaptor/wrong", pi_stmt))
+
+  // 3) Buyer creates adaptor pre-signature locked to stmt_T and Seller pre-verifies it
+  pre_sig = AdaptorSig.pre_sign(sk_buyer, stmt_T, tx_pay)
+  assert(AdaptorSig.pre_verify(pk_buyer, stmt_T, tx_pay, pre_sig))
+  assert(!AdaptorSig.pre_verify(pk_buyer, wrong_T, tx_pay, pre_sig))
+  assert(!AdaptorSig.pre_verify(pk_buyer, stmt_T, "ledger:wrong-tx", pre_sig))
+
+  // 4) Seller adapts pre_sig using witness_t -> valid full Schnorr signature for Ledger
+  full_sig = AdaptorSig.adapt(pre_sig, witness_t)
+  assert(AdaptorSig.verify(pk_buyer, tx_pay, full_sig))
+  assert(!AdaptorSig.verify(pk_buyer, "ledger:forged-tx", full_sig))
+
+  // 5) Adapting with an incorrect witness MUST fail standard verification
+  bad_sig = AdaptorSig.adapt(pre_sig, witness_t + 1)
+  assert(!AdaptorSig.verify(pk_buyer, tx_pay, bad_sig))
+
+  // 6) Buyer observes full_sig on Ledger and atomically extracts exact scalar witness_t
+  extracted_t = AdaptorSig.extract(pre_sig, full_sig)
+  assert(extracted_t == witness_t)
+  print("EX-24 ZKCP Adaptor Signatures verified")

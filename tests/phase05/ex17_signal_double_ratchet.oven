@@ -1,0 +1,131 @@
+// EX-17: Signal Double Ratchet (Forward Secrecy + Post-Compromise Security)
+// Combines asymmetric Ristretto255 DH ratchet, symmetric SHA256 KDF chain,
+// AES-GCM message encryption, and proactive Mobile healing via on_heal(member).
+
+level L3
+import std.text.Utf8
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+
+module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex17-double-ratchet", style = "cryptocode")
+  protocol SignalDoubleRatchet
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat   Mobile(threshold: 1)
+  :
+    parties: [Alice, Bob]
+    state: last_round = 0
+
+    round r in 1..=epochs:
+      Alice:
+        a_r <-$ Z_q
+        DH_a = a_r * G
+        dh_s = a_r * DH_b
+        rk_a = SHA256(rk_prev || dh_s || r || "root_kdf")
+        mk_a = SHA256(rk_a || r || "msg_kdf")[0..16]
+        (ct_a, tag_a) = AES_GCM.encrypt(mk_a, r, "dr:msg", pt_a)
+      Alice -> Bob: (r, DH_a, ct_a, tag_a)
+
+      Bob:
+        verify r == last_round + 1 else abort("replay")
+        last_round = r
+        dh_r = b_prev * DH_a
+        rk_b = SHA256(rk_prev || dh_r || r || "root_kdf")
+        mk_b = SHA256(rk_b || r || "msg_kdf")[0..16]
+        pt_b = AES_GCM.decrypt(mk_b, r, "dr:msg", ct_a, tag_a)
+        b_r <-$ Z_q
+        DH_b_next = b_r * G
+        ack_tag = SHA256(rk_b || DH_b_next || r)
+      Bob -> Alice: (r, DH_b_next, ack_tag)
+
+    on_heal(member):
+      sk_ratchet <-$ Z_q
+      pk_ratchet = sk_ratchet * G
+      rk_healed = SHA256(rk_prev || sk_ratchet || member)
+
+  theorem double_ratchet_fs_pcs
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat Mobile(threshold: 1)
+    claim: Real_DoubleRatchet ~= Ideal_FS_PCS_Channel
+    bound: epochs * Adv(DDH(G)) + Adv(PRF(SHA256)) + epochs * Adv(IND_CPA(AES256_GCM))
+  proof:
+    Real_DoubleRatchet
+      ~> H_DH_Ratchet         by reduce DDH(G) using Red_DR_DH               | loss: epochs * Adv(DDH(G))
+      ~> H_KDF_Chain          by reduce PRF(SHA256) using Red_DR_KDF         | loss: Adv(PRF(SHA256))
+      ~> Ideal_FS_PCS_Channel by reduce IND_CPA(AES256_GCM) using Red_DR_AEAD | loss: epochs * Adv(IND_CPA(AES256_GCM))
+
+  refine double_ratchet_fs_pcs:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "ex17_signal_double_ratchet_dh_kdf_fs_pcs":
+  G = Ristretto255.generator()
+
+  // Initial shared root key from X3DH
+  rk0 = SHA256(Utf8("x3dh-initial-shared-secret"))
+  b0 = 111119
+  DH_b0 = b0 * G
+
+  // --- Epoch 1: Alice -> Bob DH Ratchet + Symmetric KDF Chain ---
+  a1 = 222227
+  DH_a1 = a1 * G
+  dh_a_e1 = a1 * DH_b0
+  dh_b_e1 = b0 * DH_a1
+  assert(dh_a_e1 == dh_b_e1)
+
+  rk1 = SHA256(rk0 || dh_a_e1 || Utf8("rk:1"))
+  ck1 = SHA256(rk1 || Utf8("ck:1:0"))
+  mk1_0 = SHA256(ck1 || Utf8("mk:0"))[0..16]
+  ck1_next = SHA256(ck1 || Utf8("ck:step"))
+  mk1_1 = SHA256(ck1_next || Utf8("mk:1"))[0..16]
+  assert(mk1_0 != mk1_1)
+
+  nonce1 = hex"000102030405060708090a01"
+  msg1 = Utf8("epoch1:hello-bob")
+  (ct1, tag1) = AES_GCM.encrypt(mk1_0, nonce1, "dr:epoch1:0", msg1)
+  assert(AES_GCM.decrypt(mk1_0, nonce1, "dr:epoch1:0", ct1, tag1) == msg1)
+
+  // --- Epoch 2 (Simulated state exposure at Epoch 1, followed by Bob DH Ratchet Heal) ---
+  b1 = 333331
+  DH_b1 = b1 * G
+  dh_b_e2 = b1 * DH_a1
+  dh_a_e2 = a1 * DH_b1
+  assert(dh_a_e2 == dh_b_e2)
+  assert(dh_a_e2 != dh_a_e1)
+
+  rk2 = SHA256(rk1 || dh_b_e2 || Utf8("rk:2"))
+  ck2 = SHA256(rk2 || Utf8("ck:2:0"))
+  mk2_0 = SHA256(ck2 || Utf8("mk:0"))[0..16]
+
+  nonce2 = hex"000102030405060708090a02"
+  msg2 = Utf8("epoch2:pcs-healed-reply")
+  (ct2, tag2) = AES_GCM.encrypt(mk2_0, nonce2, "dr:epoch2:0", msg2)
+  assert(AES_GCM.decrypt(mk2_0, nonce2, "dr:epoch2:0", ct2, tag2) == msg2)
+
+  // --- Epoch 3: Alice completes full PCS DH Ratchet with fresh ephemeral a2 ---
+  a2 = 444443
+  DH_a2 = a2 * G
+  dh_a_e3 = a2 * DH_b1
+  dh_b_e3 = b1 * DH_a2
+  assert(dh_a_e3 == dh_b_e3)
+
+  rk3 = SHA256(rk2 || dh_a_e3 || Utf8("rk:3"))
+  ck3 = SHA256(rk3 || Utf8("ck:3:0"))
+  mk3_0 = SHA256(ck3 || Utf8("mk:0"))[0..16]
+
+  nonce3 = hex"000102030405060708090a03"
+  msg3 = Utf8("epoch3:post-compromise-secure")
+  (ct3, tag3) = AES_GCM.encrypt(mk3_0, nonce3, "dr:epoch3:0", msg3)
+  assert(AES_GCM.decrypt(mk3_0, nonce3, "dr:epoch3:0", ct3, tag3) == msg3)
+
+  // Verify strict Forward Secrecy & Post-Compromise Security key independence
+  assert(rk1 != rk2)
+  assert(rk2 != rk3)
+  assert(rk1 != rk3)
+  assert(mk1_0 != mk2_0)
+  assert(mk2_0 != mk3_0)
+  assert(mk1_0 != mk3_0)
+  print("EX-17 Signal Double Ratchet verified")

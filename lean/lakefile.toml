@@ -1,10 +1,10 @@
 name = "ProofOven"
 version = "0.1.0"
-defaultTargets = ["ProofOven", "ProofOvenMeasure", "ProofOvenQuantum", "ProofOvenMetatheory", "ProofOvenInterop"]
+defaultTargets = ["ProofOven", "ProofOvenMeasure", "ProofOvenQuantum", "ProofOvenDensitySem", "ProofOvenMetatheory", "ProofOvenInterop"]
 
 # Phase-0 sliced certifying kernel workspace (aligned with specs/04-security-prover-and-complexity/lean-kernel-plan.md).
 # ProofOven.Kernel imports only core Lean 4 Init leaf modules to keep elaboration sub-second.
-# ProofOven.Measure and ProofOven.Quantum are isolated Tier-B libraries (never imported by ProofOven.Kernel).
+# ProofOven.Measure, ProofOven.Quantum, and ProofOven.DensitySem are isolated Tier-B libraries (never imported by ProofOven.Kernel).
 
 [[lean_lib]]
 name = "ProofOven"
@@ -18,6 +18,10 @@ roots = ["ProofOven.Measure"]
 [[lean_lib]]
 name = "ProofOvenQuantum"
 roots = ["ProofOven.Quantum"]
+
+[[lean_lib]]
+name = "ProofOvenDensitySem"
+roots = ["ProofOven.DensitySem"]
 
 [[lean_lib]]
 name = "ProofOvenMetatheory"

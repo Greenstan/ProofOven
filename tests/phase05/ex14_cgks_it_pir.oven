@@ -1,0 +1,118 @@
+// EX-14: Information-Theoretic Multi-Server PIR (CGKS / Chor-Goldreich-Kushilevitz-Sudan)
+// 2-server XOR-based IT-PIR with zero computational assumptions (Perfect IT privacy).
+
+level L3
+import std.text.Utf8
+import std.crypto.SHA256
+
+module EX14_CGKS_IT_PIR(secparam lambda = 128, db_size = 16):
+  @latex(fig = "fig:ex14-cgks-pir", style = "cryptocode")
+  protocol CGKS_IT_PIR
+    threat semi-honest (1-of-2)
+  :
+    parties: [Client, Server0, Server1]
+
+    round 1:
+      Client:
+        q0 <-$ Bits(16)
+        q1 = q0 xor e_idx
+      Client -> Server0: q0
+      Client -> Server1: q1
+
+    round 2:
+      Server0:
+        a0 = xor_dot(DB, q0)
+      Server0 -> Client: a0
+      Server1:
+        a1 = xor_dot(DB, q1)
+      Server1 -> Client: a1
+
+    round 3:
+      Client:
+        retrieved_bit = a0 xor a1
+
+  theorem cgks_perfect_it_privacy
+    threat semi-honest (1-of-2)
+    claim: Real_Server_Query_View ~= Uniform_BitVec
+    bound: 0
+  proof:
+    Real_Server_Query_View
+      ~> Uniform_BitVec by egg (rw_otp_mask_elim) | loss: 0
+
+fn xor_dot_bits(db: List, q: List) -> Int:
+  acc = 0
+  for i in range(0, len(db)) {
+    if q[i] == 1 {
+      acc = acc xor db[i]
+    }
+  }
+  return acc
+
+fn derive_mask_bits(seed: Bytes, n: Int) -> List:
+  h = SHA256(seed)
+  bits = []
+  for i in range(0, n) {
+    b = h[i] & 1
+    bits = push(bits, b)
+  }
+  return bits
+
+fn flip_index_bit(q0: List, idx: Int) -> List:
+  q1 = []
+  for i in range(0, len(q0)) {
+    if i == idx {
+      q1 = push(q1, q0[i] xor 1)
+    } else {
+      q1 = push(q1, q0[i])
+    }
+  }
+  return q1
+
+test "ex14_cgks_2server_xor_pir_correctness_and_uniform_marginal":
+  // 16-bit public database replicated across non-colluding Server0 and Server1
+  db = [1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0]
+  n = len(db)
+  assert(n == 16)
+
+  // 1) Exhaustively verify exact bit retrieval for every index 0..15
+  ones_s0 = 0
+  ones_s1 = 0
+  for idx in range(0, n) {
+    q0 = derive_mask_bits(Utf8("cgks-query-seed:") || SHA256(Utf8("idx") || [idx]), n)
+    q1 = flip_index_bit(q0, idx)
+
+    // Server0 and Server1 independently compute inner products over GF(2)
+    a0 = xor_dot_bits(db, q0)
+    a1 = xor_dot_bits(db, q1)
+    recovered = a0 xor a1
+    assert(recovered == db[idx])
+
+    // Verify Hamming distance between q0 and q1 is exactly 1 at position idx
+    diff_count = 0
+    for j in range(0, n) {
+      if q0[j] != q1[j] {
+        assert(j == idx)
+        diff_count = diff_count + 1
+      }
+      ones_s0 = ones_s0 + q0[j]
+      ones_s1 = ones_s1 + q1[j]
+    }
+    assert(diff_count == 1)
+  }
+
+  // 2) Single-server query marginal is independent of target index:
+  //    Server0 observes the exact same mask q0 whether client queries index 2 or index 11,
+  //    and Server1's mask q1 = q0 xor e_idx is bijectively uniform over {0,1}^n.
+  shared_q0 = derive_mask_bits(Utf8("fixed-uniform-mask"), n)
+  q1_for_2 = flip_index_bit(shared_q0, 2)
+  q1_for_11 = flip_index_bit(shared_q0, 11)
+  assert((xor_dot_bits(db, shared_q0) xor xor_dot_bits(db, q1_for_2)) == db[2])
+  assert((xor_dot_bits(db, shared_q0) xor xor_dot_bits(db, q1_for_11)) == db[11])
+  assert(q1_for_2 != q1_for_11)
+
+  // 3) Check balanced bit distribution across all 16 * 16 = 256 query bits per server
+  assert(ones_s0 > 80)
+  assert(ones_s0 < 176)
+  assert(ones_s1 > 80)
+  assert(ones_s1 < 176)
+  print("EX-14 CGKS 2-server IT-PIR verified")

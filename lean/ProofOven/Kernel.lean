@@ -10,3 +10,4 @@ import ProofOven.Kernel.PRHL
 import ProofOven.Kernel.Lrat
 import ProofOven.Kernel.HopProof
 import ProofOven.Kernel.TreeForking
+import ProofOven.Kernel.AsyncUC

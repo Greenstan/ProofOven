@@ -1,0 +1,91 @@
+// EX-04: BB84 Quantum Key Distribution (Finite-Key Composable Security)
+// 100% Keyboard ASCII ProofOven L3 Specification with Linear Quantum Register QReg
+
+level L3
+import std.crypto.SHA256
+import std.bytes.to_bytes_be
+import std.assump.NoCloning
+
+module EX04_BB84_QKD(secparam lambda = 128, n_qubits = 64):
+
+  @latex(fig = "fig:ex04-bb84-qkd", style = "cryptocode")
+  protocol BB84_QKD
+    assuming NoCloning(QReg)
+    threat   quantum active intercept-resend (QPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        q_reg = QReg.alloc(n_qubits)
+        H(q_reg)
+        a_bases <-$ Bits(n_qubits)
+      Alice -> Bob: q_reg
+
+    round 2:
+      Bob:
+        raw_bob = q_measure(q_reg)
+        b_bases <-$ Bits(n_qubits)
+      Bob -> Alice: b_bases
+
+    round 3:
+      Alice:
+        sift_mask = a_bases xor b_bases
+      Alice -> Bob: (a_bases, sift_mask)
+
+    round 4:
+      Bob:
+        session_key = SHA256(raw_bob || a_bases || b_bases)
+        output SharedQuantumKey(session_key)
+
+  theorem bb84_finite_key_security
+    assuming NoCloning(QReg)
+    threat   quantum active intercept-resend (QPT)
+    claim:   Real_BB84_Key ~= Ideal_Uniform_QKD_Key
+    bound:   Adv(NoCloning(QReg)) + 2^(-lambda / 2)
+  proof:
+    Real_BB84_Key
+      ~> H_entropic_bound     by reduce NoCloning(QReg) using Red_EntropicUncertainty | loss: Adv(NoCloning(QReg))
+      ~> Ideal_Uniform_QKD_Key by stat_tvd (leftover_hash_lemma) | loss: 2^(-lambda / 2)
+
+test "ex04_bb84_sifting_qber_and_eve_detection":
+  // Deterministic 16-qubit BB84 run (0 = Z basis, 1 = X basis)
+  a_bits  = [1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0]
+  a_bases = [0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1]
+  b_bases = [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1]
+
+  // 1) Honest quantum channel: Bob gets exact bit wherever a_bases[i] == b_bases[i]
+  sifted_a = []
+  sifted_b = []
+  honest_errors = 0
+  for i in range(0, 16):
+    if a_bases[i] == b_bases[i]:
+      sifted_a = push(sifted_a, a_bits[i])
+      sifted_b = push(sifted_b, a_bits[i])
+      if a_bits[i] != a_bits[i]:
+        honest_errors = honest_errors + 1
+
+  assert(len(sifted_a) == 11)
+  assert(sifted_a == sifted_b)
+  assert(honest_errors == 0)
+
+  // Privacy amplification via SHA-256 over sifted key transcript
+  key_a = SHA256("bb84-pa" || to_bytes_be(len(sifted_a), 4))
+  key_b = SHA256("bb84-pa" || to_bytes_be(len(sifted_b), 4))
+  assert(key_a == key_b)
+
+  // 2) Intercept-resend Eve measuring in mismatched bases introduces QBER > 11% threshold
+  e_bases = [1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0]
+  eve_errors = 0
+  for i in range(0, 16):
+    if a_bases[i] == b_bases[i]:
+      // Whenever Eve picked the wrong basis (e_bases[i] != a_bases[i]), Bob flips on odd index
+      bob_bit = a_bits[i]
+      if e_bases[i] != a_bases[i]:
+        if (i % 2) == 1:
+          bob_bit = 1 - a_bits[i]
+      if bob_bit != a_bits[i]:
+        eve_errors = eve_errors + 1
+
+  // QBER = eve_errors / 11 > 11% (i.e., eve_errors * 100 > 11 * 11 = 121) -> protocol MUST abort
+  assert(eve_errors * 100 > 11 * len(sifted_a))

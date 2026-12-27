@@ -1,0 +1,125 @@
+// Phase 5 Basic 03: Two-Party PSI-CA + Post-Quantum ML-KEM-768 Hybrid Channel
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.crypto.{MLKEM, AES_GCM, SHA256}
+import std.ec.Ristretto255
+import std.text.Utf8
+import std.assump.{MLWE, DDH}
+
+module PSICA_MLKEM768_Suite(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  functionality F_PSICA_PQ:
+    parties: Client, Server
+    state:   server_set = empty_set
+
+    on input(Server, SetY(Y)):
+      server_set = Y
+
+    on input(Client, SetX(X)):
+      card = |X inter server_set|
+      deliver(Client, Cardinality(card))
+
+  @latex(fig = "fig:basic03-psica-mlkem768", style = "cryptocode")
+  protocol PSICA_MLKEM768
+    realizes F_PSICA_PQ
+    assuming MLWE(768), DDH(G)
+    threat   semi-honest QPT
+    oracles  H_pq: QROM("basic03/psica_mlkem768")
+  :
+    parties: [Client, Server]
+
+    round 1:
+      Server:
+        (ek, dk) = MLKEM.keygen(768)
+      Server -> Client: ek
+
+    round 2:
+      Client:
+        (ct_kem, ss_c) = MLKEM.encaps(ek)
+        k_chan = SHA256(ss_c)
+        alpha <-$ Z_q
+        blinded_x = alpha * H_pq(X)
+      Client -> Server: (ct_kem, blinded_x)
+
+    round 3:
+      Server:
+        ss_s = MLKEM.decaps(dk, ct_kem)
+        k_chan_s = SHA256(ss_s)
+        beta <-$ Z_q
+        double_x = beta * blinded_x
+        blinded_y = beta * H_pq(Y)
+      Server -> Client: (double_x, blinded_y)
+
+    round 4:
+      Client:
+        double_y = alpha * blinded_y
+        card = |double_x inter double_y|
+        output Cardinality(card)
+
+  theorem psica_mlkem768_security
+    assuming MLWE(768), DDH(G)
+    threat   semi-honest QPT in QROM(H_pq)
+    claim:   PSICA_MLKEM768 realizes F_PSICA_PQ
+    bound:   Adv(MLWE(768)) + Adv(DDH(G))
+  proof:
+    case honest(Client, Server):
+      by egg (group_exp_comm, bijective_reparam)
+
+    case corrupt(Server) using Sim_Server:
+      Real(PSICA_MLKEM768)
+        ~> H1                by reduce MLWE(768) using Red_MLKEM_IND_CCA | loss: Adv(MLWE(768))
+        ~> Ideal(Sim_Server) by reduce DDH(G) using Red_DH_PSI_Blinding | loss: Adv(DDH(G))
+
+    case corrupt(Client) using Sim_Client:
+      Real(PSICA_MLKEM768)
+        ~> H1                by reduce MLWE(768) using Red_MLKEM_IND_CCA | loss: Adv(MLWE(768))
+        ~> Ideal(Sim_Client) by reduce DDH(G) using Red_DH_PSI_Blinding | loss: Adv(DDH(G))
+
+    check_bound max(case corrupt(Server), case corrupt(Client)) <= claimed_bound
+
+test "basic03_mlkem768_and_dh_psica_cardinality":
+  // 1) NIST FIPS 203 ML-KEM-768 key establishment + AES-GCM protected channel
+  (ek, dk) = MLKEM.keygen(768)
+  (ct_kem, ss_client) = MLKEM.encaps(ek)
+  ss_server = MLKEM.decaps(dk, ct_kem)
+  assert(ss_client == ss_server)
+  assert(len(ss_client) == 32)
+
+  k_aes = SHA256(ss_client)[0..16]
+  nonce = hex"0102030405060708090a0b0c"
+  aad = "basic03:psica-session"
+  msg = Utf8("psica-batch-metadata:v1")
+  (ct_msg, tag_msg) = AES_GCM.encrypt(k_aes, nonce, aad, msg)
+  assert(AES_GCM.decrypt(k_aes, nonce, aad, ct_msg, tag_msg) == msg)
+
+  // 2) Two-party DH-style PSI-CA over Ristretto255
+  // Client set X = {10, 20, 30, 40}, Server set Y = {20, 40, 60, 80} -> |X inter Y| == 2
+  G = Ristretto255.generator()
+  q = Ristretto255.order()
+  alpha = 7771234567 % q
+  beta = 9998765431 % q
+
+  // Map set elements to curve points via deterministic scalar multiples
+  hx0 = 10 * G
+  hx1 = 20 * G
+  hx2 = 30 * G
+  hx3 = 40 * G
+
+  hy0 = 20 * G
+  hy1 = 40 * G
+  hy2 = 60 * G
+  hy3 = 80 * G
+
+  // Round 2: Client blinds X with alpha; Round 3: Server double-blinds X and blinds Y with beta
+  dx = [beta * (alpha * hx0), beta * (alpha * hx1), beta * (alpha * hx2), beta * (alpha * hx3)]
+  dy = [alpha * (beta * hy0), alpha * (beta * hy1), alpha * (beta * hy2), alpha * (beta * hy3)]
+
+  // Count exact intersection cardinality
+  card = 0
+  for px in dx:
+    for py in dy:
+      if px == py:
+        card = card + 1
+  assert(card == 2)

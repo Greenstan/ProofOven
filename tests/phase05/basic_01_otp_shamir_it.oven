@@ -1,0 +1,119 @@
+// Phase 5 Basic 01: Information-Theoretic Cryptography (One-Time Pad + Shamir Secret Sharing)
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.crypto.{Shamir, SHA256}
+import std.bytes.{xor_bytes}
+import std.text.Utf8
+
+module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
+
+  functionality F_IT_ThresholdStore:
+    parties: Dealer, S1, S2, S3, Reconstructor
+    state:   stored_secret = 0
+
+    on input(Dealer, Store(secret)):
+      stored_secret = secret
+      deliver(Reconstructor, Ready(threshold))
+
+    on input(Reconstructor, Recover):
+      deliver(Reconstructor, SecretOut(stored_secret))
+
+  @latex(fig = "fig:basic01-otp-shamir", style = "cryptocode")
+  protocol OTPShamirIT
+    realizes F_IT_ThresholdStore
+    threat   unbounded passive (t_corr < threshold)
+  :
+    parties: [Dealer, S1, S2, S3, Reconstructor]
+
+    round 1:
+      Dealer:
+        pad1 <-$ Bits(256)
+        pad2 <-$ Bits(256)
+        pad3 <-$ Bits(256)
+        shares = Shamir.split(secret, 3, 5)
+        ct1 = xor_bytes(shares[0], pad1)
+        ct2 = xor_bytes(shares[1], pad2)
+        ct3 = xor_bytes(shares[2], pad3)
+      Dealer -> S1: ct1
+      Dealer -> S2: ct2
+      Dealer -> S3: ct3
+
+    round 2:
+      S1: sh1 = xor_bytes(ct1, pad1)
+      S2: sh2 = xor_bytes(ct2, pad2)
+      S3: sh3 = xor_bytes(ct3, pad3)
+      S1 -> Reconstructor: sh1
+      S2 -> Reconstructor: sh2
+      S3 -> Reconstructor: sh3
+
+    round 3:
+      Reconstructor:
+        recovered = Shamir.reconstruct([sh1, sh2, sh3])
+        output SecretOut(recovered)
+
+  lemma otp_perfect_secrecy
+    claim: Real_OTP_Ciphertext ~= Ideal_Uniform_Ciphertext
+    bound: 0
+  proof:
+    Real_OTP_Ciphertext
+      ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_uniform)
+
+  lemma shamir_t_minus_1_privacy
+    claim: Real_Shamir_SubThreshold ~= Ideal_Uniform_Shares
+    bound: 0
+  proof:
+    Real_Shamir_SubThreshold
+      ~> Ideal_Uniform_Shares by stat_tvd (vandermonde_uniform_poly)
+
+  theorem otp_shamir_it_security
+    threat unbounded passive (t_corr < threshold)
+    claim: OTPShamirIT realizes F_IT_ThresholdStore
+    bound: 0
+  proof:
+    case honest(Dealer, S1, S2, S3, Reconstructor):
+      by egg (otp_perfect, shamir_perfect)
+
+    case corrupt(S1, S2) using Sim_IT:
+      Real(OTPShamirIT)
+        ~> H1            by egg (otp_perfect) | loss: 0
+        ~> H2            by egg (shamir_perfect) | loss: 0
+        ~> Ideal(Sim_IT) by stat_tvd (vandermonde_uniform_poly) | loss: 0
+
+    check_bound max(case corrupt(S1, S2)) <= claimed_bound
+
+test "basic01_otp_perfect_secrecy_and_shamir_3_of_5":
+  // 1) One-Time Pad exact involution and uniform key independence
+  pt = Utf8("information-theoretic-secret-01!")
+  pad_a = SHA256("otp-pad-alpha-unique-32-bytes")
+  pad_b = SHA256("otp-pad-beta-unique-32-bytes!")
+  assert(len(pt) == 32)
+  assert(len(pad_a) == len(pt))
+  assert(len(pad_b) == len(pt))
+
+  ct_a = xor_bytes(pt, pad_a)
+  ct_b = xor_bytes(pt, pad_b)
+  assert(ct_a != pt)
+  assert(ct_a != ct_b)
+  assert(xor_bytes(ct_a, pad_a) == pt)
+  assert(xor_bytes(ct_b, pad_b) == pt)
+
+  // Perfect secrecy equivalence: any candidate message m2 explains ct_a under pad2 = ct_a xor m2
+  pt_alt = Utf8("alternate-equally-likely-msg-99!")
+  pad_equiv = xor_bytes(ct_a, pt_alt)
+  assert(xor_bytes(pt_alt, pad_equiv) == ct_a)
+
+  // 2) Shamir (3, 5) threshold secret sharing
+  secret = 314159265358979323
+  shares = Shamir.split(secret, 3, 5)
+  assert(len(shares) == 5)
+
+  // Any 3-of-5 subset reconstructs the exact secret
+  assert(Shamir.reconstruct([shares[0], shares[1], shares[2]]) == secret)
+  assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == secret)
+  assert(Shamir.reconstruct([shares[1], shares[3], shares[4]]) == secret)
+  assert(Shamir.reconstruct([shares[0], shares[3], shares[4]]) == secret)
+
+  // Any sub-threshold 2-of-5 subset fails to reconstruct the secret
+  assert(Shamir.reconstruct([shares[0], shares[1]]) != secret)
+  assert(Shamir.reconstruct([shares[2], shares[4]]) != secret)

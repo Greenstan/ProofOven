@@ -1,0 +1,116 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn oven_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_oven")
+}
+
+#[test]
+fn phase5_exotic_scorecard_24_of_24_and_mutants_caught() {
+    let dir = repo_root().join("tests/phase05");
+    let out = Command::new(oven_bin())
+        .args(["exotic-scorecard", "--dir"])
+        .arg(&dir)
+        .args(["--format", "json"])
+        .output()
+        .expect("run oven exotic-scorecard");
+
+    assert!(
+        out.status.success(),
+        "exotic-scorecard failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("parse exotic-scorecard json");
+    assert_eq!(json["total_matrix_entries"].as_u64(), Some(24));
+    assert_eq!(json["present_count"].as_u64(), Some(24));
+    assert_eq!(json["passed_count"].as_u64(), Some(24));
+    let avg = json["overall_average_score"].as_f64().unwrap_or(0.0);
+    assert!(
+        avg >= 19.5,
+        "expected >= 19.5 average exotic score across all 24 protocols, got {avg}"
+    );
+
+    let protos = json["protocols"].as_array().expect("protocols array");
+    let ex04 = protos.iter().find(|p| p["id"] == "EX-04").unwrap();
+    assert_eq!(ex04["mutant_caught"].as_bool(), Some(true));
+    let ex17 = protos.iter().find(|p| p["id"] == "EX-17").unwrap();
+    assert_eq!(ex17["mutant_caught"].as_bool(), Some(true));
+}
+
+#[test]
+fn phase5_basic_to_advanced_protocols_check_test_bake_and_artifact_verify() {
+    let dir = repo_root().join("tests/phase05");
+    let basics = [
+        "basic_01_otp_shamir_it.oven",
+        "basic_02_elgamal_schnorr_fs.oven",
+        "basic_03_psi_ca_and_mlkem768.oven",
+        "basic_04_traitor_tracing_and_broadcast.oven",
+    ];
+
+    for file in basics {
+        let path = dir.join(file);
+        let test_out = Command::new(oven_bin())
+            .arg("test")
+            .arg(&path)
+            .output()
+            .expect("run oven test");
+        assert!(
+            test_out.status.success(),
+            "oven test failed on {file}:\n{}\n{}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+
+        let verify_out = Command::new(oven_bin())
+            .args(["verify-artifact"])
+            .arg(&path)
+            .args(["--format", "json"])
+            .output()
+            .expect("run oven verify-artifact");
+        assert!(
+            verify_out.status.success(),
+            "oven verify-artifact failed on {file}:\n{}\n{}",
+            String::from_utf8_lossy(&verify_out.stdout),
+            String::from_utf8_lossy(&verify_out.stderr)
+        );
+        let badge: serde_json::Value =
+            serde_json::from_slice(&verify_out.stdout).expect("parse artifact json");
+        assert_eq!(
+            badge["badge_tier"].as_str(),
+            Some("Gold / Certified"),
+            "expected Gold / Certified badge on {file}, got {badge}"
+        );
+    }
+
+    // Confirm paired broken mutants fail verify-artifact with non-zero status
+    for mutant in [
+        "ex04_bb84_qkd_mutant.oven",
+        "ex17_signal_double_ratchet_mutant.oven",
+    ] {
+        let path = dir.join(mutant);
+        let out = Command::new(oven_bin())
+            .args(["verify-artifact"])
+            .arg(&path)
+            .args(["--format", "json"])
+            .output()
+            .expect("run oven verify-artifact on mutant");
+        assert!(
+            !out.status.success(),
+            "broken mutant {mutant} unexpectedly passed verify-artifact"
+        );
+    }
+}

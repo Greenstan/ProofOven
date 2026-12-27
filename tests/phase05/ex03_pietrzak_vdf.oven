@@ -1,0 +1,112 @@
+// EX-03: Pietrzak (2019) Halving Verifiable Delay Function (VDF)
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.TLP
+import std.crypto.SHA256
+import std.bytes.{from_bytes_be, to_bytes_be}
+import std.math.mod_pow
+import std.assump.{LowOrder, RSW}
+
+module EX03_Pietrzak_VDF(secparam lambda = 128, log_T = 4):
+
+  @latex(fig = "fig:ex03-pietrzak-vdf", style = "cryptocode")
+  protocol PietrzakVDF
+    assuming LowOrder(N), RSW(N, T)
+    threat   malicious evaluator (PPT, depth < T)
+    oracles  H_halve: ROM("ex03/pietrzak_halving")
+  :
+    parties: [Challenger, Evaluator, Verifier]
+
+    round 1:
+      Challenger:
+        (N, phi_N) = TLP.setup(p, q)
+        g <-$ Z_N
+      Challenger -> Evaluator: (g, T, N)
+      Challenger -> Verifier: (g, T, N)
+
+    round 2:
+      Evaluator:
+        y = mod_pow(g, 2^T, N)
+        mu = mod_pow(g, 2^(T / 2), N)
+        r = H_halve(g, y, mu, T)
+      Evaluator -> Verifier: (y, mu)
+
+    round 3:
+      Verifier:
+        r_v = H_halve(g, y, mu, T)
+        x_next = (mod_pow(g, r_v, N) * mu) % N
+        y_next = (mod_pow(mu, r_v, N) * y) % N
+        verify mod_pow(x_next, 2^(T / 2), N) == y_next else abort("invalid_pietrzak_halving")
+        output VerifiedPietrzak(y)
+
+  theorem pietrzak_vdf_halving_security
+    assuming LowOrder(N), RSW(N, T)
+    threat   malicious evaluator (PPT) in ROM(H_halve)
+    claim:   Real_PietrzakVDF ~= Ideal_UniqueHalvingVDF
+    bound:   log_T * Adv(LowOrder(N)) + Adv(RSW(N, T))
+  proof:
+    Real_PietrzakVDF
+      ~> H_halving_sound       by reduce LowOrder(N) using Red_PietrzakHalving | loss: log_T * Adv(LowOrder(N))
+      ~> Ideal_UniqueHalvingVDF by reduce RSW(N, T) using Red_RepeatedSquaring | loss: Adv(RSW(N, T))
+
+test "ex03_pietrzak_vdf_4_round_halving_and_tamper_rejection":
+  // Setup 128-bit RSA modulus N = p * q
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi_N) = TLP.setup(p, q)
+
+  // T = 2^4 = 16 sequential squarings with 4 Fiat-Shamir halving rounds
+  g = 11
+  T = 16
+  y = g
+  for _ in range(0, T):
+    y = (y * y) % N
+
+  // Cross-check with Euler shortcut
+  assert(y == mod_pow(g, mod_pow(2, T, phi_N), N))
+
+  // Pietrzak Prover: compute 4 halving midpoints mu_0..mu_3
+  x_cur = g
+  y_cur = y
+  t_cur = T
+  mus = []
+  for step in range(0, 4):
+    half_t = t_cur / 2
+    mu = x_cur
+    for _ in range(0, half_t):
+      mu = (mu * mu) % N
+    mus = push(mus, mu)
+    h = SHA256("ex03/pietrzak" || to_bytes_be(step, 4) || to_bytes_be(mu % 1000000007, 8))
+    r = (from_bytes_be(h) % 1000000000) + 1
+    x_cur = (mod_pow(x_cur, r, N) * mu) % N
+    y_cur = (mod_pow(mu, r, N) * y_cur) % N
+    t_cur = half_t
+
+  // Final base check at T = 1: x_cur^2 mod N == y_cur
+  assert(t_cur == 1)
+  assert((x_cur * x_cur) % N == y_cur)
+
+  // Pietrzak Verifier: independently replay halving proof
+  vx = g
+  vy = y
+  for step in range(0, 4):
+    mu = mus[step]
+    h = SHA256("ex03/pietrzak" || to_bytes_be(step, 4) || to_bytes_be(mu % 1000000007, 8))
+    r = (from_bytes_be(h) % 1000000000) + 1
+    vx = (mod_pow(vx, r, N) * mu) % N
+    vy = (mod_pow(mu, r, N) * vy) % N
+  assert((vx * vx) % N == vy)
+
+  // Tampered midpoint mu_1 MUST fail verification
+  bx = g
+  by_val = y
+  for step in range(0, 4):
+    mu = mus[step]
+    if step == 1:
+      mu = (mu + 1) % N
+    h = SHA256("ex03/pietrzak" || to_bytes_be(step, 4) || to_bytes_be(mu % 1000000007, 8))
+    r = (from_bytes_be(h) % 1000000000) + 1
+    bx = (mod_pow(bx, r, N) * mu) % N
+    by_val = (mod_pow(mu, r, N) * by_val) % N
+  assert((bx * bx) % N != by_val)

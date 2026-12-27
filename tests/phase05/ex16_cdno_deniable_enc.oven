@@ -1,0 +1,120 @@
+// EX-16: Deniable Encryption with Adaptive Corruptions & Erasures (CDNO)
+// Canetti-Dwork-Naor-Ostrovsky translucent-set sender-deniable encryption over prime-order groups.
+
+level L3
+import std.text.Utf8
+import std.crypto.SHA256
+import std.ec.Ristretto255
+
+module EX16_CDNO_DeniableEnc(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:ex16-cdno", style = "cryptocode")
+  protocol CDNO_DeniableEnc
+    assuming DDH(G), PRF(SHA256)
+    threat adaptive
+  :
+    parties: [Sender, Receiver, Coercer]
+
+    round 1:
+      Receiver:
+        sk <-$ Z_q
+        pk = sk * G
+      Receiver -> Sender: pk
+      Receiver -> Coercer: pk
+
+    round 2:
+      Sender:
+        ct_vec = translucent_enc(pk, m_real, r_real, r_fake)
+      Sender -> Receiver: ct_vec
+      Sender -> Coercer: ct_vec
+
+    round 3:
+      Sender:
+        coins_coerced = fake_coins(pk, ct_vec, m_fake, r_fake)
+      Sender -> Coercer: (m_fake, coins_coerced)
+      Receiver:
+        m_out = translucent_dec(sk, ct_vec)
+
+  theorem cdno_sender_deniability
+    assuming DDH(G), PRF(SHA256)
+    threat adaptive
+    claim: Real_Coerced_Coins ~= Fake_Coerced_Coins
+    bound: Adv(DDH(G)) + Adv(PRF(SHA256))
+  proof:
+    Real_Coerced_Coins
+      ~> H_Translucent_DDH  by reduce DDH(G) using Red_CDNO_Translucent     | loss: Adv(DDH(G))
+      ~> Fake_Coerced_Coins by reduce PRF(SHA256) using Red_CDNO_FakeCoins  | loss: Adv(PRF(SHA256))
+
+  refine cdno_sender_deniability:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+fn cdno_slot_encrypt(G: Ristretto255.Point, pk: Ristretto255.Point, r: Int, in_set: Int) -> Tuple:
+  // In translucent set (in_set == 1): genuine DDH tuple (r*G, r*pk)
+  // Outside translucent set (in_set == 0): shifted non-DDH tuple (r*G, r*pk + G)
+  c1 = r * G
+  c2 = r * pk
+  if in_set == 0 {
+    c2 = c2 + G
+  }
+  return (c1, c2)
+
+fn cdno_slot_is_in_set(sk: Int, c1: Ristretto255.Point, c2: Ristretto255.Point) -> Int:
+  if c2 == sk * c1 {
+    return 1
+  }
+  return 0
+
+test "ex16_cdno_translucent_set_sender_deniability":
+  G = Ristretto255.generator()
+  sk = 773199
+  pk = sk * G
+  assert(Ristretto255.is_on_curve(pk))
+
+  // CDNO translucent-set bit encoding (n = 4 slots):
+  // Receiver decrypts bit = (number of slots in translucent set) mod 2.
+  // Sender wants to send real bit m_real = 1, while retaining plausible fake coins
+  // claiming m_fake = 0 (by opening an oblivious non-set slot as a fake random point).
+  r_slots = [1011, 2027, 3037, 4049]
+  // Real flags: 3 slots in set (parity 3 mod 2 = 1 -> m_real = 1)
+  real_flags = [1, 1, 1, 0]
+
+  ct = []
+  for i in range(0, 4) {
+    pair = cdno_slot_encrypt(G, pk, r_slots[i], real_flags[i])
+    ct = push(ct, pair)
+  }
+
+  // 1) Honest Receiver decrypts exact real bit m_real = 1
+  in_set_count = 0
+  for i in range(0, 4) {
+    (c1, c2) = ct[i]
+    assert(Ristretto255.is_on_curve(c1))
+    assert(Ristretto255.is_on_curve(c2))
+    in_set_count = in_set_count + cdno_slot_is_in_set(sk, c1, c2)
+  }
+  m_real_dec = in_set_count % 2
+  assert(in_set_count == 3)
+  assert(m_real_dec == 1)
+
+  // 2) Under coercion, Sender erases r_slots[2] and claims slot 2 was sampled obliviously
+  //    (fake_flags = [1, 1, 0, 0], parity 2 mod 2 = 0 -> m_fake = 0).
+  fake_flags = [1, 1, 0, 0]
+  fake_parity = 0
+  for i in range(0, 4) {
+    (c1, c2) = ct[i]
+    if fake_flags[i] == 1 {
+      (chk1, chk2) = cdno_slot_encrypt(G, pk, r_slots[i], 1)
+      assert(c1 == chk1)
+      assert(c2 == chk2)
+      fake_parity = fake_parity + 1
+    } else {
+      assert(Ristretto255.is_on_curve(c1))
+      assert(Ristretto255.is_on_curve(c2))
+    }
+  }
+  assert(fake_parity % 2 == 0)
+  assert(m_real_dec != (fake_parity % 2))
+  print("EX-16 CDNO Deniable Encryption verified")

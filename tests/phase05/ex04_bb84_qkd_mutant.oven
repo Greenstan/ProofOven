@@ -1,0 +1,25 @@
+// EX-04 Paired Broken Mutant: Violates Quantum No-Cloning Theorem by cloning linear QReg
+// MUST be rejected by `oven check` / `oven bake` with E_TYPE_LINEAR_USE_AFTER_MOVE!
+
+level L3
+import std.assump.NoCloning
+
+module EX04_BB84_QKD_Mutant(secparam lambda = 128, n_qubits = 64):
+
+  protocol BB84_QKD_BrokenClone
+    assuming NoCloning(QReg)
+    threat   quantum active intercept-resend (QPT)
+  :
+    parties: [Alice, Bob, Eve]
+
+    round 1:
+      Alice:
+        q_reg = QReg.alloc(n_qubits)
+        q_clone = copy(q_reg)
+      Alice -> Bob: q_reg
+      Alice -> Eve: q_reg
+
+    round 2:
+      Bob:
+        m_bob = q_measure(q_reg)
+        output m_bob

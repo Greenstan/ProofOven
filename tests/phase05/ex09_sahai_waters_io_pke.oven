@@ -1,0 +1,81 @@
+// EX-09: Sahai-Waters (STOC 2014) Indistinguishability Obfuscation (iO) -> PKE via Punctured PRF
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.{PuncturedPRF, iO}
+import std.assump.{iO_Security, PuncturedPRF_Sec, PRG_Sec}
+
+module EX09_Sahai_Waters_iO_PKE(secparam lambda = 128):
+
+  @latex(fig = "fig:ex09-sahai-waters-io-pke", style = "cryptocode")
+  protocol SahaiWaters_iO_PKE
+    assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sw_pk, sw_sk) = iO.sw_pke_keygen()
+      Receiver -> Sender: sw_pk
+
+    round 2:
+      Sender:
+        sw_ct = iO.sw_pke_encrypt(sw_pk, plaintext_msg)
+      Sender -> Receiver: sw_ct
+
+    round 3:
+      Receiver:
+        pt_out = iO.sw_pke_decrypt(sw_sk, sw_ct)
+        output DecryptedSW(pt_out)
+
+  theorem sahai_waters_punctured_programming_ind_cpa
+    assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_SW_PKE ~= Ideal_SW_Random_CT
+    bound:   Adv(iO_Security) + Adv(PRG_Sec) + Adv(PuncturedPRF_Sec)
+  proof:
+    Real_SW_PKE
+      ~> H1_punctured_prog  by reduce iO_Security using Red_iO_PunctureAtRStar | loss: Adv(iO_Security)
+      ~> H2_prg_outside_img by reduce PRG_Sec using Red_PRG_HardcoreImage | loss: Adv(PRG_Sec)
+      ~> Ideal_SW_Random_CT by reduce PuncturedPRF_Sec using Red_PPRF_AtStar | loss: Adv(PuncturedPRF_Sec)
+
+test "ex09_punctured_prf_io_equiv_and_sahai_waters_pke":
+  // 1) GGM Binary-Tree Punctured PRF: keygen, eval, puncture, eval_punctured
+  k = PuncturedPRF.keygen()
+  x_star = "sw-challenge-point-r-star"
+  y_star = PuncturedPRF.eval(k, x_star)
+  assert(len(y_star) == 32)
+
+  kp = PuncturedPRF.puncture(k, x_star)
+  assert(kp.depth == 128)
+  assert(len(kp.copath) == 128)
+
+  // Punctured key MUST return None at x_star
+  assert(PuncturedPRF.eval_punctured(kp, x_star) == None)
+
+  // Punctured key MUST match full PRF on every input != x_star
+  for i in range(0, 12):
+    assert(PuncturedPRF.eval_punctured(kp, i) == PuncturedPRF.eval(k, i))
+  assert(PuncturedPRF.eval_punctured(kp, "other-point-1") == PuncturedPRF.eval(k, "other-point-1"))
+  assert(PuncturedPRF.eval_punctured(kp, "other-point-2") == PuncturedPRF.eval(k, "other-point-2"))
+
+  // 2) iO circuit obfuscation and functional equivalence verification
+  c0 = [(0, 1), (1, 0), (2, 1), (3, 0)]
+  c1 = [1, 0, 1, 0]
+  c_diff = [1, 0, 0, 0]
+  obf0 = iO.obfuscate("sw-circuit-v1", c0)
+  obf1 = iO.obfuscate("sw-circuit-v2", c1)
+  obf_diff = iO.obfuscate("sw-circuit-diff", c_diff)
+
+  assert(iO.eval(obf0, 0) == 1)
+  assert(iO.eval(obf0, 1) == 0)
+  assert(iO.check_equiv(obf0, obf1, [0, 1, 2, 3]))
+  assert(not iO.check_equiv(obf0, obf_diff, [0, 1, 2, 3]))
+
+  // 3) Sahai-Waters iO -> PKE keygen, encrypt, decrypt
+  (sw_pk, sw_sk) = iO.sw_pke_keygen()
+  (sw_pk2, sw_sk2) = iO.sw_pke_keygen()
+  sw_ct = iO.sw_pke_encrypt(sw_pk, "sahai-waters-pke-secret")
+  assert(iO.sw_pke_decrypt(sw_sk, sw_ct) == "sahai-waters-pke-secret")
+  assert(iO.sw_pke_decrypt(sw_sk2, sw_ct) == None)

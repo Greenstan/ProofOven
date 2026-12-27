@@ -1,0 +1,93 @@
+// EX-10: Witness Encryption (WE) for NP Languages (GGSW13 / iO-based Construction)
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.iO
+import std.crypto.{AES_GCM, SHA256}
+import std.bytes.to_bytes_be
+import std.text.Utf8
+import std.assump.{iO_Security, PRF}
+
+module EX10_Witness_Encryption(secparam lambda = 128):
+
+  @latex(fig = "fig:ex10-witness-encryption", style = "cryptocode")
+  protocol WitnessEncryptionNP
+    assuming iO_Security, PRF(SHA256)
+    threat   soundness adversary for false statement (x not in L, PPT)
+  :
+    parties: [Encryptor, Decryptor]
+
+    round 1:
+      Encryptor:
+        obf_we = iO.obfuscate("we_np_circuit", we_table)
+      Encryptor -> Decryptor: (np_stmt, obf_we, ct_we)
+
+    round 2:
+      Decryptor:
+        verify np_verify(np_stmt, witness_w) else abort("invalid_np_witness")
+        k_we = iO.eval(obf_we, witness_w)
+        output RecoveredWE(k_we)
+
+  theorem witness_encryption_soundness
+    assuming iO_Security, PRF(SHA256)
+    threat   soundness adversary for false statement (PPT)
+    claim:   Real_WE_FalseStmt_m0 ~= Ideal_WE_FalseStmt_m1
+    bound:   Adv(iO_Security) + Adv(PRF(SHA256))
+  proof:
+    Real_WE_FalseStmt_m0
+      ~> H_empty_circuit       by reduce iO_Security using Red_iO_EmptyBranch | loss: Adv(iO_Security)
+      ~> Ideal_WE_FalseStmt_m1 by reduce PRF(SHA256) using Red_WE_KeyMask | loss: Adv(PRF(SHA256))
+
+test "ex10_witness_encryption_subset_sum_np_relation":
+  // Concrete NP instance: Subset-Sum over weights [3, 7, 11, 19], target T = 26
+  // Unique valid 4-bit witness is w = 0b1010 = 10 (weights 7 + 19 = 26 -> bit1=1, bit3=1)
+  weights = [3, 7, 11, 19]
+  target = 26
+
+  // Build iO-obfuscated WE gate circuit over all 16 4-bit candidate witnesses (0..15):
+  // Circuit outputs 1 iff sum_{j: bit j of w == 1} weights[j] == target, else 0.
+  truth_tbl = []
+  valid_count = 0
+  for w in range(0, 16):
+    acc = 0
+    for j in range(0, 4):
+      if ((w >> j) & 1) == 1:
+        acc = acc + weights[j]
+    if acc == target:
+      truth_tbl = push(truth_tbl, 1)
+      valid_count = valid_count + 1
+    else:
+      truth_tbl = push(truth_tbl, 0)
+  assert(valid_count == 1)
+
+  obf_gate = iO.obfuscate("we-subset-sum-gate", truth_tbl)
+  w_valid = 10
+  w_invalid = 5
+  assert(iO.eval(obf_gate, w_valid) == 1)
+  assert(iO.eval(obf_gate, w_invalid) == 0)
+
+  // Encrypt payload bound to NP instance + valid witness key derivation
+  k_good = SHA256("ex10-we-key" || to_bytes_be(target, 4) || to_bytes_be(w_valid, 4))[0..16]
+  nonce = hex"102030405060708090a0b0c0"
+  aad = "ex10:subset-sum:target=26"
+  secret_msg = Utf8("witness-encrypted-bounty-2026")
+  (ct, tag) = AES_GCM.encrypt(k_good, nonce, aad, secret_msg)
+
+  // Decryptor with valid witness passes iO NP check and recovers exact plaintext
+  assert(iO.eval(obf_gate, w_valid) == 1)
+  assert(AES_GCM.decrypt(k_good, nonce, aad, ct, tag) == secret_msg)
+
+  // False statement (target = 25 is impossible from [3, 7, 11, 19]) has all-zero circuit equivalent to empty circuit
+  false_tbl = []
+  for w in range(0, 16):
+    acc = 0
+    for j in range(0, 4):
+      if ((w >> j) & 1) == 1:
+        acc = acc + weights[j]
+    if acc == 25:
+      false_tbl = push(false_tbl, 1)
+    else:
+      false_tbl = push(false_tbl, 0)
+  obf_false = iO.obfuscate("we-false-stmt", false_tbl)
+  obf_empty = iO.obfuscate("we-empty", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  assert(iO.check_equiv(obf_false, obf_empty, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]))

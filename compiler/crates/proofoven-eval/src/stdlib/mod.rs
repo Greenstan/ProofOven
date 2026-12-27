@@ -1,5 +1,6 @@
 pub mod crypto;
 pub mod dist;
+pub mod frontier;
 pub mod legacy;
 pub mod math;
 pub mod meta;
@@ -448,6 +449,8 @@ pub fn make_namespace(tag: &str, entries: Vec<(&str, Value)>) -> Value {
 pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     // Formal GF(2)[X] polynomial indeterminate default (X = 2 => X^8+X^4+X^3+X+1 == 0x11b)
     env.insert("X".to_string(), Value::Int(2));
+    // Standard absent/empty sentinel value (`None == ()`)
+    env.insert("None".to_string(), Value::Unit);
 
     // Codec namespaces (callable directly AND have `.encode`/`.decode`/`.lossy`)
     env.insert("Alpha26".to_string(), text_bytes::alpha26_namespace());
@@ -600,6 +603,19 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     );
     env.insert("ZKP".to_string(), crypto::zkp_namespace());
     env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
+
+    // Frontier / Advanced Cryptographic Primitives (also exposed under `std.adv.*`)
+    env.insert("TraitorTracing".to_string(), frontier::traitor_tracing_namespace());
+    env.insert("BroadcastEnc".to_string(), frontier::broadcast_enc_namespace());
+    env.insert("IPFE".to_string(), frontier::ipfe_namespace());
+    env.insert("ABE".to_string(), frontier::abe_namespace());
+    env.insert("PuncturedPRF".to_string(), frontier::punctured_prf_namespace());
+    env.insert("iO".to_string(), frontier::io_namespace());
+    env.insert("VDF".to_string(), frontier::vdf_namespace());
+    env.insert("TLP".to_string(), frontier::tlp_namespace());
+    env.insert("FROST".to_string(), frontier::frost_namespace());
+    env.insert("AdaptorSig".to_string(), frontier::adaptor_sig_namespace());
+    env.insert("PathORAM".to_string(), frontier::path_oram_namespace());
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
     env.insert("Curve".to_string(), make_namespace("Curve", vec![
         ("P256", crypto::p256_namespace()),
@@ -821,6 +837,25 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     ],
                 ),
             ),
+            (
+                "adv",
+                make_namespace(
+                    "std.adv",
+                    vec![
+                        ("TraitorTracing", frontier::traitor_tracing_namespace()),
+                        ("BroadcastEnc", frontier::broadcast_enc_namespace()),
+                        ("IPFE", frontier::ipfe_namespace()),
+                        ("ABE", frontier::abe_namespace()),
+                        ("PuncturedPRF", frontier::punctured_prf_namespace()),
+                        ("iO", frontier::io_namespace()),
+                        ("VDF", frontier::vdf_namespace()),
+                        ("TLP", frontier::tlp_namespace()),
+                        ("FROST", frontier::frost_namespace()),
+                        ("AdaptorSig", frontier::adaptor_sig_namespace()),
+                        ("PathORAM", frontier::path_oram_namespace()),
+                    ],
+                ),
+            ),
             ("classical", legacy::classical_namespace()),
             ("legacy", legacy::legacy_namespace()),
             ("io", text_bytes::io_namespace()),
@@ -873,6 +908,9 @@ pub fn call_builtin(
         return res;
     }
     if let Some(res) = crypto::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = frontier::call(name, pos_args, named_args, session) {
         return res;
     }
     if let Some(res) = trace_primitives::call(name, pos_args, named_args, session) {

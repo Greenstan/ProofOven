@@ -1,0 +1,79 @@
+// EX-06: Public-Key Quantum Money (Aaronson-Christiano Hidden-Subspace Banknotes)
+// 100% Keyboard ASCII ProofOven L3 Specification with Linear Quantum Banknote
+
+level L3
+import std.crypto.SHA256
+import std.bytes.to_bytes_be
+import std.assump.{NoCloning, HiddenSubspace}
+
+module EX06_Quantum_Money(secparam lambda = 128, dim_n = 8):
+
+  @latex(fig = "fig:ex06-quantum-money", style = "cryptocode")
+  protocol PublicKeyQuantumMoney
+    assuming NoCloning(QReg), HiddenSubspace
+    threat   quantum counterfeiter (QPT, 1-to-2 banknote forgery)
+  :
+    parties: [Mint, Holder, Verifier]
+
+    round 1:
+      Mint:
+        serial <-$ Bits(128)
+        q_note = QReg.alloc(dim_n)
+        H(q_note)
+      Mint -> Holder: (serial, q_note)
+      Mint -> Verifier: serial
+
+    round 2:
+      Holder -> Verifier: (serial, q_note)
+
+    round 3:
+      Verifier:
+        proj_out = q_measure(q_note)
+        verify proj_out == 0 else abort("counterfeit_banknote")
+        output ValidBanknote(serial)
+
+  theorem quantum_money_unforgeability
+    assuming NoCloning(QReg), HiddenSubspace
+    threat   quantum counterfeiter (QPT)
+    claim:   Real_QuantumMoney_Forge ~= Ideal_NoCounterfeit
+    bound:   Adv(HiddenSubspace) + Adv(NoCloning(QReg)) + 2^(-lambda / 2)
+  proof:
+    Real_QuantumMoney_Forge
+      ~> H_subspace_oracle   by reduce HiddenSubspace using Red_SubspaceMembership | loss: Adv(HiddenSubspace)
+      ~> H_linear_no_clone   by reduce NoCloning(QReg) using Red_UnclonableNote | loss: Adv(NoCloning(QReg))
+      ~> Ideal_NoCounterfeit by stat_tvd (adversary_query_lower_bound) | loss: 2^(-lambda / 2)
+
+test "ex06_quantum_money_hidden_subspace_verification":
+  // Hidden subspace A subset of GF(2)^4 spanned by basis {v1 = [1,0,1,0], v2 = [0,1,0,1]}
+  // Orthogonal dual A_perp spanned by {u1 = [1,0,1,0], u2 = [0,1,0,1]} (self-dual code!)
+  // Every valid banknote state vector x in A satisfies <x, u1> == 0 mod 2 and <x, u2> == 0 mod 2
+  valid_notes = [
+    [0, 0, 0, 0],
+    [1, 0, 1, 0],
+    [0, 1, 0, 1],
+    [1, 1, 1, 1]
+  ]
+  u1 = [1, 0, 1, 0]
+  u2 = [0, 1, 0, 1]
+
+  for x in valid_notes:
+    dot1 = (x[0] * u1[0] + x[1] * u1[1] + x[2] * u1[2] + x[3] * u1[3]) % 2
+    dot2 = (x[0] * u2[0] + x[1] * u2[1] + x[2] * u2[2] + x[3] * u2[3]) % 2
+    assert(dot1 == 0)
+    assert(dot2 == 0)
+
+  // Counterfeit vectors outside A MUST fail at least one dual-subspace parity projector
+  forged_notes = [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [1, 1, 0, 0],
+    [0, 0, 1, 0]
+  ]
+  for f in forged_notes:
+    dot1 = (f[0] * u1[0] + f[1] * u1[1] + f[2] * u1[2] + f[3] * u1[3]) % 2
+    dot2 = (f[0] * u2[0] + f[1] * u2[1] + f[2] * u2[2] + f[3] * u2[3]) % 2
+    assert((dot1 != 0) or (dot2 != 0))
+
+  // Serial binding digest
+  serial_tag = SHA256("ex06-mint-serial" || to_bytes_be(20260601, 8))
+  assert(len(serial_tag) == 32)

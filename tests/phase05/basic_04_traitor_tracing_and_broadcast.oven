@@ -1,0 +1,109 @@
+// Phase 5 Basic 04: Collusion-Resistant Traitor Tracing (PLBE) & Subset-Cover Broadcast Encryption
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.adv.{TraitorTracing, BroadcastEnc}
+import std.assump.{DDH, PRF}
+
+module TraitorTracing_Broadcast_Suite(secparam lambda = 128, users = 16):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:basic04-traitor-broadcast", style = "cryptocode")
+  protocol TraitorTracingBroadcast
+    assuming DDH(G), PRF(SHA256)
+    threat   malicious coalition (PPT)
+  :
+    parties: [Authority, Broadcaster, Subscriber, Tracer]
+
+    round 1:
+      Authority:
+        (pk_tt, msk_tt) = TraitorTracing.setup(12)
+        (pk_bc, msk_bc) = BroadcastEnc.setup(16)
+        sk_u_tt = TraitorTracing.keygen(msk_tt, uid)
+        sk_u_bc = BroadcastEnc.keygen(msk_bc, uid)
+      Authority -> Broadcaster: (pk_tt, pk_bc)
+      Authority -> Subscriber: (sk_u_tt, sk_u_bc)
+      Authority -> Tracer: (pk_tt, msk_tt)
+
+    round 2:
+      Broadcaster:
+        ct_bc = BroadcastEnc.encrypt(pk_bc, authorized_set, session_payload)
+        ct_tt = TraitorTracing.encrypt(pk_tt, stream_key)
+      Broadcaster -> Subscriber: (ct_bc, ct_tt)
+
+    round 3:
+      Subscriber:
+        pt_bc = BroadcastEnc.decrypt(sk_u_bc, authorized_set, ct_bc)
+        pt_tt = TraitorTracing.decrypt(sk_u_tt, ct_tt)
+        output (pt_bc, pt_tt)
+
+    round 4:
+      Tracer:
+        ct_probe = TraitorTracing.encrypt_index(pk_tt, probe_msg, cutoff_idx)
+      Tracer -> Subscriber: ct_probe
+      Subscriber -> Tracer: probe_reply
+      Tracer:
+        accused = TraitorTracing.trace_keys(pk_tt, msk_tt, pirate_keys)
+        output AccusedTraitor(accused)
+
+  theorem traitor_tracing_broadcast_security
+    assuming DDH(G), PRF(SHA256)
+    threat   malicious coalition (PPT)
+    claim:   Real_TT_Broadcast ~= Ideal_Revoked_And_Traceable
+    bound:   users * Adv(DDH(G)) + Adv(PRF(SHA256))
+  proof:
+    Real_TT_Broadcast
+      ~> H_subset_cover             by reduce PRF(SHA256) using Red_CompleteSubtreeKey | loss: Adv(PRF(SHA256))
+      ~> H_plbe_index_hiding        by reduce DDH(G) using Red_PLBE_IndexHiding | loss: users * Adv(DDH(G))
+      ~> Ideal_Revoked_And_Traceable by egg (bijective_reparam) | loss: 0
+
+test "basic04_traitor_tracing_and_broadcast_encryption":
+  // 1) PLBE Traitor Tracing: setup, keygen, encrypt, encrypt_index, decrypt, trace_keys
+  (pk_tt, msk_tt) = TraitorTracing.setup(12)
+  sk1 = TraitorTracing.keygen(msk_tt, 1)
+  sk4 = TraitorTracing.keygen(msk_tt, 4)
+  sk7 = TraitorTracing.keygen(msk_tt, 7)
+  sk10 = TraitorTracing.keygen(msk_tt, 10)
+  sk12 = TraitorTracing.keygen(msk_tt, 12)
+
+  // Broadcast to all users 1..=12
+  ct_all = TraitorTracing.encrypt(pk_tt, "vip-channel-key-2026")
+  assert(TraitorTracing.decrypt(sk1, ct_all) == "vip-channel-key-2026")
+  assert(TraitorTracing.decrypt(sk7, ct_all) == "vip-channel-key-2026")
+  assert(TraitorTracing.decrypt(sk12, ct_all) == "vip-channel-key-2026")
+
+  // Index-hiding PLBE cutoff at 7: users >= 7 decrypt, users < 7 return None
+  ct_cut = TraitorTracing.encrypt_index(pk_tt, "trace-probe", 7)
+  assert(TraitorTracing.decrypt(sk1, ct_cut) == None)
+  assert(TraitorTracing.decrypt(sk4, ct_cut) == None)
+  assert(TraitorTracing.decrypt(sk7, ct_cut) == "trace-probe")
+  assert(TraitorTracing.decrypt(sk10, ct_cut) == "trace-probe")
+  assert(TraitorTracing.decrypt(sk12, ct_cut) == "trace-probe")
+
+  // Trace single traitor and colluding pirate coalition {4, 7, 10}
+  assert(TraitorTracing.trace_keys(pk_tt, msk_tt, [sk4]) == 4)
+  caught = TraitorTracing.trace_keys(pk_tt, msk_tt, [sk4, sk10, sk7])
+  assert(caught in {4, 7, 10})
+  assert(TraitorTracing.trace_keys(pk_tt, msk_tt, []) == None)
+
+  // 2) Complete Subtree Broadcast Encryption with revocation
+  (pk_bc, msk_bc) = BroadcastEnc.setup(16)
+  bsk1 = BroadcastEnc.keygen(msk_bc, 1)
+  bsk5 = BroadcastEnc.keygen(msk_bc, 5)
+  bsk9 = BroadcastEnc.keygen(msk_bc, 9)
+  bsk14 = BroadcastEnc.keygen(msk_bc, 14)
+
+  // Revoke users 5 and 14
+  authorized = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16]
+  ct_bc = BroadcastEnc.encrypt(pk_bc, authorized, "classified-stream")
+  assert(ct_bc.cover_size < len(authorized))
+
+  // Authorized users recover exact plaintext; revoked users MUST get None
+  assert(BroadcastEnc.decrypt(bsk1, authorized, ct_bc) == "classified-stream")
+  assert(BroadcastEnc.decrypt(bsk9, authorized, ct_bc) == "classified-stream")
+  assert(BroadcastEnc.decrypt(bsk5, authorized, ct_bc) == None)
+  assert(BroadcastEnc.decrypt(bsk14, authorized, ct_bc) == None)
+
+  // Forged recipient set MUST fail AAD verification
+  forged = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16]
+  assert(BroadcastEnc.decrypt(bsk5, forged, ct_bc) == None)

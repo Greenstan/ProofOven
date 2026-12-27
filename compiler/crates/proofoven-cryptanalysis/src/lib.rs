@@ -6,6 +6,7 @@ pub mod proto_falsify;
 pub mod reduction_falsify;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod smt_z3;
+pub mod symbolic_msr;
 pub mod symmetric_trails;
 pub mod targeted;
 pub mod targeted_keys;
@@ -16,6 +17,12 @@ pub mod zk_detectors;
 pub use proofoven_eval;
 pub use proofoven_ir;
 pub use proofoven_syntax;
+pub use symbolic_msr::{
+    analyze_ir_symbolic, lower_ir_to_msr_models, unify, unify_equational, verify_horn_secrecy,
+    verify_msr_protocol, DerivationStep, HornBudget, HornClause, HornFact, LoweredProtocolModel,
+    MsrBudget, MsrFact, MsrInitialState, MsrRule, MsrTraceStep, MsrVerdict, Subst,
+    SymbolicProtocolReport, SymbolicVerdict, Term, TraceProperty,
+};
 pub use witness::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
 pub use targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckResult, CheckStatus,

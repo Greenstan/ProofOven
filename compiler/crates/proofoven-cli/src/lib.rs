@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod artifact;
 pub mod audit;
 pub mod bake;
 pub mod bigo;
@@ -9,6 +10,7 @@ pub mod cook;
 pub mod diff;
 pub mod doctor;
 pub mod estimate;
+pub mod exotic;
 pub mod kernel;
 pub mod kitchen;
 pub mod lsp;
@@ -393,6 +395,12 @@ enum Commands {
         /// Verify emitted Lean 4 certificate live with `lake env lean`
         #[arg(long)]
         verify: bool,
+        /// Emit Tier 0 translation-validation `<stem>.cert.lean` alongside `--to rust`
+        #[arg(long)]
+        certify: bool,
+        /// Verify generated Rust via Tier 2 `@pack/verify-rust` (`charon` + `aeneas`)
+        #[arg(long = "verify-aeneas")]
+        verify_aeneas: bool,
         /// LaTeX style (cryptocode|algorithm2e|tikz)
         #[arg(long)]
         style: Option<String>,
@@ -495,6 +503,26 @@ enum Commands {
         /// Dev server port when launching Studio
         #[arg(long, default_value_t = 4173)]
         port: u16,
+    },
+    /// Evaluate the 24-protocol Exotic Completeness Matrix (EX-01..EX-24) against the 5-Axis Rubric
+    ExoticScorecard {
+        /// Directory containing exotic `.oven` protocols (defaults to `tests/phase05`)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Verify a `.oven` conference artifact end-to-end and emit an `ArtifactBadgeV1` receipt & SVG badge
+    VerifyArtifact {
+        /// Path to a `.oven` file or project directory
+        path: PathBuf,
+        /// Output path for an editorial SVG verification badge
+        #[arg(long = "out-badge")]
+        out_badge: Option<PathBuf>,
+        /// Enforce soundness mutation suite & Lean 4 axiom hygiene audit
+        #[arg(long)]
+        strict: bool,
+        /// Override path to `lean/` Lake workspace directory for `--strict`
+        #[arg(long)]
+        lean_root: Option<PathBuf>,
     },
 }
 
@@ -880,6 +908,8 @@ where
             to,
             entry,
             verify,
+            certify,
+            verify_aeneas,
             style,
             bib,
             out,
@@ -904,6 +934,8 @@ where
                 kitchen_bin_out.as_deref(),
                 entry.as_deref(),
                 verify,
+                certify,
+                verify_aeneas,
                 check,
                 strict_camera_ready || resolved.latex_strict_camera_ready,
                 &cfg,
@@ -934,6 +966,8 @@ where
                 kitchen_latex_out.as_deref(),
                 kitchen_bin_out.as_deref(),
                 None,
+                false,
+                false,
                 false,
                 check,
                 strict_camera_ready || resolved.latex_strict_camera_ready,
@@ -982,6 +1016,21 @@ where
         Commands::Studio { file, check, port } => {
             studio::cmd_studio(file.as_deref(), check, port, &cfg)
         }
+        Commands::ExoticScorecard { dir } => {
+            exotic::cmd_exotic_scorecard(dir.as_deref(), &cfg)
+        }
+        Commands::VerifyArtifact {
+            path,
+            out_badge,
+            strict,
+            lean_root,
+        } => artifact::cmd_verify_artifact(
+            &path,
+            out_badge.as_deref(),
+            strict,
+            lean_root.as_deref(),
+            &cfg,
+        ),
     }
 }
 

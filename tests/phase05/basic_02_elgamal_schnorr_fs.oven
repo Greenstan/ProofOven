@@ -1,0 +1,111 @@
+// Phase 5 Basic 02: Exponential ElGamal + Fiat-Shamir Schnorr NIZK Proof of Knowledge
+// 100% Keyboard ASCII ProofOven L3 Specification
+
+level L3
+import std.crypto.{ElGamal, SHA256}
+import std.ec.Ristretto255
+import std.zk.SigmaBullets
+import std.bytes.{from_bytes_be, to_bytes_be}
+import std.assump.{DDH, DLOG}
+
+module ElGamal_Schnorr_FS(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  @latex(fig = "fig:basic02-elgamal-schnorr", style = "cryptocode")
+  protocol ElGamalSchnorrFS
+    requires SigmaBullets.KnowledgeSoundness, SigmaBullets.HVZK
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (PPT)
+    oracles  H_fs: ROM("basic02/schnorr_fs")
+  :
+    parties: [Prover, Verifier]
+
+    round 1:
+      Prover:
+        (sk, pk) = ElGamal.keygen()
+        ct = ElGamal.encrypt(pk, m_val)
+        k <-$ Z_q
+        R = k * G
+        e = H_fs(pk, ct, R)
+        s = k + e * sk
+        pi_zk = SigmaBullets.prove("basic02/elgamal", sk)
+      Prover -> Verifier: (pk, ct, R, s, pi_zk)
+
+    round 2:
+      Verifier:
+        e_v = H_fs(pk, ct, R)
+        verify s * G == R + e_v * pk else abort("invalid_schnorr_fs")
+        verify SigmaBullets.verify("basic02/elgamal", pi_zk) else abort("invalid_sigmabullets")
+        output Accept(pk, ct)
+
+  lemma elgamal_ind_cpa
+    assuming DDH(G)
+    claim: Real_ElGamal_CPA ~= Ideal_Random_CT
+    bound: Adv(DDH(G))
+  proof:
+    Real_ElGamal_CPA
+      ~> H_dh_blind      by egg (group_exp_comm)
+      ~> Ideal_Random_CT by reduce DDH(G) using Red_ElGamalDDH
+
+  lemma schnorr_fs_soundness
+    assuming DLOG(G)
+    claim: Real_Schnorr_Forge ~= Ideal_NoForge
+    bound: Adv(DLOG(G)) + q_H / 2^lambda
+  proof:
+    Real_Schnorr_Forge
+      ~> H_fork        by egg (rw_ro_lazy_eager)
+      ~> H_extract     by reduce DLOG(G) using Red_ForkingLemma | loss: Adv(DLOG(G))
+      ~> Ideal_NoForge by stat_tvd (fiat_shamir_soundness_error) | loss: q_H / 2^lambda
+
+  theorem elgamal_schnorr_fs_security
+    requires SigmaBullets.KnowledgeSoundness, SigmaBullets.HVZK
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (PPT) in ROM(H_fs)
+    claim:   Real_ElGamalSchnorrFS ~= Ideal_ElGamalSchnorrFS
+    bound:   Adv(DDH(G)) + Adv(DLOG(G)) + q_H / 2^lambda
+  proof:
+    Real_ElGamalSchnorrFS
+      ~> H1                     by egg (group_exp_comm) | loss: 0
+      ~> H2                     by reduce DDH(G) using Red_ElGamalDDH | loss: Adv(DDH(G))
+      ~> H3                     by reduce DLOG(G) using Red_ForkingLemma | loss: Adv(DLOG(G))
+      ~> Ideal_ElGamalSchnorrFS by stat_tvd (fiat_shamir_soundness_error) | loss: q_H / 2^lambda
+
+test "basic02_elgamal_homomorphic_and_schnorr_fs":
+  // 1) Exponential ElGamal over Ristretto255 + additive homomorphism
+  (sk, pk) = ElGamal.keygen()
+  (c1_a, c2_a) = ElGamal.encrypt(pk, 17)
+  (c1_b, c2_b) = ElGamal.encrypt(pk, 25)
+  assert(ElGamal.decrypt(sk, (c1_a, c2_a)) == 17)
+  assert(ElGamal.decrypt(sk, (c1_b, c2_b)) == 25)
+
+  // Homomorphic ciphertext addition decrypts to 17 + 25 = 42
+  ct_sum = (c1_a + c1_b, c2_a + c2_b)
+  assert(ElGamal.decrypt(sk, ct_sum) == 42)
+
+  // 2) Fiat-Shamir Schnorr Proof of Knowledge over Ristretto255
+  G = Ristretto255.generator()
+  q = Ristretto255.order()
+  x = 918273645564738291 % q
+  X = x * G
+  k = 135792468024681357 % q
+  R = k * G
+  assert(Ristretto255.is_on_curve(X))
+  assert(Ristretto255.is_on_curve(R))
+
+  // Bind full statement (pk, commitment, domain tag) into Fiat-Shamir challenge
+  e_hash = SHA256("basic02/schnorr_fs" || to_bytes_be(x % 1000, 8) || "stmt-pk-R")
+  e = from_bytes_be(e_hash) % q
+  s = (k + e * x) % q
+
+  // Honest verification equation: s * G == R + e * X
+  assert(s * G == R + e * X)
+
+  // Tampered response or wrong public key MUST fail verification
+  assert(((s + 1) % q) * G != R + e * X)
+  X_wrong = ((x + 1) % q) * G
+  assert(s * G != R + e * X_wrong)
+
+  // 3) Concrete SigmaBullets ZKP verification
+  pi = SigmaBullets.prove("basic02/schnorr_stmt", 4242)
+  assert(SigmaBullets.verify("basic02/schnorr_stmt", pi))
+  assert(not SigmaBullets.verify("basic02/wrong_stmt", pi))
