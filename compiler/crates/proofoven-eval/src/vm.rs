@@ -144,10 +144,67 @@ pub enum Op {
     Log(u32),
 
     CallDirect { fn_id: u32, name_idx: u32, argc: u16 },
+    CallBuiltinDirect { site_idx: u32, argc: u16 },
+    CallGlobalField { mod_idx: u32, field_idx: u32, argc: u16 },
+    StoreLocalPush { slot: u32, site_idx: u32 },
     CallGlobal { name_idx: u32, argc: u16 },
     CallMethod1 { name_idx: u32 },
     CallValue { argc: u16 },
     Return,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinDispatch {
+    Byte1,
+    Len1,
+    XorBytes2,
+    Push2,
+    TextBytes,
+    Math,
+    Dist,
+    Crypto,
+    Frontier,
+    PkSymExtra,
+    TracePrimitives,
+    Legacy,
+    Generic,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuiltinCallSite {
+    pub root: String,
+    pub fields: Vec<String>,
+    pub builtin: &'static str,
+    pub dispatch: BuiltinDispatch,
+    /// For each argument position: `Some(slot)` if the argument is a pure read of
+    /// an always-initialized local variable (read directly from `locals` without
+    /// pushing onto the operand stack); `None` if evaluated onto `stack`.
+    pub arg_slots: Vec<Option<u32>>,
+    /// Number of arguments evaluated onto `stack` (`arg_slots.iter().filter(|x| x.is_none()).count()`).
+    pub stack_argc: usize,
+}
+
+impl BuiltinCallSite {
+    #[inline]
+    fn matches_root_value(&self, root_val: &Value) -> bool {
+        let mut cur = root_val;
+        for field in &self.fields {
+            match cur {
+                Value::Map(m) => match m.get(field.as_str()) {
+                    Some(v) => cur = v,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        match cur {
+            Value::BuiltinFn(s) => s.as_str() == self.builtin,
+            Value::Map(m) => {
+                matches!(m.get("__call"), Some(Value::Str(s)) if s.as_str() == self.builtin)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +213,7 @@ pub struct BytecodeChunk {
     pub code: Vec<Op>,
     pub consts: Vec<VmVal>,
     pub names: Vec<String>,
+    pub builtin_sites: Vec<BuiltinCallSite>,
     pub num_locals: usize,
     pub num_iters: usize,
     pub params: usize,
@@ -282,6 +340,8 @@ struct Frame {
     local_base: usize,
     iter_base: usize,
     lut_fill: Option<(usize, u8)>,
+    site_checked_mask: u64,
+    site_fast_mask: u64,
 }
 
 struct LoopCtx {
@@ -304,12 +364,270 @@ fn is_zero_int_expr(expr: &Expr) -> bool {
     matches!(expr, Expr::Int(0))
 }
 
+fn extract_ident_field_path(expr: &Expr) -> Option<(&str, Vec<&str>)> {
+    let mut fields = Vec::new();
+    let mut cur = expr;
+    while let Expr::Field { base, field } = cur {
+        fields.push(field.as_str());
+        cur = &base.node;
+    }
+    if let Expr::Ident(root) = cur {
+        fields.reverse();
+        Some((root.as_str(), fields))
+    } else {
+        None
+    }
+}
+
+fn resolve_stdlib_callable(root: &str, fields: &[&str]) -> Option<&'static str> {
+    let mut cur: &'static Value = stdlib::lookup_stdlib(root)?;
+    for &f in fields {
+        match cur {
+            Value::Map(m) => cur = m.get(f)?,
+            _ => return None,
+        }
+    }
+    match cur {
+        Value::BuiltinFn(canonical) => {
+            if canonical.contains(':') {
+                return None;
+            }
+            Some(canonical.as_str())
+        }
+        Value::Map(m) => match m.get("__call") {
+            Some(Value::Str(target)) => Some(target.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatch {
+    if builtin == "Byte" && argc == 1 {
+        return BuiltinDispatch::Byte1;
+    }
+    if builtin == "len" && argc == 1 {
+        return BuiltinDispatch::Len1;
+    }
+    if builtin == "xor_bytes" && argc == 2 {
+        return BuiltinDispatch::XorBytes2;
+    }
+    if (builtin == "push" || builtin == "append") && argc == 2 {
+        return BuiltinDispatch::Push2;
+    }
+    if let Some((prefix, _)) = builtin.split_once('.') {
+        return match prefix {
+            "Alpha26" | "Hex" | "Utf8" | "io" => BuiltinDispatch::TextBytes,
+            "AES128"
+            | "AES_GCM"
+            | "ChaCha20_Poly1305"
+            | "AES_CMAC"
+            | "AES_CFB"
+            | "AES_OFB"
+            | "AES_CTR"
+            | "ChaCha20"
+            | "MLKEM"
+            | "P256"
+            | "Ristretto255"
+            | "BLS12_381"
+            | "Shamir"
+            | "ElGamal"
+            | "Rabin"
+            | "GoldwasserMicali"
+            | "Paillier"
+            | "ZKP"
+            | "SigmaBullets"
+            | "Poseidon2" => BuiltinDispatch::Crypto,
+            "TraitorTracing"
+            | "BroadcastEnc"
+            | "IPFE"
+            | "ABE"
+            | "PuncturedPRF"
+            | "iO"
+            | "VDF"
+            | "TLP"
+            | "FROST"
+            | "AdaptorSig"
+            | "PathORAM" => BuiltinDispatch::Frontier,
+            "RSA_OAEP" | "RSA_PSS" | "SPECK" | "Ascon" => BuiltinDispatch::PkSymExtra,
+            "Caesar"
+            | "Vigenere"
+            | "Atbash"
+            | "Affine"
+            | "Playfair"
+            | "Hill"
+            | "Enigma"
+            | "DES"
+            | "TDES"
+            | "TripleDES"
+            | "RC4"
+            | "MD5"
+            | "SHA1"
+            | "DSA"
+            | "LFSR"
+            | "RSA_textbook"
+            | "AES_ECB"
+            | "AES_CBC" => BuiltinDispatch::Legacy,
+            _ => BuiltinDispatch::Generic,
+        };
+    }
+    match builtin {
+        "SHA256"
+        | "SHA3_256"
+        | "HMAC_SHA256"
+        | "BLAKE3"
+        | "Poseidon2"
+        | "RandomOracle"
+        | "goldreich_levin_bit"
+        | "merkle_root"
+        | "batch_ec_mul" => BuiltinDispatch::Crypto,
+        "to_bytes_be"
+        | "to_bytes_le"
+        | "from_bytes_be"
+        | "from_bytes_le"
+        | "to_bits"
+        | "from_bits"
+        | "chunks"
+        | "reshape"
+        | "flatten"
+        | "pad_pkcs7"
+        | "unpad_pkcs7"
+        | "pad_10star"
+        | "transcript_encode"
+        | "xor_bytes" => BuiltinDispatch::TextBytes,
+        "crt"
+        | "egcd"
+        | "mod_inv"
+        | "mod_pow"
+        | "is_prime"
+        | "gcd"
+        | "lcm"
+        | "totient"
+        | "is_primitive_root"
+        | "find_generator"
+        | "sum"
+        | "prod"
+        | "zip"
+        | "len"
+        | "map"
+        | "map2d"
+        | "map_deep"
+        | "filter"
+        | "fold"
+        | "range"
+        | "abs"
+        | "min"
+        | "max"
+        | "GF"
+        | "Z"
+        | "Matrix"
+        | "gf_mul"
+        | "transpose"
+        | "mat_mul"
+        | "det"
+        | "inv"
+        | "rref"
+        | "poly_eval"
+        | "lagrange_interp"
+        | "ntt"
+        | "intt"
+        | "push"
+        | "append"
+        | "reverse"
+        | "sort"
+        | "keys"
+        | "values"
+        | "str"
+        | "int"
+        | "float"
+        | "bytes"
+        | "set"
+        | "list"
+        | "diff"
+        | "set_diff"
+        | "is_subset"
+        | "is_superset"
+        | "sym_diff"
+        | "rotl"
+        | "rotr" => BuiltinDispatch::Math,
+        "uniform"
+        | "bernoulli"
+        | "cbd"
+        | "discrete_gauss"
+        | "laplace"
+        | "choose"
+        | "tvd"
+        | "shannon_entropy"
+        | "entropy"
+        | "min_entropy"
+        | "hist" => BuiltinDispatch::Dist,
+        "SHA256_trace" | "AES128_trace" | "ChaCha20_trace" | "NTT_trace" => {
+            BuiltinDispatch::TracePrimitives
+        }
+        _ => BuiltinDispatch::Generic,
+    }
+}
+
+#[inline]
+fn dispatch_stdlib_builtin(
+    dispatch: BuiltinDispatch,
+    builtin: &str,
+    args: &[Value],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    let opt = match dispatch {
+        BuiltinDispatch::Crypto => stdlib::crypto::call(builtin, args, &[], session),
+        BuiltinDispatch::Math | BuiltinDispatch::Len1 | BuiltinDispatch::Push2 => {
+            stdlib::math::call(builtin, args, &[], session)
+        }
+        BuiltinDispatch::TextBytes | BuiltinDispatch::XorBytes2 => {
+            stdlib::text_bytes::call(builtin, args, &[], session)
+        }
+        BuiltinDispatch::Frontier => stdlib::frontier::call(builtin, args, &[], session),
+        BuiltinDispatch::Dist => stdlib::dist::call(builtin, args, &[], session),
+        BuiltinDispatch::PkSymExtra => stdlib::pk_sym_extra::call(builtin, args, &[], session),
+        BuiltinDispatch::TracePrimitives => {
+            stdlib::trace_primitives::call(builtin, args, &[], session)
+        }
+        BuiltinDispatch::Legacy => stdlib::legacy::call(builtin, args, &[], session),
+        BuiltinDispatch::Byte1 | BuiltinDispatch::Generic => None,
+    };
+    match opt {
+        Some(res) => res,
+        None => stdlib::call_builtin(builtin, args, &[], session),
+    }
+}
+
+#[inline(always)]
+fn with_value_ref<R>(v: &VmVal, f: impl FnOnce(&Value) -> R) -> R {
+    match v {
+        VmVal::Shared(arc) => f(arc.as_ref()),
+        VmVal::Uninit | VmVal::Unit => f(&Value::Unit),
+        VmVal::Bool(b) => f(&Value::Bool(*b)),
+        VmVal::Byte(b) => f(&Value::Byte(*b)),
+        VmVal::Int(n) => f(&Value::Int(*n as i128)),
+        VmVal::BigInt128(n) => f(&Value::Int(**n)),
+    }
+}
+
+#[inline]
+fn is_heavy_to_clone(v: &Value) -> bool {
+    match v {
+        Value::Map(_) | Value::Matrix { .. } | Value::BigInt(_) | Value::ModInt { .. } => true,
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => !xs.is_empty(),
+        Value::Bytes(bs) => bs.len() >= 32,
+        Value::Str(s) => s.len() >= 32,
+        _ => false,
+    }
+}
+
 struct Compiler<'a> {
     fn_ids: &'a BTreeMap<String, usize>,
     code: Vec<Op>,
     consts: Vec<Value>,
     names: Vec<String>,
     name_map: BTreeMap<String, u32>,
+    builtin_sites: Vec<BuiltinCallSite>,
     scopes: Vec<BTreeMap<String, u32>>,
     local_always_init: Vec<bool>,
     num_locals: usize,
@@ -326,6 +644,7 @@ impl<'a> Compiler<'a> {
             consts: Vec::new(),
             names: Vec::new(),
             name_map: BTreeMap::new(),
+            builtin_sites: Vec::new(),
             scopes: vec![BTreeMap::new()],
             local_always_init: Vec::new(),
             num_locals: 0,
@@ -384,6 +703,12 @@ impl<'a> Compiler<'a> {
             self.name_map.insert(name.to_string(), idx);
             Some(idx)
         }
+    }
+
+    fn intern_builtin_site(&mut self, site: BuiltinCallSite) -> Option<u32> {
+        let idx = u32::try_from(self.builtin_sites.len()).ok()?;
+        self.builtin_sites.push(site);
+        Some(idx)
     }
 
     fn lookup_local(&self, name: &str) -> Option<u32> {
@@ -626,6 +951,51 @@ impl<'a> Compiler<'a> {
                                         }
                                     }
                                     _ => {}
+                                }
+                            }
+                            // Hot peephole fusion for `dst = push(dst, elem)` / `dst = append(dst, elem)` (O(1) CoW push!)
+                            if let Expr::Call {
+                                callee,
+                                using,
+                                args,
+                            } = &value.node
+                            {
+                                if using.is_empty()
+                                    && args.len() == 2
+                                    && args[0].name.is_none()
+                                    && args[1].name.is_none()
+                                {
+                                    if let Expr::Ident(fn_name) = &callee.node {
+                                        if (fn_name == "push" || fn_name == "append")
+                                            && self.lookup_local(fn_name).is_none()
+                                            && !self.fn_ids.contains_key(fn_name)
+                                        {
+                                            if let Expr::Ident(arg0_name) = &args[0].value.node {
+                                                if arg0_name == dst_name {
+                                                    if let Some(builtin) =
+                                                        resolve_stdlib_callable(fn_name, &[])
+                                                    {
+                                                        self.compile_expr(&args[1].value)?;
+                                                        let site_idx = self.intern_builtin_site(
+                                                            BuiltinCallSite {
+                                                                root: fn_name.clone(),
+                                                                fields: Vec::new(),
+                                                                builtin,
+                                                                dispatch: BuiltinDispatch::Push2,
+                                                                arg_slots: Vec::new(),
+                                                                stack_argc: 1,
+                                                            },
+                                                        )?;
+                                                        self.emit(Op::StoreLocalPush {
+                                                            slot: dst_slot,
+                                                            site_idx,
+                                                        });
+                                                        return Some(());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1351,23 +1721,72 @@ impl<'a> Compiler<'a> {
                 return Some(());
             }
         }
-        if let Expr::Ident(name) = &callee.node {
-            if self.lookup_local(name).is_none() {
-                for a in args {
-                    self.compile_expr(&a.value)?;
+        if let Some((root, fields)) = extract_ident_field_path(&callee.node) {
+            if self.lookup_local(root).is_none() {
+                if fields.is_empty() {
+                    if let Some(&fn_id) = self.fn_ids.get(root) {
+                        for a in args {
+                            self.compile_expr(&a.value)?;
+                        }
+                        let name_idx = self.intern_name(root)?;
+                        let fn_id_u32 = u32::try_from(fn_id).ok()?;
+                        self.emit(Op::CallDirect {
+                            fn_id: fn_id_u32,
+                            name_idx,
+                            argc,
+                        });
+                        return Some(());
+                    }
                 }
-                let name_idx = self.intern_name(name)?;
-                if let Some(&fn_id) = self.fn_ids.get(name) {
-                    let fn_id_u32 = u32::try_from(fn_id).ok()?;
-                    self.emit(Op::CallDirect {
-                        fn_id: fn_id_u32,
-                        name_idx,
+                if !self.fn_ids.contains_key(root) {
+                    if let Some(builtin) = resolve_stdlib_callable(root, &fields) {
+                        let mut arg_slots = Vec::with_capacity(args.len());
+                        let mut stack_argc = 0usize;
+                        for a in args {
+                            if let Expr::Ident(aname) = &a.value.node {
+                                if let Some(slot) = self.lookup_always_init_local(aname) {
+                                    arg_slots.push(Some(slot));
+                                    continue;
+                                }
+                            }
+                            self.compile_expr(&a.value)?;
+                            arg_slots.push(None);
+                            stack_argc += 1;
+                        }
+                        let dispatch = classify_builtin_dispatch(builtin, argc);
+                        let site_idx = self.intern_builtin_site(BuiltinCallSite {
+                            root: root.to_string(),
+                            fields: fields.into_iter().map(str::to_string).collect(),
+                            builtin,
+                            dispatch,
+                            arg_slots,
+                            stack_argc,
+                        })?;
+                        self.emit(Op::CallBuiltinDirect { site_idx, argc });
+                        return Some(());
+                    }
+                }
+                if fields.len() == 1 {
+                    for a in args {
+                        self.compile_expr(&a.value)?;
+                    }
+                    let mod_idx = self.intern_name(root)?;
+                    let field_idx = self.intern_name(fields[0])?;
+                    self.emit(Op::CallGlobalField {
+                        mod_idx,
+                        field_idx,
                         argc,
                     });
-                } else {
-                    self.emit(Op::CallGlobal { name_idx, argc });
+                    return Some(());
                 }
-                return Some(());
+                if fields.is_empty() {
+                    for a in args {
+                        self.compile_expr(&a.value)?;
+                    }
+                    let name_idx = self.intern_name(root)?;
+                    self.emit(Op::CallGlobal { name_idx, argc });
+                    return Some(());
+                }
             }
         }
         self.compile_expr(callee)?;
@@ -1490,6 +1909,7 @@ pub fn try_compile_fn(
         code: c.code,
         consts: c.consts.into_iter().map(VmVal::from_value).collect(),
         names: c.names,
+        builtin_sites: c.builtin_sites,
         num_locals: c.num_locals,
         num_iters: c.max_iters,
         params: def.params.len(),
@@ -1618,9 +2038,48 @@ pub fn analyze_purity_and_luts(
                 | Op::Log(_)
                 | Op::Assert { .. }
                 | Op::CallValue { .. }
-                | Op::CallMethod1 { .. } => {
+                | Op::CallMethod1 { .. }
+                | Op::CallGlobalField { .. } => {
                     ok = false;
                     break;
+                }
+                Op::StoreLocalPush { site_idx, .. } => {
+                    let site = &chunk.builtin_sites[*site_idx as usize];
+                    if !is_pure_global_callee(&site.root, root_scope, sboxes, stubs, protocols) {
+                        ok = false;
+                        break;
+                    }
+                    if root_scope.contains_key(&site.root) {
+                        gdeps.insert(site.root.clone());
+                    }
+                }
+                Op::CallBuiltinDirect { site_idx, .. } => {
+                    let site = &chunk.builtin_sites[*site_idx as usize];
+                    if site.fields.is_empty() {
+                        if !is_pure_global_callee(&site.root, root_scope, sboxes, stubs, protocols)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        if root_scope.contains_key(&site.root) {
+                            gdeps.insert(site.root.clone());
+                        }
+                    } else {
+                        if !is_pure_stdlib_call(site.builtin)
+                            || site.root == "io"
+                            || stubs.contains_key(&site.root)
+                            || protocols.contains_key(&site.root)
+                            || root_scope
+                                .get(&site.root)
+                                .is_some_and(|v| !site.matches_root_value(v))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        if root_scope.contains_key(&site.root) {
+                            gdeps.insert(site.root.clone());
+                        }
+                    }
                 }
                 Op::CallDirect { fn_id, .. } => {
                     ddeps.push(*fn_id as usize);
@@ -1764,7 +2223,7 @@ fn call_cmp_fallback(
     rv: VmVal,
     op: BinOp,
 ) -> Result<(), String> {
-    match eval_bin_cmp(op, &lv.into_value(), &rv.into_value()) {
+    match with_value_ref(&lv, |l| with_value_ref(&rv, |r| eval_bin_cmp(op, l, r))) {
         Ok(v) => {
             stack.push(VmVal::from_value(v));
             Ok(())
@@ -1781,9 +2240,7 @@ fn call_bin_fallback(
     rv: VmVal,
     func: fn(&Value, &Value) -> Result<Value, crate::eval::ControlFlow>,
 ) -> Result<(), String> {
-    let lv = lv.into_value();
-    let rv = rv.into_value();
-    match func(&lv, &rv) {
+    match with_value_ref(&lv, |l| with_value_ref(&rv, |r| func(l, r))) {
         Ok(v) => {
             stack.push(VmVal::from_value(v));
             Ok(())
@@ -1861,16 +2318,207 @@ fn val_from_index(container: &Value, idx: i128, raw_index: Option<&Value>) -> Re
 }
 
 #[inline]
-fn lookup_global_in_session(session: &EvalSession, name: &str) -> Option<Value> {
+fn lookup_global_ref<'a>(session: &'a EvalSession, name: &str) -> Option<&'a Value> {
     for u in session.using_stack.iter().rev() {
         if let Some(v) = u.get(name) {
-            return Some(v.clone());
+            return Some(v);
         }
     }
     if let Some(v) = session.scopes.first().and_then(|s| s.get(name)) {
-        return Some(v.clone());
+        return Some(v);
     }
-    stdlib::lookup_stdlib(name).cloned()
+    stdlib::lookup_stdlib(name)
+}
+
+#[inline]
+fn lookup_global_in_session(session: &EvalSession, name: &str) -> Option<Value> {
+    lookup_global_ref(session, name).cloned()
+}
+
+enum BorrowedCallee {
+    Builtin(String),
+    UserFn(String),
+    GfField { deg: u8, poly: u64 },
+    ModRing(BigInt),
+    Other(Value),
+}
+
+fn classify_callee_ref(callee: &Value) -> BorrowedCallee {
+    match callee {
+        Value::BuiltinFn(s) => {
+            if let Some(fname) = s.strip_prefix("fn:") {
+                BorrowedCallee::UserFn(fname.to_string())
+            } else if !s.contains(':') {
+                BorrowedCallee::Builtin(s.clone())
+            } else {
+                BorrowedCallee::Other(callee.clone())
+            }
+        }
+        Value::Map(m) => {
+            if let Some(Value::Str(target)) = m.get("__call") {
+                return BorrowedCallee::Builtin(target.clone());
+            }
+            if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
+                if let (Some(deg), Some(poly)) = (
+                    m.get("deg").and_then(|v| v.as_i128().ok()),
+                    m.get("poly").and_then(|v| v.as_i128().ok()),
+                ) {
+                    return BorrowedCallee::GfField {
+                        deg: deg as u8,
+                        poly: poly as u64,
+                    };
+                }
+            }
+            if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
+                if let Some(Ok(modulus)) = m.get("modulus").map(stdlib::value_to_bigint) {
+                    return BorrowedCallee::ModRing(modulus);
+                }
+            }
+            BorrowedCallee::Other(callee.clone())
+        }
+        _ => BorrowedCallee::Other(callee.clone()),
+    }
+}
+
+#[inline]
+fn invoke_borrowed_value(
+    session: &mut EvalSession,
+    callee: &Value,
+    arg_buf: &mut Vec<Value>,
+) -> Result<Value, String> {
+    match callee {
+        Value::BuiltinFn(s) => {
+            if let Some(fname) = s.strip_prefix("fn:") {
+                session.exec_user_fn(fname, arg_buf, &[])
+            } else if !s.contains(':') {
+                stdlib::call_builtin(s, arg_buf, &[], session)
+            } else {
+                let owned: Vec<Value> = arg_buf.drain(..).collect();
+                session.invoke_value(callee, owned, Vec::new(), Vec::new())
+            }
+        }
+        Value::Map(m) => {
+            if let Some(Value::Str(target)) = m.get("__call") {
+                return stdlib::call_builtin(target, arg_buf, &[], session);
+            }
+            if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
+                let arg = arg_buf
+                    .first()
+                    .ok_or("GF field constructor expects 1 argument")?;
+                let deg = m.get("deg").ok_or("GFField missing deg")?.as_i128()? as u8;
+                let poly = m.get("poly").ok_or("GFField missing poly")?.as_i128()? as u64;
+                return math::coerce_to_gf(arg, deg, poly);
+            }
+            if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
+                let arg = arg_buf
+                    .first()
+                    .ok_or("Z(n) ring constructor expects 1 argument")?;
+                let modulus = stdlib::value_to_bigint(
+                    m.get("modulus").ok_or("ModRing missing modulus")?,
+                )?;
+                return math::coerce_to_mod_int(arg, &modulus);
+            }
+            let owned: Vec<Value> = arg_buf.drain(..).collect();
+            session.invoke_value(callee, owned, Vec::new(), Vec::new())
+        }
+        _ => {
+            let owned: Vec<Value> = arg_buf.drain(..).collect();
+            session.invoke_value(callee, owned, Vec::new(), Vec::new())
+        }
+    }
+}
+
+#[inline]
+fn invoke_classified_callee(
+    session: &mut EvalSession,
+    classified: BorrowedCallee,
+    arg_buf: &mut Vec<Value>,
+) -> Result<Value, String> {
+    match classified {
+        BorrowedCallee::Builtin(b) => stdlib::call_builtin(&b, arg_buf, &[], session),
+        BorrowedCallee::UserFn(f) => session.exec_user_fn(&f, arg_buf, &[]),
+        BorrowedCallee::GfField { deg, poly } => {
+            let arg = arg_buf
+                .first()
+                .ok_or("GF field constructor expects 1 argument")?;
+            math::coerce_to_gf(arg, deg, poly)
+        }
+        BorrowedCallee::ModRing(modulus) => {
+            let arg = arg_buf
+                .first()
+                .ok_or("Z(n) ring constructor expects 1 argument")?;
+            math::coerce_to_mod_int(arg, &modulus)
+        }
+        BorrowedCallee::Other(v) => {
+            let owned: Vec<Value> = arg_buf.drain(..).collect();
+            session.invoke_value(&v, owned, Vec::new(), Vec::new())
+        }
+    }
+}
+
+#[inline]
+fn eval_field_borrowed(base: &Value, field: &str) -> Option<Result<VmVal, String>> {
+    if field == "T" && matches!(base, Value::List(_) | Value::Matrix { .. }) {
+        return Some(math::transpose_value(base).map(VmVal::from_value));
+    }
+    match base {
+        Value::Matrix { rows, cols, .. } => Some(match field {
+            "len" | "rows" => Ok(VmVal::from_i128(*rows as i128)),
+            "cols" => Ok(VmVal::from_i128(*cols as i128)),
+            other => Err(format!("unknown Matrix field '{other}'")),
+        }),
+        Value::Map(m) => {
+            if let Some(v) = m.get(field) {
+                return Some(Ok(VmVal::from_value_ref(v)));
+            }
+            if field == "len" {
+                return Some(Ok(VmVal::from_i128(
+                    m.keys().filter(|k| !k.starts_with("__")).count() as i128,
+                )));
+            }
+            if field == "to_hex" && stdlib::crypto::is_ec_point(base) {
+                return Some(
+                    stdlib::crypto::ec_point_to_hex(base)
+                        .map(|s| VmVal::Shared(Arc::new(Value::Str(s)))),
+                );
+            }
+            Some(Err(format!("field '{field}' not found on map")))
+        }
+        Value::PartyViewVal(_) => None,
+        Value::Bytes(bs) => Some(match field {
+            "len" => Ok(VmVal::from_i128(bs.len() as i128)),
+            "to_hex" => Ok(VmVal::Shared(Arc::new(Value::Str(
+                stdlib::text_bytes::hex_encode(bs),
+            )))),
+            other => Err(format!("unknown Bytes field '{other}'")),
+        }),
+        Value::Tuple(xs) => {
+            if field == "len" {
+                return Some(Ok(VmVal::from_i128(xs.len() as i128)));
+            }
+            if let Ok(idx) = field.parse::<usize>() {
+                return Some(xs.get(idx).map(VmVal::from_value_ref).ok_or_else(|| {
+                    format!("tuple index '.{idx}' out of bounds (len {})", xs.len())
+                }));
+            }
+            Some(Err(format!("field access '.{field}' unsupported on Tuple")))
+        }
+        Value::List(xs) => Some(match field {
+            "len" => Ok(VmVal::from_i128(xs.len() as i128)),
+            other => Err(format!("unknown List field '{other}'")),
+        }),
+        Value::Str(s) => Some(match field {
+            "len" => Ok(VmVal::from_i128(s.chars().count() as i128)),
+            "to_hex" => Ok(VmVal::Shared(Arc::new(Value::Str(
+                stdlib::text_bytes::hex_encode(s.as_bytes()),
+            )))),
+            other => Err(format!("unknown Str field '{other}'")),
+        }),
+        other => Some(Err(format!(
+            "field access '.{field}' unsupported on {}",
+            other.type_name()
+        ))),
+    }
 }
 
 #[inline]
@@ -1982,6 +2630,8 @@ fn exec_vm_inner(
     let mut locals: Vec<VmVal> = Vec::with_capacity(256);
     let mut iters: Vec<IterState> = Vec::with_capacity(32);
     let mut frames: Vec<Frame> = Vec::with_capacity(32);
+    let mut arg_buf: Vec<Value> = Vec::with_capacity(8);
+    let mut restore_locals: Vec<(usize, usize)> = Vec::with_capacity(8);
 
     let mut cur_id = entry_fn_id;
     let mut cur_chunk: &BytecodeChunk = entry_chunk.as_ref();
@@ -1989,6 +2639,8 @@ fn exec_vm_inner(
     let mut local_base: usize = 0;
     let mut iter_base: usize = 0;
     let mut cur_lut_fill: Option<(usize, u8)> = None;
+    let mut site_checked_mask: u64 = 0;
+    let mut site_fast_mask: u64 = 0;
 
     locals.resize(cur_chunk.num_locals, VmVal::Uninit);
     for (i, a) in args.iter().take(cur_chunk.params).enumerate() {
@@ -2753,7 +3405,55 @@ fn exec_vm_inner(
             Op::Concat => {
                 let rv = pop_stack!();
                 let lv = pop_stack!();
-                bin_op_fallback!(lv, rv, eval_bin_concat);
+                match (lv, rv) {
+                    (VmVal::Shared(mut l_arc), VmVal::Shared(r_arc)) => {
+                        let done = match (Arc::get_mut(&mut l_arc), r_arc.as_ref()) {
+                            (Some(Value::Bytes(lb)), Value::Bytes(rb)) => {
+                                lb.extend_from_slice(rb);
+                                true
+                            }
+                            (Some(Value::List(la)), Value::List(rb)) => {
+                                la.extend_from_slice(rb);
+                                true
+                            }
+                            _ => false,
+                        };
+                        if done {
+                            stack.push(VmVal::Shared(l_arc));
+                        } else {
+                            match (l_arc.as_ref(), r_arc.as_ref()) {
+                                (Value::Bytes(lb), Value::Bytes(rb)) => {
+                                    let mut out = Vec::with_capacity(lb.len() + rb.len());
+                                    out.extend_from_slice(lb);
+                                    out.extend_from_slice(rb);
+                                    stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
+                                }
+                                (Value::Bytes(lb), Value::List(xs))
+                                    if xs.iter().all(|x| matches!(x, Value::Byte(_))) =>
+                                {
+                                    let mut out = Vec::with_capacity(lb.len() + xs.len());
+                                    out.extend_from_slice(lb);
+                                    for x in xs {
+                                        if let Value::Byte(b) = x {
+                                            out.push(*b);
+                                        }
+                                    }
+                                    stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
+                                }
+                                _ => {
+                                    bin_op_fallback!(
+                                        VmVal::Shared(l_arc),
+                                        VmVal::Shared(r_arc),
+                                        eval_bin_concat
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    (lv, rv) => {
+                        bin_op_fallback!(lv, rv, eval_bin_concat);
+                    }
+                }
                 pc = next_pc;
             }
             Op::Inter => {
@@ -2808,7 +3508,7 @@ fn exec_vm_inner(
                 let eq = match (&lv, &rv) {
                     (VmVal::Int(a), VmVal::Int(b)) => a == b,
                     (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
-                    _ => values_equal(&lv.into_value(), &rv.into_value()),
+                    _ => with_value_ref(&lv, |l| with_value_ref(&rv, |r| values_equal(l, r))),
                 };
                 stack.push(VmVal::Bool(eq));
                 pc = next_pc;
@@ -2865,24 +3565,17 @@ fn exec_vm_inner(
                 if len < 2 {
                     bail_err!("VM stack underflow".to_string());
                 }
-                let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => Some(a == b),
-                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(a == b),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some((*a as i64) == *b),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(*a == (*b as i64)),
-                    (VmVal::Bool(a), VmVal::Bool(b)) => Some(a == b),
-                    (VmVal::Unit, VmVal::Unit) => Some(true),
-                    _ => None,
+                let eq = match (&stack[len - 2], &stack[len - 1]) {
+                    (VmVal::Int(a), VmVal::Int(b)) => a == b,
+                    (VmVal::Byte(a), VmVal::Byte(b)) => a == b,
+                    (VmVal::Byte(a), VmVal::Int(b)) => (*a as i64) == *b,
+                    (VmVal::Int(a), VmVal::Byte(b)) => *a == (*b as i64),
+                    (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
+                    (VmVal::Unit, VmVal::Unit) => true,
+                    (lv, rv) => with_value_ref(lv, |l| with_value_ref(rv, |r| values_equal(l, r))),
                 };
-                if let Some(eq) = fast {
-                    stack[len - 2] = VmVal::Bool(eq);
-                    stack.truncate(len - 1);
-                } else {
-                    let rv = stack.pop().unwrap();
-                    let lv = stack.pop().unwrap();
-                    let eq = values_equal(&lv.into_value(), &rv.into_value());
-                    stack.push(VmVal::Bool(eq));
-                }
+                stack[len - 2] = VmVal::Bool(eq);
+                stack.truncate(len - 1);
                 pc = next_pc;
             }
             Op::Ne => {
@@ -2890,24 +3583,17 @@ fn exec_vm_inner(
                 if len < 2 {
                     bail_err!("VM stack underflow".to_string());
                 }
-                let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => Some(a != b),
-                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(a != b),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some((*a as i64) != *b),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(*a != (*b as i64)),
-                    (VmVal::Bool(a), VmVal::Bool(b)) => Some(a != b),
-                    (VmVal::Unit, VmVal::Unit) => Some(false),
-                    _ => None,
+                let ne = match (&stack[len - 2], &stack[len - 1]) {
+                    (VmVal::Int(a), VmVal::Int(b)) => a != b,
+                    (VmVal::Byte(a), VmVal::Byte(b)) => a != b,
+                    (VmVal::Byte(a), VmVal::Int(b)) => (*a as i64) != *b,
+                    (VmVal::Int(a), VmVal::Byte(b)) => *a != (*b as i64),
+                    (VmVal::Bool(a), VmVal::Bool(b)) => a != b,
+                    (VmVal::Unit, VmVal::Unit) => false,
+                    (lv, rv) => !with_value_ref(lv, |l| with_value_ref(rv, |r| values_equal(l, r))),
                 };
-                if let Some(ne) = fast {
-                    stack[len - 2] = VmVal::Bool(ne);
-                    stack.truncate(len - 1);
-                } else {
-                    let rv = stack.pop().unwrap();
-                    let lv = stack.pop().unwrap();
-                    let eq = values_equal(&lv.into_value(), &rv.into_value());
-                    stack.push(VmVal::Bool(!eq));
-                }
+                stack[len - 2] = VmVal::Bool(ne);
+                stack.truncate(len - 1);
                 pc = next_pc;
             }
             Op::Lt => int_cmp_op_in_place!(<, BinOp::Lt),
@@ -3238,33 +3924,25 @@ fn exec_vm_inner(
             }
             Op::IndexGet => {
                 let iv = pop_stack!();
-                let bv = pop_stack!().into_value();
-                if stdlib::is_domain(&bv) {
-                    let len = match iv.as_i128() {
-                        Ok(n) => n as usize,
-                        Err(e) => bail_err!(e),
-                    };
-                    stack.push(VmVal::Shared(Arc::new(stdlib::make_array_domain(bv, len))));
-                } else {
-                    match (&bv, &iv) {
-                        (Value::Map(_), _) => {
-                            let ival = iv.into_value();
-                            match val_from_index(&bv, 0, Some(&ival)) {
-                                Ok(v) => stack.push(v),
-                                Err(e) => bail_err!(e),
-                            }
-                        }
-                        _ => {
-                            let idx = match iv.as_i128() {
-                                Ok(n) => n,
-                                Err(e) => bail_err!(e),
-                            };
-                            match val_from_index(&bv, idx, None) {
-                                Ok(v) => stack.push(v),
-                                Err(e) => bail_err!(e),
-                            }
-                        }
+                let bv = pop_stack!();
+                let res = with_value_ref(&bv, |base| {
+                    if stdlib::is_domain(base) {
+                        iv.as_i128().map(|len| {
+                            VmVal::Shared(Arc::new(stdlib::make_array_domain(
+                                base.clone(),
+                                len as usize,
+                            )))
+                        })
+                    } else if matches!(base, Value::Map(_)) {
+                        with_value_ref(&iv, |ival| val_from_index(base, 0, Some(ival)))
+                    } else {
+                        iv.as_i128()
+                            .and_then(|idx| val_from_index(base, idx, None))
                     }
+                });
+                match res {
+                    Ok(v) => stack.push(v),
+                    Err(e) => bail_err!(e),
                 }
                 pc = next_pc;
             }
@@ -3572,11 +4250,16 @@ fn exec_vm_inner(
                 pc = next_pc;
             }
             Op::FieldGet(field_idx) => {
-                let bv = pop_stack!().into_value();
+                let bv = pop_stack!();
                 let field = &cur_chunk.names[*field_idx as usize];
-                match session.eval_field(bv, field) {
-                    Ok(v) => stack.push(VmVal::from_value(v)),
-                    Err(cf) => bail_err!(cf.into_error_string()),
+                let fast = with_value_ref(&bv, |base| eval_field_borrowed(base, field));
+                match fast {
+                    Some(Ok(v)) => stack.push(v),
+                    Some(Err(e)) => bail_err!(e),
+                    None => match session.eval_field(bv.into_value(), field) {
+                        Ok(v) => stack.push(VmVal::from_value(v)),
+                        Err(cf) => bail_err!(cf.into_error_string()),
+                    },
                 }
                 pc = next_pc;
             }
@@ -3615,17 +4298,20 @@ fn exec_vm_inner(
                 } else {
                     None
                 };
-                let bv = pop_stack!().into_value();
-                match session.eval_slice(&bv, start, end) {
+                let bv = pop_stack!();
+                let res = with_value_ref(&bv, |base| session.eval_slice(base, start, end));
+                match res {
                     Ok(v) => stack.push(VmVal::from_value(v)),
                     Err(cf) => bail_err!(cf.into_error_string()),
                 }
                 pc = next_pc;
             }
             Op::Len => {
-                let bv = pop_stack!().into_value();
-                match math::value_len(&bv) {
-                    Ok(n) => stack.push(VmVal::from_i128(n as i128)),
+                let Some(top) = stack.last_mut() else {
+                    bail_err!("VM stack underflow".to_string());
+                };
+                match with_value_ref(top, math::value_len) {
+                    Ok(n) => *top = VmVal::from_i128(n as i128),
                     Err(e) => bail_err!(e),
                 }
                 pc = next_pc;
@@ -3642,22 +4328,46 @@ fn exec_vm_inner(
                 pc = next_pc;
             }
             Op::UnpackTuple(n) => {
-                let val = pop_stack!().into_value();
-                let items = match val {
-                    Value::Tuple(xs) | Value::List(xs) => xs,
+                let raw = pop_stack!();
+                match raw {
+                    VmVal::Shared(arc) => match Arc::try_unwrap(arc) {
+                        Ok(Value::Tuple(items) | Value::List(items)) => {
+                            if items.len() != *n as usize {
+                                bail_err!(format!(
+                                    "tuple destructuring length mismatch: expected {n}, got {}",
+                                    items.len()
+                                ));
+                            }
+                            for item in items.into_iter().rev() {
+                                stack.push(VmVal::from_value(item));
+                            }
+                        }
+                        Ok(other) => bail_err!(format!(
+                            "cannot destructure {} into tuple pattern",
+                            other.type_name()
+                        )),
+                        Err(arc) => match arc.as_ref() {
+                            Value::Tuple(items) | Value::List(items) => {
+                                if items.len() != *n as usize {
+                                    bail_err!(format!(
+                                        "tuple destructuring length mismatch: expected {n}, got {}",
+                                        items.len()
+                                    ));
+                                }
+                                for item in items.iter().rev() {
+                                    stack.push(VmVal::from_value_ref(item));
+                                }
+                            }
+                            other => bail_err!(format!(
+                                "cannot destructure {} into tuple pattern",
+                                other.type_name()
+                            )),
+                        },
+                    },
                     other => bail_err!(format!(
                         "cannot destructure {} into tuple pattern",
                         other.type_name()
                     )),
-                };
-                if items.len() != *n as usize {
-                    bail_err!(format!(
-                        "tuple destructuring length mismatch: expected {n}, got {}",
-                        items.len()
-                    ));
-                }
-                for item in items.into_iter().rev() {
-                    stack.push(VmVal::from_value(item));
                 }
                 pc = next_pc;
             }
@@ -3780,24 +4490,33 @@ fn exec_vm_inner(
                         local_base,
                         iter_base,
                         lut_fill: cur_lut_fill,
+                        site_checked_mask,
+                        site_fast_mask,
                     });
                     cur_id = fn_id_usize;
                     cur_chunk = callee;
                     local_base = new_local_base;
                     iter_base = new_iter_base;
                     cur_lut_fill = next_lut_fill;
+                    site_checked_mask = 0;
+                    site_fast_mask = 0;
                     pc = 0;
                 } else {
                     let name = &cur_chunk.names[*name_idx as usize];
                     let arg_start = stack.len().saturating_sub(*argc as usize);
-                    let pos_args: Vec<Value> =
-                        stack.drain(arg_start..).map(VmVal::into_value).collect();
+                    arg_buf.clear();
+                    for v in stack.drain(arg_start..) {
+                        arg_buf.push(v.into_value());
+                    }
+                    let classified =
+                        lookup_global_ref(session, name).map(classify_callee_ref);
                     flush_budget!();
-                    let res = if let Some(callee_val) = lookup_global_in_session(session, name) {
-                        session.invoke_value(&callee_val, pos_args, Vec::new(), Vec::new())
+                    let res = if let Some(c) = classified {
+                        invoke_classified_callee(session, c, &mut arg_buf)
                     } else {
-                        session.exec_user_fn(name, &pos_args, &[])
+                        session.exec_user_fn(name, &arg_buf, &[])
                     };
+                    arg_buf.clear();
                     reload_budget!();
                     match res {
                         Ok(v) => stack.push(VmVal::from_value(v)),
@@ -3805,6 +4524,373 @@ fn exec_vm_inner(
                     }
                     pc = next_pc;
                 }
+            }
+            Op::CallBuiltinDirect { site_idx, argc } => {
+                let site = &cur_chunk.builtin_sites[*site_idx as usize];
+                let argc_usize = *argc as usize;
+                let stack_start = stack.len().saturating_sub(site.stack_argc);
+                let fast_ok = if !session.using_stack.is_empty() {
+                    false
+                } else if *site_idx < 64 {
+                    let bit = 1u64 << *site_idx;
+                    if (site_checked_mask & bit) != 0 {
+                        (site_fast_mask & bit) != 0
+                    } else {
+                        let ok = match session.scopes.first().and_then(|s| s.get(site.root.as_str()))
+                        {
+                            None => true,
+                            Some(root_val) => site.matches_root_value(root_val),
+                        };
+                        site_checked_mask |= bit;
+                        if ok {
+                            site_fast_mask |= bit;
+                        }
+                        ok
+                    }
+                } else {
+                    match session.scopes.first().and_then(|s| s.get(site.root.as_str())) {
+                        None => true,
+                        Some(root_val) => site.matches_root_value(root_val),
+                    }
+                };
+                if fast_ok {
+                    match site.dispatch {
+                        BuiltinDispatch::Byte1 if argc_usize == 1 => {
+                            if let Some(slot) = site.arg_slots[0] {
+                                match locals[local_base + slot as usize].as_u8() {
+                                    Ok(b) => stack.push(VmVal::Byte(b)),
+                                    Err(e) => bail_err!(e),
+                                }
+                            } else {
+                                let Some(top) = stack.last_mut() else {
+                                    bail_err!("VM stack underflow".to_string());
+                                };
+                                match top.as_u8() {
+                                    Ok(b) => *top = VmVal::Byte(b),
+                                    Err(e) => bail_err!(e),
+                                }
+                            }
+                            pc = next_pc;
+                            continue;
+                        }
+                        BuiltinDispatch::Len1 if argc_usize == 1 => {
+                            if let Some(slot) = site.arg_slots[0] {
+                                match with_value_ref(
+                                    &locals[local_base + slot as usize],
+                                    math::value_len,
+                                ) {
+                                    Ok(n) => stack.push(VmVal::from_i128(n as i128)),
+                                    Err(e) => bail_err!(e),
+                                }
+                            } else {
+                                let Some(top) = stack.last_mut() else {
+                                    bail_err!("VM stack underflow".to_string());
+                                };
+                                match with_value_ref(top, math::value_len) {
+                                    Ok(n) => *top = VmVal::from_i128(n as i128),
+                                    Err(e) => bail_err!(e),
+                                }
+                            }
+                            pc = next_pc;
+                            continue;
+                        }
+                        BuiltinDispatch::XorBytes2 if argc_usize == 2 => {
+                            let s0 = site.arg_slots[0];
+                            let s1 = site.arg_slots[1];
+                            let a_ref = match s0 {
+                                Some(slot) => &locals[local_base + slot as usize],
+                                None => &stack[stack_start],
+                            };
+                            let b_ref = match s1 {
+                                Some(slot) => &locals[local_base + slot as usize],
+                                None => &stack[stack_start + usize::from(s0.is_none())],
+                            };
+                            if let (VmVal::Shared(aa), VmVal::Shared(ba)) = (a_ref, b_ref) {
+                                if let (Value::Bytes(ab), Value::Bytes(bb)) =
+                                    (aa.as_ref(), ba.as_ref())
+                                {
+                                    let out = stdlib::text_bytes::xor_bytes_slice(ab, bb);
+                                    stack.truncate(stack_start);
+                                    stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
+                                    pc = next_pc;
+                                    continue;
+                                }
+                            }
+                        }
+                        BuiltinDispatch::Push2 if argc_usize == 2 => {
+                            let s0 = site.arg_slots[0];
+                            let s1 = site.arg_slots[1];
+                            let is_list = match s0 {
+                                Some(slot) => matches!(
+                                    &locals[local_base + slot as usize],
+                                    VmVal::Shared(a) if matches!(a.as_ref(), Value::List(_))
+                                ),
+                                None => matches!(
+                                    &stack[stack_start],
+                                    VmVal::Shared(a) if matches!(a.as_ref(), Value::List(_))
+                                ),
+                            };
+                            if is_list {
+                                let elem = match s1 {
+                                    Some(slot) => locals[local_base + slot as usize]
+                                        .clone()
+                                        .into_value(),
+                                    None => std::mem::replace(
+                                        &mut stack[stack_start + usize::from(s0.is_none())],
+                                        VmVal::Unit,
+                                    )
+                                    .into_value(),
+                                };
+                                let result_val = match s0 {
+                                    Some(slot) => {
+                                        if let VmVal::Shared(arc) =
+                                            &locals[local_base + slot as usize]
+                                        {
+                                            if let Value::List(xs) = arc.as_ref() {
+                                                let mut out = Vec::with_capacity(xs.len() + 1);
+                                                out.extend_from_slice(xs);
+                                                out.push(elem);
+                                                VmVal::Shared(Arc::new(Value::List(out)))
+                                            } else {
+                                                unreachable!()
+                                            }
+                                        } else {
+                                            unreachable!()
+                                        }
+                                    }
+                                    None => {
+                                        let list_val = std::mem::replace(
+                                            &mut stack[stack_start],
+                                            VmVal::Unit,
+                                        );
+                                        if let VmVal::Shared(mut arc) = list_val {
+                                            if let Value::List(xs) = Arc::make_mut(&mut arc) {
+                                                xs.push(elem);
+                                            }
+                                            VmVal::Shared(arc)
+                                        } else {
+                                            unreachable!()
+                                        }
+                                    }
+                                };
+                                stack.truncate(stack_start);
+                                stack.push(result_val);
+                                pc = next_pc;
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    // Populate reusable `arg_buf`, move-borrowing heavy unique-Arc locals to avoid deep clones
+                    arg_buf.clear();
+                    restore_locals.clear();
+                    let mut s_idx = 0usize;
+                    for (i, &opt_slot) in site.arg_slots.iter().enumerate() {
+                        if let Some(slot) = opt_slot {
+                            let loc_idx = local_base + slot as usize;
+                            let can_move = match &locals[loc_idx] {
+                                VmVal::Shared(arc) => {
+                                    Arc::strong_count(arc) == 1
+                                        && is_heavy_to_clone(arc.as_ref())
+                                        && !site.arg_slots[i + 1..].contains(&Some(slot))
+                                }
+                                _ => false,
+                            };
+                            if can_move {
+                                let moved = std::mem::replace(&mut locals[loc_idx], VmVal::Uninit);
+                                arg_buf.push(moved.into_value());
+                                restore_locals.push((i, loc_idx));
+                            } else {
+                                let v = match &locals[loc_idx] {
+                                    VmVal::Uninit | VmVal::Unit => Value::Unit,
+                                    VmVal::Bool(b) => Value::Bool(*b),
+                                    VmVal::Byte(b) => Value::Byte(*b),
+                                    VmVal::Int(n) => Value::Int(*n as i128),
+                                    VmVal::BigInt128(n) => Value::Int(**n),
+                                    VmVal::Shared(arc) => arc.as_ref().clone(),
+                                };
+                                arg_buf.push(v);
+                            }
+                        } else {
+                            let sv = std::mem::replace(
+                                &mut stack[stack_start + s_idx],
+                                VmVal::Unit,
+                            );
+                            s_idx += 1;
+                            arg_buf.push(sv.into_value());
+                        }
+                    }
+                    stack.truncate(stack_start);
+                    flush_budget!();
+                    let res =
+                        dispatch_stdlib_builtin(site.dispatch, site.builtin, &arg_buf, session);
+                    for &(arg_i, loc_idx) in &restore_locals {
+                        let val = std::mem::replace(&mut arg_buf[arg_i], Value::Unit);
+                        locals[loc_idx] = VmVal::Shared(Arc::new(val));
+                    }
+                    restore_locals.clear();
+                    arg_buf.clear();
+                    reload_budget!();
+                    match res {
+                        Ok(v) => stack.push(VmVal::from_value(v)),
+                        Err(e) => bail_err!(e),
+                    }
+                } else {
+                    // Cold fallback: `using_stack` is active or `scopes[0]` shadowed `site.root`
+                    arg_buf.clear();
+                    let mut s_idx = 0usize;
+                    for &opt_slot in &site.arg_slots {
+                        if let Some(slot) = opt_slot {
+                            let v = match &locals[local_base + slot as usize] {
+                                VmVal::Uninit | VmVal::Unit => Value::Unit,
+                                VmVal::Bool(b) => Value::Bool(*b),
+                                VmVal::Byte(b) => Value::Byte(*b),
+                                VmVal::Int(n) => Value::Int(*n as i128),
+                                VmVal::BigInt128(n) => Value::Int(**n),
+                                VmVal::Shared(arc) => arc.as_ref().clone(),
+                            };
+                            arg_buf.push(v);
+                        } else {
+                            let sv = std::mem::replace(
+                                &mut stack[stack_start + s_idx],
+                                VmVal::Unit,
+                            );
+                            s_idx += 1;
+                            arg_buf.push(sv.into_value());
+                        }
+                    }
+                    stack.truncate(stack_start);
+                    let Some(mut callee) = lookup_global_in_session(session, &site.root) else {
+                        arg_buf.clear();
+                        bail_err!(format!("undefined identifier: {}", site.root));
+                    };
+                    for field in &site.fields {
+                        callee = match session.eval_field(callee, field) {
+                            Ok(v) => v,
+                            Err(cf) => {
+                                arg_buf.clear();
+                                bail_err!(cf.into_error_string());
+                            }
+                        };
+                    }
+                    flush_budget!();
+                    let res = invoke_borrowed_value(session, &callee, &mut arg_buf);
+                    arg_buf.clear();
+                    reload_budget!();
+                    match res {
+                        Ok(v) => stack.push(VmVal::from_value(v)),
+                        Err(e) => bail_err!(e),
+                    }
+                }
+                pc = next_pc;
+            }
+            Op::CallGlobalField {
+                mod_idx,
+                field_idx,
+                argc,
+            } => {
+                let mod_name = &cur_chunk.names[*mod_idx as usize];
+                let field_name = &cur_chunk.names[*field_idx as usize];
+                let arg_start = stack.len().saturating_sub(*argc as usize);
+                arg_buf.clear();
+                for v in stack.drain(arg_start..) {
+                    arg_buf.push(v.into_value());
+                }
+                let direct_classified = match lookup_global_ref(session, mod_name) {
+                    Some(Value::Map(m)) => m.get(field_name.as_str()).map(classify_callee_ref),
+                    _ => None,
+                };
+                if let Some(classified) = direct_classified {
+                    flush_budget!();
+                    let res = invoke_classified_callee(session, classified, &mut arg_buf);
+                    arg_buf.clear();
+                    reload_budget!();
+                    match res {
+                        Ok(v) => stack.push(VmVal::from_value(v)),
+                        Err(e) => bail_err!(e),
+                    }
+                } else {
+                    let Some(base_val) = lookup_global_in_session(session, mod_name) else {
+                        arg_buf.clear();
+                        bail_err!(format!("undefined identifier: {mod_name}"));
+                    };
+                    let callee = match session.eval_field(base_val, field_name) {
+                        Ok(v) => v,
+                        Err(cf) => {
+                            arg_buf.clear();
+                            bail_err!(cf.into_error_string());
+                        }
+                    };
+                    flush_budget!();
+                    let res = invoke_borrowed_value(session, &callee, &mut arg_buf);
+                    arg_buf.clear();
+                    reload_budget!();
+                    match res {
+                        Ok(v) => stack.push(VmVal::from_value(v)),
+                        Err(e) => bail_err!(e),
+                    }
+                }
+                pc = next_pc;
+            }
+            Op::StoreLocalPush { slot, site_idx } => {
+                let site = &cur_chunk.builtin_sites[*site_idx as usize];
+                let elem = pop_stack!();
+                let loc_idx = local_base + *slot as usize;
+                let fast_ok = if !session.using_stack.is_empty() {
+                    false
+                } else if *site_idx < 64 {
+                    let bit = 1u64 << *site_idx;
+                    if (site_checked_mask & bit) != 0 {
+                        (site_fast_mask & bit) != 0
+                    } else {
+                        let ok = match session.scopes.first().and_then(|s| s.get(site.root.as_str()))
+                        {
+                            None => true,
+                            Some(root_val) => site.matches_root_value(root_val),
+                        };
+                        site_checked_mask |= bit;
+                        if ok {
+                            site_fast_mask |= bit;
+                        }
+                        ok
+                    }
+                } else {
+                    match session.scopes.first().and_then(|s| s.get(site.root.as_str())) {
+                        None => true,
+                        Some(root_val) => site.matches_root_value(root_val),
+                    }
+                };
+                if fast_ok {
+                    if let VmVal::Shared(arc) = &mut locals[loc_idx] {
+                        if matches!(arc.as_ref(), Value::List(_)) {
+                            if let Value::List(xs) = Arc::make_mut(arc) {
+                                xs.push(elem.into_value());
+                                pc = next_pc;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                // Fallback for shadowed `push`/`append` or non-List target
+                arg_buf.clear();
+                arg_buf.push(locals[loc_idx].clone().into_value());
+                arg_buf.push(elem.into_value());
+                let Some(classified) =
+                    lookup_global_ref(session, &site.root).map(classify_callee_ref)
+                else {
+                    arg_buf.clear();
+                    bail_err!(format!("undefined identifier: {}", site.root));
+                };
+                flush_budget!();
+                let res = invoke_classified_callee(session, classified, &mut arg_buf);
+                arg_buf.clear();
+                reload_budget!();
+                match res {
+                    Ok(v) => locals[loc_idx] = VmVal::from_value(v),
+                    Err(e) => bail_err!(e),
+                }
+                pc = next_pc;
             }
             Op::CallGlobal { name_idx, argc } => {
                 let name = &cur_chunk.names[*name_idx as usize];
@@ -3842,13 +4928,18 @@ fn exec_vm_inner(
                     }
                 }
                 let arg_start = stack.len().saturating_sub(*argc as usize);
-                let pos_args: Vec<Value> =
-                    stack.drain(arg_start..).map(VmVal::into_value).collect();
-                let Some(callee) = lookup_global_in_session(session, name) else {
+                arg_buf.clear();
+                for v in stack.drain(arg_start..) {
+                    arg_buf.push(v.into_value());
+                }
+                let Some(classified) = lookup_global_ref(session, name).map(classify_callee_ref)
+                else {
+                    arg_buf.clear();
                     bail_err!(format!("undefined identifier: {name}"));
                 };
                 flush_budget!();
-                let res = session.invoke_value(&callee, pos_args, Vec::new(), Vec::new());
+                let res = invoke_classified_callee(session, classified, &mut arg_buf);
+                arg_buf.clear();
                 reload_budget!();
                 match res {
                     Ok(v) => stack.push(VmVal::from_value(v)),
@@ -3881,11 +4972,16 @@ fn exec_vm_inner(
             }
             Op::CallValue { argc } => {
                 let arg_start = stack.len().saturating_sub(*argc as usize);
-                let pos_args: Vec<Value> =
-                    stack.drain(arg_start..).map(VmVal::into_value).collect();
-                let callee = pop_stack!().into_value();
+                arg_buf.clear();
+                for v in stack.drain(arg_start..) {
+                    arg_buf.push(v.into_value());
+                }
+                let callee = pop_stack!();
                 flush_budget!();
-                let res = session.invoke_value(&callee, pos_args, Vec::new(), Vec::new());
+                let res = with_value_ref(&callee, |c| {
+                    invoke_borrowed_value(session, c, &mut arg_buf)
+                });
+                arg_buf.clear();
                 reload_budget!();
                 match res {
                     Ok(v) => stack.push(VmVal::from_value(v)),
@@ -3914,6 +5010,8 @@ fn exec_vm_inner(
                     cur_id = frame.chunk_id;
                     cur_chunk = chunks[cur_id].as_ref().unwrap().as_ref();
                     cur_lut_fill = frame.lut_fill;
+                    site_checked_mask = frame.site_checked_mask;
+                    site_fast_mask = frame.site_fast_mask;
                     pc = frame.pc;
                     stack.push(ret_val);
                 } else {
@@ -3929,6 +5027,20 @@ fn exec_vm_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{roast_file, roast_file_ast_only, EvalOptions};
+    use proofoven_syntax::parse;
+
+    fn assert_vm_ast_eq(label: &str, src: &str) -> Value {
+        let ast = parse(src).unwrap_or_else(|e| panic!("[{label}] parse failed: {e:?}"));
+        let vm = roast_file(&ast, EvalOptions::default())
+            .unwrap_or_else(|e| panic!("[{label}] VM failed: {e}"));
+        let ast_only = roast_file_ast_only(&ast, EvalOptions::default())
+            .unwrap_or_else(|e| panic!("[{label}] AST failed: {e}"));
+        assert_eq!(vm.last_value, ast_only.last_value, "[{label}] value mismatch");
+        assert_eq!(vm.prints, ast_only.prints, "[{label}] prints mismatch");
+        assert_eq!(vm.logs, ast_only.logs, "[{label}] logs mismatch");
+        vm.last_value
+    }
 
     #[test]
     fn vmval_and_op_are_compact_16_bytes() {
@@ -3942,5 +5054,235 @@ mod tests {
             "Op size is {} bytes (expected <= 16)",
             std::mem::size_of::<Op>()
         );
+    }
+
+    #[test]
+    fn fused_static_builtin_dispatch_opcodes_emitted() {
+        let src = r#"
+import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM as G
+
+fn run_ops(k: Bytes, n: Bytes, aad: Bytes, pt: Bytes) -> Bytes:
+  (ct, tag) = AES_GCM.encrypt(k, n, aad, pt)
+  (ct2, tag2) = G.encrypt(k, n, aad, pt)
+  h = SHA256(ct || tag || ct2 || tag2)
+  xs = []
+  xs = push(xs, Byte(len(h)))
+  x = xor_bytes(pt, pt)
+  return SHA256(h || x)
+"#;
+        let ast = parse(src).unwrap();
+        let mut sess = EvalSession::new(EvalOptions::default()).with_vm(true);
+        sess.load_file(&ast).unwrap();
+        sess.ensure_vm_compiled();
+        let id = *sess.vm_fn_ids.get("run_ops").unwrap();
+        let chunk = sess.vm_chunks[id].as_ref().unwrap();
+        let has_direct_aes = chunk.code.iter().any(|op| {
+            matches!(op, Op::CallBuiltinDirect { site_idx, .. }
+                if chunk.builtin_sites[*site_idx as usize].builtin == "AES_GCM.encrypt")
+        });
+        let has_direct_sha = chunk.code.iter().any(|op| {
+            matches!(op, Op::CallBuiltinDirect { site_idx, .. }
+                if chunk.builtin_sites[*site_idx as usize].builtin == "SHA256")
+        });
+        let has_global_field = chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Op::CallGlobalField { .. }));
+        let has_local_push = chunk
+            .code
+            .iter()
+            .any(|op| matches!(op, Op::StoreLocalPush { .. }));
+        assert!(has_direct_aes, "expected CallBuiltinDirect for AES_GCM.encrypt");
+        assert!(has_direct_sha, "expected CallBuiltinDirect for SHA256");
+        assert!(has_global_field, "expected CallGlobalField for aliased G.encrypt");
+        assert!(has_local_push, "expected StoreLocalPush for xs = push(xs, ...)");
+    }
+
+    #[test]
+    fn builtin_dispatch_shadowing_using_and_cow_parity() {
+        // 1. Local shadowing of stdlib function and module
+        let local_shadow = r#"
+fn fake_sha(x: Bytes) -> Int:
+  return 777
+
+fn test_local_shadow(SHA256: Fn, AES_GCM: Map) -> (Int, Int):
+  return (SHA256(hex"01"), AES_GCM.encrypt(hex"02"))
+
+test_local_shadow(fake_sha, { encrypt: fake_sha })
+"#;
+        let v = assert_vm_ast_eq("local_shadow", local_shadow);
+        assert_eq!(v, Value::Tuple(vec![Value::Int(777), Value::Int(777)]));
+
+        // 2. Root global shadowing & mutation after compile
+        let global_shadow = r#"
+fn call_sha(x: Bytes) -> Bytes:
+  return SHA256(x)
+
+fn alt_sha(x: Bytes) -> Bytes:
+  return hex"deadbeef"
+
+a = call_sha(hex"00")
+SHA256 = alt_sha
+b = call_sha(hex"00")
+(len(a), b)
+"#;
+        let v = assert_vm_ast_eq("global_shadow", global_shadow);
+        assert_eq!(
+            v,
+            Value::Tuple(vec![
+                Value::Int(32),
+                Value::Bytes(vec![0xde, 0xad, 0xbe, 0xef])
+            ])
+        );
+
+        // 3. Alias import shadowing another stdlib name (`import std.crypto.SHA3_256 as SHA256`)
+        let alias_shadow = r#"
+import std.crypto.SHA3_256 as SHA256
+fn h(x: Bytes) -> Bytes:
+  return SHA256(x)
+h(hex"010203")
+"#;
+        assert_vm_ast_eq("alias_shadow", alias_shadow);
+
+        // 4. `using` override on stdlib builtin (`using SHA256 = fake_h`)
+        let using_src = r#"
+fn fake_h(x: Bytes) -> Bytes:
+  return hex"cafebabe"
+fn do_hash(x: Bytes) -> Bytes:
+  return SHA256(x)
+"#;
+        let ast = parse(using_src).unwrap();
+        let call_file = parse(r#"do_hash(hex"1234")"#).unwrap();
+        let call_expr = match &call_file.items[0].node {
+            proofoven_syntax::TopDecl::Stmt(Stmt::Expr(e)) => e.clone(),
+            _ => unreachable!(),
+        };
+        let mut opts = EvalOptions::default();
+        opts.using_overrides
+            .insert("SHA256".to_string(), "fake_h".to_string());
+        let mut vm_s = EvalSession::new(opts.clone()).with_vm(true);
+        vm_s.load_file(&ast).unwrap();
+        let vm_v = vm_s.eval_expr(&call_expr).unwrap();
+        let mut ast_s = EvalSession::new(opts).with_vm(false);
+        ast_s.load_file(&ast).unwrap();
+        let ast_v = ast_s.eval_expr(&call_expr).unwrap();
+        assert_eq!(vm_v, Value::Bytes(vec![0xca, 0xfe, 0xba, 0xbe]));
+        assert_eq!(vm_v, ast_v);
+
+        // 4b. `using` override on stdlib module (`using AES_GCM = fake_aead`)
+        let using_mod_src = r#"
+fn fake_enc(k: Bytes, n: Bytes, a: Bytes, pt: Bytes) -> (Bytes, Bytes):
+  return (hex"aaaa", hex"bbbb")
+fake_aead = { encrypt: fake_enc }
+fn do_aead(k: Bytes, n: Bytes, a: Bytes, pt: Bytes) -> (Bytes, Bytes):
+  return AES_GCM.encrypt(k, n, a, pt)
+"#;
+        let mast = parse(using_mod_src).unwrap();
+        let mcall_file = parse(r#"do_aead(hex"00", hex"00", hex"00", hex"00")"#).unwrap();
+        let mcall_expr = match &mcall_file.items[0].node {
+            proofoven_syntax::TopDecl::Stmt(Stmt::Expr(e)) => e.clone(),
+            _ => unreachable!(),
+        };
+        let mut mopts = EvalOptions::default();
+        mopts
+            .using_overrides
+            .insert("AES_GCM".to_string(), "fake_aead".to_string());
+        let mut mvm_s = EvalSession::new(mopts.clone()).with_vm(true);
+        mvm_s.load_file(&mast).unwrap();
+        let mvm_v = mvm_s.eval_expr(&mcall_expr).unwrap();
+        let mut mast_s = EvalSession::new(mopts).with_vm(false);
+        mast_s.load_file(&mast).unwrap();
+        let mast_v = mast_s.eval_expr(&mcall_expr).unwrap();
+        assert_eq!(
+            mvm_v,
+            Value::Tuple(vec![
+                Value::Bytes(vec![0xaa, 0xaa]),
+                Value::Bytes(vec![0xbb, 0xbb])
+            ])
+        );
+        assert_eq!(mvm_v, mast_v);
+
+        // 5. Same heavy local passed twice + StoreLocalPush CoW aliasing
+        let dup_and_cow = r#"
+fn test_dup_and_cow() -> (Bytes, Int[*], Int[*]):
+  pt = hex"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+  z = xor_bytes(pt, pt)
+  a = [1, 2]
+  b = a
+  a = push(a, 3)
+  a = push(a, 4)
+  return (z, a, b)
+test_dup_and_cow()
+"#;
+        let v = assert_vm_ast_eq("dup_and_cow", dup_and_cow);
+        assert_eq!(
+            v,
+            Value::Tuple(vec![
+                Value::Bytes(vec![0u8; 48]),
+                Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(4)]),
+                Value::List(vec![Value::Int(1), Value::Int(2)]),
+            ])
+        );
+    }
+
+    #[test]
+    fn b3_and_frontier_loops_inside_vm_fn_parity_and_speed() {
+        let b3_fn = r#"
+import std.crypto.{AES_GCM, ChaCha20_Poly1305, SHA256}
+
+fn run_b3(n: Int) -> Bytes:
+  k16 = hex"00010203 04050607 08090a0b 0c0d0e0f"
+  k32 = hex"00010203 04050607 08090a0b 0c0d0e0f 10111213 14151617 18191a1b 1c1d1e1f"
+  aad = hex"feedfacedeadbeef feedfacedeadbeef"
+  pt = hex"0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff"
+  n_prefix = hex"00010203 04050607 0000"
+  last_h = hex"00"
+  for i in 0..n:
+    nonce = n_prefix || [Byte((i / 256) % 256), Byte(i % 256)]
+    (ct1, tag1) = AES_GCM.encrypt(k16, nonce, aad, pt)
+    assert(AES_GCM.decrypt(k16, nonce, aad, ct1, tag1) == pt)
+    (ct2, tag2) = ChaCha20_Poly1305.encrypt(k32, nonce, aad, pt)
+    assert(ChaCha20_Poly1305.decrypt(k32, nonce, aad, ct2, tag2) == pt)
+    h = SHA256(ct1 || tag1 || ct2 || tag2)
+    assert(|h| == 32)
+    last_h = h
+  return last_h
+
+run_b3(50)
+"#;
+        assert_vm_ast_eq("b3_in_fn_50", b3_fn);
+
+        let mixed_fn = r#"
+import std.ec.{Ristretto255, BLS12_381}
+import std.crypto.{MLKEM, Shamir}
+import std.adv.PathORAM
+
+fn run_mixed() -> (Bytes, Int, Int):
+  G = Ristretto255.G
+  p1 = 17 * G
+  p2 = 25 * G
+  p3 = p1 + p2
+  assert(p3 == 42 * G)
+  assert(std.ec.Ristretto255.is_on_curve(p3))
+  G1 = BLS12_381.g1()
+  b1 = BLS12_381.scalar_mul_g1(G1, 17)
+  b2 = std.ec.BLS12_381.scalar_mul_g1(G1, 25)
+  assert(BLS12_381.add_g1(b1, b2) == BLS12_381.scalar_mul_g1(G1, 42))
+  (ek, dk) = MLKEM.keygen(768)
+  (ct, ss1) = MLKEM.encaps(ek)
+  ss2 = MLKEM.decaps(dk, ct)
+  assert(ss1 == ss2)
+  shares = Shamir.split(123456, 3, 5)
+  rec = Shamir.reconstruct([shares[0], shares[2], shares[4]])
+  st = PathORAM.init(16, 4)
+  (st, wv, _p, _sz) = PathORAM.access(st, "write", 3, 999)
+  (st, rv, _p2, _sz2) = PathORAM.access(st, "read", 3, 0)
+  assert(wv == 999 and rv == 999)
+  return (ss1, rec, rv)
+
+run_mixed()
+"#;
+        assert_vm_ast_eq("mixed_crypto_frontier_in_fn", mixed_fn);
     }
 }

@@ -15,9 +15,10 @@
 
 use crate::eval::EvalSession;
 use crate::stdlib::crypto::{
-    bls_hash_to_g1, chacha20_xor, curve_generator, curve_identity, ec_add, ec_is_on_curve, ec_neg,
-    ec_point_to_bytes, ec_points_equal, ec_scalar_mul, hmac_sha256_bytes, make_bls_g1_point,
-    make_bls_g2_point, make_bls_gt_point, ristretto_order,
+    bls_hash_to_g1, chacha20_xor, curve_generator, ec_add, ec_is_on_curve, ec_point_to_bytes,
+    ec_points_equal, ec_scalar_mul, hmac_sha256_bytes, make_bls_g1_point, make_bls_g2_point,
+    make_bls_gt_point, ristretto_order, value_to_bls_g1_affine, value_to_bls_g2,
+    value_to_bls_g2_affine, value_to_bls_gt, EdPoint,
 };
 use crate::stdlib::math::{
     is_prime_big, mod_inv_big, mod_norm, mod_pow_big, poly_eval_mod,
@@ -27,16 +28,17 @@ use crate::stdlib::{
     value_to_bigint, value_to_bytes_compact, value_key_string, values_equal,
 };
 use crate::value::Value;
-use ark_bls12_381::{Bls12_381, Fq12, Fr as BlsFr, G1Affine, G1Projective, G2Affine, G2Projective};
+use ark_bls12_381::{Bls12_381, Fr as BlsFr, G1Projective, G2Projective};
 use ark_ec::pairing::{Pairing, PairingOutput};
-use ark_ec::{AffineRepr, PrimeGroup};
+use ark_ec::PrimeGroup;
 use ark_ff::{Field as ArkField, One as ArkOne, PrimeField as ArkPrimeField, Zero as ArkZero};
-use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+use ark_serialize::CanonicalSerialize;
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
@@ -264,63 +266,6 @@ fn bls_fr_to_bigint(fr: BlsFr) -> BigInt {
     BigInt::from_bytes_le(Sign::Plus, &buf)
 }
 
-fn value_to_bls_g1(v: &Value) -> Result<G1Projective, String> {
-    let bytes = match v {
-        Value::Map(m) => {
-            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G1") {
-                return Err("expected BLS12_381_G1 point".to_string());
-            }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_G1 bytes")?
-                .as_bytes()?
-        }
-        Value::Bytes(bs) => bs.clone(),
-        _ => return Err("expected BLS12_381_G1 point".to_string()),
-    };
-    let affine = G1Affine::deserialize_compressed(bytes.as_slice())
-        .map_err(|e| format!("invalid BLS12_381 G1 point: {e}"))?;
-    Ok(affine.into_group())
-}
-
-fn value_to_bls_g2(v: &Value) -> Result<G2Projective, String> {
-    let bytes = match v {
-        Value::Map(m) => {
-            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G2") {
-                return Err("expected BLS12_381_G2 point".to_string());
-            }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_G2 bytes")?
-                .as_bytes()?
-        }
-        Value::Bytes(bs) => bs.clone(),
-        _ => return Err("expected BLS12_381_G2 point".to_string()),
-    };
-    let affine = G2Affine::deserialize_compressed(bytes.as_slice())
-        .map_err(|e| format!("invalid BLS12_381 G2 point: {e}"))?;
-    Ok(affine.into_group())
-}
-
-fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
-    let bytes = match v {
-        Value::Map(m) => {
-            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_GT") {
-                return Err("expected BLS12_381_GT element".to_string());
-            }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_GT bytes")?
-                .as_bytes()?
-        }
-        Value::Bytes(bs) => bs.clone(),
-        _ => return Err("expected BLS12_381_GT element".to_string()),
-    };
-    let fq12 = Fq12::deserialize_compressed(bytes.as_slice())
-        .map_err(|e| format!("invalid BLS12_381 GT element: {e}"))?;
-    if fq12.pow(BlsFr::MODULUS) != Fq12::ONE {
-        return Err("invalid BLS12_381 GT element (failed order-r subgroup check)".to_string());
-    }
-    Ok(PairingOutput(fq12))
-}
-
 fn serialize_bls_gt_bytes(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
     let mut buf = Vec::new();
     gt.0.serialize_compressed(&mut buf).expect("gt serialize");
@@ -460,15 +405,14 @@ fn tt_setup(n: usize, rng: &mut impl RngCore) -> Result<Value, String> {
     if n == 0 || n > 64 {
         return Err("TraitorTracing.setup(n) requires 1 <= n <= 64".to_string());
     }
-    let g = curve_generator("Ristretto255");
     let mut user_sks = Vec::with_capacity(n);
-    let mut user_pks = Vec::with_capacity(n);
+    let mut pk_pts = Vec::with_capacity(n);
     for _ in 0..n {
         let sk = sample_ristretto_scalar_nonzero(rng);
-        let pk = ec_scalar_mul(&g, &sk)?;
+        pk_pts.push(EdPoint::mul_base(&sk));
         user_sks.push(bigint_to_value(sk));
-        user_pks.push(pk);
     }
+    let user_pks = EdPoint::batch_to_values(&pk_pts);
     let mut pk_map = BTreeMap::new();
     pk_map.insert("__type".to_string(), Value::Str("TraitorTracingPK".to_string()));
     pk_map.insert("n".to_string(), Value::Int(n as i128));
@@ -542,26 +486,40 @@ fn tt_encrypt_index_inner(
     let encoded_msg = encode_typed_msg(msg)?;
     let (body, aead_tag) = aead_seal(&dek, &nonce, b"PLBE-v1", &(n as u32).to_be_bytes(), &encoded_msg);
 
-    let g = curve_generator("Ristretto255");
-    let mut slots = Vec::with_capacity(n);
-    for j in 1..=n {
+    let active_count = n.saturating_sub(cutoff_i - 1);
+    let mut all_pts = Vec::with_capacity(n + active_count);
+    let mut r_list = Vec::with_capacity(n);
+    for _ in 0..n {
         let r_j = sample_ristretto_scalar_nonzero(rng);
-        let c1_j = ec_scalar_mul(&g, &r_j)?;
-        let c1_bytes = ec_point_to_bytes(&c1_j)?;
+        all_pts.push(EdPoint::mul_base(&r_j));
+        r_list.push(r_j);
+    }
+    for j in cutoff_i..=n {
+        let pk_pt = EdPoint::from_value(&user_pks[j - 1])?;
+        all_pts.push(pk_pt.mul_scalar(&r_list[j - 1]));
+    }
+    // Normalize all c1_j and shared_j in a single Montgomery batch inversion.
+    let (all_vals, all_bytes) = EdPoint::batch_to_values_and_be_bytes(&all_pts);
+
+    let mut slots = Vec::with_capacity(n);
+    let mut shared_idx = n;
+    for j in 1..=n {
+        let c1_j = all_vals[j - 1].clone();
+        let c1_bytes = &all_bytes[j - 1];
         let (wrapped_key, slot_tag) = if j >= cutoff_i {
-            let shared = ec_scalar_mul(&user_pks[j - 1], &r_j)?;
-            let shared_bytes = ec_point_to_bytes(&shared)?;
+            let shared_bytes = &all_bytes[shared_idx];
+            shared_idx += 1;
             let mask = sha256_chunks(&[
                 b"ProofOven::PLBE::slot::",
                 &(j as u32).to_be_bytes(),
-                &c1_bytes,
-                &shared_bytes,
+                c1_bytes,
+                shared_bytes,
             ]);
             let wrapped = xor32(&dek, &mask);
-            let mut tag_in = Vec::with_capacity(4 + 32 + 32);
-            tag_in.extend_from_slice(&(j as u32).to_be_bytes());
-            tag_in.extend_from_slice(&wrapped);
-            tag_in.extend_from_slice(&aead_tag);
+            let mut tag_in = [0u8; 4 + 32 + 32];
+            tag_in[0..4].copy_from_slice(&(j as u32).to_be_bytes());
+            tag_in[4..36].copy_from_slice(&wrapped);
+            tag_in[36..68].copy_from_slice(&aead_tag);
             let stag = hmac_sha256_bytes(&mask, &tag_in);
             (wrapped, stag)
         } else {
@@ -634,9 +592,9 @@ fn tt_decrypt_inner(sk: &Value, ct: &Value) -> Result<Value, String> {
         return Ok(Value::Unit);
     }
 
-    let shared = ec_scalar_mul(c1_j, &x_idx)?;
+    let shared_pt = EdPoint::from_value(c1_j)?.mul_scalar(&x_idx);
     let c1_bytes = ec_point_to_bytes(c1_j)?;
-    let shared_bytes = ec_point_to_bytes(&shared)?;
+    let shared_bytes = EdPoint::batch_to_be_bytes(&[shared_pt])[0];
     let mask = sha256_chunks(&[
         b"ProofOven::PLBE::slot::",
         &(idx as u32).to_be_bytes(),
@@ -644,10 +602,10 @@ fn tt_decrypt_inner(sk: &Value, ct: &Value) -> Result<Value, String> {
         &shared_bytes,
     ]);
 
-    let mut tag_in = Vec::with_capacity(4 + 32 + 32);
-    tag_in.extend_from_slice(&(idx as u32).to_be_bytes());
-    tag_in.extend_from_slice(&wrapped);
-    tag_in.extend_from_slice(&aead_tag);
+    let mut tag_in = [0u8; 4 + 32 + 32];
+    tag_in[0..4].copy_from_slice(&(idx as u32).to_be_bytes());
+    tag_in[4..36].copy_from_slice(&wrapped);
+    tag_in[36..68].copy_from_slice(&aead_tag);
     let expected_stag = hmac_sha256_bytes(&mask, &tag_in);
     if !ct_eq_bytes(&expected_stag, &slot_tag) {
         return Ok(Value::Unit);
@@ -741,16 +699,15 @@ fn bc_setup(n: usize, rng: &mut impl RngCore) -> Result<Value, String> {
     }
     let m_leaves = n.next_power_of_two().max(2);
     let total_nodes = 2 * m_leaves - 1; // 1-indexed: 1..=total_nodes
-    let g = curve_generator("Ristretto255");
 
     let mut node_sks = Vec::with_capacity(total_nodes);
-    let mut node_pks = Vec::with_capacity(total_nodes);
+    let mut node_pts = Vec::with_capacity(total_nodes);
     for _ in 0..total_nodes {
         let sk = sample_ristretto_scalar_nonzero(rng);
-        let pk = ec_scalar_mul(&g, &sk)?;
+        node_pts.push(EdPoint::mul_base(&sk));
         node_sks.push(bigint_to_value(sk));
-        node_pks.push(pk);
     }
+    let node_pks = EdPoint::batch_to_values(&node_pts);
 
     let mut pk = BTreeMap::new();
     pk.insert("__type".to_string(), Value::Str("BroadcastEncPK".to_string()));
@@ -888,20 +845,25 @@ fn bc_encrypt(
     let (body, aead_tag) = aead_seal(&dek, &nonce, b"BroadcastCS-v1", &aad, &encoded_msg);
 
     let cover = complete_subtree_cover(m_leaves, &recipients);
-    let g = curve_generator("Ristretto255");
     let ephem = sample_ristretto_scalar_nonzero(rng);
-    let c0 = ec_scalar_mul(&g, &ephem)?;
-    let c0_bytes = ec_point_to_bytes(&c0)?;
+    let mut pts = Vec::with_capacity(1 + cover.len());
+    pts.push(EdPoint::mul_base(&ephem));
+    for &node_id in &cover {
+        let pk_pt = EdPoint::from_value(&node_pks[node_id - 1])?;
+        pts.push(pk_pt.mul_scalar(&ephem));
+    }
+    let (mut vals, bytes) = EdPoint::batch_to_values_and_be_bytes(&pts);
+    let c0 = vals.swap_remove(0);
+    let c0_bytes = &bytes[0];
 
     let mut hdr = BTreeMap::new();
-    for node_id in &cover {
-        let shared = ec_scalar_mul(&node_pks[node_id - 1], &ephem)?;
-        let shared_bytes = ec_point_to_bytes(&shared)?;
+    for (idx, node_id) in cover.iter().enumerate() {
+        let shared_bytes = &bytes[idx + 1];
         let mask = sha256_chunks(&[
             b"ProofOven::BroadcastCS::wrap::",
             &(*node_id as u32).to_be_bytes(),
-            &c0_bytes,
-            &shared_bytes,
+            c0_bytes,
+            shared_bytes,
             &aad,
         ]);
         let wrapped = xor32(&dek, &mask);
@@ -981,8 +943,8 @@ fn bc_decrypt(sk: &Value, recipient_set: &Value, ct: &Value) -> Result<Value, St
         let key_str = cur.to_string();
         if let (Some(Value::Map(entry)), Some(sk_val)) = (hdr.get(&key_str), path_keys.get(&key_str)) {
             let sk_node = value_to_bigint(sk_val)?;
-            let shared = ec_scalar_mul(c0, &sk_node)?;
-            let shared_bytes = ec_point_to_bytes(&shared)?;
+            let shared_pt = EdPoint::from_value(c0)?.mul_scalar(&sk_node);
+            let shared_bytes = EdPoint::batch_to_be_bytes(&[shared_pt])[0];
             let mask = sha256_chunks(&[
                 b"ProofOven::BroadcastCS::wrap::",
                 &(cur as u32).to_be_bytes(),
@@ -1032,26 +994,28 @@ const IPFE_BSGS_STEP: i64 = 448; // 448^2 = 200,704 > 2 * 100,000 + 1
 
 struct BsgsTable {
     baby: HashMap<[u8; 32], i64>,
-    shift_pos: Value,  // +BOUND * G
-    giant_neg: Value,  // -STEP * G
+    shift_pos: EdPoint, // +BOUND * G
+    giant_neg: EdPoint, // -STEP * G
 }
 
 fn ipfe_bsgs_table() -> &'static BsgsTable {
     static TABLE: OnceLock<BsgsTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let g = curve_generator("Ristretto255");
-        let mut baby = HashMap::with_capacity(IPFE_BSGS_STEP as usize);
-        let mut cur = curve_identity("Ristretto255");
-        for j in 0..IPFE_BSGS_STEP {
-            let bs = ec_point_to_bytes(&cur).expect("ristretto point bytes");
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bs);
-            baby.insert(arr, j);
-            cur = ec_add(&cur, &g).expect("ristretto add");
+        let g = EdPoint::generator();
+        let mut pts = Vec::with_capacity(IPFE_BSGS_STEP as usize);
+        let mut cur = EdPoint::ID;
+        for _ in 0..IPFE_BSGS_STEP {
+            pts.push(cur);
+            cur = cur.add(g);
         }
-        let shift_pos = ec_scalar_mul(&g, &BigInt::from(IPFE_BSGS_BOUND)).expect("shift_pos");
-        let step_pt = ec_scalar_mul(&g, &BigInt::from(IPFE_BSGS_STEP)).expect("step_pt");
-        let giant_neg = ec_neg(&step_pt).expect("giant_neg");
+        // Single Montgomery batch inversion for all 448 baby-step points.
+        let encoded = EdPoint::batch_to_be_bytes(&pts);
+        let mut baby = HashMap::with_capacity(IPFE_BSGS_STEP as usize);
+        for (j, arr) in encoded.into_iter().enumerate() {
+            baby.insert(arr, j as i64);
+        }
+        let shift_pos = EdPoint::mul_base(&BigInt::from(IPFE_BSGS_BOUND));
+        let giant_neg = cur.neg(); // cur == IPFE_BSGS_STEP * G
         BsgsTable {
             baby,
             shift_pos,
@@ -1064,15 +1028,14 @@ fn ipfe_setup(dim: usize, rng: &mut impl RngCore) -> Result<Value, String> {
     if dim == 0 || dim > 128 {
         return Err("IPFE.setup(dim) requires 1 <= dim <= 128".to_string());
     }
-    let g = curve_generator("Ristretto255");
     let mut s_vec = Vec::with_capacity(dim);
-    let mut h_vec = Vec::with_capacity(dim);
+    let mut h_pts = Vec::with_capacity(dim);
     for _ in 0..dim {
         let s_i = sample_ristretto_scalar_nonzero(rng);
-        let h_i = ec_scalar_mul(&g, &s_i)?;
+        h_pts.push(EdPoint::mul_base(&s_i));
         s_vec.push(bigint_to_value(s_i));
-        h_vec.push(h_i);
     }
+    let h_vec = EdPoint::batch_to_values(&h_pts);
     let mut pk = BTreeMap::new();
     pk.insert("__type".to_string(), Value::Str("IPFE_PK".to_string()));
     pk.insert("dim".to_string(), Value::Int(dim as i128));
@@ -1142,16 +1105,19 @@ fn ipfe_encrypt(pk: &Value, x_vec: &Value, rng: &mut impl RngCore) -> Result<Val
     };
     let x = parse_int_vec(x_vec, dim, "IPFE.encrypt x_vec")?;
 
-    let g = curve_generator("Ristretto255");
     let r = sample_ristretto_scalar_nonzero(rng);
-    let ct0 = ec_scalar_mul(&g, &r)?;
-
-    let mut cts = Vec::with_capacity(dim);
+    let g_pt = EdPoint::generator();
+    let mut pts = Vec::with_capacity(dim + 1);
+    pts.push(EdPoint::mul_base(&r));
     for i in 0..dim {
-        let rh_i = ec_scalar_mul(&h_vals[i], &r)?;
-        let gx_i = ec_scalar_mul(&g, &x[i])?;
-        cts.push(ec_add(&rh_i, &gx_i)?);
+        let h_i = EdPoint::from_value(&h_vals[i])?;
+        let rh_i = h_i.mul_scalar(&r);
+        let gx_i = g_pt.mul_public_scalar(&x[i]);
+        pts.push(rh_i.add(gx_i));
     }
+    let mut vals = EdPoint::batch_to_values(&pts);
+    let ct0 = vals.remove(0);
+    let cts = vals;
 
     let mut ct = BTreeMap::new();
     ct.insert("__type".to_string(), Value::Str("IPFE_CT".to_string()));
@@ -1183,30 +1149,42 @@ fn ipfe_decrypt(sk_y: &Value, ct: &Value) -> Result<Value, String> {
         return Err("ct.cts length mismatch".to_string());
     }
 
-    // Compute num = sum_i y_i * ct_i and den = sk_y * ct0
-    let mut num = curve_identity("Ristretto255");
+    // Compute num = sum_i y_i * ct_i and den = sk_y * ct0 directly in extended coordinates.
+    let mut num = EdPoint::ID;
     for i in 0..dim {
-        let term = ec_scalar_mul(&cts[i], &y[i])?;
-        num = ec_add(&num, &term)?;
+        if !y[i].is_zero() {
+            let ct_pt = EdPoint::from_value(&cts[i])?;
+            num = num.add(ct_pt.mul_public_scalar(&y[i]));
+        }
     }
-    let den = ec_scalar_mul(ct0, &sk_scalar)?;
-    let target = ec_add(&num, &ec_neg(&den)?)?;
+    let den = EdPoint::from_value(ct0)?.mul_scalar(&sk_scalar);
+    let target = num.add(den.neg());
 
-    // Baby-step giant-step over [-IPFE_BSGS_BOUND, IPFE_BSGS_BOUND]
+    // Batched Baby-Step Giant-Step over [-IPFE_BSGS_BOUND, IPFE_BSGS_BOUND]
+    // (32 giant steps per single Montgomery batch inversion).
     let tbl = ipfe_bsgs_table();
-    let mut cur = ec_add(&target, &tbl.shift_pos)?;
-    for i in 0..=IPFE_BSGS_STEP {
-        let bs = ec_point_to_bytes(&cur)?;
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&bs);
-        if let Some(&j) = tbl.baby.get(&arr) {
-            let shifted_val = i * IPFE_BSGS_STEP + j;
-            let val = shifted_val - IPFE_BSGS_BOUND;
-            if (-IPFE_BSGS_BOUND..=IPFE_BSGS_BOUND).contains(&val) {
-                return Ok(Value::Int(val as i128));
+    let mut cur = target.add(tbl.shift_pos);
+    const BATCH: usize = 32;
+    let mut batch_pts = Vec::with_capacity(BATCH);
+    let mut i: i64 = 0;
+    while i <= IPFE_BSGS_STEP {
+        batch_pts.clear();
+        let count = ((IPFE_BSGS_STEP - i + 1) as usize).min(BATCH);
+        for _ in 0..count {
+            batch_pts.push(cur);
+            cur = cur.add(tbl.giant_neg);
+        }
+        let encoded = EdPoint::batch_to_be_bytes(&batch_pts);
+        for (offset, arr) in encoded.iter().enumerate() {
+            if let Some(&j) = tbl.baby.get(arr) {
+                let shifted_val = (i + offset as i64) * IPFE_BSGS_STEP + j;
+                let val = shifted_val - IPFE_BSGS_BOUND;
+                if (-IPFE_BSGS_BOUND..=IPFE_BSGS_BOUND).contains(&val) {
+                    return Ok(Value::Int(val as i128));
+                }
             }
         }
-        cur = ec_add(&cur, &tbl.giant_neg)?;
+        i += count as i64;
     }
     Err(format!(
         "IPFE.decrypt: discrete log outside [-{IPFE_BSGS_BOUND}, {IPFE_BSGS_BOUND}]"
@@ -1389,14 +1367,14 @@ fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
     let Value::Map(cm) = ct else {
         return Err("ABE.decrypt expects ct map".to_string());
     };
-    let Some(Ok(d_point)) = sm.get("D").map(value_to_bls_g1) else {
+    let Some(Ok(d_point)) = sm.get("D").map(value_to_bls_g1_affine) else {
         return Ok(Value::Unit);
     };
     let Value::Map(attr_keys) = sm.get("attr_keys").ok_or("sk missing attr_keys")? else {
         return Ok(Value::Unit);
     };
     let threshold = cm.get("threshold").ok_or("ct missing threshold")?.as_i128()? as usize;
-    let Some(Ok(c_point)) = cm.get("C").map(value_to_bls_g2) else {
+    let Some(Ok(c_point)) = cm.get("C").map(value_to_bls_g2_affine) else {
         return Ok(Value::Unit);
     };
     let Value::List(policy_shares) = cm.get("policy_shares").ok_or("ct missing policy_shares")? else {
@@ -1418,7 +1396,7 @@ fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
     // Reconstruct AAD and collect matching attributes up to threshold
     let mut aad = Vec::new();
     aad.extend_from_slice(&(threshold as u32).to_be_bytes());
-    let mut matched: Vec<(BlsFr, G1Projective, G2Projective, G2Projective, G1Projective)> = Vec::new();
+    let mut matched = Vec::with_capacity(threshold);
 
     for share_val in policy_shares {
         let Value::Map(sh) = share_val else {
@@ -1435,16 +1413,16 @@ fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
                 let Ok(idx) = sh.get("index").ok_or("").and_then(|v| v.as_i128().map_err(|_| "")) else {
                     return Ok(Value::Unit);
                 };
-                let Some(Ok(c_i)) = sh.get("c_i").map(value_to_bls_g2) else {
+                let Some(Ok(c_i)) = sh.get("c_i").map(value_to_bls_g2_affine) else {
                     return Ok(Value::Unit);
                 };
-                let Some(Ok(cp_i)) = sh.get("cp_i").map(value_to_bls_g1) else {
+                let Some(Ok(cp_i)) = sh.get("cp_i").map(value_to_bls_g1_affine) else {
                     return Ok(Value::Unit);
                 };
-                let Some(Ok(d_a)) = ak.get("d_a").map(value_to_bls_g1) else {
+                let Some(Ok(d_a)) = ak.get("d_a").map(value_to_bls_g1_affine) else {
                     return Ok(Value::Unit);
                 };
-                let Some(Ok(dp_a)) = ak.get("dp_a").map(value_to_bls_g2) else {
+                let Some(Ok(dp_a)) = ak.get("dp_a").map(value_to_bls_g2_affine) else {
                     return Ok(Value::Unit);
                 };
                 matched.push((BlsFr::from(idx as u64), d_a, dp_a, c_i, cp_i));
@@ -1456,9 +1434,12 @@ fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
         return Ok(Value::Unit);
     }
 
-    // Lagrange interpolation in the exponent of GT:
-    // A = sum_{i in S} lambda_i * (e(D_a, C_i) - e(C'_i, D'_a))
-    let mut a_gt = PairingOutput::<Bls12_381>(Fq12::ONE);
+    // Collapse e(D, C) / prod_i (e(D_a, C_i) / e(C'_i, D'_a))^{lambda_i} into a single multi_pairing:
+    // e(D, C) * prod_i (e((-lambda_i) * D_a, C_i) * e(lambda_i * C'_i, D'_a)).
+    let mut g1_terms = Vec::with_capacity(1 + 2 * matched.len());
+    let mut g2_terms = Vec::with_capacity(1 + 2 * matched.len());
+    g1_terms.push(G1Projective::from(d_point));
+    g2_terms.push(G2Projective::from(c_point));
     for (i, (x_i, d_a, dp_a, c_i, cp_i)) in matched.iter().enumerate() {
         let mut num = BlsFr::one();
         let mut den = BlsFr::one();
@@ -1472,12 +1453,13 @@ fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
             return Ok(Value::Unit);
         };
         let lambda_i = num * den_inv;
-        let term = Bls12_381::pairing(*d_a, *c_i) - Bls12_381::pairing(*cp_i, *dp_a);
-        a_gt += term * lambda_i;
+        g1_terms.push(G1Projective::from(*d_a) * (-lambda_i));
+        g2_terms.push(G2Projective::from(*c_i));
+        g1_terms.push(G1Projective::from(*cp_i) * lambda_i);
+        g2_terms.push(G2Projective::from(*dp_a));
     }
 
-    // Recover e(g1, g2)^{s * alpha} = e(D, C) / A
-    let egg_alpha_s = Bls12_381::pairing(d_point, c_point) - a_gt;
+    let egg_alpha_s = Bls12_381::multi_pairing(g1_terms, g2_terms);
     let kem_bytes = serialize_bls_gt_bytes(egg_alpha_s);
     let dek = sha256_chunks(&[b"ProofOven::ABE::kem::", &kem_bytes]);
 
@@ -1868,6 +1850,105 @@ fn io_sw_pke_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
 
 const MAX_SEQUENTIAL_SQUARINGS: u64 = 5_000_000;
 
+/// Zero-allocation stack Montgomery arithmetic for odd moduli `3 <= n < 2^128` (`VDF` & `TLP`).
+#[derive(Clone, Copy)]
+struct Mont128 {
+    n: u128,
+    n0: u64,
+    n1: u64,
+    n_prime: u64, // -n0^{-1} mod 2^64
+    r2: [u64; 2], // 2^256 mod n
+}
+
+impl Mont128 {
+    fn from_bigint(n_big: &BigInt) -> Option<Self> {
+        let n = n_big.to_u128()?;
+        if n < 3 || (n & 1) == 0 {
+            return None;
+        }
+        let n0 = n as u64;
+        let n1 = (n >> 64) as u64;
+        let mut inv = 1u64;
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u64.wrapping_sub(n0.wrapping_mul(inv)));
+        }
+        let n_prime = inv.wrapping_neg();
+        // r2 = 2^256 mod n computed via 128 overflow-free doublings of (2^128 mod n).
+        let mut r2 = 0u128.wrapping_sub(n) % n;
+        for _ in 0..128 {
+            if r2 >= n - r2 {
+                r2 = r2 - (n - r2);
+            } else {
+                r2 <<= 1;
+            }
+        }
+        Some(Self {
+            n,
+            n0,
+            n1,
+            n_prime,
+            r2: [r2 as u64, (r2 >> 64) as u64],
+        })
+    }
+
+    #[inline(always)]
+    fn mac_u64(a: u64, b: u64, c: u64, carry: u64) -> (u64, u64) {
+        let r = (a as u128) + (b as u128) * (c as u128) + (carry as u128);
+        (r as u64, (r >> 64) as u64)
+    }
+
+    #[inline(always)]
+    fn adc_u64(a: u64, b: u64, carry: u64) -> (u64, u64) {
+        let r = (a as u128) + (b as u128) + (carry as u128);
+        (r as u64, (r >> 64) as u64)
+    }
+
+    #[inline(always)]
+    fn mul(&self, a: [u64; 2], b: [u64; 2]) -> [u64; 2] {
+        // CIOS 2-limb Montgomery multiplication: (a * b) * 2^-128 mod n.
+        let (t0, c) = Self::mac_u64(0, a[0], b[0], 0);
+        let (t1, t2) = Self::mac_u64(0, a[0], b[1], c);
+        let m = t0.wrapping_mul(self.n_prime);
+        let (_, c) = Self::mac_u64(t0, m, self.n0, 0);
+        let (t0, c) = Self::mac_u64(t1, m, self.n1, c);
+        let (t1, t2) = Self::adc_u64(t2, c, 0);
+
+        let (t0, c) = Self::mac_u64(t0, a[1], b[0], 0);
+        let (t1, c) = Self::mac_u64(t1, a[1], b[1], c);
+        let (t2, t3) = Self::adc_u64(t2, c, 0);
+        let m = t0.wrapping_mul(self.n_prime);
+        let (_, c) = Self::mac_u64(t0, m, self.n0, 0);
+        let (t0, c) = Self::mac_u64(t1, m, self.n1, c);
+        let (t1, c) = Self::adc_u64(t2, c, 0);
+        let t2 = t3 + c;
+
+        let val = (t0 as u128) | ((t1 as u128) << 64);
+        let res = if t2 != 0 || val >= self.n {
+            val.wrapping_sub(self.n)
+        } else {
+            val
+        };
+        [res as u64, (res >> 64) as u64]
+    }
+
+    #[inline(always)]
+    fn sqr(&self, a: [u64; 2]) -> [u64; 2] {
+        self.mul(a, a)
+    }
+
+    #[inline]
+    fn to_mont(&self, x: u128) -> [u64; 2] {
+        let x = x % self.n;
+        self.mul([x as u64, (x >> 64) as u64], self.r2)
+    }
+
+    #[inline]
+    fn from_mont(&self, a: [u64; 2]) -> u128 {
+        let r = self.mul(a, [1, 0]);
+        (r[0] as u128) | ((r[1] as u128) << 64)
+    }
+}
+
 /// Deterministic 128-bit prime challenge `l = H_prime(g, y, T)` for Wesolowski VDF.
 fn vdf_challenge_prime(g: &BigInt, y: &BigInt, t: u64) -> BigInt {
     let (_, g_be) = g.to_bytes_be();
@@ -1901,6 +1982,45 @@ fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, String> {
     }
     let g = mod_norm(g_in, n);
 
+    if let Some(mont) = Mont128::from_bigint(n) {
+        let g_u128 = g.to_u128().unwrap_or(0);
+        let g_m = mont.to_mont(g_u128);
+        let mut y_m = g_m;
+        for _ in 0..t {
+            y_m = mont.sqr(y_m);
+        }
+        let y = BigInt::from(mont.from_mont(y_m));
+        let l = vdf_challenge_prime(&g, &y, t);
+
+        let mut pi_m = mont.to_mont(1);
+        if let Some(l_u128) = l.to_u128() {
+            let mut r = 1u128;
+            for _ in 0..t {
+                let hi = r >> 127;
+                let r2 = r << 1;
+                pi_m = mont.sqr(pi_m);
+                if hi != 0 || r2 >= l_u128 {
+                    r = r2.wrapping_sub(l_u128);
+                    pi_m = mont.mul(pi_m, g_m);
+                } else {
+                    r = r2;
+                }
+            }
+        } else {
+            let mut r = BigInt::one();
+            for _ in 0..t {
+                r <<= 1;
+                pi_m = mont.sqr(pi_m);
+                if r >= l {
+                    r -= &l;
+                    pi_m = mont.mul(pi_m, g_m);
+                }
+            }
+        }
+        let pi = BigInt::from(mont.from_mont(pi_m));
+        return Ok(Value::Tuple(vec![bigint_to_value(y), bigint_to_value(pi)]));
+    }
+
     // 1. Sequential squaring: y = g^(2^T) mod N
     let mut y = g.clone();
     for _ in 0..t {
@@ -1912,13 +2032,28 @@ fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, String> {
 
     // 3. Long-division proof pi = g^(floor(2^T / l)) mod N in O(T) mults, O(log N) memory
     let mut pi = BigInt::one();
-    let mut r = BigInt::one();
-    for _ in 0..t {
-        r <<= 1;
-        pi = (&pi * &pi) % n;
-        if r >= l {
-            r -= &l;
-            pi = (&pi * &g) % n;
+    if let Some(l_u128) = l.to_u128() {
+        let mut r = 1u128;
+        for _ in 0..t {
+            let hi = r >> 127;
+            let r2 = r << 1;
+            pi = (&pi * &pi) % n;
+            if hi != 0 || r2 >= l_u128 {
+                r = r2.wrapping_sub(l_u128);
+                pi = (&pi * &g) % n;
+            } else {
+                r = r2;
+            }
+        }
+    } else {
+        let mut r = BigInt::one();
+        for _ in 0..t {
+            r <<= 1;
+            pi = (&pi * &pi) % n;
+            if r >= l {
+                r -= &l;
+                pi = (&pi * &g) % n;
+            }
         }
     }
 
@@ -2003,6 +2138,12 @@ fn tlp_lock(
     let k_int = if let Some(phi_n) = phi_opt {
         let e = mod_pow_big(&BigInt::from(2u32), &BigInt::from(t), phi_n)?;
         mod_pow_big(&a, &e, n)?
+    } else if let Some(mont) = Mont128::from_bigint(n) {
+        let mut cur = mont.to_mont(a.to_u128().unwrap_or(0));
+        for _ in 0..t {
+            cur = mont.sqr(cur);
+        }
+        BigInt::from(mont.from_mont(cur))
     } else {
         let mut cur = a.clone();
         for _ in 0..t {
@@ -2041,10 +2182,19 @@ fn tlp_unlock(a_in: &BigInt, c_enc: &[u8], t: u64, n: &BigInt) -> Result<Value, 
         return Err(format!("TLP.unlock T={t} exceeds limit {MAX_SEQUENTIAL_SQUARINGS}"));
     }
     let a = mod_norm(a_in, n);
-    let mut k_int = a.clone();
-    for _ in 0..t {
-        k_int = (&k_int * &k_int) % n;
-    }
+    let k_int = if let Some(mont) = Mont128::from_bigint(n) {
+        let mut cur = mont.to_mont(a.to_u128().unwrap_or(0));
+        for _ in 0..t {
+            cur = mont.sqr(cur);
+        }
+        BigInt::from(mont.from_mont(cur))
+    } else {
+        let mut k_int = a.clone();
+        for _ in 0..t {
+            k_int = (&k_int * &k_int) % n;
+        }
+        k_int
+    };
     Ok(tlp_open_with_k(&a, c_enc, t, n, &k_int))
 }
 
@@ -2068,28 +2218,40 @@ fn tlp_trapdoor_unlock(
 // 7. FROST (2-Round Commitment-Binding Threshold Schnorr) & AdaptorSig
 // ===========================================================================
 
+const FROST_GROUP_COMM_CACHE_CAP: usize = 64;
+
+thread_local! {
+    static FROST_GROUP_COMM_CACHE: RefCell<HashMap<[u8; 32], Value>> = RefCell::new(HashMap::with_capacity(16));
+}
+
 fn frost_keygen(t: usize, n: usize, rng: &mut impl RngCore) -> Result<Value, String> {
     if t == 0 || t > n || n > 64 {
         return Err("FROST.keygen(t, n) requires 1 <= t <= n <= 64".to_string());
     }
     let l = ristretto_order();
-    let g = curve_generator("Ristretto255");
 
     let mut coeffs = Vec::with_capacity(t);
     coeffs.push(sample_ristretto_scalar_nonzero(rng)); // secret a_0
     for _ in 1..t {
         coeffs.push(sample_ristretto_scalar_nonzero(rng));
     }
-    let group_pk = ec_scalar_mul(&g, &coeffs[0])?;
-
-    let mut shares = Vec::with_capacity(n);
+    let mut s_list = Vec::with_capacity(n);
+    let mut pts = Vec::with_capacity(n + 1);
+    pts.push(EdPoint::mul_base(&coeffs[0]));
     for i in 1..=n {
         let x_i = BigInt::from(i as i128);
         let s_i = poly_eval_mod(&coeffs, &x_i, &l);
-        let pk_i = ec_scalar_mul(&g, &s_i)?;
+        pts.push(EdPoint::mul_base(&s_i));
+        s_list.push(s_i);
+    }
+    let mut pk_vals = EdPoint::batch_to_values(&pts);
+    let group_pk = pk_vals.remove(0);
+
+    let mut shares = Vec::with_capacity(n);
+    for (idx0, (s_i, pk_i)) in s_list.into_iter().zip(pk_vals.into_iter()).enumerate() {
         let mut sh = BTreeMap::new();
         sh.insert("__type".to_string(), Value::Str("FROSTShare".to_string()));
-        sh.insert("id".to_string(), Value::Int(i as i128));
+        sh.insert("id".to_string(), Value::Int((idx0 + 1) as i128));
         sh.insert("secret".to_string(), bigint_to_value(s_i));
         sh.insert("pk".to_string(), pk_i);
         sh.insert("group_pk".to_string(), group_pk.clone());
@@ -2106,11 +2268,11 @@ fn frost_nonce_commit(share: &Value, rng: &mut impl RngCore) -> Result<Value, St
         return Err("FROST.nonce_commit expects share map".to_string());
     };
     let id = sm.get("id").ok_or("FROST share missing id")?.as_i128()?;
-    let g = curve_generator("Ristretto255");
     let d = sample_ristretto_scalar_nonzero(rng);
     let e = sample_ristretto_scalar_nonzero(rng);
-    let big_d = ec_scalar_mul(&g, &d)?;
-    let big_e = ec_scalar_mul(&g, &e)?;
+    let mut pts = EdPoint::batch_to_values(&[EdPoint::mul_base(&d), EdPoint::mul_base(&e)]);
+    let big_e = pts.pop().unwrap();
+    let big_d = pts.pop().unwrap();
 
     let mut nonces = BTreeMap::new();
     nonces.insert("__type".to_string(), Value::Str("FROSTNonces".to_string()));
@@ -2194,14 +2356,31 @@ fn frost_binding_factor(id: i128, msg: &[u8], encoded_comms: &[u8]) -> BigInt {
 
 fn frost_group_commitment(comms: &[ParsedFrostComm], msg: &[u8]) -> Result<Value, String> {
     let encoded_comms = frost_encode_comms(comms);
-    let mut r_acc = curve_identity("Ristretto255");
+    let cache_key = sha256_chunks(&[
+        b"ProofOven::FROST::Rcache::",
+        &(msg.len() as u32).to_be_bytes(),
+        msg,
+        &encoded_comms,
+    ]);
+    if let Some(hit) = FROST_GROUP_COMM_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
+        return Ok(hit);
+    }
+    let mut r_acc = EdPoint::ID;
     for c in comms {
         let rho_j = frost_binding_factor(c.id, msg, &encoded_comms);
-        let rho_e = ec_scalar_mul(&c.big_e, &rho_j)?;
-        let term = ec_add(&c.big_d, &rho_e)?;
-        r_acc = ec_add(&r_acc, &term)?;
+        let d_pt = EdPoint::from_value(&c.big_d)?;
+        let e_pt = EdPoint::from_value(&c.big_e)?;
+        r_acc = r_acc.add(d_pt).add(e_pt.mul_scalar(&rho_j));
     }
-    Ok(r_acc)
+    let res = r_acc.to_value();
+    FROST_GROUP_COMM_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= FROST_GROUP_COMM_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(cache_key, res.clone());
+    });
+    Ok(res)
 }
 
 fn frost_schnorr_challenge(r_pt: &Value, group_pk: &Value, msg: &[u8]) -> Result<BigInt, String> {
@@ -2544,30 +2723,18 @@ fn oram_access(
     let Value::List(pm_vals) = sm.get("pos_map").ok_or("missing pos_map")? else {
         return Err("invalid pos_map".to_string());
     };
-    let mut pos_map: Vec<usize> = pm_vals
-        .iter()
-        .map(|v| v.as_i128().map(|x| x as usize))
-        .collect::<Result<Vec<_>, _>>()?;
+    let old_leaf = pm_vals
+        .get(addr)
+        .ok_or("pos_map missing addr")?
+        .as_i128()? as usize;
+    let new_leaf = sample_usize_below(num_leaves, rng);
+    let mut new_pos_map = pm_vals.clone();
+    new_pos_map[addr] = Value::Int(new_leaf as i128);
 
     let Value::List(tree_vals) = sm.get("tree").ok_or("missing tree")? else {
         return Err("invalid tree".to_string());
     };
-    let mut tree: Vec<Vec<(usize, Value)>> = Vec::with_capacity(tree_vals.len());
-    for bkt in tree_vals {
-        let Value::List(entries) = bkt else {
-            return Err("invalid tree bucket".to_string());
-        };
-        let mut parsed_bkt = Vec::with_capacity(entries.len());
-        for entry in entries {
-            match entry {
-                Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
-                    parsed_bkt.push((t[0].as_i128()? as usize, t[1].clone()));
-                }
-                _ => return Err("invalid bucket block entry".to_string()),
-            }
-        }
-        tree.push(parsed_bkt);
-    }
+    let mut new_tree = tree_vals.clone();
 
     let Value::List(stash_vals) = sm.get("stash").ok_or("missing stash")? else {
         return Err("invalid stash".to_string());
@@ -2582,17 +2749,25 @@ fn oram_access(
         }
     }
 
-    // Step 1: Lookup old leaf x = pos_map[addr] and remap pos_map[addr] to a fresh random leaf
-    let old_leaf = pos_map[addr];
-    pos_map[addr] = sample_usize_below(num_leaves, rng);
-
-    // Step 2: Read all buckets along path P(old_leaf) into stash
+    // Step 2: Read only the (height + 1) buckets along path P(old_leaf) into stash
     let mut leaf_path = Vec::with_capacity(height + 1);
     for level in 0..=height {
         let node = oram_path_node(old_leaf, level, height);
         leaf_path.push(Value::Int(node as i128));
-        let bkt = std::mem::take(&mut tree[node - 1]);
-        stash.extend(bkt);
+        let bkt_val = std::mem::replace(&mut new_tree[node - 1], Value::List(Vec::new()));
+        let Value::List(entries) = bkt_val else {
+            return Err("invalid tree bucket".to_string());
+        };
+        for entry in entries {
+            match entry {
+                Value::Tuple(mut t) | Value::List(mut t) if t.len() == 2 => {
+                    let b_val = t.pop().unwrap();
+                    let b_addr = t.pop().unwrap().as_i128()? as usize;
+                    stash.push((b_addr, b_val));
+                }
+                _ => return Err("invalid bucket block entry".to_string()),
+            }
+        }
     }
 
     // Step 3: Read (and optionally update) target block in stash
@@ -2620,28 +2795,18 @@ fn oram_access(
         let mut kept = Vec::with_capacity(stash.len());
         let mut placed = Vec::with_capacity(bucket_size);
         for (b_addr, b_val) in stash {
-            if placed.len() < bucket_size && oram_path_node(pos_map[b_addr], level, height) == node {
-                placed.push((b_addr, b_val));
+            let b_leaf = new_pos_map[b_addr].as_i128()? as usize;
+            if placed.len() < bucket_size && oram_path_node(b_leaf, level, height) == node {
+                placed.push(Value::Tuple(vec![Value::Int(b_addr as i128), b_val]));
             } else {
                 kept.push((b_addr, b_val));
             }
         }
-        tree[node - 1] = placed;
+        new_tree[node - 1] = Value::List(placed);
         stash = kept;
     }
 
     let stash_size = stash.len();
-    let new_pos_map = pos_map.into_iter().map(|x| Value::Int(x as i128)).collect();
-    let new_tree = tree
-        .into_iter()
-        .map(|bkt| {
-            Value::List(
-                bkt.into_iter()
-                    .map(|(a, v)| Value::Tuple(vec![Value::Int(a as i128), v]))
-                    .collect(),
-            )
-        })
-        .collect();
     let new_stash = stash
         .into_iter()
         .map(|(a, v)| Value::Tuple(vec![Value::Int(a as i128), v]))
@@ -3091,4 +3256,41 @@ pub fn call(
         _ => return None,
     };
     Some(res)
+}
+
+#[cfg(test)]
+mod frontier_fast_tests {
+    use super::*;
+
+    #[test]
+    fn test_mont128_matches_bigint_squaring_and_mul() {
+        let moduli: [u128; 5] = [
+            3,
+            15,
+            (1u128 << 64) - 1,
+            10_000_000_000_000_000_051u128 * 10_000_000_000_000_000_099u128,
+            u128::MAX,
+        ];
+        for &n in &moduli {
+            let n_big = BigInt::from(n);
+            let mont = Mont128::from_bigint(&n_big).expect("odd modulus >= 3");
+            for &g_raw in &[0u128, 1, 2, 7, n - 1, n / 2] {
+                let g = g_raw % n;
+                let mut cur_m = mont.to_mont(g);
+                let mut cur_b = BigInt::from(g);
+                for _ in 0..32 {
+                    cur_m = mont.sqr(cur_m);
+                    cur_b = (&cur_b * &cur_b) % &n_big;
+                    assert_eq!(BigInt::from(mont.from_mont(cur_m)), cur_b);
+                }
+                let g_m = mont.to_mont(g);
+                let prod_m = mont.mul(cur_m, g_m);
+                let prod_b = (&cur_b * BigInt::from(g)) % &n_big;
+                assert_eq!(BigInt::from(mont.from_mont(prod_m)), prod_b);
+            }
+        }
+        // Even moduli and >128-bit moduli must return None and fall back cleanly
+        assert!(Mont128::from_bigint(&BigInt::from(4u32)).is_none());
+        assert!(Mont128::from_bigint(&(BigInt::from(1u32) << 128 | BigInt::from(1u32))).is_none());
+    }
 }

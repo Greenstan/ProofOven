@@ -300,7 +300,7 @@ fn compile_to_native_bin(
     ));
     let _guard = TempDirGuard(build_dir.clone());
 
-    // Stage B fast path: pure typed programs compile directly via `rustc --edition=2021 -O`
+    // Stage B fast path: pure typed programs compile directly via `rustc --edition=2021 -C opt-level=3`
     // to a zero-dependency `#![forbid(unsafe_code)]` standalone native binary.
     if entry.is_none()
         && let Ok(rust_src) = try_transpile_to_safe_rust(ast, source_path)
@@ -319,7 +319,14 @@ fn compile_to_native_bin(
             return 1;
         }
         let rustc_out = match Command::new("rustc")
-            .args(["--edition=2021", "-O", "-o"])
+            .args([
+                "--edition=2021",
+                "-C",
+                "opt-level=3",
+                "-C",
+                "codegen-units=1",
+                "-o",
+            ])
             .arg(&out_path)
             .arg(&rs_path)
             .output()

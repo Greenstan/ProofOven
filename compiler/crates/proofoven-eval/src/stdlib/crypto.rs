@@ -21,7 +21,9 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
@@ -201,6 +203,34 @@ fn u64x4_to_bigint(limbs: [u64; 4]) -> BigInt {
     bytes[16..24].copy_from_slice(&limbs[2].to_le_bytes());
     bytes[24..32].copy_from_slice(&limbs[3].to_le_bytes());
     BigInt::from_bytes_le(Sign::Plus, &bytes)
+}
+
+#[inline]
+fn value_bytes_cow(v: &Value) -> Result<Cow<'_, [u8]>, String> {
+    match v {
+        Value::Bytes(bs) => Ok(Cow::Borrowed(bs.as_slice())),
+        Value::Str(s) => Ok(Cow::Borrowed(s.as_bytes())),
+        other => Ok(Cow::Owned(other.as_bytes()?)),
+    }
+}
+
+/// Branchless constant-time signed radix-16 recoding of a 256-bit scalar `k`.
+/// Produces 64 signed digits `d[i] in -8..=7` and a final carry `c in 0..=1` such that
+/// `sum_{i=0}^{63} d[i] * 16^i + c * 16^64 == k`.
+#[inline]
+fn recode_signed_radix16(k: &[u64; 4]) -> ([i8; 64], u8) {
+    let mut digits = [0i8; 64];
+    let mut carry = 0i16;
+    for limb_idx in 0..4 {
+        let w = k[limb_idx];
+        for nib_idx in 0..16 {
+            let nib = ((w >> (nib_idx * 4)) & 0xf) as i16;
+            let raw = nib + carry;
+            carry = (raw + 8) >> 4;
+            digits[limb_idx * 16 + nib_idx] = (raw - (carry << 4)) as i8;
+        }
+    }
+    (digits, carry as u8)
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +508,19 @@ impl Fp256 {
     }
 
     #[inline]
+    fn from_value(v: &Value) -> Result<Self, String> {
+        match v {
+            Value::BigInt(bi) => Ok(Self::from_bigint(bi)),
+            Value::Int(n) if *n >= 0 => {
+                let lo = *n as u64;
+                let hi = (*n >> 64) as u64;
+                Ok(Self::from_canonical_limbs([lo, hi, 0, 0]))
+            }
+            other => Ok(Self::from_bigint(&value_to_bigint(other)?)),
+        }
+    }
+
+    #[inline]
     fn to_bigint(self) -> BigInt {
         u64x4_to_bigint(self.to_canonical_limbs())
     }
@@ -606,58 +649,65 @@ impl P256Proj {
         }
     }
 
-    /// Constant-time 4-bit windowed scalar multiplication with 16-entry linear table scan.
+    /// Constant-time signed 4-bit windowed scalar multiplication with 8-entry linear table scan.
     /// Zero secret branches and zero secret-dependent memory indexing.
     fn mul_scalar(self, k: &[u64; 4]) -> Self {
-        let mut table = [Self::INF; 16];
-        table[1] = self;
-        table[2] = self.double();
-        for i in 3..16 {
-            table[i] = if i % 2 == 0 {
-                table[i / 2].double()
-            } else {
-                table[i - 1].add(self)
-            };
-        }
+        let mut table = [Self::INF; 8];
+        table[0] = self;
+        table[1] = self.double();
+        table[2] = table[1].add(self);
+        table[3] = table[1].double();
+        table[4] = table[3].add(self);
+        table[5] = table[2].double();
+        table[6] = table[5].add(self);
+        table[7] = table[3].double();
 
-        let mut acc = Self::INF;
-        for limb_idx in (0..4).rev() {
-            let w = k[limb_idx];
-            for shift in (0..64).step_by(4).rev() {
-                acc = acc.double().double().double().double();
-                let nib = (w >> shift) & 0xf;
-                let mut selected = Self::INF;
-                for (j, &entry) in table.iter().enumerate() {
-                    let mask = ct_eq_u64(nib, j as u64);
-                    selected = ct_select_p256_proj(mask, entry, selected);
-                }
-                acc = acc.add(selected);
+        let (digits, carry) = recode_signed_radix16(k);
+        let mut acc = ct_select_p256_proj(ct_eq_u64(carry as u64, 1), self, Self::INF);
+        for win in (0..64).rev() {
+            acc = acc.double().double().double().double();
+            let d = digits[win];
+            let neg_mask = ((d >> 7) as i64) as u64;
+            let abs_d = ((d as i64 ^ (neg_mask as i64)).wrapping_sub(neg_mask as i64)) as u64;
+            let mut selected = Self::INF;
+            for (idx, &entry) in table.iter().enumerate() {
+                let mask = ct_eq_u64(abs_d, (idx + 1) as u64);
+                selected = ct_select_p256_proj(mask, entry, selected);
             }
+            let neg_y = selected.y.neg();
+            selected.y = ct_select_fp256(neg_mask, neg_y, selected.y);
+            acc = acc.add(selected);
         }
         acc
     }
 }
 
-/// Precomputed radix-16 fixed-base table for P-256 generator G:
-/// `table[i][0] = O`, `table[i][j] = (j * 16^i) * G` (normalized with `Z = 1`) for `i in 0..64`, `j in 1..=15`.
-/// Built once via Montgomery batch inversion (1 field inverse total).
-fn p256_base_table() -> &'static [[P256Proj; 16]] {
-    static TABLE: OnceLock<Vec<[P256Proj; 16]>> = OnceLock::new();
+struct P256BaseTable {
+    rows: Vec<[P256Proj; 8]>,
+    top: P256Proj,
+}
+
+/// Precomputed signed radix-16 fixed-base table for P-256 generator G:
+/// `rows[i][j-1] = (j * 16^i) * G` (normalized with `Z = 1`) for `i in 0..64`, `j in 1..=8`,
+/// plus `top = 16^64 * G`. Built once via Montgomery batch inversion (1 field inverse total).
+fn p256_base_table() -> &'static P256BaseTable {
+    static TABLE: OnceLock<P256BaseTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        const TOTAL: usize = 64 * 15;
+        const TOTAL: usize = 64 * 8 + 1;
         let mut projs = Vec::with_capacity(TOTAL);
         let mut base = P256Proj::from_affine(Fp256::GX, Fp256::GY);
         for _ in 0..64 {
             let mut cur = base;
             projs.push(cur);
-            for _ in 1..15 {
+            for _ in 1..8 {
                 cur = cur.add(base);
                 projs.push(cur);
             }
-            base = cur.add(base); // 16 * base
+            base = cur.double(); // 16 * base
         }
+        projs.push(base); // 16^64 * G
 
-        // Montgomery batch inversion of all 960 Z coordinates with a single inv().
+        // Montgomery batch inversion of all 513 Z coordinates with a single inv().
         let mut prods = Vec::with_capacity(TOTAL);
         let mut acc = Fp256::ONE;
         for p in &projs {
@@ -665,7 +715,8 @@ fn p256_base_table() -> &'static [[P256Proj; 16]] {
             prods.push(acc);
         }
         let mut inv = acc.inv();
-        let mut out = vec![[P256Proj::INF; 16]; 64];
+        let mut rows = vec![[P256Proj::INF; 8]; 64];
+        let mut top = P256Proj::INF;
         for idx in (0..TOTAL).rev() {
             let zinv = if idx == 0 {
                 inv
@@ -675,28 +726,34 @@ fn p256_base_table() -> &'static [[P256Proj; 16]] {
                 zi
             };
             let p = projs[idx];
-            out[idx / 15][(idx % 15) + 1] = P256Proj::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+            let norm = P256Proj::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+            if idx == TOTAL - 1 {
+                top = norm;
+            } else {
+                rows[idx / 8][idx % 8] = norm;
+            }
         }
-        out
+        P256BaseTable { rows, top }
     })
 }
 
-/// Constant-time zero-doubling scalar multiplication `k * G` using 16-entry linear table scans.
+/// Constant-time zero-doubling scalar multiplication `k * G` using 8-entry signed linear table scans.
 fn p256_mul_base(k: &[u64; 4]) -> P256Proj {
-    let table = p256_base_table();
-    let mut acc = P256Proj::INF;
-    for (limb_idx, &w) in k.iter().enumerate() {
-        let base_win = limb_idx * 16;
-        for nib_idx in 0..16 {
-            let nib = (w >> (nib_idx * 4)) & 0xf;
-            let row = &table[base_win + nib_idx];
-            let mut selected = P256Proj::INF;
-            for (j, &entry) in row.iter().enumerate() {
-                let mask = ct_eq_u64(nib, j as u64);
-                selected = ct_select_p256_proj(mask, entry, selected);
-            }
-            acc = acc.add(selected);
+    let tbl = p256_base_table();
+    let (digits, carry) = recode_signed_radix16(k);
+    let mut acc = ct_select_p256_proj(ct_eq_u64(carry as u64, 1), tbl.top, P256Proj::INF);
+    for (win, &d) in digits.iter().enumerate() {
+        let neg_mask = ((d >> 7) as i64) as u64;
+        let abs_d = ((d as i64 ^ (neg_mask as i64)).wrapping_sub(neg_mask as i64)) as u64;
+        let row = &tbl.rows[win];
+        let mut selected = P256Proj::INF;
+        for (idx, &entry) in row.iter().enumerate() {
+            let mask = ct_eq_u64(abs_d, (idx + 1) as u64);
+            selected = ct_select_p256_proj(mask, entry, selected);
         }
+        let neg_y = selected.y.neg();
+        selected.y = ct_select_fp256(neg_mask, neg_y, selected.y);
+        acc = acc.add(selected);
     }
     acc
 }
@@ -798,6 +855,52 @@ impl Fp25519 {
         h[0] &= MASK51;
         h[1] += c0;
         Self(h)
+    }
+
+    #[inline(always)]
+    fn add_unreduced(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] + rhs.0[0],
+            self.0[1] + rhs.0[1],
+            self.0[2] + rhs.0[2],
+            self.0[3] + rhs.0[3],
+            self.0[4] + rhs.0[4],
+        ])
+    }
+
+    #[inline(always)]
+    fn double_unreduced(self) -> Self {
+        Self([
+            self.0[0] << 1,
+            self.0[1] << 1,
+            self.0[2] << 1,
+            self.0[3] << 1,
+            self.0[4] << 1,
+        ])
+    }
+
+    /// Unreduced subtraction `self + 2p - rhs` for tight inputs (`rhs` limbs < 2^52 - 38).
+    #[inline(always)]
+    fn sub_2p(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] + ((1u64 << 52) - 38) - rhs.0[0],
+            self.0[1] + ((1u64 << 52) - 2) - rhs.0[1],
+            self.0[2] + ((1u64 << 52) - 2) - rhs.0[2],
+            self.0[3] + ((1u64 << 52) - 2) - rhs.0[3],
+            self.0[4] + ((1u64 << 52) - 2) - rhs.0[4],
+        ])
+    }
+
+    /// Unreduced subtraction `self + 4p - rhs` for inputs with `rhs` limbs < 2^53 - 76.
+    #[inline(always)]
+    fn sub_4p(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] + ((1u64 << 53) - 76) - rhs.0[0],
+            self.0[1] + ((1u64 << 53) - 4) - rhs.0[1],
+            self.0[2] + ((1u64 << 53) - 4) - rhs.0[2],
+            self.0[3] + ((1u64 << 53) - 4) - rhs.0[3],
+            self.0[4] + ((1u64 << 53) - 4) - rhs.0[4],
+        ])
     }
 
     #[inline]
@@ -1031,6 +1134,19 @@ impl Fp25519 {
     }
 
     #[inline]
+    fn from_value(v: &Value) -> Result<Self, String> {
+        match v {
+            Value::BigInt(bi) => Ok(Self::from_bigint(bi)),
+            Value::Int(n) if *n >= 0 => {
+                let lo = *n as u64;
+                let hi = (*n >> 64) as u64;
+                Ok(Self::from_u64x4([lo, hi, 0, 0]))
+            }
+            other => Ok(Self::from_bigint(&value_to_bigint(other)?)),
+        }
+    }
+
+    #[inline]
     fn to_bigint(self) -> BigInt {
         u64x4_to_bigint(self.to_canonical_u64x4())
     }
@@ -1164,11 +1280,11 @@ impl EdExt {
     fn double_no_t(self) -> Self {
         let a = self.x.sqr();
         let b = self.y.sqr();
-        let c = self.z.sqr().double();
-        let g = b.sub(a);
-        let f = c.sub(g);
-        let h = a.add(b);
-        let e = self.x.add(self.y).sqr().sub(h);
+        let c = self.z.sqr().double_unreduced();
+        let g = b.sub_2p(a);
+        let f = c.sub_4p(g);
+        let h = a.add_unreduced(b);
+        let e = self.x.add_unreduced(self.y).sqr().sub_4p(h);
         Self {
             x: e.mul(f),
             y: g.mul(h),
@@ -1182,11 +1298,11 @@ impl EdExt {
     fn double(self) -> Self {
         let a = self.x.sqr();
         let b = self.y.sqr();
-        let c = self.z.sqr().double();
-        let g = b.sub(a);
-        let f = c.sub(g);
-        let h = a.add(b);
-        let e = self.x.add(self.y).sqr().sub(h);
+        let c = self.z.sqr().double_unreduced();
+        let g = b.sub_2p(a);
+        let f = c.sub_4p(g);
+        let h = a.add_unreduced(b);
+        let e = self.x.add_unreduced(self.y).sqr().sub_4p(h);
         Self {
             x: e.mul(f),
             y: g.mul(h),
@@ -1197,14 +1313,14 @@ impl EdExt {
 
     #[inline]
     fn add_cached(self, rhs: EdCached) -> Self {
-        let a = self.y.sub(self.x).mul(rhs.y_minus_x);
-        let b = self.y.add(self.x).mul(rhs.y_plus_x);
+        let a = self.y.sub_2p(self.x).mul(rhs.y_minus_x);
+        let b = self.y.add_unreduced(self.x).mul(rhs.y_plus_x);
         let c = self.t.mul(rhs.t2d);
         let d = self.z.mul(rhs.z2);
-        let e = b.sub(a);
-        let f = d.sub(c);
-        let g = d.add(c);
-        let h = b.add(a);
+        let e = b.sub_2p(a);
+        let f = d.sub_2p(c);
+        let g = d.add_unreduced(c);
+        let h = b.add_unreduced(a);
         Self {
             x: e.mul(f),
             y: g.mul(h),
@@ -1213,17 +1329,36 @@ impl EdExt {
         }
     }
 
+    /// Extended + Cached addition without computing T (7M, used when immediately followed by `double_no_t`).
+    #[inline]
+    fn add_cached_no_t(self, rhs: EdCached) -> Self {
+        let a = self.y.sub_2p(self.x).mul(rhs.y_minus_x);
+        let b = self.y.add_unreduced(self.x).mul(rhs.y_plus_x);
+        let c = self.t.mul(rhs.t2d);
+        let d = self.z.mul(rhs.z2);
+        let e = b.sub_2p(a);
+        let f = d.sub_2p(c);
+        let g = d.add_unreduced(c);
+        let h = b.add_unreduced(a);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: Fp25519::ZERO,
+        }
+    }
+
     /// Mixed Extended + Affine cached addition (rhs has Z = 1): only 7M.
     #[inline]
     fn add_affine_cached(self, rhs: EdAffineCached) -> Self {
-        let a = self.y.sub(self.x).mul(rhs.y_minus_x);
-        let b = self.y.add(self.x).mul(rhs.y_plus_x);
+        let a = self.y.sub_2p(self.x).mul(rhs.y_minus_x);
+        let b = self.y.add_unreduced(self.x).mul(rhs.y_plus_x);
         let c = self.t.mul(rhs.xy2d);
-        let d = self.z.double();
-        let e = b.sub(a);
-        let f = d.sub(c);
-        let g = d.add(c);
-        let h = b.add(a);
+        let d = self.z.double_unreduced();
+        let e = b.sub_2p(a);
+        let f = d.sub_2p(c);
+        let g = d.add_unreduced(c);
+        let h = b.add_unreduced(a);
         Self {
             x: e.mul(f),
             y: g.mul(h),
@@ -1237,56 +1372,96 @@ impl EdExt {
         self.add_cached(EdCached::from_ext(rhs))
     }
 
-    /// Constant-time 4-bit windowed scalar multiplication with 16-entry linear table scan.
+    #[inline]
+    fn neg(self) -> Self {
+        Self {
+            x: self.x.neg(),
+            y: self.y,
+            z: self.z,
+            t: self.t.neg(),
+        }
+    }
+
+    /// Constant-time signed 4-bit windowed scalar multiplication with 8-entry linear table scan.
     /// Zero secret branches and zero secret-dependent memory indexing.
     fn mul_scalar(self, k: &[u64; 4]) -> Self {
         let id_cached = EdCached::from_ext(Self::ID);
-        let mut table = [id_cached; 16];
-        let p1 = EdCached::from_ext(self);
-        table[1] = p1;
-        let mut cur = self;
-        for entry in table.iter_mut().skip(2) {
-            cur = cur.add_cached(p1);
-            *entry = EdCached::from_ext(cur);
-        }
+        let p1 = self;
+        let p2 = p1.double();
+        let p1_c = EdCached::from_ext(p1);
+        let p3 = p2.add_cached(p1_c);
+        let p4 = p2.double();
+        let p5 = p4.add_cached(p1_c);
+        let p6 = p3.double();
+        let p7 = p6.add_cached(p1_c);
+        let p8 = p4.double();
+        let table = [
+            p1_c,
+            EdCached::from_ext(p2),
+            EdCached::from_ext(p3),
+            EdCached::from_ext(p4),
+            EdCached::from_ext(p5),
+            EdCached::from_ext(p6),
+            EdCached::from_ext(p7),
+            EdCached::from_ext(p8),
+        ];
 
-        let mut acc = Self::ID;
-        for limb_idx in (0..4).rev() {
-            let w = k[limb_idx];
-            for shift in (0..64).step_by(4).rev() {
-                acc = acc.double_no_t().double_no_t().double_no_t().double();
-                let nib = (w >> shift) & 0xf;
-                let mut selected = table[0];
-                for (j, &entry) in table.iter().enumerate() {
-                    let mask = ct_eq_u64(nib, j as u64);
-                    selected = ct_select_ed_cached(mask, entry, selected);
-                }
-                acc = acc.add_cached(selected);
+        let (digits, carry) = recode_signed_radix16(k);
+        let mut acc = ct_select_edext(ct_eq_u64(carry as u64, 1), self, Self::ID);
+        for win in (0..64).rev() {
+            acc = acc.double_no_t().double_no_t().double_no_t().double();
+            let d = digits[win];
+            let neg_mask = ((d >> 7) as i64) as u64;
+            let abs_d = ((d as i64 ^ (neg_mask as i64)).wrapping_sub(neg_mask as i64)) as u64;
+            let mut selected = id_cached;
+            for (idx, &entry) in table.iter().enumerate() {
+                let mask = ct_eq_u64(abs_d, (idx + 1) as u64);
+                selected = ct_select_ed_cached(mask, entry, selected);
+            }
+            let y_minus = ct_select_fp25519(neg_mask, selected.y_plus_x, selected.y_minus_x);
+            let y_plus = ct_select_fp25519(neg_mask, selected.y_minus_x, selected.y_plus_x);
+            let t2d = ct_select_fp25519(neg_mask, selected.t2d.neg(), selected.t2d);
+            let signed_sel = EdCached {
+                y_minus_x: y_minus,
+                y_plus_x: y_plus,
+                z2: selected.z2,
+                t2d,
+            };
+            if win > 0 {
+                acc = acc.add_cached_no_t(signed_sel);
+            } else {
+                acc = acc.add_cached(signed_sel);
             }
         }
         acc
     }
 }
 
-/// Precomputed radix-16 fixed-base table for Ed25519 basepoint B:
-/// `table[i][0] = ID`, `table[i][j] = (j * 16^i) * B` in affine cached form for `i in 0..64`, `j in 1..=15`.
-/// Built once via Montgomery batch inversion (1 field inverse total).
-fn ed_base_table() -> &'static [[EdAffineCached; 16]] {
-    static TABLE: OnceLock<Vec<[EdAffineCached; 16]>> = OnceLock::new();
+struct EdBaseTable {
+    rows: Vec<[EdAffineCached; 8]>,
+    top: EdAffineCached,
+}
+
+/// Precomputed signed radix-16 fixed-base table for Ed25519 basepoint B:
+/// `rows[i][j-1] = (j * 16^i) * B` in affine cached form for `i in 0..64`, `j in 1..=8`,
+/// plus `top = 16^64 * B`. Built once via Montgomery batch inversion (1 field inverse total).
+fn ed_base_table() -> &'static EdBaseTable {
+    static TABLE: OnceLock<EdBaseTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        const TOTAL: usize = 64 * 15;
+        const TOTAL: usize = 64 * 8 + 1;
         let mut exts = Vec::with_capacity(TOTAL);
         let mut base = EdExt::from_affine(Fp25519::BX, Fp25519::BY);
         for _ in 0..64 {
             let base_c = EdCached::from_ext(base);
             let mut cur = base;
             exts.push(cur);
-            for _ in 1..15 {
+            for _ in 1..8 {
                 cur = cur.add_cached(base_c);
                 exts.push(cur);
             }
-            base = cur.add_cached(base_c); // 16 * base
+            base = cur.double(); // 16 * base
         }
+        exts.push(base); // 16^64 * B
 
         let mut prods = Vec::with_capacity(TOTAL);
         let mut acc = Fp25519::ONE;
@@ -1295,7 +1470,8 @@ fn ed_base_table() -> &'static [[EdAffineCached; 16]] {
             prods.push(acc);
         }
         let mut inv = acc.inv();
-        let mut out = vec![[EdAffineCached::ID; 16]; 64];
+        let mut rows = vec![[EdAffineCached::ID; 8]; 64];
+        let mut top = EdAffineCached::ID;
         for idx in (0..TOTAL).rev() {
             let zinv = if idx == 0 {
                 inv
@@ -1305,32 +1481,200 @@ fn ed_base_table() -> &'static [[EdAffineCached; 16]] {
                 zi
             };
             let p = exts[idx];
-            out[idx / 15][(idx % 15) + 1] =
-                EdAffineCached::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+            let norm = EdAffineCached::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+            if idx == TOTAL - 1 {
+                top = norm;
+            } else {
+                rows[idx / 8][idx % 8] = norm;
+            }
         }
-        out
+        EdBaseTable { rows, top }
     })
 }
 
-/// Constant-time zero-doubling scalar multiplication `k * B` using 16-entry linear table scans.
+/// Constant-time zero-doubling scalar multiplication `k * B` using 8-entry signed linear table scans.
 fn ed_mul_base(k: &[u64; 4]) -> EdExt {
-    let table = ed_base_table();
+    let tbl = ed_base_table();
+    let (digits, carry) = recode_signed_radix16(k);
     let mut acc = EdExt::ID;
-    for (limb_idx, &w) in k.iter().enumerate() {
-        let base_win = limb_idx * 16;
-        for nib_idx in 0..16 {
-            let nib = (w >> (nib_idx * 4)) & 0xf;
-            let row = &table[base_win + nib_idx];
-            let mut selected = EdAffineCached::ID;
-            for (j, &entry) in row.iter().enumerate() {
-                let mask = ct_eq_u64(nib, j as u64);
-                selected = ct_select_ed_affine_cached(mask, entry, selected);
-            }
-            let added = acc.add_affine_cached(selected);
-            acc = ct_select_edext(ct_eq_u64(nib, 0), acc, added);
+    for (win, &d) in digits.iter().enumerate() {
+        let neg_mask = ((d >> 7) as i64) as u64;
+        let abs_d = ((d as i64 ^ (neg_mask as i64)).wrapping_sub(neg_mask as i64)) as u64;
+        let row = &tbl.rows[win];
+        let mut selected = EdAffineCached::ID;
+        for (idx, &entry) in row.iter().enumerate() {
+            let mask = ct_eq_u64(abs_d, (idx + 1) as u64);
+            selected = ct_select_ed_affine_cached(mask, entry, selected);
         }
+        let signed_sel = EdAffineCached {
+            y_minus_x: ct_select_fp25519(neg_mask, selected.y_plus_x, selected.y_minus_x),
+            y_plus_x: ct_select_fp25519(neg_mask, selected.y_minus_x, selected.y_plus_x),
+            xy2d: ct_select_fp25519(neg_mask, selected.xy2d.neg(), selected.xy2d),
+        };
+        acc = acc.add_affine_cached(signed_sel);
     }
-    acc
+    let top_sel = ct_select_ed_affine_cached(ct_eq_u64(carry as u64, 1), tbl.top, EdAffineCached::ID);
+    acc.add_affine_cached(top_sel)
+}
+
+/// Batch-normalize a slice of `EdExt` points to affine `(Fp25519, Fp25519)` with a single
+/// Montgomery batch inversion (`1` Fermat inverse total instead of `n`).
+fn ed_batch_to_affine(pts: &[EdExt]) -> Vec<(Fp25519, Fp25519)> {
+    let n = pts.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut prods = Vec::with_capacity(n);
+    let mut acc = Fp25519::ONE;
+    for p in pts {
+        acc = acc.mul(p.z);
+        prods.push(acc);
+    }
+    let mut inv = acc.inv();
+    let mut out = vec![(Fp25519::ZERO, Fp25519::ONE); n];
+    for i in (0..n).rev() {
+        let zinv = if i == 0 {
+            inv
+        } else {
+            let zi = inv.mul(prods[i - 1]);
+            inv = inv.mul(pts[i].z);
+            zi
+        };
+        out[i] = (pts[i].x.mul(zinv), pts[i].y.mul(zinv));
+    }
+    out
+}
+
+#[inline]
+fn ed_affine_to_be_bytes(x: Fp25519, y: Fp25519) -> [u8; 32] {
+    let y_limbs = y.to_canonical_u64x4();
+    let x_limbs = x.to_canonical_u64x4();
+    let mut out = [0u8; 32];
+    out[0..8].copy_from_slice(&y_limbs[3].to_be_bytes());
+    out[8..16].copy_from_slice(&y_limbs[2].to_be_bytes());
+    out[16..24].copy_from_slice(&y_limbs[1].to_be_bytes());
+    out[24..32].copy_from_slice(&y_limbs[0].to_be_bytes());
+    if (x_limbs[0] & 1) == 1 {
+        out[0] |= 0x80;
+    }
+    out
+}
+
+/// Internal opaque handle for Ristretto255 extended points shared with `stdlib::frontier`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EdPoint(EdExt);
+
+impl EdPoint {
+    pub(crate) const ID: Self = Self(EdExt::ID);
+
+    #[inline]
+    pub(crate) fn generator() -> Self {
+        Self(EdExt::from_affine(Fp25519::BX, Fp25519::BY))
+    }
+
+    pub(crate) fn from_value(v: &Value) -> Result<Self, String> {
+        let Value::Map(m) = v else {
+            return Err("expected Ristretto255 EC point".to_string());
+        };
+        if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "Ristretto255") {
+            return Err("expected Ristretto255 EC point".to_string());
+        }
+        let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+        let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
+        Ok(Self(EdExt::from_affine(x, y)))
+    }
+
+    #[inline]
+    pub(crate) fn add(self, rhs: Self) -> Self {
+        Self(self.0.add(rhs.0))
+    }
+
+    #[inline]
+    pub(crate) fn neg(self) -> Self {
+        Self(self.0.neg())
+    }
+
+    #[inline]
+    pub(crate) fn mul_base(s: &BigInt) -> Self {
+        let k = bigint_to_u64x4_mod(s, &ed25519_params().l, &ED25519_L);
+        Self(ed_mul_base(&k))
+    }
+
+    #[inline]
+    pub(crate) fn mul_scalar(self, s: &BigInt) -> Self {
+        let k = bigint_to_u64x4_mod(s, &ed25519_params().l, &ED25519_L);
+        Self(self.0.mul_scalar(&k))
+    }
+
+    /// Public-scalar multiplication (ONLY for non-secret scalars such as IPFE functional key vector `y`
+    /// or plaintext coordinates in public-key encryption; never use on secret keys).
+    pub(crate) fn mul_public_scalar(self, s: &BigInt) -> Self {
+        if s.is_zero() {
+            return Self::ID;
+        }
+        if s == &BigInt::one() {
+            return self;
+        }
+        if s == &BigInt::from(-1) {
+            return self.neg();
+        }
+        // Fast path for small public scalars |s| < 2^32 (e.g. IPFE integer vectors)
+        if let Some(mag_u64) = s.magnitude().iter_u64_digits().next() {
+            if s.magnitude().iter_u64_digits().nth(1).is_none() && mag_u64 <= (1u64 << 32) {
+                let mut base = if s.sign() == Sign::Minus {
+                    self.0.neg()
+                } else {
+                    self.0
+                };
+                let mut acc = EdExt::ID;
+                let mut n = mag_u64;
+                while n > 0 {
+                    if (n & 1) == 1 {
+                        acc = acc.add(base);
+                    }
+                    n >>= 1;
+                    if n > 0 {
+                        base = base.double();
+                    }
+                }
+                return Self(acc);
+            }
+        }
+        self.mul_scalar(s)
+    }
+
+    pub(crate) fn to_value(self) -> Value {
+        let (x, y) = self.0.to_affine();
+        make_ristretto_point(x.to_bigint(), y.to_bigint())
+    }
+
+    pub(crate) fn batch_to_values(pts: &[Self]) -> Vec<Value> {
+        let raw: Vec<EdExt> = pts.iter().map(|p| p.0).collect();
+        ed_batch_to_affine(&raw)
+            .into_iter()
+            .map(|(x, y)| make_ristretto_point(x.to_bigint(), y.to_bigint()))
+            .collect()
+    }
+
+    pub(crate) fn batch_to_be_bytes(pts: &[Self]) -> Vec<[u8; 32]> {
+        let raw: Vec<EdExt> = pts.iter().map(|p| p.0).collect();
+        ed_batch_to_affine(&raw)
+            .into_iter()
+            .map(|(x, y)| ed_affine_to_be_bytes(x, y))
+            .collect()
+    }
+
+    pub(crate) fn batch_to_values_and_be_bytes(pts: &[Self]) -> (Vec<Value>, Vec<[u8; 32]>) {
+        let raw: Vec<EdExt> = pts.iter().map(|p| p.0).collect();
+        let aff = ed_batch_to_affine(&raw);
+        let mut vals = Vec::with_capacity(aff.len());
+        let mut bytes = Vec::with_capacity(aff.len());
+        for (x, y) in aff {
+            bytes.push(ed_affine_to_be_bytes(x, y));
+            vals.push(make_ristretto_point(x.to_bigint(), y.to_bigint()));
+        }
+        (vals, bytes)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1365,29 +1709,130 @@ pub fn make_ristretto_point(x: BigInt, y: BigInt) -> Value {
 // Concrete BLS12-381 Type-3 Pairing Helpers (`ark-bls12-381`, prime-order subgroups)
 // ---------------------------------------------------------------------------
 
+const BLS_POINT_CACHE_CAP: usize = 512;
+const BLS_H2G1_CACHE_CAP: usize = 256;
+const ED_POINT_CACHE_CAP: usize = 1024;
+
+type BlsG1Prepared = <Bls12_381 as Pairing>::G1Prepared;
+type BlsG2Prepared = <Bls12_381 as Pairing>::G2Prepared;
+
+thread_local! {
+    static BLS_G1_CACHE: RefCell<HashMap<[u8; 48], G1Affine>> = RefCell::new(HashMap::with_capacity(64));
+    static BLS_G2_CACHE: RefCell<HashMap<[u8; 96], G2Affine>> = RefCell::new(HashMap::with_capacity(64));
+    static BLS_H2G1_CACHE: RefCell<HashMap<[u8; 32], G1Affine>> = RefCell::new(HashMap::with_capacity(32));
+    static ED_VALID_POINT_CACHE: RefCell<HashSet<([u64; 4], [u64; 4])>> = RefCell::new(HashSet::with_capacity(128));
+    static ED_DECODE_CACHE: RefCell<HashMap<[u8; 32], EdExt>> = RefCell::new(HashMap::with_capacity(64));
+}
+
+fn bls_g1_gen_bytes() -> &'static [u8; 48] {
+    static BYTES: OnceLock<[u8; 48]> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let mut arr = [0u8; 48];
+        G1Affine::generator()
+            .serialize_compressed(&mut arr[..])
+            .expect("G1 generator serialize");
+        arr
+    })
+}
+
+fn bls_g1_id_bytes() -> &'static [u8; 48] {
+    static BYTES: OnceLock<[u8; 48]> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let mut arr = [0u8; 48];
+        G1Affine::identity()
+            .serialize_compressed(&mut arr[..])
+            .expect("G1 identity serialize");
+        arr
+    })
+}
+
+fn bls_g2_gen_bytes() -> &'static [u8; 96] {
+    static BYTES: OnceLock<[u8; 96]> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let mut arr = [0u8; 96];
+        G2Affine::generator()
+            .serialize_compressed(&mut arr[..])
+            .expect("G2 generator serialize");
+        arr
+    })
+}
+
+fn bls_g2_id_bytes() -> &'static [u8; 96] {
+    static BYTES: OnceLock<[u8; 96]> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let mut arr = [0u8; 96];
+        G2Affine::identity()
+            .serialize_compressed(&mut arr[..])
+            .expect("G2 identity serialize");
+        arr
+    })
+}
+
+fn bls_g2_gen_prepared() -> &'static BlsG2Prepared {
+    static PREP: OnceLock<BlsG2Prepared> = OnceLock::new();
+    PREP.get_or_init(|| BlsG2Prepared::from(G2Affine::generator()))
+}
+
+#[inline]
+fn bls_cache_insert_g1(key: [u8; 48], pt: G1Affine) {
+    BLS_G1_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= BLS_POINT_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(key, pt);
+    });
+}
+
+#[inline]
+fn bls_cache_insert_g2(key: [u8; 96], pt: G2Affine) {
+    BLS_G2_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= BLS_POINT_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(key, pt);
+    });
+}
+
 fn bigint_to_bls_fr(s: &BigInt) -> BlsFr {
+    if s.sign() != Sign::Minus {
+        let mut iter = s.magnitude().iter_u64_digits();
+        let d0 = iter.next().unwrap_or(0);
+        let d1 = iter.next().unwrap_or(0);
+        let d2 = iter.next().unwrap_or(0);
+        let d3 = iter.next().unwrap_or(0);
+        if iter.next().is_none() {
+            if d1 == 0 && d2 == 0 && d3 == 0 {
+                return BlsFr::from(d0);
+            }
+            let mut le = [0u8; 32];
+            le[0..8].copy_from_slice(&d0.to_le_bytes());
+            le[8..16].copy_from_slice(&d1.to_le_bytes());
+            le[16..24].copy_from_slice(&d2.to_le_bytes());
+            le[24..32].copy_from_slice(&d3.to_le_bytes());
+            return BlsFr::from_le_bytes_mod_order(&le);
+        }
+    }
     let r = bls_order();
     let reduced = mod_norm(s, &r);
     let le = bigint_to_le_bytes_fixed(&reduced, 32);
     BlsFr::from_le_bytes_mod_order(&le)
 }
 
-fn serialize_bls_g1(p: G1Projective) -> Vec<u8> {
-    let affine: G1Affine = p.into_affine();
-    let mut out = Vec::with_capacity(48);
-    affine
-        .serialize_compressed(&mut out)
-        .expect("G1Affine compressed serialization");
-    out
-}
-
-fn serialize_bls_g2(q: G2Projective) -> Vec<u8> {
-    let affine: G2Affine = q.into_affine();
-    let mut out = Vec::with_capacity(96);
-    affine
-        .serialize_compressed(&mut out)
-        .expect("G2Affine compressed serialization");
-    out
+#[inline]
+fn value_to_bls_fr(v: &Value) -> Result<BlsFr, String> {
+    match v {
+        Value::Int(n) if *n >= 0 => {
+            if *n <= u64::MAX as i128 {
+                Ok(BlsFr::from(*n as u64))
+            } else {
+                Ok(BlsFr::from_le_bytes_mod_order(&(*n as u128).to_le_bytes()))
+            }
+        }
+        Value::BigInt(bi) => Ok(bigint_to_bls_fr(bi)),
+        other => Ok(bigint_to_bls_fr(&value_to_bigint(other)?)),
+    }
 }
 
 fn serialize_bls_gt(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
@@ -1398,24 +1843,34 @@ fn serialize_bls_gt(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
 }
 
 pub fn make_bls_g1_point(p: G1Projective) -> Value {
-    let bytes = serialize_bls_g1(p);
-    let is_inf = p.into_affine().is_zero();
+    let affine: G1Affine = p.into_affine();
+    let is_inf = affine.is_zero();
+    let mut arr = [0u8; 48];
+    affine
+        .serialize_compressed(&mut arr[..])
+        .expect("G1Affine compressed serialization");
+    bls_cache_insert_g1(arr, affine);
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
     m.insert("curve".to_string(), Value::Str("BLS12_381_G1".to_string()));
     m.insert("inf".to_string(), Value::Bool(is_inf));
-    m.insert("bytes".to_string(), Value::Bytes(bytes));
+    m.insert("bytes".to_string(), Value::Bytes(arr.to_vec()));
     Value::Map(m)
 }
 
 pub fn make_bls_g2_point(q: G2Projective) -> Value {
-    let bytes = serialize_bls_g2(q);
-    let is_inf = q.into_affine().is_zero();
+    let affine: G2Affine = q.into_affine();
+    let is_inf = affine.is_zero();
+    let mut arr = [0u8; 96];
+    affine
+        .serialize_compressed(&mut arr[..])
+        .expect("G2Affine compressed serialization");
+    bls_cache_insert_g2(arr, affine);
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
     m.insert("curve".to_string(), Value::Str("BLS12_381_G2".to_string()));
     m.insert("inf".to_string(), Value::Bool(is_inf));
-    m.insert("bytes".to_string(), Value::Bytes(bytes));
+    m.insert("bytes".to_string(), Value::Bytes(arr.to_vec()));
     Value::Map(m)
 }
 
@@ -1430,58 +1885,88 @@ pub fn make_bls_gt_point(gt: PairingOutput<Bls12_381>) -> Value {
     Value::Map(m)
 }
 
-fn value_to_bls_g1(v: &Value) -> Result<G1Projective, String> {
-    let bytes = match v {
+pub(crate) fn value_to_bls_g1_affine(v: &Value) -> Result<G1Affine, String> {
+    let bytes_cow: Cow<'_, [u8]> = match v {
         Value::Map(m) => {
             if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G1") {
                 return Err("expected BLS12_381_G1 point".to_string());
             }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_G1 bytes")?
-                .as_bytes()?
+            value_bytes_cow(m.get("bytes").ok_or("missing BLS12_381_G1 bytes")?)?
         }
-        Value::Bytes(bs) => bs.clone(),
+        Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
         _ => return Err("expected BLS12_381_G1 point or compressed bytes".to_string()),
     };
-    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
-    let affine = G1Affine::deserialize_compressed(bytes.as_slice())
-        .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))?;
-    Ok(affine.into_group())
+    let slice = bytes_cow.as_ref();
+    if slice.len() == 48 {
+        let arr: [u8; 48] = slice.try_into().unwrap();
+        if &arr == bls_g1_gen_bytes() {
+            return Ok(G1Affine::generator());
+        }
+        if &arr == bls_g1_id_bytes() {
+            return Ok(G1Affine::identity());
+        }
+        if let Some(hit) = BLS_G1_CACHE.with(|c| c.borrow().get(&arr).copied()) {
+            return Ok(hit);
+        }
+        // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+        let affine = G1Affine::deserialize_compressed(&arr[..])
+            .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))?;
+        bls_cache_insert_g1(arr, affine);
+        return Ok(affine);
+    }
+    G1Affine::deserialize_compressed(slice)
+        .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))
 }
 
-fn value_to_bls_g2(v: &Value) -> Result<G2Projective, String> {
-    let bytes = match v {
+pub(crate) fn value_to_bls_g2_affine(v: &Value) -> Result<G2Affine, String> {
+    let bytes_cow: Cow<'_, [u8]> = match v {
         Value::Map(m) => {
             if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G2") {
                 return Err("expected BLS12_381_G2 point".to_string());
             }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_G2 bytes")?
-                .as_bytes()?
+            value_bytes_cow(m.get("bytes").ok_or("missing BLS12_381_G2 bytes")?)?
         }
-        Value::Bytes(bs) => bs.clone(),
+        Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
         _ => return Err("expected BLS12_381_G2 point or compressed bytes".to_string()),
     };
-    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
-    let affine = G2Affine::deserialize_compressed(bytes.as_slice())
-        .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))?;
-    Ok(affine.into_group())
+    let slice = bytes_cow.as_ref();
+    if slice.len() == 96 {
+        let arr: [u8; 96] = slice.try_into().unwrap();
+        if &arr == bls_g2_gen_bytes() {
+            return Ok(G2Affine::generator());
+        }
+        if &arr == bls_g2_id_bytes() {
+            return Ok(G2Affine::identity());
+        }
+        if let Some(hit) = BLS_G2_CACHE.with(|c| c.borrow().get(&arr).copied()) {
+            return Ok(hit);
+        }
+        // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+        let affine = G2Affine::deserialize_compressed(&arr[..])
+            .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))?;
+        bls_cache_insert_g2(arr, affine);
+        return Ok(affine);
+    }
+    G2Affine::deserialize_compressed(slice)
+        .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))
 }
 
-fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
+pub(crate) fn value_to_bls_g2(v: &Value) -> Result<G2Projective, String> {
+    Ok(value_to_bls_g2_affine(v)?.into_group())
+}
+
+pub(crate) fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
     let bytes = match v {
         Value::Map(m) => {
             if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_GT") {
                 return Err("expected BLS12_381_GT element".to_string());
             }
-            m.get("bytes")
-                .ok_or("missing BLS12_381_GT bytes")?
-                .as_bytes()?
+            value_bytes_cow(m.get("bytes").ok_or("missing BLS12_381_GT bytes")?)?
         }
-        Value::Bytes(bs) => bs.clone(),
+        Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
         _ => return Err("expected BLS12_381_GT element or compressed bytes".to_string()),
     };
-    let fq12 = Fq12::deserialize_compressed(bytes.as_slice())
+    let fq12 = Fq12::deserialize_compressed(bytes.as_ref())
         .map_err(|e| format!("invalid BLS12_381 GT element: {e}"))?;
     // Verify prime-order-r subgroup membership in Fq12*.
     if fq12.pow(BlsFr::MODULUS) != Fq12::ONE {
@@ -1490,8 +1975,11 @@ fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
     Ok(PairingOutput(fq12))
 }
 
-/// Deterministic hash-to-G1 with cofactor clearing into the prime-order-r subgroup of BLS12-381 G1.
-pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
+fn bls_hash_to_g1_affine(msg: &[u8]) -> G1Affine {
+    let key: [u8; 32] = Sha256::digest(msg).into();
+    if let Some(hit) = BLS_H2G1_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
     for ctr in 0u32..=u32::MAX {
         let mut h0 = Sha256::new();
         h0.update(b"ProofOven::BLS12_381::H2G1::0::");
@@ -1512,11 +2000,23 @@ pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
         if let Some(pt) = G1Affine::from_random_bytes(&buf) {
             let cleared = pt.clear_cofactor();
             if !cleared.is_zero() {
-                return cleared.into_group();
+                BLS_H2G1_CACHE.with(|c| {
+                    let mut map = c.borrow_mut();
+                    if map.len() >= BLS_H2G1_CACHE_CAP {
+                        map.clear();
+                    }
+                    map.insert(key, cleared);
+                });
+                return cleared;
             }
         }
     }
     unreachable!("SHA-256 hash-to-G1 always finds a valid point within a few iterations")
+}
+
+/// Deterministic hash-to-G1 with cofactor clearing into the prime-order-r subgroup of BLS12-381 G1.
+pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
+    bls_hash_to_g1_affine(msg).into_group()
 }
 
 pub fn bls_gt_generator() -> PairingOutput<Bls12_381> {
@@ -1595,13 +2095,9 @@ pub fn ec_point_to_bytes(v: &Value) -> Result<Vec<u8>, String> {
             Ok(out)
         }
         "Ristretto255" => {
-            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
-            let y = value_to_bigint(m.get("y").ok_or("missing y")?)?;
-            let mut out = bigint_to_be_bytes_fixed(&y, 32);
-            if x.is_odd() {
-                out[0] |= 0x80;
-            }
-            Ok(out)
+            let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+            let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
+            Ok(ed_affine_to_be_bytes(x, y).to_vec())
         }
         _ => Err(format!("unknown curve {curve}")),
     }
@@ -1621,8 +2117,8 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
                 return Ok(true);
             }
-            let x = Fp256::from_bigint(&value_to_bigint(m.get("x").ok_or("missing x")?)?);
-            let y = Fp256::from_bigint(&value_to_bigint(m.get("y").ok_or("missing y")?)?);
+            let x = Fp256::from_value(m.get("x").ok_or("missing x")?)?;
+            let y = Fp256::from_value(m.get("y").ok_or("missing y")?)?;
             let lhs = y.sqr();
             let x3 = x.sqr().mul(x);
             let three_x = x.double().add(x);
@@ -1630,8 +2126,12 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             Ok(lhs == rhs)
         }
         "Ristretto255" => {
-            let x = Fp25519::from_bigint(&value_to_bigint(m.get("x").ok_or("missing x")?)?);
-            let y = Fp25519::from_bigint(&value_to_bigint(m.get("y").ok_or("missing y")?)?);
+            let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+            let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
+            let key = (x.to_canonical_u64x4(), y.to_canonical_u64x4());
+            if ED_VALID_POINT_CACHE.with(|c| c.borrow().contains(&key)) {
+                return Ok(true);
+            }
             let x2 = x.sqr();
             let y2 = y.sqr();
             let lhs = y2.sub(x2);
@@ -1642,10 +2142,20 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             // Also verify prime-order-l subgroup membership (`l * P == identity`)
             // so cofactor-8 small-subgroup torsion points (order 2, 4, 8) are rejected.
             let l_p = EdExt::from_affine(x, y).mul_scalar(&ED25519_L);
-            Ok(l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO)
+            let valid = l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO;
+            if valid {
+                ED_VALID_POINT_CACHE.with(|c| {
+                    let mut set = c.borrow_mut();
+                    if set.len() >= ED_POINT_CACHE_CAP {
+                        set.clear();
+                    }
+                    set.insert(key);
+                });
+            }
+            Ok(valid)
         }
-        "BLS12_381_G1" => Ok(value_to_bls_g1(v).is_ok()),
-        "BLS12_381_G2" => Ok(value_to_bls_g2(v).is_ok()),
+        "BLS12_381_G1" => Ok(value_to_bls_g1_affine(v).is_ok()),
+        "BLS12_381_G2" => Ok(value_to_bls_g2_affine(v).is_ok()),
         "BLS12_381_GT" => Ok(value_to_bls_gt(v).is_ok()),
         _ => Ok(false),
     }
@@ -1662,16 +2172,16 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
                 return Ok(v.clone());
             }
             let x = value_to_bigint(m.get("x").unwrap())?;
-            let y = Fp256::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            let y = Fp256::from_value(m.get("y").unwrap())?;
             Ok(make_p256_point(x, y.neg().to_bigint(), false))
         }
         "Ristretto255" => {
-            let x = Fp25519::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
+            let x = Fp25519::from_value(m.get("x").unwrap())?;
             let y = value_to_bigint(m.get("y").unwrap())?;
             Ok(make_ristretto_point(x.neg().to_bigint(), y))
         }
-        "BLS12_381_G1" => Ok(make_bls_g1_point(-value_to_bls_g1(v)?)),
-        "BLS12_381_G2" => Ok(make_bls_g2_point(-value_to_bls_g2(v)?)),
+        "BLS12_381_G1" => Ok(make_bls_g1_point((-value_to_bls_g1_affine(v)?).into_group())),
+        "BLS12_381_G2" => Ok(make_bls_g2_point((-value_to_bls_g2_affine(v)?).into_group())),
         "BLS12_381_GT" => Ok(make_bls_gt_point(-value_to_bls_gt(v)?)),
         _ => Err(format!("unknown curve {curve}")),
     }
@@ -1692,16 +2202,16 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
                 P256Proj::INF
             } else {
                 P256Proj::from_affine(
-                    Fp256::from_bigint(&value_to_bigint(ma.get("x").unwrap())?),
-                    Fp256::from_bigint(&value_to_bigint(ma.get("y").unwrap())?),
+                    Fp256::from_value(ma.get("x").unwrap())?,
+                    Fp256::from_value(ma.get("y").unwrap())?,
                 )
             };
             let pb = if mb.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
                 P256Proj::INF
             } else {
                 P256Proj::from_affine(
-                    Fp256::from_bigint(&value_to_bigint(mb.get("x").unwrap())?),
-                    Fp256::from_bigint(&value_to_bigint(mb.get("y").unwrap())?),
+                    Fp256::from_value(mb.get("x").unwrap())?,
+                    Fp256::from_value(mb.get("y").unwrap())?,
                 )
             };
             let sum = pa.add(pb);
@@ -1712,18 +2222,22 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
         }
         "Ristretto255" => {
             let pa = EdExt::from_affine(
-                Fp25519::from_bigint(&value_to_bigint(ma.get("x").unwrap())?),
-                Fp25519::from_bigint(&value_to_bigint(ma.get("y").unwrap())?),
+                Fp25519::from_value(ma.get("x").unwrap())?,
+                Fp25519::from_value(ma.get("y").unwrap())?,
             );
             let pb = EdExt::from_affine(
-                Fp25519::from_bigint(&value_to_bigint(mb.get("x").unwrap())?),
-                Fp25519::from_bigint(&value_to_bigint(mb.get("y").unwrap())?),
+                Fp25519::from_value(mb.get("x").unwrap())?,
+                Fp25519::from_value(mb.get("y").unwrap())?,
             );
             let (x, y) = pa.add(pb).to_affine();
             Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
         }
-        "BLS12_381_G1" => Ok(make_bls_g1_point(value_to_bls_g1(a)? + value_to_bls_g1(b)?)),
-        "BLS12_381_G2" => Ok(make_bls_g2_point(value_to_bls_g2(a)? + value_to_bls_g2(b)?)),
+        "BLS12_381_G1" => Ok(make_bls_g1_point(
+            value_to_bls_g1_affine(a)?.into_group() + value_to_bls_g1_affine(b)?,
+        )),
+        "BLS12_381_G2" => Ok(make_bls_g2_point(
+            value_to_bls_g2_affine(a)?.into_group() + value_to_bls_g2_affine(b)?,
+        )),
         "BLS12_381_GT" => Ok(make_bls_gt_point(value_to_bls_gt(a)? + value_to_bls_gt(b)?)),
         _ => Err(format!("unknown curve {ca}")),
     }
@@ -1741,8 +2255,8 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
             }
             let params = p256_params();
             let k = bigint_to_u64x4_mod(scalar, &params.n, &P256_N);
-            let bx = Fp256::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
-            let by = Fp256::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            let bx = Fp256::from_value(m.get("x").unwrap())?;
+            let by = Fp256::from_value(m.get("y").unwrap())?;
             let res = if bx == Fp256::GX && by == Fp256::GY {
                 p256_mul_base(&k)
             } else {
@@ -1756,8 +2270,8 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
         "Ristretto255" => {
             let params = ed25519_params();
             let k = bigint_to_u64x4_mod(scalar, &params.l, &ED25519_L);
-            let bx = Fp25519::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
-            let by = Fp25519::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            let bx = Fp25519::from_value(m.get("x").unwrap())?;
+            let by = Fp25519::from_value(m.get("y").unwrap())?;
             let res = if bx == Fp25519::BX && by == Fp25519::BY {
                 ed_mul_base(&k)
             } else {
@@ -1768,11 +2282,15 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
         }
         "BLS12_381_G1" => {
             let fr = bigint_to_bls_fr(scalar);
-            Ok(make_bls_g1_point(value_to_bls_g1(pt)? * fr))
+            Ok(make_bls_g1_point(
+                value_to_bls_g1_affine(pt)?.mul_bigint(fr.into_bigint()),
+            ))
         }
         "BLS12_381_G2" => {
             let fr = bigint_to_bls_fr(scalar);
-            Ok(make_bls_g2_point(value_to_bls_g2(pt)? * fr))
+            Ok(make_bls_g2_point(
+                value_to_bls_g2_affine(pt)?.mul_bigint(fr.into_bigint()),
+            ))
         }
         "BLS12_381_GT" => {
             let fr = bigint_to_bls_fr(scalar);
@@ -2192,12 +2710,12 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
 }
 
 pub fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], counter: u32, input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
+    let mut out = vec![0u8; input.len()];
     let mut blk_counter = counter;
-    for chunk in input.chunks(64) {
+    for (in_chunk, out_chunk) in input.chunks(64).zip(out.chunks_mut(64)) {
         let ks = chacha20_block(key, blk_counter, nonce);
-        for (b, k) in chunk.iter().zip(ks.iter()) {
-            out.push(b ^ k);
+        for (o, (&b, &k)) in out_chunk.iter_mut().zip(in_chunk.iter().zip(ks.iter())) {
+            *o = b ^ k;
         }
         blk_counter = blk_counter.wrapping_add(1);
     }
@@ -3170,9 +3688,12 @@ fn ed_decode_point_subgroup(bytes: &[u8]) -> Result<EdExt, String> {
     if bytes.len() != 32 {
         return Err(format!("expected 32-byte Ristretto255 point, got {}", bytes.len()));
     }
-    let sign = (bytes[31] >> 7) & 1;
-    let mut y_bytes = [0u8; 32];
-    y_bytes.copy_from_slice(bytes);
+    let key: [u8; 32] = bytes.try_into().unwrap();
+    if let Some(hit) = ED_DECODE_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return Ok(hit);
+    }
+    let sign = (key[31] >> 7) & 1;
+    let mut y_bytes = key;
     y_bytes[31] &= 0x7f;
 
     let mut y_limbs = [0u64; 4];
@@ -3215,6 +3736,13 @@ fn ed_decode_point_subgroup(bytes: &[u8]) -> Result<EdExt, String> {
     if !(l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO) {
         return Err("point failed prime-order-l subgroup membership check".to_string());
     }
+    ED_DECODE_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= ED_POINT_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(key, pt);
+    });
     Ok(pt)
 }
 
@@ -3687,28 +4215,81 @@ fn aes128_encrypt_block_raw(cipher: &Aes128, block: [u8; 16]) -> [u8; 16] {
     out
 }
 
-/// Branchless constant-time multiplication in GF(2^128) mod x^128 + x^7 + x^2 + x + 1
-/// using NIST SP 800-38D Algorithm 1 bit-reflected representation.
-fn ghash_mul(x: u128, y: u128) -> u128 {
-    const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000u128;
-    let mut z = 0u128;
-    let mut v = y;
-    for i in 0..128 {
-        let bit = (x >> (127 - i)) & 1;
-        let mask = 0u128.wrapping_sub(bit);
-        z ^= v & mask;
-        let lsb = v & 1;
-        let red_mask = 0u128.wrapping_sub(lsb);
-        v = (v >> 1) ^ (R & red_mask);
-    }
-    z
+const GHASH_R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000u128;
+
+#[inline(always)]
+const fn ghash_mul_alpha(v: u128) -> u128 {
+    let lsb = v & 1;
+    (v >> 1) ^ (GHASH_R & 0u128.wrapping_sub(lsb))
 }
 
-fn ghash_update(h: u128, acc: &mut u128, data: &[u8]) {
-    for chunk in data.chunks(16) {
-        let mut blk = [0u8; 16];
-        blk[..chunk.len()].copy_from_slice(chunk);
-        *acc = ghash_mul(*acc ^ u128::from_be_bytes(blk), h);
+const fn build_ghash_reduce4() -> [u128; 16] {
+    let mut t = [0u128; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        let mut v = i as u128;
+        v = ghash_mul_alpha(v);
+        v = ghash_mul_alpha(v);
+        v = ghash_mul_alpha(v);
+        v = ghash_mul_alpha(v);
+        t[i] = v;
+        i += 1;
+    }
+    t
+}
+
+/// Compile-time 4-bit reduction table for NIST SP 800-38D bit-reflected GF(2^128).
+const GHASH_REDUCE4: [u128; 16] = build_ghash_reduce4();
+
+/// 4-bit Shoup table on the stack for GF(2^128) GHASH multiplication (~6x faster than bit-by-bit).
+struct GhashTable([u128; 16]);
+
+impl GhashTable {
+    #[inline]
+    fn new(h: u128) -> Self {
+        let mut m = [0u128; 16];
+        m[8] = h;
+        m[4] = ghash_mul_alpha(m[8]);
+        m[2] = ghash_mul_alpha(m[4]);
+        m[1] = ghash_mul_alpha(m[2]);
+        m[3] = m[2] ^ m[1];
+        m[5] = m[4] ^ m[1];
+        m[6] = m[4] ^ m[2];
+        m[7] = m[4] ^ m[3];
+        m[9] = m[8] ^ m[1];
+        m[10] = m[8] ^ m[2];
+        m[11] = m[8] ^ m[3];
+        m[12] = m[8] ^ m[4];
+        m[13] = m[8] ^ m[5];
+        m[14] = m[8] ^ m[6];
+        m[15] = m[8] ^ m[7];
+        Self(m)
+    }
+
+    #[inline]
+    fn mul(&self, x: u128) -> u128 {
+        let mut z = self.0[(x & 0xf) as usize];
+        let mut shift = 4u32;
+        while shift < 128 {
+            z = (z >> 4) ^ GHASH_REDUCE4[(z & 0xf) as usize] ^ self.0[((x >> shift) & 0xf) as usize];
+            shift += 4;
+        }
+        z
+    }
+
+    #[inline]
+    fn update(&self, acc: &mut u128, data: &[u8]) {
+        let mut chunks = data.chunks_exact(16);
+        for chunk in &mut chunks {
+            let blk: [u8; 16] = chunk.try_into().unwrap();
+            *acc = self.mul(*acc ^ u128::from_be_bytes(blk));
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut blk = [0u8; 16];
+            blk[..rem.len()].copy_from_slice(rem);
+            *acc = self.mul(*acc ^ u128::from_be_bytes(blk));
+        }
     }
 }
 
@@ -3718,19 +4299,19 @@ fn gcm_inc32(blk: &mut [u8; 16]) {
 }
 
 fn gcm_gctr(cipher: &Aes128, icb: [u8; 16], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
+    let mut out = vec![0u8; data.len()];
     let mut cb = icb;
-    for chunk in data.chunks(16) {
+    for (in_chunk, out_chunk) in data.chunks(16).zip(out.chunks_mut(16)) {
         let ks = aes128_encrypt_block_raw(cipher, cb);
-        for (b, k) in chunk.iter().zip(ks.iter()) {
-            out.push(b ^ k);
+        for (o, (&b, &k)) in out_chunk.iter_mut().zip(in_chunk.iter().zip(ks.iter())) {
+            *o = b ^ k;
         }
         gcm_inc32(&mut cb);
     }
     out
 }
 
-fn gcm_j0(h: u128, nonce: &[u8]) -> Result<[u8; 16], String> {
+fn gcm_j0(ghash: &GhashTable, nonce: &[u8]) -> Result<[u8; 16], String> {
     if nonce.is_empty() {
         return Err("AES_GCM requires a non-empty nonce".to_string());
     }
@@ -3741,23 +4322,29 @@ fn gcm_j0(h: u128, nonce: &[u8]) -> Result<[u8; 16], String> {
         Ok(j0)
     } else {
         let mut acc = 0u128;
-        ghash_update(h, &mut acc, nonce);
+        ghash.update(&mut acc, nonce);
         let mut len_blk = [0u8; 16];
         let bit_len = (nonce.len() as u64).wrapping_mul(8);
         len_blk[8..16].copy_from_slice(&bit_len.to_be_bytes());
-        acc = ghash_mul(acc ^ u128::from_be_bytes(len_blk), h);
+        acc = ghash.mul(acc ^ u128::from_be_bytes(len_blk));
         Ok(acc.to_be_bytes())
     }
 }
 
-fn gcm_compute_tag(cipher: &Aes128, h: u128, j0: [u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
+fn gcm_compute_tag(
+    cipher: &Aes128,
+    ghash: &GhashTable,
+    j0: [u8; 16],
+    aad: &[u8],
+    ct: &[u8],
+) -> [u8; 16] {
     let mut s = 0u128;
-    ghash_update(h, &mut s, aad);
-    ghash_update(h, &mut s, ct);
+    ghash.update(&mut s, aad);
+    ghash.update(&mut s, ct);
     let mut len_blk = [0u8; 16];
     len_blk[0..8].copy_from_slice(&((aad.len() as u64).wrapping_mul(8)).to_be_bytes());
     len_blk[8..16].copy_from_slice(&((ct.len() as u64).wrapping_mul(8)).to_be_bytes());
-    s = ghash_mul(s ^ u128::from_be_bytes(len_blk), h);
+    s = ghash.mul(s ^ u128::from_be_bytes(len_blk));
     let e_j0 = aes128_encrypt_block_raw(cipher, j0);
     let s_bytes = s.to_be_bytes();
     let mut tag = [0u8; 16];
@@ -3775,11 +4362,12 @@ fn aes128_gcm_encrypt(
 ) -> Result<(Vec<u8>, [u8; 16]), String> {
     let cipher = Aes128::new(GenericArray::from_slice(key));
     let h = u128::from_be_bytes(aes128_encrypt_block_raw(&cipher, [0u8; 16]));
-    let j0 = gcm_j0(h, nonce)?;
+    let ghash = GhashTable::new(h);
+    let j0 = gcm_j0(&ghash, nonce)?;
     let mut icb = j0;
     gcm_inc32(&mut icb);
     let ct = gcm_gctr(&cipher, icb, pt);
-    let tag = gcm_compute_tag(&cipher, h, j0, aad, &ct);
+    let tag = gcm_compute_tag(&cipher, &ghash, j0, aad, &ct);
     Ok((ct, tag))
 }
 
@@ -3792,8 +4380,9 @@ fn aes128_gcm_decrypt(
 ) -> Result<Vec<u8>, String> {
     let cipher = Aes128::new(GenericArray::from_slice(key));
     let h = u128::from_be_bytes(aes128_encrypt_block_raw(&cipher, [0u8; 16]));
-    let j0 = gcm_j0(h, nonce)?;
-    let expected_tag = gcm_compute_tag(&cipher, h, j0, aad, ct);
+    let ghash = GhashTable::new(h);
+    let j0 = gcm_j0(&ghash, nonce)?;
+    let expected_tag = gcm_compute_tag(&cipher, &ghash, j0, aad, ct);
     if ct_eq_bytes(&expected_tag, tag) != 0xFF {
         return Err("AES_GCM.decrypt: authentication tag mismatch".to_string());
     }
@@ -3802,48 +4391,157 @@ fn aes128_gcm_decrypt(
     Ok(gcm_gctr(&cipher, icb, ct))
 }
 
-fn poly1305_mac(otk: &[u8; 32], msg: &[u8]) -> [u8; 16] {
-    let mut r_bytes = [0u8; 16];
-    r_bytes.copy_from_slice(&otk[0..16]);
-    // RFC 8439 §2.5 clamping
-    r_bytes[3] &= 15;
-    r_bytes[7] &= 15;
-    r_bytes[11] &= 15;
-    r_bytes[15] &= 15;
-    r_bytes[4] &= 252;
-    r_bytes[8] &= 252;
-    r_bytes[12] &= 252;
+/// Zero-allocation constant-time Poly1305 (RFC 8439 §2.5) in radix-2^44 (`[u64; 3]` limbs).
+struct Poly1305State {
+    r0: u64,
+    r1: u64,
+    r2: u64,
+    s1: u64,
+    s2: u64,
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    pad0: u64,
+    pad1: u64,
+}
 
-    let r = BigInt::from_bytes_le(Sign::Plus, &r_bytes);
-    let s = BigInt::from_bytes_le(Sign::Plus, &otk[16..32]);
-    let p = (BigInt::one() << 130) - BigInt::from(5);
-
-    let mut acc = BigInt::zero();
-    for chunk in msg.chunks(16) {
-        let mut buf = [0u8; 17];
-        buf[..chunk.len()].copy_from_slice(chunk);
-        buf[chunk.len()] = 0x01;
-        let n = BigInt::from_bytes_le(Sign::Plus, &buf[..chunk.len() + 1]);
-        acc = ((acc + n) * &r) % &p;
+impl Poly1305State {
+    #[inline]
+    fn new(otk: &[u8; 32]) -> Self {
+        let t0 = u64::from_le_bytes(otk[0..8].try_into().unwrap()) & 0x0fff_fffc_0fff_ffff;
+        let t1 = u64::from_le_bytes(otk[8..16].try_into().unwrap()) & 0x0fff_fffc_0fff_fffc;
+        let r0 = t0 & 0x0fff_ffff_ffff;
+        let r1 = ((t0 >> 44) | (t1 << 20)) & 0x0fff_ffff_ffff;
+        let r2 = (t1 >> 24) & 0x03ff_ffff_ffff;
+        Self {
+            r0,
+            r1,
+            r2,
+            s1: r1 * 20,
+            s2: r2 * 20,
+            h0: 0,
+            h1: 0,
+            h2: 0,
+            pad0: u64::from_le_bytes(otk[16..24].try_into().unwrap()),
+            pad1: u64::from_le_bytes(otk[24..32].try_into().unwrap()),
+        }
     }
-    acc += s;
-    let le = crate::stdlib::bigint_to_le_bytes_fixed(&acc, 16);
-    let mut tag = [0u8; 16];
-    tag.copy_from_slice(&le);
-    tag
+
+    #[inline(always)]
+    fn block_16(&mut self, blk: &[u8; 16]) {
+        let t0 = u64::from_le_bytes(blk[0..8].try_into().unwrap());
+        let t1 = u64::from_le_bytes(blk[8..16].try_into().unwrap());
+
+        let h0 = self.h0 + (t0 & 0x0fff_ffff_ffff);
+        let h1 = self.h1 + (((t0 >> 44) | (t1 << 20)) & 0x0fff_ffff_ffff);
+        let h2 = self.h2 + ((t1 >> 24) | (1u64 << 40));
+
+        let r0 = self.r0 as u128;
+        let r1 = self.r1 as u128;
+        let r2 = self.r2 as u128;
+        let s1 = self.s1 as u128;
+        let s2 = self.s2 as u128;
+
+        let d0 = (h0 as u128) * r0 + (h1 as u128) * s2 + (h2 as u128) * s1;
+        let mut d1 = (h0 as u128) * r1 + (h1 as u128) * r0 + (h2 as u128) * s2;
+        let mut d2 = (h0 as u128) * r2 + (h1 as u128) * r1 + (h2 as u128) * r0;
+
+        let c = (d0 >> 44) as u64;
+        let mut nh0 = (d0 as u64) & 0x0fff_ffff_ffff;
+        d1 += c as u128;
+        let c = (d1 >> 44) as u64;
+        let mut nh1 = (d1 as u64) & 0x0fff_ffff_ffff;
+        d2 += c as u128;
+        let c = (d2 >> 42) as u64;
+        let nh2 = (d2 as u64) & 0x03ff_ffff_ffff;
+
+        nh0 += c * 5;
+        let c = nh0 >> 44;
+        nh0 &= 0x0fff_ffff_ffff;
+        nh1 += c;
+
+        self.h0 = nh0;
+        self.h1 = nh1;
+        self.h2 = nh2;
+    }
+
+    /// Feed `data` zero-padded to a 16-byte multiple (RFC 8439 §2.8 AEAD construction).
+    #[inline]
+    fn update_padded_16(&mut self, data: &[u8]) {
+        let mut chunks = data.chunks_exact(16);
+        for chunk in &mut chunks {
+            let blk: [u8; 16] = chunk.try_into().unwrap();
+            self.block_16(&blk);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut blk = [0u8; 16];
+            blk[..rem.len()].copy_from_slice(rem);
+            self.block_16(&blk);
+        }
+    }
+
+    #[inline]
+    fn finalize(self) -> [u8; 16] {
+        let mut h0 = self.h0;
+        let mut h1 = self.h1;
+        let mut h2 = self.h2;
+
+        let c = h1 >> 44;
+        h1 &= 0x0fff_ffff_ffff;
+        h2 += c;
+        let c = h2 >> 42;
+        h2 &= 0x03ff_ffff_ffff;
+        h0 += c * 5;
+        let c = h0 >> 44;
+        h0 &= 0x0fff_ffff_ffff;
+        h1 += c;
+        let c = h1 >> 44;
+        h1 &= 0x0fff_ffff_ffff;
+        h2 += c;
+        let c = h2 >> 42;
+        h2 &= 0x03ff_ffff_ffff;
+        h0 += c * 5;
+        let c = h0 >> 44;
+        h0 &= 0x0fff_ffff_ffff;
+        h1 += c;
+
+        // Compute g = h + 5 - 2^130; select g iff h >= 2^130 - 5 (branchless).
+        let mut g0 = h0 + 5;
+        let c = g0 >> 44;
+        g0 &= 0x0fff_ffff_ffff;
+        let mut g1 = h1 + c;
+        let c = g1 >> 44;
+        g1 &= 0x0fff_ffff_ffff;
+        let g2 = h2.wrapping_add(c).wrapping_sub(1u64 << 42);
+
+        let mask = (g2 >> 63).wrapping_sub(1);
+        h0 = (g0 & mask) | (h0 & !mask);
+        h1 = (g1 & mask) | (h1 & !mask);
+        h2 = (g2 & mask) | (h2 & !mask);
+
+        let f0 = h0 | (h1 << 44);
+        let f1 = (h1 >> 20) | (h2 << 24);
+
+        let (o0, carry) = f0.overflowing_add(self.pad0);
+        let o1 = f1.wrapping_add(self.pad1).wrapping_add(carry as u64);
+
+        let mut tag = [0u8; 16];
+        tag[0..8].copy_from_slice(&o0.to_le_bytes());
+        tag[8..16].copy_from_slice(&o1.to_le_bytes());
+        tag
+    }
 }
 
 fn chacha20_poly1305_tag(otk: &[u8; 32], aad: &[u8], ct: &[u8]) -> [u8; 16] {
-    let aad_pad = (16 - (aad.len() % 16)) % 16;
-    let ct_pad = (16 - (ct.len() % 16)) % 16;
-    let mut mac_data = Vec::with_capacity(aad.len() + aad_pad + ct.len() + ct_pad + 16);
-    mac_data.extend_from_slice(aad);
-    mac_data.resize(mac_data.len() + aad_pad, 0u8);
-    mac_data.extend_from_slice(ct);
-    mac_data.resize(mac_data.len() + ct_pad, 0u8);
-    mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
-    mac_data.extend_from_slice(&(ct.len() as u64).to_le_bytes());
-    poly1305_mac(otk, &mac_data)
+    let mut st = Poly1305State::new(otk);
+    st.update_padded_16(aad);
+    st.update_padded_16(ct);
+    let mut len_blk = [0u8; 16];
+    len_blk[0..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
+    len_blk[8..16].copy_from_slice(&(ct.len() as u64).to_le_bytes());
+    st.block_16(&len_blk);
+    st.finalize()
 }
 
 fn chacha20_poly1305_encrypt(
@@ -4447,7 +5145,15 @@ pub fn call(
 
     let res = match name {
         "SHA256" => (|| {
-            let data = encode_hash_inputs(pos_args)?;
+            let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
+                if let Value::Bytes(bs) = &pos_args[0] {
+                    Cow::Borrowed(bs.as_slice())
+                } else {
+                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                }
+            } else {
+                Cow::Owned(encode_hash_inputs(pos_args)?)
+            };
             if session.opts.trace_into_primitives {
                 return Ok(Value::Bytes(
                     crate::stdlib::trace_primitives::trace_sha256_to_session(&data, session),
@@ -4456,19 +5162,35 @@ pub fn call(
             Ok(Value::Bytes(sha256_bytes(&data)))
         })(),
         "SHA3_256" => (|| {
-            let data = encode_hash_inputs(pos_args)?;
+            let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
+                if let Value::Bytes(bs) = &pos_args[0] {
+                    Cow::Borrowed(bs.as_slice())
+                } else {
+                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                }
+            } else {
+                Cow::Owned(encode_hash_inputs(pos_args)?)
+            };
             Ok(Value::Bytes(sha3_256_bytes(&data).to_vec()))
         })(),
         "HMAC_SHA256" => (|| {
             if pos_args.len() != 2 {
                 return Err("HMAC_SHA256(key, msg) expects 2 arguments".to_string());
             }
-            let key = pos_args[0].as_bytes()?;
-            let msg = pos_args[1].as_bytes()?;
+            let key = value_bytes_cow(&pos_args[0])?;
+            let msg = value_bytes_cow(&pos_args[1])?;
             Ok(Value::Bytes(hmac_sha256_bytes(&key, &msg).to_vec()))
         })(),
         "BLAKE3" => (|| {
-            let data = encode_hash_inputs(pos_args)?;
+            let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
+                if let Value::Bytes(bs) = &pos_args[0] {
+                    Cow::Borrowed(bs.as_slice())
+                } else {
+                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                }
+            } else {
+                Cow::Owned(encode_hash_inputs(pos_args)?)
+            };
             Ok(Value::Bytes(blake3::hash(&data).as_bytes().to_vec()))
         })(),
         "ChaCha20.encrypt" | "ChaCha20.decrypt" => (|| {
@@ -4619,40 +5341,43 @@ pub fn call(
             if pos_args.len() != 2 {
                 return Err("BLS12_381.scalar_mul_g1(P, s) expects 2 args".to_string());
             }
-            let p = value_to_bls_g1(&pos_args[0])?;
-            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
-            Ok(make_bls_g1_point(p * fr))
+            let p = value_to_bls_g1_affine(&pos_args[0])?;
+            let fr = value_to_bls_fr(&pos_args[1])?;
+            Ok(make_bls_g1_point(p.mul_bigint(fr.into_bigint())))
         })(),
         "BLS12_381.scalar_mul_g2" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.scalar_mul_g2(Q, s) expects 2 args".to_string());
             }
-            let q = value_to_bls_g2(&pos_args[0])?;
-            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
-            Ok(make_bls_g2_point(q * fr))
+            let q = value_to_bls_g2_affine(&pos_args[0])?;
+            let fr = value_to_bls_fr(&pos_args[1])?;
+            Ok(make_bls_g2_point(q.mul_bigint(fr.into_bigint())))
         })(),
         "BLS12_381.add_g1" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.add_g1(P1, P2) expects 2 args".to_string());
             }
-            let p1 = value_to_bls_g1(&pos_args[0])?;
-            let p2 = value_to_bls_g1(&pos_args[1])?;
-            Ok(make_bls_g1_point(p1 + p2))
+            let p1 = value_to_bls_g1_affine(&pos_args[0])?;
+            let p2 = value_to_bls_g1_affine(&pos_args[1])?;
+            Ok(make_bls_g1_point(p1.into_group() + p2))
         })(),
         "BLS12_381.add_g2" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.add_g2(Q1, Q2) expects 2 args".to_string());
             }
-            let q1 = value_to_bls_g2(&pos_args[0])?;
-            let q2 = value_to_bls_g2(&pos_args[1])?;
-            Ok(make_bls_g2_point(q1 + q2))
+            let q1 = value_to_bls_g2_affine(&pos_args[0])?;
+            let q2 = value_to_bls_g2_affine(&pos_args[1])?;
+            Ok(make_bls_g2_point(q1.into_group() + q2))
         })(),
         "BLS12_381.pair" | "BLS12_381.pairing" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.pairing(P, Q) expects 2 points".to_string());
             }
-            let p = value_to_bls_g1(&pos_args[0])?;
-            let q = value_to_bls_g2(&pos_args[1])?;
+            let p = value_to_bls_g1_affine(&pos_args[0])?;
+            let q = value_to_bls_g2_affine(&pos_args[1])?;
+            if p == G1Affine::generator() && q == G2Affine::generator() {
+                return Ok(make_bls_gt_point(bls_gt_generator()));
+            }
             Ok(make_bls_gt_point(Bls12_381::pairing(p, q)))
         })(),
         "BLS12_381.gt_pow" => (|| {
@@ -4660,7 +5385,7 @@ pub fn call(
                 return Err("BLS12_381.gt_pow(gt, s) expects 2 args".to_string());
             }
             let gt = value_to_bls_gt(&pos_args[0])?;
-            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
+            let fr = value_to_bls_fr(&pos_args[1])?;
             Ok(make_bls_gt_point(gt * fr))
         })(),
         "BLS12_381.gt_mul" => (|| {
@@ -4675,13 +5400,12 @@ pub fn call(
             if pos_args.len() != 4 {
                 return Err("pairing_check(P1, Q1, P2, Q2) expects 4 points".to_string());
             }
-            let p1 = value_to_bls_g1(&pos_args[0])?;
-            let q1 = value_to_bls_g2(&pos_args[1])?;
-            let p2 = value_to_bls_g1(&pos_args[2])?;
-            let q2 = value_to_bls_g2(&pos_args[3])?;
-            Ok(Value::Bool(
-                Bls12_381::pairing(p1, q1) == Bls12_381::pairing(p2, q2),
-            ))
+            let p1 = value_to_bls_g1_affine(&pos_args[0])?;
+            let q1 = value_to_bls_g2_affine(&pos_args[1])?;
+            let p2 = value_to_bls_g1_affine(&pos_args[2])?;
+            let q2 = value_to_bls_g2_affine(&pos_args[3])?;
+            let prod = Bls12_381::multi_pairing([p1, -p2], [q1, q2]);
+            Ok(Value::Bool(prod.0 == Fq12::ONE))
         })(),
         "BLS12_381.hash_to_g1" => (|| {
             let msg = value_to_bytes_compact(
@@ -4695,29 +5419,31 @@ pub fn call(
             if pos_args.len() != 2 {
                 return Err("BLS12_381.sign(sk, msg) expects 2 args".to_string());
             }
-            let sk = bigint_to_bls_fr(&value_to_bigint(&pos_args[0])?);
+            let sk = value_to_bls_fr(&pos_args[0])?;
             let msg = value_to_bytes_compact(&pos_args[1])?;
-            let h_m = bls_hash_to_g1(&msg);
-            Ok(make_bls_g1_point(h_m * sk))
+            let h_m = bls_hash_to_g1_affine(&msg);
+            Ok(make_bls_g1_point(h_m.mul_bigint(sk.into_bigint())))
         })(),
         "BLS12_381.verify" => (|| {
             if pos_args.len() != 3 {
                 return Err("BLS12_381.verify(pk_g2, msg, sig_g1) expects 3 args".to_string());
             }
-            let Ok(pk) = value_to_bls_g2(&pos_args[0]) else {
+            let Ok(pk) = value_to_bls_g2_affine(&pos_args[0]) else {
                 return Ok(Value::Bool(false));
             };
-            if pk.into_affine().is_zero() {
+            if pk.is_zero() {
                 return Ok(Value::Bool(false));
             }
             let msg = value_to_bytes_compact(&pos_args[1])?;
-            let Ok(sig) = value_to_bls_g1(&pos_args[2]) else {
+            let Ok(sig) = value_to_bls_g1_affine(&pos_args[2]) else {
                 return Ok(Value::Bool(false));
             };
-            let h_m = bls_hash_to_g1(&msg);
-            let lhs = Bls12_381::pairing(sig, G2Affine::generator());
-            let rhs = Bls12_381::pairing(h_m, pk);
-            Ok(Value::Bool(lhs == rhs))
+            let h_m = bls_hash_to_g1_affine(&msg);
+            // Single final exponentiation via multi_pairing: e(-sig, G2) * e(H(m), pk) == 1_GT.
+            let g1s = [BlsG1Prepared::from(-sig), BlsG1Prepared::from(h_m)];
+            let g2s = [bls_g2_gen_prepared().clone(), BlsG2Prepared::from(pk)];
+            let prod = Bls12_381::multi_pairing(g1s, g2s);
+            Ok(Value::Bool(prod.0 == Fq12::ONE))
         })(),
         "Shamir.split" => (|| {
             if pos_args.len() < 3 {
@@ -5014,13 +5740,14 @@ pub fn call(
                     "AES_GCM.encrypt(key_16, nonce, aad, pt) expects 4 arguments".to_string(),
                 );
             }
-            let key: [u8; 16] = pos_args[0]
-                .as_bytes()?
+            let key_b = value_bytes_cow(&pos_args[0])?;
+            let key: [u8; 16] = key_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "AES_GCM.encrypt requires a 16-byte AES-128 key".to_string())?;
-            let nonce = pos_args[1].as_bytes()?;
-            let aad = pos_args[2].as_bytes()?;
-            let pt = pos_args[3].as_bytes()?;
+            let nonce = value_bytes_cow(&pos_args[1])?;
+            let aad = value_bytes_cow(&pos_args[2])?;
+            let pt = value_bytes_cow(&pos_args[3])?;
             let (ct, tag) = aes128_gcm_encrypt(&key, &nonce, &aad, &pt)?;
             Ok(Value::Tuple(vec![
                 Value::Bytes(ct),
@@ -5034,15 +5761,17 @@ pub fn call(
                         .to_string(),
                 );
             }
-            let key: [u8; 16] = pos_args[0]
-                .as_bytes()?
+            let key_b = value_bytes_cow(&pos_args[0])?;
+            let key: [u8; 16] = key_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "AES_GCM.decrypt requires a 16-byte AES-128 key".to_string())?;
-            let nonce = pos_args[1].as_bytes()?;
-            let aad = pos_args[2].as_bytes()?;
-            let ct = pos_args[3].as_bytes()?;
-            let tag: [u8; 16] = pos_args[4]
-                .as_bytes()?
+            let nonce = value_bytes_cow(&pos_args[1])?;
+            let aad = value_bytes_cow(&pos_args[2])?;
+            let ct = value_bytes_cow(&pos_args[3])?;
+            let tag_b = value_bytes_cow(&pos_args[4])?;
+            let tag: [u8; 16] = tag_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "AES_GCM.decrypt requires a 16-byte authentication tag".to_string())?;
             let pt = aes128_gcm_decrypt(&key, &nonce, &aad, &ct, &tag)?;
@@ -5055,16 +5784,18 @@ pub fn call(
                         .to_string(),
                 );
             }
-            let key: [u8; 32] = pos_args[0]
-                .as_bytes()?
+            let key_b = value_bytes_cow(&pos_args[0])?;
+            let key: [u8; 32] = key_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.encrypt requires a 32-byte key".to_string())?;
-            let nonce: [u8; 12] = pos_args[1]
-                .as_bytes()?
+            let nonce_b = value_bytes_cow(&pos_args[1])?;
+            let nonce: [u8; 12] = nonce_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.encrypt requires a 12-byte nonce".to_string())?;
-            let aad = pos_args[2].as_bytes()?;
-            let pt = pos_args[3].as_bytes()?;
+            let aad = value_bytes_cow(&pos_args[2])?;
+            let pt = value_bytes_cow(&pos_args[3])?;
             let (ct, tag) = chacha20_poly1305_encrypt(&key, &nonce, &aad, &pt);
             Ok(Value::Tuple(vec![
                 Value::Bytes(ct),
@@ -5078,18 +5809,21 @@ pub fn call(
                         .to_string(),
                 );
             }
-            let key: [u8; 32] = pos_args[0]
-                .as_bytes()?
+            let key_b = value_bytes_cow(&pos_args[0])?;
+            let key: [u8; 32] = key_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 32-byte key".to_string())?;
-            let nonce: [u8; 12] = pos_args[1]
-                .as_bytes()?
+            let nonce_b = value_bytes_cow(&pos_args[1])?;
+            let nonce: [u8; 12] = nonce_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 12-byte nonce".to_string())?;
-            let aad = pos_args[2].as_bytes()?;
-            let ct = pos_args[3].as_bytes()?;
-            let tag: [u8; 16] = pos_args[4]
-                .as_bytes()?
+            let aad = value_bytes_cow(&pos_args[2])?;
+            let ct = value_bytes_cow(&pos_args[3])?;
+            let tag_b = value_bytes_cow(&pos_args[4])?;
+            let tag: [u8; 16] = tag_b
+                .as_ref()
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 16-byte tag".to_string())?;
             let pt = chacha20_poly1305_decrypt(&key, &nonce, &aad, &ct, &tag)?;
@@ -5849,5 +6583,110 @@ mod ec_fast_tests {
                 assert_eq!(mlkem_compress(x, d), expected, "compress mismatch at x={x}, d={d}");
             }
         }
+    }
+
+    #[test]
+    fn test_shoup_ghash_and_donna64_poly1305_match_reference() {
+        // Reference bit-by-bit NIST SP 800-38D Algorithm 1 GHASH multiply
+        fn ghash_mul_ref(x: u128, y: u128) -> u128 {
+            const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000u128;
+            let mut z = 0u128;
+            let mut v = y;
+            for i in 0..128 {
+                if ((x >> (127 - i)) & 1) == 1 {
+                    z ^= v;
+                }
+                let lsb = v & 1;
+                v >>= 1;
+                if lsb == 1 {
+                    v ^= R;
+                }
+            }
+            z
+        }
+
+        // Reference BigInt RFC 8439 Poly1305
+        fn poly1305_aead_ref(otk: &[u8; 32], aad: &[u8], ct: &[u8]) -> [u8; 16] {
+            let mut r_bytes = [0u8; 16];
+            r_bytes.copy_from_slice(&otk[0..16]);
+            r_bytes[3] &= 15;
+            r_bytes[7] &= 15;
+            r_bytes[11] &= 15;
+            r_bytes[15] &= 15;
+            r_bytes[4] &= 252;
+            r_bytes[8] &= 252;
+            r_bytes[12] &= 252;
+            let r = BigInt::from_bytes_le(Sign::Plus, &r_bytes);
+            let s = BigInt::from_bytes_le(Sign::Plus, &otk[16..32]);
+            let p = (BigInt::one() << 130) - BigInt::from(5);
+
+            let aad_pad = (16 - (aad.len() % 16)) % 16;
+            let ct_pad = (16 - (ct.len() % 16)) % 16;
+            let mut msg = Vec::new();
+            msg.extend_from_slice(aad);
+            msg.resize(msg.len() + aad_pad, 0);
+            msg.extend_from_slice(ct);
+            msg.resize(msg.len() + ct_pad, 0);
+            msg.extend_from_slice(&(aad.len() as u64).to_le_bytes());
+            msg.extend_from_slice(&(ct.len() as u64).to_le_bytes());
+
+            let mut acc = BigInt::zero();
+            for chunk in msg.chunks(16) {
+                let mut buf = [0u8; 17];
+                buf[..chunk.len()].copy_from_slice(chunk);
+                buf[chunk.len()] = 0x01;
+                let n = BigInt::from_bytes_le(Sign::Plus, &buf[..chunk.len() + 1]);
+                acc = ((acc + n) * &r) % &p;
+            }
+            acc += s;
+            let le = crate::stdlib::bigint_to_le_bytes_fixed(&acc, 16);
+            le.try_into().unwrap()
+        }
+
+        let mut rng = 0xa1b2_c3d4_e5f6_7890u64;
+        // Test 4-bit Shoup GHASH against reference across edge values and 64 random pairs
+        let edges = [0u128, 1, 1 << 127, 1 << 126, u128::MAX, 0xe100_0000_0000_0000_0000_0000_0000_0000];
+        for &h in &edges {
+            let tbl = GhashTable::new(h);
+            for &x in &edges {
+                assert_eq!(tbl.mul(x), ghash_mul_ref(x, h));
+            }
+        }
+        for _ in 0..64 {
+            let h = ((next_u64(&mut rng) as u128) << 64) | (next_u64(&mut rng) as u128);
+            let tbl = GhashTable::new(h);
+            let x = ((next_u64(&mut rng) as u128) << 64) | (next_u64(&mut rng) as u128);
+            assert_eq!(tbl.mul(x), ghash_mul_ref(x, h));
+        }
+
+        // Test Donna-64 Poly1305 against BigInt reference across edge lengths & 0xFF saturation
+        for aad_len in [0usize, 1, 15, 16, 17, 32] {
+            for ct_len in [0usize, 1, 15, 16, 17, 31, 64, 127] {
+                let mut otk = [0u8; 32];
+                for chunk in otk.chunks_mut(8) {
+                    chunk.copy_from_slice(&next_u64(&mut rng).to_le_bytes());
+                }
+                let mut aad = vec![0u8; aad_len];
+                for b in &mut aad {
+                    *b = next_u64(&mut rng) as u8;
+                }
+                let mut ct = vec![0u8; ct_len];
+                for b in &mut ct {
+                    *b = next_u64(&mut rng) as u8;
+                }
+                assert_eq!(
+                    chacha20_poly1305_tag(&otk, &aad, &ct),
+                    poly1305_aead_ref(&otk, &aad, &ct),
+                    "Poly1305 mismatch at aad_len={aad_len}, ct_len={ct_len}"
+                );
+            }
+        }
+        // Saturation edge case: all-0xFF otk, aad, ct
+        let ff_otk = [0xffu8; 32];
+        let ff_data = [0xffu8; 64];
+        assert_eq!(
+            chacha20_poly1305_tag(&ff_otk, &ff_data, &ff_data),
+            poly1305_aead_ref(&ff_otk, &ff_data, &ff_data)
+        );
     }
 }
