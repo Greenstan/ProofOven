@@ -11,7 +11,7 @@
 This specification defines the **v2 canonical `.oven` surface grammar**, **progressive L0–L3 proof/scenario DSL**, and **Diagnostic Code Registry** consumed by `proofoven-syntax`, `proofoven-ir`, `oven bake`, and Module 08's soundness mutation suite.
 
 Every grammar rule obeys seven design invariants:
-1. **Abstract, Crypto-First Ergonomics (Zero Systems Boilerplate):** `.oven` reads like publication-grade IACR / `cryptocode` / Cryptol notation—not low-level Rust. Bindings (`r <-$ Z_p^*`, `y = g^r`) need no `let`/`mut`/`lin`/`;`; effects and cost grades are **inferred automatically** (annotated only when constraining or asserting a bound); quantum linearity is inferred from `Qubit`/`QReg` types; dot notation (`ElGamal.ThresholdExp`, `ZKP.verify`) and bidirectional literal inference replace `::<>` turbofish and casts; comprehensions (`[H(x)^a | x in X]`) replace manual index loops; inline party arrows (`L -> S: ...`) replace channel plumbing; and one-line `threat` headers replace boilerplate structs.
+1. **Abstract, Crypto-First Ergonomics (Zero Systems Boilerplate):** `.oven` reads like publication-grade IACR / `cryptocode` / Cryptol notation—not low-level Rust. Bindings (`r <-$ Z_p^*`, `y = g^r`) need no `let`/`mut`/`lin`/`;`; first-class arrow functions (`f = (x) => x xor k`, including curried `(k) => (m) => ...`) enable clean functional composition; effects and cost grades are **inferred automatically** (annotated only when constraining or asserting a bound); quantum linearity is inferred from `Qubit`/`QReg` types; dot notation (`ElGamal.ThresholdExp`, `ZKP.verify`) and bidirectional literal inference replace `::<>` turbofish and casts; comprehensions (`[H(x)^a | x in X]`) replace manual index loops; inline party arrows (`L -> S: ...`) replace channel plumbing; `stub`/`using` cleanly swaps real primitives vs. ideal stubs; high-level `zk_tx` models shielded/contract ZKP transactions; `print`/`log`/`assert` and `bench` (`time`/`bigo`) work inline and are stripped cleanly as zero-effect trace/profiling ops during Lean 4 proof lowering; and one-line `threat` headers replace boilerplate structs.
 2. **Indentation-Clean Blocks (With Optional `{}`):** Significant indentation (`:` + indent, like Lean 4 / Python) is the clean default; `{ ... }` braces remain valid for inline single-line blocks. Both lower identically into a lossless `rowan` CST preserving all comments and whitespace.
 3. **Keyboard-First ASCII Canonical Source + LSP Visual Prettification:** **Plain keyboard ASCII is ALWAYS the canonical on-disk syntax** (`xor`, `<-$`, `->`, `<<<`, `>>>`, `inter`, `union`, `in`, `after`, `||`, `tensor`, `<=`, `>=`, `!=`, `forall`, `exists`, `lambda`, `delta`, `Z_p`, `F_q`). Obscure non-keyboard symbols like `⊕` (`U+2295`) are **never required** to type. Optional Unicode math aliases remain accepted, `oven lsp` supports **non-destructive visual math prettification** (rendering `xor` as `⊕`, `<-$` as `←$`, `->` as `→`, `lambda` as `λ` on screen without modifying the ASCII file on disk), and `oven latex` always emits textbook LaTeX (`\oplus`, `\sample`, `\lll`, `\lambda`, `\mathbb{Z}_p`).
 4. **Turing Complete by Design (With Sound Lean 4 Lowering):** `.oven` is **fully Turing complete**—supporting general & mutual recursion, unrestricted `while` / `loop` (`break`/`continue`), mutable local/party state, and dynamic collections (`List`, `Set`, `Map`)—so cryptographers can implement *any* algorithm, rejection sampler, adaptive adversary, simulator, or variable-round protocol freely. See Section 2.4 for how Turing-complete programs lower soundly to Lean 4's `SPMF` kernel.
@@ -31,7 +31,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 `import`, `module`, `fn`, `if`, `then`, `else`, `match`, `for`, `while`, `loop`, `break`, `continue`, `in`, `return`, `verify`, `abort`, `send`, `recv`, `and`, `or`, `not`, `xor`, `true`, `false`, `forall`, `exists`.
 
 **Contextual Declaration & Clause Keywords** *(recognized only at declaration heads or specific clauses; freely usable as identifiers everywhere else)*:
-`level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`.
+`level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `bench`, `time`, `bigo`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
 
 ### 2.2 Literals & Bidirectional Type Inference
 
@@ -66,7 +66,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 | **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` *(∈)*, `~=` *(≈)* | None | Comparisons, set membership, indistinguishability relation |
 | **2** | `and` / `&&` *(∧)* | Left | Logical AND |
 | **1** | `or` *(∨)* | Left | Logical OR (distinct from `\|\|` concat!) |
-| **0** | `=>` *(⇒)*, `<=>` *(⇔)* | Right | Logical implication / equivalence (in specs & theorems) |
+| **0** | `=>` *(arrow fn)*; `==>` *(⇒)*, `<==>` *(⇔)* | Right | First-class arrow function `(x) => expr` (distinct from `->` return type / party send); logical implication & equivalence in specs/theorems |
 
 *(Inner product uses `inner(a, b)` or optional `⟨a, b⟩` so `<` and `>` never clash with comparisons.)*
 
@@ -93,11 +93,11 @@ Attr            ::= '[' ArgList ']' | '@' Ident ('(' ArgList? ')')?
 
 TopDecl         ::= LevelDecl | ImportDecl | ModuleDecl | SecParamDecl
                   | ConstDecl | TypeDecl | StructDecl | EnumDecl
-                  | AlgebraDecl | SBoxDecl | SchemeDecl | ImplDecl
+                  | AlgebraDecl | SBoxDecl | SchemeDecl | ImplDecl | StubDecl
                   | OracleDecl | OracleModelDecl | AssumptionDecl
-                  | FunctionalityDecl | ProtocolDecl | GameDecl
+                  | FunctionalityDecl | ProtocolDecl | ZkTxDecl | GameDecl
                   | SimulatorDecl | ScenarioDecl | DetectorDecl
-                  | AttackModelDecl | FnDecl | SketchDecl
+                  | AttackModelDecl | BenchDecl | FnDecl | SketchDecl
                   | LemmaDecl | TheoremDecl | RefineDecl
 
 LevelDecl       ::= 'level' ('L0' | 'L1' | 'L2' | 'L3') NL
@@ -125,6 +125,13 @@ ImplDecl        ::= Attr* 'impl' Path ('for' Type)? ('where' PropExpr)? Block
 FnDecl          ::= Attr* 'fn' Ident ParamDeclList? ('->' Type)?
                     ('!' EffectRow)? ('@' CostSpec)? ('decreases' Expr)? Block
 SketchDecl      ::= Attr* 'sketch' Ident ParamDeclList? ('->' Type)? NL  (* L0 whiteboard op *)
+StubDecl        ::= Attr* 'stub' Ident ParamDeclList? (':' Type)?
+                    ('as' DotPath ('(' ArgList? ')')?)? (Block | NL)     (* clean ideal stub swappable via `using` *)
+ZkTxDecl        ::= Attr* ('zk_tx' | 'contract') Ident ParamDeclList?
+                    ('private' ':' ParamDeclList NL?)?
+                    ('state' ':' FieldInitList NL?)?
+                    'require' Block                                      (* high-level ZKP contract/tx sugar *)
+BenchDecl       ::= Attr* 'bench' StringLit? Block                       (* local device `time(...)` + `bigo(...)` *)
 
 (* ====================================================================== *)
 (* 3. ORACLES & FIRST-CLASS HARDNESS ASSUMPTIONS                          *)
@@ -197,7 +204,8 @@ ScenarioItem    ::= 'inputs' ':' NEWLINE INDENT InputBind+ DEDENT
                   | 'for' Ident 'in' RangeExpr Block               (* loop-driven round stepping *)
                   | 'expect' ':' InvariantList NL
 InputBind       ::= DotPath ('[' (Expr | Ident 'in' RangeExpr) ']')?
-                    ('=' Expr | ('<-$' | '←$') Expr ('where' Expr)?) NL
+                    ('=' Expr | ('<-$' | '←$') Expr ('where' Expr)? | '<-' Expr) NL
+                                                                         (* exact `=`, random `<-$`, or algorithmic generator `<- gen(r)` *)
                   | Ident '.' 'coins' '(' StringLit (',' KeyValList)? ')' '=' Expr NL
 
 (* Open-world extensible vulnerability detectors & attack templates (Phase 3+) *)
@@ -262,6 +270,12 @@ Stmt            ::= ('let' 'mut'?)? Pattern (':' Type)? '=' Expr NL
                   | 'erase' '(' IdentList ')' NL
                   | 'send' Expr 'to' Ident NL
                   | 'output' Expr NL
+                  | 'print' '(' ArgList? ')' NL                          (* zero-effect trace print; stripped in Lean proofs *)
+                  | 'log' '(' ArgList ')' NL                             (* logs party input/output/view/action to trace *)
+                  | 'assert' '(' Expr (',' StringLit)? ')' NL            (* executable runtime assertion *)
+                  | 'yield' Expr NL                                      (* algorithmic input generator yield *)
+                  | 'time' '(' Expr (',' KeyValList)? ')' NL             (* local device wall-clock benchmark inside `bench` *)
+                  | 'bigo' '(' Expr (',' KeyValList)? ')' NL             (* static + empirical Big-O check inside `bench` *)
                   | 'leak' '(' ArgList ')' NL
                   | 'deliver' '(' Ident ',' Expr ')' NL
                   | 'for' Ident 'in' RangeExpr Block
@@ -273,6 +287,10 @@ Stmt            ::= ('let' 'mut'?)? Pattern (':' Type)? '=' Expr NL
                   | 'return' Expr? NL
                   | 'abort' ('(' StringLit ')')? NL
                   | Expr NL
+
+(* First-class arrow functions / closures & concrete-vs-stub `using` calls *)
+LambdaExpr      ::= '(' ParamDeclList? ')' '=>' (Expr | Block)           (* e.g. `(x) => x xor k`, `(k) => (m) => enc(m, k)` *)
+UsingOverride   ::= 'using' Ident '=' Expr (',' Ident '=' Expr)*         (* e.g. `Proto(using H = SHA256)(...)` *)
 
 Type            ::= 'Bits' '(' (Expr | '*') ')' | 'Byte' | 'Word' '(' Expr ')'
                   | 'Real' | 'Complex' | 'Float' | 'FixedPoint'
@@ -355,6 +373,43 @@ ct2 = AES128.encrypt(pt, <-$ uniform(Bits(128)))   // random key draw inline
 res = I_PSI_CA_E(S.InitSet = {0x01, 0x02, 0x03}, L.RoundUpdate = [{0x02, 0x99}])
 res.L.output                                       // => [RoundCard(1, 1)]
 res.views.S                                        // => full PartyView (messages, coins, RO queries, state)
+```
+
+### 5.2 Functional Closures, Party Logging, Input Generators, Exact vs. Stub Swaps, `zk_tx` & In-Code `bench`
+
+All six everyday workflow features stay minimal, readable, and non-intrusive—and trace/benchmark constructs (`print`, `log`, `bench`) are automatically stripped as zero-effect ops during Lean 4 proof lowering:
+
+```oven
+// 1. First-class arrow functions (normal & curried) + print / assert
+shift  = (k, m) => Caesar.enc(m, k)
+make_c = (k) => (m) => Caesar.enc(m, k)            // curried: returns a cipher specialized to key k
+enc3   = make_c(3)
+ct     = enc3(Alpha26("HELLO"))
+print("ciphertext =", Alpha26.decode(ct))
+assert(Caesar.dec(ct, 3) == Alpha26("HELLO"), "round-trip failed")
+
+// 2. Concrete primitive vs. high-level ideal stub swap (`stub` + `using`)
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+res_real = I_PSI_CA_E(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
+res_stub = I_PSI_CA_E(using H = H_ideal)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
+log(res_real.views.S, res_real.views.L)            // full multi-round inputs, outputs, coins & messages
+
+// 3. Algorithmic input generator (drive ciphers, OT, MPC, garbling, obfuscation, or protocols)
+gen_sets = (r) => { SHA256(r || i) | i in 0..(r * 8) }
+res_gen  = I_PSI_CA_E(S.InitSet = gen_sets(1), L.RoundUpdate = [gen_sets(r) | r in 1..=5])
+
+// 4. High-level ZKP contract-style transaction proof (compiles to R1CS/PLONK + Picus check)
+zk_tx ShieldedTransfer(root: Field, nullifier: Field, new_commit: Field)
+  private: (sk: Field, note: Note, path: MerklePath)
+  require:
+    merkle_verify(root, commit(note), path)
+    nullifier == Poseidon2(sk || note.nonce)
+    new_commit == commit(note.value, note.recipient)
+
+// 5. In-code local wall-clock & Big-O benchmarking
+bench "Caesar & PSI-CA":
+  time(enc3(Alpha26("HELLO")), iters = 10_000)             // local device ns/op, p50/p95, MB/s
+  bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))      // static + empirical O(delta * n)
 ```
 
 ---
