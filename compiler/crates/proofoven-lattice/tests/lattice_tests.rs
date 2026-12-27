@@ -96,6 +96,91 @@ fn hnp_recovers_synthetic_scalar_with_8bit_msb_bias() {
 }
 
 #[test]
+fn hnp_recovers_256bit_p256_order_scalar_with_msb_bias() {
+    // Real 256-bit NIST P-256 curve order
+    let n = bi("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    assert_eq!(n.bits(), 256);
+
+    // Synthetic 256-bit private scalar d in [1, n - 1]
+    let secret_d = bi("0x5a7c3e91b2d4f0864219a8c3e7f0123498765432fedcba0987654321abcdef17");
+    assert!(secret_d > BigInt::zero() && secret_d < n);
+
+    let msb_bits = 12usize;
+    let k_bits = (n.bits() as usize) - msb_bits;
+    let num_samples = 36usize;
+
+    let mut state: u128 = 0x243f_6a88_85a3_08d3_1319_8a2e_0370_7344;
+    let mut next_u128 = || -> u128 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state
+    };
+    let mut next_u256 = || -> BigInt {
+        let hi = BigInt::from(next_u128());
+        let lo = BigInt::from(next_u128());
+        (hi << 128) | lo
+    };
+
+    let mask = (BigInt::one() << k_bits) - BigInt::one();
+    let mut samples = Vec::with_capacity(num_samples);
+    for _ in 0..num_samples {
+        let r = mod_norm(&next_u256(), &n);
+        let h = mod_norm(&next_u256(), &n);
+        let k = (next_u256() & &mask) | BigInt::one();
+        assert_eq!((&k >> k_bits), BigInt::zero());
+        let s = mod_norm(&(mod_inv(&k, &n) * (&h + &r * &secret_d)), &n);
+        samples.push(HnpSample {
+            r,
+            s,
+            h,
+            known_msb_bits: msb_bits,
+            known_msb_val: BigInt::zero(),
+        });
+    }
+
+    let t0 = std::time::Instant::now();
+    let recovered = solve_hnp_lattice(&n, &samples, Some(&|cand| cand == &secret_d));
+    let elapsed = t0.elapsed();
+    assert_eq!(
+        recovered,
+        Some(secret_d.clone()),
+        "expected 256-bit P-256 HNP LLL recovery (elapsed={elapsed:?})"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 2.0,
+        "256-bit P-256 HNP LLL recovery took {elapsed:?}, expected < 2s"
+    );
+
+    // Negative / unbiased check: full 256-bit nonces (MSB forced non-zero) must return None
+    let high_bit = BigInt::one() << (n.bits() as usize - 1);
+    let mut unbiased = Vec::with_capacity(num_samples);
+    for _ in 0..num_samples {
+        let r = mod_norm(&next_u256(), &n);
+        let h = mod_norm(&next_u256(), &n);
+        let k = mod_norm(&((next_u256() | &high_bit) | BigInt::one()), &n);
+        let s = mod_norm(&(mod_inv(&k, &n) * (&h + &r * &secret_d)), &n);
+        unbiased.push(HnpSample {
+            r,
+            s,
+            h,
+            known_msb_bits: msb_bits,
+            known_msb_val: BigInt::zero(),
+        });
+    }
+    assert_eq!(
+        solve_hnp_lattice(&n, &unbiased, Some(&|cand| cand == &secret_d)),
+        None,
+        "unbiased 256-bit P-256 signatures must not produce a false positive"
+    );
+    assert_eq!(
+        solve_hnp_lattice(&n, &unbiased, None),
+        None,
+        "unbiased 256-bit P-256 signatures without oracle must return None"
+    );
+}
+
+#[test]
 fn wiener_checks_weak_vs_strong_rsa_modulus() {
     // Synthetic small-d RSA key where d < (1/3) N^(1/4)
     let p = bi("100000000000000000039");

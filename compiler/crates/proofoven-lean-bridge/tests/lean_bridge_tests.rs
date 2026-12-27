@@ -643,3 +643,171 @@ def msg : String := \"not a sorry token\"
     assert!(src.contains("rigorLevel          := .L2"));
     assert!(src.contains("schemaVersion = 1 := by rfl"));
 }
+
+fn build_php_cnf(pigeons: usize, holes: usize) -> proofoven_solver::CnfFormula {
+    let var = |p: usize, h: usize| -> i32 { (p * holes + h + 1) as i32 };
+    let mut clauses = Vec::new();
+    // Each pigeon goes into at least one hole
+    for p in 0..pigeons {
+        clauses.push((0..holes).map(|h| var(p, h)).collect());
+    }
+    // No two pigeons share the same hole
+    for h in 0..holes {
+        for p1 in 0..pigeons {
+            for p2 in (p1 + 1)..pigeons {
+                clauses.push(vec![-var(p1, h), -var(p2, h)]);
+            }
+        }
+    }
+    proofoven_solver::CnfFormula {
+        num_vars: pigeons * holes,
+        clauses,
+    }
+}
+
+#[test]
+fn live_lean4_kernel_verifies_proofoven_solver_php43_and_qfbv_lrat_proofs() {
+    use proofoven_solver::{bitblast, solve_sat, verify_lrat, BvConstraint, BvExpr, SatResult};
+
+    let root = lean_root();
+
+    // 1) Pigeonhole Principle PHP(4, 3): solve with proofoven-solver and verify in live Lean 4.16.0
+    let php_cnf = build_php_cnf(4, 3);
+    let php_proof = match solve_sat(&php_cnf) {
+        SatResult::Unsat(p) => p,
+        other => panic!("expected PHP(4,3) to be UNSAT, got {other:?}"),
+    };
+    verify_lrat(&php_cnf, &php_proof).expect("Rust LRAT checker should accept PHP(4,3) proof");
+    assert!(
+        !php_proof.steps.is_empty(),
+        "PHP(4,3) LRAT proof must contain derivation steps"
+    );
+
+    let php_cnf_i64: Vec<Vec<i64>> = php_cnf
+        .clauses
+        .iter()
+        .map(|c| c.iter().map(|&l| l as i64).collect())
+        .collect();
+    let php_lrat_text = php_proof.to_lrat_text();
+
+    let php_lean = emit_lrat_check_lean("SolverPhp43Lrat", &php_cnf_i64, &php_lrat_text)
+        .expect("emit_lrat_check_lean should accept PHP(4,3) LRAT proof");
+    let php_res = verify_lean_source("ProofOven.Cert.SolverPhp43Lrat", &php_lean, &root)
+        .expect("live Lean 4.16.0 should run on PHP(4,3) LRAT proof");
+    assert!(
+        php_res.verified && php_res.axiom_audit_clean,
+        "live Lean 4.16.0 kernel MUST accept PHP(4,3) LRAT proof!\naxioms: {:?}\nstderr:\n{}",
+        php_res.axioms_used,
+        php_res.stderr
+    );
+    assert!(
+        !php_res.axioms_used.iter().any(|a| a == "sorryAx"),
+        "PHP(4,3) Lean proof must have zero sorry: {:?}",
+        php_res.axioms_used
+    );
+    assert!(php_res.lean_source.contains("checkLrat initDb"));
+
+    // 2) 8-bit QF_BV `(x xor y) xor y != x`: bitblast, solve, and verify in live Lean 4.16.0
+    let x = BvExpr::Var("x".to_string(), 8);
+    let y = BvExpr::Var("y".to_string(), 8);
+    let xor_xy = BvExpr::Xor(Box::new(x.clone()), Box::new(y.clone()));
+    let xor_xy_y = BvExpr::Xor(Box::new(xor_xy), Box::new(y));
+    let (bv_cnf, _mapping) =
+        bitblast(&[BvConstraint::Ne(xor_xy_y, x)]).expect("8-bit QF_BV bitblast should succeed");
+    let bv_proof = match solve_sat(&bv_cnf) {
+        SatResult::Unsat(p) => p,
+        other => panic!("expected 8-bit QF_BV (x^y)^y != x to be UNSAT, got {other:?}"),
+    };
+    verify_lrat(&bv_cnf, &bv_proof).expect("Rust LRAT checker should accept QF_BV proof");
+    assert!(
+        !bv_proof.steps.is_empty(),
+        "QF_BV LRAT proof must contain derivation steps"
+    );
+
+    let bv_cnf_i64: Vec<Vec<i64>> = bv_cnf
+        .clauses
+        .iter()
+        .map(|c| c.iter().map(|&l| l as i64).collect())
+        .collect();
+    let bv_lrat_text = bv_proof.to_lrat_text();
+
+    let bv_lean = emit_lrat_check_lean("SolverQfbvXorLrat", &bv_cnf_i64, &bv_lrat_text)
+        .expect("emit_lrat_check_lean should accept QF_BV LRAT proof");
+    let bv_res = verify_lean_source("ProofOven.Cert.SolverQfbvXorLrat", &bv_lean, &root)
+        .expect("live Lean 4.16.0 should run on QF_BV LRAT proof");
+    assert!(
+        bv_res.verified && bv_res.axiom_audit_clean,
+        "live Lean 4.16.0 kernel MUST accept 8-bit QF_BV LRAT proof!\naxioms: {:?}\nstderr:\n{}",
+        bv_res.axioms_used,
+        bv_res.stderr
+    );
+    assert!(
+        !bv_res.axioms_used.iter().any(|a| a == "sorryAx"),
+        "QF_BV Lean proof must have zero sorry: {:?}",
+        bv_res.axioms_used
+    );
+
+    // 3) Corrupt one hint in the PHP(4,3) LRAT proof -> rejected by BOTH Rust pre-check AND live Lean 4.16.0 kernel
+    let mut corrupt_proof = php_proof.clone();
+    {
+        let first_step = corrupt_proof
+            .steps
+            .first_mut()
+            .expect("PHP(4,3) has at least one step");
+        let bad_hint = if first_step.hints.first() == Some(&1) {
+            9999
+        } else {
+            1
+        };
+        if first_step.hints.is_empty() {
+            first_step.hints.push(bad_hint);
+        } else {
+            first_step.hints[0] = bad_hint;
+        }
+    }
+    let corrupt_err = verify_lrat_payload(&php_cnf_i64, &corrupt_proof.to_lrat_text(), &root)
+        .expect_err("verify_lrat_payload must reject corrupted PHP(4,3) LRAT proof");
+    assert!(
+        corrupt_err.contains("E_LEAN_LRAT_INVALID"),
+        "expected E_LEAN_LRAT_INVALID, got: {corrupt_err}"
+    );
+
+    // Also mutate the emitted Lean `lratSteps` directly and pipe straight into live `lake env lean`
+    // so the Lean 4.16.0 kernel's own `checkLrat` RUP checker rejects the corrupted hint!
+    let first_orig = &php_proof.steps[0];
+    let orig_hints_str = format!(
+        "[{}]",
+        first_orig
+            .hints
+            .iter()
+            .map(|h| h.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut bad_hints = first_orig.hints.clone();
+    bad_hints[0] = if bad_hints[0] == 1 { 2 } else { 1 };
+    let bad_hints_str = format!(
+        "[{}]",
+        bad_hints
+            .iter()
+            .map(|h| h.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let corrupt_lean_src = php_lean.replacen(&orig_hints_str, &bad_hints_str, 1);
+    assert_ne!(
+        corrupt_lean_src, php_lean,
+        "test setup must mutate at least one hint in emitted Lean lratSteps"
+    );
+    let corrupt_lean_res =
+        verify_lean_source("ProofOven.Cert.CorruptedPhp43Lrat", &corrupt_lean_src, &root)
+            .expect("live Lean 4.16.0 should run on corrupted LRAT Lean module");
+    assert!(
+        !corrupt_lean_res.verified,
+        "live Lean 4.16.0 kernel MUST reject corrupted PHP(4,3) LRAT proof!"
+    );
+    assert!(
+        !corrupt_lean_res.stderr.is_empty(),
+        "expected Lean 4 kernel error diagnostic on corrupted LRAT proof"
+    );
+}

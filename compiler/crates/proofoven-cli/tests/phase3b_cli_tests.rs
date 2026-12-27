@@ -315,3 +315,381 @@ fn workers_status_json_reports_engines_toolchains_and_packs() {
         );
     }
 }
+
+#[test]
+fn legacy_and_classical_primitives_all_flagged_and_broken_end_to_end() {
+    // -------------------------------------------------------------------------
+    // 1. `oven check` lint matrix for ALL 10 std.legacy.* & std.classical.* primitives
+    // -------------------------------------------------------------------------
+    let broken_cases: &[(&str, &str, &str)] = &[
+        ("MD5", "import std.legacy.MD5", "MD5(x)"),
+        ("SHA1", "import std.legacy.SHA1", "SHA1(x)"),
+        ("DES", "import std.legacy.DES", "DES.encrypt(x, k)"),
+        ("RC4", "import std.legacy.RC4", "RC4.encrypt(k, x)"),
+        ("AES_ECB", "import std.legacy.AES_ECB", "AES_ECB.encrypt(x, k)"),
+        (
+            "TextbookRSA",
+            "import std.legacy.TextbookRSA",
+            "TextbookRSA.encrypt(x, e, n)",
+        ),
+        (
+            "Caesar",
+            "import std.classical.Caesar",
+            "Caesar.encrypt(x, 3)",
+        ),
+        (
+            "Vigenere",
+            "import std.classical.Vigenere",
+            "Vigenere.encrypt(x, k)",
+        ),
+    ];
+
+    for (name, import_stmt, expr) in broken_cases {
+        let src = format!(
+            "level L1\n{import_stmt}\n\nfn use_{name}(x, k, e, n):\n  return {expr}\n"
+        );
+        let path = write_temp_oven(&format!("check_broken_{name}"), &src);
+        let out = run_oven(&["check", path.to_str().unwrap(), "--format", "json"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let json: Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("check broken {name} invalid JSON: {e}\n{stdout}"));
+        let diags = json["diagnostics"].as_array().expect("diagnostics array");
+        assert!(
+            diags.iter().any(|d| {
+                d["code"] == "W_BROKEN_PRIMITIVE"
+                    && d["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains(name))
+            }),
+            "expected W_BROKEN_PRIMITIVE for `{name}`, got: {diags:?}"
+        );
+    }
+
+    let legacy_cases: &[(&str, &str, &str)] = &[
+        (
+            "TripleDES",
+            "import std.legacy.TripleDES",
+            "TripleDES.encrypt(x, k)",
+        ),
+        (
+            "AES_CBC_NoMAC",
+            "import std.legacy.AES_CBC_NoMAC",
+            "AES_CBC_NoMAC.encrypt(x, k, iv)",
+        ),
+    ];
+
+    for (name, import_stmt, expr) in legacy_cases {
+        let src = format!(
+            "level L1\n{import_stmt}\n\nfn use_{name}(x, k, iv):\n  return {expr}\n"
+        );
+        let path = write_temp_oven(&format!("check_legacy_{name}"), &src);
+        let out = run_oven(&["check", path.to_str().unwrap(), "--format", "json"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let json: Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("check legacy {name} invalid JSON: {e}\n{stdout}"));
+        let diags = json["diagnostics"].as_array().expect("diagnostics array");
+        assert!(
+            diags.iter().any(|d| {
+                d["code"] == "W_LEGACY_PRIMITIVE"
+                    && d["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains(name))
+            }),
+            "expected W_LEGACY_PRIMITIVE for `{name}`, got: {diags:?}"
+        );
+    }
+
+    // `@allow(legacy_primitive)` cleanly suppresses both W_BROKEN_PRIMITIVE & W_LEGACY_PRIMITIVE
+    let allowed_path = write_temp_oven(
+        "check_allow_legacy",
+        r#"@allow(legacy_primitive)
+level L1
+import std.classical.{Caesar, Vigenere}
+import std.legacy.{MD5, SHA1, DES, TripleDES, RC4, AES_ECB, AES_CBC_NoMAC, TextbookRSA}
+
+fn allowed_demo(x, k, iv, e, n):
+  a = MD5(x)
+  b = SHA1(x)
+  c = DES.encrypt(x, k)
+  d = TripleDES.encrypt(x, k)
+  r = RC4.encrypt(k, x)
+  p = AES_ECB.encrypt(x, k)
+  q = AES_CBC_NoMAC.encrypt(x, k, iv)
+  t = TextbookRSA.encrypt(x, e, n)
+  u = Caesar.encrypt(x, 3)
+  v = Vigenere.encrypt(x, k)
+  return (a, b, c, d, r, p, q, t, u, v)
+"#,
+    );
+    let allow_check = run_oven(&["check", allowed_path.to_str().unwrap(), "--format", "json"]);
+    assert!(
+        allow_check.status.success(),
+        "@allow(legacy_primitive) check should succeed; stdout={}",
+        String::from_utf8_lossy(&allow_check.stdout)
+    );
+    let allow_json: Value = serde_json::from_slice(&allow_check.stdout).expect("valid JSON");
+    let allow_diags = allow_json["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        !allow_diags
+            .iter()
+            .any(|d| d["code"] == "W_BROKEN_PRIMITIVE" || d["code"] == "W_LEGACY_PRIMITIVE"),
+        "@allow(legacy_primitive) must suppress legacy/broken lint warnings, got: {allow_diags:?}"
+    );
+    let allow_lint = run_oven(&[
+        "lint",
+        allowed_path.to_str().unwrap(),
+        "--deny-warnings",
+        "--format",
+        "json",
+    ]);
+    assert!(
+        allow_lint.status.success(),
+        "oven lint --deny-warnings must pass with @allow(legacy_primitive); stdout={}",
+        String::from_utf8_lossy(&allow_lint.stdout)
+    );
+
+    // -------------------------------------------------------------------------
+    // 2. `oven bake` exit code matrix: exit 5 (BURNT) vs exit 4 (BURNT WEAK)
+    // -------------------------------------------------------------------------
+    let bake_burnt_cases: &[(&str, &str, &str)] = &[
+        ("MD5", "import std.legacy.MD5", "MD5(x)"),
+        ("SHA1", "import std.legacy.SHA1", "SHA1(x)"),
+        ("DES", "import std.legacy.DES", "DES.encrypt(x, k)"),
+        ("RC4", "import std.legacy.RC4", "RC4.encrypt(k, x)"),
+        ("AES_ECB", "import std.legacy.AES_ECB", "AES_ECB.encrypt(x, k)"),
+        (
+            "TextbookRSA",
+            "import std.legacy.TextbookRSA",
+            "TextbookRSA.encrypt(x, e, n)",
+        ),
+        (
+            "Caesar",
+            "import std.classical.Caesar",
+            "Caesar.encrypt(x, 3)",
+        ),
+        (
+            "Vigenere",
+            "import std.classical.Vigenere",
+            "Vigenere.encrypt(x, k)",
+        ),
+    ];
+
+    for (name, import_stmt, expr) in bake_burnt_cases {
+        let src = format!(
+            "level L1\n{import_stmt}\n\nprotocol Broken_{name}_Proto:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
+        );
+        let path = write_temp_oven(&format!("bake_burnt_{name}"), &src);
+        let out = run_oven(&[
+            "bake",
+            path.to_str().unwrap(),
+            "--no-lean",
+            "--format",
+            "plain",
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(5),
+            "expected exit 5 (BURNT) for protocol using `{name}`, got {:?}\nstdout:\n{stdout}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("BURNT"),
+            "expected BURNT verdict for `{name}`, stdout:\n{stdout}"
+        );
+    }
+
+    for (name, import_stmt, expr) in legacy_cases {
+        let src = format!(
+            "level L1\n{import_stmt}\n\nprotocol Weak_{name}_Proto:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
+        );
+        let path = write_temp_oven(&format!("bake_weak_{name}"), &src);
+        let out = run_oven(&[
+            "bake",
+            path.to_str().unwrap(),
+            "--no-lean",
+            "--format",
+            "plain",
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "expected exit 4 (BURNT WEAK) for protocol using `{name}`, got {:?}\nstdout:\n{stdout}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("BURNT (WEAK)"),
+            "expected BURNT (WEAK) verdict for `{name}`, stdout:\n{stdout}"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Runnable concrete break checks:
+    //    (a) AES_ECB identical-block ciphertext equality (`oven attack` + `oven test`)
+    //    (b) TextbookRSA homomorphic malleability + Hastad/Wiener (`oven test` + `oven attack --pillar nt`)
+    //    (c) Caesar & Vigenere `oven attack` key recovery (`BRK-19` & `BRK-20`)
+    // -------------------------------------------------------------------------
+
+    // (a) AES_ECB: `oven attack` BRK-ECB distinguisher
+    let ecb_attack_file = write_temp_oven(
+        "attack_aes_ecb",
+        r#"@allow(legacy_primitive)
+level L1
+import std.legacy.AES_ECB
+
+fn aes_ecb_encrypt(pt, key):
+  return AES_ECB.encrypt(pt, key)
+"#,
+    );
+    let ecb_atk = run_oven(&[
+        "attack",
+        ecb_attack_file.to_str().unwrap(),
+        "--pillar",
+        "proto",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        ecb_atk.status.code(),
+        Some(5),
+        "oven attack must break AES_ECB with exit 5; stdout={}",
+        String::from_utf8_lossy(&ecb_atk.stdout)
+    );
+    let ecb_json: Value = serde_json::from_slice(&ecb_atk.stdout).expect("valid JSON");
+    let ecb_wits = ecb_json["report"]["witnesses"]
+        .as_array()
+        .expect("report.witnesses");
+    assert!(
+        ecb_wits
+            .iter()
+            .any(|w| w["attack_id"] == "BRK-ECB" && w["reexecuted_verified"] == true),
+        "expected verified BRK-ECB witness, got: {ecb_wits:?}"
+    );
+
+    // (a) + (b) Concrete runnable `oven test` demonstrating AES_ECB identical-block leakage
+    //           AND TextbookRSA homomorphic malleability + small-e unpadded cube-root break
+    let concrete_breaks_file = write_temp_oven(
+        "concrete_ecb_and_rsa_breaks",
+        r#"@allow(legacy_primitive)
+level L1
+import std.legacy.{AES_ECB, TextbookRSA}
+
+test "AES_ECB identical blocks leak ciphertext equality":
+  blk = Hex("3243f6a8885a308d313198a2e0370734")
+  key = Hex("2b7e151628aed2a6abf7158809cf4f3c")
+  ct_single = AES_ECB.encrypt(blk, key)
+  ct_double = AES_ECB.encrypt(blk || blk, key)
+  assert(ct_double == (ct_single || ct_single), "ECB leaks identical plaintext blocks")
+
+test "TextbookRSA homomorphic malleability and small-e cube root":
+  // N = 10007 * 10009 = 100160063, e = 3
+  n = 100160063
+  e = 3
+  m1 = 42
+  m2 = 99
+  c1 = TextbookRSA.encrypt(m1, e, n)
+  c2 = TextbookRSA.encrypt(m2, e, n)
+  c_prod = (c1 * c2) % n
+  c_m1m2 = TextbookRSA.encrypt((m1 * m2) % n, e, n)
+  assert(c_prod == c_m1m2, "TextbookRSA is multiplicatively homomorphic")
+  // Small-e break: m^3 < n means no modular wraparound at all
+  small_m = 17
+  assert(TextbookRSA.encrypt(small_m, 3, n) == 4913)
+"#,
+    );
+    let concrete_out = run_oven(&["test", concrete_breaks_file.to_str().unwrap()]);
+    assert!(
+        concrete_out.status.success(),
+        "concrete AES_ECB & TextbookRSA break tests failed;\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&concrete_out.stdout),
+        String::from_utf8_lossy(&concrete_out.stderr)
+    );
+
+    // (b) `oven attack --pillar nt`: Hastad e=3 CRT broadcast & Wiener small-d checks active
+    let nt_out = run_oven(&["attack", "--pillar", "nt", "--format", "json"]);
+    assert!(
+        nt_out.status.success(),
+        "oven attack --pillar nt failed; stderr={}",
+        String::from_utf8_lossy(&nt_out.stderr)
+    );
+    let nt_json: Value = serde_json::from_slice(&nt_out.stdout).expect("valid JSON");
+    assert_eq!(nt_json["number_theory"]["wiener_detector_active"], true);
+    assert_eq!(nt_json["number_theory"]["hastad_detector_active"], true);
+
+    // (c) Caesar `oven attack` key recovery (`BRK-19`)
+    let caesar_atk_file = write_temp_oven(
+        "attack_caesar_brk19",
+        r#"level L1
+
+fn caesar_encrypt(pt, k):
+  return [ (pt[i] + 7) % 26 | i in 0..len(pt) ]
+"#,
+    );
+    let caesar_out = run_oven(&[
+        "attack",
+        caesar_atk_file.to_str().unwrap(),
+        "--pillar",
+        "proto",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        caesar_out.status.code(),
+        Some(5),
+        "expected exit 5 (BURNT) for Caesar attack; stdout={}",
+        String::from_utf8_lossy(&caesar_out.stdout)
+    );
+    let caesar_json: Value = serde_json::from_slice(&caesar_out.stdout).expect("valid JSON");
+    let caesar_wits = caesar_json["report"]["witnesses"]
+        .as_array()
+        .expect("report.witnesses");
+    assert!(
+        caesar_wits.iter().any(|w| {
+            w["attack_id"] == "BRK-19"
+                && w["reexecuted_verified"] == true
+                && w["recovered_secret"]
+                    .as_str()
+                    .is_some_and(|s| s.contains('7'))
+        }),
+        "expected verified BRK-19 Caesar shift=7 recovery, got: {caesar_wits:?}"
+    );
+
+    // (c) Vigenere `oven attack` key recovery (`BRK-20`)
+    let vig_atk_file = write_temp_oven(
+        "attack_vigenere_brk20",
+        r#"level L1
+
+fn vigenere_encrypt(pt, key):
+  return [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+"#,
+    );
+    let vig_out = run_oven(&[
+        "attack",
+        vig_atk_file.to_str().unwrap(),
+        "--pillar",
+        "proto",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        vig_out.status.code(),
+        Some(5),
+        "expected exit 5 (BURNT) for Vigenere attack; stdout={}",
+        String::from_utf8_lossy(&vig_out.stdout)
+    );
+    let vig_json: Value = serde_json::from_slice(&vig_out.stdout).expect("valid JSON");
+    let vig_wits = vig_json["report"]["witnesses"]
+        .as_array()
+        .expect("report.witnesses");
+    assert!(
+        vig_wits.iter().any(|w| {
+            w["attack_id"] == "BRK-20"
+                && w["reexecuted_verified"] == true
+                && w["recovered_secret"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("LEMON"))
+        }),
+        "expected verified BRK-20 Vigenere key recovery, got: {vig_wits:?}"
+    );
+}
