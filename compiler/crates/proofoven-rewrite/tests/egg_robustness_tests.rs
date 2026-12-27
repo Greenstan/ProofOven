@@ -1,8 +1,10 @@
 use proofoven_rewrite::{
-    alpha_equiv, alpha_normalize, check_domain_split, check_secret_escape, expr_to_sexp,
+    all_rules, alpha_equiv, alpha_normalize, check_domain_split, check_secret_escape, expr_to_sexp,
     is_registered_rule, parse_expr, prove_equiv, replay_trace, rule_manifest, verify_equiv_finite,
-    EggBudget, EquivOutcome, FiniteDomain, RewriteProofTrace, RewriteStep, RewriteStratum, Val,
+    CryptoAnalysis, CryptoData, CryptoLang, EggBudget, EquivOutcome, FiniteDomain,
+    RewriteProofTrace, RewriteStep, RewriteStratum, Sort, Val,
 };
+use egg::{EGraph, Runner, Symbol};
 use proofoven_syntax::{BinOp, CallArg, Expr, Span, Spanned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -497,5 +499,196 @@ fn rule_manifest_covers_all_4_strata_and_bijects_lean_1_to_1() {
     assert!(
         missing_in_lean.is_empty() && extra_in_lean.is_empty(),
         "Rust <-> Lean bijection mismatch!\nmissing in Lean: {missing_in_lean:?}\nextra in Lean: {extra_in_lean:?}"
+    );
+}
+
+// ── 8. Join-Semilattice Analysis & Sorted E-Graph Soundness Tests ───────────
+
+#[test]
+fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempotence() {
+    let mk = |sym: Option<&str>,
+              fvs: &[&str],
+              esc: bool,
+              c: Option<i64>,
+              conflict: bool,
+              u: bool,
+              sort: Sort|
+     -> CryptoData {
+        let mut free_vars = BTreeSet::new();
+        let mut var_counts = BTreeMap::new();
+        for &v in fvs {
+            let s = Symbol::from(v);
+            free_vars.insert(s);
+            var_counts.insert(s, 1);
+        }
+        CryptoData {
+            symbol: sym.map(Symbol::from),
+            free_vars,
+            var_counts,
+            has_secret_escape: esc,
+            domain_tags: BTreeSet::new(),
+            constant: c,
+            const_conflict: conflict,
+            is_uniform: u,
+            sort,
+        }
+    };
+
+    let samples = vec![
+        mk(None, &[], false, None, false, false, Sort::Unknown),
+        mk(Some("a"), &["a", "b"], true, Some(1), false, false, Sort::BitVec),
+        mk(Some("b"), &["b", "c"], false, Some(2), false, true, Sort::Group),
+        mk(Some("a"), &["a"], false, Some(1), false, false, Sort::ZMod),
+        mk(None, &["b"], true, None, true, false, Sort::Pkg),
+        mk(Some("z"), &["a", "b", "c"], false, Some(0), false, false, Sort::Dist),
+        mk(None, &[], false, None, false, false, Sort::Conflict),
+    ];
+
+    // Idempotence: merge(a, a) == a
+    for a in &samples {
+        assert_eq!(CryptoAnalysis::merge_data(a, a), *a, "merge must be idempotent");
+    }
+
+    // Commutativity: merge(a, b) == merge(b, a)
+    for a in &samples {
+        for b in &samples {
+            let ab = CryptoAnalysis::merge_data(a, b);
+            let ba = CryptoAnalysis::merge_data(b, a);
+            assert_eq!(ab, ba, "merge must be commutative for {a:?} vs {b:?}");
+        }
+    }
+
+    // Associativity: merge(merge(a, b), c) == merge(a, merge(b, c))
+    for a in &samples {
+        for b in &samples {
+            for c in &samples {
+                let lhs = CryptoAnalysis::merge_data(&CryptoAnalysis::merge_data(a, b), c);
+                let rhs = CryptoAnalysis::merge_data(a, &CryptoAnalysis::merge_data(b, c));
+                assert_eq!(lhs, rhs, "merge must be associative for ({a:?}, {b:?}, {c:?})");
+            }
+        }
+    }
+
+    // Constant conflict specifically: Some(1) ⊔ Some(2) => (None, const_conflict = true)
+    let c1 = mk(None, &[], false, Some(1), false, false, Sort::Unknown);
+    let c2 = mk(None, &[], false, Some(2), false, false, Sort::Unknown);
+    let c12 = CryptoAnalysis::merge_data(&c1, &c2);
+    assert_eq!(c12.constant, None);
+    assert!(c12.const_conflict);
+    // Merging back with Some(1) stays conflicted (associativity preserved!)
+    let c121 = CryptoAnalysis::merge_data(&c12, &c1);
+    assert_eq!(c121.constant, None);
+    assert!(c121.const_conflict);
+}
+
+#[test]
+fn secret_escape_is_preserved_under_eclass_merge_in_both_orders() {
+    // Unioning an escaping term `(xor secret_k m)` with an innocuous term `pub_x`
+    // MUST preserve `has_secret_escape == true` regardless of union argument order!
+    for reverse in [false, true] {
+        let mut egraph: EGraph<CryptoLang, CryptoAnalysis> = EGraph::default();
+        let esc_id = egraph.add_expr(&parse_expr("(xor secret_k m)").unwrap());
+        let ok_id = egraph.add_expr(&parse_expr("pub_x").unwrap());
+        assert!(egraph[esc_id].data.has_secret_escape);
+        assert!(!egraph[ok_id].data.has_secret_escape);
+
+        if reverse {
+            egraph.union(ok_id, esc_id);
+        } else {
+            egraph.union(esc_id, ok_id);
+        }
+        egraph.rebuild();
+
+        let root = egraph.find(esc_id);
+        assert_eq!(root, egraph.find(ok_id));
+        assert!(
+            egraph[root].data.has_secret_escape,
+            "merging escaping e-class with innocuous e-class (reverse={reverse}) MUST NOT erase has_secret_escape!"
+        );
+    }
+}
+
+#[test]
+fn sort_inference_and_sort_conflict_block_cross_sort_rewrites() {
+    // 1. Verify bottom-up sort inference across all 5 known sorts + Conflict.
+    let mut eg: EGraph<CryptoLang, CryptoAnalysis> = EGraph::default();
+    let bv = eg.add_expr(&parse_expr("(xor a b)").unwrap());
+    let rot = eg.add_expr(&parse_expr("(rotl a 3)").unwrap());
+    let cat = eg.add_expr(&parse_expr("(concat a b)").unwrap());
+    let grp = eg.add_expr(&parse_expr("(gexp g x)").unwrap());
+    let gmul = eg.add_expr(&parse_expr("(gmul g gid)").unwrap());
+    let zmod = eg.add_expr(&parse_expr("(add x y)").unwrap());
+    let dist = eg.add_expr(&parse_expr("(sample k U (xor k m))").unwrap());
+    let pkg = eg.add_expr(&parse_expr("(comp id_pkg p)").unwrap());
+    let ro = eg.add_expr(&parse_expr("(ro tag x)").unwrap());
+    assert_eq!(eg[bv].data.sort, Sort::BitVec);
+    assert_eq!(eg[rot].data.sort, Sort::BitVec);
+    assert_eq!(eg[cat].data.sort, Sort::BitVec);
+    assert_eq!(eg[grp].data.sort, Sort::Group);
+    assert_eq!(eg[gmul].data.sort, Sort::Group);
+    assert_eq!(eg[zmod].data.sort, Sort::ZMod);
+    assert_eq!(eg[dist].data.sort, Sort::Dist);
+    assert_eq!(eg[pkg].data.sort, Sort::Pkg);
+    assert_eq!(eg[ro].data.sort, Sort::Pkg);
+
+    // 2. Cross-sort rewrites MUST be blocked by SortGuard:
+    // BitVec rule (`xor`) must NOT fire on Group or Pkg terms.
+    assert_not_proved("(xor (gexp g a) (gexp g b))", "(xor (gexp g b) (gexp g a))");
+    assert_not_proved("(xor (gexp g a) (gexp g a))", "0");
+    assert_not_proved("(xor (comp id_pkg p) 0)", "(comp id_pkg p)");
+
+    // Group rule (`gmul`/`gexp`) must NOT fire on BitVec or Pkg terms.
+    assert_not_proved("(gmul (xor a b) (xor c d))", "(gmul (xor c d) (xor a b))");
+    assert_not_proved("(gmul (xor a b) gid)", "(xor a b)");
+    assert_not_proved("(gexp (xor a b) 0)", "gid");
+    assert_not_proved("(gexp (gexp g (gexp g a)) b)", "(gexp g (mul (gexp g a) b))");
+
+    // ZMod rule (`add`/`mul`/`sub`) must NOT fire on Group or BitVec terms.
+    assert_not_proved("(add (gexp g a) (gexp g b))", "(add (gexp g b) (gexp g a))");
+    assert_not_proved("(add (xor a b) 0)", "(xor a b)");
+    assert_not_proved("(sub (gexp g a) (gexp g a))", "0");
+
+    // 3. Merging BitVec and Group e-classes produces Sort::Conflict and blocks all algebraic rules on it.
+    let mut conflict_eg: EGraph<CryptoLang, CryptoAnalysis> = EGraph::default();
+    let e_bv = conflict_eg.add_expr(&parse_expr("(xor a 0)").unwrap());
+    let e_grp = conflict_eg.add_expr(&parse_expr("(gmul g gid)").unwrap());
+    let e_a = conflict_eg.add_expr(&parse_expr("a").unwrap());
+    let e_g = conflict_eg.add_expr(&parse_expr("g").unwrap());
+    conflict_eg.union(e_bv, e_grp);
+    conflict_eg.rebuild();
+    assert_eq!(conflict_eg[conflict_eg.find(e_bv)].data.sort, Sort::Conflict);
+
+    let runner = Runner::default()
+        .with_egraph(conflict_eg)
+        .with_iter_limit(5)
+        .run(&all_rules());
+    // Neither `rw_xor_zero_right` (`-> a`) nor `rw_gmul_id_right` (`-> g`) may fire on the Conflict e-class!
+    assert_ne!(
+        runner.egraph.find(e_bv),
+        runner.egraph.find(e_a),
+        "BitVec rule must NOT fire on Conflict e-class"
+    );
+    assert_ne!(
+        runner.egraph.find(e_grp),
+        runner.egraph.find(e_g),
+        "Group rule must NOT fire on Conflict e-class"
+    );
+
+    // 4. Forged cross-sort trace must also be rejected by independent `replay_trace`.
+    let forged_cross_sort = RewriteProofTrace {
+        lhs: "(xor (gexp g a) (gexp g a))".to_string(),
+        rhs: "0".to_string(),
+        steps: vec![RewriteStep {
+            rule_id: "rw_xor_self".to_string(),
+            direction: "forward".to_string(),
+            before: "(xor (gexp g a) (gexp g a))".to_string(),
+            after: "0".to_string(),
+        }],
+        used_rules: vec!["rw_xor_self".to_string()],
+        replayed_valid: false,
+    };
+    assert!(
+        replay_trace(&forged_cross_sort).is_err(),
+        "forged cross-sort rw_xor_self on Group operands must fail replay_trace"
     );
 }

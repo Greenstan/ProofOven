@@ -24,11 +24,91 @@ structure VCVioOracleSpec where
   domain : ι → Type
   range  : ι → Type
 
+/-- Honest inductive query-bound witness `QueryBound c n`:
+    every reachable execution path of `c` (across ALL outcomes in every `.sample` support,
+    ALL private states read by `.get`, and ALL oracle responses returned by `.query`)
+    performs at most `n` oracle queries. -/
+inductive QueryBound {I : ProofOven.Kernel.Interface} {S : Type} :
+    {α : Type} → ProofOven.Kernel.GradedComp I S α → Nat → Prop where
+  | ret {α : Type} {a : α} {n : Nat} :
+      QueryBound (.ret a) n
+  | abort {α : Type} {n : Nat} :
+      QueryBound (.abort : ProofOven.Kernel.GradedComp I S α) n
+  | sample {α β : Type} {d : ProofOven.Kernel.FinSPMF β}
+      {f : β → ProofOven.Kernel.GradedComp I S α} {n : Nat} :
+      (∀ p : β × Nat, p ∈ d.support → QueryBound (f p.1) n) → QueryBound (.sample d f) n
+  | get {α : Type} {f : S → ProofOven.Kernel.GradedComp I S α} {n : Nat} :
+      (∀ s : S, QueryBound (f s) n) → QueryBound (.get f) n
+  | put {α : Type} {s : S} {next : ProofOven.Kernel.GradedComp I S α} {n : Nat} :
+      QueryBound next n → QueryBound (.put s next) n
+  | query {α : Type} {op : I.Op} {x : I.Dom op}
+      {f : I.Cod op → ProofOven.Kernel.GradedComp I S α} {n : Nat} :
+      (∀ r : I.Cod op, QueryBound (f r) n) → QueryBound (.query op x f) (n + 1)
+  | tick {α : Type} {a : ProofOven.Kernel.CostAtom}
+      {next : ProofOven.Kernel.GradedComp I S α} {n : Nat} :
+      QueryBound next n → QueryBound (.tick a next) n
+
+namespace QueryBound
+
+theorem mono {I : ProofOven.Kernel.Interface} {S α : Type}
+    {c : ProofOven.Kernel.GradedComp I S α} {m n : Nat}
+    (hmn : m ≤ n) (hb : QueryBound c m) : QueryBound c n := by
+  induction hb generalizing n with
+  | ret => exact .ret
+  | abort => exact .abort
+  | sample _ ih => exact .sample (fun p hp => ih p hp hmn)
+  | get _ ih => exact .get (fun s => ih s hmn)
+  | put _ ih => exact .put (ih hmn)
+  | query _ ih =>
+      cases n with
+      | zero => omega
+      | succ n' => exact .query (fun r => ih r (Nat.le_of_succ_le_succ hmn))
+  | tick _ ih => exact .tick (ih hmn)
+
+theorem bind {I : ProofOven.Kernel.Interface} {S α β : Type}
+    {c : ProofOven.Kernel.GradedComp I S α} {k : α → ProofOven.Kernel.GradedComp I S β}
+    {m n : Nat}
+    (hc : QueryBound c m) (hk : ∀ a, QueryBound (k a) n) :
+    QueryBound (ProofOven.Kernel.GradedComp.bind c k) (m + n) := by
+  induction hc with
+  | ret =>
+      exact mono (Nat.le_add_left n _) (hk _)
+  | abort =>
+      exact .abort
+  | sample _ ih =>
+      exact .sample (fun p hp => ih p hp)
+  | get _ ih =>
+      exact .get (fun s => ih s)
+  | put _ ih =>
+      exact .put ih
+  | query _ ih =>
+      rw [Nat.succ_add]
+      exact .query (fun r => ih r)
+  | tick _ ih =>
+      exact .tick ih
+
+/-- Sanity theorem: an oracle query hidden inside a `.sample` continuation CANNOT
+    be certified with query bound `0`. -/
+theorem sample_query_not_zero {I : ProofOven.Kernel.Interface} {S : Type}
+    (op : I.Op) (x : I.Dom op) :
+    ¬ QueryBound
+        (ProofOven.Kernel.GradedComp.sample (I := I) (S := S)
+          (ProofOven.Kernel.FinSPMF.pure ())
+          (fun _ => .query op x (fun r => .ret r))) 0 := by
+  intro h
+  cases h with
+  | sample hf =>
+      have hq := hf ((), 1) (List.Mem.head [])
+      cases hq
+
+end QueryBound
+
 /-- Typed bridge mapping a ProofOven `Interface` + `GradedComp` into a VCVio
-    `OracleSpec` with statically accounted oracle query budget. -/
+    `OracleSpec` with a kernel-verified oracle query budget `boundValid`. -/
 structure OracleCompBridge (I : ProofOven.Kernel.Interface) (S α : Type) where
   comp       : ProofOven.Kernel.GradedComp I S α
   queryLimit : Nat
+  boundValid : QueryBound comp queryLimit
 
 namespace OracleCompBridge
 
@@ -38,32 +118,91 @@ def toOracleSpec (I : ProofOven.Kernel.Interface) : VCVioOracleSpec where
   domain := I.Dom
   range  := I.Cod
 
-/-- Static upper bound on oracle queries executed along any branch of a `GradedComp`. -/
-def maxQueries {I : ProofOven.Kernel.Interface} {S α : Type} :
+/-- Maximum of a list of natural numbers (`0` on empty list). -/
+def listMax : List Nat → Nat
+  | []      => 0
+  | n :: ns => Nat.max n (listMax ns)
+
+private theorem le_listMax {n : Nat} {ns : List Nat} (h : n ∈ ns) : n ≤ listMax ns := by
+  induction ns with
+  | nil => cases h
+  | cons m ms ih =>
+      simp only [listMax]
+      cases h with
+      | head => exact Nat.le_max_left _ _
+      | tail _ htail => exact Nat.le_trans (ih htail) (Nat.le_max_right _ _)
+
+private theorem foldMax_ge {α : Type} (xs : List α) (f : α → Nat) {x : α} (hx : x ∈ xs) :
+    f x ≤ listMax (xs.map f) :=
+  le_listMax (List.mem_map.mpr ⟨x, hx, rfl⟩)
+
+/-- Honest static upper bound on oracle queries executed along any branch of a `GradedComp`
+    given finite domain enumerations for private states `states` and oracle responses `responses`.
+    Traverses `.sample` (over `d.support`), `.get` (over `states`), and `.query` (1 + max over `responses`). -/
+def maxQueries {I : ProofOven.Kernel.Interface} {S α : Type}
+    (states : List S) (responses : (op : I.Op) → List (I.Cod op)) :
     ProofOven.Kernel.GradedComp I S α → Nat
   | .ret _          => 0
   | .abort          => 0
-  | .sample _ _     => 0
-  | .get _          => 0
-  | .put _ next     => maxQueries next
-  | .query _ _ _    => 1
-  | .tick _ next    => maxQueries next
+  | .sample d f     => listMax (d.support.map (fun p => maxQueries states responses (f p.1)))
+  | .get f          => listMax (states.map (fun s => maxQueries states responses (f s)))
+  | .put _ next     => maxQueries states responses next
+  | .query op _ f   => 1 + listMax ((responses op).map (fun r => maxQueries states responses (f r)))
+  | .tick _ next    => maxQueries states responses next
+
+/-- Soundness of `maxQueries`: whenever `states` covers `S` and `responses` covers `I.Cod`,
+    `maxQueries states responses c` is a provable `QueryBound` upper bound for `c`. -/
+theorem maxQueries_sound {I : ProofOven.Kernel.Interface} {S α : Type}
+    (states : List S) (responses : (op : I.Op) → List (I.Cod op))
+    (hStates : ∀ s : S, s ∈ states)
+    (hResp : ∀ (op : I.Op) (r : I.Cod op), r ∈ responses op)
+    (c : ProofOven.Kernel.GradedComp I S α) :
+    QueryBound c (maxQueries states responses c) := by
+  induction c with
+  | ret a => exact .ret
+  | abort => exact .abort
+  | sample d f ih =>
+      refine .sample (fun p hp => ?_)
+      have hle : maxQueries states responses (f p.1) ≤
+          listMax (d.support.map (fun q => maxQueries states responses (f q.1))) :=
+        foldMax_ge d.support (fun q => maxQueries states responses (f q.1)) hp
+      exact QueryBound.mono hle (ih p.1)
+  | get f ih =>
+      refine .get (fun s => ?_)
+      have hle : maxQueries states responses (f s) ≤
+          listMax (states.map (fun s' => maxQueries states responses (f s'))) :=
+        foldMax_ge states (fun s' => maxQueries states responses (f s')) (hStates s)
+      exact QueryBound.mono hle (ih s)
+  | put s next ih => exact .put ih
+  | query op x f ih =>
+      simp only [maxQueries, Nat.one_add]
+      refine .query (fun r => ?_)
+      have hle : maxQueries states responses (f r) ≤
+          listMax ((responses op).map (fun r' => maxQueries states responses (f r'))) :=
+        foldMax_ge (responses op) (fun r' => maxQueries states responses (f r')) (hResp op r)
+      exact QueryBound.mono hle (ih r)
+  | tick a next ih => exact .tick ih
 
 /-- A pure return computation uses zero VCVio oracle queries. -/
-theorem pure_zero_queries {I : ProofOven.Kernel.Interface} {S α : Type} (a : α) :
-    maxQueries (I := I) (S := S) (.ret a) = 0 := rfl
+theorem pure_zero_queries {I : ProofOven.Kernel.Interface} {S α : Type}
+    (states : List S) (responses : (op : I.Op) → List (I.Cod op)) (a : α) :
+    maxQueries (I := I) (S := S) states responses (.ret a) = 0 := rfl
 
-/-- Sequential composition of two `OracleCompBridge` budgets adds their query limits. -/
+/-- Sequential composition of two verified `OracleCompBridge` budgets adds their query limits
+    and composes their `QueryBound` proofs. -/
 def seq {I : ProofOven.Kernel.Interface} {S α β : Type}
     (b₁ : OracleCompBridge I S α)
     (k : α → OracleCompBridge I S β)
-    (kLimit : Nat) : OracleCompBridge I S β where
+    (kLimit : Nat)
+    (hk : ∀ a, (k a).queryLimit ≤ kLimit) : OracleCompBridge I S β where
   comp       := ProofOven.Kernel.GradedComp.bind b₁.comp (fun a => (k a).comp)
   queryLimit := b₁.queryLimit + kLimit
+  boundValid := QueryBound.bind b₁.boundValid (fun a => QueryBound.mono (hk a) (k a).boundValid)
 
 theorem seq_queryLimit {I : ProofOven.Kernel.Interface} {S α β : Type}
-    (b₁ : OracleCompBridge I S α) (k : α → OracleCompBridge I S β) (kLimit : Nat) :
-    (seq b₁ k kLimit).queryLimit = b₁.queryLimit + kLimit := rfl
+    (b₁ : OracleCompBridge I S α) (k : α → OracleCompBridge I S β)
+    (kLimit : Nat) (hk : ∀ a, (k a).queryLimit ≤ kLimit) :
+    (seq b₁ k kLimit hk).queryLimit = b₁.queryLimit + kLimit := rfl
 
 end OracleCompBridge
 

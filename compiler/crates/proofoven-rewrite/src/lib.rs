@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod engine;
 pub mod finite_verify;
 pub mod lang;
@@ -9,7 +11,10 @@ pub use engine::{
     replay_trace,
 };
 pub use finite_verify::{eval_dist, tvd, verify_equiv_finite, ExactDist, FiniteDomain, Val};
-pub use lang::{alpha_equiv, alpha_normalize, parse_expr, CryptoAnalysis, CryptoData, CryptoLang};
+pub use lang::{
+    alpha_equiv, alpha_normalize, infer_subtree_sort, parse_expr, CryptoAnalysis, CryptoData,
+    CryptoLang, Sort,
+};
 pub use rules::{all_rules, rule_manifest, rules_for_stratum};
 pub use types::*;
 

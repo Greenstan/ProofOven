@@ -552,14 +552,17 @@ pub fn is_secret_name(name: &str) -> bool {
             | "private_key"
             | "secret_key"
     ) || lower.starts_with("sk_")
+        || lower.starts_with("k_")
         || lower.starts_with("secret_")
         || lower.starts_with("priv_")
+        || lower.starts_with("private_")
+        || lower.starts_with("honest_")
         || lower.starts_with("nonce_")
         || lower.starts_with("wit_")
         || lower.starts_with("witness_")
         || lower.starts_with("key_")
+        || lower.contains("_secret")
         || lower.ends_with("_sk")
-        || lower.ends_with("_secret")
         || lower.ends_with("_priv")
         || lower.ends_with("_nonce")
         || lower.ends_with("_key")

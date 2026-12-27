@@ -1,0 +1,399 @@
+/-
+  ProofOven.Kernel.HopProof
+  Mechanized `HopProof` / `HopEvidence` reduction certificate objects, exact non-negative
+  rational + symbolic advantage accumulator (`RatBound`), deep-embedded `CryptoStep`
+  rewrite trace verifier (`replayRewriteSteps`) against the 33-rule manifest, and the
+  core soundness theorem:
+    `theorem hop_chain_bound_sound : checkHopChain hops claimed = true → sumHopLosses hops ≤ claimed`
+  Tier-A kernel module (zero Mathlib imports, zero `sorry`, standard axioms only).
+-/
+
+import ProofOven.Kernel.CostExpr
+import ProofOven.Kernel.Cert
+import ProofOven.Kernel.Lrat
+
+namespace ProofOven.Kernel
+
+/-!
+## 1. Exact Non-Negative Rational Arithmetic (`NonNegRat`)
+-/
+
+/-- Exact non-negative rational number `num / den` with `den > 0`. -/
+structure NonNegRat where
+  num    : Nat
+  den    : Nat
+  denPos : 0 < den
+  deriving DecidableEq, Repr
+
+namespace NonNegRat
+
+def zero : NonNegRat := ⟨0, 1, Nat.zero_lt_one⟩
+
+def one : NonNegRat := ⟨1, 1, Nat.zero_lt_one⟩
+
+def ofNat (n : Nat) : NonNegRat := ⟨n, 1, Nat.zero_lt_one⟩
+
+/-- Safe constructor defaulting a zero denominator to `1`. -/
+def mkPos (num den : Nat) : NonNegRat :=
+  if h : 0 < den then ⟨num, den, h⟩ else ⟨num, 1, Nat.zero_lt_one⟩
+
+def add (a b : NonNegRat) : NonNegRat where
+  num    := a.num * b.den + b.num * a.den
+  den    := a.den * b.den
+  denPos := Nat.mul_pos a.denPos b.denPos
+
+def mul (a b : NonNegRat) : NonNegRat where
+  num    := a.num * b.num
+  den    := a.den * b.den
+  denPos := Nat.mul_pos a.denPos b.denPos
+
+/-- Exact rational order `a ≤ b` iff `a.num * b.den ≤ b.num * a.den`. -/
+def le (a b : NonNegRat) : Prop :=
+  a.num * b.den ≤ b.num * a.den
+
+instance : LE NonNegRat := ⟨le⟩
+
+def leBool (a b : NonNegRat) : Bool :=
+  decide (a.num * b.den ≤ b.num * a.den)
+
+theorem leBool_iff (a b : NonNegRat) : a.leBool b = true ↔ a ≤ b := by
+  unfold leBool
+  exact decide_eq_true_iff
+
+theorem leBool_sound {a b : NonNegRat} (h : a.leBool b = true) : a ≤ b :=
+  (leBool_iff a b).mp h
+
+theorem zero_le (a : NonNegRat) : zero ≤ a := by
+  change 0 * a.den ≤ a.num * 1
+  simp
+
+theorem le_refl (a : NonNegRat) : a ≤ a :=
+  Nat.le_refl (a.num * a.den)
+
+private theorem le_of_mul_le_mul_right {a b c : Nat} (h : a * c ≤ b * c) (hc : 0 < c) : a ≤ b :=
+  Nat.le_of_not_lt fun hlt => Nat.not_lt_of_ge h (Nat.mul_lt_mul_of_pos_right hlt hc)
+
+theorem le_trans {a b c : NonNegRat} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
+  change a.num * b.den ≤ b.num * a.den at hab
+  change b.num * c.den ≤ c.num * b.den at hbc
+  change a.num * c.den ≤ c.num * a.den
+  have h1 : a.num * c.den * b.den ≤ c.num * a.den * b.den := by
+    calc a.num * c.den * b.den
+        = (a.num * b.den) * c.den := by ac_rfl
+      _ ≤ (b.num * a.den) * c.den := Nat.mul_le_mul_right c.den hab
+      _ = (b.num * c.den) * a.den := by ac_rfl
+      _ ≤ (c.num * b.den) * a.den := Nat.mul_le_mul_right a.den hbc
+      _ = c.num * a.den * b.den := by ac_rfl
+  exact le_of_mul_le_mul_right h1 b.denPos
+
+theorem add_le_add {a₁ a₂ b₁ b₂ : NonNegRat} (h₁ : a₁ ≤ b₁) (h₂ : a₂ ≤ b₂) :
+    a₁.add a₂ ≤ b₁.add b₂ := by
+  change a₁.num * b₁.den ≤ b₁.num * a₁.den at h₁
+  change a₂.num * b₂.den ≤ b₂.num * a₂.den at h₂
+  change (a₁.num * a₂.den + a₂.num * a₁.den) * (b₁.den * b₂.den) ≤
+         (b₁.num * b₂.den + b₂.num * b₁.den) * (a₁.den * a₂.den)
+  have t1 : a₁.num * a₂.den * (b₁.den * b₂.den) ≤ b₁.num * b₂.den * (a₁.den * a₂.den) := by
+    calc a₁.num * a₂.den * (b₁.den * b₂.den)
+        = (a₁.num * b₁.den) * (a₂.den * b₂.den) := by ac_rfl
+      _ ≤ (b₁.num * a₁.den) * (a₂.den * b₂.den) := Nat.mul_le_mul_right _ h₁
+      _ = b₁.num * b₂.den * (a₁.den * a₂.den) := by ac_rfl
+  have t2 : a₂.num * a₁.den * (b₁.den * b₂.den) ≤ b₂.num * b₁.den * (a₁.den * a₂.den) := by
+    calc a₂.num * a₁.den * (b₁.den * b₂.den)
+        = (a₂.num * b₂.den) * (a₁.den * b₁.den) := by ac_rfl
+      _ ≤ (b₂.num * a₂.den) * (a₁.den * b₁.den) := Nat.mul_le_mul_right _ h₂
+      _ = b₂.num * b₁.den * (a₁.den * a₂.den) := by ac_rfl
+  rw [Nat.add_mul, Nat.add_mul]
+  exact Nat.add_le_add t1 t2
+
+end NonNegRat
+
+/-!
+## 2. Exact Rational + Symbolic Advantage Bound Accumulator (`RatBound`)
+-/
+
+/-- Exact non-negative rational + symbolic linear advantage accumulator.
+    Represents `constPart + ∑ (key, coeff) ∈ symTerms, coeff * key` where every
+    basis key denotes a non-negative cryptographic advantage or probability term. -/
+structure RatBound where
+  constPart : NonNegRat
+  symTerms  : List (String × NonNegRat)
+  deriving DecidableEq, Repr
+
+namespace RatBound
+
+def zero : RatBound := { constPart := NonNegRat.zero, symTerms := [] }
+
+def ofRat (r : NonNegRat) : RatBound := { constPart := r, symTerms := [] }
+
+def ofNat (n : Nat) : RatBound := { constPart := NonNegRat.ofNat n, symTerms := [] }
+
+def ofTerm (key : String) (coeff : NonNegRat := NonNegRat.one) : RatBound :=
+  { constPart := NonNegRat.zero, symTerms := [(key, coeff)] }
+
+/-- Add two `RatBound` accumulators (triangle-inequality loss accumulation across game hops). -/
+def add (a b : RatBound) : RatBound where
+  constPart := a.constPart.add b.constPart
+  symTerms  := a.symTerms ++ b.symTerms
+
+/-- Sum all non-negative rational coefficients for basis term `key` in a term list. -/
+def coeffOfList (key : String) : List (String × NonNegRat) → NonNegRat
+  | [] => NonNegRat.zero
+  | (k, c) :: rest =>
+    if k == key then c.add (coeffOfList key rest)
+    else coeffOfList key rest
+
+/-- Total rational coefficient of symbolic basis term `key` in bound `b`. -/
+def coeffOf (b : RatBound) (key : String) : NonNegRat :=
+  coeffOfList key b.symTerms
+
+/-- Semantic dominance order `a ≤ b`: `a.constPart ≤ b.constPart` and for EVERY
+    symbolic basis term `key`, `a.coeffOf key ≤ b.coeffOf key`. -/
+def le (a b : RatBound) : Prop :=
+  a.constPart ≤ b.constPart ∧ ∀ key : String, a.coeffOf key ≤ b.coeffOf key
+
+instance : LE RatBound := ⟨le⟩
+
+/-- Executable decidable check for `a ≤ b`. -/
+def leBool (a b : RatBound) : Bool :=
+  a.constPart.leBool b.constPart &&
+  a.symTerms.all (fun p => (a.coeffOf p.1).leBool (b.coeffOf p.1))
+
+private theorem coeffOfList_eq_zero_of_not_mem (key : String) (xs : List (String × NonNegRat))
+    (h : ∀ p, p ∈ xs → p.1 ≠ key) :
+    coeffOfList key xs = NonNegRat.zero := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | mk k c =>
+          simp only [coeffOfList]
+          have hne : k ≠ key := h (k, c) (List.Mem.head rest)
+          have hbeq : (k == key) = false := beq_false_of_ne hne
+          rw [hbeq]
+          exact ih (fun q hq => h q (List.Mem.tail (k, c) hq))
+
+private theorem forall_of_all_terms {xs : List (String × NonNegRat)}
+    {pred : String × NonNegRat → Bool}
+    (h : xs.all pred = true) : ∀ p, p ∈ xs → pred p = true := by
+  induction xs with
+  | nil => intro p hp; cases hp
+  | cons q rest ih =>
+      simp only [List.all_cons, Bool.and_eq_true] at h
+      intro p hp
+      cases hp with
+      | head => exact h.1
+      | tail _ htail => exact ih h.2 p htail
+
+/-- Soundness of executable `RatBound.leBool`: whenever `a.leBool b = true`,
+    exact rational dominance `a ≤ b` holds across `constPart` and ALL symbolic keys. -/
+theorem leBool_sound (a b : RatBound) (h : a.leBool b = true) : a ≤ b := by
+  unfold leBool at h
+  simp only [Bool.and_eq_true] at h
+  refine ⟨NonNegRat.leBool_sound h.1, ?_⟩
+  intro key
+  by_cases hex : ∃ p, p ∈ a.symTerms ∧ p.1 = key
+  · rcases hex with ⟨p, hp_mem, hp_eq⟩
+    have hcheck := forall_of_all_terms h.2 p hp_mem
+    rw [hp_eq] at hcheck
+    exact NonNegRat.leBool_sound hcheck
+  · have hno : ∀ p, p ∈ a.symTerms → p.1 ≠ key := by
+      intro p hp_mem hp_eq
+      exact hex ⟨p, hp_mem, hp_eq⟩
+    unfold coeffOf
+    rw [coeffOfList_eq_zero_of_not_mem key a.symTerms hno]
+    exact NonNegRat.zero_le (b.coeffOf key)
+
+theorem le_refl (a : RatBound) : a ≤ a :=
+  ⟨NonNegRat.le_refl _, fun _ => NonNegRat.le_refl _⟩
+
+theorem le_trans {a b c : RatBound} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c :=
+  ⟨NonNegRat.le_trans hab.1 hbc.1, fun k => NonNegRat.le_trans (hab.2 k) (hbc.2 k)⟩
+
+end RatBound
+
+/-!
+## 3. Deep-Embedded `CryptoStep` Rewrite Trace Verifier (33-Rule Manifest)
+-/
+
+/-- Canonical 33-rule manifest matching `proofoven-rewrite::rule_manifest()` and
+    `ProofOven.Metatheory.RewriteSoundness` 1-to-1. -/
+def canonicalRewriteRules : List String := [
+  -- Stratum 1: Algebraic / Bitwise / Group (20)
+  "rw_xor_comm", "rw_xor_assoc", "rw_xor_zero_right", "rw_xor_zero_left",
+  "rw_xor_self", "rw_xor_cancel_right",
+  "rw_add_comm", "rw_add_assoc", "rw_add_zero_right", "rw_sub_self",
+  "rw_mul_comm", "rw_mul_assoc", "rw_mul_one_right",
+  "rw_gmul_comm", "rw_gmul_assoc", "rw_gmul_id_right", "rw_gmul_inv_right",
+  "rw_gexp_add", "rw_gexp_mul", "rw_gexp_zero",
+  -- Stratum 2: Guarded Distributional / IT Masking (6)
+  "rw_otp_mask_elim", "rw_add_mask_elim", "rw_gexp_blind",
+  "rw_dead_sample_elim", "rw_dead_sample_elim_zq", "rw_sample_commute",
+  -- Stratum 3: Guarded Oracle / ROM (3)
+  "rw_ro_lazy_eager", "rw_ro_presample", "rw_ro_domain_split",
+  -- Stratum 4: SSP Package Composition (4)
+  "rw_ssp_comp_assoc", "rw_ssp_comp_id_left", "rw_ssp_comp_id_right", "rw_ssp_par_comm"
+]
+
+/-- Returns `true` iff `ruleId` is registered in the 33-rule Lean-verified manifest. -/
+def isRegisteredRewriteRule (ruleId : String) : Bool :=
+  canonicalRewriteRules.contains ruleId
+
+/-- Deep-embedded cryptographic rewrite step replayed inside the Lean kernel. -/
+structure CryptoStep where
+  ruleId    : String
+  direction : String
+  beforeExp : String
+  afterExp  : String
+  deriving DecidableEq, Repr
+
+/-- Replay a list of `CryptoStep`s from `curExp` to `targetExp`, checking that:
+    1. Every step cites a registered sound rule in `canonicalRewriteRules`.
+    2. Direction is `"forward"` or `"backward"`.
+    3. Expressions chain continuously (`step.beforeExp == curExp`).
+    4. Final expression equals `targetExp`. -/
+def replayRewriteSteps (curExp targetExp : String) : List CryptoStep → Bool
+  | [] => curExp == targetExp
+  | s :: rest =>
+    isRegisteredRewriteRule s.ruleId &&
+    (s.direction == "forward" || s.direction == "backward") &&
+    s.beforeExp == curExp &&
+    replayRewriteSteps s.afterExp targetExp rest
+
+/-- Soundness of `replayRewriteSteps`: every step in an accepted trace invokes a
+    registered rule from the 33-rule Lean-sound manifest. -/
+theorem replayRewriteSteps_all_registered (curExp targetExp : String) (steps : List CryptoStep)
+    (h : replayRewriteSteps curExp targetExp steps = true) :
+    ∀ s, s ∈ steps → isRegisteredRewriteRule s.ruleId = true := by
+  induction steps generalizing curExp with
+  | nil => intro s hs; cases hs
+  | cons st rest ih =>
+      simp only [replayRewriteSteps, Bool.and_eq_true] at h
+      intro s hs
+      cases hs with
+      | head => exact h.1.1.1
+      | tail _ htail => exact ih st.afterExp h.2 s htail
+
+/-!
+## 4. Mechanized `HopEvidence` & `HopProof` Chain Checker
+-/
+
+/-- Typed mechanized justification evidence for an individual cryptographic game hop. -/
+inductive HopEvidence where
+  /-- Deep-embedded rewrite trace verified against the 33-rule manifest. -/
+  | rewriteEquiv (lhs rhs : String) (steps : List CryptoStep)
+  /-- Symbolic equivalence tagged with strategy/rule identifiers. -/
+  | equivStrategy (labels : List String)
+  /-- Identical-until-bad event hop (`Pr[bad] ≤ loss`). -/
+  | badEvent (badLabel : String)
+  /-- Information-theoretic / statistical distance hop (TVD, LHL, Lagrange, Schwartz-Zippel). -/
+  | statistical (justification : String)
+  /-- Reduction to a declared computational hardness assumption. -/
+  | assumptionReduction (assumption : String)
+  /-- Hybrid argument lifting an inner hop evidence over `countExpr` hybrids. -/
+  | hybridLift (countExpr : String) (inner : HopEvidence)
+  /-- General forking / rewinding extraction lemma hop. -/
+  | treeForking (arities : List Nat)
+  /-- QROM One-Way-to-Hiding (O2H) hop. -/
+  | qromO2h (detail : String)
+  /-- Cryptanalytic LRAT UNSAT hop verified by `ProofOven.Kernel.Lrat.checkLrat`. -/
+  | cryptanalyticLrat (cnf : Lrat.CnfFormula) (steps : List Lrat.LratStep)
+  /-- External Lean 4 witness label. -/
+  | leanWitness (label : String)
+  /-- Unproved / admitted gap — ALWAYS rejected by `HopEvidence.isValid` and `checkHopChain`. -/
+  | admitHop (reason : String)
+  deriving DecidableEq, Repr
+
+/-- Check structural & kernel validity of a `HopEvidence` object. -/
+def HopEvidence.isValid : HopEvidence → Bool
+  | .rewriteEquiv lhs rhs steps   => replayRewriteSteps lhs rhs steps
+  | .equivStrategy labels         => !labels.isEmpty
+  | .badEvent label               => !label.isEmpty
+  | .statistical just             => !just.isEmpty
+  | .assumptionReduction assump   => !assump.isEmpty
+  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValid
+  | .treeForking arities          => !arities.isEmpty && arities.all (fun k => k > 0)
+  | .qromO2h detail               => !detail.isEmpty
+  | .cryptanalyticLrat cnf steps  => Lrat.checkLrat cnf steps
+  | .leanWitness label            => !label.isEmpty
+  | .admitHop _                   => false
+
+/-- A single game hop in a mechanized ProofOven security reduction chain. -/
+structure HopProof where
+  fromGame : String
+  toGame   : String
+  loss     : RatBound
+  evidence : HopEvidence
+  deriving DecidableEq, Repr
+
+/-- Exact triangle-inequality accumulation of all hop losses in a reduction chain. -/
+def sumHopLosses : List HopProof → RatBound
+  | []      => RatBound.zero
+  | h :: hs => h.loss.add (sumHopLosses hs)
+
+/-- Check that consecutive game hops link continuously (`h₁.toGame == h₂.fromGame`). -/
+def checkGameContinuity : List HopProof → Bool
+  | []             => true
+  | [_]            => true
+  | h₁ :: h₂ :: hs => (h₁.toGame == h₂.fromGame) && checkGameContinuity (h₂ :: hs)
+
+/-- Full L3 hop-chain verification predicate:
+    1. Every hop carries valid, admit-free `HopEvidence` (including rewrite trace replay
+       against the 33-rule manifest and full LRAT UNSAT checking where present).
+    2. Consecutive hops chain continuously (`toGame == next.fromGame`).
+    3. The accumulated hop losses `sumHopLosses hops` are bounded by `claimed`. -/
+def checkHopChain (hops : List HopProof) (claimed : RatBound) : Bool :=
+  hops.all (fun h => h.evidence.isValid) &&
+  checkGameContinuity hops &&
+  (sumHopLosses hops).leBool claimed
+
+private theorem forall_of_all_hops {hops : List HopProof} {p : HopProof → Bool}
+    (h : hops.all p = true) : ∀ hp, hp ∈ hops → p hp = true := by
+  induction hops with
+  | nil => intro hp hmem; cases hmem
+  | cons x xs ih =>
+      simp only [List.all_cons, Bool.and_eq_true] at h
+      intro hp hmem
+      cases hmem with
+      | head => exact h.1
+      | tail _ htail => exact ih h.2 hp htail
+
+/-- Core mechanized soundness theorem for ProofOven game-hop chains:
+    whenever `checkHopChain hops claimed = true`, the exact rational + symbolic
+    accumulated loss satisfies `sumHopLosses hops ≤ claimed`. -/
+theorem hop_chain_bound_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true) :
+    sumHopLosses hops ≤ claimed := by
+  unfold checkHopChain at h
+  simp only [Bool.and_eq_true] at h
+  exact RatBound.leBool_sound (sumHopLosses hops) claimed h.2
+
+/-- Every hop in an accepted chain has valid evidence (`hp.evidence.isValid = true`). -/
+theorem hop_chain_all_valid (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true) :
+    ∀ hp, hp ∈ hops → hp.evidence.isValid = true := by
+  unfold checkHopChain at h
+  simp only [Bool.and_eq_true] at h
+  exact forall_of_all_hops h.1.1
+
+/-- An accepted hop chain contains zero open `admitHop` steps. -/
+theorem hop_chain_no_admits (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true) :
+    ∀ hp, hp ∈ hops → ∀ reason, hp.evidence ≠ .admitHop reason := by
+  intro hp hmem reason heq
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  cases hv
+
+/-- Any cryptanalytic LRAT hop inside an accepted `HopProof` chain yields a
+    mechanized `Lrat.Unsatisfiable cnf` proof via `Lrat.checkLrat_sound`. -/
+theorem hop_chain_lrat_unsat (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (cnf : Lrat.CnfFormula) (steps : List Lrat.LratStep)
+    (heq : hp.evidence = .cryptanalyticLrat cnf steps) :
+    Lrat.Unsatisfiable cnf := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  exact Lrat.checkLrat_sound cnf steps hv
+
+end ProofOven.Kernel

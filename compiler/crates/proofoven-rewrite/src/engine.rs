@@ -1,6 +1,7 @@
 use crate::lang::{
-    alpha_equiv, alpha_normalize, bound_var_names, extract_subtree, parse_expr, recexpr_free_vars,
-    rename_bound_vars, root_id, subtree_free_vars, subtree_var_counts, CryptoAnalysis, CryptoLang,
+    alpha_equiv, alpha_normalize, bound_var_names, extract_subtree, infer_subtree_sort, parse_expr,
+    recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars, subtree_var_counts,
+    CryptoAnalysis, CryptoLang, Sort,
 };
 use crate::rules::{all_rules, decode_egg_rule_name, rule_manifest, rules_for_stratum};
 use crate::types::{EggBudget, EquivOutcome, RewriteProofTrace, RewriteStep, RewriteStratum};
@@ -835,6 +836,53 @@ fn check_rule_side_condition(
             };
             s1 != s2
         }
+        "rw_xor_comm"
+        | "rw_xor_assoc"
+        | "rw_xor_zero_right"
+        | "rw_xor_zero_left"
+        | "rw_xor_self"
+        | "rw_xor_cancel_right" => {
+            active_env
+                .values()
+                .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec))
+        }
+        "rw_add_comm"
+        | "rw_add_assoc"
+        | "rw_add_zero_right"
+        | "rw_sub_self"
+        | "rw_mul_comm"
+        | "rw_mul_assoc"
+        | "rw_mul_one_right" => {
+            active_env
+                .values()
+                .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
+        }
+        "rw_gmul_comm"
+        | "rw_gmul_assoc"
+        | "rw_gmul_id_right"
+        | "rw_gmul_inv_right"
+        | "rw_gexp_zero" => {
+            active_env
+                .values()
+                .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
+        }
+        "rw_gexp_add" | "rw_gexp_mul" => {
+            let g_ok = get_var_id(active_env, "?g")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let a_ok = get_var_id(active_env, "?a")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            let b_ok = get_var_id(active_env, "?b")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            g_ok && a_ok && b_ok
+        }
+        "rw_ssp_comp_assoc"
+        | "rw_ssp_comp_id_left"
+        | "rw_ssp_comp_id_right"
+        | "rw_ssp_par_comm" => {
+            active_env
+                .values()
+                .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Pkg))
+        }
         _ => true,
     }
 }
@@ -966,6 +1014,9 @@ pub fn expr_to_sexp(expr: &Expr) -> String {
                 BinOp::Xor => "xor",
                 BinOp::BitAnd | BinOp::And => "and",
                 BinOp::BitOr | BinOp::Or => "or",
+                BinOp::RotL => "rotl",
+                BinOp::RotR => "rotr",
+                BinOp::Concat => "concat",
                 BinOp::Add => "add",
                 BinOp::Sub => "sub",
                 BinOp::Mul | BinOp::ClMul => "mul",

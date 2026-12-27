@@ -129,7 +129,13 @@ impl Codegen {
                     "Nat" | "Int" | "i64" | "u64" => Ok(RustType::I64),
                     "Bool" | "bool" => Ok(RustType::Bool),
                     "Str" | "String" => Ok(RustType::Str),
-                    name if name.starts_with("Z_") => Ok(RustType::I64),
+                    "BigInt" => Err(
+                        "arbitrary-precision type `BigInt` cannot be lowered to fixed i64 without silent truncation; falling back to embedded-vm"
+                            .to_string(),
+                    ),
+                    name if name.starts_with("Z_") => Err(format!(
+                        "modular ring type `{name}` cannot be lowered to fixed i64 without losing modular semantics; falling back to embedded-vm"
+                    )),
                     other => Err(format!("unsupported type `{other}`")),
                 }
             }
@@ -920,8 +926,9 @@ impl Codegen {
 
 const MAX_SIMPLIFY_DEPTH: usize = 64;
 
-/// Returns `true` iff `expr` is syntactically pure (contains no function calls,
-/// random sampling, lambdas, or comprehensions that could have side effects).
+/// Returns `true` iff `expr` is syntactically pure and non-trapping (contains no
+/// function calls, random sampling, lambdas, comprehensions, array indexing/slicing,
+/// or division/modulo that could panic/trap or have side effects).
 fn is_pure_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Int(_)
@@ -933,19 +940,18 @@ fn is_pure_expr(expr: &Expr) -> bool {
         | Expr::HexBytes(_)
         | Expr::Ident(_) => true,
         Expr::Unary { expr, .. } | Expr::Card(expr) => is_pure_expr(&expr.node),
-        Expr::Binary { lhs, rhs, .. }
-        | Expr::Range {
+        Expr::Binary { op, lhs, rhs } => {
+            if matches!(op, BinOp::Div | BinOp::Mod) {
+                return false;
+            }
+            is_pure_expr(&lhs.node) && is_pure_expr(&rhs.node)
+        }
+        Expr::Range {
             start: lhs,
             end: rhs,
             ..
         } => is_pure_expr(&lhs.node) && is_pure_expr(&rhs.node),
         Expr::Field { base, .. } => is_pure_expr(&base.node),
-        Expr::Index { base, index } => is_pure_expr(&base.node) && is_pure_expr(&index.node),
-        Expr::Slice { base, start, end } => {
-            is_pure_expr(&base.node)
-                && start.as_ref().map_or(true, |s| is_pure_expr(&s.node))
-                && end.as_ref().map_or(true, |e| is_pure_expr(&e.node))
-        }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             xs.iter().all(|x| is_pure_expr(&x.node))
         }
@@ -958,7 +964,9 @@ fn is_pure_expr(expr: &Expr) -> bool {
                 && is_pure_expr(&then_expr.node)
                 && is_pure_expr(&else_expr.node)
         }
-        Expr::Call { .. }
+        Expr::Index { .. }
+        | Expr::Slice { .. }
+        | Expr::Call { .. }
         | Expr::InlineSample(_)
         | Expr::Lambda { .. }
         | Expr::ListComp { .. }
@@ -1368,6 +1376,16 @@ fn simplify_stmts(stmts: &[Spanned<Stmt>]) -> Vec<Spanned<Stmt>> {
     stmts.iter().map(simplify_stmt).collect()
 }
 
+fn has_constant_time_attr(attrs: &[proofoven_syntax::Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name == "constant_time"
+            || a.args.iter().any(|arg| {
+                arg.name.as_deref() == Some("constant_time")
+                    || matches!(&arg.value.node, Expr::Ident(id) if id == "constant_time")
+            })
+    })
+}
+
 /// Attempt to transpile a pure typed ProofOven AST into standalone safe Rust.
 ///
 /// The emitted source begins with `#![forbid(unsafe_code)]`, has zero external
@@ -1388,8 +1406,17 @@ pub fn try_transpile_to_safe_rust(ast: &SourceFile, source_name: &str) -> Result
             }
             TopDecl::Const { .. } => {}
             TopDecl::Fn {
-                name, params, ret, ..
+                attrs,
+                name,
+                params,
+                ret,
+                ..
             } => {
+                if has_constant_time_attr(attrs) {
+                    return Err(format!(
+                        "function `{name}` is annotated @constant_time; refusing unverified rustc lowering — falling back to constant-time-aware VM"
+                    ));
+                }
                 let mut param_tys = Vec::with_capacity(params.len());
                 for p in params {
                     let ty_expr = p
@@ -1654,6 +1681,92 @@ fn keep_xor_self(x: Int) -> Int:
             xor_body.matches("tick(x)").count(),
             2,
             "tick(x) xor tick(x) must NOT drop calls:\n{xor_body}"
+        );
+    }
+
+    #[test]
+    fn refuses_modular_ring_and_bigint_types() {
+        for (ty_name, src) in [
+            ("Z_26", "fn shift(x: Z_26) -> Z_26:\n  return x + 1\n"),
+            ("Z_q", "fn add_mod(x: Z_q, y: Z_q) -> Z_q:\n  return x + y\n"),
+            ("BigInt", "fn big_id(x: BigInt) -> BigInt:\n  return x\n"),
+        ] {
+            let ast = parse(src).unwrap_or_else(|e| panic!("parse failed for {ty_name}: {e:?}"));
+            let err = try_transpile_to_safe_rust(&ast, "ring_test.oven")
+                .expect_err(&format!("{ty_name} must be rejected instead of silently lowered to i64"));
+            assert!(
+                err.contains(ty_name) && err.contains("embedded-vm"),
+                "unexpected error for {ty_name}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_trapping_div_mod_and_index_in_zero_identities() {
+        let src = r#"
+fn div_trap_mul_zero() -> Int:
+  return (1 / 0) * 0
+
+fn mod_trap_mul_zero() -> Int:
+  return (1 % 0) * 0
+
+fn idx_trap_mul_zero(arr: Int[4], i: Int) -> Int:
+  return arr[i] * 0
+"#;
+        let rust = transpile_ok(src);
+        assert!(rust.starts_with("#![forbid(unsafe_code)]"));
+
+        let div_start = rust.find("fn div_trap_mul_zero").expect("missing div_trap_mul_zero");
+        let div_end = rust[div_start..].find("}\n").unwrap() + div_start;
+        let div_body = &rust[div_start..div_end];
+        assert!(
+            div_body.contains(" / "),
+            "(1 / 0) * 0 must NOT be folded away:\n{div_body}"
+        );
+
+        let mod_start = rust.find("fn mod_trap_mul_zero").expect("missing mod_trap_mul_zero");
+        let mod_end = rust[mod_start..].find("}\n").unwrap() + mod_start;
+        let mod_body = &rust[mod_start..mod_end];
+        assert!(
+            mod_body.contains("rem_euclid"),
+            "(1 % 0) * 0 must NOT be folded away:\n{mod_body}"
+        );
+
+        let idx_start = rust.find("fn idx_trap_mul_zero").expect("missing idx_trap_mul_zero");
+        let idx_end = rust[idx_start..].find("}\n").unwrap() + idx_start;
+        let idx_body = &rust[idx_start..idx_end];
+        assert!(
+            idx_body.contains("arr.clone()") && idx_body.contains("as usize"),
+            "arr[i] * 0 must NOT be folded away:\n{idx_body}"
+        );
+    }
+
+    #[test]
+    fn refuses_constant_time_annotated_functions() {
+        let src_at = r#"
+@constant_time
+fn ct_xor(a: Byte, b: Byte) -> Byte:
+  return a xor b
+"#;
+        let ast_at = parse(src_at).expect("parse @constant_time fn");
+        let err_at = try_transpile_to_safe_rust(&ast_at, "ct_test.oven")
+            .expect_err("@constant_time fn must not be transpiled");
+        assert!(
+            err_at.contains("ct_xor") && err_at.contains("@constant_time"),
+            "unexpected error for @constant_time: {err_at}"
+        );
+
+        let src_bracket = r#"
+[constant_time]
+fn ct_add(a: Int, b: Int) -> Int:
+  return a + b
+"#;
+        let ast_bracket = parse(src_bracket).expect("parse [constant_time] fn");
+        let err_bracket = try_transpile_to_safe_rust(&ast_bracket, "ct_bracket_test.oven")
+            .expect_err("[constant_time] fn must not be transpiled");
+        assert!(
+            err_bracket.contains("ct_add") && err_bracket.contains("@constant_time"),
+            "unexpected error for [constant_time]: {err_bracket}"
         );
     }
 }

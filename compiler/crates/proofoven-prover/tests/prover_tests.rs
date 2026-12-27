@@ -151,6 +151,7 @@ module CompSuite(secparam lambda = 128, delta = 16):
 
   theorem schnorr_fs_euf_cma
     assuming DLOG(G)
+    threat malicious static (1-of-2, PPT) in ROM(H)
     claim: Forger_Schnorr ~= Bot
     bound: q_H * sqrt(Adv(DLOG(G)))
   proof:
@@ -617,5 +618,254 @@ fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_m
                 codes
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Sprint R1 Prover Soundness Hardening Tests (No Whitelists / No Blocklists)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rejects_simulator_accessing_renamed_and_arbitrary_honest_party_secrets() {
+    // 1. Simulator accessing an arbitrary protocol-owned honest variable `my_x` (NOT in any
+    //    hardcoded word list!) sampled in honest party Alice's block MUST be rejected!
+    let src_arbitrary = r#"
+level L2
+functionality F_Demo:
+  parties: Alice, Bob
+  on input(Alice, SecretVal(alpha_priv)):
+    deliver(Bob, 0)
+
+protocol DemoProto realizes F_Demo:
+  round 1:
+    Alice: my_x <-$ Z_q
+           pub_msg = g^my_x
+    Alice -> Bob: pub_msg
+
+simulator Sim_Bob for DemoProto realizing F_Demo:
+  leaked = my_x
+  output leaked
+
+theorem demo_sim_escape
+  claim: DemoProto realizes F_Demo
+  bound: 0
+proof:
+  case corrupt(Bob) using Sim_Bob:
+    Real(DemoProto) ~> Ideal(Sim_Bob) by egg (rw_xor_zero_right)
+"#;
+    let (_, rep1) = compile_and_prove(src_arbitrary, &ProverConfig::default());
+    assert_eq!(rep1.verdict, OvenVerdict::Burnt, "expected Burnt for my_x escape: {:?}", rep1.diagnostics);
+    assert!(
+        rep1.diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_SECRET_ESCAPE" && d.message.contains("my_x")),
+        "expected E_PROVER_SECRET_ESCAPE mentioning 'my_x', got: {:?}",
+        rep1.diagnostics
+    );
+
+    // 2. Simulator accessing `sk_alice` or `k_s` or `my_secret_x` (NOT in the old 12-word blocklist!)
+    //    inside a `case corrupt(...)` block MUST be rejected!
+    let src_renamed = r#"
+level L2
+theorem escape_sk_alice
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  case corrupt(Bob) using Sim_Bob:
+    stolen = sk_alice
+    Real ~> Ideal by egg (rw_otp_mask_elim)
+
+theorem escape_k_s
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  case corrupt(L) using Sim_L:
+    stolen = k_s
+    Real ~> Ideal by egg (rw_otp_mask_elim)
+
+theorem escape_my_secret_x
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  case corrupt(Bob) using Sim_Bob:
+    stolen = my_secret_x
+    Real ~> Ideal by egg (rw_otp_mask_elim)
+"#;
+    let (_, rep2) = compile_and_prove(src_renamed, &ProverConfig::default());
+    assert_eq!(rep2.verdict, OvenVerdict::Burnt);
+    for (thm_name, var_name) in [
+        ("escape_sk_alice", "sk_alice"),
+        ("escape_k_s", "k_s"),
+        ("escape_my_secret_x", "my_secret_x"),
+    ] {
+        let thm = find_theorem(&rep2, thm_name);
+        assert_eq!(thm.verdict, OvenVerdict::Burnt, "{thm_name} must be Burnt");
+        assert!(
+            thm.diagnostics
+                .iter()
+                .any(|d| d.code == "E_PROVER_SECRET_ESCAPE" && d.message.contains(var_name)),
+            "{thm_name} must emit E_PROVER_SECRET_ESCAPE for {var_name}, got: {:?}",
+            thm.diagnostics
+        );
+    }
+}
+
+#[test]
+fn rejects_formerly_whitelisted_hints_and_nonzero_loss_on_egg() {
+    let src = r#"
+level L2
+theorem formerly_whitelisted_stat_equiv
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by egg (stat_equiv)
+
+theorem formerly_whitelisted_toy_complete
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by egg (toy_complete)
+
+theorem egg_with_nonzero_loss
+  assuming DDH(G)
+  claim: Real ~= Ideal
+  bound: Adv(DDH(G))
+proof:
+  Real ~> Ideal by egg (rw_otp_mask_elim) | loss: Adv(DDH(G))
+
+theorem egg_with_stat_loss
+  claim: Real ~= Ideal
+  bound: 1/4
+proof:
+  Real ~> Ideal by egg (otp_perfect) | loss: 1/4
+"#;
+    let (_, rep) = compile_and_prove(src, &ProverConfig::default());
+    assert_eq!(rep.verdict, OvenVerdict::Burnt);
+
+    for name in ["formerly_whitelisted_stat_equiv", "formerly_whitelisted_toy_complete"] {
+        let thm = find_theorem(&rep, name);
+        assert_eq!(thm.verdict, OvenVerdict::Burnt, "{name} must be rejected");
+        assert!(
+            thm.diagnostics.iter().any(|d| d.code == "E_PROVER_UNKNOWN_REWRITE"),
+            "{name} must emit E_PROVER_UNKNOWN_REWRITE, got: {:?}",
+            thm.diagnostics
+        );
+    }
+
+    for name in ["egg_with_nonzero_loss", "egg_with_stat_loss"] {
+        let thm = find_theorem(&rep, name);
+        assert_eq!(thm.verdict, OvenVerdict::Burnt, "{name} must be rejected");
+        assert!(
+            thm.diagnostics.iter().any(|d| d.code == "E_PROVER_REWRITE_NONZERO_LOSS"),
+            "{name} must emit E_PROVER_REWRITE_NONZERO_LOSS, got: {:?}",
+            thm.diagnostics
+        );
+    }
+}
+
+#[test]
+fn rejects_reduce_undeclared_or_mismatched_loss_and_forking_without_rom() {
+    let src = r#"
+level L2
+theorem reduce_undeclared
+  assuming PRF
+  claim: Real ~= Ideal
+  bound: Adv(DDH(G))
+proof:
+  Real ~> Ideal by reduce DDH(G) using Red_Bad | loss: Adv(DDH(G))
+
+theorem reduce_zero_loss
+  assuming DDH(G)
+  claim: Real ~= Ideal
+  bound: Adv(DDH(G))
+proof:
+  Real ~> Ideal by reduce DDH(G) using Red_Zero | loss: 0
+
+theorem reduce_mismatched_loss
+  assuming DDH(G), PRF
+  claim: Real ~= Ideal
+  bound: Adv(PRF)
+proof:
+  Real ~> Ideal by reduce DDH(G) using Red_Wrong | loss: Adv(PRF)
+
+theorem forking_without_rom
+  assuming DLOG(G)
+  claim: Forger ~= Bot
+  bound: q_H * sqrt(Adv(DLOG(G)))
+proof:
+  Forger ~> Bot by forking(DLOG(G))
+
+theorem bad_event_zero_loss
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by bad_event(bad_coll) | loss: 0
+
+theorem stat_tvd_hiding_computational_adv
+  assuming DDH(G)
+  claim: Real ~= Ideal
+  bound: Adv(DDH(G))
+proof:
+  Real ~> Ideal by stat_tvd (birthday_bound) | loss: Adv(DDH(G))
+"#;
+    let (_, rep) = compile_and_prove(src, &ProverConfig::default());
+    assert_eq!(rep.verdict, OvenVerdict::Burnt);
+
+    let t_undec = find_theorem(&rep, "reduce_undeclared");
+    assert_eq!(t_undec.verdict, OvenVerdict::Burnt);
+    assert!(t_undec.diagnostics.iter().any(|d| d.code == "E_PROVER_UNSAT_OBLIGATION"));
+
+    let t_zero = find_theorem(&rep, "reduce_zero_loss");
+    assert_eq!(t_zero.verdict, OvenVerdict::Burnt);
+    assert!(t_zero.diagnostics.iter().any(|d| d.code == "E_PROVER_REDUCE_INVALID_LOSS"));
+
+    let t_mis = find_theorem(&rep, "reduce_mismatched_loss");
+    assert_eq!(t_mis.verdict, OvenVerdict::Burnt);
+    assert!(t_mis.diagnostics.iter().any(|d| d.code == "E_PROVER_REDUCE_INVALID_LOSS"));
+
+    let t_fork = find_theorem(&rep, "forking_without_rom");
+    assert_eq!(t_fork.verdict, OvenVerdict::Burnt);
+    assert!(
+        t_fork.diagnostics.iter().any(|d| d.code == "E_PROVER_FORKING_REQUIRES_ROM"),
+        "expected E_PROVER_FORKING_REQUIRES_ROM, got: {:?}",
+        t_fork.diagnostics
+    );
+
+    let t_bad = find_theorem(&rep, "bad_event_zero_loss");
+    assert_eq!(t_bad.verdict, OvenVerdict::Burnt);
+    assert!(t_bad.diagnostics.iter().any(|d| d.code == "E_PROVER_BAD_EVENT_INVALID_LOSS"));
+
+    let t_stat = find_theorem(&rep, "stat_tvd_hiding_computational_adv");
+    assert_eq!(t_stat.verdict, OvenVerdict::Burnt);
+    assert!(t_stat.diagnostics.iter().any(|d| d.code == "E_PROVER_STAT_TVD_COMPUTATIONAL"));
+}
+
+#[test]
+fn l3_level_rejects_admit_even_under_default_config_and_psi_benchmarks_remain_baked() {
+    let l3_admit = r#"
+level L3
+theorem l3_open_admit
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by admit("cannot_pass_at_l3")
+"#;
+    let (_, rep) = compile_and_prove(l3_admit, &ProverConfig::default());
+    assert_eq!(rep.verdict, OvenVerdict::Underbaked);
+    assert!(rep.diagnostics.iter().any(|d| d.code == "E_L3_ADMIT_FORBIDDEN"));
+    assert_ne!(rep.theorems[0].hops[0].status, HopStatus::Verified);
+
+    // Ensure PSI-ECDH and PSI-SUM benchmarks also remain Baked.
+    for (label, src) in [
+        ("psi_ecdh", include_str!("../../../../benchmarks/psi/psi_ecdh.oven")),
+        ("psi_sum", include_str!("../../../../benchmarks/psi/psi_sum.oven")),
+    ] {
+        let (_, brep) = compile_and_prove(src, &ProverConfig::default());
+        assert_eq!(
+            brep.verdict,
+            OvenVerdict::Baked,
+            "{label} should prove Baked, diags: {:?}",
+            brep.diagnostics
+        );
     }
 }

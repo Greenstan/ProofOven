@@ -388,29 +388,292 @@ def splitOraclePair {Tag Dom Cod : Type} [DecidableEq Tag]
     (Dom → Cod) × (Dom → Cod) :=
   (f t₁, f t₂)
 
-/-- State-bisimulation equivalence on `ProofOven.Kernel.StatePkg` (no custom axioms, zero admits).
-    Two packages are equivalent if there is a bijection between their private state spaces
-    preserving `init`. -/
-def mapStateComp {I : ProofOven.Kernel.Interface} {S₁ S₂ α : Type}
-    (toFun : S₁ → S₂) (invFun : S₂ → S₁)
-    (c : ProofOven.Kernel.GradedComp I S₁ α) :
-    ProofOven.Kernel.GradedComp I S₂ α :=
-  match c with
+/-- Pointwise update of a domain-separated random oracle table at `(tag, arg)`. -/
+def updateOracle {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (f : Tag → Dom → Cod) (t : Tag) (x : Dom) (v : Cod) : Tag → Dom → Cod :=
+  fun t' x' => if t' = t ∧ x' = x then v else f t' x'
+
+/-- Observable interaction tree for a `GradedComp` after private state `S` has been threaded
+    through all `get` and `put` operations. Captures return value, final state, probabilistic
+    samples, imported oracle queries, cost ticks, and aborts. -/
+inductive CompTree (I : ProofOven.Kernel.Interface) : Type → Type 1 where
+  | ret    : α → CompTree I α
+  | abort  : CompTree I α
+  | sample : {β : Type} → ProofOven.Kernel.FinSPMF β → (β → CompTree I α) → CompTree I α
+  | query  : (op : I.Op) → I.Dom op → (I.Cod op → CompTree I α) → CompTree I α
+  | tick   : ProofOven.Kernel.CostAtom → CompTree I α → CompTree I α
+
+namespace CompTree
+
+def map {I : ProofOven.Kernel.Interface} {α β : Type} (φ : α → β) :
+    CompTree I α → CompTree I β
+  | .ret a        => .ret (φ a)
+  | .abort        => .abort
+  | .sample d f   => .sample d (fun x => map φ (f x))
+  | .query op x f => .query op x (fun r => map φ (f r))
+  | .tick a next  => .tick a (map φ next)
+
+def bind {I : ProofOven.Kernel.Interface} {α β : Type} :
+    CompTree I α → (α → CompTree I β) → CompTree I β
+  | .ret a, k        => k a
+  | .abort, _        => .abort
+  | .sample d f, k   => .sample d (fun x => bind (f x) k)
+  | .query op x f, k => .query op x (fun r => bind (f r) k)
+  | .tick a next, k  => .tick a (bind next k)
+
+/-- Inject queries from `I₁` into `SumIface I₁ I₂` on the left. -/
+def liftQueryLeft {I₁ I₂ : ProofOven.Kernel.Interface} {α : Type} :
+    CompTree I₁ α → CompTree (ProofOven.Kernel.SumIface I₁ I₂) α
   | .ret a        => .ret a
   | .abort        => .abort
-  | .sample d f   => .sample d (fun x => mapStateComp toFun invFun (f x))
-  | .get f        => .get (fun s₂ => mapStateComp toFun invFun (f (invFun s₂)))
-  | .put s₁ next  => .put (toFun s₁) (mapStateComp toFun invFun next)
-  | .query op x f => .query op x (fun r => mapStateComp toFun invFun (f r))
-  | .tick a next  => .tick a (mapStateComp toFun invFun next)
+  | .sample d f   => .sample d (fun x => liftQueryLeft (f x))
+  | .query op x f => .query (Sum.inl op) x (fun r => liftQueryLeft (f r))
+  | .tick a next  => .tick a (liftQueryLeft next)
 
+/-- Inject queries from `I₂` into `SumIface I₁ I₂` on the right. -/
+def liftQueryRight {I₁ I₂ : ProofOven.Kernel.Interface} {α : Type} :
+    CompTree I₂ α → CompTree (ProofOven.Kernel.SumIface I₁ I₂) α
+  | .ret a        => .ret a
+  | .abort        => .abort
+  | .sample d f   => .sample d (fun x => liftQueryRight (f x))
+  | .query op x f => .query (Sum.inr op) x (fun r => liftQueryRight (f r))
+  | .tick a next  => .tick a (liftQueryRight next)
+
+/-- Swap the two sides of a disjoint-sum imported interface (`SumIface I₁ I₂ → SumIface I₂ I₁`). -/
+def swapSum {I₁ I₂ : ProofOven.Kernel.Interface} {α : Type} :
+    CompTree (ProofOven.Kernel.SumIface I₁ I₂) α →
+    CompTree (ProofOven.Kernel.SumIface I₂ I₁) α
+  | .ret a               => .ret a
+  | .abort               => .abort
+  | .sample d f          => .sample d (fun x => swapSum (f x))
+  | .query (Sum.inl op) x f => .query (Sum.inr op) x (fun r => swapSum (f r))
+  | .query (Sum.inr op) x f => .query (Sum.inl op) x (fun r => swapSum (f r))
+  | .tick a next         => .tick a (swapSum next)
+
+private theorem map_id {I : ProofOven.Kernel.Interface} {α : Type} (t : CompTree I α) :
+    map (fun x => x) t = t := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem map_comp {I : ProofOven.Kernel.Interface} {α β γ : Type}
+    (g : β → γ) (f : α → β) (t : CompTree I α) :
+    map g (map f t) = map (fun x => g (f x)) t := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d k ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x k ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem bind_map {I : ProofOven.Kernel.Interface} {α β γ : Type}
+    (φ : α → β) (t : CompTree I α) (k : β → CompTree I γ) :
+    bind (map φ t) k = bind t (fun a => k (φ a)) := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem map_bind {I : ProofOven.Kernel.Interface} {α β γ : Type}
+    (φ : β → γ) (t : CompTree I α) (k : α → CompTree I β) :
+    map φ (bind t k) = bind t (fun a => map φ (k a)) := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem bind_assoc {I : ProofOven.Kernel.Interface} {α β γ : Type}
+    (t : CompTree I α) (k₁ : α → CompTree I β) (k₂ : β → CompTree I γ) :
+    bind (bind t k₁) k₂ = bind t (fun a => bind (k₁ a) k₂) := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem bind_ret_map {I : ProofOven.Kernel.Interface} {α β : Type}
+    (t : CompTree I α) (φ : α → β) :
+    bind t (fun a => .ret (φ a)) = map φ t := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem swapSum_map {I₁ I₂ : ProofOven.Kernel.Interface} {α β : Type}
+    (φ : α → β) (t : CompTree (ProofOven.Kernel.SumIface I₁ I₂) α) :
+    swapSum (map φ t) = map φ (swapSum t) := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih =>
+      cases op with
+      | inl op₁ =>
+          exact congrArg (CompTree.query (I := ProofOven.Kernel.SumIface I₂ I₁) (Sum.inr op₁) x) (funext ih)
+      | inr op₂ =>
+          exact congrArg (CompTree.query (I := ProofOven.Kernel.SumIface I₂ I₁) (Sum.inl op₂) x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem swapSum_liftQueryLeft {I₁ I₂ : ProofOven.Kernel.Interface} {α : Type}
+    (t : CompTree I₁ α) :
+    swapSum (liftQueryLeft (I₂ := I₂) t) = liftQueryRight (I₁ := I₂) t := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih =>
+      exact congrArg (CompTree.query (I := ProofOven.Kernel.SumIface I₂ I₁) (Sum.inr op) x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+private theorem swapSum_liftQueryRight {I₁ I₂ : ProofOven.Kernel.Interface} {α : Type}
+    (t : CompTree I₂ α) :
+    swapSum (liftQueryRight (I₁ := I₁) t) = liftQueryLeft (I₂ := I₁) t := by
+  induction t with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih =>
+      exact congrArg (CompTree.query (I := ProofOven.Kernel.SumIface I₂ I₁) (Sum.inl op) x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
+
+end CompTree
+
+/-- Thread private state `s : S` through a `GradedComp I S α`, producing its observable
+    `CompTree I (α × S)` recording both returned value and final private state. -/
+def runState {I : ProofOven.Kernel.Interface} {S α : Type} :
+    ProofOven.Kernel.GradedComp I S α → S → CompTree I (α × S)
+  | .ret a, s        => .ret (a, s)
+  | .abort, _        => .abort
+  | .sample d f, s   => .sample d (fun x => runState (f x) s)
+  | .get f, s        => runState (f s) s
+  | .put s' next, _  => runState next s'
+  | .query op x f, s => .query op x (fun r => runState (f r) s)
+  | .tick a next, s  => .tick a (runState next s)
+
+/-- Interpret an outer observable tree importing `M` against inner package `Q : StatePkg I M`. -/
+def interpTree {I M : ProofOven.Kernel.Interface} {S₁ α : Type}
+    (Q : ProofOven.Kernel.StatePkg I M) :
+    CompTree M (α × S₁) → Q.State → CompTree I (α × (S₁ × Q.State))
+  | .ret (a, s₁), sq  => .ret (a, (s₁, sq))
+  | .abort, _         => .abort
+  | .sample d f, sq   => .sample d (fun x => interpTree Q (f x) sq)
+  | .query op x f, sq =>
+      CompTree.bind (runState (Q.handler op x) sq) (fun p => interpTree Q (f p.1) p.2)
+  | .tick a next, sq  => .tick a (interpTree Q next sq)
+
+private theorem runState_bind {I : ProofOven.Kernel.Interface} {S α β : Type}
+    (c : ProofOven.Kernel.GradedComp I S α) (k : α → ProofOven.Kernel.GradedComp I S β) (s : S) :
+    runState (ProofOven.Kernel.GradedComp.bind c k) s =
+    CompTree.bind (runState c s) (fun p => runState (k p.1) p.2) := by
+  induction c generalizing s with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x s)
+  | get f ih => exact ih s s
+  | put s' next ih => exact ih s'
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext fun r => ih r s)
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih s)
+
+private theorem runState_liftStateRight {I : ProofOven.Kernel.Interface} {S₁ S₂ α : Type}
+    (c : ProofOven.Kernel.GradedComp I S₂ α) (s₁ : S₁) (s₂ : S₂) :
+    runState (ProofOven.Kernel.GradedComp.liftStateRight (S₁ := S₁) c) (s₁, s₂) =
+    CompTree.map (fun p => (p.1, (s₁, p.2))) (runState c s₂) := by
+  induction c generalizing s₂ with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x s₂)
+  | get f ih => exact ih s₂ s₂
+  | put s₂' next ih => exact ih s₂'
+  | query op x f ih => exact congrArg (CompTree.query op x) (funext fun r => ih r s₂)
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih s₂)
+
+private theorem runState_liftParLeft {I₁ I₂ : ProofOven.Kernel.Interface} {S₁ S₂ α : Type}
+    (c : ProofOven.Kernel.GradedComp I₁ S₁ α) (s₁ : S₁) (s₂ : S₂) :
+    runState (ProofOven.Kernel.GradedComp.liftParLeft (I₂ := I₂) (S₂ := S₂) c) (s₁, s₂) =
+    CompTree.map (fun p => (p.1, (p.2, s₂))) (CompTree.liftQueryLeft (runState c s₁)) := by
+  induction c generalizing s₁ with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x s₁)
+  | get f ih => exact ih s₁ s₁
+  | put s₁' next ih => exact ih s₁'
+  | query op x f ih => exact congrArg (CompTree.query (Sum.inl op) x) (funext fun r => ih r s₁)
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih s₁)
+
+private theorem runState_liftParRight {I₁ I₂ : ProofOven.Kernel.Interface} {S₁ S₂ α : Type}
+    (c : ProofOven.Kernel.GradedComp I₂ S₂ α) (s₁ : S₁) (s₂ : S₂) :
+    runState (ProofOven.Kernel.GradedComp.liftParRight (I₁ := I₁) (S₁ := S₁) c) (s₁, s₂) =
+    CompTree.map (fun p => (p.1, (s₁, p.2))) (CompTree.liftQueryRight (runState c s₂)) := by
+  induction c generalizing s₂ with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x s₂)
+  | get f ih => exact ih s₂ s₂
+  | put s₂' next ih => exact ih s₂'
+  | query op x f ih => exact congrArg (CompTree.query (Sum.inr op) x) (funext fun r => ih r s₂)
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih s₂)
+
+private theorem runState_interpComp {I M : ProofOven.Kernel.Interface} {S₁ α : Type}
+    (Q : ProofOven.Kernel.StatePkg I M) (c : ProofOven.Kernel.GradedComp M S₁ α)
+    (s₁ : S₁) (sq : Q.State) :
+    runState (ProofOven.Kernel.StatePkg.interpComp Q c) (s₁, sq) =
+    interpTree Q (runState c s₁) sq := by
+  induction c generalizing s₁ sq with
+  | ret a => rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x s₁ sq)
+  | get f ih => exact ih s₁ s₁ sq
+  | put s₁' next ih => exact ih s₁' sq
+  | query op x f ih =>
+      simp only [ProofOven.Kernel.StatePkg.interpComp, runState, interpTree]
+      rw [runState_bind, runState_liftStateRight, CompTree.bind_map]
+      congr 1
+      funext p
+      exact ih p.1 s₁ p.2
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih s₁ sq)
+
+private theorem interpTree_bind {I M : ProofOven.Kernel.Interface} {S₁ S₂ α β : Type}
+    (R : ProofOven.Kernel.StatePkg I M)
+    (u : CompTree M (β × S₁)) (k : β × S₁ → CompTree M (α × S₂)) (sr : R.State) :
+    interpTree R (CompTree.bind u k) sr =
+    CompTree.bind (interpTree R u sr) (fun p => interpTree R (k (p.1, p.2.1)) p.2.2) := by
+  induction u generalizing sr with
+  | ret p => cases p; rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x sr)
+  | query op x f ih =>
+      simp only [CompTree.bind, interpTree]
+      rw [CompTree.bind_assoc]
+      congr 1
+      funext p
+      exact ih p.1 p.2
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih sr)
+
+/-- Full state-bisimulation equivalence on `ProofOven.Kernel.StatePkg` (matching Hopscotch Fig. 8).
+    Requires a bijection between private state spaces preserving `init` AND full handler
+    commutation: for every operation `op`, input `x`, and state `s`, running `P.handler op x`
+    from `s` and pushing the final state through `toState` equals running `Q.handler op x`
+    from `toState s` (preserving output, next state, samples, queries, cost ticks, and aborts). -/
 structure PkgEquiv {I E : ProofOven.Kernel.Interface}
     (P Q : ProofOven.Kernel.StatePkg I E) where
-  toState  : P.State → Q.State
-  invState : Q.State → P.State
-  leftInv  : ∀ s, invState (toState s) = s
-  rightInv : ∀ s, toState (invState s) = s
-  initEq   : toState P.init = Q.init
+  toState     : P.State → Q.State
+  invState    : Q.State → P.State
+  leftInv     : ∀ s, invState (toState s) = s
+  rightInv    : ∀ s, toState (invState s) = s
+  initEq      : toState P.init = Q.init
+  handlerComm : ∀ (op : E.Op) (x : E.Dom op) (s : P.State),
+    CompTree.map (fun p => (p.1, toState p.2)) (runState (P.handler op x) s) =
+    runState (Q.handler op x) (toState s)
 
 /-- Identity package for interface `I` (passes every query straight through). -/
 def idPkg (I : ProofOven.Kernel.Interface) : ProofOven.Kernel.StatePkg I I where
@@ -591,14 +854,42 @@ theorem rw_ro_presample_sound {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableE
     evalLazyRO table qs = evalPresampleRO (fun q => table q.tag q.arg) qs := by
   rfl
 
-theorem rw_ro_domain_split_sound {Tag Dom Cod : Type} [DecidableEq Tag]
-    (f : Tag → Dom → Cod) (t₁ t₂ : Tag) (_hdist : t₁ ≠ t₂) :
-    (splitOraclePair f t₁ t₂).swap = splitOraclePair f t₂ t₁ := by
-  rfl
+theorem rw_ro_domain_split_sound {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (f : Tag → Dom → Cod) (t₁ t₂ : Tag) (hdist : t₁ ≠ t₂)
+    (x : Dom) (v : Cod) :
+    (splitOraclePair (updateOracle f t₁ x v) t₁ t₂).2 = (splitOraclePair f t₁ t₂).2 ∧
+    (splitOraclePair (updateOracle f t₂ x v) t₁ t₂).1 = (splitOraclePair f t₁ t₂).1 := by
+  constructor
+  · funext y
+    simp [splitOraclePair, updateOracle, Ne.symm hdist]
+  · funext y
+    simp [splitOraclePair, updateOracle, hdist]
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- STRATUM 4: SSP Package Composition (4 theorems on `ProofOven.Kernel.StatePkg`)
+-- Full handler commutation proofs (matching Hopscotch Fig. 8).
 -- ════════════════════════════════════════════════════════════════════════════
+
+private theorem interpTree_assoc_helper {I M₁ M₂ : ProofOven.Kernel.Interface} {S₁ α : Type}
+    (Q : ProofOven.Kernel.StatePkg M₁ M₂)
+    (R : ProofOven.Kernel.StatePkg I M₁)
+    (t : CompTree M₂ (α × S₁)) (sq : Q.State) (sr : R.State) :
+    CompTree.map (fun p => (p.1, (p.2.1.1, (p.2.1.2, p.2.2))))
+      (interpTree R (interpTree Q t sq) sr) =
+    interpTree (ProofOven.Kernel.StatePkg.comp Q R) t (sq, sr) := by
+  induction t generalizing sq sr with
+  | ret p => cases p; rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext fun x => ih x sq sr)
+  | query op x f ih =>
+      simp only [interpTree]
+      rw [interpTree_bind, CompTree.map_bind]
+      simp only [ProofOven.Kernel.StatePkg.comp]
+      rw [runState_interpComp]
+      congr 1
+      funext p
+      exact ih p.1 p.2.1 p.2.2
+  | tick a next ih => exact congrArg (CompTree.tick a) (ih sq sr)
 
 theorem rw_ssp_comp_assoc_sound {I M₁ M₂ E : ProofOven.Kernel.Interface}
     (P : ProofOven.Kernel.StatePkg M₂ E)
@@ -608,33 +899,59 @@ theorem rw_ssp_comp_assoc_sound {I M₁ M₂ E : ProofOven.Kernel.Interface}
       (ProofOven.Kernel.StatePkg.comp (ProofOven.Kernel.StatePkg.comp P Q) R)
       (ProofOven.Kernel.StatePkg.comp P (ProofOven.Kernel.StatePkg.comp Q R))) :=
   ⟨{
-    toState  := fun ((sp, sq), sr) => (sp, (sq, sr))
-    invState := fun (sp, (sq, sr)) => ((sp, sq), sr)
-    leftInv  := fun ((_, _), _) => rfl
-    rightInv := fun (_, (_, _)) => rfl
-    initEq   := rfl
+    toState     := fun ((sp, sq), sr) => (sp, (sq, sr))
+    invState    := fun (sp, (sq, sr)) => ((sp, sq), sr)
+    leftInv     := fun ((_, _), _) => rfl
+    rightInv    := fun (_, (_, _)) => rfl
+    initEq      := rfl
+    handlerComm := fun op x ((sp, sq), sr) => by
+      simp only [ProofOven.Kernel.StatePkg.comp]
+      rw [runState_interpComp, runState_interpComp, runState_interpComp]
+      exact interpTree_assoc_helper Q R (runState (P.handler op x) sp) sq sr
   }⟩
 
 theorem rw_ssp_comp_id_left_sound {I E : ProofOven.Kernel.Interface}
     (P : ProofOven.Kernel.StatePkg I E) :
     Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp (idPkg E) P) P) :=
   ⟨{
-    toState  := fun ((), sp) => sp
-    invState := fun sp => ((), sp)
-    leftInv  := fun ((), _) => rfl
-    rightInv := fun _ => rfl
-    initEq   := rfl
+    toState     := fun ((), sp) => sp
+    invState    := fun sp => ((), sp)
+    leftInv     := fun ((), _) => rfl
+    rightInv    := fun _ => rfl
+    initEq      := rfl
+    handlerComm := fun op x ((), sp) => by
+      simp only [ProofOven.Kernel.StatePkg.comp, idPkg]
+      rw [runState_interpComp]
+      simp only [runState, interpTree]
+      rw [CompTree.bind_ret_map, CompTree.map_comp]
+      exact CompTree.map_id (runState (P.handler op x) sp)
   }⟩
+
+private theorem interpTree_idRight_helper {I : ProofOven.Kernel.Interface} {S₁ α : Type}
+    (t : CompTree I (α × S₁)) :
+    CompTree.map (fun p => (p.1, p.2.1)) (interpTree (idPkg I) t ()) = t := by
+  induction t with
+  | ret p => cases p; rfl
+  | abort => rfl
+  | sample d f ih => exact congrArg (CompTree.sample d) (funext ih)
+  | query op x f ih =>
+      simp only [interpTree, idPkg, runState, CompTree.bind, CompTree.map]
+      exact congrArg (CompTree.query op x) (funext ih)
+  | tick a next ih => exact congrArg (CompTree.tick a) ih
 
 theorem rw_ssp_comp_id_right_sound {I E : ProofOven.Kernel.Interface}
     (P : ProofOven.Kernel.StatePkg I E) :
     Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp P (idPkg I)) P) :=
   ⟨{
-    toState  := fun (sp, ()) => sp
-    invState := fun sp => (sp, ())
-    leftInv  := fun (_, ()) => rfl
-    rightInv := fun _ => rfl
-    initEq   := rfl
+    toState     := fun (sp, ()) => sp
+    invState    := fun sp => (sp, ())
+    leftInv     := fun (_, ()) => rfl
+    rightInv    := fun _ => rfl
+    initEq      := rfl
+    handlerComm := fun op x (sp, ()) => by
+      simp only [ProofOven.Kernel.StatePkg.comp]
+      rw [runState_interpComp]
+      exact interpTree_idRight_helper (runState (P.handler op x) sp)
   }⟩
 
 theorem rw_ssp_par_comm_sound {I₁ I₂ E₁ E₂ : ProofOven.Kernel.Interface}
@@ -647,11 +964,29 @@ theorem rw_ssp_par_comm_sound {I₁ I₂ E₁ E₂ : ProofOven.Kernel.Interface}
       (∀ s, invState (toState s) = s) ∧
       (∀ s, toState (invState s) = s) ∧
       toState (ProofOven.Kernel.StatePkg.par P Q).init =
-        (ProofOven.Kernel.StatePkg.par Q P).init :=
+        (ProofOven.Kernel.StatePkg.par Q P).init ∧
+      (∀ (op₁ : E₁.Op) (x₁ : E₁.Dom op₁) (s : (ProofOven.Kernel.StatePkg.par P Q).State),
+        CompTree.map (fun p => (p.1, toState p.2))
+          (CompTree.swapSum (runState ((ProofOven.Kernel.StatePkg.par P Q).handler (Sum.inl op₁) x₁) s)) =
+        runState ((ProofOven.Kernel.StatePkg.par Q P).handler (Sum.inr op₁) x₁) (toState s)) ∧
+      (∀ (op₂ : E₂.Op) (x₂ : E₂.Dom op₂) (s : (ProofOven.Kernel.StatePkg.par P Q).State),
+        CompTree.map (fun p => (p.1, toState p.2))
+          (CompTree.swapSum (runState ((ProofOven.Kernel.StatePkg.par P Q).handler (Sum.inr op₂) x₂) s)) =
+        runState ((ProofOven.Kernel.StatePkg.par Q P).handler (Sum.inl op₂) x₂) (toState s)) :=
   ⟨fun (sp, sq) => (sq, sp),
    fun (sq, sp) => (sp, sq),
    fun (_, _) => rfl,
    fun (_, _) => rfl,
-   rfl⟩
+   rfl,
+   fun op₁ x₁ (sp, sq) => by
+     simp only [ProofOven.Kernel.StatePkg.par]
+     rw [runState_liftParLeft, runState_liftParRight,
+         CompTree.swapSum_map, CompTree.map_comp, CompTree.swapSum_liftQueryLeft]
+     rfl,
+   fun op₂ x₂ (sp, sq) => by
+     simp only [ProofOven.Kernel.StatePkg.par]
+     rw [runState_liftParRight, runState_liftParLeft,
+         CompTree.swapSum_map, CompTree.map_comp, CompTree.swapSum_liftQueryRight]
+     rfl⟩
 
 end ProofOven.Metatheory.RewriteSoundness

@@ -7,3 +7,5 @@ import ProofOven.Kernel.CostExpr
 import ProofOven.Kernel.StatePkg
 import ProofOven.Kernel.Cert
 import ProofOven.Kernel.PRHL
+import ProofOven.Kernel.Lrat
+import ProofOven.Kernel.HopProof

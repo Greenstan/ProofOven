@@ -290,3 +290,67 @@ fn psi_ca_protocol_falls_back_cleanly() {
     );
     eprintln!("[stage_b] psi_ca fallback reason: {}", res.unwrap_err());
 }
+
+#[test]
+fn z_modular_ring_and_bigint_refuse_native_rust_lowering() {
+    for (label, src) in [
+        ("Z_26", "fn caesar_step(x: Z_26) -> Z_26:\n  return x + 3\n"),
+        ("Z_q", "fn scalar_add(a: Z_q, b: Z_q) -> Z_q:\n  return a + b\n"),
+        ("BigInt", "fn big_double(n: BigInt) -> BigInt:\n  return n + n\n"),
+    ] {
+        let ast = parse(src).unwrap_or_else(|e| panic!("parse {label}: {e:?}"));
+        let err = try_transpile_to_safe_rust(&ast, "modular_ring.oven")
+            .expect_err(&format!("{label} must refuse native-rust lowering"));
+        assert!(
+            err.contains(label) && err.contains("embedded-vm"),
+            "expected modular/embedded-vm refusal for {label}, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn trapping_div_and_index_mul_zero_not_folded_away() {
+    let src = r#"
+fn div_zero_mul_zero() -> Int:
+  return (1 / 0) * 0
+
+fn oob_idx_mul_zero(arr: Int[2], i: Int) -> Int:
+  return arr[i] * 0
+"#;
+    let ast = parse(src).expect("parse trapping exprs");
+    let rust = try_transpile_to_safe_rust(&ast, "trapping.oven")
+        .expect("trapping exprs should transpile without erasing traps");
+    assert!(rust.starts_with("#![forbid(unsafe_code)]"));
+
+    let div_fn_start = rust.find("fn div_zero_mul_zero").expect("missing div_zero_mul_zero");
+    let div_fn_end = rust[div_fn_start..].find("}\n").unwrap() + div_fn_start;
+    assert!(
+        rust[div_fn_start..div_fn_end].contains(" / "),
+        "(1 / 0) * 0 was illegally folded:\n{}",
+        &rust[div_fn_start..div_fn_end]
+    );
+
+    let idx_fn_start = rust.find("fn oob_idx_mul_zero").expect("missing oob_idx_mul_zero");
+    let idx_fn_end = rust[idx_fn_start..].find("}\n").unwrap() + idx_fn_start;
+    assert!(
+        rust[idx_fn_start..idx_fn_end].contains("as usize"),
+        "arr[i] * 0 was illegally folded:\n{}",
+        &rust[idx_fn_start..idx_fn_end]
+    );
+}
+
+#[test]
+fn constant_time_fn_refuses_native_rust_lowering() {
+    let src = r#"
+@constant_time
+fn ct_select(mask: Byte, a: Byte, b: Byte) -> Byte:
+  return (a & mask) | (b & (mask xor 0xFF))
+"#;
+    let ast = parse(src).expect("parse @constant_time fn");
+    let err = try_transpile_to_safe_rust(&ast, "ct.oven")
+        .expect_err("@constant_time fn must refuse unverified rustc lowering");
+    assert!(
+        err.contains("ct_select") && err.contains("@constant_time"),
+        "unexpected error for @constant_time: {err}"
+    );
+}

@@ -1410,7 +1410,13 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             let y2 = y.sqr();
             let lhs = y2.sub(x2);
             let rhs = Fp25519::ONE.add(Fp25519::D.mul(x2).mul(y2));
-            Ok(lhs == rhs)
+            if lhs != rhs {
+                return Ok(false);
+            }
+            // Also verify prime-order-l subgroup membership (`l * P == identity`)
+            // so cofactor-8 small-subgroup torsion points (order 2, 4, 8) are rejected.
+            let l_p = EdExt::from_affine(x, y).mul_scalar(&ED25519_L);
+            Ok(l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO)
         }
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => Ok(true),
         _ => Ok(false),
@@ -3335,5 +3341,42 @@ mod ec_fast_tests {
             ed25519_check_eq_bigint(&lhs);
             assert!(ec_points_equal(&lhs, &rhs), "Schnorr equation failed");
         }
+    }
+
+    #[test]
+    fn test_ristretto255_rejects_small_subgroup_torsion_points() {
+        let params = ed25519_params();
+        let b = curve_generator("Ristretto255");
+        let o = curve_identity("Ristretto255");
+        let b_12345 = ec_scalar_mul(&b, &BigInt::from(12345)).unwrap();
+
+        // Prime-order-l subgroup elements must be accepted.
+        assert_eq!(ec_is_on_curve(&o).unwrap(), true);
+        assert_eq!(ec_is_on_curve(&b).unwrap(), true);
+        assert_eq!(ec_is_on_curve(&b_12345).unwrap(), true);
+
+        // Exact Ed25519 order-2 torsion point (0, p - 1): satisfies -x^2 + y^2 == 1 + d*x^2*y^2
+        // on the full curve, but is NOT in the prime-order-l subgroup.
+        let torsion_order2 = make_ristretto_point(BigInt::zero(), &params.p - BigInt::one());
+        let x = Fp25519::ZERO;
+        let y = Fp25519::from_bigint(&(&params.p - BigInt::one()));
+        assert_eq!(
+            y.sqr().sub(x.sqr()),
+            Fp25519::ONE.add(Fp25519::D.mul(x.sqr()).mul(y.sqr())),
+            "order-2 torsion point must satisfy full curve equation"
+        );
+        assert_eq!(
+            ec_is_on_curve(&torsion_order2).unwrap(),
+            false,
+            "order-2 torsion point (0, p - 1) must be rejected by Ristretto255 prime-order subgroup check"
+        );
+
+        // Mixed-order point B + (0, p - 1) of order 2*l must also be rejected.
+        let mixed_order = ec_add(&b, &torsion_order2).unwrap();
+        assert_eq!(
+            ec_is_on_curve(&mixed_order).unwrap(),
+            false,
+            "mixed-order point B + T2 must be rejected by prime-order subgroup check"
+        );
     }
 }

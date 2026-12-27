@@ -1,4 +1,4 @@
-use crate::lang::{CryptoAnalysis, CryptoLang};
+use crate::lang::{CryptoAnalysis, CryptoLang, Sort};
 use crate::types::{RewriteRuleMeta, RewriteStratum};
 use egg::{Applier, Condition, ConditionalApplier, EGraph, Pattern, Rewrite, Subst, Symbol, Var};
 use std::str::FromStr;
@@ -136,6 +136,46 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
 }
 
 // ── Semantic Side-Condition Checkers for `egg` ──────────────────────────────
+
+/// Guard enforcing sort soundness on algebraic, group, and package rules so that
+/// `BitVec` rules never fire on `Group`/`ZMod`/`Pkg`/`Conflict`, `Group` rules never fire
+/// on `BitVec`/`ZMod`/`Pkg`/`Conflict`, `ZMod` rules never fire on `Group`/`BitVec`/`Pkg`/`Conflict`,
+/// and `Pkg` rules never fire on non-`Pkg`/`Conflict` e-classes.
+#[derive(Debug, Clone)]
+struct SortGuard {
+    root_sort: Sort,
+    var_sorts: Vec<(Var, Sort)>,
+}
+
+impl SortGuard {
+    fn uniform(sort: Sort, vars: &[&str]) -> Self {
+        Self {
+            root_sort: sort,
+            var_sorts: vars.iter().map(|v| (var(v), sort)).collect(),
+        }
+    }
+
+    fn mixed(root_sort: Sort, vars: &[(&str, Sort)]) -> Self {
+        Self {
+            root_sort,
+            var_sorts: vars.iter().map(|(v, s)| (var(v), *s)).collect(),
+        }
+    }
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, subst: &Subst) -> bool {
+        if !egraph[eclass].data.sort.is_compatible(self.root_sort) {
+            return false;
+        }
+        for (v, expected) in &self.var_sorts {
+            if !egraph[subst[*v]].data.sort.is_compatible(*expected) {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 /// Guard for `rw_otp_mask_elim` and `rw_add_mask_elim`:
 /// `?k` must be a bare symbol, must not occur free in `?m`, and its free multiplicity
@@ -299,40 +339,57 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
     use RewriteStratum::*;
     match stratum {
         Algebraic => vec![
-            mk_rw("rw_xor_comm", "(xor ?a ?b)", "(xor ?b ?a)"),
-            mk_rw("rw_xor_assoc", "(xor (xor ?a ?b) ?c)", "(xor ?a (xor ?b ?c))"),
-            mk_rw(&format!("rw_xor_assoc{REV_SUFFIX}"), "(xor ?a (xor ?b ?c))", "(xor (xor ?a ?b) ?c)"),
-            mk_rw("rw_xor_zero_right", "(xor ?a 0)", "?a"),
-            mk_rw("rw_xor_zero_left", "(xor 0 ?a)", "?a"),
-            mk_rw("rw_xor_self", "(xor ?a ?a)", "0"),
-            mk_rw("rw_xor_cancel_right", "(xor (xor ?a ?b) ?b)", "?a"),
-            mk_rw("rw_add_comm", "(add ?a ?b)", "(add ?b ?a)"),
-            mk_rw("rw_add_assoc", "(add (add ?a ?b) ?c)", "(add ?a (add ?b ?c))"),
-            mk_rw(&format!("rw_add_assoc{REV_SUFFIX}"), "(add ?a (add ?b ?c))", "(add (add ?a ?b) ?c)"),
-            mk_rw("rw_add_zero_right", "(add ?a 0)", "?a"),
-            mk_rw("rw_sub_self", "(sub ?a ?a)", "0"),
-            mk_rw("rw_mul_comm", "(mul ?a ?b)", "(mul ?b ?a)"),
-            mk_rw("rw_mul_assoc", "(mul (mul ?a ?b) ?c)", "(mul ?a (mul ?b ?c))"),
-            mk_rw(&format!("rw_mul_assoc{REV_SUFFIX}"), "(mul ?a (mul ?b ?c))", "(mul (mul ?a ?b) ?c)"),
-            mk_rw("rw_mul_one_right", "(mul ?a 1)", "?a"),
-            mk_rw("rw_gmul_comm", "(gmul ?a ?b)", "(gmul ?b ?a)"),
-            mk_rw("rw_gmul_assoc", "(gmul (gmul ?a ?b) ?c)", "(gmul ?a (gmul ?b ?c))"),
-            mk_rw(&format!("rw_gmul_assoc{REV_SUFFIX}"), "(gmul ?a (gmul ?b ?c))", "(gmul (gmul ?a ?b) ?c)"),
-            mk_rw("rw_gmul_id_right", "(gmul ?a gid)", "?a"),
-            mk_rw("rw_gmul_inv_right", "(gmul ?a (ginv ?a))", "gid"),
-            mk_rw("rw_gexp_add", "(gmul (gexp ?g ?a) (gexp ?g ?b))", "(gexp ?g (add ?a ?b))"),
-            mk_rw(
+            // BitVec rules (blocked on Group / ZMod / Dist / Pkg / Conflict)
+            mk_cond_rw("rw_xor_comm", "(xor ?a ?b)", "(xor ?b ?a)", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_xor_assoc", "(xor (xor ?a ?b) ?c)", "(xor ?a (xor ?b ?c))", SortGuard::uniform(Sort::BitVec, &["?a", "?b", "?c"])),
+            mk_cond_rw(&format!("rw_xor_assoc{REV_SUFFIX}"), "(xor ?a (xor ?b ?c))", "(xor (xor ?a ?b) ?c)", SortGuard::uniform(Sort::BitVec, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_xor_zero_right", "(xor ?a 0)", "?a", SortGuard::uniform(Sort::BitVec, &["?a"])),
+            mk_cond_rw("rw_xor_zero_left", "(xor 0 ?a)", "?a", SortGuard::uniform(Sort::BitVec, &["?a"])),
+            mk_cond_rw("rw_xor_self", "(xor ?a ?a)", "0", SortGuard::uniform(Sort::BitVec, &["?a"])),
+            mk_cond_rw("rw_xor_cancel_right", "(xor (xor ?a ?b) ?b)", "?a", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+
+            // ZMod rules (blocked on Group / BitVec / Dist / Pkg / Conflict)
+            mk_cond_rw("rw_add_comm", "(add ?a ?b)", "(add ?b ?a)", SortGuard::uniform(Sort::ZMod, &["?a", "?b"])),
+            mk_cond_rw("rw_add_assoc", "(add (add ?a ?b) ?c)", "(add ?a (add ?b ?c))", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw(&format!("rw_add_assoc{REV_SUFFIX}"), "(add ?a (add ?b ?c))", "(add (add ?a ?b) ?c)", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_add_zero_right", "(add ?a 0)", "?a", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_sub_self", "(sub ?a ?a)", "0", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mul_comm", "(mul ?a ?b)", "(mul ?b ?a)", SortGuard::uniform(Sort::ZMod, &["?a", "?b"])),
+            mk_cond_rw("rw_mul_assoc", "(mul (mul ?a ?b) ?c)", "(mul ?a (mul ?b ?c))", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw(&format!("rw_mul_assoc{REV_SUFFIX}"), "(mul ?a (mul ?b ?c))", "(mul (mul ?a ?b) ?c)", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_mul_one_right", "(mul ?a 1)", "?a", SortGuard::uniform(Sort::ZMod, &["?a"])),
+
+            // Group rules (blocked on BitVec / ZMod / Dist / Pkg / Conflict)
+            mk_cond_rw("rw_gmul_comm", "(gmul ?a ?b)", "(gmul ?b ?a)", SortGuard::uniform(Sort::Group, &["?a", "?b"])),
+            mk_cond_rw("rw_gmul_assoc", "(gmul (gmul ?a ?b) ?c)", "(gmul ?a (gmul ?b ?c))", SortGuard::uniform(Sort::Group, &["?a", "?b", "?c"])),
+            mk_cond_rw(&format!("rw_gmul_assoc{REV_SUFFIX}"), "(gmul ?a (gmul ?b ?c))", "(gmul (gmul ?a ?b) ?c)", SortGuard::uniform(Sort::Group, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_gmul_id_right", "(gmul ?a gid)", "?a", SortGuard::uniform(Sort::Group, &["?a"])),
+            mk_cond_rw("rw_gmul_inv_right", "(gmul ?a (ginv ?a))", "gid", SortGuard::uniform(Sort::Group, &["?a"])),
+            mk_cond_rw(
+                "rw_gexp_add",
+                "(gmul (gexp ?g ?a) (gexp ?g ?b))",
+                "(gexp ?g (add ?a ?b))",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+            ),
+            mk_cond_rw(
                 &format!("rw_gexp_add{REV_SUFFIX}"),
                 "(gexp ?g (add ?a ?b))",
                 "(gmul (gexp ?g ?a) (gexp ?g ?b))",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
             ),
-            mk_rw("rw_gexp_mul", "(gexp (gexp ?g ?a) ?b)", "(gexp ?g (mul ?a ?b))"),
-            mk_rw(
+            mk_cond_rw(
+                "rw_gexp_mul",
+                "(gexp (gexp ?g ?a) ?b)",
+                "(gexp ?g (mul ?a ?b))",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+            ),
+            mk_cond_rw(
                 &format!("rw_gexp_mul{REV_SUFFIX}"),
                 "(gexp ?g (mul ?a ?b))",
                 "(gexp (gexp ?g ?a) ?b)",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
             ),
-            mk_rw("rw_gexp_zero", "(gexp ?g 0)", "gid"),
+            mk_cond_rw("rw_gexp_zero", "(gexp ?g 0)", "gid", SortGuard::uniform(Sort::Group, &["?g"])),
         ],
         Distributional => vec![
             mk_cond_rw(
@@ -417,19 +474,36 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
             ),
         ],
         PackageHop => vec![
-            mk_rw(
+            mk_cond_rw(
                 "rw_ssp_comp_assoc",
                 "(comp (comp ?p ?q) ?r)",
                 "(comp ?p (comp ?q ?r))",
+                SortGuard::uniform(Sort::Pkg, &["?p", "?q", "?r"]),
             ),
-            mk_rw(
+            mk_cond_rw(
                 &format!("rw_ssp_comp_assoc{REV_SUFFIX}"),
                 "(comp ?p (comp ?q ?r))",
                 "(comp (comp ?p ?q) ?r)",
+                SortGuard::uniform(Sort::Pkg, &["?p", "?q", "?r"]),
             ),
-            mk_rw("rw_ssp_comp_id_left", "(comp id_pkg ?p)", "?p"),
-            mk_rw("rw_ssp_comp_id_right", "(comp ?p id_pkg)", "?p"),
-            mk_rw("rw_ssp_par_comm", "(par ?p ?q)", "(par ?q ?p)"),
+            mk_cond_rw(
+                "rw_ssp_comp_id_left",
+                "(comp id_pkg ?p)",
+                "?p",
+                SortGuard::uniform(Sort::Pkg, &["?p"]),
+            ),
+            mk_cond_rw(
+                "rw_ssp_comp_id_right",
+                "(comp ?p id_pkg)",
+                "?p",
+                SortGuard::uniform(Sort::Pkg, &["?p"]),
+            ),
+            mk_cond_rw(
+                "rw_ssp_par_comm",
+                "(par ?p ?q)",
+                "(par ?q ?p)",
+                SortGuard::uniform(Sort::Pkg, &["?p", "?q"]),
+            ),
         ],
     }
 }

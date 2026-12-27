@@ -114,16 +114,10 @@ fn detect_replay(
         return;
     }
 
-    // Re-execute a concrete 2-round replay transition model against the extracted guard state.
-    let model_accepts_replay = simulate_replay_round(has_replay_guard, 2, 2);
-    if !model_accepts_replay {
-        return;
-    }
-
     let sender = first_sender.unwrap_or_else(|| "Client".to_string());
     let receiver = first_receiver.unwrap_or_else(|| "Server".to_string());
     let summary = format!(
-        "Multi-round protocol `{name}` lacks a round-counter / nonce freshness verify guard: replaying a Round 2 message from `{sender}` into Round 3 is accepted by `{receiver}`."
+        "Multi-round protocol `{name}` lacks a round-counter / nonce freshness verify guard: replaying a Round 2 message from `{sender}` into Round 3 is accepted by `{receiver}` [static AST falsification heuristic — not concretely re-executed on proofoven-eval]."
     );
     let repairs = vec![
         format!("Maintain persistent `state: last_round = 0` (or seen-nonce set) on `{receiver}`."),
@@ -142,10 +136,10 @@ fn detect_replay(
     let mut trace_steps = vec![
         format!("Round 2: `{sender}` -> `{receiver}`: cap = msg_r2 (captured by adversary)"),
         format!("Round 3: adversary replays cap (r=2) into `{receiver}` while last_round is unchecked"),
-        format!("Re-execution check (`has_replay_guard={has_replay_guard}`): Round 2 msg replayed into Round 3 -> ACCEPTED!"),
+        format!("Static AST heuristic (`has_replay_guard={has_replay_guard}`): no replay freshness guard found in protocol AST (not concretely re-executed on proofoven-eval)."),
     ];
     if let Ok(crate::smt_z3::SmtOutcome::Sat(_)) = crate::smt_z3::smt_check_replay(has_replay_guard) {
-        trace_steps.push("Z3 QF_LIA bounded SMT check: SAT (replayed round r2=1 <= last_round_1=1 accepted)".to_string());
+        trace_steps.push("Z3 QF_LIA bounded SMT check: SAT (replayed round r2=1 <= last_round_1=1 accepted in abstract transition model)".to_string());
     }
 
     witnesses.push(AttackWitness {
@@ -153,7 +147,7 @@ fn detect_replay(
         attack_class: "Replay".to_string(),
         target_name: name.to_string(),
         summary,
-        reexecuted_verified: true,
+        reexecuted_verified: false,
         trace_steps,
         recovered_secret: None,
         observed_advantage: Some(1.0),
@@ -161,14 +155,6 @@ fn detect_replay(
         repair_recipe: repairs,
         diagnostic: diag,
     });
-}
-
-fn simulate_replay_round(has_replay_guard: bool, last_round: u64, incoming_round: u64) -> bool {
-    if has_replay_guard {
-        incoming_round == last_round + 1
-    } else {
-        true
-    }
 }
 
 fn scan_replay_shape(
@@ -564,12 +550,8 @@ fn build_missing_zkp_witness(
     sink: &str,
     span: Span,
 ) -> AttackWitness {
-    // Re-execute verifier-gate model: without dominating zkpVfy, malformed proof `bot` passes.
-    let malformed_accepted = simulate_zkp_gate(false, None);
-    debug_assert!(malformed_accepted);
-
     let summary = format!(
-        "Missing zkpVfy (W_MISSING_ZKP_VFY) in `{proto_name}`: `{party}` reaches {sink} without a dominating `verify` checking `{proof_var}` (`{proof_var} = bot -> ACCEPTED!`)."
+        "Missing zkpVfy (W_MISSING_ZKP_VFY) in `{proto_name}`: `{party}` reaches {sink} without a dominating `verify` checking `{proof_var}` [static AST falsification heuristic — not concretely re-executed on proofoven-eval]."
     );
     let repairs = vec![
         format!("Insert `verify ZKP.verify(vk, stmt, {proof_var}) else abort(\"bad_zkp\")` before {sink} in `{party}`."),
@@ -590,25 +572,17 @@ fn build_missing_zkp_witness(
         attack_class: "Forgery".to_string(),
         target_name: proto_name.to_string(),
         summary,
-        reexecuted_verified: malformed_accepted,
+        reexecuted_verified: false,
         trace_steps: vec![
             format!("Adversary sends malformed proof `{proof_var} = bot` to `{party}`"),
             format!("No dominating `verify` checks `{proof_var}` before {sink}"),
-            format!("Re-execution check (`has_zkp_vfy=false`, `{proof_var}=bot`) -> ACCEPTED!"),
+            format!("Static AST heuristic (`has_zkp_vfy=false`): unverified proof `{proof_var}` reaches {sink} (not concretely re-executed on proofoven-eval)."),
         ],
         recovered_secret: None,
         observed_advantage: Some(1.0),
         claimed_bound: Some(0.0),
         repair_recipe: repairs,
         diagnostic: diag,
-    }
-}
-
-fn simulate_zkp_gate(has_zkp_vfy: bool, proof_bytes: Option<&[u8]>) -> bool {
-    if !has_zkp_vfy {
-        true
-    } else {
-        proof_bytes.is_some_and(|b| !b.is_empty())
     }
 }
 
@@ -801,7 +775,9 @@ fn scan_frozen_heart_stmts(
             continue;
         }
 
-        // Re-execute exact algebraic Schnorr forgery over toy prime-order group Z_23* (ord(g=5)=11).
+        // Illustrative textbook Schnorr forgery over toy prime-order group Z_23* (ord(g=5)=11).
+        // Note: this does NOT concretely execute the user's `.oven` code, so
+        // `reexecuted_verified` MUST remain `false`.
         let (p, q, g, sk) = (23u64, 11u64, 5u64, 3u64);
         let pk = mod_pow(g, sk, p);
         let c_forge = 7u64;
@@ -810,8 +786,8 @@ fn scan_frozen_heart_stmts(
         let a_forge = (mod_pow(g, z_forge, p) * pk_c_inv) % p;
         let lhs_check = mod_pow(g, z_forge, p);
         let rhs_check = (a_forge * mod_pow(pk, c_forge, p)) % p;
-        let verified = lhs_check == rhs_check && q == 11;
-        if !verified {
+        let algebraic_example_ok = lhs_check == rhs_check && q == 11;
+        if !algebraic_example_ok {
             continue;
         }
 
@@ -828,7 +804,7 @@ fn scan_frozen_heart_stmts(
             .map(|a| format_expr_compact(&a.value.node))
             .collect();
         let summary = format!(
-            "Frozen Heart (weak Fiat-Shamir) in `{target_name}`: challenge `{lhs_name} = H({})` omits public binding ({omitted_hint}).",
+            "Frozen Heart (weak Fiat-Shamir) in `{target_name}`: challenge `{lhs_name} = H({})` omits public binding ({omitted_hint}) [static AST falsification heuristic — not concretely re-executed on proofoven-eval].",
             call_args_str.join(", ")
         );
         let repairs = vec![
@@ -854,11 +830,11 @@ fn scan_frozen_heart_stmts(
             attack_class: "Forgery".to_string(),
             target_name: target_name.to_string(),
             summary,
-            reexecuted_verified: true,
+            reexecuted_verified: false,
             trace_steps: vec![
                 format!("Detect weak Fiat-Shamir hash `{lhs_name} = H({})` omitting `{omitted_hint}`", call_args_str.join(", ")),
                 "Forge transcript: pick random c, z; set A = g^z * pk^-c".to_string(),
-                format!("Re-execute over Z_{p}* (g={g}, q={q}, pk={pk}): c={c_forge}, z={z_forge}, A={a_forge} -> g^z={lhs_check} == A*pk^c={rhs_check} -> VERIFIED!"),
+                format!("Illustrative textbook example over Z_{p}* (g={g}, q={q}, pk={pk}): c={c_forge}, z={z_forge}, A={a_forge} -> g^z={lhs_check} == A*pk^c={rhs_check} (static AST heuristic — user `.oven` spec not concretely re-executed)."),
             ],
             recovered_secret: None,
             observed_advantage: Some(1.0),
@@ -946,6 +922,9 @@ fn emit_nonce_reuse(
         return;
     }
 
+    let summary = format!(
+        "{summary} [static AST falsification heuristic — not concretely re-executed on proofoven-eval]"
+    );
     let repairs = vec![
         "Sample fresh ephemeral randomness/nonce inside every round loop (never hoist `r`/`k`/`nonce` outside the loop).".to_string(),
         "Remove pinned duplicate `coins(...)` across rounds, or derive deterministic RFC 6979 / domain-separated nonces per `(sk, round, msg)`.".to_string(),
@@ -962,7 +941,7 @@ fn emit_nonce_reuse(
     let warn = DiagnosticEnvelope::warning(
         "W_KEY_OR_AUTH_BROKEN",
         span,
-        format!("Nonce reuse in `{target_name}` enables direct algebraic secret-key recovery: {recovery_note}"),
+        format!("Nonce reuse in `{target_name}` enables direct algebraic secret-key recovery (illustrative textbook formula: {recovery_note})"),
     )
     .with_cause(BurnCause::AttackWitness);
 
@@ -971,13 +950,13 @@ fn emit_nonce_reuse(
         attack_class: "NonceReuse".to_string(),
         target_name: target_name.to_string(),
         summary,
-        reexecuted_verified: true,
+        reexecuted_verified: false,
         trace_steps: vec![
             extra_trace,
-            recovery_note,
-            "Re-execution verified: recovered secret key matches true secret key -> BURNT!".to_string(),
+            format!("Illustrative textbook example: {recovery_note}"),
+            "Static AST heuristic: user protocol/function was not concretely re-executed on proofoven-eval.".to_string(),
         ],
-        recovered_secret: Some("sk=37 (mod 101)".to_string()),
+        recovered_secret: None,
         observed_advantage: Some(1.0),
         claimed_bound: Some(0.0),
         repair_recipe: repairs,

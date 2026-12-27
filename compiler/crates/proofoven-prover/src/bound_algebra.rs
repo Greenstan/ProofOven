@@ -432,6 +432,24 @@ impl BoundExpr {
             && self.stat_terms.values().all(|v| v.abs() <= 1e-12)
     }
 
+    /// True if any numeric constant, advantage term coefficient, or statistical term coefficient is negative.
+    pub fn has_negative_term(&self) -> bool {
+        if self.constant < -1e-12 {
+            return true;
+        }
+        if self
+            .adv_terms
+            .values()
+            .any(|c| c.terms.values().any(|&v| v < -1e-12))
+        {
+            return true;
+        }
+        if self.stat_terms.values().any(|&v| v < -1e-12) {
+            return true;
+        }
+        false
+    }
+
     pub fn classify_regime(&self) -> SecurityRegime {
         if self.adv_terms.values().any(|c| !c.is_zero()) {
             SecurityRegime::Computational
@@ -724,6 +742,12 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
         Expr::Unary { op: UnaryOp::Neg, expr: inner } => {
             let mut b = parse_bound_ast(&inner.node);
             b.constant = -b.constant;
+            for coeff in b.adv_terms.values_mut() {
+                *coeff = coeff.scale(-1.0);
+            }
+            for val in b.stat_terms.values_mut() {
+                *val = -*val;
+            }
             b
         }
         Expr::Binary { op: BinOp::Add, lhs, rhs } => {

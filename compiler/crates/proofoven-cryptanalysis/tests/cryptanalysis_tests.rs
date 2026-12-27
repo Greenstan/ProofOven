@@ -192,7 +192,11 @@ protocol PSI_CA_NoReplay:
         .iter()
         .find(|w| w.attack_id == "PROTO-REPLAY")
         .expect("missing PROTO-REPLAY witness");
-    assert!(w.reexecuted_verified);
+    assert!(
+        !w.reexecuted_verified,
+        "static AST replay heuristic must honestly report reexecuted_verified == false"
+    );
+    assert!(w.summary.contains("static AST falsification heuristic"));
     assert_eq!(w.attack_class, "Replay");
     assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
 }
@@ -219,7 +223,11 @@ protocol PSI_CA_MissingZkp:
         .iter()
         .find(|w| w.attack_id == "PROTO-MISSING-ZKP")
         .expect("missing PROTO-MISSING-ZKP witness");
-    assert!(w.reexecuted_verified);
+    assert!(
+        !w.reexecuted_verified,
+        "static AST missing-zkpVfy heuristic must honestly report reexecuted_verified == false"
+    );
+    assert!(w.summary.contains("static AST falsification heuristic"));
     assert_eq!(w.attack_class, "Forgery");
     assert!(w.summary.contains("W_MISSING_ZKP_VFY"));
 }
@@ -242,7 +250,11 @@ fn schnorr_fs_weak(sk, pk, g):
         .iter()
         .find(|w| w.attack_id == "PROTO-FROZEN-HEART")
         .expect("missing PROTO-FROZEN-HEART witness");
-    assert!(w.reexecuted_verified);
+    assert!(
+        !w.reexecuted_verified,
+        "static AST Frozen Heart heuristic must honestly report reexecuted_verified == false"
+    );
+    assert!(w.summary.contains("static AST falsification heuristic"));
     assert!(w.trace_steps.iter().any(|s| s.contains("A = g^z * pk^-c")));
 }
 
@@ -282,7 +294,11 @@ protocol BadNonceLoop:
         .iter()
         .find(|w| w.attack_id == "NONCE-REUSE")
         .expect("missing NONCE-REUSE witness");
-    assert!(w.reexecuted_verified);
+    assert!(
+        !w.reexecuted_verified,
+        "static AST nonce-reuse heuristic must honestly report reexecuted_verified == false"
+    );
+    assert!(w.summary.contains("static AST falsification heuristic"));
 
     let src_coins = r#"
 scenario "dup_coins" for DummyProto:
@@ -467,4 +483,51 @@ fn mystery_c(l, r, F):
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-20" && w.target_name == "mystery_b"));
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-21" && w.target_name == "mystery_c"));
     assert!(report.witnesses.iter().all(|w| w.reexecuted_verified));
+}
+
+#[test]
+fn epistemic_honesty_distinguishes_static_proto_heuristics_from_concrete_cipher_breaks() {
+    let src = r#"
+protocol BrokenProto:
+  state: acc = 0
+  round r in 1..=delta:
+    L: (C_r, pi_L) <-$ enc(X_r)
+    L -> S: (r, C_r, pi_L)
+    S: acc = acc + C_r
+    S -> L: (r, acc)
+
+fn caesar_enc(msg, k):
+  return [(ch + k) % 26 | ch in msg]
+"#;
+    let report = compile_l1(src);
+    assert_eq!(report.verdict, OvenVerdict::Burnt);
+
+    let proto_replay = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "PROTO-REPLAY")
+        .expect("expected PROTO-REPLAY finding");
+    let proto_zkp = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "PROTO-MISSING-ZKP")
+        .expect("expected PROTO-MISSING-ZKP finding");
+    let caesar = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-19")
+        .expect("expected BRK-19 Caesar break");
+
+    // Static AST protocol heuristics MUST honestly report `reexecuted_verified == false`.
+    assert!(!proto_replay.reexecuted_verified);
+    assert!(!proto_zkp.reexecuted_verified);
+    assert!(proto_replay
+        .summary
+        .contains("[static AST falsification heuristic — not concretely re-executed on proofoven-eval]"));
+    assert!(proto_zkp
+        .summary
+        .contains("[static AST falsification heuristic — not concretely re-executed on proofoven-eval]"));
+
+    // Concrete cipher breaks that actually execute inputs/outputs remain `reexecuted_verified == true`.
+    assert!(caesar.reexecuted_verified);
 }

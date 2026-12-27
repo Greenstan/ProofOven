@@ -451,6 +451,289 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
     a.max(1)
 }
 
+/// Exact non-negative rational `num / den` (`den > 0`), matching `ProofOven.Kernel.NonNegRat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RatVal {
+    num: u64,
+    den: u64,
+}
+
+impl RatVal {
+    fn zero() -> Self {
+        Self { num: 0, den: 1 }
+    }
+
+    fn one() -> Self {
+        Self { num: 1, den: 1 }
+    }
+
+    fn new(num: u64, den: u64) -> Self {
+        let d = den.max(1);
+        if num == 0 {
+            return Self::zero();
+        }
+        let g = gcd_u64(num, d);
+        Self {
+            num: num / g,
+            den: d / g,
+        }
+    }
+
+    fn add(self, other: Self) -> Self {
+        let num = self
+            .num
+            .saturating_mul(other.den)
+            .saturating_add(other.num.saturating_mul(self.den));
+        let den = self.den.saturating_mul(other.den).max(1);
+        Self::new(num, den)
+    }
+
+    fn mul(self, other: Self) -> Self {
+        Self::new(
+            self.num.saturating_mul(other.num),
+            self.den.saturating_mul(other.den).max(1),
+        )
+    }
+
+    fn is_zero(self) -> bool {
+        self.num == 0
+    }
+
+    fn to_lean(self) -> String {
+        if self.num == 0 {
+            "NonNegRat.zero".to_string()
+        } else if self.den == 1 {
+            format!("(NonNegRat.ofNat {})", self.num)
+        } else {
+            format!("(NonNegRat.mkPos {} {})", self.num, self.den)
+        }
+    }
+
+    fn parse_exact(raw: &str) -> Option<Self> {
+        let s = strip_outer_parens(raw.trim());
+        if s.is_empty() {
+            return None;
+        }
+        if let Ok(n) = s.parse::<u64>() {
+            return Some(Self::new(n, 1));
+        }
+        if let Some((l, r)) = split_top_level(s, '/') {
+            let l_num = strip_outer_parens(l.trim()).parse::<u64>().ok()?;
+            let r_den = strip_outer_parens(r.trim()).parse::<u64>().ok()?;
+            if r_den > 0 {
+                return Some(Self::new(l_num, r_den));
+            }
+        }
+        if let Some((int_part, frac_part)) = s.split_once('.') {
+            if int_part.chars().all(|c| c.is_ascii_digit())
+                && !frac_part.is_empty()
+                && frac_part.chars().all(|c| c.is_ascii_digit())
+                && frac_part.len() <= 9
+            {
+                let den = 10u64.pow(frac_part.len() as u32);
+                let i = int_part.parse::<u64>().ok()?;
+                let f = frac_part.parse::<u64>().ok()?;
+                let num = i.saturating_mul(den).saturating_add(f);
+                return Some(Self::new(num, den));
+            }
+        }
+        None
+    }
+}
+
+/// Exact rational + symbolic linear advantage accumulator matching `ProofOven.Kernel.RatBound`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RatBoundRepr {
+    const_part: RatVal,
+    sym_terms: BTreeMap<String, RatVal>,
+}
+
+impl RatBoundRepr {
+    fn zero() -> Self {
+        Self {
+            const_part: RatVal::zero(),
+            sym_terms: BTreeMap::new(),
+        }
+    }
+
+    fn add_const(&mut self, r: RatVal) {
+        if !r.is_zero() {
+            self.const_part = self.const_part.add(r);
+        }
+    }
+
+    fn add_term(&mut self, key: String, coeff: RatVal) {
+        if coeff.is_zero() || key.is_empty() {
+            return;
+        }
+        self.sym_terms
+            .entry(key)
+            .and_modify(|existing| *existing = existing.add(coeff))
+            .or_insert(coeff);
+    }
+
+    fn add_assign(&mut self, other: &Self) {
+        self.add_const(other.const_part);
+        for (k, &v) in &other.sym_terms {
+            self.add_term(k.clone(), v);
+        }
+    }
+
+    fn scale(&self, factor: RatVal) -> Self {
+        if factor.is_zero() {
+            return Self::zero();
+        }
+        let mut out = Self::zero();
+        out.const_part = self.const_part.mul(factor);
+        for (k, &v) in &self.sym_terms {
+            out.add_term(k.clone(), v.mul(factor));
+        }
+        out
+    }
+
+    fn mul_sym_factor(&self, sym_factor: &str) -> Self {
+        let mut out = Self::zero();
+        let norm_f = canonicalize_sym_key(sym_factor);
+        if !self.const_part.is_zero() {
+            out.add_term(norm_f.clone(), self.const_part);
+        }
+        for (k, &v) in &self.sym_terms {
+            let mut parts: Vec<String> = split_mul_factors(k);
+            parts.extend(split_mul_factors(&norm_f));
+            parts.sort();
+            out.add_term(parts.join(" * "), v);
+        }
+        out
+    }
+
+    fn parse(input: &str) -> Self {
+        let s = strip_outer_parens(input.trim());
+        if s.is_empty() || s == "0" || s == "0.0" {
+            return Self::zero();
+        }
+
+        // Top-level sum: split recursively so order is canonical.
+        if let Some((l, r)) = split_top_level(s, '+') {
+            let mut acc = Self::parse(l);
+            acc.add_assign(&Self::parse(r));
+            return acc;
+        }
+
+        // Exact rational constant (integer, fraction `a/b`, decimal `0.25`)
+        if let Some(r) = RatVal::parse_exact(s) {
+            let mut out = Self::zero();
+            out.add_const(r);
+            return out;
+        }
+
+        // Top-level product: extract numeric/rational coefficients and distribute over sums.
+        if let Some((l, r)) = split_top_level(s, '*') {
+            let l_clean = strip_outer_parens(l.trim());
+            let r_clean = strip_outer_parens(r.trim());
+            if let Some(c) = RatVal::parse_exact(l_clean) {
+                return Self::parse(r_clean).scale(c);
+            }
+            if let Some(c) = RatVal::parse_exact(r_clean) {
+                return Self::parse(l_clean).scale(c);
+            }
+            if split_top_level(l_clean, '+').is_some() {
+                return Self::parse(l_clean).mul_sym_factor(r_clean);
+            }
+            if split_top_level(r_clean, '+').is_some() {
+                return Self::parse(r_clean).mul_sym_factor(l_clean);
+            }
+            // Both sides are symbolic factors (possibly containing nested numeric factors).
+            let mut coeff = RatVal::one();
+            let mut sym_factors = Vec::new();
+            collect_product_factors(s, &mut coeff, &mut sym_factors);
+            sym_factors.sort();
+            let mut out = Self::zero();
+            if sym_factors.is_empty() {
+                out.add_const(coeff);
+            } else {
+                out.add_term(sym_factors.join(" * "), coeff);
+            }
+            return out;
+        }
+
+        // Division by positive constant integer: `(expr) / d` -> `(1/d) * expr`
+        if let Some((l, r)) = split_top_level(s, '/') {
+            let l_clean = strip_outer_parens(l.trim());
+            let r_clean = strip_outer_parens(r.trim());
+            if let Ok(den) = r_clean.parse::<u64>() {
+                if den > 0 {
+                    return Self::parse(l_clean).scale(RatVal::new(1, den));
+                }
+            }
+        }
+
+        let mut out = Self::zero();
+        out.add_term(canonicalize_sym_key(s), RatVal::one());
+        out
+    }
+
+    fn to_lean(&self) -> String {
+        if self.const_part.is_zero() && self.sym_terms.is_empty() {
+            return "RatBound.zero".to_string();
+        }
+        let terms_str = if self.sym_terms.is_empty() {
+            "[]".to_string()
+        } else {
+            let inner = self
+                .sym_terms
+                .iter()
+                .map(|(k, v)| format!("({}, {})", lean_string(k), v.to_lean()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("[{inner}]")
+        };
+        format!(
+            "{{ constPart := {}, symTerms := {} }}",
+            self.const_part.to_lean(),
+            terms_str
+        )
+    }
+}
+
+fn canonicalize_sym_key(raw: &str) -> String {
+    let s = strip_outer_parens(raw.trim());
+    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .replace(" * ", "*")
+        .replace('*', " * ")
+        .replace(" / ", "/")
+        .replace('/', " / ")
+        .replace(" ^ ", "^")
+        .replace(" ^", "^")
+        .replace("^ ", "^")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split_mul_factors(s: &str) -> Vec<String> {
+    let clean = strip_outer_parens(s.trim());
+    if let Some((l, r)) = split_top_level(clean, '*') {
+        let mut out = split_mul_factors(l);
+        out.extend(split_mul_factors(r));
+        out
+    } else {
+        vec![canonicalize_sym_key(clean)]
+    }
+}
+
+fn collect_product_factors(s: &str, coeff: &mut RatVal, syms: &mut Vec<String>) {
+    let clean = strip_outer_parens(s.trim());
+    if let Some((l, r)) = split_top_level(clean, '*') {
+        collect_product_factors(l, coeff, syms);
+        collect_product_factors(r, coeff, syms);
+    } else if let Some(c) = RatVal::parse_exact(clean) {
+        *coeff = coeff.mul(c);
+    } else if !clean.is_empty() {
+        syms.push(canonicalize_sym_key(clean));
+    }
+}
+
 fn is_sym_ident(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
@@ -861,7 +1144,215 @@ def {r3} : CostExpr String := {}\n\n",
     ));
 }
 
-/// Emit a complete, compiling Lean 4.16.0 `ProofCertificateV1` module importing `ProofOven.Kernel`.
+fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
+    let detail_text = if hop.detail.trim().is_empty() {
+        hop.strategy.as_str()
+    } else {
+        hop.detail.as_str()
+    };
+    let detail = lean_string(detail_text);
+    let strat_lower = hop.strategy.to_ascii_lowercase();
+
+    if strat_lower.contains("hybrid") {
+        let count_expr = lean_string(&extract_leading_factor_str(&hop.loss_expr));
+        let inner = if hop.status != HopStatus::Verified
+            || strat_lower.contains("admit")
+            || strat_lower.contains("sorry")
+        {
+            format!("(.admitHop {detail})")
+        } else if let Some(trace) = &hop.proof_trace {
+            emit_rewrite_trace_evidence(trace, &hop.strategy)
+        } else if detail_text.to_ascii_lowercase().contains("bad") {
+            format!("(.badEvent {detail})")
+        } else if detail_text.to_ascii_lowercase().contains("stat") {
+            format!("(.statistical {detail})")
+        } else {
+            let assump = lean_string(&extract_assumption_name(hop, item));
+            format!("(.assumptionReduction {assump})")
+        };
+        return format!(".hybridLift {count_expr} {inner}");
+    }
+
+    if hop.status != HopStatus::Verified
+        || strat_lower.contains("admit")
+        || strat_lower.contains("sorry")
+        || strat_lower.contains("todo")
+    {
+        return format!(".admitHop {detail}");
+    }
+
+    if strat_lower.contains("fork")
+        || strat_lower.contains("rewinding")
+        || strat_lower.contains("special_sound")
+    {
+        let arities = extract_arities(detail_text)
+            .into_iter()
+            .filter_map(|c| match c {
+                CostNode::Const(n) if n > 0 => Some(n.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let arities_lit = if arities.is_empty() {
+            "[2]".to_string()
+        } else {
+            format!("[{}]", arities.join(", "))
+        };
+        return format!(".treeForking {arities_lit}");
+    }
+
+    if strat_lower.contains("o2h")
+        || strat_lower.contains("qrom")
+        || strat_lower.contains("quantum_ro")
+    {
+        return format!(".qromO2h {detail}");
+    }
+
+    if strat_lower.contains("bad")
+        || strat_lower.contains("failure")
+        || strat_lower.contains("collision")
+        || strat_lower.contains("upto")
+        || strat_lower.contains("up_to")
+    {
+        return format!(".badEvent {detail}");
+    }
+
+    if strat_lower.contains("stat")
+        || strat_lower.contains("tvd")
+        || strat_lower.contains("leftover")
+        || strat_lower.contains("lhl")
+        || strat_lower.contains("entropy")
+        || strat_lower.contains("schwartz")
+        || strat_lower.contains("birthday")
+    {
+        return format!(".statistical {detail}");
+    }
+
+    if strat_lower.contains("lean") {
+        return format!(".leanWitness {detail}");
+    }
+
+    if strat_lower.contains("assumption")
+        || strat_lower.contains("reduction")
+        || strat_lower.contains("reduce")
+        || strat_lower.contains("ddh")
+        || strat_lower.contains("cdh")
+        || strat_lower.contains("dlog")
+        || strat_lower.contains("prf")
+        || strat_lower.contains("prp")
+        || strat_lower.contains("prg")
+        || strat_lower.contains("mlwe")
+        || strat_lower.contains("lwe")
+        || strat_lower.contains("mlkem")
+        || strat_lower.contains("sis")
+        || strat_lower.contains("rsa")
+        || strat_lower.contains("lpn")
+        || strat_lower.contains("fiat")
+        || strat_lower.contains("rom")
+        || strat_lower.contains("ind_")
+        || strat_lower.contains("euf")
+    {
+        let assump = lean_string(&extract_assumption_name(hop, item));
+        return format!(".assumptionReduction {assump}");
+    }
+
+    if let Some(trace) = &hop.proof_trace {
+        return emit_rewrite_trace_evidence(trace, &hop.strategy);
+    }
+
+    let label = if hop.strategy.trim().is_empty() {
+        "equiv".to_string()
+    } else {
+        hop.strategy.clone()
+    };
+    format!(".equivStrategy {}", lean_string_list(&[label]))
+}
+
+fn emit_rewrite_trace_evidence(
+    trace: &proofoven_rewrite::RewriteProofTrace,
+    fallback_strategy: &str,
+) -> String {
+    if !trace.steps.is_empty() {
+        let steps = trace
+            .steps
+            .iter()
+            .map(|st| {
+                format!(
+                    "{{ ruleId := {}, direction := {}, beforeExp := {}, afterExp := {} }}",
+                    lean_string(&st.rule_id),
+                    lean_string(&st.direction),
+                    lean_string(&st.before),
+                    lean_string(&st.after)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "(.rewriteEquiv {} {} [{steps}])",
+            lean_string(&trace.lhs),
+            lean_string(&trace.rhs)
+        )
+    } else {
+        let labels = if trace.used_rules.is_empty() {
+            vec![fallback_strategy.to_string()]
+        } else {
+            trace.used_rules.clone()
+        };
+        format!("(.equivStrategy {})", lean_string_list(&labels))
+    }
+}
+
+fn extract_leading_factor_str(loss: &str) -> String {
+    let s = loss.trim();
+    if s.is_empty() || s == "0" {
+        return "1".to_string();
+    }
+    if let Some((left, _)) = split_top_level(s, '*') {
+        let l = left.trim();
+        if !l.is_empty() {
+            return l.to_string();
+        }
+    }
+    "1".to_string()
+}
+
+fn emit_hop_proof(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
+    let from = lean_string(&hop.from_game);
+    let to = lean_string(&hop.to_game);
+    let loss = RatBoundRepr::parse(&hop.loss_expr).to_lean();
+    let evidence = emit_hop_evidence(hop, item);
+    format!(
+        "{{ fromGame := {from}, toGame := {to}, loss := {loss}, evidence := {evidence} }}"
+    )
+}
+
+fn emit_inline_axiom_audit(qualified_thms: &[String], out: &mut String) {
+    if qualified_thms.is_empty() {
+        return;
+    }
+    let names = qualified_thms
+        .iter()
+        .map(|n| format!("`{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!(
+        "open Lean Elab Command in\n\
+#eval show CommandElabM Unit from do\n\
+  let env ← getEnv\n\
+  let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]\n\
+  let thms : List Name := [{names}]\n\
+  for thm in thms do\n\
+    if !env.contains thm then\n\
+      throwError \"E_LEAN_AXIOM_AUDIT_FAIL: missing theorem {{thm}}\"\n\
+    let axioms := ((CollectAxioms.collect thm).run env).run {{}} |>.2.axioms\n\
+    for ax in axioms do\n\
+      if !allowed.contains ax then\n\
+        throwError \"E_LEAN_AXIOM_AUDIT_FAIL: forbidden axiom {{ax}} used by {{thm}}\"\n\n"
+    ));
+}
+
+/// Emit a complete, compiling Lean 4.16.0 `ProofCertificateV1` + mechanized `HopProof` module
+/// importing `ProofOven.Kernel`, checking `checkHopChain`, exact `RatBound` dominance via
+/// `hop_chain_bound_sound`, and compile-time Lean 4 axiom hygiene (`StrictClassical`).
 pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
     let module_ns = derive_module_name(ir, report);
     let mod_slug = sanitize_ident(
@@ -875,17 +1366,23 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
     let mut out = String::new();
     out.push_str("/-\n");
     out.push_str(&format!("  Generated by proofoven-lean-bridge ({module_ns})\n"));
-    out.push_str("  Target kernel: ProofOven.Kernel (Lean 4.16.0, zero sorry)\n");
+    out.push_str("  Target kernel: ProofOven.Kernel + HopProof (Lean 4.16.0, zero sorry)\n");
     out.push_str("-/\n\n");
+    if ir.level == Level::L3 {
+        out.push_str("import Lean\n");
+    }
     out.push_str("import ProofOven.Kernel\n\n");
     out.push_str("open ProofOven.Kernel\n\n");
     out.push_str(&format!("namespace {module_ns}\n\n"));
 
     let rigor = format_rigor_level(ir.level);
+    let mut audit_thms: Vec<String> = Vec::new();
 
     if report.theorems.is_empty() {
         let digest = effective_protocol_digest(ir, None);
         let cert_name = format!("cert_{mod_slug}");
+        let hops_name = format!("hops_{mod_slug}");
+        let claimed_name = format!("claimed_{mod_slug}");
         out.push_str(&format!(
             "def {cert_name} : ProofCertificateV1 String := {{\n\
                schemaVersion       := 1\n\
@@ -897,16 +1394,28 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                hops                := []\n\
                finalBoundAst       := .zero\n\
                axiomPolicy         := .strictClassical\n\
-             }}\n\n",
+             }}\n\n\
+             def {hops_name} : List HopProof := []\n\
+             def {claimed_name} : RatBound := RatBound.zero\n\n",
             lean_string(&digest),
             lean_string(&mod_slug),
         ));
         if ir.level == Level::L3 {
             let thm = format!("{mod_slug}_cert_valid");
+            let chain_thm = format!("{mod_slug}_hop_chain_valid");
+            let bound_thm = format!("{mod_slug}_bound_sound");
             out.push_str(&format!(
-                "theorem {thm} : {cert_name}.isStrictL3Valid = true := by decide\n\n\
-                 #print axioms {thm}\n\n"
+                "theorem {thm} : {cert_name}.isStrictL3Valid = true := by decide\n\
+                 theorem {chain_thm} : checkHopChain {hops_name} {claimed_name} = true := by decide\n\
+                 theorem {bound_thm} : sumHopLosses {hops_name} ≤ {claimed_name} :=\n\
+                   hop_chain_bound_sound {hops_name} {claimed_name} {chain_thm}\n\n\
+                 #print axioms {thm}\n\
+                 #print axioms {chain_thm}\n\
+                 #print axioms {bound_thm}\n\n"
             ));
+            audit_thms.push(format!("{module_ns}.{thm}"));
+            audit_thms.push(format!("{module_ns}.{chain_thm}"));
+            audit_thms.push(format!("{module_ns}.{bound_thm}"));
         } else {
             let thm = format!("{mod_slug}_schema_valid");
             out.push_str(&format!(
@@ -935,6 +1444,22 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                 .iter()
                 .map(|h| emit_hop_cert(h, item))
                 .collect();
+            // Group hops by proof case (`case_name`) so multi-case simulation theorems
+            // (`honest`, `corrupt(L)`, `corrupt(S)`) verify each independent game chain
+            // for continuity and exact advantage dominance against `claimed`.
+            let mut case_groups: Vec<(String, Vec<String>)> = Vec::new();
+            for h in &thm.hops {
+                let cname = h.case_name.clone();
+                let hp = emit_hop_proof(h, item);
+                if let Some((_, list)) = case_groups.iter_mut().find(|(k, _)| k == &cname) {
+                    list.push(hp);
+                } else {
+                    case_groups.push((cname, vec![hp]));
+                }
+            }
+            if case_groups.is_empty() {
+                case_groups.push(("default".to_string(), Vec::new()));
+            }
 
             // Synthesize any unlogged admits reflected only in `admit_count`.
             let logged_admits = thm
@@ -947,27 +1472,35 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                     hop_exprs.push(format!(
                         ".admitHop \"G_open_{extra}\" \"G_target_{extra}\" \"unlogged admit\" .zero"
                     ));
+                    case_groups[0].1.push(format!(
+                        "{{ fromGame := \"G_open_{extra}\", toGame := \"G_target_{extra}\", loss := RatBound.zero, evidence := .admitHop \"unlogged admit\" }}"
+                    ));
                 }
             }
 
-            let hops_block = if hop_exprs.is_empty() {
-                "[]".to_string()
-            } else {
-                let mut s = String::from("[\n");
-                for (idx, h) in hop_exprs.iter().enumerate() {
-                    s.push_str("    ");
-                    s.push_str(h);
-                    if idx + 1 < hop_exprs.len() {
-                        s.push(',');
+            let format_list = |items: &[String]| -> String {
+                if items.is_empty() {
+                    "[]".to_string()
+                } else {
+                    let mut s = String::from("[\n");
+                    for (idx, h) in items.iter().enumerate() {
+                        s.push_str("    ");
+                        s.push_str(h);
+                        if idx + 1 < items.len() {
+                            s.push(',');
+                        }
+                        s.push('\n');
                     }
-                    s.push('\n');
+                    s.push_str("  ]");
+                    s
                 }
-                s.push_str("  ]");
-                s
             };
 
+            let hops_block = format_list(&hop_exprs);
             let final_bound = BoundNode::parse(&thm.claimed_bound).to_lean();
+            let claimed_rat = RatBoundRepr::parse(&thm.claimed_bound).to_lean();
             let cert_name = format!("cert_{slug}");
+            let claimed_name = format!("claimed_{slug}");
 
             out.push_str(&format!(
                 "def {cert_name} : ProofCertificateV1 String := {{\n\
@@ -980,19 +1513,53 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                    hops                := {hops_block}\n\
                    finalBoundAst       := {final_bound}\n\
                    axiomPolicy         := .strictClassical\n\
-                 }}\n\n",
+                 }}\n\n\
+                 def {claimed_name} : RatBound := {claimed_rat}\n\n",
                 lean_string(&digest),
                 lean_string(&thm.theorem_name),
                 lean_string_list(&assumptions),
             ));
 
-            // Always assert `isStrictL3Valid = true` at L3 so Lean's kernel rejects any `admitHop`.
+            let multi_case = case_groups.len() > 1;
+            let mut case_defs: Vec<(String, String)> = Vec::new();
+            for (ci, (_cname, hp_list)) in case_groups.iter().enumerate() {
+                let hname = if multi_case {
+                    format!("hops_{slug}_case_{ci}")
+                } else {
+                    format!("hops_{slug}")
+                };
+                let suffix = if multi_case {
+                    format!("{slug}_case_{ci}")
+                } else {
+                    slug.clone()
+                };
+                let block = format_list(hp_list);
+                out.push_str(&format!("def {hname} : List HopProof := {block}\n\n"));
+                case_defs.push((hname, suffix));
+            }
+
+            // At L3, verify BOTH strict admit-free certificate AND mechanized HopProof chain(s) +
+            // exact rational/symbolic advantage-sum bound `sumHopLosses ≤ claimed` for each case.
             if ir.level == Level::L3 {
                 let thm_name = format!("{slug}_cert_valid");
                 out.push_str(&format!(
-                    "theorem {thm_name} : {cert_name}.isStrictL3Valid = true := by decide\n\n\
+                    "theorem {thm_name} : {cert_name}.isStrictL3Valid = true := by decide\n\
                      #print axioms {thm_name}\n\n"
                 ));
+                audit_thms.push(format!("{module_ns}.{thm_name}"));
+                for (hname, suffix) in &case_defs {
+                    let chain_thm = format!("{suffix}_hop_chain_valid");
+                    let bound_thm = format!("{suffix}_bound_sound");
+                    out.push_str(&format!(
+                        "theorem {chain_thm} : checkHopChain {hname} {claimed_name} = true := by decide\n\
+                         theorem {bound_thm} : sumHopLosses {hname} ≤ {claimed_name} :=\n\
+                           hop_chain_bound_sound {hname} {claimed_name} {chain_thm}\n\n\
+                         #print axioms {chain_thm}\n\
+                         #print axioms {bound_thm}\n\n"
+                    ));
+                    audit_thms.push(format!("{module_ns}.{chain_thm}"));
+                    audit_thms.push(format!("{module_ns}.{bound_thm}"));
+                }
             } else {
                 let thm_name = format!("{slug}_schema_valid");
                 out.push_str(&format!(
@@ -1004,6 +1571,13 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
     }
 
     emit_resource_grade_sanity(ir, &mod_slug, &mut out);
+    if ir.level == Level::L3 {
+        if !ir.proto_items.is_empty() {
+            audit_thms.push(format!("{module_ns}.{mod_slug}_resource_grade_seq_assoc"));
+            audit_thms.push(format!("{module_ns}.{mod_slug}_rounds_add_assoc"));
+        }
+        emit_inline_axiom_audit(&audit_thms, &mut out);
+    }
     out.push_str(&format!("end {module_ns}\n"));
     out
 }
@@ -1178,10 +1752,14 @@ fn check_rup_step(db: &BTreeMap<u64, Vec<i64>>, clause: &[i64], hints: &[u64]) -
 }
 
 fn validate_lrat_steps(cnf_clauses: &[Vec<i64>], steps: &[LratStep]) -> Result<(), String> {
-    let has_cnf = !cnf_clauses.is_empty();
+    if cnf_clauses.is_empty() {
+        return Err(
+            "E_LEAN_LRAT_NO_CNF: L3 LRAT verification requires a concrete CNF formula".to_string(),
+        );
+    }
+
     let mut db: BTreeMap<u64, Vec<i64>> = BTreeMap::new();
-    let mut deleted: BTreeSet<u64> = BTreeSet::new();
-    let mut last_id = if has_cnf { cnf_clauses.len() as u64 } else { 0 };
+    let mut last_id = cnf_clauses.len() as u64;
 
     for (idx, clause) in cnf_clauses.iter().enumerate() {
         for &lit in clause {
@@ -1209,28 +1787,10 @@ fn validate_lrat_steps(cnf_clauses: &[Vec<i64>], steps: &[LratStep]) -> Result<(
                         step_idx + 1
                     )));
                 }
-                if has_cnf {
-                    if let Err(reason) = check_rup_step(&db, lits, hints) {
-                        return Err(lrat_err(format!("step {} (clause {id}): {reason}", step_idx + 1)));
-                    }
-                    db.insert(*id, lits.clone());
-                } else {
-                    if hints.is_empty() {
-                        return Err(lrat_err(format!(
-                            "step {} (clause {id}): addition step has empty hint list",
-                            step_idx + 1
-                        )));
-                    }
-                    for &hint_id in hints {
-                        if hint_id == 0 || hint_id >= *id || deleted.contains(&hint_id) {
-                            return Err(lrat_err(format!(
-                                "step {} (clause {id}): invalid or deleted hint clause ID {hint_id}",
-                                step_idx + 1
-                            )));
-                        }
-                    }
-                    db.insert(*id, lits.clone());
+                if let Err(reason) = check_rup_step(&db, lits, hints) {
+                    return Err(lrat_err(format!("step {} (clause {id}): {reason}", step_idx + 1)));
                 }
+                db.insert(*id, lits.clone());
                 last_id = *id;
                 if lits.is_empty() {
                     derived_empty = true;
@@ -1244,22 +1804,12 @@ fn validate_lrat_steps(cnf_clauses: &[Vec<i64>], steps: &[LratStep]) -> Result<(
                     )));
                 }
                 for &del_id in deleted_ids {
-                    if has_cnf {
-                        if db.remove(&del_id).is_none() {
-                            return Err(lrat_err(format!(
-                                "step {}: deletion references unknown or already-deleted clause ID {del_id}",
-                                step_idx + 1
-                            )));
-                        }
-                    } else if del_id == 0 || del_id > last_id || deleted.contains(&del_id) {
+                    if db.remove(&del_id).is_none() {
                         return Err(lrat_err(format!(
-                            "step {}: deletion references invalid or already-deleted clause ID {del_id}",
+                            "step {}: deletion references unknown or already-deleted clause ID {del_id}",
                             step_idx + 1
                         )));
-                    } else {
-                        db.remove(&del_id);
                     }
-                    deleted.insert(del_id);
                 }
             }
         }
@@ -1298,13 +1848,21 @@ fn format_lean_nat_list(ids: &[u64]) -> String {
     }
 }
 
-/// Validate an LRAT payload (rejecting corrupted clause/literal/hint IDs with `E_LEAN_LRAT_INVALID`)
-/// and emit a self-contained Lean 4.16.0 module that kernel-checks the LRAT certificate.
+/// Validate an LRAT payload against a concrete CNF formula (forbidding empty-CNF fallback with
+/// `E_LEAN_LRAT_NO_CNF` and rejecting corrupted hints/clauses with `E_LEAN_LRAT_INVALID`),
+/// and emit a Lean 4.16.0 module that kernel-checks `ProofOven.Kernel.Lrat.checkLrat` and
+/// derives `ProofOven.Kernel.Lrat.Unsatisfiable cnfFormula` via `checkLrat_sound`.
 pub fn emit_lrat_check_lean(
     module_name: &str,
     cnf_clauses: &[Vec<i64>],
     lrat_text: &str,
 ) -> Result<String, String> {
+    if cnf_clauses.is_empty() {
+        return Err(
+            "E_LEAN_LRAT_NO_CNF: L3 LRAT verification requires a concrete CNF formula".to_string(),
+        );
+    }
+
     let steps = parse_lrat_steps(lrat_text)?;
     validate_lrat_steps(cnf_clauses, &steps)?;
 
@@ -1313,16 +1871,20 @@ pub fn emit_lrat_check_lean(
     let digest = blake3::hash(lrat_text.as_bytes()).to_hex().to_string();
 
     let mut out = String::new();
+    out.push_str("import Lean\n");
     out.push_str("import ProofOven.Kernel\n\n");
-    out.push_str("open ProofOven.Kernel\n\n");
+    out.push_str("open ProofOven.Kernel\n");
+    out.push_str("open ProofOven.Kernel.Lrat\n\n");
     out.push_str(&format!("namespace {ns}\n\n"));
 
-    out.push_str(
-        "inductive LratStep where\n\
-         | add (cid : Nat) (lits : List Int) (hints : List Nat)\n\
-         | del (cid : Nat) (ids : List Nat)\n\
-         deriving DecidableEq, Repr\n\n",
-    );
+    let cnf_literals = cnf_clauses
+        .iter()
+        .map(|c| format_lean_clause(c))
+        .collect::<Vec<_>>()
+        .join(",\n  ");
+    out.push_str(&format!(
+        "def cnfFormula : CnfFormula := [\n  {cnf_literals}\n]\n\n"
+    ));
 
     let step_literals = steps
         .iter()
@@ -1362,87 +1924,22 @@ pub fn emit_lrat_check_lean(
         lean_string(&digest),
     ));
 
-    if !cnf_clauses.is_empty() {
-        let init_db = cnf_clauses
-            .iter()
-            .enumerate()
-            .map(|(i, c)| format!("({}, {})", i + 1, format_lean_clause(c)))
-            .collect::<Vec<_>>()
-            .join(",\n  ");
-        out.push_str(&format!(
-            "def initDb : List (Nat × List Int) := [\n  {init_db}\n]\n\n\
-inductive ClauseStatus where\n\
-  | sat\n\
-  | conflict\n\
-  | unit (l : Int)\n\
-  | openClause\n\
-  deriving DecidableEq, Repr\n\n\
-def scanClause (assign : List Int) : List Int → Option Int → ClauseStatus\n\
-  | [], none => .conflict\n\
-  | [], some u => .unit u\n\
-  | l :: ls, pending =>\n\
-    if assign.contains l then .sat\n\
-    else if assign.contains (-l) then scanClause assign ls pending\n\
-    else\n\
-      match pending with\n\
-      | none => scanClause assign ls (some l)\n\
-      | some _ => .openClause\n\n\
-def propagateHints (db : List (Nat × List Int)) (assign : List Int) : List Nat → Bool\n\
-  | [] => false\n\
-  | h :: hs =>\n\
-    match db.find? (fun entry => entry.1 == h) with\n\
-    | none => false\n\
-    | some (_, c) =>\n\
-      match scanClause assign c none with\n\
-      | .conflict => hs.isEmpty\n\
-      | .unit u => propagateHints db (u :: assign) hs\n\
-      | .sat => false\n\
-      | .openClause => false\n\n\
-def checkStep (db : List (Nat × List Int)) (lastId : Nat) : LratStep → Option (List (Nat × List Int) × Nat)\n\
-  | .add cid lits hints =>\n\
-    if cid ≤ lastId then none\n\
-    else if !lits.all (fun l => l != 0) then none\n\
-    else if !propagateHints db (lits.map (fun l => -l)) hints then none\n\
-    else some ((cid, lits) :: db, cid)\n\
-  | .del cid ids =>\n\
-    if cid < lastId then none\n\
-    else if !ids.all (fun id => db.any (fun entry => entry.1 == id)) then none\n\
-    else some (db.filter (fun entry => !ids.contains entry.1), lastId)\n\n\
-def checkLrat (db : List (Nat × List Int)) (lastId : Nat) : List LratStep → Bool\n\
-  | [] => false\n\
-  | [s] =>\n\
-    (match checkStep db lastId s, s with\n\
-    | some _, .add _ [] _ => true\n\
-    | _, _ => false)\n\
-  | s :: rest =>\n\
-    (match checkStep db lastId s with\n\
-    | none => false\n\
-    | some (db', lastId') => checkLrat db' lastId' rest)\n\n\
-theorem {slug}_lrat_valid : checkLrat initDb {} lratSteps = true ∧ cert_{slug}.isStrictL3Valid = true := by decide\n\n\
-#print axioms {slug}_lrat_valid\n\n",
-            cnf_clauses.len(),
-        ));
-    } else {
-        out.push_str(&format!(
-            "def checkStructural (lastId : Nat) (deleted : List Nat) : List LratStep → Bool\n\
-  | [] => false\n\
-  | [.add cid [] hints] =>\n\
-    cid > lastId && !hints.isEmpty && hints.all (fun h => h > 0 && h < cid && !deleted.contains h)\n\
-  | [.del _ _] => false\n\
-  | .add cid lits hints :: rest =>\n\
-    cid > lastId &&\n\
-    lits.all (fun l => l != 0) &&\n\
-    !hints.isEmpty &&\n\
-    hints.all (fun h => h > 0 && h < cid && !deleted.contains h) &&\n\
-    checkStructural cid deleted rest\n\
-  | .del cid ids :: rest =>\n\
-    cid ≥ lastId &&\n\
-    ids.all (fun d => d > 0 && d ≤ lastId && !deleted.contains d) &&\n\
-    checkStructural lastId (ids ++ deleted) rest\n\n\
-theorem {slug}_lrat_valid : checkStructural 0 [] lratSteps = true ∧ cert_{slug}.isStrictL3Valid = true := by decide\n\n\
-#print axioms {slug}_lrat_valid\n\n"
-        ));
-    }
+    let valid_thm = format!("{slug}_lrat_valid");
+    let unsat_thm = format!("{slug}_unsat");
+    out.push_str(&format!(
+        "theorem {valid_thm} :\n\
+           ProofOven.Kernel.Lrat.checkLrat cnfFormula lratSteps = true ∧\n\
+           cert_{slug}.isStrictL3Valid = true := by decide\n\n\
+         theorem {unsat_thm} : ProofOven.Kernel.Lrat.Unsatisfiable cnfFormula :=\n\
+           ProofOven.Kernel.Lrat.checkLrat_sound cnfFormula lratSteps {valid_thm}.1\n\n\
+         #print axioms {valid_thm}\n\
+         #print axioms {unsat_thm}\n\n"
+    ));
+
+    emit_inline_axiom_audit(
+        &[format!("{ns}.{valid_thm}"), format!("{ns}.{unsat_thm}")],
+        &mut out,
+    );
 
     out.push_str(&format!("end {ns}\n"));
     Ok(out)

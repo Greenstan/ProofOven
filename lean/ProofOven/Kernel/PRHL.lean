@@ -25,19 +25,6 @@ def expect {α : Type} (μ : FinSPMF α) (f : α → Nat) : Nat :=
 def weight {α : Type} (μ : FinSPMF α) (P : α → Bool) : Nat :=
   μ.expect (fun a => if P a then 1 else 0)
 
-/-- Pushforward (functorial map) of a `FinSPMF` along `φ : α → β`. -/
-def map {α β : Type} (φ : α → β) (μ : FinSPMF α) : FinSPMF β where
-  support  := μ.support.map (fun p => (φ p.1, p.2))
-  denom    := μ.denom
-  denomPos := μ.denomPos
-
-/-- Sequential bind over continuations sharing a uniform positive denominator `D`. -/
-def bindUniform {α β : Type} (D : Nat) (hD : 0 < D)
-    (μ : FinSPMF α) (k : α → FinSPMF β) : FinSPMF β where
-  support  := μ.support.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * q.2)))
-  denom    := μ.denom * D
-  denomPos := Nat.mul_pos μ.denomPos hD
-
 theorem expectList_append {α : Type} (xs ys : List (α × Nat)) (f : α → Nat) :
     expectList (xs ++ ys) f = expectList xs f + expectList ys f := by
   induction xs with
@@ -116,9 +103,46 @@ theorem expect_map {α β : Type} (φ : α → β) (μ : FinSPMF α) (g : β →
   expectList_map μ.support φ g
 
 theorem expect_bindUniform {α β : Type} (D : Nat) (hD : 0 < D)
-    (μ : FinSPMF α) (k : α → FinSPMF β) (f : β → Nat) :
-    (bindUniform D hD μ k).expect f = μ.expect (fun a => (k a).expect f) :=
+    (μ : FinSPMF α) (k : α → FinSPMF β) (hk : ∀ a, (k a).denom ≤ D) (f : β → Nat) :
+    (bindUniform D hD μ k hk).expect f = μ.expect (fun a => (k a).expect f) :=
   expectList_flatMap_bind μ.support k f
+
+theorem expectList_mul_right {α : Type} (xs : List (α × Nat)) (f : α → Nat) (c : Nat) :
+    expectList xs (fun a => f a * c) = expectList xs f * c := by
+  induction xs with
+  | nil => simp [expectList]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [expectList, ih, Nat.add_mul, Nat.mul_assoc]
+
+theorem expectList_flatMap_bindScaled {α β : Type} (xs : List (α × Nat))
+    (k : α → FinSPMF β) (D : Nat) (f : β → Nat) :
+    expectList
+        (xs.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))) f =
+      expectList xs (fun a => (k a).expect f * (D / (k a).denom)) := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.flatMap_cons, expectList_append, expectList, ih]
+          have hrew :
+              (k a).support.map (fun q => (q.1, w * (q.2 * (D / (k a).denom)))) =
+              (k a).support.map (fun q => (q.1, (w * (D / (k a).denom)) * q.2)) := by
+            apply List.map_congr_left
+            intro q _
+            simp only [Prod.mk.injEq, true_and]
+            rw [Nat.mul_comm q.2 (D / (k a).denom), ← Nat.mul_assoc]
+          rw [hrew, expectList_scale]
+          simp only [expect]
+          congr 1
+          ac_rfl
+
+theorem expect_bind {α β : Type} (μ : FinSPMF α) (k : α → FinSPMF β) (f : β → Nat) :
+    (μ.bind k).expect f =
+      μ.expect (fun a => (k a).expect f * (prodDenoms μ.support k / (k a).denom)) :=
+  expectList_flatMap_bindScaled μ.support k (prodDenoms μ.support k) f
 
 end FinSPMF
 
@@ -299,7 +323,9 @@ theorem prhl_seq {α₁ α₂ β₁ β₂ : Type}
     (hk₁ : ∀ a₁, (k₁ a₁).denom = D)
     (hk₂ : ∀ a₂, (k₂ a₂).denom = D)
     (hk : ∀ a₁ a₂, R a₁ a₂ → Coupling S (k₁ a₁) (k₂ a₂)) :
-    Coupling S (FinSPMF.bindUniform D hD μ₁ k₁) (FinSPMF.bindUniform D hD μ₂ k₂) := by
+    Coupling S
+      (FinSPMF.bindUniform D hD μ₁ k₁ (fun a => Nat.le_of_eq (hk₁ a)))
+      (FinSPMF.bindUniform D hD μ₂ k₂ (fun a => Nat.le_of_eq (hk₂ a))) := by
   refine ⟨?_, ?_⟩
   · intro f g hfg
     rw [FinSPMF.expect_bindUniform, FinSPMF.expect_bindUniform]
@@ -327,6 +353,159 @@ theorem prhl_seq {α₁ α₂ β₁ β₂ : Type}
         = μ₂.expect (fun a₂ => (k₂ a₂).expect g) * μ₁.denom * D := by rw [Nat.mul_assoc]
       _ ≤ μ₁.expect (fun a₁ => (k₁ a₁).expect f) * μ₂.denom * D := Nat.mul_le_mul_right D houter
       _ = μ₁.expect (fun a₁ => (k₁ a₁).expect f) * (μ₂.denom * D) := by rw [Nat.mul_assoc]
+
+/-- Heterogeneous-denominator sequential composition (general monadic bind rule) for pRHL couplings:
+    continuations `k₁` and `k₂` may return distributions with arbitrary positive denominators,
+    scaled cleanly to the common denominators `prodDenoms μ₁.support k₁` and `prodDenoms μ₂.support k₂`. -/
+theorem prhl_seq_het {α₁ α₂ β₁ β₂ : Type}
+    {R : α₁ → α₂ → Prop} {S : β₁ → β₂ → Prop}
+    {μ₁ : FinSPMF α₁} {μ₂ : FinSPMF α₂}
+    {k₁ : α₁ → FinSPMF β₁} {k₂ : α₂ → FinSPMF β₂}
+    (hμ : Coupling R μ₁ μ₂)
+    (hk : ∀ a₁ a₂, R a₁ a₂ → Coupling S (k₁ a₁) (k₂ a₂)) :
+    Coupling S (FinSPMF.bind μ₁ k₁) (FinSPMF.bind μ₂ k₂) := by
+  classical
+  let D₁ := FinSPMF.prodDenoms μ₁.support k₁
+  let D₂ := FinSPMF.prodDenoms μ₂.support k₂
+  refine ⟨?_, ?_⟩
+  · intro f g hfg
+    let F : α₁ → Nat := fun a₁ =>
+      if ∃ w, (a₁, w) ∈ μ₁.support then (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ else 0
+    let G : α₂ → Nat := fun a₂ =>
+      if ∃ w, (a₂, w) ∈ μ₂.support then (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁
+      else maxOverSupport μ₁.support (fun a₁ => R a₁ a₂) F
+    have hF_eq : μ₁.expect F = (FinSPMF.bind μ₁ k₁).expect f * D₂ := by
+      rw [FinSPMF.expect_bind]
+      unfold FinSPMF.expect
+      rw [← FinSPMF.expectList_mul_right]
+      exact FinSPMF.expectList_congr_mem μ₁.support F _ (fun p hp => by
+        have hex : ∃ w, (p.1, w) ∈ μ₁.support := ⟨p.2, hp⟩
+        simp [F, D₁, hex, FinSPMF.expect])
+    have hG_eq : μ₂.expect G = (FinSPMF.bind μ₂ k₂).expect g * D₁ := by
+      rw [FinSPMF.expect_bind]
+      unfold FinSPMF.expect
+      rw [← FinSPMF.expectList_mul_right]
+      exact FinSPMF.expectList_congr_mem μ₂.support G _ (fun p hp => by
+        have hex : ∃ w, (p.1, w) ∈ μ₂.support := ⟨p.2, hp⟩
+        simp [G, D₂, hex, FinSPMF.expect])
+    have hFG : ∀ a₁ a₂, R a₁ a₂ → F a₁ ≤ G a₂ := by
+      intro a₁ a₂ hr
+      by_cases h₁ : ∃ w, (a₁, w) ∈ μ₁.support
+      · rcases h₁ with ⟨w₁, hw₁⟩
+        have h₁' : ∃ w, (a₁, w) ∈ μ₁.support := ⟨w₁, hw₁⟩
+        by_cases h₂ : ∃ w, (a₂, w) ∈ μ₂.support
+        · rcases h₂ with ⟨w₂, hw₂⟩
+          have h₂' : ∃ w, (a₂, w) ∈ μ₂.support := ⟨w₂, hw₂⟩
+          simp only [F, G, h₁', h₂', ↓reduceIte]
+          have hd₁ : (k₁ a₁).denom ∣ D₁ := FinSPMF.dvd_prodDenoms μ₁.support k₁ (a₁, w₁) hw₁
+          have hd₂ : (k₂ a₂).denom ∣ D₂ := FinSPMF.dvd_prodDenoms μ₂.support k₂ (a₂, w₂) hw₂
+          have hc₁ : (D₁ / (k₁ a₁).denom) * (k₁ a₁).denom = D₁ := Nat.div_mul_cancel hd₁
+          have hc₂ : (D₂ / (k₂ a₂).denom) * (k₂ a₂).denom = D₂ := Nat.div_mul_cancel hd₂
+          have hk_le : (k₁ a₁).expect f * (k₂ a₂).denom ≤ (k₂ a₂).expect g * (k₁ a₁).denom :=
+            (hk a₁ a₂ hr).expect_le f g hfg
+          have hpos : 0 < (k₁ a₁).denom * (k₂ a₂).denom :=
+            Nat.mul_pos (k₁ a₁).denomPos (k₂ a₂).denomPos
+          have hscaled :
+              (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom) ≤
+              (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom) := by
+            have hlhs :
+                (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom) =
+                ((k₁ a₁).expect f * (k₂ a₂).denom) * (D₁ * D₂) := by
+              calc (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom)
+                  = ((k₁ a₁).expect f * (k₂ a₂).denom) * (((D₁ / (k₁ a₁).denom) * (k₁ a₁).denom) * D₂) := by
+                      ac_rfl
+                _ = ((k₁ a₁).expect f * (k₂ a₂).denom) * (D₁ * D₂) := by rw [hc₁]
+            have hrhs :
+                (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom) =
+                ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * D₂) := by
+              calc (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom)
+                  = ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * ((D₂ / (k₂ a₂).denom) * (k₂ a₂).denom)) := by
+                      ac_rfl
+                _ = ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * D₂) := by rw [hc₂]
+            rw [hlhs, hrhs]
+            exact Nat.mul_le_mul_right (D₁ * D₂) hk_le
+          exact le_of_mul_le_mul_right hscaled hpos
+        · simp only [G, h₂, ↓reduceIte]
+          exact le_maxOverSupport μ₁.support (fun a₁ => R a₁ a₂) F (a₁, w₁) hw₁ hr
+      · simp only [F, h₁, ↓reduceIte]
+        exact Nat.zero_le _
+    have houter := hμ.expect_le F G hFG
+    rw [hF_eq, hG_eq] at houter
+    change (FinSPMF.bind μ₁ k₁).expect f * (μ₂.denom * D₂) ≤
+      (FinSPMF.bind μ₂ k₂).expect g * (μ₁.denom * D₁)
+    calc (FinSPMF.bind μ₁ k₁).expect f * (μ₂.denom * D₂)
+        = (FinSPMF.bind μ₁ k₁).expect f * D₂ * μ₂.denom := by ac_rfl
+      _ ≤ (FinSPMF.bind μ₂ k₂).expect g * D₁ * μ₁.denom := houter
+      _ = (FinSPMF.bind μ₂ k₂).expect g * (μ₁.denom * D₁) := by ac_rfl
+  · intro f g hgf
+    let G : α₂ → Nat := fun a₂ =>
+      if ∃ w, (a₂, w) ∈ μ₂.support then (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ else 0
+    let F : α₁ → Nat := fun a₁ =>
+      if ∃ w, (a₁, w) ∈ μ₁.support then (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂
+      else maxOverSupport μ₂.support (fun a₂ => R a₁ a₂) G
+    have hF_eq : μ₁.expect F = (FinSPMF.bind μ₁ k₁).expect f * D₂ := by
+      rw [FinSPMF.expect_bind]
+      unfold FinSPMF.expect
+      rw [← FinSPMF.expectList_mul_right]
+      exact FinSPMF.expectList_congr_mem μ₁.support F _ (fun p hp => by
+        have hex : ∃ w, (p.1, w) ∈ μ₁.support := ⟨p.2, hp⟩
+        simp [F, D₁, hex, FinSPMF.expect])
+    have hG_eq : μ₂.expect G = (FinSPMF.bind μ₂ k₂).expect g * D₁ := by
+      rw [FinSPMF.expect_bind]
+      unfold FinSPMF.expect
+      rw [← FinSPMF.expectList_mul_right]
+      exact FinSPMF.expectList_congr_mem μ₂.support G _ (fun p hp => by
+        have hex : ∃ w, (p.1, w) ∈ μ₂.support := ⟨p.2, hp⟩
+        simp [G, D₂, hex, FinSPMF.expect])
+    have hGF : ∀ a₁ a₂, R a₁ a₂ → G a₂ ≤ F a₁ := by
+      intro a₁ a₂ hr
+      by_cases h₂ : ∃ w, (a₂, w) ∈ μ₂.support
+      · rcases h₂ with ⟨w₂, hw₂⟩
+        have h₂' : ∃ w, (a₂, w) ∈ μ₂.support := ⟨w₂, hw₂⟩
+        by_cases h₁ : ∃ w, (a₁, w) ∈ μ₁.support
+        · rcases h₁ with ⟨w₁, hw₁⟩
+          have h₁' : ∃ w, (a₁, w) ∈ μ₁.support := ⟨w₁, hw₁⟩
+          simp only [F, G, h₁', h₂', ↓reduceIte]
+          have hd₁ : (k₁ a₁).denom ∣ D₁ := FinSPMF.dvd_prodDenoms μ₁.support k₁ (a₁, w₁) hw₁
+          have hd₂ : (k₂ a₂).denom ∣ D₂ := FinSPMF.dvd_prodDenoms μ₂.support k₂ (a₂, w₂) hw₂
+          have hc₁ : (D₁ / (k₁ a₁).denom) * (k₁ a₁).denom = D₁ := Nat.div_mul_cancel hd₁
+          have hc₂ : (D₂ / (k₂ a₂).denom) * (k₂ a₂).denom = D₂ := Nat.div_mul_cancel hd₂
+          have hk_ge : (k₂ a₂).expect g * (k₁ a₁).denom ≤ (k₁ a₁).expect f * (k₂ a₂).denom :=
+            (hk a₁ a₂ hr).expect_ge f g hgf
+          have hpos : 0 < (k₁ a₁).denom * (k₂ a₂).denom :=
+            Nat.mul_pos (k₁ a₁).denomPos (k₂ a₂).denomPos
+          have hscaled :
+              (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom) ≤
+              (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom) := by
+            have hlhs :
+                (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom) =
+                ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * D₂) := by
+              calc (k₂ a₂).expect g * (D₂ / (k₂ a₂).denom) * D₁ * ((k₁ a₁).denom * (k₂ a₂).denom)
+                  = ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * ((D₂ / (k₂ a₂).denom) * (k₂ a₂).denom)) := by
+                      ac_rfl
+                _ = ((k₂ a₂).expect g * (k₁ a₁).denom) * (D₁ * D₂) := by rw [hc₂]
+            have hrhs :
+                (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom) =
+                ((k₁ a₁).expect f * (k₂ a₂).denom) * (D₁ * D₂) := by
+              calc (k₁ a₁).expect f * (D₁ / (k₁ a₁).denom) * D₂ * ((k₁ a₁).denom * (k₂ a₂).denom)
+                  = ((k₁ a₁).expect f * (k₂ a₂).denom) * (((D₁ / (k₁ a₁).denom) * (k₁ a₁).denom) * D₂) := by
+                      ac_rfl
+                _ = ((k₁ a₁).expect f * (k₂ a₂).denom) * (D₁ * D₂) := by rw [hc₁]
+            rw [hlhs, hrhs]
+            exact Nat.mul_le_mul_right (D₁ * D₂) hk_ge
+          exact le_of_mul_le_mul_right hscaled hpos
+        · simp only [F, h₁, ↓reduceIte]
+          exact le_maxOverSupport μ₂.support (fun a₂ => R a₁ a₂) G (a₂, w₂) hw₂ hr
+      · simp only [G, h₂, ↓reduceIte]
+        exact Nat.zero_le _
+    have houter := hμ.expect_ge F G hGF
+    rw [hF_eq, hG_eq] at houter
+    change (FinSPMF.bind μ₂ k₂).expect g * (μ₁.denom * D₁) ≤
+      (FinSPMF.bind μ₁ k₁).expect f * (μ₂.denom * D₂)
+    calc (FinSPMF.bind μ₂ k₂).expect g * (μ₁.denom * D₁)
+        = (FinSPMF.bind μ₂ k₂).expect g * D₁ * μ₁.denom := by ac_rfl
+      _ ≤ (FinSPMF.bind μ₁ k₁).expect f * D₂ * μ₂.denom := houter
+      _ = (FinSPMF.bind μ₁ k₁).expect f * (μ₂.denom * D₂) := by ac_rfl
 
 /-- Bijection / reparameterization rule: pushing `μ` through any bijection `φ`
     yields an exact graph coupling `(a, φ a)`. -/

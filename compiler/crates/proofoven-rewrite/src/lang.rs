@@ -5,18 +5,21 @@ define_language! {
     /// Binder-safe cryptographic e-graph language spanning all 4 rewrite strata.
     pub enum CryptoLang {
         // Stratum 1: Bitwise / Algebraic
-        "xor" = Xor([Id; 2]),
-        "and" = And([Id; 2]),
-        "or"  = Or([Id; 2]),
-        "add" = Add([Id; 2]),
-        "sub" = Sub([Id; 2]),
-        "mul" = Mul([Id; 2]),
-        "pow" = Pow([Id; 2]),
-        "inv" = Inv(Id),
-        "neg" = Neg(Id),
-        "mod" = Mod([Id; 2]),
-        "0"   = Zero,
-        "1"   = One,
+        "xor"    = Xor([Id; 2]),
+        "and"    = And([Id; 2]),
+        "or"     = Or([Id; 2]),
+        "rotl"   = RotL([Id; 2]),
+        "rotr"   = RotR([Id; 2]),
+        "concat" = Concat([Id; 2]),
+        "add"    = Add([Id; 2]),
+        "sub"    = Sub([Id; 2]),
+        "mul"    = Mul([Id; 2]),
+        "pow"    = Pow([Id; 2]),
+        "inv"    = Inv(Id),
+        "neg"    = Neg(Id),
+        "mod"    = Mod([Id; 2]),
+        "0"      = Zero,
+        "1"      = One,
         Const(i64),
 
         // Stratum 1: Group / ElGamal
@@ -32,6 +35,7 @@ define_language! {
         "U"           = Uniform,
         "Zq"          = UniformZq,
         "dead_sample" = DeadSample(Id),
+        "seq"         = Seq([Id; 2]),
 
         // Stratum 3: Oracles / ROM
         "ro"        = RO([Id; 2]),        // (ro tag x)
@@ -45,9 +49,42 @@ define_language! {
         "par"    = Par([Id; 2]),
         "id_pkg" = IdPkg,
         "hybrid" = Hybrid([Id; 2]),
+        "inline" = Inline([Id; 2]),
 
         // Variables & domain tags (kept last so keywords match first)
         Symbol(Symbol),
+    }
+}
+
+/// Cryptographic sort lattice for e-class type soundness.
+/// `Unknown` is bottom (⊥), `BitVec`/`ZMod`/`Group`/`Dist`/`Pkg` are incomparable known sorts,
+/// and `Conflict` is top (⊤) indicating an ill-sorted / cross-sort collision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Sort {
+    #[default]
+    Unknown,
+    BitVec,
+    ZMod,
+    Group,
+    Dist,
+    Pkg,
+    Conflict,
+}
+
+impl Sort {
+    /// Join-semilattice operation on sorts (commutative, associative, idempotent).
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Sort::Unknown, s) | (s, Sort::Unknown) => s,
+            (s1, s2) if s1 == s2 => s1,
+            _ => Sort::Conflict,
+        }
+    }
+
+    /// True iff `self` is compatible with `expected` (i.e. `Unknown` or equal to `expected`).
+    /// Always `false` for `Sort::Conflict` or any distinct known sort.
+    pub fn is_compatible(self, expected: Sort) -> bool {
+        self == Sort::Unknown || self == expected
     }
 }
 
@@ -62,18 +99,22 @@ pub struct CryptoData {
     /// Lower bound on free syntactic multiplicity per variable across equivalent terms in this e-class.
     /// Missing key represents `0`.
     pub var_counts: BTreeMap<Symbol, usize>,
-    /// Whether this e-class contains an unguarded secret-like symbol escape.
+    /// Whether ANY term in this e-class contains an unguarded secret-like symbol escape (union-sound).
     pub has_secret_escape: bool,
     /// Domain tags observed inside oracle expressions in this e-class.
     pub domain_tags: BTreeSet<Symbol>,
-    /// Constant integer value if known.
+    /// Constant integer value if uniquely known (flat lattice with `const_conflict` as top).
     pub constant: Option<i64>,
+    /// True if two distinct constant values were merged into this e-class.
+    pub const_conflict: bool,
     /// True if this e-class is a uniform distribution token (`U` or `Zq`).
     pub is_uniform: bool,
+    /// Inferred cryptographic sort of this e-class.
+    pub sort: Sort,
 }
 
 /// E-class analysis tracking free variables, exact/minimal variable multiplicities,
-/// domain tags, and secret-escape information for guarded cryptographic rewrites.
+/// domain tags, cryptographic sorts, and secret-escape information for guarded rewrites.
 #[derive(Debug, Clone, Default)]
 pub struct CryptoAnalysis;
 
@@ -109,14 +150,36 @@ impl CryptoAnalysis {
         out
     }
 
-    fn merge_data_of(a: &CryptoData, b: &CryptoData) -> CryptoData {
-        let symbol = a.symbol.or(b.symbol);
+    /// Commutative, associative, idempotent join-semilattice merge of two `CryptoData` values.
+    pub fn merge_data(a: &CryptoData, b: &CryptoData) -> CryptoData {
+        let symbol = match (a.symbol, b.symbol) {
+            (Some(x), Some(y)) => {
+                if x.as_str() <= y.as_str() {
+                    Some(x)
+                } else {
+                    Some(y)
+                }
+            }
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        };
         let free_vars = Self::intersect_sets(&a.free_vars, &b.free_vars);
         let var_counts = Self::min_counts(&a.var_counts, &b.var_counts);
-        let has_secret_escape = a.has_secret_escape && b.has_secret_escape;
+        // Secret escape MUST use union (`||`) so merging an escaping term with an innocuous
+        // term never erases a secret escape!
+        let has_secret_escape = a.has_secret_escape || b.has_secret_escape;
         let domain_tags = Self::union_sets(&a.domain_tags, &b.domain_tags);
-        let constant = a.constant.or(b.constant);
+        let (constant, const_conflict) = if a.const_conflict || b.const_conflict {
+            (None, true)
+        } else {
+            match (a.constant, b.constant) {
+                (None, c) | (c, None) => (c, false),
+                (Some(x), Some(y)) if x == y => (Some(x), false),
+                (Some(_), Some(_)) => (None, true),
+            }
+        };
         let is_uniform = a.is_uniform || b.is_uniform;
+        let sort = a.sort.join(b.sort);
         CryptoData {
             symbol,
             free_vars,
@@ -124,7 +187,77 @@ impl CryptoAnalysis {
             has_secret_escape,
             domain_tags,
             constant,
+            const_conflict,
             is_uniform,
+            sort,
+        }
+    }
+
+    fn infer_node_sort(enode: &CryptoLang, child_sort: impl Fn(&Id) -> Sort) -> Sort {
+        match enode {
+            // BitVec operators
+            CryptoLang::Xor([a, b])
+            | CryptoLang::And([a, b])
+            | CryptoLang::Or([a, b])
+            | CryptoLang::Concat([a, b]) => Sort::BitVec.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::RotL([v, shift]) | CryptoLang::RotR([v, shift]) => {
+                let s_val = Sort::BitVec.join(child_sort(v));
+                let s_shift = child_sort(shift);
+                let shift_ok = matches!(s_shift, Sort::Unknown | Sort::ZMod | Sort::BitVec);
+                if s_val == Sort::BitVec && shift_ok {
+                    Sort::BitVec
+                } else {
+                    Sort::Conflict
+                }
+            }
+
+            // ZMod operators
+            CryptoLang::Add([a, b])
+            | CryptoLang::Sub([a, b])
+            | CryptoLang::Mul([a, b])
+            | CryptoLang::Pow([a, b])
+            | CryptoLang::Mod([a, b]) => Sort::ZMod.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::Neg(a) | CryptoLang::Inv(a) => Sort::ZMod.join(child_sort(a)),
+
+            // Group operators
+            CryptoLang::Gen | CryptoLang::GId => Sort::Group,
+            CryptoLang::GInv(a) => Sort::Group.join(child_sort(a)),
+            CryptoLang::GMul([a, b]) => Sort::Group.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::GExp([base, exp]) => {
+                let base_s = Sort::Group.join(child_sort(base));
+                let exp_s = Sort::ZMod.join(child_sort(exp));
+                if base_s == Sort::Group && exp_s == Sort::ZMod {
+                    Sort::Group
+                } else {
+                    Sort::Conflict
+                }
+            }
+
+            // Distribution operators
+            CryptoLang::Sample(_)
+            | CryptoLang::Uniform
+            | CryptoLang::UniformZq
+            | CryptoLang::DeadSample(_)
+            | CryptoLang::Seq(_) => Sort::Dist,
+
+            // Package / Oracle operators
+            CryptoLang::IdPkg
+            | CryptoLang::RO(_)
+            | CryptoLang::LazyRO(_)
+            | CryptoLang::EagerRO(_)
+            | CryptoLang::Presample(_)
+            | CryptoLang::IndepRO(_) => Sort::Pkg,
+            CryptoLang::Comp([a, b])
+            | CryptoLang::Par([a, b])
+            | CryptoLang::Hybrid([a, b])
+            | CryptoLang::Inline([a, b]) => Sort::Pkg.join(child_sort(a)).join(child_sort(b)),
+
+            // Polymorphic literals, pairs, and bare variables
+            CryptoLang::Zero
+            | CryptoLang::One
+            | CryptoLang::Const(_)
+            | CryptoLang::Pair(_)
+            | CryptoLang::Symbol(_) => Sort::Unknown,
         }
     }
 }
@@ -134,23 +267,31 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
 
     fn make(egraph: &EGraph<CryptoLang, Self>, enode: &CryptoLang) -> Self::Data {
         let d = |id: &Id| &egraph[*id].data;
+        let sort = Self::infer_node_sort(enode, |id| d(id).sort);
 
         match enode {
             CryptoLang::Zero => CryptoData {
                 constant: Some(0),
+                sort,
                 ..CryptoData::default()
             },
             CryptoLang::One => CryptoData {
                 constant: Some(1),
+                sort,
                 ..CryptoData::default()
             },
             CryptoLang::Const(c) => CryptoData {
                 constant: Some(*c),
+                sort,
                 ..CryptoData::default()
             },
-            CryptoLang::Gen | CryptoLang::GId | CryptoLang::IdPkg => CryptoData::default(),
+            CryptoLang::Gen | CryptoLang::GId | CryptoLang::IdPkg => CryptoData {
+                sort,
+                ..CryptoData::default()
+            },
             CryptoLang::Uniform | CryptoLang::UniformZq => CryptoData {
                 is_uniform: true,
+                sort,
                 ..CryptoData::default()
             },
             CryptoLang::Symbol(sym) => {
@@ -166,7 +307,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape,
                     domain_tags: BTreeSet::new(),
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
             CryptoLang::Sample([var, dist, body]) => {
@@ -190,10 +333,16 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape,
                     domain_tags,
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
-            CryptoLang::DeadSample(body) => d(body).clone(),
+            CryptoLang::DeadSample(body) => {
+                let mut out = d(body).clone();
+                out.sort = sort;
+                out
+            }
             CryptoLang::RO([tag, x])
             | CryptoLang::LazyRO([tag, x])
             | CryptoLang::EagerRO([tag, x])
@@ -211,7 +360,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape: td.has_secret_escape || xd.has_secret_escape,
                     domain_tags,
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
             CryptoLang::IndepRO([t1, t2]) => {
@@ -231,7 +382,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape: d1.has_secret_escape || d2.has_secret_escape,
                     domain_tags,
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
             CryptoLang::GExp([base, exp]) => {
@@ -247,7 +400,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape,
                     domain_tags,
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
             other => {
@@ -271,19 +426,26 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     has_secret_escape,
                     domain_tags,
                     constant: None,
+                    const_conflict: false,
                     is_uniform: false,
+                    sort,
                 }
             }
         }
     }
 
     fn merge(&mut self, to: &mut Self::Data, from: Self::Data) -> DidMerge {
-        let merged = Self::merge_data_of(to, &from);
+        let merged = Self::merge_data(to, &from);
         let did_to = merged != *to;
         let did_from = merged != from;
         *to = merged;
         DidMerge(did_to, did_from)
     }
+}
+
+/// Infer the cryptographic `Sort` of a concrete `RecExpr<CryptoLang>` subtree bottom-up.
+pub fn infer_subtree_sort(expr: &RecExpr<CryptoLang>, id: Id) -> Sort {
+    CryptoAnalysis::infer_node_sort(&expr[id], |cid| infer_subtree_sort(expr, *cid))
 }
 
 /// Parse an s-expression string into a `RecExpr<CryptoLang>`.

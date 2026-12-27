@@ -19,26 +19,221 @@ inductive CostAtom where
   | custom    : String → CostAtom
   deriving DecidableEq, Repr
 
+/-- Total unnormalized probability mass of a weighted support list. -/
+def supportWeight {α : Type} : List (α × Nat) → Nat
+  | []           => 0
+  | (_, w) :: xs => w + supportWeight xs
+
+private theorem supportWeight_foldl_aux {α : Type} (xs : List (α × Nat)) (acc : Nat) :
+    xs.foldl (fun a p => a + p.2) acc = acc + supportWeight xs := by
+  induction xs generalizing acc with
+  | nil => simp [supportWeight]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.foldl_cons, supportWeight, ih, Nat.add_assoc]
+
+/-- `supportWeight` agrees with left-fold accumulation over support entries. -/
+theorem supportWeight_eq_foldl {α : Type} (xs : List (α × Nat)) :
+    supportWeight xs = xs.foldl (fun acc p => acc + p.2) 0 := by
+  rw [supportWeight_foldl_aux, Nat.zero_add]
+
+theorem supportWeight_append {α : Type} (xs ys : List (α × Nat)) :
+    supportWeight (xs ++ ys) = supportWeight xs + supportWeight ys := by
+  induction xs with
+  | nil => simp [supportWeight]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp [supportWeight, ih, Nat.add_assoc]
+
+theorem supportWeight_map_fst {α β : Type} (xs : List (α × Nat)) (φ : α → β) :
+    supportWeight (xs.map (fun p => (φ p.1, p.2))) = supportWeight xs := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp [supportWeight, ih]
+
+theorem supportWeight_scale {α : Type} (xs : List (α × Nat)) (c : Nat) :
+    supportWeight (xs.map (fun p => (p.1, c * p.2))) = c * supportWeight xs := by
+  induction xs with
+  | nil => simp [supportWeight]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.map_cons, supportWeight, ih, Nat.mul_add]
+
+theorem supportWeight_map_ones {α : Type} (xs : List α) :
+    supportWeight (xs.map (fun a => (a, 1))) = xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+      simp only [List.map_cons, supportWeight, List.length_cons, ih]
+      omega
+
 /-- Minimal finite discrete sub-probability mass function (Phase-0 kernel representation).
-    Missing probability mass (`denom - sum(weights)`) corresponds to `abort` / `⊥`. -/
+    Missing probability mass (`denom - supportWeight support`) corresponds to `abort` / `⊥`.
+    Carries the verified sub-probability invariant `mass_le_one : supportWeight support ≤ denom`. -/
 structure FinSPMF (α : Type) where
-  support  : List (α × Nat)
-  denom    : Nat
-  denomPos : 0 < denom
+  support     : List (α × Nat)
+  denom       : Nat
+  denomPos    : 0 < denom
+  mass_le_one : supportWeight support ≤ denom
 
 namespace FinSPMF
 
+/-- Total unnormalized probability mass of `μ`. -/
+def totalWeight {α : Type} (μ : FinSPMF α) : Nat :=
+  supportWeight μ.support
+
+theorem totalWeight_le_denom {α : Type} (μ : FinSPMF α) :
+    μ.totalWeight ≤ μ.denom :=
+  μ.mass_le_one
+
+theorem totalWeight_eq_foldl {α : Type} (μ : FinSPMF α) :
+    μ.totalWeight = μ.support.foldl (fun acc p => acc + p.2) 0 :=
+  supportWeight_eq_foldl μ.support
+
 /-- Point-mass (deterministic) distribution. -/
 def pure {α : Type} (a : α) : FinSPMF α where
-  support  := [(a, 1)]
-  denom    := 1
-  denomPos := Nat.zero_lt_one
+  support     := [(a, 1)]
+  denom       := 1
+  denomPos    := Nat.zero_lt_one
+  mass_le_one := by simp [supportWeight]
 
 /-- Zero-mass (unconditional abort) sub-distribution. -/
 def abort {α : Type} : FinSPMF α where
-  support  := []
-  denom    := 1
-  denomPos := Nat.zero_lt_one
+  support     := []
+  denom       := 1
+  denomPos    := Nat.zero_lt_one
+  mass_le_one := Nat.zero_le 1
+
+/-- Uniform discrete distribution over a non-empty finite list `xs`. -/
+def uniform {α : Type} (xs : List α) (hne : 0 < xs.length) : FinSPMF α where
+  support     := xs.map (fun a => (a, 1))
+  denom       := xs.length
+  denomPos    := hne
+  mass_le_one := Nat.le_of_eq (supportWeight_map_ones xs)
+
+/-- Pushforward (functorial map) of a `FinSPMF` along `φ : α → β`. -/
+def map {α β : Type} (φ : α → β) (μ : FinSPMF α) : FinSPMF β where
+  support     := μ.support.map (fun p => (φ p.1, p.2))
+  denom       := μ.denom
+  denomPos    := μ.denomPos
+  mass_le_one := by
+    rw [supportWeight_map_fst]
+    exact μ.mass_le_one
+
+/-- Scale both numerator weights and denominator of `μ` by a positive factor `k`. -/
+def scaleDenom {α : Type} (μ : FinSPMF α) (k : Nat) (hk : 0 < k) : FinSPMF α where
+  support     := μ.support.map (fun p => (p.1, k * p.2))
+  denom       := μ.denom * k
+  denomPos    := Nat.mul_pos μ.denomPos hk
+  mass_le_one := by
+    rw [supportWeight_scale, Nat.mul_comm μ.denom k]
+    exact Nat.mul_le_mul_left k μ.mass_le_one
+
+private theorem supportWeight_bindUniform_le {α β : Type} (xs : List (α × Nat))
+    (k : α → FinSPMF β) (D : Nat) (hk : ∀ a, (k a).denom ≤ D) :
+    supportWeight (xs.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * q.2)))) ≤
+      supportWeight xs * D := by
+  induction xs with
+  | nil => simp [supportWeight]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.flatMap_cons, supportWeight_append, supportWeight_scale, supportWeight]
+          have ha : supportWeight (k a).support ≤ D := Nat.le_trans (k a).mass_le_one (hk a)
+          calc w * supportWeight (k a).support +
+               supportWeight (rest.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * q.2))))
+              ≤ w * D + supportWeight rest * D := Nat.add_le_add (Nat.mul_le_mul_left w ha) ih
+            _ = (w + supportWeight rest) * D := (Nat.add_mul w (supportWeight rest) D).symm
+
+/-- Sequential bind over continuations whose denominators are bounded by `D`. -/
+def bindUniform {α β : Type} (D : Nat) (hD : 0 < D)
+    (μ : FinSPMF α) (k : α → FinSPMF β)
+    (hk : ∀ a, (k a).denom ≤ D) : FinSPMF β where
+  support     := μ.support.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * q.2)))
+  denom       := μ.denom * D
+  denomPos    := Nat.mul_pos μ.denomPos hD
+  mass_le_one :=
+    Nat.le_trans (supportWeight_bindUniform_le μ.support k D hk)
+      (Nat.mul_le_mul_right D μ.mass_le_one)
+
+/-- Product of continuation denominators over a finite weighted support list. -/
+def prodDenoms {α β : Type} : List (α × Nat) → (α → FinSPMF β) → Nat
+  | [], _ => 1
+  | (a, _) :: rest, k => (k a).denom * prodDenoms rest k
+
+theorem prodDenoms_pos {α β : Type} (xs : List (α × Nat)) (k : α → FinSPMF β) :
+    0 < prodDenoms xs k := by
+  induction xs with
+  | nil => exact Nat.zero_lt_one
+  | cons p rest ih =>
+      cases p with
+      | mk a _ =>
+          exact Nat.mul_pos (k a).denomPos ih
+
+theorem dvd_prodDenoms {α β : Type} (xs : List (α × Nat)) (k : α → FinSPMF β)
+    (p : α × Nat) (hmem : p ∈ xs) :
+    (k p.1).denom ∣ prodDenoms xs k := by
+  induction xs with
+  | nil => cases hmem
+  | cons q rest ih =>
+      cases q with
+      | mk a w =>
+          simp only [prodDenoms]
+          cases hmem with
+          | head => exact Nat.dvd_mul_right (k a).denom (prodDenoms rest k)
+          | tail _ htail => exact Nat.dvd_trans (ih htail) (Nat.dvd_mul_left (prodDenoms rest k) (k a).denom)
+
+private theorem supportWeight_bindScaled_le {α β : Type} (xs : List (α × Nat))
+    (k : α → FinSPMF β) (D : Nat)
+    (hdvd : ∀ p, p ∈ xs → (k p.1).denom ∣ D) :
+    supportWeight (xs.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))) ≤
+      supportWeight xs * D := by
+  induction xs with
+  | nil => simp [supportWeight]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.flatMap_cons, supportWeight_append, supportWeight]
+          have hd_a : (k a).denom ∣ D := hdvd (a, w) (List.Mem.head rest)
+          have hrest := ih (fun q hq => hdvd q (List.Mem.tail (a, w) hq))
+          have hbranch :
+              supportWeight ((k a).support.map (fun q => (q.1, w * (q.2 * (D / (k a).denom))))) ≤ w * D := by
+            have hrew :
+                (k a).support.map (fun q => (q.1, w * (q.2 * (D / (k a).denom)))) =
+                (k a).support.map (fun q => (q.1, (w * (D / (k a).denom)) * q.2)) := by
+              apply List.map_congr_left
+              intro q _
+              simp only [Prod.mk.injEq, true_and]
+              rw [Nat.mul_comm q.2 (D / (k a).denom), ← Nat.mul_assoc]
+            rw [hrew, supportWeight_scale]
+            have hmul_div : (D / (k a).denom) * (k a).denom = D := Nat.div_mul_cancel hd_a
+            calc (w * (D / (k a).denom)) * supportWeight (k a).support
+                ≤ (w * (D / (k a).denom)) * (k a).denom := Nat.mul_le_mul_left _ (k a).mass_le_one
+              _ = w * ((D / (k a).denom) * (k a).denom) := Nat.mul_assoc _ _ _
+              _ = w * D := by rw [hmul_div]
+          calc supportWeight ((k a).support.map (fun q => (q.1, w * (q.2 * (D / (k a).denom))))) +
+               supportWeight (rest.flatMap (fun p => (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom))))))
+              ≤ w * D + supportWeight rest * D := Nat.add_le_add hbranch hrest
+            _ = (w + supportWeight rest) * D := (Nat.add_mul w (supportWeight rest) D).symm
+
+/-- General monadic bind over continuations with arbitrary (heterogeneous) denominators,
+    automatically scaling each branch to the common denominator `prodDenoms μ.support k`. -/
+def bind {α β : Type} (μ : FinSPMF α) (k : α → FinSPMF β) : FinSPMF β :=
+  let D := prodDenoms μ.support k
+  { support     := μ.support.flatMap (fun p =>
+      (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))
+    denom       := μ.denom * D
+    denomPos    := Nat.mul_pos μ.denomPos (prodDenoms_pos μ.support k)
+    mass_le_one :=
+      Nat.le_trans
+        (supportWeight_bindScaled_le μ.support k D (dvd_prodDenoms μ.support k))
+        (Nat.mul_le_mul_right D μ.mass_le_one) }
 
 end FinSPMF
 

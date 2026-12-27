@@ -10,7 +10,7 @@ use proofoven_lean_bridge::{
 use proofoven_prover::{
     HopStatus, HopVerification, ProverReport, SecurityRegime, TheoremProofReport,
 };
-use proofoven_rewrite::RewriteProofTrace;
+use proofoven_rewrite::{RewriteProofTrace, RewriteStep};
 use proofoven_syntax::{Level, SourceFile, Span};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -204,6 +204,8 @@ fn live_perfect_it_certificates_verify_with_lean4() {
         assert!(!result.axioms_used.iter().any(|a| a == "sorryAx"));
         assert!(result.lean_source.contains("ProofCertificateV1 String"));
         assert!(result.lean_source.contains("isStrictL3Valid = true := by decide"));
+        assert!(result.lean_source.contains("checkHopChain"));
+        assert!(result.lean_source.contains("hop_chain_bound_sound"));
         assert!(result.lean_source.contains("ResourceGrade.seq_assoc"));
         assert!(result.lean_source.contains("CostExpr.add_assoc"));
     }
@@ -216,7 +218,7 @@ fn live_computational_multihop_certificates_verify_with_lean4() {
     let cases = vec![
         (
             "ElGamal_IND_CPA",
-            "Adv_DDH",
+            "1 * Adv_DDH + q * Adv_DDH",
             vec!["DDH".to_string()],
             "game_indist",
             vec![
@@ -277,7 +279,7 @@ fn live_computational_multihop_certificates_verify_with_lean4() {
         ),
         (
             "PSI_CA_UC",
-            "n * Adv_DDH + 1/4",
+            "n * Adv_DDH + Adv_PRF + 1/4",
             vec!["DDH".to_string(), "PRF".to_string()],
             "uc_realizes",
             vec![
@@ -481,19 +483,19 @@ c valid minimal UNSAT LRAT proof
     let err3 = emit_lrat_check_lean("BadId", &cnf, corrupt_id).unwrap_err();
     assert!(err3.contains("E_LEAN_LRAT_INVALID"));
 
-    let res_struct = verify_lrat_payload(&[], valid_lrat, &root)
-        .expect("valid structural-only LRAT proof should pass Lean 4 check");
+    // Empty-CNF fallback is strictly forbidden at L3 (`E_LEAN_LRAT_NO_CNF`).
+    let err_empty = verify_lrat_payload(&[], valid_lrat, &root)
+        .expect_err("empty CNF MUST be rejected with E_LEAN_LRAT_NO_CNF");
     assert!(
-        res_struct.verified && res_struct.axiom_audit_clean,
-        "valid structural-only LRAT failed Lean 4 check:\nstderr:\n{}\nsource:\n{}",
-        res_struct.stderr,
-        res_struct.lean_source
+        err_empty.contains("E_LEAN_LRAT_NO_CNF"),
+        "expected E_LEAN_LRAT_NO_CNF, got: {err_empty}"
     );
-
-    // MUT-LRAT-CORRUPT: structural-only mode rejects bad hint ID >= step ID
-    let corrupt_struct = "5 1 0 1 7 0\n6 0 5 3 4 0\n";
-    let err4 = emit_lrat_check_lean("BadStruct", &[], corrupt_struct).unwrap_err();
-    assert!(err4.contains("E_LEAN_LRAT_INVALID"));
+    let err_emit_empty = emit_lrat_check_lean("NoCnf", &[], valid_lrat)
+        .expect_err("emit_lrat_check_lean MUST reject empty CNF");
+    assert!(
+        err_emit_empty.contains("E_LEAN_LRAT_NO_CNF"),
+        "expected E_LEAN_LRAT_NO_CNF, got: {err_emit_empty}"
+    );
 }
 
 #[test]
@@ -705,7 +707,15 @@ fn live_lean4_kernel_verifies_proofoven_solver_php43_and_qfbv_lrat_proofs() {
         "PHP(4,3) Lean proof must have zero sorry: {:?}",
         php_res.axioms_used
     );
-    assert!(php_res.lean_source.contains("checkLrat initDb"));
+    assert!(php_res
+        .lean_source
+        .contains("ProofOven.Kernel.Lrat.checkLrat cnfFormula lratSteps"));
+    assert!(php_res
+        .lean_source
+        .contains("ProofOven.Kernel.Lrat.checkLrat_sound"));
+    assert!(php_res
+        .lean_source
+        .contains("ProofOven.Kernel.Lrat.Unsatisfiable cnfFormula"));
 
     // 2) 8-bit QF_BV `(x xor y) xor y != x`: bitblast, solve, and verify in live Lean 4.16.0
     let x = BvExpr::Var("x".to_string(), 8);
@@ -809,5 +819,278 @@ fn live_lean4_kernel_verifies_proofoven_solver_php43_and_qfbv_lrat_proofs() {
     assert!(
         !corrupt_lean_res.stderr.is_empty(),
         "expected Lean 4 kernel error diagnostic on corrupted LRAT proof"
+    );
+}
+
+#[test]
+fn live_hop_proof_deep_rewrite_and_exact_rat_bound_positive_and_negative() {
+    let root = lean_root();
+
+    // Positive: deep-embedded CryptoStep trace citing registered rules from the 33-rule manifest
+    // + exact rational loss accumulation (1/4 + 1/4 = 1/2 ≤ 1/2).
+    let ir = make_ir(
+        Level::L3,
+        vec![make_proto("DeepHopProto", "1", false, false)],
+        Vec::new(),
+    );
+    let valid_report = make_report(
+        "DeepHopValid",
+        SecurityRegime::Computational,
+        "1/2 + 2 * Adv_DDH",
+        vec![
+            make_hop(
+                "G0",
+                "G1",
+                "egg_equiv",
+                "0",
+                HopStatus::Verified,
+                Some(RewriteProofTrace {
+                    lhs: "(xor (xor a b) b)".to_string(),
+                    rhs: "a".to_string(),
+                    steps: vec![RewriteStep {
+                        rule_id: "rw_xor_cancel_right".to_string(),
+                        direction: "forward".to_string(),
+                        before: "(xor (xor a b) b)".to_string(),
+                        after: "a".to_string(),
+                    }],
+                    used_rules: vec!["rw_xor_cancel_right".to_string()],
+                    replayed_valid: true,
+                }),
+                "deep-embedded xor cancellation",
+            ),
+            make_hop(
+                "G1",
+                "G2",
+                "bad_event",
+                "1/4",
+                HopStatus::Verified,
+                None,
+                "collision_bad_1",
+            ),
+            make_hop(
+                "G2",
+                "G3",
+                "statistical",
+                "1/4",
+                HopStatus::Verified,
+                None,
+                "tvd_smoothing",
+            ),
+            make_hop(
+                "G3",
+                "G4",
+                "assumption_reduction:DDH",
+                "2 * Adv_DDH",
+                HopStatus::Verified,
+                None,
+                "ddh reduction",
+            ),
+        ],
+        0,
+        OvenVerdict::Baked,
+    );
+
+    let ok_res = verify_with_lean(&ir, &valid_report, &root)
+        .expect("Lean invocation should succeed on valid deep HopProof");
+    assert!(
+        ok_res.verified && ok_res.axiom_audit_clean,
+        "valid HopProof with 33-rule CryptoStep + exact RatBound MUST verify!\nstderr:\n{}\nsource:\n{}",
+        ok_res.stderr,
+        ok_res.lean_source
+    );
+    assert!(ok_res.lean_source.contains(".rewriteEquiv"));
+    assert!(ok_res.lean_source.contains("rw_xor_cancel_right"));
+    assert!(ok_res.lean_source.contains("hop_chain_bound_sound"));
+
+    // Negative 1: Exact rational sum exceeds claimed bound (1/3 + 1/3 = 2/3 > 1/2).
+    let bad_rat_report = make_report(
+        "OverBudgetRat",
+        SecurityRegime::StatisticalIT,
+        "1/2",
+        vec![
+            make_hop("G0", "G1", "bad_event", "1/3", HopStatus::Verified, None, "bad_a"),
+            make_hop("G1", "G2", "statistical", "1/3", HopStatus::Verified, None, "stat_b"),
+        ],
+        0,
+        OvenVerdict::Baked,
+    );
+    let bad_rat_res = verify_with_lean(&ir, &bad_rat_report, &root)
+        .expect("Lean should execute on over-budget rational HopProof");
+    assert!(
+        !bad_rat_res.verified,
+        "Lean 4 kernel MUST reject HopProof where 1/3 + 1/3 > 1/2!\nsource:\n{}",
+        bad_rat_res.lean_source
+    );
+
+    // Negative 2: Symbolic advantage sum exceeds claimed bound (Adv_DDH + Adv_PRF > Adv_DDH).
+    let bad_sym_report = make_report(
+        "OverBudgetSym",
+        SecurityRegime::Computational,
+        "Adv_DDH",
+        vec![
+            make_hop(
+                "G0",
+                "G1",
+                "assumption_reduction:DDH",
+                "Adv_DDH",
+                HopStatus::Verified,
+                None,
+                "ddh step",
+            ),
+            make_hop(
+                "G1",
+                "G2",
+                "assumption_reduction:PRF",
+                "Adv_PRF",
+                HopStatus::Verified,
+                None,
+                "prf step missing from claimed bound",
+            ),
+        ],
+        0,
+        OvenVerdict::Baked,
+    );
+    let bad_sym_res = verify_with_lean(&ir, &bad_sym_report, &root)
+        .expect("Lean should execute on over-budget symbolic HopProof");
+    assert!(
+        !bad_sym_res.verified,
+        "Lean 4 kernel MUST reject HopProof where Adv_DDH + Adv_PRF > Adv_DDH!\nsource:\n{}",
+        bad_sym_res.lean_source
+    );
+
+    // Negative 3: Unregistered / bogus rewrite rule in CryptoStep trace is rejected by live Lean 4.
+    let bad_rule_report = make_report(
+        "BogusRuleTrace",
+        SecurityRegime::PerfectIT,
+        "0",
+        vec![make_hop(
+            "G0",
+            "G1",
+            "egg_equiv",
+            "0",
+            HopStatus::Verified,
+            Some(RewriteProofTrace {
+                lhs: "a".to_string(),
+                rhs: "b".to_string(),
+                steps: vec![RewriteStep {
+                    rule_id: "rw_fake_unsound_magic".to_string(),
+                    direction: "forward".to_string(),
+                    before: "a".to_string(),
+                    after: "b".to_string(),
+                }],
+                used_rules: vec!["rw_fake_unsound_magic".to_string()],
+                replayed_valid: false,
+            }),
+            "bogus rewrite rule",
+        )],
+        0,
+        OvenVerdict::Baked,
+    );
+    let bad_rule_res = verify_with_lean(&ir, &bad_rule_report, &root)
+        .expect("Lean should execute on bogus rewrite rule trace");
+    assert!(
+        !bad_rule_res.verified,
+        "Lean 4 kernel MUST reject unregistered rewrite rule in CryptoStep trace!"
+    );
+}
+
+#[test]
+fn live_lean4_rejects_bogus_pkg_equiv_and_finspmf_and_verifies_kernel_soundness() {
+    let root = lean_root();
+
+    // Negative (d): Bogus `PkgEquiv` with matching `init` (`initEq := rfl`) and state bijection,
+    // but NON-COMMUTING `handler` (one returns `true`, the other returns `false`), MUST fail to typecheck!
+    let bogus_pkg_equiv = r#"
+import ProofOven.Metatheory.RewriteSoundness
+
+open ProofOven.Kernel
+open ProofOven.Metatheory.RewriteSoundness
+
+def pkgTrue : StatePkg EmptyIface DecisionIface where
+  State   := Unit
+  init    := ()
+  handler := fun _ _ => .ret true
+
+def pkgFalse : StatePkg EmptyIface DecisionIface where
+  State   := Unit
+  init    := ()
+  handler := fun _ _ => .ret false
+
+def bogusEquiv : PkgEquiv pkgTrue pkgFalse where
+  toState     := id
+  invState    := id
+  leftInv     := fun _ => rfl
+  rightInv    := fun _ => rfl
+  initEq      := rfl
+  handlerComm := fun _ _ _ => rfl
+"#;
+    let bogus_res = verify_lean_source("ProofOven.Cert.BogusPkgEquiv", bogus_pkg_equiv, &root)
+        .expect("Lean should run on bogus PkgEquiv snippet");
+    assert!(
+        !bogus_res.verified,
+        "Lean 4 MUST reject bogus PkgEquiv with non-commuting handler!\nstderr:\n{}",
+        bogus_res.stderr
+    );
+
+    // Negative: Bogus `FinSPMF` whose total weight exceeds `denom` (3 > 2) MUST fail to typecheck!
+    let bogus_spmf = r#"
+import ProofOven.Kernel.StatePkg
+open ProofOven.Kernel
+
+def bogusDist : FinSPMF Bool where
+  support     := [(true, 2), (false, 1)]
+  denom       := 2
+  denomPos    := by decide
+  mass_le_one := by decide
+"#;
+    let spmf_res = verify_lean_source("ProofOven.Cert.BogusFinSPMF", bogus_spmf, &root)
+        .expect("Lean should run on bogus FinSPMF snippet");
+    assert!(
+        !spmf_res.verified,
+        "Lean 4 MUST reject FinSPMF violating mass_le_one (3 > 2)!"
+    );
+
+    // Positive: Live Lean 4 verifies heterogeneous-denominator `prhl_seq_het` (denominators 2 vs 3),
+    // `OracleCompBridge.maxQueries` counting queries inside `.sample` continuations, and clean axioms!
+    let positive_kernel_check = r#"
+import ProofOven.Kernel
+import ProofOven.Interop
+
+open ProofOven.Kernel
+open ProofOven.Interop
+
+def coin : FinSPMF Bool :=
+  FinSPMF.uniform [true, false] (by decide)
+
+def hetCont : Bool → FinSPMF Nat
+  | true  => FinSPMF.uniform [0, 1] (by decide)
+  | false => FinSPMF.uniform [0, 1, 2] (by decide)
+
+theorem het_seq_refl : Coupling Eq (FinSPMF.bind coin hetCont) (FinSPMF.bind coin hetCont) :=
+  prhl_seq_het (prhl_refl coin) (fun a b h => by subst h; exact prhl_refl (hetCont a))
+
+def sampleThenQuery : GradedComp DecisionIface Unit Bool :=
+  .sample (FinSPMF.pure ()) (fun _ => .query () () (fun r => .ret r))
+
+theorem sample_query_counted :
+    OracleCompBridge.maxQueries [()] (fun _ => [true, false]) sampleThenQuery = 1 := by
+  decide
+
+#print axioms het_seq_refl
+#print axioms sample_query_counted
+#print axioms OracleCompBridge.maxQueries_sound
+#print axioms QueryBound.sample_query_not_zero
+"#;
+    let pos_res = verify_lean_source(
+        "ProofOven.Cert.KernelSoundnessChecks",
+        positive_kernel_check,
+        &root,
+    )
+    .expect("Lean should run on positive kernel soundness check");
+    assert!(
+        pos_res.verified && pos_res.axiom_audit_clean,
+        "positive kernel soundness checks MUST pass Lean 4!\nstderr:\n{}\naxioms: {:?}",
+        pos_res.stderr,
+        pos_res.axioms_used
     );
 }

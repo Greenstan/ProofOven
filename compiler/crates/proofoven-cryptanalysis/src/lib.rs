@@ -29,8 +29,14 @@ pub fn run_l1_falsifier(ir: &TypedIr) -> AnalysisReport {
     let red_witnesses = reduction_falsify::falsify_reductions(ir);
     witnesses.extend(red_witnesses);
 
-    // Zero False-Positive Contract: retain only independently re-executed witnesses.
-    witnesses.retain(|w| w.reexecuted_verified);
+    // Zero False-Positive Contract: retain independently re-executed witnesses,
+    // plus explicitly labeled static AST protocol heuristics (`PROTO-*` / `NONCE-REUSE`)
+    // which honestly report `reexecuted_verified: false`.
+    witnesses.retain(|w| {
+        w.reexecuted_verified
+            || w.attack_id.starts_with("PROTO-")
+            || w.attack_id == "NONCE-REUSE"
+    });
 
     // Prepend witness diagnostics so every verified witness appears in `report.diagnostics`.
     let mut all_diags: Vec<_> = witnesses.iter().map(|w| w.diagnostic.clone()).collect();

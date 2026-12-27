@@ -385,7 +385,11 @@ impl AttackStrategy for ProtocolFalsifierStrategy {
         let res = proto_falsify::falsify_protocols(ir);
         res.witnesses
             .into_iter()
-            .filter(|w| w.reexecuted_verified)
+            .filter(|w| {
+                w.reexecuted_verified
+                    || w.attack_id.starts_with("PROTO-")
+                    || w.attack_id == "NONCE-REUSE"
+            })
             .map(|w| PluginFinding {
                 strategy_id: self.id().to_string(),
                 pillar: self.pillar().to_string(),
