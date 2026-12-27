@@ -24,7 +24,7 @@ flowchart TD
     LEAN["proofoven-lean-bridge<br/>(VCVio codegen, Lean 4 IPC, Aeneas/hax pipeline)"]
     LATEX["proofoven-latex<br/>(Paper-ready LaTeX games, pseudocode, tables, TikZ/plots)"]
     GUICORE["proofoven-gui-core<br/>(Salsa host, LSP/RPC state, streaming trace views, cancellation)"]
-    CLI["proofoven-cli (`oven`)<br/>(Rich CLI & ratatui TUI: compile, bake, run, trace, attack, latex, CI)"]
+    CLI["proofoven-cli (`oven`)<br/>(Rich CLI & ratatui TUI: compile, roast, bake, cook, trace, attack, CI)"]
 
     IR --> SYN
     EVAL --> IR
@@ -62,7 +62,7 @@ flowchart TD
 | **`proofoven-lean-bridge`** | Emits clean, human-readable **Lean 4** + sliced **`Mathlib4`** proof certificates targeting **`ProofOven.Kernel`** (`StatePkg` / `GradedComp`, primary) with optional **`VCVio`** bidirectional interop (`OracleComp`, `simulateQ`, `evalDist`). Manages persistent Lean 4 worker process (LSP/JSON-RPC), precompiled `.olean` incremental caching, proof-check status parsing, and optional **`Aeneas`/`Charon`** (or **`hax`**) Rust-code verification pipeline. | `serde_json`, `tokio`, `blake3` (cache keys), `tempfile` | MIT / Apache-2.0 |
 | **`proofoven-latex`** | Deterministic LaTeX exporter: Cryptocode-style game-hop sequences, reduction pseudocode, security-bound theorem statements, parameter-sweep tables, and PGFPlots/TikZ complexity curves derived directly from verified IR & evaluation artifacts. | `tera` or typed AST printer | MIT / Apache-2.0 |
 | **`proofoven-gui-core`** | Shared stateful orchestration engine powering desktop/Tauri/web/IDE clients: owns the `salsa::Database`, background job scheduler, cancellation tokens, live ring-buffer trace subscription, diffing, provenance manifest, and LSP server adapter. | `salsa`, `crossbeam-channel`, `tower-lsp`, `tokio`, `tracing` | MIT / Apache-2.0 |
-| **`proofoven-cli`** | Rich terminal CLI & interactive TUI workbench (`oven` / `proofoven` alias — see [`cli-plan.md`](cli-plan.md)): `compile`, flagship `bake` (`BAKED`/`PAR-BAKED`/`UNDERBAKED`/`BURNT (WEAK)`/`BURNT`/`RAW` with hop autopsy, assumption-mismatch diagnostics & repair recipes), `cook` (`--to latex\|bin\|rust\|lean`), `eval`, `repl`, `bigo`, `check`, `fmt`, `lint`, `run`, `sweep`, `trace`, `attack`/`burn`, `estimate`, `latex`, `test`, `mutate`, `audit-axioms`, `bench`, `exotic-scorecard`, `doctor`, `workers`, `studio`. TrueColor cards, Braille plots, `--tui` mode, and CI JSON/SARIF exit codes. | `clap`, `clap_complete`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `console`, `owo-colors`, `comfy-table` | MIT / Apache-2.0 |
+| **`proofoven-cli`** | Rich terminal CLI & interactive TUI workbench (`oven` / `proofoven` alias — see [`cli-plan.md`](cli-plan.md)): `compile`, flagship `bake` (`BAKED`/`PAR-BAKED`/`UNDERBAKED`/`BURNT (WEAK)`/`BURNT`/`RAW` with hop autopsy, assumption-mismatch diagnostics & repair recipes), `cook` (`--to latex\|bin\|rust\|lean`), `roast`, `eval`, `repl`, `bigo`, `check`, `fmt`, `lint`, `sweep`, `trace`, `attack`/`burn`, `estimate`, `latex`, `test`, `mutate`, `audit-axioms`, `bench`, `exotic-scorecard`, `doctor`, `workers`, `studio`. TrueColor cards, Braille plots, `--tui` mode, and CI JSON/SARIF exit codes. | `clap`, `clap_complete`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `console`, `owo-colors`, `comfy-table` | MIT / Apache-2.0 |
 
 ### 1.3 Workspace Manifest Skeleton (`Cargo.toml`)
 
@@ -182,7 +182,7 @@ SourceFile (input)
 
 ### 2.4 Optional GPU Execution Backend (`proofoven-eval` — Phase 3–5, Feature-Gated)
 
-For massively data-parallel cryptographic workloads (10×–100× faster on GPU than CPU), `proofoven-eval` supports optional GPU acceleration scoped either to the **entire program** (`--device auto|cpu|gpu` on `oven run`, `sweep`, `eval`, `bench`, `attack`, `cook --to bin`) or to **individual subroutines / protocols / benchmarks** inside `.oven` via a zero-semantic placement hint (`@device(gpu)` on any `fn`/`protocol`/`module`, or `time(..., device = gpu)` in `bench`).
+For massively data-parallel cryptographic workloads (10×–100× faster on GPU than CPU), `proofoven-eval` supports optional GPU acceleration scoped either to the **entire program** (`--device auto|cpu|gpu` on `oven roast`, `sweep`, `eval`, `bench`, `attack`, `cook --to bin`) or to **individual subroutines / protocols / benchmarks** inside `.oven` via a zero-semantic placement hint (`@device(gpu)` on any `fn`/`protocol`/`module`, or `time(..., device = gpu)` in `bench`).
 
 To capture ~95% of real-world GPU crypto speedups without bloating the core compiler with a general Turing-complete `.oven`-to-GPU compiler, GPU support is split into two clean, opt-in tiers:
 
@@ -367,7 +367,7 @@ private = { ignore = true }
 
 | Phase | Scope | Key Deliverables & Exit Criteria |
 | :--- | :--- | :--- |
-| **Phase 1 — Core Spine & Rich CLI Foundation** | `syntax`, `ir`, `eval`, `cli` | Salsa DB active; AST → typed IR; `oven init`/`compile`/`check`/`run`/`sweep`/`trace` with rich `miette`/`comfy-table`/`indicatif` output & initial `ratatui` trace TUI; Rayon + `pulp` sweep benchmarked; `rtrb` trace ring buffer working; `arkworks`/`curve25519-dalek`/`ml-kem` stdlib eval green; `cargo deny check` passing. |
+| **Phase 1 — Core Spine & Rich CLI Foundation** | `syntax`, `ir`, `eval`, `cli` | Salsa DB active; AST → typed IR; `oven init`/`compile`/`check`/`roast`/`sweep`/`trace` with rich `miette`/`comfy-table`/`indicatif` output & initial `ratatui` trace TUI; Rayon + `pulp` sweep benchmarked; `rtrb` trace ring buffer working; `arkworks`/`curve25519-dalek`/`ml-kem` stdlib eval green; `cargo deny check` passing. |
 | **Phase 2 — Rewriting, Solver Portfolio & `oven bake` / `attack`** | `rewrite`, `cryptanalysis` (Tier 1), `cli` | `egg`/`egglog` canonicalization passes; `rustsat`+`CaDiCaL`, `good_lp`+`HiGHS`, `Bitwuzla` & `Z3` supervised workers with L2 BLAKE3 disk cache; `oven bake` L1–L2 falsification & `🔥 BURNT` forensics reports (hop autopsy, witness replay, repair recipe) + `oven attack`/`burn` trails matching `CryptoSMT`/`CASCADA` benchmarks. |
 | **Phase 3 — Proofs, Lean 4 Bridge & Full `oven bake` Verdicts** | `prover`, `lean-bridge`, `latex`, `cli` | Full `oven bake` L3 (`✓ BAKED` / `◐ PAR-BAKED` / `◔ UNDERBAKED` / `⚠ BURNT (WEAK)` / `🔥 BURNT`) + `oven bake --tui` interactive Game-Hop DAG & hop diff viewer; persistent Lean 4 LSP worker; end-to-end emitted `VCVio`/reactive proof checks clean in Lean 4 + Mathlib4; `oven latex --check` zero-drift export; JSON/SARIF CI outputs. |
 | **Phase 4 — External IPC Packs, Verification Bridge & Studio Handoff** | `cryptanalysis` (Tier 2), `Aeneas`, `gui-core`, `cli` | Warm Python/Sage IPC worker for `lattice-estimator` (`oven estimate --synthesize-params --plot` Braille bit-security curves); `flatter`/`fplll`/`msolve`/`CLAASP` optional plugin adapters with full provenance (`oven workers`); `oven compile --emit rust --verify-aeneas` Charon + `Aeneas` demo; `proofoven-gui-core` streaming traces & LSP diagnostics + `oven studio` handoff. |
