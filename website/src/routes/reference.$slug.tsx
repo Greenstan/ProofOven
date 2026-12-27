@@ -5,8 +5,8 @@ import { DocRenderer } from '~/components/DocRenderer'
 import { DocsLayout } from '~/components/DocsLayout'
 
 export const Route = createFileRoute('/reference/$slug')({
-  validateSearch: (search: Record<string, unknown>) => ({
-    q: typeof search.q === 'string' ? search.q : '',
+  validateSearch: (search: Record<string, unknown>): { q?: string } => ({
+    q: typeof search.q === 'string' && search.q ? search.q : undefined,
   }),
   loader: ({ params }) => {
     const doc = docsBundle.docsByRoute[`/reference/${params.slug}`]

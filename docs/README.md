@@ -54,6 +54,7 @@ Every primitive in `stdlib/` carries a standardized **Security & Industry Profil
 - [Alternatives & Landscape](reference/alternatives.md) — Detailed comparison against VCVio, EasyCrypt, SSProve, Cryptol, CryptoVerif, Tamarin, and Jasmin/HACL\*
 - [Diagnostics Reference](reference/diagnostics.md) — Complete index of `E_*`, `W_*` (including `W_BROKEN_PRIMITIVE` and `W_LEGACY_PRIMITIVE`), and `BRK-*` cryptanalysis codes
 - [Case Study: Multi-Round PSI-CA Proof Audit](reference/case-study-psi-ca.md) — How ProofOven catches stateful single-round collapses, dropped advantage terms, and broken guessing reductions
+- [Acknowledgments & Attribution](reference/acknowledgments.md) — Four-tier dependency & attribution boundary with upstream links for every library, solver, and research project
 
 ---
 

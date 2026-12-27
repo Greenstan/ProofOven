@@ -18,19 +18,34 @@ Threshold secret sharing, Oblivious Transfer, Private Set Intersection protocols
 
 #### API & Signatures
 
-- `Shamir.split(secret: Int, threshold: Nat, n: Nat) -> (Int, Int)[*]`
-- `Shamir.reconstruct(shares: (Int, Int)[*]) -> Int`
+- `Shamir.split(secret: Int, t: Nat, n: Nat, p?: Int) -> (Int, Int)[*]`
+- `Shamir.reconstruct(shares: (Int, Int)[*], p?: Int) -> Int`
 
-#### Runnable Example
+| Parameter | Type | Default / Constraints |
+| :--- | :--- | :--- |
+| `secret` | `Int` | Secret integer reduced modulo `p` (must satisfy `0 <= secret < p`) |
+| `t` | `Nat` | Reconstruction threshold (`1 <= t <= n`); any `t` shares recover `secret`, `< t` shares reveal zero bits |
+| `n` | `Nat` | Total number of shares generated (`x = 1, 2, ..., n`) |
+| `p` *(optional)* | `Int` | Prime field modulus; defaults to ProofOven's 256-bit field prime. If supplied to `split`, pass the **same `p`** to `reconstruct` |
+| `shares` | `(Int, Int)[*]` | List of at least `t` `(x, y)` share tuples in any order |
+
+#### Runnable Examples (Default 256-Bit Prime & Explicit Small Prime Field)
 
 ```oven
 import std.crypto.Shamir
 
-test "Shamir (3-of-5) threshold secret sharing":
+test "Shamir (3-of-5) default prime and custom prime modulus":
+  // 1. Default 256-bit prime field — any 3 distinct shares reconstruct 42
   shares = Shamir.split(42, 3, 5)
   assert(len(shares) == 5)
   assert(Shamir.reconstruct(shares[0..3]) == 42)
   assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == 42)
+  assert(Shamir.reconstruct([shares[4], shares[1], shares[3]]) == 42)
+
+  // 2. Explicit prime modulus p = 65537 (pass p to both split and reconstruct)
+  p = 65537
+  s_mod = Shamir.split(12345, 2, 4, p)
+  assert(Shamir.reconstruct([s_mod[1], s_mod[3]], p) == 12345)
 ```
 
 #### Further Reading

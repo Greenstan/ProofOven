@@ -18,25 +18,43 @@ Quantum-resistant lattice-based and hash-based primitives engineered for NIST FI
 
 #### API & Signatures
 
-- `MLKEM.keygen(param: 512 | 768 | 1024) -> (pk, sk)`
-- `MLKEM.encaps(pk) -> (ct, ss)` — returns ciphertext `ct` and 32-byte shared secret `ss`
-- `MLKEM.decaps(sk, ct) -> ss` — returns 32-byte shared secret (with implicit rejection on tampered `ct`)
+- `MLKEM.keygen(level?) -> (pk, sk)` — `level` is optional (`512`, `768` default, or `1024`)
+- `MLKEM.encaps(pk) -> (ct, ss)` — encapsulates a fresh 32-byte shared secret `ss` under `pk`
+- `MLKEM.decaps(sk, ct) -> ss` — decapsulates `ct` to a 32-byte `ss` (returns a deterministic pseudorandom key via implicit rejection if `ct` was tampered)
 
-#### Runnable Example
+| Parameter | Type | Default / Notes |
+| :--- | :--- | :--- |
+| `level` *(optional)* | `512 \| 768 \| 1024` | Defaults to **`768`** (NIST Category 3, recommended default); `512` = Cat 1, `1024` = Cat 5 |
+| `pk`, `sk` | `Byte[*]` | Key sizes follow FIPS 203 (`ML-KEM-768`: `pk = 1184 B`, `sk = 2400 B`, `ct = 1088 B`, `ss = 32 B`) |
+| **Returns** | `(pk, sk)` / `(ct, ss)` / `ss` | Always 32-byte shared secret `ss` |
+
+#### Runnable Examples (Parameter Sets, Implicit Rejection & Hybrid PQC KEM)
 
 ```oven
 import std.crypto.MLKEM
+import std.ec.Ristretto255
+import std.hash.SHA3_256
+import std.bytes.transcript_encode
 
-test "FIPS 203 ML-KEM-768 encaps/decaps & implicit rejection":
-  kp = MLKEM.keygen(768)
-  pk = kp[0]
-  sk = kp[1]
-
-  enc = MLKEM.encaps(pk)
-  ct  = enc[0]
-  ss1 = enc[1]
+test "FIPS 203 ML-KEM-768 (default), ML-KEM-512, and implicit rejection":
+  // 1. Default level (768)
+  (pk, sk) = MLKEM.keygen()
+  (ct, ss1) = MLKEM.encaps(pk)
   ss2 = MLKEM.decaps(sk, ct)
+  assert(len(ss1) == 32)
   assert(ss1 == ss2)
+
+  // 2. Explicit level (512 or 1024)
+  (pk512, sk512) = MLKEM.keygen(512)
+  (ct512, k1) = MLKEM.encaps(pk512)
+  assert(MLKEM.decaps(sk512, ct512) == k1)
+
+  // 3. Hybrid classical + post-quantum combiner (Ristretto255 + ML-KEM-768)
+  a <-$ Ristretto255.Scalar
+  b <-$ Ristretto255.Scalar
+  dh_shared = (Ristretto255.G * a) * b
+  hybrid_key = SHA3_256(transcript_encode(["hybrid-kem/v1", dh_shared, ss1]))
+  assert(len(hybrid_key) == 32)
 ```
 
 #### Further Reading
@@ -61,10 +79,11 @@ test "FIPS 203 ML-KEM-768 encaps/decaps & implicit rejection":
 
 #### API & Signatures
 
-- `ntt(v: Int[*]) -> Int[*]`, `intt(v_hat: Int[*]) -> Int[*]` over `Z_3329`
-- `cbd(eta: Nat)` — Centered Binomial noise sampler
-- `discrete_gauss(sigma: Float, center: Float)` — Discrete Gaussian noise sampler
-- `assuming LWE(n, q, sigma)` / `assuming MLWE(k, n, q, eta)`
+- `ntt(v: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — forward Number Theoretic Transform over `Z_3329`
+- `intt(v_hat: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — inverse NTT over `Z_3329`
+- `cbd(eta: Nat) -> Int` — Centered Binomial Distribution noise in `[-eta, +eta]` (ML-KEM uses `eta = 2` or `3`)
+- `discrete_gauss(sigma: Float) -> Int` — zero-centered discrete Gaussian noise with width `sigma`
+- `assuming LWE(n, q, sigma)` / `assuming MLWE(k, n, q, eta)` — typed theorem-level lattice assumptions (`n` dimension/ring degree, `k` module rank, `q` modulus, `sigma`/`eta` noise)
 
 #### Runnable Example
 

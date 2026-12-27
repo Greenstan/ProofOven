@@ -18,27 +18,42 @@ ProofOven provides executable probability distributions, statistical distance / 
 
 #### API & Signatures
 
-- `uniform(D)` — uniform distribution over range (`0..q`), finite set, field, `Z_q`, or `Bits(n)`
-- `bernoulli(p: Float)` — returns `true` with probability `p`
-- `cbd(eta: Nat)` — Centered Binomial Distribution `CBD_eta` (ML-KEM noise)
-- `discrete_gauss(sigma: Float, center: Float)` — discrete Gaussian distribution
-- `laplace(b: Float)` — Laplace noise distribution (differential privacy)
-- `choose(xs)` — uniform random element from collection `xs`
-- `tvd(dist_a, dist_b) -> Float` — Total Variation Distance `(1/2) * sum |p(x) - q(x)|`
-- `entropy(samples)` / `shannon_entropy(samples)` -> `Float` — Shannon entropy `H(X)` in bits
-- `min_entropy(samples) -> Float` — min-entropy `-log2(max_x p(x))` in bits
-- `hist(samples, bins)` — frequency histogram
+| Function | Arguments & Types | Return Value & Behavior |
+| :--- | :--- | :--- |
+| `uniform(spec?)` | Optional range (`0..q`), `Bits(n)`, `Set`, `List`, `Z_q`, or `P256.Scalar` (defaults to `F_p` if omitted) | Distribution object for `x <-$ uniform(...)` |
+| `bernoulli(p)` | `p: Float` in `[0.0, 1.0]` | `Bool` (`true` with probability `p`) |
+| `cbd(eta)` | `eta: Nat` (ML-KEM uses `2` or `3`) | `Int` in `[-eta, +eta]` (Centered Binomial `CBD_eta`, variance `eta / 2`) |
+| `discrete_gauss(sigma)` | `sigma: Float` (`> 0`) | Zero-centered `Int` sampled from discrete Gaussian of width `sigma` |
+| `laplace(b)` | `b: Float` (`> 0`, scale = `sensitivity / epsilon`) | `Float` drawn from `Laplace(0, b)` |
+| `choose(xs, k)` | Collection `xs` (`List`/`Tuple`/`Set`), count `k` (`0 <= k <= len(xs)`) | List of `k` distinct elements sampled **without replacement** |
+| `tvd(d1, d2)` | Two sample lists **or** two probability maps | `Float` Total Variation Distance `(1/2) * sum |p(x) - q(x)|` |
+| `entropy(samples)` / `min_entropy(samples)` | Sample list or probability map | Shannon entropy `H(X)` or min-entropy `-log2(max_x p(x))` in bits |
+| `hist(samples, bins?)` | Sample list + optional bin count | Frequency histogram map |
 
-#### Runnable Example
+#### Runnable Examples (Samplers, `choose(xs, k)`, & Statistical Distance)
 
 ```oven
-import std.dist.{uniform, cbd, discrete_gauss, tvd, entropy, min_entropy}
+import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, choose, tvd, entropy, min_entropy}
 
-test "CBD(2) and uniform statistical sanity":
-  samples = [ <-$ cbd(2) | _ in 0..2048 ]
-  h = entropy(samples)
+test "Distributions, subset sampling, and statistical estimators":
+  // 1. Lattice noise: CBD(2) and discrete Gaussian
+  cbd_samples = [ <-$ cbd(2) | _ in 0..2048 ]
+  h = entropy(cbd_samples)
   assert(h > 1.7 and h < 2.3, "CBD(2) entropy out of expected range")
+  g_noise = discrete_gauss(3.2)
+  assert(g_noise >= -40 and g_noise <= 40)
 
+  // 2. Sampling k distinct elements without replacement
+  committee = choose(["P1", "P2", "P3", "P4", "P5"], 3)
+  assert(len(committee) == 3)
+
+  // 3. Bernoulli coin flip & Laplace DP noise
+  coin = bernoulli(0.5)
+  dp_n = laplace(1.0)
+  assert(coin == true or coin == false)
+  assert(dp_n == dp_n)
+
+  // 4. Compare two uniform distributions via TVD and min-entropy
   u1 = [ <-$ uniform(0..16) | _ in 0..4096 ]
   u2 = [ <-$ uniform(0..16) | _ in 0..4096 ]
   assert(tvd(u1, u2) < 0.08)

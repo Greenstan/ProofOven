@@ -76,6 +76,7 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
       { title: 'Diagnostics Reference', route: '/reference/diagnostics', badge: 'Table' },
       { title: 'Alternatives & Landscape', route: '/reference/alternatives' },
       { title: 'Case Study: PSI-CA Audit', route: '/reference/case-study-psi-ca' },
+      { title: 'Acknowledgments', route: '/reference/acknowledgments' },
     ],
   },
 ]

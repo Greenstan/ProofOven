@@ -19,28 +19,34 @@ ProofOven provides exact arbitrary-precision integer number theory, finite exten
 #### API & Signatures
 
 - `gcd(a: Int, b: Int) -> Int` · `lcm(a: Int, b: Int) -> Int`
-- `egcd(a: Int, b: Int) -> (Int, Int, Int)` — returns `(g, s, t)` with `a * s + b * t == g`
-- `mod_inv(a: Int, n: Int) -> Int` — multiplicative inverse modulo `n`
-- `mod_pow(base: Int, exp: Int, n: Int) -> Int` — fast square-and-multiply modular exponentiation
-- `crt(remainders: Int[*], moduli: Int[*]) -> Int` — Chinese Remainder Theorem solver
+- `egcd(a: Int, b: Int) -> (g, s, t)` — Bézout triple with `a * s + b * t == g`
+- `mod_inv(a: Int, n: Int) -> Int` — modular multiplicative inverse `a^-1 mod n` (requires `gcd(a, n) == 1`)
+- `mod_pow(base: Int, exp: Int, n: Int) -> Int` — fast square-and-multiply `base^exp mod n` (supports negative `exp` when `gcd(base, n) == 1`)
+- `crt(remainders: Int[*], moduli: Int[*]) -> Int` — Chinese Remainder Theorem solver (requires pairwise coprime `moduli` and `len(remainders) == len(moduli)`)
 - `is_prime(n: Int) -> Bool` — deterministic / Baillie-PSW primality test
 - `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`, `min(a, b)`, `max(a, b)`
 
-#### Runnable Example
+#### Runnable Examples (CRT, Extended GCD, & Modular Inverses)
 
 ```oven
-import std.math.{crt, egcd, mod_inv, mod_pow, is_prime}
+import std.math.{crt, egcd, gcd, lcm, mod_inv, mod_pow, is_prime}
 
-fn rsa_crt_demo() -> Bool:
+test "std.math number theory patterns":
+  // 1. Solve x = 2 (mod 3), x = 3 (mod 5), x = 2 (mod 7)
   x = crt([2, 3, 2], [3, 5, 7])
-  (g, s, t) = egcd(240, 46)
-  inv = mod_inv(17, 3120)
-  p_ok = is_prime(65537)
-  pw = mod_pow(2, 16, 65537)
-  return (x == 23) and (g == 2) and (240 * s + 46 * t == 2) and ((17 * inv) % 3120 == 1) and p_ok and (pw == 65536)
+  assert(x == 23)
+  assert(x % 3 == 2 and x % 5 == 3 and x % 7 == 2)
 
-test "std.math basics":
-  assert(rsa_crt_demo())
+  // 2. Extended Euclidean algorithm: g = gcd(a, b) = a*s + b*t
+  (g, s, t) = egcd(240, 46)
+  assert(g == 2 and 240 * s + 46 * t == g)
+  assert(lcm(12, 18) == 36)
+
+  // 3. RSA-style exponentiation and inverse
+  inv = mod_inv(17, 3120)
+  assert((17 * inv) % 3120 == 1)
+  assert(is_prime(65537))
+  assert(mod_pow(2, 16, 65537) == 65536)
 ```
 
 #### Further Reading
@@ -150,20 +156,39 @@ test "AES MixColumns MDS matrix":
 
 #### API & Signatures
 
-- `poly_eval(coeffs: Int[*], x: Int) -> Int` — Horner evaluation of polynomial at `x`
-- `lagrange_interp(points: (Int, Int)[*]) -> Int[*]` — exact Lagrange interpolation
-- `ntt(v: Int[*]) -> Int[*]` — forward Number Theoretic Transform over `Z_3329` (Tier-A CPU/GPU accelerated)
-- `intt(v_hat: Int[*]) -> Int[*]` — inverse Number Theoretic Transform over `Z_3329`
+- `poly_eval(coeffs: Int[*], x: Int, p?: Int) -> Int` — evaluates `coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ... (mod p)` (constant term **first**; `p` defaults to 256-bit field prime)
+- `lagrange_interp(points: (Int, Int)[*]) -> Int[*]` — **1-arg form:** returns interpolated polynomial coefficients `[c_0, c_1, ...]`
+- `lagrange_interp(points: (Int, Int)[*], x: Int, p?: Int) -> Int` — **2- or 3-arg form:** evaluates the unique interpolating polynomial directly at `x` (modulo optional prime `p`)
+- `ntt(v: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — forward Number Theoretic Transform over `Z_3329`
+- `intt(v_hat: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — inverse NTT over `Z_3329`
 
-#### Runnable Example
+| Function | Arguments | Return Value |
+| :--- | :--- | :--- |
+| `poly_eval(coeffs, x, p?)` | `coeffs` (low-degree first `[c_0, c_1, ...]`), point `x`, optional prime `p` | `P(x) mod p` |
+| `lagrange_interp(pts)` | List of distinct `(x_i, y_i)` pairs | Interpolated coefficient list `[c_0, c_1, ...]` |
+| `lagrange_interp(pts, x, p?)` | `(x_i, y_i)` pairs, evaluation point `x`, optional prime `p` | Single scalar `P(x) mod p` |
+| `ntt(v, device = ...)` / `intt(...)` | Integer list reduced mod `3329`; optional named `device` | Transformed list of equal length |
+
+#### Runnable Examples (`poly_eval`, All `lagrange_interp` Forms & NTT)
 
 ```oven
 import std.poly.{poly_eval, lagrange_interp, ntt, intt}
 
-test "NTT round-trip over Z_3329":
+test "Polynomial evaluation, Lagrange interpolation forms, and NTT":
+  // 1. P(x) = 5 + 3x + 2x^2 (mod 97): P(4) = 5 + 12 + 32 = 49
+  assert(poly_eval([5, 3, 2], 4, 97) == 49)
+
+  // 2. Evaluate interpolated polynomial directly at x = 0 (mod 97)
+  pts = [(1, 10), (2, 19), (3, 32)]
+  assert(lagrange_interp(pts, 0, 97) == 5)
+
+  // 3. Recover full coefficient list (1-arg form over default prime)
+  coeffs = lagrange_interp([(0, 7), (1, 10), (2, 13)])
+  assert(coeffs[0] == 7 and coeffs[1] == 3)
+
+  // 4. FIPS 203 Z_3329 NTT / inverse NTT round-trip
   v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
-  v_hat = ntt(v)
-  assert(intt(v_hat) == v)
+  assert(intt(ntt(v)) == v)
 ```
 
 #### Further Reading

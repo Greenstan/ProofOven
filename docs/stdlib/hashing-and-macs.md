@@ -18,17 +18,32 @@ Cryptographic hash functions, keyed message authentication codes, parallel Merkl
 
 #### API & Signatures
 
-- `SHA256(msg: Byte[*] | Str) -> Byte[32]`
+- `SHA256(a, b, ...) -> Byte[32]` — variadic; accepts 1 or more arguments (`Str`, `Byte[*]`, `hex"..."`, `Int`, `Tuple`, `List`)
 
-#### Runnable Example
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `args...` | `Str \| Byte[*] \| Int \| Tuple \| List` | Single input hashes raw bytes directly (matching FIPS 180-4); multiple arguments are concatenated in order — wrap structured tuples with `transcript_encode([...])` to prevent ambiguity |
+| **Returns** | `Byte[32]` | 32-byte digest (format with `Hex.encode(digest)`) |
+
+#### Runnable Examples (String, Raw Bytes & Domain-Separated Hashing)
 
 ```oven
 import std.hash.SHA256
+import std.bytes.transcript_encode
 import std.text.Hex
 
-test "FIPS 180-4 SHA-256 vector":
+test "FIPS 180-4 SHA-256 and domain-separated usage":
+  // 1. Standard single string input
   digest = SHA256("abc")
   assert(Hex.encode(digest) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+  // 2. Binary hex bytes
+  assert(len(SHA256(hex"deadbeef")) == 32)
+
+  // 3. Domain-separated multi-field hash (immune to ("ab","c") vs ("a","bc") collision)
+  h1 = SHA256(transcript_encode(["app/v1", "ab", "c"]))
+  h2 = SHA256(transcript_encode(["app/v1", "a", "bc"]))
+  assert(h1 != h2)
 ```
 
 #### Further Reading
@@ -123,15 +138,28 @@ test "BLAKE3 digest length and determinism":
 
 - `HMAC_SHA256(key: Byte[*] | Str, msg: Byte[*] | Str) -> Byte[32]`
 
-#### Runnable Example
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `key` | `Byte[*]` or `Str` | Secret MAC key (any length; keys `> 64` bytes are pre-hashed per RFC 2104; use `>= 32` random bytes in practice) |
+| `msg` | `Byte[*]` or `Str` | Message bytes to authenticate |
+| **Returns** | `Byte[32]` | 32-byte authentication tag |
+
+#### Runnable Examples (RFC 4231 KAT & Verify-Before-Decrypt Pattern)
 
 ```oven
 import std.hash.HMAC_SHA256
+import std.crypto.ChaCha20
 import std.text.Hex
 
 test "RFC 4231 Test Case 2":
   tag = HMAC_SHA256("Jefe", "what do ya want for nothing?")
   assert(Hex.encode(tag) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+
+// Authenticate both nonce and ciphertext (Encrypt-then-MAC)
+fn seal_etm(ek: Byte[32], mk: Byte[32], nonce: Byte[12], msg: Str) -> (Byte[*], Byte[32]):
+  ct  = ChaCha20.encrypt(ek, nonce, 1, msg)
+  tag = HMAC_SHA256(mk, nonce || ct)
+  return (ct, tag)
 ```
 
 #### Further Reading
@@ -156,18 +184,28 @@ test "RFC 4231 Test Case 2":
 
 #### API & Signatures
 
-- `merkle_root(leaves: (Byte[*] | Str)[*]) -> Byte[32]` — parallel `BLAKE3` binary Merkle root
+- `merkle_root(leaves: (Byte[*] | Str)[*], device = "auto" | "cpu" | "gpu") -> Byte[32]`
 
-#### Runnable Example
+| Parameter | Type | Default / Notes |
+| :--- | :--- | :--- |
+| `leaves` | `(Byte[*] \| Str)[*]` | Non-empty list of leaves (strings, `hex"..."`, or byte arrays) |
+| `device` *(named, optional)* | `"auto" \| "cpu" \| "gpu"` | Overrides the CLI `--device` flag for this call (falls back to bit-exact CPU with `W_GPU_FALLBACK_CPU` if no GPU is present) |
+| **Returns** | `Byte[32]` | 32-byte `BLAKE3` binary Merkle tree root |
+
+#### Runnable Examples (Strings, Binary Leaves & Explicit Device Placement)
 
 ```oven
 import std.crypto.merkle_root
 
-test "Parallel BLAKE3 Merkle root":
+test "Parallel BLAKE3 Merkle root (strings and hex leaves)":
   r1 = merkle_root(["leaf0", "leaf1", "leaf2", "leaf3"])
   r2 = merkle_root(["leaf0", "leaf1", "leaf2", "leaf4"])
   assert(len(r1) == 32)
   assert(r1 != r2)
+
+  // Binary leaves with explicit CPU placement
+  r_hex = merkle_root([hex"0102", hex"0304", hex"0506"], device = "cpu")
+  assert(len(r_hex) == 32)
 ```
 
 #### Further Reading
@@ -191,12 +229,22 @@ test "Parallel BLAKE3 Merkle root":
 
 #### API & Signatures
 
-- `oracles H: ROM("domain/tag")` — protocol-level lazy/eager programmable Random Oracle
-- `stub H_ideal : Bits(*) -> Bits(256) as RandomOracle` — executable stub swappable via `using H = ...`
+- `oracles H: ROM("domain/tag")` — protocol-level lazy/eager programmable Random Oracle (unique domain tag enforced by Adequacy Gate 3)
+- `RandomOracle("domain/tag")` — runtime deterministic lazy oracle table keyed by domain tag
+- `stub H_ideal : Bits(*) -> Bits(256) as RandomOracle` — swappable ideal stub overridable via `using H = SHA256` or `--using H=SHA256`
 
-#### Runnable Example
+#### Runnable Examples (Runtime `RandomOracle` vs. Swappable `stub`)
 
 ```oven
+import std.crypto.RandomOracle
+
+test "Domain-separated RandomOracle consistency":
+  H_a = RandomOracle("proto/phase_a")
+  H_b = RandomOracle("proto/phase_b")
+  assert(H_a("msg") == H_a("msg"))   // Consistent across repeated queries
+  assert(H_a("msg") != H_b("msg"))   // Independent across domain tags
+
+// Protocol-level swappable stub: override with `--using H=SHA256` on the CLI
 stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 
 fn derive_tag(x: Str) -> Byte[32]:

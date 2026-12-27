@@ -18,20 +18,31 @@ ProofOven treats cryptographic hardness assumptions as **typed, first-class math
 
 #### API & Signatures
 
-- `assuming DDH(G)` · `assuming DLOG(G)` · `Adv(DDH(G))` · `Adv(DLOG(G))`
+- `assuming DDH(G)` · `assuming DLOG(G)` — single classical group assumptions (`G` is a declared `PrimeOrderGroup(lambda)` or curve)
+- `assuming DDH(G) | MLWE(3, 256, 3329, 2)` — **hybrid disjunction combiner** (remains secure if *either* classical DDH *or* PQ MLWE holds; accepted by `oven bake --quantum`)
+- `Adv(DDH(G))` · `Adv(DLOG(G))` — symbolic advantage terms used in `bound:` and `| loss:` clauses
 
-#### Runnable Example
+#### Runnable Examples (Single Assumption vs. Hybrid Post-Quantum Combiner)
 
 ```oven
 level L2
-import std.assump.{DDH, DLOG}
+import std.assump.{DDH, DLOG, MLWE}
 
-theorem dh_implies_dlog_note
+// 1. Classical DDH theorem (fails `oven bake --quantum` with E_ADEQ_QUANTUM_BROKEN_ASSUMP)
+theorem elgamal_cpa_classical
   assuming DDH(G)
   claim:   ElGamal_CPA ~= Ideal_RandCt
   bound:   Adv(DDH(G))
 proof:
   ElGamal_CPA ~> Ideal_RandCt by reduce DDH(G) using Red_ElGamal
+
+// 2. Hybrid classical + PQ KEM theorem (accepted under `oven bake --quantum`)
+theorem hybrid_kem_ind_cca
+  assuming DDH(G) | MLWE(3, 256, 3329, 2)
+  claim:   HybridKEM_Real ~= HybridKEM_Ideal
+  bound:   min(Adv(DDH(G)), Adv(MLWE(3, 256, 3329, 2)))
+proof:
+  HybridKEM_Real ~> HybridKEM_Ideal by reduce (DDH(G) | MLWE(3, 256, 3329, 2)) using Red_Hybrid
 ```
 
 #### Further Reading
@@ -93,7 +104,9 @@ protocol VerifiedReveal(ZKP: SigmaBullets)
 
 #### API & Signatures
 
-- `assuming LWE(n, q, sigma)` · `assuming MLWE(k, n, q, eta)` · `assuming SIS(n, m, q, beta)`
+- `assuming LWE(n, q, sigma)` — plain LWE (`n`: secret dimension, `q`: modulus, `sigma`: discrete Gaussian noise width)
+- `assuming MLWE(k, n, q, eta)` — Module-LWE (`k`: module rank e.g. `2`/`3`/`4`, `n`: ring degree e.g. `256`, `q`: prime modulus e.g. `3329`, `eta`: CBD noise parameter e.g. `2`/`3`)
+- `assuming SIS(n, m, q, beta)` — Short Integer Solution (`n`: rows, `m`: samples, `q`: modulus, `beta`: Euclidean norm bound)
 
 #### Runnable Example
 

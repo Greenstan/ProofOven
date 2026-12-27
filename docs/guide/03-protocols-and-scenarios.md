@@ -52,6 +52,17 @@ Because `F_MultiRound_PSI_CA` maintains persistent state (`server_set`, `round_i
 
 Both styles compile to the exact same canonical `ProtoIR`.
 
+### Protocol Header Clauses & Arguments
+
+| Clause | Syntax / Arguments | Purpose |
+| :--- | :--- | :--- |
+| **`realizes`** | `realizes F_Name(args...)` | Links the protocol to its ideal `functionality` (required for simulation-based `oven bake`) |
+| **`requires`** | `requires ZKP.KnowledgeSoundness, ZKP.HVZK` | Declares primitive capabilities checked by Adequacy Gate 3 (e.g., `Extract` requires `KnowledgeSoundness`) |
+| **`assuming`** | `assuming DDH(G), DLOG(G)` or `DDH(G) \| MLWE(...)` | Declares computational hardness assumptions checked by Adequacy Gate 4 & `oven estimate` |
+| **`threat`** | `threat <mode> [<adaptivity>] (<t-of-n>, <class>)` | `mode`: `semi-honest` \| `malicious` \| `covert`; `adaptivity`: `static` \| `adaptive`; `class`: `PPT` \| `QPT` \| `unbounded` |
+| **`oracles`** | `oracles H: ROM("tag"), G: QROM("tag2")` | Declares domain-separated Random Oracles (`ROM` for classical `PPT`; `QROM` required for `QPT`) |
+| **`channels`** | `channels c2s: authenticated` | Optional channel model (`authenticated` default, `secure`, or `unauthenticated` for MITM tests) |
+
 ### Style A: Manual Round-by-Round (`round 1:`, `round 2:`, `round 3:`)
 
 Ideal for 2–4 round protocols such as Schnorr identification, ECDH-PSI, PSI-CA, PSI-SUM, OT, and AKE handshakes:
@@ -235,6 +246,15 @@ A `scenario` defines a deterministic, reproducible execution setup for `oven roa
 3. **Constrained random draws (`<-$ ... where ...`)** — Sample inputs satisfying structural predicates (e.g., fixed intersection size).
 4. **Algorithmic input generators (`<- gen(r)` / `yield`)** — Compute structured or adversarial inputs across rounds.
 5. **Pinned coin tapes (`Party.coins("label", round = r) = val`)** — Reproduce exact nonce collisions or specific random branches.
+
+| Scenario Clause | Arguments / Syntax | What It Controls |
+| :--- | :--- | :--- |
+| **`[seed = 0x...]`** | Optional header attribute | Deterministic `ChaCha20Rng` seed (overridable via `--seed <hex\|os>`) |
+| **`inputs:`** | `Party.Port = val`, `<-$ dist [where pred]`, `<- gen(r)`, `Party.coins(lbl, round = r) = val` | Supplies party inputs, constrained random draws, generators, or pinned coins |
+| **`parties:`** | `C malicious(attack_name), S semi-honest` | Assigns corruption role (`honest`, `semi-honest`, `malicious(hook)`) per party |
+| **`attack <name>:`** | `on msg(from = A, round = r) as cap: forward / drop / inject` | Intercepts, modifies, replays, or drops in-flight protocol messages |
+| **`step`** | `step round 1` or `for r in 2..=4: step round r` | Drives manual or looped protocol execution order |
+| **`expect:`** | `no_nonce_reuse`, `abort_on_replay(Party, round = r)`, assertions | Post-conditions checked by `oven roast`, `oven sweep`, and `oven test` |
 
 ```oven
 fn gen_growing_sets(r: Nat) -> Set(Elem):

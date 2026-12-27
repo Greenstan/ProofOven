@@ -18,20 +18,32 @@ Zero-knowledge proof systems, perfectly hiding commitments, non-interactive Fiat
 
 #### API & Signatures
 
-- `ZKP.prove(domain_tag: Str, stmt, wit) -> proof`
-- `ZKP.verify(domain_tag: Str, stmt, proof) -> Bool`
+- `ZKP.prove(domain_tag: Str, stmt, wit) -> Proof`
+- `ZKP.verify(domain_tag: Str, stmt, proof: Proof) -> Bool`
 - `ZKP.extract(proof)` / `ZKP.sim_prove(domain_tag, stmt)` *(simulator-only interfaces gated by `KnowledgeSoundness` & `HVZK`)*
 
-#### Runnable Example
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `domain_tag` | `Str` | Unique hierarchical context tag (e.g., `"psica/client_r"`). Reusing one tag across distinct proofs triggers `E_ADEQ_DOMAIN_SEP_COLLISION` |
+| `stmt` | Any public tuple/value | Public statement bound into the proof transcript; **must** match between `prove` and `verify` |
+| `wit` | Any private tuple/value | Secret witness known only to the prover |
+
+#### Runnable Examples (Honest Verification & Tampered Statement Rejection)
 
 ```oven
 import std.crypto.ZKP
 
-test "Domain-separated ZKP prove and verify":
+test "Domain-separated ZKP prove, verify, and domain/statement binding":
   stmt = (42, 1337)
   wit  = 99
   pi   = ZKP.prove("demo/sigma_bullets", stmt, wit)
+
+  // Honest verification succeeds
   assert(ZKP.verify("demo/sigma_bullets", stmt, pi))
+
+  // Wrong domain tag or modified public statement must fail
+  assert(not ZKP.verify("demo/other_context", stmt, pi))
+  assert(not ZKP.verify("demo/sigma_bullets", (42, 9999), pi))
 ```
 
 #### Further Reading
@@ -93,21 +105,23 @@ test "Pedersen additive homomorphism":
 
 #### API & Signatures
 
-- `c = H(transcript_encode("protocol/fs", [pk, stmt, A]))`
+- `c = SHA256(transcript_encode(["protocol/fs", pk, stmt, comm]))` — pass **one list** containing the unique domain tag followed by **every** public parameter and prover commitment
 
-#### Runnable Example
+#### Runnable Example (Domain-Separated vs. Weak Fiat-Shamir)
 
 ```oven
 import std.bytes.transcript_encode
 import std.hash.SHA256
 
 fn fs_challenge(domain: Str, pk: Byte[*], comm: Byte[*]) -> Byte[32]:
-  SHA256(transcript_encode(domain, [pk, comm]))
+  // Always bind domain tag, public key/statement, AND first-round commitment
+  SHA256(transcript_encode([domain, pk, comm]))
 
 test "Canonical Fiat-Shamir challenge binding":
   c1 = fs_challenge("schnorr/v1", hex"0102", hex"aabb")
   c2 = fs_challenge("schnorr/v1", hex"0103", hex"aabb")
-  assert(c1 != c2)
+  c3 = fs_challenge("schnorr/v2", hex"0102", hex"aabb")
+  assert(c1 != c2 and c1 != c3)
 ```
 
 #### Further Reading

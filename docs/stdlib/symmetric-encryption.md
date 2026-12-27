@@ -18,20 +18,44 @@ Block ciphers, stream ciphers, information-theoretic One-Time Pad, and planned a
 
 #### API & Signatures
 
-- `AES128.encrypt(key: Byte[16], block: Byte[16]) -> Byte[16]`
-- `AES128.decrypt(key: Byte[16], block: Byte[16]) -> Byte[16]`
+- `AES128.encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]`
+- `AES128.decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]`
 
-#### Runnable Example
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `pt` / `ct` | `Byte[16]` (or 16-byte `hex"..."`) | Single 128-bit AES block (must be exactly 16 bytes; plaintext/ciphertext comes **first**) |
+| `key` | `Byte[16]` (or 16-byte `hex"..."`) | 128-bit AES key (must be exactly 16 bytes; comes **second**) |
+| **Returns** | `Byte[16]` | 16-byte ciphertext or plaintext block |
+
+#### Runnable Examples (Single Block & CTR Mode + Encrypt-then-MAC)
 
 ```oven
-import std.crypto.AES128
+import std.crypto.{AES128, HMAC_SHA256}
+import std.bytes.{to_bytes_be, xor_bytes}
 
-test "NIST FIPS 197 AES-128 Appendix B":
-  key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+test "NIST FIPS 197 AES-128 Appendix B (single block)":
   pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
-  ct  = AES128.encrypt(key, pt)
+  key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  ct  = AES128.encrypt(pt, key)
   assert(ct == hex"3925841d 02dc09fb dc118597 196a0b32")
-  assert(AES128.decrypt(key, ct) == pt)
+  assert(AES128.decrypt(ct, key) == pt)
+
+// Safe multi-block usage: AES-128-CTR + HMAC-SHA256 (Encrypt-then-MAC)
+fn aes_ctr_block(key: Byte[16], nonce12: Byte[12], ctr: Nat, blk: Byte[16]) -> Byte[16]:
+  counter_blk = nonce12 || to_bytes_be(ctr, 4)
+  keystream   = AES128.encrypt(counter_blk, key)
+  xor_bytes(blk, keystream)
+
+test "AES-128-CTR + HMAC-SHA256 authenticated block":
+  enc_k = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  mac_k = hex"00010203 04050607 08090a0b 0c0d0e0f 10111213 14151617 18191a1b 1c1d1e1f"
+  nonce = hex"f0f1f2f3 f4f5f6f7 f8f9fafb"
+  pt    = hex"6bc1bee2 2e409f96 e93d7e11 7393172a"
+
+  ct  = aes_ctr_block(enc_k, nonce, 1, pt)
+  tag = HMAC_SHA256(mac_k, nonce || ct)
+  assert(HMAC_SHA256(mac_k, nonce || ct) == tag)
+  assert(aes_ctr_block(enc_k, nonce, 1, ct) == pt)
 ```
 
 #### Further Reading
@@ -56,20 +80,39 @@ test "NIST FIPS 197 AES-128 Appendix B":
 
 #### API & Signatures
 
-- `ChaCha20.encrypt(key: Byte[32], nonce: Byte[12], counter: Nat, pt: Byte[*] | Str) -> Byte[*]`
-- `ChaCha20.decrypt(key: Byte[32], nonce: Byte[12], counter: Nat, ct: Byte[*]) -> Byte[*]`
+- `ChaCha20.encrypt(key: Byte[32], nonce: Byte[12], counter: Nat, data: Byte[*] | Str) -> Byte[*]`
+- `ChaCha20.decrypt(key: Byte[32], nonce: Byte[12], counter: Nat, data: Byte[*]) -> Byte[*]`
 
-#### Runnable Example
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `key` | `Byte[32]` | Exactly 32 bytes (256-bit key) |
+| `nonce` | `Byte[12]` | Exactly 12 bytes (96-bit IETF nonce); **must be unique per message under a given `key`** |
+| `counter` | `Nat` (`u32`) | Initial 32-bit block counter (RFC 8439 uses `1` when block `0` derives a Poly1305 key; allows random-access seeking into 64-byte blocks) |
+| `data` | `Byte[*]` or `Str` | Arbitrary-length plaintext or ciphertext (`Str` is UTF-8 encoded automatically) |
+| **Returns** | `Byte[*]` | Encrypted or decrypted bytes of identical length to `data` |
+
+#### Runnable Examples (String, Raw Bytes, & Seeking by Counter)
 
 ```oven
 import std.crypto.ChaCha20
+import std.text.Utf8
 
-test "ChaCha20 round-trip":
+test "ChaCha20 string, binary, and counter-seeking usage":
   key   = hex"0001020304050607 08090a0b0c0d0e0f 1011121314151617 18191a1b1c1d1e1f"
   nonce = hex"00000000 0000004a 00000000"
-  ct = ChaCha20.encrypt(key, nonce, 1, "ProofOven stream test")
-  pt = ChaCha20.decrypt(key, nonce, 1, ct)
-  assert(len(pt) == len(ct))
+
+  // 1. Encrypt a UTF-8 string directly and decode back
+  ct_str = ChaCha20.encrypt(key, nonce, 1, "ProofOven stream test")
+  assert(Utf8.decode(ChaCha20.decrypt(key, nonce, 1, ct_str)) == "ProofOven stream test")
+
+  // 2. Encrypt arbitrary binary bytes
+  raw = hex"deadbeef cafebabe 01234567 89abcdef"
+  ct_bin = ChaCha20.encrypt(key, nonce, 1, raw)
+  assert(ChaCha20.decrypt(key, nonce, 1, ct_bin) == raw)
+
+  // 3. Different initial counter produces an independent 64-byte keystream block
+  ct_blk2 = ChaCha20.encrypt(key, nonce, 2, raw)
+  assert(ct_blk2 != ct_bin)
 ```
 
 #### Further Reading
@@ -93,23 +136,30 @@ test "ChaCha20 round-trip":
 
 #### API & Signatures
 
-- Direct XOR construction over equal-length `Bits(n)` / `Byte[n]` (`ct = pt xor key`, `pt = ct xor key`)
+- Byte-slice XOR: `xor_bytes(pt, key)` (from `std.bytes`) or elementwise `pt xor key` on equal-length `Bits(n)` / `Byte[n]`
+- Key sampling: `key <-$ uniform(Bits(n))` (draw a fresh uniform key of length `>= len(pt)` for **every** message)
 
-#### Runnable Example
+#### Runnable Examples (Fixed Key, Random Sampling & Two-Time Pad Pitfall)
 
 ```oven
+import std.bytes.xor_bytes
 import std.dist.uniform
 
-fn otp_enc(pt: Byte[16], key: Byte[16]) -> Byte[16]:
-  pt xor key
+fn otp_enc(pt: Byte[*], key: Byte[*]) -> Byte[*]:
+  assert(len(pt) == len(key), "OTP key length must equal message length")
+  xor_bytes(pt, key)
 
-fn otp_dec(ct: Byte[16], key: Byte[16]) -> Byte[16]:
-  ct xor key
-
-test "One-Time Pad round-trip":
-  pt  = hex"00112233 44556677 8899aabb ccddeeff"
+test "One-Time Pad round-trip and two-time pad leak":
+  m1  = hex"00112233 44556677 8899aabb ccddeeff"
+  m2  = hex"11223344 55667788 99aabbcc ddeeff00"
   key = hex"ffeeddcc bbaa9988 77665544 33221100"
-  assert(otp_dec(otp_enc(pt, key), key) == pt)
+
+  c1 = otp_enc(m1, key)
+  assert(otp_enc(c1, key) == m1)
+
+  // Pitfall: reusing `key` leaks m1 xor m2 directly without knowing `key`!
+  c2 = otp_enc(m2, key)
+  assert(xor_bytes(c1, c2) == xor_bytes(m1, m2))
 ```
 
 #### Further Reading

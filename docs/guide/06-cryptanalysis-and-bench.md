@@ -49,6 +49,15 @@ Only `oven bake --level L3` with a Lean 4 certificate can issue `✓ BAKED`.
 
 ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` without forking the compiler. Authors can define custom static/policy detectors (`detector`) and custom attack models (`attack_model`) registered dynamically by `DetectorRegistry`:
 
+| Field | Used In | Type / Values | Purpose |
+| :--- | :--- | :--- | :--- |
+| **`code`** | `detector`, `attack_model` | `"E_POLICY_..."` / `"E_ATK_..."` | Stable diagnostic identifier surfaced in CLI, JSON, SARIF, and LSP |
+| **`severity`** | `detector`, `attack_model` | `"error"` \| `"warning"` | `"error"` fails CI with `🔥 BURNT` (exit `5`); `"warning"` reports without failing unless `--strict` |
+| **`min_secparam`** | `detector` | `Nat` (e.g., `128`, `192`, `256`) | Flags any module declaring `secparam lambda < min_secparam` |
+| **`require_verify`** | `detector` | `Bool` | Requires receivers to guard untrusted proofs/messages with `verify ... else abort(...)` |
+| **`forbid`** | `attack_model` | `Str[*]` (function/primitive names) | Flags calls or imports of disallowed primitives (e.g., `["ECB_encrypt", "MD5", "SHA1"]`) |
+| **`repair_hint`** | `detector`, `attack_model` | `Str` | Actionable remediation message printed in Burnt Forensics and LSP quick-fixes |
+
 ```oven
 detector NoWeakSecParam:
   code = "E_POLICY_NO_WEAK_SECPARAM"
@@ -64,7 +73,14 @@ attack_model CustomAudit:
   repair_hint = "Replace ECB_encrypt with AES-GCM or ChaCha20-Poly1305."
 ```
 
-Run custom plugins alongside built-in pillars via `oven attack target.oven --plugin <id>` (for example, `oven attack tests/phase03b/custom_detector_plugin.oven --plugin NoWeakSecParam`). Every executed custom `detector` and `attack_model` is recorded in the Epistemic Horizon Receipt.
+Run custom plugins alongside built-in pillars via `--plugin <id>` (repeat `--plugin` to enable multiple rules):
+
+```bash
+oven attack tests/phase03b/custom_detector_plugin.oven --plugin NoWeakSecParam
+oven attack protocol.oven --pillar all --plugin NoWeakSecParam --plugin CustomAudit
+```
+
+Every executed custom `detector` and `attack_model` is recorded in the Epistemic Horizon Receipt.
 
 ---
 
@@ -95,6 +111,12 @@ oven test caesar.oven --seed 0x50524F4F46
 ## 4. In-Code `bench` (`time`, `bigo`, `plot`), `oven bigo` & Sweeps
 
 Measure both **concrete wall-clock latency** on your local device and **asymptotic Big-$O$ / $\Theta$ scaling** directly inside `.oven`:
+
+| Helper | Arguments | Notes |
+| :--- | :--- | :--- |
+| **`time(expr, iters = N, device = ...)`** | `expr`: expression to benchmark; `iters`: iteration count; `device` *(optional)*: `cpu` \| `gpu` \| `auto` | Reports `ns/op`, `p50`, `p95`, and throughput (`ops/s` or `MB/s`) |
+| **`bigo(target, vary = (...))`** | `target`: `fn` or `protocol` name; `vary`: parameter ranges `(n: 16..256, delta: 1..16)` | Combines static IR recurrence inference with empirical curve fitting |
+| **`plot(xs = ..., ys = ..., title = ...)`** | `xs`, `ys`: numeric lists of equal length; `title`: chart label | Renders Braille terminal curves and optional PGFPlots / SVG output |
 
 ```oven
 bench "Cipher & Protocol Scaling":

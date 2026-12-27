@@ -5,13 +5,14 @@ import { SecurityProfileCard } from './SecurityProfileCard'
 
 export function DocRenderer({ blocks }: { blocks: DocBlock[] }) {
   return (
-    <div className="po-prose">
+    <div className="po-doc-blocks">
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'html':
             return (
               <div
                 key={idx}
+                className="po-prose"
                 dangerouslySetInnerHTML={{ __html: block.html }}
               />
             )

@@ -24,8 +24,35 @@ To keep multi-hop interactive proofs concise and readable, `.oven` provides five
 1. **Reusable `lemma` declarations** — Factor out birthday bounds, single-round DDH re-randomization, or statistical TVD lemmas once and reuse them across hops.
 2. **Incremental game-diff patching (`game H2 = H1 with:`)** — Express each hybrid game as a 2–5 line diff (`replace ... by ...` or `on recv(...)`) instead of copy-pasting the entire protocol.
 3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`)** — Cover completeness and every corruption scenario cleanly inside one theorem.
-4. **Inline `~>` hop chains with `| loss:`** — Chain games visually with explicit proof strategies (`egg`, `bad_event`, `stat_tvd`, `renyi`, `reduce`, `hybrid`, `qrom_o2h`, `forking`, `tree_forking`, `induct`, `sim_synth`, `admit`, `lean`) and explicit per-hop advantage loss.
+4. **Inline `~>` hop chains with `| loss:`** — Chain games visually with explicit proof strategies and explicit per-hop advantage loss.
 5. **Automatic `check_bound` & concrete `refine`** — Verify the combined bound algebra against the theorem's `bound:` claim, then instantiate concrete parameters and security estimators.
+
+### Proof Strategies (`by <tactic>`) & Arguments
+
+| Strategy | Syntax & Arguments | When to Use |
+| :--- | :--- | :--- |
+| **`egg`** | `by egg (rule1, rule2, ...)` | Algebraic / structural equivalence discharged by `proofoven-rewrite` equality saturation (e.g., `group_exp_comm`, `bijective_reparam`, `rw_ro_lazy_eager`) |
+| **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Computational game hop reduced to a declared assumption via reduction wrapper `RedName` |
+| **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Multi-round or multi-instance hybrid argument lifting a single-step lemma across `N` iterations |
+| **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Identical-until-bad coupling (`prhl_identical_until_bad`); charges `Pr[flag]` via `bound_lemma` |
+| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Statistical indistinguishability (birthday bounds, leftover hash lemma, lattice Rényi divergence) |
+| **`qrom_o2h`** | `by qrom_o2h (punctured_set) \| loss: 2 * q_H * sqrt(p)` | Quantum Random Oracle One-Way-to-Hiding reprogramming bound under `QPT` |
+| **`forking`** / **`tree_forking`** | `by forking (q_H)` / `by tree_forking (k)` | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols and Bulletproofs |
+| **`induct`** | `by induct r in 1..=delta` | Inductive invariant across stateful reactive rounds |
+| **`sim_synth`** | `by sim_synth` | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
+| **`admit`** | `by admit("TODO: reason")` | Temporary L2 proof placeholder (produces `◐ PAR-BAKED`; forbidden at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
+| **`lean`** | `by lean("ProofOven.MyCustomTheorem")` | Escape hatch referencing a hand-proved Lean 4 theorem checked by `oven audit-axioms` |
+
+### `refine` Block Parameters
+
+| Field | Accepted Values | Purpose |
+| :--- | :--- | :--- |
+| **`profile:`** | Workload parameters (`delta = 1024, q_H = 2^40`) + `metric = br-fixed \| mw-workfactor` | Sets adversary query/round budget and concrete security accounting metric |
+| **`target:`** | `classical <N> bits` and/or `quantum <N> bits` | Minimum provable bit-security (`lambda_prov < target` triggers `⚠ BURNT (WEAK)`) |
+| **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `MLKEM = 768`) | Instantiates symbolic `secparam` / `algebra` parameters |
+| **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
+
+### Complete Multi-Case Proof Example
 
 ```oven
 lemma ro_collision_bound(q_H: Nat, delta: Nat, lambda: Nat)

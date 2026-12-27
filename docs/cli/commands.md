@@ -33,7 +33,24 @@ oven roast <file.oven> \
   [--save-trace <path>]
 ```
 
-Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics). Pass `--seed os` to seed the `ChaCha20Rng` CSPRNG with 256 bits of live OS entropy (`OsRng`) instead of the default fixed deterministic seed.
+Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics).
+
+| Flag | Example | What It Does |
+| :--- | :--- | :--- |
+| `--scenario <name>` | `--scenario psica_replay` | Selects a named `scenario` block (or external `.scenario.oven` file) |
+| `--input <Party.port=val>` | `--input S.InitSet={1,2,3}` | Injects or overrides a party input directly from the CLI |
+| `--using <name=impl>` | `--using H=SHA256` | Swaps an ideal `stub` (`RandomOracle`/`IdealPRF`) for a concrete primitive without editing source |
+| `--seed <hex\|os>` | `--seed 0xC0FFEE` or `--seed os` | Fixes deterministic `ChaCha20Rng` seed for replay, or draws 256 bits of live OS entropy (`OsRng`) |
+| `--redact-secrets` | `--redact-secrets` | Masks `Secret`-labeled values when printing `PartyView` logs in CI or shared terminals |
+| `--save-trace <path>` | `--save-trace run.oventrace.jsonl` | Saves a replayable time-travel trace for `oven trace --tui` or `oven cook --overlay-trace` |
+
+```bash
+# Reproducible seeded run with concrete SHA256 swapped in for ideal RO H
+oven roast psi_ca.oven --seed 0xC0FFEE --using H=SHA256 --save-trace run.oventrace.jsonl
+
+# Live OS entropy run with secrets masked in output
+oven roast psi_ca.oven --seed os --redact-secrets
+```
 
 ### `oven eval` — Direct One-Liner Evaluation
 
@@ -41,7 +58,12 @@ Executes standalone scripts, functions, or multi-party protocols and prints side
 oven eval <file.oven> '<expr>' [--using <name=impl>] [--seed <hex|os>] [--format rich|plain|json]
 ```
 
-Evaluates any function, arrow closure, cipher, `zk_tx`, or protocol directly without a `scenario` block. Supports `--seed os` for live 256-bit `OsRng` entropy.
+Evaluates any function, arrow closure, cipher, `zk_tx`, or protocol directly without a `scenario` block:
+
+```bash
+oven eval caesar.oven 'Alpha26.decode(caesar_enc(Alpha26("HELLO"), 3))'
+oven eval mlkem.oven 'MLKEM.keygen(768)' --seed os --format json
+```
 
 ### `oven repl` — Interactive Cryptographic Playground
 
@@ -92,6 +114,23 @@ oven bake <file.oven> \
 
 Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0`, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
+| Flag | Example | What It Controls |
+| :--- | :--- | :--- |
+| `--level L1\|L2\|L3` | `--level L3` | Overrides file's `level` header (`L3` forbids `admit` and requires full Lean 4 kernel check) |
+| `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
+| `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
+| `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
+| `--strict` | `--strict` | Upgrades `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
+| `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
+
+```bash
+# Fast L2 outline check with automatic simulator synthesis
+oven bake psi_ca.oven --level L2 --synthesize-sim
+
+# Full L3 strict CI certification targeting 128-bit post-quantum security
+oven bake hybrid_kem.oven --level L3 --target-bits 128 --quantum --strict --format sarif
+```
+
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 
 ```bash
@@ -100,7 +139,14 @@ oven attack <file.oven | target.json> \
   [--budget <sec>] [--certify-lrat] [--tui]
 ```
 
-Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
+Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts:
+
+```bash
+oven attack caesar.oven --pillar sym                           # Classical / symmetric breaks (BRK-19..21, BRK-ECB)
+oven attack aes_4r.oven --pillar sym --certify-lrat            # SAT + Lean 4 LRAT S-box lower bound
+oven attack withdraw.oven --pillar zk                          # Under-constrained ZK & Frozen Heart checks
+oven attack schnorr.oven --pillar ros --plugin NoWeakSecParam  # Concurrent ROS + custom policy plugin
+```
 
 ### `oven estimate` — Concrete Classical/Quantum Bit-Security & Parameter Synthesis
 

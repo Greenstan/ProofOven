@@ -20,31 +20,46 @@ Deterministic byte manipulation, array reshaping, canonical transcript framing, 
 
 - `hex"..."` / `HEX"..."` — inline byte-array literal ignoring spaces and `_` separators
 - `Byte(x)` — width-aware 8-bit byte (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~` stay in `0..256`)
-- `chunks(xs, n)`, `reshape(xs, rows, cols)`, `flatten(xss)` — reshape flat byte arrays to/from 2D cipher states
-- `rotl(xs, k)`, `rotr(xs, k)` — cyclic left/right rotation on lists, byte arrays, or `Byte`
-- `to_bytes_be(x, len)` / `to_bytes_le(x, len)` · `from_bytes_be(bs)` / `from_bytes_le(bs)`
-- `to_bits(bs)` / `from_bits(bits)` · `xor_bytes(a, b)`
-- `pad_pkcs7(bs, block_len)` / `unpad_pkcs7(bs, block_len)` · `pad_10star(bs, block_len)`
-- `transcript_encode(domain_tag: Str, items: Any[*]) -> Byte[*]` — injective length-prefixed transcript framing
+- `chunks(xs, n)` — splits list or `Byte[*]` into chunks of size `n` (`n > 0`)
+- `reshape(xs, rows, cols)` / `flatten(xss)` — reshape flat arrays to/from 2D matrices (e.g., 4×4 AES state)
+- `rotl(xs, k)` / `rotr(xs, k)` — cyclic left/right rotation by `k` positions on lists, byte arrays, or 8-bit `Byte`
+- `to_bytes_be(x, len)` / `to_bytes_le(x, len)` — encodes integer `x` into fixed `len`-byte big- or little-endian array
+- `from_bytes_be(bs)` / `from_bytes_le(bs)` — decodes unsigned integer from big- or little-endian bytes
+- `to_bits(bs)` / `from_bits(bits)` — MSB-first bit list (`0`/`1`) conversion; `xor_bytes(a, b)` — bytewise XOR
+- `pad_pkcs7(bs, block_len)` / `unpad_pkcs7(bs)` — PKCS#7 padding (`1 <= block_len <= 255`); `pad_10star(bs, block_len)` — ISO/IEC 7816-4 `0x80 0x00...` padding
+- `transcript_encode(items: Any[*]) -> Byte[*]` — takes a **single list or tuple** of items (put the domain tag first: `["proto/v1", a, b]`), framing the count and every item with 8-byte big-endian lengths
 
-#### Runnable Example
+#### Runnable Examples (Reshaping, Endianness, Padding & Transcript Framing)
 
 ```oven
-import std.bytes.{chunks, flatten, rotl, to_bytes_be, from_bytes_be, transcript_encode}
+import std.bytes.{
+  chunks, flatten, rotl, rotr,
+  to_bytes_be, to_bytes_le, from_bytes_be, from_bytes_le,
+  pad_pkcs7, unpad_pkcs7, transcript_encode
+}
 
-test "Bytes, shapes, rotations, and transcript framing":
-  raw = hex"00010203 04050607 08090a0b 0c0d0e0f"
+test "Bytes, shapes, endianness, padding, and transcript framing":
+  // 1. Reshape a 16-byte block into 4x4 rows and rotate
+  raw  = hex"00010203 04050607 08090a0b 0c0d0e0f"
   grid = chunks(raw, 4)
-  assert(len(grid) == 4)
-  assert(flatten(grid) == raw)
+  assert(len(grid) == 4 and flatten(grid) == raw)
   assert(rotl([1, 2, 3, 4], 1) == [2, 3, 4, 1])
+  assert(rotr([1, 2, 3, 4], 1) == [4, 1, 2, 3])
 
-  be = to_bytes_be(0x1234, 2)
-  assert(from_bytes_be(be) == 0x1234)
+  // 2. Fixed-width big-endian vs little-endian integer encoding
+  be = to_bytes_be(0x1234, 4)     // 00 00 12 34
+  le = to_bytes_le(0x1234, 4)     // 34 12 00 00
+  assert(from_bytes_be(be) == 0x1234 and from_bytes_le(le) == 0x1234)
+  assert(be != le)
 
-  t1 = transcript_encode("demo/tx", [be, raw])
-  t2 = transcript_encode("demo/tx", [be, raw])
-  assert(t1 == t2)
+  // 3. PKCS#7 padding round-trip (16-byte block)
+  padded = pad_pkcs7(hex"010203", 16)
+  assert(len(padded) == 16 and unpad_pkcs7(padded) == hex"010203")
+
+  // 4. Injective transcript framing (single list argument; put domain tag first)
+  t1 = transcript_encode(["demo/tx", "ab", "c"])
+  t2 = transcript_encode(["demo/tx", "a", "bc"])
+  assert(t1 != t2)
 ```
 
 #### Further Reading

@@ -20,22 +20,29 @@ Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar mult
 
 #### API & Signatures
 
-- `P256.G` — canonical generator point
-- `P256.Scalar` — scalar field domain `Z_n`
-- `P256.Point` — curve point type supporting `+`, `-`, scalar multiplication `P * s` / `s * P`
-- `P256.hash_to_curve(msg)` — hash arbitrary bytes to a valid `P256.Point`
+- `P256.G` (alias `P256.g` / `P256.generator()`) — canonical NIST P-256 base point
+- `P256.O` (alias `P256.identity()`) — point at infinity (additive identity)
+- `P256.Scalar` — scalar sampling domain `Z_n` (use with `<-$ P256.Scalar`)
+- `P256.order() -> Int` — prime subgroup order `n`
+- `P256.is_on_curve(P) -> Bool` — validates that point `P` lies on NIST P-256
+- Point arithmetic: `P + Q`, `P - Q`, `P * s` / `s * P`, `-P`
 
-#### Runnable Example
+#### Runnable Examples (ECDH Key Agreement, Identity & Curve Validation)
 
 ```oven
 import std.ec.P256
 
-test "P-256 ECDH key agreement":
+test "P-256 ECDH, curve validation, and group laws":
   a <-$ P256.Scalar
   b <-$ P256.Scalar
   A = P256.G * a
   B = P256.G * b
+
+  assert(P256.is_on_curve(A))
+  assert(P256.is_on_curve(B))
   assert((B * a) == (A * b))
+  assert((A + P256.O) == A)
+  assert((A - A) == P256.O)
 ```
 
 #### Further Reading
@@ -60,19 +67,27 @@ test "P-256 ECDH key agreement":
 
 #### API & Signatures
 
-- `Ristretto255.G` — canonical prime-order generator
-- `Ristretto255.Scalar` — scalar field `Z_l`
-- `Ristretto255.Point` — prime-order group elements (`+`, `*`, `hash_to_curve`)
+- `Ristretto255.G` (alias `Ristretto255.g` / `Ristretto255.generator()`) — canonical prime-order generator
+- `Ristretto255.O` (alias `Ristretto255.identity()`) — group identity element
+- `Ristretto255.Scalar` — prime-order scalar domain `Z_l`
+- `Ristretto255.order() -> Int` · `Ristretto255.is_on_curve(P) -> Bool`
+- Group arithmetic: `P + Q`, `P - Q`, `P * s` / `s * P`
 
-#### Runnable Example
+#### Runnable Examples (DH Agreement & Pedersen-Style Linear Combination)
 
 ```oven
 import std.ec.Ristretto255
 
-test "Ristretto255 prime-order DH":
+test "Ristretto255 prime-order DH and linear combination":
   a <-$ Ristretto255.Scalar
   b <-$ Ristretto255.Scalar
   assert((Ristretto255.G * a) * b == (Ristretto255.G * b) * a)
+
+  // Distributivity: s * (P + Q) == s * P + s * Q
+  P = Ristretto255.G * 5
+  Q = Ristretto255.G * 9
+  assert(P + Q == Ristretto255.G * 14)
+  assert(Ristretto255.is_on_curve(P + Q))
 ```
 
 #### Further Reading
@@ -97,21 +112,32 @@ test "Ristretto255 prime-order DH":
 
 #### API & Signatures
 
-- `BLS12_381.G1_gen`, `BLS12_381.G2_gen`, `BLS12_381.Scalar`
-- `BLS12_381.hash_to_g1(msg)` — hash message into `G1`
-- `BLS12_381.pair(P: G1, Q: G2) -> GT` — bilinear pairing `e(P, Q)`
+- `BLS12_381.G1`, `BLS12_381.G2`, `BLS12_381.GT` — canonical generators for `G1`, `G2`, and target group `GT`
+- `BLS12_381.Scalar` · `BLS12_381.order() -> Int` — subgroup scalar domain & prime order `r`
+- `BLS12_381.pairing(P: G1, Q: G2) -> GT` — computes asymmetric Type-III bilinear pairing `e(P, Q)`
+- `BLS12_381.pairing_check(P1: G1, Q1: G2, P2: G1, Q2: G2) -> Bool` — checks `e(P1, Q1) == e(P2, Q2)` in one call
 
-#### Runnable Example
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `P` / `P1`, `P2` | `G1` point | First argument **must** be in `G1` (Type-III asymmetry) |
+| `Q` / `Q1`, `Q2` | `G2` point | Second argument **must** be in `G2` |
+
+#### Runnable Examples (Bilinearity & One-Call `pairing_check`)
 
 ```oven
 import std.ec.BLS12_381
 
-test "BLS12-381 bilinearity check":
+test "BLS12-381 bilinearity and pairing_check":
   sk <-$ BLS12_381.Scalar
-  pk  = BLS12_381.G2_gen * sk
-  H_m = BLS12_381.hash_to_g1("hello bls")
+  pk  = BLS12_381.G2 * sk
+  H_m = BLS12_381.G1 * 12345   // Message point in G1
   sig = H_m * sk
-  assert(BLS12_381.pair(sig, BLS12_381.G2_gen) == BLS12_381.pair(H_m, pk))
+
+  // Form 1: Explicit pairing equality
+  assert(BLS12_381.pairing(sig, BLS12_381.G2) == BLS12_381.pairing(H_m, pk))
+
+  // Form 2: Direct pairing_check(P1, Q1, P2, Q2)
+  assert(BLS12_381.pairing_check(sig, BLS12_381.G2, H_m, pk))
 ```
 
 #### Further Reading
@@ -136,18 +162,29 @@ test "BLS12-381 bilinearity check":
 
 #### API & Signatures
 
-- `batch_ec_mul(curve: P256 | Ristretto255, scalars: Int[*]) -> Point[*]` — computes `[s * curve.G | s in scalars]` in parallel
+- `batch_ec_mul(curve: P256 | Ristretto255, scalars: Int[*], device = "auto" | "cpu" | "gpu") -> Point[*]`
 
-#### Runnable Example
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `curve` | `P256` or `Ristretto255` | Curve namespace whose generator `curve.G` is multiplied |
+| `scalars` | `Int[*]` | List of scalars `[s_0, s_1, ...]` |
+| `device` *(named, optional)* | `"auto" \| "cpu" \| "gpu"` | Override CLI `--device` for this batch call |
+| **Returns** | `Point[*]` | `[s_0 * curve.G, s_1 * curve.G, ...]` in identical order |
+
+#### Runnable Examples (P-256 & Ristretto255 Batch Multiplication)
 
 ```oven
-import std.ec.{P256, batch_ec_mul}
+import std.ec.{P256, Ristretto255, batch_ec_mul}
 
-test "Batch EC scalar multiplication":
+test "Batch EC scalar multiplication across curves":
   pts = batch_ec_mul(P256, [3, 7, 42])
   assert(pts[0] == P256.G * 3)
   assert(pts[1] == P256.G * 7)
   assert(pts[2] == P256.G * 42)
+
+  r_pts = batch_ec_mul(Ristretto255, [11, 29], device = "cpu")
+  assert(r_pts[0] == Ristretto255.G * 11)
+  assert(r_pts[1] == Ristretto255.G * 29)
 ```
 
 #### Further Reading
@@ -171,21 +208,38 @@ test "Batch EC scalar multiplication":
 
 #### API & Signatures
 
-- `ElGamal.keygen()` -> `(pk, sk)`
-- `ElGamal.encrypt(pk, m)` -> `ct` · `ElGamal.decrypt(sk, ct)` -> `m`
-- `ElGamal.ThresholdExp(G, t-of-n)` — additive-in-exponent threshold ElGamal (`hom_add`, `rerand_mul`, `partial_dec_with_proof`, `combine_dlog_small`)
+- `ElGamal.keygen(curve?) -> (sk, pk)` — generates `(secret_scalar, public_point)`; `curve` defaults to `Ristretto255` (or pass `P256`)
+- `ElGamal.encrypt(pk, m: Int) -> (c1, c2)` — exponential ElGamal ciphertext `(g^r, g^m * pk^r)`
+- `ElGamal.decrypt(sk, ct, max_m?) -> Int` — decrypts `(c1, c2)` by small discrete-log search in `0..=max_m` (`max_m` defaults to `256`)
+- `ElGamal.ThresholdExp(curve?)` — threshold additive-in-exponent ElGamal instance (`zero`, `hom_add`, `rerand_mul`, `partial_dec_with_proof`, `combine_dlog_small`)
 
-#### Runnable Example
+| Parameter | Function | Default / Notes |
+| :--- | :--- | :--- |
+| `curve` *(optional)* | `ElGamal.keygen(curve?)` | `Ristretto255` (default) or `P256` |
+| `sk`, `pk` | Returned by `keygen` | **Note order:** returns `(sk, pk)` — secret scalar first, public point second |
+| `max_m` *(optional)* | `ElGamal.decrypt(sk, ct, max_m?)` | Defaults to `256`; raise `max_m` when decrypting larger sums (e.g., `1024`) |
+
+#### Runnable Examples (Default Curve, Explicit `P256`, & Additive Homomorphism)
 
 ```oven
 import std.crypto.ElGamal
+import std.ec.P256
 
-test "ElGamal encrypt and decrypt round-trip":
-  kp = ElGamal.keygen()
-  pk = kp[0]
-  sk = kp[1]
-  ct = ElGamal.encrypt(pk, 42)
-  assert(ElGamal.decrypt(sk, ct) == 42)
+test "ElGamal default curve, explicit P-256, and homomorphic addition":
+  // 1. Default curve (Ristretto255): returns (sk, pk)
+  (sk, pk) = ElGamal.keygen()
+  ct1 = ElGamal.encrypt(pk, 17)
+  ct2 = ElGamal.encrypt(pk, 25)
+  assert(ElGamal.decrypt(sk, ct1) == 17)
+
+  // 2. Additive homomorphism in the exponent: (c1 + c1', c2 + c2') encrypts m1 + m2
+  ct_sum = (ct1[0] + ct2[0], ct1[1] + ct2[1])
+  assert(ElGamal.decrypt(sk, ct_sum) == 42)
+
+  // 3. Explicit P-256 curve + custom max_m bound for larger plaintexts
+  (sk_p, pk_p) = ElGamal.keygen(P256)
+  ct_big = ElGamal.encrypt(pk_p, 350)
+  assert(ElGamal.decrypt(sk_p, ct_big, 500) == 350)
 ```
 
 #### Further Reading
