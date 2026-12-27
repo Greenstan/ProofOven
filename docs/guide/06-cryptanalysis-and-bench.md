@@ -52,22 +52,22 @@ Beyond `.oven` spec auditing, `oven attack` performs **targeted concrete-instanc
 - **`target.json`** passed positionally or via `--target` (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`); `target.json` is also auto-detected next to the `.oven` file or in the current directory.
 - **`.oven` artifacts**: top-level maps/constants, `sbox` declarations (`--target sbox:name`), scenario execution (`--target scenario:name` or just the scenario name), and party views/trace events.
 - **Saved traces**: `--from-trace run.oventrace.jsonl` accepts both the v2 structured format (`meta`, `event`, `party_view` JSONL records emitted by `--save-trace`) and legacy v1 raw `TraceEvent` lines.
-- **RSA key files**: `--target` or a positional path can load PEM (`RSA PUBLIC KEY`, `PUBLIC KEY` SPKI, `RSA PRIVATE KEY`, PKCS#8 `PRIVATE KEY`), raw DER, or OpenSSH `ssh-rsa` public keys; encrypted keys and non-RSA keys are rejected explicitly.
+- **RSA key files**: `--target` or a positional path can load PEM (`RSA PUBLIC KEY`, `PUBLIC KEY` SPKI, `RSA PRIVATE KEY`, PKCS#8 `PRIVATE KEY`, `CERTIFICATE`/`X509 CERTIFICATE`), raw DER, OpenSSH `ssh-rsa` public keys, and unencrypted OpenSSH private keys (`OPENSSH PRIVATE KEY`); encrypted keys, non-RSA SPKI keys (EC/Ed25519), and malformed files are rejected explicitly.
 - **Strict overrides**: repeatable `--param KEY=VALUE` (rejected if a key is unknown for all targets) and `--select-key`.
 
 Target kinds (`kind` field in JSON, or inferred from map fields in `.oven`):
 
 | `kind` | Required fields | Targeted checks |
 | :--- | :--- | :--- |
-| `rsa_key` | `n`, `e` | CRT/key validation (`p*q=n`, probable primes, `e*d=1 mod lcm`, `dp/dq/qinv`, CRT decryption round-trip), small/even factors, trial division, Fermat, Wiener `d < (1/3) N^(1/4)`, Coppersmith partial `p` MSB/LSB (when hint supplied), unpadded e-th root (when `c` supplied) |
+| `rsa_key` | `n`, `e` | CRT/key validation (`p*q=n`, probable primes, `e*d=1 mod lcm`, `dp/dq/qinv`, CRT decryption round-trip), small/even factors, trial division, Fermat, SQUFOF (<=64-bit moduli), Pollard p-1, Williams p+1, Pollard rho, deterministic ECM, ROCA fingerprint warning, Wiener `d < (1/3) N^(1/4)`, Boneh-Durfee small-`d` Herrmann-May lattice search (deterministic delta sweep up to `N^0.292` within lattice/budget limits), partial `p` Coppersmith MSB/LSB, full `d`/`dp`/`dq` leakage, bounded partial-`d` MSB/LSB search, partial `dp`/`dq` small-`e` k-enumeration Coppersmith, Bellcore single-fault recovery, related-message Franklin-Reiter, stereotyped/short-pad Coppersmith, and unpadded exact e-th root when `c` is supplied |
 | `rsa_broadcast` | `e`, `pairs: [{c, n}, ...]` | Håstad broadcast CRT e-th root recovery with independent re-encryption check |
-| `rsa_moduli` | `moduli: [...]` | Pairwise batch-GCD shared-prime recovery |
+| `rsa_moduli` | `moduli: [...]` | Product-tree batch-GCD shared-factor recovery (subquadratic in key count) |
 | `discrete_log` | `g`, `h`, `p` (optional `order`, `order_bound`) | Bounded BSGS and Pohlig-Hellman/small-order DLP with independent verifier check `g^x == h (mod p)` |
 | `ecdsa_hnp` | `curve_order_q` (or `q`), `samples: [{r, s, z, leaked_value?}]` | Repeated-`r` nonce reuse, MSB/LSB leaked-nonce HNP lattice attacks, public-key verification when supplied |
 | `small_lwe` | `a`, `b`, `q` (optional bounds) | LLL/BKZ + Babai CVP small-secret recovery and independent verification |
 | `custom_sbox` | `table` (power-of-two entries >= 4) | DDT/LAT/BCT differential & linear uniformity audit (`W_SYM_WEAK_SBOX`) |
 
-Batch-GCD runs across all RSA targets in one invocation. Every emitted `AttackWitness` is only reported after an independent pure-Rust re-verification (`reexecuted_verified: true`); smaller/stronger targets with no break return exit `0` and a dynamic Epistemic Horizon Receipt (`NO ATTACK FOUND WITHIN MODEL`) listing only the attacks and bounds actually searched or skipped. `--format json` exposes the report under `concrete_audit`, and `--format sarif` maps verified breaks and policy warnings to SARIF results.
+Product-tree batch-GCD runs across all RSA targets in one invocation, and across `rsa_moduli` lists. Every emitted `AttackWitness` is only reported after an independent pure-Rust re-verification (`reexecuted_verified: true`); smaller/stronger targets with no break return exit `0` and a dynamic Epistemic Horizon Receipt (`NO ATTACK FOUND WITHIN MODEL`) listing only the attacks and bounds actually searched or skipped. `--format json` exposes the report under `concrete_audit`, and `--format sarif` maps verified breaks and policy warnings to SARIF results.
 
 ### Deterministic Key Selection & CRT Validation
 
@@ -76,7 +76,8 @@ Batch-GCD runs across all RSA targets in one invocation. Every emitted `AttackWi
 ```bash
 oven attack weak_rsa.json --format json                 # BRK-RSA-WIENER / CRT / GCD etc. (exit 5)
 oven attack key.pem --format json                       # Parse PEM/DER/OpenSSH RSA key files
-oven attack weak_rsa.der --format json                  # Raw DER RSA key file
+oven attack weak_rsa.der --format json                  # Raw DER RSA key or X.509 certificate
+oven attack id_rsa --format json                        # Unencrypted OpenSSH RSA private key
 oven attack strong_rsa.json --format json               # NO ATTACK FOUND WITHIN MODEL (exit 0)
 oven attack keys.oven --target leak --param curve_order_q=2147483659
 oven attack --from-trace reuse.oventrace.jsonl --format json

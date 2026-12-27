@@ -16,11 +16,12 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_lattice::{
-    babai_cvp, bellcore_fault_factor, bkz_reduce, bsgs_mod_p, coppersmith_factor_roots,
-    coppersmith_small_root, ecm_factor, factor_from_crt_exponent, factor_from_private_exponent,
-    franklin_reiter_related, hastad_crt_root_check, lll_reduce, pollard_pm1_factor,
-    pollard_rho_factor, pollard_rho_mod_p, roca_fingerprint, solve_hnp_lattice,
-    wiener_continued_fraction_check, williams_pp1_factor, HnpSample, RelatedMessageResult,
+    babai_cvp, bellcore_fault_factor, bkz_reduce, boneh_durfee_factor, bsgs_mod_p,
+    coppersmith_factor_roots, coppersmith_small_root, ecm_factor, factor_from_crt_exponent,
+    factor_from_private_exponent, franklin_reiter_related, hastad_crt_root_check, lll_reduce,
+    pollard_pm1_factor, pollard_rho_factor, pollard_rho_mod_p, roca_fingerprint,
+    solve_hnp_lattice, squfof_factor, wiener_continued_fraction_check, williams_pp1_factor,
+    HnpSample, RelatedMessageResult,
 };
 use proofoven_syntax::Span;
 use serde::{Deserialize, Serialize};
@@ -937,6 +938,146 @@ fn verify_ecdsa_nonce_reuse_candidate(target: &EcdsaHnpTarget, d: &BigInt) -> bo
 }
 
 // ---------------------------------------------------------------------------
+// Partial private-exponent (d MSB/LSB) bounded recovery
+// ---------------------------------------------------------------------------
+
+fn d_probe_matches(n: &BigInt, e: &BigInt, d: &BigInt) -> bool {
+    if d <= &BigInt::zero() {
+        return false;
+    }
+    let two = BigInt::from(2u32);
+    if !n.gcd(&two).is_one() {
+        return false;
+    }
+    two.modpow(e, n).modpow(d, n) == two
+}
+
+fn verify_recovered_private_d(
+    n: &BigInt,
+    e: &BigInt,
+    d: &BigInt,
+) -> Option<(BigInt, BigInt)> {
+    let (p, q) = factor_from_private_exponent(n, e, d)?;
+    if verify_rsa_factors(n, e, &p, &q, Some(d)) { Some((p, q)) } else { None }
+}
+
+fn try_partial_d_msb(
+    n: &BigInt,
+    e: &BigInt,
+    hint: &PartialPrimeHint,
+    budget: &mut AttackBudget,
+    exhausted: &mut bool,
+) -> Option<(BigInt, BigInt, BigInt)> {
+    let total_bits = hint.p_bits.unwrap_or(n.bits() as usize);
+    if hint.bits == 0 || hint.bits >= total_bits || total_bits > 4096 {
+        return None;
+    }
+    let shift = total_bits - hint.bits;
+    let base = &hint.value << shift;
+    let range = BigInt::one() << shift;
+    if base.is_zero() {
+        return None;
+    }
+    let center = ((e * &base - BigInt::one()) / n).to_u64().unwrap_or(0);
+    let k_radius = 128u64;
+    let lo = center.saturating_sub(k_radius).max(1);
+    let hi = center.saturating_add(k_radius);
+    let upper = range.clone();
+    for k_u64 in lo..=hi {
+        let k = BigInt::from(k_u64);
+        // d ≡ e^{-1} (mod k); if gcd(e,k) != 1 no solution exists.
+        let Some(residue) = mod_inv(e, &k) else { continue };
+        let base_mod_k = mod_norm(&base, &k);
+        let x0 = mod_norm(&(&residue - &base_mod_k), &k);
+        if x0 >= upper {
+            continue;
+        }
+        let mut x = x0;
+        while x < upper {
+            if budget.remaining() == 0 {
+                *exhausted = true;
+                return None;
+            }
+            budget.used_ops += 1;
+            let d = &base + &x;
+            if d_probe_matches(n, e, &d)
+                && let Some((p, q)) = verify_recovered_private_d(n, e, &d)
+            {
+                return Some((p, q, d));
+            }
+            x += &k;
+        }
+    }
+    if budget.remaining() == 0 {
+        *exhausted = true;
+    }
+    None
+}
+
+fn try_partial_d_lsb(
+    n: &BigInt,
+    e: &BigInt,
+    hint: &PartialPrimeHint,
+    budget: &mut AttackBudget,
+    exhausted: &mut bool,
+) -> Option<(BigInt, BigInt, BigInt)> {
+    let total_bits = hint.p_bits.unwrap_or(n.bits() as usize);
+    if hint.bits == 0 || hint.bits >= total_bits || total_bits > 4096 {
+        return None;
+    }
+    // Only feasible when e is small enough to enumerate k in [1, e).
+    let e_u64 = e.to_u64()?;
+    if e_u64 > 65_537 {
+        return None;
+    }
+    let two_l = BigInt::one() << hint.bits;
+    let base = mod_norm(&hint.value, &two_l);
+    let d_bound = BigInt::one() << total_bits.min(4096);
+    for k_u64 in 1..e_u64 {
+        if budget.remaining() == 0 {
+            *exhausted = true;
+            return None;
+        }
+        let k = BigInt::from(k_u64);
+        let Some(residue) = mod_inv(e, &k) else { continue };
+        // Solve d = base + 2^l * q ≡ residue (mod k).
+        let g = two_l.gcd(&k);
+        let diff = &residue - &base;
+        if !(&diff % &g).is_zero() {
+            continue;
+        }
+        let mod_k = &k / &g;
+        if mod_k.is_zero() {
+            continue;
+        }
+        let lhs = &two_l / &g;
+        let rhs = &diff / &g;
+        let Some(lhs_inv) = mod_inv(&lhs, &mod_k) else { continue };
+        let q0 = mod_norm(&(&rhs * lhs_inv), &mod_k);
+        let step = &two_l * &mod_k;
+        let mut d = &base + &two_l * &q0;
+        while d < d_bound {
+            if budget.remaining() == 0 {
+                *exhausted = true;
+                return None;
+            }
+            budget.used_ops += 1;
+            if d > BigInt::zero()
+                && d_probe_matches(n, e, &d)
+                && let Some((p, q)) = verify_recovered_private_d(n, e, &d)
+            {
+                return Some((p, q, d));
+            }
+            d += &step;
+        }
+    }
+    if budget.remaining() == 0 {
+        *exhausted = true;
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // Witness + horizon helpers
 // ---------------------------------------------------------------------------
 
@@ -1691,6 +1832,73 @@ fn rsa_crt_checks(
         }
     }
 
+    // Partial private exponent d (MSB or LSB hints).
+    for (hint_opt, mode) in [
+        (&t.partial_d_msb, "msb"),
+        (&t.partial_d_lsb, "lsb"),
+    ] {
+        let Some(hint) = hint_opt else { continue };
+        if budget.remaining() == 0 {
+            budget_skipped = true;
+            bounds.push(format!(
+                "RSA partial-d ({mode}) bounded search skipped: budget exhausted"
+            ));
+            continue;
+        }
+        if !budget.charge(1000) {
+            budget_skipped = true;
+            bounds.push(format!(
+                "RSA partial-d ({mode}) bounded search skipped: budget exhausted"
+            ));
+            continue;
+        }
+        if mode == "lsb" && t.e.to_u64().is_none_or(|v| v > 65_537) {
+            bounds.push(
+                "RSA partial-d (lsb) bounded k-enumeration skipped: e exceeds supported bound 65537"
+                    .to_string(),
+            );
+            continue;
+        }
+        searched.push(format!(
+            "RSA partial-d ({mode}) bounded modular-residue search over k < e"
+        ));
+        let mut exhausted = false;
+        let found = if mode == "msb" {
+            try_partial_d_msb(&t.n, &t.e, hint, budget, &mut exhausted)
+        } else {
+            try_partial_d_lsb(&t.n, &t.e, hint, budget, &mut exhausted)
+        };
+        if exhausted {
+            budget_skipped = true;
+            bounds.push(format!(
+                "RSA partial-d ({mode}) search stopped at budget limit"
+            ));
+        }
+        if let Some((p, q, d)) = found {
+            let summary = format!(
+                "RSA factors recovered for target `{name}` from partial d ({mode})"
+            );
+            let w = build_witness(
+                "BRK-RSA-D-LEAK",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}, d=0x{:x}", p, q, d),
+                vec![
+                    format!("used partial-d {mode} hint and bounded k/d residue search"),
+                    "verified RSA decryption probe and p*q == n".to_string(),
+                ],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken(
+                "RSA partial private exponent",
+                "BRK-RSA-D-LEAK",
+                &summary,
+            ));
+            witnesses.push(w);
+        }
+    }
+
     // Partial CRT-exponent (dp/dq) hints: small-e direct Coppersmith over k in [1, e).
     for (hint_opt, is_dq) in [
         (&t.partial_dp_msb, false),
@@ -1842,6 +2050,115 @@ fn rsa_crt_checks(
             }
         } else {
             bounds.push("RSA Bellcore fault attack not attempted: faulty_signature supplied without message or valid signature".to_string());
+        }
+    }
+
+    // Boneh-Durfee small private exponent (d < N^0.292) via Herrmann-May
+    // bivariate Coppersmith + pure-Rust high-precision LLL.
+    let only_wiener_witness = !witnesses.is_empty()
+        && witnesses.iter().all(|w| w.attack_id == "BRK-RSA-WIENER");
+    if witnesses.is_empty() || only_wiener_witness {
+        if budget.remaining() < 1000 {
+            budget_skipped = true;
+            bounds.push("RSA Boneh-Durfee small-d lattice skipped: budget exhausted".to_string());
+        } else {
+            let attempts = [
+                (0.16f64, 2usize, 0usize),
+                (0.18f64, 2usize, 0usize),
+                (0.20f64, 2usize, 0usize),
+                (0.22f64, 2usize, 0usize),
+                (0.24f64, 2usize, 0usize),
+                (0.26f64, 2usize, 0usize),
+                (0.28f64, 2usize, 0usize),
+                (0.292f64, 2usize, 0usize),
+                (0.292f64, 3usize, 1usize),
+                (0.292f64, 4usize, 2usize),
+            ];
+            let mut bd_found = None;
+            let mut bd_attempted = false;
+            for (delta, m, tt) in attempts {
+                if budget.remaining() < 1000 {
+                    budget_skipped = true;
+                    bounds.push(
+                        "RSA Boneh-Durfee small-d lattice stopped: budget exhausted".to_string(),
+                    );
+                    break;
+                }
+                let mut ops = budget.remaining().min(5_000_000);
+                let before = ops;
+                let found = boneh_durfee_factor(&t.n, &t.e, delta, m, tt, &mut ops);
+                budget.used_ops = budget.used_ops.saturating_add(before - ops);
+                if !bd_attempted {
+                    searched.push(format!(
+                        "RSA Boneh-Durfee small-d Herrmann-May bivariate LLL (d < N^delta up to {delta})"
+                    ));
+                    bd_attempted = true;
+                }
+                if let Some(w) = found {
+                    bd_found = Some(w);
+                    break;
+                }
+            }
+            if let Some(w) = bd_found {
+                if verify_rsa_factors(&t.n, &t.e, &w.p, &w.q, Some(&w.d)) {
+                    let summary = format!(
+                        "RSA small private exponent recovered for target `{name}` via Boneh-Durfee"
+                    );
+                    let wit = build_witness(
+                        "BRK-RSA-BONEH-DURFEE",
+                        "KeyRecovery",
+                        &name,
+                        &summary,
+                        format!("p=0x{:x}, q=0x{:x}, d=0x{:x}", w.p, w.q, w.d),
+                        vec![
+                            "constructed Herrmann-May (u,x,y) shift lattice with u = x*y + 1".to_string(),
+                            "reduced with high-precision LLL, extracted degree-1 root relation, and verified p*q=n and e*d mod lcm(p-1,q-1)=1".to_string(),
+                        ],
+                        rsa_repair(),
+                    );
+                    checks.push(CheckResult::broken(
+                        "RSA Boneh-Durfee small-d",
+                        "BRK-RSA-BONEH-DURFEE",
+                        &summary,
+                    ));
+                    witnesses.push(wit);
+                }
+            }
+        }
+    }
+
+    // SQUFOF for 64-bit moduli.
+    if t.n.bits() > 64 {
+        bounds.push("RSA SQUFOF skipped: modulus exceeds 64-bit domain".to_string());
+    } else if witnesses.is_empty() {
+        if budget.remaining() == 0 || !budget.charge(200) {
+            budget_skipped = true;
+            bounds.push("RSA SQUFOF skipped: budget exhausted".to_string());
+        } else {
+            searched.push("RSA SQUFOF (64-bit square forms factorization)".to_string());
+            let mut ops = budget.remaining().min(1_000_000);
+            let before = ops;
+            let pair = squfof_factor(&t.n, &mut ops);
+            budget.used_ops = budget.used_ops.saturating_add(before - ops);
+            if let Some((p, q)) = pair
+                && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+            {
+                let summary = format!("RSA factor recovered for target `{name}` via SQUFOF");
+                let w = build_witness(
+                    "BRK-RSA-SQUFOF",
+                    "KeyRecovery",
+                    &name,
+                    &summary,
+                    format!("p=0x{:x}, q=0x{:x}", p, q),
+                    vec![
+                        "ran deterministic Shanks SQUFOF continued-fraction square forms".to_string(),
+                        "verified p*q == n".to_string(),
+                    ],
+                    rsa_repair(),
+                );
+                checks.push(CheckResult::broken("RSA SQUFOF", "BRK-RSA-SQUFOF", &summary));
+                witnesses.push(w);
+            }
         }
     }
 
@@ -2300,7 +2617,7 @@ fn audit_rsa_key(
     let mut searched = Vec::new();
     let mut bounds = Vec::new();
     let mut unmodeled = vec![
-        "RSA Boneh-Durfee d < N^0.292 and partial-d bit exposure without full d".to_string(),
+        "RSA partial-d bit exposure without a full supplied d (MSB/LSB partial-d lattice attacks)".to_string(),
         "Large-modulus NFS/QS factoring beyond deterministic ECM/Pollard budget caps".to_string(),
         "Side-channel/fault models beyond a single Bellcore CRT fault signature".to_string(),
     ];
@@ -2508,6 +2825,71 @@ fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> Tar
     }
 }
 
+
+struct BatchGcdNode {
+    product: BigInt,
+    left: Option<Box<BatchGcdNode>>,
+    right: Option<Box<BatchGcdNode>>,
+    leaf: Option<usize>,
+}
+
+fn build_batch_gcd_tree(moduli: &[BigInt], lo: usize, hi: usize) -> BatchGcdNode {
+    if hi - lo == 1 {
+        return BatchGcdNode {
+            product: moduli[lo].clone(),
+            left: None,
+            right: None,
+            leaf: Some(lo),
+        };
+    }
+    let mid = lo + (hi - lo) / 2;
+    let left = build_batch_gcd_tree(moduli, lo, mid);
+    let right = build_batch_gcd_tree(moduli, mid, hi);
+    let product = &left.product * &right.product;
+    BatchGcdNode {
+        product,
+        left: Some(Box::new(left)),
+        right: Some(Box::new(right)),
+        leaf: None,
+    }
+}
+
+fn collect_batch_gcd_factors(
+    node: &BatchGcdNode,
+    outside_mod: &BigInt,
+    moduli: &[BigInt],
+    out: &mut Vec<Option<BigInt>>,
+) {
+    if let Some(idx) = node.leaf {
+        let g = moduli[idx].gcd(outside_mod);
+        if g > BigInt::one() && g < moduli[idx] {
+            out[idx] = Some(g);
+        }
+        return;
+    }
+    if let (Some(left), Some(right)) = (&node.left, &node.right) {
+        if left.product.is_zero() || right.product.is_zero() {
+            return;
+        }
+        let left_out = (outside_mod * &right.product) % &left.product;
+        let right_out = (outside_mod * &left.product) % &right.product;
+        collect_batch_gcd_factors(left, &left_out, moduli, out);
+        collect_batch_gcd_factors(right, &right_out, moduli, out);
+    }
+}
+
+/// Product-tree batch GCD: returns for each modulus a non-trivial gcd with the
+/// product of all other moduli, or None. Subquadratic in the number of keys.
+pub fn batch_gcd_shared_factors(moduli: &[BigInt]) -> Vec<Option<BigInt>> {
+    let mut out = vec![None; moduli.len()];
+    if moduli.len() < 2 || moduli.iter().any(|m| *m <= BigInt::one()) {
+        return out;
+    }
+    let tree = build_batch_gcd_tree(moduli, 0, moduli.len());
+    collect_batch_gcd_factors(&tree, &BigInt::one(), moduli, &mut out);
+    out
+}
+
 fn audit_rsa_moduli(t: &RsaModuliTarget, budget: &mut AttackBudget) -> TargetAuditReport {
     let target_name = t.label.clone().unwrap_or_else(|| "rsa_moduli".to_string());
     let mut checks = Vec::new();
@@ -2518,39 +2900,34 @@ fn audit_rsa_moduli(t: &RsaModuliTarget, budget: &mut AttackBudget) -> TargetAud
     let unmodeled = vec!["General-purpose large-integer factoring (NFS/ECM)".to_string()];
 
     let pair_count = t.moduli.len().saturating_mul(t.moduli.len().saturating_sub(1)) / 2;
-    if pair_count > 0 && budget.charge(pair_count as u64) {
-        searched.push("RSA batch-GCD shared-prime scan".to_string());
-        for i in 0..t.moduli.len() {
-            for j in (i + 1)..t.moduli.len() {
-                let ni = &t.moduli[i];
-                let nj = &t.moduli[j];
-                if ni <= &BigInt::one() || nj <= &BigInt::one() {
-                    continue;
-                }
-                let g = ni.gcd(nj);
-                if g > BigInt::one() && &g < ni && &g < nj {
-                    let qi = ni / &g;
-                    let qj = nj / &g;
-                    if &g * &qi == *ni && &g * &qj == *nj {
-                        let summary = format!(
-                            "Shared RSA prime recovered across moduli {} and {} in `{target_name}`",
-                            i, j
-                        );
-                        let w = build_witness(
-                            "BRK-RSA-GCD",
-                            "KeyRecovery",
-                            &target_name,
-                            &summary,
-                            format!("shared_p=0x{:x}, q_i=0x{:x}, q_j=0x{:x}", g, qi, qj),
-                            vec![
-                                format!("computed gcd(n_{i}, n_{j}) > 1"),
-                                "verified both cofactors multiply back to n".to_string(),
-                            ],
-                            rsa_repair(),
-                        );
-                        checks.push(CheckResult::broken("RSA batch-GCD", "BRK-RSA-GCD", &summary));
-                        witnesses.push(w);
-                    }
+    if pair_count > 0 && budget.charge(t.moduli.len().saturating_mul(16).max(1) as u64) {
+        searched.push("RSA product-tree batch-GCD shared-prime scan".to_string());
+        let shared = batch_gcd_shared_factors(&t.moduli);
+        for (i, g_opt) in shared.into_iter().enumerate() {
+            let ni = &t.moduli[i];
+            if let Some(g) = g_opt
+                && g > BigInt::one()
+                && &g < ni
+            {
+                let qi = ni / &g;
+                if &g * &qi == *ni {
+                    let summary = format!(
+                        "Shared RSA factor recovered for modulus {i} in `{target_name}`"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-GCD",
+                        "KeyRecovery",
+                        &target_name,
+                        &summary,
+                        format!("shared_p=0x{:x}, q_i=0x{:x}", g, qi),
+                        vec![
+                            format!("product-tree batch-GCD gcd(n_{i}, product of other moduli) > 1"),
+                            "verified shared factor * cofactor == n_i".to_string(),
+                        ],
+                        rsa_repair(),
+                    );
+                    checks.push(CheckResult::broken("RSA batch-GCD", "BRK-RSA-GCD", &summary));
+                    witnesses.push(w);
                 }
             }
         }
@@ -3686,60 +4063,42 @@ pub fn audit_targets(
     let mut batch_gcd_ran = false;
     let mut batch_gcd_skipped_budget = false;
     if rsa_indices.len() >= 2 {
-        let pair_count = rsa_indices
-            .len()
-            .saturating_mul(rsa_indices.len().saturating_sub(1))
-            / 2;
-        if budget.charge(pair_count as u64) {
+        let gcd_cost = (rsa_indices.len().saturating_mul(16).max(1)) as u64;
+        if budget.charge(gcd_cost) {
             batch_gcd_ran = true;
-            for a in 0..rsa_indices.len() {
-                for b in (a + 1)..rsa_indices.len() {
-                    let (ia, na) = &rsa_indices[a];
-                    let (ib, nb) = &rsa_indices[b];
-                    let p = na.gcd(nb);
-                    if p > BigInt::one() && &p < na && &p < nb {
-                        let qa = na / &p;
-                        let qb = nb / &p;
-                        if &p * &qa == *na && &p * &qb == *nb {
-                            let name_a = targets[*ia].target_name(&format!("target[{ia}]"));
-                            let summary_a = format!(
-                                "Shared RSA prime recovered across targets `{name_a}` and target[{ib}]"
-                            );
-                            let wa = build_witness(
-                                "BRK-RSA-GCD",
-                                "KeyRecovery",
-                                &name_a,
-                                &summary_a,
-                                format!("shared_p=0x{:x}, q=0x{:x}", p, qa),
-                                vec!["computed cross-target pairwise gcd and verified p*q_a == n_a".to_string()],
-                                rsa_repair(),
-                            );
-                            let check_a = CheckResult::broken(
-                                "RSA cross-target batch-GCD",
-                                "BRK-RSA-GCD",
-                                &summary_a,
-                            );
-                            batch_witnesses.push((*ia, wa, check_a));
-                            let name_b = targets[*ib].target_name(&format!("target[{ib}]"));
-                            let summary_b = format!(
-                                "Shared RSA prime recovered across targets `{name_b}` and target[{ia}]"
-                            );
-                            let wb = build_witness(
-                                "BRK-RSA-GCD",
-                                "KeyRecovery",
-                                &name_b,
-                                &summary_b,
-                                format!("shared_p=0x{:x}, q=0x{:x}", p, qb),
-                                vec!["computed cross-target pairwise gcd and verified p*q_b == n_b".to_string()],
-                                rsa_repair(),
-                            );
-                            let check_b = CheckResult::broken(
-                                "RSA cross-target batch-GCD",
-                                "BRK-RSA-GCD",
-                                &summary_b,
-                            );
-                            batch_witnesses.push((*ib, wb, check_b));
-                        }
+            let moduli: Vec<BigInt> = rsa_indices.iter().map(|(_, n)| n.clone()).collect();
+            let shared = batch_gcd_shared_factors(&moduli);
+            for (pos, g_opt) in shared.into_iter().enumerate() {
+                let (idx, n) = &rsa_indices[pos];
+                if let Some(p) = g_opt
+                    && p > BigInt::one()
+                    && &p < n
+                {
+                    let q = n / &p;
+                    if &p * &q == *n {
+                        let name = targets[*idx].target_name(&format!("target[{idx}]"));
+                        let summary = format!(
+                            "Shared RSA prime recovered across targets for `{name}`"
+                        );
+                        let w = build_witness(
+                            "BRK-RSA-GCD",
+                            "KeyRecovery",
+                            &name,
+                            &summary,
+                            format!("shared_p=0x{:x}, q=0x{:x}", p, q),
+                            vec![
+                                "computed product-tree batch-GCD against other supplied targets"
+                                    .to_string(),
+                                "verified shared factor * cofactor == n".to_string(),
+                            ],
+                            rsa_repair(),
+                        );
+                        let check = CheckResult::broken(
+                            "RSA cross-target batch-GCD",
+                            "BRK-RSA-GCD",
+                            &summary,
+                        );
+                        batch_witnesses.push((*idx, w, check));
                     }
                 }
             }

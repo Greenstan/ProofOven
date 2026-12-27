@@ -714,3 +714,306 @@ fn exhausted_budget_skips_new_attacks_without_false_witnesses() {
         horizon.horizon_bounds
     );
 }
+
+// ---------------------------------------------------------------------------
+// Wave 1 additions: Boneh-Durfee, SQUFOF, product-tree batch GCD, partial d,
+// X.509 certificate SPKI, OpenSSH private key.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn boneh_durfee_audit_recovers_small_d_and_rejects_strong_key() {
+    // 256-bit N with balanced primes and d = 0x3619699cfe1988ad9 (66 bits,
+    // delta ~= 0.258 > Wiener's 1/4 bound but < Boneh-Durfee's 0.292).
+    // e is ~N/16 so the modular multiplier k is ~N^0.238.
+    let p = bi("0x80000000000000000000123456789af5");
+    let q = bi("0x10000000000000000000098765432114d");
+    let n = bi("0x800000000000000000005e6f8091a39b800000000ad77d74336c4ed0ac6ae0b1");
+    let e = bi("0x0304756a7040788e4e4809e9940c93afd2743ff75de9a08ff6fae733e6eec529");
+    let d = bi("0x3619699cfe1988ad9");
+    assert_eq!(&p * &q, n);
+    assert_eq!((&e * &d) % ((&p - 1) * (&q - 1)), BigInt::from(1));
+
+    let rep = audit(ConcreteTarget::RsaKey(RsaKeyTarget::public(
+        n.clone(),
+        e.clone(),
+    )));
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-BONEH-DURFEE")
+        .unwrap_or_else(|| panic!("witnesses={:?}", rep.witnesses));
+    assert!(w.reexecuted_verified);
+    assert!(w.recovered_secret.as_deref().unwrap().contains(&format!("{:x}", d)));
+    assert!(rep.targets[0]
+        .horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("Boneh-Durfee")));
+
+    // Strong 2048-bit key must not produce a false Boneh-Durfee witness.
+    let strong_n = (BigInt::from(1u8) << 2047usize)
+        + BigInt::from(12345u32)
+        | BigInt::from(1u32);
+    let mut budget = AttackBudget {
+        max_ops: 20_000_000,
+        used_ops: 0,
+        max_lattice_dim: 48,
+    };
+    let rep2 = audit_targets(
+        &[ConcreteTarget::RsaKey(RsaKeyTarget::public(
+            strong_n,
+            bi("65537"),
+        ))],
+        &AuditPolicy::default(),
+        &mut budget,
+    );
+    assert!(!rep2
+        .witnesses
+        .iter()
+        .any(|w| w.attack_id == "BRK-RSA-BONEH-DURFEE"));
+}
+
+#[test]
+fn squfof_direct_and_budget_negative_cases() {
+    use proofoven_lattice::squfof_factor;
+    for (ps, qs) in [
+        ("41", "271"),
+        ("10007", "10009"),
+        ("1000003", "1500007"),
+        ("65537", "2000003"),
+    ] {
+        let p = bi(ps);
+        let q = bi(qs);
+        let n = &p * &q;
+        let mut ops = 5_000_000u64;
+        let (a, b) = squfof_factor(&n, &mut ops).expect("squfof factor");
+        assert_eq!(&a * &b, n);
+    }
+    let mut ops = 0u64;
+    assert!(squfof_factor(&(bi("10007") * bi("10009")), &mut ops).is_none());
+    let mut ops = 100_000u64;
+    assert!(squfof_factor(&bi("1000003"), &mut ops).is_none());
+    let mut ops = 1_000_000u64;
+    if let Some((a, b)) = squfof_factor(&(bi("10007") * bi("10009") * bi("5")), &mut ops) {
+        assert_eq!(&a * &b, bi("10007") * bi("10009") * bi("5"));
+        assert!(a > bi("1") && b > bi("1"));
+    }
+}
+
+#[test]
+fn product_tree_batch_gcd_many_moduli_and_audit() {
+    use proofoven_cryptanalysis::targeted::batch_gcd_shared_factors;
+    let p = bi("1000003");
+    let r = bi("1500007");
+    let qs = [
+        bi("2000003"),
+        bi("3000017"),
+        bi("4000037"),
+        bi("5000011"),
+        bi("6000011"),
+        bi("7000003"),
+    ];
+    let mut moduli: Vec<BigInt> = qs.iter().map(|q| &p * q).collect();
+    moduli.push(&r * bi("8000009"));
+    let shared = batch_gcd_shared_factors(&moduli);
+    for (i, m) in moduli.iter().enumerate() {
+        if i < qs.len() {
+            assert_eq!(shared[i].as_ref(), Some(&p), "index {i}");
+            assert!((moduli[i].clone() / &p) * &p == *m);
+        } else {
+            assert!(shared[i].is_none(), "index {i}");
+        }
+    }
+    let rep = audit(ConcreteTarget::RsaModuli(
+        proofoven_cryptanalysis::targeted::RsaModuliTarget {
+            label: Some("many".to_string()),
+            moduli,
+        },
+    ));
+    let gcd_witnesses: Vec<_> = rep
+        .witnesses
+        .iter()
+        .filter(|w| w.attack_id == "BRK-RSA-GCD")
+        .collect();
+    assert_eq!(gcd_witnesses.len(), qs.len());
+    assert!(gcd_witnesses.iter().all(|w| w.reexecuted_verified));
+    assert!(rep.targets[0]
+        .horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("product-tree batch-GCD")));
+}
+
+#[test]
+fn partial_d_msb_and_lsb_hints_recover_and_negative() {
+    // MSB partial d: e = 65537, unknown low 8 bits.
+    let p = bi("1000003");
+    let q = bi("1500007");
+    let n = &p * &q;
+    let e = bi("65537");
+    let d = mod_inv(&e, &((&p - 1) * (&q - 1))).unwrap();
+    let d_bits = d.bits() as usize;
+    let known = d_bits - 8;
+    let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+    key.partial_d_msb = Some(PartialPrimeHint {
+        bits: known,
+        value: &d >> 8usize,
+        p_bits: Some(d_bits),
+    });
+    let rep = audit(ConcreteTarget::RsaKey(key));
+    assert!(
+        rep.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-D-LEAK"),
+        "checks={:?}",
+        rep.targets[0].checks
+    );
+
+    // LSB partial d: small e = 5, unknown high 8 bits.
+    let e5 = bi("5");
+    let d5 = mod_inv(&e5, &((&p - 1) * (&q - 1))).unwrap();
+    let d5_bits = d5.bits() as usize;
+    let keep = d5_bits - 8;
+    let mask = (bi("1") << keep) - bi("1");
+    let mut key5 = RsaKeyTarget::public(n.clone(), e5.clone());
+    key5.partial_d_lsb = Some(PartialPrimeHint {
+        bits: keep,
+        value: &d5 & &mask,
+        p_bits: Some(d5_bits),
+    });
+    let rep5 = audit(ConcreteTarget::RsaKey(key5));
+    assert!(
+        rep5.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-D-LEAK"),
+        "checks={:?}",
+        rep5.targets[0].checks
+    );
+
+    // Negative wrong MSB hint must not emit a D-leak witness.
+    let mut bad = RsaKeyTarget::public(n, e);
+    bad.partial_d_msb = Some(PartialPrimeHint {
+        bits: known,
+        value: (&d >> 8usize) ^ BigInt::from(1),
+        p_bits: Some(d_bits),
+    });
+    let rep_bad = audit(ConcreteTarget::RsaKey(bad));
+    assert!(
+        !rep_bad
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-D-LEAK"),
+        "witnesses={:?}",
+        rep_bad.witnesses
+    );
+}
+
+#[test]
+fn keyfile_x509_certificate_and_openssh_private_key_parse() {
+    let (p, q, n, e, d, dp, dq, qinv, _version, pub_seq) = test_key_material();
+    // Minimal X.509 v1 certificate with omitted version and RSA SPKI.
+    let spki = der_seq(&[
+        der_seq(&[rsa_oid(), tlv(0x05, &[])]),
+        tlv(0x03, &{
+            let mut b = vec![0];
+            b.extend(&pub_seq);
+            b
+        }),
+    ]);
+    let tbs_v1 = der_seq(&[
+        der_int(&BigInt::from(1)),
+        der_seq(&[]), // signature algorithm
+        der_seq(&[]), // issuer
+        der_seq(&[]), // validity
+        der_seq(&[]), // subject
+        spki.clone(),
+    ]);
+    let cert_v1 = der_seq(&[tbs_v1, der_seq(&[]), tlv(0x03, &[0])]);
+    let cert_pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        b64(&cert_v1)
+    );
+    let parsed = parse_rsa_key_text(&cert_pem).unwrap();
+    assert_eq!(parsed.n, n);
+    assert_eq!(parsed.e, e);
+
+    // v3 certificate with explicit [0] version.
+    let tbs_v3 = der_seq(&[
+        tlv(0xa0, &der_int(&BigInt::from(2))),
+        der_int(&BigInt::from(7)),
+        der_seq(&[]),
+        der_seq(&[]),
+        der_seq(&[]),
+        der_seq(&[]),
+        spki,
+    ]);
+    let cert_v3 = der_seq(&[tbs_v3, der_seq(&[]), tlv(0x03, &[0])]);
+    let der_path = write_temp("cert.der", &cert_v3);
+    let doc = load_rsa_key_file(&der_path, &BTreeMap::new()).unwrap();
+    let ConcreteTarget::RsaKey(key) = &doc.targets[0] else {
+        panic!("expected RSA");
+    };
+    assert_eq!(key.n, n);
+
+    // OpenSSH private key (openssh-key-v1, cipher none).
+    let mut blob = b"openssh-key-v1\0".to_vec();
+    let push_string = |blob: &mut Vec<u8>, s: &[u8]| {
+        blob.extend((s.len() as u32).to_be_bytes());
+        blob.extend_from_slice(s);
+    };
+    let push_u32 = |blob: &mut Vec<u8>, v: u32| blob.extend(v.to_be_bytes());
+    push_string(&mut blob, b"none");
+    push_string(&mut blob, b"none");
+    push_string(&mut blob, b"");
+    push_u32(&mut blob, 1);
+    // public key blob (ssh-rsa e n)
+    let mut pub_blob = Vec::new();
+    let mpint = |blob: &mut Vec<u8>, x: &BigInt| {
+        let mut b = x.to_bytes_be().1;
+        if b.first().is_some_and(|v| v & 0x80 != 0) {
+            b.insert(0, 0);
+        }
+        blob.extend((b.len() as u32).to_be_bytes());
+        blob.extend_from_slice(&b);
+    };
+    push_string(&mut pub_blob, b"ssh-rsa");
+    mpint(&mut pub_blob, &e);
+    mpint(&mut pub_blob, &n);
+    push_string(&mut blob, &pub_blob);
+    // private section
+    let mut priv_blob = Vec::new();
+    push_u32(&mut priv_blob, 0x1234_5678);
+    push_u32(&mut priv_blob, 0x1234_5678);
+    push_string(&mut priv_blob, b"ssh-rsa");
+    mpint(&mut priv_blob, &n);
+    mpint(&mut priv_blob, &e);
+    mpint(&mut priv_blob, &d);
+    mpint(&mut priv_blob, &qinv);
+    mpint(&mut priv_blob, &p);
+    mpint(&mut priv_blob, &q);
+    push_string(&mut priv_blob, b"comment");
+    push_string(&mut blob, &priv_blob);
+    let ssh_priv = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        b64(&blob)
+    );
+    let parsed = parse_rsa_key_text(&ssh_priv).unwrap();
+    assert_eq!(parsed.n, n);
+    assert_eq!(parsed.d, Some(d));
+    assert_eq!(parsed.p, Some(p));
+    assert_eq!(parsed.q, Some(q));
+    assert_eq!(parsed.dp, Some(dp));
+    assert_eq!(parsed.dq, Some(dq));
+    assert_eq!(parsed.qinv, Some(qinv));
+
+    // Encrypted OpenSSH private key is rejected explicitly.
+    let mut enc = b"openssh-key-v1\0".to_vec();
+    push_string(&mut enc, b"aes256-ctr");
+    push_string(&mut enc, b"bcrypt");
+    push_string(&mut enc, b"");
+    let enc_pem = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        b64(&enc)
+    );
+    assert!(parse_rsa_key_text(&enc_pem).is_err());
+}

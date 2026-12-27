@@ -14,11 +14,13 @@
 use crate::targeted::{apply_target_params, ConcreteTarget, RsaKeyTarget};
 use crate::targeted_oven::TargetDocument;
 use num_bigint::BigInt;
-use num_traits::Zero;
+use num_traits::{One, Signed, Zero};
 use std::fs;
 use std::path::Path;
 
 const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 
 fn b64_val(c: u8) -> Option<u8> {
     match c {
@@ -168,7 +170,12 @@ fn oid_matches(algorithm_der: &[u8], oid: &[u8]) -> bool {
 }
 
 fn parse_public_key_info_der(der: &[u8]) -> Result<RsaKeyTarget, String> {
-    let mut seq = Der::new(der).read_sequence()?;
+    let seq = Der::new(der).read_sequence()?;
+    parse_public_key_info_content(seq.data)
+}
+
+fn parse_public_key_info_content(content: &[u8]) -> Result<RsaKeyTarget, String> {
+    let mut seq = Der::new(content);
     let (tag, alg) = seq
         .read_tlv()
         .map_err(|e| format!("algorithm identifier: {e}"))?;
@@ -176,6 +183,12 @@ fn parse_public_key_info_der(der: &[u8]) -> Result<RsaKeyTarget, String> {
         return Err("SPKI algorithm field is not a SEQUENCE".to_string());
     }
     if !oid_matches(alg, OID_RSA_ENCRYPTION) {
+        if oid_matches(alg, OID_EC_PUBLIC_KEY) {
+            return Err("SPKI key is an EC public key (id-ecPublicKey), not RSA".to_string());
+        }
+        if oid_matches(alg, OID_ED25519) {
+            return Err("SPKI key is an Ed25519 public key, not RSA".to_string());
+        }
         return Err("SPKI key is not rsaEncryption (only RSA keys are supported)".to_string());
     }
     let (tag, bitstring) = seq
@@ -211,6 +224,43 @@ fn parse_pkcs8_private_key_der(der: &[u8]) -> Result<RsaKeyTarget, String> {
     parse_rsa_private_key_der(inner)
 }
 
+
+fn parse_x509_certificate_spki(der: &[u8]) -> Result<RsaKeyTarget, String> {
+    let mut cert = Der::new(der).read_sequence()?;
+    let (tag, tbs_bytes) = cert
+        .read_tlv()
+        .map_err(|e| format!("tbsCertificate: {e}"))?;
+    if tag != 0x30 {
+        return Err("X.509 tbsCertificate is not a SEQUENCE".to_string());
+    }
+    let mut tbs = Der::new(tbs_bytes);
+    let save = tbs.pos;
+    let (first_tag, _) = tbs.read_tlv()?;
+    if first_tag != 0xa0 {
+        // Version is optional in v1 certificates; restore and read serial.
+        tbs.pos = save;
+    }
+    let (serial_tag, _) = tbs.read_tlv()?;
+    if serial_tag != 0x02 {
+        return Err("X.509 serialNumber is not an INTEGER".to_string());
+    }
+    for field in ["signature", "issuer", "validity", "subject"] {
+        let (ftag, _) = tbs
+            .read_tlv()
+            .map_err(|e| format!("X.509 {field}: {e}"))?;
+        if ftag != 0x30 {
+            return Err(format!("X.509 {field} is not a SEQUENCE"));
+        }
+    }
+    let (stag, spki) = tbs
+        .read_tlv()
+        .map_err(|e| format!("X.509 subjectPublicKeyInfo: {e}"))?;
+    if stag != 0x30 {
+        return Err("X.509 subjectPublicKeyInfo is not a SEQUENCE".to_string());
+    }
+    parse_public_key_info_content(spki)
+}
+
 fn parse_der_any(der: &[u8], pem_label: Option<&str>) -> Result<RsaKeyTarget, String> {
     if let Some(label) = pem_label {
         if label.contains("ENCRYPTED") {
@@ -223,12 +273,7 @@ fn parse_der_any(der: &[u8], pem_label: Option<&str>) -> Result<RsaKeyTarget, St
             "PUBLIC KEY" => return parse_public_key_info_der(der),
             "RSA PRIVATE KEY" => return parse_rsa_private_key_der(der),
             "PRIVATE KEY" => return parse_pkcs8_private_key_der(der),
-            "CERTIFICATE" | "X509 CERTIFICATE" => {
-                return Err(
-                    "X.509 certificate decoding is not supported; extract the SPKI PUBLIC KEY block"
-                        .to_string(),
-                );
-            }
+            "CERTIFICATE" | "X509 CERTIFICATE" => return parse_x509_certificate_spki(der),
             other => {
                 return Err(format!(
                     "unsupported PEM block `{other}` (expected RSA PUBLIC KEY, PUBLIC KEY, RSA PRIVATE KEY, or PRIVATE KEY)"
@@ -241,7 +286,8 @@ fn parse_der_any(der: &[u8], pem_label: Option<&str>) -> Result<RsaKeyTarget, St
         .or_else(|_| parse_pkcs8_private_key_der(der))
         .or_else(|_| parse_public_key_info_der(der))
         .or_else(|_| parse_rsa_public_key_der(der))
-        .map_err(|_| "could not decode DER as an RSA public/private key".to_string())
+        .or_else(|_| parse_x509_certificate_spki(der))
+        .map_err(|_| "could not decode DER as an RSA public/private key or X.509 certificate".to_string())
 }
 
 fn parse_pem_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
@@ -321,9 +367,125 @@ fn trim_mpint(bytes: &[u8]) -> &[u8] {
     }
 }
 
+
+fn parse_openssh_private_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
+    let mut body = String::new();
+    let mut in_block = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t == "-----BEGIN OPENSSH PRIVATE KEY-----" {
+            in_block = true;
+        } else if t == "-----END OPENSSH PRIVATE KEY-----" {
+            break;
+        } else if in_block {
+            body.push_str(t);
+        }
+    }
+    if body.is_empty() {
+        return Err("malformed OpenSSH private key PEM block".to_string());
+    }
+    let blob = base64_decode(&body)?;
+    let magic = b"openssh-key-v1\0";
+    if !blob.starts_with(magic) {
+        return Err("invalid OpenSSH private key magic".to_string());
+    }
+    let mut pos = magic.len();
+    let read_string = |blob: &[u8], pos: &mut usize| -> Result<Vec<u8>, String> {
+        if *pos + 4 > blob.len() {
+            return Err("truncated OpenSSH private key string length".to_string());
+        }
+        let len = u32::from_be_bytes([blob[*pos], blob[*pos + 1], blob[*pos + 2], blob[*pos + 3]])
+            as usize;
+        *pos += 4;
+        if *pos + len > blob.len() {
+            return Err("truncated OpenSSH private key string".to_string());
+        }
+        let out = blob[*pos..*pos + len].to_vec();
+        *pos += len;
+        Ok(out)
+    };
+    let cipher = read_string(&blob, &mut pos)?;
+    let kdf = read_string(&blob, &mut pos)?;
+    let _kdfopts = read_string(&blob, &mut pos)?;
+    if cipher != b"none" || kdf != b"none" {
+        return Err(
+            "encrypted OpenSSH private keys are not supported; decrypt with ssh-keygen -p first"
+                .to_string(),
+        );
+    }
+    if pos + 4 > blob.len() {
+        return Err("truncated OpenSSH key count".to_string());
+    }
+    let num_keys = u32::from_be_bytes([blob[pos], blob[pos + 1], blob[pos + 2], blob[pos + 3]]);
+    pos += 4;
+    if num_keys != 1 {
+        return Err(format!("unsupported OpenSSH private key count {num_keys}"));
+    }
+    let _pub = read_string(&blob, &mut pos)?;
+    let priv_blob = read_string(&blob, &mut pos)?;
+    let mut d = Der::new(&priv_blob);
+    let check1 = read_ssh_u32(&mut d)?;
+    let check2 = read_ssh_u32(&mut d)?;
+    if check1 != check2 {
+        return Err("OpenSSH private key checkints do not match".to_string());
+    }
+    let (_, keytype) = read_ssh_string(&mut d)?;
+    if keytype != b"ssh-rsa" {
+        return Err(format!(
+            "unsupported OpenSSH private key type `{}` (only ssh-rsa is supported)",
+            String::from_utf8_lossy(keytype)
+        ));
+    }
+    let (_, n_b) = read_ssh_string(&mut d)?;
+    let (_, e_b) = read_ssh_string(&mut d)?;
+    let (_, d_b) = read_ssh_string(&mut d)?;
+    let (_, iqmp_b) = read_ssh_string(&mut d)?;
+    let (_, p_b) = read_ssh_string(&mut d)?;
+    let (_, q_b) = read_ssh_string(&mut d)?;
+    let n = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&n_b));
+    let e = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&e_b));
+    let d_exp = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&d_b));
+    let qinv = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&iqmp_b));
+    let p = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&p_b));
+    let q = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&q_b));
+    if n <= BigInt::from(1) || e <= BigInt::from(1) || &p * &q != n {
+        return Err("invalid OpenSSH RSA private key parameters".to_string());
+    }
+    let mut key = RsaKeyTarget::public(n, e);
+    key.d = Some(d_exp.clone());
+    key.p = Some(p.clone());
+    key.q = Some(q.clone());
+    key.dp = Some(mod_norm_big(&d_exp, &(&p - BigInt::one())));
+    key.dq = Some(mod_norm_big(&d_exp, &(&q - BigInt::one())));
+    key.qinv = Some(qinv);
+    Ok(key)
+}
+
+fn mod_norm_big(a: &BigInt, n: &BigInt) -> BigInt {
+    let r = a % n;
+    if r.is_negative() { r + n } else { r }
+}
+
+fn read_ssh_u32(d: &mut Der<'_>) -> Result<u32, String> {
+    if d.pos + 4 > d.data.len() {
+        return Err("truncated OpenSSH uint32".to_string());
+    }
+    let v = u32::from_be_bytes([
+        d.data[d.pos],
+        d.data[d.pos + 1],
+        d.data[d.pos + 2],
+        d.data[d.pos + 3],
+    ]);
+    d.pos += 4;
+    Ok(v)
+}
+
 /// Decode an RSA key from PEM, raw DER, or OpenSSH public-key text.
 pub fn parse_rsa_key_text(raw: &str) -> Result<RsaKeyTarget, String> {
     let trimmed = raw.trim();
+    if trimmed.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return parse_openssh_private_rsa(trimmed);
+    }
     if trimmed.starts_with("-----BEGIN ") {
         return parse_pem_rsa(trimmed);
     }
