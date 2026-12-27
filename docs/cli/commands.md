@@ -112,7 +112,7 @@ oven bake <file.oven> \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
 
-Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0`, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
+Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0` — L3 with a verified Lean 4 certificate only, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
@@ -120,7 +120,7 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
 | `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
 | `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
-| `--strict` | `--strict` | Upgrades `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
+| `--strict` | `--strict` | Upgrades `◌ PROOFED` (uncertified), `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
 | `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
 
 ```bash
@@ -235,6 +235,19 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
 | **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
+
+---
+
+### Status vs. Verdict (`check`, `lint`, `estimate`)
+
+Only `oven bake` issues a security verdict, and only an L3 bake with a verified Lean 4 certificate can be `✓ BAKED`. The non-certifying commands report a plain status instead:
+
+| Command | Clean badge | Other badges | JSON `"status"` |
+| :--- | :--- | :--- | :--- |
+| `oven check` / `oven lint` | `✓ OK` | `⚠ N WARNINGS`, `✗ N ERRORS`, `✗ N WARNINGS DENIED` (`--deny-warnings`), or the problem verdict (`✗ RAW`, `◔ UNDERBAKED`, …) | `Ok` \| `Warnings` \| `Failed` |
+| `oven estimate` | `✓ MEETS TARGET` | `⚠ BURNT (WEAK)` (below `--target-bits`) | `MeetsTarget` \| `BelowTarget` |
+
+Exit codes are unchanged. The JSON `"verdict"` field on these commands is **deprecated**: it now carries only a problem verdict (`Raw`, `Underbaked`, `BurntWeak`, `Burnt`) and is `null` on a clean result. Read `"status"` instead.
 
 ---
 

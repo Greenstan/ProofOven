@@ -139,11 +139,12 @@ Before any proof search or Lean 4 certification runs, `oven bake` enforces **fiv
 
 ## 4. `oven bake` Verdicts & Exit Codes
 
-Every `oven bake` invocation terminates in one of six deterministic, formal verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
+Every `oven bake` invocation terminates in one of seven deterministic, formal verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
 
 | Verdict | Badge | Formal Meaning | Exit Code |
 | :--- | :--- | :--- | :---: |
 | **`BAKED`** | `✓ BAKED` | **L3 Certified Secure:** zero `admit`, Lean 4 kernel verified, `#print axioms` clean, Gate 5 non-vacuity passed, and either IT (`eps = 0` / stat `>= target`) or Computational with `lambda_prov >= target` (classical & quantum when `--quantum`) | `0` |
+| **`PROOFED`** | `◌ PROOFED` | **Runs Clean, Not Certified:** no attack, broken hop, or adequacy failure found, but the run is not an L3 bake with a verified Lean 4 certificate (L0–L2 file, `--no-lean`, or no Lean workspace). The JSON `uncertified_reason` field says why | `0` (`2` with `--strict`) |
 | **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–5 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
 | **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–5, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
 | **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |

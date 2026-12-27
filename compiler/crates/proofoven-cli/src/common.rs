@@ -319,6 +319,81 @@ pub fn worst_diagnostic_verdict(diags: &[DiagnosticEnvelope]) -> Option<OvenVerd
         .max()
 }
 
+/// Outcome of a non-certifying command (`check`, `lint`, `estimate`).
+///
+/// These commands never certify security, so they report a plain status rather
+/// than a bake verdict: `✓ BAKED` is reserved for `oven bake` (see
+/// `certify_verdict` in `bake.rs`). Serialized as the JSON `"status"` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum CheckStatus {
+    /// No errors and no warnings.
+    Ok,
+    /// No errors, but at least one warning.
+    Warnings,
+    /// The command failed (errors, or warnings under `--deny-warnings`).
+    Failed,
+    /// `estimate`: every estimate reaches the target bit-security.
+    MeetsTarget,
+    /// `estimate`: some estimate falls below the target bit-security.
+    BelowTarget,
+}
+
+/// The problem verdict to report alongside a [`CheckStatus`], if any.
+/// Clean outcomes (`Baked`, `Proofed`, `ParBaked`) are not problems and map to
+/// `None`, which serializes as JSON `null`.
+pub fn problem_verdict(verdict: Option<OvenVerdict>) -> Option<OvenVerdict> {
+    verdict.filter(|v| {
+        !matches!(v, OvenVerdict::Baked | OvenVerdict::Proofed | OvenVerdict::ParBaked)
+    })
+}
+
+/// Badge text and border colour for a `check`/`lint` card.
+pub fn check_status_badge(
+    status: CheckStatus,
+    problem: Option<OvenVerdict>,
+    errors: usize,
+    warnings: usize,
+    cfg: &RenderConfig,
+) -> (String, (u8, u8, u8)) {
+    if let Some(v) = problem {
+        return (cfg.verdict_badge(v), cfg.verdict_border_rgb(v));
+    }
+    let count = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "S" });
+    match status {
+        CheckStatus::Ok => (cfg.emerald("✓ OK"), (52, 211, 153)),
+        CheckStatus::MeetsTarget => (cfg.emerald("✓ MEETS TARGET"), (52, 211, 153)),
+        CheckStatus::Warnings => (
+            cfg.amber(&format!("⚠ {}", count(warnings, "WARNING"))),
+            (245, 194, 66),
+        ),
+        CheckStatus::Failed | CheckStatus::BelowTarget if errors > 0 => (
+            cfg.crimson(&format!("✗ {}", count(errors, "ERROR"))),
+            (239, 68, 68),
+        ),
+        CheckStatus::Failed | CheckStatus::BelowTarget => (
+            cfg.crimson(&format!("✗ {} DENIED", count(warnings, "WARNING"))),
+            (239, 68, 68),
+        ),
+    }
+}
+
+/// Status, problem verdict and badge for an `oven estimate` result.
+/// `BurntWeak` (below target) is kept as the problem verdict; meeting the target
+/// is reported as `MeetsTarget`, never as `✓ BAKED`.
+pub fn estimate_outcome(
+    verdict: OvenVerdict,
+    cfg: &RenderConfig,
+) -> (CheckStatus, Option<OvenVerdict>, String, (u8, u8, u8)) {
+    let problem = problem_verdict(Some(verdict));
+    let status = if problem.is_some() {
+        CheckStatus::BelowTarget
+    } else {
+        CheckStatus::MeetsTarget
+    };
+    let (badge, border) = check_status_badge(status, problem, 0, 0, cfg);
+    (status, problem, badge, border)
+}
+
 pub fn dedup_diagnostics(diags: Vec<DiagnosticEnvelope>) -> Vec<DiagnosticEnvelope> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();

@@ -202,8 +202,15 @@ function verdictStyle(verdict: string | undefined | null): {
   if (v.includes('raw') || v.includes('error') || v.includes('fail')) {
     return { label: '✗ RAW', tone: 'crimson', accent: 'crimson' }
   }
-  if (v.includes('baked') || v.includes('clean') || v.includes('pass') || v.includes('ok')) {
+  if (v.includes('proofed')) {
+    return { label: '◌ PROOFED', tone: 'amber', accent: 'neutral' }
+  }
+  // `✓ BAKED` is only for a certified bake verdict; generic success is `✓ OK`.
+  if (v.includes('baked')) {
     return { label: '✓ BAKED', tone: 'emerald', accent: 'emerald' }
+  }
+  if (v.includes('clean') || v.includes('pass') || v.includes('ok') || v.includes('meetstarget')) {
+    return { label: '✓ OK', tone: 'emerald', accent: 'emerald' }
   }
   return { label: verdict || 'DONE', tone: 'amber', accent: 'neutral' }
 }

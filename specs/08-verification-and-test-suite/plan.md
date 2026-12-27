@@ -391,6 +391,7 @@ ProofOven/
 All verification suites run through unified, rich, CI-friendly `oven` subcommands (alias `proofoven`; see [`../06-rust-runtime-and-integrations/cli-plan.md`](../06-rust-runtime-and-integrations/cli-plan.md)) emitting rich terminal reports on TTY and JUnit XML, SARIF, or JSON summaries in CI:
 - `oven bake <file.oven> [--level L1|L2|L3] [--target-bits 128] [--format rich|json|sarif]` — End-to-end baking verdicts mapped 1-to-1 to the Tri-Spectrum & Mutation suites:
   - Tier 3 Strong (`StrongCertified`) → **`✓ BAKED`** (exit `0`)
+  - Clean but uncertified (L0–L2, or L3 without a verified Lean 4 certificate) → **`◌ PROOFED`** (exit `0`, or `2` under `--strict`)
   - L2 Outline → **`◐ PAR-BAKED`** (exit `0`, or `2` under `--strict`)
   - Adequacy Gate Rejection → **`◔ UNDERBAKED`** (exit `3`)
   - Tier 2 Weak/Marginal (`WeakQuantified`) → **`⚠ BURNT (WEAK)`** (exit `4`)

@@ -1,6 +1,7 @@
 use crate::common::{
     dedup_diagnostics, effect_label, emit_io_error, level_name, parse_and_lower_file,
-    parse_file_only, short_digest, worst_diagnostic_verdict,
+    parse_file_only, problem_verdict, short_digest, worst_diagnostic_verdict, check_status_badge,
+    CheckStatus,
 };
 use crate::render::{render_card, render_diagnostics, RenderConfig};
 use crate::sarif::build_sarif;
@@ -434,14 +435,28 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
             .chain(check_adequacy(&loaded.ir))
             .collect(),
     );
-    let worst = worst_diagnostic_verdict(&diags);
-    let verdict = worst.unwrap_or(OvenVerdict::Baked);
-    let exit_code = match verdict {
-        OvenVerdict::Raw => 1,
-        OvenVerdict::Underbaked => 3,
-        OvenVerdict::BurntWeak => 4,
-        OvenVerdict::Burnt => 5,
-        OvenVerdict::Baked | OvenVerdict::ParBaked => 0,
+    let problem = problem_verdict(worst_diagnostic_verdict(&diags));
+    let exit_code = match problem {
+        Some(OvenVerdict::Raw) => 1,
+        Some(OvenVerdict::Underbaked) => 3,
+        Some(OvenVerdict::BurntWeak) => 4,
+        Some(OvenVerdict::Burnt) => 5,
+        _ => 0,
+    };
+    let errors = diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warnings = diags
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count();
+    let status = if exit_code != 0 {
+        CheckStatus::Failed
+    } else if warnings > 0 {
+        CheckStatus::Warnings
+    } else {
+        CheckStatus::Ok
     };
 
     if cfg.is_sarif() {
@@ -452,7 +467,9 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
-            "verdict": verdict,
+            "status": status,
+            // Deprecated: problem verdict only (`null` when clean); use `status`.
+            "verdict": problem,
             "file": loaded.path,
             "blake3_digest": loaded.ir.blake3_digest,
             "elapsed_ms": loaded.elapsed_ms,
@@ -461,14 +478,6 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
         return exit_code;
     }
 
-    let errors = diags
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
-    let warnings = diags
-        .iter()
-        .filter(|d| d.severity == Severity::Warning)
-        .count();
     let mut sections = vec![vec![
         format!(
             "File    {}  ({:.1}ms)",
@@ -485,15 +494,10 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
     if !diags.is_empty() {
         sections.push(render_diagnostics(&loaded.path, &loaded.source, &diags, cfg));
     }
+    let (badge, border) = check_status_badge(status, problem, errors, warnings, cfg);
     print!(
         "{}",
-        render_card(
-            "ProofOven Check",
-            &cfg.verdict_badge(verdict),
-            &sections,
-            cfg,
-            Some(cfg.verdict_border_rgb(verdict))
-        )
+        render_card("ProofOven Check", &badge, &sections, cfg, Some(border))
     );
     exit_code
 }
@@ -621,47 +625,46 @@ pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
         .filter(|d| d.severity == Severity::Warning)
         .count();
     let failed = errors > 0 || (deny_warnings && warnings > 0);
-    let verdict = worst_diagnostic_verdict(&diags).unwrap_or(if failed {
-        OvenVerdict::Underbaked
+    let worst = worst_diagnostic_verdict(&diags);
+    // Exit codes are unchanged: a failure with no error diagnostic (only denied
+    // warnings) still exits as UNDERBAKED (3).
+    let exit_code = if failed {
+        match worst.unwrap_or(OvenVerdict::Underbaked) {
+            OvenVerdict::Raw => 1,
+            OvenVerdict::Underbaked => 3,
+            OvenVerdict::BurntWeak => 4,
+            OvenVerdict::Burnt => 5,
+            _ => 1,
+        }
     } else {
-        OvenVerdict::Baked
-    });
+        0
+    };
+    let problem = problem_verdict(worst);
+    let status = if failed {
+        CheckStatus::Failed
+    } else if warnings > 0 {
+        CheckStatus::Warnings
+    } else {
+        CheckStatus::Ok
+    };
 
     if cfg.is_sarif() {
         cfg.print_json(&build_sarif("lint", &loaded.path, &loaded.source, &diags));
-        return if failed {
-            match verdict {
-                OvenVerdict::Raw => 1,
-                OvenVerdict::Underbaked => 3,
-                OvenVerdict::BurntWeak => 4,
-                OvenVerdict::Burnt => 5,
-                _ => 1,
-            }
-        } else {
-            0
-        };
+        return exit_code;
     }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": !failed,
-            "verdict": verdict,
+            "status": status,
+            // Deprecated: problem verdict only (`null` when clean); use `status`.
+            "verdict": problem,
             "file": loaded.path,
             "errors": errors,
             "warnings": warnings,
             "diagnostics": diags,
         }));
-        return if failed {
-            match verdict {
-                OvenVerdict::Raw => 1,
-                OvenVerdict::Underbaked => 3,
-                OvenVerdict::BurntWeak => 4,
-                OvenVerdict::Burnt => 5,
-                _ => 1,
-            }
-        } else {
-            0
-        };
+        return exit_code;
     }
 
     let mut sections = vec![vec![format!(
@@ -675,25 +678,10 @@ pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
     } else {
         sections.push(vec![cfg.emerald("✓ No lint or adequacy issues found.")]);
     }
+    let (badge, border) = check_status_badge(status, problem, errors, warnings, cfg);
     print!(
         "{}",
-        render_card(
-            "ProofOven Lint",
-            &cfg.verdict_badge(verdict),
-            &sections,
-            cfg,
-            Some(cfg.verdict_border_rgb(verdict))
-        )
+        render_card("ProofOven Lint", &badge, &sections, cfg, Some(border))
     );
-    if failed {
-        match verdict {
-            OvenVerdict::Raw => 1,
-            OvenVerdict::Underbaked => 3,
-            OvenVerdict::BurntWeak => 4,
-            OvenVerdict::Burnt => 5,
-            _ => 1,
-        }
-    } else {
-        0
-    }
+    exit_code
 }

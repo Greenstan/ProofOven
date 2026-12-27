@@ -1,4 +1,4 @@
-use crate::common::{emit_io_error, metric_label, parse_and_lower_file, short_digest};
+use crate::common::{emit_io_error, estimate_outcome, metric_label, parse_and_lower_file, short_digest};
 use crate::render::{make_table, render_card, RenderConfig};
 use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
@@ -440,11 +440,14 @@ pub fn cmd_estimate_family(
     } else {
         OvenVerdict::BurntWeak
     };
+    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": true,
-            "verdict": verdict,
+            "status": est_status,
+            // Deprecated: problem verdict only (`null` when target met); use `status`.
+            "verdict": est_problem,
             "exit_code": 0,
             "family": family,
             "target_bits": target_bits,
@@ -522,10 +525,10 @@ pub fn cmd_estimate_family(
         "{}",
         render_card(
             "ProofOven Family Security Curve Estimator",
-            &cfg.verdict_badge(verdict),
+            &est_badge,
             &sections,
             cfg,
-            Some(cfg.verdict_border_rgb(verdict)),
+            Some(est_border),
         )
     );
     0
@@ -586,6 +589,7 @@ pub fn cmd_estimate_scheme(
     } else {
         OvenVerdict::BurntWeak
     };
+    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
     let exit_code = if est.meets_target {
         0
     } else {
@@ -595,7 +599,9 @@ pub fn cmd_estimate_scheme(
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": est.meets_target,
-            "verdict": verdict,
+            "status": est_status,
+            // Deprecated: problem verdict only (`null` when target met); use `status`.
+            "verdict": est_problem,
             "exit_code": exit_code,
             "scheme": est.scheme,
             "family": est.family,
@@ -673,10 +679,10 @@ pub fn cmd_estimate_scheme(
         "{}",
         render_card(
             "ProofOven PQC & Classical Security Estimator",
-            &cfg.verdict_badge(verdict),
+            &est_badge,
             &sections,
             cfg,
-            Some(cfg.verdict_border_rgb(verdict)),
+            Some(est_border),
         )
     );
     exit_code
@@ -735,6 +741,7 @@ pub fn cmd_estimate(
     } else {
         OvenVerdict::Baked
     };
+    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
     let exit_code = if any_weak {
         OvenVerdict::BurntWeak.exit_code(false)
     } else {
@@ -773,7 +780,9 @@ pub fn cmd_estimate(
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": !any_weak,
-            "verdict": verdict,
+            "status": est_status,
+            // Deprecated: problem verdict only (`null` when target met); use `status`.
+            "verdict": est_problem,
             "exit_code": exit_code,
             "file": loaded.path,
             "blake3_digest": loaded.ir.blake3_digest,
@@ -830,10 +839,10 @@ pub fn cmd_estimate(
         "{}",
         render_card(
             "ProofOven Bit-Security Estimate",
-            &cfg.verdict_badge(verdict),
+            &est_badge,
             &sections,
             cfg,
-            Some(cfg.verdict_border_rgb(verdict)),
+            Some(est_border),
         )
     );
     exit_code
