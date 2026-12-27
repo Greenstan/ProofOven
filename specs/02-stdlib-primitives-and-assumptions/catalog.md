@@ -39,6 +39,7 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `sym.perm.keccak_f` | Keccak-f[1600] Permutation | FIPS 202 | 24-round `θ, ρ, π, χ, ι` permutation on 5×5×64 state | E, S (SAT/MILP), R, L | P1 |
 | `sym.perm.ascon_p` | Ascon-p Permutation | NIST SP 800-232 | 320-bit 5-lane SPN permutation (6/8/12 rounds) | E, S (SAT/MILP), R, L | P2 |
 | `sym.perm.poseidon_hades` | Hades / Poseidon Permutation | Grassi et al. 2021 / Poseidon2 | Full + partial `x^α` rounds + MDS matrix (and internal diagonal matrix for Poseidon2) | E, S (R1CS/SMT), R, L | P1 |
+| `std.text.Alpha26` | Classical Alphabet Codec (`A..Z` ↔ `Z_26[*]`) | K–L §1 | Helper encoding ASCII text strings into `Z_26` vectors for from-scratch classical ciphers (Caesar, Vigenère) | E, L | P0 |
 
 ### 1.2 L1 Abstract Primitives & Idealized Oracle Models
 

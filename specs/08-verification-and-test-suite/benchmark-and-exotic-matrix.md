@@ -18,7 +18,7 @@
 
 ## Table A — Full Tri-Spectrum Primitive & Protocol Validation Matrix (Broken / Weak / Strong)
 
-### A.1 Broken Tier (18 Cases — Must FAIL Security Proof + Emit Re-Executed Concrete Attack Witness)
+### A.1 Broken Tier (21 Cases — Must FAIL Security Proof + Emit Re-Executed Concrete Attack Witness)
 
 | ID | Primitive / Protocol | Category | Expected ProofOven Verdict | Expected Concrete Attack Witness / Quantitative Failure | Modules Tested |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -40,6 +40,9 @@
 | **BRK-16** | **I-PSI-CA Appendix A Flaws (`1/4` Bug / Missing `zkpVfy` / 1-Round Collapse)** | Reactive MPC / Proof | `BROKEN (Witness Verified)` | Adequacy Gate 1 blocks 1-round game (`E_ADEQ_STATEFUL_COLLAPSE`); `ReductionFalsifier` emits finite counterexample to `1/4` bound; falsifier exploits missing `zkpVfy`. | 01, 03, 04, 05, 07 |
 | **BRK-17** | **Small-Subgroup ElGamal (Composite Order $\mathbb{Z}_p^*$)** | Asymmetric / Group | `BROKEN (Witness Verified)` | `po-nt-algebra` Pohlig–Hellman recovers secret exponent modulo small prime factors; DDH/IND-CPA distinguisher succeeds with advantage $1 - 1/q_{\text{small}}$. | 01, 02, 03, 04, 05 |
 | **BRK-18** | **CKKS Approximate FHE (IND-CPAᴰ Pitfall) & Naive Concurrent MuSig2** | FHE / Threshold Sig | `BROKEN (Witness Verified)` | (a) CKKS decryption-noise oracle recovers exact RLWE secret key $s$ via linear system (`po-nt-algebra`); (b) naive 1-nonce concurrent MuSig2 triggers Wagner $k$-sum forgery warning & concrete small-$k$ forgery witness. | 01, 02, 03, 04, 05 |
+| **BRK-19** | **Caesar Cipher (From Scratch, $\mathbb{Z}_{26}$)** | Classical / From-Scratch | `BROKEN (Witness Verified)` | Exact textbook KAT (`"HELLO"`, $k=3 \to$ `"KHOOR"`) passes; `oven bake` emits `🔥 BURNT` with deterministic IND-CPA distinguisher ($\varepsilon = 1.0$) & exhaustive key recovery ($\approx 4.7$ bits). | 01, 03, 04, 05 |
+| **BRK-20** | **Vigenère Cipher (From Scratch, Repeating Key $m < n$)** | Classical / From-Scratch | `BROKEN (Witness Verified)` | Exact textbook KAT (`"ATTACKATDAWN"`, `"LEMON"` $\to$ `"LXFOPVEFRNHR"`) passes; `oven bake` emits `🔥 BURNT` via repeating-offset CPA distinguisher & key-length periodicity / frequency recovery. | 01, 03, 04, 05 |
+| **BRK-21** | **Generic 1-Round & 2-Round Feistel Cipher (From Scratch)** | Block Cipher / Generic | `BROKEN (Witness Verified)` | Even with an ideal PRF `F`, `oven bake` emits `🔥 BURNT` via 2-query CPA distinguisher (`(L, R)` vs `(L', R)` satisfies `L_2 xor L'_2 == L xor L'`), re-executed against `proofoven-eval`. | 01, 03, 04, 05 |
 
 ---
 
@@ -62,7 +65,7 @@
 
 ---
 
-### A.3 Strong Tier (26 Cases — Must PASS KATs + Certify Perfect IT / Stat IT / ≥128–256-Bit Classical & PQ Security)
+### A.3 Strong Tier (28 Cases — Must PASS KATs + Certify Perfect IT / Stat IT / ≥128–256-Bit Classical & PQ Security)
 
 | ID | Primitive / Protocol | Category | Expected ProofOven Verdict | Expected Certified Bound / Bit-Security & Artifacts | Modules Tested |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -92,6 +95,8 @@
 | **STR-24** | **RSW Time-Lock Puzzle** | Timed Crypto | `STRONG (Certified)` | Sequential-depth graded cost (`Depth = T` squarings mod $N$) certified; repeated-squaring assumption + 3072-bit RSA modulus yields **≥128-bit factoring security** + exact wall-clock delay bound. | 01, 02, 03, 04 |
 | **STR-25** | **TFHE (PBS Bootstrapping) & BFV (Leveled)** | FHE (IND-CPA) | `STRONG (Certified)` | Exact bootstrapping / noise-budget tracking via `proofoven-eval`; RLWE/LWE IND-CPA certified; `lattice-estimator` confirms **≥128-bit classical & PQ** (with explicit IND-CPA vs. IND-CPAᴰ boundary). | 01, 02, 03, 04, 06 |
 | **STR-26** | **PRF → IND-CPA (Symmetric Encryption)** | Foundational Game | `STRONG (Certified)` | Fully automatic 2-hop `egg` saturation + Lean 4 certificate ($\text{Adv}_{\text{CPA}} \le \text{Adv}_{\text{PRF}} + q^2/2^{n+1}$); **≥128-bit** for $n=128, q \le 2^{48}$. | 01, 02, 03, 04 |
+| **STR-27** | **Vigenère Cipher with One-Time Key ($m \ge n$, From Scratch)** | Classical / IT | `STRONG (Perfect IT)` | Same from-scratch `.oven` Vigenère cipher with fresh uniform key of length $m \ge n$ reduces to OTP over $\mathbb{Z}_{26}$ → Lean 4 certified **Perfect IT ($\varepsilon = 0$)**. | 01, 03, 04 |
+| **STR-28** | **Generic 3-Round & 4-Round Feistel (Luby–Rackoff, From Scratch)** | Block Cipher / Generic | `STRONG (Certified)` | Same from-scratch `.oven` Feistel with `assuming PRF(F)` certifies **PRP** ($r=3$) and **Strong PRP** ($r=4$) in Lean 4 with birthday bound $O(q^2 / 2^w)$. | 01, 02, 03, 04 |
 
 ---
 
