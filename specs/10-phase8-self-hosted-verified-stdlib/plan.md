@@ -26,6 +26,7 @@
 ### Wave 8.3 — Self-Hosted Protocol Library & Continuous Self-Verification
 - Ship audited, L3-certified interactive protocol modules (`std.proto.{PSI, PSI_CA, PSI_SUM, OT, TLS13, NSL, SignalDoubleRatchet, MLSTreeKEM, HeliosMixnet, ZKCP}`) directly in `.oven`, complete with paired broken educational mutants (`std.proto.broken.*`) and auto-generated `oven cook --to latex` reference figures.
 - Wire **`oven verify-artifact stdlib/ --strict`** into CI so every commit proves ProofOven's entire self-hosted standard library from scratch (`0` admits, `0` custom axioms, 100% mutant kill rate).
+- **Resolver Auto-Indexing (Pillar 6.6 Stage 2):** Automatically index every L3-certified `stdlib/*.oven` primitive and combinator into `proofoven-ir::resolve`, deriving its capability tags, assumptions, and concrete classical/quantum bit-security directly from its verified `theorem` + `refine` blocks.
 
 ---
 

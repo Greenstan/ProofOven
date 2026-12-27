@@ -19,6 +19,7 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 | **CLAASP** (TII) | Broad symmetric trail suite (impossible diff, boomerang MILP, division property, rotational-XOR) | Pillar 6.4: Native Rust + bundled `CaDiCaL`/`HiGHS` + `wgpu` implementation at 50×–200× CLAASP speed with Lean-checked LRAT optimality bounds |
 | **`libcrux` Audits** (2025–2026) | Bugs survive at verification seams (wrappers, SIMD fallbacks, deserialization) | Pillar 6.3: Zero-seam differential parity tests across VM ↔ `cook --to rust` ↔ `pulp` SIMD ↔ `wgpu` GPU + strict trust-badge honesty |
 | **Symmetric / Hash / SNARK Proof Theory** (Patarin H-Coeff, Maurer–Renner–Holenstein, Fuchsbauer–Kiltz–Loss AGM) | Transcript-ratio bounds for modes/ciphers, indifferentiability for sponges/hashes, and algebraic-adversary extraction for pairing SNARKs | Pillar 6.5: First-class `by h_coeff` (H-Coefficient / Chi-Squared), `claim: C indiff Ideal using Sim` (Indifferentiability), and `in AGM(G)` / `in GGM(G)` proof models with Lean 4 soundness theorems |
+| **Property-Directed Primitive Resolution** (Hoogle / Trait-Resolution style over Crypto Capabilities) | Queryable L0 stubs with ranked candidate matching, safe auto-wiring, and impossibility / MUS conflict explanation | Pillar 6.6: Typed `PrimitiveInfo` capability tags + `stub` constraint blocks (`properties`/`view`/`forbid`/`threat`/`min_bits`/`law`) + `oven resolve` / `--auto-resolve` / LSP quick-fix with strict L3 explicit-pinning rules |
 
 ---
 
@@ -75,6 +76,25 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
    - Add `in AGM(G)` (Fuchsbauer–Kiltz–Loss) and `in GGM(G)` (Shoup) threat/oracle modifiers so adversary group outputs automatically carry algebraic linear-combination representations (`X = sum_i a_i * G_i`) usable in reductions and Schwartz–Zippel polynomial-identity checks.
    - Enables direct L3 proofs of modern pairing-based SNARKs (`Groth16`, `Plonk`, `KZG` polynomial commitments), `BLS` multi-signatures, and tight blind signatures without manual Lean escape hatches.
 
+### Pillar 6.6 — L0 → L1 Property-Directed Primitive Resolution, Ranked Auto-Wiring & Impossibility Diagnostics
+1. **Structured Capability Metadata (`proofoven-ir/src/primitives.rs`):**
+   - Extend `PrimitiveInfo` with typed, machine-checkable fields: `kind` (`Hash | AEAD | BlockCipher | StreamCipher | KEM | PKE | Signature | MAC | TDP | ZKP | Commitment | SS | ...`), `capabilities: &[CapTag]` (e.g., `IND_CPA`, `IND_CCA2`, `INT_CTXT`, `AEAD`, `ADDITIVE_HOMOMORPHIC`, `XOR_HOMOMORPHIC`, `COLLISION_RESISTANT`, `LENGTH_EXT_IMMUNE`, `CONSTANT_TIME`, `PQ_SAFE`, `KNOWLEDGE_SOUNDNESS`, `HVZK`, `UNCONDITIONAL_IT`), normalized `signature` (arity & calling convention per `kind`), `view_traits` (`stateless`, `public_verifiable`, `deterministic`, `nonce_based`), numeric `classical_bits_num: u16` / `quantum_bits_num: u16`, `assumptions: &[&str]`, `constant_time: bool`, and `runtime_backed: bool`.
+   - Enforce a closed, monotonic implication lattice (`IND_CCA2 ==> IND_CPA`, `AEAD ==> IND_CPA & INT_CTXT`, `KNOWLEDGE_SOUNDNESS ==> SOUNDNESS`) with zero unsafe reverse edges.
+2. **Queryable `stub` Syntax (`proofoven-syntax`):**
+   - Extend `TopDecl::Stub` with optional constraint clauses (`properties: [...]`, `view: [...]`, `forbid: [...]`, `threat: PPT | QPT | Unbounded`, `min_bits: N`, and optional behavioral `law` checks such as `law roundtrip(k, n, m): dec(k, n, enc(k, n, m)) == m`).
+3. **Deterministic Constraint Solver, Curated Combinators & Unsat-Core Explainer (`proofoven-ir::resolve`, `#![forbid(unsafe_code)]`, `wasm32`-clean):**
+   - **Hard-Constraint Soundness:** Never silently drops or relaxes a constraint; returns only `runtime_backed` (at `L1+`) and `Recommended` (unless `--allow-legacy`) candidates matching 100% of type/signature, capability, bit-security, threat, view, `forbid`, and `law` checks.
+   - **Curated Finite Combinator Recipes:** When no atomic primitive fits, check a small audited combinator table (`Encrypt-then-MAC(AES_CTR, HMAC_SHA256)`, `HybridKEM(Ristretto255, MLKEM768)`, `FiatShamir(Sigma, SHA256)`, `FO_KEM`) — never open-ended undecidable synthesis and never insecure orderings (`MAC-then-Encrypt`).
+   - **Honest Three-Way Unsatisfiable Diagnosis (When 0 Candidates Fit):**
+     - **`E_RESOLVE_IMPOSSIBLE_SPEC`:** Detects inherent theoretical impossibilities (`DETERMINISTIC + IND_CPA`, `PUBLIC_KEY + UNCONDITIONAL_IT`, `PERFECT_SECRECY + KEY_SHORTER_THAN_MSG`, `PUBLIC_VERIFIABLE_SIG + UNCONDITIONAL_IT`).
+     - **`E_RESOLVE_NO_MATCH` + Minimal Unsatisfiable Subset (MUS):** Reports the exact minimal conflicting constraint set plus rejected near-misses explicitly annotated with the exact constraint(s) each fails (distinguishing theoretical impossibility from current stdlib catalog gaps).
+     - **`E_RESOLVE_LEGACY_ONLY`:** Explains when only broken/deprecated `std.legacy.*` / `std.classical.*` primitives match (requiring explicit `--allow-legacy`).
+4. **Ranked Suggestions, Safe Auto-Wiring & L3 Pinning Guardrail (`proofoven-cli`, `oven lsp`, `studio/`):**
+   - `oven resolve <file.oven> [--emit-using] [--write] [--allow-legacy] [--json]` prints deterministic ranked matches with concrete trade-offs (assumptions, constant-time, PQ margin, nonce sensitivity, speed) and emits `--using Stub=Candidate` flags or materializes concrete bindings/imports into source.
+   - `oven roast <file.oven> --auto-resolve` / `oven bake --suggest-primitives` binds top-ranked candidates at `L0`/`L1`/`L2`, prints an explicit auto-wiring banner, and runs typechecking + Adequacy Gates 1–6 on the concrete substituted protocol.
+   - **L3 Soundness Guardrail (`E_L3_UNPINNED_AUTO_RESOLVE`):** Silent `--auto-resolve` is forbidden at `L3 --strict`; certified proofs must materialize concrete choices into source (`--write` / explicit `using`) or pin them in `proofoven.lock`.
+   - **Phase 8 Synergy:** Once Phase 8 self-hosted `stdlib/*.oven` modules land, their verified `theorem` + `refine` blocks feed directly into the resolver pool without hand-maintained metadata drift.
+
 ---
 
 ## 3. Correctness, Completeness & Performance Benchmarks
@@ -88,6 +108,7 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 | **Symmetric Trail Search** | CLAASP (Python/SageMath) | **50×–200× faster** across differential, linear, boomerang, impossible-diff & division trails | Concrete trail re-execution + Lean-verified LRAT lower bounds |
 | **Constant-Time & Execution** | Native Rust / `dudect` / LLVM asm | `0` secret `div`/`jcc`/table-loads; `dudect` `|t| < 4.5`; zero-seam VM=Rust=SIMD=GPU parity | Automated `./scripts/check_binary_ct.sh` + cross-backend differential fuzz suite |
 | **Symmetric / Hash / SNARK Paradigms** | Even–Mansour, Sponge, Groth16/KZG | End-to-end L3 proofs via `by h_coeff`, `indiff`, and `in AGM(G)` | `0` `sorry` in `HCoeff.lean` / `Indiff.lean` / `Agm.lean`; paired broken mutants rejected |
+| **Property-Directed Resolution** | 7-family resolver test matrix (40+ pos/neg/law cases) | `< 1 ms` deterministic resolution, 0 false positives, exact MUS / impossibility diagnostics, `native == wasm` | Every positive match passes `oven check` + `oven bake` with 0 Gate 3/4/legacy violations; `E_L3_UNPINNED_AUTO_RESOLVE` enforced |
 
 ---
 
@@ -97,3 +118,4 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 2. **Relational & Equivalence Gate:** `egglog` reaches 150+ Lean-verified rules in `< 25 ms`; clean-room Rust trace-equivalence engine matches Tamarin/DeepSec verdicts at ≥5× speedup; `AC4` linear-first ZK verifier passes the `zkbugs` + Circom/Halo2 benchmark suite at ≥95% solved rate.
 3. **Zero-Seam CT & Performance Gate:** Full assembly-level CT inspection (`div`/`jcc`/secret loads) + `dudect` (`|t| < 4.5`) pass on all core EC/PQC/symmetric primitives; `cook --to rust --certify` passes translation validation; reproducible benchmark suite confirms ProofOven matches or outperforms peer tools on both speed and LOC/ergonomics.
 4. **Expanded Proof Paradigms Gate:** At least one canonical L3 theorem passes cleanly with paired broken-mutant rejection for each of `by h_coeff` (Even–Mansour / GCM mode), `indiff` (Sponge / Keccak), and `in AGM(G)` (KZG / BLS).
+5. **Property-Directed Resolution Gate:** Full 7-family resolver test suite passes (`specs/08-verification-and-test-suite/plan.md` §6.1): 100% `runtime_backed` anti-drift check, 25+ positive & combinator scenarios passing `oven resolve` → `oven bake` with zero Gate 3/4 conflicts, 15+ impossibility/unsatisfiable cases returning exact `E_RESOLVE_IMPOSSIBLE_SPEC` / `E_RESOLVE_NO_MATCH` + MUS, behavioral `law` falsification catching counterexamples, `E_L3_UNPINNED_AUTO_RESOLVE` enforced at L3, and monotonic `native == wasm` determinism.
