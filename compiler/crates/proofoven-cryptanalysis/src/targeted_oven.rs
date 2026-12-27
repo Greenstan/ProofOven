@@ -5,7 +5,8 @@
 use crate::targeted::{
     apply_target_params, parse_bigint, parse_candidates_json, parse_targets_json, ConcreteTarget,
     CustomSBoxTarget, DiscreteLogTarget, EcdsaHnpTarget, EcdsaPublicKey, EcdsaSample, KeyCandidate,
-    RsaBroadcastTarget, RsaCongruence, RsaKeyTarget, RsaModuliTarget, SmallLweTarget,
+    RsaBroadcastTarget, RsaCommonModulusTarget, RsaCongruence, RsaKeyTarget, RsaModuliTarget,
+    SmallLweTarget,
 };
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -40,6 +41,7 @@ fn kind_param_keys(kind: &str) -> &'static [&'static str] {
             "pad_bits", "message_prefix", "message_prefix_shift",
         ],
         "rsa_broadcast" => &["e"],
+        "rsa_common_modulus" => &["n", "c1", "e1", "c2", "e2"],
         "rsa_moduli" => &["moduli"],
         "discrete_log" => &["g", "h", "p", "order", "order_bound"],
         "ecdsa_hnp" => &[
@@ -336,6 +338,16 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
                     pairs,
                 }))
             }
+            "rsa_common_modulus" => Some(ConcreteTarget::RsaCommonModulus(
+                RsaCommonModulusTarget {
+                    label: map_str(m, "label").map(str::to_string),
+                    n: map_big(m, "n")?,
+                    c1: map_big(m, "c1")?,
+                    e1: map_big(m, "e1")?,
+                    c2: map_big(m, "c2")?,
+                    e2: map_big(m, "e2")?,
+                },
+            )),
             "rsa_moduli" => {
                 let moduli = bigint_list_from_value(m.get("moduli")?)?;
                 Some(ConcreteTarget::RsaModuli(RsaModuliTarget {
@@ -567,6 +579,7 @@ fn collect_from_globals(session: &EvalSession) -> Vec<ConcreteTarget> {
                             ConcreteTarget::SmallLwe(k) => k.label = Some(name.clone()),
                             ConcreteTarget::CustomSBox(k) => k.label = Some(name.clone()),
                             ConcreteTarget::RsaBroadcast(k) => k.label = Some(name.clone()),
+                            ConcreteTarget::RsaCommonModulus(k) => k.label = Some(name.clone()),
                             ConcreteTarget::RsaModuli(k) => k.label = Some(name.clone()),
                         }
                     }
@@ -714,6 +727,7 @@ pub fn extract_targets_from_oven(
                         ConcreteTarget::SmallLwe(k) => k.label = Some(sel_clean.to_string()),
                         ConcreteTarget::CustomSBox(k) => k.label = Some(sel_clean.to_string()),
                         ConcreteTarget::RsaBroadcast(k) => k.label = Some(sel_clean.to_string()),
+                        ConcreteTarget::RsaCommonModulus(k) => k.label = Some(sel_clean.to_string()),
                         ConcreteTarget::RsaModuli(k) => k.label = Some(sel_clean.to_string()),
                     }
                 }

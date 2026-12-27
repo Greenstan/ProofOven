@@ -131,7 +131,7 @@ const TOOLS: ToolSpec[] = [
     panelKind: 'list',
     listItems: [
       { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE' },
-      { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, related/stereotyped, affine linear-padded Håstad, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, partial-d hints, DLP + Pollard-rho, configurable-BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
+      { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/CFRAC/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, related/stereotyped, common-modulus RSA, affine linear-padded Håstad, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, partial-d hints, DLP + Pollard-rho, configurable-BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
       { tag: '--from-trace', text: 'Extract concrete targets from v2 structured or legacy v1 .oventrace.jsonl' },
       { tag: '--pillar sym', text: 'MILP/SAT differential & linear trails, classical cipher breaks & ECB leaks' },
       { tag: '--pillar bv', text: 'Pure-Rust CDCL SAT solver with LRAT proofs and bit-vector bit-blasting' },

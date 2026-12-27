@@ -1201,4 +1201,99 @@ fn target_json_parses_linear_broadcast_padding_and_multiprime_primes() {
     };
     assert_eq!(k.primes.len(), 3);
     assert_eq!(k.primes[0], bi("0x2717"));
+
+    let common = r#"{
+        "kind":"rsa_common_modulus","label":"cm_json",
+        "n":"0x5f8523f","e1":"0x3","c1":"0x1","e2":"0x5","c2":"0x2"
+    }"#;
+    let parsed = parse_targets_json(common).unwrap();
+    let ConcreteTarget::RsaCommonModulus(cm) = &parsed[0] else {
+        panic!("expected rsa_common_modulus");
+    };
+    assert_eq!(cm.n, bi("0x5f8523f"));
+    assert_eq!(cm.e2, bi("0x5"));
+}
+
+#[test]
+fn cfrac_factor_direct_and_audit_witness() {
+    use proofoven_lattice::cfrac_factor;
+    for (ps, qs) in [("41", "271"), ("10007", "10009"), ("1000003", "1500007")] {
+        let p = bi(ps);
+        let q = bi(qs);
+        let n = &p * &q;
+        let mut ops = 5_000_000u64;
+        let (a, b) = cfrac_factor(&n, &mut ops).expect("cfrac factor");
+        assert_eq!(&a * &b, n);
+    }
+    let mut ops = 0u64;
+    assert!(cfrac_factor(&(bi("10007") * bi("10009")), &mut ops).is_none());
+    let mut ops = 100_000u64;
+    assert!(cfrac_factor(&bi("1000003"), &mut ops).is_none());
+
+    let e = bi("65537");
+    let mut key = RsaKeyTarget::public(bi("1000003") * bi("1500007"), e);
+    key.label = Some("cfrac".to_string());
+    let rep = audit(ConcreteTarget::RsaKey(key));
+    assert!(
+        rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CFRAC"),
+        "witnesses={:?}",
+        rep.witnesses
+    );
+}
+
+#[test]
+fn common_modulus_attack_coprime_and_gcd_exponents() {
+    use proofoven_cryptanalysis::targeted::RsaCommonModulusTarget;
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let m = bi("12345");
+
+    // Coprime exponents e1=3, e2=5.
+    let e1 = bi("3");
+    let e2 = bi("5");
+    let c1 = m.modpow(&e1, &n);
+    let c2 = m.modpow(&e2, &n);
+    let rep = audit(ConcreteTarget::RsaCommonModulus(RsaCommonModulusTarget {
+        label: Some("cm".to_string()),
+        n: n.clone(),
+        c1: c1.clone(),
+        e1: e1.clone(),
+        c2: c2.clone(),
+        e2: e2.clone(),
+    }));
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-COMMON-MODULUS")
+        .unwrap_or_else(|| panic!("checks={:?}", rep.targets[0].checks));
+    assert!(w.reexecuted_verified);
+    assert!(w.recovered_secret.as_deref().unwrap().contains("3039"));
+
+    // Exponents with gcd = 3 where m_small^3 < n (small exact root).
+    let m_small = bi("42");
+    let e3 = bi("6");
+    let rep_g = audit(ConcreteTarget::RsaCommonModulus(RsaCommonModulusTarget {
+        label: Some("cm_gcd".to_string()),
+        n: n.clone(),
+        c1: m_small.modpow(&e1, &n),
+        e1,
+        c2: m_small.modpow(&e3, &n),
+        e2: e3,
+    }));
+    assert!(rep_g.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-COMMON-MODULUS"));
+
+    // Negative: unrelated ciphertext does not verify.
+    let rep_bad = audit(ConcreteTarget::RsaCommonModulus(RsaCommonModulusTarget {
+        label: Some("cm_bad".to_string()),
+        n,
+        c1: bi("999"),
+        e1: bi("3"),
+        c2,
+        e2: bi("5"),
+    }));
+    assert!(!rep_bad
+        .witnesses
+        .iter()
+        .any(|w| w.attack_id == "BRK-RSA-COMMON-MODULUS"));
 }

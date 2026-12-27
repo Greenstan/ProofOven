@@ -17,7 +17,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_lattice::{
     babai_cvp, bellcore_fault_factor, bkz_reduce, boneh_durfee_factor, bsgs_mod_p,
-    coppersmith_factor_roots, coppersmith_small_root, ecm_factor, factor_from_crt_exponent,
+    coppersmith_factor_roots, coppersmith_small_root, cfrac_factor, ecm_factor, factor_from_crt_exponent,
     factor_from_private_exponent, franklin_reiter_related, hastad_crt_root_check, lll_reduce,
     pollard_pm1_factor, pollard_rho_factor, pollard_rho_mod_p, roca_fingerprint,
     solve_hnp_lattice_with_block, squfof_factor, wiener_continued_fraction_check, williams_pp1_factor,
@@ -160,6 +160,7 @@ pub mod bigint_vec_vec {
 pub enum ConcreteTarget {
     RsaKey(RsaKeyTarget),
     RsaBroadcast(RsaBroadcastTarget),
+    RsaCommonModulus(RsaCommonModulusTarget),
     RsaModuli(RsaModuliTarget),
     DiscreteLog(DiscreteLogTarget),
     EcdsaHnp(EcdsaHnpTarget),
@@ -172,6 +173,7 @@ impl ConcreteTarget {
         match self {
             ConcreteTarget::RsaKey(_) => "rsa_key",
             ConcreteTarget::RsaBroadcast(_) => "rsa_broadcast",
+            ConcreteTarget::RsaCommonModulus(_) => "rsa_common_modulus",
             ConcreteTarget::RsaModuli(_) => "rsa_moduli",
             ConcreteTarget::DiscreteLog(_) => "discrete_log",
             ConcreteTarget::EcdsaHnp(_) => "ecdsa_hnp",
@@ -184,6 +186,7 @@ impl ConcreteTarget {
         match self {
             ConcreteTarget::RsaKey(t) => t.label.as_deref(),
             ConcreteTarget::RsaBroadcast(t) => t.label.as_deref(),
+            ConcreteTarget::RsaCommonModulus(t) => t.label.as_deref(),
             ConcreteTarget::RsaModuli(t) => t.label.as_deref(),
             ConcreteTarget::DiscreteLog(t) => t.label.as_deref(),
             ConcreteTarget::EcdsaHnp(t) => t.label.as_deref(),
@@ -326,6 +329,22 @@ pub struct RsaBroadcastTarget {
     pub label: Option<String>,
     pub e: u32,
     pub pairs: Vec<RsaCongruence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RsaCommonModulusTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(with = "bigint_json")]
+    pub n: BigInt,
+    #[serde(with = "bigint_json")]
+    pub c1: BigInt,
+    #[serde(with = "bigint_json")]
+    pub e1: BigInt,
+    #[serde(with = "bigint_json")]
+    pub c2: BigInt,
+    #[serde(with = "bigint_json")]
+    pub e2: BigInt,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2228,6 +2247,45 @@ fn rsa_crt_checks(
         }
     }
 
+    // Deterministic CFRAC (continued-fraction factorization) for small/moderate moduli.
+    if t.n.bits() > 96 {
+        bounds.push(format!(
+            "RSA CFRAC skipped: modulus {} bits exceeds deterministic factor-base cap 96 bits",
+            t.n.bits()
+        ));
+    } else if witnesses.is_empty() {
+        if budget.remaining() == 0 || !budget.charge(500) {
+            budget_skipped = true;
+            bounds.push("RSA CFRAC skipped: budget exhausted".to_string());
+        } else {
+            searched.push("RSA CFRAC continued-fraction smooth-relation search (factor base primes <= 2000)".to_string());
+            let mut ops = budget.remaining().min(1_000_000);
+            let before = ops;
+            let pair = cfrac_factor(&t.n, &mut ops);
+            budget.used_ops = budget.used_ops.saturating_add(before - ops);
+            if let Some((p, q)) = pair
+                && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+            {
+                let summary = format!("RSA factor recovered for target `{name}` via CFRAC");
+                let w = build_witness(
+                    "BRK-RSA-CFRAC",
+                    "KeyRecovery",
+                    &name,
+                    &summary,
+                    format!("p=0x{:x}, q=0x{:x}", p, q),
+                    vec![
+                        "collected smooth continued-fraction convergents and solved GF(2) parity dependency"
+                            .to_string(),
+                        "verified p*q == n".to_string(),
+                    ],
+                    rsa_repair(),
+                );
+                checks.push(CheckResult::broken("RSA CFRAC", "BRK-RSA-CFRAC", &summary));
+                witnesses.push(w);
+            }
+        }
+    }
+
     // SQUFOF for 64-bit moduli.
     if t.n.bits() > 64 {
         bounds.push("RSA SQUFOF skipped: modulus exceeds 64-bit domain".to_string());
@@ -3044,6 +3102,123 @@ fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> Tar
     }
 }
 
+
+
+fn modpow_signed(base: &BigInt, exp: &BigInt, n: &BigInt) -> Option<BigInt> {
+    let b = mod_norm(base, n);
+    if exp >= &BigInt::zero() {
+        Some(b.modpow(exp, n))
+    } else {
+        let inv = mod_inv(&b, n)?;
+        Some(inv.modpow(&(-exp), n))
+    }
+}
+
+fn audit_common_modulus(
+    t: &RsaCommonModulusTarget,
+    budget: &mut AttackBudget,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| "rsa_common_modulus".to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = vec![format!(
+        "RSA common-modulus e1={} bits, e2={} bits, n={} bits",
+        t.e1.bits(),
+        t.e2.bits(),
+        t.n.bits()
+    )];
+    let unmodeled = vec![
+        "Common-modulus with non-coprime exponents where m^gcd(e1,e2) is not a small exact root"
+            .to_string(),
+        "Additional side information / related-message variants beyond two congruences".to_string(),
+    ];
+
+    if t.n <= BigInt::one() || t.e1 <= BigInt::one() || t.e2 <= BigInt::one() {
+        checks.push(CheckResult::skipped(
+            "RSA common modulus",
+            "n or exponent <= 1",
+        ));
+    } else if budget.remaining() == 0 || !budget.charge(200) {
+        bounds.push("RSA common modulus attack skipped: budget exhausted".to_string());
+        checks.push(CheckResult::skipped(
+            "RSA common modulus",
+            "attack budget exhausted",
+        ));
+    } else {
+        let eg = t.e1.extended_gcd(&t.e2);
+        let g = eg.gcd.clone();
+        searched.push(format!(
+            "RSA common-modulus Bezout combination (gcd(e1,e2)={} bits)",
+            g.bits()
+        ));
+        if let (Some(a), Some(b)) = (
+            modpow_signed(&t.c1, &eg.x, &t.n),
+            modpow_signed(&t.c2, &eg.y, &t.n),
+        ) {
+            let m_g = mod_norm(&(a * b), &t.n);
+            let candidate = if g.is_one() {
+                Some(m_g)
+            } else if let Ok(g_u32) = u32::try_from(&g) {
+                iroot_exact_big(&m_g, g_u32)
+            } else {
+                None
+            };
+            if let Some(m) = candidate
+                && m.modpow(&t.e1, &t.n) == mod_norm(&t.c1, &t.n)
+                && m.modpow(&t.e2, &t.n) == mod_norm(&t.c2, &t.n)
+            {
+                let summary = format!(
+                    "RSA common-modulus plaintext recovered for target `{target_name}` via Bezout exponent combination"
+                );
+                let w = build_witness(
+                    "BRK-RSA-COMMON-MODULUS",
+                    "MessageRecovery",
+                    &target_name,
+                    &summary,
+                    format!("m=0x{:x}", m),
+                    vec![
+                        "computed extended-gcd Bezout combination a*e1 + b*e2 = gcd(e1,e2) and combined c1^a * c2^b mod n"
+                            .to_string(),
+                        format!(
+                            "verified m^e1 == c1 and m^e2 == c2 (mod n) for g={}",
+                            g
+                        ),
+                    ],
+                    vec![
+                        "Never reuse the same RSA modulus with different exponents for related secrets; use distinct keys per identity"
+                            .to_string(),
+                    ],
+                );
+                checks.push(CheckResult::broken("RSA common modulus", "BRK-RSA-COMMON-MODULUS", &summary));
+                witnesses.push(w);
+            } else {
+                checks.push(CheckResult::passed(
+                    "RSA common modulus",
+                    "Bezout combination did not yield a verified plaintext (gcd exponents > 1 or non-invertible ciphertext)",
+                ));
+                bounds.push(format!(
+                    "RSA common-modulus combination completed without an exact verified plaintext (g={g})"
+                ));
+            }
+        } else {
+            checks.push(CheckResult::skipped(
+                "RSA common modulus",
+                "ciphertext not invertible for negative Bezout exponent",
+            ));
+        }
+    }
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "rsa_common_modulus".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
 
 struct BatchGcdNode {
     product: BigInt,
@@ -4288,6 +4463,7 @@ fn audit_one(
     match target {
         ConcreteTarget::RsaKey(t) => audit_rsa_key(t, policy, budget, fallback_name),
         ConcreteTarget::RsaBroadcast(t) => audit_rsa_broadcast(t, budget),
+        ConcreteTarget::RsaCommonModulus(t) => audit_common_modulus(t, budget),
         ConcreteTarget::RsaModuli(t) => audit_rsa_moduli(t, budget),
         ConcreteTarget::DiscreteLog(t) => audit_dlog(t, policy, budget, fallback_name),
         ConcreteTarget::EcdsaHnp(t) => audit_hnp(t, policy, budget, fallback_name),
@@ -4460,6 +4636,7 @@ fn candidate_kind_label(target: &ConcreteTarget) -> &'static str {
         ConcreteTarget::SmallLwe(_) => "LWE",
         ConcreteTarget::CustomSBox(_) => "S-box",
         ConcreteTarget::RsaBroadcast(_) => "RSA broadcast",
+        ConcreteTarget::RsaCommonModulus(_) => "RSA common modulus",
         ConcreteTarget::RsaModuli(_) => "RSA moduli",
     }
 }
@@ -4744,6 +4921,13 @@ pub fn apply_target_params(
                     .map_err(|e| format!("invalid u32 for `e`: {e}"))?;
                 remaining.remove("e");
             }
+        }
+        ConcreteTarget::RsaCommonModulus(t) => {
+            assign_big(params, &mut remaining, "n", &mut t.n)?;
+            assign_big(params, &mut remaining, "c1", &mut t.c1)?;
+            assign_big(params, &mut remaining, "e1", &mut t.e1)?;
+            assign_big(params, &mut remaining, "c2", &mut t.c2)?;
+            assign_big(params, &mut remaining, "e2", &mut t.e2)?;
         }
         ConcreteTarget::RsaModuli(t) => {
             if let Some(raw) = params.get("moduli") {

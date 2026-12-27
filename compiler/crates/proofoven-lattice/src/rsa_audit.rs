@@ -2,6 +2,7 @@ use crate::lll::lll_reduce;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RsaFactorsWitness {
@@ -1181,4 +1182,156 @@ pub fn squfof_factor(n: &BigInt, max_ops: &mut u64) -> Option<(BigInt, BigInt)> 
         let hb = BigInt::from(h);
         gb > BigInt::one() && hb > BigInt::one() && &gb * &hb == *n
     })
+}
+
+// ---------------------------------------------------------------------------
+// CFRAC (continued fraction factorization) with deterministic budget
+// ---------------------------------------------------------------------------
+
+struct CfracRelation {
+    p_mod: BigInt,
+    signed_d: BigInt,
+}
+
+/// Deterministic continued-fraction factorization (CFRAC) over a fixed factor
+/// base. Returns independently verified factors `(p, q)` with `p*q == n`.
+pub fn cfrac_factor(n: &BigInt, max_ops: &mut u64) -> Option<(BigInt, BigInt)> {
+    if n <= &BigInt::one() || n.is_even() {
+        return None;
+    }
+    let root = n.sqrt();
+    if &root * &root == *n {
+        return verify_factor_pair(n, root);
+    }
+    let a0 = root;
+    // Fixed deterministic factor base primes <= 2000.
+    let primes = sieve_primes(2000);
+    let base_len = primes.len();
+    let mut relations: Vec<CfracRelation> = Vec::new();
+    let mut basis: BTreeMap<usize, (Vec<bool>, BTreeSet<usize>)> = BTreeMap::new();
+    let mut m = BigInt::zero();
+    let mut d = BigInt::one();
+    let mut a = a0.clone();
+    let mut p_prev2 = BigInt::zero();
+    let mut p_prev1 = BigInt::one();
+    let max_steps = 20_000u64;
+    for step in 0..max_steps {
+        if *max_ops == 0 {
+            return None;
+        }
+        *max_ops -= 1;
+        let p_i = &a * &p_prev1 + &p_prev2;
+        // Compute next multiple/sqrt state: m' = d*a - m, d' = (n - m'^2)/d
+        let m_next = &d * &a - &m;
+        let d_next = (n - &m_next * &m_next) / &d;
+        if d_next <= BigInt::zero() {
+            return None;
+        }
+        // Convergent p_i satisfies p_i^2 ≡ (-1)^(step+1) * d_next (mod n).
+        let sign_negative = step % 2 == 0;
+        let abs_d = d_next.abs();
+        let mut rem = abs_d.clone();
+        let mut parity = vec![false; base_len + 1];
+        if sign_negative {
+            parity[0] = true;
+        }
+        let mut smooth = true;
+        for (idx, &pr) in primes.iter().enumerate() {
+            if *max_ops == 0 {
+                return None;
+            }
+            *max_ops -= 1;
+            let pr_big = BigInt::from(pr);
+            let mut cnt = 0u32;
+            while (&rem % &pr_big).is_zero() {
+                rem /= &pr_big;
+                cnt += 1;
+                if *max_ops == 0 {
+                    return None;
+                }
+                *max_ops -= 1;
+            }
+            if cnt % 2 == 1 {
+                parity[idx + 1] = true;
+            }
+            if rem.is_one() {
+                break;
+            }
+        }
+        if !rem.is_one() {
+            smooth = false;
+        }
+        // Advance continued fraction state.
+        m = m_next;
+        d = d_next;
+        a = (&a0 + &m) / &d;
+        p_prev2 = p_prev1;
+        p_prev1 = p_i.clone();
+        if !smooth {
+            continue;
+        }
+        let rel_idx = relations.len();
+        let signed_d = if sign_negative {
+            -abs_d
+        } else {
+            abs_d
+        };
+        relations.push(CfracRelation {
+            p_mod: mod_norm(&p_i, n),
+            signed_d,
+        });
+
+        // Insert into GF(2) elimination basis.
+        let mut row = parity;
+        let mut combo: BTreeSet<usize> = BTreeSet::new();
+        combo.insert(rel_idx);
+        let dependency = loop {
+            let pivot = match row.iter().position(|&b| b) {
+                Some(p) => p,
+                None => break Some(combo.clone()),
+            };
+            if let Some((basis_row, basis_combo)) = basis.get(&pivot) {
+                for (r, br) in row.iter_mut().zip(basis_row.iter()) {
+                    if *br {
+                        *r = !*r;
+                    }
+                }
+                for &idx in basis_combo {
+                    if !combo.remove(&idx) {
+                        combo.insert(idx);
+                    }
+                }
+            } else {
+                basis.insert(pivot, (row, combo));
+                break None;
+            }
+        };
+        if let Some(sel) = dependency {
+            let mut x = BigInt::one();
+            let mut prod = BigInt::one();
+            for idx in sel {
+                if let Some(rel) = relations.get(idx) {
+                    x = (&x * &rel.p_mod) % n;
+                    prod *= &rel.signed_d;
+                }
+            }
+            if prod.is_negative() {
+                continue;
+            }
+            let y = prod.sqrt();
+            if &y * &y != prod {
+                continue;
+            }
+            let y_mod = mod_norm(&y, n);
+            for diff in [mod_norm(&(&x - &y_mod), n), mod_norm(&(&x + &y_mod), n)] {
+                let g = diff.gcd(n);
+                if g > BigInt::one() && &g < n {
+                    if let Some(pair) = verify_factor_pair(n, g) {
+                        return Some(pair);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
