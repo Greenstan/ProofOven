@@ -373,3 +373,82 @@ pub fn coppersmith_small_root(
     }
     verified
 }
+
+/// Coppersmith/Howgrave-Graham small-root finder for a root modulo an unknown
+/// factor `p | n` (e.g. partial RSA prime bits), with explicit lattice parameters.
+///
+/// `monic_coeffs` must describe a monic polynomial `f(x)` that has a small root
+/// `x0` modulo the unknown factor `p | n`. Returns candidate integer roots
+/// `x0` in `[-x_bound, x_bound]`; the caller must independently verify how the
+/// root maps back to a divisor of `n`.
+pub fn coppersmith_factor_roots(
+    n: &BigInt,
+    monic_coeffs: &[BigInt],
+    x_bound: &BigInt,
+    m: usize,
+    t: usize,
+) -> Vec<BigInt> {
+    if n <= &BigInt::one() || monic_coeffs.len() < 2 || x_bound.is_negative() || m == 0 {
+        return vec![];
+    }
+    let d = monic_coeffs.len() - 1;
+    let dim = m * d + t;
+    if dim == 0 || dim > 48 {
+        return vec![];
+    }
+
+    let mut x_pows = Vec::with_capacity(dim);
+    let mut cur = BigInt::one();
+    for _ in 0..dim {
+        x_pows.push(cur.clone());
+        cur *= x_bound;
+    }
+
+    let mut basis: Vec<Vec<BigInt>> = Vec::with_capacity(dim);
+    for i in 0..m {
+        let f_i = poly_pow(monic_coeffs, i);
+        let n_pow = n.pow((m - i) as u32);
+        for j in 0..d {
+            let mut row = vec![BigInt::zero(); dim];
+            for (k, ck) in f_i.iter().enumerate() {
+                if k + j < dim {
+                    row[k + j] = ck * &n_pow * &x_pows[k + j];
+                }
+            }
+            basis.push(row);
+        }
+    }
+    let f_m = poly_pow(monic_coeffs, m);
+    for j in 0..t {
+        let mut row = vec![BigInt::zero(); dim];
+        for (k, ck) in f_m.iter().enumerate() {
+            if k + j < dim {
+                row[k + j] = ck * &x_pows[k + j];
+            }
+        }
+        basis.push(row);
+    }
+
+    let reduced = lll_reduce(&basis, 0.99);
+    let mut verified = Vec::new();
+    for row in reduced.iter().take(8) {
+        let mut poly = Vec::with_capacity(dim);
+        let mut valid = true;
+        for (k, entry) in row.iter().enumerate() {
+            if x_pows[k].is_zero() || !(entry % &x_pows[k]).is_zero() {
+                valid = false;
+                break;
+            }
+            poly.push(entry / &x_pows[k]);
+        }
+        if !valid {
+            continue;
+        }
+        for r in find_integer_roots_bounded(&poly, x_bound) {
+            if !verified.contains(&r) {
+                verified.push(r);
+            }
+        }
+    }
+    verified
+}

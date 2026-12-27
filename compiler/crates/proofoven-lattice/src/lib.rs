@@ -14,6 +14,6 @@ pub use dlog::{bsgs_mod_p, pollard_rho_mod_p};
 pub use hnp::{solve_hnp_lattice, HnpSample};
 pub use lll::{babai_cvp, lll_reduce, vec_norm_sq};
 pub use rsa_audit::{
-    coppersmith_small_root, hastad_crt_root_check, wiener_continued_fraction_check,
-    RsaFactorsWitness,
+    coppersmith_factor_roots, coppersmith_small_root, hastad_crt_root_check,
+    wiener_continued_fraction_check, RsaFactorsWitness,
 };

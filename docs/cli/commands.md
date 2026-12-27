@@ -134,19 +134,37 @@ oven bake hybrid_kem.oven --level L3 --target-bits 128 --quantum --strict --form
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 
 ```bash
-oven attack <file.oven | target.json> \
-  [--pillar nt|sym|proto|zk|ros|bv|all] [--attack <name>] [--plugin <id>] \
-  [--budget <sec>] [--certify-lrat] [--tui]
+oven attack [file.oven | target.json | trace.jsonl] \
+  [--pillar nt|sym|proto|zk|ros|bv|all] [--plugin <id>] \
+  [--target <json-path | .oven-symbol | scenario:name | sbox:name>] \
+  [--from-trace <trace.oventrace.jsonl>] [--param <KEY=VALUE>]... \
+  [--select-key] [--certify-lrat] [--tui]
 ```
 
-Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts:
+Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
+
+Passing a concrete target (a `target.json`, `.oven` symbol/scenario/S-box, or saved trace) enables **Mode B targeted cryptanalysis**: concrete RSA/CRT, Håstad broadcast, batch-GCD, discrete-log, ECDSA/Schnorr nonce-reuse/HNP, small-LWE, and custom S-box audits with verifier-owned witnesses and dynamic horizons. `target.json` is also auto-discovered next to the `.oven` file or in the current directory.
+
+| Flag | Example | What It Does |
+| :--- | :--- | :--- |
+| `--target <path\|symbol>` | `--target weak_rsa.json`, `--target leak`, `--target sbox:toy` | Load a JSON target file (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`) or extract from `.oven` globals/scenarios/S-boxes |
+| `--from-trace <path>` | `--from-trace run.oventrace.jsonl` | Extract concrete keys/signatures from saved v2 structured traces or legacy v1 event traces |
+| `--param KEY=VALUE` | `--param curve_order_q=2147483659` | Repeatable strict override for target parameters (unknown keys are rejected) |
+| `--select-key` | `--select-key --target candidates.json` | Deterministically choose the strongest candidate passing policy + verified-attack + CRT checks; accepted **within policy and model**, never claimed "secure" |
 
 ```bash
 oven attack caesar.oven --pillar sym                           # Classical / symmetric breaks (BRK-19..21, BRK-ECB)
 oven attack aes_4r.oven --pillar sym --certify-lrat            # SAT + Lean 4 LRAT S-box lower bound
 oven attack withdraw.oven --pillar zk                          # Under-constrained ZK & Frozen Heart checks
 oven attack schnorr.oven --pillar ros --plugin NoWeakSecParam  # Concurrent ROS + custom policy plugin
+
+oven attack weak_rsa.json --format json                        # Mode B concrete RSA break (exit 5)
+oven attack strong_rsa.json --format json                      # NO ATTACK FOUND WITHIN MODEL (exit 0)
+oven attack reuse.oventrace.jsonl --from-trace --format json   # Extract ECDSA samples from v2 trace
+oven attack candidates.json --select-key --format json         # Deterministic key selection + CRT validation
 ```
+
+Exit codes for Mode B: `0` = no verified break within policy/model (horizon says `NO ATTACK FOUND WITHIN MODEL`), `5` = at least one independently re-executed verified break, `4` = policy/weak-key warning without a verified break, `1` = invalid target/parameter input.
 
 ### `oven estimate` — Concrete Classical/Quantum Bit-Security & Parameter Synthesis
 

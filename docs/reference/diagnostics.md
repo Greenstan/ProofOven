@@ -67,6 +67,14 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`BRK-20`** | `sym` (classical) | Verified Vigenere / polyalphabetic break (Kasiski/Friedman + chi-squared recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |
 | **`BRK-21`** | `sym` (classical) | Verified monoalphabetic substitution / affine cipher break (frequency & hill-climbing recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |
 | **`BRK-ECB`** | `sym` | Verified ECB mode structural leakage / indistinguishable-plaintext violation (repeated blocks) | Replace ECB with authenticated mode (`AES-GCM`, `ChaCha20-Poly1305`, or `AES-CTR` + `HMAC_SHA256`) |
+| **`BRK-RSA-GCD`** | `nt` (Mode B) | Verified RSA factoring via small/even factor, shared prime across targets (batch-GCD), or trivial factor check; `p*q == n` independently re-verified | Regenerate independent random primes with a >=2048-bit modulus and never reuse primes across keys |
+| **`BRK-RSA-WIENER`** | `nt` (Mode B) | Verified RSA small-private-exponent recovery (`d < N^0.292`) via continued fractions; re-encryption/decryption checked | Keep `d > N^0.292` and use standard e = 65537 with independent primes |
+| **`BRK-RSA-COPPERSMITH`** | `nt` (Mode B) | Verified partial-prime-bit recovery from supplied MSB/LSB hint of `p`; factor verified `p*q == n` | Use full-width random primes and never expose partial prime bits |
+| **`BRK-RSA-HASTAD`** | `nt` (Mode B) | Verified Håstad broadcast e-th-root recovery from congruent ciphertexts under coprime moduli; `m^e mod n_i == c_i` re-checked | Use randomized OAEP/PSS padding and unique full-width moduli |
+| **`BRK-RSA-CRT`** | `nt` (Mode B) | Verified RSA private/CRT key inconsistency: `p*q != n`, non-prime factor, invalid `e*d`/`dp`/`dq`/`qinv`, or CRT decryption round-trip mismatch | Regenerate key material consistently or reject the candidate key |
+| **`BRK-DLP-SMALL`** | `nt` (Mode B) | Verified discrete log in a small-order subgroup via BSGS or Pohlig-Hellman; `g^x == h (mod p)` re-checked | Use a prime-order group of >=224 bits for elliptic curves or >=3072-bit field subgroup |
+| **`BRK-ECDSA-HNP`** | `nt` (Mode B) | Verified ECDSA/Schnorr nonce reuse or hidden-number-problem key recovery from repeated nonces or leaked MSB/LSB nonce bits | Use fresh per-signature nonces (RFC 6979) and never leak nonce bits |
+| **`BRK-LWE-LATTICE`** | `nt` (Mode B) | Verified small-secret LWE recovery via lattice reduction/Babai CVP; `A*s + e == b (mod q)` re-checked | Use standardized ML-KEM/ML-DSA parameter sets with proper noise/secret distributions |
 
 ---
 
@@ -81,6 +89,9 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_MISSING_ZKP_VFY`** | Warning | Protocol receives a ZKP proof message `pi` without a matching `verify ZKP.verify(...)` statement | Add `verify ZKP.verify("domain", stmt, pi) else abort(...)` before using the message |
 | **`W_KEY_OR_AUTH_BROKEN`** | Warning | Unauthenticated ciphertext or weak key-derivation / missing MAC verification detected | Use Encrypt-then-MAC (`HMAC_SHA256`) or an AEAD construction |
 | **`W_SYM_WEAK_SBOX`** | Warning | Custom S-box has high differential uniformity or linear bias (weak cryptographic resistance) | Use an APN/AES-grade S-box (`diff <= 4/256`) or verify active S-box bounds via `--certify-lrat` |
+| **`W_KEY_RSA_SMALL`** | Warning | Mode B RSA modulus is below policy minimum (`2048` bits by default) | Generate a new RSA keypair with modulus >= policy minimum (3072-bit recommended for long-term 128-bit security) |
+| **`W_KEY_RSA_EVEN_E`** | Warning | Mode B RSA public exponent `e` is even; standard RSA requires odd coprime `e` | Use `e = 65537` and verify `gcd(e, lcm(p-1,q-1)) = 1` |
+| **`W_KEY_CRT_INCONSISTENT`** | Warning | Mode B RSA private/CRT material fails consistency checks (`p*q`, primality, `e*d`, `dp/dq/qinv`, or CRT round-trip) | Regenerate consistent key material or reject the candidate key |
 | **`W_BIGO_MISMATCH`** | Warning | Empirical or static recurrence complexity disagrees with declared `@ Cost { ... }` annotation | Fix algorithm complexity or update `@ Cost` bound |
 | **`W_GPU_FALLBACK_CPU`** | Warning | `--device gpu` or `@device(gpu)` requested, but no GPU adapter is present or routine is stateful/sequential | Informational; ProofOven transparently runs the bit-exact multi-threaded CPU kernel |
 | **`W_ADMIT_HOP`** | Warning | Proof contains an open `by admit(...)` hop (results in `◐ PAR-BAKED` at L2) | Complete the hop proof before targeting `L3` |

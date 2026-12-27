@@ -45,6 +45,43 @@ Only `oven bake --level L3` with a Lean 4 certificate can issue `✓ BAKED`.
 
 ---
 
+## 1.1 Mode B: Targeted Concrete Cryptanalysis (`target.json`, `.oven`, traces)
+
+Beyond `.oven` spec auditing, `oven attack` performs **targeted concrete-instance cryptanalysis** on keys, moduli, ciphertexts, signatures, nonces, S-box tables, and traces. Targets can come from:
+
+- **`target.json`** passed positionally or via `--target` (single target, array, `{"targets":[...]}`, or `{"candidates":[...]}`); `target.json` is also auto-detected next to the `.oven` file or in the current directory.
+- **`.oven` artifacts**: top-level maps/constants, `sbox` declarations (`--target sbox:name`), scenario execution (`--target scenario:name` or just the scenario name), and party views/trace events.
+- **Saved traces**: `--from-trace run.oventrace.jsonl` accepts both the v2 structured format (`meta`, `event`, `party_view` JSONL records emitted by `--save-trace`) and legacy v1 raw `TraceEvent` lines.
+- **Strict overrides**: repeatable `--param KEY=VALUE` (rejected if a key is unknown for all targets) and `--select-key`.
+
+Target kinds (`kind` field in JSON, or inferred from map fields in `.oven`):
+
+| `kind` | Required fields | Targeted checks |
+| :--- | :--- | :--- |
+| `rsa_key` | `n`, `e` | CRT/key validation (`p*q=n`, probable primes, `e*d=1 mod lcm`, `dp/dq/qinv`, CRT decryption round-trip), small/even factors, trial division, Fermat, Wiener `d < N^0.292`, Coppersmith partial `p` MSB/LSB (when hint supplied), unpadded e-th root (when `c` supplied) |
+| `rsa_broadcast` | `e`, `pairs: [{c, n}, ...]` | Håstad broadcast CRT e-th root recovery with independent re-encryption check |
+| `rsa_moduli` | `moduli: [...]` | Pairwise batch-GCD shared-prime recovery |
+| `discrete_log` | `g`, `h`, `p` (optional `order`, `order_bound`) | Bounded BSGS and Pohlig-Hellman/small-order DLP with independent verifier check `g^x == h (mod p)` |
+| `ecdsa_hnp` | `curve_order_q` (or `q`), `samples: [{r, s, z, leaked_value?}]` | Repeated-`r` nonce reuse, MSB/LSB leaked-nonce HNP lattice attacks, public-key verification when supplied |
+| `small_lwe` | `a`, `b`, `q` (optional bounds) | LLL/BKZ + Babai CVP small-secret recovery and independent verification |
+| `custom_sbox` | `table` (power-of-two entries >= 4) | DDT/LAT/BCT differential & linear uniformity audit (`W_SYM_WEAK_SBOX`) |
+
+Batch-GCD runs across all RSA targets in one invocation. Every emitted `AttackWitness` is only reported after an independent pure-Rust re-verification (`reexecuted_verified: true`); smaller/stronger targets with no break return exit `0` and a dynamic Epistemic Horizon Receipt (`NO ATTACK FOUND WITHIN MODEL`) listing only the attacks and bounds actually searched or skipped. `--format json` exposes the report under `concrete_audit`, and `--format sarif` maps verified breaks and policy warnings to SARIF results.
+
+### Deterministic Key Selection & CRT Validation
+
+`--select-key` (with a `candidates` document or multiple key targets) audits every candidate, rejects any with a verified break, policy warning, or inconsistent CRT/private component, and deterministically selects the eligible key with the strongest audited parameter size (stable tie-break by id/label). The rationale always says **accepted within policy and model only; never a proof of security**. CRT validation checks `p*q == n`, probable primality, `e*d ≡ 1 (mod lcm(p-1,q-1))`, `dp/dq/qinv`, and an actual CRT decryption round-trip even when only partial private components are supplied.
+
+```bash
+oven attack weak_rsa.json --format json                 # BRK-RSA-WIENER / CRT / GCD etc. (exit 5)
+oven attack strong_rsa.json --format json               # NO ATTACK FOUND WITHIN MODEL (exit 0)
+oven attack keys.oven --target leak --param curve_order_q=2147483659
+oven attack --from-trace reuse.oventrace.jsonl --format json
+oven attack candidates.json --select-key --format json
+```
+
+---
+
 ## 2. User-Defined `detector` & `attack_model` Plugins
 
 ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` without forking the compiler. Authors can define custom static/policy detectors (`detector`) and custom attack models (`attack_model`) registered dynamically by `DetectorRegistry`:

@@ -24,7 +24,23 @@ pub struct EvalOverrides<'a> {
     pub manifest_dir: Option<&'a Path>,
 }
 
-fn write_trace_jsonl(path: &Path, trace: &[TraceEvent]) -> Result<(), String> {
+/// Write a deterministic, replayable trace JSONL (schema v2).
+///
+/// Line kinds:
+/// - `meta`: `{ "record": "meta", "version": 2, "file": ..., "seed": ..., "events": N, "party_views": M }`
+/// - `event`: the `TraceEvent` fields flattened with `"record": "event", "version": 2`
+/// - `party_view`: `{ "record": "party_view", "version": 2, "view": PartyView }`
+///
+/// Older readers that expect one raw `TraceEvent` per line are still accepted by
+/// `proofoven_cryptanalysis::targeted_oven::parse_trace_jsonl`, which also reads
+/// legacy v1 event-only files.
+fn write_trace_jsonl(
+    path: &Path,
+    trace: &[TraceEvent],
+    views: &std::collections::BTreeMap<String, proofoven_eval::PartyView>,
+    file_label: Option<&str>,
+    seed: Option<u64>,
+) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -32,10 +48,39 @@ fn write_trace_jsonl(path: &Path, trace: &[TraceEvent]) -> Result<(), String> {
             .map_err(|e| format!("failed to create dir `{}`: {e}", parent.display()))?;
     }
     let mut buf = String::new();
+    let meta = serde_json::json!({
+        "record": "meta",
+        "version": 2,
+        "file": file_label,
+        "seed": seed.map(|s| format!("0x{s:016x}")),
+        "events": trace.len(),
+        "party_views": views.len(),
+    });
+    buf.push_str(&serde_json::to_string(&meta).map_err(|e| format!("failed to serialize trace meta: {e}"))?);
+    buf.push('\n');
     for ev in trace {
-        let line = serde_json::to_string(ev)
+        let mut value = serde_json::to_value(ev)
             .map_err(|e| format!("failed to serialize trace event: {e}"))?;
-        buf.push_str(&line);
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("record".to_string(), serde_json::Value::String("event".to_string()));
+            obj.insert("version".to_string(), serde_json::Value::from(2));
+        }
+        buf.push_str(
+            &serde_json::to_string(&value)
+                .map_err(|e| format!("failed to serialize trace event: {e}"))?,
+        );
+        buf.push('\n');
+    }
+    for view in views.values() {
+        let value = serde_json::json!({
+            "record": "party_view",
+            "version": 2,
+            "view": view,
+        });
+        buf.push_str(
+            &serde_json::to_string(&value)
+                .map_err(|e| format!("failed to serialize party view: {e}"))?,
+        );
         buf.push('\n');
     }
     fs::write(path, buf).map_err(|e| format!("failed to write trace `{}`: {e}", path.display()))
@@ -91,7 +136,13 @@ pub fn cmd_roast(
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(tp) = save_trace
-        && let Err(e) = write_trace_jsonl(tp, &report.trace)
+        && let Err(e) = write_trace_jsonl(
+            tp,
+            &report.trace,
+            &report.party_views,
+            Some(&display),
+            Some(used_seed),
+        )
     {
         emit_io_error(&tp.display().to_string(), &e, cfg);
         return 1;
@@ -531,6 +582,7 @@ pub fn cmd_trace(
         emit_io_error(&display, &e, cfg);
         return 1;
     }
+    let used_seed = opts.seed;
     let report = match roast_file(&ast, opts) {
         Ok(r) => r,
         Err(e) => {
@@ -540,7 +592,13 @@ pub fn cmd_trace(
     };
 
     if let Some(tp) = save_trace
-        && let Err(e) = write_trace_jsonl(tp, &report.trace)
+        && let Err(e) = write_trace_jsonl(
+            tp,
+            &report.trace,
+            &report.party_views,
+            Some(&display),
+            Some(used_seed),
+        )
     {
         emit_io_error(&tp.display().to_string(), &e, cfg);
         return 1;

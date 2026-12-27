@@ -215,6 +215,11 @@ type Cost = {
 ```
 Cost grades compose algebraically across sequential composition (`time` adds, `seq_depth` adds, `queries` merge-add, `qubits` takes max), parallel composition (`par_width` adds, `seq_depth` takes max), and loops (`* N`). This lets the compiler automatically derive tight concrete security bounds (e.g., $\mathrm{Adv}_{\text{IND-CCA}}(\mathcal{A}) \le \mathrm{Adv}_{\text{MLWE}}(\mathcal{B}) + \frac{2 q_H}{\sqrt{2^\lambda}}$).
 
+**Planned Phase 4–5 Extension — Two-Stage Depth-Bounded Adversaries & Timestamp Oracles:**
+To natively formalize time-delayed cryptography (e.g., Time-Lock Puzzles and Time-Delayed PV-CVQC, [arXiv:2604.23516](https://arxiv.org/abs/2604.23516)):
+- Extend the `threat` clause with optional two-stage adversary syntax `(A1, A2)` carrying separate total-time and parallel-depth budgets (`seq_depth(A2) = δ(Δ) < Δ`, `par_width(A2) = poly(Δ)`), wired into Adequacy Gate 3/4 and game-hop reduction synthesis.
+- Add a built-in idealized `TimestampOracle` (`B(msg) -> (msg, τ)`) interface for deadline checks (`verify τ <= Δ`) without requiring a trusted key-escrow party.
+
 ### 3.5 Layer 3 Types: Multi-Party Reactive Protocols, Functionalities & Corruption Models
 
 ProofOven natively unifies **game-based (SSP/EasyCrypt)** and **simulation-based (UC/Canetti & standalone MPC)** modeling:

@@ -17,9 +17,18 @@ use proofoven_cryptanalysis::symmetric_trails::{
     analyze_sbox, certify_aes_4round_active_sboxes, render_active_sbox_heatmap, ActiveSBoxBoundCert,
     SBoxReport, AES_SBOX,
 };
+use proofoven_cryptanalysis::targeted::{
+    audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
+    ConcreteTarget, KeyCandidate, SelectionPolicy,
+};
+use proofoven_cryptanalysis::targeted_oven::{
+    extract_targets_from_oven, extract_targets_from_trace, load_target_document, TargetDocument,
+    TraceMetaV2,
+};
 use proofoven_cryptanalysis::{
     run_l1_falsifier, AnalysisReport, AttackWitness, EpistemicHorizonReceipt,
 };
+use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
 use proofoven_ir::{
     scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict, PrimitiveStatus, Severity,
@@ -31,8 +40,9 @@ use proofoven_prover::{
 };
 use proofoven_solver::{bitblast, solve_bv, verify_lrat, BvConstraint, BvExpr, BvResult};
 use proofoven_syntax::{Level, Span};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub struct BakeOptions<'a> {
@@ -967,12 +977,475 @@ fn format_plugin_finding_lines(findings: &[PluginFinding], cfg: &RenderConfig) -
     lines
 }
 
+struct ConcreteRequest {
+    targets: Vec<ConcreteTarget>,
+    candidates: Option<Vec<KeyCandidate>>,
+    source_label: String,
+    source_kind: &'static str,
+    trace_meta: Option<TraceMetaV2>,
+}
+
+fn parse_param_overrides(raw: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for item in raw {
+        let Some((k, v)) = item.split_once('=') else {
+            return Err(format!(
+                "invalid --param `{item}` (expected KEY=VALUE)"
+            ));
+        };
+        let key = k.trim();
+        if key.is_empty() {
+            return Err(format!("invalid --param `{item}` (empty key)"));
+        }
+        out.insert(key.to_string(), v.trim().to_string());
+    }
+    Ok(out)
+}
+
+fn extract_from_oven_path(
+    path: &Path,
+    selector: Option<&str>,
+    params: &BTreeMap<String, String>,
+    seed_raw: Option<&str>,
+) -> Result<proofoven_cryptanalysis::targeted_oven::OvenExtraction, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read `.oven` file `{}`: {e}", path.display()))?;
+    let ast = proofoven_syntax::parse(&source).map_err(|errs| {
+        let joined = errs
+            .iter()
+            .map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!("failed to parse `{}`: {joined}", path.display())
+    })?;
+    let seed = crate::common::parse_seed(seed_raw)?;
+    let base_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string());
+    let opts = EvalOptions {
+        seed,
+        base_dir,
+        ..EvalOptions::default()
+    };
+    extract_targets_from_oven(&ast, opts, selector, params)
+}
+
+fn load_target_json_request(path: &Path, params: &BTreeMap<String, String>) -> Result<ConcreteRequest, String> {
+    let doc: TargetDocument = load_target_document(path, params)?;
+    if doc.targets.is_empty() {
+        return Err(format!("target file `{}` contains no targets", path.display()));
+    }
+    Ok(ConcreteRequest {
+        targets: doc.targets,
+        candidates: doc.candidates,
+        source_label: path.display().to_string(),
+        source_kind: "target_json",
+        trace_meta: None,
+    })
+}
+
+fn trace_request_from_path(
+    path: &Path,
+    params: &BTreeMap<String, String>,
+) -> Result<ConcreteRequest, String> {
+    let (extraction, meta) = extract_targets_from_trace(path, params)?;
+    Ok(ConcreteRequest {
+        targets: extraction.targets,
+        candidates: None,
+        source_label: path.display().to_string(),
+        source_kind: "trace",
+        trace_meta: meta,
+    })
+}
+
+fn oven_request_from_path(
+    path: &Path,
+    selector: Option<&str>,
+    params: &BTreeMap<String, String>,
+    seed: Option<&str>,
+) -> Result<ConcreteRequest, String> {
+    let extraction = extract_from_oven_path(path, selector, params, seed)?;
+    if extraction.targets.is_empty() {
+        return Err(format!(
+            "no concrete Mode-B target found in `{}`",
+            path.display()
+        ));
+    }
+    Ok(ConcreteRequest {
+        targets: extraction.targets,
+        candidates: None,
+        source_label: path.display().to_string(),
+        source_kind: if selector.is_some() { "oven_selector" } else { "oven" },
+        trace_meta: None,
+    })
+}
+
+fn auto_target_json(file: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = file {
+        let parent = p.parent().unwrap_or_else(|| Path::new(""));
+        let candidate = if parent.as_os_str().is_empty() {
+            PathBuf::from("target.json")
+        } else {
+            parent.join("target.json")
+        };
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let cwd = PathBuf::from("target.json");
+    if cwd.is_file() {
+        return Some(cwd);
+    }
+    None
+}
+
+fn is_json_path(p: &Path) -> bool {
+    matches!(
+        p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()),
+        Some(ref e) if e == "json"
+    )
+}
+
+fn is_trace_path(p: &Path) -> bool {
+    matches!(
+        p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()),
+        Some(ref e) if e == "jsonl"
+    )
+}
+
+fn resolve_concrete_request(
+    file: Option<&Path>,
+    target: Option<&str>,
+    from_trace: Option<&Path>,
+    params: &BTreeMap<String, String>,
+    select_key_requested: bool,
+    seed: Option<&str>,
+) -> Result<Option<ConcreteRequest>, String> {
+    if let Some(trace_path) = from_trace {
+        if target.is_some() {
+            return Err("`--target` and `--from-trace` cannot be combined".to_string());
+        }
+        return Ok(Some(trace_request_from_path(trace_path, params)?));
+    }
+
+    if let Some(target_raw) = target {
+        let target_path = Path::new(target_raw);
+        if target_path.is_file() {
+            if is_json_path(target_path) {
+                return Ok(Some(load_target_json_request(target_path, params)?));
+            }
+            if is_trace_path(target_path) {
+                return Ok(Some(trace_request_from_path(target_path, params)?));
+            }
+            if target_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("oven"))
+            {
+                return Ok(Some(oven_request_from_path(
+                    target_path,
+                    None,
+                    params,
+                    seed,
+                )?));
+            }
+            return Err(format!(
+                "unsupported --target file `{}` (expected .json, .jsonl trace, or .oven)",
+                target_raw
+            ));
+        }
+        if is_json_path(target_path) {
+            return Err(format!(
+                "target file `{}` does not exist or cannot be read",
+                target_raw
+            ));
+        }
+        if is_trace_path(target_path) {
+            return Err(format!(
+                "trace file `{}` does not exist or cannot be read",
+                target_raw
+            ));
+        }
+        let Some(oven_path) = file else {
+            return Err(format!(
+                "`--target {target_raw}` is a `.oven` symbol/scenario selector, but no `.oven` file was supplied"
+            ));
+        };
+        return Ok(Some(oven_request_from_path(
+            oven_path,
+            Some(target_raw),
+            params,
+            seed,
+        )?));
+    }
+
+    if let Some(f) = file {
+        if f.is_file() && is_json_path(f) {
+            return Ok(Some(load_target_json_request(f, params)?));
+        }
+        if f.is_file() && is_trace_path(f) {
+            return Ok(Some(trace_request_from_path(f, params)?));
+        }
+    }
+
+    if let Some(auto) = auto_target_json(file) {
+        return Ok(Some(load_target_json_request(&auto, params)?));
+    }
+
+    if select_key_requested {
+        if let Some(oven_path) = file {
+            if oven_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("oven"))
+            {
+                return Ok(Some(oven_request_from_path(
+                    oven_path,
+                    None,
+                    params,
+                    seed,
+                )?));
+            }
+        }
+        return Err(
+            "`--select-key` requires a target.json with `candidates`, a `--target`, a `--from-trace`, or an `.oven` file with concrete key targets"
+                .to_string(),
+        );
+    }
+
+    if !params.is_empty() {
+        return Err(
+            "`--param` requires a concrete target source (`--target`, `--from-trace`, positional target.json, or target.json next to the `.oven`/cwd)"
+                .to_string(),
+        );
+    }
+
+    Ok(None)
+}
+
+fn concrete_exit_code(report: &ConcreteAuditReport) -> i32 {
+    let has_verified_break = report.witnesses.iter().any(|w| w.reexecuted_verified);
+    if has_verified_break {
+        5
+    } else if report.verdict == OvenVerdict::Burnt {
+        5
+    } else if report.verdict == OvenVerdict::BurntWeak {
+        4
+    } else {
+        0
+    }
+}
+
+fn render_concrete_report_lines(report: &ConcreteAuditReport, cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = Vec::new();
+    for target in &report.targets {
+        lines.push(format!(
+            "{}  {}  {}",
+            cfg.bold("Target"),
+            cfg.cyan(&target.target_name),
+            cfg.dim(&format!("({})", target.target_kind))
+        ));
+        for check in &target.checks {
+            match &check.status {
+                CheckStatus::Broken { attack_id } => lines.push(format!(
+                    "  {} {} {}",
+                    cfg.crimson("✗"),
+                    cfg.crimson(&format!("[{attack_id}]")),
+                    check.detail
+                )),
+                CheckStatus::Passed => lines.push(format!(
+                    "  {} {}",
+                    cfg.emerald("✓"),
+                    check.detail
+                )),
+                CheckStatus::Warning { code } => lines.push(format!(
+                    "  {} {} {}",
+                    cfg.orange("⚠"),
+                    cfg.orange(&format!("[{code}]")),
+                    check.detail
+                )),
+                CheckStatus::Skipped { reason } => {
+                    lines.push(format!("  {} {} — {}", cfg.dim("…"), check.name, reason))
+                }
+            }
+        }
+    }
+    if !report.witnesses.is_empty() {
+        lines.push(cfg.bold(&format!(
+            "Verified Attack Witnesses ({})",
+            report.witnesses.len()
+        )));
+        for (i, w) in report.witnesses.iter().enumerate() {
+            lines.push(format!(
+                "  #{} [{} | {}] target=`{}` (reexecuted_verified={})",
+                i + 1,
+                w.attack_id,
+                w.attack_class,
+                w.target_name,
+                w.reexecuted_verified
+            ));
+            lines.push(format!("     {}", w.summary));
+            if let Some(sec) = &w.recovered_secret {
+                lines.push(format!("     recovered: {sec}"));
+            }
+            for step in &w.trace_steps {
+                lines.push(format!("     -> {step}"));
+            }
+            for tip in &w.repair_recipe {
+                lines.push(format!("     repair: {tip}"));
+            }
+        }
+    }
+    if let Some(sel) = &report.selection {
+        lines.push(cfg.bold("Deterministic Key Selection"));
+        lines.push(format!(
+            "  selected: {}",
+            sel.selected.as_deref().unwrap_or("NONE")
+        ));
+        lines.push(format!("  rationale: {}", sel.rationale));
+        if !sel.eligible.is_empty() {
+            lines.push(format!("  eligible: {}", sel.eligible.join(", ")));
+        }
+        for rej in &sel.rejected {
+            lines.push(format!("  rejected `{}`: {}", rej.id, rej.reasons.join("; ")));
+        }
+        for rec in &sel.recommendations {
+            lines.push(format!("  recommendation: {rec}"));
+        }
+    }
+    lines.extend(format_horizon_lines(&report.horizon, cfg));
+    lines
+}
+
+fn emit_concrete_attack(
+    req: ConcreteRequest,
+    select_key_requested: bool,
+    pillar_norm: &str,
+    plugin: Option<&str>,
+    certify_lrat: bool,
+    cfg: &RenderConfig,
+) -> i32 {
+    let start = Instant::now();
+    let mut budget = AttackBudget::default();
+    let policy = AuditPolicy::default();
+    let selection_mode = select_key_requested || req.candidates.is_some();
+    let report = if selection_mode {
+        let candidates: Vec<KeyCandidate> = match &req.candidates {
+            Some(c) if !c.is_empty() => c.clone(),
+            _ => req
+                .targets
+                .iter()
+                .enumerate()
+                .map(|(i, t)| KeyCandidate {
+                    id: t.target_name(&format!("candidate-{i}")),
+                    target: t.clone(),
+                })
+                .collect(),
+        };
+        let selection_policy = SelectionPolicy {
+            audit: policy,
+            require_parity: false,
+        };
+        select_key(&candidates, &selection_policy, &mut budget).0
+    } else {
+        audit_targets(&req.targets, &policy, &mut budget)
+    };
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let exit_code = concrete_exit_code(&report);
+    let has_verified_break = report.witnesses.iter().any(|w| w.reexecuted_verified);
+
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif(
+            "attack",
+            &req.source_label,
+            "",
+            &report.diagnostics,
+        ));
+        return exit_code;
+    }
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": exit_code == 0,
+            "file": req.source_label,
+            "target_source": req.source_label,
+            "target_source_kind": req.source_kind,
+            "trace_meta": req.trace_meta,
+            "pillar": pillar_norm,
+            "plugin": plugin,
+            "certify_lrat": certify_lrat,
+            "elapsed_ms": elapsed_ms,
+            "exit_code": exit_code,
+            "report": serde_json::Value::Null,
+            "plugin_audit": serde_json::Value::Null,
+            "bv_audit": serde_json::Value::Null,
+            "symmetric": serde_json::Value::Null,
+            "number_theory": serde_json::Value::Null,
+            "concrete_audit": report,
+        }));
+        return exit_code;
+    }
+
+    let mut sections = Vec::new();
+    sections.push(vec![
+        format!(
+            "Target  {}  ({}{})",
+            cfg.bold(&req.source_label),
+            req.source_kind,
+            if selection_mode { ", key selection" } else { ", concrete audit" }
+        ),
+        format!(
+            "Result  {}",
+            match report.verdict {
+                OvenVerdict::Burnt => cfg.crimson(&report.horizon.verdict_label),
+                OvenVerdict::BurntWeak => cfg.orange("WEAK KEY / POLICY WARNING"),
+                _ => cfg.emerald(&report.horizon.verdict_label),
+            }
+        ),
+    ]);
+    sections.push(render_concrete_report_lines(&report, cfg));
+
+    let (badge, border_rgb) = if has_verified_break {
+        (
+            format!("ATTACK FOUND & VERIFIED [{elapsed_ms:.0}ms]"),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if report.verdict == OvenVerdict::BurntWeak {
+        (
+            format!("WEAK KEY / POLICY WARNING [{elapsed_ms:.0}ms]"),
+            cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
+        )
+    } else {
+        (
+            format!("NO ATTACK FOUND WITHIN MODEL [{elapsed_ms:.0}ms]"),
+            (52, 211, 153),
+        )
+    };
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Targeted Cryptanalysis",
+            &badge,
+            &sections,
+            cfg,
+            Some(border_rgb)
+        )
+    );
+    exit_code
+}
+
 pub fn cmd_attack(
     file: Option<&Path>,
     pillar: Option<&str>,
     plugin: Option<&str>,
     certify_lrat: bool,
     tui: bool,
+    target: Option<&str>,
+    from_trace: Option<&Path>,
+    params_raw: &[String],
+    select_key_requested: bool,
+    seed: Option<&str>,
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
@@ -998,6 +1471,45 @@ pub fn cmd_attack(
             cfg,
         );
         return 1;
+    }
+
+    let param_overrides = match parse_param_overrides(params_raw) {
+        Ok(p) => p,
+        Err(msg) => {
+            emit_io_error("--param", &msg, cfg);
+            return 1;
+        }
+    };
+    let concrete_req = match resolve_concrete_request(
+        file,
+        target,
+        from_trace,
+        &param_overrides,
+        select_key_requested,
+        seed,
+    ) {
+        Ok(req) => req,
+        Err(msg) => {
+            emit_io_error(
+                target
+                    .or_else(|| from_trace.map(|p| p.to_str()).flatten())
+                    .or_else(|| file.and_then(|p| p.to_str()))
+                    .unwrap_or("target"),
+                &msg,
+                cfg,
+            );
+            return 1;
+        }
+    };
+    if let Some(req) = concrete_req {
+        return emit_concrete_attack(
+            req,
+            select_key_requested,
+            &pillar_norm,
+            plugin,
+            certify_lrat,
+            cfg,
+        );
     }
 
     let run_sym =

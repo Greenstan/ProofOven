@@ -7,6 +7,8 @@ pub mod reduction_falsify;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod smt_z3;
 pub mod symmetric_trails;
+pub mod targeted;
+pub mod targeted_oven;
 pub mod witness;
 pub mod zk_detectors;
 
@@ -14,6 +16,11 @@ pub use proofoven_eval;
 pub use proofoven_ir;
 pub use proofoven_syntax;
 pub use witness::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
+pub use targeted::{
+    audit_targets, select_key, AttackBudget, AuditPolicy, CheckResult, CheckStatus,
+    ConcreteAuditReport, ConcreteTarget, KeyCandidate, KeySelectionReport, SelectionPolicy,
+    TargetAuditReport,
+};
 
 use proofoven_ir::{OvenVerdict, TypedIr};
 

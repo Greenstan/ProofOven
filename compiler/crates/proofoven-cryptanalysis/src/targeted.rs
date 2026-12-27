@@ -1,0 +1,3617 @@
+//! Targeted concrete-instance cryptanalysis: typed targets, verifier-owned
+//! witnesses, dynamic epistemic horizons, and deterministic key selection.
+//!
+//! Mode B of `oven attack` operates on concrete artifacts (keys, moduli,
+//! ciphertexts, nonces, S-box tables) rather than only auditing protocol specs.
+//! Every emitted witness is produced only after an independent verifier
+//! re-checks the recovered secret against the original target equations.
+
+use crate::symmetric_trails::{analyze_sbox, SBoxReport};
+use crate::witness::{
+    make_witness_diagnostic, AttackWitness, EpistemicHorizonReceipt,
+    ATTACK_FOUND_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
+};
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{One, Signed, ToPrimitive, Zero};
+use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity};
+use proofoven_lattice::{
+    babai_cvp, bkz_reduce, bsgs_mod_p, coppersmith_factor_roots, hastad_crt_root_check, lll_reduce,
+    pollard_rho_mod_p, solve_hnp_lattice, wiener_continued_fraction_check, HnpSample,
+};
+use proofoven_syntax::Span;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use std::collections::{BTreeMap, BTreeSet};
+
+// ---------------------------------------------------------------------------
+// BigInt JSON helpers (strings only, supports decimal and 0x hex)
+// ---------------------------------------------------------------------------
+
+pub fn parse_bigint(raw: &str) -> Result<BigInt, String> {
+    let t = raw.trim().replace('_', "");
+    if t.is_empty() {
+        return Err("empty bigint".to_string());
+    }
+    let (radix, digits) = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        (16, h)
+    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+        (2, b)
+    } else {
+        (10, t.as_str())
+    };
+    BigInt::parse_bytes(digits.as_bytes(), radix)
+        .ok_or_else(|| format!("invalid bigint `{raw}`"))
+}
+
+pub mod bigint_json {
+    use super::parse_bigint;
+    use num_bigint::BigInt;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(v: &BigInt, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        s.serialize_str(&format!("0x{:x}", v))
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<BigInt, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(d)?;
+        parse_bigint(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+pub mod bigint_opt {
+    use super::parse_bigint;
+    use num_bigint::BigInt;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(v: &Option<BigInt>, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match v {
+            Some(x) => s.serialize_some(&format!("0x{:x}", x)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<Option<BigInt>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(d)?;
+        match raw {
+            Some(s) => parse_bigint(&s).map(Some).map_err(serde::de::Error::custom),
+            None => Ok(None),
+        }
+    }
+}
+
+pub mod bigint_vec {
+    use super::parse_bigint;
+    use num_bigint::BigInt;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(v: &[BigInt], s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let out: Vec<String> = v.iter().map(|x| format!("0x{:x}", x)).collect();
+        s.serialize_some(&out)
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<Vec<BigInt>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Vec::<String>::deserialize(d)?;
+        raw.iter()
+            .map(|s| parse_bigint(s).map_err(serde::de::Error::custom))
+            .collect()
+    }
+}
+
+pub mod bigint_vec_vec {
+    use super::parse_bigint;
+    use num_bigint::BigInt;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(v: &[Vec<BigInt>], s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let out: Vec<Vec<String>> = v
+            .iter()
+            .map(|row| row.iter().map(|x| format!("0x{:x}", x)).collect())
+            .collect();
+        s.serialize_some(&out)
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<Vec<Vec<BigInt>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Vec::<Vec<String>>::deserialize(d)?;
+        raw.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|s| parse_bigint(s).map_err(serde::de::Error::custom))
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Target model
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConcreteTarget {
+    RsaKey(RsaKeyTarget),
+    RsaBroadcast(RsaBroadcastTarget),
+    RsaModuli(RsaModuliTarget),
+    DiscreteLog(DiscreteLogTarget),
+    EcdsaHnp(EcdsaHnpTarget),
+    SmallLwe(SmallLweTarget),
+    CustomSBox(CustomSBoxTarget),
+}
+
+impl ConcreteTarget {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            ConcreteTarget::RsaKey(_) => "rsa_key",
+            ConcreteTarget::RsaBroadcast(_) => "rsa_broadcast",
+            ConcreteTarget::RsaModuli(_) => "rsa_moduli",
+            ConcreteTarget::DiscreteLog(_) => "discrete_log",
+            ConcreteTarget::EcdsaHnp(_) => "ecdsa_hnp",
+            ConcreteTarget::SmallLwe(_) => "small_lwe",
+            ConcreteTarget::CustomSBox(_) => "custom_sbox",
+        }
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            ConcreteTarget::RsaKey(t) => t.label.as_deref(),
+            ConcreteTarget::RsaBroadcast(t) => t.label.as_deref(),
+            ConcreteTarget::RsaModuli(t) => t.label.as_deref(),
+            ConcreteTarget::DiscreteLog(t) => t.label.as_deref(),
+            ConcreteTarget::EcdsaHnp(t) => t.label.as_deref(),
+            ConcreteTarget::SmallLwe(t) => t.label.as_deref(),
+            ConcreteTarget::CustomSBox(t) => t.label.as_deref(),
+        }
+    }
+
+    pub fn target_name(&self, fallback: &str) -> String {
+        self.label().unwrap_or(fallback).to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartialPrimeHint {
+    /// Number of known bits (prefix or suffix width).
+    pub bits: usize,
+    #[serde(with = "bigint_json")]
+    pub value: BigInt,
+    /// Expected bit-length of the prime `p`; defaults to roughly `n.bits()/2`.
+    #[serde(default)]
+    pub p_bits: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RsaKeyTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(with = "bigint_json")]
+    pub n: BigInt,
+    #[serde(with = "bigint_json")]
+    pub e: BigInt,
+    #[serde(default, with = "bigint_opt")]
+    pub c: Option<BigInt>,
+    // Optional private/CRT components for key-validation and selection.
+    #[serde(default, with = "bigint_opt")]
+    pub p: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub q: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub d: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub dp: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub dq: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub qinv: Option<BigInt>,
+    #[serde(default)]
+    pub partial_p_msb: Option<PartialPrimeHint>,
+    #[serde(default)]
+    pub partial_p_lsb: Option<PartialPrimeHint>,
+}
+
+impl RsaKeyTarget {
+    /// Convenience constructor used by tests/tooling.
+    pub fn public(n: BigInt, e: BigInt) -> Self {
+        Self {
+            label: None,
+            n,
+            e,
+            c: None,
+            p: None,
+            q: None,
+            d: None,
+            dp: None,
+            dq: None,
+            qinv: None,
+            partial_p_msb: None,
+            partial_p_lsb: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RsaCongruence {
+    #[serde(with = "bigint_json")]
+    pub c: BigInt,
+    #[serde(with = "bigint_json")]
+    pub n: BigInt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RsaBroadcastTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    pub e: u32,
+    pub pairs: Vec<RsaCongruence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RsaModuliTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(with = "bigint_vec")]
+    pub moduli: Vec<BigInt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscreteLogTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(with = "bigint_json")]
+    pub g: BigInt,
+    #[serde(with = "bigint_json")]
+    pub h: BigInt,
+    #[serde(with = "bigint_json")]
+    pub p: BigInt,
+    #[serde(default, with = "bigint_opt")]
+    pub order: Option<BigInt>,
+    #[serde(default)]
+    pub order_bound: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EcdsaSample {
+    #[serde(with = "bigint_json")]
+    pub r: BigInt,
+    #[serde(with = "bigint_json")]
+    pub s: BigInt,
+    /// Signature hash / challenge scalar (`z` or `h`).
+    #[serde(alias = "h")]
+    #[serde(with = "bigint_json")]
+    pub z: BigInt,
+    /// Optional leaked prefix (MSB mode) or low bits (LSB mode); default 0.
+    #[serde(default, with = "bigint_opt")]
+    pub leaked_value: Option<BigInt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EcdsaPublicKey {
+    /// Curve name understood by `proofoven-eval` (e.g. `P256`, `Ristretto255`).
+    pub curve: String,
+    /// Affine x coordinate (or scalar exponent for BLS12-381 targets).
+    #[serde(default, with = "bigint_opt")]
+    pub x: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub y: Option<BigInt>,
+    /// BLS12-381 exponent when `x`/`y` are omitted.
+    #[serde(default, with = "bigint_opt")]
+    pub exp: Option<BigInt>,
+    #[serde(default)]
+    pub inf: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EcdsaHnpTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(alias = "q", with = "bigint_json")]
+    pub curve_order_q: BigInt,
+    pub samples: Vec<EcdsaSample>,
+    #[serde(default)]
+    pub leaked_msb_bits: Option<usize>,
+    #[serde(default)]
+    pub leaked_lsb_bits: Option<usize>,
+    #[serde(default)]
+    pub public_key: Option<EcdsaPublicKey>,
+    #[serde(default)]
+    pub bkz_block_size: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmallLweTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(with = "bigint_vec_vec")]
+    pub a: Vec<Vec<BigInt>>,
+    #[serde(with = "bigint_vec")]
+    pub b: Vec<BigInt>,
+    #[serde(with = "bigint_json")]
+    pub q: BigInt,
+    #[serde(default, with = "bigint_opt")]
+    pub error_bound: Option<BigInt>,
+    #[serde(default, with = "bigint_opt")]
+    pub secret_bound: Option<BigInt>,
+    #[serde(default)]
+    pub block_size: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomSBoxTarget {
+    #[serde(default)]
+    pub label: Option<String>,
+    pub name: String,
+    pub table: Vec<u8>,
+    #[serde(default)]
+    pub rounds: Option<usize>,
+    #[serde(default)]
+    pub branch_number: Option<usize>,
+}
+
+impl CustomSBoxTarget {
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref().or(Some(self.name.as_str()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Policy, budgets, reports
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditPolicy {
+    pub min_rsa_bits: u32,
+    pub min_ec_order_bits: u32,
+    pub max_dlog_order_bits: u32,
+    pub max_hnp_samples: usize,
+    pub max_lwe_dim: usize,
+    /// Explicit overrides for S-box weakness thresholds.
+    pub sbox_max_ddt: Option<u32>,
+    pub sbox_max_lat: Option<i32>,
+    /// If a candidate supplies private/CRT components, require them consistent.
+    pub require_private_key_consistency: bool,
+}
+
+impl Default for AuditPolicy {
+    fn default() -> Self {
+        Self {
+            min_rsa_bits: 2048,
+            min_ec_order_bits: 224,
+            max_dlog_order_bits: 32,
+            max_hnp_samples: 64,
+            max_lwe_dim: 48,
+            sbox_max_ddt: None,
+            sbox_max_lat: None,
+            require_private_key_consistency: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AttackBudget {
+    pub max_ops: u64,
+    pub used_ops: u64,
+    pub max_lattice_dim: usize,
+}
+
+impl Default for AttackBudget {
+    fn default() -> Self {
+        Self {
+            max_ops: 40_000_000,
+            used_ops: 0,
+            max_lattice_dim: 48,
+        }
+    }
+}
+
+impl AttackBudget {
+    pub fn remaining(&self) -> u64 {
+        self.max_ops.saturating_sub(self.used_ops)
+    }
+
+    pub fn charge(&mut self, ops: u64) -> bool {
+        if self.used_ops.saturating_add(ops) > self.max_ops {
+            self.used_ops = self.max_ops;
+            false
+        } else {
+            self.used_ops += ops;
+            true
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CheckStatus {
+    Broken { attack_id: String },
+    Passed,
+    Warning { code: String },
+    Skipped { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub name: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+impl CheckResult {
+    fn passed(name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            status: CheckStatus::Passed,
+            detail: detail.into(),
+        }
+    }
+
+    fn skipped(name: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            status: CheckStatus::Skipped {
+                reason: reason.into(),
+            },
+            detail: String::new(),
+        }
+    }
+
+    fn broken(name: impl Into<String>, attack_id: &str, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            status: CheckStatus::Broken {
+                attack_id: attack_id.to_string(),
+            },
+            detail: detail.into(),
+        }
+    }
+
+    fn warning(name: impl Into<String>, code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            status: CheckStatus::Warning {
+                code: code.to_string(),
+            },
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetAuditReport {
+    pub target_name: String,
+    pub target_kind: String,
+    pub checks: Vec<CheckResult>,
+    pub witnesses: Vec<AttackWitness>,
+    pub diagnostics: Vec<DiagnosticEnvelope>,
+    pub horizon: EpistemicHorizonReceipt,
+}
+
+impl TargetAuditReport {
+    pub fn has_broken(&self) -> bool {
+        !self.witnesses.is_empty()
+            || self.diagnostics.iter().any(|d| {
+                d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt
+            })
+    }
+
+    pub fn has_policy_warning(&self) -> bool {
+        self.checks.iter().any(|c| {
+            matches!(&c.status, CheckStatus::Warning { code } if code.starts_with("W_KEY_"))
+        })
+    }
+
+    pub fn verdict(&self) -> OvenVerdict {
+        if self.has_broken() {
+            OvenVerdict::Burnt
+        } else if self.has_policy_warning() {
+            OvenVerdict::BurntWeak
+        } else {
+            OvenVerdict::Baked
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeySelectionReport {
+    pub selected: Option<String>,
+    pub selected_target_kind: Option<String>,
+    pub eligible: Vec<String>,
+    pub rejected: Vec<SelectionRejection>,
+    pub rationale: String,
+    pub recommendations: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectionRejection {
+    pub id: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConcreteAuditReport {
+    pub verdict: OvenVerdict,
+    pub targets: Vec<TargetAuditReport>,
+    pub witnesses: Vec<AttackWitness>,
+    pub diagnostics: Vec<DiagnosticEnvelope>,
+    pub horizon: EpistemicHorizonReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<KeySelectionReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyCandidate {
+    pub id: String,
+    pub target: ConcreteTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectionPolicy {
+    #[serde(flatten)]
+    pub audit: AuditPolicy,
+    /// Minimum estimated parameter security above the policy floor.
+    #[serde(default)]
+    pub require_parity: bool,
+}
+
+impl Default for SelectionPolicy {
+    fn default() -> Self {
+        Self {
+            audit: AuditPolicy::default(),
+            require_parity: false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Math helpers and independent verifiers
+// ---------------------------------------------------------------------------
+
+fn mod_norm(a: &BigInt, n: &BigInt) -> BigInt {
+    let r = a % n;
+    if r.is_negative() { r + n } else { r }
+}
+
+fn mod_inv(a: &BigInt, n: &BigInt) -> Option<BigInt> {
+    let eg = mod_norm(a, n).extended_gcd(n);
+    if eg.gcd.is_one() {
+        Some(mod_norm(&eg.x, n))
+    } else {
+        None
+    }
+}
+
+fn isqrt_big(n: &BigInt) -> Option<BigInt> {
+    if n.is_negative() {
+        return None;
+    }
+    if n.is_zero() {
+        return Some(BigInt::zero());
+    }
+    let r = n.sqrt();
+    if &r * &r == *n { Some(r) } else { None }
+}
+
+fn iroot_exact_big(val: &BigInt, e: u32) -> Option<BigInt> {
+    if e == 0 || val.is_negative() {
+        return None;
+    }
+    if val.is_zero() || e == 1 {
+        return Some(val.clone());
+    }
+    let bits = val.bits() as usize;
+    let hi_bits = (bits + e as usize - 1) / e as usize + 1;
+    let mut lo = BigInt::zero();
+    let mut hi = BigInt::one() << hi_bits;
+    while lo <= hi {
+        let mid = (&lo + &hi) >> 1usize;
+        let p = mid.pow(e);
+        if p == *val {
+            return Some(mid);
+        } else if p < *val {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    None
+}
+
+fn ceil_sqrt_u64(n: u64) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    let mut lo = 0u64;
+    let mut hi = 1u64 << 32;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid.saturating_mul(mid) >= n {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+fn bsgs_cost(order_bound: u64) -> u64 {
+    ceil_sqrt_u64(order_bound)
+        .saturating_mul(2)
+        .saturating_add(1)
+}
+
+/// Deterministic Miller-Rabin probable-prime check (fixed bases; suitable for
+/// key-validation warnings, not a proof of primality).
+pub fn is_probable_prime(n: &BigInt) -> bool {
+    if n < &BigInt::from(2) {
+        return false;
+    }
+    let small = [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    for &p in &small {
+        let bp = BigInt::from(p);
+        if n == &bp {
+            return true;
+        }
+        if (n % &bp).is_zero() {
+            return false;
+        }
+    }
+    let one = BigInt::one();
+    let n_minus_1 = n - &one;
+    let mut d = n_minus_1.clone();
+    let mut s = 0u32;
+    while d.is_even() {
+        d >>= 1usize;
+        s += 1;
+    }
+    for &a in &small {
+        let a = BigInt::from(a);
+        if &a >= n {
+            continue;
+        }
+        let mut x = a.modpow(&d, n);
+        if x == one || x == n_minus_1 {
+            continue;
+        }
+        let mut composite = true;
+        for _ in 1..s {
+            x = (&x * &x) % n;
+            if x == n_minus_1 {
+                composite = false;
+                break;
+            }
+        }
+        if composite {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn verify_rsa_factors(
+    n: &BigInt,
+    e: &BigInt,
+    p: &BigInt,
+    q: &BigInt,
+    d: Option<&BigInt>,
+) -> bool {
+    if p <= &BigInt::one() || q <= &BigInt::one() || p * q != *n {
+        return false;
+    }
+    if let Some(d) = d {
+        let p1: BigInt = p - BigInt::one();
+        let q1: BigInt = q - BigInt::one();
+        let lcm = (&p1 / p1.gcd(&q1)) * &q1;
+        if !((e * d - BigInt::one()) % lcm).is_zero() {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn verify_dlog(g: &BigInt, h: &BigInt, p: &BigInt, x: &BigInt) -> bool {
+    g.modpow(x, p) == mod_norm(h, p)
+}
+
+fn verify_lwe_candidate(
+    target: &SmallLweTarget,
+    s: &[BigInt],
+    error_bound: &BigInt,
+) -> bool {
+    if s.len() != target.a.first().map_or(0, Vec::len) {
+        return false;
+    }
+    if target.b.len() != target.a.len() {
+        return false;
+    }
+    if let Some(sb) = &target.secret_bound {
+        for x in s {
+            if x.abs() > *sb {
+                return false;
+            }
+        }
+    }
+    for (row, bi) in target.a.iter().zip(&target.b) {
+        let mut acc = BigInt::zero();
+        for (aij, sj) in row.iter().zip(s) {
+            acc += aij * sj;
+        }
+        let e = mod_norm(&(bi - acc), &target.q);
+        let centered = if e > (&target.q >> 1usize) { e - &target.q } else { e };
+        if centered.abs() > *error_bound {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_ecdsa_hnp_candidate(
+    target: &EcdsaHnpTarget,
+    leak_mode: LeakMode,
+    leaked_bits: usize,
+    d: &BigInt,
+) -> bool {
+    let q = &target.curve_order_q;
+    if d <= &BigInt::zero() || d >= q {
+        return false;
+    }
+    let q_bits = q.bits() as usize;
+    let two_l = BigInt::one() << leaked_bits;
+    let mask = &two_l - BigInt::one();
+    for smp in &target.samples {
+        let Some(s_inv) = mod_inv(&smp.s, q) else {
+            return false;
+        };
+        let k = mod_norm(&(&s_inv * (&smp.z + &smp.r * d)), q);
+        if k.is_zero() {
+            return false;
+        }
+        let leaked = smp.leaked_value.clone().unwrap_or_else(BigInt::zero);
+        match leak_mode {
+            LeakMode::Msb => {
+                let shift = q_bits.saturating_sub(leaked_bits);
+                if (&k >> shift) != leaked {
+                    return false;
+                }
+            }
+            LeakMode::Lsb => {
+                if (&k & &mask) != mod_norm(&leaked, &two_l) {
+                    return false;
+                }
+            }
+        }
+    }
+    if let Some(pk) = &target.public_key {
+        use proofoven_eval::stdlib::crypto::{curve_generator, ec_points_equal, ec_scalar_mul};
+        use proofoven_eval::Value;
+        let mut map = BTreeMap::new();
+        map.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
+        map.insert("curve".to_string(), Value::Str(pk.curve.clone()));
+        map.insert("inf".to_string(), Value::Bool(pk.inf));
+        if let Some(x) = &pk.x {
+            map.insert("x".to_string(), Value::BigInt(x.clone()));
+        }
+        if let Some(y) = &pk.y {
+            map.insert("y".to_string(), Value::BigInt(y.clone()));
+        }
+        if let Some(exp) = &pk.exp {
+            map.insert("exp".to_string(), Value::BigInt(exp.clone()));
+        }
+        let point_val = Value::Map(map);
+        let generator = curve_generator(&pk.curve);
+        let Ok(lhs) = ec_scalar_mul(&generator, d) else {
+            return false;
+        };
+        if !ec_points_equal(&lhs, &point_val) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Independent verifier for nonce-reuse key recovery that does not require a
+/// leaked-bit hint: every signature must reproduce the same secret and, for
+/// repeated `r`, the same nonce `k = s^-1(z + r d) mod q`.
+fn verify_ecdsa_nonce_reuse_candidate(target: &EcdsaHnpTarget, d: &BigInt) -> bool {
+    let q = &target.curve_order_q;
+    if d <= &BigInt::zero() || d >= q {
+        return false;
+    }
+    for i in 0..target.samples.len() {
+        let a = &target.samples[i];
+        let Some(sa_inv) = mod_inv(&a.s, q) else {
+            return false;
+        };
+        let ka = mod_norm(&(&sa_inv * (&a.z + &a.r * d)), q);
+        if ka.is_zero() {
+            return false;
+        }
+        for b in target.samples.iter().skip(i + 1) {
+            if a.r == b.r {
+                let Some(sb_inv) = mod_inv(&b.s, q) else {
+                    return false;
+                };
+                let kb = mod_norm(&(&sb_inv * (&b.z + &b.r * d)), q);
+                if kb != ka {
+                    return false;
+                }
+            }
+        }
+    }
+    if let Some(pk) = &target.public_key {
+        use proofoven_eval::stdlib::crypto::{curve_generator, ec_points_equal, ec_scalar_mul};
+        use proofoven_eval::Value;
+        let mut map = BTreeMap::new();
+        map.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
+        map.insert("curve".to_string(), Value::Str(pk.curve.clone()));
+        map.insert("inf".to_string(), Value::Bool(pk.inf));
+        if let Some(x) = &pk.x {
+            map.insert("x".to_string(), Value::BigInt(x.clone()));
+        }
+        if let Some(y) = &pk.y {
+            map.insert("y".to_string(), Value::BigInt(y.clone()));
+        }
+        if let Some(exp) = &pk.exp {
+            map.insert("exp".to_string(), Value::BigInt(exp.clone()));
+        }
+        let point_val = Value::Map(map);
+        let generator = curve_generator(&pk.curve);
+        let Ok(lhs) = ec_scalar_mul(&generator, d) else {
+            return false;
+        };
+        if !ec_points_equal(&lhs, &point_val) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Witness + horizon helpers
+// ---------------------------------------------------------------------------
+
+fn build_witness(
+    code: &str,
+    attack_class: &str,
+    target_name: &str,
+    summary: &str,
+    recovered_secret: String,
+    trace_steps: Vec<String>,
+    repairs: Vec<String>,
+) -> AttackWitness {
+    let diag = make_witness_diagnostic(
+        code,
+        OvenVerdict::Burnt,
+        Span::default(),
+        summary.to_string(),
+        BurnCause::AttackWitness,
+        code,
+        &repairs,
+    );
+    AttackWitness {
+        attack_id: code.to_string(),
+        attack_class: attack_class.to_string(),
+        target_name: target_name.to_string(),
+        summary: summary.to_string(),
+        reexecuted_verified: true,
+        trace_steps,
+        recovered_secret: Some(recovered_secret),
+        observed_advantage: None,
+        claimed_bound: None,
+        repair_recipe: repairs,
+        diagnostic: diag,
+    }
+}
+
+fn warning_diagnostic(code: &str, message: &str, repairs: &[String]) -> DiagnosticEnvelope {
+    let mut d = DiagnosticEnvelope::warning(code, Span::default(), message.to_string());
+    d.verdict_impact = OvenVerdict::BurntWeak;
+    for r in repairs {
+        d = d.with_repair(r.clone());
+    }
+    d
+}
+
+fn horizon_for(
+    searched: Vec<String>,
+    bounds: Vec<String>,
+    unmodeled: Vec<String>,
+    has_witness: bool,
+) -> EpistemicHorizonReceipt {
+    EpistemicHorizonReceipt {
+        verdict_label: if has_witness {
+            ATTACK_FOUND_VERDICT_LABEL.to_string()
+        } else {
+            NO_ATTACK_VERDICT_LABEL.to_string()
+        },
+        searched_attacks: searched,
+        horizon_bounds: bounds.join("; "),
+        unmodeled_classes: unmodeled,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RSA key + CRT validation + factoring / small-d / Coppersmith / GCD checks
+// ---------------------------------------------------------------------------
+
+fn rsa_repair() -> Vec<String> {
+    vec![
+        "Use RSA-3072+ (or RSA-2048 with a strict policy margin) generated with independent random primes and e = 65537".to_string(),
+        "Never use small private exponents d < N^0.29 or shared primes across keys".to_string(),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_crt_validation_result(
+    name: &str,
+    issues: Vec<String>,
+    material: String,
+    passed_detail: &str,
+    policy: &AuditPolicy,
+    checks: &mut Vec<CheckResult>,
+    witnesses: &mut Vec<AttackWitness>,
+    diagnostics: &mut Vec<DiagnosticEnvelope>,
+) {
+    if issues.is_empty() {
+        checks.push(CheckResult::passed(
+            "RSA CRT key consistency",
+            passed_detail,
+        ));
+        return;
+    }
+    let issue_text = issues.join("; ");
+    if policy.require_private_key_consistency {
+        let summary =
+            format!("RSA CRT key validation failed for target `{name}`: {issue_text}");
+        let w = build_witness(
+            "BRK-RSA-CRT",
+            "KeyValidation",
+            name,
+            &summary,
+            material,
+            vec![
+                format!("independently checked supplied RSA/CRT material: {issue_text}"),
+                "rejected inconsistent private/CRT material before key acceptance".to_string(),
+            ],
+            rsa_repair(),
+        );
+        checks.push(CheckResult::broken(
+            "RSA CRT key consistency",
+            "BRK-RSA-CRT",
+            &summary,
+        ));
+        witnesses.push(w);
+    } else {
+        let msg = format!(
+            "RSA private/CRT material is inconsistent for `{name}`: {issue_text}"
+        );
+        checks.push(CheckResult::warning(
+            "RSA CRT key consistency",
+            "W_KEY_CRT_INCONSISTENT",
+            &msg,
+        ));
+        diagnostics.push(warning_diagnostic(
+            "W_KEY_CRT_INCONSISTENT",
+            &msg,
+            &rsa_repair(),
+        ));
+    }
+}
+
+fn rsa_crt_checks(
+    t: &RsaKeyTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    checks: &mut Vec<CheckResult>,
+    witnesses: &mut Vec<AttackWitness>,
+    diagnostics: &mut Vec<DiagnosticEnvelope>,
+    searched: &mut Vec<String>,
+    bounds: &mut Vec<String>,
+) -> bool {
+    let name = t.label.clone().unwrap_or_else(|| "rsa_key".to_string());
+    let n_bits = t.n.bits();
+    let policy_ok = n_bits >= policy.min_rsa_bits as u64;
+    if policy_ok {
+        checks.push(CheckResult::passed(
+            "RSA modulus size policy",
+            format!("{n_bits}-bit modulus >= {} bits", policy.min_rsa_bits),
+        ));
+    } else {
+        let msg = format!(
+            "RSA modulus is {n_bits} bits, below policy minimum {} bits",
+            policy.min_rsa_bits
+        );
+        let repairs = vec![format!(
+            "Generate a new RSA keypair with modulus >= {} bits",
+            policy.min_rsa_bits
+        )];
+        checks.push(CheckResult::warning("RSA modulus size policy", "W_KEY_RSA_SMALL", &msg));
+        diagnostics.push(warning_diagnostic("W_KEY_RSA_SMALL", &msg, &repairs));
+    }
+
+    if t.n <= BigInt::one() || t.e <= BigInt::one() {
+        checks.push(CheckResult::skipped("RSA structural sanity", "n or e <= 1"));
+        return false;
+    }
+    if !t.e.is_odd() {
+        let msg = "RSA public exponent e is even; typical RSA keys require odd e";
+        checks.push(CheckResult::warning(
+            "RSA public exponent parity",
+            "W_KEY_RSA_EVEN_E",
+            msg,
+        ));
+        diagnostics.push(warning_diagnostic(
+            "W_KEY_RSA_EVEN_E",
+            msg,
+            &["Use e = 65537 (odd) and verify gcd(e, lcm(p-1,q-1)) = 1".to_string()],
+        ));
+    }
+
+    let mut budget_skipped = false;
+    let supplied_private = t.p.is_some()
+        || t.q.is_some()
+        || t.d.is_some()
+        || t.dp.is_some()
+        || t.dq.is_some()
+        || t.qinv.is_some();
+
+    if !supplied_private {
+        checks.push(CheckResult::skipped(
+            "RSA CRT key consistency",
+            "no private/CRT components supplied (public-only audit)",
+        ));
+    } else {
+        let p = t.p.clone().or_else(|| {
+            t.q.as_ref().and_then(|q| {
+                if !q.is_zero() && (&t.n % q).is_zero() {
+                    Some(&t.n / q)
+                } else {
+                    None
+                }
+            })
+        });
+        let q = t.q.clone().or_else(|| {
+            t.p.as_ref().and_then(|p| {
+                if !p.is_zero() && (&t.n % p).is_zero() {
+                    Some(&t.n / p)
+                } else {
+                    None
+                }
+            })
+        });
+        match (p, q) {
+            (Some(p), Some(q)) => {
+                let mut crt_scope = vec!["p*q=n", "probable primality"];
+                if t.d.is_some() {
+                    crt_scope.push("e*d mod lcm(p-1,q-1)");
+                }
+                if t.dp.is_some() {
+                    crt_scope.push("dp checks");
+                }
+                if t.dq.is_some() {
+                    crt_scope.push("dq checks");
+                }
+                if t.qinv.is_some() {
+                    crt_scope.push("qinv checks");
+                }
+                if t.d.is_some() || (t.dp.is_some() && t.dq.is_some()) {
+                    crt_scope.push("CRT decryption probes");
+                }
+                searched.push(format!("RSA CRT consistency ({})", crt_scope.join(", ")));
+                let mut issues: Vec<String> = Vec::new();
+                let mut probed_roundtrip = 0usize;
+                if p <= BigInt::one() || q <= BigInt::one() || &p * &q != t.n {
+                    issues.push("p*q == n failed or factor <= 1".to_string());
+                } else {
+                    if p == q {
+                        issues.push("p == q (RSA modulus is a perfect square)".to_string());
+                    }
+                    let p_prime = is_probable_prime(&p);
+                    let q_prime = is_probable_prime(&q);
+                    if !p_prime {
+                        issues.push("p failed deterministic Miller-Rabin probable-prime check".to_string());
+                    }
+                    if !q_prime {
+                        issues.push("q failed deterministic Miller-Rabin probable-prime check".to_string());
+                    }
+                    let p1 = &p - BigInt::one();
+                    let q1 = &q - BigInt::one();
+                    let lcm = (&p1 / p1.gcd(&q1)) * &q1;
+                    if let Some(d) = &t.d {
+                        if d <= &BigInt::zero() {
+                            issues.push("private exponent d <= 0".to_string());
+                        } else if !((&t.e * d - BigInt::one()) % &lcm).is_zero() {
+                            issues.push("e*d == 1 mod lcm(p-1, q-1) failed".to_string());
+                        }
+                    }
+                    let expected_qinv = mod_inv(&q, &p);
+                    if let Some(qinv) = &t.qinv {
+                        match &expected_qinv {
+                            Some(exp) if mod_norm(qinv, &p) == *exp => {}
+                            Some(_) => issues.push("qinv != q^-1 mod p".to_string()),
+                            None => issues.push("q is not invertible mod p".to_string()),
+                        }
+                    }
+                    if let Some(d) = &t.d {
+                        if let Some(dp) = &t.dp
+                            && mod_norm(dp, &p1) != mod_norm(d, &p1)
+                        {
+                            issues.push("dp != d mod (p-1)".to_string());
+                        }
+                        if let Some(dq) = &t.dq
+                            && mod_norm(dq, &q1) != mod_norm(d, &q1)
+                        {
+                            issues.push("dq != d mod (q-1)".to_string());
+                        }
+                    }
+                    if let Some(dp) = &t.dp {
+                        if dp.is_negative() {
+                            issues.push("dp < 0".to_string());
+                        } else if !issues.iter().any(|s| s.contains("dp != d")) {
+                            for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                                let m = mod_norm(&BigInt::from(msg), &p);
+                                if m.is_zero() {
+                                    continue;
+                                }
+                                let c = m.modpow(&t.e, &p);
+                                if c.modpow(dp, &p) != m {
+                                    issues.push(format!(
+                                        "dp decryption probe failed modulo p for m={msg}"
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(dq) = &t.dq {
+                        if dq.is_negative() {
+                            issues.push("dq < 0".to_string());
+                        } else if !issues.iter().any(|s| s.contains("dq != d")) {
+                            for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                                let m = mod_norm(&BigInt::from(msg), &q);
+                                if m.is_zero() {
+                                    continue;
+                                }
+                                let c = m.modpow(&t.e, &q);
+                                if c.modpow(dq, &q) != m {
+                                    issues.push(format!(
+                                        "dq decryption probe failed modulo q for m={msg}"
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if issues.is_empty() && p_prime && q_prime {
+                        // Independent CRT decryption round-trip. Prefer supplied
+                        // CRT exponents; otherwise derive them from d.
+                        let dp_eff = t
+                            .dp
+                            .clone()
+                            .or_else(|| t.d.as_ref().map(|d| mod_norm(d, &p1)));
+                        let dq_eff = t
+                            .dq
+                            .clone()
+                            .or_else(|| t.d.as_ref().map(|d| mod_norm(d, &q1)));
+                        let qinv_eff = t.qinv.clone().or(expected_qinv);
+                        if let (Some(dp), Some(dq), Some(qinv)) = (dp_eff, dq_eff, qinv_eff) {
+                            for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                                let m = mod_norm(&BigInt::from(msg), &t.n);
+                                if (&m % &p).is_zero() || (&m % &q).is_zero() {
+                                    continue;
+                                }
+                                let c = m.modpow(&t.e, &t.n);
+                                let m1 = c.modpow(&dp, &p);
+                                let m2 = c.modpow(&dq, &q);
+                                let h = mod_norm(&((&m2 - &m1) * &qinv), &p);
+                                let rec = &m1 + &h * &p;
+                                if mod_norm(&rec, &t.n) != m {
+                                    issues.push(format!(
+                                        "CRT decryption round-trip failed for probe m={msg}"
+                                    ));
+                                    break;
+                                }
+                                probed_roundtrip += 1;
+                            }
+                        }
+                    }
+                }
+                let passed_detail = if probed_roundtrip > 0 {
+                    "p*q == n, p/q probable prime, supplied e*d/dp/dq/qinv relations consistent, CRT decryption round-trip verified"
+                        .to_string()
+                } else {
+                    "p*q == n, p/q probable prime, supplied e*d/dp/dq/qinv relations consistent (no private exponent available for CRT decryption round-trip)"
+                        .to_string()
+                };
+                let material = format!(
+                    "p=0x{:x}, q=0x{:x}, issues={}",
+                    p,
+                    q,
+                    issues.join("; ")
+                );
+                emit_crt_validation_result(
+                    &name,
+                    issues,
+                    material,
+                    &passed_detail,
+                    policy,
+                    checks,
+                    witnesses,
+                    diagnostics,
+                );
+            }
+            _ => {
+                if t.p.is_some() || t.q.is_some() {
+                    let mut issues = Vec::new();
+                    let mut material_parts = Vec::new();
+                    if let Some(p) = &t.p {
+                        material_parts.push(format!("p=0x{:x}", p));
+                        if p <= &BigInt::one() {
+                            issues.push("supplied p <= 1".to_string());
+                        } else if !(&t.n % p).is_zero() {
+                            issues.push("supplied p does not divide n".to_string());
+                        }
+                    }
+                    if let Some(q) = &t.q {
+                        material_parts.push(format!("q=0x{:x}", q));
+                        if q <= &BigInt::one() {
+                            issues.push("supplied q <= 1".to_string());
+                        } else if !(&t.n % q).is_zero() {
+                            issues.push("supplied q does not divide n".to_string());
+                        }
+                    }
+                    if issues.is_empty() {
+                        issues.push(
+                            "could not derive the complementary factor from supplied p/q material"
+                                .to_string(),
+                        );
+                    }
+                    searched.push(
+                        "RSA CRT consistency (supplied p/q factor divisibility)".to_string(),
+                    );
+                    let material = format!(
+                        "{}, issues={}",
+                        material_parts.join(", "),
+                        issues.join("; ")
+                    );
+                    emit_crt_validation_result(
+                        &name,
+                        issues,
+                        material,
+                        "",
+                        policy,
+                        checks,
+                        witnesses,
+                        diagnostics,
+                    );
+                } else if let Some(d) = &t.d {
+                    searched.push(
+                        "RSA private exponent e*d decryption probe round-trip (d-only material)"
+                            .to_string(),
+                    );
+                    let mut issues = Vec::new();
+                    if d <= &BigInt::zero() {
+                        issues.push("private exponent d <= 0".to_string());
+                    } else {
+                        for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                            let m = mod_norm(&BigInt::from(msg), &t.n);
+                            if m.is_zero() {
+                                continue;
+                            }
+                            let c = m.modpow(&t.e, &t.n);
+                            if c.modpow(d, &t.n) != m {
+                                issues.push(format!(
+                                    "e*d decryption probe failed for m={msg}"
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                    let extra = if t.dp.is_some() || t.dq.is_some() || t.qinv.is_some() {
+                        "; dp/dq/qinv not verifiable without p/q"
+                    } else {
+                        ""
+                    };
+                    let passed_detail = format!(
+                        "private exponent d passed e*d decryption probe round-trips{extra}"
+                    );
+                    let material = format!("d=0x{:x}, issues={}", d, issues.join("; "));
+                    emit_crt_validation_result(
+                        &name,
+                        issues,
+                        material,
+                        &passed_detail,
+                        policy,
+                        checks,
+                        witnesses,
+                        diagnostics,
+                    );
+                } else {
+                    let mut parts = Vec::new();
+                    if t.dp.is_some() {
+                        parts.push("dp");
+                    }
+                    if t.dq.is_some() {
+                        parts.push("dq");
+                    }
+                    if t.qinv.is_some() {
+                        parts.push("qinv");
+                    }
+                    checks.push(CheckResult::skipped(
+                        "RSA CRT key consistency",
+                        format!(
+                            "{} supplied without p, q, or d; cannot validate CRT exponents without factors",
+                            parts.join("/")
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    // Trivial / small-factor checks.
+    searched.push("RSA trivial factor / gcd(n,e) check".to_string());
+    if t.n.is_even() {
+        let p = BigInt::from(2u64);
+        let q = &t.n / &p;
+        if verify_rsa_factors(&t.n, &t.e, &p, &q, None) {
+            let summary = format!("RSA modulus for target `{name}` is even and trivially factorable");
+            let w = build_witness(
+                "BRK-RSA-GCD",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}", p, q),
+                vec!["checked p=2 divides n and p*q=n".to_string()],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken("RSA small factors", "BRK-RSA-GCD", &summary));
+            witnesses.push(w);
+        }
+    }
+
+    let g = t.n.gcd(&t.e);
+    if g > BigInt::one() && g < t.n {
+        let q = &t.n / &g;
+        if verify_rsa_factors(&t.n, &t.e, &g, &q, None) {
+            let summary = format!(
+                "RSA public exponent shares factor with modulus for target `{name}`"
+            );
+            let w = build_witness(
+                "BRK-RSA-GCD",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}", g, q),
+                vec!["computed gcd(n, e) > 1 and verified p*q == n".to_string()],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken("RSA small factors", "BRK-RSA-GCD", &summary));
+            witnesses.push(w);
+        }
+    }
+
+    // Trial division for small factors (deterministically budget-charged).
+    if budget.remaining() == 0 {
+        budget_skipped = true;
+        bounds.push("RSA trial division <= 200000 skipped: budget exhausted".to_string());
+    } else {
+        bounds.push("RSA trial division <= 200000".to_string());
+        searched.push("RSA trial division <= 200000".to_string());
+        let mut d = BigInt::from(3u64);
+        let limit = BigInt::from(200_000u64);
+        let mut found = None;
+        let mut stopped_at_budget = false;
+        while d < limit {
+            if !budget.charge(1) {
+                stopped_at_budget = true;
+                break;
+            }
+            if (&t.n % &d).is_zero() {
+                found = Some(d.clone());
+                break;
+            }
+            d += 2u64;
+        }
+        if stopped_at_budget {
+            budget_skipped = true;
+            bounds.push(format!(
+                "RSA trial division stopped at budget limit after divisors < 0x{:x}",
+                d
+            ));
+        }
+        if let Some(p) = found {
+            let q = &t.n / &p;
+            if verify_rsa_factors(&t.n, &t.e, &p, &q, None) {
+                let summary = format!(
+                    "RSA modulus for target `{name}` has a small factor recovered by trial division"
+                );
+                let w = build_witness(
+                    "BRK-RSA-GCD",
+                    "KeyRecovery",
+                    &name,
+                    &summary,
+                    format!("p=0x{:x}, q=0x{:x}", p, q),
+                    vec![format!("found small factor p=0x{:x} and verified p*q=n", p)],
+                    rsa_repair(),
+                );
+                checks.push(CheckResult::broken("RSA small factors", "BRK-RSA-GCD", &summary));
+                witnesses.push(w);
+            }
+        }
+    }
+
+    // Fermat close-prime check.
+    if budget.remaining() == 0 {
+        budget_skipped = true;
+        bounds.push(
+            "RSA Fermat close-prime <= 4096 iterations skipped: budget exhausted".to_string(),
+        );
+    } else {
+        searched.push("RSA Fermat close-prime check (<= 4096 iterations)".to_string());
+        let a0 = isqrt_big(&t.n).unwrap_or_else(|| t.n.sqrt() + 1);
+        let mut a = a0;
+        if &a * &a < t.n {
+            a += 1;
+        }
+        let mut found = None;
+        let mut iterations = 0usize;
+        let mut stopped_at_budget = false;
+        for _ in 0..4096 {
+            if !budget.charge(1) {
+                stopped_at_budget = true;
+                break;
+            }
+            iterations += 1;
+            let a2 = &a * &a;
+            if let Some(b) = isqrt_big(&(a2 - &t.n)) {
+                let p = &a - &b;
+                let q = &a + &b;
+                if p > BigInt::one() && q > BigInt::one() && &p * &q == t.n {
+                    found = Some((p, q));
+                    break;
+                }
+            }
+            a += 1;
+        }
+        bounds.push(format!("RSA Fermat iterations searched = {iterations}"));
+        if stopped_at_budget {
+            budget_skipped = true;
+            bounds.push("RSA Fermat close-prime check stopped at budget limit".to_string());
+        }
+        if let Some((p, q)) = found
+            && verify_rsa_factors(&t.n, &t.e, &p, &q, None)
+        {
+            let summary = format!("RSA close primes for target `{name}` recovered by Fermat check");
+            let w = build_witness(
+                "BRK-RSA-GCD",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}", p, q),
+                vec!["searched |p-q| via Fermat a^2 - n = b^2".to_string()],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken("RSA small factors", "BRK-RSA-GCD", &summary));
+            witnesses.push(w);
+        }
+    }
+
+    // Wiener small private exponent.
+    if budget.remaining() == 0 {
+        budget_skipped = true;
+        bounds.push("RSA Wiener continued fractions skipped: budget exhausted".to_string());
+    } else if !budget.charge((n_bits / 64).max(1)) {
+        budget_skipped = true;
+        bounds.push("RSA Wiener continued fractions skipped: budget exhausted".to_string());
+    } else {
+        searched.push(format!(
+            "RSA Wiener continued fractions (d < (1/3) N^(1/4)) on {n_bits}-bit modulus"
+        ));
+        if let Some(w) = wiener_continued_fraction_check(&t.n, &t.e)
+            && verify_rsa_factors(&t.n, &t.e, &w.p, &w.q, Some(&w.d))
+        {
+            let summary = format!(
+                "RSA small private exponent recovered for target `{name}` via Wiener continued fractions"
+            );
+            let wit = build_witness(
+                "BRK-RSA-WIENER",
+                "KeyRecovery",
+                &name,
+                &summary,
+                format!("p=0x{:x}, q=0x{:x}, d=0x{:x}", w.p, w.q, w.d),
+                vec![
+                    "expanded e/N continued fraction convergents k/d".to_string(),
+                    "solved quadratic for p,q and verified p*q=n, e*d mod lcm(p-1,q-1)=1".to_string(),
+                ],
+                rsa_repair(),
+            );
+            checks.push(CheckResult::broken("RSA Wiener small-d", "BRK-RSA-WIENER", &summary));
+            witnesses.push(wit);
+        }
+    }
+
+    // Partial prime bits via Howgrave-Graham/Coppersmith factor roots.
+    if t.partial_p_msb.is_some() || t.partial_p_lsb.is_some() {
+        let hints: Vec<(&str, &PartialPrimeHint)> = [
+            t.partial_p_msb.as_ref().map(|h| ("msb", h)),
+            t.partial_p_lsb.as_ref().map(|h| ("lsb", h)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut coppersmith_found = false;
+        let mut coppersmith_attempted = false;
+        let mut coppersmith_budget_stop = false;
+        for (mode, hint) in hints {
+            if coppersmith_found {
+                break;
+            }
+            if budget.remaining() == 0 {
+                coppersmith_budget_stop = true;
+                break;
+            }
+            let p_bits = hint.p_bits.unwrap_or((n_bits.div_ceil(2)) as usize);
+            if hint.bits == 0 || hint.bits >= p_bits {
+                checks.push(CheckResult::skipped(
+                    "RSA Coppersmith partial p bits",
+                    format!("invalid hint width {} for p_bits {}", hint.bits, p_bits),
+                ));
+                continue;
+            }
+            if !budget.charge(1000) {
+                coppersmith_budget_stop = true;
+                budget_skipped = true;
+                break;
+            }
+            if !coppersmith_attempted {
+                searched.push(
+                    "RSA Coppersmith/Howgrave-Graham partial prime bits (MSB/LSB hints)"
+                        .to_string(),
+                );
+                coppersmith_attempted = true;
+            }
+            let (coeffs, x_bound): (Vec<BigInt>, BigInt) = match mode {
+                "msb" => {
+                    let shift = p_bits - hint.bits;
+                    let prefix = &hint.value << shift;
+                    let x_bound = BigInt::one() << shift;
+                    (vec![prefix, BigInt::one()], x_bound)
+                }
+                _ => {
+                    let l = hint.bits;
+                    let two_l = BigInt::one() << l;
+                    let Some(inv) = mod_inv(&two_l, &t.n) else {
+                        continue;
+                    };
+                    let c0 = mod_norm(&(&hint.value * inv), &t.n);
+                    let x_bound = BigInt::one() << (p_bits - l);
+                    (vec![c0, BigInt::one()], x_bound)
+                }
+            };
+            let mut roots = Vec::new();
+            for (m, tt) in [(3usize, 3usize), (4, 4), (5, 5)] {
+                if budget.remaining() == 0 {
+                    coppersmith_budget_stop = true;
+                    budget_skipped = true;
+                    break;
+                }
+                let mut r = coppersmith_factor_roots(&t.n, &coeffs, &x_bound, m, tt);
+                roots.append(&mut r);
+                roots.sort();
+                roots.dedup();
+                if !roots.is_empty() {
+                    break;
+                }
+            }
+            for r in roots {
+                let candidate_p = match mode {
+                    "msb" => {
+                        let shift = p_bits - hint.bits;
+                        (&hint.value << shift) + &r
+                    }
+                    _ => &hint.value + ((BigInt::one() << hint.bits) * &r),
+                };
+                if candidate_p > BigInt::one()
+                    && candidate_p < t.n
+                    && (&t.n % &candidate_p).is_zero()
+                {
+                    let candidate_q = &t.n / &candidate_p;
+                    if verify_rsa_factors(&t.n, &t.e, &candidate_p, &candidate_q, None) {
+                        let summary = format!(
+                            "RSA factor recovered for target `{name}` from partial prime bits via Coppersmith"
+                        );
+                        let w = build_witness(
+                            "BRK-RSA-COPPERSMITH",
+                            "KeyRecovery",
+                            &name,
+                            &summary,
+                            format!("p=0x{:x}, q=0x{:x}", candidate_p, candidate_q),
+                            vec![
+                                format!("built degree-1 monic polynomial from {} prime bits", mode),
+                                "ran LLL on Howgrave-Graham lattice and verified p*q=n".to_string(),
+                            ],
+                            rsa_repair(),
+                        );
+                        checks.push(CheckResult::broken(
+                            "RSA Coppersmith partial p bits",
+                            "BRK-RSA-COPPERSMITH",
+                            &summary,
+                        ));
+                        witnesses.push(w);
+                        coppersmith_found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if coppersmith_budget_stop {
+            budget_skipped = true;
+            bounds.push(
+                "RSA Coppersmith partial-prime-bit recovery skipped/stopped: budget exhausted"
+                    .to_string(),
+            );
+        }
+    }
+
+    // Small ciphertext / unpadded plaintext e-th root check.
+    if let Some(c) = &t.c
+        && let Ok(e_u32) = u32::try_from(&t.e)
+        && (2..=64).contains(&e_u32)
+    {
+        if budget.remaining() == 0 || !budget.charge((n_bits / 64).max(1)) {
+            budget_skipped = true;
+            bounds.push(
+                "RSA unpadded small-message e-th root skipped: budget exhausted".to_string(),
+            );
+        } else {
+            searched.push(format!("RSA unpadded small-message e-th root check (e={e_u32})"));
+            if let Some(m) = iroot_exact_big(c, e_u32)
+                && m.modpow(&t.e, &t.n) == mod_norm(c, &t.n)
+            {
+                let summary = format!(
+                    "RSA ciphertext for target `{name}` was an unpadded exact {e_u32}-th power (small message)"
+                );
+                let w = build_witness(
+                    "BRK-RSA-COPPERSMITH",
+                    "MessageRecovery",
+                    &name,
+                    &summary,
+                    format!("m=0x{:x}", m),
+                    vec![
+                        format!("computed exact integer {e_u32}-th root of c"),
+                        "verified m^e == c (mod n)".to_string(),
+                    ],
+                    vec!["Use randomized OAEP/PSS padding; never encrypt unpadded short messages with small e".to_string()],
+                );
+                checks.push(CheckResult::broken(
+                    "RSA unpadded small-message root",
+                    "BRK-RSA-COPPERSMITH",
+                    &summary,
+                ));
+                witnesses.push(w);
+            }
+        }
+    }
+
+    if witnesses.is_empty() && !budget_skipped {
+        checks.push(CheckResult::passed(
+            "RSA targeted attacks",
+            "no break found within Wiener / Coppersmith / small-factor / CRT model",
+        ));
+    }
+    budget_skipped
+}
+
+fn audit_rsa_key(
+    t: &RsaKeyTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| fallback_name.to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = Vec::new();
+    let mut unmodeled = vec![
+        "RSA Boneh-Durfee d < N^0.292 and partial-d bit exposure".to_string(),
+        "ECM/NFS/QS factoring for large moduli".to_string(),
+        "Fault-injection / side-channel key recovery".to_string(),
+    ];
+
+    let budget_skipped = rsa_crt_checks(
+        t,
+        policy,
+        budget,
+        &mut checks,
+        &mut witnesses,
+        &mut diagnostics,
+        &mut searched,
+        &mut bounds,
+    );
+
+    if t.n.bits() <= 4096 {
+        bounds.push(format!("RSA modulus bits = {}", t.n.bits()));
+    }
+    if budget_skipped {
+        checks.push(CheckResult::skipped(
+            "RSA targeted attacks",
+            "one or more checks skipped: attack budget exhausted",
+        ));
+    }
+    if t.partial_p_msb.is_none() && t.partial_p_lsb.is_none() {
+        unmodeled.push("RSA Coppersmith partial-prime-bit recovery (no hint supplied)".to_string());
+    }
+    if t.c.is_none() {
+        unmodeled.push("RSA stereotyped / short-padding message recovery (no ciphertext supplied)".to_string());
+    } else if !u32::try_from(&t.e).is_ok_and(|e| (2..=64).contains(&e)) {
+        unmodeled.push(
+            "RSA unpadded small-message exact e-th root check (e outside supported 2..=64)"
+                .to_string(),
+        );
+    }
+
+    let has_witness = !witnesses.is_empty();
+    let horizon = horizon_for(searched, bounds, unmodeled, has_witness);
+    TargetAuditReport {
+        target_name,
+        target_kind: "rsa_key".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon,
+    }
+}
+
+fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| "rsa_broadcast".to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched: Vec<String> = Vec::new();
+    let mut bounds = vec![format!("RSA broadcast e={}, pairs={}", t.e, t.pairs.len())];
+    let unmodeled = vec![
+        "RSA linearly-padded broadcast (Coppersmith bivariate/multivariate)".to_string(),
+        "RSA broadcast with non-coprime moduli beyond pairwise GCD".to_string(),
+    ];
+
+    // Pairwise GCD is independent of e and the Håstad pair-count threshold.
+    if t.pairs.len() >= 2 {
+        let gcd_cost = (t.pairs.len() as u64).saturating_mul(t.pairs.len() as u64);
+        if !budget.charge(gcd_cost.max(1)) {
+            bounds.push("RSA broadcast pairwise GCD skipped: budget exhausted".to_string());
+            checks.push(CheckResult::skipped(
+                "RSA broadcast pairwise GCD",
+                "attack budget exhausted",
+            ));
+        } else {
+            searched.push("RSA broadcast pairwise GCD".to_string());
+            let mut gcd_hit = None;
+            'outer: for i in 0..t.pairs.len() {
+                for j in (i + 1)..t.pairs.len() {
+                    let g = t.pairs[i].n.gcd(&t.pairs[j].n);
+                    if g > BigInt::one() && g < t.pairs[i].n && g < t.pairs[j].n {
+                        gcd_hit = Some((i, j, g));
+                        break 'outer;
+                    }
+                }
+            }
+            if let Some((i, j, g)) = gcd_hit {
+                let ni = &t.pairs[i].n;
+                let qi = ni / &g;
+                let nj = &t.pairs[j].n;
+                let qj = nj / &g;
+                if g > BigInt::one()
+                    && qi > BigInt::one()
+                    && qj > BigInt::one()
+                    && &g * &qi == *ni
+                    && &g * &qj == *nj
+                {
+                    let summary = format!(
+                        "RSA broadcast moduli share a prime factor (target `{target_name}`)"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-GCD",
+                        "KeyRecovery",
+                        &target_name,
+                        &summary,
+                        format!("shared_p=0x{:x}, q_i=0x{:x}, q_j=0x{:x}", g, qi, qj),
+                        vec![
+                            format!("computed gcd(n_{i}, n_{j}) > 1"),
+                            format!("verified p*q_i=n_{i} and p*q_j=n_{j}"),
+                        ],
+                        rsa_repair(),
+                    );
+                    checks.push(CheckResult::broken(
+                        "RSA broadcast pairwise GCD",
+                        "BRK-RSA-GCD",
+                        &summary,
+                    ));
+                    witnesses.push(w);
+                }
+            }
+        }
+    }
+
+    if t.e < 2 {
+        checks.push(CheckResult::skipped("RSA Håstad broadcast", "e < 2"));
+    } else if t.pairs.len() < t.e as usize {
+        checks.push(CheckResult::skipped(
+            "RSA Håstad broadcast",
+            format!("need >= {} pairs for e={}, got {}", t.e, t.e, t.pairs.len()),
+        ));
+    } else if witnesses.is_empty() {
+        // Håstad requires pairwise coprime moduli.
+        let pairwise_coprime = (0..t.pairs.len()).all(|i| {
+            (i + 1..t.pairs.len()).all(|j| t.pairs[i].n.gcd(&t.pairs[j].n).is_one())
+        });
+        if !pairwise_coprime {
+            checks.push(CheckResult::skipped(
+                "RSA Håstad broadcast",
+                "moduli are not pairwise coprime and no useful GCD was recovered",
+            ));
+        } else {
+            let hastad_cost = (t.pairs.len() as u64)
+                .saturating_mul(t.e as u64)
+                .max(1);
+            if !budget.charge(hastad_cost) {
+                bounds.push("RSA Håstad broadcast skipped: budget exhausted".to_string());
+                checks.push(CheckResult::skipped(
+                    "RSA Håstad broadcast",
+                    "attack budget exhausted",
+                ));
+            } else {
+                searched.push("RSA Håstad broadcast CRT + exact e-th root check".to_string());
+                let congruences: Vec<(BigInt, BigInt)> = t
+                    .pairs
+                    .iter()
+                    .map(|p| (p.c.clone(), p.n.clone()))
+                    .collect();
+                let e_i = t.e;
+                let found = hastad_crt_root_check(e_i, &congruences);
+                // Independent verification of every congruence.
+                if let Some(m) = found
+                    && t.pairs.iter().all(|p| {
+                        m.modpow(&BigInt::from(t.e), &p.n) == mod_norm(&p.c, &p.n)
+                    })
+                {
+                    let summary = format!(
+                        "RSA broadcast message recovered for target `{target_name}` via CRT root extraction"
+                    );
+                    let w = build_witness(
+                        "BRK-RSA-HASTAD",
+                        "MessageRecovery",
+                        &target_name,
+                        &summary,
+                        format!("m=0x{:x}", m),
+                        vec![
+                            format!("combined {} congruences with CRT (e={})", t.pairs.len(), t.e),
+                            "verified m^e == c_i (mod n_i) for every pair".to_string(),
+                        ],
+                        vec!["Use randomized OAEP padding and avoid broadcasting the same plaintext under low e to >= e recipients".to_string()],
+                    );
+                    checks.push(CheckResult::broken("RSA Håstad broadcast", "BRK-RSA-HASTAD", &summary));
+                    witnesses.push(w);
+                } else {
+                    checks.push(CheckResult::passed(
+                        "RSA Håstad broadcast",
+                        "CRT root check found no exact small plaintext",
+                    ));
+                    bounds.push(
+                        "Håstad CRT root check completed without an exact small plaintext"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    } else {
+        bounds.push(
+            "Håstad broadcast not attempted: pairwise GCD already recovered shared factors"
+                .to_string(),
+        );
+    }
+    bounds.push(format!("budget used {}", budget.used_ops));
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "rsa_broadcast".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
+
+fn audit_rsa_moduli(t: &RsaModuliTarget, budget: &mut AttackBudget) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| "rsa_moduli".to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = vec![format!("pairwise GCD over {} moduli", t.moduli.len())];
+    let unmodeled = vec!["General-purpose large-integer factoring (NFS/ECM)".to_string()];
+
+    let pair_count = t.moduli.len().saturating_mul(t.moduli.len().saturating_sub(1)) / 2;
+    if pair_count > 0 && budget.charge(pair_count as u64) {
+        searched.push("RSA batch-GCD shared-prime scan".to_string());
+        for i in 0..t.moduli.len() {
+            for j in (i + 1)..t.moduli.len() {
+                let ni = &t.moduli[i];
+                let nj = &t.moduli[j];
+                if ni <= &BigInt::one() || nj <= &BigInt::one() {
+                    continue;
+                }
+                let g = ni.gcd(nj);
+                if g > BigInt::one() && &g < ni && &g < nj {
+                    let qi = ni / &g;
+                    let qj = nj / &g;
+                    if &g * &qi == *ni && &g * &qj == *nj {
+                        let summary = format!(
+                            "Shared RSA prime recovered across moduli {} and {} in `{target_name}`",
+                            i, j
+                        );
+                        let w = build_witness(
+                            "BRK-RSA-GCD",
+                            "KeyRecovery",
+                            &target_name,
+                            &summary,
+                            format!("shared_p=0x{:x}, q_i=0x{:x}, q_j=0x{:x}", g, qi, qj),
+                            vec![
+                                format!("computed gcd(n_{i}, n_{j}) > 1"),
+                                "verified both cofactors multiply back to n".to_string(),
+                            ],
+                            rsa_repair(),
+                        );
+                        checks.push(CheckResult::broken("RSA batch-GCD", "BRK-RSA-GCD", &summary));
+                        witnesses.push(w);
+                    }
+                }
+            }
+        }
+    } else if pair_count > 0 {
+        bounds.push("RSA batch-GCD skipped: attack budget exhausted".to_string());
+        checks.push(CheckResult::skipped(
+            "RSA batch-GCD",
+            "attack budget exhausted",
+        ));
+    }
+    if pair_count == 0 {
+        checks.push(CheckResult::skipped(
+            "RSA batch-GCD",
+            "need at least 2 moduli",
+        ));
+    } else if witnesses.is_empty() && !checks.iter().any(|c| matches!(c.status, CheckStatus::Skipped { .. })) {
+        checks.push(CheckResult::passed(
+            "RSA batch-GCD",
+            "no shared prime found among supplied moduli",
+        ));
+    }
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "rsa_moduli".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Discrete logarithm checks (BSGS + Pohlig-Hellman for smooth p-1)
+// ---------------------------------------------------------------------------
+
+fn factor_integer(n: &BigInt, max_ops: &mut u64) -> (BTreeMap<BigInt, u32>, bool) {
+    let mut factors = BTreeMap::new();
+    let mut x = n.clone();
+    if x <= BigInt::one() {
+        return (factors, true);
+    }
+    let mut count = 0u32;
+    while x.is_even() {
+        x >>= 1usize;
+        count += 1;
+    }
+    if count > 0 {
+        factors.insert(BigInt::from(2u64), count);
+    }
+    let mut d = BigInt::from(3u64);
+    while &d * &d <= x {
+        if *max_ops == 0 {
+            return (factors, false);
+        }
+        *max_ops -= 1;
+        let mut c = 0u32;
+        while (&x % &d).is_zero() {
+            x /= &d;
+            c += 1;
+        }
+        if c > 0 {
+            factors.insert(d.clone(), c);
+        }
+        d += 2u64;
+        if d > BigInt::from(1_000_000u64) {
+            break;
+        }
+    }
+    if x > BigInt::one() {
+        factors.insert(x, 1);
+    }
+    // If a large composite residue remains, we cannot trust completeness.
+    let complete = factors.keys().all(is_probable_prime);
+    (factors, complete)
+}
+
+fn audit_dlog(
+    t: &DiscreteLogTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| fallback_name.to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = Vec::new();
+    let unmodeled = vec![
+        "Index calculus / NFS discrete log for large prime fields".to_string(),
+        "Elliptic-curve / generic group DLP beyond BSGS/Pollard-rho budget".to_string(),
+        "Small-subgroup / invalid-curve attacks".to_string(),
+    ];
+
+    let p_bits = t.p.bits();
+    bounds.push(format!("DLP p = {p_bits} bits"));
+    if t.p <= BigInt::one() {
+        checks.push(CheckResult::skipped("DLP input validation", "p <= 1"));
+    } else if mod_norm(&t.g, &t.p).is_zero() {
+        checks.push(CheckResult::skipped("DLP input validation", "g == 0 mod p"));
+    } else {
+        let g = mod_norm(&t.g, &t.p);
+        let h = mod_norm(&t.h, &t.p);
+        let mut recovered: Option<BigInt> = None;
+        let mut budget_limited = false;
+
+        // Direct bounded BSGS when an explicit bound is given.
+        if let Some(ob) = t.order_bound {
+            bounds.push(format!("BSGS order_bound = {ob}"));
+            let max_order = 1u64 << policy.max_dlog_order_bits.min(42);
+            if ob <= max_order {
+                let cost = bsgs_cost(ob);
+                if !budget.charge(cost) {
+                    budget_limited = true;
+                    bounds.push(format!(
+                        "DLP BSGS (order_bound={ob}) skipped: budget exhausted"
+                    ));
+                } else {
+                    searched.push(format!("DLP BSGS (order <= {ob})"));
+                    if let Some(x) = bsgs_mod_p(&g, &h, &t.p, ob) {
+                        let x_big = BigInt::from(x);
+                        if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
+                            recovered = Some(x_big);
+                        }
+                    }
+                }
+            } else {
+                checks.push(CheckResult::skipped(
+                    "DLP BSGS",
+                    format!("order bound {ob} exceeds policy 2^{}", policy.max_dlog_order_bits),
+                ));
+            }
+        }
+
+        // Smooth group-order Pohlig-Hellman (explicit order or factored p-1).
+        if recovered.is_none() {
+            let mut order: Option<BigInt> = None;
+            let mut order_factors: BTreeMap<BigInt, u32> = BTreeMap::new();
+            let mut explicit_order_invalid = false;
+
+            if let Some(o) = &t.order {
+                if *o <= BigInt::one() {
+                    bounds.push("DLP explicit order <= 1 skipped".to_string());
+                    checks.push(CheckResult::skipped(
+                        "DLP Pohlig-Hellman",
+                        "explicit order <= 1",
+                    ));
+                    explicit_order_invalid = true;
+                } else {
+                    searched.push("DLP Pohlig-Hellman (explicit group order)".to_string());
+                    let allowed = budget.remaining().min(2_000_000);
+                    let mut ops_budget = allowed;
+                    let (of, of_complete) = if allowed == 0 {
+                        (BTreeMap::new(), false)
+                    } else {
+                        factor_integer(o, &mut ops_budget)
+                    };
+                    budget.used_ops = budget.used_ops.saturating_add(allowed - ops_budget);
+                    if allowed == 0 {
+                        budget_limited = true;
+                        bounds.push(
+                            "DLP explicit-order factorization skipped: budget exhausted"
+                                .to_string(),
+                        );
+                    } else if ops_budget == 0 && !of_complete {
+                        budget_limited = true;
+                        bounds.push(
+                            "DLP explicit-order factorization stopped at budget limit"
+                                .to_string(),
+                        );
+                    }
+                    if !of.is_empty() {
+                        bounds.push(format!(
+                            "factored explicit order into {} candidate factor(s){}",
+                            of.len(),
+                            if of_complete { "" } else { " (incomplete)" }
+                        ));
+                    }
+                    order_factors = of;
+                    order = Some(o.clone());
+                }
+            } else {
+                let allowed = budget.remaining().min(2_000_000);
+                let mut ops_budget = allowed;
+                let (factors, complete) = if allowed == 0 {
+                    (BTreeMap::new(), false)
+                } else {
+                    factor_integer(&(&t.p - BigInt::one()), &mut ops_budget)
+                };
+                budget.used_ops = budget.used_ops.saturating_add(allowed - ops_budget);
+                if allowed == 0 {
+                    budget_limited = true;
+                    bounds.push("DLP p-1 factorization skipped: budget exhausted".to_string());
+                } else if ops_budget == 0 && !complete {
+                    budget_limited = true;
+                    bounds.push("DLP p-1 factorization stopped at budget limit".to_string());
+                }
+                if !factors.is_empty() {
+                    bounds.push(format!(
+                        "factored p-1 into {} candidate factor(s){}",
+                        factors.len(),
+                        if complete { "" } else { " (incomplete)" }
+                    ));
+                }
+                if complete {
+                    let mut ord = &t.p - BigInt::one();
+                    for q in factors.keys() {
+                        while (&ord % q).is_zero()
+                            && g.modpow(&(&ord / q), &t.p).is_one()
+                        {
+                            ord /= q;
+                        }
+                    }
+                    order = Some(ord);
+                    order_factors = factors;
+                }
+            }
+
+            match order {
+                None => {
+                    if !explicit_order_invalid {
+                        checks.push(CheckResult::skipped(
+                            "DLP Pohlig-Hellman",
+                            "p-1 factorization incomplete and no explicit order supplied",
+                        ));
+                    }
+                }
+                Some(order) => {
+                    if h.modpow(&order, &t.p) != BigInt::one() {
+                        checks.push(CheckResult::passed(
+                            "DLP subgroup membership",
+                            "h is not in the subgroup generated by g (no DLP solution)",
+                        ));
+                    } else {
+                        if let Ok(ord_u64) = u64::try_from(&order) {
+                            let max_bsgs = 1u64 << policy.max_dlog_order_bits.min(42);
+                            if ord_u64 <= max_bsgs {
+                                let cost = bsgs_cost(ord_u64);
+                                if !budget.charge(cost) {
+                                    budget_limited = true;
+                                    bounds.push(format!(
+                                        "DLP BSGS over actual order {ord_u64} skipped: budget exhausted"
+                                    ));
+                                    checks.push(CheckResult::skipped(
+                                        "DLP BSGS",
+                                        "attack budget exhausted",
+                                    ));
+                                } else {
+                                    searched.push(format!(
+                                        "DLP BSGS over actual order <= {ord_u64}"
+                                    ));
+                                    if let Some(x) = bsgs_mod_p(&g, &h, &t.p, ord_u64) {
+                                        let x_big = BigInt::from(x);
+                                        if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
+                                            recovered = Some(x_big);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if recovered.is_none()
+                            && let Some(x) = lenient_small_prime_power_solve(
+                                &g,
+                                &h,
+                                &t.p,
+                                &order,
+                                &order_factors,
+                                budget,
+                                &mut budget_limited,
+                                &mut searched,
+                                &mut bounds,
+                            )
+                            && verify_dlog(&t.g, &t.h, &t.p, &x)
+                        {
+                            recovered = Some(x);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(x) = recovered {
+            let summary = format!(
+                "Discrete logarithm recovered for target `{target_name}` (g^x == h mod p verified)"
+            );
+            let w = build_witness(
+                "BRK-DLP-SMALL",
+                "KeyRecovery",
+                &target_name,
+                &summary,
+                format!("x=0x{:x}", x),
+                vec![
+                    format!("solved DLP mod p (order bits <= {})", t.p.bits()),
+                    "independently verified g^x == h (mod p)".to_string(),
+                ],
+                vec![format!(
+                    "Use a prime-order group of at least {} bits and avoid smooth p-1",
+                    policy.min_ec_order_bits
+                )],
+            );
+            checks.push(CheckResult::broken("DLP targeted attacks", "BRK-DLP-SMALL", &summary));
+            witnesses.push(w);
+        } else if budget_limited {
+            checks.push(CheckResult::skipped(
+                "DLP targeted attacks",
+                "one or more checks skipped: attack budget exhausted",
+            ));
+        } else if checks.iter().all(|c| matches!(c.status, CheckStatus::Passed)) {
+            checks.push(CheckResult::passed(
+                "DLP targeted attacks",
+                "no discrete log recovered within BSGS/Pohlig-Hellman budget",
+            ));
+        }
+    }
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "discrete_log".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lenient_small_prime_power_solve(
+    g: &BigInt,
+    h: &BigInt,
+    p: &BigInt,
+    order: &BigInt,
+    factors: &BTreeMap<BigInt, u32>,
+    budget: &mut AttackBudget,
+    budget_limited: &mut bool,
+    searched: &mut Vec<String>,
+    bounds: &mut Vec<String>,
+) -> Option<BigInt> {
+    if *order <= BigInt::one() {
+        bounds.push("DLP PH skipped: order <= 1".to_string());
+        return None;
+    }
+    // Only attempt when order factorizes completely into probable primes.
+    let mut ord = order.clone();
+    let mut prime_powers: Vec<(BigInt, u32)> = Vec::new();
+    for (q, _) in factors {
+        if ord.is_one() {
+            break;
+        }
+        if !is_probable_prime(q) {
+            if (&ord % q).is_zero() {
+                bounds.push(format!(
+                    "DLP PH skipped: unfactored composite cofactor ({} bits)",
+                    q.bits()
+                ));
+                return None;
+            }
+            continue;
+        }
+        let mut e = 0u32;
+        while (&ord % q).is_zero() {
+            ord /= q;
+            e += 1;
+        }
+        if e > 0 {
+            prime_powers.push((q.clone(), e));
+        }
+    }
+    if !ord.is_one() {
+        bounds.push(format!(
+            "DLP order remaining unfactored cofactor bits {}",
+            ord.bits()
+        ));
+        return None;
+    }
+    searched.push("DLP Pohlig-Hellman prime-power split + CRT".to_string());
+    bounds.push(format!("PH over {} prime-power factor(s)", prime_powers.len()));
+
+    let mut residues: Vec<(BigInt, BigInt)> = Vec::new(); // (x mod q^e, q^e)
+    for (q, e) in prime_powers {
+        let q_e = q.pow(e);
+        let Some(q_u64) = q.to_u64() else {
+            bounds.push("DLP PH skipped: prime factor does not fit u64".to_string());
+            return None;
+        };
+        let max_factor = 1u64 << 24;
+        if q_u64 > max_factor {
+            bounds.push(format!("DLP PH skipped: prime factor {q_u64} > 2^24 budget"));
+            return None;
+        }
+        let gamma = g.modpow(&(order / &q), p); // order q (fixed base for all p-adic digits)
+        let mut x_partial = BigInt::zero();
+        let mut ok = true;
+        for j in 0..e {
+            let qj = q.pow(j);
+            let qj1 = q.pow(j + 1);
+            let g_inv_x = {
+                let gx = g.modpow(&x_partial, p);
+                mod_inv(&gx, p)?
+            };
+            let base = mod_norm(&(h * &g_inv_x), p);
+            let exp = order / &qj1;
+            let hj = base.modpow(&exp, p);
+            let digit_cost = if q_u64 <= 1_000_000 {
+                bsgs_cost(q_u64)
+            } else {
+                200_000
+            };
+            if !budget.charge(digit_cost) {
+                *budget_limited = true;
+                bounds.push("DLP PH skipped: attack budget exhausted".to_string());
+                return None;
+            }
+            let digit = if q_u64 <= 1_000_000 {
+                bsgs_mod_p(&gamma, &hj, p, q_u64)
+            } else {
+                // Pollard-rho for larger prime-order digits.
+                pollard_rho_mod_p(&gamma, &hj, p, &q, 200_000).and_then(|b| b.to_u64())
+            };
+            let Some(digit) = digit else {
+                ok = false;
+                break;
+            };
+            x_partial += BigInt::from(digit) * &qj;
+        }
+        if !ok {
+            return None;
+        }
+        residues.push((mod_norm(&x_partial, &q_e), q_e));
+    }
+    // CRT combine: x = sum r_i * M_i * inv(M_i mod m_i) mod order
+    let mut x = BigInt::zero();
+    let m_total = order;
+    for (ri, mi) in &residues {
+        let big_m: BigInt = m_total / mi;
+        let inv = mod_inv(&big_m, mi)?;
+        x += ri * &big_m * inv;
+    }
+    Some(mod_norm(&x, m_total))
+}
+
+// ---------------------------------------------------------------------------
+// ECDSA/Schnorr HNP
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeakMode {
+    Msb,
+    Lsb,
+}
+
+fn audit_hnp(
+    t: &EcdsaHnpTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| fallback_name.to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = Vec::new();
+    let mut unmodeled = vec![
+        "P256/P384 etc. public-key point verification when no public_key is supplied".to_string(),
+        "Implicit-elimination/dual-attack HNP variants for very small biases".to_string(),
+        "Lattice estimator exact BKZ/sieving cost beyond LLL/BKZ-10 default".to_string(),
+    ];
+
+    let q_bits = t.curve_order_q.bits();
+    bounds.push(format!("curve order bits = {q_bits}, samples = {}", t.samples.len()));
+    if t.curve_order_q <= BigInt::one() {
+        checks.push(CheckResult::skipped(
+            "ECDSA/Schnorr HNP",
+            "curve_order_q <= 1",
+        ));
+        return TargetAuditReport {
+            target_name,
+            target_kind: "ecdsa_hnp".to_string(),
+            checks,
+            witnesses,
+            diagnostics,
+            horizon: horizon_for(searched, bounds, unmodeled, false),
+        };
+    }
+    let leak_spec = match (t.leaked_msb_bits, t.leaked_lsb_bits) {
+        (Some(msb), None) => Some((LeakMode::Msb, msb)),
+        (None, Some(lsb)) => Some((LeakMode::Lsb, lsb)),
+        (Some(_), Some(_)) => {
+            checks.push(CheckResult::skipped(
+                "ECDSA/Schnorr HNP",
+                "specify only one of leaked_msb_bits / leaked_lsb_bits",
+            ));
+            return TargetAuditReport {
+                target_name,
+                target_kind: "ecdsa_hnp".to_string(),
+                checks,
+                witnesses,
+                diagnostics,
+                horizon: horizon_for(searched, bounds, unmodeled, false),
+            };
+        }
+        (None, None) => None,
+    };
+    if let Some((_, leaked_bits)) = leak_spec
+        && leaked_bits > 0
+        && leaked_bits < q_bits as usize
+    {
+        let limit = BigInt::one() << leaked_bits;
+        if let Some((idx, smp)) = t.samples.iter().enumerate().find(|(_, smp)| {
+            let v = smp.leaked_value.clone().unwrap_or_else(BigInt::zero);
+            v < BigInt::zero() || v >= limit
+        }) {
+            let v = smp.leaked_value.clone().unwrap_or_else(BigInt::zero);
+            let msg = format!(
+                "sample {idx} leaked_value=0x{:x} outside {}-bit leak range [0, 2^{})",
+                v, leaked_bits, leaked_bits
+            );
+            bounds.push(format!("ECDSA/Schnorr HNP skipped: {msg}"));
+            checks.push(CheckResult::skipped("ECDSA/Schnorr HNP", msg));
+            return TargetAuditReport {
+                target_name,
+                target_kind: "ecdsa_hnp".to_string(),
+                checks,
+                witnesses,
+                diagnostics,
+                horizon: horizon_for(searched, bounds, unmodeled, false),
+            };
+        }
+    }
+
+    if t.samples.len() > policy.max_hnp_samples {
+        checks.push(CheckResult::skipped(
+            "ECDSA/Schnorr HNP",
+            format!(
+                "sample count {} exceeds policy max {}",
+                t.samples.len(),
+                policy.max_hnp_samples
+            ),
+        ));
+    } else if t.samples.len() < 2 {
+        checks.push(CheckResult::skipped(
+            "ECDSA/Schnorr HNP",
+            "need at least 2 samples",
+        ));
+    } else {
+        let mut recovered: Option<(BigInt, bool)> = None;
+        let mut budget_limited = false;
+
+        // 1) Nonce reuse works even without any leaked-bit specification:
+        //    two signatures sharing r reveal k/s directly.
+        let pair_count = t
+            .samples
+            .len()
+            .saturating_mul(t.samples.len().saturating_sub(1))
+            / 2;
+        if budget.charge((pair_count as u64).max(1)) {
+            searched.push(
+                "ECDSA/Schnorr nonce reuse (repeated r -> direct key recovery)".to_string(),
+            );
+            'reuse: for i in 0..t.samples.len() {
+                for j in (i + 1)..t.samples.len() {
+                    let a = &t.samples[i];
+                    let b = &t.samples[j];
+                    if a.r == b.r && a.s != b.s {
+                        let ds = mod_norm(&(&a.s - &b.s), &t.curve_order_q);
+                        let dz = mod_norm(&(&a.z - &b.z), &t.curve_order_q);
+                        if let Some(inv_ds) = mod_inv(&ds, &t.curve_order_q) {
+                            let k_candidate = mod_norm(&(&dz * inv_ds), &t.curve_order_q);
+                            if let Some(r_inv) = mod_inv(&a.r, &t.curve_order_q) {
+                                let d_candidate = mod_norm(
+                                    &((&a.s * &k_candidate - &a.z) * r_inv),
+                                    &t.curve_order_q,
+                                );
+                                if verify_ecdsa_nonce_reuse_candidate(t, &d_candidate) {
+                                    recovered = Some((d_candidate, true));
+                                    break 'reuse;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            budget_limited = true;
+            bounds.push(
+                "ECDSA/Schnorr nonce-reuse check skipped: budget exhausted".to_string(),
+            );
+        }
+
+        // 2) HNP lattice attack when a leak width is supplied.
+        if recovered.is_none() && budget_limited {
+            checks.push(CheckResult::skipped(
+                "ECDSA/Schnorr HNP",
+                "attack budget exhausted before HNP lattice",
+            ));
+        } else if recovered.is_none() {
+            match leak_spec {
+                None => {
+                    checks.push(CheckResult::skipped(
+                        "ECDSA/Schnorr HNP",
+                        "no nonce reuse found and no leak width supplied (leaked_msb_bits / leaked_lsb_bits)",
+                    ));
+                    unmodeled.push(
+                        "Unbiased ECDSA/Schnorr signatures (no nonce leak specified)".to_string(),
+                    );
+                }
+                Some((_, leaked_bits)) if leaked_bits == 0 || leaked_bits >= q_bits as usize => {
+                    checks.push(CheckResult::skipped(
+                        "ECDSA/Schnorr HNP",
+                        format!("invalid leak width {leaked_bits} for {q_bits}-bit order"),
+                    ));
+                }
+                Some((leak_mode, leaked_bits)) => {
+                    if let Some(bs) = t.bkz_block_size
+                        && bs != 10
+                    {
+                        bounds.push(format!(
+                            "requested bkz_block_size={bs}; HNP solver uses fixed LLL + BKZ-10 fallback"
+                        ));
+                    }
+                    let hnp_cost = (t.samples.len() as u64).saturating_mul(1000).max(1);
+                    if !budget.charge(hnp_cost) {
+                        bounds.push(format!(
+                            "ECDSA/Schnorr HNP lattice (m={}) skipped: budget exhausted",
+                            t.samples.len()
+                        ));
+                        checks.push(CheckResult::skipped(
+                            "ECDSA/Schnorr HNP",
+                            "attack budget exhausted before lattice reduction",
+                        ));
+                    } else {
+                        searched.push(format!(
+                            "ECDSA/Schnorr HNP lattice (LLL -> BKZ-10, leak={:?} {} bits, m={})",
+                            leak_mode,
+                            leaked_bits,
+                            t.samples.len()
+                        ));
+                        let mut lattice_samples = Vec::with_capacity(t.samples.len());
+                        if leak_mode == LeakMode::Msb {
+                            for smp in &t.samples {
+                                lattice_samples.push(HnpSample {
+                                    r: smp.r.clone(),
+                                    s: smp.s.clone(),
+                                    h: smp.z.clone(),
+                                    known_msb_bits: leaked_bits,
+                                    known_msb_val: smp
+                                        .leaked_value
+                                        .clone()
+                                        .unwrap_or_else(BigInt::zero),
+                                });
+                            }
+                        } else {
+                            let two_l = BigInt::one() << leaked_bits;
+                            for smp in &t.samples {
+                                let a = mod_norm(
+                                    &smp.leaked_value.clone().unwrap_or_else(BigInt::zero),
+                                    &two_l,
+                                );
+                                let s_prime = mod_norm(&(&smp.s * &two_l), &t.curve_order_q);
+                                let h_prime =
+                                    mod_norm(&(&smp.z - &smp.s * &a), &t.curve_order_q);
+                                lattice_samples.push(HnpSample {
+                                    r: smp.r.clone(),
+                                    s: s_prime,
+                                    h: h_prime,
+                                    known_msb_bits: leaked_bits,
+                                    known_msb_val: BigInt::zero(),
+                                });
+                            }
+                            bounds.push(format!(
+                                "LSB leak transformed to MSB-zero bias via s'=2^{leaked_bits} s, h'=z-s*a"
+                            ));
+                        }
+                        let verifier =
+                            |d: &BigInt| verify_ecdsa_hnp_candidate(t, leak_mode, leaked_bits, d);
+                        if let Some(d) = solve_hnp_lattice(
+                            &t.curve_order_q,
+                            &lattice_samples,
+                            Some(&verifier),
+                        ) && verify_ecdsa_hnp_candidate(t, leak_mode, leaked_bits, &d)
+                        {
+                            recovered = Some((d, false));
+                        }
+                    }
+                }
+            }
+        } else if recovered.is_some() {
+            // A verified nonce-reuse break already settles the target.
+            bounds.push(
+                "ECDSA/Schnorr HNP lattice not attempted: nonce reuse already recovered the secret"
+                    .to_string(),
+            );
+        }
+
+        if let Some((d, via_reuse)) = recovered {
+            let summary = if via_reuse {
+                format!("ECDSA/Schnorr nonce reuse recovered secret for target `{target_name}`")
+            } else {
+                format!(
+                    "ECDSA/Schnorr biased-nonce HNP recovered secret for target `{target_name}`"
+                )
+            };
+            let trace_steps = if via_reuse {
+                vec![
+                    "detected repeated r across signatures and solved for nonce k".to_string(),
+                    "recomputed shared nonce k for every repeated-r signature and verified secret".to_string(),
+                ]
+            } else {
+                let (leak_mode, leaked_bits) = leak_spec.unwrap_or((LeakMode::Msb, 0));
+                vec![
+                    format!(
+                        "used {} samples with {:?} leak of {} bits",
+                        t.samples.len(),
+                        leak_mode,
+                        leaked_bits
+                    ),
+                    "verified every signature equation, nonce leak constraint, and optional public key".to_string(),
+                ]
+            };
+            let w = build_witness(
+                "BRK-ECDSA-HNP",
+                "KeyRecovery",
+                &target_name,
+                &summary,
+                format!("sk=0x{:x}", d),
+                trace_steps,
+                vec![
+                    "Use RFC 6979 deterministic nonces or fresh CSPRNG nonces with full width".to_string(),
+                    "Never expose top/bottom bits of ECDSA/Schnorr nonces".to_string(),
+                ],
+            );
+            checks.push(CheckResult::broken("ECDSA/Schnorr HNP", "BRK-ECDSA-HNP", &summary));
+            witnesses.push(w);
+        } else if !checks.iter().any(|c| matches!(c.status, CheckStatus::Skipped { .. })) {
+            checks.push(CheckResult::passed(
+                "ECDSA/Schnorr HNP",
+                "no secret scalar recovered within LLL/BKZ-10 budget",
+            ));
+            unmodeled.push(
+                "Larger BKZ block sizes / more samples than LLL+BKZ-10 default".to_string(),
+            );
+        }
+    }
+
+    if t.public_key.is_some() {
+        searched.push("ECDSA/Schnorr public key verification sk*G == pk".to_string());
+    } else {
+        unmodeled.push("Public key equation sk*G == pk (no public_key supplied)".to_string());
+    }
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "ecdsa_hnp".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small-LWE lattice attack (q-ary CVP + Kannan embedding)
+// ---------------------------------------------------------------------------
+
+fn audit_lwe(
+    t: &SmallLweTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| fallback_name.to_string());
+    let mut checks = Vec::new();
+    let mut witnesses = Vec::new();
+    let diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut bounds = Vec::new();
+    let unmodeled = vec![
+        "Large LWE instances (dimension > budget or large BKZ/sieving blocks)".to_string(),
+        "Dual/primal scaling variants and modulus-switching attacks".to_string(),
+    ];
+
+    let m = t.a.len();
+    let n = t.a.first().map_or(0, Vec::len);
+    let dim = m + n;
+    bounds.push(format!("LWE A is {m}x{n}, q = {} bits", t.q.bits()));
+    if m == 0
+        || n == 0
+        || t.b.len() != m
+        || t.a.iter().any(|r| r.len() != n)
+        || t.q <= BigInt::one()
+        || t.secret_bound.as_ref().is_some_and(|b| b < &BigInt::zero())
+    {
+        checks.push(CheckResult::skipped("Small-LWE lattice", "malformed LWE dimensions/q"));
+    } else if dim + 1 > budget.max_lattice_dim.min(policy.max_lwe_dim) {
+        checks.push(CheckResult::skipped(
+            "Small-LWE lattice",
+            format!("lattice dimension {dim} exceeds budget {}", budget.max_lattice_dim.min(policy.max_lwe_dim)),
+        ));
+    } else {
+        let error_bound = t
+            .error_bound
+            .clone()
+            .unwrap_or_else(|| (t.q.clone() >> 4usize).max(BigInt::one()));
+        bounds.push(format!("error_bound = {}", error_bound));
+        if error_bound < BigInt::zero() {
+            checks.push(CheckResult::skipped(
+                "Small-LWE lattice",
+                "error_bound is negative",
+            ));
+            return TargetAuditReport {
+                target_name,
+                target_kind: "small_lwe".to_string(),
+                checks,
+                witnesses,
+                diagnostics,
+                horizon: horizon_for(searched, bounds, unmodeled, false),
+            };
+        }
+        let block = t.block_size.unwrap_or(10).clamp(2, 20);
+        if let Some(req) = t.block_size
+            && req != block
+        {
+            bounds.push(format!(
+                "requested block_size={req}; engine uses clamped block={block}"
+            ));
+        }
+        let reduction_cost = (dim as u64)
+            .saturating_pow(3)
+            .saturating_mul(2)
+            .saturating_add(
+                (dim as u64)
+                    .saturating_mul(block as u64)
+                    .saturating_mul(8),
+            )
+            .max(1);
+        if !budget.charge(reduction_cost) {
+            bounds.push(format!(
+                "Small-LWE lattice reduction (dim={dim}, block={block}) skipped: budget exhausted"
+            ));
+            checks.push(CheckResult::skipped(
+                "Small-LWE lattice",
+                "attack budget exhausted before lattice reduction",
+            ));
+            return TargetAuditReport {
+                target_name,
+                target_kind: "small_lwe".to_string(),
+                checks,
+                witnesses,
+                diagnostics,
+                horizon: horizon_for(searched, bounds, unmodeled, false),
+            };
+        }
+        searched.push(format!(
+            "Small-LWE primal q-ary lattice (LLL/BKZ + Babai CVP/embedding, dim={dim})"
+        ));
+        let mut found_s: Option<Vec<BigInt>> = None;
+
+        // Basis rows of dimension m+n:
+        // columns 0..m = sample coordinates, m..m+n = secret coordinates.
+        // Rows: [A_col_j | e_j] for j in 0..n, plus [q * e_i | 0] for i in 0..m.
+        let mut basis: Vec<Vec<BigInt>> = Vec::with_capacity(dim);
+        for j in 0..n {
+            let mut row = vec![BigInt::zero(); dim];
+            for i in 0..m {
+                row[i] = mod_norm(&t.a[i][j], &t.q);
+            }
+            row[m + j] = BigInt::one();
+            basis.push(row);
+        }
+        for i in 0..m {
+            let mut row = vec![BigInt::zero(); dim];
+            row[i] = t.q.clone();
+            basis.push(row);
+        }
+        let mut reduced = lll_reduce(&basis, 0.99);
+        if block > 2 {
+            reduced = bkz_reduce(&reduced, block, 4);
+        }
+
+        // Babai CVP: target (b, 0)
+        let mut target_vec = vec![BigInt::zero(); dim];
+        for i in 0..m {
+            target_vec[i] = mod_norm(&t.b[i], &t.q);
+        }
+        let closest = babai_cvp(&reduced, &target_vec);
+        let s_cand: Vec<BigInt> = closest[m..m + n]
+            .iter()
+            .map(|x| mod_norm(x, &t.q))
+            .map(|x| if x > (&t.q >> 1usize) { x - &t.q } else { x })
+            .collect();
+        if verify_lwe_candidate(t, &s_cand, &error_bound) {
+            found_s = Some(s_cand);
+        }
+
+        // Kannan embedding fallback: add row [-b^T | 0 | M] in dimension dim+1.
+        if found_s.is_none() {
+            let m_embed = {
+                let bound_bits = error_bound.bits().max(1);
+                (BigInt::one() << (bound_bits + 3)) * BigInt::from((m + n) as u64 + 1)
+            };
+            let emb_dim = dim + 1;
+            let mut emb_basis: Vec<Vec<BigInt>> = Vec::with_capacity(emb_dim);
+            for row in &basis {
+                let mut r = vec![BigInt::zero(); emb_dim];
+                r[..dim].clone_from_slice(row);
+                emb_basis.push(r);
+            }
+            let mut trow = vec![BigInt::zero(); emb_dim];
+            for i in 0..m {
+                trow[i] = mod_norm(&(-&t.b[i]), &t.q);
+            }
+            trow[dim] = m_embed.clone();
+            emb_basis.push(trow);
+            let mut red = lll_reduce(&emb_basis, 0.99);
+            if block > 2 {
+                red = bkz_reduce(&red, block, 4);
+            }
+            for row in &red {
+                let last = &row[dim];
+                if last == &m_embed || last == &(-&m_embed) {
+                    let sign = if last == &m_embed {
+                        BigInt::one()
+                    } else {
+                        -BigInt::one()
+                    };
+                    let cand: Vec<BigInt> = row[m..m + n]
+                        .iter()
+                        .map(|x| {
+                            let v = mod_norm(&(x * &sign), &t.q);
+                            if v > (&t.q >> 1usize) { v - &t.q } else { v }
+                        })
+                        .collect();
+                    if verify_lwe_candidate(t, &cand, &error_bound) {
+                        found_s = Some(cand);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(s) = found_s {
+            let secret_str = s
+                .iter()
+                .map(|x| format!("0x{:x}", x))
+                .collect::<Vec<_>>()
+                .join(",");
+            let summary = format!("Small-LWE secret recovered for target `{target_name}` via lattice reduction");
+            let w = build_witness(
+                "BRK-LWE-LATTICE",
+                "KeyRecovery",
+                &target_name,
+                &summary,
+                format!("s=[{secret_str}]"),
+                vec![
+                    format!("reduced {dim}-dim q-ary lattice and ran Babai CVP/Kannan embedding"),
+                    "independently verified ||(A*s - b) mod q||_inf <= error_bound".to_string(),
+                ],
+                vec![
+                    "Increase LWE dimension/modulus to meet your security target and keep error distribution wide enough".to_string(),
+                ],
+            );
+            checks.push(CheckResult::broken("Small-LWE lattice", "BRK-LWE-LATTICE", &summary));
+            witnesses.push(w);
+        } else {
+            checks.push(CheckResult::passed(
+                "Small-LWE lattice",
+                "no secret vector found within LLL/BKZ + babai/embedding budget",
+            ));
+        }
+    }
+    let has_witness = !witnesses.is_empty();
+    TargetAuditReport {
+        target_name,
+        target_kind: "small_lwe".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, has_witness),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Custom S-box checks
+// ---------------------------------------------------------------------------
+
+fn audit_sbox(
+    t: &CustomSBoxTarget,
+    policy: &AuditPolicy,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    let target_name = t.label.clone().unwrap_or_else(|| fallback_name.to_string());
+    let mut checks = Vec::new();
+    let mut diagnostics = Vec::new();
+    let witnesses = Vec::new();
+    let searched = vec![format!(
+        "Custom S-box differential/linear/boomerang table audit ({})",
+        t.name
+    )];
+    let mut bounds = Vec::new();
+    let mut unmodeled = vec![
+        "Full cipher trail search / LRAT tightness bound requires cipher IR (SPN linear layer & key schedule)".to_string(),
+        "Statistical / algebraic invariant attacks beyond DDT/LAT/BCT".to_string(),
+    ];
+    let n = t.table.len();
+    if n < 4 || !n.is_power_of_two() {
+        checks.push(CheckResult::skipped(
+            "Custom S-box table",
+            format!("table length {n} is not a power of two >= 4"),
+        ));
+        return TargetAuditReport {
+            target_name,
+            target_kind: "custom_sbox".to_string(),
+            checks,
+            witnesses,
+            diagnostics,
+            horizon: horizon_for(searched, bounds, unmodeled, false),
+        };
+    }
+    let report: SBoxReport = analyze_sbox(&t.name, &t.table);
+    bounds.push(format!(
+        "{} entries, {} bits; max_ddt={}, max_lat={}, max_bct={}, degree={}",
+        report.size, report.bits, report.max_ddt, report.max_lat, report.max_bct, report.algebraic_degree_est
+    ));
+    let bits = report.bits;
+    let ddt_limit = policy.sbox_max_ddt.unwrap_or(match bits {
+        4 => 4,
+        5 => 8,
+        6 => 8,
+        7 => 16,
+        8 => 4,
+        _ => 1u32 << ((bits + 1) / 2),
+    });
+    let lat_limit = policy
+        .sbox_max_lat
+        .unwrap_or_else(|| 1i32 << ((bits + 1) / 2));
+    let mut weak = false;
+    if !report.is_bijective {
+        weak = true;
+        let msg = format!(
+            "S-box `{}` is not bijective (not a permutation over {}-bit words)",
+            report.name, bits
+        );
+        checks.push(CheckResult::warning("S-box bijectivity", "W_SYM_WEAK_SBOX", &msg));
+        diagnostics.push(warning_diagnostic(
+            "W_SYM_WEAK_SBOX",
+            &msg,
+            &["Use a bijective S-box or declare it as a non-permutation component".to_string()],
+        ));
+    }
+    if report.max_ddt > ddt_limit {
+        weak = true;
+        let msg = format!(
+            "S-box `{}` has weak differential uniformity: max_DDT={} > {}",
+            report.name, report.max_ddt, ddt_limit
+        );
+        let repairs = vec![
+            "Use an AES-grade / APN-like S-box (e.g. inverse over GF(2^8) with affine transform)".to_string(),
+        ];
+        checks.push(CheckResult::warning("S-box differential uniformity", "W_SYM_WEAK_SBOX", &msg));
+        diagnostics.push(warning_diagnostic("W_SYM_WEAK_SBOX", &msg, &repairs));
+    }
+    if report.max_lat > lat_limit {
+        weak = true;
+        let msg = format!(
+            "S-box `{}` has weak linear bias: max_LAT={} > {}",
+            report.name, report.max_lat, lat_limit
+        );
+        let repairs = vec!["Choose an S-box with lower linear hull bias (AES: max_LAT=16 for 8-bit)".to_string()];
+        checks.push(CheckResult::warning("S-box linear bias", "W_SYM_WEAK_SBOX", &msg));
+        diagnostics.push(warning_diagnostic("W_SYM_WEAK_SBOX", &msg, &repairs));
+    }
+    if !weak {
+        checks.push(CheckResult::passed(
+            "Custom S-box table",
+            format!(
+                "bijective={} max_DDT={} <= {} and max_LAT={} <= {}",
+                report.is_bijective, report.max_ddt, ddt_limit, report.max_lat, lat_limit
+            ),
+        ));
+    }
+    if t.rounds.is_some() && t.branch_number.is_some() {
+        unmodeled.push("Generic LRAT active-S-box certificate (table-only target; supply cipher IR for certified bounds)".to_string());
+    }
+    unmodeled.retain(|s| !s.starts_with("Full cipher trail search") || t.rounds.is_none());
+    TargetAuditReport {
+        target_name,
+        target_kind: "custom_sbox".to_string(),
+        checks,
+        witnesses,
+        diagnostics,
+        horizon: horizon_for(searched, bounds, unmodeled, false),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public audit entry points
+// ---------------------------------------------------------------------------
+
+fn audit_one(
+    target: &ConcreteTarget,
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+    fallback_name: &str,
+) -> TargetAuditReport {
+    match target {
+        ConcreteTarget::RsaKey(t) => audit_rsa_key(t, policy, budget, fallback_name),
+        ConcreteTarget::RsaBroadcast(t) => audit_rsa_broadcast(t, budget),
+        ConcreteTarget::RsaModuli(t) => audit_rsa_moduli(t, budget),
+        ConcreteTarget::DiscreteLog(t) => audit_dlog(t, policy, budget, fallback_name),
+        ConcreteTarget::EcdsaHnp(t) => audit_hnp(t, policy, budget, fallback_name),
+        ConcreteTarget::SmallLwe(t) => audit_lwe(t, policy, budget, fallback_name),
+        ConcreteTarget::CustomSBox(t) => audit_sbox(t, policy, fallback_name),
+    }
+}
+
+pub fn audit_targets(
+    targets: &[ConcreteTarget],
+    policy: &AuditPolicy,
+    budget: &mut AttackBudget,
+) -> ConcreteAuditReport {
+    let mut target_reports = Vec::new();
+    // Batch-GCD across all RSA-key moduli supplied in one invocation.
+    let rsa_indices: Vec<(usize, BigInt)> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| match t {
+            ConcreteTarget::RsaKey(k) => Some((i, k.n.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut batch_witnesses: Vec<(usize, AttackWitness, CheckResult)> = Vec::new();
+    let mut batch_gcd_ran = false;
+    let mut batch_gcd_skipped_budget = false;
+    if rsa_indices.len() >= 2 {
+        let pair_count = rsa_indices
+            .len()
+            .saturating_mul(rsa_indices.len().saturating_sub(1))
+            / 2;
+        if budget.charge(pair_count as u64) {
+            batch_gcd_ran = true;
+            for a in 0..rsa_indices.len() {
+                for b in (a + 1)..rsa_indices.len() {
+                    let (ia, na) = &rsa_indices[a];
+                    let (ib, nb) = &rsa_indices[b];
+                    let p = na.gcd(nb);
+                    if p > BigInt::one() && &p < na && &p < nb {
+                        let qa = na / &p;
+                        let qb = nb / &p;
+                        if &p * &qa == *na && &p * &qb == *nb {
+                            let name_a = targets[*ia].target_name(&format!("target[{ia}]"));
+                            let summary_a = format!(
+                                "Shared RSA prime recovered across targets `{name_a}` and target[{ib}]"
+                            );
+                            let wa = build_witness(
+                                "BRK-RSA-GCD",
+                                "KeyRecovery",
+                                &name_a,
+                                &summary_a,
+                                format!("shared_p=0x{:x}, q=0x{:x}", p, qa),
+                                vec!["computed cross-target pairwise gcd and verified p*q_a == n_a".to_string()],
+                                rsa_repair(),
+                            );
+                            let check_a = CheckResult::broken(
+                                "RSA cross-target batch-GCD",
+                                "BRK-RSA-GCD",
+                                &summary_a,
+                            );
+                            batch_witnesses.push((*ia, wa, check_a));
+                            let name_b = targets[*ib].target_name(&format!("target[{ib}]"));
+                            let summary_b = format!(
+                                "Shared RSA prime recovered across targets `{name_b}` and target[{ia}]"
+                            );
+                            let wb = build_witness(
+                                "BRK-RSA-GCD",
+                                "KeyRecovery",
+                                &name_b,
+                                &summary_b,
+                                format!("shared_p=0x{:x}, q=0x{:x}", p, qb),
+                                vec!["computed cross-target pairwise gcd and verified p*q_b == n_b".to_string()],
+                                rsa_repair(),
+                            );
+                            let check_b = CheckResult::broken(
+                                "RSA cross-target batch-GCD",
+                                "BRK-RSA-GCD",
+                                &summary_b,
+                            );
+                            batch_witnesses.push((*ib, wb, check_b));
+                        }
+                    }
+                }
+            }
+        } else {
+            batch_gcd_skipped_budget = true;
+        }
+    }
+
+    for (i, target) in targets.iter().enumerate() {
+        let mut rep = audit_one(target, policy, budget, &format!("target[{i}]"));
+        if matches!(target, ConcreteTarget::RsaKey(_)) {
+            if batch_gcd_ran && !rep.horizon.searched_attacks.iter().any(|s| s.contains("cross-target batch-GCD")) {
+                rep.horizon
+                    .searched_attacks
+                    .push("RSA cross-target batch-GCD".to_string());
+            } else if batch_gcd_skipped_budget {
+                if !rep.horizon.horizon_bounds.is_empty() {
+                    rep.horizon.horizon_bounds.push_str("; ");
+                }
+                rep.horizon
+                    .horizon_bounds
+                    .push_str("RSA cross-target batch-GCD skipped: budget exhausted");
+                rep.checks.push(CheckResult::skipped(
+                    "RSA cross-target batch-GCD",
+                    "attack budget exhausted",
+                ));
+            }
+        }
+        for (idx, w, check) in &batch_witnesses {
+            if *idx == i {
+                rep.witnesses.push(w.clone());
+                rep.checks.push(check.clone());
+                rep.horizon.verdict_label = ATTACK_FOUND_VERDICT_LABEL.to_string();
+            }
+        }
+        target_reports.push(rep);
+    }
+
+    let mut witnesses = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut searched = Vec::new();
+    let mut unmodeled = Vec::new();
+    let mut bounds = Vec::new();
+    for rep in &target_reports {
+        witnesses.extend(rep.witnesses.clone());
+        diagnostics.extend(rep.diagnostics.clone());
+        for w in &rep.witnesses {
+            if !diagnostics
+                .iter()
+                .any(|d| d.code == w.diagnostic.code && d.message == w.diagnostic.message)
+            {
+                diagnostics.push(w.diagnostic.clone());
+            }
+        }
+        for s in &rep.horizon.searched_attacks {
+            if !searched.contains(s) {
+                searched.push(s.clone());
+            }
+        }
+        for u in &rep.horizon.unmodeled_classes {
+            if !unmodeled.contains(u) {
+                unmodeled.push(u.clone());
+            }
+        }
+        if !rep.horizon.horizon_bounds.is_empty() {
+            bounds.push(format!("{}: {}", rep.target_name, rep.horizon.horizon_bounds));
+        }
+    }
+    let has_witness = !witnesses.is_empty();
+    let has_warning = diagnostics.iter().any(|d| d.verdict_impact == OvenVerdict::BurntWeak);
+    let verdict = if has_witness {
+        OvenVerdict::Burnt
+    } else if has_warning {
+        OvenVerdict::BurntWeak
+    } else {
+        OvenVerdict::Baked
+    };
+    let horizon = horizon_for(searched, bounds, unmodeled, has_witness);
+    ConcreteAuditReport {
+        verdict,
+        targets: target_reports,
+        witnesses,
+        diagnostics,
+        horizon,
+        selection: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic secure-key selection
+// ---------------------------------------------------------------------------
+
+fn candidate_strength_bits(target: &ConcreteTarget) -> Option<u32> {
+    match target {
+        ConcreteTarget::RsaKey(t) => Some(t.n.bits() as u32),
+        ConcreteTarget::DiscreteLog(t) => Some(t.p.bits() as u32),
+        ConcreteTarget::EcdsaHnp(t) => Some(t.curve_order_q.bits() as u32),
+        _ => None,
+    }
+}
+
+fn candidate_kind_label(target: &ConcreteTarget) -> &'static str {
+    match target {
+        ConcreteTarget::RsaKey(_) => "RSA",
+        ConcreteTarget::DiscreteLog(_) => "DLP",
+        ConcreteTarget::EcdsaHnp(_) => "ECDSA/Schnorr",
+        ConcreteTarget::SmallLwe(_) => "LWE",
+        ConcreteTarget::CustomSBox(_) => "S-box",
+        ConcreteTarget::RsaBroadcast(_) => "RSA broadcast",
+        ConcreteTarget::RsaModuli(_) => "RSA moduli",
+    }
+}
+
+fn select_recommendations(policy: &AuditPolicy) -> Vec<String> {
+    vec![
+        format!(
+            "For RSA, generate an independent-prime modulus of at least {} bits (3072-bit recommended for long-term 128-bit security) with e = 65537, never reuse primes, and keep d > N^0.292.",
+            policy.min_rsa_bits
+        ),
+        format!(
+            "For ECDSA/Schnorr, use a standardized prime-order curve with order >= {} bits (e.g. P-256/P-384), fresh full-width nonces (RFC 6979), and never expose nonce bits.",
+            policy.min_ec_order_bits
+        ),
+        "Reject any key whose private/CRT components fail n=p*q, e*d=1 mod lcm(p-1,q-1), dp/dq/qinv, or CRT decryption round-trip checks.".to_string(),
+    ]
+}
+
+/// Audit a set of candidate keys together and deterministically select the
+/// strongest eligible key. Selection is an *acceptance within policy & model*
+/// decision, never a proof of security.
+pub fn select_key(
+    candidates: &[KeyCandidate],
+    policy: &SelectionPolicy,
+    budget: &mut AttackBudget,
+) -> (ConcreteAuditReport, KeySelectionReport) {
+    let targets: Vec<ConcreteTarget> = candidates.iter().map(|c| c.target.clone()).collect();
+    let mut report = audit_targets(&targets, &policy.audit, budget);
+    let mut eligible: Vec<(usize, u32)> = Vec::new();
+    let mut rejected = Vec::new();
+    for (i, cand) in candidates.iter().enumerate() {
+        let rep = &report.targets[i];
+        let mut reasons = Vec::new();
+        if rep.has_broken() {
+            reasons.push(format!(
+                "verified break(s): {}",
+                rep.witnesses
+                    .iter()
+                    .map(|w| w.attack_id.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for check in &rep.checks {
+            if let CheckStatus::Warning { code } = &check.status {
+                reasons.push(format!("{code}: {}", check.detail));
+            }
+        }
+        let strength = candidate_strength_bits(&cand.target);
+        if strength.is_none() {
+            reasons.push(format!(
+                "{} is not a key-selection target (use RSA/DLP/ECDSA key targets)",
+                candidate_kind_label(&cand.target)
+            ));
+        }
+        if !reasons.is_empty() {
+            rejected.push(SelectionRejection {
+                id: cand.id.clone(),
+                reasons,
+            });
+        } else if let Some(bits) = strength {
+            eligible.push((i, bits));
+        }
+    }
+    // Deterministic ranking: strongest parameter size first, then stable label/id.
+    eligible.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| candidates[a.0].id.cmp(&candidates[b.0].id))
+    });
+    let eligible_ids: Vec<String> = eligible
+        .iter()
+        .map(|(i, _)| candidates[*i].id.clone())
+        .collect();
+    let selected = eligible.first().map(|(i, _)| candidates[*i].id.clone());
+    let selected_target_kind = eligible
+        .first()
+        .map(|(i, _)| candidate_kind_label(&candidates[*i].target).to_string());
+    let rationale = match eligible.first() {
+        Some((i, bits)) => format!(
+            "Selected `{}` ({}): no verified break, meets policy, strongest audited parameter size ({} bits). Accepted within policy and model only; never a proof of security.",
+            candidates[*i].id,
+            candidate_kind_label(&candidates[*i].target),
+            bits
+        ),
+        None => format!(
+            "No candidate passed policy + verified-attack checks ({} rejected).",
+            rejected.len()
+        ),
+    };
+    let selection = KeySelectionReport {
+        selected,
+        selected_target_kind,
+        eligible: eligible_ids,
+        rejected,
+        rationale,
+        recommendations: if eligible.is_empty() {
+            select_recommendations(&policy.audit)
+        } else {
+            Vec::new()
+        },
+    };
+    report.selection = Some(selection.clone());
+    (report, selection)
+}
+
+/// Load candidates from either a JSON array of `KeyCandidate`, a
+/// `{ "candidates": [...] }` object, or a single `ConcreteTarget`.
+pub fn parse_candidates_json(raw: &str) -> Result<Vec<KeyCandidate>, String> {
+    let value: JsonValue = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    if let Some(arr) = value.get("candidates").and_then(|v| v.as_array()) {
+        let mut out = Vec::new();
+        for (i, item) in arr.iter().enumerate() {
+            if item.get("target").is_some() {
+                let cand: KeyCandidate = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("candidate[{i}]: {e}"))?;
+                out.push(cand);
+            } else {
+                let target: ConcreteTarget = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("candidate[{i}]: {e}"))?;
+                out.push(KeyCandidate {
+                    id: target.target_name(&format!("candidate-{i}")),
+                    target,
+                });
+            }
+        }
+        return Ok(out);
+    }
+    if value.is_array() {
+        let mut out = Vec::new();
+        for (i, item) in value.as_array().unwrap().iter().enumerate() {
+            if item.get("target").is_some() {
+                let cand: KeyCandidate = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("candidate[{i}]: {e}"))?;
+                out.push(cand);
+            } else {
+                let target: ConcreteTarget = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("candidate[{i}]: {e}"))?;
+                out.push(KeyCandidate {
+                    id: target.target_name(&format!("candidate-{i}")),
+                    target,
+                });
+            }
+        }
+        return Ok(out);
+    }
+    // Single target object.
+    let target: ConcreteTarget =
+        serde_json::from_value(value).map_err(|e| format!("target JSON: {e}"))?;
+    Ok(vec![KeyCandidate {
+        id: target.target_name("target"),
+        target,
+    }])
+}
+
+/// Parse a single target JSON or `{ "targets": [...] }` list.
+pub fn parse_targets_json(raw: &str) -> Result<Vec<ConcreteTarget>, String> {
+    let value: JsonValue = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    if let Some(arr) = value.get("targets").and_then(|v| v.as_array()) {
+        let mut out = Vec::new();
+        for (i, item) in arr.iter().enumerate() {
+            let target: ConcreteTarget = serde_json::from_value(item.clone())
+                .map_err(|e| format!("targets[{i}]: {e}"))?;
+            out.push(target);
+        }
+        return Ok(out);
+    }
+    if value.is_array() {
+        let mut out = Vec::new();
+        for (i, item) in value.as_array().unwrap().iter().enumerate() {
+            let target: ConcreteTarget = serde_json::from_value(item.clone())
+                .map_err(|e| format!("targets[{i}]: {e}"))?;
+            out.push(target);
+        }
+        return Ok(out);
+    }
+    // Accept candidates-shaped object by extracting targets.
+    if value.get("candidates").is_some() {
+        let candidates = parse_candidates_json(raw)?;
+        return Ok(candidates.into_iter().map(|c| c.target).collect());
+    }
+    let target: ConcreteTarget =
+        serde_json::from_value(value).map_err(|e| format!("target JSON: {e}"))?;
+    Ok(vec![target])
+}
+
+/// Apply `--param key=value` overrides strictly to a target. Unknown keys are
+/// rejected so typos cannot silently fail to change a key parameter.
+pub fn apply_target_params(
+    target: &mut ConcreteTarget,
+    params: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if params.is_empty() {
+        return Ok(());
+    }
+    let mut remaining: BTreeSet<String> = params.keys().cloned().collect();
+    fn assign_big(
+        params: &BTreeMap<String, String>,
+        remaining: &mut BTreeSet<String>,
+        key: &str,
+        slot: &mut BigInt,
+    ) -> Result<(), String> {
+        if let Some(raw) = params.get(key) {
+            *slot = parse_bigint(raw)?;
+            remaining.remove(key);
+        }
+        Ok(())
+    }
+    fn assign_opt_big(
+        params: &BTreeMap<String, String>,
+        remaining: &mut BTreeSet<String>,
+        key: &str,
+        slot: &mut Option<BigInt>,
+    ) -> Result<(), String> {
+        if let Some(raw) = params.get(key) {
+            *slot = Some(parse_bigint(raw)?);
+            remaining.remove(key);
+        }
+        Ok(())
+    }
+    fn assign_opt_usize(
+        params: &BTreeMap<String, String>,
+        remaining: &mut BTreeSet<String>,
+        key: &str,
+        slot: &mut Option<usize>,
+    ) -> Result<(), String> {
+        if let Some(raw) = params.get(key) {
+            let v = raw
+                .trim()
+                .parse::<usize>()
+                .map_err(|e| format!("invalid usize for `{key}`: {e}"))?;
+            *slot = Some(v);
+            remaining.remove(key);
+        }
+        Ok(())
+    }
+    match target {
+        ConcreteTarget::RsaKey(t) => {
+            assign_big(params, &mut remaining, "n", &mut t.n)?;
+            assign_big(params, &mut remaining, "e", &mut t.e)?;
+            assign_opt_big(params, &mut remaining, "c", &mut t.c)?;
+            assign_opt_big(params, &mut remaining, "p", &mut t.p)?;
+            assign_opt_big(params, &mut remaining, "q", &mut t.q)?;
+            assign_opt_big(params, &mut remaining, "d", &mut t.d)?;
+            assign_opt_big(params, &mut remaining, "dp", &mut t.dp)?;
+            assign_opt_big(params, &mut remaining, "dq", &mut t.dq)?;
+            assign_opt_big(params, &mut remaining, "qinv", &mut t.qinv)?;
+        }
+        ConcreteTarget::RsaBroadcast(t) => {
+            if let Some(raw) = params.get("e") {
+                t.e = raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid u32 for `e`: {e}"))?;
+                remaining.remove("e");
+            }
+        }
+        ConcreteTarget::RsaModuli(t) => {
+            if let Some(raw) = params.get("moduli") {
+                t.moduli = raw
+                    .split(',')
+                    .map(parse_bigint)
+                    .collect::<Result<Vec<_>, _>>()?;
+                remaining.remove("moduli");
+            }
+        }
+        ConcreteTarget::DiscreteLog(t) => {
+            assign_big(params, &mut remaining, "g", &mut t.g)?;
+            assign_big(params, &mut remaining, "h", &mut t.h)?;
+            assign_big(params, &mut remaining, "p", &mut t.p)?;
+            assign_opt_big(params, &mut remaining, "order", &mut t.order)?;
+            if let Some(raw) = params.get("order_bound") {
+                t.order_bound = Some(
+                    raw.trim()
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid u64 for `order_bound`: {e}"))?,
+                );
+                remaining.remove("order_bound");
+            }
+        }
+        ConcreteTarget::EcdsaHnp(t) => {
+            if params.contains_key("curve_order_q") && params.contains_key("q") {
+                return Err(
+                    "ambiguous parameters: specify only one of `curve_order_q` and `q` for ecdsa_hnp"
+                        .to_string(),
+                );
+            }
+            assign_big(params, &mut remaining, "curve_order_q", &mut t.curve_order_q)?;
+            assign_big(params, &mut remaining, "q", &mut t.curve_order_q)?;
+            assign_opt_usize(params, &mut remaining, "leaked_msb_bits", &mut t.leaked_msb_bits)?;
+            assign_opt_usize(params, &mut remaining, "leaked_lsb_bits", &mut t.leaked_lsb_bits)?;
+            assign_opt_usize(params, &mut remaining, "bkz_block_size", &mut t.bkz_block_size)?;
+        }
+        ConcreteTarget::SmallLwe(t) => {
+            assign_big(params, &mut remaining, "q", &mut t.q)?;
+            assign_opt_big(params, &mut remaining, "error_bound", &mut t.error_bound)?;
+            assign_opt_big(params, &mut remaining, "secret_bound", &mut t.secret_bound)?;
+            assign_opt_usize(params, &mut remaining, "block_size", &mut t.block_size)?;
+        }
+        ConcreteTarget::CustomSBox(t) => {
+            if let Some(raw) = params.get("table") {
+                t.table = raw
+                    .split(',')
+                    .map(|s| {
+                        let t = s.trim();
+                        let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                            u16::from_str_radix(h, 16)
+                        } else {
+                            t.parse::<u16>()
+                        }
+                        .map_err(|e| format!("invalid S-box table entry `{s}`: {e}"))?;
+                        u8::try_from(v).map_err(|_| format!("S-box entry {v} > 255"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                remaining.remove("table");
+            }
+            assign_opt_usize(params, &mut remaining, "rounds", &mut t.rounds)?;
+            assign_opt_usize(params, &mut remaining, "branch_number", &mut t.branch_number)?;
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(format!(
+            "unknown --param key(s) for {}: {}",
+            target.kind_name(),
+            remaining.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(())
+}

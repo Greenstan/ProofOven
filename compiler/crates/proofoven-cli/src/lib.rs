@@ -317,7 +317,7 @@ enum Commands {
     /// Run the L1 cryptanalysis & falsifier engine directly
     #[command(alias = "burn")]
     Attack {
-        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        /// Path to `.oven` source file or `target.json` (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
         /// Cryptanalysis pillar (all|sym|nt|proto|reduction|zk|ros|bv)
         #[arg(long)]
@@ -331,6 +331,18 @@ enum Commands {
         /// Launch interactive Ratatui attack heatmap & witness explorer
         #[arg(long)]
         tui: bool,
+        /// Mode-B concrete target: path to target JSON / `.oven` file, or a `.oven` symbol/scenario/S-box selector
+        #[arg(long)]
+        target: Option<String>,
+        /// Extract concrete targets from a saved `.oventrace.jsonl` trace (v1/v2)
+        #[arg(long = "from-trace")]
+        from_trace: Option<PathBuf>,
+        /// Override a Mode-B target parameter (`KEY=VALUE`), repeatable
+        #[arg(long = "param", value_name = "KEY=VALUE")]
+        params: Vec<String>,
+        /// Deterministically select an eligible key from target candidates using policy + CRT/attack checks
+        #[arg(long = "select-key")]
+        select_key: bool,
     },
     /// Run mandatory soundness mutation operators and verify kill rate
     Mutate {
@@ -749,8 +761,22 @@ where
             plugin,
             certify_lrat,
             tui,
+            target,
+            from_trace,
+            params,
+            select_key,
         } => {
+            let positional_is_concrete_file = file.as_deref().is_some_and(|p| {
+                matches!(
+                    p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()),
+                    Some(ref e) if e == "json" || e == "jsonl"
+                )
+            });
             let standalone_ok = certify_lrat
+                || target.is_some()
+                || from_trace.is_some()
+                || select_key
+                || positional_is_concrete_file
                 || pillar.as_deref().is_some_and(|p| {
                     matches!(
                         p.trim().to_ascii_lowercase().as_str(),
@@ -771,6 +797,11 @@ where
                 plugin.as_deref(),
                 certify_lrat,
                 tui,
+                target.as_deref(),
+                from_trace.as_deref(),
+                &params,
+                select_key,
+                seed,
                 &cfg,
             )
         }
