@@ -339,3 +339,81 @@ kbd {
 .po-md-table tbody tr:hover {
   background-color: var(--po-bg-soft);
 }
+
+/* Live .oven Playground Editor Syntax Highlighting (matches github-light / github-dark-dimmed) */
+.po-editor-textarea {
+  tab-size: 2;
+  -webkit-text-fill-color: transparent;
+}
+
+.po-tok-comment {
+  color: #6e7781;
+  font-style: italic;
+}
+.po-tok-string {
+  color: #0a3069;
+}
+.po-tok-attribute {
+  color: #953800;
+}
+.po-tok-decl {
+  color: #cf222e;
+  font-weight: 600;
+}
+.po-tok-keyword {
+  color: #cf222e;
+}
+.po-tok-boolean {
+  color: #0550ae;
+}
+.po-tok-operator {
+  color: #953800;
+}
+.po-tok-number {
+  color: #0550ae;
+}
+.po-tok-type {
+  color: #953800;
+}
+.po-tok-builtin {
+  color: #8250df;
+}
+.po-tok-fn {
+  color: #8250df;
+}
+
+.dark .po-tok-comment {
+  color: #768390;
+  font-style: italic;
+}
+.dark .po-tok-string {
+  color: #96d0ff;
+}
+.dark .po-tok-attribute {
+  color: #f69d50;
+}
+.dark .po-tok-decl {
+  color: #f47067;
+  font-weight: 600;
+}
+.dark .po-tok-keyword {
+  color: #f47067;
+}
+.dark .po-tok-boolean {
+  color: #6cb6ff;
+}
+.dark .po-tok-operator {
+  color: #f69d50;
+}
+.dark .po-tok-number {
+  color: #6cb6ff;
+}
+.dark .po-tok-type {
+  color: #f69d50;
+}
+.dark .po-tok-builtin {
+  color: #dcbdfb;
+}
+.dark .po-tok-fn {
+  color: #dcbdfb;
+}

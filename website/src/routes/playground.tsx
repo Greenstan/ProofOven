@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { Navbar } from '~/components/Navbar'
+import { OvenEditor } from '~/components/OvenEditor'
 import {
   decodeCodeFromHash,
   encodeCodeToHash,
@@ -240,8 +241,6 @@ function PlaygroundPage() {
     }
   }
 
-  const lineCount = useMemo(() => code.split('\n').length, [code])
-
   const generatedArtifact = useMemo(() => {
     if (!runState?.result) return null
     if (runState.cmd === 'cook_latex' && runState.result.tex) {
@@ -448,47 +447,16 @@ function PlaygroundPage() {
             </div>
           </div>
 
-          {/* Code Editor with Line Numbers */}
-          <div className="relative flex min-h-[420px] flex-1 bg-[var(--po-code-bg)] font-mono text-[13px] leading-6">
-            <div
-              aria-hidden="true"
-              className="w-11 shrink-0 border-r border-[var(--po-border-subtle)] bg-[var(--po-bg-soft)]/60 py-3 pr-2.5 text-right text-[11px] text-[var(--po-text-3)] select-none"
-            >
-              {Array.from({ length: lineCount }, (_, idx) => (
-                <div key={idx}>{idx + 1}</div>
-              ))}
-            </div>
-            <textarea
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value)
-                setPresetId('custom')
-              }}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault()
-                  runCommand(activeCmd)
-                  return
-                }
-                if (e.key === 'Tab') {
-                  e.preventDefault()
-                  const el = e.currentTarget
-                  const start = el.selectionStart
-                  const end = el.selectionEnd
-                  const next = code.slice(0, start) + '  ' + code.slice(end)
-                  setCode(next)
-                  requestAnimationFrame(() => {
-                    el.selectionStart = el.selectionEnd = start + 2
-                  })
-                }
-              }}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              autoCorrect="off"
-              className="h-full min-h-[420px] w-full flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-6 text-[var(--po-text-1)] focus:outline-none"
-            />
-          </div>
+          {/* Syntax-highlighted .oven Editor with Line Numbers */}
+          <OvenEditor
+            value={code}
+            onChange={(next) => {
+              setCode(next)
+              setPresetId('custom')
+            }}
+            onRunShortcut={() => runCommand(activeCmd)}
+            diagnostics={diagnostics}
+          />
 
           {/* Optional one-liner eval bar */}
           <div className="flex items-center gap-2 border-t border-[var(--po-border-subtle)] bg-[var(--po-bg-soft)] px-3 py-2">

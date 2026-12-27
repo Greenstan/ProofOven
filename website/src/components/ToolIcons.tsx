@@ -97,27 +97,60 @@ export function AttackIcon({ className = 'h-12 w-12', ...props }: IconProps) {
 export function CookIcon({ className = 'h-12 w-12', ...props }: IconProps) {
   return (
     <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
-      <rect
-        x="14"
-        y="10"
-        width="36"
-        height="45"
-        rx="7"
+      {/* Rising steam curls */}
+      <path
+        d="M23 15 C21 12, 25 10, 23 6"
+        stroke={INK}
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M32 13 C30 10, 34 8, 32 5"
+        stroke={INK}
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M41 15 C39 12, 43 10, 41 6"
+        stroke={INK}
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      />
+      {/* Lid knob */}
+      <circle
+        cx="32"
+        cy="19"
+        r="3.8"
+        fill="#FF9D2E"
+        stroke={INK}
+        strokeWidth="3.5"
+      />
+      {/* Domed pot lid */}
+      <path
+        d="M12 29 C13 22, 21 20, 32 20 C43 20, 51 22, 52 29 Z"
         fill="#FDE68A"
         stroke={INK}
         strokeWidth="4"
         strokeLinejoin="round"
       />
-      <path d="M22 23 H42" stroke={INK} strokeWidth="4" strokeLinecap="round" />
-      <path d="M22 33 H36" stroke={INK} strokeWidth="4" strokeLinecap="round" />
-      <path d="M22 43 H32" stroke={INK} strokeWidth="4" strokeLinecap="round" />
-      <circle cx="44" cy="44" r="11" fill="#FF9D2E" stroke={INK} strokeWidth="4" />
+      {/* Side handles */}
+      <path d="M6 34 H13" stroke={INK} strokeWidth="4.5" strokeLinecap="round" />
+      <path d="M51 34 H58" stroke={INK} strokeWidth="4.5" strokeLinecap="round" />
+      {/* Cast-iron pot body */}
       <path
-        d="M40 44 L44 48 L49 40"
+        d="M13 29 H51 V44 C51 50.5, 45.5 55, 39 55 H25 C18.5 55, 13 50.5, 13 44 V29 Z"
+        fill="#FF9D2E"
         stroke={INK}
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      {/* Specular gleam */}
+      <path
+        d="M20 36 V44"
+        stroke="#FFFFFF"
         strokeWidth="3.5"
         strokeLinecap="round"
-        strokeLinejoin="round"
+        opacity="0.88"
       />
     </svg>
   )

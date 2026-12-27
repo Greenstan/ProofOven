@@ -145,7 +145,7 @@ function HomePage() {
         </div>
       </section>
 
-      {/* Bun-style Tools Showcase with chunky matching icons */}
+      {/* ProofOven CLI Toolchain Showcase */}
       <ToolsShowcase />
 
       {/* Code Preview Strip */}
