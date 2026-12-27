@@ -117,7 +117,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | Target | Deliverable Produced | Key Flags |
 | :--- | :--- | :--- |
 | **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (generates `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
-| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout) | `--entry <name>`, `--out <binary>`, `--release` |
+| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). *Planned (Phase 3a): default to 256-bit `OsRng` OS entropy when `--seed` is omitted (fixed deterministic seed remains default for `roast`/`test`/`sweep`, with `--seed os` opt-in).* | `--entry <name>`, `--out <binary>`, `--release` |
 | **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>` |
 | **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` → `Aeneas` → Lean 4. | `--certify` (Tier 0), `--verify-aeneas` (Tier 2 `@pack/verify-rust`), `--release` |
 

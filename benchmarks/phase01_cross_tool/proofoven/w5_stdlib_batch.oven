@@ -1,11 +1,10 @@
 // ProofOven W5: Built-in Stdlib Throughput (500x AES-128 + 500x SHA-256 + 500x CRT)
 import std.crypto.{AES128, SHA256}
 import std.math.crt
-import std.text.Hex
 
-pt = Hex("00112233445566778899aabbccddeeff")
-key = Hex("000102030405060708090a0b0c0d0e0f")
-expected = Hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+pt = hex"00112233 44556677 8899aabb ccddeeff"
+key = hex"00010203 04050607 08090a0b 0c0d0e0f"
+expected = hex"69c4e0d8 6a7b0430 d8cdb780 70b4c55a"
 
 for i in 0..500:
   ct = AES128.encrypt(pt, key)

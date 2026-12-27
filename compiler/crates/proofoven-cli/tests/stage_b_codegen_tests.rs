@@ -28,14 +28,96 @@ fn has_unsafe_keyword(src: &str) -> bool {
         .any(|tok| tok == "unsafe")
 }
 
+// Pure bit-level FIPS 197 Appendix C.1 AES-128 fixture for native-rust codegen verification.
+const BITLEVEL_AES128_OVEN: &str = r#"// Pure bit-level AES-128 (NIST FIPS 197 Appendix C.1)
+import std.text.Hex
+
+fn gf_mul(a: Byte, b: Byte) -> Byte:
+  p = 0
+  x = a & 0xFF
+  y = b & 0xFF
+  for _ in 0..8:
+    if (y & 1) != 0:
+      p = p xor x
+    hi = x & 0x80
+    x = (x << 1) & 0xFF
+    if hi != 0:
+      x = x xor 0x1B
+    y = y >> 1
+  return p
+
+fn gf_inv(a: Byte) -> Byte:
+  if (a & 0xFF) == 0:
+    return 0
+  res = 1
+  base = a & 0xFF
+  exp = 254
+  while exp > 0:
+    if (exp & 1) != 0:
+      res = gf_mul(res, base)
+    base = gf_mul(base, base)
+    exp = exp >> 1
+  return res
+
+fn rotl8(x: Byte, n: Nat) -> Byte:
+  ((x << n) | (x >> (8 - n))) & 0xFF
+
+fn sbox(x: Byte) -> Byte:
+  b = gf_inv(x)
+  (b xor rotl8(b, 1) xor rotl8(b, 2) xor rotl8(b, 3) xor rotl8(b, 4) xor 0x63) & 0xFF
+
+const RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
+
+fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  [
+    gf_mul(2, col[0]) xor gf_mul(3, col[1]) xor col[2] xor col[3],
+    col[0] xor gf_mul(2, col[1]) xor gf_mul(3, col[2]) xor col[3],
+    col[0] xor col[1] xor gf_mul(2, col[2]) xor gf_mul(3, col[3]),
+    gf_mul(3, col[0]) xor col[1] xor col[2] xor gf_mul(2, col[3])
+  ]
+
+fn add_rk(s: Byte[4][4], rk: Byte[4][4]) -> Byte[4][4]:
+  [[ s[c][r] xor rk[c][r] | r in 0..4 ] | c in 0..4]
+
+fn expand_key(key: Byte[16]) -> Byte[11][4][4]:
+  w = [[ key[4 * c + r] | r in 0..4 ] | c in 0..4]
+  for i in 4..44:
+    t = w[i - 1]
+    if i % 4 == 0:
+      t = [ sbox(t[1]) xor RCON[(i / 4) - 1], sbox(t[2]), sbox(t[3]), sbox(t[0]) ]
+    w[i] = [ w[i - 4][r] xor t[r] | r in 0..4 ]
+  return [[ w[4 * rnd + c] | c in 0..4 ] | rnd in 0..11]
+
+fn aes128_encrypt_scratch(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = add_rk([[ pt[4 * c + r] | r in 0..4 ] | c in 0..4], rks[0])
+  for rnd in 1..10:
+    st = [[ sbox(st[c][r]) | r in 0..4 ] | c in 0..4]
+    st = shift_rows(st)
+    st = [ mix_col(st[c]) | c in 0..4 ]
+    st = add_rk(st, rks[rnd])
+  st = [[ sbox(st[c][r]) | r in 0..4 ] | c in 0..4]
+  st = add_rk(shift_rows(st), rks[10])
+  return [ st[i / 4][i % 4] | i in 0..16 ]
+
+pt = Hex("00112233445566778899aabbccddeeff")
+key = Hex("000102030405060708090a0b0c0d0e0f")
+expected = Hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+for _ in 0..5:
+  assert(aes128_encrypt_scratch(pt, key) == expected)
+"#;
+
 #[test]
 fn w2_aes128_transpiles_to_forbid_unsafe_native_rust_and_runs_fast() {
-    let w2_path = repo_root().join("benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven");
-    let src = fs::read_to_string(&w2_path).expect("read w2_aes128_scratch.oven");
-    let ast = parse(&src).expect("parse w2_aes128_scratch.oven");
+    let fixture_path = temp_path("bitlevel_aes128.oven");
+    fs::write(&fixture_path, BITLEVEL_AES128_OVEN).expect("write bitlevel_aes128.oven");
+    let ast = parse(BITLEVEL_AES128_OVEN).expect("parse bitlevel_aes128.oven");
 
-    let rust_src = try_transpile_to_safe_rust(&ast, "w2_aes128_scratch.oven")
-        .expect("w2_aes128_scratch.oven should transpile to safe Rust");
+    let rust_src = try_transpile_to_safe_rust(&ast, "bitlevel_aes128.oven")
+        .expect("bitlevel_aes128.oven should transpile to safe Rust");
 
     assert!(
         rust_src.starts_with("#![forbid(unsafe_code)]"),
@@ -70,7 +152,7 @@ fn w2_aes128_transpiles_to_forbid_unsafe_native_rust_and_runs_fast() {
     let rs_cmd = Command::new(oven_bin)
         .args(["cook", "--to", "rust", "--format", "json", "--out"])
         .arg(&cooked_rs)
-        .arg(&w2_path)
+        .arg(&fixture_path)
         .output()
         .expect("run oven cook --to rust");
     assert!(
@@ -91,7 +173,7 @@ fn w2_aes128_transpiles_to_forbid_unsafe_native_rust_and_runs_fast() {
     let cook_out = Command::new(oven_bin)
         .args(["cook", "--to", "bin", "--format", "json", "--out"])
         .arg(&bin_path)
-        .arg(&w2_path)
+        .arg(&fixture_path)
         .output()
         .expect("run oven cook --to bin");
     let compile_ms = compile_t0.elapsed().as_secs_f64() * 1000.0;
@@ -122,16 +204,60 @@ fn w2_aes128_transpiles_to_forbid_unsafe_native_rust_and_runs_fast() {
     // Compare stdout against `oven roast` (both should succeed with empty print output)
     let roast_out = Command::new(oven_bin)
         .args(["roast", "--format", "plain"])
-        .arg(&w2_path)
+        .arg(&fixture_path)
         .output()
         .expect("run oven roast");
     assert!(roast_out.status.success());
     assert_eq!(warm.stdout, b"");
 
     eprintln!(
-        "[stage_b] w2_aes128_scratch: compile={compile_ms:.1} ms, size={bin_size} bytes, avg_wall={avg_ms:.2} ms"
+        "[stage_b] bitlevel_aes128: compile={compile_ms:.1} ms, size={bin_size} bytes, avg_wall={avg_ms:.2} ms"
     );
 
+    let _ = fs::remove_file(&bin_path);
+    let _ = fs::remove_file(&fixture_path);
+}
+
+#[test]
+fn w2_aes128_algebraic_falls_back_to_embedded_vm() {
+    let w2_path = repo_root().join("benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven");
+    let src = fs::read_to_string(&w2_path).expect("read w2_aes128_scratch.oven");
+    let ast = parse(&src).expect("parse w2_aes128_scratch.oven");
+    let res = try_transpile_to_safe_rust(&ast, "w2_aes128_scratch.oven");
+    assert!(
+        res.is_err(),
+        "algebraic w2_aes128_scratch uses GF(2^8)/Matrix and should fall back to embedded-vm"
+    );
+    eprintln!(
+        "[stage_b] w2_aes128_scratch fallback reason: {}",
+        res.unwrap_err()
+    );
+
+    // Also verify `oven cook --to bin` cleanly selects `embedded-vm` and produces a working binary
+    let bin_path = temp_path("w2_embedded_bin");
+    let oven_bin = env!("CARGO_BIN_EXE_oven");
+    let cook_out = Command::new(oven_bin)
+        .args(["cook", "--to", "bin", "--format", "json", "--out"])
+        .arg(&bin_path)
+        .arg(&w2_path)
+        .output()
+        .expect("run oven cook --to bin on algebraic w2");
+    assert!(
+        cook_out.status.success(),
+        "oven cook --to bin (embedded-vm) failed:\n{}",
+        String::from_utf8_lossy(&cook_out.stderr)
+    );
+    let cook_json: serde_json::Value =
+        serde_json::from_slice(&cook_out.stdout).expect("parse cook --to bin json");
+    assert_eq!(cook_json["ok"], true);
+    assert_eq!(cook_json["backend"], "embedded-vm");
+
+    let run_out = Command::new(&bin_path).output().expect("run w2_embedded_bin");
+    assert!(
+        run_out.status.success(),
+        "w2_embedded_bin failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
     let _ = fs::remove_file(&bin_path);
 }
 

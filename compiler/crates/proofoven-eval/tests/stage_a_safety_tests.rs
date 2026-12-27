@@ -121,11 +121,11 @@ fn test_full_differential_parity_all_5_workloads_and_phase02_ergonomics() {
         assert_roast_identical(name, src);
     }
 
-    // Verify w2_aes128_scratch marks `gf_inv` and `sbox` as LUT-eligible and populates LUTs
+    // Verify w2_aes128_scratch marks `sbox` as LUT-eligible and populates its LUT
     let w2_ast = parse_ok(workloads[1].1);
     let mut sess = EvalSession::new(EvalOptions::default()).with_vm(true);
     sess.load_file(&w2_ast).unwrap();
-    for fname in ["gf_inv", "sbox"] {
+    for fname in ["sbox"] {
         let id = *sess.vm_fn_ids.get(fname).unwrap();
         let chunk = sess.vm_chunks[id].as_ref().unwrap();
         assert!(
@@ -134,8 +134,8 @@ fn test_full_differential_parity_all_5_workloads_and_phase02_ergonomics() {
         );
     }
     assert!(
-        sess.vm_lut_count >= 2,
-        "expected at least 2 populated LUTs (gf_inv & sbox), got {}",
+        sess.vm_lut_count >= 1,
+        "expected at least 1 populated LUT (sbox), got {}",
         sess.vm_lut_count
     );
 

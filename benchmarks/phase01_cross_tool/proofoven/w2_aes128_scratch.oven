@@ -1,79 +1,40 @@
 // ProofOven W2: From-Scratch AES-128 (NIST FIPS 197 Appendix C.1)
-import std.text.Hex
-
-fn gf_mul(a: Byte, b: Byte) -> Byte:
-  p = 0
-  x = a & 0xFF
-  y = b & 0xFF
-  for _ in 0..8:
-    if (y & 1) != 0:
-      p = p xor x
-    hi = x & 0x80
-    x = (x << 1) & 0xFF
-    if hi != 0:
-      x = x xor 0x1B
-    y = y >> 1
-  return p
-
-fn gf_inv(a: Byte) -> Byte:
-  if (a & 0xFF) == 0:
-    return 0
-  res = 1
-  base = a & 0xFF
-  exp = 254
-  while exp > 0:
-    if (exp & 1) != 0:
-      res = gf_mul(res, base)
-    base = gf_mul(base, base)
-    exp = exp >> 1
-  return res
-
-fn rotl8(x: Byte, n: Nat) -> Byte:
-  ((x << n) | (x >> (8 - n))) & 0xFF
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
 
 fn sbox(x: Byte) -> Byte:
-  b = gf_inv(x)
-  (b xor rotl8(b, 1) xor rotl8(b, 2) xor rotl8(b, 3) xor rotl8(b, 4) xor 0x63) & 0xFF
-
-const RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
+  fx = F(x)
+  b = Byte(if fx == F(0) then F(0) else fx^-1)
+  b xor (b <<< 1) xor (b <<< 2) xor (b <<< 3) xor (b <<< 4) xor 0x63
 
 fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
-  [[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
 
 fn mix_col(col: Byte[4]) -> Byte[4]:
-  [
-    gf_mul(2, col[0]) xor gf_mul(3, col[1]) xor col[2] xor col[3],
-    col[0] xor gf_mul(2, col[1]) xor gf_mul(3, col[2]) xor col[3],
-    col[0] xor col[1] xor gf_mul(2, col[2]) xor gf_mul(3, col[3]),
-    gf_mul(3, col[0]) xor col[1] xor col[2] xor gf_mul(2, col[3])
-  ]
+  MDS * col
 
-fn add_rk(s: Byte[4][4], rk: Byte[4][4]) -> Byte[4][4]:
-  [[ s[c][r] xor rk[c][r] | r in 0..4 ] | c in 0..4]
+fn mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(mix_col)
 
-fn expand_key(key: Byte[16]) -> Byte[11][4][4]:
-  w = [[ key[4 * c + r] | r in 0..4 ] | c in 0..4]
+fn expand_key(key: Byte[16]) -> Byte[4][4][11]:
+  w = chunks(key, 4)
   for i in 4..44:
     t = w[i - 1]
     if i % 4 == 0:
-      t = [ sbox(t[1]) xor RCON[(i / 4) - 1], sbox(t[2]), sbox(t[3]), sbox(t[0]) ]
-    w[i] = [ w[i - 4][r] xor t[r] | r in 0..4 ]
-  return [[ w[4 * rnd + c] | c in 0..4 ] | rnd in 0..11]
+      t = rotl(t, 1).map(sbox)
+      t[0] xor= Byte(F(2)^(i / 4 - 1))
+    w[i] = w[i - 4] xor t
+  chunks(w, 4)
 
 fn aes128_encrypt_scratch(pt: Byte[16], key: Byte[16]) -> Byte[16]:
   rks = expand_key(key)
-  st = add_rk([[ pt[4 * c + r] | r in 0..4 ] | c in 0..4], rks[0])
-  for rnd in 1..10:
-    st = [[ sbox(st[c][r]) | r in 0..4 ] | c in 0..4]
-    st = shift_rows(st)
-    st = [ mix_col(st[c]) | c in 0..4 ]
-    st = add_rk(st, rks[rnd])
-  st = [[ sbox(st[c][r]) | r in 0..4 ] | c in 0..4]
-  st = add_rk(shift_rows(st), rks[10])
-  return [ st[i / 4][i % 4] | i in 0..16 ]
+  st = chunks(pt, 4) |> xor(rks[0])
+  for r in 1..10:
+    st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+  st.map(sbox) |> shift_rows |> xor(rks[10]) |> flatten
 
-pt = Hex("00112233445566778899aabbccddeeff")
-key = Hex("000102030405060708090a0b0c0d0e0f")
-expected = Hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+pt = hex"00112233 44556677 8899aabb ccddeeff"
+key = hex"00010203 04050607 08090a0b 0c0d0e0f"
+expected = hex"69c4e0d8 6a7b0430 d8cdb780 70b4c55a"
 for _ in 0..5:
   assert(aes128_encrypt_scratch(pt, key) == expected)

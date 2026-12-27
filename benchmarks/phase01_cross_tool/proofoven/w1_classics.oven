@@ -32,11 +32,9 @@ pt = Alpha26("ATTACKATDAWNPROOFOVENBENCHMARK")
 k_vig = Alpha26("LEMON")
 ks = [0x0102030405060708:64, 0x1112131415161718:64, 0x2122232425262728:64, 0x3132333435363738:64]
 
-for iter in 0..50:
-  c1 = caesar_enc(pt, 3)
-  assert(caesar_dec(c1, 3) == pt)
-  c2 = vigenere_enc(pt, k_vig)
-  assert(vigenere_dec(c2, k_vig) == pt)
+for _ in 0..50:
+  assert(pt |> caesar_enc(3) |> caesar_dec(3) == pt)
+  assert(pt |> vigenere_enc(k_vig) |> vigenere_dec(k_vig) == pt)
   (cl, cr) = feistel_enc(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64, ks, f_round)
   (dl, dr) = feistel_dec(cl, cr, ks, f_round)
   assert(dl == 0x0123456789ABCDEF:64 and dr == 0xFEDCBA9876543210:64)

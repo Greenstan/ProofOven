@@ -26,7 +26,7 @@ functionality F_I_PSI_CA:
   on input(S, InitSet(Y)):
     gamma = Y
   on input(L, RoundUpdate(X_r)):
-    round_idx = round_idx + 1
+    round_idx += 1
     deliver(L, RoundCard(round_idx, |X_r inter gamma|))
 
 protocol I_PSI_CA_E(ZKP: SigmaBullets)

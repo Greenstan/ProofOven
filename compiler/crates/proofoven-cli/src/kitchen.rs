@@ -26,6 +26,8 @@ pub struct ProjectSection {
     pub name: Option<String>,
     pub version: Option<String>,
     pub edition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     pub level: Option<String>,
     pub entry: Option<String>,
     pub src_dirs: Vec<String>,
@@ -137,6 +139,12 @@ pub struct ProfileOverride {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
+pub struct PantrySection {
+    pub packs: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct KitchenManifest {
     pub project: ProjectSection,
     pub security: SecuritySection,
@@ -144,6 +152,7 @@ pub struct KitchenManifest {
     pub cook: CookSection,
     pub lint: LintSection,
     pub solvers: SolversSection,
+    pub pantry: PantrySection,
     pub dependencies: BTreeMap<String, toml::Value>,
     pub profile: BTreeMap<String, ProfileOverride>,
 }
@@ -499,6 +508,35 @@ pub fn resolve_dir_against_manifest(dir: &str, manifest_dir: Option<&Path>) -> P
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockedPackage {
+    pub version: String,
+    pub req: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub blake3: String,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockedPack {
+    pub pack: String,
+    pub version: String,
+    pub tier: String,
+    pub status: String,
+    pub binaries: Vec<String>,
+    #[serde(default)]
+    pub detected: BTreeMap<String, String>,
+    pub blake3: String,
+    pub license: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lockfile {
     pub lock_version: u32,
@@ -507,6 +545,10 @@ pub struct Lockfile {
     pub workspace_blake3: String,
     pub file_count: usize,
     pub files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, LockedPackage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packs: BTreeMap<String, LockedPack>,
 }
 
 fn should_skip_dir(name: &str) -> bool {
@@ -633,6 +675,8 @@ pub fn build_lockfile(kitchen: Option<&LoadedKitchen>) -> Result<Lockfile, Strin
         workspace_blake3,
         file_count: files.len(),
         files,
+        packages: BTreeMap::new(),
+        packs: BTreeMap::new(),
     })
 }
 

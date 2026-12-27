@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod audit;
 pub mod bake;
 pub mod bigo;
@@ -9,6 +11,7 @@ pub mod estimate;
 pub mod kitchen;
 pub mod lsp;
 pub mod mutate;
+pub mod pantry;
 pub mod render;
 pub mod repl;
 pub mod roast;
@@ -110,6 +113,11 @@ enum Commands {
         /// Starter template (protocol|cipher|zkp)
         #[arg(long, default_value = "protocol")]
         template: String,
+    },
+    /// Unified `.oven` package & Tier 2 `@pack/*` solver pack manager
+    Pantry {
+        #[command(subcommand)]
+        command: pantry::PantryCommand,
     },
     /// Generate deterministic `proofoven.lock` with BLAKE3 workspace digests
     Lock {
@@ -445,6 +453,9 @@ where
 
     match cli.command {
         Commands::Init { name, template } => compile::cmd_init(&name, &template, &cfg),
+        Commands::Pantry { command } => {
+            pantry::cmd_pantry(&command, loaded_kitchen.as_ref(), &cfg)
+        }
         Commands::Lock { out } => {
             kitchen::cmd_lock(loaded_kitchen.as_ref(), out.as_deref(), &cfg)
         }

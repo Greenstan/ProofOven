@@ -1,0 +1,51 @@
+# cargo-deny v2 configuration for the ProofOven Rust workspace.
+# Enforces a strictly permissive license boundary (zero GPL/LGPL/AGPL/MPL crates)
+# for the MIT OR Apache-2.0 core compiler & solver workspace.
+#
+# Run: cargo deny --manifest-path compiler/Cargo.toml check
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Strictly permissive SPDX license allowlist.
+# Copyleft licenses (GPL, LGPL, AGPL, CDDL, EPL, MPL-2.0) are intentionally
+# excluded; external copyleft tools (e.g., msolve) are isolated strictly via
+# out-of-process IPC (Tier 2 Pantry Packs) and never linked into ProofOven.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "BSL-1.0",
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

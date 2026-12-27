@@ -8,35 +8,35 @@
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **ProofOven (.oven)** | 33 | 42 | 1313 | 1436 | 13.00 | 13.30 | 0.00 | 0.0% | 8.12 |
-| **Python 3 (pure + hashlib)** | 41 | 53 | 1581 | 1761 | 43.23 | 44.34 | 30.00 | 69.4% | 14.00 |
-| **Rust (native release)** | 73 | 84 | 1968 | 2338 | 3.31 | 3.32 | 0.00 | 0.0% | 1.88 |
+| **ProofOven (.oven)** | 31 | 40 | 1302 | 1421 | 10.15 | 11.34 | 0.00 | 0.0% | 8.50 |
+| **Python 3 (pure + hashlib)** | 41 | 53 | 1581 | 1761 | 37.62 | 38.25 | 30.00 | 79.7% | 14.00 |
+| **Rust (native release)** | 73 | 84 | 1968 | 2338 | 2.55 | 2.59 | 0.00 | 0.0% | 1.88 |
 
 ## W2: From-Scratch AES-128 (Full FIPS 197, 5x)
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **ProofOven (.oven)** | 67 | 79 | 2132 | 2371 | 15.31 | 15.44 | 0.00 | 0.0% | 8.25 |
-| **Python 3 (pure)** | 64 | 75 | 2224 | 2610 | 77.95 | 78.38 | 70.00 | 89.8% | 10.50 |
-| **Rust (native release)** | 125 | 135 | 2594 | 3378 | 3.46 | 3.47 | 0.00 | 0.0% | 1.88 |
+| **ProofOven (.oven)** | 32 | 40 | 1139 | 1270 | 9.01 | 9.08 | 0.00 | 0.0% | 8.62 |
+| **Python 3 (pure)** | 64 | 75 | 2224 | 2610 | 72.00 | 72.21 | 60.00 | 83.3% | 10.50 |
+| **Rust (native release)** | 125 | 135 | 2594 | 3378 | 2.53 | 3.02 | 0.00 | 0.0% | 1.88 |
 | Cryptol (spec ref) | 57 | 71 | 2011 | 2236 | *N/A* | *N/A* | *N/A* | *N/A* | *N/A* |
 
 ## W3: Math (CRT/egcd/inv/prime) + P-256 ECC + Shamir (20x)
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **ProofOven (.oven)** | 16 | 18 | 569 | 677 | 12.33 | 12.39 | 0.00 | 0.0% | 7.88 |
-| **Python 3 (pure)** | 107 | 118 | 2838 | 3521 | 178.76 | 182.45 | 170.00 | 95.1% | 15.12 |
-| **Rust (num-bigint release)** | 136 | 147 | 4757 | 5555 | 130.77 | 133.55 | 120.00 | 91.8% | 2.50 |
+| **ProofOven (.oven)** | 16 | 18 | 559 | 667 | 10.28 | 10.33 | 0.00 | 0.0% | 8.38 |
+| **Python 3 (pure)** | 107 | 118 | 2838 | 3521 | 164.42 | 167.66 | 150.00 | 91.2% | 15.12 |
+| **Rust (num-bigint release)** | 136 | 147 | 4757 | 5555 | 97.88 | 98.13 | 90.00 | 91.9% | 2.50 |
 
 ## W4: Protocols (Schnorr 3-Round 10x + Reactive I-PSI-CA-E)
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **ProofOven (.oven roast)** | 54 | 60 | 1744 | 1967 | 16.17 | 16.38 | 0.00 | 0.0% | 8.50 |
-| **ProofOven (.oven bake L1)** | 54 | 60 | 1744 | 1967 | 9.62 | 10.18 | 0.00 | 0.0% | 7.88 |
-| **Python 3 (sim)** | 39 | 44 | 1544 | 1797 | 64.67 | 64.84 | 50.00 | 77.3% | 15.12 |
-| **Rust (sim release)** | 49 | 54 | 1847 | 2119 | 4.47 | 4.62 | 0.00 | 0.0% | 2.50 |
+| **ProofOven (.oven roast)** | 54 | 60 | 1733 | 1956 | 9.48 | 9.68 | 0.00 | 0.0% | 8.98 |
+| **ProofOven (.oven bake L1)** | 54 | 60 | 1733 | 1956 | 5.88 | 5.89 | 0.00 | 0.0% | 8.21 |
+| **Python 3 (sim)** | 39 | 44 | 1544 | 1797 | 35.46 | 35.76 | 20.00 | 56.4% | 15.25 |
+| **Rust (sim release)** | 49 | 54 | 1847 | 2119 | 6.30 | 7.00 | 0.00 | 0.0% | 2.50 |
 | EasyCrypt (spec ref) | 78 | 88 | 2073 | 2386 | *N/A* | *N/A* | *N/A* | *N/A* | *N/A* |
 | ProVerif (spec ref) | 57 | 66 | 1885 | 2066 | *N/A* | *N/A* | *N/A* | *N/A* | *N/A* |
 
@@ -44,9 +44,9 @@
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **ProofOven (.oven stdlib)** | 13 | 16 | 373 | 473 | 12.26 | 12.36 | 0.00 | 0.0% | 7.88 |
-| **Python 3 (PyCA cryptography)** | 29 | 34 | 898 | 1091 | 186.85 | 202.59 | 170.00 | 91.0% | 23.62 |
-| **Rust (RustCrypto aes+sha2)** | 39 | 43 | 1306 | 1547 | 3.49 | 3.55 | 0.00 | 0.0% | 1.88 |
+| **ProofOven (.oven stdlib)** | 12 | 15 | 356 | 456 | 7.40 | 19.96 | 0.00 | 0.0% | 8.25 |
+| **Python 3 (PyCA cryptography)** | 29 | 34 | 898 | 1091 | 113.60 | 114.37 | 100.00 | 88.0% | 23.62 |
+| **Rust (RustCrypto aes+sha2)** | 39 | 43 | 1306 | 1547 | 2.10 | 2.56 | 0.00 | 0.0% | 1.88 |
 
 ## Key Findings & Phase 2 Optimization Takeaways
 
