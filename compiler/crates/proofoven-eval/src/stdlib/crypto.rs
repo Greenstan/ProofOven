@@ -1,5 +1,5 @@
 use crate::eval::EvalSession;
-use crate::stdlib::math::{lagrange_interp_at, mod_inv_big, mod_norm, poly_eval_mod};
+use crate::stdlib::math::{lagrange_interp_at, mod_norm, poly_eval_mod};
 use crate::stdlib::text_bytes::hex_encode;
 use crate::stdlib::{
     bigint_to_be_bytes_fixed, bigint_to_value, default_field_prime, make_builtin_fn, make_domain,
@@ -22,7 +22,6 @@ use std::sync::OnceLock;
 
 struct P256Params {
     p: BigInt,
-    b: BigInt,
     n: BigInt,
     gx: BigInt,
     gy: BigInt,
@@ -32,8 +31,6 @@ fn p256_params() -> &'static P256Params {
     static PARAMS: OnceLock<P256Params> = OnceLock::new();
     PARAMS.get_or_init(|| P256Params {
         p: parse_raw_bigint("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
-            .unwrap(),
-        b: parse_raw_bigint("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
             .unwrap(),
         n: parse_raw_bigint("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
             .unwrap(),
@@ -50,8 +47,6 @@ pub fn p256_order() -> BigInt {
 
 struct Ed25519Params {
     p: BigInt,
-    d: BigInt,
-    two_d: BigInt,
     l: BigInt,
     bx: BigInt,
     by: BigInt,
@@ -62,10 +57,6 @@ fn ed25519_params() -> &'static Ed25519Params {
     PARAMS.get_or_init(|| {
         let p = parse_raw_bigint("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed")
             .unwrap();
-        let num = BigInt::from(-121665);
-        let den = BigInt::from(121666);
-        let d = mod_norm(&(num * mod_inv_big(&den, &p).unwrap()), &p);
-        let two_d = mod_norm(&(BigInt::from(2) * &d), &p);
         let l = parse_raw_bigint("0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed")
             .unwrap();
         let bx =
@@ -74,14 +65,7 @@ fn ed25519_params() -> &'static Ed25519Params {
         let by =
             parse_raw_bigint("46316835694926478169428394003475163141307993866256225615783033603165251855960")
                 .unwrap();
-        Ed25519Params {
-            p,
-            d,
-            two_d,
-            l,
-            bx,
-            by,
-        }
+        Ed25519Params { p, l, bx, by }
     })
 }
 
@@ -100,187 +84,1173 @@ pub fn bls_order() -> BigInt {
 }
 
 // ---------------------------------------------------------------------------
-// P-256 Jacobian arithmetic (a = -3)
+// Zero-Alloc Safe Stack-Limb Helpers
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-struct JacPoint {
-    x: BigInt,
-    y: BigInt,
-    z: BigInt,
+#[inline(always)]
+const fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let sum = (a as u128) + (b as u128) + (carry as u128);
+    (sum as u64, (sum >> 64) as u64)
 }
 
-impl JacPoint {
-    fn inf() -> Self {
-        Self {
-            x: BigInt::zero(),
-            y: BigInt::one(),
-            z: BigInt::zero(),
+#[inline(always)]
+const fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+    let diff = (a as u128).wrapping_sub((b as u128) + (borrow as u128));
+    (diff as u64, (diff >> 127) as u64)
+}
+
+#[inline(always)]
+const fn mac(a: u64, b: u64, c: u64, carry: u64) -> (u64, u64) {
+    let res = (a as u128) + (b as u128) * (c as u128) + (carry as u128);
+    (res as u64, (res >> 64) as u64)
+}
+
+#[inline]
+fn u64x4_lt(a: &[u64; 4], b: &[u64; 4]) -> bool {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
         }
     }
+    false
+}
 
-    fn is_inf(&self) -> bool {
-        self.z.is_zero()
+/// Convert `n` modulo `m` to little-endian `[u64; 4]` with zero heap allocation
+/// on the common path `0 <= n < m`.
+#[inline]
+fn bigint_to_u64x4_mod(n: &BigInt, m_big: &BigInt, m_limbs: &[u64; 4]) -> [u64; 4] {
+    if n.sign() != Sign::Minus {
+        let mut iter = n.magnitude().iter_u64_digits();
+        let d0 = iter.next().unwrap_or(0);
+        let d1 = iter.next().unwrap_or(0);
+        let d2 = iter.next().unwrap_or(0);
+        let d3 = iter.next().unwrap_or(0);
+        if iter.next().is_none() {
+            let limbs = [d0, d1, d2, d3];
+            if u64x4_lt(&limbs, m_limbs) {
+                return limbs;
+            }
+        }
+    }
+    let norm = mod_norm(n, m_big);
+    let mut iter = norm.magnitude().iter_u64_digits();
+    [
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+    ]
+}
+
+#[inline]
+fn u64x4_to_bigint(limbs: [u64; 4]) -> BigInt {
+    if limbs == [0, 0, 0, 0] {
+        return BigInt::zero();
+    }
+    let mut bytes = [0u8; 32];
+    bytes[0..8].copy_from_slice(&limbs[0].to_le_bytes());
+    bytes[8..16].copy_from_slice(&limbs[1].to_le_bytes());
+    bytes[16..24].copy_from_slice(&limbs[2].to_le_bytes());
+    bytes[24..32].copy_from_slice(&limbs[3].to_le_bytes());
+    BigInt::from_bytes_le(Sign::Plus, &bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Fast Stack-Limb P-256 Field (`Fp256` in Montgomery form, R = 2^256 mod p)
+// p = 2^256 - 2^224 + 2^192 + 2^96 - 1
+// Note: -p^{-1} mod 2^64 == 1, so Montgomery reduction needs no m-multiply!
+// ---------------------------------------------------------------------------
+
+const P256_P: [u64; 4] = [
+    0xffffffffffffffff,
+    0x00000000ffffffff,
+    0x0000000000000000,
+    0xffffffff00000001,
+];
+
+const P256_N: [u64; 4] = [
+    0xf3b9cac2fc632551,
+    0xbce6faada7179e84,
+    0xffffffffffffffff,
+    0xffffffff00000000,
+];
+
+/// R = 2^256 mod p (Montgomery representation of 1).
+const P256_R: [u64; 4] = [
+    0x0000000000000001,
+    0xffffffff00000000,
+    0xffffffffffffffff,
+    0x00000000fffffffe,
+];
+
+/// R^2 = 2^512 mod p (used to convert canonical limbs into Montgomery form).
+const P256_R2: [u64; 4] = [
+    0x0000000000000003,
+    0xfffffffbffffffff,
+    0xfffffffffffffffe,
+    0x00000004fffffffd,
+];
+
+/// Curve parameter b in Montgomery form: b * R mod p.
+const P256_B_MONT: [u64; 4] = [
+    0xd89cdf6229c4bddf,
+    0xacf005cd78843090,
+    0xe5a220abf7212ed6,
+    0xdc30061d04874834,
+];
+
+/// Generator Gx in Montgomery form: Gx * R mod p.
+const P256_GX_MONT: [u64; 4] = [
+    0x79e730d418a9143c,
+    0x75ba95fc5fedb601,
+    0x79fb732b77622510,
+    0x18905f76a53755c6,
+];
+
+/// Generator Gy in Montgomery form: Gy * R mod p.
+const P256_GY_MONT: [u64; 4] = [
+    0xddf25357ce95560a,
+    0x8b4ab8e4ba19e45c,
+    0xd2e88688dd21f325,
+    0x8571ff1825885d85,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fp256([u64; 4]);
+
+impl Fp256 {
+    const ZERO: Self = Self([0, 0, 0, 0]);
+    const ONE: Self = Self(P256_R);
+    const B: Self = Self(P256_B_MONT);
+    const GX: Self = Self(P256_GX_MONT);
+    const GY: Self = Self(P256_GY_MONT);
+
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        self.0 == [0, 0, 0, 0]
     }
 
-    fn from_affine(x: BigInt, y: BigInt) -> Self {
+    #[inline(always)]
+    fn sub_if_ge_p(r: [u64; 4], carry: u64) -> Self {
+        let (d0, b0) = sbb(r[0], P256_P[0], 0);
+        let (d1, b1) = sbb(r[1], P256_P[1], b0);
+        let (d2, b2) = sbb(r[2], P256_P[2], b1);
+        let (d3, b3) = sbb(r[3], P256_P[3], b2);
+        let (_, underflow) = sbb(carry, 0, b3);
+        let mask = 0u64.wrapping_sub(underflow);
+        Self([
+            (r[0] & mask) | (d0 & !mask),
+            (r[1] & mask) | (d1 & !mask),
+            (r[2] & mask) | (d2 & !mask),
+            (r[3] & mask) | (d3 & !mask),
+        ])
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        let (r0, c0) = adc(self.0[0], rhs.0[0], 0);
+        let (r1, c1) = adc(self.0[1], rhs.0[1], c0);
+        let (r2, c2) = adc(self.0[2], rhs.0[2], c1);
+        let (r3, c3) = adc(self.0[3], rhs.0[3], c2);
+        Self::sub_if_ge_p([r0, r1, r2, r3], c3)
+    }
+
+    #[inline]
+    fn double(self) -> Self {
+        let r0 = self.0[0] << 1;
+        let r1 = (self.0[1] << 1) | (self.0[0] >> 63);
+        let r2 = (self.0[2] << 1) | (self.0[1] >> 63);
+        let r3 = (self.0[3] << 1) | (self.0[2] >> 63);
+        let c = self.0[3] >> 63;
+        Self::sub_if_ge_p([r0, r1, r2, r3], c)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        let (d0, b0) = sbb(self.0[0], rhs.0[0], 0);
+        let (d1, b1) = sbb(self.0[1], rhs.0[1], b0);
+        let (d2, b2) = sbb(self.0[2], rhs.0[2], b1);
+        let (d3, b3) = sbb(self.0[3], rhs.0[3], b2);
+        let mask = 0u64.wrapping_sub(b3);
+        let (r0, c0) = adc(d0, P256_P[0] & mask, 0);
+        let (r1, c1) = adc(d1, P256_P[1] & mask, c0);
+        let (r2, c2) = adc(d2, P256_P[2] & mask, c1);
+        let (r3, _) = adc(d3, P256_P[3] & mask, c2);
+        Self([r0, r1, r2, r3])
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self::ZERO.sub(self)
+    }
+
+    /// Montgomery reduction of a 512-bit integer `t < p * R`.
+    /// Exploits `p' = -p^{-1} mod 2^64 = 1`, `P[0] = 2^64 - 1`, and `P[2] = 0`.
+    #[inline]
+    fn mont_reduce(t: [u64; 8]) -> Self {
+        let [t0, t1, t2, t3, t4, t5, t6, t7] = t;
+
+        // Round 0: k = t0; t0 + k * (2^64 - 1) = k * 2^64 => lo = 0, carry = k.
+        let k = t0;
+        let (t1, c) = mac(t1, k, P256_P[1], k);
+        let (t2, c) = adc(t2, 0, c);
+        let (t3, c) = mac(t3, k, P256_P[3], c);
+        let (t4, carry2) = adc(t4, c, 0);
+
+        // Round 1
+        let k = t1;
+        let (t2, c) = mac(t2, k, P256_P[1], k);
+        let (t3, c) = adc(t3, 0, c);
+        let (t4, c) = mac(t4, k, P256_P[3], c);
+        let (t5, carry2) = adc(t5, c, carry2);
+
+        // Round 2
+        let k = t2;
+        let (t3, c) = mac(t3, k, P256_P[1], k);
+        let (t4, c) = adc(t4, 0, c);
+        let (t5, c) = mac(t5, k, P256_P[3], c);
+        let (t6, carry2) = adc(t6, c, carry2);
+
+        // Round 3
+        let k = t3;
+        let (t4, c) = mac(t4, k, P256_P[1], k);
+        let (t5, c) = adc(t5, 0, c);
+        let (t6, c) = mac(t6, k, P256_P[3], c);
+        let (t7, carry2) = adc(t7, c, carry2);
+
+        Self::sub_if_ge_p([t4, t5, t6, t7], carry2)
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let a = self.0;
+        let b = rhs.0;
+
+        let (r0, c) = mac(0, a[0], b[0], 0);
+        let (r1, c) = mac(0, a[0], b[1], c);
+        let (r2, c) = mac(0, a[0], b[2], c);
+        let (r3, r4) = mac(0, a[0], b[3], c);
+
+        let (r1, c) = mac(r1, a[1], b[0], 0);
+        let (r2, c) = mac(r2, a[1], b[1], c);
+        let (r3, c) = mac(r3, a[1], b[2], c);
+        let (r4, r5) = mac(r4, a[1], b[3], c);
+
+        let (r2, c) = mac(r2, a[2], b[0], 0);
+        let (r3, c) = mac(r3, a[2], b[1], c);
+        let (r4, c) = mac(r4, a[2], b[2], c);
+        let (r5, r6) = mac(r5, a[2], b[3], c);
+
+        let (r3, c) = mac(r3, a[3], b[0], 0);
+        let (r4, c) = mac(r4, a[3], b[1], c);
+        let (r5, c) = mac(r5, a[3], b[2], c);
+        let (r6, r7) = mac(r6, a[3], b[3], c);
+
+        Self::mont_reduce([r0, r1, r2, r3, r4, r5, r6, r7])
+    }
+
+    #[inline]
+    fn sqr(self) -> Self {
+        let a = self.0;
+
+        let (r1, c) = mac(0, a[0], a[1], 0);
+        let (r2, c) = mac(0, a[0], a[2], c);
+        let (r3, r4) = mac(0, a[0], a[3], c);
+
+        let (r3, c) = mac(r3, a[1], a[2], 0);
+        let (r4, r5) = mac(r4, a[1], a[3], c);
+
+        let (r5, r6) = mac(r5, a[2], a[3], 0);
+
+        let r7 = r6 >> 63;
+        let r6 = (r6 << 1) | (r5 >> 63);
+        let r5 = (r5 << 1) | (r4 >> 63);
+        let r4 = (r4 << 1) | (r3 >> 63);
+        let r3 = (r3 << 1) | (r2 >> 63);
+        let r2 = (r2 << 1) | (r1 >> 63);
+        let r1 = r1 << 1;
+
+        let (r0, c) = mac(0, a[0], a[0], 0);
+        let (r1, c) = adc(r1, c, 0);
+        let (r2, c) = mac(r2, a[1], a[1], c);
+        let (r3, c) = adc(r3, c, 0);
+        let (r4, c) = mac(r4, a[2], a[2], c);
+        let (r5, c) = adc(r5, c, 0);
+        let (r6, c) = mac(r6, a[3], a[3], c);
+        let (r7, _) = adc(r7, c, 0);
+
+        Self::mont_reduce([r0, r1, r2, r3, r4, r5, r6, r7])
+    }
+
+    #[inline]
+    fn sqr_n(mut self, n: usize) -> Self {
+        for _ in 0..n {
+            self = self.sqr();
+        }
+        self
+    }
+
+    /// Multiplicative inverse via Fermat's Little Theorem: a^(p-2) mod p.
+    /// Addition chain for p - 2 = 0xffffffff00000001000000000000000000000000fffffffffffffffffffffffd
+    /// (255 squarings + 13 multiplications, zero heap allocations).
+    fn inv(self) -> Self {
+        let x1 = self;
+        let x2 = x1.sqr().mul(x1);
+        let x4 = x2.sqr_n(2).mul(x2);
+        let x8 = x4.sqr_n(4).mul(x4);
+        let x16 = x8.sqr_n(8).mul(x8);
+        let x32 = x16.sqr_n(16).mul(x16);
+
+        let mut t = x32;
+        t = t.sqr_n(32).mul(x1);
+        t = t.sqr_n(128).mul(x32);
+        t = t.sqr_n(32).mul(x32);
+        t = t.sqr_n(16).mul(x16);
+        t = t.sqr_n(8).mul(x8);
+        t = t.sqr_n(4).mul(x4);
+        t = t.sqr_n(2).mul(x2);
+        t.sqr_n(2).mul(x1)
+    }
+
+    #[inline]
+    fn from_canonical_limbs(limbs: [u64; 4]) -> Self {
+        Self(limbs).mul(Self(P256_R2))
+    }
+
+    #[inline]
+    fn to_canonical_limbs(self) -> [u64; 4] {
+        Self::mont_reduce([self.0[0], self.0[1], self.0[2], self.0[3], 0, 0, 0, 0]).0
+    }
+
+    #[inline]
+    fn from_bigint(n: &BigInt) -> Self {
+        let limbs = bigint_to_u64x4_mod(n, &p256_params().p, &P256_P);
+        Self::from_canonical_limbs(limbs)
+    }
+
+    #[inline]
+    fn to_bigint(self) -> BigInt {
+        u64x4_to_bigint(self.to_canonical_limbs())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stack-Allocated P-256 Jacobian Arithmetic (a = -3) + 4-bit Windowed Mul
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct P256Jac {
+    x: Fp256,
+    y: Fp256,
+    z: Fp256,
+    inf: bool,
+}
+
+impl P256Jac {
+    const INF: Self = Self {
+        x: Fp256::ZERO,
+        y: Fp256::ONE,
+        z: Fp256::ZERO,
+        inf: true,
+    };
+
+    #[inline]
+    fn from_affine(x: Fp256, y: Fp256) -> Self {
         Self {
             x,
             y,
-            z: BigInt::one(),
+            z: Fp256::ONE,
+            inf: false,
         }
     }
 
-    fn to_affine(&self, p: &BigInt) -> Option<(BigInt, BigInt)> {
-        if self.is_inf() {
+    fn to_affine(self) -> Option<(Fp256, Fp256)> {
+        if self.inf || self.z.is_zero() {
             return None;
         }
-        let zinv = mod_inv_big(&self.z, p).ok()?;
-        let zinv2 = (&zinv * &zinv) % p;
-        let zinv3 = (&zinv2 * &zinv) % p;
-        Some((mod_norm(&(&self.x * zinv2), p), mod_norm(&(&self.y * zinv3), p)))
+        let zinv = self.z.inv();
+        let zinv2 = zinv.sqr();
+        let zinv3 = zinv2.mul(zinv);
+        Some((self.x.mul(zinv2), self.y.mul(zinv3)))
     }
-}
 
-fn p256_double(pt: &JacPoint, p: &BigInt) -> JacPoint {
-    if pt.is_inf() || pt.y.is_zero() {
-        return JacPoint::inf();
-    }
-    let y2 = (&pt.y * &pt.y) % p;
-    let s = (BigInt::from(4) * &pt.x * &y2) % p;
-    let z2 = (&pt.z * &pt.z) % p;
-    let m = mod_norm(&(BigInt::from(3) * (&pt.x - &z2) * (&pt.x + &z2)), p);
-    let x3 = mod_norm(&(&m * &m - BigInt::from(2) * &s), p);
-    let y4 = (&y2 * &y2) % p;
-    let y3 = mod_norm(&(&m * (&s - &x3) - BigInt::from(8) * y4), p);
-    let z3 = (BigInt::from(2) * &pt.y * &pt.z) % p;
-    JacPoint {
-        x: x3,
-        y: y3,
-        z: z3,
-    }
-}
-
-fn p256_add_jac(a: &JacPoint, b: &JacPoint, p: &BigInt) -> JacPoint {
-    if a.is_inf() {
-        return b.clone();
-    }
-    if b.is_inf() {
-        return a.clone();
-    }
-    let z1_2 = (&a.z * &a.z) % p;
-    let z2_2 = (&b.z * &b.z) % p;
-    let u1 = (&a.x * &z2_2) % p;
-    let u2 = (&b.x * &z1_2) % p;
-    let s1 = (&a.y * &z2_2 * &b.z) % p;
-    let s2 = (&b.y * &z1_2 * &a.z) % p;
-    if u1 == u2 {
-        if s1 != s2 {
-            return JacPoint::inf();
+    #[inline]
+    fn double(self) -> Self {
+        if self.inf || self.y.is_zero() {
+            return Self::INF;
         }
-        return p256_double(a, p);
+        let y2 = self.y.sqr();
+        let s = self.x.mul(y2).double().double();
+        let z2 = self.z.sqr();
+        let m_base = self.x.sub(z2).mul(self.x.add(z2));
+        let m = m_base.double().add(m_base);
+        let x3 = m.sqr().sub(s.double());
+        let y4 = y2.sqr();
+        let y4_8 = y4.double().double().double();
+        let y3 = m.mul(s.sub(x3)).sub(y4_8);
+        let z3 = self.y.mul(self.z).double();
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+            inf: false,
+        }
     }
-    let h = mod_norm(&(u2 - &u1), p);
-    let r = mod_norm(&(s2 - &s1), p);
-    let h2 = (&h * &h) % p;
-    let h3 = (&h2 * &h) % p;
-    let u1h2 = (&u1 * &h2) % p;
-    let x3 = mod_norm(&(&r * &r - &h3 - BigInt::from(2) * &u1h2), p);
-    let y3 = mod_norm(&(r * (u1h2 - &x3) - s1 * h3), p);
-    let z3 = (&h * &a.z * &b.z) % p;
-    JacPoint {
-        x: x3,
-        y: y3,
-        z: z3,
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        if self.inf {
+            return rhs;
+        }
+        if rhs.inf {
+            return self;
+        }
+        let z1_2 = self.z.sqr();
+        let z2_2 = rhs.z.sqr();
+        let u1 = self.x.mul(z2_2);
+        let u2 = rhs.x.mul(z1_2);
+        let s1 = self.y.mul(z2_2).mul(rhs.z);
+        let s2 = rhs.y.mul(z1_2).mul(self.z);
+        if u1 == u2 {
+            if s1 != s2 {
+                return Self::INF;
+            }
+            return self.double();
+        }
+        let h = u2.sub(u1);
+        let r = s2.sub(s1);
+        let h2 = h.sqr();
+        let h3 = h2.mul(h);
+        let u1h2 = u1.mul(h2);
+        let x3 = r.sqr().sub(h3).sub(u1h2.double());
+        let y3 = r.mul(u1h2.sub(x3)).sub(s1.mul(h3));
+        let z3 = h.mul(self.z).mul(rhs.z);
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+            inf: false,
+        }
+    }
+
+    /// Mixed Jacobian + Affine addition (rhs has Z = 1): 8M + 3S.
+    #[inline]
+    fn add_affine(self, rx: Fp256, ry: Fp256) -> Self {
+        if self.inf {
+            return Self::from_affine(rx, ry);
+        }
+        let z1_2 = self.z.sqr();
+        let u2 = rx.mul(z1_2);
+        let s2 = ry.mul(z1_2).mul(self.z);
+        if self.x == u2 {
+            if self.y != s2 {
+                return Self::INF;
+            }
+            return self.double();
+        }
+        let h = u2.sub(self.x);
+        let r = s2.sub(self.y);
+        let h2 = h.sqr();
+        let h3 = h2.mul(h);
+        let u1h2 = self.x.mul(h2);
+        let x3 = r.sqr().sub(h3).sub(u1h2.double());
+        let y3 = r.mul(u1h2.sub(x3)).sub(self.y.mul(h3));
+        let z3 = h.mul(self.z);
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+            inf: false,
+        }
+    }
+
+    /// 4-bit windowed scalar multiplication completely on the stack (zero heap allocations).
+    fn mul_scalar(self, k: &[u64; 4]) -> Self {
+        if self.inf || *k == [0, 0, 0, 0] {
+            return Self::INF;
+        }
+        let mut table = [Self::INF; 16];
+        table[1] = self;
+        table[2] = self.double();
+        for i in 3..16 {
+            table[i] = if i % 2 == 0 {
+                table[i / 2].double()
+            } else {
+                table[i - 1].add(self)
+            };
+        }
+
+        let mut acc = Self::INF;
+        let mut started = false;
+        for limb_idx in (0..4).rev() {
+            let w = k[limb_idx];
+            for shift in (0..64).step_by(4).rev() {
+                if started {
+                    acc = acc.double().double().double().double();
+                }
+                let nib = ((w >> shift) & 0xf) as usize;
+                if nib != 0 {
+                    if started {
+                        acc = acc.add(table[nib]);
+                    } else {
+                        acc = table[nib];
+                        started = true;
+                    }
+                }
+            }
+        }
+        acc
     }
 }
 
-fn p256_mul_jac(base: &JacPoint, scalar: &BigInt, params: &P256Params) -> JacPoint {
-    let mut k = mod_norm(scalar, &params.n);
-    if k.is_zero() || base.is_inf() {
-        return JacPoint::inf();
-    }
-    let mut acc = JacPoint::inf();
-    let mut cur = base.clone();
-    while !k.is_zero() {
-        if k.is_odd() {
-            acc = p256_add_jac(&acc, &cur, &params.p);
+/// Precomputed radix-16 fixed-base table for P-256 generator G:
+/// `table[i][j - 1] = (j * 16^i) * G` in affine coordinates for `i in 0..64`, `j in 1..=15`.
+/// Built once via Montgomery batch inversion (1 field inverse total).
+fn p256_base_table() -> &'static [[(Fp256, Fp256); 15]] {
+    static TABLE: OnceLock<Vec<[(Fp256, Fp256); 15]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        const TOTAL: usize = 64 * 15;
+        let mut jacs = Vec::with_capacity(TOTAL);
+        let mut base = P256Jac::from_affine(Fp256::GX, Fp256::GY);
+        for _ in 0..64 {
+            let mut cur = base;
+            jacs.push(cur);
+            for _ in 1..15 {
+                cur = cur.add(base);
+                jacs.push(cur);
+            }
+            base = cur.add(base); // 16 * base
         }
-        k >>= 1;
-        if !k.is_zero() {
-            cur = p256_double(&cur, &params.p);
+
+        // Montgomery batch inversion of all 960 Z coordinates with a single inv().
+        let mut prods = Vec::with_capacity(TOTAL);
+        let mut acc = Fp256::ONE;
+        for p in &jacs {
+            acc = acc.mul(p.z);
+            prods.push(acc);
+        }
+        let mut inv = acc.inv();
+        let mut out = vec![[(Fp256::ZERO, Fp256::ZERO); 15]; 64];
+        for idx in (0..TOTAL).rev() {
+            let zinv = if idx == 0 {
+                inv
+            } else {
+                let zi = inv.mul(prods[idx - 1]);
+                inv = inv.mul(jacs[idx].z);
+                zi
+            };
+            let zinv2 = zinv.sqr();
+            let zinv3 = zinv2.mul(zinv);
+            let p = jacs[idx];
+            out[idx / 15][idx % 15] = (p.x.mul(zinv2), p.y.mul(zinv3));
+        }
+        out
+    })
+}
+
+/// Fast zero-doubling, zero-alloc scalar multiplication `k * G` using the radix-16 base table.
+fn p256_mul_base(k: &[u64; 4]) -> P256Jac {
+    if *k == [0, 0, 0, 0] {
+        return P256Jac::INF;
+    }
+    let table = p256_base_table();
+    let mut acc = P256Jac::INF;
+    for (limb_idx, &w) in k.iter().enumerate() {
+        let base_win = limb_idx * 16;
+        for nib_idx in 0..16 {
+            let nib = ((w >> (nib_idx * 4)) & 0xf) as usize;
+            if nib != 0 {
+                let (rx, ry) = table[base_win + nib_idx][nib - 1];
+                acc = acc.add_affine(rx, ry);
+            }
         }
     }
     acc
 }
 
 // ---------------------------------------------------------------------------
-// Ed25519 / Ristretto255 extended coordinates (a = -1, complete law)
+// Fast Stack-Limb Ed25519 / Ristretto255 Field (`Fp25519` over p = 2^255 - 19)
+// Radix-2^51 representation: [u64; 5], invariant: every limb <= 2^51.
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-struct ExtPoint {
-    x: BigInt,
-    y: BigInt,
-    z: BigInt,
-    t: BigInt,
+const MASK51: u64 = (1u64 << 51) - 1;
+
+const ED25519_P: [u64; 4] = [
+    0xffffffffffffffed,
+    0xffffffffffffffff,
+    0xffffffffffffffff,
+    0x7fffffffffffffff,
+];
+
+const ED25519_L: [u64; 4] = [
+    0x5812631a5cf5d3ed,
+    0x14def9dea2f79cd6,
+    0x0000000000000000,
+    0x1000000000000000,
+];
+
+/// Twisted Edwards constant d = -121665 / 121666 mod (2^255 - 19) in radix-2^51.
+const ED_D_LIMBS: [u64; 5] = [
+    0x34dca135978a3,
+    0x1a8283b156ebd,
+    0x5e7a26001c029,
+    0x739c663a03cbb,
+    0x52036cee2b6ff,
+];
+
+/// 2 * d mod (2^255 - 19) in radix-2^51.
+const ED_TWO_D_LIMBS: [u64; 5] = [
+    0x69b9426b2f159,
+    0x35050762add7a,
+    0x3cf44c0038052,
+    0x6738cc7407977,
+    0x2406d9dc56dff,
+];
+
+/// Ed25519 basepoint Bx in radix-2^51.
+const ED_BX_LIMBS: [u64; 5] = [
+    0x62d608f25d51a,
+    0x412a4b4f6592a,
+    0x75b7171a4b31d,
+    0x1ff60527118fe,
+    0x216936d3cd6e5,
+];
+
+/// Ed25519 basepoint By in radix-2^51.
+const ED_BY_LIMBS: [u64; 5] = [
+    0x6666666666658,
+    0x4cccccccccccc,
+    0x1999999999999,
+    0x3333333333333,
+    0x6666666666666,
+];
+
+#[derive(Clone, Copy, Debug)]
+struct Fp25519([u64; 5]);
+
+impl PartialEq for Fp25519 {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_canonical_u64x4() == other.to_canonical_u64x4()
+    }
 }
 
-impl ExtPoint {
-    fn id() -> Self {
-        Self {
-            x: BigInt::zero(),
-            y: BigInt::one(),
-            z: BigInt::one(),
-            t: BigInt::zero(),
-        }
+impl Eq for Fp25519 {}
+
+impl Fp25519 {
+    const ZERO: Self = Self([0, 0, 0, 0, 0]);
+    const ONE: Self = Self([1, 0, 0, 0, 0]);
+    const D: Self = Self(ED_D_LIMBS);
+    const TWO_D: Self = Self(ED_TWO_D_LIMBS);
+    const BX: Self = Self(ED_BX_LIMBS);
+    const BY: Self = Self(ED_BY_LIMBS);
+
+    #[inline(always)]
+    fn reduce_weak(mut h: [u64; 5]) -> Self {
+        let c0 = h[0] >> 51;
+        h[0] &= MASK51;
+        h[1] += c0;
+        let c1 = h[1] >> 51;
+        h[1] &= MASK51;
+        h[2] += c1;
+        let c2 = h[2] >> 51;
+        h[2] &= MASK51;
+        h[3] += c2;
+        let c3 = h[3] >> 51;
+        h[3] &= MASK51;
+        h[4] += c3;
+        let c4 = h[4] >> 51;
+        h[4] &= MASK51;
+        h[0] += c4 * 19;
+        let c0 = h[0] >> 51;
+        h[0] &= MASK51;
+        h[1] += c0;
+        Self(h)
     }
 
-    fn from_affine(x: BigInt, y: BigInt, p: &BigInt) -> Self {
-        let t = mod_norm(&(&x * &y), p);
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self::reduce_weak([
+            self.0[0] + rhs.0[0],
+            self.0[1] + rhs.0[1],
+            self.0[2] + rhs.0[2],
+            self.0[3] + rhs.0[3],
+            self.0[4] + rhs.0[4],
+        ])
+    }
+
+    #[inline]
+    fn double(self) -> Self {
+        Self::reduce_weak([
+            self.0[0] << 1,
+            self.0[1] << 1,
+            self.0[2] << 1,
+            self.0[3] << 1,
+            self.0[4] << 1,
+        ])
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        // Add 2p = [2^52 - 38, 2^52 - 2, 2^52 - 2, 2^52 - 2, 2^52 - 2] to avoid underflow.
+        Self::reduce_weak([
+            self.0[0] + ((1u64 << 52) - 38) - rhs.0[0],
+            self.0[1] + ((1u64 << 52) - 2) - rhs.0[1],
+            self.0[2] + ((1u64 << 52) - 2) - rhs.0[2],
+            self.0[3] + ((1u64 << 52) - 2) - rhs.0[3],
+            self.0[4] + ((1u64 << 52) - 2) - rhs.0[4],
+        ])
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self::ZERO.sub(self)
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let [a0, a1, a2, a3, a4] = self.0;
+        let [b0, b1, b2, b3, b4] = rhs.0;
+
+        let b1_19 = (b1 * 19) as u128;
+        let b2_19 = (b2 * 19) as u128;
+        let b3_19 = (b3 * 19) as u128;
+        let b4_19 = (b4 * 19) as u128;
+
+        let a0 = a0 as u128;
+        let a1 = a1 as u128;
+        let a2 = a2 as u128;
+        let a3 = a3 as u128;
+        let a4 = a4 as u128;
+        let b0 = b0 as u128;
+        let b1 = b1 as u128;
+        let b2 = b2 as u128;
+        let b3 = b3 as u128;
+        let b4 = b4 as u128;
+
+        let t0 = a0 * b0 + a1 * b4_19 + a2 * b3_19 + a3 * b2_19 + a4 * b1_19;
+        let t1 = a0 * b1 + a1 * b0 + a2 * b4_19 + a3 * b3_19 + a4 * b2_19;
+        let t2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * b4_19 + a4 * b3_19;
+        let t3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * b4_19;
+        let t4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
+
+        let c0 = t0 >> 51;
+        let mut h0 = (t0 as u64) & MASK51;
+        let t1 = t1 + c0;
+        let c1 = t1 >> 51;
+        let mut h1 = (t1 as u64) & MASK51;
+        let t2 = t2 + c1;
+        let c2 = t2 >> 51;
+        let mut h2 = (t2 as u64) & MASK51;
+        let t3 = t3 + c2;
+        let c3 = t3 >> 51;
+        let h3 = (t3 as u64) & MASK51;
+        let t4 = t4 + c3;
+        let c4 = t4 >> 51;
+        let h4 = (t4 as u64) & MASK51;
+
+        let t0_b = (h0 as u128) + c4 * 19;
+        h0 = (t0_b as u64) & MASK51;
+        h1 += (t0_b >> 51) as u64;
+        let c1_b = h1 >> 51;
+        h1 &= MASK51;
+        h2 += c1_b;
+
+        Self([h0, h1, h2, h3, h4])
+    }
+
+    #[inline]
+    fn sqr(self) -> Self {
+        let [a0, a1, a2, a3, a4] = self.0;
+
+        let a0_2 = (a0 * 2) as u128;
+        let a1_2 = (a1 * 2) as u128;
+        let a1_38 = (a1 * 38) as u128;
+        let a2_38 = (a2 * 38) as u128;
+        let a3_19 = (a3 * 19) as u128;
+        let a3_38 = (a3 * 38) as u128;
+        let a4_19 = (a4 * 19) as u128;
+
+        let a0 = a0 as u128;
+        let a1 = a1 as u128;
+        let a2 = a2 as u128;
+        let a3 = a3 as u128;
+        let a4 = a4 as u128;
+
+        let t0 = a0 * a0 + a1_38 * a4 + a2_38 * a3;
+        let t1 = a0_2 * a1 + a2_38 * a4 + a3_19 * a3;
+        let t2 = a0_2 * a2 + a1 * a1 + a3_38 * a4;
+        let t3 = a0_2 * a3 + a1_2 * a2 + a4_19 * a4;
+        let t4 = a0_2 * a4 + a1_2 * a3 + a2 * a2;
+
+        let c0 = t0 >> 51;
+        let mut h0 = (t0 as u64) & MASK51;
+        let t1 = t1 + c0;
+        let c1 = t1 >> 51;
+        let mut h1 = (t1 as u64) & MASK51;
+        let t2 = t2 + c1;
+        let c2 = t2 >> 51;
+        let mut h2 = (t2 as u64) & MASK51;
+        let t3 = t3 + c2;
+        let c3 = t3 >> 51;
+        let h3 = (t3 as u64) & MASK51;
+        let t4 = t4 + c3;
+        let c4 = t4 >> 51;
+        let h4 = (t4 as u64) & MASK51;
+
+        let t0_b = (h0 as u128) + c4 * 19;
+        h0 = (t0_b as u64) & MASK51;
+        h1 += (t0_b >> 51) as u64;
+        let c1_b = h1 >> 51;
+        h1 &= MASK51;
+        h2 += c1_b;
+
+        Self([h0, h1, h2, h3, h4])
+    }
+
+    #[inline]
+    fn sqr_n(mut self, n: usize) -> Self {
+        for _ in 0..n {
+            self = self.sqr();
+        }
+        self
+    }
+
+    /// Multiplicative inverse via Fermat's Little Theorem: a^(2^255 - 21) mod p
+    /// (254 squarings + 11 multiplications, zero heap allocations).
+    fn inv(self) -> Self {
+        let z2 = self.sqr();
+        let z9 = z2.sqr_n(2).mul(self);
+        let z11 = z9.mul(z2);
+        let z5 = z11.sqr().mul(z9);
+        let z10 = z5.sqr_n(5).mul(z5);
+        let z20 = z10.sqr_n(10).mul(z10);
+        let z40 = z20.sqr_n(20).mul(z20);
+        let z50 = z40.sqr_n(10).mul(z10);
+        let z100 = z50.sqr_n(50).mul(z50);
+        let z200 = z100.sqr_n(100).mul(z100);
+        let z250 = z200.sqr_n(50).mul(z50);
+        z250.sqr_n(5).mul(z11)
+    }
+
+    #[inline]
+    fn from_u64x4(limbs: [u64; 4]) -> Self {
+        let [l0, l1, l2, l3] = limbs;
+        let h0 = l0 & MASK51;
+        let h1 = ((l0 >> 51) | (l1 << 13)) & MASK51;
+        let h2 = ((l1 >> 38) | (l2 << 26)) & MASK51;
+        let h3 = ((l2 >> 25) | (l3 << 39)) & MASK51;
+        let h4 = (l3 >> 12) & MASK51;
+        Self([h0, h1, h2, h3, h4])
+    }
+
+    fn to_canonical_u64x4(self) -> [u64; 4] {
+        // Two carry passes guarantee all 5 limbs are strictly < 2^51 (value < 2^255).
+        let mut h = self.0;
+        for _ in 0..2 {
+            let c0 = h[0] >> 51;
+            h[0] &= MASK51;
+            h[1] += c0;
+            let c1 = h[1] >> 51;
+            h[1] &= MASK51;
+            h[2] += c1;
+            let c2 = h[2] >> 51;
+            h[2] &= MASK51;
+            h[3] += c2;
+            let c3 = h[3] >> 51;
+            h[3] &= MASK51;
+            h[4] += c3;
+            let c4 = h[4] >> 51;
+            h[4] &= MASK51;
+            h[0] += c4 * 19;
+        }
+        // Conditional subtraction of p = 2^255 - 19: q = 1 iff value + 19 >= 2^255.
+        let mut q = (h[0] + 19) >> 51;
+        q = (h[1] + q) >> 51;
+        q = (h[2] + q) >> 51;
+        q = (h[3] + q) >> 51;
+        q = (h[4] + q) >> 51;
+
+        h[0] += 19 * q;
+        let c0 = h[0] >> 51;
+        h[0] &= MASK51;
+        h[1] += c0;
+        let c1 = h[1] >> 51;
+        h[1] &= MASK51;
+        h[2] += c1;
+        let c2 = h[2] >> 51;
+        h[2] &= MASK51;
+        h[3] += c2;
+        let c3 = h[3] >> 51;
+        h[3] &= MASK51;
+        h[4] = (h[4] + c3) & MASK51;
+
+        let l0 = h[0] | (h[1] << 51);
+        let l1 = (h[1] >> 13) | (h[2] << 38);
+        let l2 = (h[2] >> 26) | (h[3] << 25);
+        let l3 = (h[3] >> 39) | (h[4] << 12);
+        [l0, l1, l2, l3]
+    }
+
+    #[inline]
+    fn from_bigint(n: &BigInt) -> Self {
+        let limbs = bigint_to_u64x4_mod(n, &ed25519_params().p, &ED25519_P);
+        Self::from_u64x4(limbs)
+    }
+
+    #[inline]
+    fn to_bigint(self) -> BigInt {
+        u64x4_to_bigint(self.to_canonical_u64x4())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stack-Allocated Ed25519 Extended Coordinates (a = -1, complete law)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct EdExt {
+    x: Fp25519,
+    y: Fp25519,
+    z: Fp25519,
+    t: Fp25519,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EdAffineCached {
+    y_minus_x: Fp25519,
+    y_plus_x: Fp25519,
+    xy2d: Fp25519,
+}
+
+impl EdAffineCached {
+    const ID: Self = Self {
+        y_minus_x: Fp25519::ONE,
+        y_plus_x: Fp25519::ONE,
+        xy2d: Fp25519::ZERO,
+    };
+
+    #[inline]
+    fn from_affine(x: Fp25519, y: Fp25519) -> Self {
+        Self {
+            y_minus_x: y.sub(x),
+            y_plus_x: y.add(x),
+            xy2d: x.mul(y).mul(Fp25519::TWO_D),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EdCached {
+    y_minus_x: Fp25519,
+    y_plus_x: Fp25519,
+    z2: Fp25519,
+    t2d: Fp25519,
+}
+
+impl EdCached {
+    #[inline]
+    fn from_ext(p: EdExt) -> Self {
+        Self {
+            y_minus_x: p.y.sub(p.x),
+            y_plus_x: p.y.add(p.x),
+            z2: p.z.double(),
+            t2d: p.t.mul(Fp25519::TWO_D),
+        }
+    }
+}
+
+impl EdExt {
+    const ID: Self = Self {
+        x: Fp25519::ZERO,
+        y: Fp25519::ONE,
+        z: Fp25519::ONE,
+        t: Fp25519::ZERO,
+    };
+
+    #[inline]
+    fn from_affine(x: Fp25519, y: Fp25519) -> Self {
         Self {
             x,
             y,
-            z: BigInt::one(),
-            t,
+            z: Fp25519::ONE,
+            t: x.mul(y),
         }
     }
 
-    fn to_affine(&self, p: &BigInt) -> (BigInt, BigInt) {
-        let zinv = mod_inv_big(&self.z, p).unwrap();
-        (mod_norm(&(&self.x * &zinv), p), mod_norm(&(&self.y * &zinv), p))
+    fn to_affine(self) -> (Fp25519, Fp25519) {
+        let zinv = self.z.inv();
+        (self.x.mul(zinv), self.y.mul(zinv))
     }
-}
 
-fn ed_add_ext(a: &ExtPoint, b: &ExtPoint, params: &Ed25519Params) -> ExtPoint {
-    let p = &params.p;
-    let ap = mod_norm(&((&a.y - &a.x) * (&b.y - &b.x)), p);
-    let bp = mod_norm(&((&a.y + &a.x) * (&b.y + &b.x)), p);
-    let cp = mod_norm(&(&a.t * &params.two_d * &b.t), p);
-    let dp = mod_norm(&(&a.z * BigInt::from(2) * &b.z), p);
-    let e = mod_norm(&(&bp - &ap), p);
-    let f = mod_norm(&(&dp - &cp), p);
-    let g = mod_norm(&(&dp + &cp), p);
-    let h = mod_norm(&(&bp + &ap), p);
-    ExtPoint {
-        x: mod_norm(&(&e * &f), p),
-        y: mod_norm(&(&g * &h), p),
-        t: mod_norm(&(&e * &h), p),
-        z: mod_norm(&(&f * &g), p),
-    }
-}
-
-fn ed_mul_ext(base: &ExtPoint, scalar: &BigInt, params: &Ed25519Params) -> ExtPoint {
-    let mut k = mod_norm(scalar, &params.l);
-    let mut acc = ExtPoint::id();
-    let mut cur = base.clone();
-    while !k.is_zero() {
-        if k.is_odd() {
-            acc = ed_add_ext(&acc, &cur, params);
+    /// Dedicated twisted-Edwards (a = -1) doubling without computing T (4S + 3M).
+    #[inline]
+    fn double_no_t(self) -> Self {
+        let a = self.x.sqr();
+        let b = self.y.sqr();
+        let c = self.z.sqr().double();
+        let g = b.sub(a);
+        let f = c.sub(g);
+        let h = a.add(b);
+        let e = self.x.add(self.y).sqr().sub(h);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: Fp25519::ZERO,
         }
-        k >>= 1;
-        if !k.is_zero() {
-            cur = ed_add_ext(&cur, &cur, params);
+    }
+
+    /// Dedicated twisted-Edwards (a = -1) doubling producing full extended coords (4S + 4M).
+    #[inline]
+    fn double(self) -> Self {
+        let a = self.x.sqr();
+        let b = self.y.sqr();
+        let c = self.z.sqr().double();
+        let g = b.sub(a);
+        let f = c.sub(g);
+        let h = a.add(b);
+        let e = self.x.add(self.y).sqr().sub(h);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
+    }
+
+    #[inline]
+    fn add_cached(self, rhs: EdCached) -> Self {
+        let a = self.y.sub(self.x).mul(rhs.y_minus_x);
+        let b = self.y.add(self.x).mul(rhs.y_plus_x);
+        let c = self.t.mul(rhs.t2d);
+        let d = self.z.mul(rhs.z2);
+        let e = b.sub(a);
+        let f = d.sub(c);
+        let g = d.add(c);
+        let h = b.add(a);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
+    }
+
+    /// Mixed Extended + Affine cached addition (rhs has Z = 1): only 7M.
+    #[inline]
+    fn add_affine_cached(self, rhs: EdAffineCached) -> Self {
+        let a = self.y.sub(self.x).mul(rhs.y_minus_x);
+        let b = self.y.add(self.x).mul(rhs.y_plus_x);
+        let c = self.t.mul(rhs.xy2d);
+        let d = self.z.double();
+        let e = b.sub(a);
+        let f = d.sub(c);
+        let g = d.add(c);
+        let h = b.add(a);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        self.add_cached(EdCached::from_ext(rhs))
+    }
+
+    /// 4-bit windowed scalar multiplication completely on the stack (zero heap allocations).
+    fn mul_scalar(self, k: &[u64; 4]) -> Self {
+        if *k == [0, 0, 0, 0] {
+            return Self::ID;
+        }
+        let id_cached = EdCached::from_ext(Self::ID);
+        let mut table = [id_cached; 16];
+        let p1 = EdCached::from_ext(self);
+        table[1] = p1;
+        let mut cur = self;
+        for entry in table.iter_mut().skip(2) {
+            cur = cur.add_cached(p1);
+            *entry = EdCached::from_ext(cur);
+        }
+
+        let mut acc = Self::ID;
+        let mut started = false;
+        for limb_idx in (0..4).rev() {
+            let w = k[limb_idx];
+            for shift in (0..64).step_by(4).rev() {
+                if started {
+                    acc = acc.double_no_t().double_no_t().double_no_t().double();
+                }
+                let nib = ((w >> shift) & 0xf) as usize;
+                if nib != 0 {
+                    acc = acc.add_cached(table[nib]);
+                    started = true;
+                }
+            }
+        }
+        acc
+    }
+}
+
+/// Precomputed radix-16 fixed-base table for Ed25519 basepoint B:
+/// `table[i][j - 1] = (j * 16^i) * B` in affine cached form for `i in 0..64`, `j in 1..=15`.
+/// Built once via Montgomery batch inversion (1 field inverse total).
+fn ed_base_table() -> &'static [[EdAffineCached; 15]] {
+    static TABLE: OnceLock<Vec<[EdAffineCached; 15]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        const TOTAL: usize = 64 * 15;
+        let mut exts = Vec::with_capacity(TOTAL);
+        let mut base = EdExt::from_affine(Fp25519::BX, Fp25519::BY);
+        for _ in 0..64 {
+            let base_c = EdCached::from_ext(base);
+            let mut cur = base;
+            exts.push(cur);
+            for _ in 1..15 {
+                cur = cur.add_cached(base_c);
+                exts.push(cur);
+            }
+            base = cur.add_cached(base_c); // 16 * base
+        }
+
+        let mut prods = Vec::with_capacity(TOTAL);
+        let mut acc = Fp25519::ONE;
+        for p in &exts {
+            acc = acc.mul(p.z);
+            prods.push(acc);
+        }
+        let mut inv = acc.inv();
+        let mut out = vec![[EdAffineCached::ID; 15]; 64];
+        for idx in (0..TOTAL).rev() {
+            let zinv = if idx == 0 {
+                inv
+            } else {
+                let zi = inv.mul(prods[idx - 1]);
+                inv = inv.mul(exts[idx].z);
+                zi
+            };
+            let p = exts[idx];
+            out[idx / 15][idx % 15] = EdAffineCached::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+        }
+        out
+    })
+}
+
+/// Fast zero-doubling, zero-alloc scalar multiplication `k * B` using the radix-16 base table.
+fn ed_mul_base(k: &[u64; 4]) -> EdExt {
+    if *k == [0, 0, 0, 0] {
+        return EdExt::ID;
+    }
+    let table = ed_base_table();
+    let mut acc = EdExt::ID;
+    for (limb_idx, &w) in k.iter().enumerate() {
+        let base_win = limb_idx * 16;
+        for nib_idx in 0..16 {
+            let nib = ((w >> (nib_idx * 4)) & 0xf) as usize;
+            if nib != 0 {
+                acc = acc.add_affine_cached(table[base_win + nib_idx][nib - 1]);
+            }
         }
     }
     acc
@@ -425,21 +1395,21 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
                 return Ok(true);
             }
-            let params = p256_params();
-            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
-            let y = value_to_bigint(m.get("y").ok_or("missing y")?)?;
-            let lhs = mod_norm(&(&y * &y), &params.p);
-            let rhs = mod_norm(&(&x * &x * &x - BigInt::from(3) * &x + &params.b), &params.p);
+            let x = Fp256::from_bigint(&value_to_bigint(m.get("x").ok_or("missing x")?)?);
+            let y = Fp256::from_bigint(&value_to_bigint(m.get("y").ok_or("missing y")?)?);
+            let lhs = y.sqr();
+            let x3 = x.sqr().mul(x);
+            let three_x = x.double().add(x);
+            let rhs = x3.sub(three_x).add(Fp256::B);
             Ok(lhs == rhs)
         }
         "Ristretto255" => {
-            let params = ed25519_params();
-            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
-            let y = value_to_bigint(m.get("y").ok_or("missing y")?)?;
-            let x2 = mod_norm(&(&x * &x), &params.p);
-            let y2 = mod_norm(&(&y * &y), &params.p);
-            let lhs = mod_norm(&(&y2 - &x2), &params.p);
-            let rhs = mod_norm(&(BigInt::one() + &params.d * &x2 * &y2), &params.p);
+            let x = Fp25519::from_bigint(&value_to_bigint(m.get("x").ok_or("missing x")?)?);
+            let y = Fp25519::from_bigint(&value_to_bigint(m.get("y").ok_or("missing y")?)?);
+            let x2 = x.sqr();
+            let y2 = y.sqr();
+            let lhs = y2.sub(x2);
+            let rhs = Fp25519::ONE.add(Fp25519::D.mul(x2).mul(y2));
             Ok(lhs == rhs)
         }
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => Ok(true),
@@ -457,16 +1427,14 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
             if m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
                 return Ok(v.clone());
             }
-            let params = p256_params();
             let x = value_to_bigint(m.get("x").unwrap())?;
-            let y = value_to_bigint(m.get("y").unwrap())?;
-            Ok(make_p256_point(x, mod_norm(&(-y), &params.p), false))
+            let y = Fp256::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            Ok(make_p256_point(x, y.neg().to_bigint(), false))
         }
         "Ristretto255" => {
-            let params = ed25519_params();
-            let x = value_to_bigint(m.get("x").unwrap())?;
+            let x = Fp25519::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
             let y = value_to_bigint(m.get("y").unwrap())?;
-            Ok(make_ristretto_point(mod_norm(&(-x), &params.p), y))
+            Ok(make_ristretto_point(x.neg().to_bigint(), y))
         }
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
             let e = value_to_bigint(m.get("exp").unwrap())?;
@@ -487,43 +1455,39 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
     }
     match ca {
         "P256" => {
-            let params = p256_params();
             let pa = if ma.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
-                JacPoint::inf()
+                P256Jac::INF
             } else {
-                JacPoint::from_affine(
-                    value_to_bigint(ma.get("x").unwrap())?,
-                    value_to_bigint(ma.get("y").unwrap())?,
+                P256Jac::from_affine(
+                    Fp256::from_bigint(&value_to_bigint(ma.get("x").unwrap())?),
+                    Fp256::from_bigint(&value_to_bigint(ma.get("y").unwrap())?),
                 )
             };
             let pb = if mb.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
-                JacPoint::inf()
+                P256Jac::INF
             } else {
-                JacPoint::from_affine(
-                    value_to_bigint(mb.get("x").unwrap())?,
-                    value_to_bigint(mb.get("y").unwrap())?,
+                P256Jac::from_affine(
+                    Fp256::from_bigint(&value_to_bigint(mb.get("x").unwrap())?),
+                    Fp256::from_bigint(&value_to_bigint(mb.get("y").unwrap())?),
                 )
             };
-            let sum = p256_add_jac(&pa, &pb, &params.p);
-            match sum.to_affine(&params.p) {
-                Some((x, y)) => Ok(make_p256_point(x, y, false)),
+            let sum = pa.add(pb);
+            match sum.to_affine() {
+                Some((x, y)) => Ok(make_p256_point(x.to_bigint(), y.to_bigint(), false)),
                 None => Ok(make_p256_point(BigInt::zero(), BigInt::zero(), true)),
             }
         }
         "Ristretto255" => {
-            let params = ed25519_params();
-            let pa = ExtPoint::from_affine(
-                value_to_bigint(ma.get("x").unwrap())?,
-                value_to_bigint(ma.get("y").unwrap())?,
-                &params.p,
+            let pa = EdExt::from_affine(
+                Fp25519::from_bigint(&value_to_bigint(ma.get("x").unwrap())?),
+                Fp25519::from_bigint(&value_to_bigint(ma.get("y").unwrap())?),
             );
-            let pb = ExtPoint::from_affine(
-                value_to_bigint(mb.get("x").unwrap())?,
-                value_to_bigint(mb.get("y").unwrap())?,
-                &params.p,
+            let pb = EdExt::from_affine(
+                Fp25519::from_bigint(&value_to_bigint(mb.get("x").unwrap())?),
+                Fp25519::from_bigint(&value_to_bigint(mb.get("y").unwrap())?),
             );
-            let (x, y) = ed_add_ext(&pa, &pb, params).to_affine(&params.p);
-            Ok(make_ristretto_point(x, y))
+            let (x, y) = pa.add(pb).to_affine();
+            Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
         }
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
             let ea = value_to_bigint(ma.get("exp").unwrap())?;
@@ -545,25 +1509,31 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
                 return Ok(pt.clone());
             }
             let params = p256_params();
-            let base = JacPoint::from_affine(
-                value_to_bigint(m.get("x").unwrap())?,
-                value_to_bigint(m.get("y").unwrap())?,
-            );
-            let res = p256_mul_jac(&base, scalar, params);
-            match res.to_affine(&params.p) {
-                Some((x, y)) => Ok(make_p256_point(x, y, false)),
+            let k = bigint_to_u64x4_mod(scalar, &params.n, &P256_N);
+            let bx = Fp256::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
+            let by = Fp256::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            let res = if bx == Fp256::GX && by == Fp256::GY {
+                p256_mul_base(&k)
+            } else {
+                P256Jac::from_affine(bx, by).mul_scalar(&k)
+            };
+            match res.to_affine() {
+                Some((x, y)) => Ok(make_p256_point(x.to_bigint(), y.to_bigint(), false)),
                 None => Ok(make_p256_point(BigInt::zero(), BigInt::zero(), true)),
             }
         }
         "Ristretto255" => {
             let params = ed25519_params();
-            let base = ExtPoint::from_affine(
-                value_to_bigint(m.get("x").unwrap())?,
-                value_to_bigint(m.get("y").unwrap())?,
-                &params.p,
-            );
-            let (x, y) = ed_mul_ext(&base, scalar, params).to_affine(&params.p);
-            Ok(make_ristretto_point(x, y))
+            let k = bigint_to_u64x4_mod(scalar, &params.l, &ED25519_L);
+            let bx = Fp25519::from_bigint(&value_to_bigint(m.get("x").unwrap())?);
+            let by = Fp25519::from_bigint(&value_to_bigint(m.get("y").unwrap())?);
+            let res = if bx == Fp25519::BX && by == Fp25519::BY {
+                ed_mul_base(&k)
+            } else {
+                EdExt::from_affine(bx, by).mul_scalar(&k)
+            };
+            let (x, y) = res.to_affine();
+            Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
         }
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
             let e = value_to_bigint(m.get("exp").unwrap())?;
@@ -1239,4 +2209,350 @@ pub fn call(
         _ => return None,
     };
     Some(res)
+}
+
+#[cfg(test)]
+mod ec_fast_tests {
+    use super::*;
+    use crate::stdlib::math::mod_inv_big;
+
+    fn next_u64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn rand_bigint_256(state: &mut u64) -> BigInt {
+        let limbs = [
+            next_u64(state),
+            next_u64(state),
+            next_u64(state),
+            next_u64(state),
+        ];
+        u64x4_to_bigint(limbs)
+    }
+
+    fn p256_check_eq_bigint(pt: &Value) {
+        let Value::Map(m) = pt else {
+            panic!("not an EC point");
+        };
+        if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
+            return;
+        }
+        let params = p256_params();
+        let b = parse_raw_bigint("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+            .unwrap();
+        let x = value_to_bigint(m.get("x").unwrap()).unwrap();
+        let y = value_to_bigint(m.get("y").unwrap()).unwrap();
+        assert!(x >= BigInt::zero() && x < params.p);
+        assert!(y >= BigInt::zero() && y < params.p);
+        let lhs = mod_norm(&(&y * &y), &params.p);
+        let rhs = mod_norm(&(&x * &x * &x - BigInt::from(3) * &x + &b), &params.p);
+        assert_eq!(lhs, rhs, "P256 point failed BigInt curve equation");
+        assert!(ec_is_on_curve(pt).unwrap());
+    }
+
+    fn ed25519_check_eq_bigint(pt: &Value) {
+        let Value::Map(m) = pt else {
+            panic!("not an EC point");
+        };
+        let params = ed25519_params();
+        let d = mod_norm(
+            &(BigInt::from(-121665) * mod_inv_big(&BigInt::from(121666), &params.p).unwrap()),
+            &params.p,
+        );
+        let x = value_to_bigint(m.get("x").unwrap()).unwrap();
+        let y = value_to_bigint(m.get("y").unwrap()).unwrap();
+        assert!(x >= BigInt::zero() && x < params.p);
+        assert!(y >= BigInt::zero() && y < params.p);
+        let x2 = mod_norm(&(&x * &x), &params.p);
+        let y2 = mod_norm(&(&y * &y), &params.p);
+        let lhs = mod_norm(&(&y2 - &x2), &params.p);
+        let rhs = mod_norm(&(BigInt::one() + &d * &x2 * &y2), &params.p);
+        assert_eq!(lhs, rhs, "Ed25519 point failed BigInt curve equation");
+        assert!(ec_is_on_curve(pt).unwrap());
+    }
+
+    #[test]
+    fn test_constants_match_bigint() {
+        let p256 = p256_params();
+        assert_eq!(u64x4_to_bigint(P256_P), p256.p);
+        assert_eq!(u64x4_to_bigint(P256_N), p256.n);
+        let b = parse_raw_bigint("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+            .unwrap();
+        assert_eq!(Fp256::B.to_bigint(), b);
+        assert_eq!(Fp256::GX.to_bigint(), p256.gx);
+        assert_eq!(Fp256::GY.to_bigint(), p256.gy);
+        assert_eq!(Fp256::ONE.to_bigint(), BigInt::one());
+        assert_eq!(Fp256::ZERO.to_bigint(), BigInt::zero());
+
+        let ed = ed25519_params();
+        assert_eq!(u64x4_to_bigint(ED25519_P), ed.p);
+        assert_eq!(u64x4_to_bigint(ED25519_L), ed.l);
+        assert_eq!(Fp25519::BX.to_bigint(), ed.bx);
+        assert_eq!(Fp25519::BY.to_bigint(), ed.by);
+        let d = mod_norm(
+            &(BigInt::from(-121665) * mod_inv_big(&BigInt::from(121666), &ed.p).unwrap()),
+            &ed.p,
+        );
+        let two_d = mod_norm(&(BigInt::from(2) * &d), &ed.p);
+        assert_eq!(Fp25519::D.to_bigint(), d);
+        assert_eq!(Fp25519::TWO_D.to_bigint(), two_d);
+        assert_eq!(Fp25519::ONE.to_bigint(), BigInt::one());
+        assert_eq!(Fp25519::ZERO.to_bigint(), BigInt::zero());
+    }
+
+    #[test]
+    fn test_fixed_base_tables_match_windowed_mul() {
+        let mut rng = 0xfeed_face_dead_c0deu64;
+        let p256_g = P256Jac::from_affine(Fp256::GX, Fp256::GY);
+        let ed_b = EdExt::from_affine(Fp25519::BX, Fp25519::BY);
+
+        let edge_scalars = [
+            [0, 0, 0, 0],
+            [1, 0, 0, 0],
+            [2, 0, 0, 0],
+            [15, 0, 0, 0],
+            [16, 0, 0, 0],
+            [0x123456, 0, 0, 0],
+            [P256_N[0] - 1, P256_N[1], P256_N[2], P256_N[3]],
+            [ED25519_L[0] - 1, ED25519_L[1], ED25519_L[2], ED25519_L[3]],
+        ];
+
+        for k in edge_scalars {
+            assert_eq!(p256_mul_base(&k).to_affine(), p256_g.mul_scalar(&k).to_affine());
+            assert_eq!(ed_mul_base(&k).to_affine(), ed_b.mul_scalar(&k).to_affine());
+        }
+        for _ in 0..16 {
+            let k = [
+                next_u64(&mut rng),
+                next_u64(&mut rng),
+                next_u64(&mut rng),
+                next_u64(&mut rng) & 0x0fff_ffff_ffff_ffff,
+            ];
+            assert_eq!(p256_mul_base(&k).to_affine(), p256_g.mul_scalar(&k).to_affine());
+            assert_eq!(ed_mul_base(&k).to_affine(), ed_b.mul_scalar(&k).to_affine());
+        }
+    }
+
+    #[test]
+    fn test_fp256_arithmetic_against_bigint() {
+        let p = &p256_params().p;
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let mut vals = vec![
+            BigInt::zero(),
+            BigInt::one(),
+            BigInt::from(2),
+            p - BigInt::one(),
+            p - BigInt::from(2),
+            p - BigInt::from(3),
+            BigInt::from(u64::MAX),
+            (BigInt::one() << 128) - BigInt::one(),
+            (BigInt::one() << 192) - BigInt::one(),
+            BigInt::from(-1),
+            BigInt::from(-123456789i64),
+            p + BigInt::from(42),
+        ];
+        for _ in 0..48 {
+            vals.push(rand_bigint_256(&mut rng));
+        }
+
+        for a_raw in &vals {
+            let a_big = mod_norm(a_raw, p);
+            let a = Fp256::from_bigint(a_raw);
+            assert_eq!(a.to_bigint(), a_big);
+            assert_eq!(a.neg().to_bigint(), mod_norm(&(-&a_big), p));
+            assert_eq!(a.double().to_bigint(), mod_norm(&(BigInt::from(2) * &a_big), p));
+            assert_eq!(a.sqr().to_bigint(), mod_norm(&(&a_big * &a_big), p));
+
+            if !a_big.is_zero() {
+                let inv_fp = a.inv();
+                let inv_big = mod_inv_big(&a_big, p).unwrap();
+                assert_eq!(inv_fp.to_bigint(), inv_big);
+                assert_eq!(a.mul(inv_fp), Fp256::ONE);
+            } else {
+                assert_eq!(a.inv(), Fp256::ZERO);
+            }
+        }
+
+        for i in 0..vals.len() {
+            let a_big = mod_norm(&vals[i], p);
+            let b_big = mod_norm(&vals[(i * 7 + 3) % vals.len()], p);
+            let a = Fp256::from_bigint(&vals[i]);
+            let b = Fp256::from_bigint(&vals[(i * 7 + 3) % vals.len()]);
+            assert_eq!(a.add(b).to_bigint(), mod_norm(&(&a_big + &b_big), p));
+            assert_eq!(a.sub(b).to_bigint(), mod_norm(&(&a_big - &b_big), p));
+            assert_eq!(a.mul(b).to_bigint(), mod_norm(&(&a_big * &b_big), p));
+        }
+    }
+
+    #[test]
+    fn test_fp25519_arithmetic_against_bigint() {
+        let p = &ed25519_params().p;
+        let mut rng = 0xfedc_ba98_7654_3210u64;
+        let mut vals = vec![
+            BigInt::zero(),
+            BigInt::one(),
+            BigInt::from(2),
+            BigInt::from(19),
+            p - BigInt::one(),
+            p - BigInt::from(2),
+            p - BigInt::from(19),
+            (BigInt::one() << 51) - BigInt::one(),
+            BigInt::one() << 51,
+            (BigInt::one() << 255) - BigInt::from(20),
+            BigInt::from(-1),
+            BigInt::from(-987654321i64),
+            p + BigInt::from(100),
+        ];
+        for _ in 0..48 {
+            vals.push(rand_bigint_256(&mut rng));
+        }
+
+        for a_raw in &vals {
+            let a_big = mod_norm(a_raw, p);
+            let a = Fp25519::from_bigint(a_raw);
+            assert_eq!(a.to_bigint(), a_big);
+            assert_eq!(a.neg().to_bigint(), mod_norm(&(-&a_big), p));
+            assert_eq!(a.double().to_bigint(), mod_norm(&(BigInt::from(2) * &a_big), p));
+            assert_eq!(a.sqr().to_bigint(), mod_norm(&(&a_big * &a_big), p));
+
+            if !a_big.is_zero() {
+                let inv_fp = a.inv();
+                let inv_big = mod_inv_big(&a_big, p).unwrap();
+                assert_eq!(inv_fp.to_bigint(), inv_big);
+                assert_eq!(a.mul(inv_fp), Fp25519::ONE);
+            } else {
+                assert_eq!(a.inv(), Fp25519::ZERO);
+            }
+        }
+
+        for i in 0..vals.len() {
+            let a_big = mod_norm(&vals[i], p);
+            let b_big = mod_norm(&vals[(i * 11 + 5) % vals.len()], p);
+            let a = Fp25519::from_bigint(&vals[i]);
+            let b = Fp25519::from_bigint(&vals[(i * 11 + 5) % vals.len()]);
+            assert_eq!(a.add(b).to_bigint(), mod_norm(&(&a_big + &b_big), p));
+            assert_eq!(a.sub(b).to_bigint(), mod_norm(&(&a_big - &b_big), p));
+            assert_eq!(a.mul(b).to_bigint(), mod_norm(&(&a_big * &b_big), p));
+        }
+    }
+
+    #[test]
+    fn test_p256_curve_identities() {
+        let g = curve_generator("P256");
+        let o = curve_identity("P256");
+        let n = p256_order();
+
+        p256_check_eq_bigint(&g);
+        let g2 = ec_scalar_mul(&g, &BigInt::from(2)).unwrap();
+        let g2_add = ec_add(&g, &g).unwrap();
+        assert!(ec_points_equal(&g2, &g2_add));
+        p256_check_eq_bigint(&g2);
+
+        let g3 = ec_scalar_mul(&g, &BigInt::from(3)).unwrap();
+        let g3_add = ec_add(&g2, &g).unwrap();
+        assert!(ec_points_equal(&g3, &g3_add));
+        p256_check_eq_bigint(&g3);
+
+        let g_big = ec_scalar_mul(&g, &BigInt::from(1_234_567)).unwrap();
+        p256_check_eq_bigint(&g_big);
+
+        // Order & identity laws
+        assert!(ec_points_equal(&ec_scalar_mul(&g, &BigInt::zero()).unwrap(), &o));
+        assert!(ec_points_equal(&ec_scalar_mul(&g, &BigInt::one()).unwrap(), &g));
+        assert!(ec_points_equal(&ec_scalar_mul(&g, &n).unwrap(), &o));
+        let n_minus_1_g = ec_scalar_mul(&g, &(&n - BigInt::one())).unwrap();
+        p256_check_eq_bigint(&n_minus_1_g);
+        assert!(ec_points_equal(&ec_add(&n_minus_1_g, &g).unwrap(), &o));
+        assert!(ec_points_equal(&ec_neg(&g).unwrap(), &n_minus_1_g));
+        assert!(ec_points_equal(&ec_add(&ec_neg(&g_big).unwrap(), &g_big).unwrap(), &o));
+        assert!(ec_points_equal(&ec_add(&o, &g).unwrap(), &g));
+        assert!(ec_points_equal(&ec_add(&g, &o).unwrap(), &g));
+        assert!(ec_points_equal(&ec_scalar_mul(&o, &BigInt::from(42)).unwrap(), &o));
+
+        // Negative scalars
+        let neg5 = ec_scalar_mul(&g, &BigInt::from(-5)).unwrap();
+        let pos5 = ec_scalar_mul(&g, &BigInt::from(5)).unwrap();
+        assert!(ec_points_equal(&ec_add(&neg5, &pos5).unwrap(), &o));
+
+        // Homomorphism a*G + b*G == (a+b)*G for 256-bit random scalars
+        let mut rng = 0xdead_beef_cafe_babeu64;
+        for _ in 0..8 {
+            let a = rand_bigint_256(&mut rng);
+            let b = rand_bigint_256(&mut rng);
+            let pa = ec_scalar_mul(&g, &a).unwrap();
+            let pb = ec_scalar_mul(&g, &b).unwrap();
+            let p_sum = ec_add(&pa, &pb).unwrap();
+            let p_ab = ec_scalar_mul(&g, &(&a + &b)).unwrap();
+            p256_check_eq_bigint(&p_ab);
+            assert!(ec_points_equal(&p_sum, &p_ab));
+        }
+    }
+
+    #[test]
+    fn test_ristretto255_curve_identities_and_schnorr() {
+        let b = curve_generator("Ristretto255");
+        let o = curve_identity("Ristretto255");
+        let l = ristretto_order();
+
+        ed25519_check_eq_bigint(&b);
+        let b2 = ec_scalar_mul(&b, &BigInt::from(2)).unwrap();
+        let b2_add = ec_add(&b, &b).unwrap();
+        assert!(ec_points_equal(&b2, &b2_add));
+        ed25519_check_eq_bigint(&b2);
+
+        // Verify dedicated EdExt::double matches complete EdExt::add(P, P)
+        let params = ed25519_params();
+        let b_ext = EdExt::from_affine(
+            Fp25519::from_bigint(&params.bx),
+            Fp25519::from_bigint(&params.by),
+        );
+        let (dx, dy) = b_ext.double().to_affine();
+        let (ax, ay) = b_ext.add(b_ext).to_affine();
+        assert_eq!(dx, ax);
+        assert_eq!(dy, ay);
+
+        let b3 = ec_scalar_mul(&b, &BigInt::from(3)).unwrap();
+        let b3_add = ec_add(&b2, &b).unwrap();
+        assert!(ec_points_equal(&b3, &b3_add));
+        ed25519_check_eq_bigint(&b3);
+
+        let b_hex = ec_scalar_mul(&b, &BigInt::from(0x123456)).unwrap();
+        ed25519_check_eq_bigint(&b_hex);
+
+        // Order & identity laws
+        assert!(ec_points_equal(&ec_scalar_mul(&b, &BigInt::zero()).unwrap(), &o));
+        assert!(ec_points_equal(&ec_scalar_mul(&b, &BigInt::one()).unwrap(), &b));
+        assert!(ec_points_equal(&ec_scalar_mul(&b, &l).unwrap(), &o));
+        let l_minus_1_b = ec_scalar_mul(&b, &(&l - BigInt::one())).unwrap();
+        ed25519_check_eq_bigint(&l_minus_1_b);
+        assert!(ec_points_equal(&ec_add(&l_minus_1_b, &b).unwrap(), &o));
+        assert!(ec_points_equal(&ec_neg(&b).unwrap(), &l_minus_1_b));
+        assert!(ec_points_equal(&ec_add(&ec_neg(&b_hex).unwrap(), &b_hex).unwrap(), &o));
+
+        // Negative scalars
+        let neg5 = ec_scalar_mul(&b, &BigInt::from(-5)).unwrap();
+        let pos5 = ec_scalar_mul(&b, &BigInt::from(5)).unwrap();
+        assert!(ec_points_equal(&ec_add(&neg5, &pos5).unwrap(), &o));
+
+        // Homomorphism a*B + b*B == (a+b)*B & Schnorr verification g^(r + c*sk) == g^r + (g^sk)^c
+        let mut rng = 0x1122_3344_5566_7788u64;
+        for _ in 0..8 {
+            let sk = rand_bigint_256(&mut rng);
+            let r = rand_bigint_256(&mut rng);
+            let c = rand_bigint_256(&mut rng);
+
+            let pk = ec_scalar_mul(&b, &sk).unwrap();
+            let commit = ec_scalar_mul(&b, &r).unwrap();
+            let z = mod_norm(&(&r + &c * &sk), &l);
+            let lhs = ec_scalar_mul(&b, &z).unwrap();
+            let rhs = ec_add(&commit, &ec_scalar_mul(&pk, &c).unwrap()).unwrap();
+            ed25519_check_eq_bigint(&lhs);
+            assert!(ec_points_equal(&lhs, &rhs), "Schnorr equation failed");
+        }
+    }
 }

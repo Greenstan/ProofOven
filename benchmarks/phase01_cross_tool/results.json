@@ -22,11 +22,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 13.53,
-            "wall_p95_ms": 13.91,
+            "wall_median_ms": 13.0,
+            "wall_p95_ms": 13.3,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
-            "peak_rss_mib": 7.75
+            "peak_rss_mib": 8.12
           }
         },
         {
@@ -41,10 +41,10 @@
           "perf": {
             "trials": 5,
             "wall_median_ms": 43.23,
-            "wall_p95_ms": 43.3,
+            "wall_p95_ms": 44.34,
             "cpu_median_ms": 30.0,
             "cpu_pct": 69.4,
-            "peak_rss_mib": 13.88
+            "peak_rss_mib": 14.0
           }
         },
         {
@@ -58,8 +58,8 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 3.39,
-            "wall_p95_ms": 3.39,
+            "wall_median_ms": 3.31,
+            "wall_p95_ms": 3.32,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
             "peak_rss_mib": 1.88
@@ -81,11 +81,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 82.96,
-            "wall_p95_ms": 83.1,
-            "cpu_median_ms": 70.0,
-            "cpu_pct": 84.4,
-            "peak_rss_mib": 7.88
+            "wall_median_ms": 15.31,
+            "wall_p95_ms": 15.44,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 8.25
           }
         },
         {
@@ -99,10 +99,10 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 79.03,
-            "wall_p95_ms": 80.1,
+            "wall_median_ms": 77.95,
+            "wall_p95_ms": 78.38,
             "cpu_median_ms": 70.0,
-            "cpu_pct": 88.6,
+            "cpu_pct": 89.8,
             "peak_rss_mib": 10.5
           }
         },
@@ -117,8 +117,8 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 3.53,
-            "wall_p95_ms": 3.53,
+            "wall_median_ms": 3.46,
+            "wall_p95_ms": 3.47,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
             "peak_rss_mib": 1.88
@@ -151,11 +151,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 24.94,
-            "wall_p95_ms": 25.36,
-            "cpu_median_ms": 20.0,
-            "cpu_pct": 80.2,
-            "peak_rss_mib": 7.62
+            "wall_median_ms": 12.33,
+            "wall_p95_ms": 12.39,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 7.88
           }
         },
         {
@@ -169,10 +169,10 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 182.35,
-            "wall_p95_ms": 182.63,
+            "wall_median_ms": 178.76,
+            "wall_p95_ms": 182.45,
             "cpu_median_ms": 170.0,
-            "cpu_pct": 93.2,
+            "cpu_pct": 95.1,
             "peak_rss_mib": 15.12
           }
         },
@@ -187,10 +187,10 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 114.78,
-            "wall_p95_ms": 116.11,
-            "cpu_median_ms": 110.0,
-            "cpu_pct": 95.8,
+            "wall_median_ms": 130.77,
+            "wall_p95_ms": 133.55,
+            "cpu_median_ms": 120.0,
+            "cpu_pct": 91.8,
             "peak_rss_mib": 2.5
           }
         }
@@ -210,11 +210,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 105.56,
-            "wall_p95_ms": 105.89,
-            "cpu_median_ms": 100.0,
-            "cpu_pct": 94.7,
-            "peak_rss_mib": 8.38
+            "wall_median_ms": 16.17,
+            "wall_p95_ms": 16.38,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 8.5
           }
         },
         {
@@ -228,11 +228,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 9.31,
-            "wall_p95_ms": 9.32,
+            "wall_median_ms": 9.62,
+            "wall_p95_ms": 10.18,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
-            "peak_rss_mib": 7.62
+            "peak_rss_mib": 7.88
           }
         },
         {
@@ -246,10 +246,10 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 59.08,
-            "wall_p95_ms": 59.92,
+            "wall_median_ms": 64.67,
+            "wall_p95_ms": 64.84,
             "cpu_median_ms": 50.0,
-            "cpu_pct": 84.6,
+            "cpu_pct": 77.3,
             "peak_rss_mib": 15.12
           }
         },
@@ -264,8 +264,8 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 4.4,
-            "wall_p95_ms": 4.59,
+            "wall_median_ms": 4.47,
+            "wall_p95_ms": 4.62,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
             "peak_rss_mib": 2.5
@@ -309,11 +309,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 11.87,
-            "wall_p95_ms": 11.98,
+            "wall_median_ms": 12.26,
+            "wall_p95_ms": 12.36,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
-            "peak_rss_mib": 7.62
+            "peak_rss_mib": 7.88
           }
         },
         {
@@ -327,11 +327,11 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 186.31,
-            "wall_p95_ms": 186.71,
+            "wall_median_ms": 186.85,
+            "wall_p95_ms": 202.59,
             "cpu_median_ms": 170.0,
-            "cpu_pct": 91.2,
-            "peak_rss_mib": 23.55
+            "cpu_pct": 91.0,
+            "peak_rss_mib": 23.62
           }
         },
         {
@@ -345,8 +345,8 @@
           },
           "perf": {
             "trials": 5,
-            "wall_median_ms": 3.52,
-            "wall_p95_ms": 3.54,
+            "wall_median_ms": 3.49,
+            "wall_p95_ms": 3.55,
             "cpu_median_ms": 0.0,
             "cpu_pct": 0.0,
             "peak_rss_mib": 1.88

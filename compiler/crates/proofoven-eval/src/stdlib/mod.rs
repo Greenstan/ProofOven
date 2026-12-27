@@ -8,6 +8,24 @@ use crate::value::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+static STDLIB_GLOBALS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+
+/// Lazily initialized global stdlib table shared across all `EvalSession` instances.
+pub fn stdlib_entries() -> &'static BTreeMap<String, Value> {
+    STDLIB_GLOBALS.get_or_init(|| {
+        let mut env = BTreeMap::new();
+        install_stdlib(&mut env);
+        env
+    })
+}
+
+/// O(log N) zero-allocation lookup into the global lazy stdlib table.
+#[inline]
+pub fn lookup_stdlib(name: &str) -> Option<&'static Value> {
+    stdlib_entries().get(name)
+}
 
 /// Default 256-bit prime used for generic `F_p` / Shamir / Poseidon2 when no explicit prime is passed.
 /// This is the BN254 scalar field prime (widely used in ZK circuits).

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct FnDef {
+    pub attrs: Vec<proofoven_syntax::Attr>,
     pub params: Vec<Param>,
     pub ret: Option<proofoven_syntax::TypeExpr>,
     pub body: Vec<Spanned<Stmt>>,
@@ -153,17 +154,18 @@ pub struct EvalSession {
     pub vm_enabled: bool,
     pub vm_fn_ids: BTreeMap<String, usize>,
     pub vm_chunks: std::sync::Arc<Vec<Option<std::sync::Arc<crate::vm::BytecodeChunk>>>>,
+    pub vm_byte_luts: Vec<Option<Box<[Option<u8>; 256]>>>,
+    pub vm_lut_count: usize,
+    pub vm_lut_watched_globals: BTreeSet<String>,
     vm_dirty: bool,
 }
 
 impl EvalSession {
     pub fn new(opts: EvalOptions) -> Self {
-        let mut root = BTreeMap::new();
-        stdlib::install_stdlib(&mut root);
         let rng = ChaCha20Rng::seed_from_u64(opts.seed);
         Self {
             opts,
-            scopes: vec![root],
+            scopes: vec![BTreeMap::new()],
             frame_bases: vec![0],
             fns: BTreeMap::new(),
             sboxes: BTreeMap::new(),
@@ -203,6 +205,9 @@ impl EvalSession {
             vm_enabled: true,
             vm_fn_ids: BTreeMap::new(),
             vm_chunks: std::sync::Arc::new(Vec::new()),
+            vm_byte_luts: Vec::new(),
+            vm_lut_count: 0,
+            vm_lut_watched_globals: BTreeSet::new(),
             vm_dirty: false,
         }
     }
@@ -210,6 +215,14 @@ impl EvalSession {
     pub fn with_vm(mut self, enabled: bool) -> Self {
         self.vm_enabled = enabled;
         self
+    }
+
+    #[inline]
+    pub fn invalidate_vm_luts(&mut self) {
+        if !self.vm_byte_luts.is_empty() {
+            self.vm_byte_luts.clear();
+            self.vm_lut_count = 0;
+        }
     }
 
     pub fn ensure_vm_compiled(&mut self) {
@@ -231,6 +244,14 @@ impl EvalSession {
                 }
             }
         }
+        self.vm_lut_watched_globals = crate::vm::analyze_purity_and_luts(
+            chunks,
+            &self.scopes[0],
+            &self.sboxes,
+            &self.stubs,
+            &self.protocols,
+        );
+        self.invalidate_vm_luts();
     }
 
     pub fn fork_with_seed(&self, seed: u64) -> Self {
@@ -259,6 +280,7 @@ impl EvalSession {
         cloned.vm_enabled = self.vm_enabled;
         cloned.vm_fn_ids = self.vm_fn_ids.clone();
         cloned.vm_chunks = std::sync::Arc::clone(&self.vm_chunks);
+        cloned.vm_lut_watched_globals = self.vm_lut_watched_globals.clone();
         cloned.vm_dirty = self.vm_dirty;
         cloned
     }
@@ -317,7 +339,7 @@ impl EvalSession {
                 return Some(v.clone());
             }
         }
-        None
+        stdlib::lookup_stdlib(name).cloned()
     }
 
     pub fn set_var(&mut self, name: String, value: Value) {
@@ -331,7 +353,12 @@ impl EvalSession {
                             if id < chunks.len() {
                                 chunks[id] = None;
                             }
+                            self.invalidate_vm_luts();
                         }
+                    } else if !self.vm_lut_watched_globals.is_empty()
+                        && self.vm_lut_watched_globals.contains(&name)
+                    {
+                        self.invalidate_vm_luts();
                     }
                 }
                 self.scopes[i].insert(name, value);
@@ -346,7 +373,12 @@ impl EvalSession {
                     if id < chunks.len() {
                         chunks[id] = None;
                     }
+                    self.invalidate_vm_luts();
                 }
+            } else if !self.vm_lut_watched_globals.is_empty()
+                && self.vm_lut_watched_globals.contains(&name)
+            {
+                self.invalidate_vm_luts();
             }
         }
         if let Some(top) = self.scopes.last_mut() {
@@ -372,6 +404,12 @@ impl EvalSession {
     }
 
     pub fn define_local(&mut self, name: String, value: Value) {
+        if self.scopes.len() == 1
+            && !self.vm_lut_watched_globals.is_empty()
+            && self.vm_lut_watched_globals.contains(&name)
+        {
+            self.invalidate_vm_luts();
+        }
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name, value);
         }
@@ -464,6 +502,7 @@ impl EvalSession {
         for item in items {
             match &item.node {
                 TopDecl::Fn {
+                    attrs,
                     name,
                     params,
                     ret,
@@ -473,6 +512,7 @@ impl EvalSession {
                     self.fns.insert(
                         name.clone(),
                         FnDef {
+                            attrs: attrs.clone(),
                             params: params.clone(),
                             ret: ret.clone(),
                             body: body.clone(),
@@ -491,6 +531,7 @@ impl EvalSession {
                         chunks.push(None);
                     }
                     self.vm_dirty = true;
+                    self.invalidate_vm_luts();
                     self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
                 }
                 TopDecl::TypeAlias { name, target, .. } => {
@@ -903,6 +944,13 @@ impl EvalSession {
             return Ok(());
         }
         if item.path.first().map(|s| s.as_str()) == Some("std") {
+            if let Some(alias) = &item.alias {
+                if let Some(last) = item.path.last() {
+                    if let Some(val) = stdlib::lookup_stdlib(last) {
+                        self.define_local(alias.clone(), val.clone());
+                    }
+                }
+            }
             return Ok(());
         }
 
@@ -944,7 +992,6 @@ impl EvalSession {
             child_opts.random_inputs = false;
 
             let mut child = EvalSession::new(child_opts);
-            let stdlib_snapshot = child.scopes[0].clone();
             child.active_imports = self.active_imports.clone();
             child.active_imports.insert(canon.clone());
             child.import_stack = self.import_stack.clone();
@@ -959,12 +1006,10 @@ impl EvalSession {
                 if k.starts_with("__") {
                     continue;
                 }
-                match stdlib_snapshot.get(k) {
-                    Some(orig) if orig == v => {}
-                    _ => {
-                        raw_exports.insert(k.clone(), v.clone());
-                    }
+                if stdlib::lookup_stdlib(k) == Some(v) {
+                    continue;
                 }
+                raw_exports.insert(k.clone(), v.clone());
             }
 
             let prefix = format!("__m{}_", fnv1a_hex(&canon.to_string_lossy()));

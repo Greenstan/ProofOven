@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod eval;
 pub mod runner;
 pub mod stdlib;
