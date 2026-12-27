@@ -171,16 +171,20 @@ oven bake protocol.oven --synthesize-sim
 
 The synthesizer generates candidate simulator skeletons matching the adversary's interface and oracle views, checks simulator isolation (Gate 4) and transcript indistinguishability against counterexample traces, and emits a ready-to-audit `.oven` `simulator` block.
 
-### 5.3 Lean 4 `PRHL.lean` & `EcosystemBridges.lean`
+### 5.3 Lean 4 Kernel, 65-Rule Rewrite Soundness & Pure-Rust Solvers
 
-ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with two core verification layers that require zero Mathlib build dependency:
+ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency and is audited by `oven audit-axioms`:
 
+- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): Verified **65-rule** rewrite engine (expanded from 33 -> 65 rules) with a **65/65 1-to-1 bijection** between `proofoven-rewrite` and Lean 4 soundness lemmas, and **175 theorems** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`).
 - **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
+- **`ProofOven.Kernel.TreeForking`** ([`lean/ProofOven/Kernel/TreeForking.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/TreeForking.lean)): General forking and multi-way tree-forking extraction lemmas (AFK21 / BN06) for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs.
+- **`ProofOven.Measure` (Isolated Tier-B)** ([`lean/ProofOven/Measure.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Measure.lean)): Strictly isolated Tier-B measure-theoretic library (never imported by `ProofOven.Kernel`) supporting Differential Privacy (DP) composition and CKKS approximate-arithmetic noise bounds.
 - **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Interop/EcosystemBridges.lean)): Typed zero-`sorry` interop interfaces connecting ProofOven certificates to the broader Lean 4 cryptographic verification ecosystem:
   - **`VCVio`** ([`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio), `OracleCompBridge` / `VCVioOracleSpec`) — Projects `Interface` + `GradedComp` into oracle-query-bounded VCVio specs.
   - **`SampCert`** ([`leanprover/SampCert`](https://github.com/leanprover/SampCert), `DiscreteGaussBound`) — Composable discrete Gaussian sampling and additive TVD bounds.
   - **`CompPoly`** (`PolyEvalBridge`) — Univariate polynomial evaluation over `Z / pZ`.
   - **`ArkLib`** ([`Verified-zkEVM/ArkLib`](https://github.com/Verified-zkEVM/ArkLib), `R1csSoundnessBridge`) — Typed R1CS / arithmetization soundness bridge for ZK circuits.
+- **Pure-Rust `proofoven-solver` & Bundled Backends:** Built-in Tier-0 solver theories covering **`QF_BV`** (bitvectors), **`QF_LRA`** (linear real arithmetic), **`QF_UFLIA`** (uninterpreted functions + linear integer arithmetic), and **`QF_FF`** (finite fields), alongside bundled permissive **`CaDiCaL`** (SAT/LRAT) and **`HiGHS`** (MILP/LP) engines.
 
 ## Further Reading
 

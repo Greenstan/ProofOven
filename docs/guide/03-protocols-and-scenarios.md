@@ -296,6 +296,51 @@ oven sweep psi_ca.oven --runs 10000 --seed 0xC0FFEE
 oven trace psi_ca.oven --scenario psica_replay_and_generator --tui
 ```
 
+---
+
+## 6. Dynamic Cohorts (`cohort`), Mobile Corruption (`threat: Mobile`) & `on_heal:` Hooks
+
+For threshold committees, consensus validators, and proactive secret-sharing protocols where party sets are parameterized and adversaries can move between parties across epochs, `.oven` supports **`cohort`** declarations, **`threat: Mobile(...)`**, and **`on_heal(...)`** hooks:
+
+```oven
+protocol ProactiveSS
+  threat: Mobile(threshold: 2)
+:
+  cohort Validators(7, threshold: 2)
+  cohort Observers(n)
+
+  round 1:
+    Validators:
+      share <-$ Z_q
+
+  on_heal(v):
+    delta <-$ Z_q
+    share = share + delta
+```
+
+- **Cohort threshold checks:** `oven check` statically validates every `cohort` declaration, rejecting impossible thresholds with **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** (when `threshold > size`) and flagging **`W_COHORT_ZERO_THRESHOLD`** when `threshold == 0`.
+- **Mobile corruption adequacy (Gate 6):** Declaring `threat: Mobile(...)` without an `on_heal(...):` epoch-refresh / key-resharing hook fails Adequacy Gate 6 with **`E_ADEQ_MOBILE_MISSING_ON_HEAL`** (`◔ UNDERBAKED`). If an `on_heal` hook is present but does not sample fresh randomness (`<-$`) or update/reshare secret state, ProofOven emits **`W_MOBILE_ON_HEAL_NO_REFRESH`**.
+
+---
+
+## 7. Abadi–Needham Static Protocol Lints & Course Specifications
+
+`oven check`, `oven lint`, and `oven bake` automatically run static protocol hygiene lints based on the **Abadi–Needham engineering principles** and CBC-MAC safety rules:
+
+| Diagnostic | Principle / Check | What It Flags |
+| :--- | :--- | :--- |
+| **`W_AN_ENC_WITHOUT_MAC`** | Principle 5 (Auth + Enc) | Unauthenticated encryption (`AES_CTR`, `AES_CBC`) without a companion MAC (`HMAC_SHA256`) or AEAD (`AES_GCM`, `ChaCha20_Poly1305`) |
+| **`W_AN_MISSING_IDENTITY`** | Principles 1 & 3 (Explicitness) | Encrypted or signed protocol message omits explicit sender/responder principal identities |
+| **`W_AN_MISSING_FRESHNESS`** | Principle 4 (Freshness) | Session-key distribution or authentication message lacks a fresh nonce or timestamp |
+| **`W_CBCMAC_VARLEN`** | Variable-Length CBC-MAC | Raw CBC-MAC applied to variable-length inputs (vulnerable to concatenation/extension forgery; switch to `CMAC_AES` or `HMAC_SHA256`) |
+
+For educational examples or deliberately vulnerable protocols where you want to silence these lints on a specific protocol block, annotate the protocol with **`@allow(abadi_needham)`**.
+
+Explore complete, runnable course and textbook protocol specifications in `tests/phase04/`:
+- `tests/phase04/pki_x509_and_openpgp.oven` — Hierarchical X.509 PKI certificate chains vs. OpenPGP Web of Trust.
+- `tests/phase04/tls_classic_vs_tls13.oven` — Classic RSA key-transport TLS vs. TLS 1.3 ephemeral ECDHE + HKDF transcript-bound handshake.
+- `tests/phase04/needham_schroeder_denning_sacco.oven` — Needham–Schroeder (Lowe's fix) and Denning–Sacco key-distribution protocols with Abadi–Needham lint checks.
+
 ## Further Reading
 
 - [Ran Canetti — Universally Composable Security: A New Paradigm for Cryptographic Protocols (ePrint 2000/067)](https://eprint.iacr.org/2000/067)

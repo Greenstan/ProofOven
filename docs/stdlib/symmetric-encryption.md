@@ -1,6 +1,6 @@
-# Symmetric Encryption (`AES128`, `ChaCha20`, `OTP`, Planned AEAD/Lightweight)
+# Symmetric Encryption (`AES128`, `AES_GCM`, `ChaCha20`, `ChaCha20_Poly1305`, `AES_CFB`/`OFB`/`CTR`, `OTP`, Tracing & Planned Lightweight)
 
-Block ciphers, stream ciphers, information-theoretic One-Time Pad, and planned authenticated / lightweight symmetric primitives.
+Block ciphers, authenticated encryption (AEAD), NIST confidentiality modes, stream ciphers, information-theoretic One-Time Pad, step-by-step subcomponent tracing, and planned lightweight symmetric primitives.
 
 ---
 
@@ -170,34 +170,48 @@ test "One-Time Pad round-trip and two-time pad leak":
 
 ---
 
-## 4. Planned Symmetric Primitives (`AES-GCM`, `SPECK`, `Ascon`)
-
-### 4.1 `AES-GCM` *(Planned)*
+## 4. `AES_GCM` (NIST SP 800-38D Authenticated Encryption)
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(planned stdlib AEAD)* |
-| **Required Assumptions** | AES `PRP` + Information-Theoretic `GHASH` universal hash over `GF(2^128)` |
-| **Concrete Security** | 128 b (AES-128-GCM) / 256 b (AES-256-GCM) classical · 64 b / 128 b quantum; 128 b GHASH tag |
-| **Standards & Industry Use** | NIST SP 800-38D; TLS 1.3, IPsec, QUIC, cloud KMS |
-| **Known Attacks & Pitfalls** | **Nonce reuse is catastrophic** (recovers GHASH authentication key `H` -> arbitrary forgeries + keystream XOR leak); short tags weaken authenticity |
-| **ProofOven Detection** | `oven attack --pillar proto` flags nonce reuse (`E_NONCE_REUSE`); `oven bake` checks IND-CPA + INT-CTXT -> IND-CCA |
-| **Recommended Replacement** | Until built-in `AES-GCM` lands, combine `ChaCha20` or `AES128` (CTR) with `HMAC_SHA256` (Encrypt-then-MAC) |
+| **Security Status** | `SECURE` *(AEAD — provides confidentiality + integrity + AAD authentication when nonces are unique)* |
+| **Required Assumptions** | AES-128 `PRP` + Information-Theoretic `GHASH` universal hash over `GF(2^128)` |
+| **Concrete Security** | 128 b classical · 64 b quantum (Grover key search); 128 b GHASH authentication tag |
+| **Standards & Industry Use** | NIST SP 800-38D; TLS 1.3, IPsec, QUIC, WireGuard/cloud KMS, hardware AES-NI + PCLMULQDQ |
+| **Known Attacks & Pitfalls** | **Nonce reuse is catastrophic** (recovers GHASH authentication key `H` -> arbitrary forgeries + keystream XOR leak); always use a unique 96-bit (12-byte) nonce per message under a given key; verify tag in constant time before releasing plaintext (enforced internally) |
+| **ProofOven Detection** | `oven attack --pillar proto` flags nonce reuse (`E_NONCE_REUSE`); `oven bake` models IND-CPA + INT-CTXT -> IND-CCA |
+| **Recommended Replacement** | N/A — modern NIST AEAD standard (use `ChaCha20_Poly1305` for 256-bit key / 128-bit PQ symmetric margin or constant-time software) |
 
-#### API & Signatures *(Planned)*
+#### API & Signatures
 
-- `AES_GCM.seal(key, nonce, aad, pt) -> (ct, tag)`
-- `AES_GCM.open(key, nonce, aad, ct, tag) -> Option(pt)`
+- `AES_GCM.encrypt(key: Byte[16], nonce: Byte[*], aad: Byte[*] | Str, pt: Byte[*] | Str) -> (Byte[*], Byte[16])`
+- `AES_GCM.decrypt(key: Byte[16], nonce: Byte[*], aad: Byte[*] | Str, ct: Byte[*], tag: Byte[16]) -> Byte[*]`
 
-#### Runnable Example *(Encrypt-then-MAC interim pattern)*
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key) |
+| `nonce` | `Byte[*]` | 12-byte (96-bit) IV recommended per NIST SP 800-38D; **must be unique per `(key, msg)`** |
+| `aad` | `Byte[*] \| Str` | Additional Authenticated Data (authenticated in GHASH, not encrypted; pass `""` or `hex""` if empty) |
+| `pt` / `ct` | `Byte[*] \| Str` | Arbitrary-length plaintext or ciphertext |
+| `tag` | `Byte[16]` | 16-byte (128-bit) GMAC authentication tag; verified in constant time (aborts with error on mismatch) |
+| **Returns** | `(Byte[*], Byte[16])` / `Byte[*]` | `encrypt` returns `(ct, tag)`; `decrypt` returns `pt` or errors on tag mismatch |
+
+#### Runnable Example (AEAD Seal, Open & AAD Binding)
 
 ```oven
-import std.crypto.{ChaCha20, HMAC_SHA256}
+import std.crypto.AES_GCM
+import std.text.Utf8
 
-fn etm_seal(enc_key: Byte[32], mac_key: Byte[32], nonce: Byte[12], pt: Str) -> (Byte[*], Byte[32]):
-  ct  = ChaCha20.encrypt(enc_key, nonce, 1, pt)
-  tag = HMAC_SHA256(mac_key, ct)
-  return (ct, tag)
+test "NIST SP 800-38D AES-128-GCM round-trip":
+  key   = hex"feffe9928665731c6d6a8f9467308308"
+  nonce = hex"cafebabefacedbaddecaf888"
+  aad   = "header:v1"
+  pt    = "authenticated secret payload"
+
+  (ct, tag) = AES_GCM.encrypt(key, nonce, aad, pt)
+  assert(len(tag) == 16)
+  dec = AES_GCM.decrypt(key, nonce, aad, ct, tag)
+  assert(Utf8.decode(dec) == pt)
 ```
 
 #### Further Reading
@@ -205,7 +219,167 @@ fn etm_seal(enc_key: Byte[32], mac_key: Byte[32], nonce: Byte[12], pt: Str) -> (
 - [NIST SP 800-38D — Recommendation for Galois/Counter Mode (GCM) and GMAC](https://csrc.nist.gov/pubs/sp/800/38/d/final)
 - [Antoine Joux — Authentication Failures in NIST Version of GCM (Forbidden Attack)](https://csrc.nist.gov/csrc/media/projects/block-cipher-techniques/documents/bcm/comments/800-38-series-drafts/gcm/joux_comments.pdf)
 
-### 4.2 `SPECK` *(Planned)*
+---
+
+## 5. `ChaCha20_Poly1305` (RFC 8439 §2.8.2 Authenticated Encryption)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(AEAD — 256-bit key, constant-time Poly1305 tag verification)* |
+| **Required Assumptions** | ChaCha20 `PRF` + Information-Theoretic Poly1305 one-time authenticator over `GF(2^130 - 5)` |
+| **Concrete Security** | 256 b classical · 128 b quantum (Grover key search); 128 b Poly1305 authentication tag |
+| **Standards & Industry Use** | IETF RFC 8439 §2.8.2; TLS 1.3 (`TLS_CHACHA20_POLY1305_SHA256`), WireGuard, OpenSSH, Signal |
+| **Known Attacks & Pitfalls** | **Nonce reuse is catastrophic** (reuses one-time Poly1305 key `r`, allowing universal tag forgery + `pt1 xor pt2` recovery); 96-bit random nonces hit birthday collision at `2^48` messages (use a monotonic counter) |
+| **ProofOven Detection** | `oven attack --pillar proto` flags nonce reuse (`E_NONCE_REUSE`); constant-time tag comparison is enforced internally |
+| **Recommended Replacement** | N/A — recommended default AEAD for software implementations and 128-bit post-quantum symmetric margin |
+
+#### API & Signatures
+
+- `ChaCha20_Poly1305.encrypt(key: Byte[32], nonce: Byte[12], aad: Byte[*] | Str, pt: Byte[*] | Str) -> (Byte[*], Byte[16])`
+- `ChaCha20_Poly1305.decrypt(key: Byte[32], nonce: Byte[12], aad: Byte[*] | Str, ct: Byte[*], tag: Byte[16]) -> Byte[*]`
+
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `key` | `Byte[32]` | Exactly 32 bytes (256-bit key) |
+| `nonce` | `Byte[12]` | Exactly 12 bytes (96-bit IETF nonce); **must be unique per message under `key`** |
+| `aad` | `Byte[*] \| Str` | Additional Authenticated Data (authenticated, not encrypted) |
+| `pt` / `ct` | `Byte[*] \| Str` | Arbitrary-length plaintext or ciphertext |
+| `tag` | `Byte[16]` | 16-byte Poly1305 tag; verified in constant time (errors on mismatch) |
+| **Returns** | `(Byte[*], Byte[16])` / `Byte[*]` | `encrypt` returns `(ct, tag)`; `decrypt` returns `pt` |
+
+#### Runnable Example (RFC 8439 §2.8.2 AEAD Round-Trip)
+
+```oven
+import std.crypto.ChaCha20_Poly1305
+import std.text.Utf8
+
+test "RFC 8439 ChaCha20-Poly1305 AEAD seal and open":
+  key   = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  nonce = hex"070000004041424344454647"
+  aad   = hex"50515253c0c1c2c3c4c5c6c7"
+  pt    = "Ladies and Gentlemen of the class of '99"
+
+  (ct, tag) = ChaCha20_Poly1305.encrypt(key, nonce, aad, pt)
+  assert(len(tag) == 16)
+  dec = ChaCha20_Poly1305.decrypt(key, nonce, aad, ct, tag)
+  assert(Utf8.decode(dec) == pt)
+```
+
+#### Further Reading
+
+- [IETF RFC 8439 — Section 2.8: AEAD_CHACHA20_POLY1305](https://datatracker.ietf.org/doc/html/rfc8439#section-2.8)
+- [D. J. Bernstein — The Poly1305-AES Message-Authentication Code (FSE 2005)](https://cr.yp.to/mac.html)
+
+---
+
+## 6. NIST SP 800-38A Confidentiality Modes (`AES_CFB`, `AES_OFB`, `AES_CTR`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(confidentiality ONLY — malleable without a MAC; MUST pair with `HMAC_SHA256` / `AES_CMAC` or use AEAD)* |
+| **Required Assumptions** | AES-128 `PRP` + unpredictable IV (`CFB`/`OFB`) or unique counter block (`CTR`) |
+| **Concrete Security** | 128 b classical · 64 b quantum (Grover key search) for IND-CPA; **0 b IND-CCA** without authentication |
+| **Standards & Industry Use** | NIST SP 800-38A (`CFB-128`, `OFB-128`, `CTR-128`); legacy transport/storage protocols, streaming encryption |
+| **Known Attacks & Pitfalls** | **No integrity protection** — flipping bits in ciphertext flips corresponding plaintext bits (`OFB`/`CTR`) or corrupts the next block (`CFB`); **IV/counter reuse** in `OFB`/`CTR` immediately leaks `pt1 xor pt2`; predictable IVs break IND-CPA in `CFB` |
+| **ProofOven Detection** | `oven lint` / `oven attack` emits **`W_AN_ENC_WITHOUT_MAC`** when used without a MAC/AEAD and flags repeated IVs/nonces (`E_NONCE_REUSE`) |
+| **Recommended Replacement** | Prefer `AES_GCM` or `ChaCha20_Poly1305` for authenticated encryption, or combine `AES_CTR` with `HMAC_SHA256` / `AES_CMAC` (Encrypt-then-MAC) |
+
+#### API & Signatures
+
+- `AES_CFB.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_CFB.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_OFB.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_OFB.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_CTR.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_CTR.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
+
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `data` | `Byte[*] \| Str` | Arbitrary-length plaintext or ciphertext (comes **first**, matching `AES128.encrypt(pt, key)`) |
+| `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key) |
+| `iv` | `Byte[16]` | 16-byte initialization vector (`CFB`/`OFB`) or initial 128-bit counter block (`CTR`) |
+| **Returns** | `Byte[*]` | Encrypted or decrypted bytes of identical length to `data` |
+
+#### Runnable Example (CFB, OFB & CTR + Encrypt-then-MAC)
+
+```oven
+import std.crypto.{AES_CFB, AES_OFB, AES_CTR, AES_CMAC}
+import std.text.Utf8
+
+test "NIST SP 800-38A AES-128 CFB, OFB, and CTR round-trips":
+  key = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  iv  = hex"000102030405060708090a0b0c0d0e0f"
+  msg = "Confidentiality-only mode -- pair with MAC!"
+
+  c_cfb = AES_CFB.encrypt(msg, key, iv)
+  assert(Utf8.decode(AES_CFB.decrypt(c_cfb, key, iv)) == msg)
+
+  c_ofb = AES_OFB.encrypt(msg, key, iv)
+  assert(Utf8.decode(AES_OFB.decrypt(c_ofb, key, iv)) == msg)
+
+  c_ctr = AES_CTR.encrypt(msg, key, iv)
+  assert(Utf8.decode(AES_CTR.decrypt(c_ctr, key, iv)) == msg)
+
+  // Always authenticate confidentiality-only ciphertexts (e.g., Encrypt-then-MAC)
+  mac_k = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  tag   = AES_CMAC.mac(mac_k, iv || c_ctr)
+  assert(AES_CMAC.verify(mac_k, iv || c_ctr, tag))
+```
+
+#### Further Reading
+
+- [NIST SP 800-38A — Recommendation for Block Cipher Modes of Operation](https://csrc.nist.gov/pubs/sp/800/38/a/final)
+- [Bellare & Namprempre — Authenticated Encryption: Relations among Notions and Analysis of the Generic Composition Paradigm (ASIACRYPT 2000)](https://eprint.iacr.org/2000/025)
+
+---
+
+## 7. Step-by-Step Subcomponent Tracing (`AES128_trace`, `ChaCha20_trace`)
+
+ProofOven supports opt-in, zero-overhead subcomponent tracing for symmetric primitives — both programmatically via `*_trace` helpers and from the CLI via `oven trace --into-primitives` (which emits per-round trace events such as `primitive.aes128.round` without penalizing normal `AES128` / `ChaCha20` execution).
+
+#### API & Signatures
+
+- `AES128_trace(pt: Byte[16], key: Byte[16]) -> Map`
+  - Returns a map with:
+    - `"ciphertext"`: `Byte[16]` (matches `AES128.encrypt(pt, key)` bit-for-bit)
+    - `"initial_state"`: `Byte[16]` (state after initial `AddRoundKey` with `round_keys[0]`)
+    - `"round_keys"`: `Byte[16][11]` (expanded FIPS 197 key schedule `K_0..K_10`)
+    - `"rounds"`: list of 10 round maps (`1..=10`), each containing `"round"`, `"after_sub_bytes"`, `"after_shift_rows"`, `"after_mix_columns"`, and `"after_add_round_key"`
+- `ChaCha20_trace(key: Byte[32], nonce: Byte[12], counter: Nat) -> Map`
+  - Returns a map with:
+    - `"keystream"`: `Byte[64]` (64-byte RFC 8439 keystream block matching `ChaCha20.encrypt(key, nonce, counter, zeros64)`)
+    - `"initial_state"`: `Int[16]` (initial 4x4 matrix of 32-bit little-endian words)
+    - `"double_rounds"`: `Int[16][10]` (16-word state snapshot after each of the 10 column+diagonal double rounds)
+
+#### Runnable Example (Inspecting AES-128 & ChaCha20 Round States)
+
+```oven
+import std.crypto.{AES128, AES128_trace, ChaCha20_trace}
+
+test "Step-by-step AES128_trace and ChaCha20_trace":
+  // 1. FIPS 197 Appendix B traced block
+  pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
+  key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  t_aes = AES128_trace(pt, key)
+  assert(t_aes.ciphertext == AES128.encrypt(pt, key))
+  assert(len(t_aes.round_keys) == 11)
+  assert(len(t_aes.rounds) == 10)
+  assert(t_aes.rounds[9].after_add_round_key == t_aes.ciphertext)
+
+  // 2. RFC 8439 ChaCha20 10-double-round trace
+  k32 = hex"0001020304050607 08090a0b0c0d0e0f 1011121314151617 18191a1b1c1d1e1f"
+  n12 = hex"00000009 0000004a 00000000"
+  t_cc = ChaCha20_trace(k32, n12, 1)
+  assert(len(t_cc.keystream) == 64)
+  assert(len(t_cc.initial_state) == 16)
+  assert(len(t_cc.double_rounds) == 10)
+```
+
+---
+
+## 8. Planned Lightweight Symmetric Primitives (`SPECK`, `Ascon`)
+
+### 8.1 `SPECK` *(Planned)*
 
 | Attribute | Details |
 | :--- | :--- |
@@ -237,7 +411,7 @@ fn speck64_round(x: Int, y: Int, k: Int) -> (Int, Int):
 - [Beaulieu et al. — The SIMON and SPECK Families of Lightweight Block Ciphers (ePrint 2013/404)](https://eprint.iacr.org/2013/404)
 - [Lipmaa & Moriai — Efficient Algorithms for Computing Differential Properties of Addition (FSE 2001)](https://link.springer.com/chapter/10.1007/3-540-45473-X_28)
 
-### 4.3 `Ascon-AEAD128` *(Planned)*
+### 8.2 `Ascon-AEAD128` *(Planned)*
 
 | Attribute | Details |
 | :--- | :--- |

@@ -116,6 +116,30 @@ oven pantry install @pack/smt
 oven doctor                  # Verify all installed Tier-0 & Tier-2 engines
 ```
 
+### Offline / Local Mirror Pack Installation (`--mirror` / `PROOFOVEN_PANTRY_MIRROR`)
+
+For air-gapped CI runners, artifact evaluations, or reproducible institutional mirrors, `oven pantry install @pack/<name>` supports local and `file://` mirror directories via **`--mirror <PATH|file://...>`** or the **`PROOFOVEN_PANTRY_MIRROR`** environment variable:
+
+```bash
+oven pantry install @pack/lean --mirror /opt/proofoven-mirror
+# Or via environment variable:
+PROOFOVEN_PANTRY_MIRROR=file:///opt/proofoven-mirror oven pantry install @pack/smt
+```
+
+- **Mirror manifest format:** Place a `manifest.json` (or `<name>.manifest.json` / `<name>/manifest.json`) in the mirror directory mapping the pack name to its archive filename and expected SHA-256 digest (alternatively, provide `<name>.tar` or `<name>.bundle` alongside a `<name>.tar.sha256` / `<name>.sha256` sidecar file):
+  ```json
+  {
+    "packs": {
+      "@pack/lean": {
+        "file": "lean.tar",
+        "sha256": "<64-hex-sha256-digest>"
+      }
+    }
+  }
+  ```
+- **Verification & extraction:** `oven pantry` stages the payload, verifies its **SHA-256** digest against the manifest, computes its **BLAKE3** content digest for `proofoven.lock`, and extracts the verified archive into `.proofoven/pantry/packs/<name>/`.
+- **Atomic rollback on mismatch:** If the payload digest does not match the manifest, installation aborts with **`E_PANTRY_SHA256_MISMATCH`**, deletes all temporary staging files, and leaves both `ProofOven.kitchen` and `proofoven.lock` completely untouched.
+
 ## Further Reading
 
 - [TOML Specification v1.0.0](https://toml.io/en/)

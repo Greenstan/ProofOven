@@ -51,6 +51,34 @@ test "FIPS 180-4 SHA-256 and domain-separated usage":
 - [NIST FIPS 180-4 — Secure Hash Standard (SHS)](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)
 - [Boneh & Shoup — Ch. 8: Collision Resistant Hashing](https://toc.cryptobook.us/)
 
+### 1.1 Step-by-Step Compression Trace (`SHA256_trace`)
+
+For pedagogical inspection, KAT debugging, and differential/compression analysis, `SHA256_trace(msg)` records every FIPS 180-4 padded 64-byte block, expanded message schedule `W[0..64]`, and all 64 `(a, b, c, d, e, f, g, h)` working-register states per block. Its `"digest"` matches `SHA256(msg)` bit-for-bit, while normal `SHA256(...)` calls incur **zero tracing overhead** (use `oven trace --into-primitives` on the CLI to stream `primitive.sha256.round` events during protocol runs).
+
+#### API & Signatures
+
+- `SHA256_trace(msg: Byte[*] | Str) -> Map` *(available in `std.crypto.SHA256_trace` and globally)*
+  - `"digest"`: `Byte[32]` — final SHA-256 digest (identical to `SHA256(msg)`)
+  - `"padded_blocks"`: `Byte[64][*]` — FIPS 180-4 `0x80 || 0x00* || bit_len_be64` padded 512-bit blocks
+  - `"schedule"`: `Int[64][*]` — expanded 32-bit message schedule words `W[0..64]` for each block
+  - `"rounds"`: `Int[8][64][*]` — 64 working-state snapshots `[a, b, c, d, e, f, g, h]` per block
+  - `"initial_h"`: `Int[8]` — FIPS 180-4 initial hash values `H_0..H_7`
+
+#### Runnable Example (`SHA256_trace` Verification)
+
+```oven
+import std.hash.SHA256
+import std.crypto.SHA256_trace
+
+test "SHA256_trace matches SHA256 bit-for-bit":
+  t = SHA256_trace("abc")
+  assert(t.digest == SHA256("abc"))
+  assert(len(t.padded_blocks) == 1)
+  assert(len(t.schedule[0]) == 64)
+  assert(len(t.rounds[0]) == 64)
+  assert(len(t.initial_h) == 8)
+```
+
 ---
 
 ## 2. `SHA3_256`
@@ -170,7 +198,58 @@ fn seal_etm(ek: Byte[32], mk: Byte[32], nonce: Byte[12], msg: Str) -> (Byte[*], 
 
 ---
 
-## 5. `merkle_root`
+## 5. `AES_CMAC` (NIST SP 800-38B Cipher-Based MAC)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(block-cipher MAC — safe for arbitrary-length messages, unlike raw `CBC_MAC`)* |
+| **Required Assumptions** | AES-128 Pseudorandom Permutation (`PRP`) |
+| **Concrete Security** | 128 b classical (birthday forgery bound at `2^64` blocks under one key) · 64 b quantum (Grover key search) |
+| **Standards & Industry Use** | NIST SP 800-38B, IETF RFC 4493; Bluetooth LE, IPsec, Zigbee, automotive/IoT HSMs, key derivation (NIST SP 800-108) |
+| **Known Attacks & Pitfalls** | Reusing a key across `>= 2^64` blocks enables birthday collisions; non-constant-time tag comparison leaks MAC bytes (`AES_CMAC.verify` uses constant-time comparison internally); never substitute raw `std.legacy.CBC_MAC` on variable-length inputs (`W_CBCMAC_VARLEN`) |
+| **ProofOven Detection** | `oven lint` recommends `AES_CMAC` whenever variable-length `CBC_MAC` triggers **`W_CBCMAC_VARLEN`** |
+| **Recommended Replacement** | N/A — NIST standard block-cipher MAC (or use `HMAC_SHA256` for 256-bit key / 128-bit PQ margin) |
+
+#### API & Signatures
+
+- `AES_CMAC.mac(key: Byte[16], msg: Byte[*] | Str) -> Byte[16]`
+- `AES_CMAC.verify(key: Byte[16], msg: Byte[*] | Str, tag: Byte[16]) -> Bool`
+
+| Parameter | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key) |
+| `msg` | `Byte[*] \| Str` | Arbitrary-length message (including empty `""` or non-block-aligned lengths; internally derives subkeys `K1`, `K2`) |
+| `tag` | `Byte[16]` | 16-byte authentication tag checked in constant time by `verify` |
+| **Returns** | `Byte[16]` / `Bool` | 16-byte CMAC tag (`mac`) or constant-time verification boolean (`verify`) |
+
+#### Runnable Example (RFC 4493 AES-128-CMAC Test Vector)
+
+```oven
+import std.crypto.AES_CMAC
+
+test "RFC 4493 AES-128-CMAC empty and non-empty vectors":
+  key = hex"2b7e151628aed2a6abf7158809cf4f3c"
+
+  // RFC 4493 Example 1: empty message
+  tag0 = AES_CMAC.mac(key, hex"")
+  assert(tag0 == hex"bb1d6929e95937287fa37d129b756746")
+  assert(AES_CMAC.verify(key, hex"", tag0))
+
+  // RFC 4493 Example 2: 16-byte message
+  msg16 = hex"6bc1bee22e409f96e93d7e117393172a"
+  tag16 = AES_CMAC.mac(key, msg16)
+  assert(tag16 == hex"070a16b46b4d4144f79bdd9dd04a287c")
+  assert(AES_CMAC.verify(key, msg16, tag16))
+```
+
+#### Further Reading
+
+- [NIST SP 800-38B — Recommendation for Block Cipher Modes of Operation: The CMAC Mode for Authentication](https://csrc.nist.gov/pubs/sp/800/38/b/final)
+- [IETF RFC 4493 — The AES-CMAC Algorithm](https://datatracker.ietf.org/doc/html/rfc4493)
+
+---
+
+## 6. `merkle_root`
 
 | Attribute | Details |
 | :--- | :--- |
@@ -215,7 +294,7 @@ test "Parallel BLAKE3 Merkle root (strings and hex leaves)":
 
 ---
 
-## 6. `ROM` (`RandomOracle`)
+## 7. `ROM` (`RandomOracle`)
 
 | Attribute | Details |
 | :--- | :--- |
@@ -259,13 +338,13 @@ fn derive_tag(x: Str) -> Byte[32]:
 
 ---
 
-## 7. `Poseidon2` *(Planned Full Algebraic KAT / Grobner Suite)*
+## 8. `Poseidon2` (Concrete Goldilocks Algebraic Permutation & Sponge)
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(ZK-friendly algebraic hash; planned full KAT & Grobner audit)* |
-| **Required Assumptions** | Algebraic sponge / resistance to Grobner-basis, interpolation, and CICO attacks |
-| **Concrete Security** | 128 b classical (parameterized over BN254/BLS12-381/Goldilocks fields) · ~64–85 b quantum collision |
+| **Security Status** | `SECURE` *(concrete Goldilocks ZK algebraic permutation & sponge)* |
+| **Required Assumptions** | Algebraic sponge / resistance to Grobner-basis, interpolation, and CICO attacks over Goldilocks field |
+| **Concrete Security** | 128 b classical (`p = 2^64 - 2^32 + 1`, `t = 8`, rate `r = 4`, capacity `c = 4`, S-box `d = 7`, `R_F = 8` full external rounds, `R_P = 22` partial internal rounds) · ~64–85 b quantum collision |
 | **Standards & Industry Use** | Grassi et al. (2023); Plonky3, SP1, Halo2, zkEVMs, shielded `zk_tx` circuits |
 | **Known Attacks & Pitfalls** | Insufficient full or partial rounds enable algebraic Grobner-basis / interpolation breaks; NOT a drop-in replacement for SHA-2/3 outside ZK circuits |
 | **ProofOven Detection** | `oven attack --pillar zk` checks circuit constraints (`E_ZK_UNCONSTRAINED_WITNESS`); `@pack/groebner` supports algebraic round-reduced audits |
@@ -273,18 +352,30 @@ fn derive_tag(x: Str) -> Byte[32]:
 
 #### API & Signatures
 
-- `Poseidon2(inputs: Field[*]) -> Field` *(available in `std.hash.Poseidon2` and `std.crypto.Poseidon2`)*
+Available in both `std.hash.Poseidon2` and `std.crypto.Poseidon2`:
 
-#### Runnable Example
+- `Poseidon2(inputs...) -> Int` / `Poseidon2.hash(inputs...) -> Int` — concrete Goldilocks sponge hash (`t = 8`, rate `4`, capacity `4`, domain-separated by input length)
+- `Poseidon2.permute(state: Int[8]) -> Int[8]` — forward 8-element Goldilocks algebraic permutation ($R_F = 8$ external rounds with $M_E = \mathrm{circ}(2 M_4, M_4)$, $R_P = 22$ internal rounds with $M_I = \mathrm{diag}(\mu) + J$, S-box $x^7$)
+- `Poseidon2.permute_inv(state: Int[8]) -> Int[8]` — exact inverse permutation (using $7^{-1} \bmod (p - 1)$ and Sherman-Morrison inverse linear layer)
+- `Poseidon2.prime -> Int` — Goldilocks prime constant $p = 2^{64} - 2^{32} + 1 = \text{0xffffffff00000001}$
+
+#### Runnable Example (Sponge Hash & Exact Permutation Invertibility)
 
 ```oven
 import std.hash.Poseidon2
 
 fn note_commitment(val: Int, nonce: Int) -> Int:
-  Poseidon2(val, nonce)
+  Poseidon2.hash(val, nonce)
 
-test "Poseidon2 deterministic commitment":
-  assert(note_commitment(100, 7) == note_commitment(100, 7))
+test "Poseidon2 concrete Goldilocks hash and permutation round-trip":
+  assert(Poseidon2.prime == 18446744069414584321)
+  assert(note_commitment(100, 7) == Poseidon2(100, 7))
+  assert(note_commitment(100, 7) != note_commitment(100, 8))
+
+  st = [1, 2, 3, 4, 5, 6, 7, 8]
+  out = Poseidon2.permute(st)
+  assert(out != st)
+  assert(Poseidon2.permute_inv(out) == st)
 ```
 
 #### Further Reading

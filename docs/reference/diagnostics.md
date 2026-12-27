@@ -12,11 +12,13 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_TYPE_SECRET_BRANCH`** | Error | Secret-tainted value controls a conditional branch or secret-dependent array index in constant-time mode | Replace with constant-time selection (`ct_select`) or move outside secret scope |
 | **`E_PROOF_IMPURE_IO`** | Error | `std.io.*` file I/O called inside a `protocol`, `functionality`, `game`, or proof-targeted `fn` | Move external I/O to a `test`, `property`, `bench`, `scenario`, or top-level driver script |
 | **`E_L3_ADMIT_FORBIDDEN`** | Error | `by admit(...)` encountered while baking at rigor level `L3` (or with `--strict`) | Replace every `admit` with a verified proof tactic (`egg`, `reduce`, `hybrid`, `stat_tvd`, `lean`) |
+| **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** | Error | A `cohort` declaration specifies a corruption `threshold` strictly greater than the cohort's `size` | Lower `threshold` so `threshold <= size` (or increase the cohort size) |
+| **`E_PANTRY_SHA256_MISMATCH`** | Error | Offline/mirror `@pack/*` archive failed SHA-256 verification against the mirror manifest; staging files were atomically rolled back without modifying `ProofOven.kitchen` or `proofoven.lock` | Re-download or regenerate the mirror archive and verify its SHA-256 entry in `manifest.json` |
 | **`E_IO_OR_CLI`** | Error | Invalid CLI flags, missing input file, or disallowed workspace path | Check path and CLI arguments via `oven <cmd> --help` |
 
 ---
 
-## 2. Model Adequacy Gates 1–5 & Info-Flow (`E_ADEQ_*`, `E_INFOFLOW_*`)
+## 2. Model Adequacy Gates 1–6 & Info-Flow (`E_ADEQ_*`, `E_INFOFLOW_*`)
 
 | Code | Gate / Pass | Meaning & Typical Trigger | Recommended Fix |
 | :--- | :---: | :--- | :--- |
@@ -30,6 +32,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_ADEQ_UNDECLARED_ASSUMPTION`** | Gate 4 | A proof hop or imported primitive relies on a hardness assumption omitted from the theorem's `assuming` clause | Declare the transitive assumption explicitly in `assuming ...` |
 | **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** | Gate 4 | Quantum-broken assumption (`DDH`, `DLOG`, `RSA`, `Factoring`) used under `--quantum` / `QPT` without a hybrid `\|` PQ combiner | Migrate to PQ assumptions (`MLWE`, `MSIS`, `CRHF`) or use a hybrid combiner (`DDH \| MLWE`) |
 | **`E_ADEQ_VACUOUS_PROTOCOL`** | Gate 5 | Protocol always aborts or fails to realize `F` during honest execution (trivial vacuous security) | Fix honest execution path and ensure `case honest:` completes |
+| **`E_ADEQ_MOBILE_MISSING_ON_HEAL`** | Gate 6 | Protocol declares `threat: Mobile(...)` without an `on_heal(...):` epoch-refresh / proactive key-resharing hook (`◔ UNDERBAKED`) | Add an `on_heal(party):` hook that samples fresh randomness (`<-$`) and refreshes or reshares secret state |
 | **`E_INFOFLOW_SECRET_LEAK`** | `Owl` Pre-Pass | Un-blinded, un-declassified `Secret`-labeled value flows to `send`, public `output`, or adversary view | Blind/encrypt the value first or explicitly justify intended leakage via `declassify(...)` |
 
 ---
@@ -111,6 +114,12 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_ADMIT_HOP`** | Warning | Proof contains an open `by admit(...)` hop (results in `◐ PAR-BAKED` at L2) | Complete the hop proof before targeting `L3` |
 | **`W_DRAFT_SKETCH`** | Warning | File contains `L0` `sketch` opaque placeholders | Replace `sketch` items with concrete definitions before `L1`–`L3` |
 | **`W_UNUSED_ASSUMPTION`** | Warning | Assumption declared in `assuming ...` is never referenced by any proof hop | Remove unused assumption to tighten the theorem statement |
+| **`W_AN_ENC_WITHOUT_MAC`** | Warning | Abadi–Needham Principle 5: protocol uses unauthenticated encryption (`AES_CTR`, `AES_CBC`) without a companion MAC or AEAD | Switch to AEAD (`AES_GCM` / `ChaCha20_Poly1305`) or add Encrypt-then-MAC (`HMAC_SHA256`), or opt out with `@allow(abadi_needham)` |
+| **`W_AN_MISSING_IDENTITY`** | Warning | Abadi–Needham Principles 1 & 3: encrypted or signed protocol message omits explicit sender/responder principal identities | Include explicit principal identities inside the encrypted/signed payload, or opt out with `@allow(abadi_needham)` |
+| **`W_AN_MISSING_FRESHNESS`** | Warning | Abadi–Needham Principle 4: session-key distribution or authentication message lacks a fresh nonce or timestamp | Bind a fresh nonce (`<-$`) or timestamp into the authenticated message, or opt out with `@allow(abadi_needham)` |
+| **`W_CBCMAC_VARLEN`** | Warning | Raw CBC-MAC invoked over variable-length inputs (vulnerable to concatenation/length-extension forgery) | Replace with `CMAC_AES`, `HMAC_SHA256`, or prefix-length-encoded fixed-length framing |
+| **`W_MOBILE_ON_HEAL_NO_REFRESH`** | Warning | `on_heal(...):` hook in a `threat: Mobile` protocol does not sample fresh randomness (`<-$`) or update/reshare secret state | Refresh secret material inside `on_heal` via `<-$` or proactive resharing so healed parties cannot retain stale state |
+| **`W_COHORT_ZERO_THRESHOLD`** | Warning | A `cohort` declaration specifies `threshold: 0` (zero corrupted parties allowed) | Set a positive corruption threshold or remove the threshold clause if corruption is not modeled |
 
 ## Further Reading
 

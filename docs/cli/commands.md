@@ -89,13 +89,14 @@ Runs multi-threaded `rayon` + `pulp` SIMD (or optional GPU) sweeps with live pro
 ```bash
 oven trace <file.oven | trace.oventrace.jsonl> \
   [--tui] [--dap-stdio] \
+  [--into-primitives] \
   [--breakpoint <spec>] \
   [--break-on abort|oracle:<H>|nonce_reuse|round:<r>]
 ```
 
 Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. `--break-on` halts automatically on protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or specific protocol rounds (`round:<r>`).
 
-> **Planned (Phase 4 — Opt-In Primitive Internals):** `--into-primitives` (and `SHA256_trace`) will record step-by-step internal states for built-in stdlib primitives—such as SHA-256 padded blocks, message schedule `W[0..64]`, and per-round `(a..h)` compression state, plus AES SubBytes/ShiftRows/MixColumns, ChaCha20 quarter-rounds, SHA-3 sponge rounds, and NTT butterflies—while keeping normal `roast`/`sweep`/`bench` runs on the fast uninstrumented path.
+Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in stdlib primitive internals — including SHA-256 padded blocks, message schedule `W[0..64]`, and per-round `(a..h)` compression state, as well as AES-128 `SubBytes` / `ShiftRows` / `MixColumns` / `AddRoundKey` rounds — with **zero overhead** when omitted (standard `roast`/`sweep`/`bench` runs stay on the uninstrumented fast path).
 
 ---
 
@@ -151,6 +152,7 @@ Passing a concrete target (a `target.json`, RSA key file, `.oven` symbol/scenari
 | `--from-trace <path>` | `--from-trace run.oventrace.jsonl` | Extract concrete keys/signatures from saved v2 structured traces or legacy v1 event traces |
 | `--param KEY=VALUE` | `--param curve_order_q=2147483659` | Repeatable strict override for target parameters (unknown keys are rejected) |
 | `--select-key` | `--select-key --target candidates.json` | Deterministically choose the strongest candidate passing policy + verified-attack + CRT checks; accepted **within policy and model**, never claimed "secure" |
+| `--tui` | `oven attack target.oven --tui` | Launch the interactive terminal UI cryptanalysis dashboard to inspect pillars, witnesses, and horizon receipts |
 
 ```bash
 oven attack caesar.oven --pillar sym                           # Classical / symmetric breaks (BRK-19..21, BRK-ECB)
@@ -173,10 +175,11 @@ Exit codes for Mode B: `0` = no verified break within policy/model (horizon says
 ```bash
 oven estimate <file.oven> \
   [--target-bits 128|192|256] [--metric br-fixed|mw-workfactor] \
-  [--quantum] [--synthesize-params] [--plot]
+  [--quantum] [--synthesize-params] [--plot] \
+  [--export-svg <path>] [--export-pgfplots <path>]
 ```
 
-Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`.
+Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), exports publication-ready charts (`--export-svg` and `--export-pgfplots`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`.
 
 ### `oven diff` — Semantic Cryptographic Diff
 
@@ -225,14 +228,14 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex\|os>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
 | **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible benchmark workloads |
 | **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` project |
-| **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card |
+| **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
 | **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Runs the 14 mandatory soundness mutation operators (`MUT-*`) |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 1-to-1 rewrite soundness coverage |
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
-| **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
+| **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager; supports `oven pantry install @pack/* --mirror <PATH\|file://>` for offline/local mirrors (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
 | **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
 

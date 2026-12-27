@@ -24,12 +24,15 @@ ProofOven provides exact arbitrary-precision integer number theory, finite exten
 - `mod_pow(base: Int, exp: Int, n: Int) -> Int` — fast square-and-multiply `base^exp mod n` (supports negative `exp` when `gcd(base, n) == 1`)
 - `crt(remainders: Int[*], moduli: Int[*]) -> Int` — Chinese Remainder Theorem solver (requires pairwise coprime `moduli` and `len(remainders) == len(moduli)`)
 - `is_prime(n: Int) -> Bool` — deterministic / Baillie-PSW primality test
+- `totient(n: Int) -> Int` — Euler's totient function $\varphi(n)$ for $n \ge 1$
+- `is_primitive_root(g: Int, p: Int) -> Bool` — returns `true` iff `g` generates $\mathbb{Z}_p^*$ ($p \ge 2$)
+- `find_generator(p: Int) -> Int` — returns the smallest primitive root modulo prime $p \ge 2$
 - `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`, `min(a, b)`, `max(a, b)`
 
-#### Runnable Examples (CRT, Extended GCD, & Modular Inverses)
+#### Runnable Examples (CRT, Extended GCD, Totient & Primitive Roots)
 
 ```oven
-import std.math.{crt, egcd, gcd, lcm, mod_inv, mod_pow, is_prime}
+import std.math.{crt, egcd, gcd, lcm, mod_inv, mod_pow, is_prime, totient, is_primitive_root, find_generator}
 
 test "std.math number theory patterns":
   // 1. Solve x = 2 (mod 3), x = 3 (mod 5), x = 2 (mod 7)
@@ -47,6 +50,13 @@ test "std.math number theory patterns":
   assert((17 * inv) % 3120 == 1)
   assert(is_prime(65537))
   assert(mod_pow(2, 16, 65537) == 65536)
+
+  // 4. Euler's totient and multiplicative group generators
+  assert(totient(36) == 12)
+  gen = find_generator(23)
+  assert(gen == 5)
+  assert(is_primitive_root(gen, 23))
+  assert(not is_primitive_root(2, 23))
 ```
 
 #### Further Reading
@@ -161,6 +171,7 @@ test "AES MixColumns MDS matrix":
 - `lagrange_interp(points: (Int, Int)[*], x: Int, p?: Int) -> Int` — **2- or 3-arg form:** evaluates the unique interpolating polynomial directly at `x` (modulo optional prime `p`)
 - `ntt(v: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — forward Number Theoretic Transform over `Z_3329`
 - `intt(v_hat: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — inverse NTT over `Z_3329`
+- `NTT_trace(poly: Int[*]) -> Map` — step-by-step Cooley-Tukey DIT NTT trace over `Z_3329` for power-of-2 length in `{2, 4, 8, 16, 32, 64, 128, 256}`; returns `{"result": Int[*], "bit_reversed": Int[*], "stages": Int[*][*]}` where `"result"` matches `ntt(poly)` bit-for-bit
 
 | Function | Arguments | Return Value |
 | :--- | :--- | :--- |
@@ -168,13 +179,14 @@ test "AES MixColumns MDS matrix":
 | `lagrange_interp(pts)` | List of distinct `(x_i, y_i)` pairs | Interpolated coefficient list `[c_0, c_1, ...]` |
 | `lagrange_interp(pts, x, p?)` | `(x_i, y_i)` pairs, evaluation point `x`, optional prime `p` | Single scalar `P(x) mod p` |
 | `ntt(v, device = ...)` / `intt(...)` | Integer list reduced mod `3329`; optional named `device` | Transformed list of equal length |
+| `NTT_trace(poly)` | Power-of-2 integer list (`len` in `2..=256`) reduced mod `3329` | Map with `"result"`, `"bit_reversed"`, and per-stage `"stages"` butterfly snapshots |
 
-#### Runnable Examples (`poly_eval`, All `lagrange_interp` Forms & NTT)
+#### Runnable Examples (`poly_eval`, All `lagrange_interp` Forms, NTT & `NTT_trace`)
 
 ```oven
-import std.poly.{poly_eval, lagrange_interp, ntt, intt}
+import std.poly.{poly_eval, lagrange_interp, ntt, intt, NTT_trace}
 
-test "Polynomial evaluation, Lagrange interpolation forms, and NTT":
+test "Polynomial evaluation, Lagrange interpolation forms, NTT, and NTT_trace":
   // 1. P(x) = 5 + 3x + 2x^2 (mod 97): P(4) = 5 + 12 + 32 = 49
   assert(poly_eval([5, 3, 2], 4, 97) == 49)
 
@@ -186,9 +198,12 @@ test "Polynomial evaluation, Lagrange interpolation forms, and NTT":
   coeffs = lagrange_interp([(0, 7), (1, 10), (2, 13)])
   assert(coeffs[0] == 7 and coeffs[1] == 3)
 
-  // 4. FIPS 203 Z_3329 NTT / inverse NTT round-trip
+  // 4. FIPS 203 Z_3329 NTT / inverse NTT round-trip + step-by-step butterfly trace
   v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
   assert(intt(ntt(v)) == v)
+  tr = NTT_trace(v)
+  assert(tr.result == ntt(v))
+  assert(len(tr.stages) == 3)   // log2(8) = 3 Cooley-Tukey butterfly stages
 ```
 
 #### Further Reading

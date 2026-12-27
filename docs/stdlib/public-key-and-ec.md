@@ -1,6 +1,6 @@
-# Public-Key & Elliptic Curves (`P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, Planned RSA)
+# Public-Key & Elliptic Curves (`P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`, Planned RSA)
 
-Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar multiplication, ElGamal encryption, and planned RSA-OAEP/PSS primitives.
+Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar multiplication, ElGamal encryption, factoring/QR/DCR public-key primitives (`Rabin`, `GoldwasserMicali`, `Paillier`), the Goldreich-Levin hard-core predicate, and planned RSA-OAEP/PSS primitives.
 
 > **Post-Quantum Note:** Every discrete-logarithm, pairing, and RSA primitive below is **broken (`0 b`) by a fault-tolerant quantum computer running Shor's algorithm**. For quantum-resistant key establishment, see [Post-Quantum Cryptography](post-quantum.md) (`MLKEM`) or combine classically with a hybrid combiner (`DDH | MLWE`).
 
@@ -250,7 +250,182 @@ test "ElGamal default curve, explicit P-256, and homomorphic addition":
 
 ---
 
-## 6. Planned Classical Public-Key Primitives (`RSA-OAEP`, `RSA-PSS`)
+## 6. `Rabin` (Blum-Integer Trapdoor Permutation)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(provably equivalent to Integer Factoring for OWF/TDP; raw squaring is NOT IND-CCA; quantum-broken by Shor)* |
+| **Required Assumptions** | Integer Factoring (`FACT`) of Blum modulus $n = p \cdot q$ with $p \equiv q \equiv 3 \pmod 4$ |
+| **Concrete Security** | Matches GNFS factoring security (~128 b at 3072-bit $n$; default `bits = 64` in `keygen` is for fast pedagogical/test execution) · **0 b quantum** (Shor) |
+| **Standards & Industry Use** | Rabin (1979), Katz-Lindell, Boneh-Shoup; foundational factoring-equivalent trapdoor permutation and Rabin-Williams signatures (IEEE P1363) |
+| **Known Attacks & Pitfalls** | **Chosen-ciphertext factoring attack:** an unrestricted decryption oracle returning a random square root immediately factors $n$ via $\gcd(x - x', n)$; raw $x^2 \bmod n$ is deterministic and malleable (requires OAEP/redundancy padding for PKE) |
+| **ProofOven Detection** | `oven bake --quantum` rejects factoring-based assumptions with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`; small pedagogical moduli (`<= 512` bits) are intended for testing/reductions only |
+| **Recommended Replacement** | Use `Rabin` for factoring-reduction proofs and pedagogy; for production KEM use `MLKEM` |
+
+#### API & Signatures
+
+- `Rabin.keygen(bits?: Nat) -> (n, (p, q))` — generates a Blum modulus $n = p \cdot q$ with $p \equiv q \equiv 3 \pmod 4$ (`bits` defaults to `64`, range `16..=512`)
+- `Rabin.eval(n: Int, x: Int) -> Int` — evaluates the squaring trapdoor function $y = x^2 \bmod n$
+- `Rabin.invert(p: Int, q: Int, y: Int) -> Int` (or `Rabin.invert((p, q), y: Int) -> Int`) — computes a modular square root of $y \bmod n$ via CRT using $(p+1)/4$ and $(q+1)/4$
+
+#### Runnable Example (Blum-Integer Squaring & CRT Inversion)
+
+```oven
+import std.crypto.Rabin
+
+test "Rabin trapdoor squaring and Blum-prime inversion":
+  (n, sk) = Rabin.keygen(64)
+  (p, q)  = sk
+  x = 1234567
+  y = Rabin.eval(n, x)
+
+  r1 = Rabin.invert(p, q, y)
+  r2 = Rabin.invert(sk, y)
+  assert(r1 == r2)
+  assert(Rabin.eval(n, r1) == y)
+```
+
+#### Further Reading
+
+- [M. O. Rabin — Digitalized Signatures and Public-Key Functions as Intractable as Factorization (MIT LCS TR-212, 1979)](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-212.pdf)
+- [Katz & Lindell — Ch. 13: Trapdoor Permutations & Factoring](https://www.cs.umd.edu/~jkatz/imc.html)
+
+---
+
+## 7. `GoldwasserMicali` (XOR-Homomorphic QR Public-Key Encryption)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(IND-CPA under Quadratic Residuosity; NOT IND-CCA2 — XOR-homomorphic by design; quantum-broken by Shor)* |
+| **Required Assumptions** | Quadratic Residuosity (`QR`) assumption modulo $n = p \cdot q$ |
+| **Concrete Security** | Matches factoring/QR security (~128 b at 3072-bit $n$; default `bits = 64` in `keygen` is for fast testing/pedagogy) · **0 b quantum** (Shor) |
+| **Standards & Industry Use** | Goldwasser & Micali (STOC 1982 / JCSS 1984); first provably semantically secure (IND-CPA) PKE scheme; PIR and XOR-homomorphic protocols |
+| **Known Attacks & Pitfalls** | **High ciphertext expansion** (1 bit expands to a full $\log_2 n$-bit integer); **malleable** (multiplying ciphertexts modulo $n$ XORs plaintexts, so never use raw GM for IND-CCA); reusing randomness leaks bit equality |
+| **ProofOven Detection** | `oven bake --quantum` rejects `QR`/factoring assumptions with `E_ADEQ_QUANTUM_BROKEN_ASSUMP` |
+| **Recommended Replacement** | Use `GoldwasserMicali` for XOR-homomorphic / semantic-security teaching & reductions; for general encryption use `MLKEM` + AEAD |
+
+#### API & Signatures
+
+- `GoldwasserMicali.keygen(bits?: Nat) -> (pk, sk)` — returns `pk = (n, x)` (where $x$ is a quadratic non-residue with Jacobi symbol $+1$) and `sk = (p, q)` (`bits` defaults to `64`, range `16..=512`)
+- `GoldwasserMicali.encrypt(pk, bit: Int | Bool) -> Int` — samples coprime $r \in \mathbb{Z}_n^*$ and returns $r^2 \bmod n$ (`bit = 0`) or $r^2 \cdot x \bmod n$ (`bit = 1`)
+- `GoldwasserMicali.decrypt(sk, ct: Int) -> Int` — returns `0` if `ct` is a quadratic residue mod $p$, else `1`
+
+#### Runnable Example (Semantic Security & XOR Homomorphism)
+
+```oven
+import std.crypto.GoldwasserMicali
+
+test "Goldwasser-Micali encryption and XOR homomorphism":
+  (pk, sk) = GoldwasserMicali.keygen(64)
+  (n, _x)  = pk
+
+  c0 = GoldwasserMicali.encrypt(pk, 0)
+  c1 = GoldwasserMicali.encrypt(pk, 1)
+  assert(GoldwasserMicali.decrypt(sk, c0) == 0)
+  assert(GoldwasserMicali.decrypt(sk, c1) == 1)
+
+  // Multiplicative ciphertext combination XORs the encrypted bits: 1 xor 1 == 0
+  c_xor = (c1 * c1) % n
+  assert(GoldwasserMicali.decrypt(sk, c_xor) == 0)
+  assert(GoldwasserMicali.decrypt(sk, (c0 * c1) % n) == 1)
+```
+
+#### Further Reading
+
+- [Goldwasser & Micali — Probabilistic Encryption (JCSS 1984)](https://groups.csail.mit.edu/cis/pubs/shafi/1984-jcss.pdf)
+
+---
+
+## 8. `Paillier` (Additively Homomorphic DCR Public-Key Encryption)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(IND-CPA under Decisional Composite Residuosity; NOT IND-CCA2 — additively homomorphic by design; quantum-broken by Shor)* |
+| **Required Assumptions** | Decisional Composite Residuosity (`DCR`) modulo $n^2$ |
+| **Concrete Security** | Matches GNFS factoring security (~128 b at 3072-bit $n$; default `bits = 64` in `keygen` is for fast testing/pedagogy) · **0 b quantum** (Shor) |
+| **Standards & Industry Use** | Paillier (EUROCRYPT 1999); threshold ECDSA (GG18/GG20/CGGMP), e-voting tallying, privacy-preserving analytics / federated aggregation |
+| **Known Attacks & Pitfalls** | **Not IND-CCA2** (homomorphic malleability lets an attacker add/scale encrypted values unless paired with ZK proofs); **small-subgroup / non-Blum key-validation attacks** in threshold ECDSA if key-generation ZKPs are omitted |
+| **ProofOven Detection** | `oven attack --pillar proto` flags missing ZKP verification (`W_MISSING_ZKP_VFY`); `oven bake --quantum` emits `E_ADEQ_QUANTUM_BROKEN_ASSUMP` |
+| **Recommended Replacement** | Use `Paillier` when additive homomorphism over $\mathbb{Z}_n$ is required (paired with range/knowledge ZKPs); for general KEM use `MLKEM` |
+
+#### API & Signatures
+
+- `Paillier.keygen(bits?: Nat) -> (pk, sk)` — returns `pk = (n, g)` (with $g = n + 1$) and `sk = (n, lambda, mu)` (`bits` defaults to `64`, range `16..=512`)
+- `Paillier.encrypt(pk, m: Int) -> Int` — samples coprime $r \in \mathbb{Z}_n^*$ and computes $g^m \cdot r^n \bmod n^2$
+- `Paillier.decrypt(sk, ct: Int) -> Int` — computes $L(\mathrm{ct}^\lambda \bmod n^2) \cdot \mu \bmod n$ where $L(u) = (u - 1) / n$
+
+#### Runnable Example (Encryption & Additive Homomorphism)
+
+```oven
+import std.crypto.Paillier
+import std.math.mod_pow
+
+test "Paillier encryption, additive homomorphism, and scalar multiplication":
+  (pk, sk) = Paillier.keygen(64)
+  (n, _g)  = pk
+  n2 = n * n
+
+  c1 = Paillier.encrypt(pk, 19)
+  c2 = Paillier.encrypt(pk, 23)
+  assert(Paillier.decrypt(sk, c1) == 19)
+
+  // Additive homomorphism: Enc(m1) * Enc(m2) mod n^2 == Enc(m1 + m2 mod n)
+  c_sum = (c1 * c2) % n2
+  assert(Paillier.decrypt(sk, c_sum) == 42)
+
+  // Plaintext scalar multiplication: Enc(m1)^3 mod n^2 == Enc(3 * m1 mod n)
+  c_scaled = mod_pow(c1, 3, n2)
+  assert(Paillier.decrypt(sk, c_scaled) == 57)
+```
+
+#### Further Reading
+
+- [Pascal Paillier — Public-Key Cryptosystems Based on Composite Degree Residuosity Classes (EUROCRYPT 1999)](https://link.springer.com/chapter/10.1007/3-540-48910-X_16)
+
+---
+
+## 9. `goldreich_levin_bit` (Hard-Core Predicate)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(universal hard-core predicate for any one-way function `f`)* |
+| **Required Assumptions** | One-Way Function (`OWF`) / One-Way Permutation (`OWP`) for `f(x)` with fresh uniform public randomness `r` |
+| **Concrete Security** | Information-theoretic list-decoding reduction: any predictor with advantage `eps` recovers `x` in `poly(n, 1/eps)` queries |
+| **Standards & Industry Use** | Goldreich & Levin (STOC 1989); Blum-Micali / generic PRG from any OWP, hardcore bit extraction in formal reductions |
+| **Known Attacks & Pitfalls** | `r` MUST be sampled uniformly and independently of `x`; leaking multiple inner products $\langle x, r_i \rangle$ for the same `x` reduces to linear Gaussian elimination over $\mathbb{F}_2$ |
+| **ProofOven Detection** | Usable directly in `std.crypto` for PRG/hard-core predicate proofs and game-hopping reductions |
+| **Recommended Replacement** | N/A — canonical hard-core predicate building block |
+
+#### API & Signatures
+
+- `goldreich_levin_bit(x, r) -> Int` — computes the $\mathbb{F}_2$ inner product $\langle x, r \rangle \bmod 2 \in \{0, 1\}$. Supports equal-length `Byte[*]` (`hex"..."`), equal-length bit `List`/`Tuple`, or `Int`/`BigInt` inputs.
+
+#### Runnable Example (Bytes, Bit-Vectors & Integers)
+
+```oven
+import std.crypto.goldreich_levin_bit
+
+test "Goldreich-Levin hard-core predicate across input types":
+  // 1. Equal-length bit vectors: 1*1 + 0*1 + 1*0 + 1*1 = 2 == 0 (mod 2)
+  assert(goldreich_levin_bit([1, 0, 1, 1], [1, 1, 0, 1]) == 0)
+  assert(goldreich_levin_bit([1, 0, 1, 1], [1, 0, 0, 0]) == 1)
+
+  // 2. Equal-length byte strings
+  b = goldreich_levin_bit(hex"f0aa", hex"1101")
+  assert(b == 0 or b == 1)
+
+  // 3. Integers: popcount(0b1011 & 0b1101) = popcount(0b1001) = 2 -> 0
+  assert(goldreich_levin_bit(11, 13) == 0)
+```
+
+#### Further Reading
+
+- [Goldreich & Levin — A Hard-Core Predicate for All One-Way Functions (STOC 1989)](https://dl.acm.org/doi/10.1145/73007.73010)
+- [Katz & Lindell — Ch. 8: Hard-Core Predicates from Any One-Way Function](https://www.cs.umd.edu/~jkatz/imc.html)
+
+---
+
+## 10. Planned Classical Public-Key Primitives (`RSA-OAEP`, `RSA-PSS`)
 
 | Attribute | Details |
 | :--- | :--- |
