@@ -273,6 +273,36 @@ To bridge design-time verification with concrete parameter and transcript auditi
   3. inline `--param <k=v>` overrides or a schema-validated `target.json` bundle (plus optional inline `.oven` `attack_target` blocks).
 - **Dispatch & Zero-False-Positive Re-Verification:** Routes each `ConcreteTarget` to the existing pure-Rust `proofoven-lattice`, `proofoven-solver`, and `symmetric_trails` engines, requiring independent mathematical re-verification (`reexecuted_verified: true`) before emitting `BRK-RSA-WIENER`, `BRK-RSA-HASTAD`, `BRK-RSA-COPPERSMITH`, `BRK-RSA-GCD`, `BRK-DLP-SMALL`, `BRK-ECDSA-HNP`, `BRK-LWE-LATTICE`, `W_SYM_WEAK_SBOX`, or `CERT-LRAT`. Unbroken targets return exit `0` with dynamically populated `EpistemicHorizonReceipt` bounds reflecting the exact searched parameters.
 
+### 6.4 Planned Post-Phase-3.5 Concrete Cryptanalysis Backlog (No Syntax Expansion)
+
+These larger scopes are explicitly planned as pure-Rust library/engine extensions over the existing `ConcreteTarget`, witness, and horizon contracts; none requires new `.oven` grammar or additional mandatory build dependencies:
+
+1. **Generic Multivariate Coppersmith Engine (`proofoven-lattice`, planned):**
+   - Generalize the current univariate/bivariate small-root helpers into a parameterized multivariate small-root driver over `Z_N[x_1,...,x_k]` (monomial collection, shift-polynomial lattice construction, scaling, LLL/BKZ drivers, resultant/subresultant or linear-algebra root extraction).
+   - Unlock full Ernst/Blomer–May partial-`d` families (beyond bounded MSB/LSB residue search), higher-degree affine linear-padded broadcast (`e > 9`), partial-`dp`/`dq` regimes for larger `e`, and structured-prime/Coppersmith variants.
+   - **Verification gate:** every recovered root/candidate must pass independent exact modular equations; deterministic lattice-dimension/operation budgets; positive fixture matrix from constructed weak keys plus strong/negative controls whose horizons honestly record skipped bounds.
+
+2. **Bounded Protocol/Spec Symbolic Checker (`proofoven-cryptanalysis`, planned):**
+   - Add a bounded finite-session symbolic reachability checker over existing `.oven` `protocol`/`scenario` semantics and saved traces (no new syntax): Dolev–Yao term derivation, honest-party event traces, secrecy, authentication/injective agreement, replay, and correspondence queries.
+   - Distinct from the Phase-5 Horn/MSR engine: this milestone is bounded and test-oriented, emitting concrete replayable counterexample traces and explicit bounded horizons; the Phase-5 engine remains the route to unbounded clean-room symbolic reasoning.
+   - **Verification gate:** every emitted protocol witness is replayed through `proofoven-eval`/trace semantics; small-model exhaustive fixtures and cross-tool differential checks against Tamarin/ProVerif in dev/CI only; no “secure/unbounded” claim when no counterexample is found.
+
+3. **Generic Symmetric Cipher Front-End (`proofoven-cryptanalysis`, planned):**
+   - Lift the existing cipher-specific models into a generic SPN/Feistel/ARX/Sponge structure parser that lowers into the existing Bit/Word IR or SAT/MILP/QF_BV encoders. Reusable primitive definitions live in normal stdlib/JSON/`.oven` maps rather than new grammar.
+   - Trails, boomerang/RX/division-property searches, and optimality certificates continue to use existing direct evaluation + SAT/LRAT verification paths.
+   - **Verification gate:** model-translation differential tests against direct `.oven` cipher execution, published trail fixtures, LRAT-certified optimality tests, and mutation tests for malformed/unsupported structures.
+
+4. **Moderate Factoring and External GNFS Boundary (planned):**
+   - Add pure-Rust SIQS (self-initializing quadratic sieve) alongside shipped CFRAC/SQUFOF/ECM/Pollard-rho under deterministic operation and factor-base caps, with `BRK-RSA-SIQS` witness verification.
+   - **GNFS is not planned as an internal core module:** it is a large, slow, hard-to-verify subsystem; keep it an explicit `unmodeled_attack_classes` entry or an optional isolated external-tool plugin/pack if future demand justifies it.
+
+### 6.5 Verification Contract for Planned Scopes
+
+- **Soundness:** every emitted attack witness is independently re-executed (`reexecuted_verified: true`), and every certified trail bound is checked by direct trail evaluation and/or Lean 4 LRAT verification.
+- **Completeness/confidence:** failure to find a break reports deterministic searched/skipped bounds and unmodeled classes; no general completeness claim is made for lattice/Coppersmith/heuristic search.
+- **Compatibility:** `#![forbid(unsafe_code)]`, `wasm32` compatibility, zero new mandatory crates/syntax, and deterministic seeds/operation budgets remain invariants.
+- **Benchmark discipline:** SageMath, SymPy, OpenSSL, Tamarin, ProVerif, and other external tools are used only in dev/CI differential tests, never as runtime dependencies.
+
 ---
 
 ## 7. Implementation Roadmap & Benchmark Suite (Re-Synced with `ROADMAP.md`)
@@ -291,11 +321,13 @@ To bridge design-time verification with concrete parameter and transcript auditi
 ### Phase 3.5 — Targeted Concrete Instance & Trace Auditing + Docs/Website Sync (V1.6)
 - Ship `proofoven-cryptanalysis::targeted` (`ConcreteTarget` extraction from `--target <symbol>`, `--from-trace <run.oventrace.jsonl>`, `--param <k=v>`, and `target.json`), independent witness re-verification (`reexecuted_verified: true`), dynamic `EpistemicHorizonReceipt` searched-bound reporting, new `BRK-*` diagnostic codes, and synced `docs/` + `website/` documentation.
 
-### Phase 4 — Solver Theory Expansion & Cross-Tool Benchmarks (V2.0)
+### Phase 4 — Solver Theory Expansion, Planned Cryptanalysis Backlog & Cross-Tool Benchmarks (V2.0)
 - Extend pure-Rust **`proofoven-solver`** to `QF_UFLIA` / `QF_LRA` / `QF_FF`.
+- Begin the planned §6.4 tracks: generic multivariate Coppersmith engine, bounded protocol symbolic checker, generic symmetric cipher front-end, and pure-Rust SIQS with explicit GNFS boundary.
 - Run reproducible Nix+Docker cross-tool benchmarks (using `Tamarin` and `ProVerif` **strictly in dev/CI** as differential benchmarks).
 
 ### Phase 5 — Tier 0 Clean-Room Horn/MSR Engine & Optional Heavy Packs (V3.0+)
+- Complete the planned §6.4 multivariate Coppersmith and generic cipher front-end work, and promote the bounded protocol checker into the full unbounded Horn/MSR roadmap below as verification matures.
 - Implement **Tier 0 clean-room Rust Horn-Clause + stateful MSR symbolic engine** (Horn-clause first, then stateful MSR; zero user-facing Tamarin/ProVerif runtime IPC).
 - Enable optional Tier-2 IPC packs **`@pack/groebner`** (`msolve` CICO FreeLunch) and **`@pack/sieving`** (`G6K`, $\beta > 60$), plus `Autoguess`/`Zero` outer key-recovery & invariant screening.
 
