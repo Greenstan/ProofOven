@@ -6,6 +6,9 @@ use crate::estimate::render_complexity_section;
 use crate::render::{render_card, render_diagnostics, render_source_snippet, RenderConfig};
 use crate::sarif::build_sarif;
 use num_bigint::BigInt;
+use proofoven_cryptanalysis::plugin_registry::{
+    DetectorRegistry, PluginAuditReport, PluginFinding,
+};
 use proofoven_cryptanalysis::symmetric_trails::{
     analyze_sbox, certify_aes_4round_active_sboxes, render_active_sbox_heatmap, ActiveSBoxBoundCert,
     SBoxReport, AES_SBOX,
@@ -16,7 +19,11 @@ use proofoven_cryptanalysis::{
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_lean_bridge::{emit_lean_certificate, verify_with_lean, LeanCertResult};
-use proofoven_prover::{prove_ir, HopStatus, ProverConfig, SecurityMetric};
+use proofoven_prover::{
+    check_infoflow, prove_ir, synthesize_simulator, CegisResult, HopStatus, InfoFlowReport,
+    ProverConfig, SecurityMetric,
+};
+use proofoven_solver::{bitblast, solve_bv, verify_lrat, BvConstraint, BvExpr, BvResult};
 use proofoven_syntax::{Level, Span};
 use std::fs;
 use std::path::Path;
@@ -30,6 +37,7 @@ pub struct BakeOptions<'a> {
     pub quantum: bool,
     pub export_lean: Option<&'a Path>,
     pub no_lean: bool,
+    pub synthesize_sim: bool,
 }
 
 fn format_witness_lines(
@@ -274,6 +282,28 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         return exit_code;
     }
 
+    // Fast Owl-style information-flow pre-pass + optional CEGIS simulator synthesis
+    let infoflow_report: InfoFlowReport = check_infoflow(&loaded.ast, ir);
+    let infoflow_diags: Vec<DiagnosticEnvelope> = infoflow_report
+        .findings
+        .iter()
+        .map(|f| {
+            DiagnosticEnvelope::warning(
+                &f.code,
+                Span::default(),
+                format!(
+                    "[protocol `{}`] secret `{}` flows to sink `{}`: {} (hint: {})",
+                    f.protocol, f.variable, f.sink, f.message, f.repair_hint
+                ),
+            )
+        })
+        .collect();
+    let synthesized_sims: Vec<CegisResult> = if opts.synthesize_sim {
+        synthesize_simulator(&loaded.ast, ir, None)
+    } else {
+        Vec::new()
+    };
+
     // Stage 2: L1 Falsifier & Cryptanalysis
     let analysis = run_l1_falsifier(ir);
     let has_burnt = analysis.verdict == OvenVerdict::Burnt
@@ -295,6 +325,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let exit_code = final_verdict.exit_code(opts.strict);
         if cfg.is_sarif() {
             let mut all_diags = loaded.diagnostics.clone();
+            all_diags.extend(infoflow_diags.clone());
             all_diags.extend(analysis.diagnostics.clone());
             cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
             return exit_code;
@@ -310,6 +341,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "blake3_digest": ir.blake3_digest,
                 "proof_pure_digest": ir.proof_pure_digest,
                 "elapsed_ms": elapsed_ms,
+                "infoflow": infoflow_report,
+                "synthesized_simulators": synthesized_sims,
                 "report": analysis,
             }));
             return exit_code;
@@ -325,6 +358,19 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 cfg,
             )
         );
+        if !synthesized_sims.is_empty() {
+            let ssec = format_synthesized_sim_lines(&synthesized_sims, cfg);
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven CEGIS Simulator Synthesis",
+                    &format!("{} simulator(s)", synthesized_sims.len()),
+                    &[ssec],
+                    cfg,
+                    Some((125, 211, 252)),
+                )
+            );
+        }
         return exit_code;
     }
 
@@ -348,6 +394,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         prover_report.verdict,
     );
     let mut all_diags = loaded.diagnostics.clone();
+    all_diags.extend(infoflow_diags.clone());
     all_diags.extend(prover_report.diagnostics.clone());
 
     let open_admits: usize = ir
@@ -493,6 +540,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "open_admits": open_admits,
             "elapsed_ms": elapsed_ms,
             "diagnostics": all_diags,
+            "infoflow": infoflow_report,
+            "synthesized_simulators": synthesized_sims,
             "prover": prover_report,
             "lean_cert": lean_cert,
             "exported_lean": emitted_lean_path,
@@ -577,6 +626,29 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
 
     let mut sections = vec![header, fine_print];
+
+    if !infoflow_report.findings.is_empty() {
+        let mut isec = vec![cfg.amber(&format!(
+            "Information-Flow Pre-Pass ({} finding(s))",
+            infoflow_report.findings.len()
+        ))];
+        for f in &infoflow_report.findings {
+            isec.push(format!(
+                "  [{}] protocol `{}`: secret `{}` -> sink `{}` — {}",
+                cfg.crimson(&f.code),
+                cfg.cyan(&f.protocol),
+                f.variable,
+                f.sink,
+                f.message
+            ));
+            isec.push(format!("    hint: {}", f.repair_hint));
+        }
+        sections.push(isec);
+    }
+
+    if !synthesized_sims.is_empty() {
+        sections.push(format_synthesized_sim_lines(&synthesized_sims, cfg));
+    }
 
     if !complexities.is_empty() {
         let mut csec = vec![cfg.bold("Stage 5 — Concrete Bit-Security & Tightness Probe")];
@@ -739,9 +811,170 @@ fn format_nt_audit_lines(probe: &NtAuditProbe, cfg: &RenderConfig) -> Vec<String
     ]
 }
 
+fn format_synthesized_sim_lines(sims: &[CegisResult], cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "CEGIS Simulator Synthesis ({} protocol(s))",
+        sims.len()
+    ))];
+    for sim in sims {
+        lines.push(format!(
+            "  Protocol      : {} (realizes `{}`)",
+            cfg.cyan(&sim.protocol),
+            sim.functionality
+        ));
+        lines.push(format!(
+            "  Template      : {:?}  ·  iterations={}  ·  synthesized={}",
+            sim.template, sim.iterations, sim.synthesized
+        ));
+        if !sim.obligations.is_empty() {
+            lines.push(format!("  Obligations   : {}", sim.obligations.len()));
+            for ob in &sim.obligations {
+                lines.push(format!("    - {ob}"));
+            }
+        }
+        lines.push(format!("  Notes         : {}", sim.notes));
+        lines.push(cfg.bold("  Synthesized `.oven` Simulator:"));
+        for code_line in sim.oven_code.lines() {
+            lines.push(format!("    {code_line}"));
+        }
+    }
+    lines
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct BvAuditProbe {
+    verdict: String,
+    unsat_formula: String,
+    unsat_verified: bool,
+    cnf_vars: usize,
+    cnf_clauses: usize,
+    lrat_steps: usize,
+    sat_formula: String,
+    sat_verified: bool,
+    sat_model_x: Option<u64>,
+    sat_model_y: Option<u64>,
+}
+
+fn run_bv_audit_probe() -> BvAuditProbe {
+    // 1) UNSAT identity check with independently verified LRAT proof:
+    //    (x xor y) xor y != x  (8-bit QF_BV)
+    let x = BvExpr::Var("x".to_string(), 8);
+    let y = BvExpr::Var("y".to_string(), 8);
+    let xor_xy = BvExpr::Xor(Box::new(x.clone()), Box::new(y.clone()));
+    let xor_xy_y = BvExpr::Xor(Box::new(xor_xy), Box::new(y.clone()));
+    let unsat_constraints = vec![BvConstraint::Ne(xor_xy_y, x.clone())];
+
+    let (cnf, _mapping) = bitblast(&unsat_constraints).expect("valid 8-bit QF_BV bitblast");
+    let cnf_vars = cnf.num_vars;
+    let cnf_clauses = cnf.clauses.len();
+    let (unsat_verified, lrat_steps) = match solve_bv(&unsat_constraints) {
+        BvResult::Unsat(proof) => {
+            let steps = proof.steps.len();
+            let ok = verify_lrat(&cnf, &proof).is_ok();
+            (ok, steps)
+        }
+        _ => (false, 0),
+    };
+
+    // 2) Concrete SAT check:
+    //    x + y == 42 && (x xor y) == 20  (8-bit QF_BV)
+    let sat_constraints = vec![
+        BvConstraint::Eq(
+            BvExpr::Add(Box::new(x.clone()), Box::new(y.clone())),
+            BvExpr::Const(42, 8),
+        ),
+        BvConstraint::Eq(
+            BvExpr::Xor(Box::new(x), Box::new(y)),
+            BvExpr::Const(20, 8),
+        ),
+    ];
+    let (sat_verified, sat_model_x, sat_model_y) = match solve_bv(&sat_constraints) {
+        BvResult::Sat(model) => {
+            let xv = model.get("x").copied().unwrap_or(0);
+            let yv = model.get("y").copied().unwrap_or(0);
+            let ok = ((xv.wrapping_add(yv)) & 0xff) == 42 && ((xv ^ yv) & 0xff) == 20;
+            (ok, Some(xv), Some(yv))
+        }
+        _ => (false, None, None),
+    };
+
+    let verdict = if unsat_verified && sat_verified {
+        "VERIFIED (QF_BV + CDCL + LRAT PASS)".to_string()
+    } else {
+        "FAILED".to_string()
+    };
+
+    BvAuditProbe {
+        verdict,
+        unsat_formula: "(x xor y) xor y != x (8-bit)".to_string(),
+        unsat_verified,
+        cnf_vars,
+        cnf_clauses,
+        lrat_steps,
+        sat_formula: "x + y == 42 && (x xor y) == 20 (8-bit)".to_string(),
+        sat_verified,
+        sat_model_x,
+        sat_model_y,
+    }
+}
+
+fn format_bv_audit_lines(probe: &BvAuditProbe, cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![
+        cfg.bold("Pure-Rust QF_BV + CDCL SAT + LRAT Self-Check (proofoven-solver)"),
+        format!("  Verdict    : {}", cfg.emerald(&probe.verdict)),
+        format!(
+            "  UNSAT Proof: {} -> verified={} ({} CNF vars, {} clauses, {} LRAT steps)",
+            probe.unsat_formula,
+            probe.unsat_verified,
+            probe.cnf_vars,
+            probe.cnf_clauses,
+            probe.lrat_steps
+        ),
+        format!(
+            "  SAT Solve  : {} -> verified={} (x={:?}, y={:?})",
+            probe.sat_formula, probe.sat_verified, probe.sat_model_x, probe.sat_model_y
+        ),
+    ];
+    if !probe.unsat_verified || !probe.sat_verified {
+        lines.push(format!("  {}", cfg.crimson("BV self-check failed")));
+    }
+    lines
+}
+
+fn format_plugin_finding_lines(findings: &[PluginFinding], cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "Detector / Plugin Findings ({})",
+        findings.len()
+    ))];
+    for (i, f) in findings.iter().enumerate() {
+        let code_fmt = if f.severity.eq_ignore_ascii_case("error") {
+            cfg.crimson(&f.code)
+        } else {
+            cfg.amber(&f.code)
+        };
+        lines.push(format!(
+            "  #{}: [{} | {} | {}] target=`{}` — {}",
+            i + 1,
+            code_fmt,
+            f.strategy_id,
+            f.pillar,
+            cfg.cyan(&f.target),
+            f.message
+        ));
+        if let Some(ref w) = f.witness {
+            lines.push(format!("    Witness : {w}"));
+        }
+        if let Some(ref h) = f.repair_hint {
+            lines.push(format!("    Repair  : {h}"));
+        }
+    }
+    lines
+}
+
 pub fn cmd_attack(
     file: Option<&Path>,
     pillar: Option<&str>,
+    plugin: Option<&str>,
     certify_lrat: bool,
     cfg: &RenderConfig,
 ) -> i32 {
@@ -749,18 +982,34 @@ pub fn cmd_attack(
     let pillar_norm = pillar.unwrap_or("all").trim().to_ascii_lowercase();
     if !matches!(
         pillar_norm.as_str(),
-        "all" | "sym" | "symmetric" | "nt" | "number-theory" | "proto" | "protocol" | "reduction"
+        "all"
+            | "sym"
+            | "symmetric"
+            | "nt"
+            | "number-theory"
+            | "proto"
+            | "protocol"
+            | "reduction"
+            | "zk"
+            | "ros"
+            | "bv"
+            | "bitvector"
     ) {
         emit_io_error(
             &pillar_norm,
-            "invalid --pillar value (expected all|sym|nt|proto|reduction)",
+            "invalid --pillar value (expected all|sym|nt|proto|reduction|zk|ros|bv)",
             cfg,
         );
         return 1;
     }
 
-    let run_sym = certify_lrat || matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all");
-    let run_nt = matches!(pillar_norm.as_str(), "nt" | "number-theory" | "all");
+    let run_sym =
+        certify_lrat || (plugin.is_none() && matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all"));
+    let run_nt = plugin.is_none() && matches!(pillar_norm.as_str(), "nt" | "number-theory" | "all");
+    let run_bv = matches!(pillar_norm.as_str(), "bv" | "bitvector");
+    let run_l1_proto = plugin.is_none()
+        && matches!(pillar_norm.as_str(), "all" | "proto" | "protocol" | "reduction");
+    let run_plugins = plugin.is_some() || matches!(pillar_norm.as_str(), "zk" | "ros" | "all");
 
     let loaded = match file {
         Some(path) => match parse_and_lower_file(path, cfg) {
@@ -770,7 +1019,46 @@ pub fn cmd_attack(
         None => None,
     };
 
-    let report = loaded.as_ref().map(|l| run_l1_falsifier(&l.ir));
+    let report = if run_l1_proto {
+        loaded.as_ref().map(|l| run_l1_falsifier(&l.ir))
+    } else {
+        None
+    };
+
+    let plugin_report: Option<PluginAuditReport> = if run_plugins {
+        loaded.as_ref().map(|l| {
+            let mut registry = DetectorRegistry::with_builtins();
+            let _ = registry.load_oven_plugins(&l.ast);
+            let (pillar_filter, plugin_filter) = if plugin.is_some() {
+                let pf = if pillar.is_none() {
+                    None
+                } else {
+                    match pillar_norm.as_str() {
+                        "zk" => Some("zk"),
+                        "proto" | "protocol" => Some("protocol"),
+                        _ => None,
+                    }
+                };
+                (pf, plugin)
+            } else {
+                match pillar_norm.as_str() {
+                    "zk" => (Some("zk"), None),
+                    "ros" => (None, Some("concurrent_ros")),
+                    "proto" | "protocol" => (Some("protocol"), None),
+                    _ => (None, None),
+                }
+            };
+            registry.run_filtered(&l.ast, &l.ir, pillar_filter, plugin_filter)
+        })
+    } else {
+        None
+    };
+
+    let bv_probe = if run_bv {
+        Some(run_bv_audit_probe())
+    } else {
+        None
+    };
 
     let sym_result = if run_sym {
         let sbox = analyze_sbox("AES", &AES_SBOX);
@@ -804,10 +1092,16 @@ pub fn cmd_attack(
     };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let has_burnt = report
+    let has_l1_burnt = report
         .as_ref()
         .is_some_and(|r| !r.witnesses.is_empty() || r.verdict == OvenVerdict::Burnt);
-    let exit_code = if has_burnt {
+    let has_plugin_findings = plugin_report
+        .as_ref()
+        .is_some_and(|pr| !pr.findings.is_empty());
+    let bv_failed = bv_probe
+        .as_ref()
+        .is_some_and(|b| !b.unsat_verified || !b.sat_verified);
+    let exit_code = if has_l1_burnt || has_plugin_findings || bv_failed {
         OvenVerdict::Burnt.exit_code(false)
     } else {
         0
@@ -827,10 +1121,13 @@ pub fn cmd_attack(
             "ok": exit_code == 0,
             "file": loaded.as_ref().map(|l| l.path.as_str()),
             "pillar": pillar_norm,
+            "plugin": plugin,
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
             "report": report,
+            "plugin_audit": plugin_report,
+            "bv_audit": bv_probe,
             "symmetric": sym_result.as_ref().map(|(sbox, cert, heatmap)| serde_json::json!({
                 "sbox": sbox,
                 "lrat_cert": cert,
@@ -841,7 +1138,8 @@ pub fn cmd_attack(
         return exit_code;
     }
 
-    if has_burnt
+    if has_l1_burnt
+        && !has_plugin_findings
         && let (Some(l), Some(r)) = (&loaded, &report)
     {
         print!(
@@ -859,11 +1157,33 @@ pub fn cmd_attack(
     }
 
     let mut sections = Vec::new();
-    if let (Some(l), Some(r)) = (&loaded, &report) {
+    if let Some(ref l) = loaded {
+        let result_label = if let Some(ref pr) = plugin_report {
+            if pr.findings.is_empty() {
+                cfg.emerald(&pr.epistemic_horizon.verdict_label)
+            } else {
+                cfg.crimson(&format!(
+                    "{} ({} finding(s))",
+                    pr.epistemic_horizon.verdict_label,
+                    pr.findings.len()
+                ))
+            }
+        } else if let Some(ref r) = report {
+            cfg.emerald(&r.horizon.verdict_label)
+        } else {
+            cfg.emerald("AUDIT COMPLETE")
+        };
         sections.push(vec![
-            format!("Target  {}  (pillar: {pillar_norm})", cfg.bold(&l.path)),
+            format!(
+                "Target  {}  (pillar: {}{})",
+                cfg.bold(&l.path),
+                pillar_norm,
+                plugin
+                    .map(|p| format!(", plugin: {p}"))
+                    .unwrap_or_default()
+            ),
             format!("Digest  {}", cfg.cyan(short_digest(&l.ir.blake3_digest))),
-            format!("Result  {}", cfg.emerald(&r.horizon.verdict_label)),
+            format!("Result  {result_label}"),
         ]);
     } else {
         sections.push(vec![
@@ -875,20 +1195,43 @@ pub fn cmd_attack(
         ]);
     }
 
+    if let Some(ref pr) = plugin_report {
+        if !pr.findings.is_empty() {
+            sections.push(format_plugin_finding_lines(&pr.findings, cfg));
+        }
+    }
+    if let Some(ref bv) = bv_probe {
+        sections.push(format_bv_audit_lines(bv, cfg));
+    }
     if let Some((ref sbox, ref cert, ref heatmap)) = sym_result {
         sections.push(format_sym_audit_lines(sbox, cert, heatmap, cfg));
     }
     if let Some(ref probe) = nt_probe {
         sections.push(format_nt_audit_lines(probe, cfg));
     }
-    if let Some(ref r) = report {
+    if let Some(ref pr) = plugin_report {
+        sections.push(format_horizon_lines(&pr.epistemic_horizon, cfg));
+    } else if let Some(ref r) = report {
         sections.push(format_horizon_lines(&r.horizon, cfg));
     }
 
-    let badge = if certify_lrat {
-        format!("LRAT CERTIFIED [{:.0}ms]", elapsed_ms)
+    let (badge, border_rgb) = if has_l1_burnt || has_plugin_findings || bv_failed {
+        (
+            format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if bv_probe.is_some() {
+        (
+            format!("QF_BV + LRAT VERIFIED [{:.0}ms]", elapsed_ms),
+            (52, 211, 153),
+        )
+    } else if certify_lrat {
+        (
+            format!("LRAT CERTIFIED [{:.0}ms]", elapsed_ms),
+            (52, 211, 153),
+        )
     } else {
-        format!("NO WITNESS [{:.0}ms]", elapsed_ms)
+        (format!("NO WITNESS [{:.0}ms]", elapsed_ms), (52, 211, 153))
     };
     print!(
         "{}",
@@ -897,7 +1240,7 @@ pub fn cmd_attack(
             &badge,
             &sections,
             cfg,
-            Some((52, 211, 153))
+            Some(border_rgb)
         )
     );
     exit_code

@@ -889,7 +889,7 @@ pub fn value_len(v: &Value) -> Result<usize, String> {
 pub fn call(
     name: &str,
     pos_args: &[Value],
-    _named_args: &[(String, Value)],
+    named_args: &[(String, Value)],
     session: &mut EvalSession,
 ) -> Option<Result<Value, String>> {
     let res = match name {
@@ -1784,6 +1784,143 @@ pub fn call(
                     Ok(bigint_to_value(lagrange_interp_at(&pts, &x, &p)?))
                 }
             }
+        })(),
+        "ntt" | "intt" => (|| {
+            let coeffs_val = pos_args
+                .first()
+                .ok_or_else(|| format!("{name}(coeffs) expects a list of integers"))?;
+            let items = match coeffs_val {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "{name} expects a list of integers, got {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let mut coeffs = Vec::with_capacity(items.len());
+            for item in items {
+                let n = item.as_i128()?;
+                coeffs.push((n % 3329) as i64);
+            }
+            let device = named_args
+                .iter()
+                .find(|(k, _)| k == "device")
+                .and_then(|(_, v)| v.as_str().ok())
+                .unwrap_or(session.opts.device.as_str())
+                .to_string();
+            let (out, warning) = if name == "ntt" {
+                crate::gpu_kernels::ntt_3329_with_device(&coeffs, &device)?
+            } else {
+                crate::gpu_kernels::intt_3329_with_device(&coeffs, &device)?
+            };
+            if let Some(w) = warning {
+                if !session.warnings.contains(&w) {
+                    session.warnings.push(w.clone());
+                }
+                session.logs.push(w);
+            }
+            Ok(Value::List(
+                out.into_iter().map(|v| Value::Int(v as i128)).collect(),
+            ))
+        })(),
+        "merkle_root" => (|| {
+            let leaves_val = pos_args
+                .first()
+                .ok_or("merkle_root(leaves) expects a list of leaves")?;
+            let items = match leaves_val {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "merkle_root expects a list of leaves, got {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let mut leaves = Vec::with_capacity(items.len());
+            for item in items {
+                leaves.push(crate::stdlib::value_to_bytes_compact(item)?);
+            }
+            let device = named_args
+                .iter()
+                .find(|(k, _)| k == "device")
+                .and_then(|(_, v)| v.as_str().ok())
+                .unwrap_or(session.opts.device.as_str())
+                .to_string();
+            let (root, warning) =
+                crate::gpu_kernels::merkle_root_blake3_with_device(&leaves, &device);
+            if let Some(w) = warning {
+                if !session.warnings.contains(&w) {
+                    session.warnings.push(w.clone());
+                }
+                session.logs.push(w);
+            }
+            Ok(Value::Bytes(root))
+        })(),
+        "batch_ec_mul" => (|| {
+            if pos_args.len() < 2 {
+                return Err(
+                    "batch_ec_mul(curve, scalars) expects 2 arguments (curve, scalars)".to_string(),
+                );
+            }
+            let curve_name = if let Some(c) = crate::stdlib::crypto::is_curve_namespace(&pos_args[0])
+            {
+                c.to_string()
+            } else if let Ok(s) = pos_args[0].as_str() {
+                s.to_string()
+            } else if let Value::Map(m) = &pos_args[0] {
+                m.get("curve")
+                    .and_then(|v| v.as_str().ok())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        "batch_ec_mul first argument must be a curve (P256|Ristretto255)"
+                            .to_string()
+                    })?
+            } else {
+                return Err(format!(
+                    "batch_ec_mul first argument must be a curve (P256|Ristretto255), got {}",
+                    pos_args[0].type_name()
+                ));
+            };
+            let scalar_items = match &pos_args[1] {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "batch_ec_mul expects a list of scalars, got {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let mut scalars = Vec::with_capacity(scalar_items.len());
+            for item in scalar_items {
+                scalars.push(value_to_bigint(item)?);
+            }
+            let device = named_args
+                .iter()
+                .find(|(k, _)| k == "device")
+                .and_then(|(_, v)| v.as_str().ok())
+                .unwrap_or(session.opts.device.as_str())
+                .to_string();
+            let (points, warning) = match curve_name.trim().to_ascii_lowercase().as_str() {
+                "p256" | "p-256" | "secp256r1" => {
+                    crate::gpu_kernels::batch_ec_mul_p256_with_device(&scalars, &device)
+                }
+                "ristretto255" | "ristretto" => {
+                    crate::gpu_kernels::batch_ec_mul_ristretto_with_device(&scalars, &device)
+                }
+                other => {
+                    return Err(format!(
+                        "batch_ec_mul unsupported curve `{other}` (supported: P256, Ristretto255)"
+                    ));
+                }
+            };
+            if let Some(w) = warning {
+                if !session.warnings.contains(&w) {
+                    session.warnings.push(w.clone());
+                }
+                session.logs.push(w);
+            }
+            Ok(Value::List(points))
         })(),
         "push" | "append" => (|| {
             if pos_args.len() != 2 {

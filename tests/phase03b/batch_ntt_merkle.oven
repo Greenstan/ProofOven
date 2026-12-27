@@ -1,0 +1,34 @@
+// Phase 3b Corpus: Batch NTT, Parallel BLAKE3 Merkle Root & Batch EC Mul
+// Self-checking script verifying Tier-A batch kernels (`ntt`, `intt`,
+// `merkle_root`, `batch_ec_mul`) under `--device auto|cpu|gpu`.
+
+level L1
+import std.ec.P256
+
+// 1. Forward & inverse NTT over Z_3329 (ML-KEM modulus q = 3329)
+v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
+v_hat = ntt(v)
+v_rec = intt(v_hat)
+assert(v_rec == v, "intt(ntt(v)) must recover original vector over Z_3329")
+
+// 2. Parallel BLAKE3 Merkle root: determinism and tamper sensitivity
+leaves_a = ["leaf0", "leaf1", "leaf2", "leaf3"]
+leaves_b = ["leaf0", "leaf1", "leaf2", "leaf3"]
+leaves_tampered = ["leaf0", "leaf1", "LEAF2", "leaf3"]
+
+root_a = merkle_root(leaves_a)
+root_b = merkle_root(leaves_b)
+root_t = merkle_root(leaves_tampered)
+assert(root_a == root_b, "merkle_root must be deterministic")
+assert(root_a != root_t, "merkle_root must change when any leaf is tampered")
+
+// 3. Batch elliptic-curve scalar multiplication on P256
+scalars = [3, 7, 42, 1337]
+pts = batch_ec_mul(P256, scalars)
+assert(|pts| == 4, "batch_ec_mul output length mismatch")
+assert(pts[0] == 3 * P256.G, "batch_ec_mul[0] must match 3 * P256.G")
+assert(pts[1] == 7 * P256.G, "batch_ec_mul[1] must match 7 * P256.G")
+assert(pts[2] == 42 * P256.G, "batch_ec_mul[2] must match 42 * P256.G")
+assert(pts[3] == 1337 * P256.G, "batch_ec_mul[3] must match 1337 * P256.G")
+
+print("All Phase 3b batch NTT, Merkle root, and batch EC mul checks passed")

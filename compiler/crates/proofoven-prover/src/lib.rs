@@ -1,15 +1,21 @@
+#![forbid(unsafe_code)]
+
 pub mod bound_algebra;
+pub mod cegis;
 pub mod estimator;
+pub mod infoflow;
 pub mod mutants;
 pub mod prover;
 pub mod recurrence;
 pub mod types;
 
 pub use bound_algebra::{parse_bound_ast, parse_bound_str, AdvKey, BoundExpr, BoundMismatch, StatTerm, SymCoeff};
+pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
     estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho, estimate_symmetric,
     estimate_theorem, RefineProfile,
 };
+pub use infoflow::{check_infoflow, InfoFlowFinding, InfoFlowReport, Label};
 pub use mutants::{soundness_mutant_suite, MutantSpec};
 pub use recurrence::{parse_and_solve, solve_master, solve_simple, MasterRecurrence, MasterSolution};
 pub use types::*;

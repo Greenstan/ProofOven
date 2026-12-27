@@ -1,0 +1,30 @@
+// Phase 3b Corpus: Open-World `.oven` Detector & Attack Model Plugins
+// Demonstrates user-authored `detector` and `attack_model` declarations
+// alongside a sample protocol, executed via `oven attack --plugin <id>`.
+
+level L1
+
+secparam lambda = 80
+
+protocol LegacyHandshake:
+  state: nonce = 0
+  C -> S: nonce
+
+fn legacy_block_encrypt(k, pt):
+  return ECB_encrypt(k, pt)
+
+// User-authored static detector enforcing minimum security parameter
+// and mandatory verification steps in protocol definitions.
+detector NoWeakSecParam:
+  code = "E_POLICY_NO_WEAK_SECPARAM"
+  severity = "error"
+  min_secparam = 128
+  require_verify = true
+  repair_hint = "Raise secparam lambda to at least 128 and add verify checks."
+
+// User-authored attack model forbidding legacy unauthenticated primitives.
+attack_model CustomAudit:
+  code = "E_ATK_CUSTOM_AUDIT"
+  severity = "error"
+  forbid = ["ECB_encrypt", "MD5"]
+  repair_hint = "Replace ECB_encrypt with AES-GCM or ChaCha20-Poly1305."

@@ -22,6 +22,7 @@ proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
 proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis" }
 proofoven-estimators = { path = "../proofoven-estimators" }
 proofoven-lattice = { path = "../proofoven-lattice" }
+proofoven-solver = { path = "../proofoven-solver" }
 proofoven-latex = { path = "../proofoven-latex" }
 clap.workspace = true
 clap_complete.workspace = true

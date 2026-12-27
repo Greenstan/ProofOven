@@ -1,0 +1,31 @@
+// Phase 3b Corpus: Picus-Style Under-Constrained ZK Circuit Detection
+// Demonstrates an intentionally under-constrained `zk_tx BadWithdraw`
+// (unconstrained private witness `secret_nonce`, under-determined system,
+// un-ranged `amount` witness, and unbound public inputs) alongside a
+// properly constrained `zk_tx SafeWithdraw`.
+
+level L1
+import std.hash.Poseidon2
+
+// 1. Intentionally under-constrained zk_tx (flagged by `oven attack --pillar zk`):
+//    - `secret_nonce` never appears in `require:` -> E_ZK_UNCONSTRAINED_WITNESS
+//    - 1 constraint for 3 private witnesses -> E_ZK_UNDERDETERMINED_SYSTEM
+//    - `amount` used in arithmetic without range check -> W_ZK_MISSING_RANGE_CHECK
+//    - `root` and `recipient` unbound -> W_ZK_UNBOUND_PUBLIC
+zk_tx BadWithdraw(root: Field, nullifier: Field, recipient: Field)
+  private: (sk: Field, amount: Field, secret_nonce: Field)
+  require:
+    nullifier == Poseidon2(sk, amount + 1)
+
+// 2. Properly constrained zk_tx (0 errors, 0 warnings under UnderConstrainedCircuitDetector):
+//    - Every private witness (`sk`, `amount`, `balance`, `path`) is bound
+//    - Explicit range checks on `amount` and `balance` prevent field wrap-around
+//    - All public inputs (`root`, `nullifier`, `new_commit`, `recipient`) are bound
+zk_tx SafeWithdraw(root: Field, nullifier: Field, new_commit: Field, recipient: Field)
+  private: (sk: Field, amount: Field, balance: Field, path: MerklePath)
+  require:
+    merkle_verify(root, commit(sk, balance), path)
+    nullifier == Poseidon2(sk, amount)
+    new_commit == commit(balance - amount, recipient)
+    amount >= 0 and amount <= balance
+    balance >= 0 and balance < 1000000

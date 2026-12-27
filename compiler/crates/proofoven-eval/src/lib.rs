@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod eval;
+pub mod gpu_kernels;
 pub mod runner;
 pub mod stdlib;
 pub mod value;

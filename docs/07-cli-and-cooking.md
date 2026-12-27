@@ -72,18 +72,19 @@ Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`)
 oven bake <file.oven> \
   [--level L1|L2|L3] [--scenario <id|all>] \
   [--target-bits <N>] [--metric br-fixed|mw-workfactor] [--quantum] \
+  [--synthesize-sim] \
   [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
-Emits deterministic verdicts (`✓ BAKED` exit `0`, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
+Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0`, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 ```bash
 oven attack <file.oven | target.json> \
-  [--pillar nt|sym|proto|all] [--attack <name>] [--plugin <id>] \
+  [--pillar nt|sym|proto|zk|ros|bv|all] [--attack <name>] [--plugin <id>] \
   [--budget <sec>] [--certify-lrat] [--tui]
 ```
-Runs built-in cryptanalysis pillars and custom `.oven` `detector`/`attack_model` plugins; emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
+Runs built-in cryptanalysis pillars—including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`)—plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
 
 ### `oven estimate` — Concrete Classical/Quantum Bit-Security & Parameter Synthesis
 ```bash
@@ -139,7 +140,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and visual math prettification |
 | **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters (`wgpu`/CUDA), bundled permissive solvers (`CaDiCaL`/`HiGHS`), pure-Rust engines (`proofoven-solver`/`proofoven-estimators`/`proofoven-lattice`), optional Tier-2 `@pack/*` IPC packs, and disk cache health |
 | **`oven pantry`** | `oven pantry install\|i\|remove\|rm\|list\|ls\|update\|up\|search\|audit\|vendor\|publish [<pkg\|@pack/*>]` | Unified package, dependency & optional Tier-2 pack manager (`@pack/smt`, `@pack/verify-rust`, `@pack/groebner`, `@pack/sieving`, `@pack/lean`), security-advisory auditing, air-gapped vendoring, and `SecSemVer` publishing |
-| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Manages persistent warm Lean/SMT/Sage solver pools and content-addressed BLAKE3 cache |
+| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects (`oven workers status`) and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
 
 ---

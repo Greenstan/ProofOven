@@ -11,14 +11,27 @@ ProofOven pairs formal proof checking with an integrated, extensible cryptanalys
 | Pillar | Flag | Built-In Attack Capabilities | Output / Certification |
 | :--- | :--- | :--- | :--- |
 | **Pillar 1: Number-Theoretic & Algebraic** | `--pillar nt` | CRT / Håstad broadcast, Coppersmith (`cuso`), Wiener / Boneh–Durfee, Pohlig–Hellman / BSGS / Pollard-$\rho$, lattice LLL/BKZ (`flatter`/`fplll`) for ECDSA HNP & small LWE, Gröbner bases (`msolve`) | Re-executed key/plaintext recovery witness (`🔥 BURNT`) |
-| **Pillar 2: Symmetric Trail Search** | `--pillar sym` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`/`Kissat`), and SMT (`Bitwuzla`/`Z3`) for differential, linear, boomerang, impossible-differential, and ARX/RX trails + classical Caesar/Vigenère/Feistel breaks | Re-executed distinguisher/key-recovery witness, Active S-box heatmap, or **Lean 4 LRAT-certified `MinTrailActiveSBoxes`** lower bound (`--certify-lrat`) |
-| **Pillar 3: Protocol & ZK Falsification** | `--pillar proto` | Bounded SMT & Horn/MSR search for replay, reflection, missing `zkpVfy`, nonce reuse, Frozen Heart (`E_FS_WEAK_TRANSCRIPT`), concurrent ROS linearity (`E_PROTO_ROS_CONCURRENT_LINEAR`), `Picus`-style under-constrained ZK (`E_ZK_UNDERCONSTRAINED`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` witness (`🔥 BURNT`) |
+| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, boomerang, impossible-differential, and ARX/RX trails + classical Caesar/Vigenère/Feistel breaks | Re-executed distinguisher/key-recovery witness, Active S-box heatmap, or **Lean 4 LRAT-certified `MinTrailActiveSBoxes`** lower bound (`--certify-lrat`) |
+| **Pillar 3: Protocol, ZK & Concurrent ROS Falsification** | `--pillar proto` / `--pillar zk` / `--pillar ros` | Bounded SMT & static detectors for replay, reflection, missing `zkpVfy`, nonce reuse, Frozen Heart (`E_FS_WEAK_TRANSCRIPT`), **`ConcurrentRosDetector`** (`E_PROTO_CONCURRENT_ROS` for concurrent 3-move linear Schnorr-like protocols), `Picus`-style **`UnderConstrainedCircuitDetector`** (`E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, `W_ZK_UNBOUND_PUBLIC`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` witness or concrete dual-witness counterexample (`🔥 BURNT`) |
 
 ```bash
 oven attack caesar.oven --pillar sym
 oven attack aes_4r.oven --pillar sym --certify-lrat --tui
-oven attack ipsica_draft.oven --pillar proto --budget 30
+oven attack tests/phase03b/zk_underconstrained.oven --pillar zk
+oven attack schnorr_concurrent.oven --pillar ros
+oven attack arx_round.oven --pillar bv
 ```
+
+### Pure-Rust `proofoven-solver` (`CDCL SAT + 1-UIP + LRAT + QF_BV`)
+
+ProofOven ships with a built-in Tier-0 pure-Rust SMT/SAT engine (`proofoven-solver`, zero external C/C++ dependencies required) featuring:
+- **CDCL SAT solver** with 2-watched-literals propagation, 1-UIP conflict-driven clause learning, VSIDS activity heuristics, and Luby restarts;
+- **LRAT proof logging & verification** so UNSAT bounds (e.g., minimum active S-boxes or trail impossibility) can be independently checked and imported into Lean 4;
+- **`QF_BV` bit-blaster** (`--pillar bv`) lowering fixed-width bitvector arithmetic, shifts, rotations, XOR/ADD/MUL, and comparisons directly to CNF for ARX/symmetric trail and algebraic constraint solving.
+
+### `ConcurrentRosDetector` (`E_PROTO_CONCURRENT_ROS`)
+
+Interactive 3-move linear identification and blind-signature protocols (such as plain Schnorr ID or blind Schnorr) become sub-exponentially / polynomial-time forgeable via Wagner's generalized birthday / Benhamouda et al. ROS attacks when executed with high concurrency (`@max_concurrency(> 1)` or `threat concurrent_ros`). Running `oven attack --pillar ros` detects unprotected concurrent linear challenge-response transcripts, emits **`E_PROTO_CONCURRENT_ROS`**, and recommends session/domain-bound Fiat-Shamir hashing or MuSig2-style multi-nonce commitments.
 
 ### Zero-False-Positive Guarantee & Epistemic Horizon Receipts
 
@@ -34,24 +47,24 @@ Only `oven bake --level L3` with a Lean 4 certificate can issue `✓ BAKED`.
 
 ## 2. User-Defined `detector` & `attack_model` Blocks
 
-ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` without forking the compiler. Authors can define custom static/SMT detectors (`detector`) and custom attack templates (`attack_model`) targeting `BitWordIR`, `AlgLatQIR`, or `ProtoIR`:
+ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` without forking the compiler. Authors can define custom static/policy detectors (`detector`) and custom attack models (`attack_model`) registered dynamically by `DetectorRegistry`:
 
 ```oven
-detector MissingSubgroupCheck on AlgLatQIR:
-  for op in ir.group_inputs():
-    if not op.has_dominating_check("is_in_prime_subgroup"):
-      emit_finding("W_MISSING_SUBGROUP_CHECK", op.span, "Untrusted group element lacks subgroup check")
+detector NoWeakSecParam:
+  code = "E_POLICY_NO_WEAK_SECPARAM"
+  severity = "error"
+  min_secparam = 128
+  require_verify = true
+  repair_hint = "Raise secparam lambda to at least 128 and add verify checks."
 
-attack_model WeakShiftBias on BitWordIR:
-  target: cipher(pt, k) -> ct
-  strategy:
-    for k_cand in 0..26:
-      score = chi_squared_english(dec(sample_ct, k_cand))
-      if score < 20.0:
-        yield witness(key = k_cand, score = score)
+attack_model CustomAudit:
+  code = "E_ATK_CUSTOM_AUDIT"
+  severity = "error"
+  forbid = ["ECB_encrypt", "MD5"]
+  repair_hint = "Replace ECB_encrypt with AES-GCM or ChaCha20-Poly1305."
 ```
 
-Run custom detectors alongside built-in pillars via `oven attack target.oven --plugin WeakShiftBias`.
+Run custom plugins alongside built-in pillars via `oven attack target.oven --plugin <id>` (for example, `oven attack tests/phase03b/custom_detector_plugin.oven --plugin NoWeakSecParam`). Every executed custom `detector` and `attack_model` is recorded in the Epistemic Horizon Receipt.
 
 ---
 

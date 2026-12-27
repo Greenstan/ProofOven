@@ -87,22 +87,46 @@ zk_tx ShieldedTransfer(root: F_p, nullifier: F_p, new_commit: F_p)
 
 Real-world ZK vulnerabilities rarely stem from breaking the underlying pairing or polynomial commitment—they stem from **under-constrained circuits** or **weak Fiat-Shamir transcripts**.
 
-### 3.1 `Picus`-Style Under-Constrained Circuit Detector (`E_ZK_UNDERCONSTRAINED`)
+### 3.1 `Picus`-Style `UnderConstrainedCircuitDetector` (`oven attack --pillar zk`)
 
-A circuit is **under-constrained** if two distinct witness assignments satisfy all constraints for the same public inputs (breaking determinism / uniqueness, e.g., forgetting a range check or omitting a boolean constraint `b * (1 - b) == 0`).
+A circuit is **under-constrained** if distinct witness assignments satisfy all constraints for the same public inputs (breaking determinism / uniqueness—e.g., forgetting to bind a private witness, leaving degrees of freedom in the constraint system, omitting a range check, or failing to bind a public input).
+
+`UnderConstrainedCircuitDetector` analyzes both `zk_tx` contracts and `@circuit` functions and emits four structured diagnostic codes:
+
+| Diagnostic Code | Severity | Condition Detected |
+| :--- | :---: | :--- |
+| **`E_ZK_UNCONSTRAINED_WITNESS`** | Error | A `private:` witness variable never appears in any `require`/`verify`/`assert` constraint (synthesizes a dual-witness counterexample `w1 != w2`) |
+| **`E_ZK_UNDERDETERMINED_SYSTEM`** | Error | Fewer independent constraint equations than private witness variables (`dof > 0`), leaving witness coordinates free to vary |
+| **`W_ZK_MISSING_RANGE_CHECK`** | Warning | A balance/amount-like private witness participates in field arithmetic without a `<`/`<=`/`>=`/`range_check` bound (field wrap-around / inflation risk) |
+| **`W_ZK_UNBOUND_PUBLIC`** | Warning | A public input parameter is not referenced in any constraint, allowing front-running or malleability of public statement fields |
 
 ```oven
-// BUGGY EXAMPLE: `out` is not uniquely constrained when `x == 0`
-zk_tx BrokenIsZero(x: F_p, out: F_p)
-  private: (inv: F_p)
+// BUGGY EXAMPLE: unconstrained `secret_nonce`, under-determined system,
+// un-ranged `amount`, and unbound public `root` / `recipient`
+zk_tx BadWithdraw(root: Field, nullifier: Field, recipient: Field)
+  private: (sk: Field, amount: Field, secret_nonce: Field)
   require:
-    x * out == 0
-    // Missing: out == 1 - x * inv !
+    nullifier == Poseidon2(sk, amount + 1)
+
+// FIXED EXAMPLE: every private witness & public input bound + explicit range checks
+zk_tx SafeWithdraw(root: Field, nullifier: Field, new_commit: Field, recipient: Field)
+  private: (sk: Field, amount: Field, balance: Field, path: MerklePath)
+  require:
+    merkle_verify(root, commit(sk, balance), path)
+    nullifier == Poseidon2(sk, amount)
+    new_commit == commit(balance - amount, recipient)
+    amount >= 0 and amount <= balance
+    balance >= 0 and balance < 1000000
 ```
 
-Running `oven attack broken_is_zero.oven --pillar proto` (or `oven bake`) invokes the `cvc5` `QF_FF` finite-field SMT solver to search for witness collisions `(w1, w2)` with `w1 != w2` under identical public inputs:
-- **Verdict:** **`🔥 BURNT`** (`E_ZK_UNDERCONSTRAINED`, exit code `5`)
-- **Witness:** Emits a concrete, re-executed pair `(x = 0, out = 0)` vs. `(x = 0, out = 1)` that both pass `require:`.
+Run the dedicated ZK pillar from the CLI (or via `oven bake`):
+
+```bash
+oven attack tests/phase03b/zk_underconstrained.oven --pillar zk
+```
+
+- **Verdict on `BadWithdraw`:** **`🔥 BURNT`** (exit code `5`) with concrete dual-witness counterexamples and repair hints for `E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, and `W_ZK_UNBOUND_PUBLIC`.
+- **Verdict on `SafeWithdraw`:** 0 errors and 0 warnings.
 
 ### 3.2 Weak Fiat-Shamir / "Frozen Heart" Detector (`E_FS_WEAK_TRANSCRIPT`)
 

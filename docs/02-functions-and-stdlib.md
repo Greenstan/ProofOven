@@ -289,6 +289,28 @@ Built-in, self-contained cryptographic primitives ready for direct execution in 
 | **`HMAC_SHA256`** | `HMAC_SHA256(key, msg)` — RFC 2104 / RFC 4231 keyed-hash MAC returning 32 `Byte`s |
 | **`Shamir`** | `Shamir.split(secret, threshold, n)` / `Shamir.reconstruct(shares)` — $(t, n)$-threshold Shamir Secret Sharing over a prime field |
 | **`MLKEM`** | `MLKEM.keygen(512 \| 768 \| 1024)` -> `(pk, sk)`, `MLKEM.encaps(pk)` -> `(ct, ss)`, `MLKEM.decaps(sk, ct)` -> `ss` — NIST FIPS 203 Module-Lattice-Based KEM with implicit rejection on tampered ciphertexts |
+| **`ntt` / `intt`** | `ntt(v)` / `intt(v_hat)` — Forward and inverse Number Theoretic Transform over $\mathbb{Z}_{3329}$ (ML-KEM modulus $q = 3329$, power-of-two lengths dividing $3328$) |
+| **`merkle_root`** | `merkle_root(leaves)` — Parallel `BLAKE3` binary Merkle tree root returning 32 `Byte`s |
+| **`batch_ec_mul`** | `batch_ec_mul(P256 \| Ristretto255, scalars)` — Data-parallel fixed-base elliptic-curve scalar multiplication `[s * G | s in scalars]` |
+
+#### Tier-A Batch & Device-Accelerated Kernels (`--device auto|cpu|gpu`)
+
+`ntt`, `intt`, `merkle_root`, and `batch_ec_mul` execute across multi-threaded CPU (`rayon`) and optional GPU compute backends controlled via `--device auto|cpu|gpu` (or `@device(gpu)`). When `--device gpu` is requested on a host without a compatible GPU adapter, ProofOven emits warning **`W_GPU_FALLBACK_CPU`** and falls back transparently to the bit-exact CPU kernel.
+
+```oven
+import std.ec.P256
+
+// 1. Forward & inverse NTT over Z_3329
+v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
+assert(intt(ntt(v)) == v)
+
+// 2. Parallel BLAKE3 Merkle root
+root = merkle_root(["leaf0", "leaf1", "leaf2", "leaf3"])
+
+// 3. Batch scalar multiplication on P256 (or Ristretto255)
+pts = batch_ec_mul(P256, [3, 7, 42, 1337])
+assert(pts[0] == 3 * P256.G)
+```
 
 ```oven
 import std.crypto.{AES128, ChaCha20, SHA256, SHA3_256, BLAKE3, HMAC_SHA256, Shamir, MLKEM}

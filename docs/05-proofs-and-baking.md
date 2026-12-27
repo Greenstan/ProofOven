@@ -125,4 +125,33 @@ Every `oven bake` invocation terminates in one of six deterministic, formal verd
 
 When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a full **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete cryptographic repair recipe.
 
+---
+
+## 5. `Owl`-Style Info-Flow Pre-Pass, CEGIS Simulator Synthesis & Lean 4 Ecosystem Bridges
+
+### 5.1 Fast `Owl`-Style Information-Flow Pre-Pass (`E_INFOFLOW_SECRET_LEAK`)
+
+Before invoking heavy game-hop rewrites or Lean 4 certification, `oven bake` runs a fast static security-label / taint pre-pass modeled on `Owl` (tracking `Secret`, `Public`, and `Declassified` labels across protocol state, transcripts, and `send`/`output` channels). Any un-blinded or un-declassified secret flowing to a public channel or adversary-observable output is rejected immediately with **`E_INFOFLOW_SECRET_LEAK`** along with the taint path and a `declassify(...)` or blinding repair hint.
+
+### 5.2 Automated CEGIS Simulator Synthesis (`oven bake --synthesize-sim`)
+
+For simulation-based theorems (`claim: Pi realizes F`) where an explicit `simulator` block has not yet been written, pass **`--synthesize-sim`** to invoke ProofOven's Counterexample-Guided Inductive Synthesis (CEGIS) loop:
+
+```bash
+oven bake protocol.oven --synthesize-sim
+```
+
+The synthesizer generates candidate simulator skeletons matching the adversary's interface and oracle views, checks simulator isolation (Gate 4) and transcript indistinguishability against counterexample traces, and emits a ready-to-audit `.oven` `simulator` block.
+
+### 5.3 Lean 4 `PRHL.lean` & `EcosystemBridges.lean`
+
+ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with two core verification layers that require zero Mathlib build dependency:
+
+- **`ProofOven.Kernel.PRHL` (`lean/ProofOven/Kernel/PRHL.lean`)**: pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
+- **`ProofOven.Interop.EcosystemBridges` (`lean/ProofOven/Interop/EcosystemBridges.lean`)**: Typed zero-`sorry` interop interfaces connecting ProofOven certificates to the broader Lean 4 cryptographic verification ecosystem:
+  - **`VCVio`** (`OracleCompBridge` / `VCVioOracleSpec`) — Projects `Interface` + `GradedComp` into oracle-query-bounded VCVio specs.
+  - **`SampCert`** (`DiscreteGaussBound`) — Composable discrete Gaussian sampling and additive TVD bounds.
+  - **`CompPoly`** (`PolyEvalBridge`) — Univariate polynomial evaluation over $\mathbb{Z}/p\mathbb{Z}$.
+  - **`ArkLib`** (`R1csSoundnessBridge`) — Typed R1CS / arithmetization soundness bridge for ZK circuits.
+
 Next: [06 — Cryptanalysis & Benchmarking](06-cryptanalysis-and-benchmarking.md).

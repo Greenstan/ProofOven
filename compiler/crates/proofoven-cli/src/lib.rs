@@ -19,6 +19,7 @@ pub mod roast;
 pub mod rust_codegen;
 pub mod sarif;
 pub mod tui;
+pub mod workers;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
@@ -276,6 +277,9 @@ enum Commands {
         /// Skip live Lean 4 kernel verification (fast unit mode)
         #[arg(long)]
         no_lean: bool,
+        /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
+        #[arg(long = "synthesize-sim")]
+        synthesize_sim: bool,
     },
     /// Estimate concrete classical/quantum bit-security & tightness loss
     Estimate {
@@ -305,9 +309,12 @@ enum Commands {
     Attack {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
-        /// Cryptanalysis pillar (all|sym|nt|proto|reduction)
+        /// Cryptanalysis pillar (all|sym|nt|proto|reduction|zk|ros|bv)
         #[arg(long)]
         pillar: Option<String>,
+        /// Execute a specific built-in or `.oven` `detector`/`attack_model` plugin by ID
+        #[arg(long)]
+        plugin: Option<String>,
         /// Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof
         #[arg(long = "certify-lrat")]
         certify_lrat: bool,
@@ -401,6 +408,12 @@ enum Commands {
     },
     /// Inspect ProofOven environment, project config, Lean kernel, CPU, GPU, and solvers
     Doctor,
+    /// Inspect in-process pure-Rust engines, external toolchains, and Tier 2 `@pack/*` workers
+    Workers {
+        /// Action (default: status)
+        #[arg(default_value = "status")]
+        action: String,
+    },
     /// Generate shell completions (bash, zsh, fish, powershell)
     Completions {
         /// Target shell
@@ -613,6 +626,7 @@ where
             quantum,
             export_lean,
             no_lean,
+            synthesize_sim,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -645,6 +659,7 @@ where
                 quantum: quantum || resolved.quantum,
                 export_lean: export_lean.as_deref(),
                 no_lean,
+                synthesize_sim,
             };
             bake::cmd_bake(&path, &bake_opts, &cfg)
         }
@@ -700,13 +715,14 @@ where
         Commands::Attack {
             file,
             pillar,
+            plugin,
             certify_lrat,
         } => {
             let standalone_ok = certify_lrat
                 || pillar.as_deref().is_some_and(|p| {
                     matches!(
                         p.trim().to_ascii_lowercase().as_str(),
-                        "sym" | "symmetric" | "nt" | "number-theory"
+                        "sym" | "symmetric" | "nt" | "number-theory" | "bv" | "bitvector"
                     )
                 });
             let resolved_path = match kitchen::resolve_entry_file(file.as_deref(), loaded_kitchen.as_ref()) {
@@ -717,7 +733,13 @@ where
                     return 1;
                 }
             };
-            bake::cmd_attack(resolved_path.as_deref(), pillar.as_deref(), certify_lrat, &cfg)
+            bake::cmd_attack(
+                resolved_path.as_deref(),
+                pillar.as_deref(),
+                plugin.as_deref(),
+                certify_lrat,
+                &cfg,
+            )
         }
         Commands::Mutate {
             suite,
@@ -808,6 +830,7 @@ where
         }
         Commands::Test { files } => roast::cmd_test(&files, seed, device, resolved, manifest_dir, &cfg),
         Commands::Doctor => doctor::cmd_doctor(&cfg),
+        Commands::Workers { action } => workers::cmd_workers(&action, &cfg),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "oven", &mut std::io::stdout());
