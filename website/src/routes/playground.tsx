@@ -279,13 +279,23 @@ function PlaygroundPage() {
       : tokenizeLatex(generatedArtifact.content)
   }, [generatedArtifact])
 
+  const hasLatexBody = useMemo(() => {
+    if (!generatedArtifact || generatedArtifact.kind !== 'latex') return false
+    return generatedArtifact.content
+      .split('\n')
+      .some((line) => {
+        const trimmed = line.trim()
+        return trimmed.length > 0 && !trimmed.startsWith('%')
+      })
+  }, [generatedArtifact])
+
   const standaloneLatex = useMemo(() => {
     if (!generatedArtifact || generatedArtifact.kind !== 'latex') return ''
     return wrapStandaloneLatex(generatedArtifact.content, latexStyle)
   }, [generatedArtifact, latexStyle])
 
   const handleCompileInlinePdf = () => {
-    if (!generatedArtifact || generatedArtifact.kind !== 'latex') return
+    if (!generatedArtifact || generatedArtifact.kind !== 'latex' || !hasLatexBody) return
     setPdfMode('pdf')
     setPdfLoading(true)
     // Wait for the iframe to mount before submitting the multipart form into it
@@ -634,8 +644,13 @@ function PlaygroundPage() {
                         <button
                           type="button"
                           onClick={handleCompileInlinePdf}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--po-brand-1)]/45 bg-[var(--po-brand-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--po-brand-1)] hover:bg-[var(--po-brand-soft-hover)]"
-                          title="Compile LaTeX to PDF inline via TeX Live (texlive.net)"
+                          disabled={!hasLatexBody}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--po-brand-1)]/45 bg-[var(--po-brand-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--po-brand-1)] hover:bg-[var(--po-brand-soft-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                          title={
+                            hasLatexBody
+                              ? 'Compile LaTeX to PDF inline via TeX Live (texlive.net)'
+                              : 'No LaTeX body emitted for this spec yet (only header comments)'
+                          }
                         >
                           {pdfLoading ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -687,7 +702,16 @@ function PlaygroundPage() {
                     </form>
                   )}
 
-                  {generatedArtifact.kind === 'latex' && pdfMode === 'pdf' ? (
+                  {generatedArtifact.kind === 'latex' && !hasLatexBody && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+                      This spec only emitted header comments (no <code>fn</code> or{' '}
+                      <code>protocol</code> LaTeX procedures yet), so compiling it to PDF would
+                      produce 0 pages. Try <strong>Caesar Cipher</strong> or{' '}
+                      <strong>Schnorr Protocol</strong> to preview a compiled PDF.
+                    </div>
+                  )}
+
+                  {generatedArtifact.kind === 'latex' && pdfMode === 'pdf' && hasLatexBody ? (
                     <div className="relative overflow-hidden rounded-xl border border-[var(--po-border)] bg-white">
                       {pdfLoading && (
                         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--po-bg)]/90 text-xs text-[var(--po-text-2)]">
