@@ -15,7 +15,6 @@ proofoven-rewrite = { path = "../proofoven-rewrite" }
 proofoven-prover = { path = "../proofoven-prover" }
 proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
 proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis", default-features = false }
-proofoven-estimators = { path = "../proofoven-estimators" }
 proofoven-latex = { path = "../proofoven-latex" }
 wasm-bindgen.workspace = true
 serde.workspace = true
