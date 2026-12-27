@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod crypto_expr;
 pub mod emit;
 pub mod runner;
 

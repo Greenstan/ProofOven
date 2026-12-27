@@ -11,7 +11,8 @@ pub struct MutantSpec {
     pub mutated_source: &'static str,
 }
 
-/// Return all 14 mandatory soundness mutation operators enforced by `oven mutate --suite soundness`.
+/// Return all 20 mandatory soundness mutation operators enforced by `oven mutate --suite soundness`
+/// (14 baseline Phase 1-5 operators + 6 Phase 6 zero-TCB & paradigm operators).
 pub fn soundness_mutant_suite() -> Vec<MutantSpec> {
     vec![
         MutantSpec {
@@ -246,6 +247,92 @@ protocol PSI_CA_NoReplayGuard:
     L -> S: (r, C_r)
     S: acc = acc + C_r
     S -> L: (r, acc)
+"#,
+        },
+        MutantSpec {
+            id: "MUT-REWRITE-TAMPER",
+            target: "CryptoExpr",
+            description: "Forged rewrite rule step claiming (xor (xor a b) b) == b caught by CryptoExpr replay.",
+            expected_codes: &["E_PROVER_REWRITE_FAIL", "E_PROVER_REWRITE_REPLAY"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+theorem rewrite_tamper_step
+  claim: Real_Tamper ~= Ideal_Tamper
+  bound: 0
+proof:
+  Real_Tamper ~> Ideal_Tamper by egg ("(xor (xor a b) b)", "b")
+"#,
+        },
+        MutantSpec {
+            id: "MUT-BADEVENT-DIFF-OUTSIDE",
+            target: "BadEvent",
+            description: "BadEventEvidence.identicalOutside violated (games diverge outside the bad event).",
+            expected_codes: &["E_PROVER_BADEVENT_DIFF_OUTSIDE"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+theorem badevent_diff_outside
+  claim: Real_Bad ~= Ideal_Bad
+  bound: 1/4
+proof:
+  Real_Bad ~> Ideal_Bad by bad_event (bad_coll, identical_outside = false) | loss: 1/4
+"#,
+        },
+        MutantSpec {
+            id: "MUT-HCOEFF-OMIT-BAD",
+            target: "Even-Mansour",
+            description: "H-Coefficient hop omitting bad-transcript probability.",
+            expected_codes: &["E_HCOEFF_MISSING_BAD_BOUND", "E_HCOEFF_INVALID_BOUND"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+theorem hcoeff_omit_bad
+  claim: Real_EM ~= Ideal_EM
+  bound: 0
+proof:
+  Real_EM ~> Ideal_EM by h_coeff (ratio: 0) | loss: 0
+"#,
+        },
+        MutantSpec {
+            id: "MUT-INDIFF-UNCOOKED-MD",
+            target: "Merkle-Damgard",
+            description: "Plain un-chopped Merkle-Damgard length-extension indifferentiability violation.",
+            expected_codes: &["E_INDIFF_LENGTH_EXTENSION"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+theorem md_uncooked_indiff
+  claim: MerkleDamgard(f) indiff IdealRO using Sim_MD
+  bound: q^2 / 2^n
+proof:
+  MerkleDamgard(f) ~> IdealRO by indiff (Sim_MD) | loss: q^2 / 2^n
+"#,
+        },
+        MutantSpec {
+            id: "MUT-AGM-QUANTUM-BYPASS",
+            target: "KZG-AGM",
+            description: "Algebraic Group Model in AGM(G) under quantum/QPT threat without PQ hybrid.",
+            expected_codes: &["E_ADEQ_QUANTUM_BROKEN_ASSUMP"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+theorem agm_quantum_bypass
+  assuming DLOG(G)
+  threat malicious (QPT) in AGM(G)
+  claim: Real_KZG ~= Ideal_KZG
+  bound: d / p + Adv(DLOG(G))
+proof:
+  Real_KZG ~> Ideal_KZG by agm (DLOG(G)) | loss: d / p + Adv(DLOG(G))
+"#,
+        },
+        MutantSpec {
+            id: "MUT-REJECT-NONTERM",
+            target: "RejectionSampler",
+            description: "Non-terminating rejection loop without termination proof (@ expected_iters / decreases) at L3.",
+            expected_codes: &["E_PROVER_REJECT_NONTERM"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+fn reject_nonterm_sample(bound_n: Z_q):
+  while true:
+    x <-$ Z_q
+    if x < bound_n:
+      return x
 "#,
         },
     ]

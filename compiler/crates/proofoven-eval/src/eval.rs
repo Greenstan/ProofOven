@@ -1772,6 +1772,14 @@ impl EvalSession {
                 let _f = self.eval_expr_cf(func)?;
                 Ok(Value::Bool(true))
             }
+            Expr::Indiff { construction, ideal, simulator } => {
+                let _c = self.eval_expr_cf(construction)?;
+                let _i = self.eval_expr_cf(ideal)?;
+                if let Some(sim) = simulator {
+                    let _s = self.eval_expr_cf(sim)?;
+                }
+                Ok(Value::Bool(true))
+            }
         }
     }
 
@@ -4042,6 +4050,13 @@ fn collect_expr_idents(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet
         Expr::Realizes { proto, func } => {
             collect_expr_idents(&proto.node, bound, out);
             collect_expr_idents(&func.node, bound, out);
+        }
+        Expr::Indiff { construction, ideal, simulator } => {
+            collect_expr_idents(&construction.node, bound, out);
+            collect_expr_idents(&ideal.node, bound, out);
+            if let Some(sim) = simulator {
+                collect_expr_idents(&sim.node, bound, out);
+            }
         }
         _ => {}
     }

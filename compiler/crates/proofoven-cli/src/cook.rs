@@ -605,6 +605,7 @@ pub fn emit_rust_codegen_cert_lean(
     let forbid_bool = if forbid_unsafe_code { "true" } else { "false" };
     let zero_unsafe_bool = if zero_unsafe_tokens { "true" } else { "false" };
 
+    let fn_count = exported_fns.len();
     let lean = format!(
         r#"/-
   ProofOven Tier-0 Certified Rust Codegen Translation-Validation Certificate
@@ -662,8 +663,14 @@ theorem witness_safe_rust :
   exact ⟨rfl, rfl⟩
 
 theorem witness_digests_valid :
-    witness.ovenSourceBlake3.length = 64 ∧ witness.rustSourceBlake3.length = 64 := by
+    witness.ovenSourceBlake3.length = 64 ∧
+    witness.typedIrBlake3.length = 64 ∧
+    witness.rustSourceBlake3.length = 64 := by
   decide
+
+theorem witness_exports_preserved :
+    witness.exportedFunctions.length = {fn_count} := by
+  rfl
 
 theorem kernel_cert_strict_l3_valid :
     kernelCert.isStrictL3Valid = true := by
@@ -671,6 +678,7 @@ theorem kernel_cert_strict_l3_valid :
 
 #print axioms witness_safe_rust
 #print axioms witness_digests_valid
+#print axioms witness_exports_preserved
 #print axioms kernel_cert_strict_l3_valid
 
 end {module_name}

@@ -1,0 +1,22 @@
+// Phase 6.2: Symbolic Observational / Trace Equivalence (`oven attack --pillar equiv`).
+//
+// Broken static-hash RFID protocol (paired negative mutant):
+// The tag outputs a deterministic hash `H(id)` without a fresh nonce or secret
+// blinding key. In the Left world (`id1` twice), both session responses match
+// (`tag1 == tag2`); in the Right world (`id1`, `id2`), they differ, so the
+// equivalence engine emits a re-executed distinguishing witness (`Distinguished`).
+
+level L1
+
+protocol RFID_Unlinkability_Broken:
+  round 1:
+    Reader:
+      n_reader <-$ Z_q
+    Reader -> Tag: n_reader
+
+    Tag:
+      id1 <-$ Z_q
+      id2 <-$ Z_q
+      tag1 = H(id1)
+      tag2 = H(diff(id1, id2))
+    Tag -> Reader: (tag1, tag2)

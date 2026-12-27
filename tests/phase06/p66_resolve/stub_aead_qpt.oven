@@ -1,0 +1,14 @@
+// Phase 6.6: Property-Directed Primitive Resolution (`oven resolve`).
+//
+// Positive QPT AEAD stub requiring IND-CCA2, constant-time execution,
+// stateless public-nonce API, and at least 256-bit classical / 128-bit quantum
+// security. Resolves cleanly to `ChaCha20_Poly1305` (and other matching AEADs).
+
+level L1
+
+stub Channel : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce]
+  forbid: [QUANTUM_BROKEN]
+  threat: QPT
+  min_bits: classical 256, quantum 128

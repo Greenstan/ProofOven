@@ -1,10 +1,11 @@
+use crate::relational::RelationalFactStore;
 use egg::{define_language, Analysis, DidMerge, EGraph, Id, Language, RecExpr, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
 define_language! {
     /// Binder-safe cryptographic e-graph language spanning all 4 rewrite strata.
     pub enum CryptoLang {
-        // Stratum 1: Bitwise / Algebraic
+        // Stratum 1: Bitwise / MBA / Algebraic
         "xor"    = Xor([Id; 2]),
         "and"    = And([Id; 2]),
         "or"     = Or([Id; 2]),
@@ -13,7 +14,10 @@ define_language! {
         "rotr"   = RotR([Id; 2]),
         "shl"    = Shl([Id; 2]),
         "shr"    = Shr([Id; 2]),
+        "badd"   = BAdd([Id; 2]),
         "bsub"   = BSub([Id; 2]),
+        "bmul"   = BMul([Id; 2]),
+        "bneg"   = BNeg(Id),
         "concat" = Concat([Id; 2]),
         "add"    = Add([Id; 2]),
         "sub"    = Sub([Id; 2]),
@@ -84,6 +88,43 @@ define_language! {
         "prf_stretch"         = PrfStretch([Id; 2]),
         "prg_stretch"         = PrgStretch([Id; 2]),
 
+        // Phase 6.4a: Relational Frames / Presampling / ITree / Game AST
+        "frame_bind"          = FrameBind([Id; 3]),
+        "table_put"           = TablePut([Id; 4]),
+        "ro_commit"           = RoCommit([Id; 3]),
+        "presample_val"       = PresampleVal([Id; 3]),
+        "tape_read"           = TapeRead([Id; 2]),
+        "tape_next"           = TapeNext(Id),
+        "tape_step"           = TapeStep([Id; 2]),
+        "ro_reprogram"        = RoReprogram([Id; 4]),
+        "ro_lookup"           = RoLookup([Id; 2]),
+        "itree_reject"        = ItreeReject([Id; 2]),
+        "itree_branch"        = ItreeBranch([Id; 3]),
+        "uniform_filt"        = UniformFilt(Id),
+        "game_let"            = GameLet([Id; 3]),
+        "game_rename"         = GameRename([Id; 3]),
+
+        // Phase 6.4a: H-Coeff / Indiff / AGM / GGM
+        "hcoeff_adv"          = HcoeffAdv([Id; 3]),
+        "pr_bad"              = PrBad([Id; 2]),
+        "good_ratio"          = GoodRatio([Id; 3]),
+        "em_enc"              = EmEnc([Id; 3]),
+        "perm_eval"           = PermEval([Id; 2]),
+        "cbc_block"           = CbcBlock([Id; 3]),
+        "bc_eval"             = BcEval([Id; 2]),
+        "sponge_absorb"       = SpongeAbsorb([Id; 4]),
+        "chop_md"             = ChopMd([Id; 3]),
+        "chop"                = Chop(Id),
+        "md_comp"             = MdComp([Id; 3]),
+        "sim_perm"            = SimPerm([Id; 2]),
+        "lazy_perm"           = LazyPerm([Id; 2]),
+        "agm_rep"             = AgmRep([Id; 4]),
+        "agm_pair_check"      = AgmPairCheck([Id; 4]),
+        "kzg_open"            = KzgOpen([Id; 4]),
+        "kzg_pair"            = KzgPair([Id; 4]),
+        "ggm_encode"          = GgmEncode([Id; 2]),
+        "ggm_handle"          = GgmHandle([Id; 2]),
+
         // Variables & domain tags (kept last so keywords match first)
         Symbol(Symbol),
     }
@@ -147,11 +188,48 @@ pub struct CryptoData {
 }
 
 /// E-class analysis tracking free variables, exact/minimal variable multiplicities,
-/// domain tags, cryptographic sorts, and secret-escape information for guarded rewrites.
-#[derive(Debug, Clone, Default)]
-pub struct CryptoAnalysis;
+/// domain tags, cryptographic sorts, secret-escape information, and the relational
+/// stateful-frame Datalog fact store for guarded rewrites.
+#[derive(Debug, Clone)]
+pub struct CryptoAnalysis {
+    /// Datalog-style relational fact store synchronized across saturation rounds.
+    pub facts: RelationalFactStore,
+    /// Hard ceiling on expanding MBA rule applications to prevent e-graph explosion.
+    pub mba_expand_budget: usize,
+    /// Number of expanding MBA rule applications executed so far in this e-graph.
+    pub mba_expansions_used: usize,
+    /// Tracks `(rule_symbol, canonical_eclass)` pairs already expanded by MBA rules.
+    pub mba_expanded_classes: BTreeSet<(Symbol, Id)>,
+    /// Tracks canonical e-classes already unrolled by `rw_itree_reject_unroll`.
+    pub itree_unrolled_classes: BTreeSet<Id>,
+    /// True when the e-graph contains explicit MBA arithmetic ops (`badd`/`bmul`/`bneg`).
+    pub has_mba_arith: bool,
+    /// True when the e-graph contains relational frame/table/game operators requiring Datalog sync.
+    pub has_relational_ops: bool,
+}
+
+impl Default for CryptoAnalysis {
+    fn default() -> Self {
+        Self {
+            facts: RelationalFactStore::new(),
+            mba_expand_budget: 6,
+            mba_expansions_used: 0,
+            mba_expanded_classes: BTreeSet::new(),
+            itree_unrolled_classes: BTreeSet::new(),
+            has_mba_arith: false,
+            has_relational_ops: false,
+        }
+    }
+}
 
 impl CryptoAnalysis {
+    /// Create a `CryptoAnalysis` initialized with an explicit relational fact store.
+    pub fn with_facts(facts: RelationalFactStore) -> Self {
+        Self {
+            facts,
+            ..Self::default()
+        }
+    }
     fn add_counts(a: &BTreeMap<Symbol, usize>, b: &BTreeMap<Symbol, usize>) -> BTreeMap<Symbol, usize> {
         let mut out = a.clone();
         for (sym, count) in b {
@@ -228,14 +306,16 @@ impl CryptoAnalysis {
 
     fn infer_node_sort(enode: &CryptoLang, child_sort: impl Fn(&Id) -> Sort) -> Sort {
         match enode {
-            // BitVec operators
+            // BitVec / MBA operators
             CryptoLang::Xor([a, b])
             | CryptoLang::And([a, b])
             | CryptoLang::Or([a, b])
+            | CryptoLang::BAdd([a, b])
             | CryptoLang::BSub([a, b])
+            | CryptoLang::BMul([a, b])
             | CryptoLang::GlBit([a, b])
             | CryptoLang::Concat([a, b]) => Sort::BitVec.join(child_sort(a)).join(child_sort(b)),
-            CryptoLang::BNot(a) => Sort::BitVec.join(child_sort(a)),
+            CryptoLang::BNot(a) | CryptoLang::BNeg(a) => Sort::BitVec.join(child_sort(a)),
             CryptoLang::GmDec([_, c]) => {
                 if Sort::Group.join(child_sort(c)) == Sort::Group {
                     Sort::BitVec
@@ -306,6 +386,25 @@ impl CryptoAnalysis {
                     Sort::Conflict
                 }
             }
+            CryptoLang::AgmRep([g1, a1, g2, a2]) => {
+                let sg = Sort::Group.join(child_sort(g1)).join(child_sort(g2));
+                let sa = Sort::ZMod.join(child_sort(a1)).join(child_sort(a2));
+                if sg == Sort::Group && sa == Sort::ZMod {
+                    Sort::Group
+                } else {
+                    Sort::Conflict
+                }
+            }
+            CryptoLang::AgmPairCheck([g1, g2, p, q]) => {
+                let sg = Sort::Group.join(child_sort(g1)).join(child_sort(g2));
+                let sa = Sort::ZMod.join(child_sort(p)).join(child_sort(q));
+                if sg == Sort::Group && sa == Sort::ZMod {
+                    Sort::Group
+                } else {
+                    Sort::Conflict
+                }
+            }
+            CryptoLang::HcoeffAdv(_) | CryptoLang::PrBad(_) | CryptoLang::GoodRatio(_) => Sort::ZMod,
 
             // Distribution operators
             CryptoLang::Sample(_)
@@ -330,7 +429,7 @@ impl CryptoAnalysis {
             | CryptoLang::Hybrid([a, b])
             | CryptoLang::Inline([a, b]) => Sort::Pkg.join(child_sort(a)).join(child_sort(b)),
 
-            // Polymorphic literals, pairs, TDP, AEAD, KEM, FO, PRF/PRG, and bare variables
+            // Polymorphic literals, pairs, TDP, AEAD, KEM, FO, PRF/PRG, frames/games/oracles, and bare variables
             CryptoLang::Zero
             | CryptoLang::One
             | CryptoLang::Const(_)
@@ -348,6 +447,34 @@ impl CryptoAnalysis {
             | CryptoLang::FoDerandEnc(_)
             | CryptoLang::PrfStretch(_)
             | CryptoLang::PrgStretch(_)
+            | CryptoLang::FrameBind(_)
+            | CryptoLang::TablePut(_)
+            | CryptoLang::RoCommit(_)
+            | CryptoLang::PresampleVal(_)
+            | CryptoLang::TapeRead(_)
+            | CryptoLang::TapeNext(_)
+            | CryptoLang::TapeStep(_)
+            | CryptoLang::RoReprogram(_)
+            | CryptoLang::RoLookup(_)
+            | CryptoLang::ItreeReject(_)
+            | CryptoLang::ItreeBranch(_)
+            | CryptoLang::UniformFilt(_)
+            | CryptoLang::GameLet(_)
+            | CryptoLang::GameRename(_)
+            | CryptoLang::EmEnc(_)
+            | CryptoLang::PermEval(_)
+            | CryptoLang::CbcBlock(_)
+            | CryptoLang::BcEval(_)
+            | CryptoLang::SpongeAbsorb(_)
+            | CryptoLang::ChopMd(_)
+            | CryptoLang::Chop(_)
+            | CryptoLang::MdComp(_)
+            | CryptoLang::SimPerm(_)
+            | CryptoLang::LazyPerm(_)
+            | CryptoLang::KzgOpen(_)
+            | CryptoLang::KzgPair(_)
+            | CryptoLang::GgmEncode(_)
+            | CryptoLang::GgmHandle(_)
             | CryptoLang::Symbol(_) => Sort::Unknown,
         }
     }
@@ -412,7 +539,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     sort,
                 }
             }
-            CryptoLang::Sample([var, dist, body]) => {
+            CryptoLang::Sample([var, dist, body])
+            | CryptoLang::FrameBind([var, dist, body])
+            | CryptoLang::GameLet([var, dist, body]) => {
                 let dist_d = d(dist);
                 let body_d = d(body);
                 let mut free_vars = body_d.free_vars.clone();
@@ -585,7 +714,9 @@ fn collect_free_vars(
                 out.insert(*sym);
             }
         }
-        CryptoLang::Sample([var, dist, body]) => {
+        CryptoLang::Sample([var, dist, body])
+        | CryptoLang::FrameBind([var, dist, body])
+        | CryptoLang::GameLet([var, dist, body]) => {
             // `dist` is evaluated in the outer scope.
             collect_free_vars(expr, *dist, bound, out);
             if let CryptoLang::Symbol(binder) = expr[*var] {
@@ -630,7 +761,9 @@ fn collect_var_counts(
                 *out.entry(*sym).or_insert(0) += 1;
             }
         }
-        CryptoLang::Sample([var, dist, body]) => {
+        CryptoLang::Sample([var, dist, body])
+        | CryptoLang::FrameBind([var, dist, body])
+        | CryptoLang::GameLet([var, dist, body]) => {
             collect_var_counts(expr, *dist, bound, out);
             if let CryptoLang::Symbol(binder) = expr[*var] {
                 *bound.entry(binder).or_insert(0) += 1;
@@ -709,7 +842,15 @@ fn alpha_norm_rec(
                 .unwrap_or(*sym);
             out.add(CryptoLang::Symbol(mapped))
         }
-        CryptoLang::Sample([var, dist, body]) => {
+        CryptoLang::Sample([var, dist, body])
+        | CryptoLang::FrameBind([var, dist, body])
+        | CryptoLang::GameLet([var, dist, body]) => {
+            let rebuild = |v_id: Id, d_id: Id, b_id: Id| match &expr[id] {
+                CryptoLang::Sample(_) => CryptoLang::Sample([v_id, d_id, b_id]),
+                CryptoLang::FrameBind(_) => CryptoLang::FrameBind([v_id, d_id, b_id]),
+                CryptoLang::GameLet(_) => CryptoLang::GameLet([v_id, d_id, b_id]),
+                _ => unreachable!(),
+            };
             // Normalize `dist` under the outer environment (before binding `var`).
             let dist_id = alpha_norm_rec(expr, *dist, depth, prefix, env, out);
             if let CryptoLang::Symbol(orig_var) = expr[*var] {
@@ -718,11 +859,11 @@ fn alpha_norm_rec(
                 env.push((orig_var, canon_var));
                 let body_id = alpha_norm_rec(expr, *body, depth + 1, prefix, env, out);
                 env.pop();
-                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+                out.add(rebuild(var_id, dist_id, body_id))
             } else {
                 let var_id = alpha_norm_rec(expr, *var, depth, prefix, env, out);
                 let body_id = alpha_norm_rec(expr, *body, depth, prefix, env, out);
-                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+                out.add(rebuild(var_id, dist_id, body_id))
             }
         }
         node => {
@@ -760,7 +901,9 @@ pub fn bound_var_names(expr: &RecExpr<CryptoLang>) -> Vec<Symbol> {
 
 fn collect_bound_names(expr: &RecExpr<CryptoLang>, id: Id, out: &mut Vec<Symbol>) {
     match &expr[id] {
-        CryptoLang::Sample([var, dist, body]) => {
+        CryptoLang::Sample([var, dist, body])
+        | CryptoLang::FrameBind([var, dist, body])
+        | CryptoLang::GameLet([var, dist, body]) => {
             collect_bound_names(expr, *dist, out);
             if let CryptoLang::Symbol(sym) = expr[*var] {
                 if !out.contains(&sym) {
@@ -804,7 +947,15 @@ fn rename_bound_rec(
                 .unwrap_or(*sym);
             out.add(CryptoLang::Symbol(mapped))
         }
-        CryptoLang::Sample([var, dist, body]) => {
+        CryptoLang::Sample([var, dist, body])
+        | CryptoLang::FrameBind([var, dist, body])
+        | CryptoLang::GameLet([var, dist, body]) => {
+            let rebuild = |v_id: Id, d_id: Id, b_id: Id| match &expr[id] {
+                CryptoLang::Sample(_) => CryptoLang::Sample([v_id, d_id, b_id]),
+                CryptoLang::FrameBind(_) => CryptoLang::FrameBind([v_id, d_id, b_id]),
+                CryptoLang::GameLet(_) => CryptoLang::GameLet([v_id, d_id, b_id]),
+                _ => unreachable!(),
+            };
             let dist_id = rename_bound_rec(expr, *dist, target_names, next_idx, env, out);
             if let CryptoLang::Symbol(orig_var) = expr[*var] {
                 let new_var = target_names.get(*next_idx).copied().unwrap_or(orig_var);
@@ -813,11 +964,11 @@ fn rename_bound_rec(
                 env.push((orig_var, new_var));
                 let body_id = rename_bound_rec(expr, *body, target_names, next_idx, env, out);
                 env.pop();
-                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+                out.add(rebuild(var_id, dist_id, body_id))
             } else {
                 let var_id = rename_bound_rec(expr, *var, target_names, next_idx, env, out);
                 let body_id = rename_bound_rec(expr, *body, target_names, next_idx, env, out);
-                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+                out.add(rebuild(var_id, dist_id, body_id))
             }
         }
         node => {

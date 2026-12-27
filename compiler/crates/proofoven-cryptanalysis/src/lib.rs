@@ -11,6 +11,7 @@ pub mod symmetric_trails;
 pub mod targeted;
 pub mod targeted_keys;
 pub mod targeted_oven;
+pub mod trace_equiv;
 pub mod witness;
 pub mod zk_detectors;
 
@@ -22,6 +23,13 @@ pub use symbolic_msr::{
     verify_msr_protocol, DerivationStep, HornBudget, HornClause, HornFact, LoweredProtocolModel,
     MsrBudget, MsrFact, MsrInitialState, MsrRule, MsrTraceStep, MsrVerdict, Subst,
     SymbolicProtocolReport, SymbolicVerdict, Term, TraceProperty,
+};
+pub use trace_equiv::{
+    check_static_equivalence, lower_oven_pair_to_biprocess, lower_oven_to_biprocess,
+    reexecute_distinguishing_trace, verify_oven_pair_trace_equiv, verify_oven_trace_equiv,
+    verify_trace_equivalence, BiAction, BiProcess, BiTerm, BiThread, CcsaProtocolModel,
+    DistinguishKind, DistinguishingTrace, EquivBudget, EquivVerdict, Recipe, RecipeEvalError,
+    RecipeTest, StaticDiffWitness, StaticEquivResult, TraceStep,
 };
 pub use witness::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
 pub use targeted::{

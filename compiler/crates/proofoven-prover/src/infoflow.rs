@@ -476,7 +476,9 @@ impl InfoFlowAnalyzer {
                 join_label(t, e)
             }
 
-            Expr::Card(_) | Expr::Prob(_) | Expr::Realizes { .. } => Label::Public,
+            Expr::Card(_) | Expr::Prob(_) | Expr::Realizes { .. } | Expr::Indiff { .. } => {
+                Label::Public
+            }
 
             Expr::InlineSample(_) => Label::Secret,
 

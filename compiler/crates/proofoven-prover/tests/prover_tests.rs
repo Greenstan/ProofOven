@@ -557,13 +557,13 @@ fn master_theorem_solves_ntt_karatsuba_strassen_mergesort_binary_search() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. 14-Mutant Soundness Suite Verification
+// 7. 20-Mutant Soundness Suite Verification
 // ---------------------------------------------------------------------------
 
 #[test]
-fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_mutants() {
+fn soundness_mutant_suite_contains_all_20_mandatory_operators_and_kills_prover_mutants() {
     let suite = soundness_mutant_suite();
-    assert_eq!(suite.len(), 14);
+    assert_eq!(suite.len(), 20);
 
     let required = [
         "MUT-ZKP-DROP",
@@ -580,12 +580,18 @@ fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_m
         "MUT-COST-UNDERCOUNT",
         "MUT-LRAT-CORRUPT",
         "MUT-REPLAY-GUARD",
+        "MUT-REWRITE-TAMPER",
+        "MUT-BADEVENT-DIFF-OUTSIDE",
+        "MUT-HCOEFF-OMIT-BAD",
+        "MUT-INDIFF-UNCOOKED-MD",
+        "MUT-AGM-QUANTUM-BYPASS",
+        "MUT-REJECT-NONTERM",
     ];
     for id in required {
         assert!(suite.iter().any(|m| m.id == id), "missing mutant {id}");
     }
 
-    // All 14 mutated sources must parse cleanly.
+    // All 20 mutated sources must parse cleanly.
     for m in &suite {
         let ast = proofoven_syntax::parse(m.mutated_source).unwrap_or_else(|e| {
             panic!("mutant {} failed to parse: {e:?}\nsource:\n{}", m.id, m.mutated_source);
@@ -609,6 +615,12 @@ fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_m
                 | "MUT-SIM-LEAK"
                 | "MUT-DOMSEP-COLLIDE"
                 | "MUT-COST-UNDERCOUNT"
+                | "MUT-REWRITE-TAMPER"
+                | "MUT-BADEVENT-DIFF-OUTSIDE"
+                | "MUT-HCOEFF-OMIT-BAD"
+                | "MUT-INDIFF-UNCOOKED-MD"
+                | "MUT-AGM-QUANTUM-BYPASS"
+                | "MUT-REJECT-NONTERM"
         ) {
             assert!(
                 m.expected_codes.iter().any(|ec| codes.iter().any(|c| c == ec)),

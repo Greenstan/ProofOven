@@ -5,6 +5,11 @@
 -/
 
 import ProofOven.Kernel.StatePkg
+import ProofOven.Kernel.PRHL
+import ProofOven.Kernel.CryptoExpr
+import ProofOven.Kernel.HCoeff
+import ProofOven.Kernel.Indiff
+import ProofOven.Kernel.Agm
 
 namespace ProofOven.Metatheory.RewriteSoundness
 
@@ -1784,5 +1789,509 @@ theorem rw_hybrid_step_id_sound {I E : ProofOven.Kernel.Interface}
     initEq      := rfl
     handlerComm := fun op x s => CompTree.map_id (runState (P.handler op x) s)
   }⟩
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- PHASE 6 EXPANSION: 32 New Verified Rewrite Rules (120 -> 152)
+--   * MBA — Mixed Boolean-Arithmetic (12)
+--   * Relational Frames / Presampling / ITree / Game AST (10)
+--   * H-Coeff / Indiff / AGM / GGM (10)
+-- ════════════════════════════════════════════════════════════════════════════
+
+-- ── Pure-`Init` Bitwise-Arithmetic Helpers for MBA Soundness ────────────────
+
+private theorem nat_xor_div_two (a b : Nat) : (a ^^^ b) / 2 = (a / 2) ^^^ (b / 2) := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_div_two, Nat.testBit_xor, Nat.testBit_xor, Nat.testBit_div_two, Nat.testBit_div_two]
+
+private theorem nat_and_div_two (a b : Nat) : (a &&& b) / 2 = (a / 2) &&& (b / 2) := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_div_two, Nat.testBit_and, Nat.testBit_and, Nat.testBit_div_two, Nat.testBit_div_two]
+
+private theorem nat_or_div_two (a b : Nat) : (a ||| b) / 2 = (a / 2) ||| (b / 2) := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_div_two, Nat.testBit_or, Nat.testBit_or, Nat.testBit_div_two, Nat.testBit_div_two]
+
+private theorem nat_mod_two_eq_decide_testBit (a : Nat) :
+    a % 2 = if a.testBit 0 then 1 else 0 := by
+  rw [Nat.testBit_zero]
+  rcases Nat.mod_two_eq_zero_or_one a with h | h <;> simp [h]
+
+private theorem nat_xor_mod_two (a b : Nat) : (a ^^^ b) % 2 = (a % 2) ^^^ (b % 2) := by
+  rw [nat_mod_two_eq_decide_testBit, nat_mod_two_eq_decide_testBit a,
+      nat_mod_two_eq_decide_testBit b, Nat.testBit_xor]
+  cases a.testBit 0 <;> cases b.testBit 0 <;> decide
+
+private theorem nat_and_mod_two (a b : Nat) : (a &&& b) % 2 = (a % 2) &&& (b % 2) := by
+  rw [nat_mod_two_eq_decide_testBit, nat_mod_two_eq_decide_testBit a,
+      nat_mod_two_eq_decide_testBit b, Nat.testBit_and]
+  cases a.testBit 0 <;> cases b.testBit 0 <;> decide
+
+private theorem nat_or_mod_two (a b : Nat) : (a ||| b) % 2 = (a % 2) ||| (b % 2) := by
+  rw [nat_mod_two_eq_decide_testBit, nat_mod_two_eq_decide_testBit a,
+      nat_mod_two_eq_decide_testBit b, Nat.testBit_or]
+  cases a.testBit 0 <;> cases b.testBit 0 <;> decide
+
+private theorem nat_add_eq_xor_add_two_mul_and_aux :
+    ∀ k a b : Nat, a + b ≤ k → a + b = (a ^^^ b) + 2 * (a &&& b)
+  | 0, a, b, h => by
+      have ha : a = 0 := by omega
+      have hb : b = 0 := by omega
+      subst ha; subst hb; decide
+  | k + 1, a, b, h => by
+      by_cases hab : a = 0 ∧ b = 0
+      · rcases hab with ⟨rfl, rfl⟩; decide
+      · have hlt : a / 2 + b / 2 ≤ k := by omega
+        have ih := nat_add_eq_xor_add_two_mul_and_aux k (a / 2) (b / 2) hlt
+        have hbit : a % 2 + b % 2 = ((a % 2) ^^^ (b % 2)) + 2 * ((a % 2) &&& (b % 2)) := by
+          rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
+          rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;>
+          simp [ha, hb]
+        have ha_eq : a = 2 * (a / 2) + a % 2 := (Nat.div_add_mod a 2).symm
+        have hb_eq : b = 2 * (b / 2) + b % 2 := (Nat.div_add_mod b 2).symm
+        have hxor_eq : a ^^^ b = 2 * ((a / 2) ^^^ (b / 2)) + ((a % 2) ^^^ (b % 2)) := by
+          rw [← nat_xor_div_two, ← nat_xor_mod_two]
+          exact (Nat.div_add_mod (a ^^^ b) 2).symm
+        have hand_eq : a &&& b = 2 * ((a / 2) &&& (b / 2)) + ((a % 2) &&& (b % 2)) := by
+          rw [← nat_and_div_two, ← nat_and_mod_two]
+          exact (Nat.div_add_mod (a &&& b) 2).symm
+        omega
+
+private theorem nat_add_eq_xor_add_two_mul_and (a b : Nat) :
+    a + b = (a ^^^ b) + 2 * (a &&& b) :=
+  nat_add_eq_xor_add_two_mul_and_aux (a + b) a b (Nat.le_refl _)
+
+private theorem nat_or_eq_xor_add_and_aux :
+    ∀ k a b : Nat, a + b ≤ k → a ||| b = (a ^^^ b) + (a &&& b)
+  | 0, a, b, h => by
+      have ha : a = 0 := by omega
+      have hb : b = 0 := by omega
+      subst ha; subst hb; decide
+  | k + 1, a, b, h => by
+      by_cases hab : a = 0 ∧ b = 0
+      · rcases hab with ⟨rfl, rfl⟩; decide
+      · have hlt : a / 2 + b / 2 ≤ k := by omega
+        have ih := nat_or_eq_xor_add_and_aux k (a / 2) (b / 2) hlt
+        have hbit : (a % 2) ||| (b % 2) = ((a % 2) ^^^ (b % 2)) + ((a % 2) &&& (b % 2)) := by
+          rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
+          rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;>
+          simp [ha, hb]
+        have hor_eq : a ||| b = 2 * ((a / 2) ||| (b / 2)) + ((a % 2) ||| (b % 2)) := by
+          rw [← nat_or_div_two, ← nat_or_mod_two]
+          exact (Nat.div_add_mod (a ||| b) 2).symm
+        have hxor_eq : a ^^^ b = 2 * ((a / 2) ^^^ (b / 2)) + ((a % 2) ^^^ (b % 2)) := by
+          rw [← nat_xor_div_two, ← nat_xor_mod_two]
+          exact (Nat.div_add_mod (a ^^^ b) 2).symm
+        have hand_eq : a &&& b = 2 * ((a / 2) &&& (b / 2)) + ((a % 2) &&& (b % 2)) := by
+          rw [← nat_and_div_two, ← nat_and_mod_two]
+          exact (Nat.div_add_mod (a &&& b) 2).symm
+        omega
+
+private theorem nat_or_eq_xor_add_and (a b : Nat) :
+    a ||| b = (a ^^^ b) + (a &&& b) :=
+  nat_or_eq_xor_add_and_aux (a + b) a b (Nat.le_refl _)
+
+private theorem bv_two_mul_toNat {n : Nat} (z : BitVec n) :
+    (2#n * z).toNat = (2 * z.toNat) % 2 ^ n := by
+  simp only [BitVec.toNat_mul, BitVec.toNat_ofNat]
+  rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+
+private theorem bv_add_not_eq_allOnes {n : Nat} (x : BitVec n) :
+    x + (~~~x) = BitVec.allOnes n := by
+  have h1 : x &&& (~~~x) = 0#n := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+  have h2 : x ||| (~~~x) = BitVec.allOnes n := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+  apply BitVec.eq_of_toNat_eq
+  have hadd := nat_add_eq_xor_add_two_mul_and x.toNat (~~~x).toNat
+  have hor := nat_or_eq_xor_add_and x.toNat (~~~x).toNat
+  have hand0 : x.toNat &&& (~~~x).toNat = 0 := by
+    have := congrArg BitVec.toNat h1
+    simpa [BitVec.toNat_and] using this
+  have hor1 : x.toNat ||| (~~~x).toNat = (BitVec.allOnes n).toNat := by
+    have := congrArg BitVec.toNat h2
+    simpa [BitVec.toNat_or] using this
+  rw [BitVec.toNat_add, hadd, hand0, Nat.mul_zero, Nat.add_zero]
+  rw [hand0, Nat.add_zero] at hor
+  rw [← hor, hor1, Nat.mod_eq_of_lt (BitVec.allOnes n).isLt]
+
+-- ── Phase 6 Group 1: MBA — Mixed Boolean-Arithmetic (12 theorems) ──────────
+
+theorem rw_mba_add_to_xor_and_sound {n : Nat} (x y : BitVec n) :
+    x + y = (x ^^^ y) + 2#n * (x &&& y) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_add, BitVec.toNat_add, bv_two_mul_toNat, BitVec.toNat_xor, BitVec.toNat_and,
+      Nat.add_mod_mod, ← nat_add_eq_xor_add_two_mul_and]
+
+theorem rw_mba_xor_and_to_add_sound {n : Nat} (x y : BitVec n) :
+    (x ^^^ y) + 2#n * (x &&& y) = x + y :=
+  (rw_mba_add_to_xor_and_sound x y).symm
+
+theorem rw_mba_or_to_xor_and_sound {n : Nat} (x y : BitVec n) :
+    x ||| y = (x ^^^ y) + (x &&& y) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_or, BitVec.toNat_add, BitVec.toNat_xor, BitVec.toNat_and,
+      ← nat_or_eq_xor_add_and, ← BitVec.toNat_or, Nat.mod_eq_of_lt (x ||| y).isLt]
+
+theorem rw_mba_xor_to_or_sub_and_sound {n : Nat} (x y : BitVec n) :
+    x ^^^ y = (x ||| y) - (x &&& y) := by
+  rw [rw_mba_or_to_xor_and_sound x y, BitVec.add_sub_cancel]
+
+private theorem bv_sub_eq_add_neg {n : Nat} (a b : BitVec n) : a - b = a + -b := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_sub, BitVec.toNat_add, BitVec.toNat_neg, Nat.add_mod_mod]
+  rw [Nat.add_comm]
+
+private theorem bv_add_neg_self {n : Nat} (a : BitVec n) : a + -a = 0#n := by
+  rw [← bv_sub_eq_add_neg, BitVec.sub_self]
+
+theorem rw_mba_neg_to_not_inc_sound {n : Nat} (x : BitVec n) :
+    -x = ~~~x + 1#n := by
+  have hall : x + (~~~x + 1#n) = 0#n := by
+    rw [← BitVec.add_assoc, bv_add_not_eq_allOnes]
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_allOnes, BitVec.toNat_ofNat, Nat.add_mod_mod]
+    have hpos : 0 < 2 ^ n := ProofOven.Kernel.Indiff.two_pow_pos n
+    have hsum : 2 ^ n - 1 + 1 = 2 ^ n := Nat.sub_add_cancel hpos
+    simp [hsum]
+  calc -x = -x + 0#n := (BitVec.add_zero (-x)).symm
+    _ = -x + (x + (~~~x + 1#n)) := by rw [hall]
+    _ = (-x + x) + (~~~x + 1#n) := (BitVec.add_assoc _ _ _).symm
+    _ = 0#n + (~~~x + 1#n) := by rw [BitVec.add_comm (-x) x, bv_add_neg_self]
+    _ = ~~~x + 1#n := BitVec.zero_add _
+
+theorem rw_mba_not_to_neg_dec_sound {n : Nat} (x : BitVec n) :
+    ~~~x = -x - 1#n := by
+  rw [rw_mba_neg_to_not_inc_sound x, BitVec.add_sub_cancel]
+
+theorem rw_mba_sub_to_xor_andnot_sound {n : Nat} (x y : BitVec n) :
+    x - y = (x ^^^ y) - 2#n * ((~~~x) &&& y) := by
+  let c : BitVec n := 2#n * ((~~~x) &&& y)
+  have h1 : (~~~x) + y = ((~~~x) ^^^ y) + c := rw_mba_add_to_xor_and_sound (~~~x) y
+  have h1' : (-x - 1#n) + y = (-(x ^^^ y) - 1#n) + c := by
+    calc (-x - 1#n) + y = (~~~x) + y := by rw [← rw_mba_not_to_neg_dec_sound x]
+      _ = ((~~~x) ^^^ y) + c := h1
+      _ = (~~~(x ^^^ y)) + c := by rw [rw_bv_xor_not_left_sound x y]
+      _ = (-(x ^^^ y) - 1#n) + c := by rw [rw_mba_not_to_neg_dec_sound (x ^^^ y)]
+  have h2 : -x + y = -(x ^^^ y) + c := by
+    have hadd1 : (-x - 1#n + y) + 1#n = (-(x ^^^ y) - 1#n + c) + 1#n :=
+      congrArg (fun z => z + 1#n) h1'
+    have hl : (-x - 1#n + y) + 1#n = -x + y := by
+      calc (-x - 1#n + y) + 1#n
+          = (-x - 1#n + 1#n) + y := by
+              rw [BitVec.add_assoc, BitVec.add_comm y (1#n), ← BitVec.add_assoc]
+        _ = -x + y := by rw [BitVec.sub_add_cancel]
+    have hr : (-(x ^^^ y) - 1#n + c) + 1#n = -(x ^^^ y) + c := by
+      calc (-(x ^^^ y) - 1#n + c) + 1#n
+          = (-(x ^^^ y) - 1#n + 1#n) + c := by
+              rw [BitVec.add_assoc, BitVec.add_comm c (1#n), ← BitVec.add_assoc]
+        _ = -(x ^^^ y) + c := by rw [BitVec.sub_add_cancel]
+    rw [hl, hr] at hadd1
+    exact hadd1
+  have h3 : (x ^^^ y) + y = x + c := by
+    have hadd : x + ((x ^^^ y) + (-x + y)) = x + ((x ^^^ y) + (-(x ^^^ y) + c)) :=
+      congrArg (fun z => x + ((x ^^^ y) + z)) h2
+    have hl : x + ((x ^^^ y) + (-x + y)) = (x ^^^ y) + y := by
+      calc x + ((x ^^^ y) + (-x + y))
+          = (x ^^^ y) + (x + (-x + y)) := by
+              rw [← BitVec.add_assoc, BitVec.add_comm x (x ^^^ y), BitVec.add_assoc]
+        _ = (x ^^^ y) + ((x + -x) + y) := by rw [← BitVec.add_assoc x (-x) y]
+        _ = (x ^^^ y) + (0#n + y) := by rw [bv_add_neg_self]
+        _ = (x ^^^ y) + y := by rw [BitVec.zero_add]
+    have hr : x + ((x ^^^ y) + (-(x ^^^ y) + c)) = x + c := by
+      calc x + ((x ^^^ y) + (-(x ^^^ y) + c))
+          = x + (((x ^^^ y) + -(x ^^^ y)) + c) := by rw [← BitVec.add_assoc (x ^^^ y)]
+        _ = x + (0#n + c) := by rw [bv_add_neg_self]
+        _ = x + c := by rw [BitVec.zero_add]
+    rw [hl, hr] at hadd
+    exact hadd
+  calc x - y = (x + c - y) - c := by
+        rw [bv_sub_eq_add_neg, bv_sub_eq_add_neg, bv_sub_eq_add_neg,
+            BitVec.add_assoc x c (-y), BitVec.add_comm c (-y), ← BitVec.add_assoc x (-y) c,
+            BitVec.add_assoc (x + -y) c (-c), bv_add_neg_self, BitVec.add_zero]
+    _ = ((x ^^^ y) + y - y) - c := by rw [h3]
+    _ = (x ^^^ y) - c := by rw [BitVec.add_sub_cancel]
+
+theorem rw_mba_add_not_cancel_sound {n : Nat} (x : BitVec n) :
+    x + (~~~x) = BitVec.allOnes n :=
+  bv_add_not_eq_allOnes x
+
+theorem rw_mba_and_or_sum_sound {n : Nat} (x y : BitVec n) :
+    (x &&& y) + (x ||| y) = x + y := by
+  have htwo : 2#n * (x &&& y) = (x &&& y) + (x &&& y) := by
+    apply BitVec.eq_of_toNat_eq
+    rw [bv_two_mul_toNat, BitVec.toNat_add, Nat.two_mul]
+  rw [rw_mba_or_to_xor_and_sound x y, rw_mba_add_to_xor_and_sound x y, htwo]
+  rw [BitVec.add_comm (x &&& y) ((x ^^^ y) + (x &&& y)), BitVec.add_assoc]
+
+theorem rw_mba_xor_double_and_sound {n : Nat} (x y : BitVec n) :
+    x ^^^ y = (x + y) - 2#n * (x &&& y) := by
+  rw [rw_mba_add_to_xor_and_sound x y, BitVec.add_sub_cancel]
+
+theorem rw_mba_rotl_rotr_cancel_sound {n : Nat} (x : BitVec n) (k : Nat) :
+    (x.rotateLeft k).rotateRight k = x :=
+  rw_bv_rotl_rotr_inv_sound x k
+
+theorem rw_mba_rotr_rotl_cancel_sound {n : Nat} (x : BitVec n) (k : Nat) :
+    (x.rotateRight k).rotateLeft k = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hn : 0 < n := Nat.lt_of_le_of_lt (Nat.zero_le i) hi
+  have hk : k % n < n := Nat.mod_lt k hn
+  rw [BitVec.getLsbD_rotateLeft]
+  by_cases h1 : i < k % n
+  · simp only [h1, decide_true, cond_true, hi, decide_true, Bool.true_and,
+      BitVec.getLsbD_rotateRight]
+    have h2 : ¬ (n - k % n + i < n - k % n) := by omega
+    have h3 : n - k % n + i < n := by omega
+    have h4 : n - k % n + i - (n - k % n) = i := by omega
+    simp [h2, h3, h4]
+  · simp only [h1, decide_false, cond_false, hi, decide_true, Bool.true_and,
+      BitVec.getLsbD_rotateRight]
+    have h2 : i - k % n < n - k % n := by omega
+    have h3 : k % n + (i - k % n) = i := by omega
+    simp [h2, h3]
+
+-- ── Phase 6 Group 2: Relational Frames / Presampling / ITree / Game AST (10 theorems) ──
+
+theorem rw_frame_fresh_comm_sound {α β σ₁ σ₂ : Type} {R : α → β → Prop}
+    {μ : ProofOven.Kernel.FinSPMF α} {ν : ProofOven.Kernel.FinSPMF β}
+    (s₁ : σ₁) (s₂ : σ₂) (h : ProofOven.Kernel.Coupling R μ ν) :
+    ProofOven.Kernel.Coupling
+      (fun p q => R p.1 q.1 ∧ p.2.1 = q.2.2 ∧ p.2.2 = q.2.1)
+      (μ.map (fun a => (a, (s₁, s₂))))
+      (ν.map (fun b => (b, (s₂, s₁)))) where
+  expect_le := fun f g hfg => by
+    rw [ProofOven.Kernel.FinSPMF.expect_map, ProofOven.Kernel.FinSPMF.expect_map]
+    exact h.expect_le (fun a => f (a, (s₁, s₂))) (fun b => g (b, (s₂, s₁)))
+      (fun a b hr => hfg (a, (s₁, s₂)) (b, (s₂, s₁)) ⟨hr, rfl, rfl⟩)
+  expect_ge := fun f g hgf => by
+    rw [ProofOven.Kernel.FinSPMF.expect_map, ProofOven.Kernel.FinSPMF.expect_map]
+    exact h.expect_ge (fun a => f (a, (s₁, s₂))) (fun b => g (b, (s₂, s₁)))
+      (fun a b hr => hgf (a, (s₁, s₂)) (b, (s₂, s₁)) ⟨hr, rfl, rfl⟩)
+
+/-- Pointwise key-value table update. -/
+def updateTable {K V : Type} [DecidableEq K] (t : K → V) (k : K) (v : V) : K → V :=
+  fun k' => if k' = k then v else t k'
+
+theorem rw_frame_disjoint_table_swap_sound {K V : Type} [DecidableEq K]
+    (t : K → V) (k₁ k₂ : K) (v₁ v₂ : V) (hne : k₁ ≠ k₂) :
+    updateTable (updateTable t k₁ v₁) k₂ v₂ =
+    updateTable (updateTable t k₂ v₂) k₁ v₁ := by
+  funext k
+  simp only [updateTable]
+  by_cases h1 : k = k₁
+  · subst h1
+    simp [hne]
+  · by_cases h2 : k = k₂
+    · subst h2
+      simp [Ne.symm hne]
+    · simp [h1, h2]
+
+theorem rw_frame_indep_drop_unused_sound {α σ : Type}
+    (μ : ProofOven.Kernel.FinSPMF α) (s : σ) :
+    ProofOven.Kernel.Coupling Eq
+      ((μ.map (fun a => (a, s))).map Prod.fst) μ where
+  expect_le := fun f g hfg => by
+    rw [ProofOven.Kernel.FinSPMF.expect_map, ProofOven.Kernel.FinSPMF.expect_map]
+    exact Nat.mul_le_mul_right μ.denom
+      (ProofOven.Kernel.FinSPMF.expectList_mono μ.support f g (fun a => hfg a a rfl))
+  expect_ge := fun f g hgf => by
+    rw [ProofOven.Kernel.FinSPMF.expect_map, ProofOven.Kernel.FinSPMF.expect_map]
+    exact Nat.mul_le_mul_right μ.denom
+      (ProofOven.Kernel.FinSPMF.expectList_mono μ.support g f (fun a => hgf a a rfl))
+
+theorem rw_presample_ro_commit_sound {K V : Type} [DecidableEq K]
+    (t : ProofOven.Kernel.PresampleTape K V) (k₁ k₂ : K) (hne : k₁ ≠ k₂)
+    (μ₁ μ₂ : ProofOven.Kernel.FinSPMF V) :
+    ProofOven.Kernel.Coupling ProofOven.Kernel.PresampleTape.tapeEquiv
+      (ProofOven.Kernel.presampleTwo t k₁ k₂ μ₁ μ₂)
+      (ProofOven.Kernel.presampleTwo t k₂ k₁ μ₂ μ₁) :=
+  ProofOven.Kernel.prhl_presample_ro_swap t k₁ k₂ hne μ₁ μ₂
+
+theorem rw_presample_tape_advance_sound {K V : Type}
+    (k : K) (v : V) (t : ProofOven.Kernel.PresampleTape K V) :
+    (t.push k v).advance = t :=
+  ProofOven.Kernel.PresampleTape.advance_push k v t
+
+theorem rw_presample_reprogram_disjoint_sound {K V : Type} [DecidableEq K]
+    (μ : ProofOven.Kernel.FinSPMF (ProofOven.Kernel.PresampleTape K V))
+    (k' : K) (v' : V) :
+    ProofOven.Kernel.Coupling (fun t₁ t₂ => ∀ k, k ≠ k' → t₁.lookup k = t₂.lookup k)
+      μ (μ.map (ProofOven.Kernel.PresampleTape.reprogram k' v')) :=
+  ProofOven.Kernel.prhl_presample_reprogram_disjoint μ k' v'
+
+theorem rw_itree_reject_unroll_sound {α : Type}
+    (rs : ProofOven.Kernel.RejectSample α) (k : Nat) :
+    ProofOven.Kernel.Coupling Eq (rs.run (k + 1)) (rs.step (rs.run k)) ∧
+    ∀ f : α → Nat,
+      (rs.run (k + 1)).expect f =
+        rs.uniformAccepted.expect f * (rs.run k).denom + rs.rejectSize * (rs.run k).expect f :=
+  ProofOven.Kernel.reject_sample_unroll rs k
+
+theorem rw_itree_reject_uniform_sound {α : Type}
+    (rs : ProofOven.Kernel.RejectSample α) (k : Nat) (f : α → Nat) :
+    (rs.run k).expect f * rs.acceptSize =
+    (rs.run k).totalWeight * rs.uniformAccepted.expect f :=
+  ProofOven.Kernel.reject_sample_accept_uniform rs k f
+
+theorem rw_game_alpha_rename_sound {V : Type}
+    (A : ProofOven.Kernel.CryptoExpr.EvalAlgebra V) (ρ : String → V)
+    (x y : String) (rhs body : ProofOven.Kernel.CryptoExpr)
+    (hfresh : ProofOven.Kernel.CryptoExpr.hasAnyVar y body = false) :
+    ProofOven.Kernel.CryptoExpr.evalExpr A ρ (.letBind x rhs body) =
+    ProofOven.Kernel.CryptoExpr.evalExpr A ρ
+      (.letBind y rhs (ProofOven.Kernel.CryptoExpr.renameFreeVar x y body)) :=
+  ProofOven.Kernel.CryptoExpr.evalExpr_alpha_rename_letBind A ρ x y rhs body hfresh
+
+theorem rw_game_dead_assign_elim_sound {V : Type}
+    (A : ProofOven.Kernel.CryptoExpr.EvalAlgebra V) (ρ : String → V)
+    (x : String) (rhs body : ProofOven.Kernel.CryptoExpr)
+    (hnotfree : ProofOven.Kernel.CryptoExpr.hasFreeVar x body = false) :
+    ProofOven.Kernel.CryptoExpr.evalExpr A ρ (.letBind x rhs body) =
+    ProofOven.Kernel.CryptoExpr.evalExpr A ρ body :=
+  ProofOven.Kernel.CryptoExpr.evalExpr_dead_letBind A ρ x rhs body hnotfree
+
+-- ── Phase 6 Group 3: H-Coeff / Indiff / AGM / GGM (10 theorems) ────────────
+
+theorem rw_hcoeff_good_bad_split_sound {τ : Type} (ts : List τ) (w : τ → Nat)
+    (isBad E : τ → Bool) :
+    ProofOven.Kernel.HCoeff.sumWeight ts (fun t => if E t then w t else 0) =
+    ProofOven.Kernel.HCoeff.sumWeight ts (fun t => if !isBad t && E t then w t else 0) +
+    ProofOven.Kernel.HCoeff.sumWeight ts (fun t => if isBad t && E t then w t else 0) :=
+  ProofOven.Kernel.HCoeff.sumWeight_good_bad_split ts w isBad E
+
+theorem rw_hcoeff_em_key_mask_sound {τ : Type}
+    (p : ProofOven.Kernel.HCoeff.EvenMansourParams)
+    (S : ProofOven.Kernel.HCoeff.TranscriptSystem τ)
+    (hbad : S.idealBadProb ≤ p.advBound)
+    (hgood : S.GoodRatioBound ProofOven.Kernel.NonNegRat.zero)
+    (E : τ → Bool) :
+    S.idealEventProb E ≤ (S.realEventProb E).add p.advBound :=
+  ProofOven.Kernel.HCoeff.even_mansour_hcoeff_bound p S hbad hgood E
+
+theorem rw_hcoeff_cbc_iv_xor_sound {n : Nat} {β : Type} [DecidableEq β]
+    (bcEnc : BitVec n → β) (m : BitVec n) :
+    SameUniformDist (allBitVecs n) (fun iv => bcEnc (m ^^^ iv)) bcEnc := by
+  refine uniform_bijection_postcomp
+    (allBitVecs n) (fun iv => m ^^^ iv) (fun iv => m ^^^ iv) bcEnc
+    ?_ ?_ ?_ ?_ (allBitVecs_nodup n)
+  · intro x; exact rw_bv_xor_cancel_left_sound m x
+  · intro x; exact rw_bv_xor_cancel_left_sound m x
+  · intro x _; exact mem_allBitVecs _
+  · intro x _; exact mem_allBitVecs _
+
+theorem rw_indiff_sponge_absorb_pad_sound {I E_const E_prim E_game : ProofOven.Kernel.Interface}
+    (p : ProofOven.Kernel.Indiff.SpongeParams)
+    (Ctx : ProofOven.Kernel.Indiff.SingleStageContext I E_const E_prim E_game)
+    (SpongeSys : ProofOven.Kernel.StatePkg I (ProofOven.Kernel.SumIface E_const E_prim))
+    (IdealXOF : ProofOven.Kernel.StatePkg I E_const)
+    (Sim : ProofOven.Kernel.StatePkg E_const E_prim)
+    (pairWithSim : ProofOven.Kernel.StatePkg I E_const → ProofOven.Kernel.StatePkg E_const E_prim →
+                   ProofOven.Kernel.StatePkg I (ProofOven.Kernel.SumIface E_const E_prim))
+    (TargetGame : ProofOven.Kernel.StatePkg I E_game)
+    (eps_ideal : ProofOven.Kernel.NonNegRat)
+    (h_coll : ProofOven.Kernel.Indiff.IndiffRealizes Ctx.M_oracle SpongeSys IdealXOF Sim pairWithSim
+      p.innerCollisionBound)
+    (h_ideal : Ctx.M_game.indist (Ctx.wrap (pairWithSim IdealXOF Sim)) TargetGame eps_ideal) :
+    ProofOven.Kernel.Indiff.IndiffRealizes Ctx.M_oracle SpongeSys IdealXOF Sim pairWithSim p.bdpaBound ∧
+    Ctx.M_game.indist (Ctx.wrap SpongeSys) TargetGame (p.bdpaBound.add eps_ideal) :=
+  ProofOven.Kernel.Indiff.sponge_capacity_indiff_bound p Ctx SpongeSys IdealXOF Sim
+    pairWithSim TargetGame eps_ideal h_coll h_ideal
+
+theorem rw_indiff_md_chop_domain_sound {I E_const E_prim E_game : ProofOven.Kernel.Interface}
+    (p : ProofOven.Kernel.Indiff.MdChopParams)
+    (Ctx : ProofOven.Kernel.Indiff.SingleStageContext I E_const E_prim E_game)
+    (MdChopSys : ProofOven.Kernel.StatePkg I (ProofOven.Kernel.SumIface E_const E_prim))
+    (IdealRO : ProofOven.Kernel.StatePkg I E_const)
+    (Sim : ProofOven.Kernel.StatePkg E_const E_prim)
+    (pairWithSim : ProofOven.Kernel.StatePkg I E_const → ProofOven.Kernel.StatePkg E_const E_prim →
+                   ProofOven.Kernel.StatePkg I (ProofOven.Kernel.SumIface E_const E_prim))
+    (TargetGame : ProofOven.Kernel.StatePkg I E_game)
+    (eps_ideal : ProofOven.Kernel.NonNegRat)
+    (h_cdmp : ProofOven.Kernel.Indiff.IndiffRealizes Ctx.M_oracle MdChopSys IdealRO Sim pairWithSim
+      p.cdmpBound)
+    (h_ideal : Ctx.M_game.indist (Ctx.wrap (pairWithSim IdealRO Sim)) TargetGame eps_ideal) :
+    ProofOven.Kernel.Indiff.IndiffRealizes Ctx.M_oracle MdChopSys IdealRO Sim pairWithSim p.quadBound ∧
+    Ctx.M_game.indist (Ctx.wrap MdChopSys) TargetGame (p.quadBound.add eps_ideal) :=
+  ProofOven.Kernel.Indiff.merkle_damgard_chop_indiff_bound p Ctx MdChopSys IdealRO Sim
+    pairWithSim TargetGame eps_ideal h_cdmp h_ideal
+
+/-- Bidirectional lazy permutation table used by indifferentiability simulators (`P` / `P⁻¹`). -/
+structure LazyPermSim (X : Type) where
+  fwd     : X → X
+  inv     : X → X
+  fwd_inv : ∀ y, fwd (inv y) = y
+  inv_fwd : ∀ x, inv (fwd x) = x
+
+theorem rw_indiff_sim_lazy_perm_sound {X : Type} (sim : LazyPermSim X) (x y : X) :
+    sim.fwd (sim.inv y) = y ∧ sim.inv (sim.fwd x) = x :=
+  ⟨sim.fwd_inv y, sim.inv_fwd x⟩
+
+theorem rw_agm_linear_rep_expand_sound {G F : Type} {K : ProofOven.Kernel.Agm.FinField F}
+    (grp : ProofOven.Kernel.Agm.FieldGroup G F K)
+    (g : G) (tau : F) {n : Nat} {elem : G}
+    (rep : ProofOven.Kernel.Agm.AlgRep grp
+      (ProofOven.Kernel.Agm.srsPowersFrom grp g tau 0 n) elem) :
+    elem = grp.gexp g (ProofOven.Kernel.Agm.evalPoly K rep.coeffs tau) :=
+  ProofOven.Kernel.Agm.algRep_srs_extract grp g tau rep
+
+theorem rw_agm_pairing_poly_check_sound {F : Type}
+    (K : ProofOven.Kernel.Agm.FinField F)
+    (P : ProofOven.Kernel.Agm.Poly F) (d : Nat)
+    (hnz : ProofOven.Kernel.Agm.isNonZeroPoly K P = true)
+    (hdeg : ProofOven.Kernel.Agm.polyDeg P ≤ d) :
+    (⟨ProofOven.Kernel.Agm.rootCount K P, K.elems.length, K.elemsPos⟩ :
+      ProofOven.Kernel.NonNegRat) ≤
+    ⟨d, K.elems.length, K.elemsPos⟩ :=
+  ProofOven.Kernel.Agm.schwartz_zippel_bound K P d hnz hdeg
+
+theorem rw_agm_kzg_eval_open_sound {F : Type} (K : ProofOven.Kernel.Agm.FinField F)
+    (q₁ q₂ : ProofOven.Kernel.Agm.Poly F) (z y₁ y₂ tau : F) (d : Nat)
+    (hdiff : y₁ ≠ y₂)
+    (hverify : K.add (K.mul (K.sub tau z) (ProofOven.Kernel.Agm.evalPoly K q₁ tau)) y₁ =
+               K.add (K.mul (K.sub tau z) (ProofOven.Kernel.Agm.evalPoly K q₂ tau)) y₂)
+    (hdeg : ProofOven.Kernel.Agm.polyDeg
+      (ProofOven.Kernel.Agm.polyAdd K
+        (ProofOven.Kernel.Agm.polyMulLinear K z (ProofOven.Kernel.Agm.polySub K q₁ q₂))
+        [K.sub y₁ y₂]) ≤ d) :
+    let Δ := ProofOven.Kernel.Agm.polyAdd K
+      (ProofOven.Kernel.Agm.polyMulLinear K z (ProofOven.Kernel.Agm.polySub K q₁ q₂))
+      [K.sub y₁ y₂]
+    ProofOven.Kernel.Agm.isNonZeroPoly K Δ = true ∧
+    ProofOven.Kernel.Agm.evalPoly K Δ tau = K.zero ∧
+    (⟨ProofOven.Kernel.Agm.rootCount K Δ, K.elems.length, K.elemsPos⟩ :
+      ProofOven.Kernel.NonNegRat) ≤
+      ⟨d, K.elems.length, K.elemsPos⟩ :=
+  ProofOven.Kernel.Agm.kzg_eval_binding_agm K q₁ q₂ z y₁ y₂ tau d hdiff hverify hdeg
+
+/-- Generic Group Model (GGM) blind handle encoding isomorphism `σ : H → H`. -/
+structure GgmHandleIso (H : Type) where
+  encode  : H → H
+  decode  : H → H
+  dec_enc : ∀ h, decode (encode h) = h
+  enc_dec : ∀ h, encode (decode h) = h
+
+theorem rw_ggm_blind_handle_iso_sound {H : Type} [DecidableEq H]
+    (iso : GgmHandleIso H) (hs : List H) (hnd : hs.Nodup)
+    (hmem_enc : ∀ h, h ∈ hs → iso.encode h ∈ hs)
+    (hmem_dec : ∀ h, h ∈ hs → iso.decode h ∈ hs) :
+    (∀ h₁ h₂, iso.encode h₁ = iso.encode h₂ ↔ h₁ = h₂) ∧
+    SameUniformDist hs iso.encode id := by
+  refine ⟨?_, ?_⟩
+  · intro h₁ h₂
+    constructor
+    · intro heq
+      have := congrArg iso.decode heq
+      simpa [iso.dec_enc] using this
+    · intro heq; subst heq; rfl
+  · exact uniform_bijection_preserves_dist hs iso.encode iso.decode
+      iso.enc_dec iso.dec_enc hmem_enc hmem_dec hnd
 
 end ProofOven.Metatheory.RewriteSoundness

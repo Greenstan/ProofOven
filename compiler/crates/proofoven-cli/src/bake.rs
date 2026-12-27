@@ -14,8 +14,14 @@ use proofoven_cryptanalysis::plugin_registry::{
     DetectorRegistry, PluginAuditReport, PluginFinding,
 };
 use proofoven_cryptanalysis::symmetric_trails::{
-    analyze_sbox, certify_aes_4round_active_sboxes, render_active_sbox_heatmap, ActiveSBoxBoundCert,
-    SBoxReport, AES_SBOX,
+    analyze_boomerang_bct, analyze_sbox, certify_aes_4round_active_sboxes,
+    find_impossible_differential, render_active_sbox_heatmap, search_division_property,
+    search_rotational_xor_arx, ActiveSBoxBoundCert, BoomerangBctReport, BoomerangCipher,
+    DivisionCipher, DivisionPropertyReport, ImpossibleDiffCipher, ImpossibleDifferentialReport,
+    RotationalXorReport, RxArxCipher, SBoxReport, AES_SBOX, PRESENT_SBOX,
+};
+use proofoven_cryptanalysis::trace_equiv::{
+    verify_oven_trace_equiv, DistinguishKind, EquivBudget, EquivVerdict,
 };
 use proofoven_cryptanalysis::targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
@@ -39,8 +45,13 @@ use proofoven_prover::{
     check_infoflow, prove_ir, synthesize_simulator, CegisResult, HopStatus, InfoFlowReport,
     ProverConfig, SecurityMetric,
 };
-use proofoven_solver::{bitblast, solve_bv, verify_lrat, BvConstraint, BvExpr, BvResult};
-use proofoven_syntax::{Level, Span};
+use proofoven_solver::{
+    bitblast, solve_ac4_linear_first, solve_bv, verify_lrat, Ac4Result, BvConstraint, BvExpr,
+    BvResult, FpPoly, SolverBudget,
+};
+use proofoven_syntax::{
+    BinOp, Expr, Level, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl, UnaryOp,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,6 +66,8 @@ pub struct BakeOptions<'a> {
     pub export_lean: Option<&'a Path>,
     pub no_lean: bool,
     pub synthesize_sim: bool,
+    pub auto_resolve: bool,
+    pub suggest_primitives: bool,
 }
 
 fn format_horizon_lines(horizon: &EpistemicHorizonReceipt, cfg: &RenderConfig) -> Vec<String> {
@@ -271,6 +284,96 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("module");
+
+    // Pillar 6.6: `--auto-resolve` (with L3 strict pinning gate) & `--suggest-primitives`
+    let auto_wiring = if opts.auto_resolve {
+        let wiring = crate::resolve::run_auto_resolve(
+            &loaded.ast,
+            eff_level,
+            opts.strict,
+            opts.quantum,
+            false,
+            &[],
+        );
+        if !wiring.diagnostics.is_empty() {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let worst = worst_diagnostic_verdict(&wiring.diagnostics)
+                .unwrap_or(OvenVerdict::Underbaked);
+            let exit_code = worst.exit_code(opts.strict).max(1);
+            if cfg.is_sarif() {
+                cfg.print_json(&build_sarif(
+                    "bake",
+                    &loaded.path,
+                    &loaded.source,
+                    &wiring.diagnostics,
+                ));
+                return exit_code;
+            }
+            if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": false,
+                    "stage": "resolve",
+                    "verdict": worst,
+                    "exit_code": exit_code,
+                    "file": loaded.path,
+                    "level": level_name(eff_level),
+                    "blake3_digest": ir.blake3_digest,
+                    "elapsed_ms": elapsed_ms,
+                    "auto_resolved": wiring.bindings,
+                    "diagnostics": wiring.diagnostics,
+                }));
+                return exit_code;
+            }
+            let mut sections = vec![vec![
+                format!("Target  {}", cfg.bold(&loaded.path)),
+                format!(
+                    "Level   {}  ·  BLAKE3: {}",
+                    level_name(eff_level),
+                    short_digest(&ir.blake3_digest)
+                ),
+                "Status  Pillar 6.6 `--auto-resolve` blocked.".to_string(),
+            ]];
+            sections.push(render_diagnostics(
+                &loaded.path,
+                &loaded.source,
+                &wiring.diagnostics,
+                cfg,
+            ));
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Bake — Auto-Resolve Gate",
+                    &format!("{} [{:.0}ms]", cfg.verdict_badge(worst), elapsed_ms),
+                    &sections,
+                    cfg,
+                    Some(cfg.verdict_border_rgb(worst))
+                )
+            );
+            return exit_code;
+        }
+        if !cfg.is_json() && !cfg.is_sarif() && !cfg.quiet {
+            for line in &wiring.banner_lines {
+                eprintln!("{line}");
+            }
+        }
+        Some(wiring)
+    } else {
+        None
+    };
+
+    let suggested_primitives = if opts.suggest_primitives {
+        let res = crate::resolve::resolve_ast_full(
+            &loaded.ast,
+            false,
+            opts.quantum,
+            false,
+            false,
+            false,
+        );
+        Some(res.json.entries)
+    } else {
+        None
+    };
 
     if let Some(worst) = worst_diagnostic_verdict(&loaded.diagnostics)
         && (worst == OvenVerdict::Raw || worst == OvenVerdict::Underbaked)
@@ -608,6 +711,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "exported_lean": emitted_lean_path,
             "complexity": complexities,
             "horizon": analysis.horizon,
+            "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
+            "suggested_primitives": suggested_primitives,
         }));
         return exit_code;
     }
@@ -690,6 +795,26 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
 
     let mut sections = vec![header, fine_print];
+
+    if let Some(ref w) = auto_wiring
+        && !w.banner_lines.is_empty()
+    {
+        let mut asec = vec![cfg.cyan("Auto-Resolved Stub Bindings (Pillar 6.6)")];
+        for b in &w.banner_lines {
+            asec.push(format!("  {b}"));
+        }
+        sections.push(asec);
+    }
+
+    if let Some(ref entries) = suggested_primitives
+        && !entries.is_empty()
+    {
+        let mut ssec = vec![cfg.bold("Suggested Primitives (Pillar 6.6)")];
+        for entry_lines in crate::resolve::format_resolve_sections(entries, cfg) {
+            ssec.extend(entry_lines);
+        }
+        sections.push(ssec);
+    }
 
     if !infoflow_report.findings.is_empty() {
         let mut isec = vec![cfg.amber(&format!(
@@ -1512,9 +1637,558 @@ fn emit_concrete_attack(
     exit_code
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+struct SymEnginesReport {
+    mode: String,
+    impossible_diffs: Vec<ImpossibleDifferentialReport>,
+    boomerangs: Vec<BoomerangBctReport>,
+    rotational_xors: Vec<RotationalXorReport>,
+    division_properties: Vec<DivisionPropertyReport>,
+}
+
+fn run_sym_engines(mode: &str) -> Result<SymEnginesReport, String> {
+    let mut impossible_diffs = Vec::new();
+    let mut boomerangs = Vec::new();
+    let mut rotational_xors = Vec::new();
+    let mut division_properties = Vec::new();
+
+    let run_impossible = matches!(mode, "impossible" | "impossible-diff" | "all");
+    let run_boomerang = matches!(mode, "boomerang" | "bct" | "all");
+    let run_rot_xor = matches!(mode, "rot-xor" | "rx" | "all");
+    let run_division = matches!(mode, "division" | "integral" | "all");
+
+    if run_impossible {
+        impossible_diffs.push(find_impossible_differential(ImpossibleDiffCipher::Aes {
+            rounds: 4,
+        })?);
+        impossible_diffs.push(find_impossible_differential(ImpossibleDiffCipher::Feistel {
+            rounds: 5,
+            sbox: None,
+        })?);
+    }
+    if run_boomerang {
+        boomerangs.push(analyze_boomerang_bct(BoomerangCipher::Aes {
+            upper_rounds: 2,
+            lower_rounds: 2,
+        })?);
+        boomerangs.push(analyze_boomerang_bct(BoomerangCipher::ToySpn16 {
+            name: "PRESENT-16".to_string(),
+            sbox: PRESENT_SBOX.to_vec(),
+            upper_rounds: 1,
+            lower_rounds: 1,
+        })?);
+    }
+    if run_rot_xor {
+        rotational_xors.push(search_rotational_xor_arx(RxArxCipher::Speck32 {
+            rounds: 3,
+            rot: 1,
+        })?);
+        rotational_xors.push(search_rotational_xor_arx(RxArxCipher::ChaChaQuarterRound {
+            rounds: 1,
+            rot: 1,
+        })?);
+    }
+    if run_division {
+        division_properties.push(search_division_property(DivisionCipher::Aes {
+            rounds: 3,
+            active_bytes: 1,
+        })?);
+        division_properties.push(search_division_property(DivisionCipher::Present {
+            rounds: 2,
+            active_nibbles: 1,
+        })?);
+    }
+
+    Ok(SymEnginesReport {
+        mode: mode.to_string(),
+        impossible_diffs,
+        boomerangs,
+        rotational_xors,
+        division_properties,
+    })
+}
+
+fn format_sym_engines_lines(rep: &SymEnginesReport, cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "Pillar 6.4c Symmetric Cryptanalysis Engines (mode: {})",
+        rep.mode
+    ))];
+    for imp in &rep.impossible_diffs {
+        lines.push(format!(
+            "  [Impossible-Diff] {} ({}r) -> found={} lrat_verified={} ({} steps) concrete={}/{}",
+            cfg.cyan(&imp.cipher),
+            imp.rounds,
+            imp.impossible_found,
+            imp.lrat_verified,
+            imp.lrat_proof_steps,
+            imp.concrete_hits,
+            imp.concrete_trials
+        ));
+        lines.push(format!("    {}", imp.summary));
+    }
+    for boom in &rep.boomerangs {
+        lines.push(format!(
+            "  [Boomerang/BCT]   {} ({}+{}r) -> max_BCT={} weight={:.2} prob={:.3e} quartets={}/{} verified={}",
+            cfg.cyan(&boom.cipher),
+            boom.upper_rounds,
+            boom.lower_rounds,
+            boom.max_bct,
+            boom.total_boomerang_weight,
+            boom.predicted_boomerang_prob,
+            boom.quartet_hits,
+            boom.quartet_trials,
+            boom.verified
+        ));
+        lines.push(format!("    {}", boom.summary));
+    }
+    for rx in &rep.rotational_xors {
+        lines.push(format!(
+            "  [Rotational-XOR]  {} ({}r, rot={}) -> pred={:.5} empirical={}/{} ({:.5}) verified={}",
+            cfg.cyan(&rx.cipher),
+            rx.rounds,
+            rx.rotation,
+            rx.predicted_rx_prob,
+            rx.empirical_hits,
+            rx.empirical_trials,
+            rx.empirical_prob,
+            rx.verified
+        ));
+        lines.push(format!("    {}", rx.summary));
+    }
+    for div in &rep.division_properties {
+        lines.push(format!(
+            "  [Division-Prop]   {} ({}r) -> integral_found={} balanced_count={} lrat_verified={} xor_sum_zero={} verified={}",
+            cfg.cyan(&div.cipher),
+            div.rounds,
+            div.integral_distinguisher_found,
+            div.balanced_outputs.len(),
+            div.lrat_verified,
+            div.concrete_xor_sum_zero,
+            div.verified
+        ));
+        lines.push(format!("    {}", div.summary));
+    }
+    lines
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct TraceEquivItemReport {
+    protocol: String,
+    status: String,
+    verdict: EquivVerdict,
+}
+
+fn format_trace_equiv_lines(items: &[TraceEquivItemReport], cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "Pillar 6.2 Observational / Trace Equivalence ({} protocol(s))",
+        items.len()
+    ))];
+    for item in items {
+        match &item.verdict {
+            EquivVerdict::Equivalent {
+                nodes_explored,
+                max_depth_reached,
+                states_pruned_por,
+                static_checks,
+            } => {
+                lines.push(format!(
+                    "  {} `{}` — EQUIVALENT (nodes={nodes_explored}, depth={max_depth_reached}, por_pruned={states_pruned_por}, static_checks={static_checks})",
+                    cfg.emerald("✓"),
+                    cfg.cyan(&item.protocol)
+                ));
+            }
+            EquivVerdict::Distinguished(trace) => {
+                lines.push(format!(
+                    "  {} `{}` — DISTINGUISHED (reexecuted_verified={}, nodes={})",
+                    cfg.crimson("✗"),
+                    cfg.cyan(&item.protocol),
+                    trace.reexecuted_verified,
+                    trace.nodes_explored
+                ));
+                lines.push(format!("    Summary : {}", trace.summary));
+                match &trace.kind {
+                    DistinguishKind::StaticEquivalence(w) => {
+                        lines.push(format!(
+                            "    Test    : {} (L: {} | R: {})",
+                            w.test, w.left_outcome, w.right_outcome
+                        ));
+                    }
+                    DistinguishKind::BranchDivergence {
+                        thread_id,
+                        reason,
+                        left_passed,
+                        right_passed,
+                    } => {
+                        lines.push(format!(
+                            "    Branch  : thread `{thread_id}` {reason} (L={left_passed}, R={right_passed})"
+                        ));
+                    }
+                    DistinguishKind::InputPatternDivergence {
+                        thread_id,
+                        recipe,
+                        left_matched,
+                        right_matched,
+                    } => {
+                        lines.push(format!(
+                            "    Input   : thread `{thread_id}` recipe `{recipe}` (L={left_matched}, R={right_matched})"
+                        ));
+                    }
+                }
+                for (i, step) in trace.steps.iter().enumerate() {
+                    lines.push(format!(
+                        "    Step #{}: [{} | {}] {}",
+                        i + 1,
+                        step.thread_id,
+                        step.action_kind,
+                        step.detail
+                    ));
+                }
+            }
+            EquivVerdict::Inconclusive {
+                reason,
+                nodes_explored,
+            } => {
+                lines.push(format!(
+                    "  {} `{}` — INCONCLUSIVE (nodes={nodes_explored}): {reason}",
+                    cfg.amber("?"),
+                    cfg.cyan(&item.protocol)
+                ));
+            }
+        }
+    }
+    lines
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct Ac4CircuitReport {
+    target: String,
+    prime: String,
+    constraint_count: usize,
+    private_vars: Vec<String>,
+    status: String,
+    linear_eliminated_count: Option<usize>,
+    nonlinear_core_size: Option<usize>,
+    free_vars: Vec<String>,
+    witness_1: Option<BTreeMap<String, String>>,
+    witness_2: Option<BTreeMap<String, String>>,
+    unsat_row_indices: Vec<usize>,
+    detail: String,
+}
+
+fn expr_to_fp_poly(expr: &Expr, prime: &BigInt) -> Option<FpPoly> {
+    match expr {
+        Expr::Int(n) => Some(FpPoly::constant(BigInt::from(*n), prime.clone())),
+        Expr::BigInt(s) => {
+            let cleaned = s.replace('_', "");
+            let val = if let Some(hex) = cleaned
+                .strip_prefix("0x")
+                .or_else(|| cleaned.strip_prefix("0X"))
+            {
+                BigInt::parse_bytes(hex.as_bytes(), 16)?
+            } else {
+                BigInt::parse_bytes(cleaned.as_bytes(), 10)?
+            };
+            Some(FpPoly::constant(val, prime.clone()))
+        }
+        Expr::Ident(name) => Some(FpPoly::var(name.clone(), prime.clone())),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => Some(expr_to_fp_poly(&expr.node, prime)?.neg()),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = expr_to_fp_poly(&lhs.node, prime)?;
+            let r = expr_to_fp_poly(&rhs.node, prime)?;
+            match op {
+                BinOp::Add => Some(l.add(&r)),
+                BinOp::Sub => Some(l.sub(&r)),
+                BinOp::Mul => Some(l.mul(&r)),
+                BinOp::Pow => {
+                    if let Expr::Int(e) = rhs.node
+                        && (0..=8).contains(&e)
+                    {
+                        Some(l.pow(e as u32))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_circuit_polys(
+    stmts: &[Spanned<Stmt>],
+    prime: &BigInt,
+    polys: &mut Vec<FpPoly>,
+) -> usize {
+    let mut non_poly_stmts = 0usize;
+    for stmt in stmts {
+        match &stmt.node {
+            Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } | Stmt::Expr(cond) => {
+                if let Expr::Binary {
+                    op: BinOp::Eq,
+                    lhs,
+                    rhs,
+                } = &cond.node
+                    && let (Some(lp), Some(rp)) = (
+                        expr_to_fp_poly(&lhs.node, prime),
+                        expr_to_fp_poly(&rhs.node, prime),
+                    )
+                {
+                    polys.push(lp.sub(&rp));
+                } else {
+                    non_poly_stmts += 1;
+                }
+            }
+            Stmt::Assign {
+                pattern: Pattern::Ident(var),
+                value,
+                ..
+            } => {
+                if let Some(vp) = expr_to_fp_poly(&value.node, prime) {
+                    polys.push(FpPoly::var(var.clone(), prime.clone()).sub(&vp));
+                } else {
+                    non_poly_stmts += 1;
+                }
+            }
+            _ => {
+                non_poly_stmts += 1;
+            }
+        }
+    }
+    non_poly_stmts
+}
+
+fn collect_ac4_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
+    for item in items {
+        out.push(item);
+        match &item.node {
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_ac4_top_decls(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn run_ac4_zk_audit(ast: &SourceFile) -> Vec<Ac4CircuitReport> {
+    let mut decls = Vec::new();
+    collect_ac4_top_decls(&ast.items, &mut decls);
+    let default_prime = BigInt::from(65_537u64);
+    let mut reports = Vec::new();
+
+    for decl in decls {
+        let (target, pub_names, priv_names, stmts, prime) = match &decl.node {
+            TopDecl::ZkTx {
+                name,
+                public_params,
+                private_params,
+                state,
+                requires,
+                ..
+            } => {
+                let mut p = default_prime.clone();
+                for (k, v) in state {
+                    if matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "p" | "prime" | "modulus" | "field_prime"
+                    ) && let Expr::Int(n) = v.node
+                        && n > 2
+                    {
+                        p = BigInt::from(n);
+                    }
+                }
+                (
+                    name.clone(),
+                    public_params.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
+                    private_params.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
+                    requires.as_slice(),
+                    p,
+                )
+            }
+            TopDecl::Fn {
+                attrs,
+                name,
+                params,
+                body,
+                ..
+            } if attrs.iter().any(|a| {
+                matches!(
+                    a.name.to_ascii_lowercase().as_str(),
+                    "circuit" | "zk" | "r1cs" | "plonk" | "zk_circuit"
+                )
+            }) =>
+            {
+                let mut pubs = Vec::new();
+                let mut privs = Vec::new();
+                for param in params {
+                    let l = param.name.to_ascii_lowercase();
+                    if l.starts_with("priv_") || l.starts_with("wit_") || l.starts_with("secret") {
+                        privs.push(param.name.clone());
+                    } else {
+                        pubs.push(param.name.clone());
+                    }
+                }
+                (name.clone(), pubs, privs, body.as_slice(), default_prime.clone())
+            }
+            _ => continue,
+        };
+
+        let mut polys = Vec::new();
+        let non_poly_stmts = extract_circuit_polys(stmts, &prime, &mut polys);
+        // Zero False-Positive Contract: only run exact F_p AC4 uniqueness when the circuit
+        // has at least one polynomial constraint AND no unmodeled opaque/hash constraints.
+        if polys.is_empty() || non_poly_stmts > 0 {
+            continue;
+        }
+
+        let mut public_assign = BTreeMap::new();
+        for (idx, pname) in pub_names.iter().enumerate() {
+            public_assign.insert(pname.clone(), BigInt::from((idx as u64) + 3));
+        }
+
+        let ac4_res = solve_ac4_linear_first(
+            &polys,
+            &public_assign,
+            &priv_names,
+            &prime,
+            SolverBudget::default(),
+        );
+
+        let rec = match ac4_res {
+            Ac4Result::UniquelyDetermined {
+                solved_vars,
+                linear_eliminated_count,
+                nonlinear_core_size,
+            } => Ac4CircuitReport {
+                target,
+                prime: prime.to_string(),
+                constraint_count: polys.len(),
+                private_vars: priv_names,
+                status: "uniquely_determined".to_string(),
+                linear_eliminated_count: Some(linear_eliminated_count),
+                nonlinear_core_size: Some(nonlinear_core_size),
+                free_vars: Vec::new(),
+                witness_1: Some(
+                    solved_vars
+                        .into_iter()
+                        .map(|(k, v)| (k, v.to_string()))
+                        .collect(),
+                ),
+                witness_2: None,
+                unsat_row_indices: Vec::new(),
+                detail: format!(
+                    "AC4 linear-first verified unique witness over F_{prime} (linear_eliminated={linear_eliminated_count}, nonlinear_core={nonlinear_core_size})"
+                ),
+            },
+            Ac4Result::UnderConstrained {
+                free_vars,
+                witness_1,
+                witness_2,
+            } => Ac4CircuitReport {
+                target,
+                prime: prime.to_string(),
+                constraint_count: polys.len(),
+                private_vars: priv_names,
+                status: "under_constrained".to_string(),
+                linear_eliminated_count: None,
+                nonlinear_core_size: None,
+                free_vars: free_vars.clone(),
+                witness_1: Some(
+                    witness_1
+                        .into_iter()
+                        .map(|(k, v)| (k, v.to_string()))
+                        .collect(),
+                ),
+                witness_2: Some(
+                    witness_2
+                        .into_iter()
+                        .map(|(k, v)| (k, v.to_string()))
+                        .collect(),
+                ),
+                unsat_row_indices: Vec::new(),
+                detail: format!(
+                    "AC4 linear-first certified UNDER-CONSTRAINED over F_{prime} (free_vars=[{}]) with concretely verified dual witnesses w1 != w2",
+                    free_vars.join(", ")
+                ),
+            },
+            Ac4Result::OverConstrainedUnsat {
+                unsat_row_indices,
+                proof_summary,
+            } => Ac4CircuitReport {
+                target,
+                prime: prime.to_string(),
+                constraint_count: polys.len(),
+                private_vars: priv_names,
+                status: "over_constrained_unsat".to_string(),
+                linear_eliminated_count: None,
+                nonlinear_core_size: None,
+                free_vars: Vec::new(),
+                witness_1: None,
+                witness_2: None,
+                unsat_row_indices,
+                detail: format!("AC4 linear-first certified OVER-CONSTRAINED UNSAT: {proof_summary}"),
+            },
+            Ac4Result::Unknown {
+                reason,
+                linear_eliminated_count,
+                nonlinear_core_size,
+            } => Ac4CircuitReport {
+                target,
+                prime: prime.to_string(),
+                constraint_count: polys.len(),
+                private_vars: priv_names,
+                status: "unknown".to_string(),
+                linear_eliminated_count: Some(linear_eliminated_count),
+                nonlinear_core_size: Some(nonlinear_core_size),
+                free_vars: Vec::new(),
+                witness_1: None,
+                witness_2: None,
+                unsat_row_indices: Vec::new(),
+                detail: format!(
+                    "AC4 linear-first reduced {linear_eliminated_count} linear var(s) (nonlinear_core={nonlinear_core_size}): {reason}"
+                ),
+            },
+        };
+        reports.push(rec);
+    }
+    reports
+}
+
+fn format_ac4_lines(reports: &[Ac4CircuitReport], cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "Pillar 6.4b Linear-First AC4 F_p Verifier ({} circuit(s))",
+        reports.len()
+    ))];
+    for rep in reports {
+        let icon = match rep.status.as_str() {
+            "uniquely_determined" => cfg.emerald("✓"),
+            "under_constrained" | "over_constrained_unsat" => cfg.crimson("✗"),
+            _ => cfg.amber("?"),
+        };
+        lines.push(format!(
+            "  {icon} `{}` (F_{}, {} constraint(s)) — {}",
+            cfg.cyan(&rep.target),
+            rep.prime,
+            rep.constraint_count,
+            rep.detail
+        ));
+        if let (Some(w1), Some(w2)) = (&rep.witness_1, &rep.witness_2) {
+            lines.push(format!("    w1: {w1:?}"));
+            lines.push(format!("    w2: {w2:?}"));
+        }
+    }
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_attack(
     file: Option<&Path>,
     pillar: Option<&str>,
+    sym_mode: Option<&str>,
     plugin: Option<&str>,
     certify_lrat: bool,
     tui: bool,
@@ -1536,6 +2210,9 @@ pub fn cmd_attack(
             | "number-theory"
             | "proto"
             | "protocol"
+            | "equiv"
+            | "equivalence"
+            | "trace-equiv"
             | "reduction"
             | "zk"
             | "ros"
@@ -1544,7 +2221,22 @@ pub fn cmd_attack(
     ) {
         emit_io_error(
             &pillar_norm,
-            "invalid --pillar value (expected all|sym|nt|proto|reduction|zk|ros|bv)",
+            "invalid --pillar value (expected all|sym|nt|proto|equiv|reduction|zk|ros|bv)",
+            cfg,
+        );
+        return 1;
+    }
+
+    let sym_mode_norm = sym_mode.map(|m| m.trim().to_ascii_lowercase());
+    if let Some(ref sm) = sym_mode_norm
+        && !matches!(
+            sm.as_str(),
+            "impossible" | "impossible-diff" | "boomerang" | "bct" | "rot-xor" | "rx" | "division" | "integral" | "all"
+        )
+    {
+        emit_io_error(
+            sm,
+            "invalid --sym-mode value (expected impossible|boomerang|rot-xor|division|all)",
             cfg,
         );
         return 1;
@@ -1589,13 +2281,16 @@ pub fn cmd_attack(
         );
     }
 
-    let run_sym =
-        certify_lrat || (plugin.is_none() && matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all"));
+    let run_sym = certify_lrat
+        || sym_mode_norm.is_some()
+        || (plugin.is_none() && matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all"));
     let run_nt = plugin.is_none() && matches!(pillar_norm.as_str(), "nt" | "number-theory" | "all");
     let run_bv = matches!(pillar_norm.as_str(), "bv" | "bitvector");
+    let run_equiv = matches!(pillar_norm.as_str(), "equiv" | "equivalence" | "trace-equiv");
     let run_l1_proto = plugin.is_none()
         && matches!(pillar_norm.as_str(), "all" | "proto" | "protocol" | "reduction");
     let run_plugins = plugin.is_some() || matches!(pillar_norm.as_str(), "zk" | "ros" | "all");
+    let run_ac4 = matches!(pillar_norm.as_str(), "zk" | "all");
 
     let loaded = match file {
         Some(path) => match parse_and_lower_file(path, cfg) {
@@ -1603,6 +2298,64 @@ pub fn cmd_attack(
             Err(code) => return code,
         },
         None => None,
+    };
+
+    let equiv_results: Option<Vec<TraceEquivItemReport>> = if run_equiv {
+        let Some(ref l) = loaded else {
+            emit_io_error(
+                "attack",
+                "`--pillar equiv` requires a `.oven` protocol file",
+                cfg,
+            );
+            return 1;
+        };
+        match verify_oven_trace_equiv(&l.ir, &EquivBudget::default()) {
+            Ok(pairs) => Some(
+                pairs
+                    .into_iter()
+                    .map(|(protocol, verdict)| {
+                        let status = match &verdict {
+                            EquivVerdict::Equivalent { .. } => "equivalent",
+                            EquivVerdict::Distinguished(_) => "distinguished",
+                            EquivVerdict::Inconclusive { .. } => "inconclusive",
+                        }
+                        .to_string();
+                        TraceEquivItemReport {
+                            protocol,
+                            status,
+                            verdict,
+                        }
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                emit_io_error(&l.path, &e, cfg);
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
+    let ac4_reports: Vec<Ac4CircuitReport> = if run_ac4 {
+        loaded
+            .as_ref()
+            .map(|l| run_ac4_zk_audit(&l.ast))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let sym_engines_report: Option<SymEnginesReport> = if let Some(ref sm) = sym_mode_norm {
+        match run_sym_engines(sm) {
+            Ok(rep) => Some(rep),
+            Err(e) => {
+                emit_io_error(sm, &e, cfg);
+                return 1;
+            }
+        }
+    } else {
+        None
     };
 
     let report = if run_l1_proto {
@@ -1684,10 +2437,21 @@ pub fn cmd_attack(
     let has_plugin_findings = plugin_report
         .as_ref()
         .is_some_and(|pr| !pr.findings.is_empty());
+    let has_equiv_distinguished = equiv_results
+        .as_ref()
+        .is_some_and(|evs| evs.iter().any(|e| e.status == "distinguished"));
+    let has_ac4_findings = ac4_reports
+        .iter()
+        .any(|r| r.status == "under_constrained" || r.status == "over_constrained_unsat");
     let bv_failed = bv_probe
         .as_ref()
         .is_some_and(|b| !b.unsat_verified || !b.sat_verified);
-    let exit_code = if has_l1_burnt || has_plugin_findings || bv_failed {
+    let exit_code = if has_l1_burnt
+        || has_plugin_findings
+        || has_equiv_distinguished
+        || has_ac4_findings
+        || bv_failed
+    {
         OvenVerdict::Burnt.exit_code(false)
     } else {
         0
@@ -1736,18 +2500,22 @@ pub fn cmd_attack(
             "ok": exit_code == 0,
             "file": loaded.as_ref().map(|l| l.path.as_str()),
             "pillar": pillar_norm,
+            "sym_mode": sym_mode_norm,
             "plugin": plugin,
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
             "report": report,
             "plugin_audit": plugin_report,
+            "ac4_audit": if ac4_reports.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&ac4_reports).unwrap_or(serde_json::Value::Null) },
+            "trace_equiv": equiv_results,
             "bv_audit": bv_probe,
             "symmetric": sym_result.as_ref().map(|(sbox, cert, heatmap)| serde_json::json!({
                 "sbox": sbox,
                 "lrat_cert": cert,
                 "heatmap": heatmap,
             })),
+            "sym_engines": sym_engines_report,
             "number_theory": nt_probe,
         }));
         return exit_code;
@@ -1822,11 +2590,20 @@ pub fn cmd_attack(
             sections.push(format_plugin_finding_lines(&pr.findings, cfg));
         }
     }
+    if !ac4_reports.is_empty() {
+        sections.push(format_ac4_lines(&ac4_reports, cfg));
+    }
+    if let Some(ref evs) = equiv_results {
+        sections.push(format_trace_equiv_lines(evs, cfg));
+    }
     if let Some(ref bv) = bv_probe {
         sections.push(format_bv_audit_lines(bv, cfg));
     }
     if let Some((ref sbox, ref cert, ref heatmap)) = sym_result {
         sections.push(format_sym_audit_lines(sbox, cert, heatmap, cfg));
+    }
+    if let Some(ref sym_eng) = sym_engines_report {
+        sections.push(format_sym_engines_lines(sym_eng, cfg));
     }
     if let Some(ref probe) = nt_probe {
         sections.push(format_nt_audit_lines(probe, cfg));
@@ -1837,10 +2614,20 @@ pub fn cmd_attack(
         sections.push(format_horizon_lines(&r.horizon, cfg));
     }
 
-    let (badge, border_rgb) = if has_l1_burnt || has_plugin_findings || bv_failed {
+    let (badge, border_rgb) = if has_l1_burnt
+        || has_plugin_findings
+        || has_equiv_distinguished
+        || has_ac4_findings
+        || bv_failed
+    {
         (
             format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if equiv_results.is_some() {
+        (
+            format!("TRACE EQUIVALENT [{:.0}ms]", elapsed_ms),
+            (52, 211, 153),
         )
     } else if bv_probe.is_some() {
         (

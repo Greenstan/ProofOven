@@ -3542,6 +3542,17 @@ pub(crate) fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_refs(&proto.node, out);
             collect_expr_refs(&func.node, out);
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_expr_refs(&construction.node, out);
+            collect_expr_refs(&ideal.node, out);
+            if let Some(sim) = simulator {
+                collect_expr_refs(&sim.node, out);
+            }
+        }
         Expr::Lambda { body, .. } => match body {
             LambdaBody::Expr(e) => collect_expr_refs(&e.node, out),
             LambdaBody::Block(_) => {}

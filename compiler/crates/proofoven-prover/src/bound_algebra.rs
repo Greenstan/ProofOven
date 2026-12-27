@@ -768,13 +768,7 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             out
         }
         Expr::Binary { op: BinOp::Div, lhs, rhs } => {
-            // Pure rational constant like `1/4` or `1/2`
-            if let (Some(n), Some(d)) = (eval_const(&lhs.node), eval_const(&rhs.node)) {
-                if d.abs() > 1e-12 {
-                    return BoundExpr::constant(n / d);
-                }
-            }
-            // Ratio over `2^(sym + offset)` like `(q_H + delta)^2 / 2^(lambda + 1)`
+            // Ratio over `2^(sym + offset)` or `2^k` (k >= 16), e.g. `(q_H + delta)^2 / 2^(lambda + 1)`, `q^2 / 2^256`
             if let Some((pow2_sym, pow2_offset)) = parse_pow2_expr(&rhs.node) {
                 let (ncoeff, numer) = normalize_numer_expr(&lhs.node);
                 let coeff = ncoeff * 2.0_f64.powi(-pow2_offset);
@@ -783,6 +777,12 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
                     .entry(StatTerm::Pow2Ratio { numer, pow2_sym })
                     .or_insert(0.0) += coeff;
                 return out;
+            }
+            // Pure rational constant like `1/4` or `1/2`
+            if let (Some(n), Some(d)) = (eval_const(&lhs.node), eval_const(&rhs.node)) {
+                if d.abs() > 1e-12 {
+                    return BoundExpr::constant(n / d);
+                }
             }
             // Fallback division by constant
             if let Some(d) = eval_const(&rhs.node) {
@@ -1034,6 +1034,23 @@ pub fn format_expr_compact(expr: &Expr) -> String {
         Expr::Realizes { proto, func } => {
             format!("{} realizes {}", format_expr_compact(&proto.node), format_expr_compact(&func.node))
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => match simulator {
+            Some(sim) => format!(
+                "{} indiff {} using {}",
+                format_expr_compact(&construction.node),
+                format_expr_compact(&ideal.node),
+                format_expr_compact(&sim.node)
+            ),
+            None => format!(
+                "{} indiff {}",
+                format_expr_compact(&construction.node),
+                format_expr_compact(&ideal.node)
+            ),
+        },
         _ => "<expr>".to_string(),
     }
 }
@@ -1114,6 +1131,7 @@ fn parse_pow2_expr(expr: &Expr) -> Option<(String, i32)> {
     }
     match &rhs.node {
         Expr::Ident(sym) => Some((sym.clone(), 0)),
+        Expr::Int(n) if *n >= 16 => Some((format!("{n}"), 0)),
         Expr::Binary { op: BinOp::Add, lhs: rl, rhs: rr } => {
             if let (Expr::Ident(sym), Some(off)) = (&rl.node, eval_const(&rr.node)) {
                 return Some((sym.clone(), off.round() as i32));

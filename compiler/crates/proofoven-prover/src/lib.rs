@@ -3,6 +3,7 @@
 pub mod bound_algebra;
 pub mod cegis;
 pub mod estimator;
+pub mod game_lower;
 pub mod infoflow;
 pub mod mutants;
 pub mod prover;
@@ -14,6 +15,12 @@ pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
     estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho, estimate_symmetric,
     estimate_theorem, RefineProfile,
+};
+pub use game_lower::{
+    canonicalize_canon_stmts, canonicalize_game_decl, canonicalize_game_stmts,
+    check_adjacent_games_equiv, lower_adjacent_games_to_lean_prhl, lower_game_to_crypto_expr,
+    lower_game_to_lean_state_pkg, CanonBinOp, CanonExpr, CanonGame, CanonStmt, CanonUnaryOp,
+    DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp, GameEquivResult,
 };
 pub use infoflow::{check_infoflow, InfoFlowFinding, InfoFlowReport, Label};
 pub use mutants::{soundness_mutant_suite, MutantSpec};

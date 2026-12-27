@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
 use proofoven_rewrite::{EggBudget, EquivOutcome};
 use proofoven_syntax::{
-    Expr, GamePatch, HopStrategy, LambdaBody, Level, Pattern, ProofItem, ProtoStmt, Span, Spanned,
-    Stmt, TheoremHeaders, TopDecl,
+    parse_threat_models, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level, Pattern,
+    ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl,
 };
 
 use crate::bound_algebra::{
@@ -12,6 +12,7 @@ use crate::bound_algebra::{
     parse_bound_str, BoundExpr, SymCoeff,
 };
 use crate::estimator::{estimate_theorem, RefineProfile};
+use crate::game_lower::{check_adjacent_games_equiv, collect_game_bodies, GameEquivResult};
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
     ComplexityEstimate, HopStatus, HopVerification, ProverConfig, ProverReport, SecurityRegime,
@@ -345,6 +346,8 @@ struct ProofContext<'a> {
     lemma_bounds: BTreeMap<String, BoundExpr>,
     known_decls: BTreeSet<String>,
     top_games: BTreeSet<String>,
+    game_bodies: BTreeMap<String, &'a [Spanned<Stmt>]>,
+    protocol_threats: BTreeMap<String, String>,
     simulators: BTreeMap<String, (Span, &'a [Spanned<Stmt>])>,
     refine_map: BTreeMap<String, RefineProfile>,
     all_decls: Vec<&'a Spanned<TopDecl>>,
@@ -440,6 +443,13 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
         }
     }
 
+    // Pillar 6.1c / L3 rejection-loop termination check (`MUT-REJECT-NONTERM`):
+    // At L3 (or strict_l3), `while` / `loop` blocks MUST carry `@ expected_iters(...)`
+    // or a `decreases` termination witness on their enclosing `fn`.
+    if ir.level == Level::L3 || cfg.strict_l3 {
+        ctx.check_l3_loop_termination(&mut overall_verdict, &mut all_diags);
+    }
+
     ProverReport {
         verdict: overall_verdict,
         theorems,
@@ -504,6 +514,8 @@ impl<'a> ProofContext<'a> {
         let mut lemma_bounds = BTreeMap::new();
         let mut known_decls = BTreeSet::new();
         let mut top_games = BTreeSet::new();
+        let game_bodies = collect_game_bodies(&all_decls);
+        let mut protocol_threats = BTreeMap::new();
         let mut simulators = BTreeMap::new();
         let mut refine_map = BTreeMap::new();
         let mut has_file_rom_or_fs = false;
@@ -556,9 +568,13 @@ impl<'a> ProofContext<'a> {
                     name,
                     oracles,
                     requires,
+                    threat,
                     ..
                 } => {
                     known_decls.insert(name.clone());
+                    if let Some(t) = threat {
+                        protocol_threats.insert(name.clone(), t.clone());
+                    }
                     for (oname, oexpr) in oracles {
                         if mentions_rom_or_fs(oname)
                             || mentions_rom_or_fs(&format_expr_compact(&oexpr.node))
@@ -597,6 +613,8 @@ impl<'a> ProofContext<'a> {
             lemma_bounds,
             known_decls,
             top_games,
+            game_bodies,
+            protocol_threats,
             simulators,
             refine_map,
             all_decls,
@@ -605,6 +623,190 @@ impl<'a> ProofContext<'a> {
             has_file_rom_or_fs,
             has_file_zkp,
         }
+    }
+
+    fn check_l3_loop_termination(
+        &self,
+        overall_verdict: &mut OvenVerdict,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        let src = &self.ir.ast.source;
+        for decl in &self.all_decls {
+            match &decl.node {
+                TopDecl::Fn { name, body, .. } => {
+                    let header_end = body
+                        .first()
+                        .map(|s| s.span.start)
+                        .unwrap_or(decl.span.end)
+                        .min(src.len());
+                    let header_start = decl.span.start.min(header_end);
+                    let header_slice = &src[header_start..header_end];
+                    let has_decreases = header_slice.contains("decreases");
+                    if !has_decreases {
+                        self.scan_stmts_unbounded_loops(
+                            body,
+                            &format!("fn {name}"),
+                            overall_verdict,
+                            diags,
+                        );
+                    }
+                }
+                TopDecl::Game { name, body, .. } => {
+                    self.scan_stmts_unbounded_loops(
+                        body,
+                        &format!("game {name}"),
+                        overall_verdict,
+                        diags,
+                    );
+                }
+                TopDecl::Simulator { name, body, .. } => {
+                    self.scan_stmts_unbounded_loops(
+                        body,
+                        &format!("simulator {name}"),
+                        overall_verdict,
+                        diags,
+                    );
+                }
+                TopDecl::Protocol { name, body, .. } => {
+                    self.scan_proto_unbounded_loops(
+                        body,
+                        &format!("protocol {name}"),
+                        overall_verdict,
+                        diags,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_proto_unbounded_loops(
+        &self,
+        stmts: &[Spanned<ProtoStmt>],
+        owner: &str,
+        overall_verdict: &mut OvenVerdict,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for ps in stmts {
+            match &ps.node {
+                ProtoStmt::ManualRound { body, .. }
+                | ProtoStmt::LoopRound { body, .. }
+                | ProtoStmt::Phase { body, .. } => {
+                    self.scan_proto_unbounded_loops(body, owner, overall_verdict, diags);
+                }
+                ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                    self.scan_stmts_unbounded_loops(body, owner, overall_verdict, diags);
+                }
+                ProtoStmt::Stmt(s) => {
+                    self.scan_stmt_unbounded_loop(s, ps.span, owner, overall_verdict, diags);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_stmts_unbounded_loops(
+        &self,
+        stmts: &[Spanned<Stmt>],
+        owner: &str,
+        overall_verdict: &mut OvenVerdict,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for s in stmts {
+            self.scan_stmt_unbounded_loop(&s.node, s.span, owner, overall_verdict, diags);
+        }
+    }
+
+    fn scan_stmt_unbounded_loop(
+        &self,
+        stmt: &Stmt,
+        span: Span,
+        owner: &str,
+        overall_verdict: &mut OvenVerdict,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        match stmt {
+            Stmt::While {
+                expected_iters,
+                body,
+                ..
+            } => {
+                if expected_iters.is_none() {
+                    *overall_verdict = combine_verdict(*overall_verdict, OvenVerdict::Burnt);
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_REJECT_NONTERM",
+                            OvenVerdict::Burnt,
+                            span,
+                            format!(
+                                "unbounded rejection/while loop in '{owner}' lacks termination proof (`@ expected_iters(...)` or `decreases`) at L3"
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair("Annotate the rejection loop with `(@ expected_iters(k))` or add a `decreases` measure on the enclosing function."),
+                    );
+                }
+                self.scan_stmts_unbounded_loops(body, owner, overall_verdict, diags);
+            }
+            Stmt::Loop { body } => {
+                *overall_verdict = combine_verdict(*overall_verdict, OvenVerdict::Burnt);
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_REJECT_NONTERM",
+                        OvenVerdict::Burnt,
+                        span,
+                        format!(
+                            "unbounded `loop` in '{owner}' lacks termination proof (`@ expected_iters(...)` or `decreases`) at L3"
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Replace `loop:` with a bounded `for` loop or a `while ... (@ expected_iters(k)):` rejection loop."),
+                );
+                self.scan_stmts_unbounded_loops(body, owner, overall_verdict, diags);
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.scan_stmts_unbounded_loops(then_branch, owner, overall_verdict, diags);
+                if let Some(eb) = else_branch {
+                    self.scan_stmts_unbounded_loops(eb, owner, overall_verdict, diags);
+                }
+            }
+            Stmt::For { body, .. } => {
+                self.scan_stmts_unbounded_loops(body, owner, overall_verdict, diags);
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, ab) in arms {
+                    self.scan_stmts_unbounded_loops(ab, owner, overall_verdict, diags);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_theorem_models(&self, headers: &TheoremHeaders) -> Vec<IdealizedModel> {
+        let mut models = Vec::new();
+        if let Some(t) = &headers.threat {
+            models.extend(parse_threat_models(t));
+        }
+        if let Some(claim) = &headers.claim {
+            let mut idents = BTreeSet::new();
+            collect_expr_idents(&claim.node, &mut idents);
+            for id in idents {
+                if let Some(pt) = self.protocol_threats.get(&id) {
+                    models.extend(parse_threat_models(pt));
+                }
+            }
+        }
+        models
+    }
+
+    fn has_agm_or_ggm_in_scope(&self, headers: &TheoremHeaders) -> bool {
+        self.collect_theorem_models(headers)
+            .iter()
+            .any(|m| matches!(m, IdealizedModel::Agm(_) | IdealizedModel::Ggm(_)))
     }
 
     fn infer_corrupted_parties_from_sim_name(&self, sim_name: &str) -> BTreeSet<String> {
@@ -657,7 +859,7 @@ impl<'a> ProofContext<'a> {
         name: &str,
         is_lemma: bool,
         headers: &TheoremHeaders,
-        proof: &[Spanned<ProofItem>],
+        proof: &'a [Spanned<ProofItem>],
         inline_refine: &[Spanned<Stmt>],
         span: Span,
         checked_simulators: &mut BTreeSet<String>,
@@ -667,6 +869,7 @@ impl<'a> ProofContext<'a> {
         let mut admit_count = 0usize;
         let mut has_failure = false;
         let mut has_underbaked = false;
+        let mut has_weak_hop = false;
         let mut has_forking = false;
 
         // Collect declared assumptions (`assuming`) and required capabilities (`requires`) separately
@@ -682,6 +885,141 @@ impl<'a> ProofContext<'a> {
             assumption_cone.push(canonical_assump_name(&format_expr_compact(&r.node)));
         }
 
+        // Pillar 6.5 — Enforce quantum adequacy for `in AGM(G)` / `in GGM(G)`:
+        // AGM/GGM relies on classical discrete-log group hardness broken by Shor's algorithm,
+        // so combining AGM(G)/GGM(G) with `--quantum` or `QPT` without a PQ hybrid MUST fail
+        // with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`!
+        let threat_models = self.collect_theorem_models(headers);
+        let has_agm_or_ggm = threat_models
+            .iter()
+            .any(|m| matches!(m, IdealizedModel::Agm(_) | IdealizedModel::Ggm(_)));
+        let refine_is_quantum = (!inline_refine.is_empty()
+            && RefineProfile::from_refine_stmts(inline_refine, &self.ir.ast.source).quantum_target)
+            || self
+                .refine_map
+                .get(name)
+                .is_some_and(|p| p.quantum_target);
+        let is_quantum_context = self.cfg.quantum
+            || headers.threat.as_deref().is_some_and(is_quantum_threat_text)
+            || refine_is_quantum;
+        if has_agm_or_ggm && is_quantum_context && !has_pq_hybrid_guard(name, headers) {
+            has_failure = true;
+            let model_label = threat_models
+                .iter()
+                .find_map(|m| match m {
+                    IdealizedModel::Agm(g) => Some(format!("AGM({g})")),
+                    IdealizedModel::Ggm(g) => Some(format!("GGM({g})")),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "AGM(G)".to_string());
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_ADEQ_QUANTUM_BROKEN_ASSUMP",
+                    OvenVerdict::Burnt,
+                    span,
+                    format!(
+                        "theorem '{name}' uses classical group model `{model_label}` under a quantum / QPT threat model (broken by Shor's algorithm; AGM/GGM provides no post-quantum protection)"
+                    ),
+                )
+                .with_cause(BurnCause::AdequacyCollapse)
+                .with_repair("Replace classical AGM/GGM group assumptions with a post-quantum lattice/hash scheme (e.g. ML-KEM / ML-DSA / FRI) or add an explicit PQ hybrid fallback."),
+            );
+        }
+
+        // Pillar 6.5 — Validate `Expr::Indiff { construction, ideal, simulator }` claims:
+        // verify simulator presence & isolation, reject un-chopped Merkle-Damgard length-extension,
+        // and reject zero/negative indifferentiability bounds.
+        if let Some(claim) = &headers.claim {
+            if let Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } = &claim.node
+            {
+                let constr_txt = format_expr_compact(&construction.node);
+                let ideal_txt = format_expr_compact(&ideal.node);
+                if is_unchopped_merkle_damgard(&constr_txt) && is_ideal_ro_target(&ideal_txt) {
+                    has_failure = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_INDIFF_LENGTH_EXTENSION",
+                            OvenVerdict::Burnt,
+                            claim.span,
+                            format!(
+                                "plain un-chopped Merkle-Damgard construction '{constr_txt}' is NOT indifferentiable from '{ideal_txt}' due to length-extension attacks"
+                            ),
+                        )
+                        .with_cause(BurnCause::BoundFalsified)
+                        .with_repair("Use chop-Merkle-Damgard (`ChopMD`), prefix-free padding, wide-pipe, or a Sponge/Keccak construction."),
+                    );
+                }
+
+                match simulator {
+                    None => {
+                        has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_INDIFF_MISSING_SIMULATOR",
+                                OvenVerdict::Burnt,
+                                claim.span,
+                                format!(
+                                    "indifferentiability claim '{constr_txt} indiff {ideal_txt}' is missing an explicit simulator (`using Sim`)"
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair("Attach an isolated simulator via `claim: Construction indiff IdealRO using Sim`."),
+                        );
+                    }
+                    Some(sim_expr) => {
+                        let empty_corr = BTreeSet::new();
+                        let mut lb = BTreeSet::new();
+                        self.check_expr_secret_escape(
+                            &sim_expr.node,
+                            sim_expr.span,
+                            &format!("indiff claim {name}"),
+                            &empty_corr,
+                            &mut lb,
+                            &mut has_failure,
+                            &mut diags,
+                        );
+                        let sim_txt = format_expr_compact(&sim_expr.node);
+                        let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
+                        if let Some((_, sim_body)) = self.simulators.get(sim_base) {
+                            checked_simulators.insert(sim_base.to_string());
+                            let mut sim_lb = BTreeSet::new();
+                            self.check_stmts_secret_escape(
+                                sim_body,
+                                &format!("indiff simulator {sim_base}"),
+                                &empty_corr,
+                                &mut sim_lb,
+                                &mut has_failure,
+                                &mut diags,
+                            );
+                        }
+                    }
+                }
+
+                if let Some(b) = &headers.bound {
+                    let parsed_b = parse_bound_ast(&b.node);
+                    if parsed_b.is_zero() || parsed_b.has_negative_term() {
+                        has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_INDIFF_INVALID_LOSS",
+                                OvenVerdict::Burnt,
+                                b.span,
+                                format!(
+                                    "indifferentiability claim '{name}' cannot have zero or negative loss '{}'",
+                                    parsed_b.format_canonical()
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    }
+                }
+            }
+        }
+
         // Extract claim endpoint anchors (e.g. `Real_OTP`, `Ideal_Uniform`, `Feistel4`, `Forger_Schnorr`).
         let mut claim_anchors = BTreeSet::new();
         if let Some(claim) = &headers.claim {
@@ -692,6 +1030,7 @@ impl<'a> ProofContext<'a> {
         let mut top_bound = BoundExpr::zero();
         let mut saw_case = false;
         let mut defined_games: BTreeSet<String> = self.top_games.clone();
+        let mut local_game_bodies: BTreeMap<String, &'a [Spanned<Stmt>]> = BTreeMap::new();
         let empty_corrupted = BTreeSet::new();
 
         for item in proof {
@@ -754,12 +1093,14 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         &mut defined_games,
+                        &mut local_game_bodies,
                         &mut case_local_bound,
                         &mut case_sum,
                         &mut hops,
                         &mut admit_count,
                         &mut has_failure,
                         &mut has_underbaked,
+                        &mut has_weak_hop,
                         &mut has_forking,
                         checked_simulators,
                         &mut diags,
@@ -778,12 +1119,14 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         &mut defined_games,
+                        &mut local_game_bodies,
                         &mut top_local_bound,
                         &mut top_bound,
                         &mut hops,
                         &mut admit_count,
                         &mut has_failure,
                         &mut has_underbaked,
+                        &mut has_weak_hop,
                         &mut has_forking,
                         checked_simulators,
                         &mut diags,
@@ -855,7 +1198,7 @@ impl<'a> ProofContext<'a> {
             None
         };
 
-        let mut has_weak = false;
+        let mut has_weak = has_weak_hop;
         if let Some(est) = &complexity {
             if est.regime != SecurityRegime::PerfectIT
                 && est.overall_provable_bits + 1e-6 < est.target_bits
@@ -941,17 +1284,19 @@ impl<'a> ProofContext<'a> {
         is_corrupt_case: bool,
         corrupted_parties: &BTreeSet<String>,
         headers: &TheoremHeaders,
-        items: &[Spanned<ProofItem>],
+        items: &'a [Spanned<ProofItem>],
         assuming_only: &[String],
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         defined_games: &mut BTreeSet<String>,
+        local_game_bodies: &mut BTreeMap<String, &'a [Spanned<Stmt>]>,
         local_bound: &mut BTreeSet<String>,
         accum_bound: &mut BoundExpr,
         hops: &mut Vec<HopVerification>,
         admit_count: &mut usize,
         has_failure: &mut bool,
         has_underbaked: &mut bool,
+        has_weak: &mut bool,
         has_forking: &mut bool,
         checked_simulators: &mut BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -965,6 +1310,7 @@ impl<'a> ProofContext<'a> {
                     ..
                 } => {
                     defined_games.insert(name.clone());
+                    local_game_bodies.insert(name.clone(), body.as_slice());
                     if is_corrupt_case {
                         for patch in patches {
                             self.check_game_patch_secret_escape(
@@ -991,7 +1337,11 @@ impl<'a> ProofContext<'a> {
                     let mut cur_game = format_expr_compact(&start.node);
                     for step in chain {
                         let next_game = format_expr_compact(&step.target.node);
-                        let explicit_loss = step.loss.as_ref().map(|l| parse_bound_ast(&l.node));
+                        let explicit_loss = step
+                            .loss
+                            .as_ref()
+                            .or(step.strategy.loss.as_deref())
+                            .map(|l| parse_bound_ast(&l.node));
                         let (hop, loss) = self.eval_strategy(
                             case_name,
                             is_corrupt_case,
@@ -1007,9 +1357,11 @@ impl<'a> ProofContext<'a> {
                             assumption_cone,
                             claim_anchors,
                             defined_games,
+                            local_game_bodies,
                             admit_count,
                             has_failure,
                             has_underbaked,
+                            has_weak,
                             has_forking,
                             checked_simulators,
                             diags,
@@ -1020,6 +1372,7 @@ impl<'a> ProofContext<'a> {
                     }
                 }
                 ProofItem::ByStrategy(strat) => {
+                    let explicit_loss = strat.loss.as_deref().map(|l| parse_bound_ast(&l.node));
                     let (hop, loss) = self.eval_strategy(
                         case_name,
                         is_corrupt_case,
@@ -1029,15 +1382,17 @@ impl<'a> ProofContext<'a> {
                         "Goal",
                         true,
                         strat,
-                        None,
+                        explicit_loss,
                         item.span,
                         assuming_only,
                         assumption_cone,
                         claim_anchors,
                         defined_games,
+                        local_game_bodies,
                         admit_count,
                         has_failure,
                         has_underbaked,
+                        has_weak,
                         has_forking,
                         checked_simulators,
                         diags,
@@ -1101,12 +1456,14 @@ impl<'a> ProofContext<'a> {
                         assumption_cone,
                         claim_anchors,
                         defined_games,
+                        local_game_bodies,
                         local_bound,
                         accum_bound,
                         hops,
                         admit_count,
                         has_failure,
                         has_underbaked,
+                        has_weak,
                         has_forking,
                         checked_simulators,
                         diags,
@@ -1133,9 +1490,11 @@ impl<'a> ProofContext<'a> {
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         defined_games: &BTreeSet<String>,
+        local_game_bodies: &BTreeMap<String, &'a [Spanned<Stmt>]>,
         admit_count: &mut usize,
         has_failure: &mut bool,
         has_underbaked: &mut bool,
+        has_weak: &mut bool,
         has_forking: &mut bool,
         checked_simulators: &mut BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -1147,7 +1506,7 @@ impl<'a> ProofContext<'a> {
         let mut hop_loss = explicit_loss.clone().unwrap_or_else(BoundExpr::zero);
 
         match kind {
-            "egg" | "rewrite" => {
+            "egg" | "rewrite" | "canonicalize" => {
                 // 1. Exact equivalence MUST have loss == 0 (never non-zero or negative!).
                 if let Some(ref loss) = explicit_loss {
                     if !loss.is_zero() || loss.has_negative_term() {
@@ -1209,6 +1568,106 @@ impl<'a> ProofContext<'a> {
                         status = HopStatus::Failed;
                         *has_failure = true;
                         detail = "secret escape in rewrite hop arguments".to_string();
+                    }
+                }
+
+                // 3b. Pillar 6.1a — Direct `.oven` game AST canonicalization & lowering:
+                // When both `from_game` and `to_game` are concrete `.oven` `game` ASTs in scope
+                // and no explicit S-expr rewrite args (or `canonicalize`/`auto`/`game_equiv`) are given,
+                // canonicalize and lower directly into `CryptoExpr` + `proofoven-rewrite`!
+                let wants_direct_game_lower = kind == "canonicalize"
+                    || strategy.args.is_empty()
+                    || (strategy.args.len() == 1
+                        && matches!(
+                            expr_string_or_compact(&strategy.args[0].node).as_str(),
+                            "canonicalize" | "auto" | "game_equiv" | "game_lower"
+                        ));
+                if wants_direct_game_lower {
+                    let g_from = local_game_bodies
+                        .get(from_game)
+                        .or_else(|| self.game_bodies.get(from_game))
+                        .copied();
+                    let g_to = local_game_bodies
+                        .get(to_game)
+                        .or_else(|| self.game_bodies.get(to_game))
+                        .copied();
+                    if let (Some(stmts_from), Some(stmts_to)) = (g_from, g_to) {
+                        match check_adjacent_games_equiv(stmts_from, stmts_to) {
+                            GameEquivResult::CanonIdentical { lhs_expr, .. } => {
+                                if status == HopStatus::Verified {
+                                    detail = format!(
+                                        "direct game AST canonicalization proved {from_game} == {to_game} ({})",
+                                        lhs_expr.to_sexp()
+                                    );
+                                }
+                                return (
+                                    HopVerification {
+                                        case_name: case_name.to_string(),
+                                        from_game: from_game.to_string(),
+                                        to_game: to_game.to_string(),
+                                        strategy: kind.to_string(),
+                                        loss_expr: hop_loss.format_canonical(),
+                                        status,
+                                        proof_trace: Some(proofoven_rewrite::RewriteProofTrace {
+                                            lhs: lhs_expr.to_sexp(),
+                                            rhs: lhs_expr.to_sexp(),
+                                            steps: Vec::new(),
+                                            used_rules: vec!["rw_game_alpha_rename".to_string()],
+                                            replayed_valid: true,
+                                        }),
+                                        detail,
+                                    },
+                                    hop_loss,
+                                );
+                            }
+                            GameEquivResult::RewriteProved { trace, .. } => {
+                                if status == HopStatus::Verified {
+                                    detail = format!(
+                                        "direct game AST lowering proved {from_game} == {to_game} in {} rewrite step(s)",
+                                        trace.steps.len()
+                                    );
+                                }
+                                return (
+                                    HopVerification {
+                                        case_name: case_name.to_string(),
+                                        from_game: from_game.to_string(),
+                                        to_game: to_game.to_string(),
+                                        strategy: kind.to_string(),
+                                        loss_expr: hop_loss.format_canonical(),
+                                        status,
+                                        proof_trace: Some(trace),
+                                        detail,
+                                    },
+                                    hop_loss,
+                                );
+                            }
+                            GameEquivResult::NotEquivalent { reason, .. } => {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "direct game lowering failed to equate '{from_game}' and '{to_game}': {reason}"
+                                );
+                                diags.push(DiagnosticEnvelope::error(
+                                    "E_PROVER_REWRITE_FAIL",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                ));
+                                return (
+                                    HopVerification {
+                                        case_name: case_name.to_string(),
+                                        from_game: from_game.to_string(),
+                                        to_game: to_game.to_string(),
+                                        strategy: kind.to_string(),
+                                        loss_expr: hop_loss.format_canonical(),
+                                        status,
+                                        proof_trace: None,
+                                        detail,
+                                    },
+                                    hop_loss,
+                                );
+                            }
+                        }
                     }
                 }
 
@@ -1655,7 +2114,61 @@ impl<'a> ProofContext<'a> {
                 }
             }
             "bad_event" => {
-                let using_lemma = if !strategy.detail.is_empty() {
+                // Pillar 6.1c (`MUT-BADEVENT-DIFF-OUTSIDE`): reject any bad_event hop where
+                // `identical_outside = false` / `identicalOutside = false` / `diff_outside` is declared.
+                let diff_outside = strategy.detail.to_ascii_lowercase().contains("diff_outside")
+                    || strategy
+                        .detail
+                        .to_ascii_lowercase()
+                        .replace(' ', "")
+                        .contains("identical_outside=false")
+                    || strategy
+                        .detail
+                        .to_ascii_lowercase()
+                        .replace(' ', "")
+                        .contains("identicaloutside=false")
+                    || strategy.args.iter().any(|a| {
+                        let s = format_expr_compact(&a.node)
+                            .to_ascii_lowercase()
+                            .replace(' ', "");
+                        s == "false"
+                            || s.contains("identical_outside=false")
+                            || s.contains("identicaloutside=false")
+                            || s.contains("diff_outside")
+                            || matches!(
+                                &a.node,
+                                Expr::Binary {
+                                    op: proofoven_syntax::BinOp::Eq,
+                                    lhs,
+                                    rhs
+                                } if matches!(
+                                    format_expr_compact(&lhs.node).to_ascii_lowercase().as_str(),
+                                    "identical_outside" | "identicaloutside"
+                                ) && matches!(&rhs.node, Expr::Bool(false))
+                            )
+                    });
+                if diff_outside {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "bad_event hop '{from_game} ~> {to_game}' violates identical-until-bad invariant (identicalOutside = false)"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_BADEVENT_DIFF_OUTSIDE",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::BoundFalsified)
+                        .with_repair("Ensure both games execute identically whenever the bad event flag is false."),
+                    );
+                }
+
+                let using_lemma = if !strategy.detail.is_empty()
+                    && !strategy.detail.contains("identical_outside")
+                    && !strategy.detail.contains("identicalOutside")
+                {
                     Some(canonical_assump_name(&strategy.detail))
                 } else {
                     None
@@ -1971,6 +2484,453 @@ impl<'a> ProofContext<'a> {
                     detail = "simulator secret escape detected".to_string();
                 } else {
                     detail = "simulator synthesis hop validated".to_string();
+                }
+            }
+            "h_coeff" => {
+                // Pillar 6.5 — Patarin's H-Coefficient Technique (`by h_coeff`):
+                // Adv <= Pr[T_ideal in Bad] + eps1 (ratio deficit).
+                // Validate bad-transcript bound + ratio bound `eps1`, reject missing/negative bounds,
+                // and clamp/flag `eps1 + eps2 >= 1` as weak (`BurntWeak`).
+                let parsed_kv = parse_hcoeff_detail(&strategy.detail);
+                let has_explicit_named = parsed_kv.has_named_bad || parsed_kv.has_named_ratio;
+
+                // Reject when bad-transcript probability is explicitly omitted (e.g. `by h_coeff (ratio: 0)`
+                // or `by h_coeff ()` with no bad-transcript argument and zero/missing loss).
+                let bad_omitted = (has_explicit_named && !parsed_kv.has_named_bad)
+                    || (strategy.args.is_empty() && explicit_loss.is_none());
+                if bad_omitted {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "h_coeff hop '{from_game} ~> {to_game}' omits bad-transcript probability bound"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_HCOEFF_MISSING_BAD_BOUND",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::BoundFalsified)
+                        .with_repair("Provide both the bad-transcript event/bound (`bad: ...`) and good-transcript ratio deficit (`ratio: ...`) plus a positive `| loss: ...` bound."),
+                    );
+                }
+
+                // Check for negative bounds in named args or explicit loss.
+                let mut bad_bound_opt: Option<BoundExpr> = parsed_kv
+                    .bad_expr
+                    .as_deref()
+                    .filter(|s| looks_like_bound_expr(s))
+                    .map(parse_bound_str);
+                let ratio_bound_opt: Option<BoundExpr> = parsed_kv
+                    .ratio_expr
+                    .as_deref()
+                    .filter(|s| looks_like_bound_expr(s))
+                    .map(parse_bound_str);
+
+                if let Some(ref bb) = bad_bound_opt {
+                    if bb.has_negative_term() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "h_coeff bad-transcript bound cannot be negative: '{}'",
+                            bb.format_canonical()
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_HCOEFF_INVALID_BOUND",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    }
+                }
+                if let Some(ref rb) = ratio_bound_opt {
+                    if rb.has_negative_term() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "h_coeff good-transcript ratio deficit eps1 cannot be negative: '{}'",
+                            rb.format_canonical()
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_HCOEFF_INVALID_BOUND",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    }
+                }
+
+                if let Some(ref exp_b) = explicit_loss {
+                    if exp_b.has_negative_term() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "h_coeff hop has negative loss '{}'",
+                            exp_b.format_canonical()
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_HCOEFF_INVALID_BOUND",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    } else if exp_b.is_zero() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "h_coeff hop '{from_game} ~> {to_game}' cannot claim zero loss without bad-transcript probability"
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_HCOEFF_MISSING_BAD_BOUND",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    } else {
+                        for k in exp_b.adv_terms.keys() {
+                            if !assump_in_cone(&k.name, assumption_cone) {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "h_coeff loss references undeclared assumption 'Adv({})'",
+                                    k.name
+                                );
+                                diags.push(DiagnosticEnvelope::error(
+                                    "E_PROVER_UNSAT_OBLIGATION",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                ));
+                            }
+                        }
+                    }
+                    hop_loss = exp_b.clone();
+                } else {
+                    // Derive hop_loss from bad + ratio if explicit `| loss:` was omitted.
+                    let mut derived = BoundExpr::zero();
+                    if let Some(ref bb) = bad_bound_opt {
+                        derived.add_assign(bb);
+                    }
+                    if let Some(ref rb) = ratio_bound_opt {
+                        derived.add_assign(rb);
+                    }
+                    if derived.is_zero() {
+                        if !bad_omitted {
+                            status = HopStatus::Failed;
+                            *has_failure = true;
+                            detail = format!(
+                                "h_coeff hop '{from_game} ~> {to_game}' requires a positive `| loss: ...` or concrete bad-transcript bound"
+                            );
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_HCOEFF_MISSING_BAD_BOUND",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                )
+                                .with_cause(BurnCause::BoundFalsified),
+                            );
+                        }
+                    } else {
+                        hop_loss = derived;
+                    }
+                }
+
+                // If both bad and ratio bounds are concrete/symbolic, verify (bad + ratio) <= hop_loss.
+                if status == HopStatus::Verified {
+                    let mut sum_br = BoundExpr::zero();
+                    let mut has_br = false;
+                    if let Some(ref bb) = bad_bound_opt {
+                        sum_br.add_assign(bb);
+                        has_br = true;
+                    }
+                    if let Some(ref rb) = ratio_bound_opt {
+                        sum_br.add_assign(rb);
+                        has_br = true;
+                    }
+                    if has_br && !sum_br.is_zero() {
+                        let mms = sum_br.check_le(&hop_loss);
+                        if !mms.is_empty() {
+                            status = HopStatus::Failed;
+                            *has_failure = true;
+                            detail = format!(
+                                "h_coeff bad+ratio bound '{}' exceeds claimed hop loss '{}'",
+                                sum_br.format_canonical(),
+                                hop_loss.format_canonical()
+                            );
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_LEAN_BOUND_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                )
+                                .with_cause(BurnCause::BoundFalsified),
+                            );
+                        }
+                    }
+                }
+
+                // Clamp / flag vacuous H-Coefficient bound `eps1 + eps2 >= 1` as weak (`BurntWeak`).
+                let concrete_prob_sum = {
+                    let from_parts = bad_bound_opt
+                        .as_ref()
+                        .map(|b| b.constant)
+                        .unwrap_or(0.0)
+                        + ratio_bound_opt
+                            .as_ref()
+                            .map(|r| r.constant)
+                            .unwrap_or(0.0);
+                    hop_loss.constant.max(from_parts)
+                };
+                if status == HopStatus::Verified && concrete_prob_sum >= 1.0 - 1e-12 {
+                    *has_weak = true;
+                    hop_loss.constant = hop_loss.constant.min(1.0);
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "W_HCOEFF_VACUOUS_BOUND",
+                            OvenVerdict::BurntWeak,
+                            span,
+                            format!(
+                                "h_coeff bound eps1 + eps2 = {concrete_prob_sum:.4} >= 1.0 is vacuous (clamped to 1.0)"
+                            ),
+                        )
+                        .with_cause(BurnCause::WeakBitSecurity)
+                        .with_repair("Tighten bad-transcript probability or increase block/key size so Pr[Bad] + eps1 << 1."),
+                    );
+                }
+
+                if bad_bound_opt.is_none() && !hop_loss.is_zero() {
+                    bad_bound_opt = Some(hop_loss.clone());
+                }
+                if status == HopStatus::Verified {
+                    let bad_str = bad_bound_opt
+                        .as_ref()
+                        .map(BoundExpr::format_canonical)
+                        .unwrap_or_else(|| hop_loss.format_canonical());
+                    let ratio_str = ratio_bound_opt
+                        .as_ref()
+                        .map(BoundExpr::format_canonical)
+                        .unwrap_or_else(|| "0".to_string());
+                    let model_str = if strategy.detail.trim().is_empty() {
+                        "h_coeff_transcript".to_string()
+                    } else {
+                        strategy.detail.trim().to_string()
+                    };
+                    detail = format!("h_coeff[bad={bad_str}; ratio={ratio_str}; model={model_str}]");
+                }
+            }
+            "indiff" => {
+                // Pillar 6.5 — Maurer-Renner-Holenstein Indifferentiability hop (`by indiff`):
+                let sim_name = extract_indiff_simulator(strategy, headers);
+                let mut lb = BTreeSet::new();
+                let mut esc = false;
+                for a in &strategy.args {
+                    self.check_expr_secret_escape(
+                        &a.node,
+                        a.span,
+                        case_name,
+                        corrupted_parties,
+                        &mut lb,
+                        &mut esc,
+                        diags,
+                    );
+                }
+                if let Some(ref sname) = sim_name {
+                    let sbase = sname.split('(').next().unwrap_or(sname).trim();
+                    if let Some((_, sim_body)) = self.simulators.get(sbase) {
+                        checked_simulators.insert(sbase.to_string());
+                        let mut sim_lb = BTreeSet::new();
+                        self.check_stmts_secret_escape(
+                            sim_body,
+                            &format!("{case_name} / indiff simulator {sbase}"),
+                            corrupted_parties,
+                            &mut sim_lb,
+                            &mut esc,
+                            diags,
+                        );
+                    }
+                }
+                if esc {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = "indifferentiability simulator secret escape detected".to_string();
+                }
+
+                if is_unchopped_merkle_damgard(from_game) && is_ideal_ro_target(to_game) {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "plain un-chopped Merkle-Damgard '{from_game}' is NOT indifferentiable from '{to_game}' (length-extension attack)"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_INDIFF_LENGTH_EXTENSION",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::BoundFalsified),
+                    );
+                }
+
+                if sim_name.is_none() {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "indiff hop '{from_game} ~> {to_game}' is missing an explicit simulator"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_INDIFF_MISSING_SIMULATOR",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::CapabilityGap),
+                    );
+                }
+
+                if let Some(ref exp_b) = explicit_loss {
+                    if exp_b.is_zero() || exp_b.has_negative_term() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "indiff hop requires a strictly positive indifferentiability bound, got '{}'",
+                            exp_b.format_canonical()
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_INDIFF_INVALID_LOSS",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    }
+                    hop_loss = exp_b.clone();
+                } else {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "indiff hop '{from_game} ~> {to_game}' requires an explicit indifferentiability loss bound"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_INDIFF_INVALID_LOSS",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::BoundFalsified),
+                    );
+                }
+
+                if status == HopStatus::Verified {
+                    let sname = sim_name.unwrap_or_else(|| "Sim".to_string());
+                    let cap_bits = infer_u64_param_from_strategy(strategy, &["c", "cap", "capacity"], 256);
+                    let q_budget = infer_u64_param_from_strategy(strategy, &["q", "queries"], 1);
+                    detail = format!("indiff[sim={sname}; q={q_budget}; c={cap_bits}]");
+                }
+            }
+            "agm" | "agm_extract" | "ggm" | "ggm_extract" => {
+                // Pillar 6.5 — Algebraic Group Model (`in AGM(G)`) / Generic Group Model (`in GGM(G)`):
+                if !self.has_agm_or_ggm_in_scope(headers) {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "algebraic extraction hop '{from_game} ~> {to_game}' via `{kind}` requires `in AGM(G)` or `in GGM(G)` in theorem threat model"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_AGM_REQUIRES_MODEL",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair("Declare `threat: ... in AGM(G)` (or `in GGM(G)`) on the theorem header."),
+                    );
+                }
+
+                let cited_assump = strategy
+                    .args
+                    .first()
+                    .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
+                    .filter(|s| !s.is_empty() && !s.contains('=') && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+                    .unwrap_or_default();
+
+                if !cited_assump.is_empty() && !assump_in_cone(&cited_assump, assumption_cone) {
+                    // Only enforce if it names a hardness assumption (not a scheme label like `kzg`/`bls`).
+                    let low = cited_assump.to_ascii_lowercase();
+                    let is_assump_name = matches!(
+                        low.split('(').next().unwrap_or(""),
+                        "dlog" | "ddh" | "cdh" | "q_sdh" | "qsdh" | "sdh" | "co_cdh" | "bilin_ddh"
+                    );
+                    if is_assump_name {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "AGM/GGM hop cites undeclared assumption '{cited_assump}'"
+                        );
+                        diags.push(DiagnosticEnvelope::error(
+                            "E_PROVER_UNSAT_OBLIGATION",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        ));
+                    }
+                }
+
+                if let Some(ref exp_b) = explicit_loss {
+                    if exp_b.is_zero() || exp_b.has_negative_term() {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "AGM/GGM hop requires a strictly positive extraction/Schwartz-Zippel bound, got '{}'",
+                            exp_b.format_canonical()
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_AGM_INVALID_LOSS",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified),
+                        );
+                    }
+                    hop_loss = exp_b.clone();
+                } else if !cited_assump.is_empty() {
+                    hop_loss = BoundExpr::adv(&cited_assump, SymCoeff::constant(1.0));
+                } else {
+                    hop_loss = parse_bound_str("d / 2^lambda");
+                }
+
+                if status == HopStatus::Verified {
+                    let bits = infer_u64_param_from_strategy(strategy, &["bits", "order_bits", "group_bits"], 256);
+                    let deg = infer_u64_param_from_strategy(strategy, &["deg", "d", "degree"], 1);
+                    let inputs = infer_u64_param_from_strategy(strategy, &["inputs", "n"], 1);
+                    let scheme = if !cited_assump.is_empty() {
+                        cited_assump
+                    } else {
+                        kind.to_string()
+                    };
+                    detail = format!("agm[bits={bits}; deg={deg}; inputs={inputs}; scheme={scheme}]");
                 }
             }
             "admit" => {
@@ -2737,6 +3697,38 @@ impl<'a> ProofContext<'a> {
                     out,
                 );
             }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                self.scan_expr_for_secret_escapes(
+                    &construction.node,
+                    corrupted_parties,
+                    honest_secrets,
+                    honest_parties,
+                    local_bound,
+                    out,
+                );
+                self.scan_expr_for_secret_escapes(
+                    &ideal.node,
+                    corrupted_parties,
+                    honest_secrets,
+                    honest_parties,
+                    local_bound,
+                    out,
+                );
+                if let Some(sim) = simulator {
+                    self.scan_expr_for_secret_escapes(
+                        &sim.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        local_bound,
+                        out,
+                    );
+                }
+            }
             Expr::Int(_)
             | Expr::BigInt(_)
             | Expr::Float(_)
@@ -2904,6 +3896,17 @@ fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_idents(&proto.node, out);
             collect_expr_idents(&func.node, out);
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_expr_idents(&construction.node, out);
+            collect_expr_idents(&ideal.node, out);
+            if let Some(sim) = simulator {
+                collect_expr_idents(&sim.node, out);
+            }
+        }
         _ => {}
     }
 }
@@ -2921,6 +3924,20 @@ fn collect_claim_anchors(expr: &Expr, out: &mut BTreeSet<String>) {
             out.insert(format_expr_compact(&func.node));
             collect_claim_anchors(&proto.node, out);
             collect_claim_anchors(&func.node, out);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            out.insert(format_expr_compact(&construction.node));
+            out.insert(format_expr_compact(&ideal.node));
+            collect_claim_anchors(&construction.node, out);
+            collect_claim_anchors(&ideal.node, out);
+            if let Some(sim) = simulator {
+                out.insert(format_expr_compact(&sim.node));
+                collect_claim_anchors(&sim.node, out);
+            }
         }
         Expr::Ident(s) => {
             out.insert(s.clone());
@@ -3008,4 +4025,171 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     } else {
         a
     }
+}
+
+struct ParsedHCoeffArgs {
+    has_named_bad: bool,
+    has_named_ratio: bool,
+    bad_expr: Option<String>,
+    ratio_expr: Option<String>,
+}
+
+fn parse_hcoeff_detail(detail: &str) -> ParsedHCoeffArgs {
+    let mut out = ParsedHCoeffArgs {
+        has_named_bad: false,
+        has_named_ratio: false,
+        bad_expr: None,
+        ratio_expr: None,
+    };
+    for part in detail.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((k, v)) = part.split_once('=').or_else(|| part.split_once(':')) {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key.starts_with("bad") || key == "eps2" || key == "pr_bad" {
+                out.has_named_bad = true;
+                out.bad_expr = Some(val);
+            } else if key.starts_with("ratio") || key == "eps1" || key == "good" {
+                out.has_named_ratio = true;
+                out.ratio_expr = Some(val);
+            }
+        } else if out.bad_expr.is_none() {
+            out.bad_expr = Some(part.to_string());
+        } else if out.ratio_expr.is_none() {
+            out.ratio_expr = Some(part.to_string());
+        }
+    }
+    out
+}
+
+fn looks_like_bound_expr(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    t.chars().any(|c| c.is_ascii_digit() || matches!(c, '/' | '^' | '+' | '-' | '*'))
+        || t.starts_with("Adv")
+        || t.starts_with("negl")
+}
+
+fn is_unchopped_merkle_damgard(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let is_md = low.contains("merkle_damgard")
+        || low.contains("merkledamgard")
+        || low.contains("plain_md")
+        || low.contains("md_iter")
+        || low == "md"
+        || low.starts_with("md(");
+    if !is_md {
+        return false;
+    }
+    let has_defense = low.contains("chop")
+        || low.contains("prefix_free")
+        || low.contains("prefixfree")
+        || low.contains("wide_pipe")
+        || low.contains("widepipe")
+        || low.contains("hmac")
+        || low.contains("nmac")
+        || low.contains("haifa")
+        || low.contains("sponge")
+        || low.contains("keccak");
+    !has_defense
+}
+
+fn is_ideal_ro_target(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("idealro")
+        || low.contains("ideal_ro")
+        || low.contains("randomoracle")
+        || low.contains("random_oracle")
+        || low.contains("xof")
+        || low == "ro"
+}
+
+fn extract_indiff_simulator(strategy: &HopStrategy, headers: &TheoremHeaders) -> Option<String> {
+    if let Some(a0) = strategy.args.first() {
+        let txt = format_expr_compact(&a0.node);
+        if !txt.trim().is_empty() {
+            return Some(txt);
+        }
+    }
+    if let Some(claim) = &headers.claim {
+        if let Expr::Indiff {
+            simulator: Some(sim),
+            ..
+        } = &claim.node
+        {
+            let txt = format_expr_compact(&sim.node);
+            if !txt.trim().is_empty() {
+                return Some(txt);
+            }
+        }
+    }
+    None
+}
+
+fn infer_u64_param_from_strategy(strategy: &HopStrategy, keys: &[&str], default: u64) -> u64 {
+    // 1. Explicit `k=v` or `k:v` inside `strategy.detail`.
+    for part in strategy.detail.split([',', ';']).map(str::trim) {
+        if let Some((k, v)) = part.split_once('=').or_else(|| part.split_once(':')) {
+            let kl = k.trim().to_ascii_lowercase();
+            if keys.iter().any(|cand| kl == *cand) {
+                if let Ok(n) = v.trim().parse::<u64>() {
+                    if n > 0 {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    // 2. Named call arguments recorded as comma-separated keys in `strategy.detail`
+    //    paired with trailing values in `strategy.args`.
+    let detail_keys: Vec<String> = strategy
+        .detail
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !s.contains('=') && !s.contains(':'))
+        .collect();
+    if !detail_keys.is_empty() && strategy.args.len() >= detail_keys.len() {
+        let offset = strategy.args.len() - detail_keys.len();
+        for (idx, dk) in detail_keys.iter().enumerate() {
+            if keys.iter().any(|cand| dk == cand) {
+                if let Expr::Int(n) = strategy.args[offset + idx].node {
+                    if n > 0 {
+                        return n as u64;
+                    }
+                }
+            }
+        }
+    }
+    default
+}
+
+fn is_quantum_threat_text(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("quantum")
+        || low
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| matches!(tok, "qpt" | "qrom" | "pq"))
+}
+
+fn has_pq_hybrid_guard(theorem_name: &str, headers: &TheoremHeaders) -> bool {
+    let mut hay = theorem_name.to_ascii_lowercase();
+    for e in headers.assuming.iter().chain(headers.requires.iter()) {
+        hay.push(' ');
+        hay.push_str(&format_expr_compact(&e.node).to_ascii_lowercase());
+    }
+    if let Some(c) = &headers.claim {
+        hay.push(' ');
+        hay.push_str(&format_expr_compact(&c.node).to_ascii_lowercase());
+    }
+    let has_hybrid = hay.contains("hybrid");
+    let has_pq_assump = hay.contains("mlwe")
+        || hay.contains("lwe")
+        || hay.contains("msis")
+        || hay.contains("sis")
+        || hay.contains("ml_kem")
+        || hay.contains("mlkem")
+        || hay.contains("ml_dsa")
+        || hay.contains("mldsa");
+    has_hybrid && has_pq_assump
 }

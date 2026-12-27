@@ -1599,4 +1599,326 @@ protocol NormalVars:
     }
 }
 
+#[test]
+fn test_pillar65_h_coeff_tactic_and_format_roundtrip() {
+    let src = r#"
+theorem sponge_prp_bound
+  assuming IdealPerm(P)
+  threat: Unbounded
+  claim: RealWorld ~= IdealWorld
+  bound: q^2 / 2^c
+proof:
+  RealWorld ~> IdealWorld by h_coeff (bad_transcripts) | loss: q^2 / 2^c
+  G1 ~> G2 by h_coeff (bad_events, ratio_eps) | loss: eps
+  G2 ~> G3 by h_coeff (bad: bad_tx, ratio: eps_ratio) using Sim | loss: delta
+  by h_coeff (bad_transcripts) | loss: q^2 / 2^n
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 1);
+    match &sf.items[0].node {
+        TopDecl::Theorem { name, proof, .. } => {
+            assert_eq!(name, "sponge_prp_bound");
+            assert_eq!(proof.len(), 4);
+
+            // Hop 1: `by h_coeff (bad_transcripts) | loss: q^2 / 2^c`
+            match &proof[0].node {
+                ProofItem::HopChain { hops, .. } => {
+                    assert_eq!(hops.len(), 1);
+                    assert_eq!(hops[0].strategy.kind, "h_coeff");
+                    assert_eq!(hops[0].strategy.detail, "bad_transcripts");
+                    assert_eq!(hops[0].strategy.args.len(), 1);
+                    assert!(hops[0].loss.is_some());
+                }
+                other => panic!("expected HopChain, got {other:?}"),
+            }
+
+            // Hop 2: `by h_coeff (bad_events, ratio_eps)`
+            match &proof[1].node {
+                ProofItem::HopChain { hops, .. } => {
+                    assert_eq!(hops[0].strategy.kind, "h_coeff");
+                    assert_eq!(hops[0].strategy.detail, "bad_events, ratio_eps");
+                    assert_eq!(hops[0].strategy.args.len(), 2);
+                    assert!(hops[0].loss.is_some());
+                }
+                other => panic!("expected HopChain, got {other:?}"),
+            }
+
+            // Hop 3: named args + `using Sim`
+            match &proof[2].node {
+                ProofItem::HopChain { hops, .. } => {
+                    assert_eq!(hops[0].strategy.kind, "h_coeff");
+                    assert!(hops[0].strategy.detail.contains("bad=bad_tx"));
+                    assert!(hops[0].strategy.detail.contains("ratio=eps_ratio"));
+                    assert_eq!(hops[0].strategy.args.len(), 3); // 2 args + Sim
+                    assert!(hops[0].loss.is_some());
+                }
+                other => panic!("expected HopChain, got {other:?}"),
+            }
+
+            // Standalone `by h_coeff (bad_transcripts) | loss: q^2 / 2^n`
+            match &proof[3].node {
+                ProofItem::ByStrategy(strat) => {
+                    assert_eq!(strat.kind, "h_coeff");
+                    assert_eq!(strat.detail, "bad_transcripts");
+                    assert_eq!(strat.args.len(), 1);
+                    assert!(strat.loss.is_some());
+                }
+                other => panic!("expected ByStrategy, got {other:?}"),
+            }
+        }
+        other => panic!("expected Theorem, got {other:?}"),
+    }
+
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_pillar65_indiff_claim_and_agm_ggm_threat_models() {
+    let src = r#"
+// Indifferentiability in ROM/AGM/GGM
+theorem sponge_indiff
+  threat: PPT in ROM(H)
+  claim: Sponge(P) indiff IdealRO using Sim
+  bound: q^2 / 2^c
+proof:
+  by h_coeff (bad_events, ratio_eps)
+
+theorem schnorr_agm
+  threat: malicious (PPT) in AGM(G), ROM(H)
+  claim: SchnorrSig indiff IdealSig
+  bound: Adv(DLOG(G)) + q_H / q
+proof:
+  by reduce DLOG(G)
+
+protocol GenericGroupProto
+  threat: PPT in GGM(G)
+{
+  party P:
+    x <-$ Z_q
+    output x
+}
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 3);
+
+    // 1. `Construction indiff IdealPrimitive using Sim`
+    match &sf.items[0].node {
+        TopDecl::Theorem { headers, .. } => {
+            assert_eq!(
+                parse_threat_models(headers.threat.as_deref().unwrap()),
+                vec![IdealizedModel::Rom("H".to_string())]
+            );
+            match headers.claim.as_ref().map(|c| &c.node) {
+                Some(Expr::Indiff {
+                    construction,
+                    ideal,
+                    simulator,
+                }) => {
+                    assert!(matches!(construction.node, Expr::Call { .. }));
+                    assert_eq!(ideal.node, Expr::Ident("IdealRO".to_string()));
+                    assert_eq!(
+                        simulator.as_ref().map(|s| &s.node),
+                        Some(&Expr::Ident("Sim".to_string()))
+                    );
+                }
+                other => panic!("expected Expr::Indiff with simulator, got {other:?}"),
+            }
+        }
+        other => panic!("expected Theorem, got {other:?}"),
+    }
+
+    // 2. `in AGM(G), ROM(H)` + `indiff` without `using`
+    match &sf.items[1].node {
+        TopDecl::Theorem { headers, .. } => {
+            assert_eq!(
+                parse_threat_models(headers.threat.as_deref().unwrap()),
+                vec![
+                    IdealizedModel::Agm("G".to_string()),
+                    IdealizedModel::Rom("H".to_string()),
+                ]
+            );
+            match headers.claim.as_ref().map(|c| &c.node) {
+                Some(Expr::Indiff {
+                    construction,
+                    ideal,
+                    simulator,
+                }) => {
+                    assert_eq!(construction.node, Expr::Ident("SchnorrSig".to_string()));
+                    assert_eq!(ideal.node, Expr::Ident("IdealSig".to_string()));
+                    assert!(simulator.is_none());
+                }
+                other => panic!("expected Expr::Indiff without simulator, got {other:?}"),
+            }
+        }
+        other => panic!("expected Theorem, got {other:?}"),
+    }
+
+    // 3. `protocol` with `in GGM(G)`
+    match &sf.items[2].node {
+        TopDecl::Protocol { threat, .. } => {
+            assert_eq!(
+                parse_threat_models(threat.as_deref().unwrap()),
+                vec![IdealizedModel::Ggm("G".to_string())]
+            );
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+
+    // Also test QROM parsing helper
+    assert_eq!(
+        parse_threat_models("QPT in QROM(H) + AGM(G)"),
+        vec![
+            IdealizedModel::Qrom("H".to_string()),
+            IdealizedModel::Agm("G".to_string()),
+        ]
+    );
+
+    // Format round-trip preserves comments, indiff, AGM/GGM
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("Sponge(P) indiff IdealRO using Sim"));
+    assert!(f1.contains("in AGM(G), ROM(H)"));
+    assert!(f1.contains("in GGM(G)"));
+    let _ = must_parse(&f1);
+
+    // Contextual keyword safety: `indiff` and `h_coeff` remain usable as variable names
+    let ctx_sf = must_parse("indiff = 1\nh_coeff = 2\n");
+    assert_eq!(ctx_sf.items.len(), 2);
+}
+
+#[test]
+fn test_pillar66_queryable_stub_and_backward_compatibility() {
+    let src = r#"
+// Existing classic stub MUST remain 100% backward compatible
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+// Indented Pillar 6.6 queryable stub with all constraint clauses & laws
+stub SecureChannel : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce]
+  forbid: [QUANTUM_BROKEN]
+  threat: QPT
+  min_bits: classical 256, quantum 128
+  law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m
+  law nonce_bound: nonce_len == 96
+
+// Braced Pillar 6.6 queryable stub with shorthand min_bits
+stub FastHash {
+  properties: [COLLISION_RESISTANT, LENGTH_EXTENSION_IMMUNE]
+  view: [stateless, unkeyed]
+  forbid: [QUANTUM_BROKEN]
+  threat: PPT
+  min_bits: 128
+  law deterministic(m): hash(m) == hash(m)
+}
+
+// Contextual keywords remain usable as identifiers outside stub blocks
+properties = 1
+view = 2
+forbid = 3
+min_bits = 4
+law = 5
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 8);
+
+    // 1. Classic stub
+    match &sf.items[0].node {
+        TopDecl::Stub {
+            name,
+            ty,
+            as_ideal,
+            constraints,
+            body,
+            ..
+        } => {
+            assert_eq!(name, "H_ideal");
+            assert!(ty.is_some());
+            assert!(as_ideal.is_some());
+            assert!(constraints.is_empty());
+            assert!(body.is_empty());
+        }
+        other => panic!("expected classic Stub, got {other:?}"),
+    }
+
+    // 2. Indented constrained stub
+    match &sf.items[1].node {
+        TopDecl::Stub {
+            name,
+            ty,
+            constraints,
+            body,
+            ..
+        } => {
+            assert_eq!(name, "SecureChannel");
+            assert!(ty.is_some());
+            assert!(body.is_empty());
+            let props: Vec<&str> = constraints.properties.iter().map(|p| p.node.as_str()).collect();
+            assert_eq!(props, vec!["AEAD", "IND_CCA2", "CONSTANT_TIME"]);
+            let views: Vec<&str> = constraints.view.iter().map(|v| v.node.as_str()).collect();
+            assert_eq!(views, vec!["stateless", "public_nonce"]);
+            let forbids: Vec<&str> = constraints.forbid.iter().map(|f| f.node.as_str()).collect();
+            assert_eq!(forbids, vec!["QUANTUM_BROKEN"]);
+            assert_eq!(
+                constraints.threat.as_ref().map(|t| t.node.as_str()),
+                Some("QPT")
+            );
+            assert_eq!(
+                constraints.min_bits,
+                Some(StubMinBits {
+                    classical: Some(256),
+                    quantum: Some(128),
+                })
+            );
+            assert_eq!(constraints.laws.len(), 2);
+            assert_eq!(constraints.laws[0].name, "roundtrip");
+            assert_eq!(constraints.laws[0].params.len(), 4);
+            assert_eq!(constraints.laws[1].name, "nonce_bound");
+            assert_eq!(constraints.laws[1].params.len(), 0);
+        }
+        other => panic!("expected indented constrained Stub, got {other:?}"),
+    }
+
+    // 3. Braced constrained stub
+    match &sf.items[2].node {
+        TopDecl::Stub {
+            name,
+            ty,
+            constraints,
+            ..
+        } => {
+            assert_eq!(name, "FastHash");
+            assert!(ty.is_none());
+            assert_eq!(constraints.properties.len(), 2);
+            assert_eq!(constraints.view.len(), 2);
+            assert_eq!(constraints.forbid.len(), 1);
+            assert_eq!(
+                constraints.min_bits,
+                Some(StubMinBits {
+                    classical: Some(128),
+                    quantum: None,
+                })
+            );
+            assert_eq!(constraints.laws.len(), 1);
+            assert_eq!(constraints.laws[0].name, "deterministic");
+        }
+        other => panic!("expected braced constrained Stub, got {other:?}"),
+    }
+
+    // Formatter round-trip & comment preservation
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("properties: [AEAD, IND_CCA2, CONSTANT_TIME]"));
+    assert!(f1.contains("min_bits: classical 256, quantum 128"));
+    assert!(f1.contains("law roundtrip(k, n, m, ad):"));
+    assert!(f1.contains("// Existing classic stub MUST remain 100% backward compatible"));
+    let _ = must_parse(&f1);
+}
+
+
 

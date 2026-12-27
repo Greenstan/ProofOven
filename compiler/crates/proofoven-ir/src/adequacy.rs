@@ -107,8 +107,8 @@ fn gate1_stateful_collapse(
             continue;
         };
 
-        // Reactive UC-style `realizes` claim is NOT a single-round stateless collapse.
-        if matches!(claim.node, Expr::Realizes { .. }) {
+        // Reactive UC-style `realizes` / indifferentiability `indiff` claims are NOT a single-round stateless collapse.
+        if matches!(claim.node, Expr::Realizes { .. } | Expr::Indiff { .. }) {
             continue;
         }
         let has_reactive_case = proof_has_reactive_simulator(proof);

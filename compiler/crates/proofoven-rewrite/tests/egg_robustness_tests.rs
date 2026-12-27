@@ -218,6 +218,7 @@ fn budget_exhaustion_on_deep_ac_chain_is_fast_and_safe() {
         node_limit: 50,
         iter_limit: 3,
         time_limit_ms: 50,
+        ..EggBudget::default()
     };
     let start = Instant::now();
     let outcome = prove_equiv(&lhs, &rhs, tight);
@@ -416,7 +417,7 @@ fn expr_to_sexp_translates_syntax_ast() {
 #[test]
 fn rule_manifest_covers_all_4_strata_and_bijects_lean_1_to_1() {
     let manifest = rule_manifest();
-    assert_eq!(manifest.len(), 120, "expected exact 120 rules across 4 strata, got {}", manifest.len());
+    assert_eq!(manifest.len(), 152, "expected exact 152 rules across 4 strata, got {}", manifest.len());
 
     // All 4 strata represented
     let strata: BTreeSet<RewriteStratum> = manifest.iter().map(|r| r.stratum).collect();
@@ -706,6 +707,7 @@ fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
         node_limit: 4_000,
         iter_limit: 30,
         time_limit_ms: 250,
+        ..EggBudget::default()
     };
 
     // Representative batch covering all 4 new Phase 4A rule families:
@@ -852,6 +854,7 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
         node_limit: 5_000,
         iter_limit: 30,
         time_limit_ms: 300,
+        ..EggBudget::default()
     };
 
     // Representative multi-stratum batch exercising all 4 Phase 4B rule families:

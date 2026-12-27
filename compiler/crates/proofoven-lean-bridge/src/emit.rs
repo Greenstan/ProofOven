@@ -1,3 +1,4 @@
+use crate::crypto_expr::{find_rewrite_path, sexp_to_deep_crypto_expr, RewriteDir};
 use blake3::Hasher;
 use proofoven_ir::{TheoremItem, TypedIr};
 use proofoven_prover::{HopStatus, HopVerification, ProverReport, TheoremProofReport};
@@ -988,6 +989,24 @@ fn emit_hop_cert(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
         return format!(".badEvent {from} {to} {detail} {bound}");
     }
 
+    if strat_lower.contains("h_coeff") || strat_lower.contains("hcoeff") {
+        return format!(".statistical {from} {to} {detail} {bound}");
+    }
+
+    if strat_lower.contains("indiff") {
+        return format!(".statistical {from} {to} {detail} {bound}");
+    }
+
+    if strat_lower == "agm"
+        || strat_lower.starts_with("agm_")
+        || strat_lower == "ggm"
+        || strat_lower.starts_with("ggm_")
+    {
+        let assump = lean_string(&extract_assumption_name(hop, item));
+        let factor = extract_leading_factor(&hop.loss_expr).to_lean();
+        return format!(".assumptionReduction {from} {to} {assump} {factor}");
+    }
+
     if strat_lower.contains("stat")
         || strat_lower.contains("tvd")
         || strat_lower.contains("leftover")
@@ -1242,7 +1261,106 @@ fn infer_o2h_query_count(hop: &HopVerification) -> u64 {
 fn emit_bad_event_evidence(hop: &HopVerification) -> String {
     let flag = lean_string(non_empty_detail(hop, "bad_event"));
     let bound = emit_rat_bound(&hop.loss_expr);
-    format!(".badEvent {{ badFlag := {flag}, identicalOutside := true, prBadBound := {bound} }}")
+    let low = hop.detail.to_ascii_lowercase().replace(' ', "");
+    let identical_outside = !(low.contains("identicaloutside=false")
+        || low.contains("identical_outside=false")
+        || low.contains("diff_outside"));
+    format!(
+        ".badEvent {{ badFlag := {flag}, identicalOutside := {identical_outside}, prBadBound := {bound} }}"
+    )
+}
+
+fn extract_bracket_kv(detail: &str, prefix: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Some(start) = detail.find(prefix) else {
+        return map;
+    };
+    let rest = &detail[start + prefix.len()..];
+    let inner = rest.strip_suffix(']').unwrap_or(rest);
+    for seg in inner.split(';') {
+        if let Some((k, v)) = seg.split_once('=') {
+            map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    map
+}
+
+fn emit_hcoeff_evidence(hop: &HopVerification) -> String {
+    let kv = extract_bracket_kv(&hop.detail, "h_coeff[");
+    let total = emit_rat_bound(&hop.loss_expr);
+    let bad_str = kv
+        .get("bad")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| hop.loss_expr.clone());
+    let ratio_str = kv
+        .get("ratio")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "0".to_string());
+    let model_str = kv
+        .get("model")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| non_empty_detail(hop, "h_coeff_transcript").to_string());
+    let bad_rat = emit_rat_bound(&bad_str);
+    let ratio_rat = emit_rat_bound(&ratio_str);
+    format!(
+        ".hCoeff {{ badTranscriptBound := {bad_rat}, goodRatioDeficit := {ratio_rat}, totalBound := {total}, transcriptModel := {} }}",
+        lean_string(&model_str)
+    )
+}
+
+fn emit_indiff_evidence(hop: &HopVerification) -> String {
+    let kv = extract_bracket_kv(&hop.detail, "indiff[");
+    let sim = kv
+        .get("sim")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "Sim".to_string());
+    let query_budget = kv
+        .get("q")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(1);
+    let capacity_bits = kv
+        .get("c")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(256);
+    let bound = emit_rat_bound(&hop.loss_expr);
+    format!(
+        ".indiff {{ simulatorName := {}, queryBudget := {query_budget}, capacityBits := {capacity_bits}, indiffBound := {bound} }}",
+        lean_string(&sim)
+    )
+}
+
+fn emit_agm_evidence(hop: &HopVerification) -> String {
+    let kv = extract_bracket_kv(&hop.detail, "agm[");
+    let bits = kv
+        .get("bits")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(256);
+    let deg = kv
+        .get("deg")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(1);
+    let inputs = kv
+        .get("inputs")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1);
+    let scheme = kv
+        .get("scheme")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| non_empty_detail(hop, "agm_scheme").to_string());
+    let bound = emit_rat_bound(&hop.loss_expr);
+    format!(
+        ".agm {{ groupOrderBits := {bits}, polyDegree := {deg}, numGroupInputs := {inputs}, extractionBound := {bound}, schemeTag := {} }}",
+        lean_string(&scheme)
+    )
 }
 
 fn emit_statistical_evidence(hop: &HopVerification) -> String {
@@ -1328,6 +1446,22 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         return format!(".treeForking {arities_lit}");
     }
 
+    if strat_lower.contains("h_coeff") || strat_lower.contains("hcoeff") {
+        return emit_hcoeff_evidence(hop);
+    }
+
+    if strat_lower.contains("indiff") {
+        return emit_indiff_evidence(hop);
+    }
+
+    if strat_lower == "agm"
+        || strat_lower.starts_with("agm_")
+        || strat_lower == "ggm"
+        || strat_lower.starts_with("ggm_")
+    {
+        return emit_agm_evidence(hop);
+    }
+
     if strat_lower.contains("o2h")
         || strat_lower.contains("qrom")
         || strat_lower.contains("quantum_ro")
@@ -1399,25 +1533,43 @@ fn emit_rewrite_trace_evidence(
     fallback_strategy: &str,
 ) -> String {
     if !trace.steps.is_empty() {
+        let lhs_expr = sexp_to_deep_crypto_expr(&trace.lhs);
+        let rhs_expr = sexp_to_deep_crypto_expr(&trace.rhs);
         let steps = trace
             .steps
             .iter()
             .map(|st| {
+                let dir = RewriteDir::from_str(&st.direction);
+                let before_expr = sexp_to_deep_crypto_expr(&st.before);
+                let after_expr = sexp_to_deep_crypto_expr(&st.after);
+                let path = find_rewrite_path(&st.rule_id, dir, &before_expr, &after_expr)
+                    .unwrap_or_default();
+                let path_lit = format!(
+                    "[{}]",
+                    path.iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 format!(
-                    "{{ ruleId := {}, direction := {}, beforeExp := {}, afterExp := {} }}",
+                    "{{ ruleId := {}, dir := {}, path := {path_lit}, before := {}, after := {} }}",
                     lean_string(&st.rule_id),
-                    lean_string(&st.direction),
-                    lean_string(&st.before),
-                    lean_string(&st.after)
+                    dir.to_lean(),
+                    before_expr.to_lean(),
+                    after_expr.to_lean()
                 )
             })
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "(.rewriteEquiv {} {} [{steps}])",
-            lean_string(&trace.lhs),
-            lean_string(&trace.rhs)
+            "(.cryptoExprEquiv {} {} [{steps}])",
+            lhs_expr.to_lean(),
+            rhs_expr.to_lean()
         )
+    } else if trace.lhs == trace.rhs && !trace.lhs.trim().is_empty() {
+        let expr = sexp_to_deep_crypto_expr(&trace.lhs);
+        let e_lean = expr.to_lean();
+        format!("(.cryptoExprEquiv {e_lean} {e_lean} [])")
     } else {
         let labels = if trace.used_rules.is_empty() {
             vec![fallback_strategy.to_string()]
@@ -1533,9 +1685,12 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
             let bound_thm = format!("{mod_slug}_bound_sound");
             out.push_str(&format!(
                 "theorem {thm} : {cert_name}.isStrictL3Valid = true := by decide\n\
-                 theorem {chain_thm} : checkHopChain {hops_name} {claimed_name} = true := by decide\n\
-                 theorem {bound_thm} : sumHopLosses {hops_name} ≤ {claimed_name} :=\n\
-                   hop_chain_bound_sound {hops_name} {claimed_name} {chain_thm}\n\n\
+                 theorem {chain_thm} : checkCryptoExprHopChain {hops_name} {claimed_name} = true := by decide\n\
+                 theorem {bound_thm} : sumHopLosses {hops_name} ≤ {claimed_name} := by\n\
+                   have h := {chain_thm}\n\
+                   unfold checkCryptoExprHopChain at h\n\
+                   simp only [Bool.and_eq_true] at h\n\
+                   exact hop_chain_bound_sound {hops_name} {claimed_name} h.1\n\n\
                  #print axioms {thm}\n\
                  #print axioms {chain_thm}\n\
                  #print axioms {bound_thm}\n\n"
@@ -1678,9 +1833,12 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                     let chain_thm = format!("{suffix}_hop_chain_valid");
                     let bound_thm = format!("{suffix}_bound_sound");
                     out.push_str(&format!(
-                        "theorem {chain_thm} : checkHopChain {hname} {claimed_name} = true := by decide\n\
-                         theorem {bound_thm} : sumHopLosses {hname} ≤ {claimed_name} :=\n\
-                           hop_chain_bound_sound {hname} {claimed_name} {chain_thm}\n\n\
+                        "theorem {chain_thm} : checkCryptoExprHopChain {hname} {claimed_name} = true := by decide\n\
+                         theorem {bound_thm} : sumHopLosses {hname} ≤ {claimed_name} := by\n\
+                           have h := {chain_thm}\n\
+                           unfold checkCryptoExprHopChain at h\n\
+                           simp only [Bool.and_eq_true] at h\n\
+                           exact hop_chain_bound_sound {hname} {claimed_name} h.1\n\n\
                          #print axioms {chain_thm}\n\
                          #print axioms {bound_thm}\n\n"
                     ));

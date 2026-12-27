@@ -1,0 +1,11 @@
+// Phase 6.6: Property-Directed Primitive Resolution (`oven resolve`).
+//
+// Positive Hash stub requiring collision resistance and immunity to length
+// extension attacks. Resolves to sponge/tree hashes (`SHA3_256`, `BLAKE3`) and
+// excludes plain Merkle-Damgard `SHA256`.
+
+level L1
+
+stub SafeHash : Hash:
+  properties: [COLLISION_RESISTANT, LENGTH_EXTENSION_IMMUNE]
+  view: [stateless, unkeyed]

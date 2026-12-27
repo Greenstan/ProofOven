@@ -3,19 +3,73 @@ use crate::lang::{
     recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars, subtree_var_counts,
     CryptoAnalysis, CryptoLang, Sort,
 };
+use crate::relational::RelationalFactStore;
 use crate::rules::{all_rules, decode_egg_rule_name, rule_manifest, rules_for_stratum};
-use crate::types::{EggBudget, EquivOutcome, RewriteProofTrace, RewriteStep, RewriteStratum};
+use crate::types::{
+    EggBudget, EquivOutcome, MbaSimplification, RewriteProofTrace, RewriteStep, RewriteStratum,
+};
 use egg::{
-    BackoffScheduler, EGraph, ENodeOrVar, FlatTerm, Id, Language, Pattern, PatternAst, RecExpr,
-    Runner, StopReason, Symbol, Var,
+    AstSize, BackoffScheduler, EGraph, ENodeOrVar, Extractor, FlatTerm, Id, Language, Pattern,
+    PatternAst, RecExpr, Runner, StopReason, Symbol, Var,
 };
 use proofoven_syntax::{BinOp, Expr, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use web_time::Instant;
 
+/// Deterministic memory footprint estimate (in bytes) of an `EGraph<CryptoLang, CryptoAnalysis>`,
+/// used to enforce strict `max_mem_bytes` ceilings identically across native and `wasm32` targets.
+pub fn estimate_egraph_mem_bytes(egraph: &EGraph<CryptoLang, CryptoAnalysis>) -> usize {
+    let class_overhead = egraph.number_of_classes().saturating_mul(192);
+    let node_overhead = egraph.total_size().saturating_mul(64);
+    let mut data_bytes = 0usize;
+    for class in egraph.classes() {
+        data_bytes = data_bytes
+            .saturating_add(class.data.free_vars.len().saturating_mul(24))
+            .saturating_add(class.data.var_counts.len().saturating_mul(32))
+            .saturating_add(class.data.domain_tags.len().saturating_mul(24));
+    }
+    let facts_bytes = egraph.analysis.facts.estimated_mem_bytes();
+    let book_bytes = egraph
+        .analysis
+        .mba_expanded_classes
+        .len()
+        .saturating_mul(24)
+        .saturating_add(egraph.analysis.itree_unrolled_classes.len().saturating_mul(16));
+    class_overhead
+        .saturating_add(node_overhead)
+        .saturating_add(data_bytes)
+        .saturating_add(facts_bytes)
+        .saturating_add(book_bytes)
+}
+
 /// Attempt to prove equivalence of two cryptographic s-expressions using the 4-stratum `egg` e-graph.
 pub fn prove_equiv(lhs: &str, rhs: &str, budget: EggBudget) -> EquivOutcome {
+    prove_equiv_inner(lhs, rhs, None, budget)
+}
+
+/// Attempt to prove equivalence of two cryptographic s-expressions under an explicit
+/// relational stateful-frame fact store (`fresh`, `disjoint`, `indep`, `pure`).
+///
+/// Relational rules (`rw_frame_fresh_comm`, `rw_frame_disjoint_table_swap`,
+/// `rw_frame_indep_drop_unused`, `rw_presample_reprogram_disjoint`, `rw_game_dead_assign_elim`)
+/// ONLY fire when their relational side-conditions are provably derived in `facts` across
+/// synchronized Datalog + e-graph saturation rounds.
+pub fn prove_equiv_relational(
+    lhs: &str,
+    rhs: &str,
+    facts: &RelationalFactStore,
+    budget: EggBudget,
+) -> EquivOutcome {
+    prove_equiv_inner(lhs, rhs, Some(facts), budget)
+}
+
+fn prove_equiv_inner(
+    lhs: &str,
+    rhs: &str,
+    explicit_facts: Option<&RelationalFactStore>,
+    budget: EggBudget,
+) -> EquivOutcome {
     let lhs_expr = match parse_expr(lhs) {
         Ok(e) => e,
         Err(reason) => return EquivOutcome::NotEquivalent { reason },
@@ -36,11 +90,26 @@ pub fn prove_equiv(lhs: &str, rhs: &str, budget: EggBudget) -> EquivOutcome {
         });
     }
 
+    let mut seeded_facts = explicit_facts.cloned().unwrap_or_default();
+    seeded_facts.seed_from_expr(&lhs_expr);
+    seeded_facts.seed_from_expr(&rhs_expr);
+    seeded_facts.saturate_datalog();
+    let replay_facts = Some(&seeded_facts);
+
     let deadline = Instant::now() + Duration::from_millis(budget.time_limit_ms);
 
     // Phase A: Search on exact user variable names (preserves exact binder names in traces,
     // e.g. `(sample a U (sample b Zq (pair a b))) == (sample b Zq (sample a U (pair a b)))`).
-    let first = run_stratified(&lhs_expr, &rhs_expr, &lhs_expr, &rhs_expr, budget, deadline);
+    let first = run_stratified(
+        &lhs_expr,
+        &rhs_expr,
+        &lhs_expr,
+        &rhs_expr,
+        &seeded_facts,
+        replay_facts,
+        budget,
+        deadline,
+    );
     match first {
         EquivOutcome::Proved(trace) => return EquivOutcome::Proved(trace),
         EquivOutcome::BudgetExhausted { nodes, iterations, reason } => {
@@ -57,7 +126,19 @@ pub fn prove_equiv(lhs: &str, rhs: &str, budget: EggBudget) -> EquivOutcome {
     if Instant::now() < deadline {
         let norm_lhs = alpha_normalize(&lhs_expr);
         let norm_rhs = alpha_normalize(&rhs_expr);
-        let second = run_stratified(&lhs_expr, &rhs_expr, &norm_lhs, &norm_rhs, budget, deadline);
+        let mut norm_facts = seeded_facts.clone();
+        norm_facts.seed_from_expr(&norm_lhs);
+        norm_facts.seed_from_expr(&norm_rhs);
+        let second = run_stratified(
+            &lhs_expr,
+            &rhs_expr,
+            &norm_lhs,
+            &norm_rhs,
+            &norm_facts,
+            replay_facts,
+            budget,
+            deadline,
+        );
         match second {
             EquivOutcome::Proved(trace) => return EquivOutcome::Proved(trace),
             EquivOutcome::BudgetExhausted { nodes, iterations, reason } => {
@@ -81,19 +162,31 @@ pub fn prove_equiv(lhs: &str, rhs: &str, budget: EggBudget) -> EquivOutcome {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_stratified(
     orig_lhs: &RecExpr<CryptoLang>,
     orig_rhs: &RecExpr<CryptoLang>,
     search_lhs: &RecExpr<CryptoLang>,
     search_rhs: &RecExpr<CryptoLang>,
+    init_facts: &RelationalFactStore,
+    replay_facts: Option<&RelationalFactStore>,
     budget: EggBudget,
     deadline: Instant,
 ) -> EquivOutcome {
+    let mut analysis = CryptoAnalysis::with_facts(init_facts.clone());
+    analysis.has_mba_arith = expr_has_mba_arith(search_lhs) || expr_has_mba_arith(search_rhs);
+    analysis.has_relational_ops =
+        expr_has_relational_ops(search_lhs) || expr_has_relational_ops(search_rhs);
     let mut egraph: EGraph<CryptoLang, CryptoAnalysis> =
-        EGraph::default().with_explanations_enabled();
+        EGraph::new(analysis).with_explanations_enabled();
     let lhs_id = egraph.add_expr(search_lhs);
     let rhs_id = egraph.add_expr(search_rhs);
     egraph.rebuild();
+    if egraph.analysis.has_relational_ops {
+        let mut synced_facts = egraph.analysis.facts.clone();
+        synced_facts.sync_with_egraph(&egraph);
+        egraph.analysis.facts = synced_facts;
+    }
 
     let s1 = rules_for_stratum(RewriteStratum::Algebraic);
     let s2 = rules_for_stratum(RewriteStratum::Distributional);
@@ -131,6 +224,14 @@ fn run_stratified(
             ));
             break;
         }
+        let est_mem = estimate_egraph_mem_bytes(&egraph);
+        if est_mem > budget.max_mem_bytes {
+            exhausted_reason = Some(format!(
+                "memory limit ({est_mem} > {} bytes) reached before {phase_name}",
+                budget.max_mem_bytes
+            ));
+            break;
+        }
         let now = Instant::now();
         if now >= deadline {
             exhausted_reason = Some(format!(
@@ -142,17 +243,34 @@ fn run_stratified(
 
         let rem_iters = (budget.iter_limit - total_iters).min(phase_cap);
         let rem_time = deadline.saturating_duration_since(now);
+        let max_nodes = budget.node_limit;
+        let max_mem = budget.max_mem_bytes;
         let mut runner = Runner::default()
             .with_scheduler(BackoffScheduler::default())
             .with_egraph(egraph)
             .with_iter_limit(rem_iters)
-            .with_node_limit(budget.node_limit)
+            .with_node_limit(max_nodes)
             .with_time_limit(rem_time)
             .with_hook(move |r| {
+                // Synchronize relational Datalog fact store on every saturation round when
+                // relational frame/table/game operators are present.
+                if r.egraph.analysis.has_relational_ops {
+                    let mut f = r.egraph.analysis.facts.clone();
+                    f.sync_with_egraph(&r.egraph);
+                    r.egraph.analysis.facts = f;
+                }
+
                 if r.egraph.find(lhs_id) == r.egraph.find(rhs_id) {
                     Err("PROVED".to_string())
+                } else if r.egraph.total_size() > max_nodes {
+                    Err(format!("NODE_LIMIT:{}", r.egraph.total_size()))
                 } else {
-                    Ok(())
+                    let mem = estimate_egraph_mem_bytes(&r.egraph);
+                    if mem > max_mem {
+                        Err(format!("MEM_LIMIT:{mem}"))
+                    } else {
+                        Ok(())
+                    }
                 }
             })
             .run(rules);
@@ -183,19 +301,46 @@ fn run_stratified(
                     break;
                 }
             }
+            Some(StopReason::Other(msg)) if msg.starts_with("MEM_LIMIT:") => {
+                exhausted_reason = Some(format!(
+                    "memory limit ({msg} > {} bytes) reached in {phase_name}",
+                    budget.max_mem_bytes
+                ));
+                break;
+            }
+            Some(StopReason::Other(msg)) if msg.starts_with("NODE_LIMIT:") => {
+                exhausted_reason = Some(format!(
+                    "node limit ({msg} > {max_nodes}) reached in {phase_name}"
+                ));
+                break;
+            }
             Some(StopReason::Saturated) | Some(StopReason::Other(_)) | None => {}
         }
     }
 
     // Direct e-class equality check.
     if egraph.find(lhs_id) == egraph.find(rhs_id) {
-        return build_proved_trace(orig_lhs, orig_rhs, search_lhs, search_rhs, &mut egraph);
+        return build_proved_trace(
+            orig_lhs,
+            orig_rhs,
+            search_lhs,
+            search_rhs,
+            replay_facts,
+            &mut egraph,
+        );
     }
 
     // Alpha-permuted RHS check for commuted binders under alpha-normalization
     // (e.g. `(sample a U (sample b Zq (pair a b)))` vs `(sample y Zq (sample x U (pair x y)))`).
     if let Some(alt_rhs) = find_alpha_permuted_match(&egraph, lhs_id, search_rhs) {
-        return build_proved_trace(orig_lhs, orig_rhs, search_lhs, &alt_rhs, &mut egraph);
+        return build_proved_trace(
+            orig_lhs,
+            orig_rhs,
+            search_lhs,
+            &alt_rhs,
+            replay_facts,
+            &mut egraph,
+        );
     }
 
     if let Some(reason) = exhausted_reason {
@@ -213,6 +358,65 @@ fn run_stratified(
             total_iters
         ),
     }
+}
+
+/// Simplify a Mixed Boolean-Arithmetic (MBA) BitVec s-expression via bounded e-graph saturation
+/// and minimum-AST-size extraction (`egg::AstSize`), enforcing strict `node_limit`,
+/// `max_mem_bytes`, `iter_limit`, and `time_limit_ms` ceilings.
+pub fn simplify_mba(expr: &str, budget: EggBudget) -> Result<MbaSimplification, String> {
+    let parsed = parse_expr(expr)?;
+    let original_ast_size = parsed.as_ref().len();
+    let mut analysis = CryptoAnalysis::default();
+    analysis.has_mba_arith = expr_has_mba_arith(&parsed);
+    let mut egraph: EGraph<CryptoLang, CryptoAnalysis> =
+        EGraph::new(analysis).with_explanations_enabled();
+    let root = egraph.add_expr(&parsed);
+    egraph.rebuild();
+
+    let algebraic_rules = rules_for_stratum(RewriteStratum::Algebraic);
+    let max_nodes = budget.node_limit;
+    let max_mem = budget.max_mem_bytes;
+    let runner = Runner::default()
+        .with_scheduler(BackoffScheduler::default())
+        .with_egraph(egraph)
+        .with_iter_limit(budget.iter_limit)
+        .with_node_limit(max_nodes)
+        .with_time_limit(Duration::from_millis(budget.time_limit_ms))
+        .with_hook(move |r| {
+            if r.egraph.total_size() > max_nodes {
+                Err("NODE_LIMIT".to_string())
+            } else if estimate_egraph_mem_bytes(&r.egraph) > max_mem {
+                Err("MEM_LIMIT".to_string())
+            } else {
+                Ok(())
+            }
+        })
+        .run(&algebraic_rules);
+
+    let iterations = runner.iterations.len();
+    let mut egraph = runner.egraph;
+    let nodes_used = egraph.total_size();
+    let extractor = Extractor::new(&egraph, AstSize);
+    let (best_cost, best_expr) = extractor.find_best(root);
+
+    let trace = if best_expr.to_string() != parsed.to_string() {
+        match build_proved_trace(&parsed, &best_expr, &parsed, &best_expr, None, &mut egraph) {
+            EquivOutcome::Proved(tr) => Some(tr),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    Ok(MbaSimplification {
+        original: parsed.to_string(),
+        simplified: best_expr.to_string(),
+        original_ast_size,
+        simplified_ast_size: best_cost,
+        nodes_used,
+        iterations,
+        trace,
+    })
 }
 
 /// Search bounded permutations of `rhs`'s bound variable names (only for small binder counts <= 4)
@@ -260,6 +464,7 @@ fn build_proved_trace(
     orig_rhs: &RecExpr<CryptoLang>,
     search_lhs: &RecExpr<CryptoLang>,
     search_rhs: &RecExpr<CryptoLang>,
+    replay_facts: Option<&RelationalFactStore>,
     egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
 ) -> EquivOutcome {
     let mut explanation = egraph.explain_equivalence(search_lhs, search_rhs);
@@ -326,7 +531,7 @@ fn build_proved_trace(
         replayed_valid: false,
     };
 
-    match replay_trace(&trace) {
+    match replay_trace_with_facts(&trace, replay_facts) {
         Ok(()) => EquivOutcome::Proved(RewriteProofTrace {
             replayed_valid: true,
             ..trace
@@ -537,6 +742,16 @@ fn detect_side_condition_violation(
 /// - Consecutive steps chain exactly (`steps[i].after == steps[i+1].before`).
 /// - Every single step is a valid 1-position rewrite matching the rule pattern AND its semantic side-condition.
 pub fn replay_trace(trace: &RewriteProofTrace) -> Result<(), String> {
+    replay_trace_with_facts(trace, None)
+}
+
+/// Independently replay and validate an extracted `RewriteProofTrace`, additionally checking
+/// relational stateful-frame predicates (`fresh`, `disjoint`, `indep`, `pure`) against `facts`
+/// when provided.
+pub fn replay_trace_with_facts(
+    trace: &RewriteProofTrace,
+    facts: Option<&RelationalFactStore>,
+) -> Result<(), String> {
     let manifest: BTreeMap<String, _> = rule_manifest()
         .into_iter()
         .map(|m| (m.id.clone(), m))
@@ -630,6 +845,7 @@ pub fn replay_trace(trace: &RewriteProofTrace) -> Result<(), String> {
             root_id(&before),
             &after,
             root_id(&after),
+            facts,
         ) {
             return Err(format!(
                 "step {idx}: invalid {} application of '{}' from '{}' to '{}'",
@@ -654,6 +870,7 @@ fn verify_single_step(
     b_id: Id,
     after: &RecExpr<CryptoLang>,
     a_id: Id,
+    facts: Option<&RelationalFactStore>,
 ) -> bool {
     // Try matching the rewrite right at this node.
     let mut env = BTreeMap::new();
@@ -663,7 +880,7 @@ fn verify_single_step(
     if match_pattern(src_pat, src_root, before, b_id, &mut env)
         && check_pattern_instantiation(dst_pat, dst_root, after, a_id, before, &env)
         && match_pattern(dst_pat, dst_root, after, a_id, &mut after_env)
-        && check_rule_side_condition(rule_id, direction, before, &env, after, &after_env)
+        && check_rule_side_condition(rule_id, direction, before, &env, after, &after_env, facts)
     {
         return true;
     }
@@ -691,7 +908,17 @@ fn verify_single_step(
         return false;
     }
     let i = diff_indices[0];
-    verify_single_step(rule_id, direction, src_pat, dst_pat, before, bc[i], after, ac[i])
+    verify_single_step(
+        rule_id,
+        direction,
+        src_pat,
+        dst_pat,
+        before,
+        bc[i],
+        after,
+        ac[i],
+        facts,
+    )
 }
 
 fn subtrees_equal(e1: &RecExpr<CryptoLang>, id1: Id, e2: &RecExpr<CryptoLang>, id2: Id) -> bool {
@@ -782,6 +1009,7 @@ fn check_rule_side_condition(
     env: &BTreeMap<Var, Id>,
     after: &RecExpr<CryptoLang>,
     after_env: &BTreeMap<Var, Id>,
+    facts: Option<&RelationalFactStore>,
 ) -> bool {
     let (expr, active_env) = if direction == "forward" {
         (before, env)
@@ -904,12 +1132,22 @@ fn check_rule_side_condition(
         | "rw_bv_shr_zero"
         | "rw_bv_and_mask_idemp"
         | "rw_bv_sub_self"
-        | "rw_gl_bit_zero" => {
+        | "rw_gl_bit_zero"
+        | "rw_mba_add_to_xor_and"
+        | "rw_mba_xor_and_to_add"
+        | "rw_mba_or_to_xor_and"
+        | "rw_mba_xor_to_or_sub_and"
+        | "rw_mba_sub_to_xor_andnot"
+        | "rw_mba_neg_to_not_inc"
+        | "rw_mba_not_to_neg_dec"
+        | "rw_mba_add_not_cancel"
+        | "rw_mba_and_or_sum"
+        | "rw_mba_xor_double_and" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec))
         }
-        "rw_bv_rotl_rotr_inv" => {
+        "rw_bv_rotl_rotr_inv" | "rw_mba_rotl_rotr_cancel" | "rw_mba_rotr_rotl_cancel" => {
             let x_ok = get_var_id(active_env, "?x")
                 .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec));
             let k_ok = get_var_id(active_env, "?k").is_some_and(|id| {
@@ -1044,6 +1282,131 @@ fn check_rule_side_condition(
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Pkg))
+        }
+        "rw_agm_linear_rep_expand" => {
+            let g_ok = ["?g1", "?g2"].iter().all(|v| {
+                get_var_id(active_env, v)
+                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
+            });
+            let a_ok = ["?a1", "?a2"].iter().all(|v| {
+                get_var_id(active_env, v)
+                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
+            });
+            g_ok && a_ok
+        }
+        "rw_agm_pairing_poly_check" => {
+            let g_ok = ["?g1", "?g2"].iter().all(|v| {
+                get_var_id(active_env, v)
+                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
+            });
+            let p_ok = ["?p", "?q"].iter().all(|v| {
+                get_var_id(active_env, v)
+                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
+            });
+            g_ok && p_ok
+        }
+        "rw_frame_fresh_comm" => {
+            let (Some(a_id), Some(b_id), Some(ea_id), Some(eb_id)) = (
+                get_var_id(env, "?a"),
+                get_var_id(env, "?b"),
+                get_var_id(env, "?ea"),
+                get_var_id(env, "?eb"),
+            ) else {
+                return false;
+            };
+            let (Some(sa), Some(sb)) = (get_bare_sym(before, a_id), get_bare_sym(before, b_id)) else {
+                return false;
+            };
+            if sa == sb
+                || subtree_free_vars(before, eb_id).contains(&sa)
+                || subtree_free_vars(before, ea_id).contains(&sb)
+            {
+                return false;
+            }
+            if let Some(f) = facts {
+                f.is_fresh(sa) && f.is_fresh(sb) && f.are_indep(sa, sb)
+            } else {
+                true
+            }
+        }
+        "rw_frame_disjoint_table_swap" | "rw_presample_reprogram_disjoint" => {
+            let (Some(t1_id), Some(t2_id)) =
+                (get_var_id(active_env, "?t1"), get_var_id(active_env, "?t2"))
+            else {
+                return false;
+            };
+            let (Some(s1), Some(s2)) = (get_bare_sym(expr, t1_id), get_bare_sym(expr, t2_id)) else {
+                return false;
+            };
+            if s1 == s2 {
+                return false;
+            }
+            if let Some(f) = facts {
+                f.are_disjoint(s1, s2)
+            } else {
+                true
+            }
+        }
+        "rw_frame_indep_drop_unused" => {
+            let (Some(x_id), Some(e_id), Some(body_id)) = (
+                get_var_id(active_env, "?x"),
+                get_var_id(active_env, "?e"),
+                get_var_id(active_env, "?body"),
+            ) else {
+                return false;
+            };
+            let Some(sx) = get_bare_sym(expr, x_id) else {
+                return false;
+            };
+            let body_fv = subtree_free_vars(expr, body_id);
+            if body_fv.contains(&sx) {
+                return false;
+            }
+            if let Some(f) = facts {
+                f.is_pure_subtree(expr, e_id) && f.is_indep_of_vars(sx, &body_fv)
+            } else {
+                RelationalFactStore::new().is_pure_subtree(expr, e_id)
+            }
+        }
+        "rw_game_dead_assign_elim" => {
+            let (Some(x_id), Some(e_id), Some(body_id)) = (
+                get_var_id(active_env, "?x"),
+                get_var_id(active_env, "?e"),
+                get_var_id(active_env, "?body"),
+            ) else {
+                return false;
+            };
+            let Some(sx) = get_bare_sym(expr, x_id) else {
+                return false;
+            };
+            if subtree_free_vars(expr, body_id).contains(&sx) {
+                return false;
+            }
+            if let Some(f) = facts {
+                f.is_pure_subtree(expr, e_id)
+            } else {
+                RelationalFactStore::new().is_pure_subtree(expr, e_id)
+            }
+        }
+        "rw_game_alpha_rename" => {
+            let (Some(x_id), Some(y_id), Some(e_id)) = (
+                get_var_id(active_env, "?x"),
+                get_var_id(active_env, "?y"),
+                get_var_id(active_env, "?e"),
+            ) else {
+                return false;
+            };
+            let (Some(_sx), Some(sy)) = (get_bare_sym(expr, x_id), get_bare_sym(expr, y_id)) else {
+                return false;
+            };
+            if subtree_free_vars(expr, e_id).contains(&sy) {
+                return false;
+            }
+            if let Some(f) = facts {
+                !f.is_reused(sy)
+            } else {
+                true
+            }
         }
         _ => true,
     }
@@ -1229,6 +1592,25 @@ fn sanitize_sym(s: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn expr_has_mba_arith(expr: &RecExpr<CryptoLang>) -> bool {
+    expr.as_ref()
+        .iter()
+        .any(|n| matches!(n, CryptoLang::BAdd(_) | CryptoLang::BMul(_) | CryptoLang::BNeg(_)))
+}
+
+fn expr_has_relational_ops(expr: &RecExpr<CryptoLang>) -> bool {
+    expr.as_ref().iter().any(|n| {
+        matches!(
+            n,
+            CryptoLang::FrameBind(_)
+                | CryptoLang::TablePut(_)
+                | CryptoLang::RoReprogram(_)
+                | CryptoLang::GameLet(_)
+                | CryptoLang::GameRename(_)
+        )
+    })
 }
 
 /// Extract the exact subtree at `id` from `expr` (re-exported utility).

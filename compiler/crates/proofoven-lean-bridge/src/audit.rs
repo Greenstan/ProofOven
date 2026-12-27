@@ -135,10 +135,17 @@ pub fn compute_bijection(
     (ok, missing, extra)
 }
 
-/// Extract fully qualified theorem names from a Lean 4 file by tracking `namespace` / `end` scopes.
+/// Extract fully qualified theorem names from a Lean 4 file by tracking `namespace`,
+/// `section`, and `mutual` / `end` scopes accurately.
 pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
+    enum Scope {
+        Namespace(String),
+        Section(Option<String>),
+        Mutual,
+    }
+
     let cleaned = strip_comments_and_strings(lean_source);
-    let mut ns_stack: Vec<String> = Vec::new();
+    let mut scopes: Vec<Scope> = Vec::new();
     let mut theorems = Vec::new();
 
     for line in cleaned.lines() {
@@ -151,23 +158,40 @@ pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
             if let Some(name) = tokens.get(1) {
                 let clean = name.chars().take_while(|&c| is_ident_char(c)).collect::<String>();
                 if !clean.is_empty() {
-                    ns_stack.push(clean);
+                    scopes.push(Scope::Namespace(clean));
                 }
             }
+            continue;
+        }
+        if tokens.first() == Some(&"section") {
+            let name = tokens
+                .get(1)
+                .map(|n| n.chars().take_while(|&c| is_ident_char(c)).collect::<String>())
+                .filter(|s| !s.is_empty());
+            scopes.push(Scope::Section(name));
+            continue;
+        }
+        if tokens.first() == Some(&"mutual") {
+            scopes.push(Scope::Mutual);
             continue;
         }
         if tokens.first() == Some(&"end") {
             if let Some(name) = tokens.get(1) {
                 let clean = name.chars().take_while(|&c| is_ident_char(c)).collect::<String>();
-                if let Some(top) = ns_stack.last() {
-                    if top == &clean {
-                        ns_stack.pop();
-                    } else if clean.contains('.') && top.ends_with(&clean) {
-                        ns_stack.pop();
+                if let Some(top) = scopes.last() {
+                    let matches_top = match top {
+                        Scope::Namespace(ns) => {
+                            ns == &clean || (clean.contains('.') && ns.ends_with(&clean))
+                        }
+                        Scope::Section(Some(sec)) => sec == &clean,
+                        _ => false,
+                    };
+                    if matches_top {
+                        scopes.pop();
                     }
                 }
             } else {
-                ns_stack.pop();
+                scopes.pop();
             }
             continue;
         }
@@ -189,10 +213,17 @@ pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
                     .take_while(|&c| is_ident_char(c))
                     .collect::<String>();
                 if !name.is_empty() && tokens.first() != Some(&"private") {
-                    if ns_stack.is_empty() {
+                    let ns_parts: Vec<&str> = scopes
+                        .iter()
+                        .filter_map(|s| match s {
+                            Scope::Namespace(ns) => Some(ns.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if ns_parts.is_empty() {
                         theorems.push(name);
                     } else {
-                        theorems.push(format!("{}.{}", ns_stack.join("."), name));
+                        theorems.push(format!("{}.{}", ns_parts.join("."), name));
                     }
                 }
             }
@@ -237,13 +268,19 @@ fn run_lake_build(lean_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Canonical rewrite rule count enforced across `proofoven-rewrite::all_rules()`,
+/// `ProofOven.Kernel.CryptoExpr.canonicalRuleTable`, and `RewriteSoundness.lean`.
+pub const EXPECTED_REWRITE_RULE_COUNT: usize = 152;
+
 /// Audit `#print axioms` hygiene across `ProofOven.Kernel` (and `ProofOven.Metatheory` if built)
-/// plus the 1-to-1 bijection between `proofoven_rewrite::rule_manifest()` and `RewriteSoundness.lean`.
+/// plus the 1-to-1 152-rule bijection between `proofoven-rewrite` and `RewriteSoundness.lean`.
 pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, String> {
     validate_lean_root(lean_root)?;
 
     let manifest = proofoven_rewrite::rule_manifest();
+    let all_rules_count = proofoven_rewrite::all_rules().len();
     let rust_ids: BTreeSet<String> = manifest.into_iter().map(|r| r.id).collect();
+    let crypto_expr_table_count = crate::crypto_expr::canonical_rule_table_len();
 
     let mut forbidden_axioms = BTreeSet::new();
     let rewrite_soundness_path = lean_root.join("ProofOven/Metatheory/RewriteSoundness.lean");
@@ -263,8 +300,14 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         BTreeSet::new()
     };
 
-    let (bijection_ok, missing_lean_proofs, extra_lean_proofs) =
+    let (mut bijection_ok, missing_lean_proofs, extra_lean_proofs) =
         compute_bijection(&rust_ids, &lean_ids);
+    if rust_ids.len() != EXPECTED_REWRITE_RULE_COUNT
+        || all_rules_count < EXPECTED_REWRITE_RULE_COUNT
+        || crypto_expr_table_count != EXPECTED_REWRITE_RULE_COUNT
+    {
+        bijection_ok = false;
+    }
 
     // Ensure Lake build artifacts are up to date before running `#print axioms`.
     run_lake_build(lean_root)?;

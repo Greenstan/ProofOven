@@ -186,6 +186,17 @@ fn scan_expr_for_refs(expr: &Expr, found: &mut BTreeSet<RefKey>) {
             scan_expr_for_refs(&proto.node, found);
             scan_expr_for_refs(&func.node, found);
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            scan_expr_for_refs(&construction.node, found);
+            scan_expr_for_refs(&ideal.node, found);
+            if let Some(sim) = simulator {
+                scan_expr_for_refs(&sim.node, found);
+            }
+        }
         _ => {}
     }
 }

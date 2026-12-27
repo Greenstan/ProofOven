@@ -1,13 +1,21 @@
 #![forbid(unsafe_code)]
 
-use proofoven_cryptanalysis::{attack_summary, run_l1_falsifier};
-use proofoven_eval::{eval_expr, roast_file, run_tests, EvalOptions};
-use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Severity};
+use proofoven_cryptanalysis::{
+    attack_summary, run_l1_falsifier, verify_oven_trace_equiv, EquivBudget, EquivVerdict,
+};
+use proofoven_eval::{eval_expr, roast_file, run_tests, EvalOptions, EvalSession, Value};
+use proofoven_ir::{
+    lookup_primitive, lower_and_check, resolve_primitive, resolve_program_stubs, BurnCause,
+    DiagnosticEnvelope, OvenVerdict, PrimitiveInfo, PrimitiveKind, PrimitiveStatus,
+    RankedCandidate, RejectedCandidate, ResolveOptions, ResolveOutcome, ResolveQuery, Severity,
+    ThreatLevel,
+};
 use proofoven_latex::{export_latex, LatexStyle};
 use proofoven_lean_bridge::emit_lean_certificate;
 use proofoven_prover::{estimate_ir, prove_ir, ProverConfig};
-use proofoven_syntax::{parse, parse_expr, ParseError};
-use serde::Serialize;
+use proofoven_syntax::{parse, parse_expr, Level, Param, ParseError, Spanned, StubLaw, TopDecl, TypeExpr};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
 #[derive(Serialize)]
@@ -437,5 +445,762 @@ pub fn cook_latex(source: &str, style: &str) -> String {
             diagnostics: env_diags_to_wasm(source, &compiled.diagnostics),
             error: Some(err),
         }),
+    }
+}
+
+// ===========================================================================
+// Pillar 6.6 Property-Directed Primitive Resolver (byte-identical JSON parity
+// with `oven resolve --json`)
+// ===========================================================================
+
+const LAW_CHECK_TRIALS: usize = 6;
+const LAW_BASE_SEED: u64 = 0x5052_4F4F_4630_3031;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LawRejection {
+    candidate: String,
+    law_name: String,
+    trial: usize,
+    inputs: BTreeMap<String, String>,
+    reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ResolvedStubJson {
+    stub_name: String,
+    query: ResolveQuery,
+    outcome: ResolveOutcome,
+    law_rejections: Vec<LawRejection>,
+    using_flag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ResolveJsonReport {
+    ok: bool,
+    level: String,
+    allow_legacy: bool,
+    quantum: bool,
+    entries: Vec<ResolvedStubJson>,
+    emit_using: Vec<String>,
+    diagnostics: Vec<DiagnosticEnvelope>,
+    error: Option<String>,
+}
+
+fn wasm_level_name(level: Level) -> &'static str {
+    match level {
+        Level::L0 => "L0",
+        Level::L1 => "L1",
+        Level::L2 => "L2",
+        Level::L3 => "L3",
+    }
+}
+
+fn stdlib_namespace_for_primitive(name: &str) -> &'static str {
+    match name {
+        "P256" | "P384" | "Ristretto255" | "BLS12_381" => "std.ec",
+        "RSA_OAEP" | "RSA_PSS" => "std.pk",
+        "SigmaBullets" => "std.zk",
+        "TraitorTracing" | "BroadcastEnc" | "IPFE" | "ABE" | "PuncturedPRF" | "VDF" | "TLP"
+        | "FROST" | "AdaptorSig" | "PathORAM" => "std.adv",
+        "CBC_MAC" | "TripleDES" | "AES_CBC_NoMAC" | "MD5" | "SHA1" | "DES" | "DoubleDES"
+        | "RC4" | "AES_ECB" | "TextbookRSA" | "CRC32" => "std.legacy",
+        "Caesar" | "Vigenere" | "Affine" | "Substitution" | "Hill" | "RailFence" => {
+            "std.classical"
+        }
+        _ => "std.crypto",
+    }
+}
+
+fn runtime_eval_name(name: &str) -> &str {
+    match name {
+        "ChaCha20Poly1305" => "ChaCha20_Poly1305",
+        other => other,
+    }
+}
+
+fn collect_stub_laws(items: &[Spanned<TopDecl>], out: &mut BTreeMap<String, Vec<StubLaw>>) {
+    for item in items {
+        match &item.node {
+            TopDecl::Stub {
+                name, constraints, ..
+            } => {
+                if !constraints.laws.is_empty() {
+                    out.insert(name.clone(), constraints.laws.clone());
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_stub_laws(body, out),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_bytes(&mut self, len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            let w = self.next_u64().to_le_bytes();
+            let take = (len - out.len()).min(8);
+            out.extend_from_slice(&w[..take]);
+        }
+        out
+    }
+}
+
+fn format_value_short(v: &Value) -> String {
+    match v {
+        Value::Bytes(bs) => {
+            let mut hex = String::with_capacity(2 + bs.len() * 2);
+            hex.push_str("0x");
+            for b in bs {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            hex
+        }
+        other => other.to_display_string(),
+    }
+}
+
+fn synth_param_value(
+    param: &Param,
+    info: Option<&PrimitiveInfo>,
+    trial: usize,
+    rng: &mut SplitMix64,
+) -> Value {
+    let lower = param.name.to_ascii_lowercase();
+    let ty_is_int = matches!(
+        &param.ty,
+        Some(TypeExpr::Named { path, .. })
+            if path
+                .last()
+                .is_some_and(|s| matches!(s.as_str(), "Int" | "Nat" | "i64" | "u64" | "BigInt"))
+    );
+    let ty_is_bool = matches!(
+        &param.ty,
+        Some(TypeExpr::Named { path, .. })
+            if path.last().is_some_and(|s| matches!(s.as_str(), "Bool" | "bool"))
+    );
+    let ty_is_str = matches!(
+        &param.ty,
+        Some(TypeExpr::Named { path, .. })
+            if path.last().is_some_and(|s| matches!(s.as_str(), "Str" | "String"))
+    );
+
+    if ty_is_bool {
+        return Value::Bool((rng.next_u64() & 1) == 1);
+    }
+    if ty_is_int {
+        return Value::Int(((rng.next_u64() % 1000) + 1) as i128);
+    }
+    if ty_is_str {
+        let len = [4, 8, 12, 16, 20, 24][trial % 6];
+        let s: String = rng
+            .next_bytes(len)
+            .into_iter()
+            .map(|b| (b'a' + (b % 26)) as char)
+            .collect();
+        return Value::Str(s);
+    }
+
+    let key_bytes = info
+        .map(|i| (i.signature.key_bits as usize) / 8)
+        .filter(|&n| n > 0)
+        .unwrap_or(32);
+    let nonce_bytes = info
+        .map(|i| (i.signature.nonce_bits as usize) / 8)
+        .filter(|&n| n > 0)
+        .unwrap_or(12);
+    let kind = info.map(|i| i.kind);
+    let prim_name = info.map(|i| i.name).unwrap_or("");
+
+    if matches!(lower.as_str(), "k" | "key" | "sk" | "k1" | "k2")
+        || lower.starts_with("key_")
+    {
+        return Value::Bytes(rng.next_bytes(key_bytes));
+    }
+    if matches!(lower.as_str(), "n" | "nonce" | "iv" | "n1" | "n2")
+        || lower.starts_with("nonce_")
+    {
+        return Value::Bytes(rng.next_bytes(nonce_bytes));
+    }
+    if matches!(lower.as_str(), "ad" | "aad") {
+        let len = if trial == 0 { 0 } else { (trial * 7) % 32 + 1 };
+        return Value::Bytes(rng.next_bytes(len));
+    }
+    if prim_name == "Paillier"
+        && (lower == "m" || lower == "m1" || lower == "m2" || lower == "x" || lower == "y")
+    {
+        return Value::Int(((rng.next_u64() % 50) + 1) as i128);
+    }
+    if matches!(kind, Some(PrimitiveKind::BlockCipher))
+        && matches!(lower.as_str(), "m" | "pt" | "x" | "block")
+    {
+        let block_len = if prim_name == "DES" || prim_name == "TripleDES" || prim_name == "DoubleDES"
+        {
+            8
+        } else {
+            16
+        };
+        return Value::Bytes(rng.next_bytes(block_len));
+    }
+
+    let msg_len = [16, 0, 1, 32, 47, 64][trial % 6];
+    Value::Bytes(rng.next_bytes(msg_len))
+}
+
+fn build_law_preamble(stub_name: &str, cand: &RankedCandidate, info: Option<&PrimitiveInfo>) -> String {
+    let rt_name = runtime_eval_name(&cand.name);
+    let mut src = String::new();
+    let ns = stdlib_namespace_for_primitive(rt_name);
+    src.push_str(&format!("import {ns}.{rt_name}\n"));
+    if stub_name != rt_name {
+        src.push_str(&format!("import {ns}.{rt_name} as {stub_name}\n"));
+    }
+
+    let key_bits = info.map(|i| i.signature.key_bits).unwrap_or(0);
+    let nonce_bits = info.map(|i| i.signature.nonce_bits).unwrap_or(0);
+    let out_bits = info.map(|i| i.signature.tag_or_out_bits).unwrap_or(0);
+    src.push_str(&format!("key_len = {key_bits}\n"));
+    src.push_str(&format!("nonce_len = {nonce_bits}\n"));
+    src.push_str(&format!("tag_len = {out_bits}\n"));
+    src.push_str(&format!("out_len = {out_bits}\n"));
+    src.push_str(&format!("classical_bits = {}\n", cand.classical_bits));
+    src.push_str(&format!("quantum_bits = {}\n", cand.quantum_bits));
+
+    match cand.kind {
+        PrimitiveKind::Aead => {
+            src.push_str(&format!(
+                "fn enc(k, n, m, ad):\n  return {rt_name}.encrypt(k, n, ad, m)\n\
+                 fn dec(k, n, ct_tag, ad):\n  (ct, tag) = ct_tag\n  return {rt_name}.decrypt(k, n, ad, ct, tag)\n"
+            ));
+        }
+        PrimitiveKind::Hash => {
+            if rt_name == "Poseidon2" || rt_name == "Ascon" {
+                src.push_str(&format!(
+                    "fn hash(m):\n  return {rt_name}.hash(m)\nfn H(m):\n  return {rt_name}.hash(m)\n"
+                ));
+            } else {
+                src.push_str(&format!(
+                    "fn hash(m):\n  return {rt_name}(m)\nfn H(m):\n  return {rt_name}(m)\n"
+                ));
+            }
+        }
+        PrimitiveKind::Mac => {
+            if rt_name == "HMAC_SHA256" {
+                src.push_str(
+                    "fn mac(k, m):\n  return HMAC_SHA256(k, m)\n\
+                     fn verify(k, m, t):\n  return HMAC_SHA256(k, m) == t\n",
+                );
+            } else {
+                src.push_str(&format!(
+                    "fn mac(k, m):\n  return {rt_name}.mac(k, m)\n\
+                     fn verify(k, m, t):\n  return {rt_name}.verify(k, m, t)\n"
+                ));
+            }
+        }
+        PrimitiveKind::BlockCipher => {
+            src.push_str(&format!(
+                "fn enc(k, m):\n  return {rt_name}.encrypt(k, m)\n\
+                 fn dec(k, c):\n  return {rt_name}.decrypt(k, c)\n"
+            ));
+        }
+        PrimitiveKind::StreamCipher | PrimitiveKind::SymEncMode => {
+            src.push_str(&format!(
+                "fn enc(k, n, m):\n  return {rt_name}.encrypt(k, n, m)\n\
+                 fn dec(k, n, c):\n  return {rt_name}.decrypt(k, n, c)\n"
+            ));
+        }
+        PrimitiveKind::Kem => {
+            src.push_str(&format!(
+                "fn keygen():\n  return {rt_name}.keygen()\n\
+                 fn encaps(ek):\n  return {rt_name}.encaps(ek)\n\
+                 fn decaps(dk, ct):\n  return {rt_name}.decaps(dk, ct)\n"
+            ));
+        }
+        PrimitiveKind::Pke => {
+            src.push_str(&format!(
+                "fn keygen():\n  return {rt_name}.keygen()\n\
+                 fn enc(pk, m):\n  return {rt_name}.encrypt(pk, m)\n\
+                 fn dec(sk, c):\n  return {rt_name}.decrypt(sk, c)\n"
+            ));
+        }
+        _ => {}
+    }
+    src
+}
+
+fn check_candidate_laws(
+    stub_name: &str,
+    cand: &RankedCandidate,
+    laws: &[StubLaw],
+) -> Result<(), LawRejection> {
+    if laws.is_empty() {
+        return Ok(());
+    }
+    if cand.is_combinator {
+        return Err(LawRejection {
+            candidate: cand.name.clone(),
+            law_name: laws[0].name.clone(),
+            trial: 0,
+            inputs: BTreeMap::new(),
+            reason: "combinator recipe is not directly executable for behavioral law verification"
+                .to_string(),
+        });
+    }
+    if !cand.runtime_backed {
+        return Err(LawRejection {
+            candidate: cand.name.clone(),
+            law_name: laws[0].name.clone(),
+            trial: 0,
+            inputs: BTreeMap::new(),
+            reason: "metadata-only primitive is not runtime-backed in proofoven-eval; cannot verify behavioral law"
+                .to_string(),
+        });
+    }
+
+    let info = lookup_primitive(&cand.name);
+    let preamble_src = build_law_preamble(stub_name, cand, info);
+    let preamble_ast = match parse(&preamble_src) {
+        Ok(ast) => ast,
+        Err(errs) => {
+            return Err(LawRejection {
+                candidate: cand.name.clone(),
+                law_name: laws[0].name.clone(),
+                trial: 0,
+                inputs: BTreeMap::new(),
+                reason: format!("internal law harness parse error: {errs:?}"),
+            });
+        }
+    };
+
+    for (law_idx, law) in laws.iter().enumerate() {
+        let trials = if law.params.is_empty() {
+            1
+        } else {
+            LAW_CHECK_TRIALS
+        };
+        let mut rng = SplitMix64(
+            LAW_BASE_SEED
+                ^ ((law_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ (cand.name.len() as u64),
+        );
+
+        for trial in 0..trials {
+            let mut opts = EvalOptions::default();
+            opts.allow_io = false;
+            opts.max_steps = 500_000;
+            opts.seed = LAW_BASE_SEED.wrapping_add((law_idx as u64) * 100 + trial as u64);
+
+            let mut session = EvalSession::new(opts);
+            if let Err(err) = session.load_file(&preamble_ast) {
+                return Err(LawRejection {
+                    candidate: cand.name.clone(),
+                    law_name: law.name.clone(),
+                    trial,
+                    inputs: BTreeMap::new(),
+                    reason: format!("law harness setup failed: {err}"),
+                });
+            }
+
+            let mut bound_inputs = BTreeMap::new();
+            for p in &law.params {
+                let val = synth_param_value(p, info, trial, &mut rng);
+                bound_inputs.insert(p.name.clone(), format_value_short(&val));
+                session.define_local(p.name.clone(), val);
+            }
+
+            match session.eval_expr(&law.expr) {
+                Ok(Value::Bool(true)) => {}
+                Ok(Value::Bool(false)) => {
+                    return Err(LawRejection {
+                        candidate: cand.name.clone(),
+                        law_name: law.name.clone(),
+                        trial,
+                        inputs: bound_inputs,
+                        reason: format!("law `{}` evaluated to `false`", law.name),
+                    });
+                }
+                Ok(other) => {
+                    return Err(LawRejection {
+                        candidate: cand.name.clone(),
+                        law_name: law.name.clone(),
+                        trial,
+                        inputs: bound_inputs,
+                        reason: format!(
+                            "law `{}` returned non-boolean value `{}`",
+                            law.name,
+                            other.to_display_string()
+                        ),
+                    });
+                }
+                Err(err) => {
+                    return Err(LawRejection {
+                        candidate: cand.name.clone(),
+                        law_name: law.name.clone(),
+                        trial,
+                        inputs: bound_inputs,
+                        reason: format!("law `{}` raised runtime error: {err}", law.name),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolve constrained Pillar 6.6 `stub` declarations in `.oven` source, returning
+/// byte-identical deterministic JSON matching `oven resolve --json`.
+#[wasm_bindgen]
+pub fn resolve(src: &str, allow_legacy: bool, quantum: bool) -> String {
+    let ast = match parse(src) {
+        Ok(a) => a,
+        Err(errs) => {
+            let msg = errs
+                .iter()
+                .map(|e| e.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return to_json(&ResolveJsonReport {
+                ok: false,
+                level: "L1".to_string(),
+                allow_legacy,
+                quantum,
+                entries: Vec::new(),
+                emit_using: Vec::new(),
+                diagnostics: Vec::new(),
+                error: Some(format!("Syntax error in .oven source: {msg}")),
+            });
+        }
+    };
+
+    let opts = ResolveOptions {
+        allow_legacy,
+        allow_combinators: true,
+        require_runtime_backed: false,
+        strict: false,
+        auto_resolve: false,
+    };
+    let base_report = resolve_program_stubs(&ast, &opts);
+    let mut stub_laws = BTreeMap::new();
+    collect_stub_laws(&ast.items, &mut stub_laws);
+
+    let mut entries = Vec::new();
+    let mut emit_using = Vec::new();
+    let mut diagnostics = Vec::new();
+
+    for d in &base_report.diagnostics {
+        if d.code == "E_L3_UNPINNED_AUTO_RESOLVE" {
+            diagnostics.push(d.clone());
+        }
+    }
+
+    for raw_entry in base_report.entries {
+        let mut query = raw_entry.query;
+        let mut outcome = if quantum && matches!(query.threat, None | Some(ThreatLevel::Ppt)) {
+            query.threat = Some(ThreatLevel::Qpt);
+            resolve_primitive(&query)
+        } else {
+            raw_entry.outcome
+        };
+
+        let mut law_rejections = Vec::new();
+        if let Some(laws) = stub_laws.get(&raw_entry.stub_name)
+            && !laws.is_empty()
+            && let ResolveOutcome::Resolved { candidates } = outcome
+        {
+            let mut surviving = Vec::new();
+            for cand in candidates {
+                match check_candidate_laws(&raw_entry.stub_name, &cand, laws) {
+                    Ok(()) => surviving.push(cand),
+                    Err(rej) => law_rejections.push(rej),
+                }
+            }
+            if surviving.is_empty() {
+                let mut mus = Vec::new();
+                for r in &law_rejections {
+                    let tag = format!("law:{}", r.law_name);
+                    if !mus.contains(&tag) {
+                        mus.push(tag);
+                    }
+                }
+                let rejected_near_misses: Vec<RejectedCandidate> = law_rejections
+                    .iter()
+                    .map(|r| {
+                        let inputs_fmt = if r.inputs.is_empty() {
+                            String::new()
+                        } else {
+                            let pairs: Vec<String> = r
+                                .inputs
+                                .iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect();
+                            format!(" [counterexample: {}]", pairs.join(", "))
+                        };
+                        let info = lookup_primitive(&r.candidate);
+                        RejectedCandidate {
+                            name: r.candidate.clone(),
+                            kind: info.map(|i| i.kind).unwrap_or(PrimitiveKind::Aead),
+                            is_combinator: false,
+                            status: info.map(|i| i.status).unwrap_or(PrimitiveStatus::Recommended),
+                            failed_constraints: vec![format!("{}{}", r.reason, inputs_fmt)],
+                        }
+                    })
+                    .collect();
+                outcome = ResolveOutcome::NoMatch {
+                    code: "E_RESOLVE_NO_MATCH".to_string(),
+                    minimal_unsat_subset: mus,
+                    rejected_near_misses,
+                    reason: format!(
+                        "All runtime-backed candidates failed behavioral law check(s) for stub `{}`",
+                        raw_entry.stub_name
+                    ),
+                };
+            } else {
+                for (idx, c) in surviving.iter_mut().enumerate() {
+                    c.rank = idx + 1;
+                }
+                outcome = ResolveOutcome::Resolved {
+                    candidates: surviving,
+                };
+            }
+        }
+
+        match &outcome {
+            ResolveOutcome::Resolved { candidates } => {
+                if let Some(top) = candidates.first() {
+                    emit_using.push(format!("--using {}={}", raw_entry.stub_name, top.name));
+                }
+            }
+            ResolveOutcome::Impossible {
+                code,
+                theorem_ref,
+                reason,
+            } => {
+                diagnostics.push(
+                    DiagnosticEnvelope::error(
+                        code.clone(),
+                        OvenVerdict::Burnt,
+                        raw_entry.span,
+                        format!(
+                            "stub '{}' specifies a theoretically impossible primitive ({theorem_ref}): {reason}",
+                            raw_entry.stub_name
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Relax the contradictory cryptographic requirements in the stub specification."),
+                );
+            }
+            ResolveOutcome::LegacyOnly { code, reason, .. } => {
+                diagnostics.push(
+                    DiagnosticEnvelope::error(
+                        code.clone(),
+                        OvenVerdict::BurntWeak,
+                        raw_entry.span,
+                        format!("stub '{}': {reason}", raw_entry.stub_name),
+                    )
+                    .with_cause(BurnCause::WeakBitSecurity)
+                    .with_repair("Upgrade the stub requirements to match a modern Recommended primitive, or pass --allow-legacy for educational analysis."),
+                );
+            }
+            ResolveOutcome::NoMatch {
+                code,
+                minimal_unsat_subset,
+                reason,
+                ..
+            } => {
+                let mut d = DiagnosticEnvelope::error(
+                    code.clone(),
+                    OvenVerdict::Underbaked,
+                    raw_entry.span,
+                    format!("stub '{}': {reason}", raw_entry.stub_name),
+                )
+                .with_cause(BurnCause::CapabilityGap);
+                if !minimal_unsat_subset.is_empty() {
+                    d = d.with_repair(format!(
+                        "Relax at least one constraint in the minimal unsatisfiable subset: [{}]",
+                        minimal_unsat_subset.join(", ")
+                    ));
+                }
+                diagnostics.push(d);
+            }
+        }
+
+        let using_flag = outcome
+            .candidates()
+            .first()
+            .map(|top| format!("--using {}={}", raw_entry.stub_name, top.name));
+        entries.push(ResolvedStubJson {
+            stub_name: raw_entry.stub_name,
+            query,
+            outcome,
+            law_rejections,
+            using_flag,
+        });
+    }
+
+    let ok = diagnostics.is_empty();
+    to_json(&ResolveJsonReport {
+        ok,
+        level: wasm_level_name(base_report.level).to_string(),
+        allow_legacy,
+        quantum,
+        entries,
+        emit_using,
+        diagnostics,
+        error: None,
+    })
+}
+
+// ===========================================================================
+// Pillar 6.2 Observational / Trace Equivalence Verifier (`trace_equiv`)
+// ===========================================================================
+
+#[derive(Serialize)]
+struct TraceEquivEntry {
+    protocol: String,
+    status: String,
+    verdict: EquivVerdict,
+}
+
+#[derive(Serialize)]
+struct TraceEquivResponse {
+    ok: bool,
+    all_equivalent: bool,
+    entries: Vec<TraceEquivEntry>,
+    diagnostics: Vec<WasmDiag>,
+    error: Option<String>,
+}
+
+/// Run the Pillar 6.2 observational / trace-equivalence engine on `.oven` protocol source.
+#[wasm_bindgen]
+pub fn trace_equiv(src: &str) -> String {
+    let ast = match parse(src) {
+        Ok(a) => a,
+        Err(errs) => {
+            return to_json(&TraceEquivResponse {
+                ok: false,
+                all_equivalent: false,
+                entries: Vec::new(),
+                diagnostics: parse_errors_to_diags(src, &errs),
+                error: Some("Syntax error in .oven source".to_string()),
+            });
+        }
+    };
+
+    let compiled = lower_and_check(ast);
+    let diagnostics = env_diags_to_wasm(src, &compiled.diagnostics);
+    match verify_oven_trace_equiv(&compiled.ir, &EquivBudget::default()) {
+        Ok(results) => {
+            let entries: Vec<TraceEquivEntry> = results
+                .into_iter()
+                .map(|(protocol, verdict)| {
+                    let status = match &verdict {
+                        EquivVerdict::Equivalent { .. } => "equivalent",
+                        EquivVerdict::Distinguished(_) => "distinguished",
+                        EquivVerdict::Inconclusive { .. } => "inconclusive",
+                    }
+                    .to_string();
+                    TraceEquivEntry {
+                        protocol,
+                        status,
+                        verdict,
+                    }
+                })
+                .collect();
+            let all_equivalent = !entries.is_empty()
+                && entries.iter().all(|e| e.status == "equivalent");
+            to_json(&TraceEquivResponse {
+                ok: true,
+                all_equivalent,
+                entries,
+                diagnostics,
+                error: None,
+            })
+        }
+        Err(err) => to_json(&TraceEquivResponse {
+            ok: false,
+            all_equivalent: false,
+            entries: Vec::new(),
+            diagnostics,
+            error: Some(err),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_resolve_handles_positive_quantum_impossible_and_laws() {
+        let pos_src = r#"
+level L1
+stub Channel : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce]
+  law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m
+  law nonce96: nonce_len == 96
+"#;
+        let out: serde_json::Value =
+            serde_json::from_str(&resolve(pos_src, false, true)).expect("valid JSON");
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["quantum"], true);
+        let cands = out["entries"][0]["outcome"]["candidates"].as_array().unwrap();
+        assert!(cands.iter().any(|c| c["name"] == "ChaCha20_Poly1305"));
+        assert!(!cands.iter().any(|c| c["name"] == "Ascon"));
+
+        let imp_src = r#"
+level L1
+stub Bad:
+  properties: [DETERMINISTIC, IND_CPA]
+"#;
+        let imp: serde_json::Value =
+            serde_json::from_str(&resolve(imp_src, false, false)).expect("valid JSON");
+        assert_eq!(imp["ok"], false);
+        assert_eq!(imp["entries"][0]["outcome"]["code"], "E_RESOLVE_IMPOSSIBLE_SPEC");
+    }
+
+    #[test]
+    fn wasm_trace_equiv_distinguishes_key_leak_and_accepts_indist() {
+        let eq_src = r#"level L1
+protocol SecureEncDiff:
+  round 1:
+    Alice:
+      k <-$ Z_q
+      r <-$ Z_q
+      ct = senc(diff((m0, r), (m1, r)), k)
+    Alice -> Bob: ct
+"#;
+        let eq: serde_json::Value =
+            serde_json::from_str(&trace_equiv(eq_src)).expect("valid JSON");
+        assert_eq!(eq["ok"], true);
+        assert_eq!(eq["all_equivalent"], true);
+
+        let leak_src = r#"level L1
+protocol BrokenHashDiff:
+  round 1:
+    Alice:
+      tag = H(diff(m0, m1))
+    Alice -> Bob: tag
+"#;
+        let leak: serde_json::Value =
+            serde_json::from_str(&trace_equiv(leak_src)).expect("valid JSON");
+        assert_eq!(leak["ok"], true);
+        assert_eq!(leak["all_equivalent"], false);
+        assert_eq!(leak["entries"][0]["status"], "distinguished");
     }
 }

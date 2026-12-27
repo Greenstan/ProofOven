@@ -1,0 +1,13 @@
+// Phase 6.5: L3 H-Coefficient Paradigm (`by h_coeff`).
+//
+// Single-key Even-Mansour cipher over a 256-bit ideal permutation:
+// Bad-transcript collision probability is bounded by `2 * q_e * q_p / 2^256`
+// and good-transcript interpolation ratio deficit is `0`.
+
+level L3
+
+theorem even_mansour_hcoeff_l3
+  claim: Real_EM ~= Ideal_PRP
+  bound: 2 * q_e * q_p / 2^256
+proof:
+  Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256

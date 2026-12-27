@@ -11,16 +11,48 @@ ProofOven pairs formal proof checking with an integrated, extensible cryptanalys
 | Pillar | Flag | Built-In Attack Capabilities | Output / Certification |
 | :--- | :--- | :--- | :--- |
 | **Pillar 1: Number-Theoretic & Algebraic** | `--pillar nt` | CRT / Hastad broadcast, Coppersmith (`cuso`), Wiener / Boneh-Durfee, Pohlig-Hellman / BSGS / Pollard-$\rho$, lattice LLL/BKZ (`proofoven-lattice` + optional `flatter`/`fplll`) for ECDSA HNP & small LWE, Grobner bases (`msolve`) | Re-executed key/plaintext recovery witness (`🔥 BURNT`) |
-| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, boomerang, impossible-differential, and ARX/RX trails + classical Caesar (`BRK-19`), Vigenere (`BRK-20`), Substitution (`BRK-21`), and ECB (`BRK-ECB`) breaks | Re-executed distinguisher/key-recovery witness, Active S-box heatmap, or **Lean 4 LRAT-certified `MinTrailActiveSBoxes`** lower bound (`--certify-lrat`) |
-| **Pillar 3: Protocol, ZK & Concurrent ROS Falsification** | `--pillar proto` / `--pillar zk` / `--pillar ros` | Bounded SMT & static detectors for replay, reflection, missing `zkpVfy`, nonce reuse, Frozen Heart (`E_FS_WEAK_TRANSCRIPT`), **`ConcurrentRosDetector`** (`E_PROTO_CONCURRENT_ROS` for concurrent 3-move linear Schnorr-like protocols), `Picus`-style **`UnderConstrainedCircuitDetector`** (`E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, `W_ZK_UNBOUND_PUBLIC`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` witness or concrete dual-witness counterexample (`🔥 BURNT`) |
+| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` (`--sym-mode impossible\|boomerang\|rot-xor\|division\|all`) / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, impossible-differential, 2-part BCT boomerang, rotational-XOR ARX, and bit-based division-property integral trails + classical Caesar (`BRK-19`), Vigenere (`BRK-20`), Substitution (`BRK-21`), and ECB (`BRK-ECB`) breaks | Re-executed distinguisher/key-recovery/quartet witness, Active S-box heatmap, or **Lean 4 LRAT-certified** lower bound (`--certify-lrat`) |
+| **Pillar 3: Protocol, Equiv, ZK & Concurrent ROS** | `--pillar proto` / `--pillar equiv` / `--pillar zk` / `--pillar ros` | Clean-room Horn-Clause + Stateful MSR verifier (`--pillar proto`), unbounded symbolic observational/trace equivalence with `diff(L, R)` & Partial-Order Reduction (`--pillar equiv`), **`ConcurrentRosDetector`** (`E_PROTO_CONCURRENT_ROS`), `Picus`-style **`UnderConstrainedCircuitDetector`** + **`AC4` linear-first sparse `F_p` solver** (`solve_ac4_linear_first` under `--pillar zk`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` / distinguishing trace witness or concrete dual-witness counterexample (`🔥 BURNT`) |
 
 ```bash
 oven attack caesar.oven --pillar sym
+oven attack --pillar sym --sym-mode all
 oven attack aes_4r.oven --pillar sym --certify-lrat --tui
+oven attack tests/phase06/p62_trace_equiv/rfid_unlinkability_broken.oven --pillar equiv
 oven attack tests/phase03b/zk_underconstrained.oven --pillar zk
 oven attack schnorr_concurrent.oven --pillar ros
 oven attack arx_round.oven --pillar bv
 ```
+
+### Advanced Symmetric Trail Engines (`--pillar sym --sym-mode`)
+
+Pass `--sym-mode <mode>` with `--pillar sym` to run the Phase 6 symmetric trail analyzers directly:
+
+| `--sym-mode` | Engine | Output & Certification |
+| :--- | :--- | :--- |
+| **`impossible`** | `find_impossible_differential` | Truncated/exact miss-in-the-middle impossible-differential search (AES, Feistel, custom SPNs) with independent LRAT UNSAT verification (`lrat_verified: true`) |
+| **`boomerang`** | `analyze_boomerang_bct` | Exact Boomerang Connectivity Table (BCT) + 2-part upper/switch/lower MILP weight optimization (AES, SPECK-32/64, SPNs) with live concrete boomerang quartet re-execution |
+| **`rot-xor`** | `search_rotational_xor_arx` | Rotational-XOR (`RX`) trail search across ARX round functions (`SPECK`, `ChaCha`-style modular addition + rotation + XOR) |
+| **`division`** | `search_division_property` | Bit-based MILP/SAT division-property integral distinguisher search verifying balanced output bits with LRAT checking |
+| **`all`** | All four engines | Runs all four symmetric trail suites and emits a consolidated JSON/rich report under `sym_engines` |
+
+### `AC4` Linear-First ZK Circuit Solving (`solve_ac4_linear_first`)
+
+Under `--pillar zk` (and `--pillar all`), `oven attack` runs ProofOven's degree-stratified linear-first `AC4` finite-field solver (`proofoven_solver::solve_ac4_linear_first`) over arbitrary prime fields `F_p` (including 254-bit BN254 and 255-bit BLS12-381 scalar primes):
+
+1. Substitutes public inputs into all `zk_tx` constraints in a single pass.
+2. Partitions remaining constraints into linear (`deg <= 1`) and nonlinear (`deg >= 2`) sets.
+3. Iterates sparse Gauss-Jordan RREF over `F_p` to eliminate uniquely determined linear variables and affine dependencies, substituting back into the nonlinear core until fixpoint.
+4. Certifies each circuit in `ac4_audit` as **`OverConstrainedUnsat`** (inconsistent constraints), **`UnderConstrained`** (with two independently verified distinct witnesses `witness_1 != witness_2`, triggering exit `5`), or **`UniquelyDetermined`** (reporting `linear_eliminated_count`).
+
+### Symbolic Observational & Trace Equivalence (`--pillar equiv`)
+
+For anonymity, unlinkability, vote privacy, and strong secrecy, `oven attack <file.oven> --pillar equiv` lowers `.oven` `protocol` blocks containing `diff(left, right)` expressions (or paired Real/Ideal protocols) via the shared CCSA IR bridge (`proofoven-cryptanalysis::trace_equiv`, also available in `proofoven-wasm::trace_equiv`):
+
+- **Equational term algebra:** DH commutativity and inverse cancellation, XOR AC-cancellation, symmetric/asymmetric encryption, signatures, hashes, KDFs, and bilinear pairings (`pair_e`).
+- **Sound Partial-Order Reduction (POR):** Negative/positive phase compression reduces multi-thread interleaving blowup while preserving 100% verdict parity with unreduced search.
+- **Deterministic safety budgets & witness re-execution:** Strict `max_nodes`, `max_depth`, `max_term_size`, and `timeout_ms` caps prevent OOMs on cyclic terms, and every `Distinguished` counterexample is independently re-executed (`reexecuted_verified: true`) before returning exit `5`.
+- **Fixture pair:** Compare `tests/phase06/p62_trace_equiv/rfid_unlinkability_secure.oven` (`Equivalent`, exit `0`) against `rfid_unlinkability_broken.oven` (`Distinguished`, exit `5`).
 
 ### Pure-Rust `proofoven-solver` (`CDCL SAT + 1-UIP + LRAT + QF_BV`)
 

@@ -546,6 +546,23 @@ pub fn render_expr(expr: &Expr) -> String {
             render_expr(&proto.node),
             render_expr(&func.node)
         ),
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => match simulator {
+            Some(sim) => format!(
+                r"{} \approx_{{\text{{indiff}}}}^{{{}}} {}",
+                render_expr(&construction.node),
+                render_expr(&sim.node),
+                render_expr(&ideal.node)
+            ),
+            None => format!(
+                r"{} \approx_{{\text{{indiff}}}} {}",
+                render_expr(&construction.node),
+                render_expr(&ideal.node)
+            ),
+        },
     }
 }
 

@@ -11,6 +11,7 @@
 import ProofOven.Kernel.CostExpr
 import ProofOven.Kernel.Cert
 import ProofOven.Kernel.Lrat
+import ProofOven.Kernel.CryptoExpr
 
 namespace ProofOven.Kernel
 
@@ -263,7 +264,22 @@ def canonicalRewriteRules : List String := [
   "rw_aead_enc_dec_roundtrip", "rw_kem_encaps_decaps_roundtrip", "rw_pkg_seq_assoc",
   "rw_pkg_seq_id_left", "rw_pkg_seq_id_right", "rw_aead_aad_mismatch_reject",
   "rw_kem_implicit_reject_uniform", "rw_fo_derand_enc_equiv", "rw_prf_prg_stretch_equiv",
-  "rw_hybrid_step_id"
+  "rw_hybrid_step_id",
+  -- Phase 6: MBA — Mixed Boolean-Arithmetic (12)
+  "rw_mba_add_to_xor_and", "rw_mba_xor_and_to_add", "rw_mba_or_to_xor_and",
+  "rw_mba_xor_to_or_sub_and", "rw_mba_sub_to_xor_andnot", "rw_mba_neg_to_not_inc",
+  "rw_mba_not_to_neg_dec", "rw_mba_add_not_cancel", "rw_mba_and_or_sum",
+  "rw_mba_xor_double_and", "rw_mba_rotl_rotr_cancel", "rw_mba_rotr_rotl_cancel",
+  -- Phase 6: Relational Frames / Presampling / ITree / Game AST (10)
+  "rw_frame_fresh_comm", "rw_frame_disjoint_table_swap", "rw_frame_indep_drop_unused",
+  "rw_presample_ro_commit", "rw_presample_tape_advance", "rw_presample_reprogram_disjoint",
+  "rw_itree_reject_unroll", "rw_itree_reject_uniform", "rw_game_alpha_rename",
+  "rw_game_dead_assign_elim",
+  -- Phase 6: H-Coeff / Indiff / AGM / GGM (10)
+  "rw_hcoeff_good_bad_split", "rw_hcoeff_em_key_mask", "rw_hcoeff_cbc_iv_xor",
+  "rw_indiff_sponge_absorb_pad", "rw_indiff_md_chop_domain", "rw_indiff_sim_lazy_perm",
+  "rw_agm_linear_rep_expand", "rw_agm_pairing_poly_check", "rw_agm_kzg_eval_open",
+  "rw_ggm_blind_handle_iso"
 ]
 
 /-- Returns `true` iff `ruleId` is registered in the 120-rule Lean-verified manifest. -/
@@ -363,16 +379,52 @@ structure QromO2hEvidence where
   detail       : String
   deriving DecidableEq, Repr
 
+/-- Structured evidence payload for a Patarin H-Coefficient / Chi-Squared hop:
+    `Adv ≤ Pr[T_ideal ∈ Bad] + eps1 ≤ totalBound ≤ hop.loss`. -/
+structure HCoeffEvidence where
+  badTranscriptBound : RatBound
+  goodRatioDeficit   : RatBound
+  totalBound         : RatBound
+  transcriptModel    : String
+  deriving DecidableEq, Repr
+
+/-- Structured evidence payload for a Maurer–Renner–Holenstein indifferentiability hop
+    (e.g. Sponge/Keccak capacity or Merkle–Damgård chop indifferentiability). -/
+structure IndiffEvidence where
+  simulatorName : String
+  queryBudget   : Nat
+  capacityBits  : Nat
+  indiffBound   : RatBound
+  deriving DecidableEq, Repr
+
+/-- Structured evidence payload for an Algebraic Group Model (AGM) + Schwartz–Zippel hop
+    (e.g. KZG evaluation binding or BLS multi-signature extraction). -/
+structure AgmEvidence where
+  groupOrderBits  : Nat
+  polyDegree      : Nat
+  numGroupInputs  : Nat
+  extractionBound : RatBound
+  schemeTag       : String
+  deriving DecidableEq, Repr
+
 /-- Typed mechanized justification evidence for an individual cryptographic game hop. -/
 inductive HopEvidence where
-  /-- Deep-embedded rewrite trace verified against the 120-rule manifest. -/
+  /-- Legacy string-level rewrite trace verified against the canonical rule manifest. -/
   | rewriteEquiv (lhs rhs : String) (steps : List CryptoStep)
+  /-- Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace replayed inside the Lean kernel. -/
+  | cryptoExprEquiv (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep)
   /-- Symbolic equivalence tagged with strategy/rule identifiers. -/
   | equivStrategy (labels : List String)
   /-- Identical-until-bad event hop (`Pr[bad] ≤ prBadBound ≤ hop.loss`). -/
   | badEvent (ev : BadEventEvidence)
   /-- Information-theoretic / statistical distance hop (TVD, LHL, Lagrange, Schwartz-Zippel, ...). -/
   | statistical (ev : StatisticalEvidence)
+  /-- Patarin H-Coefficient / Chi-Squared transcript ratio hop. -/
+  | hCoeff (ev : HCoeffEvidence)
+  /-- Maurer–Renner–Holenstein indifferentiability hop. -/
+  | indiff (ev : IndiffEvidence)
+  /-- Algebraic Group Model (AGM) + Schwartz–Zippel polynomial-identity hop. -/
+  | agm (ev : AgmEvidence)
   /-- Reduction to a declared computational hardness assumption. -/
   | assumptionReduction (ev : ReductionEvidence)
   /-- Hybrid argument lifting an inner hop evidence over `countExpr` hybrids. -/
@@ -392,41 +444,72 @@ inductive HopEvidence where
 /-- Check BOTH internal structural validity of a `HopEvidence` object AND exact dominance
     of its evidence bound against the enclosing hop's declared `hopLoss`. -/
 def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
-  | .rewriteEquiv lhs rhs steps   => replayRewriteSteps lhs rhs steps
-  | .equivStrategy labels         => !labels.isEmpty
-  | .badEvent ev                  =>
+  | .rewriteEquiv lhs rhs steps     => replayRewriteSteps lhs rhs steps
+  | .cryptoExprEquiv lhs rhs steps  => CryptoExpr.replayCryptoExprSteps lhs rhs steps
+  | .equivStrategy labels           => !labels.isEmpty
+  | .badEvent ev                    =>
       !ev.badFlag.isEmpty && ev.identicalOutside && ev.prBadBound.leBool hopLoss
-  | .statistical ev               =>
+  | .statistical ev                 =>
       ev.method.isValid && !ev.detail.isEmpty && ev.distanceMax.leBool hopLoss
-  | .assumptionReduction ev       =>
+  | .hCoeff ev                      =>
+      !ev.transcriptModel.isEmpty &&
+      (ev.badTranscriptBound.add ev.goodRatioDeficit).leBool ev.totalBound &&
+      ev.totalBound.leBool hopLoss
+  | .indiff ev                      =>
+      !ev.simulatorName.isEmpty &&
+      decide (ev.queryBudget > 0) &&
+      decide (ev.capacityBits > 0) &&
+      ev.indiffBound.leBool hopLoss
+  | .agm ev                         =>
+      decide (ev.groupOrderBits > 0) &&
+      decide (ev.polyDegree > 0) &&
+      !ev.schemeTag.isEmpty &&
+      ev.extractionBound.leBool hopLoss
+  | .assumptionReduction ev         =>
       !ev.assumptionName.isEmpty &&
       !ev.adversaryName.isEmpty &&
       decide (ev.advantageFactor.num > 0) &&
       ev.reductionLossTerm.leBool hopLoss
-  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValidFor hopLoss
-  | .treeForking arities          => !arities.isEmpty && arities.all (fun k => k > 0)
-  | .qromO2h ev                   =>
+  | .hybridLift countExpr inner     => !countExpr.isEmpty && inner.isValidFor hopLoss
+  | .treeForking arities            => !arities.isEmpty && arities.all (fun k => k > 0)
+  | .qromO2h ev                     =>
       decide (ev.queryCount > 0) && !ev.detail.isEmpty && ev.extractBound.leBool hopLoss
-  | .cryptanalyticLrat cnf steps  => Lrat.checkLrat cnf steps
-  | .leanWitness label            => !label.isEmpty
-  | .admitHop _                   => false
+  | .cryptanalyticLrat cnf steps    => Lrat.checkLrat cnf steps
+  | .leanWitness label              => !label.isEmpty
+  | .admitHop _                     => false
 
 /-- Structural validity convenience check for `HopEvidence` (independent of an enclosing `hopLoss`). -/
 def HopEvidence.isValid : HopEvidence → Bool
-  | .rewriteEquiv lhs rhs steps   => replayRewriteSteps lhs rhs steps
-  | .equivStrategy labels         => !labels.isEmpty
-  | .badEvent ev                  => !ev.badFlag.isEmpty && ev.identicalOutside
-  | .statistical ev               => ev.method.isValid && !ev.detail.isEmpty
-  | .assumptionReduction ev       =>
+  | .rewriteEquiv lhs rhs steps     => replayRewriteSteps lhs rhs steps
+  | .cryptoExprEquiv lhs rhs steps  => CryptoExpr.replayCryptoExprSteps lhs rhs steps
+  | .equivStrategy labels           => !labels.isEmpty
+  | .badEvent ev                    => !ev.badFlag.isEmpty && ev.identicalOutside
+  | .statistical ev                 => ev.method.isValid && !ev.detail.isEmpty
+  | .hCoeff ev                      =>
+      !ev.transcriptModel.isEmpty &&
+      (ev.badTranscriptBound.add ev.goodRatioDeficit).leBool ev.totalBound
+  | .indiff ev                      =>
+      !ev.simulatorName.isEmpty && decide (ev.queryBudget > 0) && decide (ev.capacityBits > 0)
+  | .agm ev                         =>
+      decide (ev.groupOrderBits > 0) && decide (ev.polyDegree > 0) && !ev.schemeTag.isEmpty
+  | .assumptionReduction ev         =>
       !ev.assumptionName.isEmpty &&
       !ev.adversaryName.isEmpty &&
       decide (ev.advantageFactor.num > 0)
-  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValid
-  | .treeForking arities          => !arities.isEmpty && arities.all (fun k => k > 0)
-  | .qromO2h ev                   => decide (ev.queryCount > 0) && !ev.detail.isEmpty
-  | .cryptanalyticLrat cnf steps  => Lrat.checkLrat cnf steps
-  | .leanWitness label            => !label.isEmpty
-  | .admitHop _                   => false
+  | .hybridLift countExpr inner     => !countExpr.isEmpty && inner.isValid
+  | .treeForking arities            => !arities.isEmpty && arities.all (fun k => k > 0)
+  | .qromO2h ev                     => decide (ev.queryCount > 0) && !ev.detail.isEmpty
+  | .cryptanalyticLrat cnf steps    => Lrat.checkLrat cnf steps
+  | .leanWitness label              => !label.isEmpty
+  | .admitHop _                     => false
+
+/-- Zero-TCB gate: rejects legacy raw-string `rewriteEquiv` and `admitHop`, requiring all
+    rewrite hops to be replayed as deep-embedded `cryptoExprEquiv` AST traces inside Lean. -/
+def HopEvidence.isZeroTcb : HopEvidence → Bool
+  | .rewriteEquiv _ _ _   => false
+  | .admitHop _           => false
+  | .hybridLift _ inner   => inner.isZeroTcb
+  | _                     => true
 
 /-- Check that every `assumptionReduction` (including inside `hybridLift`) cites an assumption
     declared in `declaredAssumptions`. -/
@@ -617,5 +700,97 @@ theorem hop_chain_reduction_assumption_mem
   have hd := hop_chain_assumptions_declared declaredAssumptions hops claimed hne h hp hmem
   rw [heq] at hd
   exact mem_of_contains_true hd
+
+/-!
+## 5. Zero-TCB `CryptoExpr` Hop-Chain Checker & Phase-6 Paradigm Soundness Theorems
+-/
+
+/-- Zero-TCB L3 hop-chain verification predicate (`checkCryptoExprHopChain`):
+    enforces full `checkHopChain` validation AND requires every hop to pass `isZeroTcb`
+    (so every rewrite equivalence hop is replayed inside Lean via `CryptoExpr.replayCryptoExprSteps`,
+    taking `proofoven-rewrite` completely out of the L3 TCB). -/
+def checkCryptoExprHopChain (hops : List HopProof) (claimed : RatBound) : Bool :=
+  checkHopChain hops claimed &&
+  hops.all (fun h => h.evidence.isZeroTcb)
+
+/-- Any `cryptoExprEquiv` hop in an accepted `HopProof` chain preserves equivalence under EVERY
+    congruence `E` validating `CryptoExpr.canonicalRuleTable`. -/
+theorem hop_chain_crypto_expr_sound (E : CryptoExpr.CryptoCongruence)
+    (hE : CryptoExpr.CanonicalTableValid E)
+    (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep)
+    (heq : hp.evidence = .cryptoExprEquiv lhs rhs steps) :
+    E.equiv lhs rhs := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  exact CryptoExpr.replayCryptoExprSteps_sound E hE lhs rhs steps hv
+
+/-- Combined soundness theorem for `checkCryptoExprHopChain`:
+    any accepted zero-TCB chain simultaneously guarantees:
+    1. Exact bound dominance `sumHopLosses hops ≤ claimed`,
+    2. Semantic equivalence `E.equiv lhs rhs` for every `cryptoExprEquiv` hop under any valid
+       congruence `E`, and
+    3. Zero raw-string `rewriteEquiv` hops and zero `admitHop` steps. -/
+theorem checkCryptoExprHopChain_sound (E : CryptoExpr.CryptoCongruence)
+    (hE : CryptoExpr.CanonicalTableValid E)
+    (hops : List HopProof) (claimed : RatBound)
+    (h : checkCryptoExprHopChain hops claimed = true) :
+    sumHopLosses hops ≤ claimed ∧
+    (∀ hp, hp ∈ hops →
+      (∀ lhs rhs steps, hp.evidence = .cryptoExprEquiv lhs rhs steps → E.equiv lhs rhs) ∧
+      (∀ s₁ s₂ st, hp.evidence ≠ .rewriteEquiv s₁ s₂ st) ∧
+      (∀ reason, hp.evidence ≠ .admitHop reason)) := by
+  unfold checkCryptoExprHopChain at h
+  simp only [Bool.and_eq_true] at h
+  refine ⟨hop_chain_bound_sound hops claimed h.1, ?_⟩
+  intro hp hmem
+  have hz := forall_of_all_hops h.2 hp hmem
+  refine ⟨?_, ?_, ?_⟩
+  · intro lhs rhs steps heq
+    exact hop_chain_crypto_expr_sound E hE hops claimed h.1 hp hmem lhs rhs steps heq
+  · intro s₁ s₂ st heq
+    rw [heq] at hz
+    cases hz
+  · intro reason heq
+    exact hop_chain_no_admits hops claimed h.1 hp hmem reason heq
+
+/-- Any `hCoeff` hop in an accepted `HopProof` chain satisfies
+    `badTranscriptBound + goodRatioDeficit ≤ totalBound ≤ hp.loss`. -/
+theorem hop_chain_hcoeff_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : HCoeffEvidence) (heq : hp.evidence = .hCoeff ev) :
+    ev.badTranscriptBound.add ev.goodRatioDeficit ≤ ev.totalBound ∧
+    ev.totalBound ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true] at hv
+  exact ⟨RatBound.leBool_sound _ _ hv.1.2, RatBound.leBool_sound _ _ hv.2⟩
+
+/-- Any `indiff` hop in an accepted `HopProof` chain has strictly positive query budget and
+    capacity bits, and its indifferentiability bound is dominated by `hp.loss`. -/
+theorem hop_chain_indiff_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : IndiffEvidence) (heq : hp.evidence = .indiff ev) :
+    ev.queryBudget > 0 ∧ ev.capacityBits > 0 ∧ ev.indiffBound ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
+  exact ⟨hv.1.1.2, hv.1.2, RatBound.leBool_sound _ _ hv.2⟩
+
+/-- Any `agm` hop in an accepted `HopProof` chain has strictly positive group-order bits and
+    polynomial degree, and its extraction bound is dominated by `hp.loss`. -/
+theorem hop_chain_agm_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : AgmEvidence) (heq : hp.evidence = .agm ev) :
+    ev.groupOrderBits > 0 ∧ ev.polyDegree > 0 ∧ ev.extractionBound ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
+  exact ⟨hv.1.1.1, hv.1.1.2, RatBound.leBool_sound _ _ hv.2⟩
 
 end ProofOven.Kernel

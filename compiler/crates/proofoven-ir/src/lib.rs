@@ -5,6 +5,7 @@ pub mod bigo;
 pub mod diag;
 pub mod lower;
 pub mod primitives;
+pub mod resolve;
 pub mod typecheck;
 pub mod types;
 
@@ -13,8 +14,14 @@ pub use bigo::analyze_bigo;
 pub use diag::*;
 pub use lower::{lower_protocol_irs, parse_corruption_mode};
 pub use primitives::{
-    lookup_primitive, lookup_weak_or_broken_primitive, scan_legacy_primitives,
-    LegacyPrimitiveFinding, PrimitiveInfo, PrimitiveStatus,
+    all_primitives, lookup_primitive, lookup_weak_or_broken_primitive, scan_legacy_primitives,
+    CapTag, LegacyPrimitiveFinding, PrimitiveInfo, PrimitiveKind, PrimitiveStatus, SignatureSpec,
+    ViewTrait,
+};
+pub use resolve::{
+    curated_combinators, expand_cap_closure, resolve_primitive, resolve_program_stubs,
+    CombinatorRecipe, ProgramResolveReport, RankedCandidate, RejectedCandidate, ResolveOptions,
+    ResolveOutcome, ResolveQuery, StubResolutionEntry, ThreatLevel, CAP_IMPLICATION_EDGES,
 };
 pub use types::*;
 

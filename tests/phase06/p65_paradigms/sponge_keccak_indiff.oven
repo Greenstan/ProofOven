@@ -1,0 +1,12 @@
+// Phase 6.5: L3 Indifferentiability Paradigm (`claim: ... indiff ... using Sim`).
+//
+// Sponge / Keccak construction with 256-bit capacity `c = 256` proven
+// indifferentiable from an ideal Random Oracle via simulator `Sim_Sponge`.
+
+level L3
+
+theorem sponge_keccak_indiff_l3
+  claim: Sponge(P) indiff IdealRO using Sim_Sponge
+  bound: q^2 / 2^256
+proof:
+  Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: q^2 / 2^256

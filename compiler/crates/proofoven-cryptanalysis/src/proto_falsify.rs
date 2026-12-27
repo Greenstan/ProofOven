@@ -1778,6 +1778,17 @@ fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_idents(&proto.node, out);
             collect_expr_idents(&func.node, out);
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_expr_idents(&construction.node, out);
+            collect_expr_idents(&ideal.node, out);
+            if let Some(sim) = simulator {
+                collect_expr_idents(&sim.node, out);
+            }
+        }
         Expr::Int(_)
         | Expr::BigInt(_)
         | Expr::Float(_)

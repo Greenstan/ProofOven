@@ -31,10 +31,13 @@ Five constructs structure multi-hop proofs inside `.oven`:
 
 | Strategy | Syntax & Arguments | When to Use |
 | :--- | :--- | :--- |
-| **`egg`** | `by egg (rule1, rule2, ...)` | Algebraic / structural equivalence discharged by `proofoven-rewrite` equality saturation (e.g., `group_exp_comm`, `bijective_reparam`, `rw_ro_lazy_eager`) |
+| **`egg`** / **`canonicalize`** | `by egg (rule1, ...)` / `by canonicalize` | Algebraic or game-AST equivalence discharged by direct canonicalization and `proofoven-rewrite` equality saturation (152 Lean-verified rules) with zero-TCB `CryptoExpr` replay |
 | **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Computational game hop reduced to a declared assumption via reduction `RedName` |
 | **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
 | **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Identical-until-bad coupling (`prhl_identical_until_bad`); charges `Pr[flag]` via `bound_lemma` |
+| **`h_coeff`** | `by h_coeff (bad: eps2, ratio: eps1) \| loss: eps1 + eps2` | Patarin's H-Coefficient technique separating bad transcripts (`Pr[Bad] <= eps2`) and good-transcript interpolation ratio (`1 - eps1`) |
+| **`indiff`** | `by indiff (Sim, c = 256, q = 1024) \| loss: q^2 / 2^c` | Maurer-Renner-Holenstein indifferentiability with explicit simulator and length-extension checking |
+| **`agm`** / **`ggm`** | `by agm (Assump, bits = 256, deg = 16) \| loss: ...` | Algebraic/Generic Group Model extraction paired with `in AGM(G)` or `in GGM(G)` threat modifier |
 | **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Statistical indistinguishability (perfect secrecy, birthday bounds, leftover hash lemma, lattice Rényi divergence) |
 | **`qrom_o2h`** | `by qrom_o2h (punctured_set) \| loss: 2 * q_H * sqrt(p)` | Quantum Random Oracle One-Way-to-Hiding reprogramming bound under `QPT` |
 | **`forking`** / **`tree_forking`** | `by forking (Assump)` / `by tree_forking (k)` | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs |
@@ -56,7 +59,7 @@ Five constructs structure multi-hop proofs inside `.oven`:
 
 ## 3. Cryptographic Proof Methods in Depth
 
-ProofOven supports seven core cryptographic proof paradigms today, with four more scheduled for Phase 6. Choose the paradigm that matches your security definition rather than forcing a stateful protocol into a stateless game (which Adequacy Gate 1 rejects).
+ProofOven supports eleven cryptographic proof paradigms out of the box. Choose the paradigm that matches your security definition rather than forcing a stateful protocol into a stateless game (which Adequacy Gate 1 rejects).
 
 | Proof Method | Claim / Entry Point | Typical Targets |
 | :--- | :--- | :--- |
@@ -66,7 +69,11 @@ ProofOven supports seven core cryptographic proof paradigms today, with four mor
 | **3.4 Information-Theoretic, Statistical & DP** | `bound: 0`, `by stat_tvd`, `by renyi`, `ProofOven.Measure` | OTP, Shamir secret sharing, birthday/LHL bounds, lattice noise flooding, DP |
 | **3.5 Post-Quantum & QROM** | `--quantum`, `QROM`, `by qrom_o2h`, `DDH \| MLWE` | ML-KEM (Fujisaki-Okamoto), hybrid KEMs, BB84 QKD |
 | **3.6 Symbolic / Dolev-Yao (Horn & MSR)** | `oven attack --pillar proto` / `symbolic_msr` | Secrecy, authentication, injective agreement, replay in unbounded sessions |
-| **3.7 Symmetric Provable Resistance** | `oven attack --pillar sym --certify-lrat` | Active S-box lower bounds, DDT/LAT/BCT, Lean-checked LRAT certificates |
+| **3.7 Symmetric Provable Resistance** | `oven attack --pillar sym --certify-lrat` / `--sym-mode` | Active S-box lower bounds, impossible differentials, boomerangs, division property |
+| **3.8 H-Coefficient Method (`by h_coeff`)** | `by h_coeff (bad: ..., ratio: ...)` | Even-Mansour, Feistel, AEAD/MAC modes (`GCM`, `OCB`, `CBC-MAC`), Sponge |
+| **3.9 Indifferentiability (`indiff`)** | `claim: C indiff Ideal using Sim` + `by indiff` | Sponge/Keccak, chopped Merkle-Damgard, domain extenders |
+| **3.10 Algebraic & Generic Group Models (`AGM` / `GGM`)** | `threat ... in AGM(G)` + `by agm` / `by ggm` | KZG commitments, pairing SNARKs (`Groth16`, `Plonk`), BLS multi-signatures |
+| **3.11 Symbolic Observational Equivalence (`--pillar equiv`)** | `diff(left, right)` + `oven attack --pillar equiv` | RFID unlinkability, mixnet vote privacy, PSI-CA privacy, strong secrecy |
 
 ---
 
@@ -388,16 +395,90 @@ See [06. Cryptanalysis & Benchmarking](06-cryptanalysis-and-bench.md) for runnab
 
 ---
 
-### 3.8 Planned Phase 6 Proof Paradigms
+### 3.8 H-Coefficient Proofs (`by h_coeff`)
 
-Four additional proof paradigms are scheduled for **Phase 6** (see `specs/09-phase6-foundational-depth-and-performance/plan.md`):
+Patarin's H-Coefficient technique bounds the distinguishing advantage between a real construction and an ideal primitive by partitioning transcripts into bad (`Pr_Ideal[Bad] <= eps2`) and good (`Pr_Real[tau] / Pr_Ideal[tau] >= 1 - eps1`) sets, yielding `Adv <= eps1 + eps2`. It is backed by `ProofOven.Kernel.HCoeff` (`lean/ProofOven/Kernel/HCoeff.lean`).
 
-| Planned Paradigm | Target Syntax (Phase 6) | Use Cases | Workaround Today |
-| :--- | :--- | :--- | :--- |
-| **H-Coefficient & Chi-Squared** | `by h_coeff (bad_transcripts)` | Symmetric modes (`GCM`, `CBC-MAC`, `OCB`), Even-Mansour, Feistel, Sponge | Combine `by bad_event` + `by stat_tvd`, or discharge in `by lean(...)` |
-| **Indifferentiability (MRH)** | `claim: C indiff Ideal using Sim` | Hash & XOF constructions (`Keccak`/Sponge, Merkle-Damgård + chop) where the adversary queries both `C` and the underlying permutation | Model as `realizes` with an explicit permutation oracle, or `by lean(...)` |
-| **Algebraic / Generic Group Models** | `in AGM(G)`, `in GGM(G)` | Pairing SNARKs (`Groth16`, `Plonk`, `KZG`), BLS multi-signatures, tight blind signatures | Declare algebraic assumptions explicitly or verify extraction via `by lean(...)` |
-| **Symbolic Observational Equivalence** | `diff[left, right]` trace-equiv mode | Unlinkability, anonymity, vote privacy, strong secrecy across unbounded sessions | Prove computational indistinguishability via `claim: Real ~= Ideal` |
+```oven
+level L3
+
+theorem even_mansour_hcoeff_l3
+  claim: Real_EM ~= Ideal_PRP
+  bound: 2 * q_e * q_p / 2^256
+proof:
+  Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256
+```
+
+`oven bake` rejects missing bad-transcript bounds (`E_HCOEFF_MISSING_BAD_BOUND`), negative bounds (`E_HCOEFF_INVALID_BOUND`), and flags vacuous `eps1 + eps2 >= 1` bounds as `⚠ BURNT (WEAK)` (`W_HCOEFF_VACUOUS_BOUND`). See `tests/phase06/p65_paradigms/even_mansour_hcoeff.oven`.
+
+---
+
+### 3.9 Indifferentiability Proofs (`indiff`)
+
+Maurer-Renner-Holenstein indifferentiability (`claim: C(P) indiff IdealRO using Sim`) models constructions where the distinguisher queries both the outer construction `C` and the underlying ideal primitive `P`. It is backed by `ProofOven.Kernel.Indiff` (`lean/ProofOven/Kernel/Indiff.lean`).
+
+```oven
+level L3
+
+theorem sponge_keccak_indiff_l3
+  claim: Sponge(P) indiff IdealRO using Sim_Sponge
+  bound: q^2 / 2^256
+proof:
+  Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: q^2 / 2^256
+```
+
+`oven bake` enforces simulator presence (`E_INDIFF_MISSING_SIMULATOR`), simulator secret isolation, strictly positive indifferentiability loss (`E_INDIFF_INVALID_LOSS`), and rejects plain un-chopped Merkle-Damgard constructions vulnerable to length-extension attacks (`E_INDIFF_LENGTH_EXTENSION`). See `tests/phase06/p65_paradigms/sponge_keccak_indiff.oven` and `md_unchopped_indiff_broken.oven`.
+
+---
+
+### 3.10 Algebraic & Generic Group Model Proofs (`in AGM(G)`, `in GGM(G)`)
+
+For pairing SNARKs, polynomial commitments (KZG), and algebraic reductions where adversaries must supply linear representations of group outputs, annotate the theorem threat with `in AGM(G)` or `in GGM(G)` and discharge extraction via `by agm` or `by ggm` (backed by `ProofOven.Kernel.Agm`, `lean/ProofOven/Kernel/Agm.lean`):
+
+```oven
+level L3
+
+theorem kzg_eval_binding_agm_l3
+  assuming q_SDH(G)
+  threat malicious (PPT) in AGM(G)
+  claim: Real_KZG ~= Ideal_KZG
+  bound: d / 2^256 + Adv(q_SDH(G))
+proof:
+  Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))
+```
+
+**Built-in soundness guardrails:**
+- Invoking `by agm` or `by ggm` without `in AGM(G)` / `in GGM(G)` in the theorem `threat` fails with `E_PROVER_AGM_REQUIRES_MODEL`.
+- Combining `in AGM(G)` or `in GGM(G)` with `QPT` or `--quantum` fails immediately with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`, since algebraic/generic group models do not protect against Shor's algorithm. See `tests/phase06/p65_paradigms/kzg_eval_agm.oven`.
+
+---
+
+### 3.11 Symbolic Observational & Trace Equivalence (`oven attack --pillar equiv`)
+
+For privacy properties that cannot be stated as single-trace secrecy, such as RFID unlinkability, mixnet vote privacy, PSI-CA element hiding, or strong secrecy, annotate a `.oven` `protocol` with `diff(left_expr, right_expr)` bi-terms and run `oven attack <file.oven> --pillar equiv`:
+
+```oven
+level L1
+
+protocol RFID_Unlinkability_Secure:
+  round 1:
+    Reader:
+      n_reader <-$ Z_q
+    Reader -> Tag: n_reader
+
+    Tag:
+      id1 <-$ Z_q
+      id2 <-$ Z_q
+      k1 <-$ Z_q
+      k2 <-$ Z_q
+      n_tag1 <-$ Z_q
+      n_tag2 <-$ Z_q
+      ct1 = senc((id1, n_reader, n_tag1), k1)
+      ct2 = senc((diff(id1, id2), n_reader, n_tag2), diff(k1, k2))
+    Tag -> Reader: (n_tag1, ct1, n_tag2, ct2)
+```
+
+The clean-room pure-Rust equivalence engine (`proofoven-cryptanalysis::trace_equiv`, also exposed via `proofoven-wasm::trace_equiv`) applies Dolev-Yao equational normalization (DH, XOR, encryption, signatures, hashes, pairings) with provably sound Partial-Order Reduction and independently re-executes every distinguishing witness. See `tests/phase06/p62_trace_equiv/rfid_unlinkability_secure.oven` and `rfid_unlinkability_broken.oven`.
 
 ---
 
@@ -440,13 +521,15 @@ When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a **Burnt
 
 Before invoking heavy game-hop rewrites or Lean 4 certification, `oven bake` runs a fast static security-label pre-pass modeled on `Owl` (tracking `Secret`, `Public`, and `Declassified` labels across protocol state, transcripts, and `send`/`output` channels). Any un-blinded or un-declassified secret flowing to a public channel or adversary-observable output is rejected immediately with **`E_INFOFLOW_SECRET_LEAK`**, along with the taint path and a `declassify(...)` or blinding hint.
 
-### 6.2 Lean 4 Kernel, 120-Rule Rewrite Soundness & Ecosystem Bridges
+### 6.2 Lean 4 Kernel, 152-Rule Rewrite Soundness & Ecosystem Bridges
 
-ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency and is audited by `oven audit-axioms`:
+ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency and is audited by `oven audit-axioms` and the **20/20 mandatory soundness mutant suite** (`oven mutate --suite soundness`):
 
-- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): **120/120 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas), **230 theorems**, **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with **~15 ms** E-graph equality saturation.
-- **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
-- **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 120-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
+- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): **152/152 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas), **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with fast E-graph equality saturation.
+- **`ProofOven.Kernel.CryptoExpr`** ([`lean/ProofOven/Kernel/CryptoExpr.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/CryptoExpr.lean)): Zero-TCB deep-embedded `CryptoExpr` syntax and certified trace replayer discharging direct `.oven` game-AST lowering (`by canonicalize` / `by egg`) inside the Lean kernel without trusting Rust e-graph strings.
+- **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`), Clutch-style presampling tapes (`PresampleTape`, `prhl_presample_ro_swap`, `prhl_presample_reprogram_disjoint`), and bounded/coinductive rejection sampling with NIST FIPS 203 `SampleNTT` almost-sure termination (`RejectSample`, `sample_ntt_almost_sure_bound`, `fips203_sample_ntt_params_valid`).
+- **`ProofOven.Kernel.HCoeff`**, **`ProofOven.Kernel.Indiff`**, and **`ProofOven.Kernel.Agm`**: Pure-`Init` Tier-A kernel modules formalizing Patarin's H-Coefficient theorem (`HCoeff.lean`), Maurer-Renner-Holenstein indifferentiability composition (`Indiff.lean`), and Algebraic/Generic Group Model extraction & Schwartz-Zippel bounds (`Agm.lean`).
+- **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 152-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
   - **`BadEventEvidence`:** records `badFlag`, `identicalOutside`, and exact `prBadBound <= hopLoss` for identical-until-bad couplings.
   - **`StatisticalEvidence`:** records a machine-checkable `StatMethod` (`totalVariation`, `leftoverHashLemma`, `schwartzZippel`, `birthdayBound`, `lagrangeInterp`, `smearing`, or `custom`), `detail`, and `distanceMax <= hopLoss`.
   - **`ReductionEvidence`:** records `assumptionName`, `adversaryName`, positive `advantageFactor`, and `reductionLossTerm <= hopLoss`.

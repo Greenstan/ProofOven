@@ -1,0 +1,13 @@
+// Phase 6.6: Property-Directed Primitive Resolution (`oven resolve`).
+//
+// Additively homomorphic PKE stub with executable behavioral `law` checks:
+// `oven resolve` evaluates both decryption round-trip and additive ciphertext
+// homomorphism across seeded `proofoven-eval` trials and resolves to `Paillier`.
+
+level L1
+
+stub TallyEnc : PKE:
+  properties: [ADDITIVE_HOMOMORPHIC]
+  view: [stateless, randomized_api]
+  law roundtrip(m): ((kp) => dec(kp[1], enc(kp[0], m)) == m)(keygen())
+  law add_hom(m1, m2): ((kp) => dec(kp[1], enc(kp[0], m1) * enc(kp[0], m2)) == m1 + m2)(keygen())

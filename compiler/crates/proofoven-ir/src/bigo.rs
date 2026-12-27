@@ -505,6 +505,19 @@ impl<'a> CostCtx<'a> {
             Expr::Realizes { proto, func } => {
                 self.expr_cost(&proto.node).max_add(self.expr_cost(&func.node))
             }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                let mut c = self
+                    .expr_cost(&construction.node)
+                    .max_add(self.expr_cost(&ideal.node));
+                if let Some(sim) = simulator {
+                    c = c.max_add(self.expr_cost(&sim.node));
+                }
+                c
+            }
             Expr::Int(_)
             | Expr::BigInt(_)
             | Expr::Float(_)

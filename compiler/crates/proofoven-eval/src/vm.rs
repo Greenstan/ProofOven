@@ -1688,7 +1688,8 @@ impl<'a> Compiler<'a> {
             | Expr::Lambda { .. }
             | Expr::InlineSample(_)
             | Expr::Prob(_)
-            | Expr::Realizes { .. } => None,
+            | Expr::Realizes { .. }
+            | Expr::Indiff { .. } => None,
         }
     }
 

@@ -18,6 +18,7 @@ pub mod mutate;
 pub mod pantry;
 pub mod render;
 pub mod repl;
+pub mod resolve;
 pub mod roast;
 pub mod rust_codegen;
 pub mod sarif;
@@ -214,6 +215,29 @@ enum Commands {
         /// Optional VM/evaluator execution step cap (`0` = unlimited, default)
         #[arg(long)]
         max_steps: Option<usize>,
+        /// Auto-resolve constrained `stub` declarations to top-ranked concrete primitives
+        #[arg(long = "auto-resolve")]
+        auto_resolve: bool,
+    },
+    /// Resolve property-directed L0 `stub` declarations to ranked concrete primitives
+    Resolve {
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
+        /// Emit ready-to-paste `--using Stub=Primitive` flags only
+        #[arg(long = "emit-using")]
+        emit_using: bool,
+        /// Materialize rank-#1 concrete primitive imports/bindings cleanly into the `.oven` file
+        #[arg(long)]
+        write: bool,
+        /// Include legacy/broken primitives in candidate pool (educational/cryptanalysis only)
+        #[arg(long = "allow-legacy")]
+        allow_legacy: bool,
+        /// Emit deterministic machine-readable JSON (byte-identical to `proofoven-wasm::resolve`)
+        #[arg(long)]
+        json: bool,
+        /// Enforce post-quantum (`QPT`) security across all stub queries
+        #[arg(long)]
+        quantum: bool,
     },
     /// Evaluate a single `.oven` expression (with optional loaded `.oven` file)
     Eval {
@@ -304,6 +328,12 @@ enum Commands {
         /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
         #[arg(long = "synthesize-sim")]
         synthesize_sim: bool,
+        /// Auto-resolve constrained `stub` declarations at L0/L1/L2 (rejected at L3 --strict with E_L3_UNPINNED_AUTO_RESOLVE)
+        #[arg(long = "auto-resolve")]
+        auto_resolve: bool,
+        /// Display ranked primitive suggestions for constrained `stub` declarations
+        #[arg(long = "suggest-primitives")]
+        suggest_primitives: bool,
     },
     /// Estimate concrete classical/quantum bit-security & tightness loss
     Estimate {
@@ -342,9 +372,12 @@ enum Commands {
     Attack {
         /// Path to `.oven` source file or `target.json` (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
-        /// Cryptanalysis pillar (all|sym|nt|proto|reduction|zk|ros|bv)
+        /// Cryptanalysis pillar (all|sym|nt|proto|equiv|reduction|zk|ros|bv)
         #[arg(long)]
         pillar: Option<String>,
+        /// Pillar 6.4c symmetric engine mode (impossible|boomerang|rot-xor|division|all)
+        #[arg(long = "sym-mode")]
+        sym_mode: Option<String>,
         /// Execute a specific built-in or `.oven` `detector`/`attack_model` plugin by ID
         #[arg(long)]
         plugin: Option<String>,
@@ -657,6 +690,7 @@ where
             random_inputs,
             redact_secrets,
             max_steps,
+            auto_resolve,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -669,6 +703,7 @@ where
                 random_inputs,
                 redact_secrets,
                 max_steps,
+                auto_resolve,
                 resolved,
                 manifest_dir,
             };
@@ -679,6 +714,28 @@ where
                 seed,
                 save_trace.as_deref(),
                 &ov,
+                &cfg,
+            )
+        }
+        Commands::Resolve {
+            file,
+            emit_using,
+            write,
+            allow_legacy,
+            json,
+            quantum,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            resolve::cmd_resolve(
+                &path,
+                emit_using,
+                write,
+                allow_legacy,
+                json,
+                quantum || resolved.quantum,
                 &cfg,
             )
         }
@@ -706,6 +763,7 @@ where
                 random_inputs,
                 redact_secrets: false,
                 max_steps: None,
+                auto_resolve: false,
                 resolved,
                 manifest_dir,
             };
@@ -748,6 +806,8 @@ where
             export_lean,
             no_lean,
             synthesize_sim,
+            auto_resolve,
+            suggest_primitives,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -781,6 +841,8 @@ where
                 export_lean: export_lean.as_deref(),
                 no_lean,
                 synthesize_sim,
+                auto_resolve,
+                suggest_primitives,
             };
             bake::cmd_bake(&path, &bake_opts, &cfg)
         }
@@ -854,6 +916,7 @@ where
         Commands::Attack {
             file,
             pillar,
+            sym_mode,
             plugin,
             certify_lrat,
             tui,
@@ -869,6 +932,7 @@ where
                 )
             });
             let standalone_ok = certify_lrat
+                || sym_mode.is_some()
                 || target.is_some()
                 || from_trace.is_some()
                 || select_key
@@ -890,6 +954,7 @@ where
             bake::cmd_attack(
                 resolved_path.as_deref(),
                 pillar.as_deref(),
+                sym_mode.as_deref(),
                 plugin.as_deref(),
                 certify_lrat,
                 tui,

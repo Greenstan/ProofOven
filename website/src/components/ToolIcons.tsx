@@ -436,3 +436,40 @@ export function ArtifactIcon({ className = 'h-12 w-12', ...props }: IconProps) {
     </svg>
   )
 }
+
+export function ResolveIcon({ className = 'h-12 w-12', ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Magnifier handle */}
+      <path
+        d="M41 41 L54 54"
+        stroke={INK}
+        strokeWidth="7"
+        strokeLinecap="round"
+      />
+      <path
+        d="M41 41 L54 54"
+        stroke="#0EA5E9"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+      />
+      {/* Magnifier lens */}
+      <circle
+        cx="28"
+        cy="28"
+        r="18"
+        fill="#BAE6FD"
+        stroke={INK}
+        strokeWidth="4"
+      />
+      {/* Inner recipe match checkmark */}
+      <path
+        d="M20 28.5 L25.5 34 L36.5 22.5"
+        stroke={INK}
+        strokeWidth="4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

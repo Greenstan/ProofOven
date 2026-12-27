@@ -12,7 +12,7 @@ note: In baking _proofing_ is the process of letting the dough rise a bit before
 
 ## Master Specification & Module Plans
 
-Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the execution roadmap **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Phases 0–8).
+Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the execution roadmap **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Phases 0–6 shipped; Phases 7–8 planned).
 
 | Module | Directory & Plans |
 | :--- | :--- |
@@ -50,15 +50,15 @@ ProofOven's documentation is split into **four tracks** and powers the static si
 ## Repository Layout
 
 - `assets/`: Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`).
-- `compiler/`: 13-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + `egg` rules, `solver` CDCL/LRAT/`QF_BV`, `estimators`, `lattice`, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`, and `proofoven-wasm`).
-- `lean/`: Lean 4.16.0 certifying core across 6 libraries (`ProofOven.Kernel` with `AsyncUC`, `ProofOven.Metatheory`, `ProofOven.Interop`, `ProofOven.Measure`, `ProofOven.Quantum`, and `ProofOven.DensitySem`), with zero-`sorry` `RewriteSoundness`, `PRHL`, `EcosystemBridges`, and compile-time `AxiomAudit`.
+- `compiler/`: 13-crate Rust workspace (`syntax`, `ir` + `oven resolve` property-directed primitive resolver, `eval` + Bytecode VM, `rewrite` + 152 `egg` rules, `solver` CDCL/LRAT/`QF_BV`/`AC4` linear-first `QF_FF`, `estimators`, `lattice`, `prover` with direct game-AST lowering & 20/20 soundness mutants, `lean-bridge`, `cryptanalysis` with Horn/MSR, `trace_equiv` `--pillar equiv`, & Phase 6 symmetric trail engines, `latex`, `cli` `oven`, and `proofoven-wasm`).
+- `lean/`: Lean 4.16.0 certifying core across 6 libraries (`ProofOven.Kernel` with zero-TCB `CryptoExpr` replay, `PRHL` presampling/`SampleNTT`, `HCoeff`, `Indiff`, `Agm`, and `AsyncUC`; `ProofOven.Metatheory` with 152/152 `RewriteSoundness`; `ProofOven.Interop`; `ProofOven.Measure`; `ProofOven.Quantum`; and `ProofOven.DensitySem`), with zero `sorry` and compile-time `AxiomAudit`.
 - `studio/`: Tauri 2 desktop workbench (`oven studio`) with interactive protocol flow diagrams, 2-way CST-synced composer, and AES S-box heatmap.
 - `website/`: Static documentation site and client-side WASM playground built with TanStack Start, TanStack Router, TanStack Table, Bun, and Shiki.
 - `docs/`: 4-track modular documentation (`guide/`, `stdlib/`, `cli/`, `reference/`).
 - `specs/`: Master specification (`SPEC.md`), prioritized roadmap (`ROADMAP.md`), and 10 modular engineering plans (Phases 0–8).
 - `research/`: Curated reference papers on e-graphs, Lean 4 game-hopping, ZK circuit verification, Jasmin/HACL\*, and symbolic protocol analysis.
 - `editors/`: Syntax highlighting and icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub).
-- `tests/`: Phases 0–5 test corpus covering language, protocols, algorithms, ergonomics, ZK/ROS, cryptanalysis, and the 24-protocol Exotic Completeness Suite (`EX-01`..`EX-24`).
+- `tests/`: Phases 0–6 test corpus covering language, protocols, algorithms, ergonomics, ZK/ROS, cryptanalysis, the 24-protocol Exotic Completeness Suite (`EX-01`..`EX-24`), and Phase 6 fixtures (`tests/phase06/` for direct game-AST lowering, `--pillar equiv` RFID unlinkability, L3 `h_coeff`/`indiff`/`AGM` proofs, and `oven resolve` stubs).
 - `benchmarks/`: Benchmarks v2 (`v2/` with `B1`–`B10` sweeps and 50-case correctness suite), plus `psi/`, `symmetric/`, `phase01_cross_tool/`, and `phase04_cross_tool/`.
 - `ProofOven.kitchen`: Project manifest (`.kitchen` TOML-syntax config).
 

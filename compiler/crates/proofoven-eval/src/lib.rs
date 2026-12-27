@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod ct_audit;
 pub mod eval;
 pub mod gpu_kernels;
 pub mod runner;

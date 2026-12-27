@@ -3,13 +3,25 @@
 //! Statistical constant-time verification suite implementing the
 //! Reparaz–Balasch–Verbauwhede (`dudect`, DATE 2017) Welch's t-test methodology.
 //!
+//! Covers:
+//! - Mandatory positive control (deliberately leaky early-exit compare, `|t| > 20.0`)
+//! - Asymmetric & post-quantum primitives: `P256`, `Ristretto255`, `MLKEM-768`
+//! - Symmetric & AEAD primitives: `AES_GCM`, `ChaCha20_Poly1305`, `SPECK`, `Ascon`
+//! - Branchless RSA-OAEP unpadding path (`ct_audit_rsa_oaep_unpad`)
+//!
 //! Zero external dependencies beyond `proofoven_eval` and `std`.
 
+use proofoven_eval::ct_audit::{
+    ct_audit_aes_gcm_encrypt, ct_audit_ascon_aead_encrypt, ct_audit_chacha20_poly1305_encrypt,
+    ct_audit_mlkem768_decaps, ct_audit_p256_scalar_mul, ct_audit_ristretto255_scalar_mul,
+    ct_audit_rsa_oaep_unpad, ct_audit_speck128_encrypt,
+};
 use proofoven_eval::stdlib::crypto::{
-    curve_generator, ec_scalar_mul, mlkem_decaps, mlkem_encaps_deterministic,
-    mlkem_keygen_deterministic,
+    curve_generator, mlkem_encaps_deterministic, mlkem_keygen_deterministic,
 };
 use proofoven_eval::stdlib::parse_raw_bigint;
+use proofoven_eval::stdlib::pk_sym_extra::mgf1_sha256;
+use sha2::{Digest, Sha256};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -17,6 +29,10 @@ use std::time::Instant;
 /// `|t| > 4.5` indicates statistically distinguishable timing distributions
 /// (p < 10^-5 under the null hypothesis of equal means).
 const DUDECT_T_THRESHOLD: f64 = 4.5;
+
+/// Minimum Welch's |t| required on the deliberately leaky positive control to prove
+/// the statistical harness reliably detects real timing side channels.
+const DUDECT_LEAKY_CONTROL_MIN_T: f64 = 20.0;
 
 /// Upper percentile retained during `dudect` tail cropping (discards top 5%
 /// OS preemption / interrupt spikes using a pooled threshold).
@@ -35,7 +51,11 @@ struct XorShift64 {
 impl XorShift64 {
     fn new(seed: u64) -> Self {
         Self {
-            state: if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed },
+            state: if seed == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                seed
+            },
         }
     }
 
@@ -237,7 +257,7 @@ fn test_dudect_positive_control_detects_leak() {
     mismatch_first[0] ^= 0x01;
     let exact_match = secret.clone();
 
-    // Positive control MUST exceed |t| > 4.5 on the very first run (no retries).
+    // Positive control MUST exceed |t| > 20.0 on the very first run (no retries).
     let stats = run_dudect_round(
         0xD0DE_C701_0000_0001,
         200,
@@ -255,7 +275,7 @@ fn test_dudect_positive_control_detects_leak() {
     eprintln!(
         "[dudect] positive_control (leaky_early_exit_compare): t = {:+.3} (MUST satisfy |t| > {:.1}), mean_a = {:.1} ns (n={}), mean_b = {:.1} ns (n={}), p95_crop = {} ns",
         stats.t_stat,
-        DUDECT_T_THRESHOLD,
+        DUDECT_LEAKY_CONTROL_MIN_T,
         stats.mean_a_ns,
         stats.n_a,
         stats.mean_b_ns,
@@ -264,10 +284,10 @@ fn test_dudect_positive_control_detects_leak() {
     );
 
     assert!(
-        stats.t_stat.abs() > DUDECT_T_THRESHOLD,
-        "positive control failed to detect deliberate timing leak: |t| = {:.3} <= {:.1}",
+        stats.t_stat.abs() > DUDECT_LEAKY_CONTROL_MIN_T,
+        "positive control failed to detect deliberate timing leak with strong confidence: |t| = {:.3} <= {:.1}",
         stats.t_stat.abs(),
-        DUDECT_T_THRESHOLD
+        DUDECT_LEAKY_CONTROL_MIN_T
     );
 }
 
@@ -283,9 +303,8 @@ fn test_dudect_p256_scalar_mul() {
         parse_raw_bigint("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
             .unwrap();
 
-    // Sanity check both scalar multiplications succeed and differ.
-    let p_low = ec_scalar_mul(&g, &low_hw).expect("P256 low-HW scalar mul");
-    let p_high = ec_scalar_mul(&g, &high_hw).expect("P256 high-HW scalar mul");
+    let p_low = ct_audit_p256_scalar_mul(&g, &low_hw).expect("P256 low-HW scalar mul");
+    let p_high = ct_audit_p256_scalar_mul(&g, &high_hw).expect("P256 high-HW scalar mul");
     assert_ne!(p_low, p_high);
 
     assert_constant_time(
@@ -294,11 +313,11 @@ fn test_dudect_p256_scalar_mul() {
         128,
         4_000,
         || {
-            let pt = ec_scalar_mul(black_box(&g), black_box(&low_hw)).unwrap();
+            let pt = ct_audit_p256_scalar_mul(black_box(&g), black_box(&low_hw)).unwrap();
             black_box(pt);
         },
         || {
-            let pt = ec_scalar_mul(black_box(&g), black_box(&high_hw)).unwrap();
+            let pt = ct_audit_p256_scalar_mul(black_box(&g), black_box(&high_hw)).unwrap();
             black_box(pt);
         },
     );
@@ -316,8 +335,10 @@ fn test_dudect_ristretto255_scalar_mul() {
         parse_raw_bigint("0x0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
             .unwrap();
 
-    let p_low = ec_scalar_mul(&b, &low_hw).expect("Ristretto255 low-HW scalar mul");
-    let p_high = ec_scalar_mul(&b, &high_hw).expect("Ristretto255 high-HW scalar mul");
+    let p_low = ct_audit_ristretto255_scalar_mul(&b, &low_hw)
+        .expect("Ristretto255 low-HW scalar mul");
+    let p_high = ct_audit_ristretto255_scalar_mul(&b, &high_hw)
+        .expect("Ristretto255 high-HW scalar mul");
     assert_ne!(p_low, p_high);
 
     assert_constant_time(
@@ -326,11 +347,13 @@ fn test_dudect_ristretto255_scalar_mul() {
         128,
         4_000,
         || {
-            let pt = ec_scalar_mul(black_box(&b), black_box(&low_hw)).unwrap();
+            let pt =
+                ct_audit_ristretto255_scalar_mul(black_box(&b), black_box(&low_hw)).unwrap();
             black_box(pt);
         },
         || {
-            let pt = ec_scalar_mul(black_box(&b), black_box(&high_hw)).unwrap();
+            let pt =
+                ct_audit_ristretto255_scalar_mul(black_box(&b), black_box(&high_hw)).unwrap();
             black_box(pt);
         },
     );
@@ -351,10 +374,9 @@ fn test_dudect_mlkem_decaps_implicit_rejection() {
     let mid = ct_tampered.len() / 2;
     ct_tampered[mid] ^= 0x80;
 
-    // Verify valid decapsulation recovers ss_valid and tampered ciphertext triggers
-    // constant-time implicit rejection (different 32-byte shared secret, no error).
-    let dec_valid = mlkem_decaps(&sk, &ct_valid).expect("ML-KEM-768 valid decaps");
-    let dec_tampered = mlkem_decaps(&sk, &ct_tampered).expect("ML-KEM-768 implicit rejection");
+    let dec_valid = ct_audit_mlkem768_decaps(&sk, &ct_valid).expect("ML-KEM-768 valid decaps");
+    let dec_tampered =
+        ct_audit_mlkem768_decaps(&sk, &ct_tampered).expect("ML-KEM-768 implicit rejection");
     assert_eq!(dec_valid, ss_valid);
     assert_eq!(dec_tampered.len(), 32);
     assert_ne!(dec_tampered, ss_valid);
@@ -365,12 +387,249 @@ fn test_dudect_mlkem_decaps_implicit_rejection() {
         80,
         2_000,
         || {
-            let ss = mlkem_decaps(black_box(&sk), black_box(&ct_valid)).unwrap();
+            let ss = ct_audit_mlkem768_decaps(black_box(&sk), black_box(&ct_valid)).unwrap();
             black_box(ss);
         },
         || {
-            let ss = mlkem_decaps(black_box(&sk), black_box(&ct_tampered)).unwrap();
+            let ss = ct_audit_mlkem768_decaps(black_box(&sk), black_box(&ct_tampered)).unwrap();
             black_box(ss);
+        },
+    );
+}
+
+#[test]
+fn test_dudect_aes_gcm_encrypt() {
+    let key_zero = [0x00u8; 16];
+    let key_ones = [0xFFu8; 16];
+    let nonce = [0x42u8; 12];
+    let aad = [0x13u8; 32];
+    let pt_zero = [0x00u8; 256];
+    let pt_ones = [0xFFu8; 256];
+
+    let (ct_a, tag_a) = ct_audit_aes_gcm_encrypt(&key_zero, &nonce, &aad, &pt_zero).unwrap();
+    let (ct_b, tag_b) = ct_audit_aes_gcm_encrypt(&key_ones, &nonce, &aad, &pt_ones).unwrap();
+    assert_ne!(ct_a, ct_b);
+    assert_ne!(tag_a, tag_b);
+
+    assert_constant_time(
+        "aes_gcm_encrypt (HW=0 vs HW=max key/pt, 256B x4)",
+        0xD0DE_C705_0000_0005,
+        128,
+        4_000,
+        || {
+            for _ in 0..4 {
+                let res = ct_audit_aes_gcm_encrypt(
+                    black_box(&key_zero),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_zero),
+                )
+                .unwrap();
+                black_box(res);
+            }
+        },
+        || {
+            for _ in 0..4 {
+                let res = ct_audit_aes_gcm_encrypt(
+                    black_box(&key_ones),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_ones),
+                )
+                .unwrap();
+                black_box(res);
+            }
+        },
+    );
+}
+
+#[test]
+fn test_dudect_chacha20_poly1305_encrypt() {
+    let key_zero = [0x00u8; 32];
+    let key_ones = [0xFFu8; 32];
+    let nonce = [0x24u8; 12];
+    let aad = [0x37u8; 32];
+    let pt_zero = [0x00u8; 256];
+    let pt_ones = [0xFFu8; 256];
+
+    let (ct_a, tag_a) =
+        ct_audit_chacha20_poly1305_encrypt(&key_zero, &nonce, &aad, &pt_zero).unwrap();
+    let (ct_b, tag_b) =
+        ct_audit_chacha20_poly1305_encrypt(&key_ones, &nonce, &aad, &pt_ones).unwrap();
+    assert_ne!(ct_a, ct_b);
+    assert_ne!(tag_a, tag_b);
+
+    assert_constant_time(
+        "chacha20_poly1305_encrypt (HW=0 vs HW=max key/pt, 256B x4)",
+        0xD0DE_C706_0000_0006,
+        128,
+        4_000,
+        || {
+            for _ in 0..4 {
+                let res = ct_audit_chacha20_poly1305_encrypt(
+                    black_box(&key_zero),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_zero),
+                )
+                .unwrap();
+                black_box(res);
+            }
+        },
+        || {
+            for _ in 0..4 {
+                let res = ct_audit_chacha20_poly1305_encrypt(
+                    black_box(&key_ones),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_ones),
+                )
+                .unwrap();
+                black_box(res);
+            }
+        },
+    );
+}
+
+#[test]
+fn test_dudect_speck128_encrypt() {
+    let key_zero = [0x00u8; 16];
+    let key_ones = [0xFFu8; 16];
+    let pt_zero = [0x00u8; 16];
+    let pt_ones = [0xFFu8; 16];
+
+    let ct_a = ct_audit_speck128_encrypt(&key_zero, &pt_zero);
+    let ct_b = ct_audit_speck128_encrypt(&key_ones, &pt_ones);
+    assert_ne!(ct_a, ct_b);
+
+    assert_constant_time(
+        "speck128_encrypt (HW=0 vs HW=max key/block, x64 batch)",
+        0xD0DE_C707_0000_0007,
+        200,
+        4_000,
+        || {
+            let mut blk = pt_zero;
+            for _ in 0..64 {
+                blk = ct_audit_speck128_encrypt(black_box(&key_zero), black_box(&blk));
+            }
+            black_box(blk);
+        },
+        || {
+            let mut blk = pt_ones;
+            for _ in 0..64 {
+                blk = ct_audit_speck128_encrypt(black_box(&key_ones), black_box(&blk));
+            }
+            black_box(blk);
+        },
+    );
+}
+
+#[test]
+fn test_dudect_ascon_aead_encrypt() {
+    let key_zero = [0x00u8; 16];
+    let key_ones = [0xFFu8; 16];
+    let nonce = [0x5Au8; 16];
+    let aad = [0x21u8; 32];
+    let pt_zero = [0x00u8; 256];
+    let pt_ones = [0xFFu8; 256];
+
+    let (ct_a, tag_a) = ct_audit_ascon_aead_encrypt(&key_zero, &nonce, &aad, &pt_zero);
+    let (ct_b, tag_b) = ct_audit_ascon_aead_encrypt(&key_ones, &nonce, &aad, &pt_ones);
+    assert_ne!(ct_a, ct_b);
+    assert_ne!(tag_a, tag_b);
+
+    assert_constant_time(
+        "ascon_aead128_encrypt (HW=0 vs HW=max key/pt, 256B x8)",
+        0xD0DE_C708_0000_0008,
+        128,
+        4_000,
+        || {
+            for _ in 0..8 {
+                let res = ct_audit_ascon_aead_encrypt(
+                    black_box(&key_zero),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_zero),
+                );
+                black_box(res);
+            }
+        },
+        || {
+            for _ in 0..8 {
+                let res = ct_audit_ascon_aead_encrypt(
+                    black_box(&key_ones),
+                    black_box(&nonce),
+                    black_box(&aad),
+                    black_box(&pt_ones),
+                );
+                black_box(res);
+            }
+        },
+    );
+}
+
+#[test]
+fn test_dudect_rsa_oaep_unpad() {
+    // Construct a valid 128-byte (1024-bit) RFC 8017 OAEP-SHA256 encoded message `em_valid`
+    // and a corrupted `em_invalid` (bad Y byte, bad lHash, and bad PS).
+    const K: usize = 128;
+    const H_LEN: usize = 32;
+    let label = b"proofoven-oaep-audit";
+    let msg = b"secret-payload-32-bytes-01234567";
+    let seed = [0x5Cu8; H_LEN];
+
+    let l_hash: [u8; H_LEN] = Sha256::digest(label).into();
+    let db_len = K - H_LEN - 1;
+    let ps_len = db_len - H_LEN - 1 - msg.len();
+
+    let mut db = Vec::with_capacity(db_len);
+    db.extend_from_slice(&l_hash);
+    db.resize(H_LEN + ps_len, 0u8);
+    db.push(0x01);
+    db.extend_from_slice(msg);
+
+    let db_mask = mgf1_sha256(&seed, db_len);
+    let mut masked_db = vec![0u8; db_len];
+    for i in 0..db_len {
+        masked_db[i] = db[i] ^ db_mask[i];
+    }
+    let seed_mask = mgf1_sha256(&masked_db, H_LEN);
+    let mut masked_seed = [0u8; H_LEN];
+    for i in 0..H_LEN {
+        masked_seed[i] = seed[i] ^ seed_mask[i];
+    }
+
+    let mut em_valid = Vec::with_capacity(K);
+    em_valid.push(0x00);
+    em_valid.extend_from_slice(&masked_seed);
+    em_valid.extend_from_slice(&masked_db);
+
+    let mut em_invalid = em_valid.clone();
+    em_invalid[0] = 0x01; // Bad leading Y byte
+    em_invalid[1 + H_LEN] ^= 0xFF; // Corrupts masked_db -> invalid lHash + PS
+
+    let (valid_a, sep_a, db_a) = ct_audit_rsa_oaep_unpad(&em_valid, label);
+    let (valid_b, _, _) = ct_audit_rsa_oaep_unpad(&em_invalid, label);
+    assert_eq!(valid_a, 1);
+    assert_eq!(&db_a[sep_a + 1..], msg);
+    assert_eq!(valid_b, 0);
+
+    assert_constant_time(
+        "rsa_oaep_unpad (valid vs corrupted OAEP padding, x8)",
+        0xD0DE_C709_0000_0009,
+        128,
+        4_000,
+        || {
+            for _ in 0..8 {
+                let res = ct_audit_rsa_oaep_unpad(black_box(&em_valid), black_box(label));
+                black_box(res);
+            }
+        },
+        || {
+            for _ in 0..8 {
+                let res = ct_audit_rsa_oaep_unpad(black_box(&em_invalid), black_box(label));
+                black_box(res);
+            }
         },
     );
 }

@@ -268,7 +268,7 @@ refine ddh_hybrid:
 }
 
 #[test]
-fn mutate_soundness_achieves_100_percent_kill_rate_across_14_mutants() {
+fn mutate_soundness_achieves_100_percent_kill_rate_across_20_mutants() {
     let out = run_oven(&[
         "mutate",
         "--suite",
@@ -287,15 +287,15 @@ fn mutate_soundness_achieves_100_percent_kill_rate_across_14_mutants() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
-    assert_eq!(json["total"], 14);
-    assert_eq!(json["killed"], 14);
+    assert_eq!(json["total"], 20);
+    assert_eq!(json["killed"], 20);
     assert_eq!(json["survived"], 0);
     let rate = json["kill_rate"].as_f64().unwrap();
     assert!((rate - 100.0).abs() < 1e-6, "kill_rate={rate}");
 }
 
 #[test]
-fn audit_axioms_verifies_120_rule_bijection_and_zero_sorry_live() {
+fn audit_axioms_verifies_152_rule_bijection_and_zero_sorry_live() {
     let out = run_oven(&["audit-axioms", "--format", "json"]);
     assert_eq!(
         out.status.code(),
@@ -306,8 +306,8 @@ fn audit_axioms_verifies_120_rule_bijection_and_zero_sorry_live() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
-    assert_eq!(json["total_rewrite_rules"], 120);
-    assert_eq!(json["matched_rewrite_rules"], 120);
+    assert_eq!(json["total_rewrite_rules"], 152);
+    assert_eq!(json["matched_rewrite_rules"], 152);
     assert_eq!(json["report"]["bijection_ok"], true);
     assert_eq!(json["report"]["passed"], true);
     assert_eq!(json["report"]["forbidden_axioms"].as_array().unwrap().len(), 0);

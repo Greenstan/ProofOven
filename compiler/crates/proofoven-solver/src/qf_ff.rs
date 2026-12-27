@@ -47,6 +47,12 @@ pub fn mod_inv(a: &BigInt, p: &BigInt) -> Option<BigInt> {
     if an.is_zero() {
         return None;
     }
+    if an.is_one() {
+        return Some(BigInt::one());
+    }
+    if &an + BigInt::one() == *p {
+        return Some(an);
+    }
     let eg = an.extended_gcd(p);
     if eg.gcd.is_one() {
         Some(eg.x.mod_floor(p))
@@ -429,7 +435,13 @@ impl FpPoly {
                     .get(v)
                     .map(|x| mod_norm(x, &self.prime))
                     .unwrap_or_else(BigInt::zero);
-                let pwr = v_val.modpow(&BigInt::from(e), &self.prime);
+                let pwr = if e == 1 {
+                    v_val
+                } else if e == 2 {
+                    mod_mul(&v_val, &v_val, &self.prime)
+                } else {
+                    v_val.modpow(&BigInt::from(e), &self.prime)
+                };
                 term_val = mod_mul(&term_val, &pwr, &self.prime);
                 if term_val.is_zero() {
                     break;
@@ -456,7 +468,13 @@ impl FpPoly {
         let mut raw = Vec::with_capacity(self.terms.len());
         for (m, c) in &self.terms {
             if let Some(&e) = m.0.get(var) {
-                let factor = vn.modpow(&BigInt::from(e), &self.prime);
+                let factor = if e == 1 {
+                    vn.clone()
+                } else if e == 2 {
+                    mod_mul(&vn, &vn, &self.prime)
+                } else {
+                    vn.modpow(&BigInt::from(e), &self.prime)
+                };
                 let nc = mod_mul(c, &factor, &self.prime);
                 if !nc.is_zero() {
                     let mut nm = m.0.clone();
@@ -470,13 +488,45 @@ impl FpPoly {
         Self::from_terms(raw, self.prime.clone())
     }
 
+    /// Single-pass O(nnz(self)) substitution of a map of variable assignments `var -> val (mod p)`.
+    pub fn substitute_map(&self, assign: &BTreeMap<String, BigInt>) -> Self {
+        if assign.is_empty() || self.terms.is_empty() {
+            return self.clone();
+        }
+        let mut raw = Vec::with_capacity(self.terms.len());
+        for (m, c) in &self.terms {
+            let mut coeff = c.clone();
+            let mut nm = BTreeMap::new();
+            let mut zeroed = false;
+            for (v, &e) in &m.0 {
+                if let Some(val) = assign.get(v) {
+                    let vn = mod_norm(val, &self.prime);
+                    let factor = if e == 1 {
+                        vn
+                    } else if e == 2 {
+                        mod_mul(&vn, &vn, &self.prime)
+                    } else {
+                        vn.modpow(&BigInt::from(e), &self.prime)
+                    };
+                    coeff = mod_mul(&coeff, &factor, &self.prime);
+                    if coeff.is_zero() {
+                        zeroed = true;
+                        break;
+                    }
+                } else {
+                    nm.insert(v.clone(), e);
+                }
+            }
+            if !zeroed && !coeff.is_zero() {
+                raw.push((Monomial(nm), coeff));
+            }
+        }
+        Self::from_terms(raw, self.prime.clone())
+    }
+
     /// Substitute multiple variables at once.
     pub fn substitute_many(&self, assign: &BTreeMap<String, BigInt>) -> Self {
-        let mut cur = self.clone();
-        for (v, val) in assign {
-            cur = cur.substitute(v, val);
-        }
-        cur
+        self.substitute_map(assign)
     }
 
     /// Multivariate polynomial division `self = sum(q_i * divisors[i]) + rem`.
@@ -1329,5 +1379,843 @@ pub fn check_qfff_uniqueness(
         UniquenessResult::Unknown
     } else {
         UniquenessResult::Unique(w1)
+    }
+}
+
+// ============================================================================
+// Pillar 6.4b: Degree-Stratified Linear-First `AC4` Sparse F_p Gaussian Elimination
+// ============================================================================
+
+/// Outcome of the degree-stratified linear-first `AC4` sparse `F_p` Gaussian elimination
+/// ZK constraint verifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ac4Result {
+    /// Linear contradiction (`0 == c` for `c != 0`) or nonlinear inconsistency over `F_p`.
+    OverConstrainedUnsat {
+        unsat_row_indices: Vec<usize>,
+        proof_summary: String,
+    },
+    /// Under-constrained circuit with two concretely verified distinct witnesses
+    /// (`witness_1 != witness_2` mod `p`) both satisfying 100% of original constraints.
+    UnderConstrained {
+        free_vars: Vec<String>,
+        witness_1: BTreeMap<String, BigInt>,
+        witness_2: BTreeMap<String, BigInt>,
+    },
+    /// Every witness variable is uniquely fixed by the public inputs.
+    UniquelyDetermined {
+        solved_vars: BTreeMap<String, BigInt>,
+        linear_eliminated_count: usize,
+        nonlinear_core_size: usize,
+    },
+    /// Remaining nonlinear core exceeded solver budget after linear-first elimination.
+    Unknown {
+        reason: String,
+        linear_eliminated_count: usize,
+        nonlinear_core_size: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct SparseLinRow {
+    /// Non-zero coefficients `col_id -> coeff in [1, p)`.
+    coeffs: BTreeMap<usize, BigInt>,
+    /// Right-hand side in `[0, p)` representing `sum(coeffs[c] * x_c) == rhs (mod p)`.
+    rhs: BigInt,
+    /// Provenance node ID for O(1) dependency tracking during Gaussian elimination.
+    prov_id: usize,
+}
+
+#[derive(Debug, Default)]
+struct ProvenanceGraph {
+    orig_row: Vec<Option<usize>>,
+    parents: Vec<Vec<usize>>,
+}
+
+impl ProvenanceGraph {
+    fn new_leaf(&mut self, orig_idx: usize) -> usize {
+        let id = self.orig_row.len();
+        self.orig_row.push(Some(orig_idx));
+        self.parents.push(Vec::new());
+        id
+    }
+
+    fn link(&mut self, target_prov: usize, pivot_prov: usize) {
+        self.parents[target_prov].push(pivot_prov);
+    }
+
+    fn collect_orig_rows(&self, root_prov: usize) -> Vec<usize> {
+        let mut visited = BTreeSet::new();
+        let mut origs = BTreeSet::new();
+        let mut stack = vec![root_prov];
+        while let Some(u) = stack.pop() {
+            if !visited.insert(u) {
+                continue;
+            }
+            if let Some(o) = self.orig_row[u] {
+                origs.insert(o);
+            }
+            for &p in &self.parents[u] {
+                if !visited.contains(&p) {
+                    stack.push(p);
+                }
+            }
+        }
+        origs.into_iter().collect()
+    }
+}
+
+fn poly_to_sparse_linear(
+    poly: &FpPoly,
+    var_to_col: &BTreeMap<String, usize>,
+    prov_id: usize,
+    prime: &BigInt,
+) -> Option<SparseLinRow> {
+    let mut coeffs = BTreeMap::new();
+    let mut const_term = BigInt::zero();
+    for (m, c) in &poly.terms {
+        let deg = m.total_degree();
+        if deg == 0 {
+            const_term = mod_add(&const_term, c, prime);
+        } else if deg == 1 {
+            let (var_name, _) = m.0.iter().next()?;
+            let &col = var_to_col.get(var_name)?;
+            let updated = match coeffs.get(&col) {
+                Some(prev) => mod_add(prev, c, prime),
+                None => mod_norm(c, prime),
+            };
+            if updated.is_zero() {
+                coeffs.remove(&col);
+            } else {
+                coeffs.insert(col, updated);
+            }
+        } else {
+            return None;
+        }
+    }
+    let rhs = mod_neg(&const_term, prime);
+    Some(SparseLinRow {
+        coeffs,
+        rhs,
+        prov_id,
+    })
+}
+
+fn sparse_pivot_to_rhs_poly(
+    pcol: usize,
+    row: &SparseLinRow,
+    col_to_var: &[String],
+    prime: &BigInt,
+) -> FpPoly {
+    let mut raw = Vec::with_capacity(row.coeffs.len());
+    if !row.rhs.is_zero() {
+        raw.push((Monomial::one(), row.rhs.clone()));
+    }
+    for (&c, coeff) in &row.coeffs {
+        if c != pcol {
+            raw.push((Monomial::var(col_to_var[c].clone()), mod_neg(coeff, prime)));
+        }
+    }
+    FpPoly::from_terms(raw, prime.clone())
+}
+
+fn sparse_row_to_poly(row: &SparseLinRow, col_to_var: &[String], prime: &BigInt) -> FpPoly {
+    let mut raw = Vec::with_capacity(row.coeffs.len() + 1);
+    for (&c, coeff) in &row.coeffs {
+        raw.push((Monomial::var(col_to_var[c].clone()), coeff.clone()));
+    }
+    if !row.rhs.is_zero() {
+        raw.push((Monomial::one(), mod_neg(&row.rhs, prime)));
+    }
+    FpPoly::from_terms(raw, prime.clone())
+}
+
+/// Evaluate all RREF parametric pivot rows and fixed variables to lift a partial assignment
+/// (covering free / nonlinear-core variables) to a complete witness map over all witness vars.
+fn lift_witness(
+    base_assign: &BTreeMap<String, BigInt>,
+    fixed_vars: &BTreeMap<String, BigInt>,
+    parametric_pivots: &[(usize, SparseLinRow)],
+    col_to_var: &[String],
+    all_witness_vars: &BTreeSet<String>,
+    prime: &BigInt,
+) -> BTreeMap<String, BigInt> {
+    let mut out = BTreeMap::new();
+    for v in all_witness_vars {
+        if let Some(val) = fixed_vars.get(v) {
+            out.insert(v.clone(), mod_norm(val, prime));
+        } else if let Some(val) = base_assign.get(v) {
+            out.insert(v.clone(), mod_norm(val, prime));
+        } else {
+            out.insert(v.clone(), BigInt::zero());
+        }
+    }
+    // Evaluate every RREF pivot variable from the free variables.
+    for (pcol, row) in parametric_pivots {
+        let mut acc = row.rhs.clone();
+        for (&c, coeff) in &row.coeffs {
+            if c == *pcol {
+                continue;
+            }
+            let v_val = out
+                .get(&col_to_var[c])
+                .cloned()
+                .unwrap_or_else(BigInt::zero);
+            if !v_val.is_zero() {
+                let prod = mod_mul(coeff, &v_val, prime);
+                acc = mod_sub(&acc, &prod, prime);
+            }
+        }
+        out.insert(col_to_var[*pcol].clone(), acc);
+    }
+    out
+}
+
+fn verify_full_witness(
+    polys: &[FpPoly],
+    public_assign: &BTreeMap<String, BigInt>,
+    witness: &BTreeMap<String, BigInt>,
+    prime: &BigInt,
+) -> bool {
+    let mut full = BTreeMap::new();
+    for (k, v) in witness {
+        full.insert(k.clone(), mod_norm(v, prime));
+    }
+    for (k, v) in public_assign {
+        full.insert(k.clone(), mod_norm(v, prime));
+    }
+    polys.iter().all(|p| p.eval(&full).is_zero())
+}
+
+/// Sparse Gauss-Jordan RREF over `F_p` using minimum-nnz row selection and Markowitz /
+/// nonlinear-decoupling column selection (`(nl_freq, col_degree, col_id)`).
+fn sparse_rref_fp(
+    linear_rows: Vec<SparseLinRow>,
+    num_cols: usize,
+    nl_var_freq: &[usize],
+    prov: &mut ProvenanceGraph,
+    prime: &BigInt,
+) -> Result<(Vec<(usize, BigInt)>, Vec<(usize, SparseLinRow)>), Ac4Result> {
+    let mut rows: Vec<Option<SparseLinRow>> = linear_rows.into_iter().map(Some).collect();
+    let mut col_rows: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); num_cols];
+    let mut unpivoted: BTreeSet<usize> = BTreeSet::new();
+    let mut row_queue: BTreeSet<(usize, usize)> = BTreeSet::new();
+
+    for (rid, opt_r) in rows.iter().enumerate() {
+        if let Some(r) = opt_r {
+            for &c in r.coeffs.keys() {
+                col_rows[c].insert(rid);
+            }
+            unpivoted.insert(rid);
+            row_queue.insert((r.coeffs.len(), rid));
+        }
+    }
+
+    let mut pivots: Vec<(usize, usize)> = Vec::new();
+
+    while let Some((_nnz, rid)) = row_queue.pop_first() {
+        if !unpivoted.remove(&rid) {
+            continue;
+        }
+        let Some(row_ref) = rows[rid].as_ref() else {
+            continue;
+        };
+        if row_ref.coeffs.is_empty() {
+            if !row_ref.rhs.is_zero() {
+                let unsat_row_indices = prov.collect_orig_rows(row_ref.prov_id);
+                return Err(Ac4Result::OverConstrainedUnsat {
+                    unsat_row_indices,
+                    proof_summary: format!(
+                        "sparse F_p Gaussian elimination derived linear contradiction 0 == {} (mod p)",
+                        row_ref.rhs
+                    ),
+                });
+            }
+            rows[rid] = None;
+            continue;
+        }
+
+        // Choose pivot column minimizing (nonlinear_frequency, column_fill_degree, col_id).
+        let pcol = *row_ref
+            .coeffs
+            .keys()
+            .min_by_key(|&&c| (nl_var_freq[c], col_rows[c].len(), c))
+            .expect("non-empty row");
+
+        // Scale pivot row so `coeffs[pcol] == 1`.
+        let lead = row_ref.coeffs[&pcol].clone();
+        if !lead.is_one() {
+            let Some(inv) = mod_inv(&lead, prime) else {
+                return Err(Ac4Result::Unknown {
+                    reason: format!("non-invertible pivot coefficient {lead} mod {prime}"),
+                    linear_eliminated_count: 0,
+                    nonlinear_core_size: 0,
+                });
+            };
+            let r_mut = rows[rid].as_mut().expect("pivot row present");
+            for val in r_mut.coeffs.values_mut() {
+                *val = mod_mul(val, &inv, prime);
+            }
+            r_mut.rhs = mod_mul(&r_mut.rhs, &inv, prime);
+        }
+
+        let (pivot_non_pivot, pivot_rhs, pivot_prov_id) = {
+            let pr = rows[rid].as_ref().expect("pivot row present");
+            let non_piv: Vec<(usize, BigInt)> = pr
+                .coeffs
+                .iter()
+                .filter(|&(&c, _)| c != pcol)
+                .map(|(&c, v)| (c, v.clone()))
+                .collect();
+            (non_piv, pr.rhs.clone(), pr.prov_id)
+        };
+
+        // Eliminate `pcol` from ALL other active rows (Gauss-Jordan single-pass RREF).
+        let targets: Vec<usize> = col_rows[pcol]
+            .iter()
+            .copied()
+            .filter(|&other| other != rid)
+            .collect();
+
+        for other in targets {
+            col_rows[pcol].remove(&other);
+            let is_unpiv = unpivoted.contains(&other);
+            let Some(other_row) = rows[other].as_mut() else {
+                continue;
+            };
+            let old_nnz = other_row.coeffs.len();
+            if is_unpiv {
+                row_queue.remove(&(old_nnz, other));
+            }
+            let Some(factor) = other_row.coeffs.remove(&pcol) else {
+                if is_unpiv {
+                    row_queue.insert((other_row.coeffs.len(), other));
+                }
+                continue;
+            };
+
+            for (c, pv) in &pivot_non_pivot {
+                let sub_val = mod_mul(&factor, pv, prime);
+                let new_val = match other_row.coeffs.get(c) {
+                    Some(cur) => mod_sub(cur, &sub_val, prime),
+                    None => mod_neg(&sub_val, prime),
+                };
+                if new_val.is_zero() {
+                    other_row.coeffs.remove(c);
+                    col_rows[*c].remove(&other);
+                } else {
+                    other_row.coeffs.insert(*c, new_val);
+                    col_rows[*c].insert(other);
+                }
+            }
+
+            if !pivot_rhs.is_zero() {
+                let rhs_sub = mod_mul(&factor, &pivot_rhs, prime);
+                other_row.rhs = mod_sub(&other_row.rhs, &rhs_sub, prime);
+            }
+            prov.link(other_row.prov_id, pivot_prov_id);
+
+            if is_unpiv {
+                if other_row.coeffs.is_empty() {
+                    if !other_row.rhs.is_zero() {
+                        let unsat_row_indices = prov.collect_orig_rows(other_row.prov_id);
+                        return Err(Ac4Result::OverConstrainedUnsat {
+                            unsat_row_indices,
+                            proof_summary: format!(
+                                "sparse F_p Gaussian elimination derived linear contradiction 0 == {} (mod p)",
+                                other_row.rhs
+                            ),
+                        });
+                    }
+                    unpivoted.remove(&other);
+                    rows[other] = None;
+                } else {
+                    row_queue.insert((other_row.coeffs.len(), other));
+                }
+            }
+        }
+
+        pivots.push((pcol, rid));
+    }
+
+    let mut solved_consts: Vec<(usize, BigInt)> = Vec::new();
+    let mut parametric_pivots: Vec<(usize, SparseLinRow)> = Vec::new();
+    for (pcol, rid) in pivots {
+        let Some(row) = rows[rid].take() else {
+            continue;
+        };
+        if row.coeffs.len() == 1 {
+            solved_consts.push((pcol, row.rhs));
+        } else {
+            parametric_pivots.push((pcol, row));
+        }
+    }
+
+    Ok((solved_consts, parametric_pivots))
+}
+
+/// Degree-stratified linear-first `AC4` sparse `F_p` Gaussian elimination verifier for
+/// R1CS / polynomial ZK constraint systems over arbitrary prime fields `F_p` (including
+/// 254-bit BN254 and 255-bit BLS12-381 scalar primes).
+///
+/// Pipeline:
+/// 1. Substitute `public_assign` into all constraints in single-pass O(nnz).
+/// 2. Partition remaining constraints into linear (`deg <= 1`) vs. nonlinear (`deg >= 2`).
+/// 3. Run sparse Gauss-Jordan RREF in `F_p` to eliminate uniquely determined linear variables
+///    and small-support affine dependencies, substitute into the nonlinear core, and iterate
+///    to fixpoint.
+/// 4. Certify one of `OverConstrainedUnsat`, `UnderConstrained` (with two concretely verified
+///    distinct witnesses `witness_1 != witness_2`), or `UniquelyDetermined`.
+pub fn solve_ac4_linear_first(
+    polys: &[FpPoly],
+    public_assign: &BTreeMap<String, BigInt>,
+    private_vars: &[String],
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> Ac4Result {
+    if *prime < BigInt::from(2) {
+        return Ac4Result::Unknown {
+            reason: format!("modulus {prime} must be a prime >= 2"),
+            linear_eliminated_count: 0,
+            nonlinear_core_size: polys.len(),
+        };
+    }
+
+    let norm_public: BTreeMap<String, BigInt> = public_assign
+        .iter()
+        .map(|(k, v)| (k.clone(), mod_norm(v, prime)))
+        .collect();
+
+    // Collect all witness variables deterministically.
+    let mut all_witness_vars: BTreeSet<String> = private_vars.iter().cloned().collect();
+    for p in polys {
+        for v in p.vars() {
+            if !norm_public.contains_key(&v) {
+                all_witness_vars.insert(v);
+            }
+        }
+    }
+
+    let col_to_var: Vec<String> = all_witness_vars.iter().cloned().collect();
+    let var_to_col: BTreeMap<String, usize> = col_to_var
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.clone(), i))
+        .collect();
+    let num_cols = col_to_var.len();
+
+    let mut prov = ProvenanceGraph::default();
+    let mut linear_rows: Vec<SparseLinRow> = Vec::new();
+    let mut nonlinear_core: Vec<(usize, FpPoly)> = Vec::new();
+
+    // Step 1: Substitute public inputs and partition linear (`deg <= 1`) vs. nonlinear (`deg >= 2`).
+    for (idx, poly) in polys.iter().enumerate() {
+        let sub = poly.substitute_map(&norm_public);
+        if sub.is_zero() {
+            continue;
+        }
+        if sub.is_nonzero_constant() {
+            return Ac4Result::OverConstrainedUnsat {
+                unsat_row_indices: vec![idx],
+                proof_summary: format!(
+                    "constraint row {idx} reduces to non-zero constant under public inputs"
+                ),
+            };
+        }
+        if sub.total_degree() <= 1 {
+            let pid = prov.new_leaf(idx);
+            if let Some(row) = poly_to_sparse_linear(&sub, &var_to_col, pid, prime) {
+                linear_rows.push(row);
+            }
+        } else {
+            nonlinear_core.push((idx, sub));
+        }
+    }
+
+    // Step 2: Iterative linear-first fixpoint loop.
+    let mut fixed_vars: BTreeMap<String, BigInt> = BTreeMap::new();
+    let mut parametric_pivots: Vec<(usize, SparseLinRow)> = Vec::new();
+    let mut linear_eliminated_count = 0usize;
+
+    loop {
+        // Compute variable frequency in current nonlinear core so RREF prioritizes decoupling
+        // purely linear variables from the nonlinear core.
+        let mut nl_var_freq = vec![0usize; num_cols];
+        for (_, p) in &nonlinear_core {
+            for v in p.vars() {
+                if let Some(&c) = var_to_col.get(&v) {
+                    nl_var_freq[c] += 1;
+                }
+            }
+        }
+
+        // Combine any carried parametric pivots with newly linearized rows.
+        let mut combined_linear = Vec::with_capacity(parametric_pivots.len() + linear_rows.len());
+        for (_, row) in parametric_pivots.drain(..) {
+            combined_linear.push(row);
+        }
+        combined_linear.append(&mut linear_rows);
+
+        let (solved_consts, new_parametric) =
+            match sparse_rref_fp(combined_linear, num_cols, &nl_var_freq, &mut prov, prime) {
+                Ok(res) => res,
+                Err(early) => return early,
+            };
+        parametric_pivots = new_parametric;
+
+        let mut newly_solved: BTreeMap<String, BigInt> = BTreeMap::new();
+        for (col, val) in solved_consts {
+            let name = col_to_var[col].clone();
+            if let Some(prev) = fixed_vars.get(&name) {
+                if *prev != val {
+                    return Ac4Result::OverConstrainedUnsat {
+                        unsat_row_indices: Vec::new(),
+                        proof_summary: format!(
+                            "variable '{name}' over-constrained to conflicting values {prev} vs {val} mod p"
+                        ),
+                    };
+                }
+            } else {
+                fixed_vars.insert(name.clone(), val.clone());
+                newly_solved.insert(name, val);
+                linear_eliminated_count += 1;
+            }
+        }
+
+        let mut made_progress = false;
+
+        // Substitute newly solved linear constants into the nonlinear core (only touching
+        // polynomials whose variables intersect `newly_solved`).
+        if !newly_solved.is_empty() && !nonlinear_core.is_empty() {
+            let mut next_nl = Vec::with_capacity(nonlinear_core.len());
+            for (orig_idx, poly) in nonlinear_core.drain(..) {
+                let touches = poly
+                    .terms
+                    .keys()
+                    .any(|m| m.0.keys().any(|v| newly_solved.contains_key(v)));
+                let updated = if touches {
+                    poly.substitute_map(&newly_solved)
+                } else {
+                    poly
+                };
+                if updated.is_zero() {
+                    made_progress = true;
+                    continue;
+                }
+                if updated.is_nonzero_constant() {
+                    return Ac4Result::OverConstrainedUnsat {
+                        unsat_row_indices: vec![orig_idx],
+                        proof_summary: format!(
+                            "nonlinear constraint row {orig_idx} became non-zero constant after linear elimination"
+                        ),
+                    };
+                }
+                if updated.total_degree() <= 1 {
+                    let pid = prov.new_leaf(orig_idx);
+                    if let Some(row) = poly_to_sparse_linear(&updated, &var_to_col, pid, prime) {
+                        linear_rows.push(row);
+                        made_progress = true;
+                    }
+                } else {
+                    next_nl.push((orig_idx, updated));
+                }
+            }
+            nonlinear_core = next_nl;
+        }
+
+        // If no new constants emerged, try small-support affine substitution (`x_p = rhs - sum c_f * x_f`
+        // with <= 2 free variables) for any pivot variable appearing in `nonlinear_core`.
+        if !made_progress && !nonlinear_core.is_empty() && !parametric_pivots.is_empty() {
+            let mut nl_vars = BTreeSet::new();
+            for (_, p) in &nonlinear_core {
+                for v in p.vars() {
+                    nl_vars.insert(v);
+                }
+            }
+            let sub_candidate = parametric_pivots
+                .iter()
+                .find(|(pcol, row)| row.coeffs.len() <= 3 && nl_vars.contains(&col_to_var[*pcol]))
+                .map(|(pcol, row)| {
+                    (
+                        col_to_var[*pcol].clone(),
+                        sparse_pivot_to_rhs_poly(*pcol, row, &col_to_var, prime),
+                    )
+                });
+
+            if let Some((pvar, rhs_poly)) = sub_candidate {
+                let mut next_nl = Vec::with_capacity(nonlinear_core.len());
+                let mut all_ok = true;
+                let mut temp_lin = Vec::new();
+                for (orig_idx, poly) in &nonlinear_core {
+                    let touches = poly.terms.keys().any(|m| m.0.contains_key(&pvar));
+                    if !touches {
+                        next_nl.push((*orig_idx, poly.clone()));
+                        continue;
+                    }
+                    let Some(updated) = substitute_poly(poly, &pvar, &rhs_poly, budget.max_degree)
+                    else {
+                        all_ok = false;
+                        break;
+                    };
+                    if updated.is_zero() {
+                        continue;
+                    }
+                    if updated.is_nonzero_constant() {
+                        return Ac4Result::OverConstrainedUnsat {
+                            unsat_row_indices: vec![*orig_idx],
+                            proof_summary: format!(
+                                "nonlinear constraint row {orig_idx} became non-zero constant after affine pivot substitution"
+                            ),
+                        };
+                    }
+                    if updated.total_degree() <= 1 {
+                        let pid = prov.new_leaf(*orig_idx);
+                        if let Some(row) = poly_to_sparse_linear(&updated, &var_to_col, pid, prime)
+                        {
+                            temp_lin.push(row);
+                        }
+                    } else {
+                        next_nl.push((*orig_idx, updated));
+                    }
+                }
+                if all_ok {
+                    nonlinear_core = next_nl;
+                    linear_rows.extend(temp_lin);
+                    made_progress = true;
+                }
+            }
+        }
+
+        if !made_progress {
+            break;
+        }
+    }
+
+    // Step 3: Classify and certify residual system after linear-first fixpoint.
+    let pivot_cols: BTreeSet<usize> = parametric_pivots.iter().map(|(c, _)| *c).collect();
+
+    if nonlinear_core.is_empty() {
+        // Purely linear residual system in RREF.
+        let free_vars: Vec<String> = col_to_var
+            .iter()
+            .enumerate()
+            .filter(|(c, name)| !fixed_vars.contains_key(*name) && !pivot_cols.contains(c))
+            .map(|(_, name)| name.clone())
+            .collect();
+
+        if free_vars.is_empty() {
+            let solved_vars = lift_witness(
+                &BTreeMap::new(),
+                &fixed_vars,
+                &parametric_pivots,
+                &col_to_var,
+                &all_witness_vars,
+                prime,
+            );
+            if verify_full_witness(polys, &norm_public, &solved_vars, prime) {
+                return Ac4Result::UniquelyDetermined {
+                    solved_vars,
+                    linear_eliminated_count,
+                    nonlinear_core_size: 0,
+                };
+            }
+            return Ac4Result::Unknown {
+                reason: "internal verification mismatch on linear solution".to_string(),
+                linear_eliminated_count,
+                nonlinear_core_size: 0,
+            };
+        }
+
+        // Synthesize two distinct concrete witnesses in O(N) by setting `free_vars[0] = 0` vs `1`.
+        let base_1: BTreeMap<String, BigInt> = BTreeMap::new();
+        let mut base_2: BTreeMap<String, BigInt> = BTreeMap::new();
+        base_2.insert(free_vars[0].clone(), BigInt::one());
+
+        let witness_1 = lift_witness(
+            &base_1,
+            &fixed_vars,
+            &parametric_pivots,
+            &col_to_var,
+            &all_witness_vars,
+            prime,
+        );
+        let witness_2 = lift_witness(
+            &base_2,
+            &fixed_vars,
+            &parametric_pivots,
+            &col_to_var,
+            &all_witness_vars,
+            prime,
+        );
+
+        if witness_1 != witness_2
+            && verify_full_witness(polys, &norm_public, &witness_1, prime)
+            && verify_full_witness(polys, &norm_public, &witness_2, prime)
+        {
+            return Ac4Result::UnderConstrained {
+                free_vars,
+                witness_1,
+                witness_2,
+            };
+        }
+
+        return Ac4Result::Unknown {
+            reason: "failed to verify synthesized linear witnesses".to_string(),
+            linear_eliminated_count,
+            nonlinear_core_size: 0,
+        };
+    }
+
+    // Nonlinear core is non-empty: include any remaining parametric pivot row whose pivot
+    // variable still appears inside `nonlinear_core` so coupled constraints are preserved.
+    let nonlinear_core_size = nonlinear_core.len();
+    let mut core_polys: Vec<FpPoly> = nonlinear_core.iter().map(|(_, p)| p.clone()).collect();
+    let mut core_vars: BTreeSet<String> = BTreeSet::new();
+    for p in &core_polys {
+        for v in p.vars() {
+            core_vars.insert(v);
+        }
+    }
+    let mut decoupled_pivots: Vec<(usize, SparseLinRow)> = Vec::new();
+    for (pcol, row) in parametric_pivots {
+        if core_vars.contains(&col_to_var[pcol]) {
+            let lin_poly = sparse_row_to_poly(&row, &col_to_var, prime);
+            for v in lin_poly.vars() {
+                core_vars.insert(v);
+            }
+            core_polys.push(lin_poly);
+        } else {
+            decoupled_pivots.push((pcol, row));
+        }
+    }
+    let decoupled_pivot_cols: BTreeSet<usize> =
+        decoupled_pivots.iter().map(|(c, _)| *c).collect();
+
+    let core_vars_vec: Vec<String> = core_vars.iter().cloned().collect();
+    let unconstrained_free_vars: Vec<String> = col_to_var
+        .iter()
+        .enumerate()
+        .filter(|(c, name)| {
+            !fixed_vars.contains_key(*name)
+                && !core_vars.contains(*name)
+                && !decoupled_pivot_cols.contains(c)
+        })
+        .map(|(_, name)| name.clone())
+        .collect();
+
+    match check_qfff_uniqueness(&core_polys, &BTreeMap::new(), &core_vars_vec, prime, budget) {
+        UniquenessResult::Unsat => Ac4Result::OverConstrainedUnsat {
+            unsat_row_indices: nonlinear_core.iter().map(|(idx, _)| *idx).collect(),
+            proof_summary:
+                "nonlinear core after sparse F_p Gaussian elimination is unsatisfiable over F_p"
+                    .to_string(),
+        },
+        UniquenessResult::NonUnique { witness1, witness2 } => {
+            let full_w1 = lift_witness(
+                &witness1,
+                &fixed_vars,
+                &decoupled_pivots,
+                &col_to_var,
+                &all_witness_vars,
+                prime,
+            );
+            let full_w2 = lift_witness(
+                &witness2,
+                &fixed_vars,
+                &decoupled_pivots,
+                &col_to_var,
+                &all_witness_vars,
+                prime,
+            );
+            let mut free_set: BTreeSet<String> = unconstrained_free_vars.into_iter().collect();
+            for v in &all_witness_vars {
+                if full_w1.get(v) != full_w2.get(v) {
+                    free_set.insert(v.clone());
+                }
+            }
+            if full_w1 != full_w2
+                && verify_full_witness(polys, &norm_public, &full_w1, prime)
+                && verify_full_witness(polys, &norm_public, &full_w2, prime)
+            {
+                Ac4Result::UnderConstrained {
+                    free_vars: free_set.into_iter().collect(),
+                    witness_1: full_w1,
+                    witness_2: full_w2,
+                }
+            } else {
+                Ac4Result::Unknown {
+                    reason: "nonlinear witnesses failed full-circuit verification".to_string(),
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                }
+            }
+        }
+        UniquenessResult::Unique(core_sol) => {
+            if !unconstrained_free_vars.is_empty() {
+                let mut b1 = core_sol.clone();
+                b1.insert(unconstrained_free_vars[0].clone(), BigInt::zero());
+                let mut b2 = core_sol;
+                b2.insert(unconstrained_free_vars[0].clone(), BigInt::one());
+
+                let full_w1 = lift_witness(
+                    &b1,
+                    &fixed_vars,
+                    &decoupled_pivots,
+                    &col_to_var,
+                    &all_witness_vars,
+                    prime,
+                );
+                let full_w2 = lift_witness(
+                    &b2,
+                    &fixed_vars,
+                    &decoupled_pivots,
+                    &col_to_var,
+                    &all_witness_vars,
+                    prime,
+                );
+                if full_w1 != full_w2
+                    && verify_full_witness(polys, &norm_public, &full_w1, prime)
+                    && verify_full_witness(polys, &norm_public, &full_w2, prime)
+                {
+                    return Ac4Result::UnderConstrained {
+                        free_vars: unconstrained_free_vars,
+                        witness_1: full_w1,
+                        witness_2: full_w2,
+                    };
+                }
+                return Ac4Result::Unknown {
+                    reason: "failed to verify unconstrained-variable witness pair".to_string(),
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                };
+            }
+
+            let solved_vars = lift_witness(
+                &core_sol,
+                &fixed_vars,
+                &decoupled_pivots,
+                &col_to_var,
+                &all_witness_vars,
+                prime,
+            );
+            if verify_full_witness(polys, &norm_public, &solved_vars, prime) {
+                Ac4Result::UniquelyDetermined {
+                    solved_vars,
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                }
+            } else {
+                Ac4Result::Unknown {
+                    reason: "solved core assignment failed full-circuit verification".to_string(),
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                }
+            }
+        }
+        UniquenessResult::Unknown => Ac4Result::Unknown {
+            reason: "nonlinear core exceeded QF_FF Gröbner/root-finding budget".to_string(),
+            linear_eliminated_count,
+            nonlinear_core_size,
+        },
     }
 }

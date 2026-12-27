@@ -9,6 +9,12 @@
 import Lean
 import ProofOven.Metatheory.RewriteSoundness
 import ProofOven.Kernel.TreeForking
+import ProofOven.Kernel.CryptoExpr
+import ProofOven.Kernel.PRHL
+import ProofOven.Kernel.HopProof
+import ProofOven.Kernel.HCoeff
+import ProofOven.Kernel.Indiff
+import ProofOven.Kernel.Agm
 import ProofOven.Measure
 
 namespace ProofOven.Metatheory.AxiomAudit
@@ -219,6 +225,73 @@ open Lean Elab Command in
     `ProofOven.Metatheory.RewriteSoundness.rw_fo_derand_enc_equiv_sound,
     `ProofOven.Metatheory.RewriteSoundness.rw_prf_prg_stretch_equiv_sound,
     `ProofOven.Metatheory.RewriteSoundness.rw_hybrid_step_id_sound,
+    -- Phase 6: MBA (12)
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_add_to_xor_and_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_xor_and_to_add_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_or_to_xor_and_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_xor_to_or_sub_and_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_sub_to_xor_andnot_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_neg_to_not_inc_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_not_to_neg_dec_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_add_not_cancel_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_and_or_sum_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_xor_double_and_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_rotl_rotr_cancel_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_mba_rotr_rotl_cancel_sound,
+    -- Phase 6: Relational Frames / Presampling / ITree / Game AST (10)
+    `ProofOven.Metatheory.RewriteSoundness.rw_frame_fresh_comm_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_frame_disjoint_table_swap_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_frame_indep_drop_unused_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_presample_ro_commit_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_presample_tape_advance_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_presample_reprogram_disjoint_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_itree_reject_unroll_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_itree_reject_uniform_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_game_alpha_rename_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_game_dead_assign_elim_sound,
+    -- Phase 6: H-Coeff / Indiff / AGM / GGM (10)
+    `ProofOven.Metatheory.RewriteSoundness.rw_hcoeff_good_bad_split_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_hcoeff_em_key_mask_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_hcoeff_cbc_iv_xor_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_indiff_sponge_absorb_pad_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_indiff_md_chop_domain_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_indiff_sim_lazy_perm_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_agm_linear_rep_expand_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_agm_pairing_poly_check_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_agm_kzg_eval_open_sound,
+    `ProofOven.Metatheory.RewriteSoundness.rw_ggm_blind_handle_iso_sound,
+    -- Phase 6: Zero-TCB CryptoExpr / HopProof / PRHL / HCoeff / Indiff / Agm
+    `ProofOven.Kernel.CryptoExpr.matchPat_sound,
+    `ProofOven.Kernel.CryptoExpr.applyRuleRoot_sound,
+    `ProofOven.Kernel.CryptoExpr.applyRuleAt_sound,
+    `ProofOven.Kernel.CryptoExpr.replayCryptoExprSteps_sound,
+    `ProofOven.Kernel.CryptoExpr.evalExpr_alpha_rename_letBind,
+    `ProofOven.Kernel.CryptoExpr.evalExpr_dead_letBind,
+    `ProofOven.Kernel.checkCryptoExprHopChain_sound,
+    `ProofOven.Kernel.hop_chain_crypto_expr_sound,
+    `ProofOven.Kernel.hop_chain_hcoeff_sound,
+    `ProofOven.Kernel.hop_chain_indiff_sound,
+    `ProofOven.Kernel.hop_chain_agm_sound,
+    `ProofOven.Kernel.prhl_presample_ro_swap,
+    `ProofOven.Kernel.prhl_presample_reprogram_disjoint,
+    `ProofOven.Kernel.reject_sample_unroll,
+    `ProofOven.Kernel.reject_sample_accept_uniform,
+    `ProofOven.Kernel.sample_ntt_almost_sure_bound,
+    `ProofOven.Kernel.HCoeff.h_coeff_bound,
+    `ProofOven.Kernel.HCoeff.h_coeff_two_sided_bound,
+    `ProofOven.Kernel.HCoeff.chi_squared_tvd_bound,
+    `ProofOven.Kernel.HCoeff.even_mansour_hcoeff_bound,
+    `ProofOven.Kernel.HCoeff.aes_gcm_hcoeff_bound,
+    `ProofOven.Kernel.Indiff.indiff_composition,
+    `ProofOven.Kernel.Indiff.indiff_trans,
+    `ProofOven.Kernel.Indiff.sponge_capacity_indiff_bound,
+    `ProofOven.Kernel.Indiff.merkle_damgard_chop_indiff_bound,
+    `ProofOven.Kernel.Agm.poly_root_count_le_deg,
+    `ProofOven.Kernel.Agm.schwartz_zippel_bound,
+    `ProofOven.Kernel.Agm.evalLinComb_gexp_powers,
+    `ProofOven.Kernel.Agm.algRep_srs_extract,
+    `ProofOven.Kernel.Agm.kzg_eval_binding_agm,
+    `ProofOven.Kernel.Agm.bls_multisig_agm_sound,
     -- Phase 3b: ProofOven.Kernel.TreeForking
     `ProofOven.Kernel.TreeForking.sum_sq_ge_sq_sum_div,
     `ProofOven.Kernel.TreeForking.sumDistinctPairs_add_sumNat,

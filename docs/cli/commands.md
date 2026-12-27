@@ -9,7 +9,8 @@ The `oven` binary (installed alongside identical alias `proofoven`) is the unifi
 | Verb | Command | Purpose |
 | :--- | :--- | :--- |
 | **Roast** | `oven roast` / `eval` / `repl` | **Execute & inspect:** run ciphers, scripts, and multi-party protocols on exact, random, or generated inputs and inspect `PartyView` logs |
-| **Bake** | `oven bake` | **Prove security:** run `Owl` info-flow, Adequacy Gates 1–6, bounded falsification, E-graph/hybrid/CEGIS proof search, Lean 4 certification, and concrete bit-security estimation |
+| **Resolve** | `oven resolve` | **Synthesize primitives:** resolve property-directed L0 `stub` constraints (`properties`, `view`, `forbid`, `threat`, `min_bits`, `law`) to ranked concrete primitives or exact MUS diagnostics |
+| **Bake** | `oven bake` | **Prove security:** run `Owl` info-flow, Adequacy Gates 1–6, bounded falsification, E-graph/hybrid/CEGIS/H-Coeff/indiff/AGM proof search, Lean 4 certification, and concrete bit-security estimation |
 | **Cook** | `oven cook --to ...` | **Export deliverables:** produce Overleaf-ready LaTeX (`--to latex`), standalone native CLI binaries (`--to bin`), Lean 4 modules (`--to lean`), or certified Rust (`--to rust`) |
 | **Burn** | `oven attack` / `oven burn` | **Break & falsify:** run cryptanalysis pillars (NT/algebraic, MILP/SAT/`QF_BV` trails, protocol/ZK/ROS falsifiers, custom plugins) and emit re-executed witnesses or Epistemic Horizon Receipts |
 
@@ -25,6 +26,7 @@ oven roast <file.oven> \
   [--input <Party.port=val>] \
   [--gen <fn>] \
   [--using <name=impl>] \
+  [--auto-resolve] \
   [--inputs <file.json>] \
   [--random-inputs] \
   [--seed <hex|os>] \
@@ -41,6 +43,7 @@ Executes standalone scripts, functions, or multi-party protocols and prints side
 | `--scenario <name>` | `--scenario psica_replay` | Selects a named `scenario` block (or external `.scenario.oven` file) |
 | `--input <Party.port=val>` | `--input S.InitSet={1,2,3}` | Injects or overrides a party input directly from the CLI |
 | `--using <name=impl>` | `--using H=SHA256` | Swaps an ideal `stub` (`RandomOracle`/`IdealPRF`) for a concrete primitive without editing source |
+| `--auto-resolve` | `--auto-resolve` | Automatically resolves constrained `stub` declarations to their top-ranked concrete primitives before execution |
 | `--seed <hex\|os>` | `--seed 0xC0FFEE` or `--seed os` | Fixes deterministic `ChaCha20Rng` seed for replay, or draws 256 bits of live OS entropy (`OsRng`) |
 | `--max-steps <N>` | `--max-steps 20000000` | Opt-in VM/evaluator step cap (`0` = unlimited, the default on native CLI; browser `/playground` WASM enforces `5_000_000`) |
 | `--redact-secrets` | `--redact-secrets` | Masks `Secret`-labeled values when printing `PartyView` logs in CI or shared terminals |
@@ -52,6 +55,35 @@ oven roast psi_ca.oven --seed 0xC0FFEE --using H=SHA256 --save-trace run.oventra
 
 # Live OS entropy run with secrets masked in output
 oven roast psi_ca.oven --seed os --redact-secrets
+```
+
+### `oven resolve`: Property-Directed Primitive Resolution
+
+```bash
+oven resolve [<file.oven>] \
+  [--emit-using] \
+  [--write] \
+  [--allow-legacy] \
+  [--json] \
+  [--quantum]
+```
+
+Queries the stdlib capability catalog and curated combinator recipes against every constrained `stub` declaration in `<file.oven>`, runs seeded behavioral `law` checks in `proofoven-eval`, and returns deterministic ranked candidates. When no primitive satisfies all constraints, `oven resolve` distinguishes theoretical impossibilities (`E_RESOLVE_IMPOSSIBLE_SPEC`), legacy-only matches (`E_RESOLVE_LEGACY_ONLY`), and catalog gaps (`E_RESOLVE_NO_MATCH`) with an exact Minimal Unsatisfiable Subset (MUS) and near-miss breakdown.
+
+| Flag | Example | What It Does |
+| :--- | :--- | :--- |
+| `--emit-using` | `oven resolve app.oven --emit-using` | Prints ready-to-paste `--using Stub=Primitive` flags for top-ranked matches |
+| `--write` | `oven resolve app.oven --write` | Materializes rank-1 concrete `import ... as <Stub>` bindings directly into `<file.oven>` |
+| `--allow-legacy` | `oven resolve app.oven --allow-legacy` | Includes deprecated/legacy primitives in the search pool (educational/cryptanalysis use only) |
+| `--json` | `oven resolve app.oven --json` | Emits deterministic JSON byte-identical to `proofoven-wasm::resolve` |
+| `--quantum` | `oven resolve app.oven --quantum` | Enforces post-quantum (`QPT`) security across all stub queries in the file |
+
+```bash
+# Inspect ranked post-quantum candidates and behavioral law results
+oven resolve tests/phase06/p66_resolve/stub_aead_qpt.oven --quantum
+
+# Materialize concrete imports before L3 certification
+oven resolve app.oven --write && oven bake app.oven --level L3 --strict
 ```
 
 ### `oven eval` — Direct One-Liner Evaluation
@@ -110,7 +142,7 @@ Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in s
 oven bake <file.oven> \
   [--level L1|L2|L3] [--scenario <id|all>] \
   [--target-bits <N>] [--metric br-fixed|mw-workfactor] [--quantum] \
-  [--synthesize-sim] \
+  [--synthesize-sim] [--auto-resolve] [--suggest-primitives] \
   [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
@@ -123,6 +155,8 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
 | `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
 | `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
+| `--auto-resolve` | `--auto-resolve` | Auto-resolves constrained `stub` declarations at L0/L1/L2; rejected under `L3 --strict` with `E_L3_UNPINNED_AUTO_RESOLVE` so certified proofs always pin concrete primitives |
+| `--suggest-primitives` | `--suggest-primitives` | Prints ranked stdlib primitive recommendations for constrained `stub` declarations alongside the bake report |
 | `--strict` | `--strict` | Upgrades `◌ PROOFED` (uncertified), `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
 | `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
 
@@ -138,13 +172,20 @@ oven bake hybrid_kem.oven --level L3 --target-bits 128 --quantum --strict --form
 
 ```bash
 oven attack [file.oven | target.json | trace.jsonl | key.pem] \
-  [--pillar nt|sym|proto|zk|ros|bv|all] [--plugin <id>] \
+  [--pillar nt|sym|proto|equiv|reduction|zk|ros|bv|all] \
+  [--sym-mode impossible|boomerang|rot-xor|division|all] [--plugin <id>] \
   [--target <json-path | .oven-symbol | scenario:name | sbox:name>] \
   [--from-trace <trace.oventrace.jsonl>] [--param <KEY=VALUE>]... \
   [--select-key] [--certify-lrat] [--tui]
 ```
 
-Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
+Runs built-in cryptanalysis pillars, including:
+- `--pillar equiv`: unbounded symbolic observational/trace equivalence for `.oven` protocols with `diff(L, R)` bi-processes (RFID unlinkability, mixnet vote privacy, strong secrecy) with Partial-Order Reduction and independent witness re-execution;
+- `--pillar sym --sym-mode <mode>`: Phase 6 symmetric trail engines covering impossible differentials (`impossible`, LRAT-checked), 2-part BCT boomerangs with quartet re-execution (`boomerang`), rotational-XOR ARX trails (`rot-xor`), bit-based division-property integrals (`division`, LRAT-checked), or all four (`all`);
+- `--pillar zk`: `UnderConstrainedCircuitDetector` plus the `AC4` linear-first sparse `F_p` Gaussian elimination audit (`solve_ac4_linear_first`) certifying `OverConstrainedUnsat`, `UnderConstrained` (with concrete dual witnesses), or `UniquelyDetermined`;
+- `--pillar ros`, `--pillar bv`, `--pillar proto`, `--pillar nt`, and custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`).
+
+Every reported break is independently re-executed; searches that find no break emit an Epistemic Horizon Receipt.
 
 Passing a concrete target (a `target.json`, RSA key file, `.oven` symbol/scenario/S-box, or saved trace) enables **Mode B targeted cryptanalysis**: concrete RSA/CRT, factoring (CFRAC, SQUFOF for <=64-bit moduli, Pollard p-1/p+1/rho, ECM, Fermat), Boneh-Durfee small-`d` lattice search, partial prime/private-exponent/CRT-exponent leakage, Bellcore fault attacks, related/stereotyped message recovery, common-modulus RSA, Håstad broadcast including affine linear-padded pairs, multi-prime RSA CRT validation, product-tree batch-GCD, discrete-log with Pollard-rho fallback, ECDSA/Schnorr nonce-reuse/HNP with configurable BKZ block size, small-LWE, and custom S-box audits with verifier-owned witnesses and dynamic horizons. `target.json` is also auto-discovered next to the `.oven` file or in the current directory.
 
@@ -158,8 +199,10 @@ Passing a concrete target (a `target.json`, RSA key file, `.oven` symbol/scenari
 
 ```bash
 oven attack caesar.oven --pillar sym                           # Classical / symmetric breaks (BRK-19..21, BRK-ECB)
+oven attack --pillar sym --sym-mode all                        # Impossible-diff, BCT boomerang, rot-XOR & division engines
 oven attack aes_4r.oven --pillar sym --certify-lrat            # SAT + Lean 4 LRAT S-box lower bound
-oven attack withdraw.oven --pillar zk                          # Under-constrained ZK & Frozen Heart checks
+oven attack tests/phase06/p62_trace_equiv/rfid_unlinkability_broken.oven --pillar equiv  # Symbolic trace-equivalence distinguisher
+oven attack withdraw.oven --pillar zk                          # Under-constrained ZK, AC4 linear-first audit & Frozen Heart
 oven attack schnorr.oven --pillar ros --plugin NoWeakSecParam  # Concurrent ROS + custom policy plugin
 
 oven attack weak_rsa.json --format json                        # Mode B concrete RSA break (exit 5)
@@ -283,8 +326,9 @@ oven verify-artifact paper_artifact/ --strict --out-badge paper_artifact/badge.s
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
-| **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Runs the 14 mandatory soundness mutation operators (`MUT-*`) |
-| **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 1-to-1 rewrite soundness coverage |
+| **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
+| **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Runs the 20 mandatory soundness mutation operators (`MUT-*`) |
+| **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
 | **`oven studio`** | `oven studio [<file.oven>] [--check] [--port <port>]` | Launches the ProofOven Tauri 2 Studio desktop workbench (`--check` probes Studio workspace, `oven` binary, `bun`/`npm`, and Lean 4 readiness; see [Editors & LSP](editors-and-lsp.md)) |

@@ -39,12 +39,12 @@ fn meta(
     }
 }
 
-/// Canonical manifest of all 120 registered, Lean-sound rewrite rules across all 4 strata.
+/// Canonical manifest of all 152 registered, Lean-sound rewrite rules across all 4 strata.
 /// Every `id` matches `theorem <id>_sound` in `lean/ProofOven/Metatheory/RewriteSoundness.lean` 1-to-1.
 pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
     use RewriteStratum::*;
     vec![
-        // ── Stratum 1: Algebraic / Bitwise / Group / Pairing / TDP / NTT / Homomorphic (91 rules) ─
+        // ── Stratum 1: Algebraic / Bitwise / MBA / Group / Pairing / TDP / NTT / Homomorphic / AGM (105 rules) ─
         meta("rw_xor_comm", Algebraic, "(xor ?a ?b)", "(xor ?b ?a)", "none"),
         meta("rw_xor_assoc", Algebraic, "(xor (xor ?a ?b) ?c)", "(xor ?a (xor ?b ?c))", "none"),
         meta("rw_xor_zero_right", Algebraic, "(xor ?a 0)", "?a", "none"),
@@ -142,6 +142,22 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
         meta("rw_elgamal_rerand_dec", Algebraic, "(elgamal_dec ?sk (elgamal_rerand ?pk ?c ?r))", "(elgamal_dec ?sk ?c)", "none"),
         meta("rw_gm_rerand_dec", Algebraic, "(gm_dec ?sk (gm_rerand ?pk ?c ?r))", "(gm_dec ?sk ?c)", "none"),
         meta("rw_gl_bit_zero", Algebraic, "(gl_bit ?x 0)", "0", "none"),
+        // Phase 6.4a: Mixed Boolean-Arithmetic (MBA) BitVec Identities (+12)
+        meta("rw_mba_add_to_xor_and", Algebraic, "(badd ?x ?y)", "(badd (xor ?x ?y) (bmul 2 (and ?x ?y)))", "none"),
+        meta("rw_mba_xor_and_to_add", Algebraic, "(badd (xor ?x ?y) (bmul 2 (and ?x ?y)))", "(badd ?x ?y)", "none"),
+        meta("rw_mba_or_to_xor_and", Algebraic, "(or ?x ?y)", "(badd (xor ?x ?y) (and ?x ?y))", "none"),
+        meta("rw_mba_xor_to_or_sub_and", Algebraic, "(xor ?x ?y)", "(bsub (or ?x ?y) (and ?x ?y))", "none"),
+        meta("rw_mba_sub_to_xor_andnot", Algebraic, "(bsub ?x ?y)", "(bsub (xor ?x ?y) (bmul 2 (and (bnot ?x) ?y)))", "none"),
+        meta("rw_mba_neg_to_not_inc", Algebraic, "(bneg ?x)", "(badd (bnot ?x) 1)", "none"),
+        meta("rw_mba_not_to_neg_dec", Algebraic, "(bnot ?x)", "(bsub (bneg ?x) 1)", "none"),
+        meta("rw_mba_add_not_cancel", Algebraic, "(badd ?x (bnot ?x))", "(bnot 0)", "none"),
+        meta("rw_mba_and_or_sum", Algebraic, "(badd (and ?x ?y) (or ?x ?y))", "(badd ?x ?y)", "none"),
+        meta("rw_mba_xor_double_and", Algebraic, "(bsub (badd ?x ?y) (bmul 2 (and ?x ?y)))", "(xor ?x ?y)", "none"),
+        meta("rw_mba_rotl_rotr_cancel", Algebraic, "(rotr (rotl ?x ?k) ?k)", "?x", "none"),
+        meta("rw_mba_rotr_rotl_cancel", Algebraic, "(rotl (rotr ?x ?k) ?k)", "?x", "none"),
+        // Phase 6.4a: Algebraic Group Model (AGM) Identities (+2)
+        meta("rw_agm_linear_rep_expand", Algebraic, "(agm_rep ?g1 ?a1 ?g2 ?a2)", "(gmul (gexp ?g1 ?a1) (gexp ?g2 ?a2))", "none"),
+        meta("rw_agm_pairing_poly_check", Algebraic, "(agm_pair_check ?g1 ?g2 ?p ?q)", "(gexp (pairing ?g1 ?g2) (mul ?p ?q))", "none"),
 
         // ── Stratum 2: Guarded Distributional / IT Masking (10 rules) ─────────────
         meta(
@@ -215,6 +231,35 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "(sample ?k ZqStar ?k)",
             "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
         ),
+        // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
+        meta(
+            "rw_frame_fresh_comm",
+            Distributional,
+            "(frame_bind ?a ?ea (frame_bind ?b ?eb ?body))",
+            "(frame_bind ?b ?eb (frame_bind ?a ?ea ?body))",
+            "is_sym(?a) && is_sym(?b) && ?a != ?b && fresh(?a) && fresh(?b) && indep(?a, ?b) && !free_in(?a, ?eb) && !free_in(?b, ?ea)",
+        ),
+        meta(
+            "rw_frame_indep_drop_unused",
+            Distributional,
+            "(frame_bind ?x ?e ?body)",
+            "?body",
+            "is_sym(?x) && !free_in(?x, ?body) && pure(?e) && indep(?x, ?body)",
+        ),
+        meta(
+            "rw_itree_reject_unroll",
+            Distributional,
+            "(itree_reject ?d ?pred)",
+            "(itree_branch ?pred ?d (itree_reject ?d ?pred))",
+            "none",
+        ),
+        meta(
+            "rw_itree_reject_uniform",
+            Distributional,
+            "(itree_reject U ?pred)",
+            "(uniform_filt ?pred)",
+            "none",
+        ),
 
         // ── Stratum 3: Guarded Oracle / ROM (5 rules) ─────────────────────────────
         meta("rw_ro_lazy_eager", OracleRom, "(eager_ro ?tag ?x)", "(lazy_ro ?tag ?x)", "none"),
@@ -239,6 +284,70 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "(ro_dom_sep ?t1 ?t2 ?x)",
             "(ro_dom_sep ?t2 ?t1 ?x)",
             "is_sym(?t1) && is_sym(?t2) && ?t1 != ?t2",
+        ),
+        // Phase 6.4a: Relational Disjoint Table / Presampling / H-Coeff / Indiff Rules (+9)
+        meta(
+            "rw_frame_disjoint_table_swap",
+            OracleRom,
+            "(table_put ?t1 ?k1 ?v1 (table_put ?t2 ?k2 ?v2 ?rest))",
+            "(table_put ?t2 ?k2 ?v2 (table_put ?t1 ?k1 ?v1 ?rest))",
+            "is_sym(?t1) && is_sym(?t2) && disjoint(dom(?t1), dom(?t2))",
+        ),
+        meta(
+            "rw_presample_ro_commit",
+            OracleRom,
+            "(ro_commit ?tag ?x ?tape)",
+            "(presample_val ?tag ?x ?tape)",
+            "none",
+        ),
+        meta(
+            "rw_presample_tape_advance",
+            OracleRom,
+            "(tape_read (tape_next ?tape) ?idx)",
+            "(tape_step ?tape (add ?idx 1))",
+            "none",
+        ),
+        meta(
+            "rw_presample_reprogram_disjoint",
+            OracleRom,
+            "(ro_reprogram ?t1 ?k1 ?v (ro_lookup ?t2 ?k2))",
+            "(ro_lookup ?t2 ?k2)",
+            "is_sym(?t1) && is_sym(?t2) && disjoint(dom(?t1), dom(?t2))",
+        ),
+        meta(
+            "rw_hcoeff_em_key_mask",
+            OracleRom,
+            "(em_enc ?k ?p ?x)",
+            "(xor (perm_eval ?p (xor ?x ?k)) ?k)",
+            "none",
+        ),
+        meta(
+            "rw_hcoeff_cbc_iv_xor",
+            OracleRom,
+            "(cbc_block ?e ?iv ?m)",
+            "(bc_eval ?e (xor ?iv ?m))",
+            "none",
+        ),
+        meta(
+            "rw_indiff_sponge_absorb_pad",
+            OracleRom,
+            "(sponge_absorb ?f ?r ?c ?m)",
+            "(perm_eval ?f (pair (xor ?r ?m) ?c))",
+            "none",
+        ),
+        meta(
+            "rw_indiff_md_chop_domain",
+            OracleRom,
+            "(chop_md ?f ?iv ?m)",
+            "(chop (md_comp ?f ?iv ?m))",
+            "none",
+        ),
+        meta(
+            "rw_indiff_sim_lazy_perm",
+            OracleRom,
+            "(sim_perm ?tag ?x)",
+            "(lazy_perm ?tag ?x)",
+            "none",
         ),
 
         // ── Stratum 4: SSP Package / AEAD / KEM / FO / QROM Composition (14 rules) ──
@@ -305,6 +414,42 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "none",
         ),
         meta("rw_hybrid_step_id", PackageHop, "(hybrid ?p ?p)", "?p", "none"),
+        // Phase 6.4a: Game AST / H-Coeff Split / KZG / GGM (+5)
+        meta(
+            "rw_game_alpha_rename",
+            PackageHop,
+            "(game_rename ?x ?y (game_let ?x ?e ?x))",
+            "(game_let ?y ?e ?y)",
+            "is_sym(?x) && is_sym(?y) && !free_in(?y, ?e) && !reused(?y)",
+        ),
+        meta(
+            "rw_game_dead_assign_elim",
+            PackageHop,
+            "(game_let ?x ?e ?body)",
+            "?body",
+            "is_sym(?x) && !free_in(?x, ?body) && pure(?e)",
+        ),
+        meta(
+            "rw_hcoeff_good_bad_split",
+            PackageHop,
+            "(hcoeff_adv ?real ?ideal ?bad)",
+            "(add (pr_bad ?ideal ?bad) (good_ratio ?real ?ideal ?bad))",
+            "none",
+        ),
+        meta(
+            "rw_agm_kzg_eval_open",
+            PackageHop,
+            "(kzg_open ?c ?z ?y ?pi)",
+            "(kzg_pair ?c ?z ?y ?pi)",
+            "none",
+        ),
+        meta(
+            "rw_ggm_blind_handle_iso",
+            PackageHop,
+            "(ggm_encode ?sigma ?x)",
+            "(ggm_handle ?sigma ?x)",
+            "none",
+        ),
     ]
 }
 
@@ -524,6 +669,240 @@ impl Condition<CryptoLang, CryptoAnalysis> for DistinctTagsGuard {
             return false;
         };
         s1 != s2 && subst[self.t1] != subst[self.t2]
+    }
+}
+
+/// Anti-explosion guard for expanding MBA BitVec identities:
+/// enforces `Sort::BitVec`, caps total MBA expansions per e-graph, and ensures each
+/// `(rule, canonical_eclass)` expands at most once (skipping e-classes that already
+/// contain the target operator shape).
+#[derive(Debug, Clone)]
+struct MbaExpandGuard {
+    rule_sym: Symbol,
+    sort_guard: SortGuard,
+    skip_if_has: MbaTargetKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MbaTargetKind {
+    BAddWithMul2,
+    BSubWithMul2,
+    BAdd,
+    BSub,
+}
+
+impl MbaExpandGuard {
+    fn new(rule_name: &str, vars: &[&str], skip_if_has: MbaTargetKind) -> Self {
+        Self {
+            rule_sym: Symbol::from(rule_name),
+            sort_guard: SortGuard::uniform(Sort::BitVec, vars),
+            skip_if_has,
+        }
+    }
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for MbaExpandGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, subst: &Subst) -> bool {
+        if !egraph.analysis.has_mba_arith {
+            return false;
+        }
+        if !self.sort_guard.check(egraph, eclass, subst) {
+            return false;
+        }
+        if egraph.analysis.mba_expansions_used >= egraph.analysis.mba_expand_budget {
+            return false;
+        }
+        if egraph.total_size() >= 400 {
+            return false;
+        }
+        let canon = egraph.find(eclass);
+        if egraph.analysis.mba_expanded_classes.contains(&(self.rule_sym, canon)) {
+            return false;
+        }
+        let already_present = match self.skip_if_has {
+            MbaTargetKind::BAdd => egraph[canon]
+                .nodes
+                .iter()
+                .any(|n| matches!(n, CryptoLang::BAdd(_))),
+            MbaTargetKind::BSub => egraph[canon]
+                .nodes
+                .iter()
+                .any(|n| matches!(n, CryptoLang::BSub(_))),
+            MbaTargetKind::BAddWithMul2 => egraph[canon].nodes.iter().any(|n| {
+                if let CryptoLang::BAdd([_, rhs]) = n {
+                    egraph[*rhs]
+                        .nodes
+                        .iter()
+                        .any(|rn| matches!(rn, CryptoLang::BMul(_)))
+                } else {
+                    false
+                }
+            }),
+            MbaTargetKind::BSubWithMul2 => egraph[canon].nodes.iter().any(|n| {
+                if let CryptoLang::BSub([_, rhs]) = n {
+                    egraph[*rhs]
+                        .nodes
+                        .iter()
+                        .any(|rn| matches!(rn, CryptoLang::BMul(_)))
+                } else {
+                    false
+                }
+            }),
+        };
+        if already_present {
+            return false;
+        }
+        egraph.analysis.mba_expanded_classes.insert((self.rule_sym, canon));
+        egraph.analysis.mba_expansions_used += 1;
+        true
+    }
+}
+
+/// Relational stateful-frame guard for `rw_frame_fresh_comm`:
+/// requires distinct bare symbols `?a != ?b`, no data dependency between `?a`/`?eb` or `?b`/`?ea`,
+/// AND `fresh(?a) ∧ fresh(?b) ∧ indep(?a, ?b)` provably derived in `egraph.analysis.facts`.
+#[derive(Debug, Clone)]
+struct RelationalFreshCommGuard {
+    a: Var,
+    ea: Var,
+    b: Var,
+    eb: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for RelationalFreshCommGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(sa) = egraph[subst[self.a]].data.symbol else {
+            return false;
+        };
+        let Some(sb) = egraph[subst[self.b]].data.symbol else {
+            return false;
+        };
+        if sa == sb || subst[self.a] == subst[self.b] {
+            return false;
+        }
+        if egraph[subst[self.eb]].data.free_vars.contains(&sa) {
+            return false;
+        }
+        if egraph[subst[self.ea]].data.free_vars.contains(&sb) {
+            return false;
+        }
+        let facts = &egraph.analysis.facts;
+        facts.is_fresh(sa) && facts.is_fresh(sb) && facts.are_indep(sa, sb)
+    }
+}
+
+/// Relational guard for `rw_frame_disjoint_table_swap` and `rw_presample_reprogram_disjoint`:
+/// requires distinct bare table/oracle symbols `?t1 != ?t2` AND `disjoint(dom(?t1), dom(?t2))`
+/// provably derived in `egraph.analysis.facts`.
+#[derive(Debug, Clone)]
+struct RelationalDisjointTablesGuard {
+    t1: Var,
+    t2: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for RelationalDisjointTablesGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(s1) = egraph[subst[self.t1]].data.symbol else {
+            return false;
+        };
+        let Some(s2) = egraph[subst[self.t2]].data.symbol else {
+            return false;
+        };
+        if s1 == s2 || subst[self.t1] == subst[self.t2] {
+            return false;
+        }
+        egraph.analysis.facts.are_disjoint(s1, s2)
+    }
+}
+
+/// Relational guard for `rw_frame_indep_drop_unused`:
+/// requires `?x` unused in `?body`, `?e` provably `pure`, and `?x` provably independent of
+/// all free variables of `?body` in `egraph.analysis.facts`.
+#[derive(Debug, Clone)]
+struct RelationalIndepDropGuard {
+    x: Var,
+    e: Var,
+    body: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for RelationalIndepDropGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+            return false;
+        };
+        let body_fvs = &egraph[subst[self.body]].data.free_vars;
+        if body_fvs.contains(&sx) {
+            return false;
+        }
+        let facts = &egraph.analysis.facts;
+        facts.is_pure_eclass(egraph, subst[self.e]) && facts.is_indep_of_vars(sx, body_fvs)
+    }
+}
+
+/// Relational guard for `rw_game_dead_assign_elim`:
+/// requires `?x` unused in `?body` AND `?e` provably `pure` in `egraph.analysis.facts`.
+#[derive(Debug, Clone)]
+struct RelationalPureDeadAssignGuard {
+    x: Var,
+    e: Var,
+    body: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for RelationalPureDeadAssignGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+            return false;
+        };
+        if egraph[subst[self.body]].data.free_vars.contains(&sx) {
+            return false;
+        }
+        egraph.analysis.facts.is_pure_eclass(egraph, subst[self.e])
+    }
+}
+
+/// Guard for `rw_game_alpha_rename`:
+/// `?x` and `?y` must be bare symbols, `?y` not free in `?e`, and `?y` fresh (not reused).
+#[derive(Debug, Clone)]
+struct GameAlphaRenameGuard {
+    x: Var,
+    y: Var,
+    e: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for GameAlphaRenameGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(_sx) = egraph[subst[self.x]].data.symbol else {
+            return false;
+        };
+        let Some(sy) = egraph[subst[self.y]].data.symbol else {
+            return false;
+        };
+        if egraph[subst[self.e]].data.free_vars.contains(&sy) {
+            return false;
+        }
+        !egraph.analysis.facts.is_reused(sy)
+    }
+}
+
+/// Bounded single-step unroll guard for `rw_itree_reject_unroll` to prevent infinite recursion.
+#[derive(Debug, Clone)]
+struct ItreeUnrollGuard;
+
+impl Condition<CryptoLang, CryptoAnalysis> for ItreeUnrollGuard {
+    fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, _subst: &Subst) -> bool {
+        let canon = egraph.find(eclass);
+        if egraph.analysis.itree_unrolled_classes.contains(&canon) {
+            return false;
+        }
+        if egraph[canon]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, CryptoLang::ItreeBranch(_)))
+        {
+            return false;
+        }
+        egraph.analysis.itree_unrolled_classes.insert(canon);
+        true
     }
 }
 
@@ -789,6 +1168,140 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 SortGuard::mixed(Sort::BitVec, &[("?c", Sort::Group)]),
             ),
             mk_cond_rw("rw_gl_bit_zero", "(gl_bit ?x 0)", "0", SortGuard::uniform(Sort::BitVec, &["?x"])),
+
+            // Phase 6.4a: Mixed Boolean-Arithmetic (MBA) BitVec Identities (+12 + contracting reverses)
+            mk_cond_rw(
+                "rw_mba_add_to_xor_and",
+                "(badd ?x ?y)",
+                "(badd (xor ?x ?y) (bmul 2 (and ?x ?y)))",
+                MbaExpandGuard::new("rw_mba_add_to_xor_and", &["?x", "?y"], MbaTargetKind::BAddWithMul2),
+            ),
+            mk_cond_rw(
+                "rw_mba_xor_and_to_add",
+                "(badd (xor ?x ?y) (bmul 2 (and ?x ?y)))",
+                "(badd ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_or_to_xor_and",
+                "(or ?x ?y)",
+                "(badd (xor ?x ?y) (and ?x ?y))",
+                MbaExpandGuard::new("rw_mba_or_to_xor_and", &["?x", "?y"], MbaTargetKind::BAdd),
+            ),
+            mk_cond_rw(
+                &format!("rw_mba_or_to_xor_and{REV_SUFFIX}"),
+                "(badd (xor ?x ?y) (and ?x ?y))",
+                "(or ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_xor_to_or_sub_and",
+                "(xor ?x ?y)",
+                "(bsub (or ?x ?y) (and ?x ?y))",
+                MbaExpandGuard::new("rw_mba_xor_to_or_sub_and", &["?x", "?y"], MbaTargetKind::BSub),
+            ),
+            mk_cond_rw(
+                &format!("rw_mba_xor_to_or_sub_and{REV_SUFFIX}"),
+                "(bsub (or ?x ?y) (and ?x ?y))",
+                "(xor ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_sub_to_xor_andnot",
+                "(bsub ?x ?y)",
+                "(bsub (xor ?x ?y) (bmul 2 (and (bnot ?x) ?y)))",
+                MbaExpandGuard::new("rw_mba_sub_to_xor_andnot", &["?x", "?y"], MbaTargetKind::BSubWithMul2),
+            ),
+            mk_cond_rw(
+                &format!("rw_mba_sub_to_xor_andnot{REV_SUFFIX}"),
+                "(bsub (xor ?x ?y) (bmul 2 (and (bnot ?x) ?y)))",
+                "(bsub ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_neg_to_not_inc",
+                "(bneg ?x)",
+                "(badd (bnot ?x) 1)",
+                MbaExpandGuard::new("rw_mba_neg_to_not_inc", &["?x"], MbaTargetKind::BAdd),
+            ),
+            mk_cond_rw(
+                &format!("rw_mba_neg_to_not_inc{REV_SUFFIX}"),
+                "(badd (bnot ?x) 1)",
+                "(bneg ?x)",
+                SortGuard::uniform(Sort::BitVec, &["?x"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_not_to_neg_dec",
+                "(bnot ?x)",
+                "(bsub (bneg ?x) 1)",
+                MbaExpandGuard::new("rw_mba_not_to_neg_dec", &["?x"], MbaTargetKind::BSub),
+            ),
+            mk_cond_rw(
+                &format!("rw_mba_not_to_neg_dec{REV_SUFFIX}"),
+                "(bsub (bneg ?x) 1)",
+                "(bnot ?x)",
+                SortGuard::uniform(Sort::BitVec, &["?x"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_add_not_cancel",
+                "(badd ?x (bnot ?x))",
+                "(bnot 0)",
+                SortGuard::uniform(Sort::BitVec, &["?x"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_and_or_sum",
+                "(badd (and ?x ?y) (or ?x ?y))",
+                "(badd ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_xor_double_and",
+                "(bsub (badd ?x ?y) (bmul 2 (and ?x ?y)))",
+                "(xor ?x ?y)",
+                SortGuard::uniform(Sort::BitVec, &["?x", "?y"]),
+            ),
+            mk_cond_rw(
+                "rw_mba_rotl_rotr_cancel",
+                "(rotr (rotl ?x ?k) ?k)",
+                "?x",
+                RotGuard { val: var("?x"), shift: var("?k") },
+            ),
+            mk_cond_rw(
+                "rw_mba_rotr_rotl_cancel",
+                "(rotl (rotr ?x ?k) ?k)",
+                "?x",
+                RotGuard { val: var("?x"), shift: var("?k") },
+            ),
+
+            // Phase 6.4a: Algebraic Group Model (AGM) Identities (+2)
+            mk_cond_rw(
+                "rw_agm_linear_rep_expand",
+                "(agm_rep ?g1 ?a1 ?g2 ?a2)",
+                "(gmul (gexp ?g1 ?a1) (gexp ?g2 ?a2))",
+                SortGuard::mixed(
+                    Sort::Group,
+                    &[
+                        ("?g1", Sort::Group),
+                        ("?a1", Sort::ZMod),
+                        ("?g2", Sort::Group),
+                        ("?a2", Sort::ZMod),
+                    ],
+                ),
+            ),
+            mk_cond_rw(
+                "rw_agm_pairing_poly_check",
+                "(agm_pair_check ?g1 ?g2 ?p ?q)",
+                "(gexp (pairing ?g1 ?g2) (mul ?p ?q))",
+                SortGuard::mixed(
+                    Sort::Group,
+                    &[
+                        ("?g1", Sort::Group),
+                        ("?g2", Sort::Group),
+                        ("?p", Sort::ZMod),
+                        ("?q", Sort::ZMod),
+                    ],
+                ),
+            ),
         ],
         Distributional => vec![
             mk_cond_rw(
@@ -886,6 +1399,49 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                     msg: var("?m"),
                 },
             ),
+            // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
+            mk_cond_rw(
+                "rw_frame_fresh_comm",
+                "(frame_bind ?a ?ea (frame_bind ?b ?eb ?body))",
+                "(frame_bind ?b ?eb (frame_bind ?a ?ea ?body))",
+                RelationalFreshCommGuard {
+                    a: var("?a"),
+                    ea: var("?ea"),
+                    b: var("?b"),
+                    eb: var("?eb"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_frame_indep_drop_unused",
+                "(frame_bind ?x ?e ?body)",
+                "?body",
+                RelationalIndepDropGuard {
+                    x: var("?x"),
+                    e: var("?e"),
+                    body: var("?body"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_itree_reject_unroll",
+                "(itree_reject ?d ?pred)",
+                "(itree_branch ?pred ?d (itree_reject ?d ?pred))",
+                ItreeUnrollGuard,
+            ),
+            mk_rw(
+                &format!("rw_itree_reject_unroll{REV_SUFFIX}"),
+                "(itree_branch ?pred ?d (itree_reject ?d ?pred))",
+                "(itree_reject ?d ?pred)",
+            ),
+            mk_rw(
+                "rw_itree_reject_uniform",
+                "(itree_reject U ?pred)",
+                "(uniform_filt ?pred)",
+            ),
+            mk_rw(
+                &format!("rw_itree_reject_uniform{REV_SUFFIX}"),
+                "(uniform_filt ?pred)",
+                "(itree_reject U ?pred)",
+            ),
         ],
         OracleRom => vec![
             mk_rw("rw_ro_lazy_eager", "(eager_ro ?tag ?x)", "(lazy_ro ?tag ?x)"),
@@ -927,6 +1483,80 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                     t1: var("?t1"),
                     t2: var("?t2"),
                 },
+            ),
+            // Phase 6.4a: Relational Disjoint Table / Presampling / H-Coeff / Indiff Rules (+9)
+            mk_cond_rw(
+                "rw_frame_disjoint_table_swap",
+                "(table_put ?t1 ?k1 ?v1 (table_put ?t2 ?k2 ?v2 ?rest))",
+                "(table_put ?t2 ?k2 ?v2 (table_put ?t1 ?k1 ?v1 ?rest))",
+                RelationalDisjointTablesGuard {
+                    t1: var("?t1"),
+                    t2: var("?t2"),
+                },
+            ),
+            mk_rw(
+                "rw_presample_ro_commit",
+                "(ro_commit ?tag ?x ?tape)",
+                "(presample_val ?tag ?x ?tape)",
+            ),
+            mk_rw(
+                &format!("rw_presample_ro_commit{REV_SUFFIX}"),
+                "(presample_val ?tag ?x ?tape)",
+                "(ro_commit ?tag ?x ?tape)",
+            ),
+            mk_rw(
+                "rw_presample_tape_advance",
+                "(tape_read (tape_next ?tape) ?idx)",
+                "(tape_step ?tape (add ?idx 1))",
+            ),
+            mk_rw(
+                &format!("rw_presample_tape_advance{REV_SUFFIX}"),
+                "(tape_step ?tape (add ?idx 1))",
+                "(tape_read (tape_next ?tape) ?idx)",
+            ),
+            mk_cond_rw(
+                "rw_presample_reprogram_disjoint",
+                "(ro_reprogram ?t1 ?k1 ?v (ro_lookup ?t2 ?k2))",
+                "(ro_lookup ?t2 ?k2)",
+                RelationalDisjointTablesGuard {
+                    t1: var("?t1"),
+                    t2: var("?t2"),
+                },
+            ),
+            mk_rw(
+                "rw_hcoeff_em_key_mask",
+                "(em_enc ?k ?p ?x)",
+                "(xor (perm_eval ?p (xor ?x ?k)) ?k)",
+            ),
+            mk_rw(
+                "rw_hcoeff_cbc_iv_xor",
+                "(cbc_block ?e ?iv ?m)",
+                "(bc_eval ?e (xor ?iv ?m))",
+            ),
+            mk_rw(
+                "rw_indiff_sponge_absorb_pad",
+                "(sponge_absorb ?f ?r ?c ?m)",
+                "(perm_eval ?f (pair (xor ?r ?m) ?c))",
+            ),
+            mk_rw(
+                "rw_indiff_md_chop_domain",
+                "(chop_md ?f ?iv ?m)",
+                "(chop (md_comp ?f ?iv ?m))",
+            ),
+            mk_rw(
+                &format!("rw_indiff_md_chop_domain{REV_SUFFIX}"),
+                "(chop (md_comp ?f ?iv ?m))",
+                "(chop_md ?f ?iv ?m)",
+            ),
+            mk_rw(
+                "rw_indiff_sim_lazy_perm",
+                "(sim_perm ?tag ?x)",
+                "(lazy_perm ?tag ?x)",
+            ),
+            mk_rw(
+                &format!("rw_indiff_sim_lazy_perm{REV_SUFFIX}"),
+                "(lazy_perm ?tag ?x)",
+                "(sim_perm ?tag ?x)",
             ),
         ],
         PackageHop => vec![
@@ -1028,6 +1658,52 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(hybrid ?p ?p)",
                 "?p",
                 SortGuard::uniform(Sort::Pkg, &["?p"]),
+            ),
+            // Phase 6.4a: Game AST / H-Coeff Split / KZG / GGM (+5)
+            mk_cond_rw(
+                "rw_game_alpha_rename",
+                "(game_rename ?x ?y (game_let ?x ?e ?x))",
+                "(game_let ?y ?e ?y)",
+                GameAlphaRenameGuard {
+                    x: var("?x"),
+                    y: var("?y"),
+                    e: var("?e"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_game_dead_assign_elim",
+                "(game_let ?x ?e ?body)",
+                "?body",
+                RelationalPureDeadAssignGuard {
+                    x: var("?x"),
+                    e: var("?e"),
+                    body: var("?body"),
+                },
+            ),
+            mk_rw(
+                "rw_hcoeff_good_bad_split",
+                "(hcoeff_adv ?real ?ideal ?bad)",
+                "(add (pr_bad ?ideal ?bad) (good_ratio ?real ?ideal ?bad))",
+            ),
+            mk_rw(
+                "rw_agm_kzg_eval_open",
+                "(kzg_open ?c ?z ?y ?pi)",
+                "(kzg_pair ?c ?z ?y ?pi)",
+            ),
+            mk_rw(
+                &format!("rw_agm_kzg_eval_open{REV_SUFFIX}"),
+                "(kzg_pair ?c ?z ?y ?pi)",
+                "(kzg_open ?c ?z ?y ?pi)",
+            ),
+            mk_rw(
+                "rw_ggm_blind_handle_iso",
+                "(ggm_encode ?sigma ?x)",
+                "(ggm_handle ?sigma ?x)",
+            ),
+            mk_rw(
+                &format!("rw_ggm_blind_handle_iso{REV_SUFFIX}"),
+                "(ggm_handle ?sigma ?x)",
+                "(ggm_encode ?sigma ?x)",
             ),
         ],
     }

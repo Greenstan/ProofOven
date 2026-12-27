@@ -251,6 +251,46 @@ oven roast psi_ca.oven --using H=SHA256
 oven roast psi_ca.oven --using H=H_ideal
 ```
 
+### Property-Directed L0 Stubs & `oven resolve`
+
+When designing a new protocol, you can specify the security properties, operational interface, threat model, minimum bit-security, and executable behavioral laws a primitive must satisfy instead of picking a concrete cipher up front:
+
+```oven
+level L1
+
+stub Channel : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce]
+  forbid: [QUANTUM_BROKEN]
+  threat: QPT
+  min_bits: classical 256, quantum 128
+  law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m
+  law nonce96: nonce_len == 96
+```
+
+Supported constraint clauses inside a `stub` block:
+
+| Clause | Purpose |
+| :--- | :--- |
+| **`properties:`** | Required cryptographic capability tags (closed monotonically, e.g., `AEAD` implies `IND_CCA2` and `INT_CTXT`, `LENGTH_EXTENSION_IMMUNE`, `ADDITIVE_HOMOMORPHIC`, `PQ_SAFE`) |
+| **`view:`** | Required operational traits (`stateless`, `public_nonce`, `unkeyed`, `randomized_api`, `associated_data`) |
+| **`forbid:`** | Disallowed capability tags (such as `QUANTUM_BROKEN`) |
+| **`threat:`** | Adversary class (`PPT`, `QPT`, or `Unbounded`) |
+| **`min_bits:`** | Minimum concrete bit-security margins (`classical <N>, quantum <M>`) |
+| **`law <name>(args): <expr>`** | Executable behavioral laws evaluated across seeded `proofoven-eval` trials to filter candidates with concrete counterexamples |
+
+Use `oven resolve` to inspect ranked matches, emit `--using` flags, or materialize concrete imports into source:
+
+```bash
+oven resolve app.oven --quantum                 # Ranked candidates (or impossible/MUS diagnosis)
+oven resolve app.oven --emit-using              # Print --using Stub=Primitive flags
+oven roast app.oven --auto-resolve              # Bind rank-1 matches for L0/L1/L2 execution
+oven bake app.oven --auto-resolve --suggest-primitives
+oven resolve app.oven --write                   # Materialize concrete `import ... as Stub` into app.oven
+```
+
+**L3 Explicit-Pinning Rule:** Auto-resolving unpinned stubs is convenient during L0-L2 exploration, but `oven bake --strict --auto-resolve` at `level L3` rejects any unpinned constrained stub with **`E_L3_UNPINNED_AUTO_RESOLVE`**. Run `oven resolve app.oven --write` (or write explicit `import` statements) to pin concrete primitives before L3 certification.
+
 ---
 
 ## 5. Rich `scenario` Blocks

@@ -1,0 +1,10 @@
+// Phase 6.6: Property-Directed Primitive Resolution (`oven resolve`).
+//
+// Theoretical impossibility negative test (Goldwasser-Micali 1984):
+// Deterministic encryption leaks plaintext equality and can never satisfy
+// IND-CPA. `oven resolve` rejects with `E_RESOLVE_IMPOSSIBLE_SPEC`.
+
+level L1
+
+stub BadDetEnc:
+  properties: [DETERMINISTIC, IND_CPA]

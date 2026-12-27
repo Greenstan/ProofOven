@@ -585,4 +585,461 @@ theorem prhl_frame {α β σ : Type} {R : α → β → Prop}
     rw [FinSPMF.expect_map, FinSPMF.expect_map]
     exact h.expect_ge (fun a => f (a, s)) (fun b => g (b, s)) (fun a b hr => hgf (a, s) (b, s) ⟨hr, rfl⟩)
 
+/-!
+## Clutch-Style Presampling Tapes (`PresampleTape`) & Out-of-Order RO Swaps
+-/
+
+namespace FinSPMF
+
+theorem expectList_zero {α : Type} (xs : List (α × Nat)) :
+    expectList xs (fun _ => 0) = 0 := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | mk a w => simp [expectList, ih]
+
+theorem expectList_mul_left {α : Type} (xs : List (α × Nat)) (c : Nat) (f : α → Nat) :
+    expectList xs (fun a => c * f a) = c * expectList xs f := by
+  induction xs with
+  | nil => simp [expectList]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [expectList, ih, Nat.mul_add]
+          congr 1
+          ac_rfl
+
+/-- Fubini / double-expectation swap for finite discrete weighted supports. -/
+theorem expectList_swap {α β : Type} (xs : List (α × Nat)) (ys : List (β × Nat))
+    (h : α → β → Nat) :
+    expectList xs (fun a => expectList ys (fun b => h a b)) =
+    expectList ys (fun b => expectList xs (fun a => h a b)) := by
+  induction xs with
+  | nil =>
+      simp only [expectList]
+      exact (expectList_zero ys).symm
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [expectList, ih]
+          rw [← expectList_mul_left ys w (fun b => h a b), ← expectList_add]
+
+theorem expect_const_one {α : Type} (μ : FinSPMF α) :
+    μ.expect (fun _ => 1) = μ.totalWeight := by
+  unfold expect totalWeight
+  induction μ.support with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp [expectList, supportWeight, ih]
+
+end FinSPMF
+
+/-- Clutch-style keyed presampling tape buffering eagerly drawn oracle outputs `(k, v)`
+    so lazy-vs-eager Random Oracle and out-of-order sampling hops can be coupled cleanly. -/
+structure PresampleTape (K V : Type) where
+  entries : List (K × V)
+  deriving DecidableEq, Repr
+
+namespace PresampleTape
+
+def empty {K V : Type} : PresampleTape K V := ⟨[]⟩
+
+/-- Push a newly presampled binding `(k, v)` onto the front of the tape. -/
+def push {K V : Type} (k : K) (v : V) (t : PresampleTape K V) : PresampleTape K V :=
+  ⟨(k, v) :: t.entries⟩
+
+/-- Consume (advance past) the head entry of the tape. -/
+def advance {K V : Type} (t : PresampleTape K V) : PresampleTape K V :=
+  match t.entries with
+  | []        => ⟨[]⟩
+  | _ :: rest => ⟨rest⟩
+
+/-- Lookup the latest presampled value for key `k` on the tape. -/
+def lookup {K V : Type} [DecidableEq K] (t : PresampleTape K V) (k : K) : Option V :=
+  match t.entries.find? (fun p => decide (p.1 = k)) with
+  | some (_, v) => some v
+  | none        => none
+
+/-- Reprogram the tape at key `k` to return value `v`. -/
+def reprogram {K V : Type} (k : K) (v : V) (t : PresampleTape K V) : PresampleTape K V :=
+  ⟨(k, v) :: t.entries⟩
+
+/-- Observational tape equivalence: two presampling tapes return identical answers on all keys. -/
+def tapeEquiv {K V : Type} [DecidableEq K] (t₁ t₂ : PresampleTape K V) : Prop :=
+  ∀ k : K, t₁.lookup k = t₂.lookup k
+
+theorem advance_push {K V : Type} (k : K) (v : V) (t : PresampleTape K V) :
+    (t.push k v).advance = t := by
+  cases t
+  rfl
+
+theorem lookup_push_eq {K V : Type} [DecidableEq K] (t : PresampleTape K V) (k : K) (v : V) :
+    (t.push k v).lookup k = some v := by
+  simp [lookup, push]
+
+theorem lookup_push_ne {K V : Type} [DecidableEq K] (t : PresampleTape K V)
+    (k k' : K) (v : V) (hne : k' ≠ k) :
+    (t.push k' v).lookup k = t.lookup k := by
+  simp [lookup, push, hne]
+
+/-- Pushing two presampled entries at distinct keys `k₁ ≠ k₂` commutes up to `tapeEquiv`. -/
+theorem push_comm_equiv {K V : Type} [DecidableEq K] (t : PresampleTape K V)
+    (k₁ k₂ : K) (v₁ v₂ : V) (hne : k₁ ≠ k₂) :
+    tapeEquiv ((t.push k₁ v₁).push k₂ v₂) ((t.push k₂ v₂).push k₁ v₁) := by
+  intro k
+  by_cases h1 : k = k₁
+  · subst h1
+    rw [lookup_push_ne _ k k₂ v₂ (Ne.symm hne), lookup_push_eq, lookup_push_eq]
+  · by_cases h2 : k = k₂
+    · subst h2
+      rw [lookup_push_eq, lookup_push_ne _ k k₁ v₁ hne, lookup_push_eq]
+    · rw [lookup_push_ne _ k k₂ v₂ (Ne.symm h2), lookup_push_ne _ k k₁ v₁ (Ne.symm h1),
+          lookup_push_ne _ k k₁ v₁ (Ne.symm h1), lookup_push_ne _ k k₂ v₂ (Ne.symm h2)]
+
+/-- Reprogramming a tape at key `k'` preserves lookups at every disjoint key `k ≠ k'`. -/
+theorem reprogram_disjoint {K V : Type} [DecidableEq K] (t : PresampleTape K V)
+    (k k' : K) (v' : V) (hne : k ≠ k') :
+    (t.reprogram k' v').lookup k = t.lookup k :=
+  lookup_push_ne t k k' v' (Ne.symm hne)
+
+end PresampleTape
+
+/-- Eagerly sample `(k₁, v₁) ~ μ₁` then `(k₂, v₂) ~ μ₂` onto presampling tape `t`. -/
+def presampleTwo {K V : Type} (t : PresampleTape K V) (k₁ k₂ : K)
+    (μ₁ μ₂ : FinSPMF V) : FinSPMF (PresampleTape K V) :=
+  FinSPMF.bindUniform μ₂.denom μ₂.denomPos μ₁
+    (fun v₁ => μ₂.map (fun v₂ => (t.push k₁ v₁).push k₂ v₂))
+    (fun _ => Nat.le_refl μ₂.denom)
+
+/-- Clutch presampling RO swap rule: presampling two independent oracle slots `(k₁, μ₁)` and
+    `(k₂, μ₂)` at distinct keys `k₁ ≠ k₂` in either order yields `PresampleTape.tapeEquiv`-coupled
+    distributions (covering lazy-vs-eager RO and out-of-order sampling hops). -/
+theorem prhl_presample_ro_swap {K V : Type} [DecidableEq K]
+    (t : PresampleTape K V) (k₁ k₂ : K) (hne : k₁ ≠ k₂)
+    (μ₁ μ₂ : FinSPMF V) :
+    Coupling PresampleTape.tapeEquiv
+      (presampleTwo t k₁ k₂ μ₁ μ₂)
+      (presampleTwo t k₂ k₁ μ₂ μ₁) := by
+  refine ⟨?_, ?_⟩
+  · intro f g hfg
+    unfold presampleTwo
+    rw [FinSPMF.expect_bindUniform, FinSPMF.expect_bindUniform]
+    simp only [FinSPMF.bindUniform, FinSPMF.expect_map]
+    have hdenom : μ₂.denom * μ₁.denom = μ₁.denom * μ₂.denom := Nat.mul_comm _ _
+    rw [hdenom]
+    apply Nat.mul_le_mul_right
+    unfold FinSPMF.expect
+    rw [FinSPMF.expectList_swap μ₂.support μ₁.support]
+    refine FinSPMF.expectList_mono μ₁.support _ _ (fun v₁ => ?_)
+    refine FinSPMF.expectList_mono μ₂.support _ _ (fun v₂ => ?_)
+    exact hfg ((t.push k₁ v₁).push k₂ v₂) ((t.push k₂ v₂).push k₁ v₁)
+      (PresampleTape.push_comm_equiv t k₁ k₂ v₁ v₂ hne)
+  · intro f g hgf
+    unfold presampleTwo
+    rw [FinSPMF.expect_bindUniform, FinSPMF.expect_bindUniform]
+    simp only [FinSPMF.bindUniform, FinSPMF.expect_map]
+    have hdenom : μ₂.denom * μ₁.denom = μ₁.denom * μ₂.denom := Nat.mul_comm _ _
+    rw [hdenom]
+    apply Nat.mul_le_mul_right
+    unfold FinSPMF.expect
+    rw [FinSPMF.expectList_swap μ₂.support μ₁.support]
+    refine FinSPMF.expectList_mono μ₁.support _ _ (fun v₁ => ?_)
+    refine FinSPMF.expectList_mono μ₂.support _ _ (fun v₂ => ?_)
+    exact hgf ((t.push k₁ v₁).push k₂ v₂) ((t.push k₂ v₂).push k₁ v₁)
+      (PresampleTape.push_comm_equiv t k₁ k₂ v₁ v₂ hne)
+
+/-- Clutch presampling disjoint reprogramming rule: reprogramming a presampling-tape
+    distribution `μ` at key `k'` produces a coupling preserving all queries at keys `k ≠ k'`. -/
+theorem prhl_presample_reprogram_disjoint {K V : Type} [DecidableEq K]
+    (μ : FinSPMF (PresampleTape K V)) (k' : K) (v' : V) :
+    Coupling (fun t₁ t₂ => ∀ k, k ≠ k' → t₁.lookup k = t₂.lookup k)
+      μ (μ.map (PresampleTape.reprogram k' v')) where
+  expect_le := fun f g hfg => by
+    rw [FinSPMF.expect_map]
+    apply Nat.mul_le_mul_right
+    refine FinSPMF.expectList_mono μ.support _ _ (fun t => ?_)
+    exact hfg t (t.reprogram k' v') (fun k hne => (PresampleTape.reprogram_disjoint t k k' v' hne).symm)
+  expect_ge := fun f g hgf => by
+    rw [FinSPMF.expect_map]
+    apply Nat.mul_le_mul_right
+    refine FinSPMF.expectList_mono μ.support _ _ (fun t => ?_)
+    exact hgf t (t.reprogram k' v') (fun k hne => (PresampleTape.reprogram_disjoint t k k' v' hne).symm)
+
+/-!
+## Bounded / Coinductive Rejection Sampling & NIST FIPS 203 `SampleNTT` Termination
+-/
+
+/-- Discrete rejection sampler: draws uniformly from `pool`, returning elements that
+    satisfy `accept` and retrying otherwise. Models NIST FIPS 203 `SampleNTT` cleanly
+    in pure `Init`. -/
+structure RejectSample (α : Type) where
+  pool      : List α
+  accept    : α → Bool
+  poolPos   : 0 < pool.length
+  acceptPos : 0 < (pool.filter accept).length
+
+namespace RejectSample
+
+def poolSize {α : Type} (rs : RejectSample α) : Nat :=
+  rs.pool.length
+
+def acceptSize {α : Type} (rs : RejectSample α) : Nat :=
+  (rs.pool.filter rs.accept).length
+
+def rejectSize {α : Type} (rs : RejectSample α) : Nat :=
+  rs.poolSize - rs.acceptSize
+
+theorem acceptSize_le_poolSize {α : Type} (rs : RejectSample α) :
+    rs.acceptSize ≤ rs.poolSize :=
+  List.length_filter_le rs.accept rs.pool
+
+theorem acceptSize_add_rejectSize {α : Type} (rs : RejectSample α) :
+    rs.acceptSize + rs.rejectSize = rs.poolSize :=
+  Nat.add_sub_of_le rs.acceptSize_le_poolSize
+
+theorem rejectSize_lt_poolSize {α : Type} (rs : RejectSample α) :
+    rs.rejectSize < rs.poolSize := by
+  have h1 := rs.acceptSize_add_rejectSize
+  have h2 := rs.acceptPos
+  unfold acceptSize at h1
+  omega
+
+/-- Target uniform distribution over the accepted subset `rs.pool.filter rs.accept`. -/
+def uniformAccepted {α : Type} (rs : RejectSample α) : FinSPMF α :=
+  FinSPMF.uniform (rs.pool.filter rs.accept) rs.acceptPos
+
+/-- Single rejection-sampling step with continuation sub-distribution `next` on reject. -/
+def step {α : Type} (rs : RejectSample α) (next : FinSPMF α) : FinSPMF α :=
+  FinSPMF.bindUniform next.denom next.denomPos
+    (FinSPMF.uniform rs.pool rs.poolPos)
+    (fun x => if rs.accept x then (FinSPMF.pure x).scaleDenom next.denom next.denomPos else next)
+    (fun x => by
+      by_cases h : rs.accept x = true
+      · simp only [h, ↓reduceIte, FinSPMF.scaleDenom, FinSPMF.pure, Nat.one_mul]
+        exact Nat.le_refl _
+      · simp only [h, Bool.false_eq_true, ↓reduceIte]
+        exact Nat.le_refl _)
+
+/-- Bounded `k`-trial rejection-sampling sub-distribution (approximating the coinductive
+    unbounded rejection loop; missing mass is exact non-termination after `k` trials). -/
+def run {α : Type} (rs : RejectSample α) : Nat → FinSPMF α
+  | 0     => FinSPMF.abort
+  | k + 1 => rs.step (rs.run k)
+
+private theorem reject_step_list_expect {α : Type} (xs : List α) (acc : α → Bool)
+    (d e : Nat) (f : α → Nat) :
+    FinSPMF.expectList (xs.map (fun a => (a, 1)))
+      (fun x => if acc x then d * f x else e) =
+    FinSPMF.expectList ((xs.filter acc).map (fun a => (a, 1))) f * d +
+      (xs.length - (xs.filter acc).length) * e := by
+  induction xs with
+  | nil => simp [FinSPMF.expectList]
+  | cons x rest ih =>
+      simp only [List.map_cons, FinSPMF.expectList, List.filter_cons, List.length_cons]
+      have hle : (rest.filter acc).length ≤ rest.length := List.length_filter_le acc rest
+      cases hacc : acc x with
+      | true =>
+          simp only [↓reduceIte, List.map_cons, FinSPMF.expectList, List.length_cons,
+            Nat.one_mul, ih]
+          have hsub : rest.length + 1 - ((rest.filter acc).length + 1) =
+              rest.length - (rest.filter acc).length := by omega
+          rw [hsub, Nat.add_mul, Nat.mul_comm (f x) d, Nat.add_assoc]
+      | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, Nat.one_mul, ih]
+          have hsub : rest.length + 1 - (rest.filter acc).length =
+              (rest.length - (rest.filter acc).length) + 1 := by omega
+          rw [hsub, Nat.add_mul, Nat.one_mul]
+          omega
+
+/-- Exact expectation recurrence for one step of `RejectSample`. -/
+theorem step_expect {α : Type} (rs : RejectSample α) (next : FinSPMF α) (f : α → Nat) :
+    (rs.step next).expect f =
+    rs.uniformAccepted.expect f * next.denom + rs.rejectSize * next.expect f := by
+  unfold step uniformAccepted rejectSize poolSize acceptSize
+  rw [FinSPMF.expect_bindUniform]
+  unfold FinSPMF.expect
+  dsimp only [FinSPMF.uniform]
+  have hcongr :
+      FinSPMF.expectList (rs.pool.map (fun a => (a, 1)))
+        (fun a => FinSPMF.expectList
+          (if rs.accept a = true then (FinSPMF.pure a).scaleDenom next.denom next.denomPos else next).support f) =
+      FinSPMF.expectList (rs.pool.map (fun a => (a, 1)))
+        (fun a => if rs.accept a = true then next.denom * f a else FinSPMF.expectList next.support f) := by
+    apply FinSPMF.expectList_congr_mem
+    intro p _
+    by_cases h : rs.accept p.1 = true
+    · simp [h, FinSPMF.scaleDenom, FinSPMF.pure, FinSPMF.expectList]
+    · simp [h]
+  rw [hcongr]
+  exact reject_step_list_expect rs.pool rs.accept next.denom (FinSPMF.expectList next.support f) f
+
+/-- Exact denominator growth: `(rs.run k).denom = rs.poolSize ^ k`. -/
+theorem run_denom {α : Type} (rs : RejectSample α) (k : Nat) :
+    (rs.run k).denom = rs.poolSize ^ k := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+      simp only [run, step, FinSPMF.bindUniform, FinSPMF.uniform, ih, poolSize]
+      rw [Nat.pow_succ, Nat.mul_comm]
+
+/-- Exact total accepted weight recurrence for `rs.run (k + 1)`. -/
+theorem run_totalWeight_succ {α : Type} (rs : RejectSample α) (k : Nat) :
+    (rs.run (k + 1)).totalWeight =
+    rs.acceptSize * (rs.run k).denom + rs.rejectSize * (rs.run k).totalWeight := by
+  rw [← FinSPMF.expect_const_one, run, step_expect, FinSPMF.expect_const_one,
+      FinSPMF.expect_const_one]
+  simp only [uniformAccepted, FinSPMF.uniform, FinSPMF.totalWeight, supportWeight_map_ones,
+    acceptSize]
+
+/-- Exact non-termination (abort) probability mass after `k` trials equals `rejectSize ^ k`:
+    `totalWeight (run k) + rejectSize ^ k = poolSize ^ k`. -/
+theorem run_abort_mass {α : Type} (rs : RejectSample α) (k : Nat) :
+    (rs.run k).totalWeight + rs.rejectSize ^ k = rs.poolSize ^ k := by
+  induction k with
+  | zero =>
+      simp [run, FinSPMF.abort, FinSPMF.totalWeight, supportWeight]
+  | succ k ih =>
+      rw [run_totalWeight_succ, run_denom]
+      have hsum : rs.acceptSize + rs.rejectSize = rs.poolSize := rs.acceptSize_add_rejectSize
+      calc rs.acceptSize * rs.poolSize ^ k + rs.rejectSize * (rs.run k).totalWeight +
+            rs.rejectSize ^ (k + 1)
+          = rs.acceptSize * rs.poolSize ^ k +
+            rs.rejectSize * ((rs.run k).totalWeight + rs.rejectSize ^ k) := by
+              rw [Nat.pow_succ, Nat.mul_comm (rs.rejectSize ^ k) rs.rejectSize,
+                  Nat.mul_add, Nat.add_assoc]
+        _ = rs.acceptSize * rs.poolSize ^ k + rs.rejectSize * rs.poolSize ^ k := by rw [ih]
+        _ = (rs.acceptSize + rs.rejectSize) * rs.poolSize ^ k := (Nat.add_mul _ _ _).symm
+        _ = rs.poolSize * rs.poolSize ^ k := by rw [hsum]
+        _ = rs.poolSize ^ (k + 1) := by rw [Nat.pow_succ, Nat.mul_comm]
+
+end RejectSample
+
+/-- Rejection-sampling one-step unrolling theorem (`reject_sample_unroll`):
+    `rs.run (k + 1)` is `Eq`-coupled to `rs.step (rs.run k)` and satisfies the exact
+    one-step expectation recurrence. -/
+theorem reject_sample_unroll {α : Type} (rs : RejectSample α) (k : Nat) :
+    Coupling Eq (rs.run (k + 1)) (rs.step (rs.run k)) ∧
+    ∀ f : α → Nat,
+      (rs.run (k + 1)).expect f =
+        rs.uniformAccepted.expect f * (rs.run k).denom + rs.rejectSize * (rs.run k).expect f :=
+  ⟨prhl_refl (rs.step (rs.run k)), fun f => rs.step_expect (rs.run k) f⟩
+
+/-- Rejection-sampling conditional uniformity theorem (`reject_sample_accept_uniform`):
+    for EVERY step bound `k` and observable `f`, conditioning `rs.run k` on acceptance
+    yields the EXACT uniform distribution `rs.uniformAccepted` over accepted outcomes. -/
+theorem reject_sample_accept_uniform {α : Type} (rs : RejectSample α) (k : Nat) (f : α → Nat) :
+    (rs.run k).expect f * rs.acceptSize =
+    (rs.run k).totalWeight * rs.uniformAccepted.expect f := by
+  induction k with
+  | zero =>
+      simp [RejectSample.run, FinSPMF.abort, FinSPMF.expect, FinSPMF.expectList,
+            FinSPMF.totalWeight, supportWeight]
+  | succ k ih =>
+      rw [rs.run_totalWeight_succ, RejectSample.run, rs.step_expect]
+      calc (rs.uniformAccepted.expect f * (rs.run k).denom + rs.rejectSize * (rs.run k).expect f) *
+            rs.acceptSize
+          = rs.uniformAccepted.expect f * (rs.run k).denom * rs.acceptSize +
+            rs.rejectSize * ((rs.run k).expect f * rs.acceptSize) := by
+              rw [Nat.add_mul, Nat.mul_assoc, Nat.mul_assoc]
+        _ = rs.uniformAccepted.expect f * (rs.run k).denom * rs.acceptSize +
+            rs.rejectSize * ((rs.run k).totalWeight * rs.uniformAccepted.expect f) := by rw [ih]
+        _ = (rs.acceptSize * (rs.run k).denom + rs.rejectSize * (rs.run k).totalWeight) *
+            rs.uniformAccepted.expect f := by
+              rw [Nat.add_mul]
+              congr 1 <;> ac_rfl
+
+/-- Elementary pure-`Init` Bernoulli growth bound: `(r + 1)^j * r ≥ r^j * (r + j)`. -/
+private theorem bernoulli_mul_ge (r j : Nat) :
+    r ^ j * (r + j) ≤ (r + 1) ^ j * r := by
+  induction j with
+  | zero => simp
+  | succ j ih =>
+      have hcomm : r * j = j * r := Nat.mul_comm r j
+      calc r ^ (j + 1) * (r + (j + 1))
+          = r ^ j * (r * r + j * r + r) := by
+              rw [Nat.pow_succ, Nat.mul_assoc]
+              congr 1
+              simp only [Nat.mul_add, Nat.add_mul, Nat.mul_one]
+              omega
+        _ ≤ r ^ j * (r * r + j * r + r + j) :=
+              Nat.mul_le_mul_left _ (Nat.le_add_right _ j)
+        _ = (r + 1) * (r ^ j * (r + j)) := by
+              calc r ^ j * (r * r + j * r + r + j)
+                  = r ^ j * ((r + 1) * (r + j)) := by
+                      congr 1
+                      simp only [Nat.mul_add, Nat.add_mul, Nat.one_mul, Nat.mul_one]
+                      omega
+                _ = (r + 1) * (r ^ j * (r + j)) := by ac_rfl
+        _ ≤ (r + 1) * ((r + 1) ^ j * r) := Nat.mul_le_mul_left (r + 1) ih
+        _ = (r + 1) ^ (j + 1) * r := by
+              rw [Nat.pow_succ]
+              ac_rfl
+
+private theorem pow_le_pow_left {a b : Nat} (h : a ≤ b) (k : Nat) : a ^ k ≤ b ^ k := by
+  induction k with
+  | zero => exact Nat.le_refl 1
+  | succ k ih =>
+      rw [Nat.pow_succ, Nat.pow_succ]
+      exact Nat.mul_le_mul ih h
+
+/-- Almost-sure termination bound for rejection sampling & NIST FIPS 203 `SampleNTT`
+    (`q = 3329`, `N = 4096`, rejection probability `767 / 4096`):
+    1. Exact abort mass after `k` trials is `rejectSize ^ k / poolSize ^ k`.
+    2. For EVERY inverse error tolerance `invEps : Nat`, there exists `K : Nat` such that
+       for all `k ≥ K`, `invEps * (denom - totalWeight) ≤ denom` (i.e. `Pr[abort] ≤ 1 / invEps`),
+       establishing almost-sure termination `lim_{k→∞} Pr[terminate in ≤ k trials] = 1`. -/
+theorem sample_ntt_almost_sure_bound {α : Type} (rs : RejectSample α) :
+    (∀ k : Nat, (rs.run k).denom - (rs.run k).totalWeight = rs.rejectSize ^ k) ∧
+    (∀ invEps : Nat, ∃ K : Nat, ∀ k : Nat, K ≤ k →
+      invEps * ((rs.run k).denom - (rs.run k).totalWeight) ≤ (rs.run k).denom) := by
+  have habort : ∀ k : Nat, (rs.run k).denom - (rs.run k).totalWeight = rs.rejectSize ^ k := by
+    intro k
+    rw [rs.run_denom]
+    have h := rs.run_abort_mass k
+    omega
+  refine ⟨habort, ?_⟩
+  intro invEps
+  by_cases hr : rs.rejectSize = 0
+  · refine ⟨1, ?_⟩
+    intro k hk
+    rw [habort k, hr, Nat.zero_pow (Nat.lt_of_lt_of_le Nat.zero_lt_one hk), Nat.mul_zero]
+    exact Nat.zero_le _
+  · have hrpos : 0 < rs.rejectSize := Nat.pos_of_ne_zero hr
+    have hstep : rs.rejectSize + 1 ≤ rs.poolSize := rs.rejectSize_lt_poolSize
+    refine ⟨invEps * rs.rejectSize, ?_⟩
+    intro k hk
+    rw [habort k, rs.run_denom]
+    obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hk
+    have hK_mul : invEps * rs.rejectSize ^ (invEps * rs.rejectSize) * rs.rejectSize ≤
+        (rs.rejectSize + 1) ^ (invEps * rs.rejectSize) * rs.rejectSize := by
+      have hb := bernoulli_mul_ge rs.rejectSize (invEps * rs.rejectSize)
+      have hlin : invEps * rs.rejectSize ≤ rs.rejectSize + invEps * rs.rejectSize :=
+        Nat.le_add_left _ _
+      calc invEps * rs.rejectSize ^ (invEps * rs.rejectSize) * rs.rejectSize
+          = rs.rejectSize ^ (invEps * rs.rejectSize) * (invEps * rs.rejectSize) := by ac_rfl
+        _ ≤ rs.rejectSize ^ (invEps * rs.rejectSize) * (rs.rejectSize + invEps * rs.rejectSize) :=
+            Nat.mul_le_mul_left _ hlin
+        _ ≤ (rs.rejectSize + 1) ^ (invEps * rs.rejectSize) * rs.rejectSize := hb
+    have hK : invEps * rs.rejectSize ^ (invEps * rs.rejectSize) ≤
+        (rs.rejectSize + 1) ^ (invEps * rs.rejectSize) :=
+      le_of_mul_le_mul_right hK_mul hrpos
+    have hK_pool : invEps * rs.rejectSize ^ (invEps * rs.rejectSize) ≤
+        rs.poolSize ^ (invEps * rs.rejectSize) :=
+      Nat.le_trans hK (pow_le_pow_left hstep _)
+    have hd_pow : rs.rejectSize ^ d ≤ rs.poolSize ^ d :=
+      pow_le_pow_left (Nat.le_of_lt rs.rejectSize_lt_poolSize) d
+    rw [Nat.pow_add, Nat.pow_add, ← Nat.mul_assoc]
+    exact Nat.mul_le_mul hK_pool hd_pow
+
+/-- Concrete NIST FIPS 203 `SampleNTT` parameters (`q = 3329`, 12-bit pool `N = 4096`):
+    exact acceptance rate `3329 / 4096` and rejection rate `767 / 4096`. -/
+def fips203SampleNttRejectionRatio : Nat × Nat := (767, 4096)
+
+theorem fips203_sample_ntt_params_valid :
+    0 < 3329 ∧ 3329 < 4096 ∧ 4096 - 3329 = 767 := by
+  decide
+
 end ProofOven.Kernel

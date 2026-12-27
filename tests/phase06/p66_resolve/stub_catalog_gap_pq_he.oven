@@ -1,0 +1,11 @@
+// Phase 6.6: Property-Directed Primitive Resolution (`oven resolve`).
+//
+// Catalog-gap MUS negative test:
+// No current stdlib primitive is simultaneously additively homomorphic and
+// post-quantum safe. `oven resolve` emits `E_RESOLVE_NO_MATCH` with the exact
+// 2-element minimal unsatisfiable subset and `Paillier` as a near-miss.
+
+level L1
+
+stub PqHomEnc:
+  properties: [ADDITIVE_HOMOMORPHIC, PQ_SAFE]

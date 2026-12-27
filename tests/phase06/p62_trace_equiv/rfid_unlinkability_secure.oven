@@ -1,0 +1,26 @@
+// Phase 6.2: Symbolic Observational / Trace Equivalence (`oven attack --pillar equiv`).
+//
+// Secure randomized RFID unlinkability:
+// Left world:  Session 1 and Session 2 run the same tag `(id1, k1)`.
+// Right world: Session 1 runs `(id1, k1)` and Session 2 runs `(id2, k2)`.
+// Fresh per-session nonces (`n_tag1`, `n_tag2`) and secret tag keys ensure the
+// two worlds are trace-equivalent (`Equivalent`).
+
+level L1
+
+protocol RFID_Unlinkability_Secure:
+  round 1:
+    Reader:
+      n_reader <-$ Z_q
+    Reader -> Tag: n_reader
+
+    Tag:
+      id1 <-$ Z_q
+      id2 <-$ Z_q
+      k1 <-$ Z_q
+      k2 <-$ Z_q
+      n_tag1 <-$ Z_q
+      n_tag2 <-$ Z_q
+      ct1 = senc((id1, n_reader, n_tag1), k1)
+      ct2 = senc((diff(id1, id2), n_reader, n_tag2), diff(k1, k2))
+    Tag -> Reader: (n_tag1, ct1, n_tag2, ct2)

@@ -189,6 +189,8 @@ pub enum TopDecl {
         params: Vec<Param>,
         ty: Option<TypeExpr>,
         as_ideal: Option<Spanned<Expr>>,
+        #[serde(default)]
+        constraints: StubConstraints,
         body: Vec<Spanned<Stmt>>,
     },
     Oracle {
@@ -323,6 +325,120 @@ pub enum TopDecl {
     Stmt(Stmt),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StubMinBits {
+    pub classical: Option<u16>,
+    pub quantum: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StubLaw {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub expr: Spanned<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct StubConstraints {
+    pub properties: Vec<Spanned<String>>,
+    pub view: Vec<Spanned<String>>,
+    pub forbid: Vec<Spanned<String>>,
+    pub threat: Option<Spanned<String>>,
+    pub min_bits: Option<StubMinBits>,
+    pub laws: Vec<StubLaw>,
+}
+
+impl StubConstraints {
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty()
+            && self.view.is_empty()
+            && self.forbid.is_empty()
+            && self.threat.is_none()
+            && self.min_bits.is_none()
+            && self.laws.is_empty()
+    }
+}
+
+/// Idealized oracle or algebraic group model modifier parsed from a `threat` clause
+/// (e.g., `in ROM(H)`, `in QROM(H)`, `in AGM(G)`, `in GGM(G)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IdealizedModel {
+    Rom(String),
+    Qrom(String),
+    Agm(String),
+    Ggm(String),
+}
+
+/// Extract all idealized oracle / algebraic group model modifiers from a `threat` string
+/// (supports `in ROM(H)`, `in QROM(H)`, `in AGM(G)`, `in GGM(G)`, including combined
+/// clauses like `PPT in AGM(G), ROM(H)` or `QPT in QROM(H)`).
+pub fn parse_threat_models(threat: &str) -> Vec<IdealizedModel> {
+    let mut out = Vec::new();
+    let bytes = threat.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        // Match word boundary for QROM / ROM / AGM / GGM followed by optional spaces and `(`.
+        let is_ident_start =
+            bytes[i].is_ascii_alphabetic() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+        if is_ident_start {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &threat[start..i];
+            let kind = match word {
+                "ROM" => Some("ROM"),
+                "QROM" => Some("QROM"),
+                "AGM" => Some("AGM"),
+                "GGM" => Some("GGM"),
+                _ => None,
+            };
+            if let Some(k) = kind {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'(' {
+                    j += 1;
+                    let arg_start = j;
+                    let mut depth = 1usize;
+                    while j < len && depth > 0 {
+                        match bytes[j] {
+                            b'(' => depth += 1,
+                            b')' => depth -= 1,
+                            _ => {}
+                        }
+                        if depth > 0 {
+                            j += 1;
+                        }
+                    }
+                    let arg = threat[arg_start..j].trim().to_string();
+                    if j < len && bytes[j] == b')' {
+                        j += 1;
+                    }
+                    let model = match k {
+                        "ROM" => IdealizedModel::Rom(arg),
+                        "QROM" => IdealizedModel::Qrom(arg),
+                        "AGM" => IdealizedModel::Agm(arg),
+                        "GGM" => IdealizedModel::Ggm(arg),
+                        _ => unreachable!(),
+                    };
+                    out.push(model);
+                    i = j;
+                    continue;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TheoremHeaders {
     pub requires: Vec<Spanned<Expr>>,
@@ -385,6 +501,8 @@ pub struct HopStrategy {
     pub kind: String,
     pub detail: String,
     pub args: Vec<Spanned<Expr>>,
+    #[serde(default)]
+    pub loss: Option<Box<Spanned<Expr>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -669,5 +787,10 @@ pub enum Expr {
     Realizes {
         proto: Box<Spanned<Expr>>,
         func: Box<Spanned<Expr>>,
+    },
+    Indiff {
+        construction: Box<Spanned<Expr>>,
+        ideal: Box<Spanned<Expr>>,
+        simulator: Option<Box<Spanned<Expr>>>,
     },
 }

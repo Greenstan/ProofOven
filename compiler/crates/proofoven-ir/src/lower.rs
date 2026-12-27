@@ -424,6 +424,17 @@ fn strip_expr_nested(expr: &mut Expr) -> usize {
             count += strip_expr_nested(&mut proto.node);
             count += strip_expr_nested(&mut func.node);
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            count += strip_expr_nested(&mut construction.node);
+            count += strip_expr_nested(&mut ideal.node);
+            if let Some(sim) = simulator.as_mut() {
+                count += strip_expr_nested(&mut sim.node);
+            }
+        }
         Expr::Int(_)
         | Expr::BigInt(_)
         | Expr::Float(_)
@@ -630,9 +641,12 @@ impl LowerCtx {
                 }
                 self.scan_stmts(body);
             }
-            TopDecl::Stub { ty, body, .. } => {
+            TopDecl::Stub { ty, constraints, body, .. } => {
                 if let Some(t) = ty {
                     self.scan_type(t);
+                }
+                for law in &constraints.laws {
+                    self.scan_expr(&law.expr.node);
                 }
                 self.scan_stmts(body);
             }
@@ -1158,6 +1172,17 @@ impl LowerCtx {
             Expr::Realizes { proto, func } => {
                 self.scan_expr(&proto.node);
                 self.scan_expr(&func.node);
+            }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                self.scan_expr(&construction.node);
+                self.scan_expr(&ideal.node);
+                if let Some(sim) = simulator {
+                    self.scan_expr(&sim.node);
+                }
             }
             Expr::Int(_)
             | Expr::BigInt(_)
@@ -2096,6 +2121,23 @@ pub(crate) fn format_expr(expr: &Expr) -> String {
         Expr::Realizes { proto, func } => {
             format!("{} realizes {}", format_expr(&proto.node), format_expr(&func.node))
         }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => match simulator {
+            Some(sim) => format!(
+                "{} indiff {} using {}",
+                format_expr(&construction.node),
+                format_expr(&ideal.node),
+                format_expr(&sim.node)
+            ),
+            None => format!(
+                "{} indiff {}",
+                format_expr(&construction.node),
+                format_expr(&ideal.node)
+            ),
+        },
     }
 }
 
@@ -2207,6 +2249,17 @@ pub(crate) fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
         Expr::Realizes { proto, func } => {
             collect_expr_idents(&proto.node, out);
             collect_expr_idents(&func.node, out);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_expr_idents(&construction.node, out);
+            collect_expr_idents(&ideal.node, out);
+            if let Some(sim) = simulator {
+                collect_expr_idents(&sim.node, out);
+            }
         }
         Expr::Int(_)
         | Expr::BigInt(_)

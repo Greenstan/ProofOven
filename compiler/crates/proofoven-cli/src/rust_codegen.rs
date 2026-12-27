@@ -802,6 +802,8 @@ impl Codegen {
                     let (code, ty) = self.emit_expr_borrowed(&a.node, None)?;
                     if ty == RustType::Str {
                         fmts.push("{}");
+                    } else if ty == RustType::U8 {
+                        fmts.push("0x{:02x}");
                     } else {
                         fmts.push("{:?}");
                     }
@@ -3768,7 +3770,8 @@ fn is_pure_expr(expr: &Expr) -> bool {
         | Expr::SetComp { .. }
         | Expr::Map(_)
         | Expr::Prob(_)
-        | Expr::Realizes { .. } => false,
+        | Expr::Realizes { .. }
+        | Expr::Indiff { .. } => false,
     }
 }
 

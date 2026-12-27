@@ -204,7 +204,7 @@ fn live_perfect_it_certificates_verify_with_lean4() {
         assert!(!result.axioms_used.iter().any(|a| a == "sorryAx"));
         assert!(result.lean_source.contains("ProofCertificateV1 String"));
         assert!(result.lean_source.contains("isStrictL3Valid = true := by decide"));
-        assert!(result.lean_source.contains("checkHopChain"));
+        assert!(result.lean_source.contains("checkCryptoExprHopChain"));
         assert!(result.lean_source.contains("hop_chain_bound_sound"));
         assert!(result.lean_source.contains("ResourceGrade.seq_assoc"));
         assert!(result.lean_source.contains("CostExpr.add_assoc"));
@@ -898,7 +898,8 @@ fn live_hop_proof_deep_rewrite_and_exact_rat_bound_positive_and_negative() {
         ok_res.stderr,
         ok_res.lean_source
     );
-    assert!(ok_res.lean_source.contains(".rewriteEquiv"));
+    assert!(ok_res.lean_source.contains(".cryptoExprEquiv"));
+    assert!(ok_res.lean_source.contains("checkCryptoExprHopChain"));
     assert!(ok_res.lean_source.contains("rw_xor_cancel_right"));
     assert!(ok_res.lean_source.contains("hop_chain_bound_sound"));
 

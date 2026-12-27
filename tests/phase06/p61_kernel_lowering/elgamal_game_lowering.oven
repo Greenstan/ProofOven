@@ -1,0 +1,36 @@
+// Phase 6.1: Direct `.oven` Game AST Lowering to Lean 4 `StatePkg`/`PRHL`
+// and zero-TCB `CryptoExpr` rewrite replay.
+//
+// `Real_ElGamal ~> H_Blind` is discharged directly from the parsed `.oven` game
+// AST via canonicalization (dead-code elimination, constant branch folding,
+// alpha-equivalence), and `H_Blind ~> Ideal_ElGamal` reduces to `DDH(G)`.
+
+level L3
+
+game Real_ElGamal:
+  unused_pad = 0
+  r <-$ ZMod
+  if not false:
+    u = g^r
+    return u
+  else:
+    return 0
+
+game H_Blind:
+  s <-$ ZMod
+  v = g^s
+  return v
+
+theorem elgamal_ddh_lowered
+  assuming DDH(G)
+  claim: Real_ElGamal ~= Ideal_ElGamal
+  bound: Adv(DDH(G))
+proof:
+  Real_ElGamal
+    ~> H_Blind       by canonicalize
+    ~> Ideal_ElGamal by reduce DDH(G) using Red_ElGamal | loss: Adv(DDH(G))
+
+refine elgamal_ddh_lowered:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: G = Curve.P384

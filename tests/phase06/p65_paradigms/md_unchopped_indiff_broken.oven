@@ -1,0 +1,12 @@
+// Phase 6.5: Paired Broken Indifferentiability Mutant (`E_INDIFF_LENGTH_EXTENSION`).
+//
+// Plain un-chopped Merkle-Damgard fails indifferentiability from an ideal Random
+// Oracle due to length-extension attacks. `oven bake` rejects this proof as BURNT.
+
+level L3
+
+theorem md_unchopped_indiff_broken
+  claim: MerkleDamgard(f) indiff IdealRO using Sim_MD
+  bound: q^2 / 2^256
+proof:
+  MerkleDamgard(f) ~> IdealRO by indiff (Sim_MD) | loss: q^2 / 2^256

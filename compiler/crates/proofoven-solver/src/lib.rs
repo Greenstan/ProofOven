@@ -69,8 +69,8 @@ pub use bundled::solve_milp_highs;
 pub use bv::{BvConstraint, BvExpr, BvMapping, BvResult, bitblast, solve_bv, solve_bv_with_config};
 pub use lrat::{LratProof, LratStep, verify_lrat};
 pub use qf_ff::{
-    FpPoly, GroebnerResult, Monomial, QfFfResult, UniquenessResult, check_qfff_uniqueness,
-    groebner_basis, solve_qfff, univariate_roots,
+    Ac4Result, FpPoly, GroebnerResult, Monomial, QfFfResult, UniquenessResult,
+    check_qfff_uniqueness, groebner_basis, solve_ac4_linear_first, solve_qfff, univariate_roots,
 };
 pub use sat::{CnfFormula, Lit, SatResult, SolverConfig, solve_sat, solve_sat_with_config};
 pub use uf_lia::{

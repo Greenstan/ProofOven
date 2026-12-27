@@ -1,0 +1,15 @@
+// Phase 6.5: L3 Algebraic Group Model Paradigm (`in AGM(G)` + `by agm`).
+//
+// KZG polynomial evaluation binding in the classical Algebraic Group Model
+// over a 256-bit prime-order group under `q_SDH(G)`.
+// Checking this file under `--quantum` rejects with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`.
+
+level L3
+
+theorem kzg_eval_binding_agm_l3
+  assuming q_SDH(G)
+  threat malicious (PPT) in AGM(G)
+  claim: Real_KZG ~= Ideal_KZG
+  bound: d / 2^256 + Adv(q_SDH(G))
+proof:
+  Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))

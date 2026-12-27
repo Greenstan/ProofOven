@@ -21,6 +21,7 @@ pub struct EvalOverrides<'a> {
     pub random_inputs: bool,
     pub redact_secrets: bool,
     pub max_steps: Option<usize>,
+    pub auto_resolve: bool,
     pub resolved: &'a ResolvedConfig,
     pub manifest_dir: Option<&'a Path>,
 }
@@ -102,7 +103,37 @@ pub fn cmd_roast(
         Ok(x) => x,
         Err(code) => return code,
     };
-    let mut opts = match build_eval_options(seed, device, using) {
+    let mut effective_using: Vec<String> = using.to_vec();
+    let mut auto_wiring = None;
+    if overrides.auto_resolve {
+        let level = ast
+            .items
+            .iter()
+            .find_map(|d| match d.node {
+                proofoven_syntax::TopDecl::Level(lvl) => Some(lvl),
+                _ => None,
+            })
+            .unwrap_or(proofoven_syntax::Level::L1);
+        let wiring = crate::resolve::run_auto_resolve(&ast, level, false, false, true, using);
+        if !wiring.diagnostics.is_empty() {
+            let msg = wiring
+                .diagnostics
+                .iter()
+                .map(|d| format!("[{}] {}", d.code, d.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            emit_io_error(&display, &msg, cfg);
+            return 1;
+        }
+        effective_using.extend(wiring.using_args.iter().cloned());
+        if !cfg.is_json() && !cfg.quiet {
+            for line in &wiring.banner_lines {
+                eprintln!("{line}");
+            }
+        }
+        auto_wiring = Some(wiring);
+    }
+    let mut opts = match build_eval_options(seed, device, &effective_using) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
@@ -168,6 +199,7 @@ pub fn cmd_roast(
             "party_views": report.party_views,
             "trace_events": report.trace.len(),
             "trace_saved_to": save_trace.map(|p| p.display().to_string()),
+            "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
         }));
         return 0;
     }
@@ -191,6 +223,15 @@ pub fn cmd_roast(
             report.trace.len()
         ),
     ]];
+    if let Some(ref w) = auto_wiring
+        && !w.banner_lines.is_empty()
+    {
+        let mut asec = vec![cfg.cyan("Auto-Resolved Stub Bindings (Pillar 6.6)")];
+        for b in &w.banner_lines {
+            asec.push(format!("  {b}"));
+        }
+        sections.push(asec);
+    }
 
     if !report.warnings.is_empty() {
         let mut wsec = vec![cfg.amber("Warnings")];
