@@ -70,6 +70,23 @@ oven lsp --stdio
 | **Quick-Fixes** | Automatic fixes for `^` -> `xor` (`E_SYN_AMBIGUOUS_XOR`), missing domain separation tags, and deprecated/broken primitive migrations |
 | **DAP Time-Travel Debugging** | Pair with `oven trace <file.oven> --dap-stdio` for IDE breakpoint and reverse-stepping debugging |
 
+---
+
+## 5. ProofOven Studio (`studio/`, Tauri 2 Desktop Workbench)
+
+ProofOven Studio ([`studio/`](https://github.com/Greenstan/ProofOven/blob/main/studio/README.md)) is a standalone **Tauri 2 + React + TypeScript + Vite** desktop workbench wired to the local `oven` CLI (`--format json`), with an automatic browser preview fallback when run via Vite dev server.
+
+```bash
+oven studio --check              # Verify Studio workspace, oven binary, bun/npm, and Lean 4 readiness
+oven studio protocol.oven        # Launch Studio with a spec open
+```
+
+### Key Studio Capabilities
+
+- **Interactive Visual Protocol Flow Diagram:** Live diagram canvas supporting both **Sequence Diagram** (message-exchange swimlanes across parties) and **Component Flow / Dataflow** (primitives and processing units) modes, with **click-to-jump** directly to the corresponding `.oven` source line and one-click **Export SVG**.
+- **41-Primitive Searchable Stdlib Picker:** Filterable palette covering 41 stdlib primitives with one-click full snippet or import-only insertion and automatic duplicate-import detection.
+- **One-Click Workbench Actions:** Run **Roast**, **Bake (L0–L3)**, **Trace `--into-primitives`**, **Estimate** (classical & quantum), **Cook LaTeX**, and **Doctor**, with integrated Proof DAG / Game-Hop Inspector and Bit-Security panels.
+
 See also [CLI Commands Reference](commands.md) and [Diagnostics Reference](../reference/diagnostics.md).
 
 ## Further Reading

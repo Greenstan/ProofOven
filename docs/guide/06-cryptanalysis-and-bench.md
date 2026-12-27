@@ -214,13 +214,29 @@ oven bench psi_ca.oven --device gpu
 ```
 
 - **Zero Proof Impact:** `@device(gpu)` is purely an execution placement hint and is a complete no-op during `oven bake` / Lean 4 lowering.
+- **Tier-B `wgpu` WGSL Compute Shaders:** Under `--features gpu-wgpu`, ProofOven ships `naga`-validated WGSL compute shaders for bulk symmetric cryptanalysis and sweeps:
+  - **`AES_SBOX_SWEEP_WGSL`** (`batch_aes_sbox_sweep`) — bit-exact FIPS 197 AES S-box batch sweep on GPU storage buffers.
+  - **`ARX_CHACHA_QR_SWEEP_WGSL`** (`batch_arx_qr_sweep`) — bit-exact RFC 8439 ChaCha20 ARX quarter-round batch sweep across 4-word states.
 - **Bit-Exact CPU Fallback (`W_GPU_FALLBACK_CPU`):** If no compatible GPU adapter is available or a routine is inherently sequential/stateful, ProofOven falls back cleanly to multi-threaded CPU (`rayon` + `pulp` SIMD) and emits warning `W_GPU_FALLBACK_CPU`.
 
 ---
 
-## 6. Recorded Phase 0–1 Cross-Tool Benchmarks
+## 6. Binary Constant-Time Disassembly Audit (`scripts/check_binary_ct.sh`)
 
-Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+To verify that LLVM release optimizations do not introduce secret-dependent variable-time division instructions into constant-time primitives, run the release disassembly audit:
+
+```bash
+./scripts/check_binary_ct.sh
+```
+
+The script compiles `proofoven-eval` in `--release` mode, disassembles `libproofoven_eval.rlib` with `objdump -d --demangle`, and audits constant-time EC and ML-KEM symbols (`ct_select*`, `u64x4_lt_ct`, `mlkem_ntt*`, `mlkem_barrett_reduce`) to assert **0 hardware `div`/`idiv`/`udiv`/`sdiv` instructions**, followed by release-mode constant-time and ML-KEM NTT test suites.
+
+---
+
+## 7. Recorded Cross-Tool & Phase 4 Reproducible Benchmarks
+
+- **Phase 4 Reproducible Benchmarks (W1–W7):** Wall-clock latency (median & p95), CPU time, Peak RSS, throughput, and live L3 Lean 4 certification / axiom-audit timings (metrics `M1`–`M8`) across classics, from-scratch AES-128 (`--into-primitives`), constant-time P-256/Shamir, reactive protocols, batch stdlib workloads, Phase 4 course specs (X.509/OpenPGP, TLS 1.2 vs 1.3, Needham-Schroeder/Denning-Sacco), and live Lean 4 `psi_ca.oven` baking are recorded in [`benchmarks/phase04_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase04_cross_tool/RESULTS.md) (reproducible via `python3 benchmarks/phase04_cross_tool/run_phase4_benchmarks.py --trials 5`).
+- **Phase 0–1 Cross-Tool Benchmarks:** Head-to-head comparisons against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
 
 ## Further Reading
 

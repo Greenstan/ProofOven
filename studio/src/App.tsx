@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ProtocolFlowDiagram from "./components/ProtocolFlowDiagram";
-import StdlibPicker, { type StdlibPrimitive } from "./components/StdlibPicker";
+import StdlibPicker, {
+  insertPrimitiveIntoSource,
+  type StdlibPrimitive,
+} from "./components/StdlibPicker";
 
 type RigorLevel = "L0" | "L1" | "L2" | "L3";
 type OvenAction = "roast" | "bake" | "trace" | "estimate" | "cook_latex" | "doctor";
@@ -613,75 +616,15 @@ export default function App() {
 
   const handleInsertPrimitive = useCallback(
     (primitive: StdlibPrimitive, mode: "full" | "import_only") => {
-      const src = currentSource;
-      const importLine = `import ${primitive.modulePath}`;
-      const escapedMod = primitive.modulePath.replace(/\./g, "\\.");
-      const parts = primitive.modulePath.split(".");
-      const base = parts.slice(0, -1).join("\\.");
-      const sym = parts[parts.length - 1];
-      const alreadyImported =
-        new RegExp(`^\\s*import\\b.*\\b${escapedMod}\\b`, "m").test(src) ||
-        new RegExp(
-          `^\\s*import\\b.*\\b${base}\\.\\{[^}]*\\b${sym}\\b[^}]*\\}`,
-          "m"
-        ).test(src);
+      const ta = textareaRef.current;
+      const isFocused = document.activeElement === ta;
+      const cursorPos =
+        ta && isFocused && typeof ta.selectionStart === "number"
+          ? ta.selectionStart
+          : undefined;
 
-      let nextSource = src;
-      let importDelta = 0;
-
-      if (!alreadyImported) {
-        const lines = src.split("\n");
-        let insertAfterIdx = -1;
-        let lastImportIdx = -1;
-        let levelIdx = -1;
-        let leadingCommentEnd = -1;
-
-        for (let i = 0; i < lines.length; i++) {
-          const t = lines[i].trim();
-          if (i === leadingCommentEnd + 1 && (t.startsWith("//") || t === "")) {
-            leadingCommentEnd = i;
-          }
-          if (/^level\s+L[0-3]\b/.test(t) && levelIdx === -1) {
-            levelIdx = i;
-          }
-          if (/^import\s+/.test(t)) {
-            lastImportIdx = i;
-          }
-        }
-
-        if (lastImportIdx >= 0) insertAfterIdx = lastImportIdx;
-        else if (levelIdx >= 0) insertAfterIdx = levelIdx;
-        else if (leadingCommentEnd >= 0) insertAfterIdx = leadingCommentEnd;
-
-        lines.splice(insertAfterIdx + 1, 0, importLine);
-        nextSource = lines.join("\n");
-        importDelta = importLine.length + 1;
-      }
-
-      let cursorAfterInsert: number | null = null;
-      if (mode === "full") {
-        const ta = textareaRef.current;
-        const isFocused = document.activeElement === ta;
-        const rawPos =
-          ta && isFocused && typeof ta.selectionStart === "number"
-            ? ta.selectionStart + importDelta
-            : nextSource.length;
-        const insertPos = Math.max(0, Math.min(nextSource.length, rawPos));
-        const before = nextSource.slice(0, insertPos);
-        const after = nextSource.slice(insertPos);
-        const prefix =
-          before.length === 0
-            ? ""
-            : before.endsWith("\n\n")
-              ? ""
-              : before.endsWith("\n")
-                ? "\n"
-                : "\n\n";
-        const suffix = after.startsWith("\n") || after.length === 0 ? "\n" : "\n\n";
-        const block = `${prefix}${primitive.snippet}${suffix}`;
-        nextSource = `${before}${block}${after}`;
-        cursorAfterInsert = before.length + block.length;
-      }
+      const { nextSource, alreadyImported, cursorAfterInsert } =
+        insertPrimitiveIntoSource(currentSource, primitive, mode, cursorPos);
 
       setBuffers((prev) => ({ ...prev, [currentFile.id]: nextSource }));
 
@@ -696,11 +639,11 @@ export default function App() {
       if (cursorAfterInsert !== null) {
         const finalCursor = cursorAfterInsert;
         window.requestAnimationFrame(() => {
-          const ta = textareaRef.current;
-          if (!ta) return;
-          ta.focus();
-          ta.setSelectionRange(finalCursor, finalCursor);
-          updateActiveLineFromCursor(ta);
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(finalCursor, finalCursor);
+          updateActiveLineFromCursor(el);
         });
       }
     },

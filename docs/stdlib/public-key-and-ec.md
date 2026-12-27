@@ -98,46 +98,68 @@ test "Ristretto255 prime-order DH and linear combination":
 
 ---
 
-## 3. `BLS12_381` (Type-III Bilinear Pairing)
+## 3. `BLS12_381` (Concrete `ark-bls12-381` Type-III Bilinear Pairing)
+
+Implemented concretely via `ark-bls12-381` under `#![forbid(unsafe_code)]` (zero symbolic mocks), with canonical compressed encodings (`48`-byte `G1`, `96`-byte `G2`, `576`-byte `GT`) and full prime-order subgroup validation on deserialization.
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(classical ~126–128 b; quantum-broken by Shor)* |
+| **Security Status** | `SECURE` *(concrete `ark-bls12-381`, `#![forbid(unsafe_code)]`; classical ~126–128 b; quantum-broken by Shor)* |
 | **Required Assumptions** | `SXDH`, `co-CDH`, `DLIN`, `q-SDH` (for KZG/Groth16) on asymmetric Type-III pairing `e: G1 x G2 -> GT` |
 | **Concrete Security** | ~126–128 b classical (TNFS on `F_p^12`) · **0 b quantum** (Shor) |
 | **Standards & Industry Use** | IETF BLS Signatures draft, RFC 9380; Ethereum 2.0 consensus, Zcash Sapling, Filecoin, KZG/Groth16/PLONK |
-| **Known Attacks & Pitfalls** | **Rogue-key attacks** on aggregated BLS signatures if Proof-of-Possession (PoP) or distinct-message domain separation is omitted; subgroup checks required on `G1`/`G2` |
+| **Known Attacks & Pitfalls** | **Rogue-key attacks** on aggregated BLS signatures if Proof-of-Possession (PoP) or distinct-message domain separation is omitted; subgroup checks required on `G1`/`G2` (enforced automatically on all deserialized points) |
 | **ProofOven Detection** | `oven bake` enforces Type-III asymmetry (no spurious `G2 -> G1` isomorphism) and flags quantum misuse (`E_ADEQ_QUANTUM_BROKEN_ASSUMP`) |
 | **Recommended Replacement** | For quantum-resistant signatures or ZKPs, migrate to `ML-DSA`/`SLH-DSA` or hash-based `FRI`/STARKs |
 
 #### API & Signatures
 
-- `BLS12_381.G1`, `BLS12_381.G2`, `BLS12_381.GT` — canonical generators for `G1`, `G2`, and target group `GT`
-- `BLS12_381.Scalar` · `BLS12_381.order() -> Int` — subgroup scalar domain & prime order `r`
-- `BLS12_381.pairing(P: G1, Q: G2) -> GT` — computes asymmetric Type-III bilinear pairing `e(P, Q)`
-- `BLS12_381.pairing_check(P1: G1, Q1: G2, P2: G1, Q2: G2) -> Bool` — checks `e(P1, Q1) == e(P2, Q2)` in one call
+- **Generators & Identities:**
+  - `BLS12_381.G1`, `BLS12_381.G2`, `BLS12_381.GT` — canonical generators for `G1`, `G2`, and target group `GT`
+  - `BLS12_381.g1()` / `BLS12_381.generator_g1() -> G1`, `BLS12_381.g2()` / `BLS12_381.generator_g2() -> G2`
+  - `BLS12_381.identity_g1() -> G1`, `BLS12_381.identity_g2() -> G2`, `BLS12_381.gt_identity() -> GT`, `BLS12_381.is_gt_identity(x: GT) -> Bool`
+- **Scalars & Group Arithmetic:**
+  - `BLS12_381.Scalar` · `BLS12_381.order() -> Int` · `BLS12_381.is_on_curve(P) -> Bool` (enforces prime-order subgroup check on `G1`/`G2`/`GT`)
+  - `BLS12_381.add_g1(P: G1, Q: G1) -> G1`, `BLS12_381.add_g2(P: G2, Q: G2) -> G2`
+  - `BLS12_381.scalar_mul_g1(P: G1, s: Int) -> G1`, `BLS12_381.scalar_mul_g2(Q: G2, s: Int) -> G2` (also supports infix `+`, `-`, `*`)
+  - `BLS12_381.gt_mul(a: GT, b: GT) -> GT`, `BLS12_381.gt_pow(a: GT, s: Int) -> GT`
+- **Type-III Pairings & BLS Short Signatures:**
+  - `BLS12_381.pair(P: G1, Q: G2) -> GT` (alias `BLS12_381.pairing(P, Q)`) — computes asymmetric Type-III bilinear pairing `e(P, Q)`
+  - `BLS12_381.pairing_check(P1: G1, Q1: G2, P2: G1, Q2: G2) -> Bool` — checks `e(P1, Q1) == e(P2, Q2)` in one call
+  - `BLS12_381.hash_to_g1(msg: Str | Byte[*]) -> G1` — domain-separated hash-to-`G1`
+  - `BLS12_381.sign(sk: Int, msg: Str | Byte[*]) -> G1` — computes BLS signature `sig = sk * hash_to_g1(msg)`
+  - `BLS12_381.verify(pk: G2, msg: Str | Byte[*], sig: G1) -> Bool` — rejects identity `pk` and invalid subgroup encodings, then verifies `e(sig, G2) == e(hash_to_g1(msg), pk)`
 
 | Parameter | Type | Notes |
 | :--- | :--- | :--- |
 | `P` / `P1`, `P2` | `G1` point | First argument **must** be in `G1` (Type-III asymmetry) |
 | `Q` / `Q1`, `Q2` | `G2` point | Second argument **must** be in `G2` |
 
-#### Runnable Examples (Bilinearity & One-Call `pairing_check`)
+#### Runnable Examples (Bilinearity, `pairing_check`, & Concrete BLS Signatures)
 
 ```oven
 import std.ec.BLS12_381
 
-test "BLS12-381 bilinearity and pairing_check":
-  sk <-$ BLS12_381.Scalar
-  pk  = BLS12_381.G2 * sk
-  H_m = BLS12_381.G1 * 12345   // Message point in G1
-  sig = H_m * sk
+test "BLS12-381 concrete Type-3 pairings and BLS short signatures":
+  g1 = BLS12_381.g1()
+  g2 = BLS12_381.g2()
 
-  // Form 1: Explicit pairing equality
-  assert(BLS12_381.pairing(sig, BLS12_381.G2) == BLS12_381.pairing(H_m, pk))
+  // Bilinearity & non-degeneracy: e(a * G1, b * G2) == e(G1, G2)^(a * b)
+  a = 123456789
+  b = 987654321
+  gt_gen = BLS12_381.pair(g1, g2)
+  assert(!BLS12_381.is_gt_identity(gt_gen))
+  assert(BLS12_381.pair(BLS12_381.scalar_mul_g1(g1, a), BLS12_381.scalar_mul_g2(g2, b)) == BLS12_381.gt_pow(gt_gen, a * b))
+  assert(BLS12_381.pairing_check(BLS12_381.G1 * a, BLS12_381.G2 * b, BLS12_381.G1 * (a * b), g2))
 
-  // Form 2: Direct pairing_check(P1, Q1, P2, Q2)
-  assert(BLS12_381.pairing_check(sig, BLS12_381.G2, H_m, pk))
+  // Concrete BLS short signature: e(sig, G2) == e(H(m), pk)
+  sk = 424242424242
+  pk = BLS12_381.scalar_mul_g2(g2, sk)
+  msg = "ProofOven BLS12-381 signature"
+  sig = BLS12_381.sign(sk, msg)
+  assert(BLS12_381.verify(pk, msg, sig))
+  assert(!BLS12_381.verify(pk, "tampered", sig))
+  assert(!BLS12_381.verify(BLS12_381.identity_g2(), msg, sig))
 ```
 
 #### Further Reading

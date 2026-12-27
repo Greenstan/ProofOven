@@ -1094,3 +1094,317 @@ theorem sample_query_counted :
         pos_res.axioms_used
     );
 }
+
+#[test]
+fn live_lean4_structured_hop_evidence_positive_and_negative_tamper_tests() {
+    let root = lean_root();
+
+    // (a) Positive: emit and verify structured BadEventEvidence, StatisticalEvidence,
+    // ReductionEvidence, QromO2hEvidence, and hybridLift wrapping structured evidence.
+    let ir = make_ir(
+        Level::L3,
+        vec![make_proto("StructuredEvidenceProto", "2", true, true)],
+        vec![TheoremItem {
+            name: "StructuredEvidenceAll".to_string(),
+            claim: Some("game_indist".to_string()),
+            bound: Some("1/4 + 1/8 + 2 * Adv_DDH + 1/16 + q * Adv_MLWE".to_string()),
+            assuming: vec!["DDH".to_string(), "MLWE".to_string()],
+            requires: Vec::new(),
+            threat: None,
+            hop_count: 5,
+            admit_count: 0,
+            span: Span::default(),
+        }],
+    );
+    let report = make_report(
+        "StructuredEvidenceAll",
+        SecurityRegime::Computational,
+        "1/4 + 1/8 + 2 * Adv_DDH + 1/16 + q * Adv_MLWE",
+        vec![
+            make_hop(
+                "G0",
+                "G1",
+                "bad_event",
+                "1/4",
+                HopStatus::Verified,
+                None,
+                "bad_nonce_collision",
+            ),
+            make_hop(
+                "G1",
+                "G2",
+                "statistical_lhl",
+                "1/8",
+                HopStatus::Verified,
+                None,
+                "leftover hash lemma extraction",
+            ),
+            make_hop(
+                "G2",
+                "G3",
+                "assumption_reduction:DDH",
+                "2 * Adv_DDH",
+                HopStatus::Verified,
+                None,
+                "ddh reduction step",
+            ),
+            make_hop(
+                "G3",
+                "G4",
+                "qrom_o2h",
+                "1/16",
+                HopStatus::Verified,
+                None,
+                "semi_classical O2H with 4 queries",
+            ),
+            make_hop(
+                "G4",
+                "G5",
+                "hybrid_lift:MLWE",
+                "q * Adv_MLWE",
+                HopStatus::Verified,
+                None,
+                "q-hybrid MLWE lift",
+            ),
+        ],
+        0,
+        OvenVerdict::Baked,
+    );
+
+    let res = verify_with_lean(&ir, &report, &root)
+        .expect("Lean 4.16.0 should verify structured HopEvidence certificate");
+    assert!(
+        res.verified && res.axiom_audit_clean,
+        "structured HopEvidence certificate MUST verify with clean axioms!\nstderr:\n{}\nsource:\n{}",
+        res.stderr,
+        res.lean_source
+    );
+    assert!(res.lean_source.contains("badFlag := \"bad_nonce_collision\""));
+    assert!(res.lean_source.contains("identicalOutside := true"));
+    assert!(res.lean_source.contains("prBadBound :="));
+    assert!(res.lean_source.contains("method := .leftoverHashLemma"));
+    assert!(res.lean_source.contains("distanceMax :="));
+    assert!(res.lean_source.contains("assumptionName := \"DDH\""));
+    assert!(res.lean_source.contains("adversaryName := \"B_DDH\""));
+    assert!(res.lean_source.contains("advantageFactor := (NonNegRat.ofNat 2)"));
+    assert!(res.lean_source.contains("reductionLossTerm :="));
+    assert!(res.lean_source.contains("variant := .semiClassicalO2h"));
+    assert!(res.lean_source.contains("queryCount := 4"));
+    assert!(res.lean_source.contains("extractBound :="));
+
+    // (b) Live Lean 4.16.0 verification of all structured soundness theorems AND
+    // positive/negative `checkHopChain` & `checkHopChainWithAssumptions` cases.
+    let soundness_and_negatives = r#"
+import ProofOven.Kernel
+
+open ProofOven.Kernel
+
+namespace ProofOven.Cert.StructuredEvidenceKernelTests
+
+def hopBad : HopProof := {
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 4),
+  evidence := .badEvent {
+    badFlag          := "bad_collision",
+    identicalOutside := true,
+    prBadBound       := RatBound.ofRat (NonNegRat.mkPos 1 4)
+  }
+}
+
+def hopStat : HopProof := {
+  fromGame := "G1", toGame := "G2",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 8),
+  evidence := .statistical {
+    method      := .leftoverHashLemma,
+    distanceMax := RatBound.ofRat (NonNegRat.mkPos 1 8),
+    detail      := "LHL entropy extraction"
+  }
+}
+
+def hopRed : HopProof := {
+  fromGame := "G2", toGame := "G3",
+  loss     := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2),
+  evidence := .assumptionReduction {
+    assumptionName    := "DDH",
+    adversaryName     := "B_DDH",
+    advantageFactor   := NonNegRat.ofNat 2,
+    reductionLossTerm := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2)
+  }
+}
+
+def hopO2h : HopProof := {
+  fromGame := "G3", toGame := "G4",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 16),
+  evidence := .qromO2h {
+    variant      := .semiClassicalO2h,
+    queryCount   := 4,
+    extractBound := RatBound.ofRat (NonNegRat.mkPos 1 16),
+    detail       := "semi-classical O2H"
+  }
+}
+
+def validChain : List HopProof := [hopBad, hopStat, hopRed, hopO2h]
+
+def claimedBound : RatBound := {
+  constPart := NonNegRat.mkPos 7 16,
+  symTerms  := [("Adv_DDH", NonNegRat.ofNat 2)]
+}
+
+theorem valid_chain_ok : checkHopChain validChain claimedBound = true := by decide
+
+theorem valid_chain_with_assumps_ok :
+    checkHopChainWithAssumptions ["DDH", "PRF"] validChain claimedBound = true := by decide
+
+theorem bad_sound :
+    true = true ∧ RatBound.ofRat (NonNegRat.mkPos 1 4) ≤ hopBad.loss :=
+  hop_chain_bad_event_sound validChain claimedBound valid_chain_ok
+    hopBad (by decide)
+    { badFlag := "bad_collision", identicalOutside := true, prBadBound := RatBound.ofRat (NonNegRat.mkPos 1 4) }
+    rfl
+
+theorem stat_sound :
+    RatBound.ofRat (NonNegRat.mkPos 1 8) ≤ hopStat.loss :=
+  hop_chain_statistical_sound validChain claimedBound valid_chain_ok
+    hopStat (by decide)
+    { method := .leftoverHashLemma, distanceMax := RatBound.ofRat (NonNegRat.mkPos 1 8), detail := "LHL entropy extraction" }
+    rfl
+
+theorem red_sound :
+    (NonNegRat.ofNat 2).num > 0 ∧ RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) ≤ hopRed.loss :=
+  hop_chain_reduction_sound validChain claimedBound valid_chain_ok
+    hopRed (by decide)
+    { assumptionName := "DDH", adversaryName := "B_DDH", advantageFactor := NonNegRat.ofNat 2, reductionLossTerm := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) }
+    rfl
+
+theorem o2h_sound :
+    4 > 0 ∧ RatBound.ofRat (NonNegRat.mkPos 1 16) ≤ hopO2h.loss :=
+  hop_chain_qrom_o2h_sound validChain claimedBound valid_chain_ok
+    hopO2h (by decide)
+    { variant := .semiClassicalO2h, queryCount := 4, extractBound := RatBound.ofRat (NonNegRat.mkPos 1 16), detail := "semi-classical O2H" }
+    rfl
+
+theorem assumps_declared_sound :
+    "DDH" ∈ ["DDH", "PRF"] :=
+  hop_chain_reduction_assumption_mem ["DDH", "PRF"] validChain claimedBound
+    (by decide) valid_chain_with_assumps_ok
+    hopRed (by decide)
+    { assumptionName := "DDH", adversaryName := "B_DDH", advantageFactor := NonNegRat.ofNat 2, reductionLossTerm := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) }
+    rfl
+
+-- Negative tamper 1: identicalOutside := false MUST be rejected
+def tamperIdenticalFalse : List HopProof := [{
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 4),
+  evidence := .badEvent {
+    badFlag          := "bad_collision",
+    identicalOutside := false,
+    prBadBound       := RatBound.ofRat (NonNegRat.mkPos 1 4)
+  }
+}]
+theorem reject_identical_false :
+    checkHopChain tamperIdenticalFalse (RatBound.ofRat (NonNegRat.mkPos 1 4)) = false := by decide
+
+-- Negative tamper 2: prBadBound > hop.loss (1/2 > 1/4) MUST be rejected
+def tamperPrBadExceeds : List HopProof := [{
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 4),
+  evidence := .badEvent {
+    badFlag          := "bad_collision",
+    identicalOutside := true,
+    prBadBound       := RatBound.ofRat (NonNegRat.mkPos 1 2)
+  }
+}]
+theorem reject_pr_bad_exceeds :
+    checkHopChain tamperPrBadExceeds (RatBound.ofRat (NonNegRat.mkPos 1 2)) = false := by decide
+
+-- Negative tamper 3: queryCount := 0 in QromO2hEvidence MUST be rejected
+def tamperZeroQueries : List HopProof := [{
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofRat (NonNegRat.mkPos 1 16),
+  evidence := .qromO2h {
+    variant      := .standardO2h,
+    queryCount   := 0,
+    extractBound := RatBound.ofRat (NonNegRat.mkPos 1 16),
+    detail       := "zero query tamper"
+  }
+}]
+theorem reject_zero_queries :
+    checkHopChain tamperZeroQueries (RatBound.ofRat (NonNegRat.mkPos 1 16)) = false := by decide
+
+-- Negative tamper 4: advantageFactor := 0 in ReductionEvidence MUST be rejected
+def tamperZeroFactor : List HopProof := [{
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofTerm "Adv_DDH" NonNegRat.one,
+  evidence := .assumptionReduction {
+    assumptionName    := "DDH",
+    adversaryName     := "B_DDH",
+    advantageFactor   := NonNegRat.zero,
+    reductionLossTerm := RatBound.ofTerm "Adv_DDH" NonNegRat.one
+  }
+}]
+theorem reject_zero_factor :
+    checkHopChain tamperZeroFactor (RatBound.ofTerm "Adv_DDH" NonNegRat.one) = false := by decide
+
+-- Negative tamper 5: undeclared assumption in checkHopChainWithAssumptions MUST be rejected
+theorem reject_undeclared_assumption :
+    checkHopChainWithAssumptions ["PRF"] validChain claimedBound = false := by decide
+
+-- Negative tamper 6: undeclared assumption nested inside hybridLift MUST be rejected
+def hybridUndeclared : List HopProof := [{
+  fromGame := "G0", toGame := "G1",
+  loss     := RatBound.ofTerm "Adv_MLWE" NonNegRat.one,
+  evidence := .hybridLift "q" (.assumptionReduction {
+    assumptionName    := "MLWE",
+    adversaryName     := "B_MLWE",
+    advantageFactor   := NonNegRat.one,
+    reductionLossTerm := RatBound.ofTerm "Adv_MLWE" NonNegRat.one
+  })
+}]
+theorem reject_hybrid_undeclared :
+    checkHopChainWithAssumptions ["DDH"] hybridUndeclared (RatBound.ofTerm "Adv_MLWE" NonNegRat.one) = false := by decide
+
+#print axioms valid_chain_ok
+#print axioms bad_sound
+#print axioms stat_sound
+#print axioms red_sound
+#print axioms o2h_sound
+#print axioms assumps_declared_sound
+#print axioms reject_identical_false
+#print axioms reject_pr_bad_exceeds
+#print axioms reject_zero_queries
+#print axioms reject_zero_factor
+#print axioms reject_undeclared_assumption
+#print axioms reject_hybrid_undeclared
+
+end ProofOven.Cert.StructuredEvidenceKernelTests
+"#;
+    let kernel_res = verify_lean_source(
+        "ProofOven.Cert.StructuredEvidenceKernelTests",
+        soundness_and_negatives,
+        &root,
+    )
+    .expect("Lean 4.16.0 should run structured evidence kernel soundness & tamper tests");
+    assert!(
+        kernel_res.verified && kernel_res.axiom_audit_clean,
+        "structured evidence kernel tests MUST pass with clean axioms!\nstderr:\n{}\naxioms: {:?}",
+        kernel_res.stderr,
+        kernel_res.axioms_used
+    );
+
+    // (c) Direct tamper mutation on emitted certificate: flip `identicalOutside := true`
+    // to `identicalOutside := false` -> Lean 4.16.0 kernel MUST reject `by decide`!
+    let tampered_src = res
+        .lean_source
+        .replacen("identicalOutside := true", "identicalOutside := false", 1);
+    assert_ne!(tampered_src, res.lean_source);
+    let tamper_res = verify_lean_source(
+        "ProofOven.Cert.TamperedIdenticalOutside",
+        &tampered_src,
+        &root,
+    )
+    .expect("Lean 4.16.0 should run on tampered identicalOutside certificate");
+    assert!(
+        !tamper_res.verified,
+        "Lean 4.16.0 kernel MUST reject tampered identicalOutside := false!"
+    );
+}

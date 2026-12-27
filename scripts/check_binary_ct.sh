@@ -6,7 +6,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER_DIR="$REPO_ROOT/compiler"
 
-echo "==> [1/3] Building proofoven-eval release library..."
+echo "==> [1/4] Building proofoven-eval release library..."
 cargo build --manifest-path "$COMPILER_DIR/Cargo.toml" -p proofoven-eval --lib --release
 
 RLIB="$COMPILER_DIR/target/release/libproofoven_eval.rlib"
@@ -20,7 +20,7 @@ if ! command -v objdump >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> [2/3] Inspecting release disassembly of constant-time EC/ML-KEM symbols..."
+echo "==> [2/4] Inspecting release disassembly of constant-time EC/ML-KEM symbols..."
 TMP_DISASM="$(mktemp)"
 trap 'rm -f "$TMP_DISASM"' EXIT
 
@@ -75,10 +75,14 @@ AUDIT_RESULT="$(
 
 echo "$AUDIT_RESULT"
 
-echo "==> [3/3] Running fast empirical constant-time & ML-KEM NTT unit checks..."
+echo "==> [3/4] Running fast empirical constant-time & ML-KEM NTT unit checks..."
 cargo test --manifest-path "$COMPILER_DIR/Cargo.toml" -p proofoven-eval --release \
   --test stage_a_safety_tests test_constant_time -- --nocapture
 cargo test --manifest-path "$COMPILER_DIR/Cargo.toml" -p proofoven-eval --release \
   --test phase3a_stdlib_and_rng_tests test_mlkem_ntt -- --nocapture
 
-echo "✓ PASS: Binary constant-time disassembly audit & unit checks succeeded (0 hardware div/idiv violations)."
+echo "==> [4/4] Running dudect Welch's t-test statistical constant-time suite..."
+cargo test --manifest-path "$COMPILER_DIR/Cargo.toml" -p proofoven-eval --release \
+  --test dudect_ct_tests -- --nocapture
+
+echo "✓ PASS: Binary constant-time disassembly audit, unit checks, and dudect Welch's t-tests succeeded (0 hardware div/idiv violations)."

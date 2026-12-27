@@ -4,11 +4,13 @@ Zero-knowledge proof systems, perfectly hiding commitments, non-interactive Fiat
 
 ---
 
-## 1. `SigmaBullets` & `std.crypto.ZKP`
+## 1. `SigmaBullets` & `std.crypto.ZKP` (Concrete Ristretto255 Schnorr + Bulletproofs-Style IPA)
+
+Implemented concretely over prime-order `Ristretto255` under `#![forbid(unsafe_code)]` (zero symbolic mocks), providing non-interactive domain-separated Schnorr Sigma proofs, homomorphic Pedersen commitments, and logarithmic-round (`log2(n)` rounds) Bulletproofs-style Inner-Product Argument (IPA) proofs with byte-level tamper rejection.
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(classical 128 b; quantum-broken by Shor)* |
+| **Security Status** | `SECURE` *(concrete Ristretto255 Schnorr + IPA, `#![forbid(unsafe_code)]`; classical 126–128 b; quantum-broken by Shor)* |
 | **Required Assumptions** | `DLOG(G)` + `DDH(G)` + `ROM` (or `AGM + ROM` for tight extraction); transparent setup (no trusted SRS) |
 | **Concrete Security** | 126–128 b classical (`Ristretto255` / `P256` / `P384`) · **0 b quantum** (Shor) |
 | **Standards & Industry Use** | Bunz et al. (2018) Bulletproofs + Sigma-protocol composition; Monero/Mimblewimble range proofs, confidential transactions, malicious PSI-CA |
@@ -18,32 +20,48 @@ Zero-knowledge proof systems, perfectly hiding commitments, non-interactive Fiat
 
 #### API & Signatures
 
-- `ZKP.prove(domain_tag: Str, stmt, wit) -> Proof`
-- `ZKP.verify(domain_tag: Str, stmt, proof: Proof) -> Bool`
-- `ZKP.extract(proof)` / `ZKP.sim_prove(domain_tag, stmt)` *(simulator-only interfaces gated by `KnowledgeSoundness` & `HVZK`)*
+- **Schnorr Sigma Proofs (also exposed on `ZKP.*`):**
+  - `SigmaBullets.prove(domain_tag: Str, stmt, wit) -> Proof` (and 2-arg `SigmaBullets.prove(stmt, wit)`)
+  - `SigmaBullets.verify(domain_tag: Str, stmt, proof: Proof) -> Bool` (and 2-arg `SigmaBullets.verify(stmt, proof)`)
+- **Pedersen Commitments & Bulletproofs-Style IPA (also exposed on `ZKP.*`):**
+  - `SigmaBullets.pedersen_commit(value: Int, blinding: Int) -> Ristretto255.Point` — additively homomorphic Pedersen commitment `value * G + blinding * H` over `Ristretto255` with nothing-up-my-sleeve `H`
+  - `SigmaBullets.prove_ipa(a: Int[*], b: Int[*]) -> IPAProof` — logarithmic-round inner-product argument for power-of-two vectors `a`, `b`; returns map `{n, commitment, L, R, a_final, b_final, inner_product}` with `len(L) == len(R) == log2(n)`
+  - `SigmaBullets.verify_ipa(ipa_proof) -> Bool` / `SigmaBullets.verify_ipa(commitment, ipa_proof) -> Bool` — verifies the Fiat-Shamir IPA folding transcript and rejects any tampered `commitment`, `L[i]`, `R[i]`, `a_final`, or `b_final`
+- **Simulator-Only Interfaces:**
+  - `ZKP.extract(proof)` / `ZKP.sim_prove(domain_tag, stmt)` *(gated by `KnowledgeSoundness` & `HVZK`)*
 
 | Parameter | Type | Notes |
 | :--- | :--- | :--- |
 | `domain_tag` | `Str` | Unique hierarchical context tag (e.g., `"psica/client_r"`). Reusing one tag across distinct proofs triggers `E_ADEQ_DOMAIN_SEP_COLLISION` |
 | `stmt` | Any public tuple/value | Public statement bound into the proof transcript; **must** match between `prove` and `verify` |
 | `wit` | Any private tuple/value | Secret witness known only to the prover |
+| `a`, `b` | `Int[*]` (equal power-of-two length) | Witness vectors for logarithmic-round Bulletproofs-style IPA (`prove_ipa`) |
 
-#### Runnable Examples (Honest Verification & Tampered Statement Rejection)
+#### Runnable Examples (Pedersen, Schnorr Sigma, & 8-Element Bulletproofs-Style IPA)
 
 ```oven
-import std.crypto.ZKP
+import std.ec.Ristretto255
 
-test "Domain-separated ZKP prove, verify, and domain/statement binding":
-  stmt = (42, 1337)
-  wit  = 99
-  pi   = ZKP.prove("demo/sigma_bullets", stmt, wit)
+test "SigmaBullets concrete Ristretto255 Pedersen, Schnorr, and 8-element IPA":
+  // 1. Homomorphic Pedersen commitments on Ristretto255
+  c1  = SigmaBullets.pedersen_commit(17, 1001)
+  c2  = SigmaBullets.pedersen_commit(25, 2002)
+  c12 = SigmaBullets.pedersen_commit(42, 3003)
+  assert(Ristretto255.is_on_curve(c1) and (c1 + c2 == c12))
 
-  // Honest verification succeeds
-  assert(ZKP.verify("demo/sigma_bullets", stmt, pi))
+  // 2. Domain-separated Ristretto255 Schnorr Sigma proof
+  pi = SigmaBullets.prove("demo/sigma_bullets", (42, 1337), 99)
+  assert(SigmaBullets.verify("demo/sigma_bullets", (42, 1337), pi))
+  assert(!SigmaBullets.verify("demo/other_context", (42, 1337), pi))
+  assert(!SigmaBullets.verify("demo/sigma_bullets", (42, 9999), pi))
 
-  // Wrong domain tag or modified public statement must fail
-  assert(not ZKP.verify("demo/other_context", stmt, pi))
-  assert(not ZKP.verify("demo/sigma_bullets", (42, 9999), pi))
+  // 3. Logarithmic-round 8-element Inner-Product Argument (log2(8) = 3 rounds)
+  a = [1, 2, 3, 4, 5, 6, 7, 8]
+  b = [8, 7, 6, 5, 4, 3, 2, 1]
+  ipa = SigmaBullets.prove_ipa(a, b)
+  assert(ipa.n == 8 and len(ipa.L) == 3 and len(ipa.R) == 3 and ipa.inner_product == 120)
+  assert(SigmaBullets.verify_ipa(ipa))
+  assert(SigmaBullets.verify_ipa(ipa.commitment, ipa))
 ```
 
 #### Further Reading

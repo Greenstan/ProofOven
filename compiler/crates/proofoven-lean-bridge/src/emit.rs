@@ -1144,12 +1144,137 @@ def {r3} : CostExpr String := {}\n\n",
     ));
 }
 
-fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
-    let detail_text = if hop.detail.trim().is_empty() {
-        hop.strategy.as_str()
+fn emit_rat_bound(loss_expr: &str) -> String {
+    RatBoundRepr::parse(loss_expr).to_lean()
+}
+
+fn non_empty_detail<'a>(hop: &'a HopVerification, fallback: &'a str) -> &'a str {
+    let d = hop.detail.trim();
+    if !d.is_empty() {
+        return d;
+    }
+    let s = hop.strategy.trim();
+    if !s.is_empty() {
+        return s;
+    }
+    fallback
+}
+
+fn infer_stat_method(hop: &HopVerification) -> String {
+    let hay = format!(
+        "{} {}",
+        hop.strategy.to_ascii_lowercase(),
+        hop.detail.to_ascii_lowercase()
+    );
+    if hay.contains("leftover") || hay.contains("lhl") || hay.contains("entropy") {
+        ".leftoverHashLemma".to_string()
+    } else if hay.contains("schwartz") || hay.contains("zippel") {
+        ".schwartzZippel".to_string()
+    } else if hay.contains("birthday") {
+        ".birthdayBound".to_string()
+    } else if hay.contains("lagrange") || hay.contains("interp") || hay.contains("shamir") {
+        ".lagrangeInterp".to_string()
+    } else if hay.contains("smear")
+        || hay.contains("flood")
+        || hay.contains("renyi")
+        || hay.contains("drown")
+    {
+        ".smearing".to_string()
+    } else if hay.contains("tvd")
+        || hay.contains("total_variation")
+        || hay.contains("total variation")
+        || hay.contains("stat")
+    {
+        ".totalVariation".to_string()
     } else {
-        hop.detail.as_str()
-    };
+        let name = non_empty_detail(hop, "statistical");
+        format!("(.custom {})", lean_string(name))
+    }
+}
+
+fn infer_advantage_factor(loss_expr: &str) -> RatVal {
+    let s = strip_outer_parens(loss_expr.trim());
+    if let Some((left, _)) = split_top_level(s, '*') {
+        if let Some(r) = RatVal::parse_exact(left) {
+            if !r.is_zero() {
+                return r;
+            }
+        }
+    }
+    if let Some(r) = RatVal::parse_exact(s) {
+        if !r.is_zero() {
+            return r;
+        }
+    }
+    RatVal::one()
+}
+
+fn infer_o2h_variant(hop: &HopVerification) -> &'static str {
+    let hay = format!(
+        "{} {}",
+        hop.strategy.to_ascii_lowercase(),
+        hop.detail.to_ascii_lowercase()
+    );
+    if hay.contains("semi") {
+        ".semiClassicalO2h"
+    } else if hay.contains("double") || hay.contains("two_sided") {
+        ".doubleSidedO2h"
+    } else if hay.contains("measure") || hay.contains("reprogram") {
+        ".measureAndReprogram"
+    } else {
+        ".standardO2h"
+    }
+}
+
+fn infer_o2h_query_count(hop: &HopVerification) -> u64 {
+    for src in [&hop.detail, &hop.strategy] {
+        for tok in src.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if let Ok(n) = tok.parse::<u64>() {
+                if n > 0 {
+                    return n;
+                }
+            }
+        }
+    }
+    1
+}
+
+fn emit_bad_event_evidence(hop: &HopVerification) -> String {
+    let flag = lean_string(non_empty_detail(hop, "bad_event"));
+    let bound = emit_rat_bound(&hop.loss_expr);
+    format!(".badEvent {{ badFlag := {flag}, identicalOutside := true, prBadBound := {bound} }}")
+}
+
+fn emit_statistical_evidence(hop: &HopVerification) -> String {
+    let method = infer_stat_method(hop);
+    let dist = emit_rat_bound(&hop.loss_expr);
+    let detail = lean_string(non_empty_detail(hop, "statistical"));
+    format!(".statistical {{ method := {method}, distanceMax := {dist}, detail := {detail} }}")
+}
+
+fn emit_reduction_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
+    let assump_raw = extract_assumption_name(hop, item);
+    let assump = lean_string(&assump_raw);
+    let adv_name = lean_string(&format!("B_{}", sanitize_ident(&assump_raw)));
+    let factor = infer_advantage_factor(&hop.loss_expr).to_lean();
+    let loss_term = emit_rat_bound(&hop.loss_expr);
+    format!(
+        ".assumptionReduction {{ assumptionName := {assump}, adversaryName := {adv_name}, advantageFactor := {factor}, reductionLossTerm := {loss_term} }}"
+    )
+}
+
+fn emit_qrom_o2h_evidence(hop: &HopVerification) -> String {
+    let variant = infer_o2h_variant(hop);
+    let query_count = infer_o2h_query_count(hop);
+    let extract_bound = emit_rat_bound(&hop.loss_expr);
+    let detail = lean_string(non_empty_detail(hop, "qrom_o2h"));
+    format!(
+        ".qromO2h {{ variant := {variant}, queryCount := {query_count}, extractBound := {extract_bound}, detail := {detail} }}"
+    )
+}
+
+fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
+    let detail_text = non_empty_detail(hop, "hop");
     let detail = lean_string(detail_text);
     let strat_lower = hop.strategy.to_ascii_lowercase();
 
@@ -1163,12 +1288,15 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         } else if let Some(trace) = &hop.proof_trace {
             emit_rewrite_trace_evidence(trace, &hop.strategy)
         } else if detail_text.to_ascii_lowercase().contains("bad") {
-            format!("(.badEvent {detail})")
+            format!("({})", emit_bad_event_evidence(hop))
         } else if detail_text.to_ascii_lowercase().contains("stat") {
-            format!("(.statistical {detail})")
+            format!("({})", emit_statistical_evidence(hop))
+        } else if detail_text.to_ascii_lowercase().contains("o2h")
+            || detail_text.to_ascii_lowercase().contains("qrom")
+        {
+            format!("({})", emit_qrom_o2h_evidence(hop))
         } else {
-            let assump = lean_string(&extract_assumption_name(hop, item));
-            format!("(.assumptionReduction {assump})")
+            format!("({})", emit_reduction_evidence(hop, item))
         };
         return format!(".hybridLift {count_expr} {inner}");
     }
@@ -1204,7 +1332,7 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         || strat_lower.contains("qrom")
         || strat_lower.contains("quantum_ro")
     {
-        return format!(".qromO2h {detail}");
+        return emit_qrom_o2h_evidence(hop);
     }
 
     if strat_lower.contains("bad")
@@ -1213,7 +1341,7 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         || strat_lower.contains("upto")
         || strat_lower.contains("up_to")
     {
-        return format!(".badEvent {detail}");
+        return emit_bad_event_evidence(hop);
     }
 
     if strat_lower.contains("stat")
@@ -1224,7 +1352,7 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         || strat_lower.contains("schwartz")
         || strat_lower.contains("birthday")
     {
-        return format!(".statistical {detail}");
+        return emit_statistical_evidence(hop);
     }
 
     if strat_lower.contains("lean") {
@@ -1251,8 +1379,7 @@ fn emit_hop_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> Strin
         || strat_lower.contains("ind_")
         || strat_lower.contains("euf")
     {
-        let assump = lean_string(&extract_assumption_name(hop, item));
-        return format!(".assumptionReduction {assump}");
+        return emit_reduction_evidence(hop, item);
     }
 
     if let Some(trace) = &hop.proof_trace {

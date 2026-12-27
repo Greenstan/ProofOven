@@ -660,7 +660,7 @@ rsa_m = TextbookRSA.decrypt(2753, 3233, rsa_c)`,
   },
 ];
 
-function isAlreadyImported(source: string, primitive: StdlibPrimitive): boolean {
+export function isAlreadyImported(source: string, primitive: StdlibPrimitive): boolean {
   const escapedModule = primitive.modulePath.replace(/\./g, "\\.");
   if (new RegExp(`^\\s*import\\b.*\\b${escapedModule}\\b`, "m").test(source)) {
     return true;
@@ -672,6 +672,71 @@ function isAlreadyImported(source: string, primitive: StdlibPrimitive): boolean 
     return true;
   }
   return false;
+}
+
+export function insertPrimitiveIntoSource(
+  source: string,
+  primitive: StdlibPrimitive,
+  mode: "full" | "import_only",
+  cursorPos?: number
+): { nextSource: string; alreadyImported: boolean; cursorAfterInsert: number | null } {
+  const importLine = `import ${primitive.modulePath}`;
+  const alreadyImported = isAlreadyImported(source, primitive);
+
+  let nextSource = source;
+  let importDelta = 0;
+
+  if (!alreadyImported) {
+    const lines = source.split("\n");
+    let insertAfterIdx = -1;
+    let lastImportIdx = -1;
+    let levelIdx = -1;
+    let leadingCommentEnd = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (i === leadingCommentEnd + 1 && (t.startsWith("//") || t === "")) {
+        leadingCommentEnd = i;
+      }
+      if (/^level\s+L[0-3]\b/.test(t) && levelIdx === -1) {
+        levelIdx = i;
+      }
+      if (/^import\s+/.test(t)) {
+        lastImportIdx = i;
+      }
+    }
+
+    if (lastImportIdx >= 0) insertAfterIdx = lastImportIdx;
+    else if (levelIdx >= 0) insertAfterIdx = levelIdx;
+    else if (leadingCommentEnd >= 0) insertAfterIdx = leadingCommentEnd;
+
+    lines.splice(insertAfterIdx + 1, 0, importLine);
+    nextSource = lines.join("\n");
+    importDelta = importLine.length + 1;
+  }
+
+  let cursorAfterInsert: number | null = null;
+  if (mode === "full") {
+    const rawPos =
+      typeof cursorPos === "number" ? cursorPos + importDelta : nextSource.length;
+    const insertPos = Math.max(0, Math.min(nextSource.length, rawPos));
+    const before = nextSource.slice(0, insertPos);
+    const after = nextSource.slice(insertPos);
+    const prefix =
+      before.length === 0
+        ? ""
+        : before.endsWith("\n\n")
+          ? ""
+          : before.endsWith("\n")
+            ? "\n"
+            : "\n\n";
+    const suffix = after.startsWith("\n") || after.length === 0 ? "\n" : "\n\n";
+    const block = `${prefix}${primitive.snippet}${suffix}`;
+    nextSource = `${before}${block}${after}`;
+    cursorAfterInsert = before.length + block.length;
+  }
+
+  return { nextSource, alreadyImported, cursorAfterInsert };
 }
 
 export default function StdlibPicker({ source, onInsertPrimitive }: StdlibPickerProps) {

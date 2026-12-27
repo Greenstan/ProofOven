@@ -2,7 +2,7 @@
   ProofOven.Kernel.HopProof
   Mechanized `HopProof` / `HopEvidence` reduction certificate objects, exact non-negative
   rational + symbolic advantage accumulator (`RatBound`), deep-embedded `CryptoStep`
-  rewrite trace verifier (`replayRewriteSteps`) against the 33-rule manifest, and the
+  rewrite trace verifier (`replayRewriteSteps`) against the 120-rule manifest, and the
   core soundness theorem:
     `theorem hop_chain_bound_sound : checkHopChain hops claimed = true → sumHopLosses hops ≤ claimed`
   Tier-A kernel module (zero Mathlib imports, zero `sorry`, standard axioms only).
@@ -292,7 +292,7 @@ def replayRewriteSteps (curExp targetExp : String) : List CryptoStep → Bool
     replayRewriteSteps s.afterExp targetExp rest
 
 /-- Soundness of `replayRewriteSteps`: every step in an accepted trace invokes a
-    registered rule from the 33-rule Lean-sound manifest. -/
+    registered rule from the 120-rule Lean-sound manifest. -/
 theorem replayRewriteSteps_all_registered (curExp targetExp : String) (steps : List CryptoStep)
     (h : replayRewriteSteps curExp targetExp steps = true) :
     ∀ s, s ∈ steps → isRegisteredRewriteRule s.ruleId = true := by
@@ -309,45 +309,131 @@ theorem replayRewriteSteps_all_registered (curExp targetExp : String) (steps : L
 ## 4. Mechanized `HopEvidence` & `HopProof` Chain Checker
 -/
 
+/-- Structured evidence payload for an identical-until-bad event hop (`Pr[bad] ≤ prBadBound`). -/
+structure BadEventEvidence where
+  badFlag          : String
+  identicalOutside : Bool
+  prBadBound       : RatBound
+  deriving DecidableEq, Repr
+
+/-- Machine-checkable classification of information-theoretic / statistical distance methods. -/
+inductive StatMethod where
+  | totalVariation
+  | leftoverHashLemma
+  | schwartzZippel
+  | birthdayBound
+  | lagrangeInterp
+  | smearing
+  | custom (name : String)
+  deriving DecidableEq, Repr
+
+/-- Structural validity of a `StatMethod` tag (custom methods must carry a non-empty name). -/
+def StatMethod.isValid : StatMethod → Bool
+  | .custom name => !name.isEmpty
+  | _            => true
+
+/-- Structured evidence payload for a statistical / information-theoretic distance hop. -/
+structure StatisticalEvidence where
+  method      : StatMethod
+  distanceMax : RatBound
+  detail      : String
+  deriving DecidableEq, Repr
+
+/-- Structured evidence payload for a reduction to a declared computational hardness assumption. -/
+structure ReductionEvidence where
+  assumptionName    : String
+  adversaryName     : String
+  advantageFactor   : NonNegRat
+  reductionLossTerm : RatBound
+  deriving DecidableEq, Repr
+
+/-- Variant of the QROM One-Way-to-Hiding (O2H) lemma applied in a quantum oracle hop. -/
+inductive O2hVariant where
+  | standardO2h
+  | semiClassicalO2h
+  | doubleSidedO2h
+  | measureAndReprogram
+  deriving DecidableEq, Repr
+
+/-- Structured evidence payload for a QROM One-Way-to-Hiding (O2H) hop. -/
+structure QromO2hEvidence where
+  variant      : O2hVariant
+  queryCount   : Nat
+  extractBound : RatBound
+  detail       : String
+  deriving DecidableEq, Repr
+
 /-- Typed mechanized justification evidence for an individual cryptographic game hop. -/
 inductive HopEvidence where
-  /-- Deep-embedded rewrite trace verified against the 33-rule manifest. -/
+  /-- Deep-embedded rewrite trace verified against the 120-rule manifest. -/
   | rewriteEquiv (lhs rhs : String) (steps : List CryptoStep)
   /-- Symbolic equivalence tagged with strategy/rule identifiers. -/
   | equivStrategy (labels : List String)
-  /-- Identical-until-bad event hop (`Pr[bad] ≤ loss`). -/
-  | badEvent (badLabel : String)
-  /-- Information-theoretic / statistical distance hop (TVD, LHL, Lagrange, Schwartz-Zippel). -/
-  | statistical (justification : String)
+  /-- Identical-until-bad event hop (`Pr[bad] ≤ prBadBound ≤ hop.loss`). -/
+  | badEvent (ev : BadEventEvidence)
+  /-- Information-theoretic / statistical distance hop (TVD, LHL, Lagrange, Schwartz-Zippel, ...). -/
+  | statistical (ev : StatisticalEvidence)
   /-- Reduction to a declared computational hardness assumption. -/
-  | assumptionReduction (assumption : String)
+  | assumptionReduction (ev : ReductionEvidence)
   /-- Hybrid argument lifting an inner hop evidence over `countExpr` hybrids. -/
   | hybridLift (countExpr : String) (inner : HopEvidence)
   /-- General forking / rewinding extraction lemma hop. -/
   | treeForking (arities : List Nat)
   /-- QROM One-Way-to-Hiding (O2H) hop. -/
-  | qromO2h (detail : String)
+  | qromO2h (ev : QromO2hEvidence)
   /-- Cryptanalytic LRAT UNSAT hop verified by `ProofOven.Kernel.Lrat.checkLrat`. -/
   | cryptanalyticLrat (cnf : Lrat.CnfFormula) (steps : List Lrat.LratStep)
   /-- External Lean 4 witness label. -/
   | leanWitness (label : String)
-  /-- Unproved / admitted gap — ALWAYS rejected by `HopEvidence.isValid` and `checkHopChain`. -/
+  /-- Unproved / admitted gap — ALWAYS rejected by `HopEvidence.isValidFor` and `checkHopChain`. -/
   | admitHop (reason : String)
   deriving DecidableEq, Repr
 
-/-- Check structural & kernel validity of a `HopEvidence` object. -/
-def HopEvidence.isValid : HopEvidence → Bool
+/-- Check BOTH internal structural validity of a `HopEvidence` object AND exact dominance
+    of its evidence bound against the enclosing hop's declared `hopLoss`. -/
+def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
   | .rewriteEquiv lhs rhs steps   => replayRewriteSteps lhs rhs steps
   | .equivStrategy labels         => !labels.isEmpty
-  | .badEvent label               => !label.isEmpty
-  | .statistical just             => !just.isEmpty
-  | .assumptionReduction assump   => !assump.isEmpty
-  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValid
+  | .badEvent ev                  =>
+      !ev.badFlag.isEmpty && ev.identicalOutside && ev.prBadBound.leBool hopLoss
+  | .statistical ev               =>
+      ev.method.isValid && !ev.detail.isEmpty && ev.distanceMax.leBool hopLoss
+  | .assumptionReduction ev       =>
+      !ev.assumptionName.isEmpty &&
+      !ev.adversaryName.isEmpty &&
+      decide (ev.advantageFactor.num > 0) &&
+      ev.reductionLossTerm.leBool hopLoss
+  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValidFor hopLoss
   | .treeForking arities          => !arities.isEmpty && arities.all (fun k => k > 0)
-  | .qromO2h detail               => !detail.isEmpty
+  | .qromO2h ev                   =>
+      decide (ev.queryCount > 0) && !ev.detail.isEmpty && ev.extractBound.leBool hopLoss
   | .cryptanalyticLrat cnf steps  => Lrat.checkLrat cnf steps
   | .leanWitness label            => !label.isEmpty
   | .admitHop _                   => false
+
+/-- Structural validity convenience check for `HopEvidence` (independent of an enclosing `hopLoss`). -/
+def HopEvidence.isValid : HopEvidence → Bool
+  | .rewriteEquiv lhs rhs steps   => replayRewriteSteps lhs rhs steps
+  | .equivStrategy labels         => !labels.isEmpty
+  | .badEvent ev                  => !ev.badFlag.isEmpty && ev.identicalOutside
+  | .statistical ev               => ev.method.isValid && !ev.detail.isEmpty
+  | .assumptionReduction ev       =>
+      !ev.assumptionName.isEmpty &&
+      !ev.adversaryName.isEmpty &&
+      decide (ev.advantageFactor.num > 0)
+  | .hybridLift countExpr inner   => !countExpr.isEmpty && inner.isValid
+  | .treeForking arities          => !arities.isEmpty && arities.all (fun k => k > 0)
+  | .qromO2h ev                   => decide (ev.queryCount > 0) && !ev.detail.isEmpty
+  | .cryptanalyticLrat cnf steps  => Lrat.checkLrat cnf steps
+  | .leanWitness label            => !label.isEmpty
+  | .admitHop _                   => false
+
+/-- Check that every `assumptionReduction` (including inside `hybridLift`) cites an assumption
+    declared in `declaredAssumptions`. -/
+def HopEvidence.assumptionsDeclared (declaredAssumptions : List String) : HopEvidence → Bool
+  | .assumptionReduction ev => declaredAssumptions.contains ev.assumptionName
+  | .hybridLift _ inner     => inner.assumptionsDeclared declaredAssumptions
+  | _                       => true
 
 /-- A single game hop in a mechanized ProofOven security reduction chain. -/
 structure HopProof where
@@ -369,14 +455,25 @@ def checkGameContinuity : List HopProof → Bool
   | h₁ :: h₂ :: hs => (h₁.toGame == h₂.fromGame) && checkGameContinuity (h₂ :: hs)
 
 /-- Full L3 hop-chain verification predicate:
-    1. Every hop carries valid, admit-free `HopEvidence` (including rewrite trace replay
-       against the 33-rule manifest and full LRAT UNSAT checking where present).
+    1. Every hop carries valid, admit-free `HopEvidence` whose evidence bound is dominated by
+       `h.loss` (including rewrite trace replay against the 120-rule manifest and full LRAT
+       UNSAT checking where present).
     2. Consecutive hops chain continuously (`toGame == next.fromGame`).
     3. The accumulated hop losses `sumHopLosses hops` are bounded by `claimed`. -/
 def checkHopChain (hops : List HopProof) (claimed : RatBound) : Bool :=
-  hops.all (fun h => h.evidence.isValid) &&
+  hops.all (fun h => h.evidence.isValidFor h.loss) &&
   checkGameContinuity hops &&
   (sumHopLosses hops).leBool claimed
+
+/-- Full L3 hop-chain verification predicate with assumption declaration enforcement:
+    in addition to `checkHopChain`, whenever `declaredAssumptions` is non-empty, every
+    `assumptionReduction` hop (including inside `hybridLift`) must cite an assumption
+    present in `declaredAssumptions`. -/
+def checkHopChainWithAssumptions
+    (declaredAssumptions : List String) (hops : List HopProof) (claimed : RatBound) : Bool :=
+  checkHopChain hops claimed &&
+  (declaredAssumptions.isEmpty ||
+    hops.all (fun h => h.evidence.assumptionsDeclared declaredAssumptions))
 
 private theorem forall_of_all_hops {hops : List HopProof} {p : HopProof → Bool}
     (h : hops.all p = true) : ∀ hp, hp ∈ hops → p hp = true := by
@@ -389,6 +486,19 @@ private theorem forall_of_all_hops {hops : List HopProof} {p : HopProof → Bool
       | head => exact h.1
       | tail _ htail => exact ih h.2 hp htail
 
+private theorem mem_of_contains_true {xs : List String} {a : String}
+    (h : xs.contains a = true) : a ∈ xs := by
+  induction xs with
+  | nil => cases h
+  | cons x rest ih =>
+      simp only [List.contains, List.elem] at h
+      by_cases hax : a = x
+      · subst hax
+        exact List.Mem.head rest
+      · have hbeq : (a == x) = false := beq_false_of_ne hax
+        rw [hbeq] at h
+        exact List.Mem.tail x (ih h)
+
 /-- Core mechanized soundness theorem for ProofOven game-hop chains:
     whenever `checkHopChain hops claimed = true`, the exact rational + symbolic
     accumulated loss satisfies `sumHopLosses hops ≤ claimed`. -/
@@ -399,10 +509,11 @@ theorem hop_chain_bound_sound (hops : List HopProof) (claimed : RatBound)
   simp only [Bool.and_eq_true] at h
   exact RatBound.leBool_sound (sumHopLosses hops) claimed h.2
 
-/-- Every hop in an accepted chain has valid evidence (`hp.evidence.isValid = true`). -/
+/-- Every hop in an accepted chain has valid evidence dominated by its declared hop loss
+    (`hp.evidence.isValidFor hp.loss = true`). -/
 theorem hop_chain_all_valid (hops : List HopProof) (claimed : RatBound)
     (h : checkHopChain hops claimed = true) :
-    ∀ hp, hp ∈ hops → hp.evidence.isValid = true := by
+    ∀ hp, hp ∈ hops → hp.evidence.isValidFor hp.loss = true := by
   unfold checkHopChain at h
   simp only [Bool.and_eq_true] at h
   exact forall_of_all_hops h.1.1
@@ -427,5 +538,84 @@ theorem hop_chain_lrat_unsat (hops : List HopProof) (claimed : RatBound)
   have hv := hop_chain_all_valid hops claimed h hp hmem
   rw [heq] at hv
   exact Lrat.checkLrat_sound cnf steps hv
+
+/-- Any `badEvent` hop inside an accepted `HopProof` chain is identical outside the bad event
+    and its bad-event probability bound is dominated by `hp.loss`. -/
+theorem hop_chain_bad_event_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : BadEventEvidence) (heq : hp.evidence = .badEvent ev) :
+    ev.identicalOutside = true ∧ ev.prBadBound ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true] at hv
+  exact ⟨hv.1.2, RatBound.leBool_sound ev.prBadBound hp.loss hv.2⟩
+
+/-- Any `statistical` hop inside an accepted `HopProof` chain has its statistical distance bound
+    dominated by `hp.loss`. -/
+theorem hop_chain_statistical_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : StatisticalEvidence) (heq : hp.evidence = .statistical ev) :
+    ev.distanceMax ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true] at hv
+  exact RatBound.leBool_sound ev.distanceMax hp.loss hv.2
+
+/-- Any `assumptionReduction` hop inside an accepted `HopProof` chain carries a strictly positive
+    advantage factor and a reduction loss term dominated by `hp.loss`. -/
+theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : ReductionEvidence) (heq : hp.evidence = .assumptionReduction ev) :
+    ev.advantageFactor.num > 0 ∧ ev.reductionLossTerm ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
+  exact ⟨hv.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.2⟩
+
+/-- Any `qromO2h` hop inside an accepted `HopProof` chain has a strictly positive quantum query
+    count and an extraction bound dominated by `hp.loss`. -/
+theorem hop_chain_qrom_o2h_sound (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : QromO2hEvidence) (heq : hp.evidence = .qromO2h ev) :
+    ev.queryCount > 0 ∧ ev.extractBound ≤ hp.loss := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
+  exact ⟨hv.1.1, RatBound.leBool_sound ev.extractBound hp.loss hv.2⟩
+
+/-- Whenever `checkHopChainWithAssumptions` accepts a chain with a non-empty `declaredAssumptions`
+    list, every hop's assumption citations (including inside `hybridLift`) are declared. -/
+theorem hop_chain_assumptions_declared
+    (declaredAssumptions : List String) (hops : List HopProof) (claimed : RatBound)
+    (hne : declaredAssumptions ≠ [])
+    (h : checkHopChainWithAssumptions declaredAssumptions hops claimed = true) :
+    ∀ hp, hp ∈ hops → hp.evidence.assumptionsDeclared declaredAssumptions = true := by
+  unfold checkHopChainWithAssumptions at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at h
+  cases h.2 with
+  | inl hemp =>
+      cases declaredAssumptions with
+      | nil => exact absurd rfl hne
+      | cons _ _ => cases hemp
+  | inr hall =>
+      exact forall_of_all_hops hall
+
+/-- Corollary: any direct `assumptionReduction` hop in a chain accepted by
+    `checkHopChainWithAssumptions` (with non-empty `declaredAssumptions`) cites an assumption
+    in `declaredAssumptions`. -/
+theorem hop_chain_reduction_assumption_mem
+    (declaredAssumptions : List String) (hops : List HopProof) (claimed : RatBound)
+    (hne : declaredAssumptions ≠ [])
+    (h : checkHopChainWithAssumptions declaredAssumptions hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : ReductionEvidence) (heq : hp.evidence = .assumptionReduction ev) :
+    ev.assumptionName ∈ declaredAssumptions := by
+  have hd := hop_chain_assumptions_declared declaredAssumptions hops claimed hne h hp hmem
+  rw [heq] at hd
+  exact mem_of_contains_true hd
 
 end ProofOven.Kernel

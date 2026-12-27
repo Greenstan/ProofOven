@@ -15,7 +15,7 @@ interface SecurityBadge {
   tooltip: string;
 }
 
-type SeqEvent =
+export type SeqEvent =
   | {
       kind: "divider";
       dividerType: "round" | "phase" | "heal";
@@ -39,7 +39,7 @@ type SeqEvent =
       badges: SecurityBadge[];
     };
 
-interface SequenceModel {
+export interface SequenceModel {
   mode: "sequence";
   title: string;
   subtitle: string;
@@ -69,7 +69,7 @@ interface ComponentOutputNode {
   line: number;
 }
 
-interface ComponentModel {
+export interface ComponentModel {
   mode: "component";
   title: string;
   imports: ComponentImportNode[];
@@ -77,7 +77,7 @@ interface ComponentModel {
   outputs: ComponentOutputNode[];
 }
 
-type DiagramModel = SequenceModel | ComponentModel;
+export type DiagramModel = SequenceModel | ComponentModel;
 
 const PARTY_COLORS = [
   { stroke: "#b8845a", fill: "#231d18", text: "#e4c9b0" },
@@ -205,7 +205,7 @@ function stripLineComment(line: string): string {
   return line;
 }
 
-function parseDiagram(source: string, fileName: string): DiagramModel {
+export function parseDiagram(source: string, fileName: string): DiagramModel {
   const rawLines = source.split("\n");
   const lines = rawLines.map((l) => stripLineComment(l));
 
@@ -640,7 +640,7 @@ export default function ProtocolFlowDiagram({
 }: ProtocolFlowDiagramProps) {
   const [zoom, setZoom] = useState<number>(1);
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
 
   const model = useMemo(() => parseDiagram(source, fileName), [source, fileName]);
   const highlightedLine = selectedLine ?? activeLine ?? null;
@@ -793,7 +793,7 @@ function SequenceSvg({
   onSelectLine,
 }: {
   model: SequenceModel;
-  svgRef: React.RefObject<SVGSVGElement | null>;
+  svgRef: React.RefObject<SVGSVGElement>;
   highlightedLine: number | null;
   onSelectLine: (line: number) => void;
 }) {
@@ -1196,7 +1196,7 @@ function ComponentSvg({
   onSelectLine,
 }: {
   model: ComponentModel;
-  svgRef: React.RefObject<SVGSVGElement | null>;
+  svgRef: React.RefObject<SVGSVGElement>;
   highlightedLine: number | null;
   onSelectLine: (line: number) => void;
 }) {
