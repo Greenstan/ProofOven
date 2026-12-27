@@ -8,12 +8,52 @@ async function ensureWasm(baseUrl) {
   if (wasmModule) return wasmModule
   if (!initPromise) {
     const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+    const origin = self.location?.origin && self.location.origin !== 'null'
+      ? self.location.origin
+      : ''
+    const baseHref = /^https?:\/\//.test(normalizedBase)
+      ? normalizedBase
+      : `${origin}${normalizedBase}`
+    const jsUrl = `${baseHref}wasm/proofoven_wasm.js`
+    const wasmUrl = `${baseHref}wasm/proofoven_wasm_bg.wasm`
+
     initPromise = (async () => {
-      const mod = await import(`${normalizedBase}wasm/proofoven_wasm.js`)
-      await mod.default({ module_or_path: `${normalizedBase}wasm/proofoven_wasm_bg.wasm` })
+      let mod
+      try {
+        mod = await import(/* @vite-ignore */ jsUrl)
+      } catch {
+        // Fallback for dev servers / strict MIME setups where dynamic import() of public/ assets fails
+        const res = await fetch(jsUrl)
+        if (!res.ok) {
+          throw new Error(
+            `Failed to load ${jsUrl} (HTTP ${res.status}). Run \`bun run build:wasm\` in website/ if developing locally.`,
+          )
+        }
+        const jsSource = await res.text()
+        const blobUrl = URL.createObjectURL(
+          new Blob([jsSource], { type: 'text/javascript' }),
+        )
+        try {
+          mod = await import(/* @vite-ignore */ blobUrl)
+        } finally {
+          URL.revokeObjectURL(blobUrl)
+        }
+      }
+
+      const wasmRes = await fetch(wasmUrl)
+      if (!wasmRes.ok) {
+        throw new Error(
+          `Failed to load ${wasmUrl} (HTTP ${wasmRes.status}). Run \`bun run build:wasm\` in website/ if developing locally.`,
+        )
+      }
+      const wasmBytes = await wasmRes.arrayBuffer()
+      await mod.default({ module_or_path: wasmBytes })
       wasmModule = mod
       return mod
-    })()
+    })().catch((err) => {
+      initPromise = null
+      throw err
+    })
   }
   return initPromise
 }

@@ -417,3 +417,11 @@ kbd {
 .dark .po-tok-fn {
   color: #dcbdfb;
 }
+
+/* Tool showcase accent text: crisp contrast in both light and dark modes */
+.po-tool-accent-text {
+  color: var(--tool-accent);
+}
+.dark .po-tool-accent-text {
+  color: color-mix(in srgb, var(--tool-accent) 62%, #ffffff);
+}

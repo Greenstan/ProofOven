@@ -1,4 +1,10 @@
-import { useEffect, useState, type ComponentType, type SVGProps } from 'react'
+import {
+  useEffect,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+  type SVGProps,
+} from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight } from 'lucide-react'
 import {
@@ -414,43 +420,30 @@ export function ToolsShowcase() {
               <article
                 key={tool.id}
                 id={`tool-${tool.id}`}
+                style={{ '--tool-accent': tool.accent } as CSSProperties}
                 className="scroll-mt-24 overflow-hidden rounded-2xl border border-[var(--po-border)] bg-[var(--po-bg-soft)]/70 transition-colors hover:border-[var(--po-border)]"
               >
                 {/* Tinted top header bar with ProofOven icon */}
                 <div
                   className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--po-border-subtle)] px-5 py-4 sm:px-6"
                   style={{
-                    background: `linear-gradient(90deg, color-mix(in srgb, ${tool.accent} 12%, transparent) 0%, transparent 65%)`,
+                    background: `linear-gradient(90deg, color-mix(in srgb, ${tool.accent} 10%, transparent) 0%, transparent 65%)`,
                   }}
                 >
-                  <div className="flex items-center gap-3.5">
-                    <Icon className="h-11 w-11 shrink-0 sm:h-12 sm:w-12" />
+                  <div className="flex items-center gap-4">
+                    <Icon className="h-14 w-14 shrink-0 sm:h-16 sm:w-16" />
                     <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="m-0 font-mono text-lg font-extrabold tracking-tight text-[var(--po-text-1)] sm:text-xl">
-                          {tool.cmd}
-                        </h3>
-                        {tool.status === 'SOON' ? (
-                          <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
-                            Coming soon
-                          </span>
-                        ) : (
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide"
-                            style={{
-                              backgroundColor: `color-mix(in srgb, ${tool.accent} 14%, transparent)`,
-                              color: tool.accent,
-                            }}
-                          >
-                            {tool.role}
+                      <h3 className="m-0 font-mono text-xl font-extrabold tracking-tight text-[var(--po-text-1)] sm:text-2xl">
+                        {tool.cmd}
+                      </h3>
+                      <div className="mt-0.5 text-xs font-medium text-[var(--po-text-2)]">
+                        {tool.role}
+                        {tool.status === 'SOON' && (
+                          <span className="ml-2 font-mono text-[10px] font-bold tracking-wider text-amber-700 uppercase dark:text-amber-300">
+                            · Coming soon
                           </span>
                         )}
                       </div>
-                      {tool.status === 'SOON' && (
-                        <div className="mt-0.5 text-xs text-[var(--po-text-3)]">
-                          {tool.role}
-                        </div>
-                      )}
                     </div>
                   </div>
 
@@ -474,10 +467,7 @@ export function ToolsShowcase() {
                     <div className="mt-5 overflow-x-auto rounded-xl border border-[var(--po-border-subtle)] bg-[var(--po-bg)] px-4 py-3 font-mono text-[12px] leading-relaxed">
                       {tool.commands.map((line) => (
                         <div key={line} className="whitespace-nowrap">
-                          <span
-                            className="mr-2 select-none font-bold"
-                            style={{ color: tool.accent }}
-                          >
+                          <span className="po-tool-accent-text mr-2 font-bold select-none">
                             $
                           </span>
                           <span className="text-[var(--po-text-1)]">{line}</span>
@@ -555,13 +545,11 @@ export function ToolsShowcase() {
                                 className="flex flex-col gap-0.5 rounded-lg border border-[var(--po-border-subtle)] bg-[var(--po-bg)] px-3 py-2 sm:flex-row sm:items-baseline sm:gap-2.5"
                               >
                                 <span
-                                  className="shrink-0 font-mono text-[11px] font-bold whitespace-nowrap"
-                                  style={{
-                                    color:
-                                      tool.panelKind === 'verdicts'
-                                        ? undefined
-                                        : tool.accent,
-                                  }}
+                                  className={`shrink-0 font-mono text-[11px] font-bold whitespace-nowrap ${
+                                    tool.panelKind === 'verdicts'
+                                      ? 'text-[var(--po-text-1)]'
+                                      : 'po-tool-accent-text'
+                                  }`}
                                 >
                                   {item.tag}
                                 </span>
