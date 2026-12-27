@@ -181,7 +181,7 @@ Purpose: automated symmetric trail search (MILP/SAT/CP), SMT-based protocol atta
 | :--- | :--- | :--- | :--- |
 | **Bit/Word (S-boxes, ARX, SPN, Feistel)** | Differential (`DDT`), Linear (`LAT`), Boomerang (`BCT`), Differential-Linear (`DLCT`), ANF algebraic degree, branch number (`B_d`, `B_l`) | LP/MPS (Gurobi, HiGHS, CBC, SCIP), DIMACS CNF (Kissat, CaDiCaL, CryptoMiniSat), MiniZinc (CP) | Exact convex-hull H-representation inequalities (minimized via Espresso/Sun et al. method); XOR/modular-addition constraints (Lipmaa–Moriai for ARX); probability weight scaling (`-log₂ p` integers) |
 | **Algebraic (Fields, Groups, Lattices, Polynomials)** | R1CS / PLONKish constraint view, polynomial identities, linear-in-exponent matrix form, modular arithmetic bounds | SMT-LIB2 (`QF_BV`, `QF_FF`, `QF_NIA`, `QF_LIA`), JSON circuit IR | Field prime `p`, group order `q`, noise-growth bound formulas (for FHE/LWE), degree bounds |
-| **Protocol (Stateful Interactive)** | Bounded unrolling (`k` rounds) into symbolic/SMT transition systems, Dolev–Yao + equational theory rules, bad-state reachability assertions | SMT-LIB2, ProVerif/Tamarin export adapter (optional) | Reachability queries for replay, reflection, cross-round state corruption, missing `verify`, malleability, reduction-branch mismatch |
+| **Protocol (Stateful Interactive)** | Bounded unrolling (`k` rounds) into symbolic/SMT transition systems, Dolev–Yao + equational theory rules, bad-state reachability assertions | SMT-LIB2, Tier 0 clean-room Rust Horn/MSR engine *(Tamarin/ProVerif used strictly in dev/CI as benchmarks)* | Reachability queries for replay, reflection, cross-round state corruption, missing `verify`, malleability, reduction-branch mismatch |
 
 **Exactness & Certification:**
 - For small S-boxes (`n ≤ 8`), `po-solver-gen` computes DDT/LAT/BCT **directly from the canonical IR** and verifies that any precomputed minimized MILP inequality set accepts *exactly* the valid nonzero entries of DDT/LAT (zero missed differentials, zero infeasible phantoms).
@@ -425,7 +425,7 @@ Every workspace pins exact dependencies and **content-addressed specification di
 
 ### 5.2 Security-Aware Semantic Versioning (`SecSemVer`)
 
-Standard SemVer is extended with **security-semantics rules** enforced automatically by `proofoven publish --check-semver`:
+Standard SemVer is extended with **security-semantics rules** enforced automatically by `oven pantry publish --check-semver`:
 
 | Bump | Allowed Changes | Example |
 | :--- | :--- | :--- |
@@ -439,10 +439,10 @@ Breaking an assumption (e.g., a cryptanalytic break paper published against `SIK
 
 1. **Core Stdlib Monorepo (`proofoven-std`):** Curated canonical primitives covering [`catalog.md`](catalog.md), built in modular sub-packages so users only pull the families they need (e.g., `std-sym`, `std-pk`, `std-pq`, `std-zk`, `std-mpc`, `std-fhe`, `std-quantum`, `std-advanced`, `std-assump-*`).
 2. **Community & Research Registry:** Git-backed index + content-addressed tarball mirror (inspired by Rust `crates.io` + Lean `Reservoir`), verified via **append-only signed transparency log** so maliciously swapped KATs, solver tables, or weakened Lean definitions cannot slip in silently.
-3. **Offline & Air-Gapped Support:** Full vendoring (`proofoven vendor`) and local filesystem registries for high-assurance government/enterprise audit environments.
+3. **Offline & Air-Gapped Support:** Full vendoring (`oven pantry vendor`) and local filesystem registries for high-assurance government/enterprise audit environments.
 4. **Security Advisories & Break Propagation:**
    - Advisories carry `affected_id`, `affected_range`, `severity` (`TotalBreak`, `ParameterDegradation`, `QuantumBreak`, `ImplementationBug`, `ProofBug`), `paper_doi`/`eprint_id`, and `replacement`.
-   - Running `proofoven audit` across any project immediately highlights every theorem, protocol, and subcomponent whose **transitive assumption cone** intersects an active advisory.
+   - Running `oven pantry audit` across any project immediately highlights every theorem, protocol, and subcomponent whose **transitive assumption cone** intersects an active advisory.
 
 ### 5.4 Researcher Publishing Workflow
 
@@ -456,7 +456,7 @@ Breaking an assumption (e.g., a cryptanalytic break paper published against `SIK
      ├── Solver consistency check (DDT/LAT/SMT vs. exec)
      ├── E-graph rewrite soundness cross-check
      └── Lean 4 zero-sorry + `#print axioms` audit
-5. oven publish (signs manifest + spec_digest + uploads to registry)
+5. oven pantry publish (signs manifest + spec_digest + uploads to registry)
 ```
 
 ---
@@ -469,16 +469,16 @@ Aligned with the master execution timeline in [`../ROADMAP.md`](../ROADMAP.md) (
 | :--- | :--- | :--- | :--- |
 | **M2.1: Contract & Assumption Core** | Phase 0 (Months 1–2) | `proofoven-ir` component ports, `po-assump` schema + reduction graph, stdlib manifest parser, `std.text.Alpha26` / `Utf8` / `Hex` codecs, initial Lean 4 `StatePkg`/`Assumption` defs | Compiles `PRF`, `ElGamal`, `DDH`, `DLOG`, `OTP`, `Shamir`, and from-scratch Caesar/Vigenère with assumption-cone checking & Lean theorem generation |
 | **M2.2: MVP Benchmark Primitives** | Phases 1–2 (Months 3–9, V1.0) | Full `Certified` 4-rep bundles for V1.0 benchmarks: `PRF`/`IND-CPA`, `ElGamal`/`DDH`, `Schnorr`/`Fiat–Shamir`/`ROM`, `Threshold Exp-ElGamal` + `Σ-Bullets` (`I-PSI-CA-E`), `OTP`/`Shamir` | All V1.0 proofs `✓ BAKED` in Lean 4 with zero extra axioms; I-PSI-CA `KnowledgeSoundness` & dropped-term checks trigger as designed |
-| **M2.3: Symmetric & Solver Expansion** | Phase 3 (Months 10–14, V1.5) | `po-solver-gen` for DDT/LAT/BCT → MILP/SAT/CP; `AES`, `DES`, `ChaCha20`, `SPECK`, `SHA-2/3`, `Ascon`, `Poseidon2`, `Poly1305`, `AEAD`, `ML-KEM`/`ML-DSA`/`SLH-DSA`, `LWE`/`MLWE`/`SIS`/`RSA` | Reduced-round `DES`/`ChaCha20`/`SPECK` differential trails reproduced & verified; AES-4r LRAT bound certified; `lattice-estimator` PQC budgets green |
+| **M2.3: Symmetric & Solver Expansion** | Phase 3a–3b (Months 10–14, V1.3–V1.5) | `po-solver-gen` for DDT/LAT/BCT → MILP/SAT/CP; `AES`, `DES`, `ChaCha20`, `SPECK`, `SHA-2/3`, `Ascon`, `Poseidon2`, `Poly1305`, `AEAD`, `ML-KEM`/`ML-DSA`/`SLH-DSA`, `LWE`/`MLWE`/`SIS`/`RSA` | Reduced-round `DES`/`ChaCha20`/`SPECK` differential trails reproduced & verified; AES-4r LRAT bound certified; Tier 0 pure-Rust `proofoven-estimators` PQC budgets green |
 | **M2.4: QROM, ZKP & MPC/FHE** | Phase 4 (Months 15–19, V2.0) | `QROM` Layer-1 Unruh & semi-classical `O2H`, `Groth16`/`PLONK`/`STARK`, `BGW`/`GMW`/`SPDZ`/`PSI`, `BFV`/`CKKS`/`TFHE` (`VerifiedSpec` → `Audited`) | Concrete parameter calculator produces accurate BKZ/Grover/O2H budgets; `post_quantum` lint rejects classical-only protocols |
-| **M2.5: Registry & Advanced Frontiers** | Phase 5 (Months 20–30+, V3.0+) | Federated registry + `SecSemVer` checker + advisory engine + `oven audit`; `VerifiedSpec` interfaces for `iO`/`FE`/`ABE`/`VDF`/`TLP`/`WE`/`Nova` + JLS21 assumption graph | Third-party researcher can publish a custom primitive, pass CI gates, and receive automated advisory alerts when a mocked assumption is broken |
+| **M2.5: Registry & Advanced Frontiers** | Phase 5 (Months 20–30+, V3.0+) | Federated registry + `SecSemVer` checker + advisory engine + `oven pantry audit`; `VerifiedSpec` interfaces for `iO`/`FE`/`ABE`/`VDF`/`TLP`/`WE`/`Nova` + JLS21 assumption graph | Third-party researcher can publish a custom primitive via `oven pantry publish`, pass CI gates, and receive automated advisory alerts when a mocked assumption is broken |
 
 ---
 
 ## 7. Open Design Questions
 
 1. **Lean 4 Base Alignment (`VCVio` vs. custom thin core):** Resolved in [Module 04](../04-security-prover-and-complexity/plan.md) — minimal custom `ProofOven.Kernel` reactive core + bidirectional `ProofOven.Interop.VCVio` adapter.
-2. **Aeneas Extraction Coverage:** Which L0/L2 primitives (e.g., `AES`, `ChaCha20`, `Poly1305`, `Poseidon`, `ML-KEM` NTT) should target mandatory Aeneas Rust→Lean functional equivalence in Phase 5 vs. earlier?
-3. **Concrete Estimator Source of Truth:** Resolved in Module 04/06 — pinned versioned estimator profiles plus warm supervised IPC workers for `lattice-estimator` and `CryptographicEstimators`.
+2. **Rust Verification Coverage:** Dual strategy — **Tier 0** `oven cook --to rust --certify` (direct Rust + Lean 4 translation validation for ProofOven-generated code) covers core L0/L2 primitives; **Tier 2** `@pack/verify-rust` (`Charon`+`Aeneas`, `--verify-aeneas`) audits external/hand-written Rust crates in Phase 5.
+3. **Concrete Estimator Source of Truth:** Resolved in Modules 04/06 — Tier 0 pure-Rust **`proofoven-estimators`** (Phase 3a) replaces default Python/Sage IPC for `lattice-estimator` and `CryptographicEstimators`.
 4. **Visual Circuit Builder Format:** Resolved in Module 07 — layout coordinates live in a sidecar `.oven.layout.json` file so textual diffs of `.oven` specs remain clean for Git/paper-audit workflows.
 5. **Solver Certificate Verification:** Resolved in Modules 05 & 08 — `HiGHS` MILP discovers the tight active S-box bound $B$, and `CaDiCaL` SAT certifies `< B` UNSAT via an integer LRAT proof checked in Lean 4 (`Std.Tactic.BVDecide.LRAT`, theorem `MinTrailActiveSBoxes ≥ B`).

@@ -111,7 +111,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
   [--entry <fn|protocol>] [--out <path>] \
   [--style cryptocode|algorithm2e|algpseudocode|tikz] \
   [--bib] [--overlay-trace <trace>] [--check] [--strict-camera-ready] \
-  [--verify-aeneas] [--release]
+  [--certify] [--verify-aeneas] [--release]
 ```
 
 | Target | Deliverable Produced | Key Flags |
@@ -119,7 +119,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (generates `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
 | **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout) | `--entry <name>`, `--out <binary>`, `--release` |
 | **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>` |
-| **`--to rust`** | Aeneas-clean pure Rust crate (`no_std`, zero `unsafe`) | `--verify-aeneas` (`Charon` → `Aeneas` → Lean 4), `--release` |
+| **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` → `Aeneas` → Lean 4. | `--certify` (Tier 0), `--verify-aeneas` (Tier 2 `@pack/verify-rust`), `--release` |
 
 ---
 
@@ -137,8 +137,8 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Runs the 14 mandatory soundness mutation operators (`MUT-*`) |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 1-to-1 rewrite soundness coverage |
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and visual math prettification |
-| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters (`wgpu`/CUDA), Tier-1 solvers, Tier-2 IPC packs, and disk cache health |
-| **`oven toolchain`** | `oven toolchain install\|update\|status [core-oleans\|tier1\|pqc\|cryptanalysis\|latex]` | Installs prebuilt `ProofOven.Kernel` `.olean` tarballs and optional solver packs |
+| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters (`wgpu`/CUDA), bundled permissive solvers (`CaDiCaL`/`HiGHS`), pure-Rust engines (`proofoven-solver`/`proofoven-estimators`/`proofoven-lattice`), optional Tier-2 `@pack/*` IPC packs, and disk cache health |
+| **`oven pantry`** | `oven pantry install\|i\|remove\|rm\|list\|ls\|update\|up\|search\|audit\|vendor\|publish [<pkg\|@pack/*>]` | Unified package, dependency & optional Tier-2 pack manager (`@pack/smt`, `@pack/verify-rust`, `@pack/groebner`, `@pack/sieving`, `@pack/lean`), security-advisory auditing, air-gapped vendoring, and `SecSemVer` publishing |
 | **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Manages persistent warm Lean/SMT/Sage solver pools and content-addressed BLAKE3 cache |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
 

@@ -6,9 +6,9 @@ Module 5 is ProofOven’s **falsification, concrete cryptanalysis, and certified
 
 Module 5 is orchestrated in **Rust** (`proofoven-cryptanalysis`) and unifies three pillars under a single portfolio scheduler, common IR interfaces, and strict **witness-verification discipline**:
 
-1. **Pillar 1 — Number-Theoretic, Algebraic & Key/Value Cryptanalysis (`po-nt-algebra`):** Concrete key, plaintext, and secret recovery against weak asymmetric/algebraic parameter sets (RSA, DL/EC, ECDSA/DSA, LWE/NTRU, Knapsack, Arithmetization-Oriented hashes) backed by `flatter`, `fplll`, and `msolve`.
-2. **Pillar 2 — Automated Symmetric Cryptanalysis (`po-sym-search`):** Automatic compilation of ProofOven’s Bit/Word IR into MILP (`HiGHS`/`Gurobi`), SAT (`CaDiCaL`/`Kissat`), SMT (`Bitwuzla`/`Z3`), and CP models (inspired by `CLAASP`, `CASCADA`, `CryptoSMT`, and `YAARX`), paired with NIST SP 800-22 statistical testing and **Lean 4 LRAT-certified `MinTrailActiveSBoxes` / `MaxMarkovTrailWeight` lower bounds**.
-3. **Pillar 3 — Protocol-Level Falsification & Attack Synthesis (`po-proto-falsify`):** Bounded Model Checking + SMT (`Z3`/`cvc5`) and unbounded symbolic trace search (Horn clauses / Multiset Rewriting inspired by ProVerif and Tamarin) with dedicated detectors for replay, reflection, Frozen Heart (weak Fiat–Shamir), malleability, nonce reuse, missing `zkpVfy`, and broken reduction lemmas (e.g., I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug).
+1. **Pillar 1 — Number-Theoretic, Algebraic & Key/Value Cryptanalysis (`po-nt-algebra`):** Concrete key, plaintext, and secret recovery against weak asymmetric/algebraic parameter sets (RSA, DL/EC, ECDSA/DSA, LWE/NTRU, Knapsack, Arithmetization-Oriented hashes) backed by Tier 0 pure-Rust **`proofoven-lattice`** (`L²`/LLL/BKZ/Babai CVP/Coppersmith), with optional Tier-2 IPC packs **`@pack/groebner`** (`msolve`) and **`@pack/sieving`** (`G6K`).
+2. **Pillar 2 — Automated Symmetric Cryptanalysis (`po-sym-search`):** Automatic compilation of ProofOven’s Bit/Word IR into MILP (**`HiGHS`**, bundled default; optional BYOL Gurobi), SAT (**`CaDiCaL`**, bundled default; `Kissat`), pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), optional **`@pack/smt`** (`Bitwuzla`/`Z3`/`cvc5`), and CP models (inspired by `CLAASP`, `CASCADA`, `CryptoSMT`, and `YAARX`), paired with NIST SP 800-22 statistical testing and **Lean 4 LRAT-certified `MinTrailActiveSBoxes` / `MaxMarkovTrailWeight` lower bounds**.
+3. **Pillar 3 — Protocol-Level Falsification & Attack Synthesis (`po-proto-falsify`):** Bounded Model Checking + SMT (pure-Rust `proofoven-solver` / optional `@pack/smt` `Z3`/`cvc5`) and a **Tier 0 clean-room Rust Horn-Clause + stateful MSR symbolic engine** (Phase 5: Horn-clause first, then stateful MSR — **no user-facing Tamarin/ProVerif runtime IPC**; Tamarin and ProVerif are used strictly in dev/CI as differential accuracy & speed benchmarks) with dedicated detectors for replay, reflection, Frozen Heart (weak Fiat–Shamir), malleability, nonce reuse, missing `zkpVfy`, and broken reduction lemmas (e.g., I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug).
 
 > **Zero False-Positive Contract:** Every synthesized attack (`AttackWitness`, `DifferentialTrail`, `CounterexampleTrace`) is independently re-executed by a minimal Rust verifier against the target primitive or protocol semantics before being reported. Conversely, every negative claim ("no single-characteristic trail of weight $< W$") is backed by a machine-checkable integer **LRAT** proof verified in Lean 4 (`Std.Tactic.BVDecide.LRAT`), with Markov / independent-round assumptions explicitly tagged in the theorem statement.
 
@@ -68,9 +68,9 @@ To keep the workspace strictly **MIT/Apache-2.0** (Module 06 Green License Tier,
 | Module | Workspace Crate | Responsibility | Key Dependencies / Isolated IPC Backends |
 | :--- | :--- | :--- | :--- |
 | `po-cryptanalysis-core` | `proofoven-cryptanalysis::core` | Common traits (`AttackStrategy`, `Witness`, `SolverBudget`), IR adapters, portfolio runner, witness verifier, JSON/SARIF report emitter. | `tokio`, `rayon`, `serde`, `crypto-bigint`, `num-bigint` *(MIT/Apache-2.0)* |
-| `po-nt-algebra` | `proofoven-cryptanalysis::nt_algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | `crypto-bigint`, `num-bigint`, `ark-ff`, `ark-poly`; **IPC workers:** `flatter`, `fplll`, `msolve`, `FLINT` |
-| `po-sym-search` | `proofoven-cryptanalysis::sym_search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | `highs`, `good_lp`, `rustsat-cadical`, `rustsat-kissat`; **IPC workers:** `Bitwuzla`, `Z3` *(opt. BYOL Gurobi `.mps`)* |
-| `po-proto-falsify` | `proofoven-cryptanalysis::proto_falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), Horn-clause & MSR symbolic engine, vulnerability detectors, reduction counterexample finder. | **IPC workers:** `Z3`, `cvc5` (SMT-LIB2), native Rust Horn/MSR engine |
+| `po-nt-algebra` | `proofoven-cryptanalysis::nt_algebra` | Pillar 1: RSA/CRT/Coppersmith/Wiener, DL (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), Lattice HNP/Knapsack/LWE, Gröbner/XL/Interpolation. | Tier 0 pure-Rust **`proofoven-lattice`**, `crypto-bigint`, `num-bigint`, `ark-ff`, `ark-poly`; optional Tier-2 IPC: **`@pack/groebner`** (`msolve`), **`@pack/sieving`** (`G6K`), `FLINT` |
+| `po-sym-search` | `proofoven-cryptanalysis::sym_search` | Pillar 2: Bit/Word IR compiler to MILP, SAT, SMT, CP; trail/hull/boomerang/RX/division-property search; NIST SP 800-22 stats; Lean 4 LRAT exporter. | Default-bundled **`highs`**/`good_lp`, **`rustsat-cadical`**; pure-Rust **`proofoven-solver`** (`QF_BV`); optional **`@pack/smt`** (`Bitwuzla`, `Z3`) *(opt. BYOL Gurobi `.mps`)* |
+| `po-proto-falsify` | `proofoven-cryptanalysis::proto_falsify` | Pillar 3: Protocol/Game IR unroller (BMC+SMT), **Tier 0 clean-room Rust Horn-clause & stateful MSR engine** (Phase 5; Tamarin/ProVerif dev/CI benchmarks only), vulnerability detectors, reduction counterexample finder. | Pure-Rust **`proofoven-solver`** + native Horn/MSR engine; optional **`@pack/smt`** (`Z3`, `cvc5`) |
 | `po-lean-cert` | `proofoven-lean-bridge::lrat_cert` | Generates Lean 4 `MinTrailActiveSBoxes` proof scripts and invokes Lean 4’s verified LRAT checker (`Std.Tactic.BVDecide.LRAT`). | Lean 4 toolchain (`lake`, `lean`) via persistent LSP worker |
 
 ---
@@ -110,13 +110,12 @@ All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z
 - **Pollard’s Rho & Pollard’s Kangaroo (Lambda):** Multi-threaded via `rayon` using **distinguished points** (trailing zero bits) and Brent’s cycle detection; Kangaroo mode targets bounded-interval DLPs $x \in [a, b]$ (e.g., short exponents, small-value Pedersen commitments) in $O(\sqrt{b - a})$ group operations.
 - **Index Calculus & NFS/TNFS Cost Modeling:** For large prime fields $\mathbb{F}_p^*$ and pairing-friendly curves (BN, BLS12, BW6), implements concrete bit-security estimators using $L_N[1/3, c]$ GNFS, Special NFS, and Tower NFS (Kim–Barbulescu) complexity models to flag under-sized group parameters during audits.
 
-### 3.4 Lattice Cryptanalysis (`flatter` & `fplll` Bindings)
+### 3.4 Lattice Cryptanalysis (`proofoven-lattice` & Optional `@pack/sieving`)
 
 | Backend | Role in `po-nt-algebra` | Integration Mechanism |
 | :--- | :--- | :--- |
-| **`flatter`** (`keeganryan/flatter`) | Primary fast lattice reducer (iterated compression, default RHF `1.0219`); handles Coppersmith and high-dim/huge-entry bases orders of magnitude faster than classical LLL. | Isolated Tier-2 IPC subprocess speaking standard FPLLL matrix format (`[[...]]`), exposing `-rhf`, `-alpha`, `-delta`, `-logcond` (LGPL-3.0 isolation per Module 06). |
-| **`fplll`** (`fplll/fplll`) | Deep reduction (progressive BKZ-$\beta$, $\beta \in [20, 60]$), Babai’s Nearest Plane CVP, Kannan’s Embedding, and exact SVP enumeration. | Persistent Tier-2 IPC worker speaking FPLLL matrix format (LGPL-2.1+ isolation per Module 06). |
-| **`G6K`** (`fplll/g6k`, optional) | Stateful pump-and-sieve lattice reduction (`bgj1`/`bdgl`/`3-sieve`) for harder concrete LWE/NTRU/HNP instances where $\beta > 60$ exceeds enumeration limits. | Isolated Tier-2 GPL-2.0 IPC worker (strictly opt-in). |
+| **`proofoven-lattice`** *(Tier 0 default)* | Clean-room pure-Rust **`L²` / recursive LLL / BKZ / Babai CVP / Coppersmith** lattice reducer replacing default `flatter`/`fplll` IPC for HNP, Coppersmith, and Knapsack. | Direct in-process Cargo crate (MIT/Apache-2.0, zero LGPL/GMP linkage). |
+| **`G6K`** (`fplll/g6k`, optional **`@pack/sieving`**) | Stateful pump-and-sieve lattice reduction (`bgj1`/`bdgl`/`3-sieve`) for harder concrete LWE/NTRU/HNP instances where $\beta > 60$ exceeds enumeration limits. | Optional Tier-2 GPL-2.0 IPC pack (`oven pantry install @pack/sieving`). |
 
 **Concrete Lattice Attack Modules:**
 - **Hidden Number Problem (HNP) for Biased / Leaked ECDSA & DSA Nonces:**
@@ -205,9 +204,10 @@ Targets multi-round cryptographic protocols, zero-knowledge proofs, MPC/PSI prot
    - Encodes security properties (secrecy, injective agreement/authentication, soundness, replay resistance) as negated reachability assertions.
    - When `SAT`, extracts a **concrete minimal attack trace** (exact message interleaving, adversary substitutions, and term derivations) and re-simulates it against the protocol executable semantics.
 
-2. **Unbounded Symbolic Trace Search (Horn Clauses & Multiset Rewriting):**
-   - **Horn Clause Engine (ProVerif-inspired):** Compiles Protocol IR to first-order Horn clauses over attacker knowledge `attacker(M)` and protocol events `event(e)`, running ordered resolution with saturation to detect unbounded-session secrecy/correspondence violations.
-   - **Multiset Rewriting (MSR) Engine (Tamarin-inspired):** Compiles stateful protocols (mutable replay caches, counters, epoch keys, multi-round PSI/MPC state machines) to labeled MSR rules `[L] --[A]-> [R]` with backward constraint solving and induction heuristics, enabling exact reasoning over **stateful replay** and **freshness** across arbitrary session counts.
+2. **Unbounded Symbolic Trace Search (Tier 0 Clean-Room Rust Horn-Clause & Stateful MSR Engine — Phase 5):**
+   - **No User-Facing Tamarin / ProVerif Runtime IPC:** ProofOven implements its own clean-room pure-Rust symbolic engine (Horn-clause saturation first, then stateful MSR). Tamarin and ProVerif are used **strictly in dev/CI** as differential accuracy & speed benchmarks.
+   - **Horn Clause Engine (Phase 5a):** Compiles Protocol IR to first-order Horn clauses over attacker knowledge `attacker(M)` and protocol events `event(e)`, running ordered resolution with saturation to detect unbounded-session secrecy/correspondence violations.
+   - **Stateful Multiset Rewriting (MSR) Engine (Phase 5b):** Compiles stateful protocols (mutable replay caches, counters, epoch keys, multi-round PSI/MPC state machines) to labeled MSR rules `[L] --[A]-> [R]` with backward constraint solving and induction heuristics, enabling exact reasoning over **stateful replay** and **freshness** across arbitrary session counts.
 
 ### 5.2 Concrete Automated Vulnerability Detectors
 
@@ -265,25 +265,29 @@ Every run emits a deterministic JSON/SARIF report and terminal receipt that **ne
 
 ---
 
-## 7. Implementation Roadmap & Benchmark Suite
+## 7. Implementation Roadmap & Benchmark Suite (Re-Synced with `ROADMAP.md`)
 
-### Phase 1: Core Orchestrator & Pillar 1 (`po-nt-algebra`)
-- Implement `po-cryptanalysis-core` portfolio runner, budget enforcement, and witness verifier.
-- Build `flatter` + `fplll` FPLLL-format adapters and `msolve` polynomial-system adapter.
-- Implement RSA suite (Håstad, Coppersmith, Franklin–Reiter, Wiener, Boneh–Durfee), DL suite (Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, NFS estimator), ECDSA HNP, Knapsack, LWE/NTRU, and AO interpolation/Gröbner attacks.
+### Phase 2.5 — Hygiene & Legal Baseline
+- Enforce `default = ["bundled-cadical", "bundled-highs"]` (`--no-default-features` = 100% pure Rust) and green `deny.toml` + `ACKNOWLEDGMENTS.md` + `THIRD_PARTY_NOTICES/`.
 
-### Phase 2: Pillar 2 (`po-sym-search`) & Lean 4 LRAT Certification
-- Build Bit/Word IR $\to$ MILP (`highs`/`good_lp`), SAT (`rustsat-cadical`/`rustsat-kissat`), and SMT (`bitwuzla-sys`) compilers.
-- Implement DDT/LAT convex-hull & prime-implicant generators, Lipmaa–Moriai `xdp+`, RX `rx_dp+`, BCT sandwich models, and division-property MILP models.
-- Implement NIST SP 800-22 + SAC/BIC statistical suite.
-- Build `po-lean-cert` exporting `CaDiCaL` LRAT proofs (from `HiGHS`-discovered bounds) to Lean 4 (`Std.Tactic.BVDecide.LRAT`).
+### Phase 3a — Clean-Room Estimators, Lattice Reduction & Symmetric Trail Engine (V1.3)
+- Ship Tier 0 pure-Rust **`proofoven-estimators`** and **`proofoven-lattice`** (`L²` / recursive LLL / BKZ / Babai CVP / Coppersmith) inside `po-nt-algebra` (Håstad, Coppersmith, Franklin–Reiter, Wiener, Boneh–Durfee, Pohlig–Hellman, BSGS, Pollard-rho/Kangaroo, ECDSA HNP, Knapsack, LWE/NTRU).
+- Build Bit/Word IR $\to$ MILP (bundled `highs`/`good_lp`) and SAT (bundled `rustsat-cadical`) compilers + `po-lean-cert` exporting `CaDiCaL` LRAT proofs to Lean 4 (`Std.Tactic.BVDecide.LRAT`).
 
-### Phase 3: Pillar 3 (`po-proto-falsify`)
-- Implement Protocol/Game IR $\to$ BMC+SMT (`Z3`/`cvc5`) unroller and Horn-clause / MSR symbolic engines.
-- Implement all seven detectors (`ReplayDetector`, `ReflectionDetector`, `FrozenHeartDetector`, `MalleabilityDetector`, `NonceReuseDetector`, `MissingVerifyDetector`, `ReductionFalsifier`).
+### Phase 3b — Pure-Rust `proofoven-solver` (`QF_BV`), ZK/ROS Detectors & Extensible Plugins (V1.5)
+- Ship pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT) and optional **`@pack/smt`** (`Z3`/`cvc5`/`Bitwuzla`) IPC pack.
+- Ship `Picus`-style `UnderConstrainedCircuitDetector` (`cvc5` `QF_FF` via `@pack/smt`), `ConcurrentRosDetector`, and open-world `.oven` `detector`/`attack_model` & `AttackStrategy` plugin registry.
 
-### Phase 4: End-to-End Validation Benchmark Suite
+### Phase 4 — Solver Theory Expansion & Cross-Tool Benchmarks (V2.0)
+- Extend pure-Rust **`proofoven-solver`** to `QF_UFLIA` / `QF_LRA` / `QF_FF`.
+- Run reproducible Nix+Docker cross-tool benchmarks (using `Tamarin` and `ProVerif` **strictly in dev/CI** as differential benchmarks).
+
+### Phase 5 — Tier 0 Clean-Room Horn/MSR Engine & Optional Heavy Packs (V3.0+)
+- Implement **Tier 0 clean-room Rust Horn-Clause + stateful MSR symbolic engine** (Horn-clause first, then stateful MSR; zero user-facing Tamarin/ProVerif runtime IPC).
+- Enable optional Tier-2 IPC packs **`@pack/groebner`** (`msolve` CICO FreeLunch) and **`@pack/sieving`** (`G6K`, $\beta > 60$), plus `Autoguess`/`Zero` outer key-recovery & invariant screening.
+
+### End-to-End Validation Benchmark Suite
 Every pillar is gated by automated regression tests against known cryptographic benchmarks:
-- **Pillar 1:** Concrete Håstad ($e=3$), Coppersmith partial-$p$ (50% MSBs), Wiener ($d < N^{0.24}$), Boneh–Durfee ($d \approx N^{0.28}$), ECDSA HNP (4-bit MSB nonce leak over P-256), reduced-round MiMC/Poseidon interpolation & `msolve` key recovery.
+- **Pillar 1:** Concrete Håstad ($e=3$), Coppersmith partial-$p$ (50% MSBs), Wiener ($d < N^{0.24}$), Boneh–Durfee ($d \approx N^{0.28}$), ECDSA HNP (4-bit MSB nonce leak over P-256 via pure-Rust `proofoven-lattice`), reduced-round MiMC/Poseidon interpolation & `@pack/groebner` (`msolve`) key recovery.
 - **Pillar 2:** AES 4-round $\ge 25$ active S-boxes (Lean 4 certified), PRESENT/SKINNY/SPECK-32 optimal differential & linear trails matching published literature, ChaCha RX trails, Keccak/Ascon division-property integral distinguishers.
 - **Pillar 3:** Needham–Schroeder-Lowe reflection/MITM, Frozen Heart weak Fiat–Shamir Schnorr/Plonk forgery, non-replay-resistant PSI-CA 2-session replay leak, missing `zkpVfy` acceptance trace, and automated falsification of the I-PSI-CA Prop. A.2/A.3 `1/4` guessing bug.

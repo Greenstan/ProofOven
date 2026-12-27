@@ -38,18 +38,22 @@ lean/
     │   ├── Interface.lean                # Typed reactive Interface, OracleSpec, DomainTag
     │   ├── GradedComp.lean               # Free monad with State + Sample + Query + Tick + Abort
     │   ├── StatePkg.lean                 # SSP reactive packages, comp (∘), par (‖), framing
+    │   ├── PRHL.lean                     # Tier 0 relational pRHL combinators (coupling, bad-event, loop)
     │   ├── Adequacy.lean                 # Kernel-checked ProtocolDigest, SimIsolated, ReactiveHorizon
     │   ├── Meta.lean                     # Triangle ineq, Fundamental Lemma, δ-hybrid, Forking, TreeForking, UC
-    │   ├── Rewrites.lean                 # @[proofoven_rewrite_sound] lemmas (1-to-1 with egg)
+    │   ├── Rewrites.lean                 # @[proofoven_rewrite_sound] lemmas (1-to-1 with egg / egglog)
     │   └── BoundNorm.lean                # Fast certified non-negative real inequality checker
-    ├── Measure/                          # TIER B (Phase 3): Isolated continuous distributions (CKKS, continuous Laplace/Gaussian DP)
+    ├── Measure/                          # TIER B (Phase 3b): Isolated continuous distributions (CKKS, continuous Laplace/Gaussian DP)
     │   └── SMeasure.lean                 # MeasureTheory.SubProbabilityMeasure + SPMF.toSMeasure coercion
     ├── Quantum/                          # TIER B: Isolated quantum imports (never pulled by classical proofs!)
     │   ├── QOracle.lean                  # Superposition oracle interface + depth/query grading
     │   ├── QromLifting.lean              # Audited Phase-4 O2H / SC-O2H / DS-O2H / M&R rules
     │   └── DensitySem.lean               # Phase-5 cq-states, Kraus CPTNI, trace distance (Mathlib Matrix)
     ├── Interop/
-    │   └── VCVioBridge.lean              # Optional bidirectional functor to Verified-zkEVM/VCVio
+    │   ├── VCVioBridge.lean              # Optional bidirectional functor to Verified-zkEVM/VCVio
+    │   ├── SampCertBridge.lean           # Discrete Gaussian / Laplace sampler certificates (SampCert)
+    │   ├── CompPolyBridge.lean           # Polynomial / NTT / Reed-Solomon bridge (CompPoly)
+    │   └── ArkLibBridge.lean             # SNARK / FRI / IOP soundness lemmas (ArkLib)
     ├── Std/                              # Certified stdlib interfaces (Groups, Rings, SBoxes, Assumptions)
     └── Metatheory/                       # Module 08 soundness suite (BitWordSem, AxiomAudit, LRATSoundness, ...)
 ```
@@ -354,7 +358,16 @@ Instead of firing all rewrite rules simultaneously (which causes e-graph blowup 
 | **S2** | Probabilistic Blinding / OTP reparam / Lazy↔Eager RO | Erase one-time masks and prepare oracle tables | 40k nodes / 400 ms |
 | **S3** | Assumption-Boundary Factoring (`L_A` pattern match + Secret Isolation) | Synthesize reduction wrapper $\mathcal{R}$ such that $G \equiv \mathcal{R} \circ L_A$ | 50k nodes / 600 ms |
 
-**Side-Condition Discharge & `lean-smt`:** Purely syntactic side-conditions (`free_vars`, `state_writes`, `is_uniform_fresh`) are checked in $O(1)$ via `CryptoAnalysis` e-class metadata. Arithmetic/domain-tag side-conditions (e.g., $x \neq y$, disjoint `Domain` prefixes, `SymNat` inequalities) are discharged by a bounded cached `Z3`/`cvc5` query (50 ms cap), with `cvc5` proof terms optionally reconstructed directly inside Lean 4 via **`ufmg-smite/lean-smt`** so SMT solvers remain 100% outside the TCB.
+**Tier 1 Lean 4 Ecosystem Libraries (`ProofOven/Interop/`):**
+Alongside `Verified-zkEVM/VCVio`, ProofOven integrates three focused Lean 4 libraries as optional Tier 1 bridges (keeping `ProofOven.Kernel` minimal and fast):
+- **`SampCert`** — machine-checked discrete Gaussian and Laplace sampler certificates for lattice cryptography and differential privacy.
+- **`CompPoly`** — verified polynomial, NTT, and Reed–Solomon algebra shared with SNARK/STARK/PQC specifications.
+- **`ArkLib`** — verified IOP, FRI, and SNARK soundness lemmas imported as certified leaf assumptions.
+
+**`egglog` Rewrite Rollout (33 → 120+ Rules, Phase 4):**
+The current Phase 2 rule bank has **33 `egg` rules** with a 100% 1-to-1 `@[proofoven_rewrite_sound]` bijection lock. In Phase 4, ProofOven expands to **120+ relational `egglog` rules** in three Lean-verified batches (**33 → 65 → 120+**), every batch gated by `oven audit-axioms --strict` ensuring zero unproven rules ever enter the prover.
+
+**Side-Condition Discharge & `lean-smt`:** Purely syntactic side-conditions (`free_vars`, `state_writes`, `is_uniform_fresh`) are checked in $O(1)$ via `CryptoAnalysis` e-class metadata. Arithmetic/domain-tag side-conditions (e.g., $x \neq y$, disjoint `Domain` prefixes, `SymNat` inequalities) are discharged by a bounded cached query (50 ms cap) via pure-Rust **`proofoven-solver`** or optional **`@pack/smt`** (`Z3`/`cvc5`), with `cvc5` proof terms optionally reconstructed directly inside Lean 4 via **`ufmg-smite/lean-smt`** so SMT solvers remain 100% outside the TCB.
 
 **Secret-Isolation Failure → `E_PROVER_SECRET_ESCAPE`:**
 When S3 matches assumption pattern $L_A$ (e.g., `DDH` secrets `a, b`) inside game $G$, it computes the live dataflow escape set of $L_A$'s bound secrets into the surrounding context $\mathcal{R}$. If any secret variable escapes (e.g., `send(a + r)`), factoring aborts cleanly and populates `BurnCause::ReductionSecretEscape { assumption, secret_var, alloc_span, escape_span }` so `oven bake` prints the exact `🔥 BURNT` autopsy.
@@ -401,7 +414,8 @@ Every Lean theorem emitted by `proofoven-lean-bridge` ends with `#proofoven_audi
 | :--- | :--- | :--- |
 | **Phase 0** *(Months 1–2)* | Initialize `lean/` Lake workspace with strict Mathlib leaf slicing; implement `Dist.lean`, `CostExpr.lean`, `Interface.lean`, `GradedComp.lean`, and `AxiomAudit.lean`. | `lake build ProofOven` succeeds cleanly; single-file leaf import load time `< 1.0 s`; zero `sorry`. |
 | **Phase 1** *(Months 3–5)* | Implement `ReductionFalsifier` (Stages F0–F2 with exact `BigRational` + `Z3`) and wire into `oven bake --level L1`. | Catches I-PSI-CA Appendix A `1/4` guessing bug & dropped advantage term in `< 2.0 s` with re-executed rational counterexample (`E_REDUCTION_FALSIFIED`). |
-| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock, `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching, and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
-| **Phase 3** *(Months 10–14, V1.5)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`), `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), `VCVioBridge.lean`, and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT; `VCVio` round-trip `evalDist` soundness theorem green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
-| **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R), `QromO2h` + `WellFoundedInduction` (IVC/Nova) certificate emission. | ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
+| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `PRHL.lean` (Tier 0 relational combinators), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock (33 rules), `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching (`@pack/lean`), and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
+| **Phase 3a** *(Months 10–12, V1.3)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`) wired to default-bundled permissive solvers (`default = ["bundled-cadical", "bundled-highs"]`). | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT. |
+| **Phase 3b** *(Months 12–14, V1.5)* | Add `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), Tier 1 bridges (`VCVioBridge`, `SampCertBridge`, `CompPolyBridge`, `ArkLibBridge`), pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | `VCVio`/`SampCert`/`CompPoly`/`ArkLib` bridge soundness checks green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
+| **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R), **`egglog` 33 → 65 → 120+ rule rollout** (each batch Lean-verified under `@[proofoven_rewrite_sound]`), `QromO2h` + `WellFoundedInduction` (IVC/Nova) certificate emission. | 120+ rules pass bijection lock; ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
 | **Phase 5** *(Months 20–30+, V3.0+)* | Complete `ProofOven.Quantum.DensitySem` discharging Layer-1 O2H and classical-lift axioms from finite-dimensional Kraus/cq-state semantics. | Zero Phase-4 quantum axioms remaining in `#print axioms` for ML-KEM FO & BB84 QKD. |
