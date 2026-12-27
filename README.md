@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-**ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio—built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core.
+**ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core so it can do nerdy stuff _blazingly_ fast .
 
 ## Master Specification & Module Plans
 
