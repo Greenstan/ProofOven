@@ -1,4 +1,10 @@
-# ProofOven
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="ProofOven" src="assets/logo.svg" width="460">
+  </picture>
+</p>
 
 **ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio—built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core.
 
@@ -25,6 +31,7 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 
 ## Repository Layout
 
+- `assets/` — Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`)
 - `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + web tooling & benchmark matrices
 - `docs/` — Overview docs and case studies
 - `compiler/` — *(planned)* 10-crate Rust compiler, execution, prover, cryptanalysis, and LaTeX workspace
