@@ -19,6 +19,7 @@ import type {
   SecurityMatrixRow,
   SecurityProfileData,
   SecurityStatusKind,
+  QuantumStatusKind,
   TocHeading,
   TrackId,
 } from './docs-types'
@@ -48,12 +49,29 @@ function stripMarkdown(md: string): string {
 }
 
 function classifyStatus(raw: string): SecurityStatusKind {
-  const upper = raw.toUpperCase()
-  if (upper.includes('STANDARDIZED PQC')) return 'STANDARDIZED PQC'
-  if (upper.includes('LEGACY')) return 'LEGACY'
-  if (upper.includes('TOY')) return 'TOY'
-  if (upper.includes('BROKEN')) return 'BROKEN'
-  if (upper.includes('THEORETICAL')) return 'THEORETICAL'
+  // Always inspect only the leading status token (before any parenthetical note like "*(...)*")
+  // so notes mentioning "STANDARDIZED PQC" or "LEGACY" never override the primary status.
+  const primary = raw
+    .split(/\*\s*\(/)[0]
+    .split(/\(/)[0]
+    .replace(/[`*_]/g, '')
+    .trim()
+    .toUpperCase()
+
+  if (primary.startsWith('STANDARDIZED PQC')) return 'STANDARDIZED PQC'
+  if (primary.startsWith('LEGACY')) return 'LEGACY'
+  if (primary.startsWith('TOY')) return 'TOY'
+  if (primary.startsWith('BROKEN')) return 'BROKEN'
+  if (primary.startsWith('THEORETICAL')) return 'THEORETICAL'
+  if (primary.startsWith('SECURE')) return 'SECURE'
+
+  // Fallback for unexpected wording
+  const fullPrimary = raw.split(/\*\s*\(/)[0].toUpperCase()
+  if (fullPrimary.includes('STANDARDIZED PQC')) return 'STANDARDIZED PQC'
+  if (fullPrimary.includes('LEGACY')) return 'LEGACY'
+  if (fullPrimary.includes('TOY')) return 'TOY'
+  if (fullPrimary.includes('BROKEN')) return 'BROKEN'
+  if (fullPrimary.includes('THEORETICAL')) return 'THEORETICAL'
   return 'SECURE'
 }
 
@@ -225,17 +243,42 @@ function isTableSeparator(line: string): boolean {
   return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(t)
 }
 
-function parseClassicalQuantum(raw: string): {
+function parseClassicalQuantum(
+  raw: string,
+  status: SecurityStatusKind,
+): {
   classicalSummary?: string
   quantumSummary?: string
-  quantumBroken: boolean
+  quantumStatus: QuantumStatusKind
 } {
   const clean = stripMarkdown(raw)
-  const quantumBroken =
+
+  const mentionsQBroken =
     /0\s*b\s*(quantum|q)\b/i.test(clean) ||
     /quantum-broken/i.test(clean) ||
-    /0\s*b\s*[—-]\s*broken/i.test(clean) ||
     /broken.*shor/i.test(clean)
+
+  const mentionsPqOption =
+    /\b(128|192|256)\s*b\+?\s*(pq|quantum)\b/i.test(clean) ||
+    /\b(mlwe|lwe|lattice tt|fri|nnl01)\b/i.test(clean)
+
+  const pqIsOpenResearch = /pq\s+io\s+remains\s+(open|an\s+active\s+research)/i.test(clean)
+
+  let quantumStatus: QuantumStatusKind = 'none'
+  if (status === 'BROKEN' || status === 'TOY' || status === 'LEGACY') {
+    // Already broken/deprecated classically — no need for a redundant quantum pill
+    quantumStatus = 'none'
+  } else if (status === 'STANDARDIZED PQC') {
+    quantumStatus = 'safe'
+  } else if (pqIsOpenResearch) {
+    // e.g. iO: JLS21 is quantum-broken, while PQ iO is still open research (not a ready option)
+    quantumStatus = 'none'
+  } else if (mentionsQBroken && mentionsPqOption) {
+    // Instantiation-dependent (e.g., DH-OT vs MLWE-OT, pairing ABE vs LWE-ABE, SNARK vs FRI)
+    quantumStatus = 'hybrid'
+  } else if (mentionsQBroken) {
+    quantumStatus = 'vulnerable'
+  }
 
   // Try splitting on middle dot "·" or "/" when both classical & quantum appear
   const parts = clean.split(/\s*·\s*/)
@@ -245,14 +288,14 @@ function parseClassicalQuantum(raw: string): {
     return {
       classicalSummary: cl.length > 52 ? cl.slice(0, 49) + '…' : cl,
       quantumSummary: q.length > 52 ? q.slice(0, 49) + '…' : q,
-      quantumBroken,
+      quantumStatus,
     }
   }
 
   return {
     classicalSummary: clean.length > 58 ? clean.slice(0, 55) + '…' : clean,
-    quantumSummary: quantumBroken ? '0 b quantum' : undefined,
-    quantumBroken,
+    quantumSummary: quantumStatus === 'vulnerable' ? '0 b quantum' : undefined,
+    quantumStatus,
   }
 }
 
@@ -392,7 +435,10 @@ async function compileMarkdownToBlocks(
       const noteMatch = statusCell.match(/\*\((.+)\)\*/)
       const statusNote = noteMatch ? stripMarkdown(noteMatch[1]) : undefined
       const concreteRaw = rows.get('concrete security') || ''
-      const { classicalSummary, quantumSummary, quantumBroken } = parseClassicalQuantum(concreteRaw)
+      const { classicalSummary, quantumSummary, quantumStatus } = parseClassicalQuantum(
+        concreteRaw,
+        statusKind,
+      )
 
       const renderCell = async (mdText: string, linkDiags = false) => {
         const rendered = await renderMarkdownFragment(mdText, normalizedRel, basePath)
@@ -409,7 +455,7 @@ async function compileMarkdownToBlocks(
         concreteSecurityHtml: await renderCell(concreteRaw),
         classicalSummary,
         quantumSummary,
-        quantumBroken,
+        quantumStatus,
         standardsHtml: await renderCell(rows.get('standards & industry use') || '—'),
         attacksHtml: await renderCell(rows.get('known attacks & pitfalls') || '—', true),
         detectionHtml: await renderCell(rows.get('proofoven detection') || '—', true),

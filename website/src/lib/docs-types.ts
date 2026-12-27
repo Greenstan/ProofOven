@@ -8,6 +8,8 @@ export type SecurityStatusKind =
   | 'TOY'
   | 'THEORETICAL'
 
+export type QuantumStatusKind = 'safe' | 'hybrid' | 'vulnerable' | 'none'
+
 export interface TocHeading {
   id: string
   text: string
@@ -23,7 +25,7 @@ export interface SecurityProfileData {
   concreteSecurityHtml: string
   classicalSummary?: string
   quantumSummary?: string
-  quantumBroken: boolean
+  quantumStatus: QuantumStatusKind
   standardsHtml: string
   attacksHtml: string
   detectionHtml: string

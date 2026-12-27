@@ -59,7 +59,7 @@ test "Shamir (3-of-5) default prime and custom prime modulus":
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(classical 128 b via DDH+ROM, or `STANDARDIZED PQC` via MLWE/Kyber-OT)* |
+| **Security Status** | `SECURE` *(instantiation-dependent: classical 128 b via DDH+ROM, or post-quantum via MLWE/Kyber-OT)* |
 | **Required Assumptions** | `DDH(G)` + `ROM` (Chou-Orlandi / Naor-Pinkas) or `MLWE` (PQ-OT) + `LPN` (Silent OT extension) |
 | **Concrete Security** | 128 b classical (over `Ristretto255`/`P256`) · **0 b quantum** for DH-OT; 128 b+ quantum for `MLWE`-OT |
 | **Standards & Industry Use** | Naor-Pinkas (2001), Chou-Orlandi (2015), IKNP (2003), Silent OT; core building block of GMW, Yao 2PC, VOLE-PSI, SPDZ |

@@ -151,7 +151,7 @@ test "AES MixColumns MDS matrix":
 | **Concrete Security** | Exact algebraic transforms; `ntt`/`intt` over `Z_3329` match FIPS 203 ML-KEM ring arithmetic bit-for-bit |
 | **Standards & Industry Use** | Shamir Secret Sharing (`lagrange_interp`), Reed-Solomon/FRI codes, NIST FIPS 203 ML-KEM (`ntt`/`intt` over `Z_3329`) |
 | **Known Attacks & Pitfalls** | Duplicate x-coordinates in `lagrange_interp` cause division by zero; wrong transform length not dividing `q - 1` fails NTT root-of-unity preconditions |
-| **ProofOven Detection** | `oven test` and `oven roast --device auto|cpu|gpu` verify bit-exact `intt(ntt(v)) == v` (emits `W_GPU_FALLBACK_CPU` if GPU unavailable) |
+| **ProofOven Detection** | `oven test` and `oven roast --device auto\|cpu\|gpu` verify bit-exact `intt(ntt(v)) == v` (emits `W_GPU_FALLBACK_CPU` if GPU unavailable) |
 | **Recommended Replacement** | N/A — canonical polynomial & NTT module |
 
 #### API & Signatures

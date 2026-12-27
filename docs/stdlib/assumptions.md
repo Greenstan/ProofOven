@@ -10,7 +10,7 @@ ProofOven treats cryptographic hardness assumptions as **typed, first-class math
 | :--- | :--- |
 | **Security Status** | `THEORETICAL (INTERFACE)` *(classical standard; **quantum-broken** by Shor's algorithm)* |
 | **Required Assumptions** | Implication chain: `SXDH ==> DDH ==> CDH ==> DLOG` in prime-order group `G` |
-| **Concrete Security** | Prime-order EC (`P256`/`Ristretto255`): ~126–128 b classical (`O(sqrt(|G|))` Pollard-rho) · **0 b quantum** (Shor) |
+| **Concrete Security** | Prime-order EC (`P256`/`Ristretto255`): ~126–128 b classical (`O(sqrt(\|G\|))` Pollard-rho) · **0 b quantum** (Shor) |
 | **Standards & Industry Use** | Katz-Lindell §9.3, Boneh-Shoup §10; ECDH, ElGamal, Schnorr, Pedersen, Bulletproofs, PSI/PSI-CA |
 | **Known Attacks & Pitfalls** | Composite-order / cofactor groups leak bits via Pohlig-Hellman; `DDH` is **false** in symmetric Type-1 pairing groups (use `DLIN` or Type-3 `SXDH`); Shor breaks all finite-field and EC groups |
 | **ProofOven Detection** | `oven bake --quantum` rejects standalone `DDH`/`DLOG` with **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** unless combined via `DDH \| MLWE`; `oven estimate` applies Pollard-rho bounds |

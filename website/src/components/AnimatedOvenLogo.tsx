@@ -280,12 +280,12 @@ export function AnimatedOvenLogo({
       const CYCLE = 9.5
       const ct = (t - p.cycleStart) % CYCLE
 
-      // Spawn steady chimney puffs feeding the key
-      const puffRate = ct < 2.2 ? 3.2 : ct > 7.8 ? 2.4 : 1.15 + p.heat * 1.4
+      // Spawn steady chimney puffs feeding the key (independent of mouse/hearth wind)
+      const puffRate = ct < 2.2 ? 3.2 : ct > 7.8 ? 2.4 : 1.15
       p.puffAccum += dt * puffRate
       while (p.puffAccum >= 1) {
         p.puffAccum -= 1
-        spawnChimneyPuff(ct < 2.0 ? 7.2 : 5.8, p.heat * 10)
+        spawnChimneyPuff(ct < 2.0 ? 7.2 : 5.8, 0)
       }
 
       for (let i = p.puffs.length - 1; i >= 0; i--) {
@@ -296,7 +296,7 @@ export function AnimatedOvenLogo({
           continue
         }
         const prog = pf.age / pf.maxAge
-        pf.x += (pf.vx + Math.sin(t * 3 + pf.id) * 6 + p.windX * 0.25) * dt
+        pf.x += (pf.vx + Math.sin(t * 3 + pf.id) * 6) * dt
         pf.y += pf.vy * (1 - prog * 0.35) * dt
         pf.r += dt * (ct < 2.2 ? 5.5 : 3.2)
         // Fade puffs seamlessly as they merge into the key bow around y = -12
@@ -341,15 +341,15 @@ export function AnimatedOvenLogo({
         const bob = Math.sin(t * 1.7)
         const sway = Math.cos(t * 1.25)
         keyOpacity = 1
-        keyScale = 1 + Math.sin(t * 2.1) * 0.015 + p.heat * 0.025
-        keyTranslateX = 114 + sway * 2.2 + p.windX * 0.18
-        keyTranslateY = -44 + bob * 2.8 - p.heat * 3
-        keyRotate = -8 + sway * 1.6 + p.windX * 0.12
+        keyScale = 1 + Math.sin(t * 2.1) * 0.015
+        keyTranslateX = 114 + sway * 2.2
+        keyTranslateY = -44 + bob * 2.8
+        keyRotate = -8 + sway * 1.6
         keyClipWidth = 116
         curlDashOffset = 0
         tailOpacity = 0.85 + Math.sin(t * 2.4) * 0.15
-        tailX = 222 + sway * 3.5 + p.windX * 0.25
-        tailY = -24 + bob * 3.2 - p.heat * 2
+        tailX = 222 + sway * 3.5
+        tailY = -24 + bob * 3.2
         tailR = 4.6 + Math.sin(t * 2.6) * 0.6
       } else {
         // Drifting up & softly dispersing before next cycle

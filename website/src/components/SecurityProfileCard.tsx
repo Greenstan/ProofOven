@@ -37,12 +37,17 @@ export function SecurityProfileCard({ data }: { data: SecurityProfileData }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {data.quantumBroken ? (
+          {data.quantumStatus === 'vulnerable' ? (
             <span className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300">
               <ShieldAlert className="h-3 w-3" />
               Quantum-Vulnerable
             </span>
-          ) : data.status === 'STANDARDIZED PQC' ? (
+          ) : data.quantumStatus === 'hybrid' ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+              <ShieldCheck className="h-3 w-3" />
+              PQ Option Available
+            </span>
+          ) : data.quantumStatus === 'safe' ? (
             <span className="inline-flex items-center gap-1 rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-300">
               <ShieldCheck className="h-3 w-3" />
               Post-Quantum Resistant
