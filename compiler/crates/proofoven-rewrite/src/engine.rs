@@ -942,6 +942,15 @@ pub fn expr_to_sexp(expr: &Expr) -> String {
         Expr::Float(f) => f.to_string(),
         Expr::Str(s) => sanitize_sym(s),
         Expr::Bits { raw, .. } => sanitize_sym(raw),
+        Expr::HexBytes(bs) => {
+            use std::fmt::Write as _;
+            let mut hex = String::with_capacity(2 + bs.len() * 2);
+            hex.push_str("0x");
+            for b in bs {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            sanitize_sym(&hex)
+        }
         Expr::Ident(name) => name.clone(),
         Expr::Unary { op, expr } => {
             let inner = expr_to_sexp(&expr.node);

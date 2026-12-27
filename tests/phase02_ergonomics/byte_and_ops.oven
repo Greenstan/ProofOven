@@ -1,0 +1,154 @@
+// Phase 02 Ergonomics Corpus: Width-Aware Byte, Compound Assignments, hex"...",
+// Pipe Chains, Contextual `field` Variable, and Inline `if ... then ... else ...`.
+
+level L1
+
+struct Accumulator:
+  val: Int
+  mask: Int
+
+fn double(x: Int) -> Int:
+  x * 2
+
+fn mix3(x: Int, a: Int, b: Int) -> Int:
+  x * a + b
+
+fn abs_val(x: Int) -> Int:
+  if x < 0 then -x else x
+
+fn clamp_byte(x: Int) -> Int:
+  if x < 0 then 0 else if x > 255 then 255 else x
+
+// Contextual keyword `field` used freely as a parameter and local variable
+fn use_field_as_var(field: Int) -> Int:
+  field += 7
+  return field * 2
+
+test "Width-aware Byte operations without manual & 0xFF":
+  b = Byte(0x81)
+  assert((b << 1) == Byte(0x02), "Byte(0x81) << 1 must wrap to 0x02")
+  assert((b << 7) == Byte(0x80), "Byte(0x81) << 7 must be 0x80")
+  assert((b >> 1) == Byte(0x40), "Byte(0x81) >> 1 must be 0x40")
+  assert((b <<< 1) == Byte(0x03), "Byte(0x81) <<< 1 must be 0x03")
+  assert((b >>> 1) == Byte(0xc0), "Byte(0x81) >>> 1 must be 0xc0")
+  assert((b <<< 8) == b, "Byte rotate left by 8 is identity")
+  assert((b >>> 8) == b, "Byte rotate right by 8 is identity")
+  assert(((b <<< 3) >>> 3) == b, "Byte rotate left then right cancels")
+  assert((~b) == Byte(0x7e), "~Byte(0x81) must be 0x7e without & 0xFF")
+  assert((~Byte(0x00)) == Byte(0xff), "~Byte(0x00) must be 0xff")
+  assert((Byte(0xf0) & Byte(0x3c)) == Byte(0x30), "Byte bitwise AND")
+  assert((Byte(0xf0) | Byte(0x0f)) == Byte(0xff), "Byte bitwise OR")
+  assert((Byte(0xaa) xor Byte(0x55)) == Byte(0xff), "Byte bitwise XOR")
+
+test "Compound assignments on locals, array indices, structs, and maps":
+  // 1. Locals (all 10 compound assignment operators)
+  x = 10
+  x += 5
+  assert(x == 15, "local +=")
+  x -= 3
+  assert(x == 12, "local -=")
+  x *= 4
+  assert(x == 48, "local *=")
+  x /= 6
+  assert(x == 8, "local /=")
+  x %= 5
+  assert(x == 3, "local %=")
+
+  m = 0x0f
+  m xor= 0x33
+  assert(m == 0x3c, "local xor=")
+  m &= 0x0f
+  assert(m == 0x0c, "local &=")
+  m |= 0xa0
+  assert(m == 0xac, "local |=")
+  m <<= 2
+  assert(m == 0x2b0, "local <<=")
+  m >>= 4
+  assert(m == 0x2b, "local >>=")
+
+  // Width-aware Byte local compound shift/xor
+  mb = Byte(0x81)
+  mb <<= 1
+  assert(mb == Byte(0x02), "Byte local <<= preserves 8-bit width")
+  mb xor= Byte(0x07)
+  assert(mb == Byte(0x05), "Byte local xor=")
+  mb >>= 1
+  assert(mb == Byte(0x02), "Byte local >>=")
+
+  // 2. Array indices (all 10 compound assignment operators)
+  arr = [10, 20, 30, 0x0f, 0x80]
+  arr[0] += 5
+  arr[1] -= 7
+  arr[2] *= 2
+  arr[2] /= 3
+  arr[2] %= 6
+  arr[3] xor= 0xf0
+  arr[3] &= 0x55
+  arr[3] |= 0x0a
+  arr[4] <<= 1
+  arr[4] >>= 3
+  assert(arr == [15, 13, 2, 0x5f, 0x20], "array index compound assignments failed")
+
+  // 3. Struct fields (all 10 compound assignment operators)
+  s = Accumulator(10, 0x0f)
+  s.val += 15
+  s.val -= 5
+  s.val *= 3
+  s.val /= 4
+  s.val %= 7
+  assert(s.val == 1, "struct field arithmetic compound assignments failed")
+
+  s.mask xor= 0x3a
+  s.mask &= 0x3f
+  s.mask |= 0x40
+  s.mask <<= 1
+  s.mask >>= 2
+  assert(s.mask == 0x3a, "struct field bitwise compound assignments failed")
+
+  // 4. Map fields
+  cfg = { count: 4, flags: 0x05 }
+  cfg.count += 6
+  cfg.count *= 2
+  cfg.count -= 5
+  cfg.flags xor= 0x0f
+  cfg.flags |= 0x10
+  cfg.flags &= 0x1f
+  assert(cfg.count == 15, "map field arithmetic compound assignments failed")
+  assert(cfg.flags == 0x1a, "map field bitwise compound assignments failed")
+
+test "hex byte literals with spaces and underscore separators":
+  h1 = hex"00112233"
+  h2 = hex"00 11 22 33"
+  h3 = hex"00_11_22_33"
+  h4 = HEX"0011 22_33"
+  assert(h1 == h2, "space-separated hex literal must match compact")
+  assert(h2 == h3, "underscore-separated hex literal must match")
+  assert(h3 == h4, "HEX uppercase prefix must match hex")
+  assert(len(h1) == 4, "hex literal length must be 4 bytes")
+  assert(h1[0] == Byte(0x00) and h1[1] == Byte(0x11) and h1[2] == Byte(0x22) and h1[3] == Byte(0x33))
+  assert(len(hex"") == 0, "empty hex literal must have length 0")
+
+test "Pipe chains including multi-arg calls and |> xor(k)":
+  // 5 |> double == 10; mix3(10, 3, 4) == 34 (0x22); 0x22 xor 0x0f == 0x2d (45)
+  res = 5 |> double |> mix3(3, 4) |> xor(0x0f)
+  assert(res == 45, "scalar pipe chain mismatch")
+
+  // Byte array pipe chains with xor(k) and rotl
+  masked = hex"00112233" |> xor(hex"ff00ff00")
+  assert(masked == hex"ff11dd33", "hex |> xor(k) mismatch")
+
+  chained = hex"01020304" |> rotl(1) |> xor(hex"10101010")
+  assert(chained == hex"12131411", "hex |> rotl(1) |> xor(k) mismatch")
+
+test "Contextual `field` variable and inline if-then-else":
+  field = 10
+  field += 5
+  assert(field == 15, "contextual `field` variable failed")
+  assert(use_field_as_var(field) == 44, "contextual `field` parameter failed")
+
+  assert(abs_val(-42) == 42, "inline if-then-else negative case")
+  assert(abs_val(17) == 17, "inline if-then-else positive case")
+  assert(clamp_byte(-5) == 0, "nested inline if-then-else low clamp")
+  assert(clamp_byte(128) == 128, "nested inline if-then-else mid")
+  assert(clamp_byte(300) == 255, "nested inline if-then-else high clamp")
+  assert(((if true then 0x1b else 0x00) xor 0x10) == 0x0b, "inline if-then-else inside expression")

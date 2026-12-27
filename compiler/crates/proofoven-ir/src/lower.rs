@@ -429,6 +429,7 @@ fn strip_expr_nested(expr: &mut Expr) -> usize {
         | Expr::Bool(_)
         | Expr::Str(_)
         | Expr::Bits { .. }
+        | Expr::HexBytes(_)
         | Expr::Ident(_) => {}
     }
     count
@@ -1157,6 +1158,7 @@ impl LowerCtx {
             | Expr::Bool(_)
             | Expr::Str(_)
             | Expr::Bits { .. }
+            | Expr::HexBytes(_)
             | Expr::Ident(_) => {}
         }
     }
@@ -1595,6 +1597,7 @@ pub(crate) fn format_expr(expr: &Expr) -> String {
             Some(w) => format!("{raw}:{w}"),
             None => raw.clone(),
         },
+        Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(s) => s.clone(),
         Expr::Unary { op, expr } => {
             let op_s = match op {
@@ -1825,7 +1828,8 @@ pub(crate) fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Float(_)
         | Expr::Bool(_)
         | Expr::Str(_)
-        | Expr::Bits { .. } => {}
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_) => {}
     }
 }
 

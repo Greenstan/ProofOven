@@ -1,4 +1,17 @@
+use std::fmt::Write as _;
+
 use crate::ast::ParseError;
+
+/// Format raw bytes as a canonical lowercase `hex"..."` literal.
+pub fn format_hex_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(5 + bytes.len() * 2);
+    s.push_str("hex\"");
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s.push('"');
+    s
+}
 
 /// Deterministically format an `.oven` source file while preserving all comments,
 /// string literals, and relative indentation structure.

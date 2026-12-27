@@ -19,6 +19,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct FnDef {
     pub params: Vec<Param>,
+    pub ret: Option<proofoven_syntax::TypeExpr>,
     pub body: Vec<Spanned<Stmt>>,
     pub env: Option<BTreeMap<String, Value>>,
 }
@@ -26,6 +27,7 @@ pub struct FnDef {
 #[derive(Debug, Clone)]
 pub struct SBoxDef {
     pub param: Param,
+    pub ret: Option<proofoven_syntax::TypeExpr>,
     pub table: Option<Vec<i128>>,
     pub body: Vec<Spanned<Stmt>>,
     pub env: Option<BTreeMap<String, Value>>,
@@ -121,6 +123,7 @@ pub struct EvalSession {
     pub benches: Vec<BenchDef>,
     pub enums: BTreeMap<String, Vec<String>>,
     pub structs: BTreeMap<String, Vec<String>>,
+    pub type_aliases: BTreeMap<String, proofoven_syntax::TypeExpr>,
     pub modules: BTreeMap<String, BTreeMap<String, Value>>,
     pub stubs: BTreeMap<String, String>,
     pub stub_output_bytes: BTreeMap<String, usize>,
@@ -171,6 +174,7 @@ impl EvalSession {
             benches: Vec::new(),
             enums: BTreeMap::new(),
             structs: BTreeMap::new(),
+            type_aliases: BTreeMap::new(),
             modules: BTreeMap::new(),
             stubs: BTreeMap::new(),
             stub_output_bytes: BTreeMap::new(),
@@ -244,6 +248,7 @@ impl EvalSession {
         cloned.benches = self.benches.clone();
         cloned.enums = self.enums.clone();
         cloned.structs = self.structs.clone();
+        cloned.type_aliases = self.type_aliases.clone();
         cloned.modules = self.modules.clone();
         cloned.stubs = self.stubs.clone();
         cloned.stub_output_bytes = self.stub_output_bytes.clone();
@@ -459,12 +464,17 @@ impl EvalSession {
         for item in items {
             match &item.node {
                 TopDecl::Fn {
-                    name, params, body, ..
+                    name,
+                    params,
+                    ret,
+                    body,
+                    ..
                 } => {
                     self.fns.insert(
                         name.clone(),
                         FnDef {
                             params: params.clone(),
+                            ret: ret.clone(),
                             body: body.clone(),
                             env: None,
                         },
@@ -483,9 +493,15 @@ impl EvalSession {
                     self.vm_dirty = true;
                     self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
                 }
+                TopDecl::TypeAlias { name, target, .. } => {
+                    if let Some(t) = target {
+                        self.type_aliases.insert(name.clone(), t.clone());
+                    }
+                }
                 TopDecl::SBox {
                     name,
                     param,
+                    ret,
                     table,
                     body,
                     ..
@@ -500,6 +516,7 @@ impl EvalSession {
                         name.clone(),
                         SBoxDef {
                             param: param.clone(),
+                            ret: ret.clone(),
                             table: parsed_table,
                             body: body.clone(),
                             env: None,
@@ -1048,9 +1065,31 @@ impl EvalSession {
     pub fn eval_stmt_cf(&mut self, stmt: &Stmt) -> Result<Value, ControlFlow> {
         self.tick()?;
         match stmt {
-            Stmt::Assign { pattern, value, .. } => {
-                let val = self.eval_expr_cf(value)?;
-                self.bind_pattern_assign(pattern, val.clone())?;
+            Stmt::Assign { pattern, ty, value } => {
+                let raw_val = self.eval_expr_cf(value)?;
+                let val = coerce_if_byte(raw_val, ty.as_ref()).map_err(ControlFlow::Error)?;
+                if let Some((root_name, steps)) = extract_nested_lhs_path(pattern, value) {
+                    let mut eval_steps = Vec::with_capacity(steps.len());
+                    for step in steps {
+                        match step {
+                            LhsStep::Index(idx_expr) => {
+                                let iv = self.eval_expr_cf(idx_expr)?;
+                                eval_steps.push(EvalLhsStep::Index(iv));
+                            }
+                            LhsStep::Field(f) => {
+                                eval_steps.push(EvalLhsStep::Field(f.to_string()));
+                            }
+                        }
+                    }
+                    let mut root_val = self
+                        .lookup_var(&root_name)
+                        .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root_name}")))?;
+                    assign_nested_path(&mut root_val, &eval_steps, val.clone())
+                        .map_err(ControlFlow::Error)?;
+                    self.set_var(root_name, root_val);
+                } else {
+                    self.bind_pattern_assign(pattern, val.clone())?;
+                }
                 Ok(val)
             }
             Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
@@ -1350,7 +1389,16 @@ impl EvalSession {
         }
         match v {
             Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Ok(xs),
-            Value::Bytes(bs) => Ok(bs.into_iter().map(|b| Value::Int(b as i128)).collect()),
+            Value::Bytes(bs) => Ok(bs.into_iter().map(Value::Byte).collect()),
+            Value::Matrix {
+                rows, cols, data, ..
+            } => {
+                let mut out = Vec::with_capacity(rows);
+                for r in 0..rows {
+                    out.push(Value::List(data[r * cols..(r + 1) * cols].to_vec()));
+                }
+                Ok(out)
+            }
             Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
             other => Err(ControlFlow::Error(format!(
                 "value of type {} is not iterable",
@@ -1418,14 +1466,57 @@ impl EvalSession {
                         }
                     }
                     Value::Bytes(bs) => {
-                        let i = idx as usize;
-                        let b = (val.as_i128().map_err(ControlFlow::Error)?.rem_euclid(256)) as u8;
+                        let i = if idx < 0 {
+                            (bs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        let b = val.as_u8().map_err(ControlFlow::Error)?;
                         if i < bs.len() {
                             bs[i] = b;
                         } else if i == bs.len() {
                             bs.push(b);
                         } else {
                             return Err(ControlFlow::Error(format!("bytes index {idx} out of bounds")));
+                        }
+                    }
+                    Value::Matrix {
+                        field,
+                        rows,
+                        cols,
+                        data,
+                    } => {
+                        let i = if idx < 0 {
+                            (*rows as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        if i >= *rows {
+                            return Err(ControlFlow::Error(format!(
+                                "matrix row index {idx} out of bounds (rows {})",
+                                *rows
+                            )));
+                        }
+                        let new_row = match val {
+                            Value::List(xs) if xs.len() == *cols => xs,
+                            Value::Bytes(bs) if bs.len() == *cols => {
+                                bs.into_iter().map(Value::Byte).collect()
+                            }
+                            other => {
+                                return Err(ControlFlow::Error(format!(
+                                    "matrix row assignment expects list of length {}, got {}",
+                                    *cols,
+                                    other.type_name()
+                                )))
+                            }
+                        };
+                        for (c, cell) in new_row.into_iter().enumerate() {
+                            let v = match field {
+                                Some(fd) => math::coerce_into_field_desc(fd, &cell)
+                                    .unwrap_or(cell),
+                                None => cell,
+                            };
+                            data[i * *cols + c] = v;
                         }
                     }
                     other => {
@@ -1551,6 +1642,7 @@ impl EvalSession {
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Bits { raw, width } => self.eval_expr_bits(raw, *width),
+            Expr::HexBytes(bs) => Ok(Value::Bytes(bs.clone())),
             Expr::Ident(name) => self
                 .lookup_var(name)
                 .ok_or_else(|| ControlFlow::Error(format!("undefined identifier: {name}"))),
@@ -1598,24 +1690,8 @@ impl EvalSession {
     fn eval_expr_unary(&mut self, op: UnaryOp, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
         let v = self.eval_expr_cf(expr)?;
         match op {
-            UnaryOp::Neg => {
-                if crypto::is_ec_point(&v) {
-                    crypto::ec_neg(&v).map_err(ControlFlow::Error)
-                } else {
-                    match v {
-                        Value::Int(n) => Ok(Value::Int(-n)),
-                        Value::BigInt(b) => Ok(bigint_to_value(-b)),
-                        Value::Float(x) => Ok(Value::Float(-x)),
-                        other => Err(ControlFlow::Error(format!("unary '-' unsupported for {}", other.type_name()))),
-                    }
-                }
-            }
-            UnaryOp::BitNot => match v {
-                Value::Int(n) => Ok(Value::Int(!n)),
-                Value::BigInt(b) => Ok(bigint_to_value(!b)),
-                Value::Bytes(bs) => Ok(Value::Bytes(bs.into_iter().map(|b| !b).collect())),
-                other => Err(ControlFlow::Error(format!("unary '~' unsupported for {}", other.type_name()))),
-            },
+            UnaryOp::Neg => eval_unary_neg(v),
+            UnaryOp::BitNot => eval_unary_bitnot(v),
             UnaryOp::Not => Ok(Value::Bool(!v.as_bool().map_err(ControlFlow::Error)?)),
         }
     }
@@ -1862,15 +1938,30 @@ impl EvalSession {
                 })
             }
             Value::Bytes(bs) => {
-                // Support both byte indexing `bs[i]` and bit indexing when used on single-byte / explicit bit indices
                 let i = if idx < 0 {
                     (bs.len() as i128 + idx) as usize
                 } else {
                     idx as usize
                 };
-                bs.get(i).map(|b| Value::Int(*b as i128)).ok_or_else(|| {
+                bs.get(i).map(|b| Value::Byte(*b)).ok_or_else(|| {
                     ControlFlow::Error(format!("byte index {idx} out of bounds (len {})", bs.len()))
                 })
+            }
+            Value::Matrix {
+                rows, cols, data, ..
+            } => {
+                let i = if idx < 0 {
+                    (*rows as i128 + idx) as usize
+                } else {
+                    idx as usize
+                };
+                if i >= *rows {
+                    return Err(ControlFlow::Error(format!(
+                        "matrix row index {idx} out of bounds (rows {})",
+                        *rows
+                    )));
+                }
+                Ok(Value::List(data[i * *cols..(i + 1) * *cols].to_vec()))
             }
             Value::Str(s) => {
                 let chars: Vec<char> = s.chars().collect();
@@ -1969,11 +2060,18 @@ impl EvalSession {
     pub(crate) fn eval_field(&mut self, base: Value, field: &str) -> Result<Value, ControlFlow> {
         // Matrix transpose shortcut `.T`
         if field == "T" {
-            if matches!(base, Value::List(_)) {
+            if matches!(base, Value::List(_) | Value::Matrix { .. }) {
                 return math::transpose_value(&base).map_err(ControlFlow::Error);
             }
         }
         match base {
+            Value::Matrix { rows, cols, .. } => match field {
+                "len" | "rows" => Ok(Value::Int(rows as i128)),
+                "cols" => Ok(Value::Int(cols as i128)),
+                other => Err(ControlFlow::Error(format!(
+                    "unknown Matrix field '{other}'"
+                ))),
+            },
             Value::Map(m) => {
                 if let Some(v) = m.get(field) {
                     return Ok(v.clone());
@@ -2080,11 +2178,27 @@ impl EvalSession {
         using: &[(String, Spanned<Expr>)],
         args: &[CallArg],
     ) -> Result<Value, ControlFlow> {
-        // Intercept zero-arg method calls like `.len()`, `.to_hex()`
+        // Intercept method calls like `.len()`, `.to_hex()`, `.map(f)`, `.map2d(f)`, `.map_deep(f)`
         if let Expr::Field { base, field } = &callee.node {
-            if args.is_empty() && using.is_empty() && matches!(field.as_str(), "len" | "to_hex") {
+            if using.is_empty() && args.is_empty() && matches!(field.as_str(), "len" | "to_hex") {
                 let bv = self.eval_expr_cf(base)?;
                 return self.eval_field(bv, field);
+            }
+            if using.is_empty()
+                && args.len() == 1
+                && args[0].name.is_none()
+                && matches!(field.as_str(), "map" | "map2d" | "map_deep")
+            {
+                let bv = self.eval_expr_cf(base)?;
+                let arg0 = self.eval_expr_cf(&args[0].value)?;
+                if matches!(bv, Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }) {
+                    return stdlib::call_builtin(field, &[bv, arg0], &[], self)
+                        .map_err(ControlFlow::Error);
+                }
+                let method = self.eval_field(bv, field)?;
+                return self
+                    .invoke_value(&method, vec![arg0], Vec::new(), Vec::new())
+                    .map_err(ControlFlow::Error);
             }
         }
 
@@ -2172,9 +2286,26 @@ impl EvalSession {
                     .map_err(|e| e.into_error_string())
             }
             Value::Map(m) => {
-                // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"))
+                // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
                 if let Some(Value::Str(target)) = m.get("__call") {
                     return stdlib::call_builtin(target, &pos_args, &named_args, self);
+                }
+                // First-class GF(2^n) field constructor: F(x)
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
+                    let arg = pos_args
+                        .first()
+                        .ok_or("GF field constructor expects 1 argument")?;
+                    let deg = m.get("deg").ok_or("GFField missing deg")?.as_i128()? as u8;
+                    let poly = m.get("poly").ok_or("GFField missing poly")?.as_i128()? as u64;
+                    return math::coerce_to_gf(arg, deg, poly);
+                }
+                // First-class Z(n) modular ring constructor: Zn(x)
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
+                    let arg = pos_args
+                        .first()
+                        .ok_or("Z(n) ring constructor expects 1 argument")?;
+                    let modulus = value_to_bigint(m.get("modulus").ok_or("ModRing missing modulus")?)?;
+                    return math::coerce_to_mod_int(arg, &modulus);
                 }
                 // BoundProtocol (curried protocol call: `SimpleOT(G = ...)(using H = ...)(S.m0 = ...)`)
                 if matches!(m.get("__type"), Some(Value::Str(t)) if t == "BoundProtocol") {
@@ -2257,18 +2388,18 @@ impl EvalSession {
         named_args: &[(String, Value)],
     ) -> Result<(), String> {
         for (i, p) in params.iter().enumerate() {
-            if let Some(v) = pos_args.get(i) {
-                self.define_local(p.name.clone(), v.clone());
+            let raw = if let Some(v) = pos_args.get(i) {
+                v.clone()
             } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == &p.name) {
-                self.define_local(p.name.clone(), v.clone());
+                v.clone()
             } else if let Some(default_expr) = &p.default {
-                let v = self
-                    .eval_expr_cf(default_expr)
-                    .map_err(|e| e.into_error_string())?;
-                self.define_local(p.name.clone(), v);
+                self.eval_expr_cf(default_expr)
+                    .map_err(|e| e.into_error_string())?
             } else {
-                self.define_local(p.name.clone(), Value::Unit);
-            }
+                Value::Unit
+            };
+            let coerced = coerce_if_byte(raw, p.ty.as_ref())?;
+            self.define_local(p.name.clone(), coerced);
         }
         Ok(())
     }
@@ -2322,11 +2453,12 @@ impl EvalSession {
         self.active_yields = prev_yields;
         match res {
             Ok(v) | Err(ControlFlow::Return(v)) => {
-                if let Some(ys) = collected {
-                    Ok(Value::List(ys))
+                let out = if let Some(ys) = collected {
+                    Value::List(ys)
                 } else {
-                    Ok(v)
-                }
+                    v
+                };
+                coerce_if_byte(out, def.ret.as_ref())
             }
             Err(other) => Err(other.into_error_string()),
         }
@@ -2338,16 +2470,17 @@ impl EvalSession {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("undefined sbox: {name}"))?;
-        let x = pos_args
+        let raw_x = pos_args
             .first()
             .ok_or_else(|| format!("sbox {name} expects 1 argument"))?;
+        let x = coerce_if_byte(raw_x.clone(), def.param.ty.as_ref())?;
         if let Some(tbl) = &def.table {
             let idx = x.as_i128()? as usize;
             let val = tbl
                 .get(idx)
                 .copied()
                 .ok_or_else(|| format!("sbox {name} index {idx} out of bounds"))?;
-            return Ok(Value::Int(val));
+            return coerce_if_byte(Value::Int(val), def.ret.as_ref());
         }
         self.push_frame();
         if let Some(env) = &def.env {
@@ -2355,11 +2488,11 @@ impl EvalSession {
                 self.define_local(k.clone(), v.clone());
             }
         }
-        self.define_local(def.param.name.clone(), x.clone());
+        self.define_local(def.param.name.clone(), x);
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
         match res {
-            Ok(v) | Err(ControlFlow::Return(v)) => Ok(v),
+            Ok(v) | Err(ControlFlow::Return(v)) => coerce_if_byte(v, def.ret.as_ref()),
             Err(other) => Err(other.into_error_string()),
         }
     }
@@ -2807,6 +2940,7 @@ impl EvalSession {
             return crypto::ec_scalar_mul(val, &BigInt::from(k)).unwrap_or_else(|_| val.clone());
         }
         match val {
+            Value::Byte(_) => Value::Byte(self.rng.r#gen()),
             Value::Int(_) => Value::Int(self.rng.gen_range(1..10000)),
             Value::BigInt(_) => Value::BigInt(BigInt::from(self.rng.gen_range(1i128..10000))),
             Value::Bool(_) => Value::Bool(self.rng.gen_bool(0.5)),
@@ -3303,18 +3437,296 @@ fn make_bound_protocol(
     Value::Map(m)
 }
 
+pub(crate) fn is_scalar_byte_type(ty: Option<&proofoven_syntax::TypeExpr>) -> bool {
+    matches!(
+        ty,
+        Some(proofoven_syntax::TypeExpr::Named { path, args })
+            if args.is_empty() && path.last().map(|s| s.as_str()) == Some("Byte")
+    )
+}
+
+pub(crate) fn coerce_if_byte(
+    val: Value,
+    ty: Option<&proofoven_syntax::TypeExpr>,
+) -> Result<Value, String> {
+    if is_scalar_byte_type(ty) {
+        Ok(Value::Byte(val.as_u8()?))
+    } else {
+        Ok(val)
+    }
+}
+
+pub(crate) enum LhsStep<'a> {
+    Index(&'a Spanned<Expr>),
+    Field(&'a str),
+}
+
+enum EvalLhsStep {
+    Index(Value),
+    Field(String),
+}
+
+fn collect_lhs_chain<'a>(expr: &'a Expr, out: &mut Vec<LhsStep<'a>>) -> Option<String> {
+    match expr {
+        Expr::Ident(name) => Some(name.clone()),
+        Expr::Index { base, index } => {
+            let root = collect_lhs_chain(&base.node, out)?;
+            out.push(LhsStep::Index(index));
+            Some(root)
+        }
+        Expr::Field { base, field } => {
+            let root = collect_lhs_chain(&base.node, out)?;
+            out.push(LhsStep::Field(field.as_str()));
+            Some(root)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn extract_nested_lhs_path<'a>(
+    pattern: &Pattern,
+    value: &'a Spanned<Expr>,
+) -> Option<(String, Vec<LhsStep<'a>>)> {
+    let is_nested = match pattern {
+        Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+            base.contains("[]") || base.contains('.')
+        }
+        _ => false,
+    };
+    if !is_nested {
+        return None;
+    }
+    let Expr::Binary { lhs, .. } = &value.node else {
+        return None;
+    };
+    let mut steps = Vec::new();
+    let root = collect_lhs_chain(&lhs.node, &mut steps)?;
+    if steps.len() >= 2 {
+        Some((root, steps))
+    } else {
+        None
+    }
+}
+
+fn assign_nested_path(
+    target: &mut Value,
+    steps: &[EvalLhsStep],
+    val: Value,
+) -> Result<(), String> {
+    let (first, rest) = steps.split_first().ok_or("empty assignment path")?;
+    if rest.is_empty() {
+        match first {
+            EvalLhsStep::Index(iv) => {
+                let idx = iv.as_i128()?;
+                match target {
+                    Value::List(xs) => {
+                        let i = if idx < 0 {
+                            (xs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        if i < xs.len() {
+                            xs[i] = val;
+                            Ok(())
+                        } else if i == xs.len() {
+                            xs.push(val);
+                            Ok(())
+                        } else {
+                            Err(format!("list index {idx} out of bounds (len {})", xs.len()))
+                        }
+                    }
+                    Value::Bytes(bs) => {
+                        let i = if idx < 0 {
+                            (bs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        let b = val.as_u8()?;
+                        if i < bs.len() {
+                            bs[i] = b;
+                            Ok(())
+                        } else if i == bs.len() {
+                            bs.push(b);
+                            Ok(())
+                        } else {
+                            Err(format!("bytes index {idx} out of bounds"))
+                        }
+                    }
+                    Value::Map(m) => {
+                        let k = match iv {
+                            Value::Str(s) => s.clone(),
+                            other => other.to_display_string(),
+                        };
+                        m.insert(k, val);
+                        Ok(())
+                    }
+                    other => Err(format!("cannot index-assign into {}", other.type_name())),
+                }
+            }
+            EvalLhsStep::Field(field) => match target {
+                Value::Map(m) => {
+                    m.insert(field.clone(), val);
+                    Ok(())
+                }
+                other => Err(format!("cannot field-assign on {}", other.type_name())),
+            },
+        }
+    } else {
+        match first {
+            EvalLhsStep::Index(iv) => match target {
+                Value::List(xs) => {
+                    let len = xs.len();
+                    let idx = iv.as_i128()?;
+                    let i = if idx < 0 {
+                        (len as i128 + idx) as usize
+                    } else {
+                        idx as usize
+                    };
+                    let elem = xs
+                        .get_mut(i)
+                        .ok_or_else(|| format!("list index {idx} out of bounds (len {len})"))?;
+                    assign_nested_path(elem, rest, val)
+                }
+                Value::Matrix {
+                    field,
+                    rows,
+                    cols,
+                    data,
+                } => {
+                    let r_idx = iv.as_i128()?;
+                    let r = if r_idx < 0 {
+                        (*rows as i128 + r_idx) as usize
+                    } else {
+                        r_idx as usize
+                    };
+                    if r >= *rows {
+                        return Err(format!("matrix row index {r_idx} out of bounds"));
+                    }
+                    if rest.len() == 1 {
+                        if let EvalLhsStep::Index(cv) = &rest[0] {
+                            let c_idx = cv.as_i128()?;
+                            let c = if c_idx < 0 {
+                                (*cols as i128 + c_idx) as usize
+                            } else {
+                                c_idx as usize
+                            };
+                            if c >= *cols {
+                                return Err(format!("matrix col index {c_idx} out of bounds"));
+                            }
+                            let cell = match field {
+                                Some(fd) => math::coerce_into_field_desc(fd, &val).unwrap_or(val),
+                                None => val,
+                            };
+                            data[r * *cols + c] = cell;
+                            return Ok(());
+                        }
+                    }
+                    Err("unsupported nested assignment on Matrix".to_string())
+                }
+                Value::Map(m) => {
+                    let k = match iv {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    };
+                    let elem = m
+                        .get_mut(&k)
+                        .ok_or_else(|| format!("map key '{k}' not found"))?;
+                    assign_nested_path(elem, rest, val)
+                }
+                other => Err(format!("cannot index into {}", other.type_name())),
+            },
+            EvalLhsStep::Field(field) => match target {
+                Value::Map(m) => {
+                    let elem = m
+                        .get_mut(field)
+                        .ok_or_else(|| format!("field '{field}' not found on map"))?;
+                    assign_nested_path(elem, rest, val)
+                }
+                other => Err(format!("cannot access field '{field}' on {}", other.type_name())),
+            },
+        }
+    }
+}
+
+pub(crate) fn eval_unary_neg(v: Value) -> Result<Value, ControlFlow> {
+    if crypto::is_ec_point(&v) {
+        return crypto::ec_neg(&v).map_err(ControlFlow::Error);
+    }
+    match v {
+        Value::Int(n) => Ok(Value::Int(-n)),
+        Value::Byte(b) => Ok(Value::Int(-(b as i128))),
+        Value::BigInt(b) => Ok(bigint_to_value(-b)),
+        Value::Float(x) => Ok(Value::Float(-x)),
+        Value::GfElem { .. } => Ok(v), // characteristic 2: -a == a
+        Value::ModInt { val, modulus } => Ok(Value::ModInt {
+            val: math::mod_norm(&(-val), &modulus),
+            modulus,
+        }),
+        Value::Matrix {
+            field,
+            rows,
+            cols,
+            data,
+        } => {
+            let mut out = Vec::with_capacity(data.len());
+            for cell in data {
+                out.push(eval_unary_neg(cell)?);
+            }
+            Ok(Value::Matrix {
+                field,
+                rows,
+                cols,
+                data: out,
+            })
+        }
+        other => Err(ControlFlow::Error(format!(
+            "unary '-' unsupported for {}",
+            other.type_name()
+        ))),
+    }
+}
+
+pub(crate) fn eval_unary_bitnot(v: Value) -> Result<Value, ControlFlow> {
+    match v {
+        Value::Int(n) => Ok(Value::Int(!n)),
+        Value::Byte(b) => Ok(Value::Byte(!b)),
+        Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
+            val: (!val) & math::gf_mask(deg),
+            deg,
+            poly,
+        }),
+        Value::BigInt(b) => Ok(bigint_to_value(!b)),
+        Value::Bytes(bs) => Ok(Value::Bytes(bs.into_iter().map(|b| !b).collect())),
+        other => Err(ControlFlow::Error(format!(
+            "unary '~' unsupported for {}",
+            other.type_name()
+        ))),
+    }
+}
+
 fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Byte(x), Value::Byte(y)) => Ok(x.cmp(y)),
+        (Value::Byte(x), Value::Int(y)) => Ok((*x as i128).cmp(y)),
+        (Value::Int(x), Value::Byte(y)) => Ok(x.cmp(&(*y as i128))),
         (Value::BigInt(x), Value::BigInt(y)) => Ok(x.cmp(y)),
         (Value::Int(x), Value::BigInt(y)) => Ok(BigInt::from(*x).cmp(y)),
         (Value::BigInt(x), Value::Int(y)) => Ok(x.cmp(&BigInt::from(*y))),
+        (Value::Byte(x), Value::BigInt(y)) => Ok(BigInt::from(*x).cmp(y)),
+        (Value::BigInt(x), Value::Byte(y)) => Ok(x.cmp(&BigInt::from(*y))),
         (Value::Float(_), _) | (_, Value::Float(_)) => {
             let fx = value_to_f64(a)?;
             let fy = value_to_f64(b)?;
             fx.partial_cmp(&fy)
                 .ok_or_else(|| "cannot compare NaN".to_string())
         }
+        (Value::GfElem { val: x, .. }, Value::GfElem { val: y, .. }) => Ok(x.cmp(y)),
+        (Value::GfElem { val, .. }, _) => Ok(BigInt::from(*val).cmp(&value_to_bigint(b)?)),
+        (_, Value::GfElem { val, .. }) => Ok(value_to_bigint(a)?.cmp(&BigInt::from(*val))),
+        (Value::ModInt { val: x, .. }, Value::ModInt { val: y, .. }) => Ok(x.cmp(y)),
+        (Value::ModInt { val, .. }, _) => Ok(val.cmp(&value_to_bigint(b)?)),
+        (_, Value::ModInt { val, .. }) => Ok(value_to_bigint(a)?.cmp(val)),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.cmp(y)),
         _ => Err(format!(
@@ -3581,13 +3993,166 @@ pub(crate) fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, C
     Ok(Value::Bool(ok))
 }
 
+fn coerce_gf_pair(lv: &Value, rv: &Value) -> Result<(u64, u64, u8, u64), ControlFlow> {
+    match (lv, rv) {
+        (
+            Value::GfElem {
+                val: a,
+                deg: d1,
+                poly: p1,
+            },
+            Value::GfElem {
+                val: b,
+                deg: d2,
+                poly: p2,
+            },
+        ) => {
+            if d1 != d2 || p1 != p2 {
+                return Err(ControlFlow::Error(format!(
+                    "incompatible GF fields: GF(2^{d1}, 0x{p1:x}) vs GF(2^{d2}, 0x{p2:x})"
+                )));
+            }
+            Ok((*a, *b, *d1, *p1))
+        }
+        (Value::GfElem { val: a, deg, poly }, other) => {
+            let Value::GfElem { val: b, .. } =
+                math::coerce_to_gf(other, *deg, *poly).map_err(ControlFlow::Error)?
+            else {
+                unreachable!()
+            };
+            Ok((*a, b, *deg, *poly))
+        }
+        (other, Value::GfElem { val: b, deg, poly }) => {
+            let Value::GfElem { val: a, .. } =
+                math::coerce_to_gf(other, *deg, *poly).map_err(ControlFlow::Error)?
+            else {
+                unreachable!()
+            };
+            Ok((a, *b, *deg, *poly))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn coerce_mod_pair(lv: &Value, rv: &Value) -> Result<(BigInt, BigInt, BigInt), ControlFlow> {
+    match (lv, rv) {
+        (
+            Value::ModInt {
+                val: a,
+                modulus: m1,
+            },
+            Value::ModInt {
+                val: b,
+                modulus: m2,
+            },
+        ) => {
+            if m1 != m2 {
+                return Err(ControlFlow::Error(format!(
+                    "incompatible Z(n) moduli: Z({m1}) vs Z({m2})"
+                )));
+            }
+            Ok((a.clone(), b.clone(), m1.clone()))
+        }
+        (Value::ModInt { val: a, modulus }, other) => {
+            let b = math::mod_norm(&value_to_bigint(other).map_err(ControlFlow::Error)?, modulus);
+            Ok((a.clone(), b, modulus.clone()))
+        }
+        (other, Value::ModInt { val: b, modulus }) => {
+            let a = math::mod_norm(&value_to_bigint(other).map_err(ControlFlow::Error)?, modulus);
+            Ok((a, b.clone(), modulus.clone()))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn zero_for_field(field: &Option<Box<Value>>, sample: Option<&Value>) -> Value {
+    if let Some(fd) = field {
+        if let Some((deg, poly)) = math::extract_gf_desc(fd) {
+            return Value::GfElem { val: 0, deg, poly };
+        }
+        if let Some(modulus) = math::extract_mod_ring_desc(fd) {
+            return Value::ModInt {
+                val: BigInt::zero(),
+                modulus,
+            };
+        }
+    }
+    match sample {
+        Some(Value::GfElem { deg, poly, .. }) => Value::GfElem {
+            val: 0,
+            deg: *deg,
+            poly: *poly,
+        },
+        Some(Value::ModInt { modulus, .. }) => Value::ModInt {
+            val: BigInt::zero(),
+            modulus: modulus.clone(),
+        },
+        _ => Value::Int(0),
+    }
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
+    if let (
+        Value::Matrix {
+            field: f1,
+            rows: r1,
+            cols: c1,
+            data: d1,
+        },
+        Value::Matrix {
+            field: f2,
+            rows: r2,
+            cols: c2,
+            data: d2,
+        },
+    ) = (lv, rv)
+    {
+        if r1 != r2 || c1 != c2 {
+            return Err(ControlFlow::Error(format!(
+                "matrix add shape mismatch: {r1}x{c1} + {r2}x{c2}"
+            )));
+        }
+        let mut data = Vec::with_capacity(d1.len());
+        for (x, y) in d1.iter().zip(d2.iter()) {
+            data.push(eval_bin_add(x, y)?);
+        }
+        return Ok(Value::Matrix {
+            field: f1.clone().or_else(|| f2.clone()),
+            rows: *r1,
+            cols: *c1,
+            data,
+        });
+    }
+    if matches!(lv, Value::GfElem { .. }) || matches!(rv, Value::GfElem { .. }) {
+        let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+        return Ok(Value::GfElem {
+            val: (a ^ b) & math::gf_mask(deg),
+            deg,
+            poly,
+        });
+    }
+    if matches!(lv, Value::ModInt { .. }) || matches!(rv, Value::ModInt { .. }) {
+        let (a, b, m) = coerce_mod_pair(lv, rv)?;
+        return Ok(Value::ModInt {
+            val: math::mod_norm(&(a + b), &m),
+            modulus: m,
+        });
+    }
     match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_add(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) + BigInt::from(*b))),
+        },
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Int((*a as i128) + (*b as i128))),
+        (Value::Byte(a), Value::Int(b)) => match (*a as i128).checked_add(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) + BigInt::from(*b))),
+        },
+        (Value::Int(a), Value::Byte(b)) => match a.checked_add(*b as i128) {
             Some(s) => Ok(Value::Int(s)),
             None => Ok(bigint_to_value(BigInt::from(*a) + BigInt::from(*b))),
         },
@@ -3614,8 +4179,63 @@ pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         let neg = crypto::ec_neg(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_add(lv, &neg).map_err(ControlFlow::Error);
     }
+    if let (
+        Value::Matrix {
+            field: f1,
+            rows: r1,
+            cols: c1,
+            data: d1,
+        },
+        Value::Matrix {
+            field: f2,
+            rows: r2,
+            cols: c2,
+            data: d2,
+        },
+    ) = (lv, rv)
+    {
+        if r1 != r2 || c1 != c2 {
+            return Err(ControlFlow::Error(format!(
+                "matrix sub shape mismatch: {r1}x{c1} - {r2}x{c2}"
+            )));
+        }
+        let mut data = Vec::with_capacity(d1.len());
+        for (x, y) in d1.iter().zip(d2.iter()) {
+            data.push(eval_bin_sub(x, y)?);
+        }
+        return Ok(Value::Matrix {
+            field: f1.clone().or_else(|| f2.clone()),
+            rows: *r1,
+            cols: *c1,
+            data,
+        });
+    }
+    if matches!(lv, Value::GfElem { .. }) || matches!(rv, Value::GfElem { .. }) {
+        let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+        return Ok(Value::GfElem {
+            val: (a ^ b) & math::gf_mask(deg),
+            deg,
+            poly,
+        });
+    }
+    if matches!(lv, Value::ModInt { .. }) || matches!(rv, Value::ModInt { .. }) {
+        let (a, b, m) = coerce_mod_pair(lv, rv)?;
+        return Ok(Value::ModInt {
+            val: math::mod_norm(&(a - b), &m),
+            modulus: m,
+        });
+    }
     match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_sub(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) - BigInt::from(*b))),
+        },
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Int((*a as i128) - (*b as i128))),
+        (Value::Byte(a), Value::Int(b)) => match (*a as i128).checked_sub(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) - BigInt::from(*b))),
+        },
+        (Value::Int(a), Value::Byte(b)) => match a.checked_sub(*b as i128) {
             Some(s) => Ok(Value::Int(s)),
             None => Ok(bigint_to_value(BigInt::from(*a) - BigInt::from(*b))),
         },
@@ -3643,8 +4263,155 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         let s = value_to_bigint(lv).map_err(ControlFlow::Error)?;
         return crypto::ec_scalar_mul(rv, &s).map_err(ControlFlow::Error);
     }
+    // Matrix * Matrix
+    if let (
+        Value::Matrix {
+            field: f1,
+            rows: r1,
+            cols: c1,
+            data: d1,
+        },
+        Value::Matrix {
+            field: f2,
+            rows: r2,
+            cols: c2,
+            data: d2,
+        },
+    ) = (lv, rv)
+    {
+        if *c1 != *r2 {
+            return Err(ControlFlow::Error(format!(
+                "matrix mul shape mismatch: {r1}x{c1} * {r2}x{c2}"
+            )));
+        }
+        let res_field = f1.clone().or_else(|| f2.clone());
+        let mut out = Vec::with_capacity(r1 * c2);
+        for r in 0..*r1 {
+            for c in 0..*c2 {
+                if *c1 == 0 {
+                    out.push(zero_for_field(&res_field, d1.first()));
+                } else {
+                    let mut acc = eval_bin_mul(&d1[r * *c1], &d2[c])?;
+                    for k in 1..*c1 {
+                        let prod = eval_bin_mul(&d1[r * *c1 + k], &d2[k * *c2 + c])?;
+                        acc = eval_bin_add(&acc, &prod)?;
+                    }
+                    out.push(acc);
+                }
+            }
+        }
+        return Ok(Value::Matrix {
+            field: res_field,
+            rows: *r1,
+            cols: *c2,
+            data: out,
+        });
+    }
+    // Matrix * Vector (List or Bytes)
+    if let Value::Matrix {
+        field,
+        rows,
+        cols,
+        data,
+    } = lv
+    {
+        if let Value::List(_) | Value::Bytes(_) = rv {
+            let raw_vec: Vec<Value> = match rv {
+                Value::List(xs) => xs.clone(),
+                Value::Bytes(bs) => bs.iter().map(|b| Value::Byte(*b)).collect(),
+                _ => unreachable!(),
+            };
+            if raw_vec.len() != *cols {
+                return Err(ControlFlow::Error(format!(
+                    "matrix-vector mul shape mismatch: {rows}x{cols} * vec({})",
+                    raw_vec.len()
+                )));
+            }
+            let coerced_vec: Vec<Value> = match field {
+                Some(fd)
+                    if math::extract_gf_desc(fd).is_some()
+                        || math::extract_mod_ring_desc(fd).is_some() =>
+                {
+                    raw_vec
+                        .iter()
+                        .map(|v| math::coerce_into_field_desc(fd, v))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(ControlFlow::Error)?
+                }
+                _ => raw_vec,
+            };
+            let mut out = Vec::with_capacity(*rows);
+            for r in 0..*rows {
+                if *cols == 0 {
+                    out.push(zero_for_field(field, data.first()));
+                } else {
+                    let mut acc = eval_bin_mul(&data[r * *cols], &coerced_vec[0])?;
+                    for c in 1..*cols {
+                        let prod = eval_bin_mul(&data[r * *cols + c], &coerced_vec[c])?;
+                        acc = eval_bin_add(&acc, &prod)?;
+                    }
+                    out.push(acc);
+                }
+            }
+            return Ok(Value::List(out));
+        }
+        // Matrix * scalar
+        let mut out = Vec::with_capacity(data.len());
+        for cell in data {
+            out.push(eval_bin_mul(cell, rv)?);
+        }
+        return Ok(Value::Matrix {
+            field: field.clone(),
+            rows: *rows,
+            cols: *cols,
+            data: out,
+        });
+    }
+    // scalar * Matrix
+    if let Value::Matrix {
+        field,
+        rows,
+        cols,
+        data,
+    } = rv
+    {
+        let mut out = Vec::with_capacity(data.len());
+        for cell in data {
+            out.push(eval_bin_mul(lv, cell)?);
+        }
+        return Ok(Value::Matrix {
+            field: field.clone(),
+            rows: *rows,
+            cols: *cols,
+            data: out,
+        });
+    }
+    if matches!(lv, Value::GfElem { .. }) || matches!(rv, Value::GfElem { .. }) {
+        let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+        return Ok(Value::GfElem {
+            val: math::gf_mul_poly(a, b, deg, poly),
+            deg,
+            poly,
+        });
+    }
+    if matches!(lv, Value::ModInt { .. }) || matches!(rv, Value::ModInt { .. }) {
+        let (a, b, m) = coerce_mod_pair(lv, rv)?;
+        return Ok(Value::ModInt {
+            val: math::mod_norm(&(a * b), &m),
+            modulus: m,
+        });
+    }
     match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_mul(*b) {
+            Some(p) => Ok(Value::Int(p)),
+            None => Ok(bigint_to_value(BigInt::from(*a) * BigInt::from(*b))),
+        },
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Int((*a as i128) * (*b as i128))),
+        (Value::Byte(a), Value::Int(b)) => match (*a as i128).checked_mul(*b) {
+            Some(p) => Ok(Value::Int(p)),
+            None => Ok(bigint_to_value(BigInt::from(*a) * BigInt::from(*b))),
+        },
+        (Value::Int(a), Value::Byte(b)) => match a.checked_mul(*b as i128) {
             Some(p) => Ok(Value::Int(p)),
             None => Ok(bigint_to_value(BigInt::from(*a) * BigInt::from(*b))),
         },
@@ -3661,6 +4428,23 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if matches!(lv, Value::GfElem { .. }) || matches!(rv, Value::GfElem { .. }) {
+        let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+        let b_inv = math::gf_inv_poly(b, deg, poly).map_err(ControlFlow::Error)?;
+        return Ok(Value::GfElem {
+            val: math::gf_mul_poly(a, b_inv, deg, poly),
+            deg,
+            poly,
+        });
+    }
+    if matches!(lv, Value::ModInt { .. }) || matches!(rv, Value::ModInt { .. }) {
+        let (a, b, m) = coerce_mod_pair(lv, rv)?;
+        let b_inv = math::mod_inv_big(&b, &m).map_err(ControlFlow::Error)?;
+        return Ok(Value::ModInt {
+            val: math::mod_norm(&(a * b_inv), &m),
+            modulus: m,
+        });
+    }
     match (lv, rv) {
         (Value::Float(_), _) | (_, Value::Float(_)) => {
             let d = value_to_f64(rv).map_err(ControlFlow::Error)?;
@@ -3712,6 +4496,23 @@ pub(crate) fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_scalar_mul(lv, &exp).map_err(ControlFlow::Error);
     }
+    if let Value::GfElem { val, deg, poly } = lv {
+        let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+        let res = math::gf_pow_poly(*val, &exp, *deg, *poly).map_err(ControlFlow::Error)?;
+        return Ok(Value::GfElem {
+            val: res,
+            deg: *deg,
+            poly: *poly,
+        });
+    }
+    if let Value::ModInt { val, modulus } = lv {
+        let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+        let res = math::mod_pow_big(val, &exp, modulus).map_err(ControlFlow::Error)?;
+        return Ok(Value::ModInt {
+            val: res,
+            modulus: modulus.clone(),
+        });
+    }
     match (lv, rv) {
         (Value::Float(a), _) => Ok(Value::Float(a.powf(value_to_f64(rv).map_err(ControlFlow::Error)?))),
         (_, Value::Float(b)) => Ok(Value::Float(value_to_f64(lv).map_err(ControlFlow::Error)?.powf(*b))),
@@ -3748,6 +4549,78 @@ pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
 pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
+        (Value::List(a), Value::List(b)) => {
+            if a.len() != b.len() {
+                return Err(ControlFlow::Error(format!(
+                    "xor list length mismatch: {} vs {}",
+                    a.len(),
+                    b.len()
+                )));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for (x, y) in a.iter().zip(b.iter()) {
+                out.push(eval_bin_xor(x, y)?);
+            }
+            Ok(Value::List(out))
+        }
+        (Value::List(a), Value::Bytes(b)) => {
+            if a.len() != b.len() {
+                return Err(ControlFlow::Error(format!(
+                    "xor length mismatch: list({}) vs bytes({})",
+                    a.len(),
+                    b.len()
+                )));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for (x, &byte) in a.iter().zip(b.iter()) {
+                out.push(eval_bin_xor(x, &Value::Byte(byte))?);
+            }
+            Ok(Value::List(out))
+        }
+        (Value::Bytes(a), Value::List(b)) => {
+            if a.len() != b.len() {
+                return Err(ControlFlow::Error(format!(
+                    "xor length mismatch: bytes({}) vs list({})",
+                    a.len(),
+                    b.len()
+                )));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for (&byte, y) in a.iter().zip(b.iter()) {
+                out.push(eval_bin_xor(&Value::Byte(byte), y)?);
+            }
+            Ok(Value::List(out))
+        }
+        (
+            Value::Matrix {
+                field: f1,
+                rows: r1,
+                cols: c1,
+                data: d1,
+            },
+            Value::Matrix {
+                field: f2,
+                rows: r2,
+                cols: c2,
+                data: d2,
+            },
+        ) => {
+            if r1 != r2 || c1 != c2 {
+                return Err(ControlFlow::Error(format!(
+                    "matrix xor shape mismatch: {r1}x{c1} xor {r2}x{c2}"
+                )));
+            }
+            let mut data = Vec::with_capacity(d1.len());
+            for (x, y) in d1.iter().zip(d2.iter()) {
+                data.push(eval_bin_xor(x, y)?);
+            }
+            Ok(Value::Matrix {
+                field: f1.clone().or_else(|| f2.clone()),
+                rows: *r1,
+                cols: *c1,
+                data,
+            })
+        }
         (Value::Bytes(a), Value::Bytes(b)) => Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, b))),
         (Value::Bytes(a), _) => {
             let b = bigint_to_be_bytes_fixed(&value_to_bigint(rv).map_err(ControlFlow::Error)?, a.len());
@@ -3756,6 +4629,23 @@ pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         (_, Value::Bytes(b)) => {
             let a = bigint_to_be_bytes_fixed(&value_to_bigint(lv).map_err(ControlFlow::Error)?, b.len());
             Ok(Value::Bytes(text_bytes::xor_bytes_slice(&a, b)))
+        }
+        (Value::GfElem { .. }, _) | (_, Value::GfElem { .. }) => {
+            let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+            Ok(Value::GfElem {
+                val: (a ^ b) & math::gf_mask(deg),
+                deg,
+                poly,
+            })
+        }
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Byte(a ^ b)),
+        (Value::Byte(a), other) => {
+            let b = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a ^ b))
+        }
+        (other, Value::Byte(b)) => {
+            let a = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a ^ b))
         }
         (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a ^ b)),
         _ => Ok(bigint_to_value(
@@ -3778,6 +4668,23 @@ pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFl
             }
             Ok(Value::Bytes(out))
         }
+        (Value::GfElem { .. }, _) | (_, Value::GfElem { .. }) => {
+            let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+            Ok(Value::GfElem {
+                val: (a & b) & math::gf_mask(deg),
+                deg,
+                poly,
+            })
+        }
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Byte(a & b)),
+        (Value::Byte(a), other) => {
+            let b = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a & b))
+        }
+        (other, Value::Byte(b)) => {
+            let a = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a & b))
+        }
         (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
         _ => Ok(bigint_to_value(
             value_to_bigint(lv).map_err(ControlFlow::Error)?
@@ -3799,6 +4706,23 @@ pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
             }
             Ok(Value::Bytes(out))
         }
+        (Value::GfElem { .. }, _) | (_, Value::GfElem { .. }) => {
+            let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
+            Ok(Value::GfElem {
+                val: (a | b) & math::gf_mask(deg),
+                deg,
+                poly,
+            })
+        }
+        (Value::Byte(a), Value::Byte(b)) => Ok(Value::Byte(a | b)),
+        (Value::Byte(a), other) => {
+            let b = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a | b))
+        }
+        (other, Value::Byte(b)) => {
+            let a = other.as_u8().map_err(ControlFlow::Error)?;
+            Ok(Value::Byte(a | b))
+        }
         (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
         _ => Ok(bigint_to_value(
             value_to_bigint(lv).map_err(ControlFlow::Error)?
@@ -3811,6 +4735,15 @@ pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
 pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
+        Value::Byte(a) => Ok(Value::Byte(if s >= 8 { 0 } else { a << s })),
+        Value::GfElem { val, deg, poly } => {
+            let r = if s >= deg as usize {
+                0
+            } else {
+                (val << s) & math::gf_mask(deg)
+            };
+            Ok(Value::GfElem { val: r, deg, poly })
+        }
         Value::Bytes(bs) => {
             let bits = bs.len() * 8;
             let mask = (BigInt::from(1u8) << bits) - 1;
@@ -3827,6 +4760,15 @@ pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
+        Value::Byte(a) => Ok(Value::Byte(if s >= 8 { 0 } else { a >> s })),
+        Value::GfElem { val, deg, poly } => {
+            let r = if s >= deg as usize {
+                0
+            } else {
+                (val >> s) & math::gf_mask(deg)
+            };
+            Ok(Value::GfElem { val: r, deg, poly })
+        }
         Value::Bytes(bs) => {
             let v = BigInt::from_bytes_be(Sign::Plus, &bs) >> s;
             Ok(Value::Bytes(bigint_to_be_bytes_fixed(&v, bs.len())))
@@ -3839,20 +4781,32 @@ pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 
 #[inline(never)]
 pub(crate) fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    let s = rv.as_i128().map_err(ControlFlow::Error)?;
     match lv {
-        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_left(&bs, s))),
-        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_left((s % 64) as u32)) as i128)),
+        Value::Byte(a) => Ok(Value::Byte(a.rotate_left(s.rem_euclid(8) as u32))),
+        Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
+            val: math::gf_rotl(val, deg, s),
+            deg,
+            poly,
+        }),
+        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_left(&bs, s.max(0) as usize))),
+        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_left(s.rem_euclid(64) as u32)) as i128)),
         other => Err(ControlFlow::Error(format!("'<<<' unsupported for {}", other.type_name()))),
     }
 }
 
 #[inline(never)]
 pub(crate) fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    let s = rv.as_i128().map_err(ControlFlow::Error)?;
     match lv {
-        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_right(&bs, s))),
-        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_right((s % 64) as u32)) as i128)),
+        Value::Byte(a) => Ok(Value::Byte(a.rotate_right(s.rem_euclid(8) as u32))),
+        Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
+            val: math::gf_rotr(val, deg, s),
+            deg,
+            poly,
+        }),
+        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_right(&bs, s.max(0) as usize))),
+        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_right(s.rem_euclid(64) as u32)) as i128)),
         other => Err(ControlFlow::Error(format!("'>>>' unsupported for {}", other.type_name()))),
     }
 }

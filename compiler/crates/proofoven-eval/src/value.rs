@@ -1,4 +1,5 @@
 use num_bigint::BigInt;
+use num_traits::{Signed, ToPrimitive};
 use proofoven_syntax::{LambdaBody, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -104,11 +105,27 @@ impl Default for EvalOptions {
 pub enum Value {
     Unit,
     Bool(bool),
+    Byte(u8),
     Int(i128),
     BigInt(BigInt),
     Float(f64),
     Str(String),
     Bytes(Vec<u8>),
+    GfElem {
+        val: u64,
+        deg: u8,
+        poly: u64,
+    },
+    ModInt {
+        val: BigInt,
+        modulus: BigInt,
+    },
+    Matrix {
+        field: Option<Box<Value>>,
+        rows: usize,
+        cols: usize,
+        data: Vec<Value>,
+    },
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Set(Vec<Value>),
@@ -128,10 +145,36 @@ impl Value {
     pub fn as_i128(&self) -> Result<i128, String> {
         match self {
             Value::Int(n) => Ok(*n),
+            Value::Byte(b) => Ok(*b as i128),
+            Value::GfElem { val, .. } => Ok(*val as i128),
+            Value::ModInt { val, .. } => val
+                .try_into()
+                .map_err(|_| format!("ModInt {val} does not fit in i128")),
             Value::BigInt(b) => b
                 .try_into()
                 .map_err(|_| format!("BigInt {b} does not fit in i128")),
             other => Err(format!("expected Int, got {}", other.type_name())),
+        }
+    }
+
+    pub fn as_u8(&self) -> Result<u8, String> {
+        match self {
+            Value::Byte(b) => Ok(*b),
+            Value::Int(n) => Ok((*n & 0xFF) as u8),
+            Value::GfElem { val, .. } => Ok((*val & 0xFF) as u8),
+            Value::BigInt(b) => {
+                let m = BigInt::from(256);
+                let r = b % &m;
+                let norm = if r.is_negative() { r + m } else { r };
+                Ok(norm.to_u8().unwrap_or(0))
+            }
+            Value::ModInt { val, .. } => {
+                let m = BigInt::from(256);
+                let r = val % &m;
+                let norm = if r.is_negative() { r + m } else { r };
+                Ok(norm.to_u8().unwrap_or(0))
+            }
+            other => Err(format!("expected Byte/Int, got {}", other.type_name())),
         }
     }
 
@@ -152,10 +195,8 @@ impl Value {
     pub fn as_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
             Value::Bytes(b) => Ok(b.clone()),
-            Value::List(xs) => xs
-                .iter()
-                .map(|v| Ok((v.as_i128()?.rem_euclid(256)) as u8))
-                .collect(),
+            Value::Byte(b) => Ok(vec![*b]),
+            Value::List(xs) => xs.iter().map(Value::as_u8).collect(),
             Value::Str(s) => Ok(s.as_bytes().to_vec()),
             other => Err(format!("expected Bytes, got {}", other.type_name())),
         }
@@ -165,11 +206,15 @@ impl Value {
         match self {
             Value::Unit => "Unit",
             Value::Bool(_) => "Bool",
+            Value::Byte(_) => "Byte",
             Value::Int(_) => "Int",
             Value::BigInt(_) => "BigInt",
             Value::Float(_) => "Float",
             Value::Str(_) => "Str",
             Value::Bytes(_) => "Bytes",
+            Value::GfElem { .. } => "GfElem",
+            Value::ModInt { .. } => "ModInt",
+            Value::Matrix { .. } => "Matrix",
             Value::List(_) => "List",
             Value::Tuple(_) => "Tuple",
             Value::Set(_) => "Set",
@@ -191,6 +236,7 @@ impl fmt::Display for Value {
         match self {
             Value::Unit => write!(f, "()"),
             Value::Bool(b) => write!(f, "{b}"),
+            Value::Byte(b) => write!(f, "0x{b:02x}"),
             Value::Int(n) => write!(f, "{n}"),
             Value::BigInt(b) => write!(f, "{b}"),
             Value::Float(x) => write!(f, "{x}"),
@@ -201,6 +247,33 @@ impl fmt::Display for Value {
                     write!(f, "{b:02x}")?;
                 }
                 Ok(())
+            }
+            Value::GfElem { val, deg, .. } => {
+                if *deg <= 8 {
+                    write!(f, "GF(2^{deg})(0x{val:02x})")
+                } else {
+                    write!(f, "GF(2^{deg})(0x{val:x})")
+                }
+            }
+            Value::ModInt { val, modulus } => write!(f, "{val} (mod {modulus})"),
+            Value::Matrix {
+                rows, cols, data, ..
+            } => {
+                write!(f, "[")?;
+                for r in 0..*rows {
+                    if r > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "[")?;
+                    for c in 0..*cols {
+                        if c > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}", data[r * cols + c])?;
+                    }
+                    write!(f, "]")?;
+                }
+                write!(f, "]")
             }
             Value::List(xs) => {
                 write!(f, "[")?;

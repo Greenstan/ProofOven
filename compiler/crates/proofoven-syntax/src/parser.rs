@@ -43,6 +43,7 @@ struct Parser<'a> {
     errors: Vec<ParseError>,
     stop_before_pipe_loss: bool,
     stop_before_by: bool,
+    stop_before_comp_close: Option<TokenKind>,
     in_braced_block: bool,
 }
 
@@ -55,6 +56,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             stop_before_pipe_loss: false,
             stop_before_by: false,
+            stop_before_comp_close: None,
             in_braced_block: false,
         }
     }
@@ -312,6 +314,13 @@ impl<'a> Parser<'a> {
                 }
                 "const" if attrs.is_empty() && self.is_ident_at(1) => {
                     return self.parse_const_decl(start);
+                }
+                "field"
+                    if attrs.is_empty()
+                        && self.is_ident_at(1)
+                        && matches!(self.peek_at(2).kind, TokenKind::Eq) =>
+                {
+                    return self.parse_field_decl(start);
                 }
                 "type" if attrs.is_empty() && self.is_ident_at(1) => {
                     return self.parse_type_alias_decl(start);
@@ -754,6 +763,21 @@ impl<'a> Parser<'a> {
         let value = self.parse_expr();
         Some(Spanned::new(
             TopDecl::Const { name, ty, value },
+            start.merge(self.prev_span()),
+        ))
+    }
+
+    fn parse_field_decl(&mut self, start: Span) -> Option<Spanned<TopDecl>> {
+        self.advance(); // 'field'
+        let name = self.expect_ident("field name")?.node;
+        self.expect(TokenKind::Eq, "'='");
+        let value = self.parse_expr();
+        Some(Spanned::new(
+            TopDecl::Const {
+                name,
+                ty: None,
+                value,
+            },
             start.merge(self.prev_span()),
         ))
     }
@@ -3395,6 +3419,9 @@ impl<'a> Parser<'a> {
                             TokenKind::Ident(_) | TokenKind::LParen
                         )
                 }
+                "field" => {
+                    self.is_ident_at(1) && matches!(self.peek_at(2).kind, TokenKind::Eq)
+                }
                 _ => false,
             },
             _ => false,
@@ -3405,6 +3432,17 @@ impl<'a> Parser<'a> {
         !matches!(
             self.peek_at(1).kind,
             TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::StarEq
+                | TokenKind::SlashEq
+                | TokenKind::PercentEq
+                | TokenKind::XorEq
+                | TokenKind::AmpEq
+                | TokenKind::PipeEq
+                | TokenKind::ShlEq
+                | TokenKind::ShrEq
+                | TokenKind::PipeGt
                 | TokenKind::SampleArrow
                 | TokenKind::LeftArrow
                 | TokenKind::Colon
@@ -3528,6 +3566,22 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(ref kw) => match kw.as_str() {
                 "let" if self.starts_special_stmt() => {
                     return Some(self.parse_let_stmt(start));
+                }
+                "field"
+                    if self.is_ident_at(1) && matches!(self.peek_at(2).kind, TokenKind::Eq) =>
+                {
+                    self.advance(); // 'field'
+                    let name = self.expect_ident("field name")?.node;
+                    self.expect(TokenKind::Eq, "'='");
+                    let value = self.parse_expr();
+                    return Some(Spanned::new(
+                        Stmt::Assign {
+                            pattern: Pattern::Ident(name),
+                            ty: None,
+                            value,
+                        },
+                        start.merge(self.prev_span()),
+                    ));
                 }
                 "print" if matches!(self.peek_at(1).kind, TokenKind::LParen) => {
                     self.advance();
@@ -3666,6 +3720,38 @@ impl<'a> Parser<'a> {
                     value,
                 },
                 start.merge(self.prev_span()),
+            )
+        } else if let Some(op) = compound_assign_op(&self.peek().kind) {
+            self.advance();
+            let rhs = self.parse_expr();
+            let full_span = start.merge(self.prev_span());
+            if !matches!(
+                lhs.node,
+                Expr::Ident(_) | Expr::Index { .. } | Expr::Field { .. }
+            ) {
+                self.error_at(
+                    lhs.span,
+                    "invalid target for compound assignment".to_string(),
+                    Some("compound assignment target must be an identifier, index, or field".to_string()),
+                );
+            }
+            let pattern = expr_to_pattern(lhs.node.clone());
+            let val_span = lhs.span.merge(rhs.span);
+            let value = Spanned::new(
+                Expr::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                val_span,
+            );
+            Spanned::new(
+                Stmt::Assign {
+                    pattern,
+                    ty: None,
+                    value,
+                },
+                full_span,
             )
         } else if self.eat(&TokenKind::SampleArrow).is_some() {
             let pattern = expr_to_pattern(lhs.node);
@@ -4052,10 +4138,11 @@ impl<'a> Parser<'a> {
             TokenKind::Int { .. }
             | TokenKind::Float { .. }
             | TokenKind::Str(_)
+            | TokenKind::HexBytes(_)
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Minus => {
-                let lit = self.parse_expr_bp(24);
+                let lit = self.parse_expr_bp(26);
                 Pattern::Literal(Box::new(lit))
             }
             _ => {
@@ -4097,6 +4184,23 @@ impl<'a> Parser<'a> {
                 && (self.check_kw("by") || self.check_kw("using"))
             {
                 break;
+            }
+            if let Some(ref close_kind) = self.stop_before_comp_close {
+                if matches!(self.peek().kind, TokenKind::Pipe)
+                    && self.is_comprehension_bar(close_kind)
+                {
+                    break;
+                }
+            }
+
+            // Pipe operator `|>` (left-associative, bp (8, 9), strictly above comparisons and below BitOr).
+            if matches!(self.peek().kind, TokenKind::PipeGt) {
+                if 8 < min_bp {
+                    break;
+                }
+                self.advance();
+                lhs = self.parse_pipe_rhs(lhs);
+                continue;
             }
 
             // Range operators `..` and `..=` (prec 7, non-assoc).
@@ -4176,36 +4280,95 @@ impl<'a> Parser<'a> {
             TokenKind::Ge => Some((BinOp::Ge, 6, 7)),
             TokenKind::In => Some((BinOp::In, 6, 7)),
             TokenKind::Indist => Some((BinOp::Indist, 6, 7)),
-            TokenKind::Pipe => Some((BinOp::BitOr, 8, 9)),
-            TokenKind::Xor | TokenKind::CaretCaret => Some((BinOp::Xor, 10, 11)),
-            TokenKind::Amp => Some((BinOp::BitAnd, 12, 13)),
-            TokenKind::PipePipe => Some((BinOp::Concat, 14, 15)),
-            TokenKind::RotL => Some((BinOp::RotL, 16, 17)),
-            TokenKind::RotR => Some((BinOp::RotR, 16, 17)),
-            TokenKind::Shl => Some((BinOp::Shl, 16, 17)),
-            TokenKind::Shr => Some((BinOp::Shr, 16, 17)),
-            TokenKind::Plus => Some((BinOp::Add, 18, 19)),
-            TokenKind::Minus => Some((BinOp::Sub, 18, 19)),
-            TokenKind::Star => Some((BinOp::Mul, 20, 21)),
-            TokenKind::Slash => Some((BinOp::Div, 20, 21)),
-            TokenKind::Percent => Some((BinOp::Mod, 20, 21)),
-            TokenKind::SeqComp => Some((BinOp::After, 22, 23)),
-            TokenKind::Caret => Some((BinOp::Pow, 24, 24)), // right-associative!
+            TokenKind::Pipe => Some((BinOp::BitOr, 10, 11)),
+            TokenKind::Xor | TokenKind::CaretCaret => Some((BinOp::Xor, 12, 13)),
+            TokenKind::Amp => Some((BinOp::BitAnd, 14, 15)),
+            TokenKind::PipePipe => Some((BinOp::Concat, 16, 17)),
+            TokenKind::RotL => Some((BinOp::RotL, 18, 19)),
+            TokenKind::RotR => Some((BinOp::RotR, 18, 19)),
+            TokenKind::Shl => Some((BinOp::Shl, 18, 19)),
+            TokenKind::Shr => Some((BinOp::Shr, 18, 19)),
+            TokenKind::Plus => Some((BinOp::Add, 20, 21)),
+            TokenKind::Minus => Some((BinOp::Sub, 20, 21)),
+            TokenKind::Star => Some((BinOp::Mul, 22, 23)),
+            TokenKind::Slash => Some((BinOp::Div, 22, 23)),
+            TokenKind::Percent => Some((BinOp::Mod, 22, 23)),
+            TokenKind::SeqComp => Some((BinOp::After, 24, 25)),
+            TokenKind::Caret => Some((BinOp::Pow, 26, 26)), // right-associative!
             TokenKind::Ident(s) => {
                 // Contextual binary operators: never consume when starting an assignment `op =`.
                 if matches!(self.peek_at(1).kind, TokenKind::Eq | TokenKind::Colon) {
                     return None;
                 }
                 match s.as_str() {
-                    "inter" => Some((BinOp::Inter, 14, 15)),
-                    "union" => Some((BinOp::Union, 14, 15)),
-                    "clmul" => Some((BinOp::ClMul, 20, 21)),
-                    "tensor" => Some((BinOp::Tensor, 22, 23)),
-                    "after" => Some((BinOp::After, 22, 23)),
+                    "inter" => Some((BinOp::Inter, 16, 17)),
+                    "union" => Some((BinOp::Union, 16, 17)),
+                    "clmul" => Some((BinOp::ClMul, 22, 23)),
+                    "tensor" => Some((BinOp::Tensor, 24, 25)),
+                    "after" => Some((BinOp::After, 24, 25)),
                     _ => None,
                 }
             }
             _ => None,
+        }
+    }
+
+    fn parse_pipe_rhs(&mut self, lhs: Spanned<Expr>) -> Spanned<Expr> {
+        let binop = match &self.peek().kind {
+            TokenKind::Xor if matches!(self.peek_at(1).kind, TokenKind::LParen) => Some(BinOp::Xor),
+            TokenKind::And if matches!(self.peek_at(1).kind, TokenKind::LParen) => Some(BinOp::And),
+            TokenKind::Or if matches!(self.peek_at(1).kind, TokenKind::LParen) => Some(BinOp::Or),
+            _ => None,
+        };
+        if let Some(op) = binop {
+            self.advance(); // 'xor' / 'and' / 'or'
+            self.advance(); // '('
+            let prev_comp = self.stop_before_comp_close.take();
+            let arg = self.parse_expr();
+            self.stop_before_comp_close = prev_comp;
+            let end = self
+                .expect(TokenKind::RParen, "')'")
+                .map(|t| t.span)
+                .unwrap_or(arg.span);
+            let span = lhs.span.merge(end);
+            return Spanned::new(
+                Expr::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(arg),
+                },
+                span,
+            );
+        }
+
+        let rhs = self.parse_expr_bp(9);
+        let span = lhs.span.merge(rhs.span);
+        match rhs.node {
+            Expr::Call {
+                callee,
+                using,
+                mut args,
+            } => {
+                args.insert(
+                    0,
+                    CallArg {
+                        name: None,
+                        value: lhs,
+                    },
+                );
+                Spanned::new(Expr::Call { callee, using, args }, span)
+            }
+            _ => Spanned::new(
+                Expr::Call {
+                    callee: Box::new(rhs),
+                    using: Vec::new(),
+                    args: vec![CallArg {
+                        name: None,
+                        value: lhs,
+                    }],
+                },
+                span,
+            ),
         }
     }
 
@@ -4214,7 +4377,7 @@ impl<'a> Parser<'a> {
         let mut expr = match tok.kind {
             TokenKind::Minus => {
                 self.advance();
-                let inner = self.parse_expr_bp(23);
+                let inner = self.parse_expr_bp(25);
                 let span = tok.span.merge(inner.span);
                 Spanned::new(
                     Expr::Unary {
@@ -4226,7 +4389,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Tilde => {
                 self.advance();
-                let inner = self.parse_expr_bp(23);
+                let inner = self.parse_expr_bp(25);
                 let span = tok.span.merge(inner.span);
                 Spanned::new(
                     Expr::Unary {
@@ -4250,15 +4413,15 @@ impl<'a> Parser<'a> {
             }
             TokenKind::SampleArrow => {
                 self.advance();
-                // Parse strictly above BitOr (bp 8) so a trailing comprehension `|` is not swallowed.
-                let inner = self.parse_expr_bp(9);
+                // Parse strictly above BitOr (bp 10) so a trailing comprehension `|` is not swallowed.
+                let inner = self.parse_expr_bp(11);
                 let span = tok.span.merge(inner.span);
                 Spanned::new(Expr::InlineSample(Box::new(inner)), span)
             }
             TokenKind::Pipe => {
                 self.advance();
-                // Parse strictly above BitOr (bp 8) so the closing '|' is not swallowed.
-                let inner = self.parse_expr_bp(9);
+                // Parse strictly above BitOr (bp 10) so the closing '|' is not swallowed.
+                let inner = self.parse_expr_bp(11);
                 let end = self
                     .expect(TokenKind::Pipe, "'|'")
                     .map(|t| t.span)
@@ -4321,6 +4484,10 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Spanned::new(Expr::Str(s), tok.span)
             }
+            TokenKind::HexBytes(bs) => {
+                self.advance();
+                Spanned::new(Expr::HexBytes(bs), tok.span)
+            }
             TokenKind::Ident(ref s) if s == "Pr" && matches!(self.peek_at(1).kind, TokenKind::LBracket) => {
                 self.advance(); // 'Pr'
                 self.advance(); // '['
@@ -4359,7 +4526,8 @@ impl<'a> Parser<'a> {
                     self.parse_lambda_expr()
                 } else {
                     self.advance(); // '('
-                    if self.check(&TokenKind::RParen) {
+                    let prev_comp = self.stop_before_comp_close.take();
+                    let out = if self.check(&TokenKind::RParen) {
                         let end = self.advance().span;
                         Spanned::new(Expr::Tuple(Vec::new()), tok.span.merge(end))
                     } else {
@@ -4384,7 +4552,9 @@ impl<'a> Parser<'a> {
                                 .unwrap_or(first.span);
                             Spanned::new(first.node, tok.span.merge(end))
                         }
-                    }
+                    };
+                    self.stop_before_comp_close = prev_comp;
+                    out
                 }
             }
             TokenKind::LBracket => self.parse_list_or_comp(),
@@ -4419,7 +4589,7 @@ impl<'a> Parser<'a> {
                         .unwrap_or_else(|| self.prev_span());
 
                     // Support `I_PSI_CA_E(using H = SHA256)(S.InitSet = ..., ...)` as a single Call node.
-                    let final_args = if !using.is_empty()
+                    let mut final_args = if !using.is_empty()
                         && args.is_empty()
                         && matches!(self.peek().kind, TokenKind::LParen)
                     {
@@ -4433,6 +4603,16 @@ impl<'a> Parser<'a> {
                     } else {
                         args
                     };
+
+                    // Fold GF(2)[X] polynomial literal in second argument of `GF(2^n, poly)` into its bitmask.
+                    if matches!(&expr.node, Expr::Ident(name) if name == "GF")
+                        && final_args.len() == 2
+                        && final_args[1].name.is_none()
+                    {
+                        if let Some(mask) = fold_gf2_poly(&final_args[1].value.node) {
+                            final_args[1].value.node = Expr::Int(mask as i128);
+                        }
+                    }
 
                     let span = expr.span.merge(end);
                     expr = Spanned::new(
@@ -4450,6 +4630,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     self.advance();
+                    let prev_comp = self.stop_before_comp_close.take();
                     if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
                         self.advance();
                         let end_idx = if self.check(&TokenKind::RBracket) {
@@ -4507,6 +4688,7 @@ impl<'a> Parser<'a> {
                             );
                         }
                     }
+                    self.stop_before_comp_close = prev_comp;
                 }
                 TokenKind::Dot => {
                     self.advance();
@@ -4634,7 +4816,21 @@ impl<'a> Parser<'a> {
                     has_semi = true;
                     break;
                 }
-                TokenKind::Eq | TokenKind::SampleArrow | TokenKind::LeftArrow if depth == 0 => {
+                TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::StarEq
+                | TokenKind::SlashEq
+                | TokenKind::PercentEq
+                | TokenKind::XorEq
+                | TokenKind::AmpEq
+                | TokenKind::PipeEq
+                | TokenKind::ShlEq
+                | TokenKind::ShrEq
+                | TokenKind::SampleArrow
+                | TokenKind::LeftArrow
+                    if depth == 0 =>
+                {
                     has_assign = true;
                     break;
                 }
@@ -4687,6 +4883,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_list_or_comp(&mut self) -> Spanned<Expr> {
+        let prev_comp = self.stop_before_comp_close.take();
+        let out = self.parse_list_or_comp_inner();
+        self.stop_before_comp_close = prev_comp;
+        out
+    }
+
+    fn parse_list_or_comp_inner(&mut self) -> Spanned<Expr> {
         let start = self.advance().span; // '['
         if self.check(&TokenKind::RBracket) {
             let end = self.advance().span;
@@ -4737,6 +4940,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_brace_expr(&mut self) -> Spanned<Expr> {
+        let prev_comp = self.stop_before_comp_close.take();
+        let out = self.parse_brace_expr_inner();
+        self.stop_before_comp_close = prev_comp;
+        out
+    }
+
+    fn parse_brace_expr_inner(&mut self) -> Spanned<Expr> {
         let start = self.advance().span; // '{'
         if self.check(&TokenKind::RBrace) {
             let end = self.advance().span;
@@ -4805,47 +5015,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_stopping_at_comp(&mut self, close_kind: &TokenKind) -> Spanned<Expr> {
-        let mut lhs = self.parse_prefix();
-        loop {
-            if matches!(self.peek().kind, TokenKind::Pipe)
-                && self.is_comprehension_bar(close_kind)
-            {
-                break;
-            }
-            if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
-                let op_tok = self.advance();
-                let inclusive = matches!(op_tok.kind, TokenKind::DotDotEq);
-                let rhs = self.parse_expr_bp(8);
-                let span = lhs.span.merge(rhs.span);
-                lhs = Spanned::new(
-                    Expr::Range {
-                        start: Box::new(lhs),
-                        end: Box::new(rhs),
-                        inclusive,
-                    },
-                    span,
-                );
-                continue;
-            }
-            let Some((op, _l_bp, r_bp)) = self.infix_op() else {
-                break;
-            };
-            self.advance();
-            let rhs = self.parse_expr_bp(r_bp);
-            let span = lhs.span.merge(rhs.span);
-            lhs = Spanned::new(
-                Expr::Binary {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                },
-                span,
-            );
-        }
-        lhs
+        let prev = self.stop_before_comp_close.replace(close_kind.clone());
+        let expr = self.parse_expr();
+        self.stop_before_comp_close = prev;
+        expr
     }
 
     fn parse_call_args_inner(&mut self) -> (Vec<(String, Spanned<Expr>)>, Vec<CallArg>) {
+        let prev_comp = self.stop_before_comp_close.take();
         let mut using = Vec::new();
         let mut args = Vec::new();
 
@@ -4877,6 +5054,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        self.stop_before_comp_close = prev_comp;
         (using, args)
     }
 
@@ -4930,6 +5108,75 @@ impl<'a> Parser<'a> {
             }
             return None;
         }
+    }
+}
+
+fn compound_assign_op(kind: &TokenKind) -> Option<BinOp> {
+    match kind {
+        TokenKind::PlusEq => Some(BinOp::Add),
+        TokenKind::MinusEq => Some(BinOp::Sub),
+        TokenKind::StarEq => Some(BinOp::Mul),
+        TokenKind::SlashEq => Some(BinOp::Div),
+        TokenKind::PercentEq => Some(BinOp::Mod),
+        TokenKind::XorEq => Some(BinOp::Xor),
+        TokenKind::AmpEq => Some(BinOp::BitAnd),
+        TokenKind::PipeEq => Some(BinOp::BitOr),
+        TokenKind::ShlEq => Some(BinOp::Shl),
+        TokenKind::ShrEq => Some(BinOp::Shr),
+        _ => None,
+    }
+}
+
+/// Fold a pure GF(2)[X] polynomial expression (built from `X`/`x`, `0`/`1`, `+`/`xor`, and `^`
+/// with integer exponent `0..=63`) into its bitmask (e.g. `X^8 + X^4 + X^3 + X + 1` -> `0x11b`).
+/// Plain integer literals and bare variables are left untouched.
+fn fold_gf2_poly(expr: &Expr) -> Option<u64> {
+    if !matches!(
+        expr,
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Xor | BinOp::Pow,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let (mask, has_var) = eval_gf2_poly(expr)?;
+    if has_var {
+        Some(mask)
+    } else {
+        None
+    }
+}
+
+fn eval_gf2_poly(expr: &Expr) -> Option<(u64, bool)> {
+    match expr {
+        Expr::Ident(s) if s == "X" || s == "x" => Some((0b10u64, true)),
+        Expr::Int(0) => Some((0u64, false)),
+        Expr::Int(1) => Some((1u64, false)),
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Xor,
+            lhs,
+            rhs,
+        } => {
+            let (lm, lv) = eval_gf2_poly(&lhs.node)?;
+            let (rm, rv) = eval_gf2_poly(&rhs.node)?;
+            Some((lm ^ rm, lv || rv))
+        }
+        Expr::Binary {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            if matches!(&lhs.node, Expr::Ident(s) if s == "X" || s == "x") {
+                if let Expr::Int(exp) = rhs.node {
+                    if (0..=63).contains(&exp) {
+                        return Some((1u64 << (exp as u32), true));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
     }
 }
 

@@ -2,7 +2,8 @@ use crate::eval::{
     eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul, eval_bin_cmp, eval_bin_concat,
     eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod, eval_bin_mul, eval_bin_pow,
     eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr, eval_bin_sub, eval_bin_union,
-    eval_bin_xor, EvalSession, FnDef,
+    eval_bin_xor, eval_unary_bitnot, eval_unary_neg, extract_nested_lhs_path, is_scalar_byte_type,
+    EvalSession, FnDef, LhsStep,
 };
 use crate::stdlib::{self, bigint_to_be_bytes_fixed, bigint_to_value, dist, math, parse_raw_bigint, set_dedup, values_equal};
 use crate::value::Value;
@@ -80,12 +81,14 @@ pub enum Op {
     IndexLocalGet { slot: usize },
     IndexLocalGet2 { slot: usize },
     IndexSetLocal { slot: usize },
+    IndexSet2Local { slot: usize },
     FieldGet(usize),
     FieldSetLocal { slot: usize, field_idx: usize },
     Slice { has_start: bool, has_end: bool },
     Len,
     LenLocal(usize),
     UnpackTuple(usize),
+    ToByte,
 
     Assert { msg_idx: usize },
     Print(usize),
@@ -93,6 +96,7 @@ pub enum Op {
 
     CallDirect { fn_id: usize, name_idx: usize, argc: usize },
     CallGlobal { name_idx: usize, argc: usize },
+    CallMethod1 { name_idx: usize },
     CallValue { argc: usize },
     Return,
 }
@@ -106,6 +110,8 @@ pub struct BytecodeChunk {
     pub num_locals: usize,
     pub num_iters: usize,
     pub params: usize,
+    pub param_is_byte: Vec<bool>,
+    pub ret_is_byte: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +119,7 @@ pub enum VmVal {
     Uninit,
     Unit,
     Bool(bool),
+    Byte(u8),
     Int(i128),
     Boxed(Box<Value>),
 }
@@ -123,6 +130,7 @@ impl VmVal {
         match v {
             Value::Unit => VmVal::Unit,
             Value::Bool(b) => VmVal::Bool(b),
+            Value::Byte(b) => VmVal::Byte(b),
             Value::Int(n) => VmVal::Int(n),
             other => VmVal::Boxed(Box::new(other)),
         }
@@ -133,6 +141,7 @@ impl VmVal {
         match v {
             Value::Unit => VmVal::Unit,
             Value::Bool(b) => VmVal::Bool(*b),
+            Value::Byte(b) => VmVal::Byte(*b),
             Value::Int(n) => VmVal::Int(*n),
             other => VmVal::Boxed(Box::new(other.clone())),
         }
@@ -143,6 +152,7 @@ impl VmVal {
         match self {
             VmVal::Uninit | VmVal::Unit => Value::Unit,
             VmVal::Bool(b) => Value::Bool(b),
+            VmVal::Byte(b) => Value::Byte(b),
             VmVal::Int(n) => Value::Int(n),
             VmVal::Boxed(b) => *b,
         }
@@ -154,6 +164,7 @@ impl VmVal {
             VmVal::Bool(b) => Ok(*b),
             VmVal::Uninit => Err("expected Bool, got Unit".to_string()),
             VmVal::Unit => Err("expected Bool, got Unit".to_string()),
+            VmVal::Byte(_) => Err("expected Bool, got Byte".to_string()),
             VmVal::Int(_) => Err("expected Bool, got Int".to_string()),
             VmVal::Boxed(b) => b.as_bool(),
         }
@@ -163,9 +174,21 @@ impl VmVal {
     fn as_i128(&self) -> Result<i128, String> {
         match self {
             VmVal::Int(n) => Ok(*n),
+            VmVal::Byte(b) => Ok(*b as i128),
             VmVal::Boxed(b) => b.as_i128(),
             VmVal::Bool(_) => Err("expected Int, got Bool".to_string()),
             VmVal::Unit | VmVal::Uninit => Err("expected Int, got Unit".to_string()),
+        }
+    }
+
+    #[inline(always)]
+    fn as_u8(&self) -> Result<u8, String> {
+        match self {
+            VmVal::Byte(b) => Ok(*b),
+            VmVal::Int(n) => Ok((*n & 0xFF) as u8),
+            VmVal::Boxed(b) => b.as_u8(),
+            VmVal::Bool(_) => Err("expected Byte/Int, got Bool".to_string()),
+            VmVal::Unit | VmVal::Uninit => Err("expected Byte/Int, got Unit".to_string()),
         }
     }
 
@@ -174,6 +197,7 @@ impl VmVal {
         match self {
             VmVal::Uninit | VmVal::Unit => "Unit",
             VmVal::Bool(_) => "Bool",
+            VmVal::Byte(_) => "Byte",
             VmVal::Int(_) => "Int",
             VmVal::Boxed(b) => b.type_name(),
         }
@@ -347,8 +371,33 @@ impl<'a> Compiler<'a> {
 
     fn compile_stmt(&mut self, stmt: &Stmt, need_val: bool) -> Option<()> {
         match stmt {
-            Stmt::Assign { pattern, value, .. } => {
+            Stmt::Assign { pattern, ty, value } => {
+                if let Some((root_name, steps)) = extract_nested_lhs_path(pattern, value) {
+                    if steps.len() == 2 {
+                        if let (LhsStep::Index(idx1), LhsStep::Index(idx2)) =
+                            (&steps[0], &steps[1])
+                        {
+                            let slot = self.lookup_local(&root_name)?;
+                            self.compile_expr(value)?;
+                            if is_scalar_byte_type(ty.as_ref()) {
+                                self.emit(Op::ToByte);
+                            }
+                            if need_val {
+                                self.emit(Op::Dup);
+                            }
+                            self.compile_expr(idx1)?;
+                            self.compile_expr(idx2)?;
+                            self.emit(Op::IndexSet2Local { slot });
+                            return Some(());
+                        }
+                    }
+                    // Deeper or mixed nested paths fall back cleanly to AST evaluator
+                    return None;
+                }
                 self.compile_expr(value)?;
+                if is_scalar_byte_type(ty.as_ref()) {
+                    self.emit(Op::ToByte);
+                }
                 if need_val {
                     self.emit(Op::Dup);
                 }
@@ -732,6 +781,11 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::LoadConst(c));
                 Some(())
             }
+            Expr::HexBytes(bs) => {
+                let c = self.intern_const(Value::Bytes(bs.clone()));
+                self.emit(Op::LoadConst(c));
+                Some(())
+            }
             Expr::Ident(name) => {
                 if let Some(slot) = self.lookup_local(name) {
                     if self.local_always_init[slot] {
@@ -954,7 +1008,7 @@ impl<'a> Compiler<'a> {
         if !using.is_empty() || args.iter().any(|a| a.name.is_some()) {
             return None;
         }
-        // Zero-arg `.len()` / `.to_hex()` shortcut matching eval.rs
+        // Method shortcuts matching eval.rs: `.len()`, `.to_hex()`, `.map(f)`, `.map2d(f)`, `.map_deep(f)`
         if let Expr::Field { base, field } = &callee.node {
             if field == "ThresholdExp" {
                 return None;
@@ -963,6 +1017,13 @@ impl<'a> Compiler<'a> {
                 self.compile_expr(base)?;
                 let field_idx = self.intern_name(field);
                 self.emit(Op::FieldGet(field_idx));
+                return Some(());
+            }
+            if args.len() == 1 && matches!(field.as_str(), "map" | "map2d" | "map_deep") {
+                self.compile_expr(base)?;
+                self.compile_expr(&args[0].value)?;
+                let name_idx = self.intern_name(field);
+                self.emit(Op::CallMethod1 { name_idx });
                 return Some(());
             }
         }
@@ -1111,6 +1172,12 @@ pub fn try_compile_fn(
         num_locals: c.num_locals,
         num_iters: c.max_iters,
         params: def.params.len(),
+        param_is_byte: def
+            .params
+            .iter()
+            .map(|p| is_scalar_byte_type(p.ty.as_ref()))
+            .collect(),
+        ret_is_byte: is_scalar_byte_type(def.ret.as_ref()),
     })
 }
 
@@ -1187,8 +1254,23 @@ fn val_from_index(container: &Value, idx: i128, raw_index: Option<&Value>) -> Re
                 idx as usize
             };
             bs.get(i)
-                .map(|b| VmVal::Int(*b as i128))
+                .map(|b| VmVal::Byte(*b))
                 .ok_or_else(|| format!("byte index {idx} out of bounds (len {})", bs.len()))
+        }
+        Value::Matrix {
+            rows, cols, data, ..
+        } => {
+            let i = if idx < 0 {
+                (*rows as i128 + idx) as usize
+            } else {
+                idx as usize
+            };
+            if i >= *rows {
+                return Err(format!("matrix row index {idx} out of bounds (rows {})", *rows));
+            }
+            Ok(VmVal::Boxed(Box::new(Value::List(
+                data[i * *cols..(i + 1) * *cols].to_vec(),
+            ))))
         }
         Value::Str(s) => {
             let chars: Vec<char> = s.chars().collect();
@@ -1278,7 +1360,18 @@ fn exec_vm_inner(
 
     locals.resize(cur_chunk.num_locals, VmVal::Uninit);
     for (i, a) in args.iter().take(cur_chunk.params).enumerate() {
-        locals[i] = VmVal::from_value_ref(a);
+        let mut v = VmVal::from_value_ref(a);
+        if cur_chunk.param_is_byte.get(i).copied().unwrap_or(false) {
+            match v.as_u8() {
+                Ok(b) => v = VmVal::Byte(b),
+                Err(e) => {
+                    session.op_count += ops_added;
+                    session.step_budget_used = steps;
+                    return Err(e);
+                }
+            }
+        }
+        locals[i] = v;
     }
     for i in args.len()..cur_chunk.params {
         locals[i] = VmVal::Unit;
@@ -1397,6 +1490,7 @@ fn exec_vm_inner(
             Op::LoadLocal(slot) => {
                 let v = match &locals[local_base + *slot] {
                     VmVal::Int(n) => VmVal::Int(*n),
+                    VmVal::Byte(b) => VmVal::Byte(*b),
                     VmVal::Bool(b) => VmVal::Bool(*b),
                     VmVal::Unit => VmVal::Unit,
                     VmVal::Uninit => bail_err!(format!("undefined local variable at slot {slot}")),
@@ -1408,6 +1502,7 @@ fn exec_vm_inner(
             Op::LoadLocalOrGlobal { slot, name_idx } => {
                 let v = match &locals[local_base + *slot] {
                     VmVal::Int(n) => VmVal::Int(*n),
+                    VmVal::Byte(b) => VmVal::Byte(*b),
                     VmVal::Bool(b) => VmVal::Bool(*b),
                     VmVal::Unit => VmVal::Unit,
                     VmVal::Boxed(b) => VmVal::Boxed(b.clone()),
@@ -1427,6 +1522,7 @@ fn exec_vm_inner(
                 let dst = &mut locals[local_base + *slot];
                 match (&mut *dst, v) {
                     (VmVal::Int(d), VmVal::Int(s)) => *d = s,
+                    (VmVal::Byte(d), VmVal::Byte(s)) => *d = s,
                     (VmVal::Bool(d), VmVal::Bool(s)) => *d = s,
                     (d, val) => *d = val,
                 }
@@ -1481,6 +1577,9 @@ fn exec_vm_inner(
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a ^ *b)),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a ^ *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a ^ ((*b & 0xFF) as u8))),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) ^ *b)),
                     (VmVal::Bool(a), VmVal::Bool(b)) => Some(VmVal::Bool(*a ^ *b)),
                     _ => None,
                 };
@@ -1496,19 +1595,73 @@ fn exec_vm_inner(
                 }
                 pc = next_pc;
             }
-            Op::BitAnd => int_bin_op_in_place!(|a: i128, b: i128| Some(a & b), eval_bin_bitand),
-            Op::BitOr => int_bin_op_in_place!(|a: i128, b: i128| Some(a | b), eval_bin_bitor),
+            Op::BitAnd => {
+                let len = stack.len();
+                if len < 2 {
+                    bail_err!("VM stack underflow".to_string());
+                }
+                let fast = match (&stack[len - 2], &stack[len - 1]) {
+                    (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a & *b)),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a & *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a & ((*b & 0xFF) as u8))),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) & *b)),
+                    _ => None,
+                };
+                if let Some(r) = fast {
+                    stack[len - 2] = r;
+                    stack.truncate(len - 1);
+                } else {
+                    let rv = stack.pop().unwrap();
+                    let lv = stack.pop().unwrap();
+                    if let Err(msg) = call_bin_fallback(&mut stack, lv, rv, eval_bin_bitand) {
+                        bail_err!(msg);
+                    }
+                }
+                pc = next_pc;
+            }
+            Op::BitOr => {
+                let len = stack.len();
+                if len < 2 {
+                    bail_err!("VM stack underflow".to_string());
+                }
+                let fast = match (&stack[len - 2], &stack[len - 1]) {
+                    (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a | *b)),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a | *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a | ((*b & 0xFF) as u8))),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) | *b)),
+                    _ => None,
+                };
+                if let Some(r) = fast {
+                    stack[len - 2] = r;
+                    stack.truncate(len - 1);
+                } else {
+                    let rv = stack.pop().unwrap();
+                    let lv = stack.pop().unwrap();
+                    if let Err(msg) = call_bin_fallback(&mut stack, lv, rv, eval_bin_bitor) {
+                        bail_err!(msg);
+                    }
+                }
+                pc = next_pc;
+            }
             Op::Shl => {
                 let len = stack.len();
                 if len < 2 {
                     bail_err!("VM stack underflow".to_string());
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => Some(*a << (*b as usize).min(127)),
+                    (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a << (*b as usize).min(127))),
+                    (VmVal::Byte(a), VmVal::Int(b)) => {
+                        let s = *b as usize;
+                        Some(VmVal::Byte(if s >= 8 { 0 } else { *a << s }))
+                    }
+                    (VmVal::Byte(a), VmVal::Byte(b)) => {
+                        let s = *b as usize;
+                        Some(VmVal::Byte(if s >= 8 { 0 } else { *a << s }))
+                    }
                     _ => None,
                 };
                 if let Some(r) = fast {
-                    stack[len - 2] = VmVal::Int(r);
+                    stack[len - 2] = r;
                     stack.truncate(len - 1);
                 } else {
                     let rv = stack.pop().unwrap();
@@ -1525,11 +1678,19 @@ fn exec_vm_inner(
                     bail_err!("VM stack underflow".to_string());
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => Some(*a >> (*b as usize).min(127)),
+                    (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a >> (*b as usize).min(127))),
+                    (VmVal::Byte(a), VmVal::Int(b)) => {
+                        let s = *b as usize;
+                        Some(VmVal::Byte(if s >= 8 { 0 } else { *a >> s }))
+                    }
+                    (VmVal::Byte(a), VmVal::Byte(b)) => {
+                        let s = *b as usize;
+                        Some(VmVal::Byte(if s >= 8 { 0 } else { *a >> s }))
+                    }
                     _ => None,
                 };
                 if let Some(r) = fast {
-                    stack[len - 2] = VmVal::Int(r);
+                    stack[len - 2] = r;
                     stack.truncate(len - 1);
                 } else {
                     let rv = stack.pop().unwrap();
@@ -1543,8 +1704,10 @@ fn exec_vm_inner(
             Op::RotL => {
                 let rv = pop_stack!();
                 let lv = pop_stack!();
-                if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
-                    let s = ((*b as usize) % 64) as u32;
+                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv) {
+                    stack.push(VmVal::Byte(a.rotate_left(b.rem_euclid(8) as u32)));
+                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
+                    let s = b.rem_euclid(64) as u32;
                     stack.push(VmVal::Int(((*a as u64).rotate_left(s)) as i128));
                 } else if let Err(msg) = call_bin_val_fallback(&mut stack, lv, rv, eval_bin_rotl) {
                     bail_err!(msg);
@@ -1554,8 +1717,10 @@ fn exec_vm_inner(
             Op::RotR => {
                 let rv = pop_stack!();
                 let lv = pop_stack!();
-                if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
-                    let s = ((*b as usize) % 64) as u32;
+                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv) {
+                    stack.push(VmVal::Byte(a.rotate_right(b.rem_euclid(8) as u32)));
+                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
+                    let s = b.rem_euclid(64) as u32;
                     stack.push(VmVal::Int(((*a as u64).rotate_right(s)) as i128));
                 } else if let Err(msg) = call_bin_val_fallback(&mut stack, lv, rv, eval_bin_rotr) {
                     bail_err!(msg);
@@ -1638,22 +1803,11 @@ fn exec_vm_inner(
                 let v = pop_stack!();
                 match v {
                     VmVal::Int(n) => stack.push(VmVal::Int(-n)),
-                    VmVal::Boxed(b) => {
-                        let val = *b;
-                        if stdlib::crypto::is_ec_point(&val) {
-                            match stdlib::crypto::ec_neg(&val) {
-                                Ok(r) => stack.push(VmVal::from_value(r)),
-                                Err(e) => bail_err!(e),
-                            }
-                        } else {
-                            match val {
-                                Value::BigInt(bi) => stack.push(VmVal::from_value(bigint_to_value(-bi))),
-                                Value::Float(x) => stack.push(VmVal::from_value(Value::Float(-x))),
-                                other => bail_err!(format!("unary '-' unsupported for {}", other.type_name())),
-                            }
-                        }
-                    }
-                    other => bail_err!(format!("unary '-' unsupported for {}", other.type_name())),
+                    VmVal::Byte(b) => stack.push(VmVal::Int(-(b as i128))),
+                    other => match eval_unary_neg(other.into_value()) {
+                        Ok(r) => stack.push(VmVal::from_value(r)),
+                        Err(cf) => bail_err!(cf.into_error_string()),
+                    },
                 }
                 pc = next_pc;
             }
@@ -1661,14 +1815,11 @@ fn exec_vm_inner(
                 let v = pop_stack!();
                 match v {
                     VmVal::Int(n) => stack.push(VmVal::Int(!n)),
-                    VmVal::Boxed(b) => match *b {
-                        Value::BigInt(bi) => stack.push(VmVal::from_value(bigint_to_value(!bi))),
-                        Value::Bytes(bs) => stack.push(VmVal::Boxed(Box::new(Value::Bytes(
-                            bs.into_iter().map(|x| !x).collect(),
-                        )))),
-                        other => bail_err!(format!("unary '~' unsupported for {}", other.type_name())),
+                    VmVal::Byte(b) => stack.push(VmVal::Byte(!b)),
+                    other => match eval_unary_bitnot(other.into_value()) {
+                        Ok(r) => stack.push(VmVal::from_value(r)),
+                        Err(cf) => bail_err!(cf.into_error_string()),
                     },
-                    other => bail_err!(format!("unary '~' unsupported for {}", other.type_name())),
                 }
                 pc = next_pc;
             }
@@ -1687,6 +1838,9 @@ fn exec_vm_inner(
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(a == b),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(a == b),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Some((*a as i128) == *b),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Some(*a == (*b as i128)),
                     (VmVal::Bool(a), VmVal::Bool(b)) => Some(a == b),
                     (VmVal::Unit, VmVal::Unit) => Some(true),
                     _ => None,
@@ -1709,6 +1863,9 @@ fn exec_vm_inner(
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(a != b),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Some(a != b),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Some((*a as i128) != *b),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Some(*a != (*b as i128)),
                     (VmVal::Bool(a), VmVal::Bool(b)) => Some(a != b),
                     (VmVal::Unit, VmVal::Unit) => Some(false),
                     _ => None,
@@ -1835,7 +1992,16 @@ fn exec_vm_inner(
                 } else {
                     match val {
                         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
-                        Value::Bytes(bs) => bs.into_iter().map(|b| Value::Int(b as i128)).collect(),
+                        Value::Bytes(bs) => bs.into_iter().map(Value::Byte).collect(),
+                        Value::Matrix {
+                            rows, cols, data, ..
+                        } => {
+                            let mut out = Vec::with_capacity(rows);
+                            for r in 0..rows {
+                                out.push(Value::List(data[r * cols..(r + 1) * cols].to_vec()));
+                            }
+                            out
+                        }
                         Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
                         other => bail_err!(format!(
                             "value of type {} is not iterable",
@@ -2088,9 +2254,13 @@ fn exec_vm_inner(
                             }
                         }
                         Value::Bytes(bs) => {
-                            let i = idx as usize;
-                            let byte_v = match val.as_i128() {
-                                Ok(n) => n.rem_euclid(256) as u8,
+                            let i = if idx < 0 {
+                                (bs.len() as i128 + idx) as usize
+                            } else {
+                                idx as usize
+                            };
+                            let byte_v = match val.as_u8() {
+                                Ok(b) => b,
                                 Err(e) => bail_err!(e),
                             };
                             if i < bs.len() {
@@ -2101,6 +2271,41 @@ fn exec_vm_inner(
                                 bail_err!(format!("bytes index {idx} out of bounds"));
                             }
                         }
+                        Value::Matrix {
+                            field,
+                            rows,
+                            cols,
+                            data,
+                        } => {
+                            let i = if idx < 0 {
+                                (*rows as i128 + idx) as usize
+                            } else {
+                                idx as usize
+                            };
+                            if i >= *rows {
+                                bail_err!(format!("matrix row index {idx} out of bounds"));
+                            }
+                            let new_row = match val {
+                                Value::List(xs) if xs.len() == *cols => xs,
+                                Value::Bytes(bs) if bs.len() == *cols => {
+                                    bs.into_iter().map(Value::Byte).collect()
+                                }
+                                other => bail_err!(format!(
+                                    "matrix row assignment expects list of length {}, got {}",
+                                    *cols,
+                                    other.type_name()
+                                )),
+                            };
+                            for (c, cell) in new_row.into_iter().enumerate() {
+                                let v = match field {
+                                    Some(fd) => {
+                                        math::coerce_into_field_desc(fd, &cell).unwrap_or(cell)
+                                    }
+                                    None => cell,
+                                };
+                                data[i * *cols + c] = v;
+                            }
+                        }
                         other => {
                             bail_err!(format!("cannot index-assign into {}", other.type_name()));
                         }
@@ -2108,6 +2313,111 @@ fn exec_vm_inner(
                     other => {
                         bail_err!(format!("cannot index-assign into {}", other.type_name()));
                     }
+                }
+                pc = next_pc;
+            }
+            Op::IndexSet2Local { slot } => {
+                let iv2 = pop_stack!();
+                let iv1 = pop_stack!();
+                let val = pop_stack!().into_value();
+                let idx1 = match iv1.as_i128() {
+                    Ok(n) => n,
+                    Err(e) => bail_err!(e),
+                };
+                let idx2 = match iv2.as_i128() {
+                    Ok(n) => n,
+                    Err(e) => bail_err!(e),
+                };
+                let target = &mut locals[local_base + *slot];
+                match target {
+                    VmVal::Boxed(b) => match b.as_mut() {
+                        Value::List(rows) => {
+                            let i1 = if idx1 < 0 {
+                                (rows.len() as i128 + idx1) as usize
+                            } else {
+                                idx1 as usize
+                            };
+                            let Some(row) = rows.get_mut(i1) else {
+                                bail_err!(format!("list index {idx1} out of bounds (len {})", rows.len()));
+                            };
+                            match row {
+                                Value::List(xs) => {
+                                    let i2 = if idx2 < 0 {
+                                        (xs.len() as i128 + idx2) as usize
+                                    } else {
+                                        idx2 as usize
+                                    };
+                                    if i2 < xs.len() {
+                                        xs[i2] = val;
+                                    } else if i2 == xs.len() {
+                                        xs.push(val);
+                                    } else {
+                                        bail_err!(format!("list index {idx2} out of bounds (len {})", xs.len()));
+                                    }
+                                }
+                                Value::Bytes(bs) => {
+                                    let i2 = if idx2 < 0 {
+                                        (bs.len() as i128 + idx2) as usize
+                                    } else {
+                                        idx2 as usize
+                                    };
+                                    let byte_v = match val.as_u8() {
+                                        Ok(bv) => bv,
+                                        Err(e) => bail_err!(e),
+                                    };
+                                    if i2 < bs.len() {
+                                        bs[i2] = byte_v;
+                                    } else if i2 == bs.len() {
+                                        bs.push(byte_v);
+                                    } else {
+                                        bail_err!(format!("bytes index {idx2} out of bounds"));
+                                    }
+                                }
+                                other => bail_err!(format!(
+                                    "cannot index-assign into {}",
+                                    other.type_name()
+                                )),
+                            }
+                        }
+                        Value::Matrix {
+                            field,
+                            rows,
+                            cols,
+                            data,
+                        } => {
+                            let r = if idx1 < 0 {
+                                (*rows as i128 + idx1) as usize
+                            } else {
+                                idx1 as usize
+                            };
+                            let c = if idx2 < 0 {
+                                (*cols as i128 + idx2) as usize
+                            } else {
+                                idx2 as usize
+                            };
+                            if r >= *rows || c >= *cols {
+                                bail_err!(format!(
+                                    "matrix index [{idx1}][{idx2}] out of bounds ({}x{})",
+                                    *rows, *cols
+                                ));
+                            }
+                            let cell = match field {
+                                Some(fd) => math::coerce_into_field_desc(fd, &val).unwrap_or(val),
+                                None => val,
+                            };
+                            data[r * *cols + c] = cell;
+                        }
+                        other => bail_err!(format!("cannot index-assign into {}", other.type_name())),
+                    },
+                    other => bail_err!(format!("cannot index-assign into {}", other.type_name())),
+                }
+                pc = next_pc;
+            }
+            Op::ToByte => {
+                let v = pop_stack!();
+                match v.as_u8() {
+                    Ok(b) => stack.push(VmVal::Byte(b)),
+                    Err(e) => bail_err!(e),
                 }
                 pc = next_pc;
             }
@@ -2273,10 +2583,17 @@ fn exec_vm_inner(
                     locals.resize(new_local_base + callee.num_locals, VmVal::Uninit);
                     let copy_n = argc.min(callee.params);
                     for i in 0..copy_n {
-                        locals[new_local_base + i] = std::mem::replace(
+                        let mut v = std::mem::replace(
                             &mut stack[arg_start + i],
                             VmVal::Unit,
                         );
+                        if callee.param_is_byte.get(i).copied().unwrap_or(false) {
+                            match v.as_u8() {
+                                Ok(b) => v = VmVal::Byte(b),
+                                Err(e) => bail_err!(e),
+                            }
+                        }
+                        locals[new_local_base + i] = v;
                     }
                     for i in copy_n..callee.params {
                         locals[new_local_base + i] = VmVal::Unit;
@@ -2320,13 +2637,24 @@ fn exec_vm_inner(
                     if let Some(sbox) = session.sboxes.get(name.as_str()) {
                         if let Some(tbl) = &sbox.table {
                             let arg = pop_stack!();
-                            let idx = match arg.as_i128() {
-                                Ok(n) => n as usize,
-                                Err(e) => bail_err!(e),
+                            let idx = if is_scalar_byte_type(sbox.param.ty.as_ref()) {
+                                match arg.as_u8() {
+                                    Ok(b) => b as usize,
+                                    Err(e) => bail_err!(e),
+                                }
+                            } else {
+                                match arg.as_i128() {
+                                    Ok(n) => n as usize,
+                                    Err(e) => bail_err!(e),
+                                }
                             };
                             match tbl.get(idx) {
                                 Some(&v) => {
-                                    stack.push(VmVal::Int(v));
+                                    if is_scalar_byte_type(sbox.ret.as_ref()) {
+                                        stack.push(VmVal::Byte((v & 0xFF) as u8));
+                                    } else {
+                                        stack.push(VmVal::Int(v));
+                                    }
                                     pc = next_pc;
                                     continue;
                                 }
@@ -2350,6 +2678,27 @@ fn exec_vm_inner(
                 }
                 pc = next_pc;
             }
+            Op::CallMethod1 { name_idx } => {
+                let arg0 = pop_stack!().into_value();
+                let recv = pop_stack!().into_value();
+                let method = &cur_chunk.names[*name_idx];
+                flush_budget!();
+                let res = if matches!(recv, Value::List(_) | Value::Bytes(_) | Value::Matrix { .. })
+                {
+                    stdlib::call_builtin(method, &[recv, arg0], &[], session)
+                } else {
+                    match session.eval_field(recv, method) {
+                        Ok(mval) => session.invoke_value(&mval, vec![arg0], Vec::new(), Vec::new()),
+                        Err(cf) => Err(cf.into_error_string()),
+                    }
+                };
+                reload_budget!();
+                match res {
+                    Ok(v) => stack.push(VmVal::from_value(v)),
+                    Err(e) => bail_err!(e),
+                }
+                pc = next_pc;
+            }
             Op::CallValue { argc } => {
                 let arg_start = stack.len().saturating_sub(*argc);
                 let pos_args: Vec<Value> =
@@ -2365,7 +2714,13 @@ fn exec_vm_inner(
                 pc = next_pc;
             }
             Op::Return => {
-                let ret_val = pop_stack!();
+                let mut ret_val = pop_stack!();
+                if cur_chunk.ret_is_byte {
+                    match ret_val.as_u8() {
+                        Ok(b) => ret_val = VmVal::Byte(b),
+                        Err(e) => bail_err!(e),
+                    }
+                }
                 if let Some(frame) = frames.pop() {
                     locals.truncate(local_base);
                     iters.truncate(iter_base);

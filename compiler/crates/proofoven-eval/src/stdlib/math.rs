@@ -4,6 +4,8 @@ use crate::value::Value;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
+use proofoven_syntax::TypeExpr;
+use std::collections::BTreeMap;
 
 pub fn egcd_big(a: &BigInt, b: &BigInt) -> (BigInt, BigInt, BigInt) {
     if b.is_zero() {
@@ -157,10 +159,245 @@ pub fn gf_mul_u8(mut a: u8, mut b: u8) -> u8 {
     p
 }
 
+#[inline]
+pub fn gf_mask(deg: u8) -> u64 {
+    if deg >= 64 {
+        u64::MAX
+    } else if deg == 0 {
+        0
+    } else {
+        (1u64 << deg) - 1
+    }
+}
+
+pub fn gf_mul_poly(mut a: u64, mut b: u64, deg: u8, poly: u64) -> u64 {
+    let mask = gf_mask(deg);
+    let hi_bit: u64 = 1u64 << (deg - 1);
+    let red: u64 = poly & mask;
+    a &= mask;
+    b &= mask;
+    let mut p: u64 = 0;
+    for _ in 0..deg {
+        if (b & 1) != 0 {
+            p ^= a;
+        }
+        let carry = (a & hi_bit) != 0;
+        a = a.wrapping_shl(1) & mask;
+        if carry {
+            a ^= red;
+        }
+        b >>= 1;
+    }
+    p
+}
+
+pub fn gf_inv_poly(a: u64, deg: u8, poly: u64) -> Result<u64, String> {
+    let mask = gf_mask(deg);
+    let a = a & mask;
+    if a == 0 {
+        return Err("division by zero in GF(2^n): 0 has no multiplicative inverse".to_string());
+    }
+    if a == 1 {
+        return Ok(1);
+    }
+    let full_poly: u128 = (1u128 << deg) | ((poly & mask) as u128);
+    let mut r0: u128 = full_poly;
+    let mut r1: u128 = a as u128;
+    let mut t0: u128 = 0;
+    let mut t1: u128 = 1;
+    while r1 != 0 {
+        let d0 = 127 - r0.leading_zeros();
+        let d1 = 127 - r1.leading_zeros();
+        if d0 < d1 {
+            std::mem::swap(&mut r0, &mut r1);
+            std::mem::swap(&mut t0, &mut t1);
+            continue;
+        }
+        let shift = d0 - d1;
+        r0 ^= r1 << shift;
+        t0 ^= t1 << shift;
+        if r0 == 0 {
+            break;
+        }
+    }
+    if r1 != 1 {
+        return Err(format!(
+            "element 0x{a:x} is not invertible modulo 0x{full_poly:x} in GF(2^{deg})"
+        ));
+    }
+    Ok((t1 as u64) & mask)
+}
+
+pub fn gf_pow_poly(base: u64, exp: &BigInt, deg: u8, poly: u64) -> Result<u64, String> {
+    let mask = gf_mask(deg);
+    let b = base & mask;
+    if exp.is_negative() {
+        let inv = gf_inv_poly(b, deg, poly)?;
+        return gf_pow_poly(inv, &(-exp), deg, poly);
+    }
+    if exp.is_zero() {
+        return Ok(1);
+    }
+    if b == 0 {
+        return Ok(0);
+    }
+    let order_m1: BigInt = (BigInt::from(1u8) << (deg as usize)) - 1u8;
+    let mut e = if !order_m1.is_zero() {
+        exp % &order_m1
+    } else {
+        exp.clone()
+    };
+    let mut acc: u64 = 1;
+    let mut cur: u64 = b;
+    while !e.is_zero() {
+        if e.is_odd() {
+            acc = gf_mul_poly(acc, cur, deg, poly);
+        }
+        e >>= 1;
+        if !e.is_zero() {
+            cur = gf_mul_poly(cur, cur, deg, poly);
+        }
+    }
+    Ok(acc)
+}
+
+pub fn gf_rotl(val: u64, deg: u8, shift: i128) -> u64 {
+    let mask = gf_mask(deg);
+    let v = val & mask;
+    let s = shift.rem_euclid(deg as i128) as u32;
+    if s == 0 {
+        return v;
+    }
+    if deg == 64 {
+        v.rotate_left(s)
+    } else {
+        ((v << s) | (v >> ((deg as u32) - s))) & mask
+    }
+}
+
+pub fn gf_rotr(val: u64, deg: u8, shift: i128) -> u64 {
+    let mask = gf_mask(deg);
+    let v = val & mask;
+    let s = shift.rem_euclid(deg as i128) as u32;
+    if s == 0 {
+        return v;
+    }
+    if deg == 64 {
+        v.rotate_right(s)
+    } else {
+        ((v >> s) | (v << ((deg as u32) - s))) & mask
+    }
+}
+
+pub fn make_gf_field(deg: u8, poly: u64) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("GFField".to_string()));
+    m.insert("deg".to_string(), Value::Int(deg as i128));
+    m.insert("poly".to_string(), Value::Int(poly as i128));
+    m.insert(
+        "order".to_string(),
+        bigint_to_value(BigInt::from(1u8) << (deg as usize)),
+    );
+    Value::Map(m)
+}
+
+pub fn make_mod_ring(modulus: BigInt) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ModRing".to_string()));
+    m.insert("modulus".to_string(), bigint_to_value(modulus));
+    Value::Map(m)
+}
+
+pub fn extract_gf_desc(v: &Value) -> Option<(u8, u64)> {
+    if let Value::Map(m) = v {
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
+            let deg = m.get("deg")?.as_i128().ok()? as u8;
+            let poly = m.get("poly")?.as_i128().ok()? as u64;
+            return Some((deg, poly));
+        }
+    }
+    None
+}
+
+pub fn extract_mod_ring_desc(v: &Value) -> Option<BigInt> {
+    if let Value::Map(m) = v {
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
+            let modulus = value_to_bigint(m.get("modulus")?).ok()?;
+            return Some(modulus);
+        }
+    }
+    None
+}
+
+pub fn coerce_to_gf(v: &Value, deg: u8, poly: u64) -> Result<Value, String> {
+    let mask = gf_mask(deg);
+    let val = match v {
+        Value::GfElem { val, .. } => *val & mask,
+        Value::Byte(b) => (*b as u64) & mask,
+        Value::Int(n) => (*n as u64) & mask,
+        Value::BigInt(b) => {
+            let m = BigInt::from(1u8) << (deg as usize);
+            mod_norm(b, &m).to_u64().unwrap_or(0) & mask
+        }
+        Value::ModInt { val, .. } => {
+            let m = BigInt::from(1u8) << (deg as usize);
+            mod_norm(val, &m).to_u64().unwrap_or(0) & mask
+        }
+        other => return Err(format!("GF(2^{deg}) cannot coerce {}", other.type_name())),
+    };
+    Ok(Value::GfElem { val, deg, poly })
+}
+
+pub fn coerce_to_mod_int(v: &Value, modulus: &BigInt) -> Result<Value, String> {
+    let x = value_to_bigint(v)?;
+    Ok(Value::ModInt {
+        val: mod_norm(&x, modulus),
+        modulus: modulus.clone(),
+    })
+}
+
+pub fn coerce_into_field_desc(desc: &Value, v: &Value) -> Result<Value, String> {
+    if let Some((deg, poly)) = extract_gf_desc(desc) {
+        return coerce_to_gf(v, deg, poly);
+    }
+    if let Some(modulus) = extract_mod_ring_desc(desc) {
+        return coerce_to_mod_int(v, &modulus);
+    }
+    Err(format!(
+        "expected GF or Z field/ring descriptor, got {}",
+        desc.type_name()
+    ))
+}
+
 pub fn transpose_value(v: &Value) -> Result<Value, String> {
+    if let Value::Matrix {
+        field,
+        rows,
+        cols,
+        data,
+    } = v
+    {
+        let mut out = Vec::with_capacity(data.len());
+        for c in 0..*cols {
+            for r in 0..*rows {
+                out.push(data[r * cols + c].clone());
+            }
+        }
+        return Ok(Value::Matrix {
+            field: field.clone(),
+            rows: *cols,
+            cols: *rows,
+            data: out,
+        });
+    }
     let rows = match v {
         Value::List(rs) => rs,
-        other => return Err(format!("transpose expects Matrix (List of Lists), got {}", other.type_name())),
+        other => {
+            return Err(format!(
+                "transpose expects Matrix (or List of Lists), got {}",
+                other.type_name()
+            ))
+        }
     };
     if rows.is_empty() {
         return Ok(Value::List(Vec::new()));
@@ -190,6 +427,20 @@ pub fn transpose_value(v: &Value) -> Result<Value, String> {
 }
 
 fn read_matrix_big(v: &Value) -> Result<Vec<Vec<BigInt>>, String> {
+    if let Value::Matrix {
+        rows, cols, data, ..
+    } = v
+    {
+        let mut out = Vec::with_capacity(*rows);
+        for r in 0..*rows {
+            let mut row = Vec::with_capacity(*cols);
+            for c in 0..*cols {
+                row.push(value_to_bigint(&data[r * cols + c])?);
+            }
+            out.push(row);
+        }
+        return Ok(out);
+    }
     let rows = match v {
         Value::List(rs) => rs,
         other => return Err(format!("expected matrix, got {}", other.type_name())),
@@ -208,6 +459,250 @@ fn read_matrix_big(v: &Value) -> Result<Vec<Vec<BigInt>>, String> {
         }
     }
     Ok(out)
+}
+
+fn det_gf(mut m: Vec<Vec<u64>>, deg: u8, poly: u64) -> Result<u64, String> {
+    let n = m.len();
+    if n == 0 {
+        return Ok(1);
+    }
+    let mut det = 1u64;
+    for col in 0..n {
+        let Some(pr) = (col..n).find(|&r| m[r][col] != 0) else {
+            return Ok(0);
+        };
+        if pr != col {
+            m.swap(pr, col);
+        }
+        let pv = m[col][col];
+        det = gf_mul_poly(det, pv, deg, poly);
+        let pv_inv = gf_inv_poly(pv, deg, poly)?;
+        for r in (col + 1)..n {
+            if m[r][col] != 0 {
+                let factor = gf_mul_poly(m[r][col], pv_inv, deg, poly);
+                for c in col..n {
+                    m[r][c] ^= gf_mul_poly(factor, m[col][c], deg, poly);
+                }
+            }
+        }
+    }
+    Ok(det)
+}
+
+fn det_exact_big(mut m: Vec<Vec<BigInt>>) -> BigInt {
+    let n = m.len();
+    if n == 0 {
+        return BigInt::one();
+    }
+    let mut sign: i8 = 1;
+    let mut prev_pivot = BigInt::one();
+    for k in 0..n {
+        if m[k][k].is_zero() {
+            let Some(swap_row) = ((k + 1)..n).find(|&r| !m[r][k].is_zero()) else {
+                return BigInt::zero();
+            };
+            m.swap(k, swap_row);
+            sign = -sign;
+        }
+        let pivot = m[k][k].clone();
+        for i in (k + 1)..n {
+            for j in (k + 1)..n {
+                let num = &m[i][j] * &pivot - &m[i][k] * &m[k][j];
+                m[i][j] = num / &prev_pivot;
+            }
+        }
+        prev_pivot = pivot;
+    }
+    if sign < 0 {
+        -m[n - 1][n - 1].clone()
+    } else {
+        m[n - 1][n - 1].clone()
+    }
+}
+
+fn flatten_collect(v: &Value, out: &mut Vec<Value>) {
+    match v {
+        Value::List(xs) => {
+            for x in xs {
+                flatten_collect(x, out);
+            }
+        }
+        Value::Bytes(bs) => {
+            for &b in bs {
+                out.push(Value::Byte(b));
+            }
+        }
+        Value::Matrix { data, .. } => {
+            for x in data {
+                flatten_collect(x, out);
+            }
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+fn reshape_recursive(slice: &[Value], dims: &[usize]) -> Value {
+    if dims.len() == 1 {
+        return Value::List(slice.to_vec());
+    }
+    let sub_size: usize = dims[1..].iter().product();
+    let mut out = Vec::with_capacity(dims[0]);
+    for i in 0..dims[0] {
+        out.push(reshape_recursive(
+            &slice[i * sub_size..(i + 1) * sub_size],
+            &dims[1..],
+        ));
+    }
+    Value::List(out)
+}
+
+fn is_callable_value(v: &Value) -> bool {
+    match v {
+        Value::Closure { .. } | Value::BuiltinFn(_) => true,
+        Value::Map(m) => {
+            m.contains_key("__call")
+                || matches!(
+                    m.get("__type").and_then(|t| t.as_str().ok()),
+                    Some("GFField" | "ModRing")
+                )
+        }
+        _ => false,
+    }
+}
+
+fn is_composite_type_expr(ty: &TypeExpr, session: &EvalSession, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match ty {
+        TypeExpr::Array { .. } | TypeExpr::Tuple(_) => true,
+        TypeExpr::Named { path, .. } => {
+            if let Some(name) = path.last() {
+                if let Some(target) = session.type_aliases.get(name) {
+                    return is_composite_type_expr(target, session, depth + 1);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_scalar_param_fn(func: &Value, session: &EvalSession) -> bool {
+    match func {
+        Value::BuiltinFn(tag) => {
+            if let Some(fname) = tag.strip_prefix("fn:") {
+                if let Some(def) = session.fns.get(fname) {
+                    if let Some(first_param) = def.params.first() {
+                        if let Some(ty) = &first_param.ty {
+                            return !is_composite_type_expr(ty, session, 0);
+                        }
+                    }
+                }
+                false
+            } else if tag.starts_with("sbox:") {
+                true
+            } else {
+                matches!(tag.as_str(), "Byte" | "int" | "float" | "abs" | "str")
+            }
+        }
+        Value::Map(m) => {
+            matches!(
+                m.get("__type").and_then(|v| v.as_str().ok()),
+                Some("GFField" | "ModRing")
+            ) || matches!(m.get("__call").and_then(|v| v.as_str().ok()), Some("Byte"))
+        }
+        Value::Closure { params, .. } => {
+            if let Some(first_param) = params.first() {
+                if let Some(ty) = &first_param.ty {
+                    return !is_composite_type_expr(ty, session, 0);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn map_deep_impl(v: &Value, func: &Value, session: &mut EvalSession) -> Result<Value, String> {
+    match v {
+        Value::List(xs) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for item in xs {
+                out.push(map_deep_impl(item, func, session)?);
+            }
+            Ok(Value::List(out))
+        }
+        Value::Bytes(bs) => {
+            let mut out = Vec::with_capacity(bs.len());
+            for &b in bs {
+                out.push(session.invoke_value(
+                    func,
+                    vec![Value::Byte(b)],
+                    Vec::new(),
+                    Vec::new(),
+                )?);
+            }
+            Ok(Value::List(out))
+        }
+        Value::Matrix {
+            rows, cols, data, ..
+        } => {
+            let mut out = Vec::with_capacity(*rows);
+            for r in 0..*rows {
+                let mut row = Vec::with_capacity(*cols);
+                for c in 0..*cols {
+                    row.push(map_deep_impl(&data[r * cols + c], func, session)?);
+                }
+                out.push(Value::List(row));
+            }
+            Ok(Value::List(out))
+        }
+        leaf => session.invoke_value(func, vec![leaf.clone()], Vec::new(), Vec::new()),
+    }
+}
+
+fn map_shallow_impl(v: &Value, func: &Value, session: &mut EvalSession) -> Result<Value, String> {
+    match v {
+        Value::List(xs) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for item in xs {
+                out.push(session.invoke_value(
+                    func,
+                    vec![item.clone()],
+                    Vec::new(),
+                    Vec::new(),
+                )?);
+            }
+            Ok(Value::List(out))
+        }
+        Value::Bytes(bs) => {
+            let mut out = Vec::with_capacity(bs.len());
+            for &b in bs {
+                out.push(session.invoke_value(
+                    func,
+                    vec![Value::Byte(b)],
+                    Vec::new(),
+                    Vec::new(),
+                )?);
+            }
+            Ok(Value::List(out))
+        }
+        Value::Matrix {
+            rows, cols, data, ..
+        } => {
+            let mut out = Vec::with_capacity(*rows);
+            for r in 0..*rows {
+                let row = Value::List(data[r * cols..(r + 1) * cols].to_vec());
+                out.push(session.invoke_value(func, vec![row], Vec::new(), Vec::new())?);
+            }
+            Ok(Value::List(out))
+        }
+        other => Err(format!(
+            "map expects a list, bytes, or matrix, got {}",
+            other.type_name()
+        )),
+    }
 }
 
 fn matrix_big_to_value(m: Vec<Vec<BigInt>>) -> Value {
@@ -384,6 +879,7 @@ pub fn value_len(v: &Value) -> Result<usize, String> {
     match v {
         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Ok(xs.len()),
         Value::Bytes(bs) => Ok(bs.len()),
+        Value::Matrix { rows, .. } => Ok(*rows),
         Value::Str(s) => Ok(s.chars().count()),
         Value::Map(m) => Ok(m.keys().filter(|k| !k.starts_with("__")).count()),
         other => Err(format!("len() unsupported for {}", other.type_name())),
@@ -556,16 +1052,392 @@ pub fn call(
             if pos_args.len() != 2 {
                 return Err("map(xs, f) expects 2 arguments".to_string());
             }
-            let (list, func) = match (&pos_args[0], &pos_args[1]) {
-                (Value::List(xs), f) if matches!(f, Value::Closure { .. } | Value::BuiltinFn(_)) => (xs, f),
-                (f, Value::List(xs)) if matches!(f, Value::Closure { .. } | Value::BuiltinFn(_)) => (xs, f),
-                _ => return Err("map expects a list and a callable".to_string()),
+            let (seq, func) = match (&pos_args[0], &pos_args[1]) {
+                (s @ (Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }), f)
+                    if is_callable_value(f) =>
+                {
+                    (s, f)
+                }
+                (f, s @ (Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }))
+                    if is_callable_value(f) =>
+                {
+                    (s, f)
+                }
+                _ => return Err("map expects a list/bytes/matrix and a callable".to_string()),
             };
-            let mut out = Vec::with_capacity(list.len());
-            for item in list {
-                out.push(session.invoke_value(func, vec![item.clone()], Vec::new(), Vec::new())?);
+            if is_scalar_param_fn(func, session) {
+                map_deep_impl(seq, func, session)
+            } else {
+                map_shallow_impl(seq, func, session)
             }
-            Ok(Value::List(out))
+        })(),
+        "map2d" => (|| {
+            if pos_args.len() != 2 {
+                return Err("map2d(m, f) expects 2 arguments".to_string());
+            }
+            let (seq, func) = match (&pos_args[0], &pos_args[1]) {
+                (s @ (Value::List(_) | Value::Matrix { .. }), f) if is_callable_value(f) => (s, f),
+                (f, s @ (Value::List(_) | Value::Matrix { .. })) if is_callable_value(f) => (s, f),
+                _ => return Err("map2d expects a 2D list/matrix and a callable".to_string()),
+            };
+            match seq {
+                Value::List(rows) => {
+                    let mut out = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        out.push(map_shallow_impl(row, func, session)?);
+                    }
+                    Ok(Value::List(out))
+                }
+                Value::Matrix {
+                    rows, cols, data, ..
+                } => {
+                    let mut out = Vec::with_capacity(*rows);
+                    for r in 0..*rows {
+                        let mut row_out = Vec::with_capacity(*cols);
+                        for c in 0..*cols {
+                            row_out.push(session.invoke_value(
+                                func,
+                                vec![data[r * cols + c].clone()],
+                                Vec::new(),
+                                Vec::new(),
+                            )?);
+                        }
+                        out.push(Value::List(row_out));
+                    }
+                    Ok(Value::List(out))
+                }
+                _ => unreachable!(),
+            }
+        })(),
+        "map_deep" => (|| {
+            if pos_args.len() != 2 {
+                return Err("map_deep(xs, f) expects 2 arguments".to_string());
+            }
+            let (seq, func) = match (&pos_args[0], &pos_args[1]) {
+                (s @ (Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }), f)
+                    if is_callable_value(f) =>
+                {
+                    (s, f)
+                }
+                (f, s @ (Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }))
+                    if is_callable_value(f) =>
+                {
+                    (s, f)
+                }
+                _ => return Err("map_deep expects a list/bytes/matrix and a callable".to_string()),
+            };
+            map_deep_impl(seq, func, session)
+        })(),
+        "GF" => (|| {
+            if pos_args.is_empty() || pos_args.len() > 2 {
+                return Err("GF(order, poly?) expects 1 or 2 arguments".to_string());
+            }
+            let order = value_to_bigint(&pos_args[0])?;
+            let two = BigInt::from(2);
+            if order < two || (&order & (&order - BigInt::one())) != BigInt::zero() {
+                return Err(format!("GF order must be a power of 2 >= 2, got {order}"));
+            }
+            let deg_u64 = order.bits() - 1;
+            if deg_u64 == 0 || deg_u64 > 64 {
+                return Err(format!(
+                    "GF(2^n) supports 1 <= n <= 64, got n = {deg_u64}"
+                ));
+            }
+            let deg = deg_u64 as u8;
+            let poly: u64 = if let Some(p_arg) = pos_args.get(1) {
+                let p_big = value_to_bigint(p_arg)?;
+                if p_big.is_negative() {
+                    return Err("GF polynomial must be non-negative".to_string());
+                }
+                let mask_big: BigInt = (BigInt::from(1u8) << (deg as usize)) - 1u8;
+                let low = (&p_big & mask_big).to_u64().unwrap_or(0);
+                if deg < 64 {
+                    (1u64 << deg) | low
+                } else {
+                    low
+                }
+            } else if deg == 8 {
+                0x11B
+            } else {
+                return Err(format!(
+                    "GF(2^{deg}) requires an explicit irreducible polynomial argument"
+                ));
+            };
+            Ok(make_gf_field(deg, poly))
+        })(),
+        "Z" => (|| {
+            if pos_args.len() != 1 {
+                return Err("Z(n) expects 1 argument".to_string());
+            }
+            let n = value_to_bigint(&pos_args[0])?;
+            if n <= BigInt::zero() {
+                return Err(format!("Z(n) modulus must be positive, got {n}"));
+            }
+            Ok(make_mod_ring(n))
+        })(),
+        "Matrix" => (|| {
+            let (field_desc, rows_val) = match pos_args.len() {
+                1 => (None, &pos_args[0]),
+                2 => (Some(pos_args[0].clone()), &pos_args[1]),
+                _ => return Err("Matrix(rows) or Matrix(field, rows) expects 1 or 2 arguments".to_string()),
+            };
+            if let Value::Matrix {
+                field: orig_field,
+                rows,
+                cols,
+                data,
+            } = rows_val
+            {
+                if let Some(fd) = field_desc {
+                    let mut coerced = Vec::with_capacity(data.len());
+                    for cell in data {
+                        coerced.push(if extract_gf_desc(&fd).is_some() || extract_mod_ring_desc(&fd).is_some() {
+                            coerce_into_field_desc(&fd, cell)?
+                        } else {
+                            session.invoke_value(&fd, vec![cell.clone()], Vec::new(), Vec::new())?
+                        });
+                    }
+                    return Ok(Value::Matrix {
+                        field: Some(Box::new(fd)),
+                        rows: *rows,
+                        cols: *cols,
+                        data: coerced,
+                    });
+                }
+                return Ok(Value::Matrix {
+                    field: orig_field.clone(),
+                    rows: *rows,
+                    cols: *cols,
+                    data: data.clone(),
+                });
+            }
+            let row_list = match rows_val {
+                Value::List(rs) => rs,
+                other => {
+                    return Err(format!(
+                        "Matrix expects 2D list of rows, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let rows = row_list.len();
+            if rows == 0 {
+                return Ok(Value::Matrix {
+                    field: field_desc.map(Box::new),
+                    rows: 0,
+                    cols: 0,
+                    data: Vec::new(),
+                });
+            }
+            let first_len = match &row_list[0] {
+                Value::List(xs) => xs.len(),
+                Value::Bytes(bs) => bs.len(),
+                other => {
+                    return Err(format!(
+                        "Matrix row must be a List or Bytes, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let mut data = Vec::with_capacity(rows * first_len);
+            for r in row_list {
+                let cells: Vec<Value> = match r {
+                    Value::List(xs) => xs.clone(),
+                    Value::Bytes(bs) => bs.iter().map(|b| Value::Byte(*b)).collect(),
+                    other => {
+                        return Err(format!(
+                            "Matrix row must be a List or Bytes, got {}",
+                            other.type_name()
+                        ))
+                    }
+                };
+                if cells.len() != first_len {
+                    return Err(format!(
+                        "Matrix rows must have uniform length (expected {first_len}, got {})",
+                        cells.len()
+                    ));
+                }
+                for cell in cells {
+                    let v = match &field_desc {
+                        Some(fd) => {
+                            if extract_gf_desc(fd).is_some() || extract_mod_ring_desc(fd).is_some() {
+                                coerce_into_field_desc(fd, &cell)?
+                            } else {
+                                session.invoke_value(fd, vec![cell], Vec::new(), Vec::new())?
+                            }
+                        }
+                        None => cell,
+                    };
+                    data.push(v);
+                }
+            }
+            Ok(Value::Matrix {
+                field: field_desc.map(Box::new),
+                rows,
+                cols: first_len,
+                data,
+            })
+        })(),
+        "flatten" => (|| {
+            let v = pos_args.first().ok_or("flatten(xs) expects 1 argument")?;
+            let mut leaves = Vec::new();
+            flatten_collect(v, &mut leaves);
+            if !leaves.is_empty()
+                && leaves.iter().all(|x| {
+                    matches!(
+                        x,
+                        Value::Byte(_) | Value::GfElem { deg: 8, .. }
+                    )
+                })
+            {
+                let bs: Vec<u8> = leaves
+                    .into_iter()
+                    .map(|x| match x {
+                        Value::Byte(b) => b,
+                        Value::GfElem { val, .. } => val as u8,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                Ok(Value::Bytes(bs))
+            } else {
+                Ok(Value::List(leaves))
+            }
+        })(),
+        "reshape" => (|| {
+            if pos_args.len() < 2 {
+                return Err("reshape(xs, r, c) or reshape(xs, [dims...]) expects at least 2 arguments".to_string());
+            }
+            let mut flat = Vec::new();
+            flatten_collect(&pos_args[0], &mut flat);
+            let dims: Vec<usize> = if pos_args.len() == 2 {
+                match &pos_args[1] {
+                    Value::List(ds) | Value::Tuple(ds) => ds
+                        .iter()
+                        .map(|d| {
+                            let n = d.as_i128()?;
+                            if n < 0 {
+                                Err("reshape dimension must be non-negative".to_string())
+                            } else {
+                                Ok(n as usize)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    other => {
+                        let n = other.as_i128()?;
+                        if n < 0 {
+                            return Err("reshape dimension must be non-negative".to_string());
+                        }
+                        vec![n as usize]
+                    }
+                }
+            } else {
+                pos_args[1..]
+                    .iter()
+                    .map(|d| {
+                        let n = d.as_i128()?;
+                        if n < 0 {
+                            Err("reshape dimension must be non-negative".to_string())
+                        } else {
+                            Ok(n as usize)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            if dims.is_empty() {
+                return Err("reshape requires at least one dimension".to_string());
+            }
+            let expected: usize = dims.iter().try_fold(1usize, |acc, &d| {
+                acc.checked_mul(d)
+                    .ok_or_else(|| "reshape dimensions overflow".to_string())
+            })?;
+            if expected != flat.len() {
+                return Err(format!(
+                    "reshape element count mismatch: cannot reshape {} elements into {:?}",
+                    flat.len(),
+                    dims
+                ));
+            }
+            Ok(reshape_recursive(&flat, &dims))
+        })(),
+        "rotl" => (|| {
+            if pos_args.len() != 2 {
+                return Err("rotl(xs, k) expects 2 arguments".to_string());
+            }
+            let k = pos_args[1].as_i128()?;
+            match &pos_args[0] {
+                Value::List(xs) => {
+                    if xs.is_empty() {
+                        return Ok(Value::List(Vec::new()));
+                    }
+                    let shift = k.rem_euclid(xs.len() as i128) as usize;
+                    let mut out = xs.clone();
+                    out.rotate_left(shift);
+                    Ok(Value::List(out))
+                }
+                Value::Bytes(bs) => {
+                    if bs.is_empty() {
+                        return Ok(Value::Bytes(Vec::new()));
+                    }
+                    let shift = k.rem_euclid(bs.len() as i128) as usize;
+                    let mut out = bs.clone();
+                    out.rotate_left(shift);
+                    Ok(Value::Bytes(out))
+                }
+                Value::Byte(b) => {
+                    let shift = k.rem_euclid(8) as u32;
+                    Ok(Value::Byte(b.rotate_left(shift)))
+                }
+                Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
+                    val: gf_rotl(*val, *deg, k),
+                    deg: *deg,
+                    poly: *poly,
+                }),
+                Value::Int(n) => {
+                    let shift = k.rem_euclid(64) as u32;
+                    Ok(Value::Int(((*n as u64).rotate_left(shift)) as i128))
+                }
+                other => Err(format!("rotl unsupported for {}", other.type_name())),
+            }
+        })(),
+        "rotr" => (|| {
+            if pos_args.len() != 2 {
+                return Err("rotr(xs, k) expects 2 arguments".to_string());
+            }
+            let k = pos_args[1].as_i128()?;
+            match &pos_args[0] {
+                Value::List(xs) => {
+                    if xs.is_empty() {
+                        return Ok(Value::List(Vec::new()));
+                    }
+                    let shift = k.rem_euclid(xs.len() as i128) as usize;
+                    let mut out = xs.clone();
+                    out.rotate_right(shift);
+                    Ok(Value::List(out))
+                }
+                Value::Bytes(bs) => {
+                    if bs.is_empty() {
+                        return Ok(Value::Bytes(Vec::new()));
+                    }
+                    let shift = k.rem_euclid(bs.len() as i128) as usize;
+                    let mut out = bs.clone();
+                    out.rotate_right(shift);
+                    Ok(Value::Bytes(out))
+                }
+                Value::Byte(b) => {
+                    let shift = k.rem_euclid(8) as u32;
+                    Ok(Value::Byte(b.rotate_right(shift)))
+                }
+                Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
+                    val: gf_rotr(*val, *deg, k),
+                    deg: *deg,
+                    poly: *poly,
+                }),
+                Value::Int(n) => {
+                    let shift = k.rem_euclid(64) as u32;
+                    Ok(Value::Int(((*n as u64).rotate_right(shift)) as i128))
+                }
+                other => Err(format!("rotr unsupported for {}", other.type_name())),
+            }
         })(),
         "filter" => (|| {
             if pos_args.len() != 2 {
@@ -723,14 +1595,117 @@ pub fn call(
             Ok(matrix_big_to_value(mat_mul_big(&a, &b, p.as_ref())?))
         })(),
         "det" => (|| {
-            let m = read_matrix_big(pos_args.first().ok_or("det(M, p) expects matrix")?)?;
-            let p = pos_args
-                .get(1)
-                .map(value_to_bigint)
-                .transpose()?
-                .unwrap_or_else(default_field_prime);
-            let (_, d) = rref_mod(m, &p)?;
-            Ok(bigint_to_value(d))
+            let target = pos_args.first().ok_or("det(M, p?) expects matrix")?;
+            if let Some(p_arg) = pos_args.get(1) {
+                let m = read_matrix_big(target)?;
+                let p = value_to_bigint(p_arg)?;
+                let (_, d) = rref_mod(m, &p)?;
+                return Ok(bigint_to_value(d));
+            }
+            // Extract (rows, cols, cells, field_hint)
+            let (rows, cols, cells, field_hint): (usize, usize, Vec<Value>, Option<Value>) =
+                match target {
+                    Value::Matrix {
+                        field,
+                        rows,
+                        cols,
+                        data,
+                    } => (*rows, *cols, data.clone(), field.as_deref().cloned()),
+                    Value::List(rs) => {
+                        let r_cnt = rs.len();
+                        if r_cnt == 0 {
+                            return Ok(Value::Int(1));
+                        }
+                        let mut flat = Vec::new();
+                        let mut c_cnt = None;
+                        for r in rs {
+                            let Value::List(xs) = r else {
+                                return Err("det expects 2D matrix".to_string());
+                            };
+                            match c_cnt {
+                                None => c_cnt = Some(xs.len()),
+                                Some(c) if c != xs.len() => {
+                                    return Err("det expects rectangular matrix".to_string());
+                                }
+                                _ => {}
+                            }
+                            flat.extend(xs.iter().cloned());
+                        }
+                        (r_cnt, c_cnt.unwrap_or(0), flat, None)
+                    }
+                    other => {
+                        return Err(format!("det expects Matrix or 2D List, got {}", other.type_name()))
+                    }
+                };
+            if rows != cols {
+                return Err(format!("det requires a square matrix, got {rows}x{cols}"));
+            }
+            if rows == 0 {
+                if let Some(fd) = &field_hint {
+                    if let Some((deg, poly)) = extract_gf_desc(fd) {
+                        return Ok(Value::GfElem { val: 1, deg, poly });
+                    }
+                    if let Some(modulus) = extract_mod_ring_desc(fd) {
+                        return Ok(Value::ModInt {
+                            val: mod_norm(&BigInt::one(), &modulus),
+                            modulus,
+                        });
+                    }
+                }
+                return Ok(Value::Int(1));
+            }
+            // Determine algebraic domain: GFField, ModRing, or exact integers
+            let gf_info = field_hint
+                .as_ref()
+                .and_then(extract_gf_desc)
+                .or_else(|| {
+                    cells.iter().find_map(|c| match c {
+                        Value::GfElem { deg, poly, .. } => Some((*deg, *poly)),
+                        _ => None,
+                    })
+                });
+            if let Some((deg, poly)) = gf_info {
+                let mut gm = vec![vec![0u64; cols]; rows];
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let coerced = coerce_to_gf(&cells[r * cols + c], deg, poly)?;
+                        if let Value::GfElem { val, .. } = coerced {
+                            gm[r][c] = val;
+                        }
+                    }
+                }
+                let d = det_gf(gm, deg, poly)?;
+                return Ok(Value::GfElem { val: d, deg, poly });
+            }
+            let mod_info = field_hint
+                .as_ref()
+                .and_then(extract_mod_ring_desc)
+                .or_else(|| {
+                    cells.iter().find_map(|c| match c {
+                        Value::ModInt { modulus, .. } => Some(modulus.clone()),
+                        _ => None,
+                    })
+                });
+            if let Some(modulus) = mod_info {
+                let mut bm = vec![vec![BigInt::zero(); cols]; rows];
+                for r in 0..rows {
+                    for c in 0..cols {
+                        bm[r][c] = value_to_bigint(&cells[r * cols + c])?;
+                    }
+                }
+                let d = det_exact_big(bm);
+                return Ok(Value::ModInt {
+                    val: mod_norm(&d, &modulus),
+                    modulus,
+                });
+            }
+            let mut bm = vec![vec![BigInt::zero(); cols]; rows];
+            for r in 0..rows {
+                for c in 0..cols {
+                    bm[r][c] = value_to_bigint(&cells[r * cols + c])?;
+                }
+            }
+            Ok(bigint_to_value(det_exact_big(bm)))
         })(),
         "rref" => (|| {
             let m = read_matrix_big(pos_args.first().ok_or("rref(M, p) expects matrix")?)?;
@@ -904,7 +1879,14 @@ pub fn call(
         })(),
         "list" => (|| match pos_args.first() {
             Some(Value::List(xs) | Value::Tuple(xs) | Value::Set(xs)) => Ok(Value::List(xs.clone())),
-            Some(Value::Bytes(bs)) => Ok(Value::List(bs.iter().map(|b| Value::Int(*b as i128)).collect())),
+            Some(Value::Bytes(bs)) => Ok(Value::List(bs.iter().map(|b| Value::Byte(*b)).collect())),
+            Some(Value::Matrix { rows, cols, data, .. }) => {
+                let mut out = Vec::with_capacity(*rows);
+                for r in 0..*rows {
+                    out.push(Value::List(data[r * cols..(r + 1) * cols].to_vec()));
+                }
+                Ok(Value::List(out))
+            }
             Some(Value::Str(s)) => Ok(Value::List(s.chars().map(|c| Value::Str(c.to_string())).collect())),
             None => Ok(Value::List(Vec::new())),
             _ => Err("list expects an iterable".to_string()),

@@ -678,3 +678,556 @@ fn control_flow(items, ch):
     let _ = must_parse(&f1);
 }
 
+#[test]
+fn test_hex_byte_literals_valid_and_formatter() {
+    let src = r#"
+empty = hex""
+key = hex"00112233445566778899aabbccddeeff"
+upper = HEX"DE AD_BE EF"
+multi = hex"00 11 22 33
+            44_55 66 77"
+hex = 42
+y = hex(255)
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 6);
+
+    match &sf.items[0].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => {
+            assert_eq!(value.node, Expr::HexBytes(vec![]));
+        }
+        other => panic!("expected empty HexBytes assign, got {other:?}"),
+    }
+    match &sf.items[1].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => {
+            assert_eq!(
+                value.node,
+                Expr::HexBytes(vec![
+                    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+                ])
+            );
+        }
+        other => panic!("expected 16-byte HexBytes assign, got {other:?}"),
+    }
+    // Note: raw string above has literal `\t`, so test actual tab separately below.
+    let tab_expr = must_parse_expr("HEX\"DE AD_BE\tEF\"");
+    assert_eq!(tab_expr.node, Expr::HexBytes(vec![0xde, 0xad, 0xbe, 0xef]));
+
+    match &sf.items[3].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => {
+            assert_eq!(
+                value.node,
+                Expr::HexBytes(vec![0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
+            );
+        }
+        other => panic!("expected multiline HexBytes assign, got {other:?}"),
+    }
+    // `hex` remains a normal identifier when not immediately followed by `"`
+    match &sf.items[4].node {
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Ident(name),
+            value,
+            ..
+        }) => {
+            assert_eq!(name, "hex");
+            assert_eq!(value.node, Expr::Int(42));
+        }
+        other => panic!("expected `hex = 42`, got {other:?}"),
+    }
+    // Whitespace between `hex` and `"` does NOT form a hex literal
+    let toks = lexer::tokenize(r#"hex "dead""#).expect("should tokenize");
+    assert_eq!(toks[0].kind, lexer::TokenKind::Ident("hex".to_string()));
+    assert_eq!(toks[1].kind, lexer::TokenKind::Str("dead".to_string()));
+
+    // Canonical lowercase hex byte formatting
+    assert_eq!(fmt::format_hex_bytes(&[]), r#"hex"""#);
+    assert_eq!(
+        fmt::format_hex_bytes(&[0xde, 0xad, 0x0f, 0x00]),
+        r#"hex"dead0f00""#
+    );
+
+    // Formatter round-trip & idempotence on valid hex byte literals (including multiline)
+    let fmt_src = "fn k():\n  a = hex\"00 11 22 33\n           44_55 66 77\"\n  b = HEX\"DE AD\"\n  return a\n";
+    let f1 = format_source(fmt_src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_hex_byte_literals_errors() {
+    // Odd number of hex digits
+    let errs = parse(r#"x = hex"abc""#).expect_err("odd length hex literal must fail");
+    assert_eq!(errs[0].code, "E_SYN_UNEXPECTED_TOKEN");
+    assert!(errs[0].message.contains("odd"));
+    assert_eq!(errs[0].span.line, 1);
+    assert_eq!(errs[0].span.col, 5);
+
+    // Invalid character inside hex literal
+    let errs = parse(r#"x = hex"00zz""#).expect_err("invalid hex char must fail");
+    assert!(errs[0].message.contains("invalid character 'z'"));
+    assert_eq!(errs[0].span.line, 1);
+    assert_eq!(errs[0].span.col, 11);
+
+    // Invalid UTF-8 character inside hex literal
+    let errs = parse("x = hex\"00λ1\"").expect_err("non-ascii char in hex literal must fail");
+    assert!(errs[0].message.contains("invalid character 'λ'"));
+
+    // Unterminated hex literal
+    let errs = parse("a = 1\nb = hex\"0011\n").expect_err("unterminated hex literal must fail");
+    assert!(errs[0].message.contains("unterminated hex byte literal"));
+    assert_eq!(errs[0].span.line, 2);
+    assert_eq!(errs[0].span.col, 5);
+}
+
+#[test]
+fn test_pipe_operator_chaining_xor_and_precedence() {
+    // Simple pipe to identifier: x |> f  ==>  f(x)
+    let e = must_parse_expr("x |> f");
+    match e.node {
+        Expr::Call { callee, args, .. } => {
+            assert_eq!(callee.node, Expr::Ident("f".to_string()));
+            assert_eq!(args.len(), 1);
+            assert_eq!(args[0].value.node, Expr::Ident("x".to_string()));
+        }
+        other => panic!("expected Call(f, [x]), got {other:?}"),
+    }
+
+    // Pipe to existing call prepends lhs as first arg: x |> f(a, b)  ==>  f(x, a, b)
+    let e = must_parse_expr("x |> f(a, b)");
+    match e.node {
+        Expr::Call { callee, args, .. } => {
+            assert_eq!(callee.node, Expr::Ident("f".to_string()));
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0].value.node, Expr::Ident("x".to_string()));
+            assert_eq!(args[1].value.node, Expr::Ident("a".to_string()));
+            assert_eq!(args[2].value.node, Expr::Ident("b".to_string()));
+        }
+        other => panic!("expected Call(f, [x, a, b]), got {other:?}"),
+    }
+
+    // AES round pipeline with `|> xor(rks[rnd])`
+    let e = must_parse_expr("st.map(sbox) |> shift_rows |> mix_columns |> xor(rks[rnd])");
+    match e.node {
+        Expr::Binary {
+            op: BinOp::Xor,
+            lhs,
+            rhs,
+        } => {
+            assert!(matches!(rhs.node, Expr::Index { .. }));
+            match lhs.node {
+                Expr::Call { callee, args, .. } => {
+                    assert_eq!(callee.node, Expr::Ident("mix_columns".to_string()));
+                    assert_eq!(args.len(), 1);
+                    match &args[0].value.node {
+                        Expr::Call { callee, args, .. } => {
+                            assert_eq!(callee.node, Expr::Ident("shift_rows".to_string()));
+                            assert_eq!(args.len(), 1);
+                            assert!(matches!(args[0].value.node, Expr::Call { .. }));
+                        }
+                        other => panic!("expected shift_rows call, got {other:?}"),
+                    }
+                }
+                other => panic!("expected mix_columns call, got {other:?}"),
+            }
+        }
+        other => panic!("expected Binary(Xor, mix_columns(...), rks[rnd]), got {other:?}"),
+    }
+
+    // Precedence: strictly higher than comparisons (`==`, `!=`, `<`, `in`, `~=`)
+    let sf = must_parse("assert(x |> f == y)");
+    match &sf.items[0].node {
+        TopDecl::Stmt(Stmt::Assert { cond, .. }) => match &cond.node {
+            Expr::Binary {
+                op: BinOp::Eq,
+                lhs,
+                rhs,
+            } => {
+                assert!(matches!(lhs.node, Expr::Call { .. }));
+                assert_eq!(rhs.node, Expr::Ident("y".to_string()));
+            }
+            other => panic!("expected Eq(f(x), y), got {other:?}"),
+        },
+        other => panic!("expected Assert, got {other:?}"),
+    }
+
+    // Precedence: strictly lower than BitOr (`|`), `xor`, `&`, `+`, `*`, `^`
+    for src in ["a | b |> f", "a xor b |> f", "a & b |> f", "a + b |> f", "a * b |> f", "a^2 |> f"] {
+        let e = must_parse_expr(src);
+        match e.node {
+            Expr::Call { callee, args, .. } => {
+                assert_eq!(callee.node, Expr::Ident("f".to_string()));
+                assert_eq!(args.len(), 1);
+                assert!(
+                    matches!(args[0].value.node, Expr::Binary { .. }),
+                    "expected binary op inside f(...) for `{src}`, got {:?}",
+                    args[0].value.node
+                );
+            }
+            other => panic!("expected Call(f, [Binary]) for `{src}`, got {other:?}"),
+        }
+    }
+
+    // Pipe inside list comprehension
+    let comp = must_parse_expr("[x |> f |> g | x in xs]");
+    match comp.node {
+        Expr::ListComp { elem, .. } => {
+            assert!(matches!(elem.node, Expr::Call { .. }));
+        }
+        other => panic!("expected ListComp, got {other:?}"),
+    }
+
+    // `|> and(y)` and `|> or(y)` also desugar cleanly
+    assert!(matches!(
+        must_parse_expr("a |> and(b)").node,
+        Expr::Binary { op: BinOp::And, .. }
+    ));
+    assert!(matches!(
+        must_parse_expr("a |> or(b)").node,
+        Expr::Binary { op: BinOp::Or, .. }
+    ));
+}
+
+#[test]
+fn test_compound_assignment_operators() {
+    let src = r#"
+x += 1
+x -= 2
+x *= 3
+x /= 4
+x %= 5
+x xor= 0x1B
+x &= 0xff
+x |= 0x80
+x <<= 1
+x >>= 2
+a[i] xor= k
+m[c][r] += 1
+s.count += 1
+output += 1
+f = (v) => { v += 1; return v }
+// ensure comments and neighbors still work
+ok = (a <= b) and (a >= 0) and (a == b) and (a != c)
+sh = (x << 1) + (x >> 1) + (x <<< 2) + (x >>> 2)
+cat = p || q
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 18);
+
+    let expected_ops = [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Div,
+        BinOp::Mod,
+        BinOp::Xor,
+        BinOp::BitAnd,
+        BinOp::BitOr,
+        BinOp::Shl,
+        BinOp::Shr,
+    ];
+    for (idx, exp_op) in expected_ops.iter().enumerate() {
+        match &sf.items[idx].node {
+            TopDecl::Stmt(Stmt::Assign {
+                pattern: Pattern::Ident(name),
+                ty: None,
+                value,
+            }) => {
+                assert_eq!(name, "x");
+                match &value.node {
+                    Expr::Binary { op, lhs, .. } => {
+                        assert_eq!(op, exp_op);
+                        assert_eq!(lhs.node, Expr::Ident("x".to_string()));
+                    }
+                    other => panic!("expected Binary({exp_op:?}), got {other:?}"),
+                }
+            }
+            other => panic!("expected ident compound Assign at {idx}, got {other:?}"),
+        }
+    }
+
+    // Index target: `a[i] xor= k`
+    match &sf.items[10].node {
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Index { base, index },
+            value,
+            ..
+        }) => {
+            assert_eq!(base, "a");
+            assert_eq!(index.node, Expr::Ident("i".to_string()));
+            match &value.node {
+                Expr::Binary {
+                    op: BinOp::Xor,
+                    lhs,
+                    rhs,
+                } => {
+                    assert!(matches!(lhs.node, Expr::Index { .. }));
+                    assert_eq!(rhs.node, Expr::Ident("k".to_string()));
+                }
+                other => panic!("expected Xor binary, got {other:?}"),
+            }
+        }
+        other => panic!("expected index Assign, got {other:?}"),
+    }
+
+    // Nested index target: `m[c][r] += 1`
+    match &sf.items[11].node {
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Index { index, .. },
+            value,
+            ..
+        }) => {
+            assert_eq!(index.node, Expr::Ident("r".to_string()));
+            match &value.node {
+                Expr::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                } => {
+                    assert!(matches!(lhs.node, Expr::Index { .. }));
+                    assert_eq!(rhs.node, Expr::Int(1));
+                }
+                other => panic!("expected Add binary, got {other:?}"),
+            }
+        }
+        other => panic!("expected nested index Assign, got {other:?}"),
+    }
+
+    // Field target: `s.count += 1`
+    match &sf.items[12].node {
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Field { base, field },
+            value,
+            ..
+        }) => {
+            assert_eq!(base, "s");
+            assert_eq!(field, "count");
+            match &value.node {
+                Expr::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                } => {
+                    assert!(matches!(lhs.node, Expr::Field { .. }));
+                    assert_eq!(rhs.node, Expr::Int(1));
+                }
+                other => panic!("expected Add binary, got {other:?}"),
+            }
+        }
+        other => panic!("expected field Assign, got {other:?}"),
+    }
+
+    // `xor =` with whitespace is NOT `XorEq`
+    assert!(parse("x xor = 1").is_err());
+
+    // Invalid target for compound assignment fails cleanly
+    assert!(parse("1 += 2").is_err());
+}
+
+#[test]
+fn test_contextual_field_decl_and_gf2_poly_folding() {
+    let src = r#"
+field F1 = GF(2^8, 0x11B)
+field F2 = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+field F3 = GF(2^8, x^8 xor x^4 xor x^3 xor x xor 1)
+field F4 = GF(2^8, poly)
+field = 42
+fn foo(field: Int) -> Int:
+  field F_local = GF(2^4, X^4 + X + 1)
+  field += 1
+  return field
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 6);
+
+    // Top-level `field F1 = GF(2^8, 0x11B)` -> TopDecl::Const
+    match &sf.items[0].node {
+        TopDecl::Const {
+            name,
+            ty: None,
+            value,
+        } => {
+            assert_eq!(name, "F1");
+            match &value.node {
+                Expr::Call { callee, args, .. } => {
+                    assert_eq!(callee.node, Expr::Ident("GF".to_string()));
+                    assert_eq!(args.len(), 2);
+                    assert_eq!(args[1].value.node, Expr::Int(0x11b));
+                }
+                other => panic!("expected GF call, got {other:?}"),
+            }
+        }
+        other => panic!("expected TopDecl::Const for F1, got {other:?}"),
+    }
+
+    // Top-level `field F2 = GF(2^8, X^8 + X^4 + X^3 + X + 1)` folds poly to 0x11b
+    match &sf.items[1].node {
+        TopDecl::Const {
+            name,
+            ty: None,
+            value,
+        } => {
+            assert_eq!(name, "F2");
+            match &value.node {
+                Expr::Call { args, .. } => {
+                    assert_eq!(args[1].value.node, Expr::Int(0x11b));
+                }
+                other => panic!("expected GF call, got {other:?}"),
+            }
+        }
+        other => panic!("expected TopDecl::Const for F2, got {other:?}"),
+    }
+
+    // Lowercase `x` and `xor` also fold to 0x11b
+    match &sf.items[2].node {
+        TopDecl::Const { value, .. } => match &value.node {
+            Expr::Call { args, .. } => assert_eq!(args[1].value.node, Expr::Int(0x11b)),
+            other => panic!("expected GF call, got {other:?}"),
+        },
+        other => panic!("expected TopDecl::Const for F3, got {other:?}"),
+    }
+
+    // Variable second argument `poly` is left untouched
+    match &sf.items[3].node {
+        TopDecl::Const { value, .. } => match &value.node {
+            Expr::Call { args, .. } => {
+                assert_eq!(args[1].value.node, Expr::Ident("poly".to_string()));
+            }
+            other => panic!("expected GF call, got {other:?}"),
+        },
+        other => panic!("expected TopDecl::Const for F4, got {other:?}"),
+    }
+
+    // `field = 42` still parses as a normal assignment to variable `field`
+    match &sf.items[4].node {
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Ident(name),
+            value,
+            ..
+        }) => {
+            assert_eq!(name, "field");
+            assert_eq!(value.node, Expr::Int(42));
+        }
+        other => panic!("expected `field = 42` Assign, got {other:?}"),
+    }
+
+    // Inside fn: `field` param, local `field F_local = ...`, and `field += 1`
+    match &sf.items[5].node {
+        TopDecl::Fn { params, body, .. } => {
+            assert_eq!(params[0].name, "field");
+            match &body[0].node {
+                Stmt::Assign {
+                    pattern: Pattern::Ident(name),
+                    ty: None,
+                    value,
+                } => {
+                    assert_eq!(name, "F_local");
+                    match &value.node {
+                        Expr::Call { args, .. } => assert_eq!(args[1].value.node, Expr::Int(0x13)),
+                        other => panic!("expected GF call, got {other:?}"),
+                    }
+                }
+                other => panic!("expected local field Assign, got {other:?}"),
+            }
+        }
+        other => panic!("expected Fn foo, got {other:?}"),
+    }
+
+    // Edge cases: exponent > 63 left untouched; bare `x` variable left untouched; duplicate terms cancel
+    let big = must_parse_expr("GF(2^128, X^128 + X^7 + X^2 + X + 1)");
+    match big.node {
+        Expr::Call { args, .. } => assert!(matches!(args[1].value.node, Expr::Binary { .. })),
+        other => panic!("expected GF call, got {other:?}"),
+    }
+    let var_x = must_parse_expr("GF(2^8, x)");
+    match var_x.node {
+        Expr::Call { args, .. } => assert_eq!(args[1].value.node, Expr::Ident("x".to_string())),
+        other => panic!("expected GF call, got {other:?}"),
+    }
+    let cancel = must_parse_expr("GF(2^8, X^8 + X^4 + X^4 + 1)");
+    match cancel.node {
+        Expr::Call { args, .. } => assert_eq!(args[1].value.node, Expr::Int(0x101)),
+        other => panic!("expected GF call, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_inline_if_then_else_expressions() {
+    // `b = if x == 0 then 0 else F(x)^-1`
+    let sf = must_parse("b = if x == 0 then 0 else F(x)^-1");
+    assert_eq!(sf.items.len(), 1);
+    match &sf.items[0].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => match &value.node {
+            Expr::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                assert!(matches!(cond.node, Expr::Binary { op: BinOp::Eq, .. }));
+                assert_eq!(then_expr.node, Expr::Int(0));
+                match &else_expr.node {
+                    Expr::Binary {
+                        op: BinOp::Pow,
+                        lhs,
+                        rhs,
+                    } => {
+                        assert!(matches!(lhs.node, Expr::Call { .. }));
+                        assert!(matches!(
+                            rhs.node,
+                            Expr::Unary {
+                                op: UnaryOp::Neg,
+                                ..
+                            }
+                        ));
+                    }
+                    other => panic!("expected Pow(F(x), Neg(1)), got {other:?}"),
+                }
+            }
+            other => panic!("expected IfExpr, got {other:?}"),
+        },
+        other => panic!("expected Assign, got {other:?}"),
+    }
+
+    // Inline `if ... then ... else ...` inside list comprehension (must NOT swallow `| x in ...`)
+    let comp = must_parse_expr("[if x == 0 then 0 else F(x)^-1 | x in 0..256]");
+    match comp.node {
+        Expr::ListComp { elem, .. } => {
+            assert!(matches!(elem.node, Expr::IfExpr { .. }));
+        }
+        other => panic!("expected ListComp with IfExpr elem, got {other:?}"),
+    }
+
+    // Chained inline `if ... then ... else if ... then ... else ...` and binary ops
+    let chained = must_parse_expr("1 + if x == 0 then 0 else if x == 1 then 1 else F(x)^-1");
+    match chained.node {
+        Expr::Binary {
+            op: BinOp::Add,
+            rhs,
+            ..
+        } => match rhs.node {
+            Expr::IfExpr { else_expr, .. } => {
+                assert!(matches!(else_expr.node, Expr::IfExpr { .. }));
+            }
+            other => panic!("expected nested IfExpr, got {other:?}"),
+        },
+        other => panic!("expected Add(1, IfExpr), got {other:?}"),
+    }
+
+    // Formatter round-trip across all new syntax constructs together
+    let combined = r#"
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+
+fn aes_round(st, rk):
+  k = hex"00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"
+  b = if x == 0 then 0 else F(x)^-1
+  st xor= k
+  return st.map(sbox) |> shift_rows |> mix_columns |> xor(rk)
+"#;
+    let f1 = format_source(combined).expect("format combined should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+
+

@@ -336,6 +336,14 @@ pub fn render_expr(expr: &Expr) -> String {
             Some(w) => format!(r"\texttt{{{}}}_{{{w}}}", escape_latex_text(raw)),
             None => format!(r"\texttt{{{}}}", escape_latex_text(raw)),
         },
+        Expr::HexBytes(bs) => {
+            use std::fmt::Write as _;
+            let mut hex = String::with_capacity(bs.len() * 2);
+            for b in bs {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            format!(r"\texttt{{0x{hex}}}")
+        }
         Expr::Ident(name) => render_ident(name),
         Expr::Unary { op, expr } => {
             let inner = render_expr(&expr.node);

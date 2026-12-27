@@ -13,6 +13,7 @@ pub enum TokenKind {
     Int { raw: String, radix: u32 },
     Float { raw: String, value: f64 },
     Str(String),
+    HexBytes(Vec<u8>),
 
     // The 26 hard keywords
     Import,
@@ -65,6 +66,17 @@ pub enum TokenKind {
     DotDot,      // ..
     CaretCaret,  // ^^
     SeqComp,     // @> or ∘
+    PipeGt,      // |>
+    PlusEq,      // +=
+    MinusEq,     // -=
+    StarEq,      // *=
+    SlashEq,     // /=
+    PercentEq,   // %=
+    XorEq,       // xor= or ⊕=
+    AmpEq,       // &=
+    PipeEq,      // |=
+    ShlEq,       // <<=
+    ShrEq,       // >>=
 
     // Single-char operators & punctuation
     Plus,
@@ -104,6 +116,7 @@ impl TokenKind {
             TokenKind::Int { .. } => "integer literal",
             TokenKind::Float { .. } => "float literal",
             TokenKind::Str(_) => "string literal",
+            TokenKind::HexBytes(_) => "hex byte literal",
             TokenKind::Import => "'import'",
             TokenKind::Module => "'module'",
             TokenKind::Fn => "'fn'",
@@ -152,6 +165,17 @@ impl TokenKind {
             TokenKind::DotDot => "'..'",
             TokenKind::CaretCaret => "'^^'",
             TokenKind::SeqComp => "'@>'",
+            TokenKind::PipeGt => "'|>'",
+            TokenKind::PlusEq => "'+='",
+            TokenKind::MinusEq => "'-='",
+            TokenKind::StarEq => "'*='",
+            TokenKind::SlashEq => "'/='",
+            TokenKind::PercentEq => "'%='",
+            TokenKind::XorEq => "'xor='",
+            TokenKind::AmpEq => "'&='",
+            TokenKind::PipeEq => "'|='",
+            TokenKind::ShlEq => "'<<='",
+            TokenKind::ShrEq => "'>>='",
             TokenKind::Plus => "'+'",
             TokenKind::Minus => "'-'",
             TokenKind::Star => "'*'",
@@ -298,10 +322,10 @@ impl<'a> Lexer<'a> {
                 b'.' => self.lex_dot(),
                 b'^' => self.lex_caret(),
                 b'@' => self.lex_at(),
-                b'+' => self.emit_single(TokenKind::Plus),
-                b'*' => self.emit_single(TokenKind::Star),
-                b'/' => self.emit_single(TokenKind::Slash),
-                b'%' => self.emit_single(TokenKind::Percent),
+                b'+' => self.lex_plus(),
+                b'*' => self.lex_star(),
+                b'/' => self.lex_slash(),
+                b'%' => self.lex_percent(),
                 b':' => self.emit_single(TokenKind::Colon),
                 b';' => self.emit_single(TokenKind::Semicolon),
                 b',' => self.emit_single(TokenKind::Comma),
@@ -867,9 +891,111 @@ impl<'a> Lexer<'a> {
             }
         }
         let text = &self.src[start..self.pos];
+        if (text == "hex" || text == "HEX") && self.bytes.get(self.pos) == Some(&b'"') {
+            self.lex_hex_bytes(start, line, col);
+            return;
+        }
+        if text == "xor"
+            && self.bytes.get(self.pos) == Some(&b'=')
+            && self.bytes.get(self.pos + 1) != Some(&b'=')
+        {
+            self.pos += 1;
+            self.col += 1;
+            self.tokens.push(Token::new(
+                TokenKind::XorEq,
+                Span::new(start, self.pos, line, col),
+            ));
+            return;
+        }
         let kind = keyword_or_ident(text);
         self.tokens
             .push(Token::new(kind, Span::new(start, self.pos, line, col)));
+    }
+
+    fn lex_hex_bytes(&mut self, start: usize, start_line: usize, start_col: usize) {
+        // Consume opening '"'.
+        self.pos += 1;
+        self.col += 1;
+        let mut hex_digits: Vec<u8> = Vec::new();
+        let mut closed = false;
+        let mut had_invalid = false;
+
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    self.col += 1;
+                    closed = true;
+                    break;
+                }
+                b' ' | b'\t' | b'_' => {
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                b'\r' => {
+                    self.pos += 1;
+                    if self.bytes.get(self.pos) == Some(&b'\n') {
+                        self.pos += 1;
+                    }
+                    self.line += 1;
+                    self.col = 1;
+                }
+                b'\n' => {
+                    self.pos += 1;
+                    self.line += 1;
+                    self.col = 1;
+                }
+                b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                    hex_digits.push(b);
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                _ => {
+                    let bad_start = self.pos;
+                    let bad_line = self.line;
+                    let bad_col = self.col;
+                    let ch = self.next_char();
+                    had_invalid = true;
+                    self.errors.push(ParseError {
+                        code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                        message: format!("invalid character '{ch}' in hex byte literal"),
+                        span: Span::new(bad_start, self.pos, bad_line, bad_col),
+                        hint: Some(
+                            "hex byte literals may only contain [0-9a-fA-F], whitespace, or '_'"
+                                .to_string(),
+                        ),
+                    });
+                }
+            }
+        }
+
+        let span = Span::new(start, self.pos, start_line, start_col);
+        if !closed {
+            self.errors.push(ParseError {
+                code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                message: "unterminated hex byte literal".to_string(),
+                span,
+                hint: Some("add a closing '\"'".to_string()),
+            });
+        } else if !had_invalid && hex_digits.len() % 2 != 0 {
+            self.errors.push(ParseError {
+                code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                message: format!(
+                    "hex byte literal has odd number of hex digits ({})",
+                    hex_digits.len()
+                ),
+                span,
+                hint: Some("each byte requires two hex digits (e.g. hex\"0f\")".to_string()),
+            });
+        }
+
+        let mut bytes = Vec::with_capacity(hex_digits.len() / 2);
+        for pair in hex_digits.chunks_exact(2) {
+            bytes.push((hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]));
+        }
+        self.tokens
+            .push(Token::new(TokenKind::HexBytes(bytes), span));
     }
 
     fn lex_lt(&mut self) {
@@ -893,6 +1019,11 @@ impl<'a> Lexer<'a> {
                 self.advance_n(3);
                 self.tokens
                     .push(Token::new(TokenKind::RotL, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'<'), Some(b'='), _) => {
+                self.advance_n(3);
+                self.tokens
+                    .push(Token::new(TokenKind::ShlEq, Span::new(start, self.pos, line, col)));
             }
             (Some(b'-'), _, _) => {
                 self.advance_n(2);
@@ -929,6 +1060,11 @@ impl<'a> Lexer<'a> {
                 self.tokens
                     .push(Token::new(TokenKind::RotR, Span::new(start, self.pos, line, col)));
             }
+            (Some(b'>'), Some(b'=')) => {
+                self.advance_n(3);
+                self.tokens
+                    .push(Token::new(TokenKind::ShrEq, Span::new(start, self.pos, line, col)));
+            }
             (Some(b'>'), _) => {
                 self.advance_n(2);
                 self.tokens
@@ -951,14 +1087,90 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        if self.peek_byte(1) == Some(b'>') {
+        match self.peek_byte(1) {
+            Some(b'>') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Arrow, Span::new(start, self.pos, line, col)));
+            }
+            Some(b'=') => {
+                self.advance_n(2);
+                self.tokens.push(Token::new(
+                    TokenKind::MinusEq,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Minus, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_plus(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'=') {
             self.advance_n(2);
             self.tokens
-                .push(Token::new(TokenKind::Arrow, Span::new(start, self.pos, line, col)));
+                .push(Token::new(TokenKind::PlusEq, Span::new(start, self.pos, line, col)));
         } else {
             self.advance_n(1);
             self.tokens
-                .push(Token::new(TokenKind::Minus, Span::new(start, self.pos, line, col)));
+                .push(Token::new(TokenKind::Plus, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_star(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'=') {
+            self.advance_n(2);
+            self.tokens
+                .push(Token::new(TokenKind::StarEq, Span::new(start, self.pos, line, col)));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Star, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_slash(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'=') {
+            self.advance_n(2);
+            self.tokens.push(Token::new(
+                TokenKind::SlashEq,
+                Span::new(start, self.pos, line, col),
+            ));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Slash, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_percent(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'=') {
+            self.advance_n(2);
+            self.tokens.push(Token::new(
+                TokenKind::PercentEq,
+                Span::new(start, self.pos, line, col),
+            ));
+        } else {
+            self.advance_n(1);
+            self.tokens.push(Token::new(
+                TokenKind::Percent,
+                Span::new(start, self.pos, line, col),
+            ));
         }
     }
 
@@ -1021,16 +1233,29 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        if self.peek_byte(1) == Some(b'|') {
-            self.advance_n(2);
-            self.tokens.push(Token::new(
-                TokenKind::PipePipe,
-                Span::new(start, self.pos, line, col),
-            ));
-        } else {
-            self.advance_n(1);
-            self.tokens
-                .push(Token::new(TokenKind::Pipe, Span::new(start, self.pos, line, col)));
+        match self.peek_byte(1) {
+            Some(b'|') => {
+                self.advance_n(2);
+                self.tokens.push(Token::new(
+                    TokenKind::PipePipe,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            Some(b'>') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::PipeGt, Span::new(start, self.pos, line, col)));
+            }
+            Some(b'=') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::PipeEq, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Pipe, Span::new(start, self.pos, line, col)));
+            }
         }
     }
 
@@ -1038,14 +1263,22 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        if self.peek_byte(1) == Some(b'&') {
-            self.advance_n(2);
-            self.tokens
-                .push(Token::new(TokenKind::AmpAmp, Span::new(start, self.pos, line, col)));
-        } else {
-            self.advance_n(1);
-            self.tokens
-                .push(Token::new(TokenKind::Amp, Span::new(start, self.pos, line, col)));
+        match self.peek_byte(1) {
+            Some(b'&') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::AmpAmp, Span::new(start, self.pos, line, col)));
+            }
+            Some(b'=') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::AmpEq, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Amp, Span::new(start, self.pos, line, col)));
+            }
         }
     }
 
@@ -1142,7 +1375,17 @@ impl<'a> Lexer<'a> {
             '⇒' => TokenKind::Implies,
             '⇔' => TokenKind::Iff,
             '≈' => TokenKind::Indist,
-            '⊕' => TokenKind::Xor,
+            '⊕' => {
+                if self.bytes.get(self.pos) == Some(&b'=')
+                    && self.bytes.get(self.pos + 1) != Some(&b'=')
+                {
+                    self.pos += 1;
+                    self.col += 1;
+                    TokenKind::XorEq
+                } else {
+                    TokenKind::Xor
+                }
+            }
             '⋘' => TokenKind::RotL,
             '⋙' => TokenKind::RotR,
             '‖' => TokenKind::PipePipe,
@@ -1214,6 +1457,15 @@ impl<'a> Lexer<'a> {
         self.pos += ch.len_utf8();
         self.col += 1;
         ch
+    }
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
     }
 }
 

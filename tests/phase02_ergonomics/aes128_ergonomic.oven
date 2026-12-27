@@ -1,0 +1,112 @@
+// Phase 02 Ergonomics Corpus: Algebraic AES-128 (NIST FIPS 197)
+// Demonstrates field F = GF(2^8, X^8 + X^4 + X^3 + X + 1), Matrix(F, ...),
+// width-aware Byte + <<<, chunks/flatten/rotl, auto-broadcasting .map(sbox),
+// array-param .map(mix_col), pipe chains |>, |> xor(...), compound xor=, and hex"...".
+
+level L1
+
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+
+const MDS = Matrix(F, [
+  [2, 3, 1, 1],
+  [1, 2, 3, 1],
+  [1, 1, 2, 3],
+  [3, 1, 1, 2]
+])
+
+const INV_MDS = Matrix(F, [
+  [0x0e, 0x0b, 0x0d, 0x09],
+  [0x09, 0x0e, 0x0b, 0x0d],
+  [0x0d, 0x09, 0x0e, 0x0b],
+  [0x0b, 0x0d, 0x09, 0x0e]
+])
+
+// Algebraic FIPS 197 S-box: multiplicative inverse in GF(2^8) + affine rotation
+fn sbox(x: Byte) -> Byte:
+  fx = F(x)
+  b = Byte(if fx == F(0) then F(0) else fx^-1)
+  b xor (b <<< 1) xor (b <<< 2) xor (b <<< 3) xor (b <<< 4) xor 0x63
+
+// Algebraic FIPS 197 Inverse S-box: inverse affine rotation + GF(2^8) inverse
+fn inv_sbox(x: Byte) -> Byte:
+  b = Byte(x)
+  a = F((b <<< 1) xor (b <<< 3) xor (b <<< 6) xor 0x05)
+  Byte(if a == F(0) then F(0) else a^-1)
+
+fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn inv_shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + 4 - r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  MDS * col
+
+fn inv_mix_col(col: Byte[4]) -> Byte[4]:
+  INV_MDS * col
+
+fn mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(mix_col)
+
+fn inv_mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(inv_mix_col)
+
+fn expand_key(key: Byte[16]) -> Byte[4][4][11]:
+  w = chunks(key, 4)
+  for i in 4..44:
+    t = w[i - 1]
+    if i % 4 == 0:
+      t = rotl(t, 1).map(sbox)
+      t[0] xor= Byte(F(2)^(i / 4 - 1))
+    w[i] = w[i - 4] xor t
+  chunks(w, 4)
+
+fn aes128_encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = chunks(pt, 4) |> xor(rks[0])
+  for r in 1..10:
+    st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+  st.map(sbox) |> shift_rows |> xor(rks[10]) |> flatten
+
+fn aes128_decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = chunks(ct, 4) |> xor(rks[10])
+  for step in 1..10:
+    r = 10 - step
+    st = inv_shift_rows(st).map(inv_sbox) |> xor(rks[r]) |> inv_mix_cols
+  inv_shift_rows(st).map(inv_sbox) |> xor(rks[0]) |> flatten
+
+test "Algebraic S-box bijection and spot checks":
+  assert(sbox(Byte(0x00)) == Byte(0x63), "sbox(0x00) must be 0x63")
+  assert(sbox(Byte(0x01)) == Byte(0x7c), "sbox(0x01) must be 0x7c")
+  assert(sbox(Byte(0x53)) == Byte(0xed), "sbox(0x53) must be 0xed")
+  assert(sbox(Byte(0xff)) == Byte(0x16), "sbox(0xff) must be 0x16")
+  for x in 0..256:
+    bx = Byte(x)
+    assert(inv_sbox(sbox(bx)) == bx, "inv_sbox(sbox(x)) must equal x")
+    assert(sbox(inv_sbox(bx)) == bx, "sbox(inv_sbox(x)) must equal x")
+
+test "AES-128 NIST FIPS 197 Appendix C.1, Appendix B, and SP 800-38A KATs":
+  // NIST FIPS 197 Appendix C.1
+  pt_c1  = hex"00112233 44556677 8899aabb ccddeeff"
+  key_c1 = hex"00010203 04050607 08090a0b 0c0d0e0f"
+  ct_c1  = hex"69c4e0d8 6a7b0430 d8cdb780 70b4c55a"
+  got_c1 = aes128_encrypt(pt_c1, key_c1)
+  assert(got_c1 == ct_c1, "FIPS 197 Appendix C.1 encryption mismatch")
+  assert(aes128_decrypt(got_c1, key_c1) == pt_c1, "FIPS 197 Appendix C.1 decryption mismatch")
+
+  // NIST FIPS 197 Appendix B
+  pt_b   = hex"3243f6a8_885a308d_313198a2_e0370734"
+  key_b  = hex"2b7e1516_28aed2a6_abf71588_09cf4f3c"
+  ct_b   = hex"3925841d_02dc09fb_dc118597_196a0b32"
+  got_b  = aes128_encrypt(pt_b, key_b)
+  assert(got_b == ct_b, "FIPS 197 Appendix B encryption mismatch")
+  assert(aes128_decrypt(got_b, key_b) == pt_b, "FIPS 197 Appendix B decryption mismatch")
+
+  // NIST SP 800-38A F.1.1 (ECB-AES128 block 1)
+  pt_ecb  = HEX"6bc1bee2 2e409f96 e93d7e11 7393172a"
+  key_ecb = HEX"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  ct_ecb  = HEX"3ad77bb4 0d7a3660 a89ecaf3 2466ef97"
+  got_ecb = aes128_encrypt(pt_ecb, key_ecb)
+  assert(got_ecb == ct_ecb, "NIST SP 800-38A F.1.1 encryption mismatch")
+  assert(aes128_decrypt(got_ecb, key_ecb) == pt_ecb, "NIST SP 800-38A F.1.1 decryption mismatch")

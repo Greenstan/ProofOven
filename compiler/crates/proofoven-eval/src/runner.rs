@@ -91,6 +91,13 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
 
 fn shrink_candidates(v: &Value) -> Vec<Value> {
     match v {
+        Value::Byte(b) => {
+            if *b == 0 {
+                Vec::new()
+            } else {
+                vec![Value::Byte(0), Value::Byte(b / 2), Value::Byte(b - 1)]
+            }
+        }
         Value::Int(n) => {
             if *n == 0 {
                 Vec::new()

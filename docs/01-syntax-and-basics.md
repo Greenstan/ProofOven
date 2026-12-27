@@ -23,11 +23,19 @@ fn xor_pad_inline(msg: Bits(128), key: Bits(128)) -> Bits(128) {
 // Mixed single-line braced action inside an indented loop
 fn sum_squares(n: Nat) -> Nat:
   acc = 0
-  for i in 0..n { acc = acc + i * i }
+  for i in 0..n { acc += i * i }
   return acc
 ```
 
 Bindings need **no mandatory `let`, `mut`, or `;`**. Semicolons remain allowed to put multiple short statements on one line (`r <-$ Z_q; A = g^r`), and `let` / `let mut` remain accepted as optional prefixes.
+
+**Compound assignments** (`+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=`) work on local variables, array indices, and struct/map fields:
+
+```oven
+acc += delta
+t[0] xor= Byte(F(2)^(round - 1))
+state.mask <<= 1
+```
 
 Comments use `//` for line comments, `///` for doc comments (preserved in LaTeX & LSP hover), and `/* ... */` for block comments.
 
@@ -44,13 +52,13 @@ verify   abort    send     recv     and      or       not
 xor      true     false    forall   exists
 ```
 
-All other declaration and clause words—including `level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`—are **contextual**. They are recognized only in declaration heads or clause positions, so you can use them freely as ordinary variable names:
+All other declaration and clause words—including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`—are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
 
 ```oven
 fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) -> Bits(128):
-  proof = key xor state
+  field = key xor state
   party = round + 1
-  return proof xor (nonce || 0x00000000:32)
+  return field xor (nonce || 0x00000000:32)
 ```
 
 ---
@@ -64,6 +72,7 @@ fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) ->
 | Bitwise XOR / direct sum | `xor` (or `^^`) | `⊕` | `\oplus` |
 | Random sampling | `<-$` | `←$` | `\sample` |
 | Return type / party send | `->` | `→` | `\rightarrow` |
+| Dataflow pipe | `\|>` | `▷` | `\triangleright` |
 | Arrow function / closure | `=>` | `↦` | `\mapsto` |
 | Logical implication / iff | `==>`, `<==>` | `⇒`, `⇔` | `\Rightarrow`, `\Leftrightarrow` |
 | Rotate left / right | `<<<`, `>>>` | `⋘`, `⋙` | `\lll`, `\ggg` |
@@ -103,9 +112,21 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation—never bitw
 | **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons, set membership, indistinguishability |
 | **2** | `and`, `&&` | Left | Logical AND |
 | **1** | `or` | Left | Logical OR |
+| **0.5** | `\|>` | Left | Dataflow pipe (`x \|> f`, `x \|> g(a, b)`, `x \|> xor(k)`) |
 | **0** | `=>` ; `==>`, `<==>` | Right | Arrow function; logical implication & equivalence |
 
-*(Inner product uses `inner(a, b)` so `<` and `>` never collide with comparison operators.)*
+*(Inner product uses `inner(a, b)` so `<` and `>` never collide with comparison operators. Compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` are statement-level.)*
+
+### Dataflow Pipe Operator (`|>`)
+
+The left-associative pipe operator `|>` feeds the left-hand expression as the first argument to the right-hand call or callable, keeping multi-stage round functions readable left-to-right:
+
+```oven
+// `x |> f`       desugars to `f(x)`
+// `x |> g(a, b)` desugars to `g(x, a, b)`
+// `x |> xor(k)`  desugars to `x xor k` (supports scalars, 1D byte lists, and 2D states)
+st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+```
 
 ---
 
@@ -115,16 +136,22 @@ Literals infer their numeric, field, or bitvector type from context—eliminatin
 
 | Literal / Type | Examples | Notes |
 | :--- | :--- | :--- |
-| **Integers & Modular Rings** | `Nat`, `Int`, `Z_26`, `Z_q`, `Z_p^*`, `F_p` | `0`, `1`, `0x63`, `3329` infer width/modulus from surrounding type |
-| **Bitvectors & Words** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)` | Explicit width suffix when needed: `0x1b:8`, `0b10110:5`, `0^lambda` |
-| **Extension & Poly Rings** | `GF(2^8)`, `PolyRing(Z_q, X^256 + 1)` | Polynomial literals `X^8 + X^4 + X^3 + X + 1` |
+| **Integers & Modular Rings** | `Nat`, `Int`, `Z_26`, `Z_q`, `Z(n)`, `Z_p^*`, `F_p` | `0`, `1`, `0x63`, `3329` infer width/modulus from surrounding type; `Z(n)` creates a modular ring |
+| **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0^lambda`); `hex"0011 22_33"` / `HEX"..."` byte literals |
+| **Extension & Poly Rings** | `GF(2^k, poly)`, `PolyRing(Z_q, X^256 + 1)` | Integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus |
 | **Reals & Probabilities** | `Real`, `Rat`, `Float`, `FixedPoint` | Exact rationals (`1/4`, `2^-128`) for bounds & TVD |
 | **Collections & Records** | `T[n]`, `T[*]`, `Set(T)`, `Map(K, V)`, `struct`, `enum` | Fixed-length arrays, dynamic lists, finite sets, maps |
 | **Quantum & Secret Types** | `Qubit`, `QReg(n)`, `Share(T, t)`, `Circuit(A -> B)` | Linear ownership inferred automatically for `Qubit`/`QReg` |
 | **Strings & Domain Tags** | `Str`, `"ipsica/w"` | Automatically typed as `Domain<"ipsica/w">` in oracle positions |
 
 ```oven
+// Contextual `field` declarations for binary extension fields & modular rings
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)   // equivalent to GF(2^8, 0x11B)
+field Zp = Z(65537)                           // modular ring / prime field mod 65537
+
 const AES_POLY = X^8 + X^4 + X^3 + X + 1
+const KEY = hex"00010203 04050607 08090a0b 0c0d0e0f"
+const IV  = hex"00_11_22_33_44_55_66_77"
 type Block = Bits(128)
 type State4x4 = Byte[4][4]
 
@@ -137,6 +164,27 @@ enum Mode:
   ECB
   CTR
   GCM
+```
+
+### `hex"..."` Byte Literals & Width-Aware `Byte`
+
+- **`hex"..."` / `HEX"..."` literals** decode directly into byte arrays and ignore spaces and `_` separators for readability (`hex"0011 22_33"` equals `hex"00112233"`).
+- **Width-aware `Byte`** keeps all bitwise operations (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~`) strictly within 8 bits—no manual `& 0xFF` masks are needed:
+
+```oven
+b = Byte(0x81)
+assert((b << 1) == Byte(0x02))    // 8-bit shift, no `& 0xFF` needed
+assert((b <<< 1) == Byte(0x03))   // 8-bit cyclic rotate left
+assert((b >>> 1) == Byte(0xc0))   // 8-bit cyclic rotate right
+assert((~b) == Byte(0x7e))        // 8-bit bitwise NOT
+```
+
+### Inline Conditional Expressions
+
+Alongside indented `if`/`else` blocks, single-line expressions use `if cond then expr1 else expr2`:
+
+```oven
+inv = if x == F(0) then F(0) else F(x)^-1
 ```
 
 ---
@@ -207,6 +255,11 @@ fn split_block(b: Bits(128)) -> (Bits(64), Bits(64)):
   return (left, right)
 
 // Range forms: exclusive `0..4` => [0, 1, 2, 3], inclusive `1..=4` => [1, 2, 3, 4]
+
+// Shape helpers, elementwise `xor`, and auto-broadcasting `.map(f)`
+st = chunks(hex"00112233 44556677 8899aabb ccddeeff", 4)
+st = st.map(sbox) |> shift_rows |> xor(round_key)
+out = flatten(st)
 ```
 
 Next: [02 — Functions & Standard Library](02-functions-and-stdlib.md).

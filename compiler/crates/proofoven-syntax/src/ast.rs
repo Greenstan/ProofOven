@@ -604,6 +604,7 @@ pub enum Expr {
         raw: String,
         width: Option<usize>,
     },
+    HexBytes(Vec<u8>),
     Ident(String),
     Unary {
         op: UnaryOp,

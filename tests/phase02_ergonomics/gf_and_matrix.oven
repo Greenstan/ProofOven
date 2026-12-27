@@ -1,0 +1,173 @@
+// Phase 02 Ergonomics Corpus: Finite Fields GF(2^k), Matrices & Modular Rings Z(n)
+// Exhaustively verifies GF(2^8, 0x11B), GF(2^8, X^8 + X^4 + X^3 + X + 1),
+// GF(2^4, X^4 + X + 1), Matrix(F, ...) multiplication, transpose, det, and Z(n).
+
+level L1
+
+field F_hex  = GF(2^8, 0x11B)
+field F_poly = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+field GF16   = GF(2^4, X^4 + X + 1)
+
+field Z3120  = Z(3120)
+field Z3233  = Z(3233)
+field Z65537 = Z(65537)
+
+const MDS = Matrix(F_poly, [
+  [2, 3, 1, 1],
+  [1, 2, 3, 1],
+  [1, 1, 2, 3],
+  [3, 1, 1, 2]
+])
+
+const INV_MDS = Matrix(F_poly, [
+  [0x0e, 0x0b, 0x0d, 0x09],
+  [0x09, 0x0e, 0x0b, 0x0d],
+  [0x0d, 0x09, 0x0e, 0x0b],
+  [0x0b, 0x0d, 0x09, 0x0e]
+])
+
+const I4 = Matrix(F_poly, [
+  [1, 0, 0, 0],
+  [0, 1, 0, 0],
+  [0, 0, 1, 0],
+  [0, 0, 0, 1]
+])
+
+test "GF(2^8) hex vs polynomial modulus equivalence and field axioms":
+  // FIPS 197 known multiplication vectors
+  assert(F_hex(0x57) * F_hex(0x83) == F_hex(0xc1), "GF(2^8, 0x11B): 0x57 * 0x83 == 0xc1")
+  assert(F_hex(0x57) * F_hex(0x13) == F_hex(0xfe), "GF(2^8, 0x11B): 0x57 * 0x13 == 0xfe")
+  assert(F_poly(0x57) * F_poly(0x83) == F_poly(0xc1), "GF(2^8, poly): 0x57 * 0x83 == 0xc1")
+  assert(F_poly(0x57) * F_poly(0x13) == F_poly(0xfe), "GF(2^8, poly): 0x57 * 0x13 == 0xfe")
+
+  // Equivalence across arithmetic operations on sample elements
+  samples = [0x01, 0x02, 0x1b, 0x53, 0x57, 0x83, 0xa5, 0xca, 0xff]
+  for x in samples:
+    hx = F_hex(x)
+    px = F_poly(x)
+    // Additive & multiplicative identities and characteristic 2
+    assert(hx + F_hex(0) == hx, "additive identity failed")
+    assert(hx + hx == F_hex(0), "characteristic 2: a + a == 0")
+    assert(hx * F_hex(1) == hx, "multiplicative identity failed")
+    assert(px + F_poly(0) == px, "poly additive identity failed")
+    assert(px * F_poly(1) == px, "poly multiplicative identity failed")
+
+    // Inverse, division, and multiplicative group order (2^8 - 1 = 255)
+    assert(hx * hx^-1 == F_hex(1), "hex a * a^-1 == 1")
+    assert(px * px^-1 == F_poly(1), "poly a * a^-1 == 1")
+    assert(hx / hx == F_hex(1), "hex a / a == 1")
+    assert(px / px == F_poly(1), "poly a / a == 1")
+    assert(hx^-1 == hx^254, "hex a^-1 == a^254")
+    assert(px^255 == F_poly(1), "poly a^255 == 1")
+    assert(Byte(hx^-1) == Byte(px^-1), "hex and poly inverses must match")
+
+  // Commutativity, associativity, subtraction, division, and distributive law
+  a = F_poly(0x57)
+  b = F_poly(0x83)
+  c = F_poly(0x13)
+  assert(a + b == b + a, "addition must commute")
+  assert(a * b == b * a, "multiplication must commute")
+  assert(a - b == a + b, "subtraction equals addition in GF(2^8)")
+  assert((a * b) * c == a * (b * c), "multiplication must associate")
+  assert(a * (b + c) == a * b + a * c, "distributive law failed")
+  assert((a * b) / b == a, "(a * b) / b == a")
+  assert((a / b) * b == a, "(a / b) * b == a")
+
+  // Cross-check F_hex vs F_poly on pairs
+  for x in [0x03, 0x1b, 0x57, 0xca]:
+    for y in [0x02, 0x13, 0x83, 0xff]:
+      assert(Byte(F_hex(x) + F_hex(y)) == Byte(F_poly(x) + F_poly(y)))
+      assert(Byte(F_hex(x) - F_hex(y)) == Byte(F_poly(x) - F_poly(y)))
+      assert(Byte(F_hex(x) * F_hex(y)) == Byte(F_poly(x) * F_poly(y)))
+      assert(Byte(F_hex(x) / F_hex(y)) == Byte(F_poly(x) / F_poly(y)))
+
+test "GF(2^4, X^4 + X + 1) exhaustive field verification":
+  // Known multiplication check: (X^3 + 1)(X^3 + X^2) mod (X^4 + X + 1) = X^2 + X = 0x06
+  assert(GF16(0x09) * GF16(0x0c) == GF16(0x06), "GF16(0x09) * GF16(0x0c) == GF16(0x06)")
+
+  // Primitive generator X (0x02) has exact order 15
+  g = GF16(2)
+  assert(g^15 == GF16(1), "g^15 == 1 in GF(2^4)")
+  assert(g^3 != GF16(1), "order of g must not divide 3")
+  assert(g^5 != GF16(1), "order of g must not divide 5")
+
+  // Exhaustively verify all 16 elements
+  for i in 0..16:
+    a = GF16(i)
+    assert(a + GF16(0) == a, "GF16 additive identity")
+    assert(a + a == GF16(0), "GF16 characteristic 2")
+    assert(a * GF16(1) == a, "GF16 multiplicative identity")
+    if i != 0:
+      assert(a * a^-1 == GF16(1), "GF16 multiplicative inverse")
+      assert(a / a == GF16(1), "GF16 self division")
+      assert(a^15 == GF16(1), "GF16 multiplicative order 15")
+      assert(a^14 == a^-1, "GF16 a^14 == a^-1")
+
+test "Matrix(F, ...) multiplication, transpose, and determinant":
+  // AES MDS * INV_MDS == Identity
+  assert(MDS * INV_MDS == I4, "MDS * INV_MDS must equal identity matrix")
+  assert(INV_MDS * MDS == I4, "INV_MDS * MDS must equal identity matrix")
+  assert(MDS * I4 == MDS, "MDS * I4 == MDS")
+
+  // Determinants over GF(2^8)
+  assert(det(I4) == F_poly(1), "det(I4) == 1")
+  assert(det(MDS) == F_poly(1), "det(MDS) == 1")
+  assert(det(INV_MDS) == F_poly(1), "det(INV_MDS) == 1")
+
+  // 2x2 matrices over GF(2^8): det(A * B) == det(A) * det(B) and transpose laws
+  A2 = Matrix(F_poly, [
+    [0x57, 0x13],
+    [0x02, 0x83]
+  ])
+  B2 = Matrix(F_poly, [
+    [0x0e, 0x0b],
+    [0x09, 0x0d]
+  ])
+  // det(A2) = 0x57 * 0x83 + 0x13 * 0x02 = 0xc1 xor 0x26 = 0xe7
+  assert(det(A2) == F_poly(0xe7), "det(A2) must be 0xe7")
+  assert(det(transpose(A2)) == det(A2), "det(A^T) == det(A)")
+  assert(det(A2 * B2) == det(A2) * det(B2), "det(A * B) == det(A) * det(B)")
+
+  // Transpose involution and reverse-product law
+  assert(transpose(transpose(MDS)) == MDS, "transpose(transpose(M)) == M")
+  assert(transpose(A2 * B2) == transpose(B2) * transpose(A2), "(AB)^T == B^T A^T")
+  assert(transpose(MDS) * transpose(INV_MDS) == I4, "MDS^T * INV_MDS^T == I4")
+
+  // Matrix-vector product consistency with AES MixColumns
+  col = [F_poly(0xd4), F_poly(0xbf), F_poly(0x5d), F_poly(0x30)]
+  mixed = MDS * col
+  // FIPS 197 Section 5.1.3 known column vector: [d4, bf, 5d, 30] -> [04, 66, 81, e5]
+  assert(mixed == [F_poly(0x04), F_poly(0x66), F_poly(0x81), F_poly(0xe5)], "MDS * col FIPS 197 mismatch")
+  assert(INV_MDS * mixed == col, "INV_MDS * (MDS * col) must recover col")
+
+test "Z(n) modular rings: Z(3120), Z(3233) RSA, and Z(65537) Fermat":
+  // Z(3120): phi(61 * 53) = 3120, classic RSA exponent inverse
+  e = Z3120(17)
+  d = e^-1
+  assert(d == Z3120(2753), "17^-1 mod 3120 must be 2753")
+  assert(e * d == Z3120(1), "17 * 17^-1 == 1 in Z(3120)")
+  assert(Z3120(5) - Z3120(12) == Z3120(3113), "wrap-around subtraction in Z(3120)")
+
+  // Binomial identity (a + b)^2 == a^2 + 2ab + b^2 in Z(3120)
+  u = Z3120(1234)
+  v = Z3120(2345)
+  assert((u + v)^2 == u^2 + Z3120(2) * u * v + v^2, "(u + v)^2 identity in Z(3120)")
+
+  // Textbook RSA encryption/decryption in Z(3233)
+  m = Z3233(65)
+  ct = m^17
+  assert(ct == Z3233(2790), "65^17 mod 3233 == 2790")
+  assert(ct^2753 == m, "RSA decryption round-trip in Z(3233)")
+
+  // Prime field Z(65537): inverses, binomial identity, and Fermat's Little Theorem
+  p_a = Z65537(12345)
+  p_b = Z65537(54321)
+  assert(p_a * p_a^-1 == Z65537(1), "a * a^-1 == 1 in Z(65537)")
+  assert((p_a * p_b) / p_b == p_a, "(a * b) / b == a in Z(65537)")
+  assert((p_a + p_b)^2 == p_a^2 + Z65537(2) * p_a * p_b + p_b^2, "(a + b)^2 in Z(65537)")
+
+  for val in [2, 3, 7, 42, 12345, 65536]:
+    z = Z65537(val)
+    assert(z^65536 == Z65537(1), "Fermat Little Theorem: a^(p-1) == 1 mod 65537")
+    assert(z^65535 == z^-1, "a^(p-2) == a^-1 mod 65537")
+    assert(z * z^-1 == Z65537(1), "z * z^-1 == 1 mod 65537")

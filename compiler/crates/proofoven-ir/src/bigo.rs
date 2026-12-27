@@ -511,6 +511,7 @@ impl<'a> CostCtx<'a> {
             | Expr::Bool(_)
             | Expr::Str(_)
             | Expr::Bits { .. }
+            | Expr::HexBytes(_)
             | Expr::Ident(_) => Cost::one(),
         }
     }

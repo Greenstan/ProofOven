@@ -35,6 +35,21 @@ fn feistel_encrypt(rounds: Nat, F, block: (Bits(64), Bits(64)), keys: Bits(64)[*
   return (l, r)
 ```
 
+### Pipe Chains (`|>`)
+
+Functions, closures, and `xor(k)` compose cleanly with the left-to-right pipe operator `|>`:
+
+```oven
+fn double(x: Int) -> Int: x * 2
+fn mix(x: Int, a: Int, b: Int) -> Int: x * a + b
+
+// `5 |> double |> mix(3, 4) |> xor(0x0f)` == `((double(5) * 3 + 4) xor 0x0f)`
+val = 5 |> double |> mix(3, 4) |> xor(0x0f)
+
+// Round pipeline on a 4x4 cipher state
+st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+```
+
 Functions may also carry optional effect rows (`! Prob`, `! Abort`, `! Quantum`) and cost annotations (`@ Cost { time: O(n) }`), though both are inferred automatically when omitted.
 
 ---
@@ -75,12 +90,14 @@ oven> :bake
 
 All standard library modules can be imported and executed directly in plain functions, scripts, `test` blocks, or `oven repl`—with zero `protocol` wrapper.
 
-### 3.1 `std.math` — Number Theory & Modular Arithmetic
+### 3.1 `std.math` — Number Theory, Finite Fields `GF(2^k)` & Modular Rings `Z(n)`
 
-Provides exact arbitrary-precision integers and number-theoretic routines:
+Provides exact arbitrary-precision integers, number-theoretic routines, binary extension fields, and modular rings:
 
-| Function | Signature / Meaning |
+| Function / Constructor | Signature / Meaning |
 | :--- | :--- |
+| `field F = GF(2^k, poly)` | Binary extension field `GF(2^k)` with integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; supports `+`, `-`, `*`, `/`, `^`, `^-1` |
+| `field R = Z(n)` | Modular ring `Z / nZ` (or prime field when `n` is prime); supports `+`, `-`, `*`, `/`, `^`, `^-1` |
 | `egcd(a, b)` | Extended Euclidean algorithm returning `(g, s, t)` with `a * s + b * t == g` |
 | `gcd(a, b)`, `lcm(a, b)` | Greatest common divisor and least common multiple |
 | `mod_inv(a, n)` | Multiplicative inverse of `a` modulo `n` (aborts / returns `None` if `gcd(a, n) != 1`) |
@@ -92,6 +109,18 @@ Provides exact arbitrary-precision integers and number-theoretic routines:
 
 ```oven
 import std.math.{crt, egcd, mod_inv, mod_pow, is_prime}
+
+// Binary extension field & modular ring arithmetic
+field F  = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+field Zp = Z(65537)
+
+fn field_demo() -> Bool:
+  a = F(0x57)
+  b = F(0x83)
+  ok_gf = (a * b == F(0xc1)) and (a * a^-1 == F(1))
+  x = Zp(12345)
+  ok_zp = (x * x^-1 == Zp(1)) and (x^65536 == Zp(1))
+  return ok_gf and ok_zp
 
 fn rsa_crt_sign(m: Int, d: Int, p: Int, q: Int) -> Int:
   dp = d % (p - 1)
@@ -127,10 +156,18 @@ fn bls_pairing_check(sk: BLS12_381.Scalar, msg: Bits(*)) -> Bool:
   return BLS12_381.pair(sig, BLS12_381.G2_gen) == BLS12_381.pair(H_m, pk)
 ```
 
-### 3.3 `std.bytes` — Serialization & Canonical Transcripts
+### 3.3 `std.bytes` — Byte Literals, Width-Aware `Byte`, Shapes & Serialization
 
-Deterministic byte conversions and domain-separated transcript encoding:
+Deterministic byte conversions, array-shaping helpers, and domain-separated transcript encoding:
 
+- **`hex"..."` / `HEX"..."` literals** — inline byte arrays ignoring whitespace and `_` separators (`hex"00112233 4455_6677"`)
+- **Width-aware `Byte(x)`** — 8-bit values whose `<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~` stay automatically in `0..256` without `& 0xFF`
+- **`chunks(xs, n)` / `reshape(xs, rows, cols)` / `flatten(xss)`** — pack flat byte arrays into states/matrices and flatten back
+- **`rotl(x, k)` / `rotr(x, k)`** — cyclic left/right rotation on lists, byte arrays, or width-aware `Byte` values
+- **Elementwise `xor` & `.map(f)` / `map2d(mat, f)` / `map_deep(xs, f)`**:
+  - `a xor b` and `a |> xor(b)` apply elementwise across 1D lists, byte arrays, and 2D matrices/states.
+  - `xs.map(f)` maps `f` over 1D lists. On a 2D state `st`, `.map(f)` **auto-broadcasts** scalar-parameter functions across every element (`st.map(sbox)`), while applying array-parameter functions per row/column (`st.map(mix_col)`).
+  - `map2d(mat, f)` maps explicitly over every cell of a 2D matrix; `map_deep(xs, f)` maps recursively over nested arrays of arbitrary depth.
 - `to_bytes_be(x, len)` / `to_bytes_le(x, len)` — Big-endian and little-endian fixed-width byte encoding
 - `from_bytes_be(bs)` / `from_bytes_le(bs)` — Parse byte slices into integers or words
 - `xor_bytes(a, b)` — Elementwise XOR on equal-length byte arrays
@@ -173,10 +210,50 @@ fn check_noise_stats():
   assert(tvd(u1, u2) < 0.05, "empirical uniform TVD should be small")
 ```
 
-### 3.6 `std.linalg` & `std.poly` — Matrices, Polynomials & NTT
+### 3.6 `std.linalg` & `std.poly` — Matrices over Fields, Polynomials & NTT
 
-- **`std.linalg`**: `Matrix(F, rows, cols)`, matrix multiply `A * B`, transpose `transpose(A)`, `det(A)`, `rref(A)` (reduced row-echelon form over any finite field), `solve_linear(A, b)`, `inner(u, v)`
+- **`std.linalg`**: `Matrix(F, rows_data)` (or `Matrix(F, rows, cols)`), matrix-matrix & matrix-vector multiplication `A * B` / `M * v` over any `GF(2^k, poly)` or `Z(n)` field/ring, transpose `transpose(A)` (or `A.T`), determinant `det(A)`, `rref(A)` (reduced row-echelon form over any finite field), `solve_linear(A, b)`, `inner(u, v)`
 - **`std.poly`**: `Poly(F)`, `poly_eval(p, x)`, `poly_add`/`poly_mul`/`poly_div_rem`, `lagrange_interp(points)` (used directly in Shamir Secret Sharing and Reed-Solomon), `ntt(a, omega)` / `intt(a, omega)`
+
+#### Ergonomic End-to-End Example: Algebraic AES-128 Encryption
+
+Combining `field F = GF(2^8, ...)`, `Matrix(F, ...)`, width-aware `Byte` + `<<<`, `chunks`/`flatten`/`rotl`, auto-broadcasting `.map(sbox)`, `|>`, `|> xor(...)`, and `hex"..."` expresses full NIST FIPS 197 AES-128 encryption in ~26 lines without hardcoded S-box tables:
+
+```oven
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
+
+fn sbox(x: Byte) -> Byte:
+  fx = F(x)
+  b = Byte(if fx == F(0) then F(0) else fx^-1)
+  b xor (b <<< 1) xor (b <<< 2) xor (b <<< 3) xor (b <<< 4) xor 0x63
+
+fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  MDS * col
+
+fn mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(mix_col)
+
+fn expand_key(key: Byte[16]) -> Byte[4][4][11]:
+  w = chunks(key, 4)
+  for i in 4..44:
+    t = w[i - 1]
+    if i % 4 == 0:
+      t = rotl(t, 1).map(sbox)
+      t[0] xor= Byte(F(2)^(i / 4 - 1))
+    w[i] = w[i - 4] xor t
+  chunks(w, 4)
+
+fn aes128_encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = chunks(pt, 4) |> xor(rks[0])
+  for r in 1..10:
+    st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+  st.map(sbox) |> shift_rows |> xor(rks[10]) |> flatten
+```
 
 ```oven
 import std.poly.{poly_eval, lagrange_interp}

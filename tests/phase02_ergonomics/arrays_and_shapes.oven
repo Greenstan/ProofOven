@@ -1,0 +1,122 @@
+// Phase 02 Ergonomics Corpus: Array Shapes, Rotations, Elementwise XOR & Mapping
+// Verifies chunks, reshape, flatten, rotl/rotr on lists and bytes, elementwise
+// xor on 1D/2D arrays, auto-broadcasting .map(f) vs array-param .map(f),
+// map2d, and map_deep.
+
+level L1
+
+fn add1(x: Int) -> Int:
+  x + 1
+
+fn dbl(x: Int) -> Int:
+  x * 2
+
+fn sub_byte(x: Byte) -> Byte:
+  Byte(x) xor 0x63
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  rotl(col, 1)
+
+fn sum_row(row: Int[3]) -> Int:
+  row[0] + row[1] + row[2]
+
+test "chunks, reshape, and flatten round-trips":
+  xs = [1, 2, 3, 4, 5, 6]
+  assert(chunks(xs, 2) == [[1, 2], [3, 4], [5, 6]], "chunks(xs, 2) mismatch")
+  assert(chunks(xs, 3) == [[1, 2, 3], [4, 5, 6]], "chunks(xs, 3) mismatch")
+  assert(flatten(chunks(xs, 2)) == xs, "flatten(chunks(xs, 2)) round-trip failed")
+
+  assert(reshape(xs, 2, 3) == [[1, 2, 3], [4, 5, 6]], "reshape(xs, 2, 3) mismatch")
+  assert(reshape(xs, 3, 2) == [[1, 2], [3, 4], [5, 6]], "reshape(xs, 3, 2) mismatch")
+  assert(flatten(reshape(xs, 2, 3)) == xs, "flatten(reshape(...)) round-trip failed")
+
+  // Byte array chunking and flattening (AES 4x4 state shape)
+  block = hex"00010203 04050607 08090a0b 0c0d0e0f"
+  st = chunks(block, 4)
+  assert(len(st) == 4 and len(st[0]) == 4, "chunks(block, 4) must be 4x4")
+  assert(st[1][2] == Byte(0x06), "st[1][2] must be 0x06")
+  assert(flatten(st) == block, "flatten(chunks(block, 4)) must equal original block")
+  assert(flatten(reshape(block, 4, 4)) == block, "flatten(reshape(block, 4, 4)) must equal original block")
+
+test "rotl and rotr on lists, Byte scalars, and byte arrays":
+  // List rotations
+  ys = [10, 20, 30, 40]
+  assert(rotl(ys, 1) == [20, 30, 40, 10], "rotl(list, 1)")
+  assert(rotl(ys, 2) == [30, 40, 10, 20], "rotl(list, 2)")
+  assert(rotl(ys, 5) == [20, 30, 40, 10], "rotl(list, 5) wraps mod len")
+  assert(rotr(ys, 1) == [40, 10, 20, 30], "rotr(list, 1)")
+  assert(rotr(ys, 2) == [30, 40, 10, 20], "rotr(list, 2)")
+  assert(rotr(rotl(ys, 3), 3) == ys, "rotr(rotl(list, 3), 3) == list")
+
+  // Width-aware Byte scalar rotations
+  b = Byte(0x81)
+  assert(rotl(b, 1) == Byte(0x03), "rotl(Byte(0x81), 1) == 0x03")
+  assert(rotr(b, 1) == Byte(0xc0), "rotr(Byte(0x81), 1) == 0xc0")
+  assert(rotr(rotl(Byte(0x5a), 3), 3) == Byte(0x5a), "Byte rotl/rotr round-trip")
+
+  // Byte array rotations
+  bs = hex"01020304"
+  assert(rotl(bs, 1) == hex"02030401", "rotl(hex, 1)")
+  assert(rotr(bs, 1) == hex"04010203", "rotr(hex, 1)")
+  assert(rotr(rotl(bs, 2), 2) == bs, "hex rotl/rotr round-trip")
+
+test "Elementwise xor on 1D lists, byte arrays, and 2D matrices":
+  // 1D integer lists
+  a1 = [0x0f, 0xf0, 0xaa, 0x55]
+  b1 = [0xff, 0xff, 0x55, 0xaa]
+  assert((a1 xor b1) == [0xf0, 0x0f, 0xff, 0xff], "1D list xor failed")
+  assert(((a1 xor b1) xor b1) == a1, "1D list xor involution failed")
+
+  // 1D byte arrays
+  h1 = hex"01234567"
+  h2 = hex"ff00ff00"
+  assert((h1 xor h2) == hex"fe23ba67", "1D hex xor failed")
+
+  // 2D arrays / matrices (both infix and pipe |> xor)
+  m1 = [[1, 2], [3, 4]]
+  m2 = [[5, 6], [7, 8]]
+  assert((m1 xor m2) == [[4, 4], [4, 12]], "2D matrix xor failed")
+  assert((m1 |> xor(m2)) == [[4, 4], [4, 12]], "2D matrix |> xor failed")
+  assert(((m1 xor m2) xor m2) == m1, "2D matrix xor involution failed")
+
+  // 2D byte states (4x4)
+  s1 = chunks(hex"00112233 44556677 8899aabb ccddeeff", 4)
+  s2 = chunks(hex"ffffffff 00000000 ffffffff 00000000", 4)
+  s3 = s1 xor s2
+  assert(flatten(s3) == hex"ffeeddcc 44556677 77665544 ccddeeff", "4x4 byte state xor failed")
+  assert((s3 xor s2) == s1, "4x4 byte state xor involution failed")
+
+test ".map(f) on 1D lists, 2D auto-broadcasting, 2D array-param, map2d, and map_deep":
+  // 1D list .map(f) with named fn and arrow closure
+  assert([1, 2, 3, 4].map(add1) == [2, 3, 4, 5], "1D .map(named_fn) failed")
+  assert([1, 2, 3, 4].map((x) => x * 10) == [10, 20, 30, 40], "1D .map(closure) failed")
+
+  // 2D matrix .map(f) with scalar-param fn -> auto-broadcasts over every element
+  mat = [[1, 2], [3, 4]]
+  assert(mat.map(dbl) == [[2, 4], [6, 8]], "2D .map(scalar_fn) auto-broadcast failed")
+
+  byte_st = [[Byte(0x00), Byte(0x01)], [Byte(0x10), Byte(0xff)]]
+  assert(byte_st.map(sub_byte) == [[Byte(0x63), Byte(0x62)], [Byte(0x73), Byte(0x9c)]], "2D byte state .map(sub_byte) failed")
+
+  // 2D matrix .map(f) with array-param fn -> applies per row/column
+  cols = [
+    [Byte(1), Byte(2), Byte(3), Byte(4)],
+    [Byte(5), Byte(6), Byte(7), Byte(8)]
+  ]
+  assert(cols.map(mix_col) == [
+    [Byte(2), Byte(3), Byte(4), Byte(1)],
+    [Byte(6), Byte(7), Byte(8), Byte(5)]
+  ], "2D .map(array_param_fn) mix_col failed")
+
+  rows = [[1, 2, 3], [4, 5, 6]]
+  assert(rows.map(sum_row) == [6, 15], "2D .map(array_param_fn) sum_row failed")
+
+  // map2d
+  assert(map2d(mat, dbl) == [[2, 4], [6, 8]], "map2d with named fn failed")
+  assert(map2d(mat, (x) => x + 10) == [[11, 12], [13, 14]], "map2d with closure failed")
+
+  // map_deep across 1D, 2D, and 3D nested structures
+  assert(map_deep([1, 2, 3], dbl) == [2, 4, 6], "map_deep 1D failed")
+  assert(map_deep(mat, dbl) == [[2, 4], [6, 8]], "map_deep 2D failed")
+  tensor3 = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+  assert(map_deep(tensor3, (x) => x + 1) == [[[2, 3], [4, 5]], [[6, 7], [8, 9]]], "map_deep 3D failed")

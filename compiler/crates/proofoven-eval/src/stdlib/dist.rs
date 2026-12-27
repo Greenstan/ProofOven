@@ -89,6 +89,19 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                     }
                     Ok(Value::Set(set_dedup(out)))
                 }
+                "GFField" => {
+                    let deg = m.get("deg").and_then(|v| v.as_i128().ok()).unwrap_or(8) as u8;
+                    let poly = m.get("poly").and_then(|v| v.as_i128().ok()).unwrap_or(0x11b) as u64;
+                    let mask = crate::stdlib::math::gf_mask(deg);
+                    let val = session.rng.next_u64() & mask;
+                    Ok(Value::GfElem { val, deg, poly })
+                }
+                "ModRing" => {
+                    let mod_v = m.get("modulus").ok_or("ModRing missing modulus")?;
+                    let p = value_to_bigint(mod_v)?;
+                    let val = sample_bigint_below(&p, session);
+                    Ok(Value::ModInt { val, modulus: p })
+                }
                 "Dist" => {
                     let kind = m.get("kind").and_then(|v| v.as_str().ok()).unwrap_or("");
                     match kind {

@@ -342,7 +342,9 @@ pub fn call(
                     xs.chunks(n).map(|c| Value::List(c.to_vec())).collect(),
                 )),
                 Value::Bytes(bs) => Ok(Value::List(
-                    bs.chunks(n).map(|c| Value::Bytes(c.to_vec())).collect(),
+                    bs.chunks(n)
+                        .map(|c| Value::List(c.iter().map(|b| Value::Byte(*b)).collect()))
+                        .collect(),
                 )),
                 _ => Err("chunks expects list or bytes".to_string()),
             }

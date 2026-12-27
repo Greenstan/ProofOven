@@ -934,6 +934,7 @@ pub fn format_expr_compact(expr: &Expr) -> String {
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
         Expr::Bits { raw, .. } => raw.clone(),
+        Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(id) => id.clone(),
         Expr::Field { base, field } => format!("{}.{}", format_expr_compact(&base.node), field),
         Expr::Unary { op, expr } => {

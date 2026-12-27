@@ -45,7 +45,10 @@ pub fn parse_raw_bigint(raw: &str) -> Result<BigInt, String> {
 pub fn value_to_bigint(v: &Value) -> Result<BigInt, String> {
     match v {
         Value::Int(n) => Ok(BigInt::from(*n)),
+        Value::Byte(b) => Ok(BigInt::from(*b)),
         Value::BigInt(b) => Ok(b.clone()),
+        Value::GfElem { val, .. } => Ok(BigInt::from(*val)),
+        Value::ModInt { val, .. } => Ok(val.clone()),
         Value::Bool(b) => Ok(BigInt::from(if *b { 1 } else { 0 })),
         Value::Bytes(bs) => Ok(BigInt::from_bytes_be(Sign::Plus, bs)),
         other => Err(format!("expected integer/bytes, got {}", other.type_name())),
@@ -88,6 +91,11 @@ pub fn value_to_f64(v: &Value) -> Result<f64, String> {
     match v {
         Value::Float(x) => Ok(*x),
         Value::Int(n) => Ok(*n as f64),
+        Value::Byte(b) => Ok(*b as f64),
+        Value::GfElem { val, .. } => Ok(*val as f64),
+        Value::ModInt { val, .. } => val
+            .to_f64()
+            .ok_or_else(|| format!("ModInt {val} cannot convert to Float")),
         Value::BigInt(b) => b
             .to_f64()
             .ok_or_else(|| format!("BigInt {b} cannot convert to Float")),
@@ -98,7 +106,27 @@ pub fn value_to_f64(v: &Value) -> Result<f64, String> {
 pub fn value_to_bytes_compact(v: &Value) -> Result<Vec<u8>, String> {
     match v {
         Value::Bytes(bs) => Ok(bs.clone()),
+        Value::Byte(b) => Ok(vec![*b]),
         Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        Value::GfElem { val, deg, .. } => {
+            let len = ((*deg as usize) + 7) / 8;
+            Ok(bigint_to_be_bytes_fixed(&BigInt::from(*val), len.max(1)))
+        }
+        Value::ModInt { val, .. } => {
+            if val.is_zero() {
+                Ok(vec![0])
+            } else {
+                let (_, bs) = val.abs().to_bytes_be();
+                Ok(bs)
+            }
+        }
+        Value::Matrix { data, .. } => {
+            let mut out = Vec::new();
+            for x in data {
+                out.extend_from_slice(&value_to_bytes_compact(x)?);
+            }
+            Ok(out)
+        }
         Value::Int(n) => {
             if *n == 0 {
                 Ok(vec![0])
@@ -150,6 +178,12 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Unit, Value::Unit) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Byte(x), Value::Byte(y)) => x == y,
+        (Value::Byte(x), Value::Int(y)) | (Value::Int(y), Value::Byte(x)) => (*x as i128) == *y,
+        (Value::Byte(x), Value::BigInt(y)) | (Value::BigInt(y), Value::Byte(x)) => {
+            &BigInt::from(*x) == y
+        }
+        (Value::Byte(x), Value::Float(y)) | (Value::Float(y), Value::Byte(x)) => (*x as f64) == *y,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Int(x), Value::BigInt(y)) => &BigInt::from(*x) == y,
@@ -157,6 +191,46 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Float(x), Value::Float(y)) => x == y,
         (Value::Int(x), Value::Float(y)) => (*x as f64) == *y,
         (Value::Float(x), Value::Int(y)) => *x == (*y as f64),
+        (
+            Value::GfElem {
+                val: v1,
+                deg: d1,
+                poly: p1,
+            },
+            Value::GfElem {
+                val: v2,
+                deg: d2,
+                poly: p2,
+            },
+        ) => v1 == v2 && d1 == d2 && p1 == p2,
+        (Value::GfElem { val, .. }, Value::Int(n))
+        | (Value::Int(n), Value::GfElem { val, .. }) => (*val as i128) == *n,
+        (Value::GfElem { val, .. }, Value::BigInt(bi))
+        | (Value::BigInt(bi), Value::GfElem { val, .. }) => &BigInt::from(*val) == bi,
+        (Value::GfElem { val, .. }, Value::Byte(bv))
+        | (Value::Byte(bv), Value::GfElem { val, .. }) => *val == (*bv as u64),
+        (
+            Value::ModInt {
+                val: v1,
+                modulus: m1,
+            },
+            Value::ModInt {
+                val: v2,
+                modulus: m2,
+            },
+        ) => m1 == m2 && v1 == v2,
+        (Value::ModInt { val, modulus }, Value::Int(k))
+        | (Value::Int(k), Value::ModInt { val, modulus }) => {
+            val == &math::mod_norm(&BigInt::from(*k), modulus)
+        }
+        (Value::ModInt { val, modulus }, Value::BigInt(k))
+        | (Value::BigInt(k), Value::ModInt { val, modulus }) => {
+            val == &math::mod_norm(k, modulus)
+        }
+        (Value::ModInt { val, modulus }, Value::Byte(bv))
+        | (Value::Byte(bv), Value::ModInt { val, modulus }) => {
+            val == &math::mod_norm(&BigInt::from(*bv), modulus)
+        }
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
         // Allow comparing byte lists (like AES state_to_bytes output) directly against Bytes (like Hex(...))
@@ -164,11 +238,9 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             if bs.len() != xs.len() {
                 return false;
             }
-            bs.iter().zip(xs.iter()).all(|(b, x)| match x {
-                Value::Int(n) => *n >= 0 && *n <= 255 && (*n as u8) == *b,
-                Value::BigInt(bi) => bi.to_u8() == Some(*b),
-                _ => false,
-            })
+            bs.iter()
+                .zip(xs.iter())
+                .all(|(b, x)| values_equal(&Value::Byte(*b), x))
         }
         // Allow comparing Bytes with Int/BigInt when checking zero/small constants
         (Value::Bytes(bs), Value::Int(n)) | (Value::Int(n), Value::Bytes(bs)) => {
@@ -183,6 +255,55 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
                 return false;
             }
             BigInt::from_bytes_be(Sign::Plus, bs) == *bi
+        }
+        (
+            Value::Matrix {
+                rows: r1,
+                cols: c1,
+                data: d1,
+                ..
+            },
+            Value::Matrix {
+                rows: r2,
+                cols: c2,
+                data: d2,
+                ..
+            },
+        ) => {
+            r1 == r2
+                && c1 == c2
+                && d1.len() == d2.len()
+                && d1.iter().zip(d2.iter()).all(|(u, v)| values_equal(u, v))
+        }
+        (
+            Value::Matrix {
+                rows, cols, data, ..
+            },
+            Value::List(lrows),
+        )
+        | (
+            Value::List(lrows),
+            Value::Matrix {
+                rows, cols, data, ..
+            },
+        ) => {
+            if lrows.len() != *rows {
+                return false;
+            }
+            for r in 0..*rows {
+                let Value::List(row) = &lrows[r] else {
+                    return false;
+                };
+                if row.len() != *cols {
+                    return false;
+                }
+                for c in 0..*cols {
+                    if !values_equal(&data[r * cols + c], &row[c]) {
+                        return false;
+                    }
+                }
+            }
+            true
         }
         (Value::List(x), Value::List(y)) | (Value::Tuple(x), Value::Tuple(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| values_equal(u, v))
@@ -222,7 +343,10 @@ pub fn value_key_string(v: &Value) -> String {
     match v {
         Value::Str(s) => format!("s:{s}"),
         Value::Int(n) => format!("i:{n}"),
+        Value::Byte(b) => format!("i:{b}"),
         Value::BigInt(b) => format!("bi:{b}"),
+        Value::GfElem { val, deg, poly } => format!("gf:{deg}:{poly}:{val}"),
+        Value::ModInt { val, modulus } => format!("zm:{modulus}:{val}"),
         Value::Bool(b) => format!("b:{b}"),
         Value::Bytes(bs) => format!("x:{}", text_bytes::hex_encode(bs)),
         _ => v.to_display_string(),
@@ -262,6 +386,10 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "to_bits",
         "from_bits",
         "chunks",
+        "reshape",
+        "flatten",
+        "rotl",
+        "rotr",
         "pad_pkcs7",
         "unpad_pkcs7",
         "pad_10star",
@@ -285,12 +413,17 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "zip",
         "len",
         "map",
+        "map2d",
+        "map_deep",
         "filter",
         "fold",
         "range",
         "abs",
         "min",
         "max",
+        "GF",
+        "Z",
+        "Matrix",
         "gf_mul",
         "transpose",
         "mat_mul",
@@ -361,7 +494,12 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("Z_q".to_string(), make_domain("Z_q", Some(crypto::ristretto_order())));
     env.insert("Z_p".to_string(), make_domain("Z_p", Some(default_field_prime())));
     env.insert("F_p".to_string(), make_domain("F_p", Some(default_field_prime())));
-    env.insert("Byte".to_string(), make_domain("Byte", Some(BigInt::from(256))));
+    let mut byte_dom = BTreeMap::new();
+    byte_dom.insert("__type".to_string(), Value::Str("Domain".to_string()));
+    byte_dom.insert("kind".to_string(), Value::Str("Byte".to_string()));
+    byte_dom.insert("modulus".to_string(), Value::Int(256));
+    byte_dom.insert("__call".to_string(), Value::Str("Byte".to_string()));
+    env.insert("Byte".to_string(), Value::Map(byte_dom));
     env.insert("Bits".to_string(), make_builtin_fn("BitsType"));
     env.insert("Set".to_string(), make_builtin_fn("SetType"));
     env.insert("Elem".to_string(), make_domain("Elem", None));
@@ -399,6 +537,10 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("to_bits", make_builtin_fn("to_bits")),
                         ("from_bits", make_builtin_fn("from_bits")),
                         ("chunks", make_builtin_fn("chunks")),
+                        ("reshape", make_builtin_fn("reshape")),
+                        ("flatten", make_builtin_fn("flatten")),
+                        ("rotl", make_builtin_fn("rotl")),
+                        ("rotr", make_builtin_fn("rotr")),
                         ("pad_pkcs7", make_builtin_fn("pad_pkcs7")),
                         ("unpad_pkcs7", make_builtin_fn("unpad_pkcs7")),
                         ("pad_10star", make_builtin_fn("pad_10star")),
@@ -427,6 +569,12 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("min", make_builtin_fn("min")),
                         ("max", make_builtin_fn("max")),
                         ("gf_mul", make_builtin_fn("gf_mul")),
+                        ("GF", make_builtin_fn("GF")),
+                        ("Z", make_builtin_fn("Z")),
+                        ("rotl", make_builtin_fn("rotl")),
+                        ("rotr", make_builtin_fn("rotr")),
+                        ("map2d", make_builtin_fn("map2d")),
+                        ("map_deep", make_builtin_fn("map_deep")),
                     ],
                 ),
             ),
@@ -435,6 +583,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.linalg",
                     vec![
+                        ("Matrix", make_builtin_fn("Matrix")),
                         ("transpose", make_builtin_fn("transpose")),
                         ("mat_mul", make_builtin_fn("mat_mul")),
                         ("det", make_builtin_fn("det")),
@@ -564,6 +713,10 @@ pub fn call_builtin(
     }
     // Type/domain helpers
     match name {
+        "Byte" => {
+            let v = pos_args.first().ok_or("Byte(x) expects 1 argument")?;
+            Ok(Value::Byte(v.as_u8()?))
+        }
         "BitsType" => {
             let bits = pos_args
                 .first()

@@ -1660,7 +1660,8 @@ fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Float(_)
         | Expr::Bool(_)
         | Expr::Str(_)
-        | Expr::Bits { .. } => {}
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_) => {}
     }
 }
 
@@ -1675,6 +1676,7 @@ pub(crate) fn format_expr_compact(expr: &Expr) -> String {
             Some(w) => format!("{raw}:{w}"),
             None => raw.clone(),
         },
+        Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(s) => s.clone(),
         Expr::Unary { op, expr } => {
             let s = match op {

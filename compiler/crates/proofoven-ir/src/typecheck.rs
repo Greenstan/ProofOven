@@ -404,7 +404,7 @@ fn check_xor_expr(
 
 fn is_obvious_bits_expr(expr: &Expr, env: &BTreeSet<String>) -> bool {
     match expr {
-        Expr::Bits { .. } => true,
+        Expr::Bits { .. } | Expr::HexBytes(_) => true,
         Expr::Ident(s) => env.contains(s),
         Expr::Call { callee, .. } => matches!(
             callee_base_name(&callee.node),
