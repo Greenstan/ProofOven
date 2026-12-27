@@ -1,0 +1,22 @@
+// Category B05: MD5 Hash Commitment Protocol (Wang et al. 2004 Collision Broken)
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT
+
+level L2
+import std.legacy.MD5
+
+module B05_MD5_Hash_Protocol(secparam lambda = 128):
+  protocol InsecureMD5Commit
+    threat malicious static (PPT)
+  :
+    parties: [Committer, Verifier]
+
+    round 1:
+      Committer:
+        tag = MD5(msg || r)
+      Committer -> Verifier: tag
+
+    round 2:
+      Committer -> Verifier: (msg, r)
+      Verifier:
+        verify MD5(msg || r) == tag else abort("bad_commit")
+        output Accept(msg)

@@ -1,0 +1,105 @@
+// ProofFrog Canonical Game Spec Reference B8:
+// PLBE Traitor Tracing (Index-Hiding), NNL01 Broadcast Encryption, and ABDP15 IPFE
+
+Primitive PLBE(Int N, Set Msg, Set PK, Set MSK, Set SK, Set CT) {
+    Set Key = SK;
+    (PK, MSK) Setup(Int numUsers);
+    SK KeyGen(MSK msk, Int uid);
+    CT EncryptIndex(PK pk, Msg m, Int cutoff);
+    Msg? Decrypt(SK sk, CT ct);
+}
+
+Game IndexHidingLeft(PLBE E, Int N, Int iStar) {
+    PK pk;
+    MSK msk;
+    Set<Int> queried;
+
+    PK Initialize() {
+        (pk, msk) = E.Setup(N);
+        return pk;
+    }
+
+    SK KeyGenOracle(Int uid) {
+        if (uid == iStar) {
+            return None;
+        }
+        queried = queried union {uid};
+        return E.KeyGen(msk, uid);
+    }
+
+    CT Challenge(Msg m) {
+        return E.EncryptIndex(pk, m, iStar);
+    }
+}
+
+Game IndexHidingRight(PLBE E, Int N, Int iStar) {
+    PK pk;
+    MSK msk;
+    Set<Int> queried;
+
+    PK Initialize() {
+        (pk, msk) = E.Setup(N);
+        return pk;
+    }
+
+    SK KeyGenOracle(Int uid) {
+        if (uid == iStar) {
+            return None;
+        }
+        queried = queried union {uid};
+        return E.KeyGen(msk, uid);
+    }
+
+    CT Challenge(Msg m) {
+        return E.EncryptIndex(pk, m, iStar + 1);
+    }
+}
+
+Primitive IPFE(Int Dim, Set Vec, Set PK, Set MSK, Set SK, Set CT) {
+    (PK, MSK) Setup(Int d);
+    SK KeyGen(MSK msk, Vec y);
+    CT Encrypt(PK pk, Vec x);
+    Int Decrypt(SK sk, CT ct);
+}
+
+Game IPFE_IND_CPA_Left(IPFE F, Int Dim) {
+    PK pk;
+    MSK msk;
+    Set<Vec> queriedY;
+
+    PK Initialize() {
+        (pk, msk) = F.Setup(Dim);
+        return pk;
+    }
+
+    SK KeyGenOracle(Vec y) {
+        queriedY = queriedY union {y};
+        return F.KeyGen(msk, y);
+    }
+
+    CT Challenge(Vec x0, Vec x1) {
+        return F.Encrypt(pk, x0);
+    }
+}
+
+Game IPFE_IND_CPA_Right(IPFE F, Int Dim) {
+    PK pk;
+    MSK msk;
+    Set<Vec> queriedY;
+
+    PK Initialize() {
+        (pk, msk) = F.Setup(Dim);
+        return pk;
+    }
+
+    SK KeyGenOracle(Vec y) {
+        queriedY = queriedY union {y};
+        return F.KeyGen(msk, y);
+    }
+
+    CT Challenge(Vec x0, Vec x1) {
+        return F.Encrypt(pk, x1);
+    }
+}
+
+export as PLBE_IPFE_Security;

@@ -211,6 +211,9 @@ enum Commands {
         /// Redact secret values in displayed output/traces
         #[arg(long)]
         redact_secrets: bool,
+        /// Optional VM/evaluator execution step cap (`0` = unlimited, default)
+        #[arg(long)]
+        max_steps: Option<usize>,
     },
     /// Evaluate a single `.oven` expression (with optional loaded `.oven` file)
     Eval {
@@ -653,6 +656,7 @@ where
             gen_override,
             random_inputs,
             redact_secrets,
+            max_steps,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -664,6 +668,7 @@ where
                 gen_override: gen_override.as_deref(),
                 random_inputs,
                 redact_secrets,
+                max_steps,
                 resolved,
                 manifest_dir,
             };
@@ -700,6 +705,7 @@ where
                 gen_override: gen_override.as_deref(),
                 random_inputs,
                 redact_secrets: false,
+                max_steps: None,
                 resolved,
                 manifest_dir,
             };

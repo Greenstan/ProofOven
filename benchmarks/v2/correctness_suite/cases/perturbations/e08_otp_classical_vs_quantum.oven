@@ -1,0 +1,33 @@
+// Category E08: Classical vs Quantum Regime — One-Time Pad (Information-Theoretic Perfect Secrecy)
+// Expected:
+//   oven bake           -> BAKED (PerfectIT, inf bits)
+//   oven bake --quantum -> BAKED (PerfectIT, inf bits — IT secrecy holds against unbounded quantum!)
+
+level L3
+import std.bytes.xor_bytes
+
+module E08_OTP_ClassicalVsQuantum(secparam lambda = 128):
+
+  protocol OTP_RegimeTest
+    threat unbounded quantum passive
+  :
+    parties: [Sender, Receiver]
+
+    round 1:
+      Sender:
+        pad <-$ Bits(256)
+        ct = xor_bytes(msg, pad)
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = xor_bytes(ct, pad)
+        output pt
+
+  theorem otp_unconditional_regime_test
+    threat unbounded quantum passive
+    claim: Real_OTP ~= Ideal_Uniform
+    bound: 0
+  proof:
+    Real_OTP
+      ~> Ideal_Uniform by egg (rw_otp_mask_elim, otp_perfect) | loss: 0

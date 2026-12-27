@@ -1,0 +1,67 @@
+// Category D03: Signal Mobile Threat Model WITH Proactive on_heal(member)
+// Expected: oven test PASS, oven bake -> BAKED
+
+level L3
+import std.text.Utf8
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+import std.assump.{DDH, PRF, IND_CPA}
+
+module D03_Signal_Mobile_Valid(secparam lambda = 128, epochs = 4):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol SignalMobileValid
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat   Mobile(threshold: 1)
+  :
+    parties: [Alice, Bob]
+    state: last_round = 0
+
+    round r in 1..=epochs:
+      Alice:
+        a_r <-$ Z_q
+        DH_a = a_r * G
+        dh_s = a_r * DH_b
+        rk_a = SHA256(rk_prev || dh_s || r || "root_kdf")
+        mk_a = SHA256(rk_a || r || "msg_kdf")[0..16]
+        (ct_a, tag_a) = AES_GCM.encrypt(mk_a, r, "d03:dr", pt_a)
+      Alice -> Bob: (r, DH_a, ct_a, tag_a)
+
+      Bob:
+        verify r == last_round + 1 else abort("replay")
+        last_round = r
+        pt_b = AES_GCM.decrypt(mk_a, r, "d03:dr", ct_a, tag_a)
+        b_r <-$ Z_q
+        DH_b_next = b_r * G
+      Bob -> Alice: (r, DH_b_next)
+
+    on_heal(member):
+      sk_ratchet <-$ Z_q
+      pk_ratchet = sk_ratchet * G
+      rk_healed = SHA256(rk_prev || sk_ratchet || member)
+
+  theorem signal_mobile_pcs_security
+    assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
+    threat   Mobile(threshold: 1)
+    claim:   Real_SignalMobile ~= Ideal_FS_PCS
+    bound:   epochs * Adv(DDH(G)) + Adv(PRF(SHA256)) + epochs * Adv(IND_CPA(AES256_GCM))
+  proof:
+    Real_SignalMobile
+      ~> H_DH_Ratchet by reduce DDH(G) using Red_DR_DH               | loss: epochs * Adv(DDH(G))
+      ~> H_KDF        by reduce PRF(SHA256) using Red_DR_KDF         | loss: Adv(PRF(SHA256))
+      ~> Ideal_FS_PCS by reduce IND_CPA(AES256_GCM) using Red_DR_AEAD | loss: epochs * Adv(IND_CPA(AES256_GCM))
+
+  refine signal_mobile_pcs_security:
+    profile: delta = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "d03_signal_mobile_valid_heal":
+  G = Ristretto255.generator()
+  rk0 = SHA256(Utf8("d03-root"))
+  a1 = 123457
+  b1 = 654321
+  dh1 = a1 * (b1 * G)
+  assert(dh1 == b1 * (a1 * G))
+  rk1 = SHA256(rk0 || dh1)
+  assert(rk1 != rk0)

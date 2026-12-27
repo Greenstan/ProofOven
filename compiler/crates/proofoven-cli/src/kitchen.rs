@@ -205,7 +205,7 @@ impl Default for ResolvedConfig {
             seed: None,
             device: None,
             threads: 0,
-            max_steps: 20_000_000,
+            max_steps: 0,
             property_trials: 1_000,
             allow_io_dirs: Vec::new(),
             latex_out_dir: None,

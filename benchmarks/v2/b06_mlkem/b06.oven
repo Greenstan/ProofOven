@@ -1,0 +1,13 @@
+// Benchmark v2 B6: NIST FIPS 203 ML-KEM-768 (N rounds of KeyGen + Encaps + Decaps)
+// Sweep parameter: const N in [5, 25, 100, 250]
+
+import std.crypto.MLKEM
+
+const N = 5
+
+for i in 0..N:
+  (ek, dk) = MLKEM.keygen(768)
+  (ct, ss_enc) = MLKEM.encaps(ek)
+  ss_dec = MLKEM.decaps(dk, ct)
+  assert(ss_enc == ss_dec)
+  assert(len(ss_enc) == 32)

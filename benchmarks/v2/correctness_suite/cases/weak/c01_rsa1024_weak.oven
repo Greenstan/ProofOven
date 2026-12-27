@@ -1,0 +1,19 @@
+// Category C01: Weak RSA-1024 (< 128-bit Classical Security under GNFS)
+// Expected: oven bake -> BURNT (WEAK) (E_COMPLEX_BELOW_TARGET, ~80 b < 128 b)
+
+level L2
+import std.assump.RSA
+
+module C01_RSA1024_Weak(secparam lambda = 128):
+  theorem rsa1024_weak_pke
+    assuming RSA(1024)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_RSA1024 ~= Ideal_RSA
+    bound:   Adv(RSA(1024))
+  proof:
+    Real_RSA1024
+      ~> Ideal_RSA by reduce RSA(1024) using Red_RSA1024 | loss: Adv(RSA(1024))
+
+  refine rsa1024_weak_pke:
+    target: classical 128 bits
+    params: modulus = RSA-1024

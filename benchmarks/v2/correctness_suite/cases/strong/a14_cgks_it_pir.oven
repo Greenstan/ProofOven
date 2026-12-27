@@ -1,0 +1,80 @@
+// Category A14: CGKS 2-Server Information-Theoretic Private Information Retrieval (IT-PIR)
+// Zero computational assumptions; Perfect IT query privacy against any single server.
+// Expected: oven test PASS, oven bake -> BAKED (PerfectIT, bound = 0)
+
+level L3
+import std.text.Utf8
+import std.crypto.SHA256
+
+module A14_CGKS_IT_PIR(secparam lambda = 128, db_size = 16):
+
+  protocol CGKS_IT_PIR
+    threat semi-honest (1-of-2)
+  :
+    parties: [Client, Server0, Server1]
+
+    round 1:
+      Client:
+        q0 <-$ Bits(16)
+        q1 = q0 xor e_idx
+      Client -> Server0: q0
+      Client -> Server1: q1
+
+    round 2:
+      Server0:
+        a0 = xor_dot(DB, q0)
+      Server0 -> Client: a0
+      Server1:
+        a1 = xor_dot(DB, q1)
+      Server1 -> Client: a1
+
+    round 3:
+      Client:
+        retrieved_bit = a0 xor a1
+
+  theorem cgks_perfect_it_privacy
+    threat semi-honest (1-of-2)
+    claim: Real_Server_Query_View ~= Uniform_BitVec
+    bound: 0
+  proof:
+    Real_Server_Query_View
+      ~> Uniform_BitVec by egg (rw_otp_mask_elim) | loss: 0
+
+fn xor_dot_bits(db: List, q: List) -> Int:
+  acc = 0
+  for i in range(0, len(db)) {
+    if q[i] == 1 {
+      acc = acc xor db[i]
+    }
+  }
+  return acc
+
+fn derive_mask_bits(seed: Bytes, n: Int) -> List:
+  h = SHA256(seed)
+  bits = []
+  for i in range(0, n) {
+    bits = push(bits, h[i] & 1)
+  }
+  return bits
+
+fn flip_index_bit(q0: List, idx: Int) -> List:
+  q1 = []
+  for i in range(0, len(q0)) {
+    if i == idx {
+      q1 = push(q1, q0[i] xor 1)
+    } else {
+      q1 = push(q1, q0[i])
+    }
+  }
+  return q1
+
+test "a14_cgks_2server_it_pir_exact_retrieval_and_privacy":
+  db = [1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0]
+  n = len(db)
+  for idx in range(0, n) {
+    q0 = derive_mask_bits(Utf8("a14-cgks-seed:") || SHA256(Utf8("i") || [idx]), n)
+    q1 = flip_index_bit(q0, idx)
+    a0 = xor_dot_bits(db, q0)
+    a1 = xor_dot_bits(db, q1)
+    assert((a0 xor a1) == db[idx])
+  }

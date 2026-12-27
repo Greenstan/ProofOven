@@ -1,0 +1,13 @@
+// Category B09: Frozen Heart (Weak Fiat-Shamir Schnorr omitting public key & statement from hash)
+// Prover hashes only commitment A (`c = H(A)`), allowing trivial forgery `A = g^z * pk^-c`.
+// Expected: oven bake / oven attack -> BURNT (E_FS_WEAK_TRANSCRIPT)
+
+level L2
+
+module B09_FrozenHeart_Schnorr:
+  fn schnorr_fs_weak(sk: Z_q, pk: G, g: G):
+    r <-$ Z_q
+    A = g^r
+    c = H(A)
+    z = r + c * sk
+    return (A, c, z)

@@ -1,0 +1,63 @@
+(* ProVerif Reference B5: Multi-Round Reactive PSI-CA over Ristretto255/ECDH *)
+free c : channel.
+
+type group.
+type scalar.
+type elem.
+type ct.
+type proof.
+
+const g : group.
+fun exp(group, scalar) : group.
+fun H_elem(elem) : group.
+fun H_ro(nat, ct) : scalar.
+fun enc_batch(group, elem, scalar) : ct.
+fun hom_add(ct, ct) : ct.
+fun rerand_mul(group, ct, scalar) : ct.
+fun zkp_prove(bitstring, nat, ct, scalar) : proof.
+fun partial_dec(scalar, ct) : ct.
+fun combine_dlog(scalar, ct) : nat.
+
+equation forall x: group, a: scalar, b: scalar;
+  exp(exp(x, a), b) = exp(exp(x, b), a).
+
+reduc forall tag: bitstring, r: nat, cr: ct, w: scalar;
+  zkp_verify(tag, r, cr, zkp_prove(tag, r, cr, w)) = true.
+
+event ServerRoundAccept(nat, ct).
+event LeaderRoundCard(nat, nat).
+event ReplayDetected(nat).
+
+query r: nat, card: nat; event(LeaderRoundCard(r, card)).
+query r: nat, cr: ct; event(ServerRoundAccept(r, cr)).
+
+let PsiLeader(pk: group, sk_l: scalar, x_r: elem, r: nat) =
+  new wit: scalar;
+  let bx = exp(H_elem(x_r), sk_l) in
+  let C_r = enc_batch(pk, x_r, wit) in
+  let pi_l = zkp_prove("psi_ca/l", r, C_r, wit) in
+  out(c, (r, bx, C_r, pi_l));
+  in(c, (r2: nat, bax: group, d_r: ct, pi_s: proof));
+  if r2 = r && zkp_verify("psi_ca/s", r2, d_r, pi_s) = true then
+    event LeaderRoundCard(r2, combine_dlog(sk_l, d_r)).
+
+let PsiServer(pk: group, sk_s: scalar, y: elem, acc0: ct, expected_r: nat) =
+  let ay = exp(H_elem(y), sk_s) in
+  in(c, (r: nat, bx: group, C_r: ct, pi_l: proof));
+  if r = expected_r && zkp_verify("psi_ca/l", r, C_r, pi_l) = true then
+    event ServerRoundAccept(r, C_r);
+    let w = H_ro(r, C_r) in
+    let acc1 = hom_add(acc0, rerand_mul(pk, C_r, w)) in
+    let bax = exp(bx, sk_s) in
+    let d_r = partial_dec(sk_s, acc1) in
+    let pi_s = zkp_prove("psi_ca/s", r, d_r, sk_s) in
+    out(c, (r, bax, d_r, pi_s))
+  else
+    event ReplayDetected(r).
+
+process
+  new sk_s: scalar; new sk_l: scalar;
+  new acc0: ct; new y: elem; new x1: elem; new x2: elem;
+  let pk = exp(exp(g, sk_s), sk_l) in
+  ( PsiLeader(pk, sk_l, x1, 1) | PsiServer(pk, sk_s, y, acc0, 1)
+  | PsiLeader(pk, sk_l, x2, 2) | PsiServer(pk, sk_s, y, acc0, 2) )

@@ -1,0 +1,71 @@
+// Category A02: Shamir (3, 5) Threshold Secret Sharing (Information-Theoretic)
+// Expected: oven test PASS, oven bake -> BAKED (PerfectIT, bound = 0)
+
+level L3
+import std.crypto.Shamir
+
+module A02_Shamir_3of5_IT(secparam lambda = 128, threshold = 3, parties = 5):
+
+  functionality F_Shamir_Store:
+    parties: Dealer, S1, S2, S3, Reconstructor
+    state:   stored = 0
+
+    on input(Dealer, Share(secret)):
+      stored = secret
+      deliver(Reconstructor, Ready(threshold))
+
+    on input(Reconstructor, Reconstruct):
+      deliver(Reconstructor, SecretOut(stored))
+
+  protocol Shamir3of5
+    realizes F_Shamir_Store
+    threat   unbounded passive (t_corr < threshold)
+  :
+    parties: [Dealer, S1, S2, S3, Reconstructor]
+
+    round 1:
+      Dealer:
+        shares = Shamir.split(secret, 3, 5)
+      Dealer -> S1: shares[0]
+      Dealer -> S2: shares[1]
+      Dealer -> S3: shares[2]
+
+    round 2:
+      S1 -> Reconstructor: shares[0]
+      S2 -> Reconstructor: shares[1]
+      S3 -> Reconstructor: shares[2]
+
+    round 3:
+      Reconstructor:
+        recovered = Shamir.reconstruct([shares[0], shares[1], shares[2]])
+        output SecretOut(recovered)
+
+  theorem shamir_3of5_perfect_it
+    threat unbounded passive (t_corr < threshold)
+    claim: Shamir3of5 realizes F_Shamir_Store
+    bound: 0
+  proof:
+    case honest(Dealer, S1, S2, S3, Reconstructor):
+      by egg (shamir_perfect)
+
+    case corrupt(S1, S2) using Sim_Shamir:
+      Real(Shamir3of5)
+        ~> H1               by egg (shamir_blind, shamir_perfect) | loss: 0
+        ~> Ideal(Sim_Shamir) by stat_tvd (vandermonde_uniform_poly) | loss: 0
+
+    check_bound max(case corrupt(S1, S2)) <= claimed_bound
+
+test "a02_shamir_3of5_threshold_reconstruction_and_subthreshold_privacy":
+  secret = 271828182845904523
+  shares = Shamir.split(secret, 3, 5)
+  assert(len(shares) == 5)
+
+  // Every 3-of-5 quorum recovers the exact secret
+  assert(Shamir.reconstruct([shares[0], shares[1], shares[2]]) == secret)
+  assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == secret)
+  assert(Shamir.reconstruct([shares[1], shares[3], shares[4]]) == secret)
+  assert(Shamir.reconstruct([shares[0], shares[3], shares[4]]) == secret)
+
+  // Sub-threshold 2-of-5 subsets do not reconstruct the secret
+  assert(Shamir.reconstruct([shares[0], shares[1]]) != secret)
+  assert(Shamir.reconstruct([shares[2], shares[4]]) != secret)

@@ -1,0 +1,2230 @@
+{
+  "schema": "ProofOvenCorrectnessSuiteV2",
+  "generated_utc": "2026-12-27T18:52:41.765116+00:00",
+  "oven_binary": "/home/jaffer/work/personal/ProofOven/compiler/target/release/oven",
+  "total_elapsed_ms": 65522.14,
+  "summary": {
+    "oven_cases_total": 50,
+    "oven_cases_passed": 50,
+    "subchecks_total": 82,
+    "subchecks_passed": 82,
+    "symbolic_msr_total": 12,
+    "symbolic_msr_passed": 12
+  },
+  "cases": [
+    {
+      "case_id": "A01",
+      "category": "A: Proven Strong",
+      "name": "OTP Perfect IT",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a01_otp_perfect_it.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": true,
+      "elapsed_ms": 2240.43,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.84,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 2225.59,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A02",
+      "category": "A: Proven Strong",
+      "name": "Shamir (3,5) Perfect IT",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a02_shamir_3of5_it.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": true,
+      "elapsed_ms": 1892.5,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.3,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1878.2,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A03",
+      "category": "A: Proven Strong",
+      "name": "Vigenere One-Time (m >= n) IT",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a03_vigenere_onetime_it.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": true,
+      "elapsed_ms": 1610.86,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.32,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1596.54,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A04",
+      "category": "A: Proven Strong",
+      "name": "4-Round Feistel Luby-Rackoff (PRF)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a04_feistel_4r_luby_rackoff.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "153.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1100.15,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 15.01,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1085.14,
+          "bits": "153.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A05",
+      "category": "A: Proven Strong",
+      "name": "PRF -> IND-CPA Encryption",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a05_prf_ind_cpa.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1851.38,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.16,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1837.22,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A06",
+      "category": "A: Proven Strong",
+      "name": "ElGamal under DDH (P-256)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a06_elgamal_ddh.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1607.68,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 19.08,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1588.6,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A07",
+      "category": "A: Proven Strong",
+      "name": "Schnorr + Strong Domain-Separated FS",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a07_schnorr_strong_fs.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "192.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1483.33,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 15.5,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1467.83,
+          "bits": "192.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A08",
+      "category": "A: Proven Strong",
+      "name": "Reactive PSI-CA (DDH + KnowledgeSoundness)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a08_psi_ca_reactive.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "176.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 2240.41,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 19.32,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 2221.09,
+          "bits": "176.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A09",
+      "category": "A: Proven Strong",
+      "name": "ML-KEM-768 FO QROM (MLWE, PQ-Safe)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a09_mlkem768_fo_qrom.oven",
+      "expected_summary": "test PASS + bake BAKED + bake --quantum BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "164.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 3503.88,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 9.86,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1594.54,
+          "bits": "164.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --quantum",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1899.48,
+          "bits": "164.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A10",
+      "category": "A: Proven Strong",
+      "name": "FROST 2-Round Threshold Schnorr",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a10_frost_threshold_schnorr.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1370.09,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 26.29,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1343.8,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A11",
+      "category": "A: Proven Strong",
+      "name": "PLBE Traitor Tracing + NNL01 BroadcastEnc",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a11_traitor_tracing_broadcast.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1739.36,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 49.27,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1690.09,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A12",
+      "category": "A: Proven Strong",
+      "name": "Signal Double Ratchet (Mobile + on_heal)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a12_signal_double_ratchet_pcs.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1181.2,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 10.17,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1171.03,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A13",
+      "category": "A: Proven Strong",
+      "name": "MLS TreeKEM Group (cohort + on_heal)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a13_mls_treekem_group.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1571.99,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 10.13,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1561.86,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A14",
+      "category": "A: Proven Strong",
+      "name": "CGKS 2-Server Information-Theoretic PIR",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a14_cgks_it_pir.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": true,
+      "elapsed_ms": 1296.22,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 15.74,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1280.48,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B01",
+      "category": "B: Broken & Rejected",
+      "name": "Caesar Cipher (BRK-19)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b01_caesar_cipher.oven",
+      "expected_summary": "BURNT (BRK-19)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_CA_ATTACK_VERIFIED"
+      ],
+      "attacks": [
+        "BRK-19"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 9.35,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_CA_ATTACK_VERIFIED"
+          ],
+          "attacks": [
+            "BRK-19"
+          ],
+          "elapsed_ms": 9.35,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B02",
+      "category": "B: Broken & Rejected",
+      "name": "Repeating-Key Vigenere (BRK-20)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b02_vigenere_repeating.oven",
+      "expected_summary": "BURNT (BRK-20)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_CA_ATTACK_VERIFIED"
+      ],
+      "attacks": [
+        "BRK-20"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 9.14,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_CA_ATTACK_VERIFIED"
+          ],
+          "attacks": [
+            "BRK-20"
+          ],
+          "elapsed_ms": 9.14,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B03",
+      "category": "B: Broken & Rejected",
+      "name": "2-Round Feistel CPA (BRK-21)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b03_feistel_2r_cpa.oven",
+      "expected_summary": "BURNT (BRK-21)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_CA_ATTACK_VERIFIED"
+      ],
+      "attacks": [
+        "BRK-21"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 8.99,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_CA_ATTACK_VERIFIED"
+          ],
+          "attacks": [
+            "BRK-21"
+          ],
+          "elapsed_ms": 8.99,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B04",
+      "category": "B: Broken & Rejected",
+      "name": "AES-ECB Protocol (W_BROKEN_PRIMITIVE / BURNT)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b04_aes_ecb_protocol.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-AES-ECB"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 17.5,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.84,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-AES-ECB"
+          ],
+          "elapsed_ms": 8.66,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B05",
+      "category": "B: Broken & Rejected",
+      "name": "MD5 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b05_md5_hash_protocol.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-MD5"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 17.57,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.81,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-MD5"
+          ],
+          "elapsed_ms": 8.76,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B06",
+      "category": "B: Broken & Rejected",
+      "name": "SHA-1 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b06_sha1_hash_protocol.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-SHA1"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 17.2,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.56,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-SHA1"
+          ],
+          "elapsed_ms": 8.64,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B07",
+      "category": "B: Broken & Rejected",
+      "name": "DES & RC4 Legacy Tunnel (W_BROKEN_PRIMITIVE / BURNT)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b07_des_and_rc4_legacy.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-DES",
+        "LEG-RC4"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 17.9,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.84,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-DES",
+            "LEG-RC4"
+          ],
+          "elapsed_ms": 9.06,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B08",
+      "category": "B: Broken & Rejected",
+      "name": "Textbook RSA Malleable (W_BROKEN_PRIMITIVE / BURNT)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b08_textbook_rsa_malleable.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-TEXTBOOKRSA"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 18.21,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.72,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-TEXTBOOKRSA"
+          ],
+          "elapsed_ms": 9.49,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B09",
+      "category": "B: Broken & Rejected",
+      "name": "Frozen Heart Weak Fiat-Shamir Schnorr",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b09_frozen_heart_schnorr.oven",
+      "expected_summary": "BURNT (E_FS_WEAK_TRANSCRIPT)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_FS_WEAK_TRANSCRIPT"
+      ],
+      "attacks": [
+        "PROTO-FROZEN-HEART"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 10.24,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_FS_WEAK_TRANSCRIPT"
+          ],
+          "attacks": [
+            "PROTO-FROZEN-HEART"
+          ],
+          "elapsed_ms": 10.24,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B10",
+      "category": "B: Broken & Rejected",
+      "name": "ECDSA Nonce Reuse",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b10_ecdsa_nonce_reuse.oven",
+      "expected_summary": "BURNT (E_NONCE_REUSE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_NONCE_REUSE",
+        "W_KEY_OR_AUTH_BROKEN"
+      ],
+      "attacks": [
+        "NONCE-REUSE"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 9.06,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_NONCE_REUSE",
+            "W_KEY_OR_AUTH_BROKEN"
+          ],
+          "attacks": [
+            "NONCE-REUSE"
+          ],
+          "elapsed_ms": 9.06,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B11",
+      "category": "B: Broken & Rejected",
+      "name": "Under-Constrained ZK Circuit (`zk_tx`)",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b11_zk_underconstrained.oven",
+      "expected_summary": "BURNT (E_ZK_UNCONSTRAINED_WITNESS)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_ZK_UNCONSTRAINED_WITNESS",
+        "E_ZK_UNDERDETERMINED_SYSTEM",
+        "W_ZK_MISSING_RANGE_CHECK",
+        "W_ZK_UNBOUND_PUBLIC"
+      ],
+      "attacks": [
+        "under_constrained_zk"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 8.43,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven attack --pillar zk",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_ZK_UNCONSTRAINED_WITNESS",
+            "E_ZK_UNDERDETERMINED_SYSTEM",
+            "W_ZK_MISSING_RANGE_CHECK",
+            "W_ZK_UNBOUND_PUBLIC"
+          ],
+          "attacks": [
+            "under_constrained_zk"
+          ],
+          "elapsed_ms": 8.43,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B12",
+      "category": "B: Broken & Rejected",
+      "name": "Concurrent ROS Interactive Schnorr",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b12_concurrent_ros_schnorr.oven",
+      "expected_summary": "BURNT (E_PROTO_CONCURRENT_ROS)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_PROTO_CONCURRENT_ROS"
+      ],
+      "attacks": [
+        "concurrent_ros"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 8.88,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven attack --pillar ros",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_PROTO_CONCURRENT_ROS"
+          ],
+          "attacks": [
+            "concurrent_ros"
+          ],
+          "elapsed_ms": 8.88,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B13",
+      "category": "B: Broken & Rejected",
+      "name": "PSI-CA 1-Round Stateful Collapse",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b13_psi_ca_1round_collapse.oven",
+      "expected_summary": "UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_ADEQ_STATEFUL_COLLAPSE"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 8.6,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_ADEQ_STATEFUL_COLLAPSE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 8.6,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "B14",
+      "category": "B: Broken & Rejected",
+      "name": "PSI-CA Broken 1/4 Guessing Bound",
+      "file": "benchmarks/v2/correctness_suite/cases/broken/b14_psi_ca_broken_quarter_bound.oven",
+      "expected_summary": "BURNT (E_REDUCTION_FALSIFIED)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_REDUCTION_FALSIFIED"
+      ],
+      "attacks": [
+        "RED-PSI-QUARTER"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 8.76,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_REDUCTION_FALSIFIED"
+          ],
+          "attacks": [
+            "RED-PSI-QUARTER"
+          ],
+          "elapsed_ms": 8.76,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "C01",
+      "category": "C: Weak & Tightness Collapse",
+      "name": "RSA-1024 Weak (< 128 b GNFS)",
+      "file": "benchmarks/v2/correctness_suite/cases/weak/c01_rsa1024_weak.oven",
+      "expected_summary": "BurntWeak (E_COMPLEX_BELOW_TARGET)",
+      "actual_verdict": "BurntWeak",
+      "exit_code": 4,
+      "codes": [
+        "E_COMPLEX_BELOW_TARGET"
+      ],
+      "attacks": [],
+      "bits": "80.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 9.39,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 4,
+          "verdict": "BurntWeak",
+          "codes": [
+            "E_COMPLEX_BELOW_TARGET"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.39,
+          "bits": "80.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "C02",
+      "category": "C: Weak & Tightness Collapse",
+      "name": "NIST P-192 Weak (< 128 b Pollard-Rho)",
+      "file": "benchmarks/v2/correctness_suite/cases/weak/c02_p192_weak.oven",
+      "expected_summary": "BurntWeak (E_COMPLEX_BELOW_TARGET)",
+      "actual_verdict": "BurntWeak",
+      "exit_code": 4,
+      "codes": [
+        "E_COMPLEX_BELOW_TARGET"
+      ],
+      "attacks": [],
+      "bits": "96.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 9.11,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 4,
+          "verdict": "BurntWeak",
+          "codes": [
+            "E_COMPLEX_BELOW_TARGET"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.11,
+          "bits": "96.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "C03",
+      "category": "C: Weak & Tightness Collapse",
+      "name": "Schnorr Forking Tightness Collapse (q_H=2^40)",
+      "file": "benchmarks/v2/correctness_suite/cases/weak/c03_schnorr_forking_tightness_collapse.oven",
+      "expected_summary": "BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE)",
+      "actual_verdict": "BurntWeak",
+      "exit_code": 4,
+      "codes": [
+        "E_COMPLEX_TIGHTNESS_COLLAPSE"
+      ],
+      "attacks": [],
+      "bits": "56.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 9.19,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 4,
+          "verdict": "BurntWeak",
+          "codes": [
+            "E_COMPLEX_TIGHTNESS_COLLAPSE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.19,
+          "bits": "56.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "C04",
+      "category": "C: Weak & Tightness Collapse",
+      "name": "Multi-User Hybrid Loss (U=delta=2^30 on P-256)",
+      "file": "benchmarks/v2/correctness_suite/cases/weak/c04_multiuser_hybrid_loss.oven",
+      "expected_summary": "BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE)",
+      "actual_verdict": "BurntWeak",
+      "exit_code": 4,
+      "codes": [
+        "E_COMPLEX_TIGHTNESS_COLLAPSE"
+      ],
+      "attacks": [],
+      "bits": "98.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 9.49,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 4,
+          "verdict": "BurntWeak",
+          "codes": [
+            "E_COMPLEX_TIGHTNESS_COLLAPSE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.49,
+          "bits": "98.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D01",
+      "category": "D: Exotic & Mutants",
+      "name": "BB84 QKD Valid (Linear QReg)",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d01_bb84_qkd_valid.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1514.86,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 13.32,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1501.54,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D02",
+      "category": "D: Exotic & Mutants",
+      "name": "BB84 QReg Clone Mutant (No-Cloning Violation)",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d02_bb84_qreg_clone_mutant.oven",
+      "expected_summary": "RAW (E_TYPE_LINEAR_USE_AFTER_MOVE)",
+      "actual_verdict": "Raw",
+      "exit_code": 1,
+      "codes": [
+        "E_TYPE_LINEAR_USE_AFTER_MOVE"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 9.82,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 1,
+          "verdict": "Raw",
+          "codes": [
+            "E_TYPE_LINEAR_USE_AFTER_MOVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.82,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D03",
+      "category": "D: Exotic & Mutants",
+      "name": "Signal Mobile Valid (with on_heal)",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d03_signal_mobile_valid.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1581.67,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.76,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1566.91,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D04",
+      "category": "D: Exotic & Mutants",
+      "name": "Signal Missing on_heal Mutant",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d04_signal_missing_on_heal_mutant.oven",
+      "expected_summary": "UNDERBAKED (E_ADEQ_MOBILE_MISSING_ON_HEAL)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_ADEQ_MOBILE_MISSING_ON_HEAL"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 9.48,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_ADEQ_MOBILE_MISSING_ON_HEAL"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.48,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D05",
+      "category": "D: Exotic & Mutants",
+      "name": "Wesolowski (2019) VDF Valid",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d05_wesolowski_vdf_valid.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1540.85,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 16.31,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1524.54,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "D06",
+      "category": "D: Exotic & Mutants",
+      "name": "Sahai-Waters (2014) iO -> PKE Valid",
+      "file": "benchmarks/v2/correctness_suite/cases/exotic/d06_sahai_waters_io_valid.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1554.91,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.43,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1540.48,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E01",
+      "category": "E: Assumption Perturbations",
+      "name": "ElGamal Drop DDH from `assuming`",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e01_elgamal_drop_ddh.oven",
+      "expected_summary": "FAIL (E_ADEQ_UNDECLARED_ASSUMPTION / E_PROVER_UNSAT_OBLIGATION)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_ADEQ_UNDECLARED_ASSUMPTION"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 11.73,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_ADEQ_UNDECLARED_ASSUMPTION"
+          ],
+          "attacks": [],
+          "elapsed_ms": 11.73,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E02",
+      "category": "E: Assumption Perturbations",
+      "name": "PSI-CA Weaken KnowledgeSoundness -> Soundness",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e02_psi_ca_weaken_ks_to_soundness.oven",
+      "expected_summary": "UNDERBAKED (E_ADEQ_WEAK_PRIMITIVE)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_ADEQ_WEAK_PRIMITIVE"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 10.93,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_ADEQ_WEAK_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 10.93,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E03",
+      "category": "E: Assumption Perturbations",
+      "name": "Secure Channel Baseline (AES-GCM + SHA-256)",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e03_channel_aes_gcm_valid.oven",
+      "expected_summary": "test PASS + bake BAKED",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1338.11,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.66,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1323.45,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E04",
+      "category": "E: Assumption Perturbations",
+      "name": "Channel Swap: AES-GCM -> AES-ECB",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e04_channel_swap_to_aes_ecb.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_CA_ATTACK_VERIFIED",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "BRK-ECB",
+        "LEG-AES-ECB"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 14.16,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 7.4,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_CA_ATTACK_VERIFIED",
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "BRK-ECB",
+            "LEG-AES-ECB"
+          ],
+          "elapsed_ms": 6.76,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E05",
+      "category": "E: Assumption Perturbations",
+      "name": "Channel Swap: SHA-256 -> MD5",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e05_channel_swap_to_md5.oven",
+      "expected_summary": "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_BROKEN_PRIMITIVE",
+        "E_BROKEN_PRIMITIVE"
+      ],
+      "attacks": [
+        "LEG-MD5"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 16.38,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 6.64,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_BROKEN_PRIMITIVE"
+          ],
+          "attacks": [
+            "LEG-MD5"
+          ],
+          "elapsed_ms": 9.74,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E06",
+      "category": "E: Assumption Perturbations",
+      "name": "ElGamal Classical vs Quantum (Shor Breaks DDH)",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e06_elgamal_classical_vs_quantum.oven",
+      "expected_summary": "classical BAKED + --quantum BurntWeak (0.0 b)",
+      "actual_verdict": "BurntWeak",
+      "exit_code": 4,
+      "codes": [
+        "E_COMPLEX_BELOW_TARGET"
+      ],
+      "attacks": [],
+      "bits": "0.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 1585.44,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1567.83,
+          "bits": "128.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --quantum",
+          "exit_code": 4,
+          "verdict": "BurntWeak",
+          "codes": [
+            "E_COMPLEX_BELOW_TARGET"
+          ],
+          "attacks": [],
+          "elapsed_ms": 17.61,
+          "bits": "0.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E07",
+      "category": "E: Assumption Perturbations",
+      "name": "ML-KEM-768 Classical vs Quantum (MLWE Resists)",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e07_mlkem_classical_vs_quantum.oven",
+      "expected_summary": "classical BAKED + --quantum BAKED (164.0 b)",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [],
+      "attacks": [],
+      "bits": "164.0 b",
+      "lean_verified": true,
+      "elapsed_ms": 2743.6,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1400.8,
+          "bits": "181.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --quantum",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 1342.8,
+          "bits": "164.0 b",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E08",
+      "category": "E: Assumption Perturbations",
+      "name": "OTP Classical vs Quantum (Perfect IT Resists)",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e08_otp_classical_vs_quantum.oven",
+      "expected_summary": "classical BAKED + --quantum BAKED (inf b)",
+      "actual_verdict": "Baked",
+      "exit_code": 0,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": true,
+      "elapsed_ms": 3404.62,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1612.65,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --quantum",
+          "exit_code": 0,
+          "verdict": "Baked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK"
+          ],
+          "attacks": [],
+          "elapsed_ms": 1791.97,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": true,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E09",
+      "category": "E: Assumption Perturbations",
+      "name": "ElGamal with `by admit(\"gap\")` + Strict Artifact",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e09_elgamal_with_admit.oven",
+      "expected_summary": "bake ParBaked + verify-artifact --strict FAIL",
+      "actual_verdict": "ParBaked",
+      "exit_code": 1,
+      "codes": [
+        "W_ADMIT_HOP"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 5127.6,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 0,
+          "verdict": "ParBaked",
+          "codes": [
+            "W_ADMIT_HOP"
+          ],
+          "attacks": [],
+          "elapsed_ms": 10.58,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --strict",
+          "exit_code": 2,
+          "verdict": "ParBaked",
+          "codes": [
+            "W_ADMIT_HOP"
+          ],
+          "attacks": [],
+          "elapsed_ms": 9.92,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven verify-artifact --strict",
+          "exit_code": 1,
+          "verdict": "ParBaked",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 5107.1,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E10",
+      "category": "E: Assumption Perturbations",
+      "name": "ElGamal False `bound: 0` on DDH Hop",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e10_elgamal_false_zero_bound.oven",
+      "expected_summary": "BURNT (E_REDUCTION_FALSIFIED / bound mismatch)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_REDUCTION_FALSIFIED"
+      ],
+      "attacks": [
+        "RED-FINITE-TVD"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 10.4,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_REDUCTION_FALSIFIED"
+          ],
+          "attacks": [
+            "RED-FINITE-TVD"
+          ],
+          "elapsed_ms": 10.4,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E11",
+      "category": "E: Assumption Perturbations",
+      "name": "PSI-CA Missing Replay Guard",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e11_psi_ca_replay_vuln.oven",
+      "expected_summary": "BURNT (E_PROTO_REPLAY_FOUND)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "E_PROTO_REPLAY_FOUND"
+      ],
+      "attacks": [
+        "PROTO-REPLAY"
+      ],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 48.0,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "E_PROTO_REPLAY_FOUND"
+          ],
+          "attacks": [
+            "PROTO-REPLAY"
+          ],
+          "elapsed_ms": 48.0,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "E12",
+      "category": "E: Assumption Perturbations",
+      "name": "Abadi-Needham Principle 5: Enc without MAC",
+      "file": "benchmarks/v2/correctness_suite/cases/perturbations/e12_abadi_needham_enc_without_mac.oven",
+      "expected_summary": "check emits W_AN_ENC_WITHOUT_MAC",
+      "actual_verdict": "Warnings",
+      "exit_code": 0,
+      "codes": [
+        "W_AN_ENC_WITHOUT_MAC"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 5.84,
+      "passed": true,
+      "failure_reason": "",
+      "subchecks": [
+        {
+          "command": "oven check",
+          "exit_code": 0,
+          "verdict": "Warnings",
+          "codes": [
+            "W_AN_ENC_WITHOUT_MAC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 5.84,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    }
+  ],
+  "symbolic_msr": {
+    "command": "cargo test --manifest-path compiler/Cargo.toml --release -p proofoven-cryptanalysis --test symbolic_msr_tests",
+    "exit_code": 0,
+    "elapsed_ms": 20075.94,
+    "total": 12,
+    "passed_count": 12,
+    "all_passed": true,
+    "tests": [
+      {
+        "name": "test_01_nspk_1978_catches_lowes_mitm_attack",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_02_nsl_1995_verified_secrecy_and_injective_agreement",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_03_symmetric_needham_schroeder_catches_denning_sacco_replay",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_04_unauthenticated_dh_catches_active_mitm",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_05_authenticated_dh_tls13_verified_secrecy_and_forward_secrecy",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_06_signal_double_ratchet_with_dh_healing_verified_pcs",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_07_signal_double_ratchet_without_dh_healing_violates_pcs",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_08_mls_treekem_remove_without_vs_with_direct_path_blanking",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_09_horn_unbounded_secrecy_and_equational_unification",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_10_end_to_end_oven_ir_lowering_and_sub_50ms_speed",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_11_denning_sacco_1981_timestamp_fix_blocks_stale_replay",
+        "status": "ok",
+        "passed": true
+      },
+      {
+        "name": "test_12_static_rsa_key_transport_violates_forward_secrecy",
+        "status": "ok",
+        "passed": true
+      }
+    ],
+    "stderr_tail": []
+  }
+}

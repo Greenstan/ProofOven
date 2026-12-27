@@ -1,0 +1,10 @@
+// Category B03: 2-Round Feistel Network (Vulnerable to Chosen-Plaintext Distinguisher)
+// Expected: oven bake / oven attack -> BURNT (BRK-21 Adv=1.0 CPA distinguisher, E_CA_ATTACK_VERIFIED)
+
+level L1
+
+module B03_Feistel_2R_CPA:
+  fn feistel_2r(l: Bits(64), r: Bits(64), F) -> (Bits(64), Bits(64)):
+    for i in 0..2:
+      (l, r) = (r, l xor F(r, i))
+    return (l, r)

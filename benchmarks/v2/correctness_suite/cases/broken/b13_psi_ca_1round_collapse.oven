@@ -1,0 +1,22 @@
+// Category B13: Multi-Round Stateful PSI-CA Illegally Collapsed into 1-Round Stateless Game
+// Expected: oven check / oven bake -> UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE)
+
+level L2
+
+module B13_PSICA_1Round_Collapse:
+  protocol StatefulPSICA:
+    state: acc = 0, last_round = 0
+    round 1:
+      L -> S: x1
+      S: acc = acc + x1
+      S -> L: acc
+    round 2:
+      L -> S: x2
+      S: acc = acc + x2
+      S -> L: acc
+
+  theorem collapsed_oneshot_claim
+    claim: StatefulPSICA ~= Ideal_OneShot
+    bound: 0
+  proof:
+    by egg (stat_equiv)

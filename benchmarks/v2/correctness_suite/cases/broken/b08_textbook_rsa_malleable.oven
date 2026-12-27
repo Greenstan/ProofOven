@@ -1,0 +1,21 @@
+// Category B08: Unpadded Textbook RSA Protocol (Deterministic & Multiplicatively Malleable)
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT
+
+level L2
+import std.legacy.TextbookRSA
+
+module B08_TextbookRSA_Malleable(secparam lambda = 128):
+  protocol InsecureTextbookRSA
+    threat chosen-plaintext adversary (PPT)
+  :
+    parties: [Sender, Receiver]
+
+    round 1:
+      Sender:
+        ct = TextbookRSA.encrypt(pk_rsa, msg)
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = TextbookRSA.decrypt(sk_rsa, ct)
+        output pt

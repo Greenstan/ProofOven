@@ -1937,7 +1937,9 @@ pub fn exec_vm(
                     if let Some(cached) = lut[input_b as usize] {
                         session.op_count += 1;
                         session.step_budget_used += 1;
-                        if session.step_budget_used > session.opts.max_steps {
+                        if session.opts.max_steps > 0
+                            && session.step_budget_used > session.opts.max_steps
+                        {
                             return Err(format!(
                                 "step limit exceeded ({} steps)",
                                 session.opts.max_steps
@@ -1963,7 +1965,11 @@ fn exec_vm_inner(
         return Err("missing compiled VM chunk".to_string());
     };
 
-    let max_steps = session.opts.max_steps;
+    let max_steps = if session.opts.max_steps == 0 {
+        usize::MAX
+    } else {
+        session.opts.max_steps
+    };
     let mut steps = session.step_budget_used + 1;
     let mut ops_added: u64 = 1;
     if steps > max_steps {

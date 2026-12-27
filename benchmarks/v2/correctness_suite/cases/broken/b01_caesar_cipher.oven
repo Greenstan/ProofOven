@@ -1,0 +1,12 @@
+// Category B01: Caesar Shift Cipher (Broken Classical Cipher)
+// Expected: oven bake / oven attack -> BURNT (BRK-19 verified key recovery, E_CA_ATTACK_VERIFIED)
+
+level L1
+import std.text.Alpha26
+
+module B01_CaesarCipher:
+  fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    return [ (c + k) % 26 | c in pt ]
+
+  fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+    return [ (c + 26 - (k % 26)) % 26 | c in ct ]

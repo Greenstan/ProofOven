@@ -29,6 +29,7 @@ oven roast <file.oven> \
   [--random-inputs] \
   [--seed <hex|os>] \
   [--device auto|cpu|gpu] \
+  [--max-steps <N>] \
   [--redact-secrets] \
   [--save-trace <path>]
 ```
@@ -41,6 +42,7 @@ Executes standalone scripts, functions, or multi-party protocols and prints side
 | `--input <Party.port=val>` | `--input S.InitSet={1,2,3}` | Injects or overrides a party input directly from the CLI |
 | `--using <name=impl>` | `--using H=SHA256` | Swaps an ideal `stub` (`RandomOracle`/`IdealPRF`) for a concrete primitive without editing source |
 | `--seed <hex\|os>` | `--seed 0xC0FFEE` or `--seed os` | Fixes deterministic `ChaCha20Rng` seed for replay, or draws 256 bits of live OS entropy (`OsRng`) |
+| `--max-steps <N>` | `--max-steps 20000000` | Opt-in VM/evaluator step cap (`0` = unlimited, the default on native CLI; browser `/playground` WASM enforces `5_000_000`) |
 | `--redact-secrets` | `--redact-secrets` | Masks `Secret`-labeled values when printing `PartyView` logs in CI or shared terminals |
 | `--save-trace <path>` | `--save-trace run.oventrace.jsonl` | Saves a replayable time-travel trace for `oven trace --tui` or `oven cook --overlay-trace` |
 

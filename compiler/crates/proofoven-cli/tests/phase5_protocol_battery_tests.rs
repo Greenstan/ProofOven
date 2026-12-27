@@ -114,3 +114,162 @@ fn phase5_basic_to_advanced_protocols_check_test_bake_and_artifact_verify() {
         );
     }
 }
+
+#[test]
+fn verifier_edge_case_fixes_and_roast_max_steps() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join("proofoven_edge_fixes_test");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Frozen Heart: c = H(m) omitting commitment R MUST trigger E_FS_WEAK_TRANSCRIPT
+    let fh_path = tmp.join("frozen_heart_omit_r.oven");
+    fs::write(
+        &fh_path,
+        r#"
+level L1
+fn bad_schnorr_sign(sk: Int, pk: Int, m: Int) -> (Int, Int):
+  r <-$ uniform(1..100)
+  R = mod_pow(5, r, 23)
+  c = H(m)
+  z = (r + c * sk) % 11
+  return (R, z)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(oven_bin())
+        .args(["attack", "--format", "json"])
+        .arg(&fh_path)
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("E_FS_WEAK_TRANSCRIPT"),
+        "expected Frozen Heart E_FS_WEAK_TRANSCRIPT for c=H(m) omitting R, got:\n{s}"
+    );
+
+    // 2. Straight-line hardcoded constant nonce k = 42 MUST trigger E_NONCE_REUSE
+    let nr_path = tmp.join("straight_line_nonce_reuse.oven");
+    fs::write(
+        &nr_path,
+        r#"
+level L1
+fn bad_ecdsa_pair(sk: Int, h1: Int, h2: Int, q: Int) -> (Int, Int):
+  k = 42
+  r = mod_pow(5, k, 23)
+  s1 = (mod_inv(k, q) * (h1 + r * sk)) % q
+  s2 = (mod_inv(k, q) * (h2 + r * sk)) % q
+  return (s1, s2)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(oven_bin())
+        .args(["attack", "--format", "json"])
+        .arg(&nr_path)
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("E_NONCE_REUSE"),
+        "expected straight-line E_NONCE_REUSE for k=42, got:\n{s}"
+    );
+
+    // 3. Mod-26 one-time pad `(pt[i] + key[i]) % 26` MUST NOT false-positive as BRK-19 Caesar
+    let otp26_path = tmp.join("mod26_otp.oven");
+    fs::write(
+        &otp26_path,
+        r#"
+level L1
+fn otp_mod26_enc(pt: List<Int>, key: List<Int>) -> List<Int>:
+  return [ (pt[i] + key[i]) % 26 | i in 0..len(pt) ]
+"#,
+    )
+    .unwrap();
+    let out = Command::new(oven_bin())
+        .args(["attack", "--format", "json"])
+        .arg(&otp26_path)
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !s.contains("BRK-19"),
+        "mod-26 one-time pad should not false-positive as BRK-19 Caesar:\n{s}"
+    );
+
+    // 4. Custom symbolic hybrid multiplier `U = 2^30` in refine profile
+    let custom_u_path = tmp.join("custom_u_hybrid.oven");
+    fs::write(
+        &custom_u_path,
+        r#"
+level L2
+import std.assump.DDH
+
+module CustomU_MultiUser(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  lemma single_user_ddh
+    assuming DDH(G)
+    claim:   H0 ~= H1
+    bound:   Adv(DDH(G))
+  proof:
+    H0 ~> H1 by reduce DDH(G) using Red_SingleUser | loss: Adv(DDH(G))
+
+  theorem multiuser_pke_custom_u
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser_PKE ~= Ideal_MultiUser_PKE
+    bound:   U * Adv(DDH(G))
+  proof:
+    Real_MultiUser_PKE
+      ~> Ideal_MultiUser_PKE by hybrid u in 1..=U using single_user_ddh | loss: U * Adv(DDH(G))
+
+  refine multiuser_pke_custom_u:
+    profile: U = 2^30, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256
+"#,
+    )
+    .unwrap();
+    let out = Command::new(oven_bin())
+        .args(["bake", "--format", "json"])
+        .arg(&custom_u_path)
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("E_COMPLEX_TIGHTNESS_COLLAPSE") || s.contains("BurntWeak"),
+        "expected custom U=2^30 tightness collapse (98 b < 128 b), got:\n{s}"
+    );
+
+    // 5. `oven roast --max-steps` overrides VM step budget cleanly
+    let steps_path = tmp.join("roast_steps.oven");
+    fs::write(
+        &steps_path,
+        r#"
+level L1
+acc = 0
+for i in 0..500:
+  acc = acc + i
+assert(acc == 124750)
+"#,
+    )
+    .unwrap();
+    let low = Command::new(oven_bin())
+        .args(["roast", "--max-steps", "100"])
+        .arg(&steps_path)
+        .output()
+        .unwrap();
+    assert!(!low.status.success(), "expected --max-steps 100 to trip step limit");
+    let high = Command::new(oven_bin())
+        .args(["roast", "--max-steps", "1000000"])
+        .arg(&steps_path)
+        .output()
+        .unwrap();
+    assert!(
+        high.status.success(),
+        "expected --max-steps 1000000 to pass:\n{}",
+        String::from_utf8_lossy(&high.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

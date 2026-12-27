@@ -1,0 +1,67 @@
+// Category A01: One-Time Pad (Shannon Perfect Secrecy, Information-Theoretic)
+// Expected: oven test PASS, oven bake -> BAKED (PerfectIT, bound = 0)
+
+level L3
+import std.crypto.SHA256
+import std.bytes.xor_bytes
+import std.text.Utf8
+
+module A01_OTP_PerfectIT(secparam lambda = 128):
+
+  functionality F_OTP_Channel:
+    parties: Sender, Receiver
+    state:   delivered_len = 0
+
+    on input(Sender, Send(msg)):
+      delivered_len = len(msg)
+      deliver(Receiver, Recv(msg))
+
+  protocol OneTimePad
+    realizes F_OTP_Channel
+    threat   unbounded passive
+  :
+    parties: [Sender, Receiver]
+
+    round 1:
+      Sender:
+        pad <-$ Bits(256)
+        ct = xor_bytes(msg, pad)
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = xor_bytes(ct, pad)
+        output Recv(pt)
+
+  theorem otp_perfect_secrecy
+    threat unbounded passive
+    claim: OneTimePad realizes F_OTP_Channel
+    bound: 0
+  proof:
+    case honest(Sender, Receiver):
+      by egg (otp_perfect)
+
+    case corrupt(Sender) using Sim_OTP:
+      Real(OneTimePad)
+        ~> Ideal(Sim_OTP) by egg (rw_otp_mask_elim, otp_perfect) | loss: 0
+
+    check_bound max(case corrupt(Sender)) <= claimed_bound
+
+test "a01_otp_perfect_secrecy_involution_and_equivocation":
+  pt = Utf8("shannon-perfect-secrecy-32bytes!")
+  pad_a = SHA256("a01-otp-pad-alpha-unique-32-byte")
+  pad_b = SHA256("a01-otp-pad-beta-unique-32-bytes")
+  assert(len(pt) == 32)
+  assert(len(pad_a) == len(pt))
+
+  ct_a = xor_bytes(pt, pad_a)
+  ct_b = xor_bytes(pt, pad_b)
+  assert(ct_a != pt)
+  assert(ct_a != ct_b)
+  assert(xor_bytes(ct_a, pad_a) == pt)
+  assert(xor_bytes(ct_b, pad_b) == pt)
+
+  // Perfect equivocation: any alternative message explains ct_a under unique pad2 = ct_a xor pt_alt
+  pt_alt = Utf8("any-other-32-byte-message-works!")
+  pad_alt = xor_bytes(ct_a, pt_alt)
+  assert(xor_bytes(pt_alt, pad_alt) == ct_a)

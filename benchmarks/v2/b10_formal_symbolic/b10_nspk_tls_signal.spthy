@@ -1,0 +1,85 @@
+/*
+ * Tamarin Prover Canonical Spec Reference B10:
+ * Multi-Protocol Suite: NSL (1995), TLS 1.3 Transcript Handshake, and Signal Double Ratchet
+ */
+theory B10_NSPK_TLS_Signal
+begin
+
+builtins: asymmetric-encryption, diffie-hellman, hashing, symmetric-encryption
+
+/* ===== 1. PKI & Needham-Schroeder-Lowe (NSL) ===== */
+rule Register_PK:
+  [ Fr(~ltk) ]
+  -->
+  [ !Ltk($A, ~ltk), !Pk($A, pk(~ltk)), Out(pk(~ltk)) ]
+
+rule NSL_Init_1:
+  [ Fr(~na), !Pk($B, pkB) ]
+  -->
+  [ St_Init_1($A, $B, ~na), Out(aenc(<'1', ~na, $A>, pkB)) ]
+
+rule NSL_Resp_1:
+  [ !Ltk($B, ltkB), !Pk($A, pkA), In(aenc(<'1', na, $A>, pk(ltkB))), Fr(~nb) ]
+  --[ Running($B, $A, <na, ~nb>) ]->
+  [ St_Resp_1($B, $A, na, ~nb), Out(aenc(<'2', na, ~nb, $B>, pkA)) ]
+
+rule NSL_Init_2:
+  [ St_Init_1($A, $B, na), !Ltk($A, ltkA), !Pk($B, pkB),
+    In(aenc(<'2', na, nb, $B>, pk(ltkA))) ]
+  --[ Commit($A, $B, <na, nb>), Secret($A, $B, nb) ]->
+  [ Out(aenc(<'3', nb>, pkB)) ]
+
+rule NSL_Resp_2:
+  [ St_Resp_1($B, $A, na, nb), !Ltk($B, ltkB), In(aenc(<'3', nb>, pk(ltkB))) ]
+  --[ Commit($B, $A, <na, nb>), Secret($B, $A, na) ]->
+  []
+
+/* ===== 2. TLS 1.3 Transcript-Bound Handshake ===== */
+rule TLS13_ClientHello:
+  [ Fr(~x), Fr(~nc) ]
+  -->
+  [ St_TLS_C1($C, $S, ~x, ~nc), Out(<'CH', ~nc, 'g'^~x>) ]
+
+rule TLS13_ServerHello:
+  [ In(<'CH', nc, gx>), Fr(~y), Fr(~ns), !Ltk($S, ltkS) ]
+  --[ TLS_ServerRunning($S, $C, h(<nc, ~ns, gx, 'g'^~y>)) ]->
+  [ St_TLS_S1($S, $C, h(<gx^~y, nc, ~ns>)),
+    Out(<'SH', ~ns, 'g'^~y, h(<'SFIN', h(<gx^~y, nc, ~ns>), h(<nc, ~ns, gx, 'g'^~y>)>)>) ]
+
+rule TLS13_ClientFinish:
+  [ St_TLS_C1($C, $S, x, nc),
+    In(<'SH', ns, gy, sfin>) ]
+  --[ Eq(sfin, h(<'SFIN', h(<gy^x, nc, ns>), h(<nc, ns, 'g'^x, gy>)>)),
+      TLS_ClientCommit($C, $S, h(<nc, ns, 'g'^x, gy>)) ]->
+  [ Out(h(<'CFIN', h(<gy^x, nc, ns>), h(<nc, ns, 'g'^x, gy>)>)) ]
+
+/* ===== 3. Signal Double Ratchet Step ===== */
+rule DR_Init:
+  [ Fr(~rk0), Fr(~b0) ]
+  -->
+  [ St_DR_A($A, $B, ~rk0, 'g'^~b0), St_DR_B($B, $A, ~rk0, ~b0) ]
+
+rule DR_AliceSend:
+  [ St_DR_A($A, $B, rk, dhB), Fr(~a1), Fr(~msg) ]
+  --[ DR_Send($A, $B, h(<rk, dhB^~a1, 'mk'>)) ]->
+  [ St_DR_A($A, $B, h(<rk, dhB^~a1, 'rk'>), dhB),
+    Out(<'g'^~a1, senc(~msg, h(<rk, dhB^~a1, 'mk'>))>) ]
+
+rule DR_BobRecv:
+  [ St_DR_B($B, $A, rk, b0), In(<dhA, ct>) ]
+  --[ DR_Recv($B, $A, h(<rk, dhA^b0, 'mk'>)) ]->
+  [ St_DR_B($B, $A, h(<rk, dhA^b0, 'rk'>), b0) ]
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ i ==> x = y"
+
+lemma nsl_secrecy:
+  "All A B n #i. Secret(A, B, n) @ i ==> not (Ex #j. K(n) @ j)"
+
+lemma nsl_injective_agreement:
+  "All A B t #i. Commit(A, B, t) @ i ==> (Ex #j. Running(B, A, t) @ j & j < i)"
+
+lemma tls13_transcript_auth:
+  "All C S th #i. TLS_ClientCommit(C, S, th) @ i ==> (Ex #j. TLS_ServerRunning(S, C, th) @ j & j < i)"
+
+end

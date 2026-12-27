@@ -31,7 +31,7 @@ falsify_budget_secs = 15
 seed = "0x50524F4F46303031"   # Fixed default for reproducible roast/test/sweep; pass `--seed os` for OsRng
 device = "auto"               # auto | cpu | gpu
 threads = 0                   # 0 = all logical cores
-max_steps = 20_000_000
+max_steps = 0                 # 0 = unlimited (native CLI); set e.g. 20_000_000 for CI sandboxing (WASM always caps at 5_000_000)
 property_trials = 1_000
 allow_io_dirs = ["tests/", "benchmarks/"]
 

@@ -1,0 +1,68 @@
+// Category A03: One-Time Vigenere (Key Length m >= n, Mod-26 One-Time Pad, Perfect IT)
+// Expected: oven test PASS, oven bake -> BAKED (PerfectIT, bound = 0, zero false positives)
+
+level L3
+import std.text.Alpha26
+
+module A03_Vigenere_OneTime_IT(secparam lambda = 128):
+
+  // True one-time Vigenere: enforces |key| >= |pt| so each key letter is used at most once
+  fn vigenere_onetime_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    m = |key|
+    verify m >= |pt| else abort("key_shorter_than_plaintext")
+    return [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+  fn vigenere_onetime_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    m = |key|
+    verify m >= |ct| else abort("key_shorter_than_ciphertext")
+    return [ (ct[i] + 26 - (key[i % m] % 26)) % 26 | i in 0..|ct| ]
+
+  functionality F_OTP_Mod26:
+    parties: Alice, Bob
+    on input(Alice, Transmit(m)):
+      deliver(Bob, Delivered(m))
+
+  protocol VigenereOneTimeIT
+    realizes F_OTP_Mod26
+    threat   unbounded passive
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        pad <-$ Z_26[n]
+        ct = vigenere_onetime_enc(pt, pad)
+      Alice -> Bob: ct
+
+    round 2:
+      Bob:
+        pt_out = vigenere_onetime_dec(ct, pad)
+        output Delivered(pt_out)
+
+  theorem vigenere_onetime_perfect_secrecy
+    threat unbounded passive
+    claim: VigenereOneTimeIT realizes F_OTP_Mod26
+    bound: 0
+  proof:
+    case honest(Alice, Bob):
+      by egg (vigenere_otp, otp_perfect)
+
+    case corrupt(Alice) using Sim_VigOTP:
+      Real(VigenereOneTimeIT)
+        ~> Ideal(Sim_VigOTP) by egg (vigenere_otp, otp_perfect) | loss: 0
+
+    check_bound max(case corrupt(Alice)) <= claimed_bound
+
+test "a03_vigenere_onetime_mod26_exact_involution_and_equivocation":
+  pt = Alpha26("PERFECTSECRECY")
+  key = Alpha26("XMCKLQWERTYUIO")
+  assert(|key| >= |pt|)
+
+  ct = vigenere_onetime_enc(pt, key)
+  assert(vigenere_onetime_dec(ct, key) == pt)
+  assert(Alpha26.decode(vigenere_onetime_dec(ct, key)) == "PERFECTSECRECY")
+
+  // Equivocation check: alternate plaintext maps to exact same ciphertext under unique key2
+  pt_alt = Alpha26("DIFFERENTTEXTS")
+  key_alt = [ (ct[i] + 26 - pt_alt[i]) % 26 | i in 0..|ct| ]
+  assert(vigenere_onetime_enc(pt_alt, key_alt) == ct)

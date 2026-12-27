@@ -1,0 +1,12 @@
+// Category B02: Repeating-Key Vigenere Cipher (Broken Polyalphabetic Cipher)
+// Expected: oven bake / oven attack -> BURNT (BRK-20 Kasiski/IoC key recovery, E_CA_ATTACK_VERIFIED)
+
+level L1
+import std.text.Alpha26
+
+module B02_VigenereRepeating:
+  fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return [ (pt[i] + key[i % |key|]) % 26 | i in 0..|pt| ]
+
+  fn vigenere_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return [ (ct[i] + 26 - (key[i % |key|] % 26)) % 26 | i in 0..|ct| ]

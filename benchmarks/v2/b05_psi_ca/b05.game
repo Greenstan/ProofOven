@@ -1,0 +1,117 @@
+// ProofFrog Reference B5: Multi-Round Reactive PSI-CA Security Game & DDH Hop
+Primitive Group(Set Elem, Set Scalar) {
+    GroupElem g;
+    GroupElem exp(GroupElem base, Scalar e);
+    GroupElem mul(GroupElem a, GroupElem b);
+    GroupElem hashToGroup(Elem x);
+}
+
+Primitive SigmaZKP(Set Stmt, Set Wit, Set Proof) {
+    Proof Prove(Stmt s, Wit w);
+    Bool Verify(Stmt s, Proof pi);
+    Proof SimProve(Stmt s);
+}
+
+Game DDH(Group G) {
+    Group.GroupElem Query() {
+        G.Scalar a <- G.Scalar;
+        G.Scalar b <- G.Scalar;
+        return G.exp(G.g, a * b);
+    }
+}
+
+Game DDH_Rand(Group G) {
+    Group.GroupElem Query() {
+        G.Scalar c <- G.Scalar;
+        return G.exp(G.g, c);
+    }
+}
+
+Scheme PsiCaProtocol(Group G, SigmaZKP Z) {
+    Set Elem = G.Elem;
+    Set Scalar = G.Scalar;
+    Set Proof = Z.Proof;
+
+    [G.GroupElem, Proof] LeaderRound(Int r, Elem x, Scalar sk_l) {
+        G.GroupElem bx = G.exp(G.hashToGroup(x), sk_l);
+        Proof pi_l = Z.Prove([r, bx], sk_l);
+        return [bx, pi_l];
+    }
+
+    [G.GroupElem, Proof] ServerRound(Int r, Int last_r, G.GroupElem bx, Proof pi_l, Scalar sk_s) {
+        if (r != last_r + 1 || !Z.Verify([r, bx], pi_l)) {
+            return None;
+        }
+        G.GroupElem bax = G.exp(bx, sk_s);
+        Proof pi_s = Z.Prove([r, bax], sk_s);
+        return [bax, pi_s];
+    }
+}
+
+Game RealPsiCa(PsiCaProtocol P, Group G, SigmaZKP Z) {
+    Int last_round = 0;
+    G.Scalar sk_s;
+    G.Scalar sk_l;
+
+    Void Initialize() {
+        sk_s <- G.Scalar;
+        sk_l <- G.Scalar;
+        last_round = 0;
+    }
+
+    [G.GroupElem, Z.Proof] RoundQuery(Int r, G.Elem x) {
+        [G.GroupElem, Z.Proof] msg_l = P.LeaderRound(r, x, sk_l);
+        [G.GroupElem, Z.Proof] msg_s = P.ServerRound(r, last_round, msg_l[0], msg_l[1], sk_s);
+        last_round = r;
+        return msg_s;
+    }
+}
+
+Game HybridSimZKP(PsiCaProtocol P, Group G, SigmaZKP Z) {
+    Int last_round = 0;
+    G.Scalar sk_s;
+    G.Scalar sk_l;
+
+    Void Initialize() {
+        sk_s <- G.Scalar;
+        sk_l <- G.Scalar;
+        last_round = 0;
+    }
+
+    [G.GroupElem, Z.Proof] RoundQuery(Int r, G.Elem x) {
+        G.GroupElem bax = G.exp(G.exp(G.hashToGroup(x), sk_l), sk_s);
+        Z.Proof pi_s = Z.SimProve([r, bax]);
+        last_round = r;
+        return [bax, pi_s];
+    }
+}
+
+Game IdealPsiCa(Group G, SigmaZKP Z) {
+    Int last_round = 0;
+
+    Void Initialize() {
+        last_round = 0;
+    }
+
+    [G.GroupElem, Z.Proof] RoundQuery(Int r, G.Elem x) {
+        G.Scalar u <- G.Scalar;
+        G.GroupElem dummy = G.exp(G.g, u);
+        Z.Proof pi_s = Z.SimProve([r, dummy]);
+        last_round = r;
+        return [dummy, pi_s];
+    }
+}
+
+proof:
+    let:
+        Group G;
+        SigmaZKP Z;
+        PsiCaProtocol P = PsiCaProtocol(G, Z);
+    assume:
+        DDH(G) ~= DDH_Rand(G);
+    theorem:
+        RealPsiCa(P, G, Z) ~= IdealPsiCa(G, Z);
+    games:
+        RealPsiCa(P, G, Z);
+        HybridSimZKP(P, G, Z);
+        IdealPsiCa(G, Z);

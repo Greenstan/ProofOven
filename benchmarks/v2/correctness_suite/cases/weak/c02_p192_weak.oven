@@ -1,0 +1,21 @@
+// Category C02: Weak NIST P-192 Elliptic Curve (~96-bit Pollard-Rho < 128-bit Target)
+// Expected: oven bake -> BURNT (WEAK) (E_COMPLEX_BELOW_TARGET, ~96 b < 128 b)
+
+level L2
+import std.assump.DDH
+
+module C02_P192_Weak(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(192)
+
+  theorem elgamal_p192_weak
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_EG_P192 ~= Ideal_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_EG_P192
+      ~> Ideal_EG by reduce DDH(G) using Red_EG_P192 | loss: Adv(DDH(G))
+
+  refine elgamal_p192_weak:
+    target: classical 128 bits
+    params: G = Curve.P192

@@ -1,0 +1,20 @@
+// Category E10: False Zero-Bound Claim on a Computational DDH Reduction
+// Claims bound: 0 while proof hop incurs Adv(DDH(G)).
+// Expected: oven bake -> BURNT (E_LEAN_BOUND_MISMATCH)
+
+level L3
+import std.crypto.ElGamal
+import std.assump.DDH
+
+module E10_ElGamal_False_Zero_Bound(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  theorem elgamal_false_zero_bound
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_ElGamal ~= Ideal_ElGamal
+    bound:   0
+  proof:
+    Real_ElGamal
+      ~> H_blind       by egg (group_exp_comm, bijective_reparam) | loss: 0
+      ~> Ideal_ElGamal by reduce DDH(G) using Red_ElGamal         | loss: Adv(DDH(G))

@@ -1,0 +1,55 @@
+// Category A04: 4-Round Luby-Rackoff Feistel Network (SPRP Security under PRF)
+// Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits)
+
+level L3
+import std.hash.SHA256
+import std.assump.PRF
+
+module A04_Feistel_4R_LubyRackoff(secparam lambda = 192):
+  stub IdealPRF : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF
+
+  fn feistel_4r_enc(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 4 else abort("need_4_round_keys")
+    (l, r) = block
+    for i in 0..4:
+      (l, r) = (r, l xor F(r, rkeys[i]))
+    return (l, r)
+
+  fn feistel_4r_dec(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 4 else abort("need_4_round_keys")
+    (l, r) = block
+    for step in 0..4:
+      i = 3 - step
+      (l, r) = (r xor F(l, rkeys[i]), l)
+    return (l, r)
+
+  fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
+    SHA256(x || k)[0..64]
+
+  theorem feistel_4r_luby_rackoff_sprp
+    assuming PRF
+    threat   malicious CCA (PPT)
+    claim:   Real_Feistel4 ~= Ideal_SPRP
+    bound:   4 * Adv(PRF) + q^2 / 2^(lambda + 1)
+  proof:
+    Real_Feistel4
+      ~> H_ideal_rf by hybrid r in 1..=4 using PRF | loss: 4 * Adv(PRF)
+      ~> Ideal_SPRP by stat_tvd (birthday_bound)   | loss: q^2 / 2^(lambda + 1)
+
+  refine feistel_4r_luby_rackoff_sprp:
+    profile: lambda = 192, q_H = 2^20, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-192
+
+test "a04_feistel_4r_roundtrip_and_avalanche":
+  ks = [ 0x1111222233334444:64, 0x5555666677778888:64, 0x9999aaaabbbbcccc:64, 0xddddeeeeffff0001:64 ]
+  blk1 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556677:64)
+  blk2 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556676:64)
+
+  ct1 = feistel_4r_enc(sha_round_fn, blk1, ks)
+  ct2 = feistel_4r_enc(sha_round_fn, blk2, ks)
+  assert(ct1 != blk1)
+  assert(ct1 != ct2)
+  assert(feistel_4r_dec(sha_round_fn, ct1, ks) == blk1)
+  assert(feistel_4r_dec(sha_round_fn, ct2, ks) == blk2)
+  assert(feistel_4r_dec(IdealPRF, feistel_4r_enc(IdealPRF, blk1, ks), ks) == blk1)

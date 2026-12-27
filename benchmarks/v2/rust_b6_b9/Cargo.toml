@@ -1,0 +1,14 @@
+[package]
+name = "proofoven-v2-rust-b6-b9"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ark-bls12-381 = "0.5.0"
+ark-ec = "0.5.0"
+ark-ff = "0.5.0"
+sha2 = "0.10.9"
+blake3 = "1.8.9"
+num-bigint = "0.4.8"
+num-traits = "0.2.19"
+rand = "0.8.8"

@@ -1,0 +1,53 @@
+// Category D06: Sahai-Waters (STOC 2014) iO -> PKE via Punctured PRF
+// Expected: oven test PASS, oven bake -> BAKED
+
+level L3
+import std.adv.{PuncturedPRF, iO}
+import std.assump.{iO_Security, PuncturedPRF_Sec, PRG_Sec}
+
+module D06_SahaiWaters_iO_Valid(secparam lambda = 128):
+
+  protocol SahaiWaters_iO_PKE
+    assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sw_pk, sw_sk) = iO.sw_pke_keygen()
+      Receiver -> Sender: sw_pk
+
+    round 2:
+      Sender:
+        sw_ct = iO.sw_pke_encrypt(sw_pk, plaintext_msg)
+      Sender -> Receiver: sw_ct
+
+    round 3:
+      Receiver:
+        pt_out = iO.sw_pke_decrypt(sw_sk, sw_ct)
+        output DecryptedSW(pt_out)
+
+  theorem sahai_waters_punctured_programming_ind_cpa
+    assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_SW_PKE ~= Ideal_SW_Random_CT
+    bound:   Adv(iO_Security) + Adv(PRG_Sec) + Adv(PuncturedPRF_Sec)
+  proof:
+    Real_SW_PKE
+      ~> H1_punctured_prog  by reduce iO_Security using Red_iO_PunctureAtRStar | loss: Adv(iO_Security)
+      ~> H2_prg_outside_img by reduce PRG_Sec using Red_PRG_HardcoreImage      | loss: Adv(PRG_Sec)
+      ~> Ideal_SW_Random_CT by reduce PuncturedPRF_Sec using Red_PPRF_AtStar   | loss: Adv(PuncturedPRF_Sec)
+
+test "d06_sahai_waters_punctured_prf_io_pke":
+  k = PuncturedPRF.keygen()
+  x_star = "d06-challenge-point"
+  kp = PuncturedPRF.puncture(k, x_star)
+  assert(PuncturedPRF.eval_punctured(kp, x_star) == None)
+  assert(PuncturedPRF.eval_punctured(kp, "other-pt") == PuncturedPRF.eval(k, "other-pt"))
+
+  (sw_pk, sw_sk) = iO.sw_pke_keygen()
+  (sw_pk2, sw_sk2) = iO.sw_pke_keygen()
+  sw_ct = iO.sw_pke_encrypt(sw_pk, "d06-io-secret")
+  assert(iO.sw_pke_decrypt(sw_sk, sw_ct) == "d06-io-secret")
+  assert(iO.sw_pke_decrypt(sw_sk2, sw_ct) == None)

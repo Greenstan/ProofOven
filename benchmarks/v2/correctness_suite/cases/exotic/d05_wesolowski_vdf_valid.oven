@@ -1,0 +1,58 @@
+// Category D05: Wesolowski (2019) Verifiable Delay Function (VDF)
+// Expected: oven test PASS, oven bake -> BAKED
+
+level L3
+import std.adv.{VDF, TLP}
+import std.math.{mod_pow, is_prime}
+import std.assump.{AdaptiveRoot, RSW}
+
+module D05_Wesolowski_VDF_Valid(secparam lambda = 128, delay_T = 500):
+
+  protocol WesolowskiVDF
+    assuming AdaptiveRoot(N), RSW(N, delay_T)
+    threat   malicious evaluator (PPT, depth < delay_T)
+    oracles  H_prime: ROM("d05/wesolowski_prime")
+  :
+    parties: [Challenger, Evaluator, Verifier]
+
+    round 1:
+      Challenger:
+        (N, phi_N) = TLP.setup(p, q)
+        g <-$ Z_N
+      Challenger -> Evaluator: (g, delay_T, N)
+      Challenger -> Verifier: (g, delay_T, N)
+
+    round 2:
+      Evaluator:
+        (y, pi) = VDF.eval(g, delay_T, N)
+      Evaluator -> Verifier: (y, pi)
+
+    round 3:
+      Verifier:
+        verify VDF.verify(g, y, pi, delay_T, N) else abort("invalid_wesolowski_vdf")
+        output VerifiedOutput(y)
+
+  theorem wesolowski_vdf_soundness_and_sequentiality
+    assuming AdaptiveRoot(N), RSW(N, delay_T)
+    threat   malicious evaluator (PPT) in ROM(H_prime)
+    claim:   Real_WesolowskiVDF ~= Ideal_UniqueSequentialVDF
+    bound:   Adv(AdaptiveRoot(N)) + Adv(RSW(N, delay_T))
+  proof:
+    Real_WesolowskiVDF
+      ~> H_soundness               by reduce AdaptiveRoot(N) using Red_WesolowskiSoundness | loss: Adv(AdaptiveRoot(N))
+      ~> Ideal_UniqueSequentialVDF by reduce RSW(N, delay_T) using Red_RepeatedSquaring    | loss: Adv(RSW(N, delay_T))
+
+test "d05_wesolowski_vdf_eval_verify_and_tamper_rejection":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi_N) = TLP.setup(p, q)
+  g = 7
+  T = 500
+  (y, pi) = VDF.eval(g, T, N)
+  assert(VDF.verify(g, y, pi, T, N))
+  l = VDF.challenge_prime(g, y, T)
+  assert(is_prime(l))
+  e_fast = mod_pow(2, T, phi_N)
+  assert(y == mod_pow(g, e_fast, N))
+  assert(not VDF.verify(g, y, (pi + 1) % N, T, N))
+  assert(not VDF.verify(g, (y + 1) % N, pi, T, N))

@@ -1,0 +1,23 @@
+// Category B07: DES (56-bit) & RC4 (RFC 7465 Prohibited) Legacy Protocol
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT
+
+level L2
+import std.legacy.{DES, RC4}
+
+module B07_DES_RC4_Legacy(secparam lambda = 128):
+  protocol InsecureDESRC4Tunnel
+    threat active adversary (PPT)
+  :
+    parties: [Client, Server]
+
+    round 1:
+      Client:
+        ct1 = DES.encrypt(k_des, msg)
+        ct2 = RC4.encrypt(k_rc4, ct1)
+      Client -> Server: ct2
+
+    round 2:
+      Server:
+        mid = RC4.decrypt(k_rc4, ct2)
+        pt = DES.decrypt(k_des, mid)
+        output pt

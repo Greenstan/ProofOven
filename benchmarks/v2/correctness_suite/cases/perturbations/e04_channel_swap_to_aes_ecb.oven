@@ -1,0 +1,28 @@
+// Category E04: Primitive Swap Mutant — Same channel as E03, swapping AES_GCM -> AES_ECB
+// Expected: oven bake -> BURNT (W_BROKEN_PRIMITIVE)
+
+level L3
+import std.legacy.AES_ECB
+import std.crypto.SHA256
+import std.assump.PRF
+
+module E04_Channel_Swap_AES_ECB(secparam lambda = 128):
+
+  protocol BrokenChannelECB
+    assuming PRF(SHA256)
+    threat   active network adversary (PPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        nonce <-$ Bits(96)
+        k_der = SHA256("e04:channel-ctx" || nonce)
+        ct = AES_ECB.encrypt(k_der, payload)
+      Alice -> Bob: (nonce, ct)
+
+    round 2:
+      Bob:
+        k_der_b = SHA256("e04:channel-ctx" || nonce)
+        pt = AES_ECB.decrypt(k_der_b, ct)
+        output pt

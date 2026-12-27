@@ -1,0 +1,18 @@
+// Category B10: ECDSA / Schnorr Nonce Reuse (Sony PS3 2010 Key Recovery Vulnerability)
+// Ephemeral nonce `k` is sampled once outside the signing round loop and reused across signatures.
+// Expected: oven bake / oven attack -> BURNT (E_NONCE_REUSE + W_KEY_OR_AUTH_BROKEN)
+
+level L2
+
+module B10_ECDSA_NonceReuse:
+  protocol ECDSA_NonceReuse:
+    state: last_round = 0
+    Signer:
+      k <-$ Z_q
+    round i in 1..=delta:
+      Signer:
+        verify i == last_round + 1 else abort("replay")
+        R = g^k
+        s = (m_i + R * sk) / k
+        last_round = i
+      Signer -> Verifier: (R, s)

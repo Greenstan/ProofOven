@@ -1,0 +1,22 @@
+// Category E12: Abadi-Needham Principle 5 Lint — Encryption Without MAC / Integrity (AES_CTR)
+// Expected: oven check / oven lint -> emits W_AN_ENC_WITHOUT_MAC
+
+level L2
+import std.crypto.AES_CTR
+
+module E12_AbadiNeedham_EncWithoutMAC(secparam lambda = 128):
+  protocol UnauthStreamCTR
+    threat active network adversary (PPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        iv <-$ Bits(128)
+        ct = AES_CTR.encrypt(k, iv, msg)
+      Alice -> Bob: (iv, ct)
+
+    round 2:
+      Bob:
+        pt = AES_CTR.decrypt(k, iv, ct)
+        output pt

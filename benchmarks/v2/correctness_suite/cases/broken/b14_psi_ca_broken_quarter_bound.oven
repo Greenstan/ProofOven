@@ -1,0 +1,12 @@
+// Category B14: Broken PSI-CA Reduction Claiming Zero Loss Despite 1/4 Guessing Probability
+// Expected: oven bake / oven attack -> BURNT (E_REDUCTION_FALSIFIED)
+
+level L2
+
+module B14_PSICA_BrokenQuarterBound:
+  theorem psi_ca_broken_quarter_guess
+    claim: Real_PSICA ~= Ideal_PSICA
+    bound: 0
+  proof:
+    Real_PSICA
+      ~> Ideal_PSICA by bad_event(guess) | loss: 1/4

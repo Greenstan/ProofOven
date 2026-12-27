@@ -1,0 +1,37 @@
+// Category E01: Assumption Perturbation — Same as A06 ElGamal, with DDH(G) REMOVED from `assuming`
+// Expected: oven bake -> FAIL (E_ADEQ_UNDECLARED_ASSUMPTION / E_PROVER_UNSAT_OBLIGATION)
+
+level L3
+import std.crypto.ElGamal
+
+module E01_ElGamal_Drop_DDH(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol ElGamal_PKE_NoDDH
+    threat chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sk, pk) = ElGamal.keygen()
+      Receiver -> Sender: pk
+
+    round 2:
+      Sender:
+        ct = ElGamal.encrypt(pk, m_val)
+      Sender -> Receiver: ct
+
+    round 3:
+      Receiver:
+        pt = ElGamal.decrypt(sk, ct)
+        output pt
+
+  theorem elgamal_ind_cpa_missing_ddh
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_ElGamal_CPA ~= Ideal_Random_CT
+    bound: Adv(DDH(G))
+  proof:
+    Real_ElGamal_CPA
+      ~> H_dh_blind      by egg (group_exp_comm, bijective_reparam) | loss: 0
+      ~> Ideal_Random_CT by reduce DDH(G) using Red_ElGamal_DDH     | loss: Adv(DDH(G))

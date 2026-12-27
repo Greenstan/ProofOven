@@ -386,8 +386,8 @@ pub fn estimate_theorem(
 
         let (direct_c, direct_q, est_label) = classify_and_estimate_assumption(name, profile, lambda);
 
-        // Evaluate multiplicative tightness factor L(delta, q_H).
-        let mult_factor = eval_sym_coeff(coeff, delta, q_h);
+        // Evaluate multiplicative tightness factor L(delta, q_H, custom profile params).
+        let mult_factor = eval_sym_coeff(coeff, delta, q_h, &profile.explicit_params);
         let mult_loss_bits = mult_factor.max(1.0).log2();
 
         // Dual metric rule (specs/04 §4.1):
@@ -482,7 +482,7 @@ pub fn estimate_theorem(
                 } else {
                     eval_numeric_str(pow2_sym).unwrap_or(lambda)
                 };
-                let numer_val = eval_numer_str(numer, delta, q_h);
+                let numer_val = eval_numer_str(numer, delta, q_h, &profile.explicit_params);
                 let total_eps_log2 = coeff.log2() + numer_val.max(1.0).log2() - base_lam;
                 let bits = (-total_eps_log2).max(0.0);
                 let meets = bits + 1e-6 >= target_bits;
@@ -717,7 +717,12 @@ fn build_suggestions(
     tips
 }
 
-fn eval_sym_coeff(coeff: &crate::bound_algebra::SymCoeff, delta: f64, q_h: f64) -> f64 {
+fn eval_sym_coeff(
+    coeff: &crate::bound_algebra::SymCoeff,
+    delta: f64,
+    q_h: f64,
+    explicit_params: &BTreeMap<String, String>,
+) -> f64 {
     let mut sum = 0.0;
     for (mono, &c) in &coeff.terms {
         let mut prod = c;
@@ -725,7 +730,10 @@ fn eval_sym_coeff(coeff: &crate::bound_algebra::SymCoeff, delta: f64, q_h: f64) 
             let v = match var.as_str() {
                 "delta" => delta,
                 "q_H" | "qH" | "q" => q_h,
-                _ => 1.0,
+                other => explicit_params
+                    .get(other)
+                    .and_then(|s| eval_numeric_str(s))
+                    .unwrap_or(1.0),
             };
             prod *= v.powi(pow as i32);
         }
@@ -734,7 +742,12 @@ fn eval_sym_coeff(coeff: &crate::bound_algebra::SymCoeff, delta: f64, q_h: f64) 
     sum
 }
 
-fn eval_numer_str(numer: &str, delta: f64, q_h: f64) -> f64 {
+fn eval_numer_str(
+    numer: &str,
+    delta: f64,
+    q_h: f64,
+    explicit_params: &BTreeMap<String, String>,
+) -> f64 {
     let s = numer.trim();
     let (base, pow) = if let Some((b, p)) = s.rsplit_once('^') {
         (b.trim().trim_matches(|c| c == '(' || c == ')'), p.trim().parse::<i32>().unwrap_or(1))
@@ -750,6 +763,8 @@ fn eval_numer_str(numer: &str, delta: f64, q_h: f64) -> f64 {
                 term *= delta;
             } else if f == "q_H" || f == "qH" || f == "q" {
                 term *= q_h;
+            } else if let Some(n) = explicit_params.get(f).and_then(|s| eval_numeric_str(s)) {
+                term *= n;
             } else if let Some(n) = eval_numeric_str(f) {
                 term *= n;
             }

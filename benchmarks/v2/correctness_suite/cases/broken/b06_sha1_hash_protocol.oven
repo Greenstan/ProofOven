@@ -1,0 +1,21 @@
+// Category B06: SHA-1 Hash Signature Protocol (SHAttered 2017 Collision Broken)
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT
+
+level L2
+import std.legacy.SHA1
+
+module B06_SHA1_Hash_Protocol(secparam lambda = 128):
+  protocol InsecureSHA1Auth
+    threat malicious static (PPT)
+  :
+    parties: [Signer, Verifier]
+
+    round 1:
+      Signer:
+        digest = SHA1(msg)
+      Signer -> Verifier: (msg, digest)
+
+    round 2:
+      Verifier:
+        verify SHA1(msg) == digest else abort("bad_digest")
+        output Verified(msg)

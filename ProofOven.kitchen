@@ -20,7 +20,7 @@ falsify_budget_secs = 15
 seed = "0x50524F4F46303031"
 device = "auto"
 threads = 0
-max_steps = 20_000_000
+max_steps = 0
 property_trials = 1_000
 allow_io_dirs = ["tests/", "benchmarks/"]
 

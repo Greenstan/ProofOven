@@ -1,0 +1,21 @@
+// Category B04: Deterministic AES-ECB Protocol (ECB Penguin / IND-CPA Broken)
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT
+
+level L2
+import std.legacy.AES_ECB
+
+module B04_AES_ECB_Protocol(secparam lambda = 128):
+  protocol InsecureECBChannel
+    threat chosen-plaintext adversary (PPT)
+  :
+    parties: [Sender, Receiver]
+
+    round 1:
+      Sender:
+        ct = AES_ECB.encrypt(k, msg)
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = AES_ECB.decrypt(k, ct)
+        output pt

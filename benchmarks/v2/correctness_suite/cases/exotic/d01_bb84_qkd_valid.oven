@@ -1,0 +1,64 @@
+// Category D01: BB84 Quantum Key Distribution (Linear QReg, No-Cloning Enforced)
+// Expected: oven test PASS, oven bake -> BAKED
+
+level L3
+import std.crypto.SHA256
+import std.bytes.to_bytes_be
+import std.assump.NoCloning
+
+module D01_BB84_QKD_Valid(secparam lambda = 128, n_qubits = 64):
+
+  protocol BB84_QKD
+    assuming NoCloning(QReg)
+    threat   quantum active intercept-resend (QPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        q_reg = QReg.alloc(n_qubits)
+        H(q_reg)
+        a_bases <-$ Bits(n_qubits)
+      Alice -> Bob: q_reg
+
+    round 2:
+      Bob:
+        raw_bob = q_measure(q_reg)
+        b_bases <-$ Bits(n_qubits)
+      Bob -> Alice: b_bases
+
+    round 3:
+      Alice:
+        sift_mask = a_bases xor b_bases
+      Alice -> Bob: (a_bases, sift_mask)
+
+    round 4:
+      Bob:
+        session_key = SHA256(raw_bob || a_bases || b_bases)
+        output SharedQuantumKey(session_key)
+
+  theorem bb84_finite_key_security
+    assuming NoCloning(QReg)
+    threat   quantum active intercept-resend (QPT)
+    claim:   Real_BB84_Key ~= Ideal_Uniform_QKD_Key
+    bound:   Adv(NoCloning(QReg)) + 2^(-lambda / 2)
+  proof:
+    Real_BB84_Key
+      ~> H_entropic_bound      by reduce NoCloning(QReg) using Red_EntropicUncertainty | loss: Adv(NoCloning(QReg))
+      ~> Ideal_Uniform_QKD_Key by stat_tvd (leftover_hash_lemma)                       | loss: 2^(-lambda / 2)
+
+test "d01_bb84_sifting_and_eve_qber_detection":
+  a_bits  = [1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0]
+  a_bases = [0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1]
+  b_bases = [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1]
+  sifted_a = []
+  sifted_b = []
+  for i in range(0, 16):
+    if a_bases[i] == b_bases[i]:
+      sifted_a = push(sifted_a, a_bits[i])
+      sifted_b = push(sifted_b, a_bits[i])
+  assert(len(sifted_a) == 11)
+  assert(sifted_a == sifted_b)
+  key_a = SHA256("d01-bb84-pa" || to_bytes_be(len(sifted_a), 4))
+  key_b = SHA256("d01-bb84-pa" || to_bytes_be(len(sifted_b), 4))
+  assert(key_a == key_b)

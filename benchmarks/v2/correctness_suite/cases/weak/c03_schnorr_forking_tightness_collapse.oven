@@ -1,0 +1,23 @@
+// Category C03: Schnorr Forking Lemma Tightness Collapse at q_H = 2^40 on P-384
+// Direct P-384 is 192 b >= 128 b, but forking sqrt loss + q_H = 2^40 drops provable security to 56 b < 128 b!
+// Expected: oven bake -> BURNT (WEAK) (E_COMPLEX_TIGHTNESS_COLLAPSE)
+
+level L2
+import std.assump.DLOG
+
+module C03_Schnorr_Forking_TightnessCollapse(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  theorem schnorr_forking_collapse
+    assuming DLOG(G)
+    threat   malicious static (PPT) in ROM(H_fs)
+    claim:   Forger_Schnorr ~= Bot
+    bound:   q_H * sqrt(Adv(DLOG(G)))
+  proof:
+    Forger_Schnorr
+      ~> Bot by forking(DLOG(G))
+
+  refine schnorr_forking_collapse:
+    profile: q_H = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384

@@ -1,0 +1,49 @@
+// Benchmark v2 B7: BLS12-381 Type-3 Pairings + RFC 9591 FROST (t, N) Threshold Schnorr
+// Sweep parameter: const N in [3, 5, 10, 20] signers (threshold t = (N + 1) / 2)
+
+import std.ec.BLS12_381
+import std.adv.FROST
+
+const N = 5
+t = (N + 1) / 2
+msg = "b07:bls12-381-and-frost-quorum"
+
+// 1) BLS12-381 Type-3 Pairing Bilinearity + N-Signer Aggregate Signature
+G1 = BLS12_381.g1()
+G2 = BLS12_381.g2()
+a_s = 71023
+b_s = 91847
+e_ab = BLS12_381.pairing(BLS12_381.scalar_mul_g1(G1, a_s), BLS12_381.scalar_mul_g2(G2, b_s))
+e_base = BLS12_381.gt_pow(BLS12_381.pairing(G1, G2), a_s * b_s)
+assert(e_ab == e_base)
+
+agg_pk = BLS12_381.identity_g2()
+agg_sig = BLS12_381.identity_g1()
+for i in 0..N:
+  sk_i = 100003 + i * 7919
+  pk_i = BLS12_381.scalar_mul_g2(G2, sk_i)
+  sig_i = BLS12_381.sign(sk_i, msg)
+  assert(BLS12_381.verify(pk_i, msg, sig_i))
+  agg_pk = BLS12_381.add_g2(agg_pk, pk_i)
+  agg_sig = BLS12_381.add_g1(agg_sig, sig_i)
+
+assert(BLS12_381.verify(agg_pk, msg, agg_sig))
+assert(not BLS12_381.verify(agg_pk, "b07:tampered-msg", agg_sig))
+
+// 2) RFC 9591 FROST (t, N) Two-Round Threshold Schnorr Signature
+(gpk, shares) = FROST.keygen(t, N)
+nonces = []
+comms = []
+for i in 0..t:
+  (ni, ci) = FROST.nonce_commit(shares[i])
+  nonces = push(nonces, ni)
+  comms = push(comms, ci)
+
+partials = []
+for i in 0..t:
+  zi = FROST.sign_share(shares[i], nonces[i], comms, msg)
+  partials = push(partials, zi)
+
+sig = FROST.aggregate(comms, partials, msg)
+assert(FROST.verify(gpk, msg, sig))
+assert(not FROST.verify(gpk, "b07:forged-frost", sig))

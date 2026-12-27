@@ -1,0 +1,84 @@
+// Category A10: FROST 2-Round Threshold Schnorr Signatures (RFC 9591)
+// Expected: oven test PASS, oven bake -> BAKED
+
+level L3
+import std.adv.FROST
+import std.crypto.SHA256
+import std.ec.Ristretto255
+import std.assump.{DLOG, PRF}
+
+module A10_FROST_ThresholdSchnorr(secparam lambda = 128, t = 2, n = 3):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol FROST_ThresholdSchnorr
+    assuming DLOG(G), PRF(SHA256)
+    threat   malicious static (1-of-3, PPT)
+  :
+    cohort Signers(3, threshold: 2)
+
+    round 0:
+      Signers:
+        (gpk, shares) = FROST.keygen(2, 3)
+      Signers -> Verifier: gpk
+
+    round 1:
+      Signers:
+        (nonces_i, comm_i) = FROST.nonce_commit(share_i)
+      Signers -> Coordinator: comm_i
+      Coordinator -> Signers: (comms, msg)
+
+    round 2:
+      Signers:
+        z_i = FROST.sign_share(share_i, nonces_i, comms, msg)
+      Signers -> Coordinator: z_i
+      Coordinator:
+        sig = FROST.aggregate(comms, shares_z, msg)
+      Coordinator -> Verifier: (msg, sig)
+
+    round 3:
+      Verifier:
+        verify FROST.verify(gpk, msg, sig) else abort("invalid_frost_sig")
+
+  theorem frost_euf_cma_security
+    assuming DLOG(G), PRF(SHA256)
+    threat   malicious static (1-of-3, PPT)
+    claim:   Real_FROST_Sign ~= Ideal_ThresholdSign
+    bound:   Adv(DLOG(G)) + Adv(PRF(SHA256))
+  proof:
+    Real_FROST_Sign
+      ~> H_BindFactor        by reduce PRF(SHA256) using Red_FROST_Binding | loss: Adv(PRF(SHA256))
+      ~> Ideal_ThresholdSign by reduce DLOG(G) using Red_FROST_DL          | loss: Adv(DLOG(G))
+
+  refine frost_euf_cma_security:
+    profile: delta = 3, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "a10_frost_2of3_threshold_sign_and_forgery_rejection":
+  (gpk, shares) = FROST.keygen(2, 3)
+  s1 = shares[0]
+  s2 = shares[1]
+  s3 = shares[2]
+  msg = "a10-frost-rfc9591:quorum-sign"
+
+  (n1, c1) = FROST.nonce_commit(s1)
+  (n2, c2) = FROST.nonce_commit(s2)
+  comms_12 = [c1, c2]
+  z1 = FROST.sign_share(s1, n1, comms_12, msg)
+  z2 = FROST.sign_share(s2, n2, comms_12, msg)
+  sig_12 = FROST.aggregate(comms_12, [z1, z2], msg)
+  assert(FROST.verify(gpk, msg, sig_12))
+
+  // Forged message and tampered signature must be rejected
+  assert(!FROST.verify(gpk, "a10-frost-rfc9591:forged", sig_12))
+  (R_sig, z_sig) = sig_12
+  assert(!FROST.verify(gpk, msg, (R_sig, z_sig + 1)))
+
+  // Alternate 2-of-3 quorum {2, 3} verifies under same group public key
+  (n2b, c2b) = FROST.nonce_commit(s2)
+  (n3b, c3b) = FROST.nonce_commit(s3)
+  comms_23 = [c3b, c2b]
+  z2b = FROST.sign_share(s2, n2b, comms_23, msg)
+  z3b = FROST.sign_share(s3, n3b, comms_23, msg)
+  sig_23 = FROST.aggregate(comms_23, [z2b, z3b], msg)
+  assert(FROST.verify(gpk, msg, sig_23))

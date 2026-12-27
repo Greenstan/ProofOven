@@ -1,0 +1,47 @@
+// Category E06: Classical vs Quantum Regime — ElGamal under DDH(Curve.P256)
+// Expected:
+//   oven bake           -> BAKED (128.0 b classical >= 128 b)
+//   oven bake --quantum -> BURNT (WEAK) (0.0 b quantum — Shor breaks DDH!)
+
+level L3
+import std.crypto.ElGamal
+import std.assump.DDH
+
+module E06_ElGamal_ClassicalVsQuantum(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol ElGamal_ClassicalVsQuantum
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sk, pk) = ElGamal.keygen()
+      Receiver -> Sender: pk
+
+    round 2:
+      Sender:
+        ct = ElGamal.encrypt(pk, m_val)
+      Sender -> Receiver: ct
+
+    round 3:
+      Receiver:
+        pt = ElGamal.decrypt(sk, ct)
+        output pt
+
+  theorem elgamal_regime_test
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_ElGamal ~= Ideal_ElGamal
+    bound:   Adv(DDH(G))
+  proof:
+    Real_ElGamal
+      ~> H_blind       by egg (group_exp_comm, bijective_reparam) | loss: 0
+      ~> Ideal_ElGamal by reduce DDH(G) using Red_ElGamal         | loss: Adv(DDH(G))
+
+  refine elgamal_regime_test:
+    profile: delta = 1, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256

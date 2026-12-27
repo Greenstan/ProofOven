@@ -1,0 +1,66 @@
+// Category A07: Schnorr Identification + Strong Domain-Separated Fiat-Shamir NIZK
+// Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits, zero FS warnings)
+
+level L3
+import std.crypto.SHA256
+import std.ec.Ristretto255
+import std.bytes.{from_bytes_be, to_bytes_be}
+import std.assump.DLOG
+
+module A07_Schnorr_Strong_FS(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol SchnorrStrongFS
+    assuming DLOG(G)
+    threat   malicious static (PPT)
+    oracles  H_fs: ROM("a07/schnorr_strong_fs")
+  :
+    parties: [Prover, Verifier]
+
+    round 1:
+      Prover:
+        k <-$ Z_q
+        R = k * G
+        e = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+        s = k + e * sk
+      Prover -> Verifier: (pk, stmt, R, s)
+
+    round 2:
+      Verifier:
+        e_v = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+        verify s * G == R + e_v * pk else abort("invalid_schnorr_fs")
+        output Accept(pk, stmt)
+
+  theorem schnorr_strong_fs_soundness
+    assuming DLOG(G)
+    threat   malicious static (PPT) in ROM(H_fs)
+    claim:   Real_Schnorr_Forge ~= Ideal_NoForge
+    bound:   Adv(DLOG(G)) + q_H / 2^lambda
+  proof:
+    Real_Schnorr_Forge
+      ~> H_lazy        by egg (rw_ro_lazy_eager)                        | loss: 0
+      ~> H_extract     by reduce DLOG(G) using Red_Schnorr_DLOG         | loss: Adv(DLOG(G))
+      ~> Ideal_NoForge by stat_tvd (fiat_shamir_soundness_error)        | loss: q_H / 2^lambda
+
+  refine schnorr_strong_fs_soundness:
+    profile: lambda = 256, q_H = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+
+test "a07_schnorr_strong_fiat_shamir_verify_and_forgery_reject":
+  G = Ristretto255.generator()
+  q = Ristretto255.order()
+  x = 918273645564738291 % q
+  X = x * G
+  k = 135792468024681357 % q
+  R = k * G
+
+  // Strong FS binds domain separator + public key + statement + commitment R
+  e_hash = SHA256("a07/schnorr_strong_fs" || to_bytes_be(x % 1000, 8) || "stmt-pk-R")
+  e = from_bytes_be(e_hash) % q
+  s = (k + e * x) % q
+
+  assert(s * G == R + e * X)
+  assert(((s + 1) % q) * G != R + e * X)
+  X_wrong = ((x + 1) % q) * G
+  assert(s * G != R + e * X_wrong)

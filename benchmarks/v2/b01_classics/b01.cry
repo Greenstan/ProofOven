@@ -1,0 +1,55 @@
+// Cryptol Reference B1: Classical Ciphers (Caesar + Vigenere + 4-Round Feistel)
+module ClassicsRef where
+
+type Letter = [8]
+type Word32 = [32]
+
+caesarEnc : {n} (fin n) => [n]Letter -> Letter -> [n]Letter
+caesarEnc pt k = [ (c + k) % 26 | c <- pt ]
+
+caesarDec : {n} (fin n) => [n]Letter -> Letter -> [n]Letter
+caesarDec ct k = [ (c + 26 - (k % 26)) % 26 | c <- ct ]
+
+vigenereEnc : {n, m} (fin n, fin m, m >= 1) => [n]Letter -> [m]Letter -> [n]Letter
+vigenereEnc pt key = [ (c + k) % 26 | c <- pt | k <- cycle key ]
+  where
+    cycle : [m]Letter -> [inf]Letter
+    cycle xs = xs # cycle xs
+
+vigenereDec : {n, m} (fin n, fin m, m >= 1) => [n]Letter -> [m]Letter -> [n]Letter
+vigenereDec ct key = [ (c + 26 - (k % 26)) % 26 | c <- ct | k <- cycle key ]
+  where
+    cycle : [m]Letter -> [inf]Letter
+    cycle xs = xs # cycle xs
+
+fRound : Word32 -> Word32 -> Word32
+fRound x k = v3 ^ (v3 >> 16)
+  where
+    v1 = x ^ k
+    v2 = (v1 + (v1 <<< 7)) ^ (v1 <<< 13)
+    v3 = v2 * 0x045D9F3B
+
+feistelStepEnc : (Word32, Word32) -> Word32 -> (Word32, Word32)
+feistelStepEnc (l, r) k = (r, l ^ fRound r k)
+
+feistelStepDec : (Word32, Word32) -> Word32 -> (Word32, Word32)
+feistelStepDec (l, r) k = (r ^ fRound l k, l)
+
+feistelEnc : {r} (fin r) => (Word32, Word32) -> [r]Word32 -> (Word32, Word32)
+feistelEnc st ks = states ! 0
+  where
+    states = [st] # [ feistelStepEnc s k | s <- states | k <- ks ]
+
+feistelDec : {r} (fin r) => (Word32, Word32) -> [r]Word32 -> (Word32, Word32)
+feistelDec st ks = states ! 0
+  where
+    states = [st] # [ feistelStepDec s k | s <- states | k <- reverse ks ]
+
+ksRef : [4]Word32
+ksRef = [0x01020304, 0x11121314, 0x21222324, 0x31323334]
+
+property feistel_kat =
+  feistelEnc (0x01234567, 0x89ABCDEF) ksRef == (0xCE79DD78, 0x52F73CB3)
+
+property feistel_roundtrip l r =
+  feistelDec (feistelEnc (l, r) ksRef) ksRef == (l, r)

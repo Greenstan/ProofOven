@@ -1,0 +1,60 @@
+// Category A05: PRF -> IND-CPA Symmetric Encryption (Randomized Counter / Pad Mode)
+// Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits)
+
+level L3
+import std.crypto.{AES_GCM, SHA256}
+import std.bytes.xor_bytes
+import std.text.Utf8
+import std.assump.PRF
+
+module A05_PRF_IND_CPA(secparam lambda = 128):
+
+  protocol PRF_IND_CPA_Channel
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Sender, Receiver]
+
+    round 1:
+      Sender:
+        r <-$ Bits(128)
+        mask = SHA256(k || r)
+        ct = xor_bytes(msg, mask)
+        (aead_ct, aead_tag) = AES_GCM.encrypt(k_aead, r[0..12], "a05:prf-cpa", msg)
+      Sender -> Receiver: (r, ct, aead_ct, aead_tag)
+
+    round 2:
+      Receiver:
+        pt = AES_GCM.decrypt(k_aead, r[0..12], "a05:prf-cpa", aead_ct, aead_tag)
+        output pt
+
+  theorem prf_ind_cpa_security
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_PRF_CPA ~= Ideal_Random_CT
+    bound:   Adv(PRF)
+  proof:
+    Real_PRF_CPA
+      ~> H_random_fn     by reduce PRF using Red_PRF_CPA | loss: Adv(PRF)
+      ~> Ideal_Random_CT by egg (otp_perfect)            | loss: 0
+
+  refine prf_ind_cpa_security:
+    profile: lambda = 128, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-128
+
+test "a05_prf_ind_cpa_randomized_encryption":
+  k = SHA256("a05-prf-master-key")
+  msg = Utf8("identical-plaintext-32-bytes-ok!")
+  r1 = hex"0102030405060708090a0b0c0d0e0f10"
+  r2 = hex"100f0e0d0c0b0a090807060504030201"
+
+  pad1 = SHA256(k || r1)
+  pad2 = SHA256(k || r2)
+  ct1 = xor_bytes(msg, pad1)
+  ct2 = xor_bytes(msg, pad2)
+
+  // Randomized IND-CPA encryption produces distinct ciphertexts for identical plaintexts
+  assert(ct1 != ct2)
+  assert(xor_bytes(ct1, pad1) == msg)
+  assert(xor_bytes(ct2, pad2) == msg)

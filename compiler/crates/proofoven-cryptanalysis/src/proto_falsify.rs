@@ -764,11 +764,14 @@ fn scan_frozen_heart_stmts(
         }
         let hashes_comm = arg_idents.iter().any(|id| is_commitment_ident(id));
         let hashes_stmt_or_pk = arg_idents.iter().any(|id| is_public_stmt_ident(id));
+        let scope_has_comm = scope_idents.iter().any(|id| is_commitment_ident(id));
 
-        if !is_sigma_ctx && !hashes_comm {
+        if !is_sigma_ctx && !hashes_comm && !scope_has_comm {
             continue;
         }
-        if hashes_stmt_or_pk {
+        let missing_stmt = !hashes_stmt_or_pk;
+        let missing_comm = (is_sigma_ctx || scope_has_comm) && !hashes_comm;
+        if !missing_stmt && !missing_comm {
             continue;
         }
 
@@ -793,7 +796,11 @@ fn scan_frozen_heart_stmts(
             continue;
         }
 
-        let omitted_hint = if scope_idents.iter().any(|s| s == "pk") {
+        let omitted_hint = if missing_comm && missing_stmt {
+            "pk, stmt, commitment"
+        } else if missing_comm {
+            "commitment (R/A)"
+        } else if scope_idents.iter().any(|s| s == "pk") {
             "pk"
         } else if scope_idents.iter().any(|s| s == "stmt" || s == "statement") {
             "stmt"
@@ -1105,6 +1112,130 @@ fn detect_nonce_reuse_in_fn(
             _ => record_sampled_nonce(&st.node, st.span, &mut outer_nonces),
         }
     }
+
+    // Straight-line nonce-reuse detection:
+    // 1. Hardcoded constant literal nonce (e.g. `k = 42` or `nonce = hex"..."`, never mutated)
+    //    referenced in >= 2 distinct crypto assignments (signature/encryption/EC operations).
+    // 2. Sampled nonce reused across >= 2 numbered/paired signature or ciphertext outputs
+    //    (e.g. `s1`/`s2`, `z1`/`z2`, `sig1`/`sig2`, `ct1`/`ct2`).
+    let mut const_nonces: BTreeMap<String, Span> = BTreeMap::new();
+    let mut mutated_vars: BTreeSet<String> = BTreeSet::new();
+    let mut all_assigns: Vec<(Span, String, &Expr)> = Vec::new();
+    for st in body {
+        if let Stmt::Assign {
+            pattern: Pattern::Ident(lhs),
+            value,
+            ..
+        } = &st.node
+        {
+            if is_nonce_var(lhs)
+                && matches!(value.node, Expr::Int(_) | Expr::Str(_))
+                && !const_nonces.contains_key(lhs)
+            {
+                const_nonces.insert(lhs.clone(), st.span);
+            } else if const_nonces.contains_key(lhs) {
+                mutated_vars.insert(lhs.clone());
+            }
+            all_assigns.push((st.span, lhs.clone(), &value.node));
+        }
+    }
+
+    let is_crypto_rhs = |expr: &Expr| -> bool {
+        let s = format_expr_compact(expr);
+        s.contains("mod_inv")
+            || s.contains("mod_pow")
+            || s.contains("sign")
+            || s.contains("encrypt")
+            || s.contains("AES")
+            || s.contains("ChaCha")
+            || s.contains("P256")
+            || s.contains("Ristretto")
+            || s.contains('*')
+            || s.contains('%')
+    };
+
+    for (n, def_span) in &const_nonces {
+        if mutated_vars.contains(n) || reported.contains(n) {
+            continue;
+        }
+        let mut crypto_uses = 0usize;
+        let mut first_use_span = *def_span;
+        for (sp, lhs, rhs) in &all_assigns {
+            if lhs == n {
+                continue;
+            }
+            let mut ids = BTreeSet::new();
+            collect_expr_idents(rhs, &mut ids);
+            if ids.contains(n) && is_crypto_rhs(rhs) {
+                crypto_uses += 1;
+                if crypto_uses == 1 {
+                    first_use_span = *sp;
+                }
+            }
+        }
+        if crypto_uses >= 2 && reported.insert(n.clone()) {
+            let summary = format!(
+                "Hardcoded constant nonce `{n}` in function `{fn_name}` (line {}) is reused across {crypto_uses} cryptographic operations.",
+                def_span.line
+            );
+            emit_nonce_reuse(
+                fn_name,
+                if first_use_span.line > 0 {
+                    first_use_span
+                } else {
+                    fallback_span
+                },
+                summary,
+                format!("Constant nonce `{n}` defined at line {} and reused in {crypto_uses} operations without fresh sampling", def_span.line),
+                out,
+            );
+        }
+    }
+
+    let is_paired_output_name = |name: &str| -> bool {
+        let low = name.to_ascii_lowercase();
+        let has_digit_suffix = low.chars().last().is_some_and(|c| c.is_ascii_digit());
+        has_digit_suffix
+            && (low.starts_with('s')
+                || low.starts_with('z')
+                || low.starts_with("sig")
+                || low.starts_with("ct")
+                || low.starts_with("enc")
+                || low.starts_with("tag"))
+    };
+
+    for (n, def_span) in &outer_nonces {
+        if reported.contains(n) {
+            continue;
+        }
+        let mut paired_outputs = Vec::new();
+        for (sp, lhs, rhs) in &all_assigns {
+            if lhs == n || !is_paired_output_name(lhs) {
+                continue;
+            }
+            let mut ids = BTreeSet::new();
+            collect_expr_idents(rhs, &mut ids);
+            if ids.contains(n) {
+                paired_outputs.push((*sp, lhs.clone()));
+            }
+        }
+        if paired_outputs.len() >= 2 && reported.insert(n.clone()) {
+            let names: Vec<String> = paired_outputs.iter().map(|(_, s)| s.clone()).collect();
+            let sp = paired_outputs[1].0;
+            let summary = format!(
+                "Sampled nonce `{n}` in function `{fn_name}` (line {}) is reused across multiple outputs ({}).",
+                def_span.line,
+                names.join(", ")
+            );
+            emit_nonce_reuse(
+                fn_name,
+                if sp.line > 0 { sp } else { fallback_span },
+                summary,
+                format!("Nonce `{n}` reused across distinct outputs {}", names.join(", ")),
+                out,
+            );
+        }
+    }
 }
 
 fn record_sampled_nonce(stmt: &Stmt, span: Span, out: &mut BTreeMap<String, Span>) {
@@ -1322,7 +1453,18 @@ fn analyze_cipher_structure(body: &[Spanned<Stmt>]) -> (Option<Option<u8>>, bool
 fn expr_has_mod26_add(expr: &Expr) -> bool {
     match expr {
         Expr::Binary { op: BinOp::Mod, lhs, rhs } if matches!(rhs.node, Expr::Int(26)) => {
-            matches!(lhs.node, Expr::Binary { op: BinOp::Add, .. })
+            if let Expr::Binary {
+                op: BinOp::Add,
+                lhs: a,
+                rhs: b,
+            } = &lhs.node
+            {
+                // Adding two indexed sequences (e.g. `(pt[i] + key[i]) % 26`) is a Vernam /
+                // one-time pad over Z_26 rather than a single-shift Caesar cipher.
+                !(matches!(a.node, Expr::Index { .. }) && matches!(b.node, Expr::Index { .. }))
+            } else {
+                false
+            }
         }
         Expr::ListComp { elem, .. } => expr_has_mod26_add(&elem.node),
         _ => false,

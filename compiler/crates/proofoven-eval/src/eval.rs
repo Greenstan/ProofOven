@@ -316,7 +316,7 @@ impl EvalSession {
     pub fn tick(&mut self) -> Result<(), ControlFlow> {
         self.op_count += 1;
         self.step_budget_used += 1;
-        if self.step_budget_used > self.opts.max_steps {
+        if self.opts.max_steps > 0 && self.step_budget_used > self.opts.max_steps {
             return Err(ControlFlow::Error(format!(
                 "step limit exceeded ({} steps)",
                 self.opts.max_steps

@@ -1,0 +1,28 @@
+// Category D04: Signal Mobile Mutant WITHOUT on_heal(member)
+// Expected: oven check / oven bake -> UNDERBAKED (E_ADEQ_MOBILE_MISSING_ON_HEAL)
+
+level L3
+import std.crypto.{AES_GCM, SHA256}
+import std.ec.Ristretto255
+import std.assump.{DDH, PRF, IND_CPA}
+
+module D04_Signal_Missing_OnHeal_Mutant(secparam lambda = 128):
+  protocol SignalMobileNoHeal
+    assuming DDH(Ristretto255), PRF(SHA256), IND_CPA(AES_GCM)
+    threat   Mobile(threshold: 1)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        a1 <-$ Z_q
+        DH_a1 = a1 * G
+        mk1 = SHA256(rk0 || a1)[0..16]
+        nonce1 <-$ Bits(96)
+        (ct1, tag1) = AES_GCM.encrypt(mk1, nonce1, "d04:broken", pt1)
+      Alice -> Bob: (DH_a1, nonce1, ct1, tag1)
+
+    round 2:
+      Bob:
+        pt1_b = AES_GCM.decrypt(mk1, nonce1, "d04:broken", ct1, tag1)
+      Bob -> Alice: pt1_b

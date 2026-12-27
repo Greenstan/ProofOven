@@ -1,0 +1,42 @@
+// Category E09: Open Proof Gap (`by admit("gap")`)
+// Expected:
+//   oven bake                    -> PAR-BAKED (open_admits = 1)
+//   oven verify-artifact --strict -> FAIL (rejects open admit / uncertified artifact!)
+
+level L2
+import std.crypto.ElGamal
+import std.assump.DDH
+
+module E09_ElGamal_With_Admit(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol ElGamal_WithAdmit
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sk, pk) = ElGamal.keygen()
+      Receiver -> Sender: pk
+
+    round 2:
+      Sender:
+        ct = ElGamal.encrypt(pk, m_val)
+      Sender -> Receiver: ct
+
+    round 3:
+      Receiver:
+        pt = ElGamal.decrypt(sk, ct)
+        output pt
+
+  theorem elgamal_with_open_admit
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_ElGamal ~= Ideal_ElGamal
+    bound:   Adv(DDH(G))
+  proof:
+    Real_ElGamal
+      ~> H_gap         by admit("gap")
+      ~> Ideal_ElGamal by reduce DDH(G) using Red_ElGamal | loss: Adv(DDH(G))

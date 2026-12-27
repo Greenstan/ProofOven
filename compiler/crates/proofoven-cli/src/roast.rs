@@ -20,6 +20,7 @@ pub struct EvalOverrides<'a> {
     pub gen_override: Option<&'a str>,
     pub random_inputs: bool,
     pub redact_secrets: bool,
+    pub max_steps: Option<usize>,
     pub resolved: &'a ResolvedConfig,
     pub manifest_dir: Option<&'a Path>,
 }
@@ -121,6 +122,9 @@ pub fn cmd_roast(
     ) {
         emit_io_error(&display, &e, cfg);
         return 1;
+    }
+    if let Some(ms) = overrides.max_steps {
+        opts.max_steps = ms;
     }
     let used_seed = opts.seed;
     let used_os_entropy = opts.seed_bytes.is_some();
@@ -374,6 +378,9 @@ pub fn cmd_sweep(
     ) {
         emit_io_error(&display, &e, cfg);
         return 1;
+    }
+    if let Some(ms) = overrides.max_steps {
+        opts.max_steps = ms;
     }
     let used_seed = opts.seed;
 

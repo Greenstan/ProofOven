@@ -1,0 +1,98 @@
+(* ProVerif Canonical Spec Reference B10: NSL + TLS 1.3 + Signal Double Ratchet *)
+free c : channel.
+
+type host.
+type skey.
+type pkey.
+type nonce.
+type key.
+type G.
+type exponent.
+
+const g : G.
+fun pk(skey) : pkey.
+fun aenc(bitstring, pkey) : bitstring.
+reduc forall m: bitstring, k: skey; adec(aenc(m, pk(k)), k) = m.
+
+fun senc(bitstring, key) : bitstring.
+reduc forall m: bitstring, k: key; sdec(senc(m, k), k) = m.
+
+fun exp(G, exponent) : G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+fun h(bitstring) : key.
+fun kdf_rk(key, G) : key.
+fun kdf_mk(key, G) : key.
+
+event NslRunning(host, host, nonce, nonce).
+event NslCommit(host, host, nonce, nonce).
+event TlsServerRunning(host, host, key).
+event TlsClientCommit(host, host, key).
+event DrSend(host, host, key).
+event DrRecv(host, host, key).
+
+free secret_msg : bitstring [private].
+query attacker(secret_msg).
+query a: host, b: host, na: nonce, nb: nonce;
+  inj-event(NslCommit(a, b, na, nb)) ==> inj-event(NslRunning(b, a, na, nb)).
+query ch: host, sh: host, th: key;
+  event(TlsClientCommit(ch, sh, th)) ==> event(TlsServerRunning(sh, ch, th)).
+
+let NSL_Init(A: host, B: host, skA: skey, pkB: pkey) =
+  new na: nonce;
+  out(c, aenc((na, A), pkB));
+  in(c, m2: bitstring);
+  let (=na, nb: nonce, =B) = adec(m2, skA) in
+  event NslCommit(A, B, na, nb);
+  out(c, aenc((nb, B), pkB)).
+
+let NSL_Resp(B: host, A: host, skB: skey, pkA: pkey) =
+  in(c, m1: bitstring);
+  let (na: nonce, =A) = adec(m1, skB) in
+  new nb: nonce;
+  event NslRunning(B, A, na, nb);
+  out(c, aenc((na, nb, B), pkA));
+  in(c, m3: bitstring);
+  let (=nb, =B) = adec(m3, skB) in 0.
+
+let TLS13_Client(C: host, S: host) =
+  new x: exponent; new nc: nonce;
+  let gx = exp(g, x) in
+  out(c, (nc, gx));
+  in(c, (ns: nonce, gy: G, sfin: key));
+  let th = h((nc, ns, gx, gy)) in
+  let hs = h((exp(gy, x), th)) in
+  if sfin = h((hs, th)) then
+    event TlsClientCommit(C, S, th);
+    out(c, senc(secret_msg, hs)).
+
+let TLS13_Server(S: host, C: host) =
+  in(c, (nc: nonce, gx: G));
+  new y: exponent; new ns: nonce;
+  let gy = exp(g, y) in
+  let th = h((nc, ns, gx, gy)) in
+  let hs = h((exp(gx, y), th)) in
+  event TlsServerRunning(S, C, th);
+  out(c, (ns, gy, h((hs, th)))).
+
+let DR_Alice(A: host, B: host, rk0: key, dhB: G) =
+  new a1: exponent;
+  let dhA = exp(g, a1) in
+  let shared = exp(dhB, a1) in
+  let mk = kdf_mk(rk0, shared) in
+  event DrSend(A, B, mk);
+  out(c, (dhA, senc(secret_msg, mk))).
+
+let DR_Bob(B: host, A: host, rk0: key, b0: exponent) =
+  in(c, (dhA: G, ct: bitstring));
+  let shared = exp(dhA, b0) in
+  let mk = kdf_mk(rk0, shared) in
+  let m = sdec(ct, mk) in
+  event DrRecv(B, A, mk).
+
+process
+  new A: host; new B: host; new skA: skey; new skB: skey; new rk0: key; new b0: exponent;
+  out(c, (pk(skA), pk(skB), exp(g, b0)));
+  (NSL_Init(A, B, skA, pk(skB)) | NSL_Resp(B, A, skB, pk(skA)) |
+   TLS13_Client(A, B) | TLS13_Server(B, A) |
+   DR_Alice(A, B, rk0, exp(g, b0)) | DR_Bob(B, A, rk0, b0))

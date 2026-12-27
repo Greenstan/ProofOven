@@ -1,0 +1,45 @@
+// Category E03: Primitive Swap Baseline — Authenticated Channel using AES-GCM + SHA256
+// Expected: oven bake -> BAKED (clean baseline for E04/E05 swap comparison)
+
+level L3
+import std.crypto.{AES_GCM, SHA256}
+import std.text.Utf8
+import std.assump.{IND_CPA, PRF}
+
+module E03_Channel_AES_GCM_Valid(secparam lambda = 128):
+
+  protocol SecureChannelGCM
+    assuming IND_CPA(AES256_GCM), PRF(SHA256)
+    threat   active network adversary (PPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        nonce <-$ Bits(96)
+        tag_ctx = SHA256("e03:channel-ctx" || nonce)
+        (ct, tag) = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
+      Alice -> Bob: (nonce, ct, tag)
+
+    round 2:
+      Bob:
+        tag_ctx_b = SHA256("e03:channel-ctx" || nonce)
+        pt = AES_GCM.decrypt(k_session, nonce, tag_ctx_b, ct, tag)
+        output pt
+
+  theorem secure_channel_gcm_ind_cca
+    assuming IND_CPA(AES256_GCM), PRF(SHA256)
+    threat   active network adversary (PPT)
+    claim:   Real_Channel_GCM ~= Ideal_SecureChannel
+    bound:   Adv(IND_CPA(AES256_GCM)) + Adv(PRF(SHA256))
+  proof:
+    Real_Channel_GCM
+      ~> H_kdf               by reduce PRF(SHA256) using Red_KDF             | loss: Adv(PRF(SHA256))
+      ~> Ideal_SecureChannel by reduce IND_CPA(AES256_GCM) using Red_AEAD    | loss: Adv(IND_CPA(AES256_GCM))
+
+test "e03_channel_aes_gcm_roundtrip":
+  k = SHA256(Utf8("e03-channel-key"))[0..16]
+  nonce = hex"0102030405060708090a0b0c"
+  msg = Utf8("authenticated-gcm-message")
+  (ct, tag) = AES_GCM.encrypt(k, nonce, "e03:ctx", msg)
+  assert(AES_GCM.decrypt(k, nonce, "e03:ctx", ct, tag) == msg)

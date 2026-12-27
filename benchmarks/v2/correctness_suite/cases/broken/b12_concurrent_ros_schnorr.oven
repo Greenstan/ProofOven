@@ -1,0 +1,34 @@
+// Category B12: Concurrent ROS Attack on Interactive 3-Move Schnorr Blind Identification
+// Expected: oven attack --pillar ros -> BURNT (E_PROTO_CONCURRENT_ROS)
+
+level L2
+import std.assump.DLOG
+
+module B12_Concurrent_ROS_Schnorr(secparam lambda = 128):
+  @concurrent
+  protocol ConcurrentSchnorrID
+    assuming DLOG(G)
+    threat   malicious concurrent (PPT)
+  :
+    parties: [Prover, Verifier]
+
+    round 1:
+      Prover:
+        r <-$ Z_q
+        A = g^r
+      Prover -> Verifier: A
+
+    round 2:
+      Verifier:
+        c <-$ Z_q
+      Verifier -> Prover: c
+
+    round 3:
+      Prover:
+        z = r + c * sk
+      Prover -> Verifier: z
+
+    round 4:
+      Verifier:
+        verify g^z == A * pk^c else abort("bad_schnorr")
+        output Accept

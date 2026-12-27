@@ -1,0 +1,46 @@
+// Category E07: Classical vs Quantum Regime — ML-KEM-768 under MLWE(768)
+// Expected:
+//   oven bake           -> BAKED (181.0 b classical >= 128 b)
+//   oven bake --quantum -> BAKED (164.0 b quantum >= 128 b — MLWE resists quantum!)
+
+level L3
+import std.crypto.MLKEM
+import std.assump.MLWE
+
+module E07_MLKEM_ClassicalVsQuantum(secparam lambda = 128):
+
+  protocol MLKEM768_RegimeTest
+    assuming MLWE(768)
+    threat   malicious static (QPT)
+    oracles  H_kem: QROM("e07/mlkem768")
+  :
+    parties: [Initiator, Responder]
+
+    round 1:
+      Responder:
+        (ek, dk) = MLKEM.keygen(768)
+      Responder -> Initiator: ek
+
+    round 2:
+      Initiator:
+        (ct_kem, ss_i) = MLKEM.encaps(ek)
+      Initiator -> Responder: ct_kem
+
+    round 3:
+      Responder:
+        ss_r = MLKEM.decaps(dk, ct_kem)
+        output ss_r
+
+  theorem mlkem768_regime_test
+    assuming MLWE(768)
+    threat   malicious static (QPT) in QROM(H_kem)
+    claim:   Real_MLKEM768 ~= Ideal_KEM
+    bound:   Adv(MLWE(768))
+  proof:
+    Real_MLKEM768
+      ~> Ideal_KEM by reduce MLWE(768) using Red_MLKEM768 | loss: Adv(MLWE(768))
+
+  refine mlkem768_regime_test:
+    profile: lambda = 128, metric = br-fixed
+    target:  128 bits
+    params:  n = 256, k = 3, q = 3329, eta = 2

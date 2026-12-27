@@ -630,10 +630,13 @@ fn collect_from_globals(session: &EvalSession) -> Vec<ConcreteTarget> {
 /// variable or S-box, that symbol is targeted.
 pub fn extract_targets_from_oven(
     ast: &SourceFile,
-    opts: EvalOptions,
+    mut opts: EvalOptions,
     selector: Option<&str>,
     params: &BTreeMap<String, String>,
 ) -> Result<OvenExtraction, String> {
+    if opts.max_steps == 0 {
+        opts.max_steps = 5_000_000;
+    }
     let mut session = EvalSession::new(opts);
     session.load_file(ast)?;
     let mut extraction = OvenExtraction::default();

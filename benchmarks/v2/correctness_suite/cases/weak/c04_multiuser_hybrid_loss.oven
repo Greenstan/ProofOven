@@ -1,0 +1,30 @@
+// Category C04: Multi-User Hybrid Tightness Loss (custom U = 2^30 users on Curve.P256)
+// Direct P-256 is 128.0 b, but hybrid factor U = 2^30 incurs 30.0 b loss -> 98.0 b < 128 b!
+// Expected: oven bake -> BURNT (WEAK) (E_COMPLEX_TIGHTNESS_COLLAPSE)
+
+level L2
+import std.assump.DDH
+
+module C04_MultiUser_Hybrid_Loss(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  lemma single_user_ddh
+    assuming DDH(G)
+    claim:   H0 ~= H1
+    bound:   Adv(DDH(G))
+  proof:
+    H0 ~> H1 by reduce DDH(G) using Red_SingleUser | loss: Adv(DDH(G))
+
+  theorem multiuser_pke_hybrid
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser_PKE ~= Ideal_MultiUser_PKE
+    bound:   U * Adv(DDH(G))
+  proof:
+    Real_MultiUser_PKE
+      ~> Ideal_MultiUser_PKE by hybrid u in 1..=U using single_user_ddh | loss: U * Adv(DDH(G))
+
+  refine multiuser_pke_hybrid:
+    profile: U = 2^30, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256

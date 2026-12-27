@@ -1,0 +1,61 @@
+// Benchmark v2 B8: Frontier Research — PLBE Traitor Tracing + NNL01 BroadcastEnc + ABDP15 IPFE
+// Sweep parameter: const N in [8, 16, 32, 64] users
+
+import std.adv.{TraitorTracing, BroadcastEnc, IPFE}
+
+const N = 8
+
+// 1) PLBE Traitor Tracing (setup, keygen, encrypt, encrypt_index, decrypt, trace_keys)
+(pk_tt, msk_tt) = TraitorTracing.setup(N)
+tt_keys = []
+for u in 1..=N:
+  tt_keys = push(tt_keys, TraitorTracing.keygen(msk_tt, u))
+
+ct_all = TraitorTracing.encrypt(pk_tt, "b08:vip-broadcast-key")
+assert(TraitorTracing.decrypt(tt_keys[0], ct_all) == "b08:vip-broadcast-key")
+assert(TraitorTracing.decrypt(tt_keys[N - 1], ct_all) == "b08:vip-broadcast-key")
+
+cutoff = (N / 2) + 1
+ct_cut = TraitorTracing.encrypt_index(pk_tt, "b08:trace-probe", cutoff)
+assert(TraitorTracing.decrypt(tt_keys[0], ct_cut) == None)
+assert(TraitorTracing.decrypt(tt_keys[cutoff - 2], ct_cut) == None)
+assert(TraitorTracing.decrypt(tt_keys[cutoff - 1], ct_cut) == "b08:trace-probe")
+assert(TraitorTracing.decrypt(tt_keys[N - 1], ct_cut) == "b08:trace-probe")
+
+pirate_a = 3
+pirate_b = N - 1
+caught = TraitorTracing.trace_keys(pk_tt, msk_tt, [tt_keys[pirate_a - 1], tt_keys[pirate_b - 1]])
+assert(caught == pirate_a or caught == pirate_b)
+
+// 2) NNL01 Complete Subtree Broadcast Encryption with 2 revoked users
+(pk_bc, msk_bc) = BroadcastEnc.setup(N)
+bc_keys = []
+authorized = []
+rev1 = 2
+rev2 = N - 1
+for u in 1..=N:
+  bc_keys = push(bc_keys, BroadcastEnc.keygen(msk_bc, u))
+  if u != rev1 and u != rev2:
+    authorized = push(authorized, u)
+
+ct_bc = BroadcastEnc.encrypt(pk_bc, authorized, "b08:classified-stream")
+assert(BroadcastEnc.decrypt(bc_keys[0], authorized, ct_bc) == "b08:classified-stream")
+assert(BroadcastEnc.decrypt(bc_keys[N - 1], authorized, ct_bc) == "b08:classified-stream")
+assert(BroadcastEnc.decrypt(bc_keys[rev1 - 1], authorized, ct_bc) == None)
+assert(BroadcastEnc.decrypt(bc_keys[rev2 - 1], authorized, ct_bc) == None)
+
+// 3) ABDP15 DDH Inner-Product Functional Encryption (dim = N)
+(pk_ip, msk_ip) = IPFE.setup(N)
+vec_x = []
+vec_y = []
+expected_ip = 0
+for i in 0..N:
+  xi = (i % 5) + 1
+  yi = (i % 3) - 1
+  vec_x = push(vec_x, xi)
+  vec_y = push(vec_y, yi)
+  expected_ip = expected_ip + xi * yi
+
+ct_ip = IPFE.encrypt(pk_ip, vec_x)
+sk_y = IPFE.keygen(msk_ip, vec_y)
+assert(IPFE.decrypt(sk_y, ct_ip) == expected_ip)

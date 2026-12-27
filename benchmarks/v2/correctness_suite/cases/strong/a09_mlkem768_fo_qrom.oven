@@ -1,0 +1,79 @@
+// Category A09: NIST FIPS 203 ML-KEM-768 (Fujisaki-Okamoto Transform in QROM under MLWE)
+// Expected: oven test PASS, oven bake -> BAKED (classical AND quantum safe!)
+
+level L3
+import std.crypto.{MLKEM, AES_GCM, SHA256}
+import std.text.Utf8
+import std.assump.MLWE
+
+module A09_MLKEM768_FO_QROM(secparam lambda = 128):
+
+  functionality F_PQ_KEM:
+    parties: Initiator, Responder
+    state:   established_key = 0
+
+    on input(Responder, KeyGen):
+      deliver(Initiator, Ready)
+
+    on input(Initiator, Encaps):
+      established_key <-$ Bits(256)
+      deliver(Initiator, Key(established_key))
+      deliver(Responder, Key(established_key))
+
+  protocol MLKEM768_FO
+    realizes F_PQ_KEM
+    assuming MLWE(768)
+    threat   malicious static (QPT)
+    oracles  H_fo: QROM("a09/mlkem768_fo")
+  :
+    parties: [Initiator, Responder]
+
+    round 1:
+      Responder:
+        (ek, dk) = MLKEM.keygen(768)
+      Responder -> Initiator: ek
+
+    round 2:
+      Initiator:
+        (ct_kem, ss_i) = MLKEM.encaps(ek)
+        k_session = H_fo(ss_i, ct_kem)
+      Initiator -> Responder: ct_kem
+
+    round 3:
+      Responder:
+        ss_r = MLKEM.decaps(dk, ct_kem)
+        k_session_r = H_fo(ss_r, ct_kem)
+        output Key(k_session_r)
+
+  theorem mlkem768_fo_ind_cca_qrom
+    assuming MLWE(768)
+    threat   malicious static (QPT) in QROM(H_fo)
+    claim:   MLKEM768_FO realizes F_PQ_KEM
+    bound:   Adv(MLWE(768))
+  proof:
+    case honest(Initiator, Responder):
+      by egg (bijective_reparam)
+
+    case corrupt(Initiator) using Sim_PQ:
+      Real(MLKEM768_FO)
+        ~> Ideal(Sim_PQ) by reduce MLWE(768) using Red_MLKEM768_FO_QROM | loss: Adv(MLWE(768))
+
+    check_bound max(case corrupt(Initiator)) <= claimed_bound
+
+  refine mlkem768_fo_ind_cca_qrom:
+    profile: lambda = 128, metric = br-fixed
+    target:  quantum 128 bits
+    params:  n = 256, k = 3, q = 3329, eta = 2
+
+test "a09_mlkem768_encaps_decaps_and_aead_channel":
+  (ek, dk) = MLKEM.keygen(768)
+  (ct_kem, ss_client) = MLKEM.encaps(ek)
+  ss_server = MLKEM.decaps(dk, ct_kem)
+  assert(ss_client == ss_server)
+  assert(len(ss_client) == 32)
+
+  k_aes = SHA256(ss_client)[0..16]
+  nonce = hex"0102030405060708090a0b0c"
+  msg = Utf8("post-quantum-mlkem768-channel-ok")
+  (ct, tag) = AES_GCM.encrypt(k_aes, nonce, "a09:mlkem768", msg)
+  assert(AES_GCM.decrypt(k_aes, nonce, "a09:mlkem768", ct, tag) == msg)
