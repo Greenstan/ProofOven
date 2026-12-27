@@ -8,28 +8,56 @@ const INK = '#241913'
 export function RoastIcon({ className = 'h-12 w-12', ...props }: IconProps) {
   return (
     <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Drumstick bone peeking out right */}
       <path
-        d="M32 6 C35 16, 46 21, 47 34 C48 45, 41 54, 32 54 C23 54, 16 45, 17 34 C18 24, 24 20, 26 14 C27 19, 30 20, 31 16 C31 12, 31.5 9, 32 6 Z"
-        fill="#FF8A24"
+        d="M44 25 L52 17"
+        stroke={INK}
+        strokeWidth="7"
+        strokeLinecap="round"
+      />
+      <path
+        d="M44 25 L52 17"
+        stroke="#FFF7ED"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+      />
+      <circle cx="53.5" cy="14.5" r="3.4" fill="#FFF7ED" stroke={INK} strokeWidth="2.8" />
+      <circle cx="55.5" cy="18.5" r="3.4" fill="#FFF7ED" stroke={INK} strokeWidth="2.8" />
+      {/* Plump roast turkey body */}
+      <path
+        d="M12 43 C11 29, 20 19, 32 19 C43 19, 49 26, 49 38 C49 43, 46 46, 41 46 H18 C14 46, 12.2 44.8, 12 43 Z"
+        fill="#E07A2E"
         stroke={INK}
         strokeWidth="4"
         strokeLinejoin="round"
       />
+      {/* Drumstick thigh */}
       <path
-        d="M32 50 C26 50, 23 44, 24.5 38 C26 32, 30 28, 33 23 C35.5 28, 39 33, 39.5 39 C40 45, 37 50, 32 50 Z"
-        fill="#FFE680"
+        d="M34 33 C37 26, 45 24, 48 29 C50 33, 46 40, 39 40 C35 40, 33 36.5, 34 33 Z"
+        fill="#C85A17"
         stroke={INK}
-        strokeWidth="2.5"
+        strokeWidth="3.2"
         strokeLinejoin="round"
       />
+      {/* Glossy highlight */}
       <path
-        d="M23 28 C21 31, 20.5 34, 21 37"
-        stroke="#FFF"
-        strokeWidth="3"
+        d="M19 31 C21 26.5, 25.5 24, 30 24"
+        stroke="#FFE6B3"
+        strokeWidth="3.5"
         strokeLinecap="round"
-        opacity="0.85"
+        opacity="0.92"
       />
-      <rect x="14" y="51" width="36" height="7" rx="3.5" fill="#C8722E" stroke={INK} strokeWidth="4" />
+      {/* Serving platter */}
+      <rect
+        x="7"
+        y="46"
+        width="50"
+        height="8"
+        rx="4"
+        fill="#F7E5C5"
+        stroke={INK}
+        strokeWidth="4"
+      />
     </svg>
   )
 }
@@ -37,26 +65,61 @@ export function RoastIcon({ className = 'h-12 w-12', ...props }: IconProps) {
 export function BakeIcon({ className = 'h-12 w-12', ...props }: IconProps) {
   return (
     <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Candle */}
+      <rect
+        x="29"
+        y="14"
+        width="6"
+        height="11"
+        rx="2"
+        fill="#FFF3A8"
+        stroke={INK}
+        strokeWidth="3.2"
+      />
+      {/* Candle flame */}
       <path
-        d="M32 6 L53 14 V31 C53 44, 44 53, 32 58 C20 53, 11 44, 11 31 V14 L32 6 Z"
+        d="M32 5 C35 9, 35.5 12, 32 14 C28.5 12, 29 9, 32 5 Z"
+        fill="#FF8A24"
+        stroke={INK}
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+      />
+      {/* Cake sponge base */}
+      <rect
+        x="11"
+        y="26"
+        width="42"
+        height="24"
+        rx="6"
         fill="#5EEAD4"
         stroke={INK}
         strokeWidth="4"
-        strokeLinejoin="round"
       />
+      {/* Filling stripe */}
       <path
-        d="M18 19 C22 15, 27 13, 32 12"
-        stroke="#FFFFFF"
-        strokeWidth="3.5"
+        d="M13 40 H51"
+        stroke="#14B8A6"
+        strokeWidth="4"
         strokeLinecap="round"
-        opacity="0.9"
       />
+      {/* Frosted wavy icing top */}
       <path
-        d="M22 33 L29 40 L43 24"
+        d="M11 31 V28 C11 24.5, 13.5 23, 17 23 H47 C50.5 23, 53 24.5, 53 28 V31 C53 34, 49.5 35, 47.5 33 C45.5 31, 43.5 31, 42 33.5 C40.5 36, 36.5 36, 35 33.5 C33.5 31, 30.5 31, 29 33.5 C27.5 36, 23.5 36, 22 33.5 C20.5 31, 18.5 31, 16.5 33 C14.5 35, 11 34, 11 31 Z"
+        fill="#FFF7ED"
         stroke={INK}
-        strokeWidth="5.5"
-        strokeLinecap="round"
+        strokeWidth="3.8"
         strokeLinejoin="round"
+      />
+      {/* Cake plate */}
+      <rect
+        x="7"
+        y="49"
+        width="50"
+        height="7"
+        rx="3.5"
+        fill="#FDE68A"
+        stroke={INK}
+        strokeWidth="4"
       />
     </svg>
   )
@@ -260,32 +323,25 @@ export function PantryIcon({ className = 'h-12 w-12', ...props }: IconProps) {
 export function TraceIcon({ className = 'h-12 w-12', ...props }: IconProps) {
   return (
     <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
-      <circle
-        cx="32"
-        cy="32"
-        r="22"
-        fill="#FDBA74"
+      <rect
+        x="14"
+        y="10"
+        width="36"
+        height="45"
+        rx="7"
+        fill="#FDE68A"
         stroke={INK}
         strokeWidth="4"
-      />
-      <path
-        d="M21 21 C24 17, 28 15, 32 15"
-        stroke="#FFFFFF"
-        strokeWidth="3.5"
-        strokeLinecap="round"
-        opacity="0.9"
-      />
-      <path
-        d="M32 20 V33 L41 39"
-        stroke={INK}
-        strokeWidth="4.5"
-        strokeLinecap="round"
         strokeLinejoin="round"
       />
+      <path d="M22 23 H42" stroke={INK} strokeWidth="4" strokeLinecap="round" />
+      <path d="M22 33 H36" stroke={INK} strokeWidth="4" strokeLinecap="round" />
+      <path d="M22 43 H32" stroke={INK} strokeWidth="4" strokeLinecap="round" />
+      <circle cx="44" cy="44" r="11" fill="#FF9D2E" stroke={INK} strokeWidth="4" />
       <path
-        d="M14 23 L10 31 L18 32"
+        d="M40 44 L44 48 L49 40"
         stroke={INK}
-        strokeWidth="3.8"
+        strokeWidth="3.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
