@@ -62,7 +62,7 @@ export interface AttackReportCardsProps {
   verdict?: string | null
 }
 
-interface DisplayWitnessCard {
+export interface DisplayWitnessCard {
   key: string
   witness: AttackWitness
   alsoAffected: string[]
@@ -70,7 +70,7 @@ interface DisplayWitnessCard {
   repairKey: string
 }
 
-interface SharedRepairGroup {
+export interface SharedRepairGroup {
   key: string
   steps: string[]
   refs: Array<{ attackId: string; targetName: string }>
@@ -120,7 +120,7 @@ function extractRepairSteps(w: AttackWitness): string[] {
   return out
 }
 
-function buildDisplayModel(witnesses: AttackWitness[]): {
+export function buildDisplayModel(witnesses: AttackWitness[]): {
   cards: DisplayWitnessCard[]
   sharedRepairs: SharedRepairGroup[]
   sharedRepairKeys: Set<string>

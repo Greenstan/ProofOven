@@ -21,6 +21,7 @@ import {
 import { AttackReportCards } from '~/components/AttackReportCards'
 import { Navbar } from '~/components/Navbar'
 import { OvenEditor } from '~/components/OvenEditor'
+import { TerminalOutputView } from '~/components/TerminalOutputView'
 import { tokenizeLatex, tokenizeLean } from '~/lib/artifact-highlight'
 import {
   decodeCodeFromHash,
@@ -87,7 +88,7 @@ function PlaygroundPage() {
   const [activeCmd, setActiveCmd] = useState<PlaygroundCmd>('roast')
   const [checkInfo, setCheckInfo] = useState<CheckResult | null>(null)
   const [runState, setRunState] = useState<RunState | null>(null)
-  const [outputTab, setOutputTab] = useState<'main' | 'lean_tex' | 'raw'>('main')
+  const [outputTab, setOutputTab] = useState<'main' | 'terminal' | 'lean_tex' | 'raw'>('main')
   const [sharedCopied, setSharedCopied] = useState(false)
   const [artifactCopied, setArtifactCopied] = useState(false)
   const [pdfMode, setPdfMode] = useState<'source' | 'pdf'>('source')
@@ -562,6 +563,11 @@ function PlaygroundPage() {
                 label="Output"
               />
               <TabBtn
+                active={outputTab === 'terminal'}
+                onClick={() => setOutputTab('terminal')}
+                label="Terminal"
+              />
+              <TabBtn
                 active={outputTab === 'lean_tex'}
                 onClick={() => setOutputTab('lean_tex')}
                 label={
@@ -617,6 +623,18 @@ function PlaygroundPage() {
                   terminate infinite loops.
                 </p>
               </div>
+            ) : outputTab === 'terminal' ? (
+              <TerminalOutputView
+                cmd={runState.cmd}
+                elapsedMs={runState.elapsedMs}
+                ok={runState.ok}
+                result={runState.result}
+                error={runState.error}
+                presetName={presetId}
+                seed={seed}
+                quantum={quantum}
+                latexStyle={latexStyle}
+              />
             ) : outputTab === 'raw' ? (
               <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-4 font-mono text-xs text-[var(--po-text-2)]">
                 {JSON.stringify(runState.result ?? { error: runState.error }, null, 2)}
