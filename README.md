@@ -54,4 +54,6 @@ ProofOven's documentation is organized into **four modular tracks** and powers a
 
 ## License
 
-Core Rust workspace designed for `MIT OR Apache-2.0` with strict subprocess/IPC isolation for external LGPL/GPL solvers.
+ProofOven is released under the [MIT License](LICENSE). Copyright (c) 2026 Jaffer Mahdi.
+
+Strict subprocess/IPC isolation is maintained for external LGPL/GPL solvers.

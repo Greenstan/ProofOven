@@ -35,6 +35,7 @@ pub fn cmd_init(name: &str, template: &str, cfg: &RenderConfig) -> i32 {
 name = "{proj_name}"
 version = "0.1.0"
 edition = "2026"
+license = "MIT"
 level = "L1"
 entry = "{proj_name}.oven"
 src_dirs = ["."]

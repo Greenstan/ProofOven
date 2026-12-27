@@ -63,7 +63,7 @@ flowchart TD
 
 ### Workspace Module Structure (Inside `proofoven-cryptanalysis` & `proofoven-lean-bridge`)
 
-To keep the workspace strictly **MIT/Apache-2.0** (Module 06 Green License Tier, enforced by `cargo deny`), all four pillars live as internal modules of workspace crate **`proofoven-cryptanalysis`** (with Lean certification routed through **`proofoven-lean-bridge`**), using permissive Rust arithmetic crates in-process and isolating LGPL/GPL libraries (`flatter`, `fplll`, `msolve`, `FLINT`) strictly behind supervised IPC worker processes:
+To keep the workspace strictly **MIT-licensed** (Module 06 Green License Tier, enforced by `cargo deny`), all four pillars live as internal modules of workspace crate **`proofoven-cryptanalysis`** (with Lean certification routed through **`proofoven-lean-bridge`**), using permissive Rust arithmetic crates in-process and isolating LGPL/GPL libraries (`flatter`, `fplll`, `msolve`, `FLINT`) strictly behind supervised IPC worker processes:
 
 | Module | Workspace Crate | Responsibility | Key Dependencies / Isolated IPC Backends |
 | :--- | :--- | :--- | :--- |
@@ -114,7 +114,7 @@ All DL algorithms operate over a generic Rust `GroupTrait` supporting $\mathbb{Z
 
 | Backend | Role in `po-nt-algebra` | Integration Mechanism |
 | :--- | :--- | :--- |
-| **`proofoven-lattice`** *(Tier 0 default)* | Clean-room pure-Rust **`L²` / recursive LLL / BKZ / Babai CVP / Coppersmith** lattice reducer replacing default `flatter`/`fplll` IPC for HNP, Coppersmith, and Knapsack. | Direct in-process Cargo crate (MIT/Apache-2.0, zero LGPL/GMP linkage). |
+| **`proofoven-lattice`** *(Tier 0 default)* | Clean-room pure-Rust **`L²` / recursive LLL / BKZ / Babai CVP / Coppersmith** lattice reducer replacing default `flatter`/`fplll` IPC for HNP, Coppersmith, and Knapsack. | Direct in-process Cargo crate (MIT, zero LGPL/GMP linkage). |
 | **`G6K`** (`fplll/g6k`, optional **`@pack/sieving`**) | Stateful pump-and-sieve lattice reduction (`bgj1`/`bdgl`/`3-sieve`) for harder concrete LWE/NTRU/HNP instances where $\beta > 60$ exceeds enumeration limits. | Optional Tier-2 GPL-2.0 IPC pack (`oven pantry install @pack/sieving`). |
 
 **Concrete Lattice Attack Modules:**

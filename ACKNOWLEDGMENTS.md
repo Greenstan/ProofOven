@@ -1,6 +1,6 @@
 # Acknowledgments & Attribution
 
-ProofOven is built on a **strictly permissive core** (`MIT OR Apache-2.0`) backed by a Lean 4 certifying kernel. This document records our four-tier dependency and attribution boundary:
+ProofOven is released under the [MIT License](LICENSE) and built on a **strictly permissive core** backed by a Lean 4 certifying kernel. This document records our four-tier dependency and attribution boundary:
 
 - **Tier 1 (Bundled Permissive Libraries & Submodules):** Permissively licensed crates, Lean libraries, and UI frameworks linked directly into ProofOven (or planned for direct integration).
 - **Tier 0 (Clean-Room Implementations Inspired by Research & Open-Source Systems):** Published cryptographic verification frameworks, symbolic protocol provers, and cryptanalysis engines whose papers, algorithms, and semantics inspired ProofOven's clean-room Rust and Lean 4 implementations.

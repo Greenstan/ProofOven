@@ -1,6 +1,6 @@
 # cargo-deny v2 configuration for the ProofOven Rust workspace.
 # Enforces a strictly permissive license boundary (zero GPL/LGPL/AGPL/MPL crates)
-# for the MIT OR Apache-2.0 core compiler & solver workspace.
+# for the MIT-licensed core compiler & solver workspace.
 #
 # Run: cargo deny --manifest-path compiler/Cargo.toml check
 

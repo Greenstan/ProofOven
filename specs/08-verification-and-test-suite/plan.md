@@ -347,6 +347,10 @@ Each exotic protocol in `tests/exotic/` is automatically scored on five 0–4 ax
 - **Bounded protocol symbolic checker:** replay each emitted counterexample through `proofoven-eval`/trace semantics; exhaustive small-session fixtures; dev/CI-only differential checks against Tamarin/ProVerif; bounded horizon explicit and no unbounded security claims.
 - **Generic symmetric cipher front-end:** bit-exact translation differential checks vs direct `.oven` execution, published trail fixtures, LRAT-certified trail optimality, malformed-model negative tests.
 - **SIQS / GNFS boundary:** known semiprime fixtures and budget/prime negatives for SIQS; GNFS remains explicitly unmodeled unless an optional isolated external pack is added.
+- **Independent Rust certificate checker (`proofoven-certcheck`) & hop-evidence hardening *(planned later track, see [`../04-security-prover-and-complexity/lean-kernel-plan.md`](../04-security-prover-and-complexity/lean-kernel-plan.md) §8)*:**
+  - Mandatory CI differential parity suite asserting `proofoven-certcheck` and Lean's `ProofOven.Kernel.checkHopChain` return identical accept/reject decisions across every benchmark certificate and every negative/mutated hop-chain fixture (corrupted rewrite step, bad LRAT clause, broken game continuity, invalid rational bound, open `admitHop`).
+  - Dependency-isolation check (`cargo metadata` / `deny.toml`) verifying `proofoven-certcheck` has zero dependency edge on `proofoven-prover`, enforces `#![forbid(unsafe_code)]`, and compiles for `wasm32-unknown-unknown`.
+  - When Step 4 (structured non-label `HopEvidence`) lands, add negative mutant tests proving forged `statistical`, `badEvent`, `assumptionReduction`, `equivStrategy`, and `qromO2h` certificates with non-empty labels but invalid evidence are rejected by both checkers.
 
 ### 4.2 Completeness Targets & Anti-Escape-Hatch Rule
 

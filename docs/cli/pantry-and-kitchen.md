@@ -15,6 +15,7 @@ Scaffold a new project with `oven init <name> [--template protocol|cipher|pqc|zk
 name = "my-protocol"
 version = "0.1.0"
 edition = "2026"
+license = "MIT"
 level = "L2"
 src_dirs = ["src"]
 test_dirs = ["tests"]
@@ -100,7 +101,7 @@ Commit `proofoven.lock` to version control for bit-for-bit reproducible builds, 
 
 ## 4. Optional Tier-2 `@pack/*` Subprocess Packs
 
-ProofOven's core compiler, pure-Rust `proofoven-solver` (CDCL/LRAT/`QF_BV`), `proofoven-estimators`, and `proofoven-lattice` work out of the box with zero external dependencies (Tier 0, `MIT OR Apache-2.0`). Optional heavy or LGPL/GPL-licensed backends are isolated strictly behind subprocess/IPC boundaries as opt-in Tier-2 packs:
+ProofOven's core compiler, pure-Rust `proofoven-solver` (CDCL/LRAT/`QF_BV`), `proofoven-estimators`, and `proofoven-lattice` work out of the box with zero external dependencies (Tier 0, `MIT`). Optional heavy or LGPL/GPL-licensed backends are isolated strictly behind subprocess/IPC boundaries as opt-in Tier-2 packs:
 
 | Pack | What It Provides | Typical Use Case |
 | :--- | :--- | :--- |

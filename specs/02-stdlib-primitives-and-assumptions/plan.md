@@ -397,7 +397,7 @@ To grow into a living ecosystem where cryptographers publish new ciphers, PQ sch
 name = "std-pk-elgamal"
 version = "1.2.0"
 edition = "2026"
-license = "Apache-2.0 OR MIT"
+license = "MIT"
 authors = ["ProofOven Core Contributors"]
 maturity = "Certified"
 repository = "https://github.com/proofoven/std"

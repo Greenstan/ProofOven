@@ -4,6 +4,7 @@
 name = "proofoven"
 version = "0.1.0"
 edition = "2026"
+license = "MIT"
 level = "L1"
 src_dirs = ["benchmarks"]
 test_dirs = ["tests/phase01"]

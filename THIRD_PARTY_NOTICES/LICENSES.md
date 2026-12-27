@@ -7,7 +7,7 @@ Machine-extracted inventory of third-party Rust crates resolved in `compiler/Car
 | Metric | Value |
 | :--- | :--- |
 | **Workspace Crates** | 9 (`proofoven-cli`, `proofoven-cryptanalysis`, `proofoven-eval`, `proofoven-ir`, `proofoven-latex`, `proofoven-lean-bridge`, `proofoven-prover`, `proofoven-rewrite`, `proofoven-syntax`) |
-| **Workspace License** | `MIT OR Apache-2.0` |
+| **Workspace License** | `MIT` |
 | **Direct External Crates** | 19 |
 | **Total Resolved External Crate Instances** | 159 |
 | **GPL / LGPL / AGPL / MPL Crates Linked** | **0** |

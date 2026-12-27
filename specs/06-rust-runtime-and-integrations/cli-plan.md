@@ -300,7 +300,7 @@ Passing `--tui` to `oven bake`, `oven trace`, or `oven attack` launches a respon
 
 ## 7. Rust Crate Design & Dependencies (`crates/proofoven-cli`)
 
-All CLI dependencies strictly satisfy ProofOven's **Green License Tier (`MIT OR Apache-2.0`)** enforced by `cargo deny`:
+All CLI dependencies strictly satisfy ProofOven's **Green License Tier** (permissive SPDX allowlist) enforced by `cargo deny`:
 
 | Dependency | License | Role in `proofoven-cli` |
 | :--- | :--- | :--- |

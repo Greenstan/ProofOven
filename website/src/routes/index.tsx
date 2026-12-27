@@ -191,9 +191,16 @@ function HomePage() {
       {/* Minimal Footer */}
       <footer className="border-t border-[var(--po-border-subtle)] py-7 text-center text-xs text-[var(--po-text-3)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-6">
-          <span>MIT OR Apache-2.0 Licensed</span>
+          <a
+            href={`${GITHUB_REPO_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--po-text-2)] no-underline hover:text-[var(--po-brand-1)]"
+          >
+            MIT Licensed
+          </a>
           <span>·</span>
-          <span>ProofOven</span>
+          <span>© 2026 Jaffer Mahdi</span>
           <span>·</span>
           <Link
             to="/reference/$slug"

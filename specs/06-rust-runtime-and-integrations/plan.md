@@ -3,7 +3,7 @@
 > **Companion Documents:**  
 > - [cli-plan.md](cli-plan.md) — Detailed specification of the rich **`oven` (`proofoven`) CLI & `ratatui` TUI workbench**, `oven compile`, `oven bake` (`BAKED` / `PAR-BAKED` / `UNDERBAKED` / `BURNT (WEAK)` / `BURNT` / `RAW`) forensics, complete command taxonomy, exit codes, and phased timeline.  
 > - [web-tooling-report.md](web-tooling-report.md) — Full 49+ tool catalog, URLs, licenses, and Reuse/Wrap/Benchmark/Skip verdicts.  
-> **Goal:** Deliver a blazing-fast, incremental, permissively licensed Rust core (`MIT OR Apache-2.0`) that cleanly orchestrates external SMT/SAT/MILP/CAS/lattice solvers and Lean 4 (`VCVio`) proof checking with strong process/licensing isolation and a rich daily-driver CLI/TUI experience.
+> **Goal:** Deliver a blazing-fast, incremental, permissively licensed Rust core (`MIT`) that cleanly orchestrates external SMT/SAT/MILP/CAS/lattice solvers and Lean 4 (`VCVio`) proof checking with strong process/licensing isolation and a rich daily-driver CLI/TUI experience.
 
 ---
 
@@ -116,7 +116,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 rust-version = "1.85"
 
 [workspace.dependencies]
@@ -273,9 +273,9 @@ External engines vary wildly in language, crash risk, memory behavior, and licen
 
 | Engine | Language | License | Integration Mode | Transport & Protocol | Why This Mode |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`proofoven-solver`** | Rust | MIT / Apache-2.0 | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust `QF_BV` CDCL SAT+LRAT (Phase 3b), then `QF_UFLIA`/`QF_LRA`/`QF_FF` (Phase 4). |
-| **`proofoven-estimators`** | Rust | MIT / Apache-2.0 | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust concrete estimator replacing default Python/Sage IPC for `lattice-estimator` & `CryptographicEstimators`. |
-| **`proofoven-lattice`** | Rust | MIT / Apache-2.0 | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust `L²` / recursive LLL / BKZ / Babai CVP / Coppersmith replacing default `flatter`/`fplll` IPC. |
+| **`proofoven-solver`** | Rust | MIT | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust `QF_BV` CDCL SAT+LRAT (Phase 3b), then `QF_UFLIA`/`QF_LRA`/`QF_FF` (Phase 4). |
+| **`proofoven-estimators`** | Rust | MIT | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust concrete estimator replacing default Python/Sage IPC for `lattice-estimator` & `CryptographicEstimators`. |
+| **`proofoven-lattice`** | Rust | MIT | Direct Cargo dep | In-process Rust API | Tier 0 pure-Rust `L²` / recursive LLL / BKZ / Babai CVP / Coppersmith replacing default `flatter`/`fplll` IPC. |
 | **`egg` / `egglog`** | Rust | MIT | Direct Cargo dep | In-process Rust API | Safe, pure Rust, permissive, sub-ms latency. |
 | **`rustsat` + `CaDiCaL`** | Rust + C++ | MIT | Default-bundled Cargo feature (`bundled-cadical`) | `rustsat` trait (incremental IPASIR) | Compiled into default `oven` binary; `--no-default-features` yields a 100% pure-Rust build. |
 | **`HiGHS` (`good_lp`)** | Rust + C++ | MIT | Default-bundled Cargo feature (`bundled-highs`) | `good_lp` / C API; MPS fallback for SCIP/Gurobi | Compiled into default `oven` binary; `--no-default-features` yields a 100% pure-Rust build. |
@@ -369,7 +369,7 @@ To guarantee high success rates through Charon → Aeneas → Lean 4, ProofOven'
 
 ## 6. Licensing Compatibility & Isolation Analysis
 
-ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard idiomatic Rust ecosystem license), enabling academic, open-source, *and* commercial adoption without copyleft contamination.
+ProofOven's core workspace is licensed under the **MIT License** (see root `LICENSE`), enabling academic, open-source, *and* commercial adoption without copyleft contamination.
 
 ### 6.1 License Tiers & Rules
 
@@ -391,6 +391,7 @@ Every `.oven` workspace is anchored by **`ProofOven.kitchen`** (a `.kitchen` con
 name = "psi-ca-paper"
 version = "0.1.0"
 edition = "2026"
+license = "MIT"
 level = "L3"                          # Default progressive rigor level (L0..L3)
 entry = "src/psi_ca.oven"             # Default entrypoint for `oven roast` / `bake` / `cook`
 src_dirs = ["src"]
@@ -453,7 +454,7 @@ falsify_budget_secs = 120
 To ensure researchers never spend 30 minutes compiling Mathlib or C++ solvers locally:
 - **Core Release (`cargo-dist` / Homebrew / Nix):** Ships static `oven` binary with **`default = ["bundled-cadical", "bundled-highs"]`** (MIT permissive; `--no-default-features` yields a 100% pure-Rust build) plus Tier 0 pure-Rust `proofoven-estimators`, `proofoven-lattice`, and (Phase 3b+) `proofoven-solver`.
 - **Precompiled `.olean` Cache (`oven pantry install @pack/lean`):** Downloads version-pinned, SHA-256-verified prebuilt `ProofOven.Kernel` `.olean` tarballs directly into `~/.cache/proofoven/oleans/`.
-- **Optional Tier-2 Packs (`oven pantry install @pack/smt|@pack/verify-rust|@pack/groebner|@pack/sieving|@pack/lean`):** Installs isolated IPC workers (`Z3`/`cvc5`/`Bitwuzla`, `Charon`+`Aeneas`, `msolve`, `G6K`, precompiled Lean `.olean`s) cleanly outside the default MIT/Apache-2.0 core binary.
+- **Optional Tier-2 Packs (`oven pantry install @pack/smt|@pack/verify-rust|@pack/groebner|@pack/sieving|@pack/lean`):** Installs isolated IPC workers (`Z3`/`cvc5`/`Bitwuzla`, `Charon`+`Aeneas`, `msolve`, `G6K`, precompiled Lean `.olean`s) cleanly outside the default MIT-licensed core binary.
 - **Root Legal & Attribution Deliverables (Phase 2.5):** Shipped alongside **`deny.toml`** at repo root: **`ACKNOWLEDGMENTS.md`** (credits, upstream papers, peer benchmark tools) and **`THIRD_PARTY_NOTICES/`** (license texts for bundled and optional dependencies).
 
 Add `cargo-deny` to CI on day 1 to guarantee zero accidental copyleft leakage into the core workspace:

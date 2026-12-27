@@ -2,7 +2,7 @@
 name = "proofoven-estimators"
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 description = "Clean-room pure-Rust PQC, MQ, Syndrome Decoding, and LPN cryptanalytic security estimators"
 
 [dependencies]

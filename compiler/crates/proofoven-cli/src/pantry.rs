@@ -192,7 +192,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-std",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "ProofOven core cryptographic types, algebraic groups, and utilities",
         tags: &["core", "stdlib", "groups", "bytes"],
     },
@@ -200,7 +200,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-aead",
         kind: "package",
         version: "0.1.2",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Authenticated encryption specs (AES-GCM, ChaCha20-Poly1305, SIV) & IND-CCA games",
         tags: &["aead", "symmetric", "aes", "chacha", "ind-cca"],
     },
@@ -208,7 +208,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-sigs",
         kind: "package",
         version: "0.1.1",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Digital signatures (Schnorr, Ed25519, ECDSA, BLS) with EUF-CMA proof templates",
         tags: &["signatures", "schnorr", "ed25519", "ecdsa", "euf-cma"],
     },
@@ -216,7 +216,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-zk",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Zero-knowledge sigma protocols, Fiat-Shamir transforms, and zk_tx gadgets",
         tags: &["zk", "zkp", "sigma", "fiat-shamir", "schnorr"],
     },
@@ -224,7 +224,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-mpc",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Multi-party computation (OT, Beaver triples, Yao garbled circuits, UC functionalities)",
         tags: &["mpc", "ot", "uc", "garbled", "secret-sharing"],
     },
@@ -232,7 +232,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-pq-kem",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Post-quantum KEMs (ML-KEM / Kyber, Fujisaki-Okamoto transform, QROM bounds)",
         tags: &["pq", "post-quantum", "kem", "kyber", "lwe", "mlwe", "qrom"],
     },
@@ -240,7 +240,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-tls13",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "TLS 1.3 handshake key schedule, HKDF transcript binding, and downgrade checks",
         tags: &["tls", "handshake", "ake", "hkdf", "protocol"],
     },
@@ -248,7 +248,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "oven-noise",
         kind: "package",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Noise Protocol Framework patterns (XX, IK, NK) with formal forward-secrecy games",
         tags: &["noise", "ake", "dh", "forward-secrecy"],
     },
@@ -257,7 +257,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.hash.SHA256",
         kind: "stdlib",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "SHA-256 cryptographic hash function & collision-resistance model",
         tags: &["hash", "sha256", "rom", "stdlib"],
     },
@@ -265,7 +265,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.hash.BLAKE3",
         kind: "stdlib",
         version: "0.1.0",
-        license: "CC0-1.0 OR Apache-2.0",
+        license: "MIT",
         description: "BLAKE3 keyed/unkeyed hash and KDF primitive",
         tags: &["hash", "blake3", "kdf", "stdlib"],
     },
@@ -273,7 +273,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.cipher.AES128",
         kind: "stdlib",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "AES-128 block cipher (PRP model and concrete byte implementation)",
         tags: &["cipher", "aes", "prp", "block-cipher", "stdlib"],
     },
@@ -281,7 +281,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.ec.P256",
         kind: "stdlib",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "NIST P-256 prime-order elliptic curve group",
         tags: &["ec", "p256", "curve", "group", "stdlib"],
     },
@@ -289,7 +289,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.ec.Ed25519",
         kind: "stdlib",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Curve25519 / Ed25519 twisted Edwards group & cofactor handling",
         tags: &["ec", "ed25519", "curve25519", "group", "stdlib"],
     },
@@ -297,7 +297,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "std.field.GF256",
         kind: "stdlib",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Finite field GF(2^8) with AES irreducible polynomial",
         tags: &["field", "gf256", "finite-field", "aes", "stdlib"],
     },
@@ -306,7 +306,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "assumption.DDH",
         kind: "assumption",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Decisional Diffie-Hellman hardness assumption over prime-order groups",
         tags: &["ddh", "dh", "group", "assumption"],
     },
@@ -314,7 +314,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "assumption.CDH",
         kind: "assumption",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Computational Diffie-Hellman hardness assumption",
         tags: &["cdh", "dh", "group", "assumption"],
     },
@@ -322,7 +322,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "assumption.LWE",
         kind: "assumption",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Learning With Errors post-quantum lattice assumption",
         tags: &["lwe", "lattice", "post-quantum", "assumption"],
     },
@@ -330,7 +330,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "assumption.ROM",
         kind: "assumption",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Programmable Random Oracle Model idealization",
         tags: &["rom", "oracle", "hash", "assumption"],
     },
@@ -338,7 +338,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "assumption.PRF",
         kind: "assumption",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Pseudorandom Function indistinguishability assumption",
         tags: &["prf", "symmetric", "assumption"],
     },
@@ -347,7 +347,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "detector.nonce-reuse",
         kind: "detector",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Detects ECDSA/Schnorr/CTR/GCM nonce reuse and linear key recovery",
         tags: &["detector", "nonce", "ecdsa", "gcm", "falsifier"],
     },
@@ -355,7 +355,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "detector.weak-prng",
         kind: "detector",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Detects low-entropy or predictable LCG/constant randomness in keygen",
         tags: &["detector", "prng", "entropy", "falsifier"],
     },
@@ -363,7 +363,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "detector.small-subgroup",
         kind: "detector",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Detects missing cofactor / subgroup membership checks in DH & EC protocols",
         tags: &["detector", "subgroup", "cofactor", "ec", "falsifier"],
     },
@@ -371,7 +371,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "detector.domain-sep",
         kind: "detector",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Detects missing domain separation across multi-context hash/RO calls",
         tags: &["detector", "domain-sep", "hash", "oracle", "lint"],
     },
@@ -379,7 +379,7 @@ const CATALOG: &[CatalogEntry] = &[
         name: "detector.caesar-freq",
         kind: "detector",
         version: "0.1.0",
-        license: "MIT OR Apache-2.0",
+        license: "MIT",
         description: "Frequency-analysis and keyspace exhaustion detector for classical ciphers",
         tags: &["detector", "classical", "caesar", "frequency", "falsifier"],
     },
@@ -877,7 +877,7 @@ fn lock_package_entry(
     let version = resolve_sec_semver(req, catalog.map(|c| c.version))?;
     let license = catalog
         .map(|c| c.license.to_string())
-        .or_else(|| Some("MIT OR Apache-2.0".to_string()));
+        .or_else(|| Some("MIT".to_string()));
     let revoked = is_revoked_version(&version);
 
     if let Some(p_str) = dep_path {
@@ -897,7 +897,7 @@ fn lock_package_entry(
         let digest = hash_registry_package(
             name,
             &version,
-            license.as_deref().unwrap_or("MIT OR Apache-2.0"),
+            license.as_deref().unwrap_or("MIT"),
         );
         Ok(LockedPackage {
             version,
@@ -2341,14 +2341,14 @@ fn cmd_audit(loaded_kitchen: Option<&LoadedKitchen>, cfg: &RenderConfig) -> i32 
         .project
         .license
         .as_deref()
-        .unwrap_or("MIT OR Apache-2.0");
+        .unwrap_or("MIT");
     if !is_license_allowed(effective_license) {
         findings.push(AuditFinding {
             severity: "error".to_string(),
             category: "license".to_string(),
             target: kitchen.path.display().to_string(),
             message: format!(
-                "disallowed project license `{effective_license}` (expected MIT OR Apache-2.0)"
+                "disallowed project license `{effective_license}` (expected an allowed permissive license such as MIT)"
             ),
         });
     }
@@ -2831,12 +2831,14 @@ fn cmd_publish(dry_run: bool, loaded_kitchen: Option<&LoadedKitchen>, cfg: &Rend
         .project
         .license
         .as_deref()
-        .unwrap_or("MIT OR Apache-2.0")
+        .unwrap_or("MIT")
         .to_string();
     if !is_license_allowed(&license) {
         emit_io_error(
             "pantry publish",
-            &format!("disallowed license `{license}` (expected MIT OR Apache-2.0)"),
+            &format!(
+                "disallowed license `{license}` (expected an allowed permissive license such as MIT)"
+            ),
             cfg,
         );
         return 1;

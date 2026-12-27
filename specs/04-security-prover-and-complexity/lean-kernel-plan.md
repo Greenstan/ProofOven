@@ -419,3 +419,61 @@ Every Lean theorem emitted by `proofoven-lean-bridge` ends with `#proofoven_audi
 | **Phase 3b** *(Months 12–14, V1.5)* | Add `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), Tier 1 bridges (`VCVioBridge`, `SampCertBridge`, `CompPolyBridge`, `ArkLibBridge`), pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | `VCVio`/`SampCert`/`CompPoly`/`ArkLib` bridge soundness checks green; CEGIS auto-synthesizes reactive `PSI-CA` simulator. |
 | **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R), **`egglog` 33 → 65 → 120+ rule rollout** (each batch Lean-verified under `@[proofoven_rewrite_sound]`), `QromO2h` + `WellFoundedInduction` (IVC/Nova) certificate emission. | 120+ rules pass bijection lock; ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
 | **Phase 5** *(Months 20–30+, V3.0+)* | Complete `ProofOven.Quantum.DensitySem` discharging Layer-1 O2H and classical-lift axioms from finite-dimensional Kraus/cq-state semantics. | Zero Phase-4 quantum axioms remaining in `#print axioms` for ML-KEM FO & BB84 QKD. |
+
+---
+
+## 8. Planned Future Track — Independent Rust Certificate Checker (`proofoven-certcheck`), Optional Lean Backend & Closing the Label-Only Hop Gap
+
+> **Status:** Planned Later Track *(deferred; design decisions in §8.4 to be finalized before implementation).*
+
+### 8.1 Current Audit of What Lean Actually Checks (`HopProof.lean`)
+
+Today, `oven cook <file.oven> --to lean` emits per-theorem goals of the form:
+```lean
+theorem <name>_hop_chain_valid :
+  checkHopChain hops_<name> claimed_<name> = true := by decide
+```
+`by decide` evaluates the deterministic boolean checker `checkHopChain` (`lean/ProofOven/Kernel/HopProof.lean`) on the certificate data, and the library-level theorem `hop_chain_bound_sound` (proved once in `ProofOven.Kernel.HopProof`) establishes that acceptance implies `sumHopLosses hops ≤ claimed`.
+
+Inspecting `HopEvidence.isValid` (`HopProof.lean`) reveals an important split in what the kernel independently checks versus what currently relies on the Rust prover:
+
+| `HopEvidence` variant | What `HopProof.lean` currently checks | Gap / Status |
+| :--- | :--- | :--- |
+| `rewriteEquiv` | Replays every `CryptoStep` continuously against the registered rule manifest (`canonicalRewriteRules`) | Real independent check |
+| `cryptanalyticLrat` | Runs `Lrat.checkLrat` (backed by `Lrat.checkLrat_sound`) | Real independent check |
+| `hybridLift` | Non-empty `countExpr` + recursive `inner.isValid` | Structural (inherits inner gap) |
+| `treeForking` | Non-empty `arities` with every `k > 0` | Structural only |
+| `admitHop` | Always rejected (`false`) | Real rejection |
+| `statistical`, `badEvent`, `assumptionReduction`, `equivStrategy`, `qromO2h`, `leanWitness` | **Only `!label.isEmpty`** | **Label-only gap** — actual step validity is checked only in `proofoven-prover`, not independently re-checked in the certificate |
+
+On top of `HopEvidence.isValid`, `checkHopChain` checks consecutive game continuity (`toGame == next.fromGame`) and exact non-negative rational + symbolic bound arithmetic (`NonNegRat` / `RatBound`). Consequently, a Lean-backed `✓ BAKED` currently certifies *"the bound arithmetic holds, the games chain up, rewrites replay, LRAT checks out, and no admits remain"*—not yet *"every individual statistical, bad-event, or reduction hop is independently verified."*
+
+### 8.2 Four-Step Planned Architecture
+
+1. **Step 1 — Independent Pure-Rust Certificate Checker (`proofoven-certcheck`) as Default:**
+   - Add a small, minimal-TCB crate `compiler/crates/proofoven-certcheck` (`#![forbid(unsafe_code)]`, `wasm32`-compatible) that shares **zero code with `proofoven-prover`** (preserving prover/checker independence so a prover bug cannot sign off on itself).
+   - Mirror the exact deterministic checks of `HopProof.lean`: canonical rewrite-rule replay, LRAT checking, game-chain continuity, exact `NonNegRat`/`RatBound` bound arithmetic, and `admitHop` rejection.
+   - Enables default `oven bake` with **no Lean install**, sub-millisecond certificate checks, and in-browser certificate checking in `proofoven-wasm` / `/playground`.
+2. **Step 2 — Optional Lean 4 Certification (`--certify-lean` / `camera-ready` Profile) + CI Differential Parity:**
+   - Retain Lean 4 as an opt-in strongest-claim certification backend (e.g., `oven bake --certify-lean` or `profile = "camera-ready"` in `ProofOven.kitchen`) for machine-checked soundness (`hop_chain_bound_sound`), `#print axioms` audits, and camera-ready reviewer credibility.
+   - Enforce a mandatory CI differential test asserting bit-for-bit accept/reject agreement between `proofoven-certcheck` and Lean's `checkHopChain` across every benchmark, positive certificate, and mutation negative fixture.
+3. **Step 3 — Formal Verification of `proofoven-certcheck` Against the Lean Spec *(Phase 5 / `@pack/verify-rust`)*:**
+   - Because `proofoven-certcheck` is intentionally small, pure, and `#![forbid(unsafe_code)]`, verify it directly against `ProofOven.Kernel.HopProof` via `Charon` + `Aeneas` (`@pack/verify-rust`) once that toolchain lands—eliminating the "Rust checker is unverified trusted code" soundness gap.
+4. **Step 4 — Close the Label-Only Hop Evidence Gap *(Certificate Format Upgrade)*:**
+   - Regardless of whether Rust or Lean executes `checkHopChain`, replace label-only `HopEvidence` variants with structured, independently checkable evidence (upgrading both `HopProof.lean` and `proofoven-certcheck` in lockstep):
+     - `statistical`: explicit distributions/parameters and checkable TVD / Rényi / collision-bound derivation.
+     - `badEvent`: instrumented game/event structure supporting an identical-until-bad syntactic check plus the bad-event probability bound justification.
+     - `assumptionReduction`: reduction context package `R`, factoring witnesses (`from ≡ R ∘ L_A`, `to ≡ R ∘ R_A`), and exact cost/query overhead terms.
+     - `equivStrategy`, `qromO2h`, `leanWitness`: concrete checkable strategy / O2H / theorem evidence rather than non-empty strings.
+   - Without Step 4, a `✓ BAKED` badge overstates independent hop verification in either backend.
+
+### 8.3 Trade-Offs & Sequencing Notes
+
+- **Steps 1–2** are a contained change (a few hundred lines of independent Rust plus CLI/CI plumbing) that immediately removes the mandatory Lean runtime dependency for day-to-day workflows and WASM.
+- **Step 4** is the deeper soundness investment and requires a versioned certificate schema bump (`ProofCertificateV2` / expanded `HopEvidence`).
+- **Step 3** naturally follows `@pack/verify-rust` (`Charon`+`Aeneas`) in Phase 5.
+
+### 8.4 Open Design Decisions (To Resolve Before Implementation)
+
+1. **Verdict / Badge Naming:** Should a Rust-only `proofoven-certcheck` pass emit `✓ BAKED` (with the Fine-Print Receipt explicitly recording `checker: proofoven-certcheck` vs. `lean4-kernel`), or receive a distinct status/name so `✓ BAKED` stays reserved strictly for Lean-certified runs?
+2. **Initial Milestone Scope:** Land Steps 1–2 first as a self-contained PR series (default Rust checker + `--certify-lean` + CI parity), or couple Step 4 (structured non-label hop evidence) into the same milestone?
