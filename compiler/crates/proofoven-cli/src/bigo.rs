@@ -1,0 +1,106 @@
+use crate::common::{build_eval_options, emit_io_error, parse_and_lower_file, short_digest};
+use crate::render::{render_bench_table, render_bigo_table, render_card, RenderConfig};
+use proofoven_eval::run_benches;
+use proofoven_ir::{analyze_bigo, Severity};
+use std::path::Path;
+
+pub fn cmd_bigo(
+    file: &Path,
+    empirical: bool,
+    device: &str,
+    seed: Option<&str>,
+    cfg: &RenderConfig,
+) -> i32 {
+    let loaded = match parse_and_lower_file(file, cfg) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+
+    let estimates = analyze_bigo(&loaded.ir);
+    let bigo_warnings: Vec<_> = loaded
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_BIGO_MISMATCH" || (d.severity == Severity::Warning && d.code.contains("BIGO")))
+        .collect();
+
+    let empirical_outcomes = if empirical {
+        let opts = match build_eval_options(seed, device, &[]) {
+            Ok(o) => o,
+            Err(e) => {
+                emit_io_error(&loaded.path, &e, cfg);
+                return 1;
+            }
+        };
+        match run_benches(&loaded.ast, opts) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                emit_io_error(&loaded.path, &format!("empirical bench failed: {e}"), cfg);
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "file": loaded.path,
+            "blake3_digest": loaded.ir.blake3_digest,
+            "estimates": estimates,
+            "warnings": bigo_warnings,
+            "empirical": empirical_outcomes,
+        }));
+        return 0;
+    }
+
+    let mut sections = vec![vec![format!(
+        "File    {}  (BLAKE3: {})",
+        cfg.bold(&loaded.path),
+        cfg.cyan(short_digest(&loaded.ir.blake3_digest))
+    )]];
+
+    if estimates.is_empty() {
+        sections.push(vec!["No functions or protocols found for Big-O analysis.".to_string()]);
+    } else {
+        sections.push(
+            render_bigo_table(&estimates, cfg)
+                .lines()
+                .map(|l| l.to_string())
+                .collect(),
+        );
+    }
+
+    if !bigo_warnings.is_empty() {
+        let mut wsec = vec![cfg.amber("Declared Cost Mismatches:")];
+        for w in bigo_warnings {
+            wsec.push(format!("  ⚠ [{}] {}", w.code, w.message));
+        }
+        sections.push(wsec);
+    }
+
+    if let Some(ref outcomes) = empirical_outcomes {
+        let mut esec = vec![cfg.bold("Empirical Op-Count / Bench Sweep")];
+        if outcomes.is_empty() {
+            esec.push("  (no `bench` blocks declared in file)".to_string());
+        } else {
+            esec.extend(
+                render_bench_table(outcomes, cfg)
+                    .lines()
+                    .map(|l| l.to_string()),
+            );
+        }
+        sections.push(esec);
+    }
+
+    let badge = if empirical {
+        format!("{} targets · empirical", estimates.len())
+    } else {
+        format!("{} targets · static", estimates.len())
+    };
+    print!(
+        "{}",
+        render_card("ProofOven Big-O", &badge, &sections, cfg, Some((125, 211, 252)))
+    );
+    0
+}

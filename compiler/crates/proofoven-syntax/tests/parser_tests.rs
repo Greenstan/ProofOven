@@ -1,0 +1,680 @@
+use std::time::Instant;
+
+use proofoven_syntax::*;
+
+fn must_parse(src: &str) -> SourceFile {
+    match parse(src) {
+        Ok(sf) => sf,
+        Err(errs) => panic!(
+            "expected source to parse cleanly, got {} error(s):\n{:#?}\n--- source ---\n{}",
+            errs.len(),
+            errs,
+            src
+        ),
+    }
+}
+
+fn must_parse_expr(src: &str) -> Spanned<Expr> {
+    match parse_expr(src) {
+        Ok(e) => e,
+        Err(errs) => panic!(
+            "expected expr `{}` to parse cleanly, got:\n{:#?}",
+            src, errs
+        ),
+    }
+}
+
+#[test]
+fn test_lexer_literals_comments_and_unicode() {
+    let src = r#"
+// line comment
+/* outer /* nested */ comment */
+a = 10_000
+b = 0x63
+c = 0b10110
+d = 0x1b:8
+e = 0b10110:5
+f = 0.25
+s = "hello\n\"world\"\x41\u{03bb}"
+g = a ⊕ b
+h ←$ uniform(Z_q)
+k = (x) => x
+fn id_u(x: Int) → Int: return x
+ok = a ≤ b ∧ b ≥ 0 ∧ a ≠ c ∧ x ∈ S
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 12);
+
+    // Check explicit bitwidth suffix 0x1b:8 and 0b10110:5
+    match &sf.items[3].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => match &value.node {
+            Expr::Bits { raw, width } => {
+                assert_eq!(raw, "0x1b");
+                assert_eq!(*width, Some(8));
+            }
+            other => panic!("expected Bits, got {other:?}"),
+        },
+        other => panic!("expected Assign, got {other:?}"),
+    }
+    match &sf.items[4].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => match &value.node {
+            Expr::Bits { raw, width } => {
+                assert_eq!(raw, "0b10110");
+                assert_eq!(*width, Some(5));
+            }
+            other => panic!("expected Bits, got {other:?}"),
+        },
+        other => panic!("expected Assign, got {other:?}"),
+    }
+    // Check float 0.25
+    match &sf.items[5].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => assert_eq!(value.node, Expr::Float(0.25)),
+        other => panic!("expected Assign, got {other:?}"),
+    }
+    // Check escaped string
+    match &sf.items[6].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => {
+            assert_eq!(value.node, Expr::Str("hello\n\"world\"Aλ".to_string()));
+        }
+        other => panic!("expected Assign, got {other:?}"),
+    }
+    // Check Unicode xor and sample arrow
+    match &sf.items[7].node {
+        TopDecl::Stmt(Stmt::Assign { value, .. }) => {
+            assert!(matches!(value.node, Expr::Binary { op: BinOp::Xor, .. }));
+        }
+        other => panic!("expected Xor assign, got {other:?}"),
+    }
+    assert!(matches!(sf.items[8].node, TopDecl::Stmt(Stmt::Sample { .. })));
+}
+
+#[test]
+fn test_precedence_and_associativity() {
+    // a * g^x => a * (g^x)
+    let e = must_parse_expr("a * g^x");
+    match e.node {
+        Expr::Binary {
+            op: BinOp::Mul,
+            rhs,
+            ..
+        } => {
+            assert!(matches!(
+                rhs.node,
+                Expr::Binary {
+                    op: BinOp::Pow,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected Mul(_, Pow), got {other:?}"),
+    }
+
+    // 2^3^4 => 2^(3^4) (right-assoc)
+    let e = must_parse_expr("2^3^4");
+    match e.node {
+        Expr::Binary {
+            op: BinOp::Pow,
+            rhs,
+            ..
+        } => {
+            assert!(matches!(
+                rhs.node,
+                Expr::Binary {
+                    op: BinOp::Pow,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected right-assoc Pow, got {other:?}"),
+    }
+
+    // 2^-128 => Pow(2, Neg(128))
+    let e = must_parse_expr("2^-128");
+    match e.node {
+        Expr::Binary {
+            op: BinOp::Pow,
+            rhs,
+            ..
+        } => {
+            assert!(matches!(
+                rhs.node,
+                Expr::Unary {
+                    op: UnaryOp::Neg,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected Pow(2, Neg(128)), got {other:?}"),
+    }
+
+    // a || b xor c & d | e == f and g or h ==> i
+    let e = must_parse_expr("a || b xor c & d | e == f and g or h ==> i");
+    assert!(matches!(
+        e.node,
+        Expr::Binary {
+            op: BinOp::Implies,
+            ..
+        }
+    ));
+
+    // Bitwise shifts, rotates, clmul, inter, union, tensor, after, indist
+    let _ = must_parse_expr("((x <<< 3) >>> 1) << 2 >> 1");
+    let _ = must_parse_expr("a clmul b");
+    let _ = must_parse_expr("A inter B union C");
+    let _ = must_parse_expr("P tensor Q after R");
+    let _ = must_parse_expr("Real ~= Ideal");
+    let _ = must_parse_expr("x ^^ y");
+    let _ = must_parse_expr("x in 0..=delta");
+    let _ = must_parse_expr("|X_r inter gamma|");
+    let _ = must_parse_expr("|a| | |b|");
+    let _ = must_parse_expr("Pr[bad_event] <= 2^-128");
+}
+
+#[test]
+fn test_curried_arrow_functions_and_blocks() {
+    let e1 = must_parse_expr("(k) => (m) => Caesar.enc(m, k)");
+    match e1.node {
+        Expr::Lambda { params, body } => {
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0].name, "k");
+            match body {
+                LambdaBody::Expr(inner) => {
+                    assert!(matches!(inner.node, Expr::Lambda { .. }));
+                }
+                other => panic!("expected curried expr body, got {other:?}"),
+            }
+        }
+        other => panic!("expected Lambda, got {other:?}"),
+    }
+
+    let e2 = must_parse_expr("() => 42");
+    assert!(matches!(e2.node, Expr::Lambda { params, .. } if params.is_empty()));
+
+    let e3 = must_parse_expr("(k, m) => { y = m xor k; return y }");
+    match e3.node {
+        Expr::Lambda { params, body } => {
+            assert_eq!(params.len(), 2);
+            assert!(matches!(body, LambdaBody::Block(stmts) if stmts.len() == 2));
+        }
+        other => panic!("expected block lambda, got {other:?}"),
+    }
+
+    let src = r#"
+f = (x) =>:
+  y = x + 1
+  return y
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 1);
+}
+
+#[test]
+fn test_comprehensions_maps_sets_slices_and_using() {
+    let e = must_parse_expr("[[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]");
+    match e.node {
+        Expr::ListComp { elem, .. } => {
+            assert!(matches!(elem.node, Expr::ListComp { .. }));
+        }
+        other => panic!("expected nested ListComp, got {other:?}"),
+    }
+
+    let _ = must_parse_expr("[x * 2 | x in xs, x > 0]");
+    let _ = must_parse_expr("{ SHA256(r || i) | i in 0..(r * 8) }");
+    let _ = must_parse_expr("{ 1: 2, 0x03: 0x04 }");
+    let _ = must_parse_expr("{ 1, 2, 3 }");
+    let _ = must_parse_expr("{}");
+    let _ = must_parse_expr("a[1..4]");
+    let _ = must_parse_expr("a[..4]");
+    let _ = must_parse_expr("a[1..]");
+    let _ = must_parse_expr("[|s| | s in sets]");
+    let _ = must_parse_expr("AES128.encrypt(pt, <-$ uniform(Bits(128)))");
+
+    // `using` primitive swap + dotted named call args
+    let call = must_parse_expr("I_PSI_CA_E(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2}])");
+    match call.node {
+        Expr::Call { using, args, .. } => {
+            assert_eq!(using.len(), 1);
+            assert_eq!(using[0].0, "H");
+            assert_eq!(args.len(), 2);
+            assert_eq!(args[0].name.as_deref(), Some("S.InitSet"));
+            assert_eq!(args[1].name.as_deref(), Some("L.RoundUpdate"));
+        }
+        other => panic!("expected Call with using & dotted args, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_caesar_vigenere_feistel_aes_and_crt_script() {
+    let src = r#"
+// Caesar & Vigenère
+fn caesar_enc(msg, k):
+  return [(ch + k) % 26 | ch in msg]
+
+fn vigenere_enc(msg, key):
+  return [(msg[i] + key[i % |key|]) % 26 | i in 0..|msg|]
+
+// Feistel network with arrow closure F
+fn feistel(l, r, rounds, F):
+  for i in 0..rounds:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+round_fn = (x, i) => ((x <<< 3) + i) xor 0x9e
+
+// AES-128 S-box and shift_rows 2D comprehension
+sbox AES_SBox(x: Byte) -> Byte [constant_time, ddt, lat] = [0x63, 0x7c, 0x77, 0x7b]
+
+fn shift_rows(s):
+  return [[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]
+
+// Standalone CRT / P256 script statements
+x = crt([2, 3, 2], [3, 5, 7]); print(x)
+p = P256.base()
+q = 7 * p
+print("done", q)
+"#;
+    let sf = must_parse(src);
+    assert!(sf.items.len() >= 10);
+}
+
+#[test]
+fn test_schnorr_manual_3_round_protocol() {
+    let src = r#"
+protocol SchnorrID(G: PrimeOrderGroup(lambda)):
+  round 1:
+    P: r <-$ Z_q; A = g^r
+    P -> V: A
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_response")
+       output true
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 1);
+    match &sf.items[0].node {
+        TopDecl::Protocol { name, body, .. } => {
+            assert_eq!(name, "SchnorrID");
+            assert_eq!(body.len(), 3);
+            match &body[2].node {
+                ProtoStmt::ManualRound { round_num: 3, body } => {
+                    assert_eq!(body.len(), 3);
+                    match &body[2].node {
+                        ProtoStmt::PartyBlock { party, body } => {
+                            assert_eq!(party, "V");
+                            assert_eq!(body.len(), 2);
+                            assert!(matches!(body[0].node, Stmt::Verify { .. }));
+                            assert!(matches!(body[1].node, Stmt::Output(_)));
+                        }
+                        other => panic!("expected PartyBlock V, got {other:?}"),
+                    }
+                }
+                other => panic!("expected ManualRound 3, got {other:?}"),
+            }
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_full_ipsica_e_from_spec() {
+    let src = r#"
+level L3
+import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.assump.{DDH, DLOG}
+
+module IPSICA_E(secparam lambda = 128, delta, m_max):
+  algebra G : PrimeOrderGroup(lambda)
+  type Elem = Bits(256)
+
+  functionality F_I_PSI_CA:
+    parties: S, L
+    state:   gamma = empty_set, round_idx = 0
+    leakage: round_sizes: (Nat, Nat)
+
+    on input(S, InitSet(Y)):
+      gamma = Y
+      leak(round_sizes = (|Y|, 0))
+
+    on input(L, RoundUpdate(X_r)) when round_idx < delta:
+      round_idx = round_idx + 1
+      card_r = |X_r inter gamma|
+      leak(round_sizes = (|gamma|, |X_r|))
+      deliver(L, RoundCard(round_idx, card_r))
+
+  @latex(fig = "fig:ipsica-e", style = "cryptocode")
+  protocol I_PSI_CA_E(ZKP: SigmaBullets)
+    realizes F_I_PSI_CA
+    requires ZKP.KnowledgeSoundness, ZKP.HVZK
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (1-of-2, PPT)
+    oracles  H: ROM("ipsica/w")
+  :
+    enc = ElGamal.ThresholdExp(G, 2-of-2)
+    state: last_round = 0, acc = enc.zero()
+
+    round r in 1..=delta:
+      L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+      L -> S: (r, C_r, pi_L)
+
+      S: verify r == last_round + 1                      else abort("replay")
+         verify ZKP.verify("ipsica/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
+         w = H(r, C_r)
+         acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
+         last_round = r
+         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+      S -> L: (r, d_r, pi_S)
+
+      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
+         output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
+
+  scenario "ipsica_e_replay_check" for I_PSI_CA_E(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
+    inputs:
+      S.InitSet             = { 0x01, 0x02, 0x03 }
+      L.RoundUpdate[1]     <-$ uniform(Set(Elem, 8))
+      L.RoundUpdate[2..=4] <-$ uniform(Set(Elem, 8))
+                               where |L.RoundUpdate inter S.InitSet| == 2
+      L.coins("zkp_nonce", round = 2) = 0x0000_0001
+    parties: L malicious(replay_r2), S semi-honest
+    attack replay_r2:
+      on msg(from = L, round = 2) as cap:
+        forward cap
+        inject cap into (to = S, round = 3)
+    step round 1
+    for r in 2..=4: step round r
+    expect: no_nonce_reuse, abort_on_replay(S, round = 3)
+
+  lemma ro_collision_bound(q_H)
+    bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  lemma single_round_ddh_rerand
+    assuming DDH(G)
+    claim:   Real_Rerand(enc) ~= Ideal_DummyCt(enc)
+    bound:   Adv(DDH(G))
+  proof:
+    Real_Rerand
+      ~> H_blind       by egg (group_exp_comm, bijective_reparam)
+      ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
+
+  theorem ipsica_e_malicious_security
+    requires ZKP.KnowledgeSoundness, ZKP.HVZK
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (1-of-2, PPT) in ROM(H)
+    claim:   I_PSI_CA_E realizes F_I_PSI_CA
+    bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
+  proof:
+    case honest(S, L):
+      by egg (elgamal_hom_correct, zkp_complete)
+
+    case corrupt(L) using Sim_L:
+      game H1 = Real(I_PSI_CA_E) with:
+        replace H by LazyRO(H)
+      game H2 = H1 with:
+        on recv(l2s, (r, C_r, pi_L)):
+          X_hat = ZKP.extract(pi_L)
+          if not valid_witness(C_r, X_hat): bad_extract = true
+      game H3 = H2 with:
+        on query H(r, C_r):
+          if (r, C_r) in ro_tab: bad_coll = true
+
+      Real(I_PSI_CA_E)
+        ~> H1            by egg (rw_ro_lazy_eager)
+        ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L  | loss: Adv(DLOG(G))
+        ~> H3            by bad_event(bad_coll) using ro_collision_bound   | loss: (q_H + delta)^2 / 2^(lambda + 1)
+        ~> Ideal(Sim_L)  by hybrid r in 1..=delta using single_round_ddh_rerand | loss: delta * Adv(DDH(G))
+
+    case corrupt(S) using Sim_S:
+      game G1 = Real(I_PSI_CA_E) with:
+        replace L.prove by ZKP.sim_prove
+      game G2 = G1 with:
+        replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
+
+      Real(I_PSI_CA_E)
+        ~> G1            by hybrid r in 1..=delta using ZKP.HVZK               | loss: 0
+        ~> G2            by hybrid r in 1..=delta using single_round_ddh_rerand | loss: delta * Adv(DDH(G))
+        ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S      | loss: Adv(DLOG(G))
+
+    check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
+
+  refine ipsica_e_malicious_security:
+    profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384
+    estimators:
+      DDH(G)  = PollardRho
+      DLOG(G) = PollardRho
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 4);
+    assert_eq!(sf.items[0].node, TopDecl::Level(Level::L3));
+    match &sf.items[3].node {
+        TopDecl::Module { name, body, .. } => {
+            assert_eq!(name, "IPSICA_E");
+            assert_eq!(body.len(), 9);
+            // Verify Scenario seed parsed properly
+            match &body[4].node {
+                TopDecl::Scenario { seed, inputs, expects, .. } => {
+                    assert_eq!(*seed, Some(0xC0FFEE));
+                    assert_eq!(inputs.len(), 4);
+                    assert_eq!(expects.len(), 2);
+                }
+                other => panic!("expected Scenario, got {other:?}"),
+            }
+            // Verify Theorem proof cases
+            match &body[7].node {
+                TopDecl::Theorem { name, proof, .. } => {
+                    assert_eq!(name, "ipsica_e_malicious_security");
+                    assert_eq!(proof.len(), 4); // 3 cases + check_bound
+                }
+                other => panic!("expected Theorem, got {other:?}"),
+            }
+        }
+        other => panic!("expected Module IPSICA_E, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_zk_tx_stub_bench_test_property_and_loops() {
+    let src = r#"
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+zk_tx ShieldedTransfer(root: Field, nullifier: Field, new_commit: Field)
+  private: (sk: Field, note: Note, path: MerklePath)
+  require:
+    merkle_verify(root, commit(note), path)
+    nullifier == Poseidon2(sk || note.nonce)
+    new_commit == commit(note.value, note.recipient)
+
+@device(gpu)
+fn batch_exp(xs: Elem[*], a: Z_q) -> G[*]:
+  [ H(x)^a | x in xs ]
+
+fn rejection_sample(max_val) @ Cost { time: O(1) } decreases max_val:
+  while not ok (@ expected_iters(2)):
+    r <-$ uniform(Bits(32))
+    if r < max_val:
+      ok = true
+      break r
+    else if r == max_val:
+      continue
+    else:
+      ok = false
+  return r
+
+bench "Caesar & PSI-CA":
+  time(enc3(Alpha26("HELLO")), iters = 10_000)
+  time(batch_exp(big_set, a), device = gpu)
+  bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))
+  plot(xs = [16, 32, 64, 128], ys = sweep_times)
+
+test "AES-128 NIST FIPS 197":
+  vecs = io.read_json("vectors/fips197.json")
+  for v in vecs: assert(AES128.encrypt(Hex(v.pt), Hex(v.k)) == Hex(v.ct))
+
+property "Shamir reconstructs any t shares" (trials = 5_000):
+  s <-$ F_p; shares = Shamir.split(s, t = 3, n = 5)
+  assert(Shamir.reconstruct(choose(shares, 3)) == s)
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 7);
+    match &sf.items[6].node {
+        TopDecl::Property { trials, .. } => assert_eq!(*trials, 5000),
+        other => panic!("expected Property, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_contextual_keywords_as_identifiers() {
+    let src = r#"
+fn use_all(round, key, state, proof, nonce, party, tag, share, bound, cost, time, bigo, plot, stub, test, property, bench, zk_tx, contract, input, inputs, output, leak, deliver, expect, attack, step, with, using, replace, case, by, loss, claim, refine, check_bound, print, log, assert, yield):
+  result = round + key + state + proof + nonce + party + tag + share
+  bound = cost + time + bigo + plot + stub + test + property + bench
+  output = input + inputs + leak + deliver + expect + attack + step
+  yield = with + using + replace + case + by + loss + claim + refine + check_bound
+  return result + bound + output + yield + print + log + assert + zk_tx + contract
+round = 1
+key = 2
+state = 3
+proof = 4
+time = 5
+output = 6
+stub = 7
+type = 8
+test = 9
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 10);
+}
+
+#[test]
+fn test_braced_blocks_and_indentation_equivalence() {
+    let braced = r#"fn f(x) { y = x + 1; if y > 2 { return y } else { return 0 } }"#;
+    let indented = r#"
+fn f(x):
+  y = x + 1
+  if y > 2:
+    return y
+  else:
+    return 0
+"#;
+    let sf_b = must_parse(braced);
+    let sf_i = must_parse(indented);
+    assert_eq!(sf_b.items.len(), 1);
+    assert_eq!(sf_i.items.len(), 1);
+    // Structurally identical ignoring spans.
+    match (&sf_b.items[0].node, &sf_i.items[0].node) {
+        (
+            TopDecl::Fn { name: n1, body: b1, .. },
+            TopDecl::Fn { name: n2, body: b2, .. },
+        ) => {
+            assert_eq!(n1, n2);
+            assert_eq!(b1.len(), b2.len());
+        }
+        other => panic!("expected two Fn decls, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_syntax_errors_report_accurate_spans() {
+    let bad = "x = 1\ny = (2 + \nz = 3\n";
+    let errs = parse(bad).expect_err("expected syntax error");
+    assert!(!errs.is_empty());
+    assert_eq!(errs[0].code, "E_SYN_UNEXPECTED_TOKEN");
+    assert!(errs[0].span.line >= 2);
+
+    let bad_str = "x = 1\ns = \"unterminated\n";
+    let errs = parse(bad_str).expect_err("expected unterminated string error");
+    assert_eq!(errs[0].span.line, 2);
+    assert_eq!(errs[0].span.col, 5);
+
+    let bad_char = "a = 1\nb = $foo\n";
+    let errs = parse(bad_char).expect_err("expected unexpected char error");
+    assert_eq!(errs[0].span.line, 2);
+    assert_eq!(errs[0].span.col, 5);
+}
+
+#[test]
+fn test_formatter_idempotent_and_preserves_comments() {
+    let src = "\r\n\r\n// header comment   \r\nfn foo(x):   \r\n\t// inner /* keep */  \r\n\ty = x + 1  \r\n\r\n\r\n\r\n\treturn y\r\n";
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2, "formatter must be idempotent");
+    assert!(f1.contains("// header comment"));
+    assert!(f1.contains("// inner /* keep */"));
+    assert!(!f1.contains('\r'));
+    assert!(!f1.contains("\n\n\n"));
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_parse_performance_1500_lines() {
+    let mut src = String::with_capacity(64 * 1024);
+    for i in 0..300 {
+        src.push_str(&format!(
+            "fn f_{i}(x: Bits(256), k: Bits(256)) -> Bits(256):\n  a = (x xor k) <<< 3\n  b = (a + {i}) * 0x1b:8\n  c = [b xor j | j in 0..4]\n  return c[0]\n"
+        ));
+    }
+    assert!(src.lines().count() >= 1500);
+    let start = Instant::now();
+    let sf = must_parse(&src);
+    let elapsed = start.elapsed();
+    assert_eq!(sf.items.len(), 300);
+    assert!(
+        elapsed.as_millis() < 50,
+        "parsing 1500 lines took {} ms (budget: < 50 ms)",
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+fn test_remaining_decls_stmts_and_ipsica_format_idempotence() {
+    let src = r#"
+secparam lambda = 128
+const BLOCK_LEN: Int = 16
+type Digest = Bits(256)
+struct KeyPair:
+  pk: Bits(256)
+  sk: Bits(256)
+enum Outcome:
+  Ok(Int)
+  Fail
+scheme ToyMAC(K: Bits(128)):
+  fn tag(k, m): return m
+impl Add for ToyMAC:
+  fn add(a, b): return a + b
+oracle RO(x: Bits(*)): Bits(256)
+assumption LWE(n, q):
+  a = 1
+simulator SimToy for ToyMAC realizing IdealMAC by synthesize
+detector NonceReuse on ProtoIR:
+  a = 1
+attack_model MitM on ProtoIR:
+  a = 1
+sketch helper(x: Int) -> Int
+fn control_flow(items, ch):
+  let mut acc: Int = 0
+  for (k, v) in items:
+    acc = acc + k + v
+  x <- recv ch
+  send x to Peer
+  loop:
+    break acc
+  match x:
+    Ok(v) => v + 1
+    Fail => 0
+  return if acc > 0 then acc else 0
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 14);
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+

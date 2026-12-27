@@ -1,0 +1,137 @@
+// Phase 0-1 Algorithm Suite: Manual 3-Round Schnorr + Toy 1-of-2 OT + Garbled NAND
+// Demonstrates manual round-by-round protocols, inline arrows, PartyView logging,
+// concrete vs ideal stub OT, and Yao garbled NAND gate evaluation.
+
+level L1
+import std.hash.SHA256
+import std.ec.Ristretto255
+
+// ---------------------------------------------------------------------------
+// 1. Manual 3-Round Schnorr Identification Protocol
+// ---------------------------------------------------------------------------
+protocol SchnorrID(G: PrimeOrderGroup(lambda))
+  threat malicious static (1-of-2, PPT)
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+       log("P.commit", A)
+    P -> V: A
+
+  round 2:
+    V: c <-$ Z_q
+       log("V.challenge", c)
+    V -> P: c
+
+  round 3:
+    P: z = r + c * sk
+       log("P.response", z)
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_schnorr_response")
+       output true
+
+// ---------------------------------------------------------------------------
+// 2. Toy 1-of-2 Oblivious Transfer (Bellare-Micali / Simplest OT style)
+// ---------------------------------------------------------------------------
+functionality F_OT:
+  parties: S, R
+  on input(S, Msgs(m0, m1)):
+    state_m0 = m0
+    state_m1 = m1
+  on input(R, Choice(b)):
+    chosen = if b == 0 then state_m0 else state_m1
+    deliver(R, Output(chosen))
+
+stub IdealOT : (Bits(128), Bits(128), Bits(1)) -> Bits(128) as F_OT
+
+protocol SimpleOT(G: PrimeOrderGroup(lambda))
+  realizes F_OT
+  oracles  H: ROM("simple_ot/kdf")
+:
+  round 1:
+    S: a <-$ Z_q
+       A = g^a
+       log("OT.S.A", A)
+    S -> R: A
+
+  round 2:
+    R: r <-$ Z_q
+       B = if b == 0 then g^r else A * g^r
+       log("OT.R.B", B)
+    R -> S: B
+
+  round 3:
+    S: k0 = H(0 || B^a)[0..128]
+       k1 = H(1 || (B * A^-1)^a)[0..128]
+       e0 = m0 xor k0
+       e1 = m1 xor k1
+    S -> R: (e0, e1)
+    R: kb = H(b || A^r)[0..128]
+       out = (if b == 0 then e0 else e1) xor kb
+       log("OT.R.out", out)
+       output out
+
+// ---------------------------------------------------------------------------
+// 3. Toy Yao Garbled NAND Gate (with wire labels)
+// ---------------------------------------------------------------------------
+struct GarbledGate:
+  table: Bits(128)[4]
+
+fn pad_key(wa: Bits(128), wb: Bits(128), gid: Nat) -> Bits(128):
+  SHA256(wa || wb || gid)[0..128]
+
+fn garble_nand(a0: Bits(128), a1: Bits(128), b0: Bits(128), b1: Bits(128), c0: Bits(128), c1: Bits(128), gid: Nat) -> GarbledGate:
+  // NAND truth table: (0,0)->1, (0,1)->1, (1,0)->1, (1,1)->0
+  t0 = pad_key(a0, b0, gid) xor c1
+  t1 = pad_key(a0, b1, gid) xor c1
+  t2 = pad_key(a1, b0, gid) xor c1
+  t3 = pad_key(a1, b1, gid) xor c0
+  return GarbledGate { table: [t0, t1, t2, t3] }
+
+fn eval_garbled_nand(gate: GarbledGate, wa: Bits(128), wb: Bits(128), idx: Nat, gid: Nat) -> Bits(128):
+  gate.table[idx] xor pad_key(wa, wb, gid)
+
+// ---------------------------------------------------------------------------
+// Scenarios & Tests
+// ---------------------------------------------------------------------------
+scenario "schnorr_honest_3round" for SchnorrID(G = Ristretto255) [seed = 0x5C40]:
+  inputs:
+    P.sk = 0x12345678
+    V.pk = Ristretto255.G * 0x12345678
+  parties: P honest, V honest
+  step round 1
+  step round 2
+  step round 3
+  expect: no_abort
+
+test "Schnorr direct call, SimpleOT both choices, and Garbled NAND truth table":
+  // Direct Schnorr call + PartyView logging
+  sk = 424242
+  pk = Ristretto255.G * sk
+  res_id = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+  assert(res_id.V.output == true, "honest Schnorr must verify")
+  log(res_id.views.P, res_id.views.V)
+
+  // Direct SimpleOT call for b = 0 and b = 1
+  m0 = 0x11112222333344445555666677778888:128
+  m1 = 0x9999AAAABBBBCCCCDDDDEEEEFFFF0000:128
+  ot0 = SimpleOT(G = Ristretto255)(using H = SHA256)(S.m0 = m0, S.m1 = m1, R.b = 0)
+  ot1 = SimpleOT(G = Ristretto255)(using H = SHA256)(S.m0 = m0, S.m1 = m1, R.b = 1)
+  assert(ot0.R.output == m0, "OT choice 0 failed")
+  assert(ot1.R.output == m1, "OT choice 1 failed")
+  log(ot0.views.S, ot0.views.R)
+
+  // Garbled NAND gate full truth table check
+  a0 <-$ uniform(Bits(128)); a1 <-$ uniform(Bits(128))
+  b0 <-$ uniform(Bits(128)); b1 <-$ uniform(Bits(128))
+  c0 <-$ uniform(Bits(128)); c1 <-$ uniform(Bits(128))
+  gate = garble_nand(a0, a1, b0, b1, c0, c1, 1)
+  assert(eval_garbled_nand(gate, a0, b0, 0, 1) == c1, "NAND(0,0) == 1")
+  assert(eval_garbled_nand(gate, a0, b1, 1, 1) == c1, "NAND(0,1) == 1")
+  assert(eval_garbled_nand(gate, a1, b0, 2, 1) == c1, "NAND(1,0) == 1")
+  assert(eval_garbled_nand(gate, a1, b1, 3, 1) == c0, "NAND(1,1) == 0")
+
+bench "Schnorr and SimpleOT local execution":
+  sk = 424242
+  pk = Ristretto255.G * sk
+  time(SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk), iters = 500)

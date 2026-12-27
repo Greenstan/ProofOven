@@ -1,0 +1,2865 @@
+use crate::stdlib::{
+    self, bigint_to_be_bytes_fixed, bigint_to_value, crypto, dist, make_array_domain,
+    math, parse_raw_bigint, set_dedup, text_bytes, value_to_bigint, value_to_bytes_compact,
+    value_to_f64, values_equal,
+};
+use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome, TraceEvent, Value};
+use num_bigint::{BigInt, Sign};
+use num_traits::{Signed, ToPrimitive, Zero};
+use proofoven_syntax::{
+    BinOp, CallArg, Expr, InputBindKind, LambdaBody, Param, Pattern, ProtoStmt, SourceFile,
+    Spanned, Stmt, TopDecl, UnaryOp,
+};
+use rand::SeedableRng;
+use rand_chacha::ChaCha20Rng;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone)]
+pub struct FnDef {
+    pub params: Vec<Param>,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SBoxDef {
+    pub param: Param,
+    pub table: Option<Vec<i128>>,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProtocolDef {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub oracles: Vec<(String, Spanned<Expr>)>,
+    pub body: Vec<Spanned<ProtoStmt>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ZkTxDef {
+    pub name: String,
+    pub public_params: Vec<Param>,
+    pub private_params: Vec<Param>,
+    pub state: Vec<(String, Spanned<Expr>)>,
+    pub requires: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScenarioDef {
+    pub name: String,
+    pub target: Spanned<Expr>,
+    pub seed: Option<u64>,
+    pub inputs: Vec<Spanned<proofoven_syntax::InputBind>>,
+    pub parties: Vec<String>,
+    pub steps: Vec<Spanned<Stmt>>,
+    pub expects: Vec<Spanned<Expr>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDef {
+    pub name: String,
+    pub is_property: bool,
+    pub trials: usize,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BenchDef {
+    pub name: String,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug)]
+pub enum ControlFlow {
+    Return(Value),
+    Break(Option<Value>),
+    Continue,
+    Abort(String),
+    Error(String),
+}
+
+impl ControlFlow {
+    pub fn into_error_string(self) -> String {
+        match self {
+            ControlFlow::Abort(msg) => format!("abort: {msg}"),
+            ControlFlow::Error(msg) => msg,
+            ControlFlow::Return(v) => format!("unexpected return: {v}"),
+            ControlFlow::Break(_) => "unexpected break outside loop".to_string(),
+            ControlFlow::Continue => "unexpected continue outside loop".to_string(),
+        }
+    }
+}
+
+pub struct EvalSession {
+    pub opts: EvalOptions,
+    pub scopes: Vec<BTreeMap<String, Value>>,
+    pub frame_bases: Vec<usize>,
+    pub fns: BTreeMap<String, FnDef>,
+    pub sboxes: BTreeMap<String, SBoxDef>,
+    pub protocols: BTreeMap<String, ProtocolDef>,
+    pub zk_txs: BTreeMap<String, ZkTxDef>,
+    pub scenarios: Vec<ScenarioDef>,
+    pub tests: Vec<TestDef>,
+    pub benches: Vec<BenchDef>,
+    pub enums: BTreeMap<String, Vec<String>>,
+    pub structs: BTreeMap<String, Vec<String>>,
+    pub modules: BTreeMap<String, BTreeMap<String, Value>>,
+    pub stubs: BTreeMap<String, String>,
+    pub stub_output_bytes: BTreeMap<String, usize>,
+    pub using_stack: Vec<BTreeMap<String, Value>>,
+    pub ro_tables: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    pub rng: ChaCha20Rng,
+    pub prints: Vec<String>,
+    pub logs: Vec<String>,
+    pub party_views: BTreeMap<String, PartyView>,
+    pub trace: Vec<TraceEvent>,
+    pub test_outcomes: Vec<TestOutcome>,
+    pub bench_outcomes: Vec<BenchOutcome>,
+    pub op_count: u64,
+    pub step_budget_used: usize,
+    pub warnings: Vec<String>,
+    pub current_round: u64,
+    pub current_party: Option<String>,
+    pub active_yields: Option<Vec<Value>>,
+    /// When property testing / shrinking, overrides `<-$` samples in order.
+    pub sample_log: Option<Vec<Value>>,
+    pub sample_replay: Option<std::collections::VecDeque<Value>>,
+    pub suppress_logs: bool,
+}
+
+impl EvalSession {
+    pub fn new(opts: EvalOptions) -> Self {
+        let mut root = BTreeMap::new();
+        stdlib::install_stdlib(&mut root);
+        let rng = ChaCha20Rng::seed_from_u64(opts.seed);
+        Self {
+            opts,
+            scopes: vec![root],
+            frame_bases: vec![0],
+            fns: BTreeMap::new(),
+            sboxes: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            zk_txs: BTreeMap::new(),
+            scenarios: Vec::new(),
+            tests: Vec::new(),
+            benches: Vec::new(),
+            enums: BTreeMap::new(),
+            structs: BTreeMap::new(),
+            modules: BTreeMap::new(),
+            stubs: BTreeMap::new(),
+            stub_output_bytes: BTreeMap::new(),
+            using_stack: Vec::new(),
+            ro_tables: BTreeMap::new(),
+            rng,
+            prints: Vec::new(),
+            logs: Vec::new(),
+            party_views: BTreeMap::new(),
+            trace: Vec::new(),
+            test_outcomes: Vec::new(),
+            bench_outcomes: Vec::new(),
+            op_count: 0,
+            step_budget_used: 0,
+            warnings: Vec::new(),
+            current_round: 0,
+            current_party: None,
+            active_yields: None,
+            sample_log: None,
+            sample_replay: None,
+            suppress_logs: false,
+        }
+    }
+
+    pub fn fork_with_seed(&self, seed: u64) -> Self {
+        let mut cloned = EvalSession::new(EvalOptions {
+            seed,
+            ..self.opts.clone()
+        });
+        cloned.scopes = self.scopes.clone();
+        cloned.fns = self.fns.clone();
+        cloned.sboxes = self.sboxes.clone();
+        cloned.protocols = self.protocols.clone();
+        cloned.zk_txs = self.zk_txs.clone();
+        cloned.scenarios = self.scenarios.clone();
+        cloned.tests = self.tests.clone();
+        cloned.benches = self.benches.clone();
+        cloned.enums = self.enums.clone();
+        cloned.structs = self.structs.clone();
+        cloned.modules = self.modules.clone();
+        cloned.stubs = self.stubs.clone();
+        cloned.stub_output_bytes = self.stub_output_bytes.clone();
+        cloned
+    }
+
+    pub fn reset_step_budget(&mut self) {
+        self.step_budget_used = 0;
+    }
+
+    pub fn reset_for_trial(&mut self, seed: u64) {
+        self.opts.seed = seed;
+        self.rng = ChaCha20Rng::seed_from_u64(seed);
+        self.step_budget_used = 0;
+        self.scopes.truncate(1);
+        self.frame_bases.clear();
+        self.frame_bases.push(0);
+        self.prints.clear();
+        self.logs.clear();
+        self.party_views.clear();
+        self.trace.clear();
+        self.warnings.clear();
+        self.current_round = 0;
+        self.current_party = None;
+        self.active_yields = None;
+        self.sample_log = None;
+        self.sample_replay = None;
+    }
+
+    #[inline]
+    pub fn tick(&mut self) -> Result<(), ControlFlow> {
+        self.op_count += 1;
+        self.step_budget_used += 1;
+        if self.step_budget_used > self.opts.max_steps {
+            return Err(ControlFlow::Error(format!(
+                "step limit exceeded ({} steps)",
+                self.opts.max_steps
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn lookup_var(&self, name: &str) -> Option<Value> {
+        // Check active dynamic `using` overrides first
+        for u in self.using_stack.iter().rev() {
+            if let Some(v) = u.get(name) {
+                return Some(v.clone());
+            }
+        }
+        let base = self.frame_bases.last().copied().unwrap_or(0);
+        for scope in self.scopes[base..].iter().rev() {
+            if let Some(v) = scope.get(name) {
+                return Some(v.clone());
+            }
+        }
+        if base > 0 {
+            if let Some(v) = self.scopes[0].get(name) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+
+    pub fn set_var(&mut self, name: String, value: Value) {
+        let base = self.frame_bases.last().copied().unwrap_or(0);
+        for i in (base..self.scopes.len()).rev() {
+            if self.scopes[i].contains_key(&name) {
+                self.scopes[i].insert(name, value);
+                return;
+            }
+        }
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name, value);
+        }
+    }
+
+    pub fn push_frame(&mut self) {
+        let base = self.scopes.len();
+        self.frame_bases.push(base);
+        self.scopes.push(BTreeMap::new());
+    }
+
+    pub fn pop_frame(&mut self) {
+        if let Some(base) = self.frame_bases.pop() {
+            if base >= 1 {
+                self.scopes.truncate(base);
+            }
+        }
+        if self.frame_bases.is_empty() {
+            self.frame_bases.push(0);
+        }
+    }
+
+    pub fn define_local(&mut self, name: String, value: Value) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name, value);
+        }
+    }
+
+    pub fn push_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    pub fn pop_scope(&mut self) {
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
+    }
+
+    pub fn record_trace(&mut self, kind: &str, detail: String) {
+        if self.suppress_logs {
+            return;
+        }
+        self.trace.push(TraceEvent {
+            step: self.trace.len(),
+            round: self.current_round,
+            party: self.current_party.clone(),
+            kind: kind.to_string(),
+            detail,
+        });
+    }
+
+    pub fn record_ro_query(&mut self, oracle: &str, input: &str, output: &str) {
+        if self.suppress_logs {
+            return;
+        }
+        if let Some(party) = self.current_party.clone() {
+            let pv = self
+                .party_views
+                .entry(party.clone())
+                .or_insert_with(|| PartyView::new(party));
+            pv.ro_queries
+                .push((oracle.to_string(), input.to_string(), output.to_string()));
+        }
+        self.record_trace("ro_query", format!("{oracle}({input}) -> {output}"));
+    }
+
+    fn extract_stub_output_bytes(&mut self, ty: Option<&proofoven_syntax::TypeExpr>) -> Option<usize> {
+        use proofoven_syntax::TypeExpr;
+        let t = ty?;
+        let ret = match t {
+            TypeExpr::Fn { ret, .. } => ret.as_ref(),
+            other => other,
+        };
+        if let TypeExpr::Bits(Some(expr)) = ret {
+            if let Ok(v) = self.eval_expr_cf(expr) {
+                if let Ok(bits) = v.as_i128() {
+                    if bits > 0 {
+                        return Some(((bits as usize) + 7) / 8);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn load_file(&mut self, ast: &SourceFile) -> Result<Value, String> {
+        let mut last = Value::Unit;
+        // First pass: register declarations so mutual recursion and forward references work!
+        self.register_decls(&ast.items);
+        // Second pass: evaluate constants, secparams, stubs, statements
+        for item in &ast.items {
+            match self.eval_top_decl(&item.node) {
+                Ok(v) => last = v,
+                Err(cf) => return Err(cf.into_error_string()),
+            }
+        }
+        // Apply global using_overrides from EvalOptions
+        if !self.opts.using_overrides.is_empty() {
+            let mut map = BTreeMap::new();
+            for (k, target) in &self.opts.using_overrides {
+                if let Some(val) = self.lookup_var(target) {
+                    map.insert(k.clone(), val);
+                }
+            }
+            if !map.is_empty() {
+                self.using_stack.push(map);
+            }
+        }
+        Ok(last)
+    }
+
+    fn register_decls(&mut self, items: &[Spanned<TopDecl>]) {
+        for item in items {
+            match &item.node {
+                TopDecl::Fn {
+                    name, params, body, ..
+                } => {
+                    self.fns.insert(
+                        name.clone(),
+                        FnDef {
+                            params: params.clone(),
+                            body: body.clone(),
+                        },
+                    );
+                    self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
+                }
+                TopDecl::SBox {
+                    name,
+                    param,
+                    table,
+                    body,
+                    ..
+                } => {
+                    let parsed_table = table.as_ref().map(|elems| {
+                        elems
+                            .iter()
+                            .filter_map(|e| self.eval_expr_cf(e).ok().and_then(|v| v.as_i128().ok()))
+                            .collect::<Vec<_>>()
+                    });
+                    self.sboxes.insert(
+                        name.clone(),
+                        SBoxDef {
+                            param: param.clone(),
+                            table: parsed_table,
+                            body: body.clone(),
+                        },
+                    );
+                    self.define_local(name.clone(), Value::BuiltinFn(format!("sbox:{name}")));
+                }
+                TopDecl::Enum { name, variants, .. } => {
+                    let mut vmap = BTreeMap::new();
+                    vmap.insert("__type".to_string(), Value::Str("Enum".to_string()));
+                    vmap.insert("__name".to_string(), Value::Str(name.clone()));
+                    let mut names = Vec::new();
+                    for (vname, fields) in variants {
+                        names.push(vname.clone());
+                        if fields.is_empty() {
+                            vmap.insert(
+                                vname.clone(),
+                                make_enum_variant(name, vname, Vec::new()),
+                            );
+                        } else {
+                            vmap.insert(
+                                vname.clone(),
+                                Value::BuiltinFn(format!("ctor:{name}.{vname}")),
+                            );
+                        }
+                    }
+                    self.enums.insert(name.clone(), names);
+                    self.define_local(name.clone(), Value::Map(vmap));
+                }
+                TopDecl::Struct { name, fields, .. } => {
+                    self.structs
+                        .insert(name.clone(), fields.iter().map(|(f, _)| f.clone()).collect());
+                    self.define_local(name.clone(), Value::BuiltinFn(format!("struct:{name}")));
+                }
+                TopDecl::Protocol {
+                    name,
+                    params,
+                    oracles,
+                    body,
+                    ..
+                } => {
+                    self.protocols.insert(
+                        name.clone(),
+                        ProtocolDef {
+                            name: name.clone(),
+                            params: params.clone(),
+                            oracles: oracles.clone(),
+                            body: body.clone(),
+                        },
+                    );
+                    self.define_local(name.clone(), Value::ProtocolRef(name.clone()));
+                }
+                TopDecl::Functionality { body, .. } => {
+                    // Register message constructor tags used inside on input / deliver
+                    for ps in body {
+                        match &ps.node {
+                            ProtoStmt::OnHandler { args, body: hbody, .. } => {
+                                for a in args {
+                                    if let Expr::Call { callee, .. } = &a.node {
+                                        if let Expr::Ident(cname) = &callee.node {
+                                            if self.lookup_var(cname).is_none() {
+                                                self.define_local(
+                                                    cname.clone(),
+                                                    Value::BuiltinFn(format!("tag:{cname}")),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                for st in hbody {
+                                    if let Stmt::Deliver { msg, .. } = &st.node {
+                                        if let Expr::Call { callee, .. } = &msg.node {
+                                            if let Expr::Ident(cname) = &callee.node {
+                                                if self.lookup_var(cname).is_none() {
+                                                    self.define_local(
+                                                        cname.clone(),
+                                                        Value::BuiltinFn(format!("tag:{cname}")),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                TopDecl::ZkTx {
+                    name,
+                    public_params,
+                    private_params,
+                    state,
+                    requires,
+                    ..
+                } => {
+                    self.zk_txs.insert(
+                        name.clone(),
+                        ZkTxDef {
+                            name: name.clone(),
+                            public_params: public_params.clone(),
+                            private_params: private_params.clone(),
+                            state: state.clone(),
+                            requires: requires.clone(),
+                        },
+                    );
+                    self.define_local(name.clone(), Value::BuiltinFn(format!("zktx:{name}")));
+                }
+                TopDecl::Stub { name, ty, as_ideal, .. } => {
+                    let ideal = as_ideal
+                        .as_ref()
+                        .map(|e| format!("{:?}", e.node))
+                        .unwrap_or_else(|| "RandomOracle".to_string());
+                    self.stubs.insert(name.clone(), ideal);
+                    if let Some(out_bytes) = self.extract_stub_output_bytes(ty.as_ref()) {
+                        self.stub_output_bytes.insert(name.clone(), out_bytes);
+                    }
+                    self.define_local(name.clone(), Value::BuiltinFn(format!("RO:{name}")));
+                }
+                TopDecl::Module { name, body, .. } => {
+                    self.register_decls(body);
+                    // Also expose module namespace
+                    let mut mmap = BTreeMap::new();
+                    mmap.insert("__type".to_string(), Value::Str("Module".to_string()));
+                    mmap.insert("__name".to_string(), Value::Str(name.clone()));
+                    for b in body {
+                        if let TopDecl::Fn { name: fname, .. } = &b.node {
+                            mmap.insert(fname.clone(), Value::BuiltinFn(format!("fn:{fname}")));
+                        } else if let TopDecl::Protocol { name: pname, .. } = &b.node {
+                            mmap.insert(pname.clone(), Value::ProtocolRef(pname.clone()));
+                        }
+                    }
+                    self.modules.insert(name.clone(), mmap.clone());
+                    self.define_local(name.clone(), Value::Map(mmap));
+                }
+                TopDecl::Scheme { name, body, .. } => {
+                    self.register_decls(body);
+                    let mut smap = BTreeMap::new();
+                    smap.insert("__type".to_string(), Value::Str("Scheme".to_string()));
+                    smap.insert("__name".to_string(), Value::Str(name.clone()));
+                    for b in body {
+                        if let TopDecl::Fn { name: fname, .. } = &b.node {
+                            smap.insert(fname.clone(), Value::BuiltinFn(format!("fn:{fname}")));
+                        }
+                    }
+                    self.define_local(name.clone(), Value::Map(smap));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn eval_top_decl(&mut self, decl: &TopDecl) -> Result<Value, ControlFlow> {
+        match decl {
+            TopDecl::SecParam { name, default } => {
+                let v = if let Some(d) = default {
+                    self.eval_expr_cf(d)?
+                } else {
+                    Value::Int(128)
+                };
+                self.define_local(name.clone(), v.clone());
+                Ok(v)
+            }
+            TopDecl::Const { name, value, .. } => {
+                let v = self.eval_expr_cf(value)?;
+                self.define_local(name.clone(), v.clone());
+                Ok(v)
+            }
+            TopDecl::Module { params, body, .. } => {
+                for p in params {
+                    if let Some(d) = &p.default {
+                        if self.lookup_var(&p.name).is_none() {
+                            let v = self.eval_expr_cf(d)?;
+                            self.define_local(p.name.clone(), v);
+                        }
+                    }
+                }
+                let mut last = Value::Unit;
+                for item in body {
+                    last = self.eval_top_decl(&item.node)?;
+                }
+                Ok(last)
+            }
+            TopDecl::Scheme { body, .. } => {
+                let mut last = Value::Unit;
+                for item in body {
+                    last = self.eval_top_decl(&item.node)?;
+                }
+                Ok(last)
+            }
+            TopDecl::Algebra { name, alias, .. } => {
+                if self.lookup_var(name).is_none() {
+                    let v = match alias {
+                        Some(proofoven_syntax::TypeExpr::Named { path, .. }) => {
+                            let n = path.last().map(|s| s.as_str()).unwrap_or("");
+                            match n {
+                                "P256" => crypto::p256_namespace(),
+                                "Ristretto255" => crypto::ristretto255_namespace(),
+                                "BLS12_381" => crypto::bls12_381_namespace(),
+                                _ => crypto::ristretto255_namespace(),
+                            }
+                        }
+                        _ => crypto::ristretto255_namespace(),
+                    };
+                    self.define_local(name.clone(), v);
+                }
+                Ok(Value::Unit)
+            }
+            TopDecl::Test { name, body, .. } => {
+                self.tests.push(TestDef {
+                    name: name.clone(),
+                    is_property: false,
+                    trials: 1,
+                    body: body.clone(),
+                });
+                Ok(Value::Unit)
+            }
+            TopDecl::Property {
+                name, trials, body, ..
+            } => {
+                self.tests.push(TestDef {
+                    name: name.clone(),
+                    is_property: true,
+                    trials: (*trials).max(1),
+                    body: body.clone(),
+                });
+                Ok(Value::Unit)
+            }
+            TopDecl::Bench { name, body, .. } => {
+                self.benches.push(BenchDef {
+                    name: name.clone().unwrap_or_else(|| "bench".to_string()),
+                    body: body.clone(),
+                });
+                Ok(Value::Unit)
+            }
+            TopDecl::Scenario {
+                name,
+                target,
+                seed,
+                inputs,
+                parties,
+                steps,
+                expects,
+                ..
+            } => {
+                self.scenarios.push(ScenarioDef {
+                    name: name.clone(),
+                    target: target.clone(),
+                    seed: *seed,
+                    inputs: inputs.clone(),
+                    parties: parties.clone(),
+                    steps: steps.clone(),
+                    expects: expects.clone(),
+                });
+                Ok(Value::Unit)
+            }
+            TopDecl::Stmt(s) => self.eval_stmt_cf(s),
+            _ => Ok(Value::Unit),
+        }
+    }
+
+    pub fn eval_expr(&mut self, expr: &Spanned<Expr>) -> Result<Value, String> {
+        self.eval_expr_cf(expr).map_err(|e| e.into_error_string())
+    }
+
+    pub fn eval_stmt(&mut self, stmt: &Spanned<Stmt>) -> Result<Value, String> {
+        self.eval_stmt_cf(&stmt.node).map_err(|e| e.into_error_string())
+    }
+
+    pub fn eval_stmts(&mut self, stmts: &[Spanned<Stmt>]) -> Result<Value, String> {
+        self.eval_block_cf(stmts).map_err(|e| e.into_error_string())
+    }
+
+    pub fn call_fn(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
+        let callee = self
+            .lookup_var(name)
+            .ok_or_else(|| format!("undefined function: {name}"))?;
+        self.invoke_value(&callee, args, Vec::new(), Vec::new())
+    }
+
+    pub fn call_protocol(
+        &mut self,
+        name: &str,
+        proto_args: Vec<(Option<String>, Value)>,
+        using_overrides: Vec<(String, Value)>,
+        party_inputs: Vec<(Option<String>, Value)>,
+    ) -> Result<Value, String> {
+        let mut all_named = Vec::new();
+        let mut pos = Vec::new();
+        for (k, v) in proto_args.into_iter().chain(party_inputs.into_iter()) {
+            if let Some(name) = k {
+                all_named.push((name, v));
+            } else {
+                pos.push(v);
+            }
+        }
+        self.exec_protocol(name, &BTreeMap::new(), pos, all_named, using_overrides)
+            .map_err(|e| e.into_error_string())
+    }
+
+    pub fn to_report(&self, last_value: Value) -> EvalReport {
+        EvalReport {
+            last_value,
+            prints: self.prints.clone(),
+            logs: self.logs.clone(),
+            party_views: self.party_views.clone(),
+            trace: self.trace.clone(),
+            test_outcomes: self.test_outcomes.clone(),
+            bench_outcomes: self.bench_outcomes.clone(),
+            op_count: self.op_count,
+            warnings: self.warnings.clone(),
+        }
+    }
+
+    pub fn eval_block_cf(&mut self, stmts: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        let mut last = Value::Unit;
+        for st in stmts {
+            last = self.eval_stmt_cf(&st.node)?;
+        }
+        Ok(last)
+    }
+
+    fn eval_sample(&mut self, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        // Check replay buffer first (for property counterexample shrinking)
+        if let Some(replay) = self.sample_replay.as_mut() {
+            if let Some(val) = replay.pop_front() {
+                return Ok(val);
+            }
+        }
+        let spec = self.eval_expr_cf(dist_expr)?;
+        let val = dist::sample_from_value(&spec, self).map_err(ControlFlow::Error)?;
+        if let Some(log) = self.sample_log.as_mut() {
+            log.push(val.clone());
+        }
+        if let Some(party) = self.current_party.clone() {
+            let pv = self
+                .party_views
+                .entry(party.clone())
+                .or_insert_with(|| PartyView::new(party));
+            pv.coins.push((format!("r{}", self.current_round), val.to_display_string()));
+        }
+        Ok(val)
+    }
+
+    #[inline(never)]
+    pub fn eval_stmt_cf(&mut self, stmt: &Stmt) -> Result<Value, ControlFlow> {
+        self.tick()?;
+        match stmt {
+            Stmt::Assign { pattern, value, .. } => {
+                let val = self.eval_expr_cf(value)?;
+                self.bind_pattern_assign(pattern, val.clone())?;
+                Ok(val)
+            }
+            Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
+            Stmt::Recv { pattern, source } => {
+                let val = self.eval_expr_cf(source)?;
+                self.bind_pattern_assign(pattern, val.clone())?;
+                Ok(val)
+            }
+            Stmt::Verify { cond, abort_msg } => self.eval_stmt_verify(cond, abort_msg.as_deref()),
+            Stmt::Assert { cond, msg } => self.eval_stmt_assert(cond, msg.as_deref()),
+            Stmt::Print(exprs) => self.eval_stmt_print(exprs),
+            Stmt::Log(exprs) => self.eval_stmt_log(exprs),
+            Stmt::Output(expr) => self.eval_stmt_output(expr),
+            Stmt::Deliver { party, msg } => self.eval_stmt_deliver(party, msg),
+            Stmt::Leak(args) => self.eval_stmt_leak(args),
+            Stmt::Send { msg, to } => self.eval_stmt_send(msg, to),
+            Stmt::Yield(expr) => self.eval_stmt_yield(expr),
+            Stmt::Return(expr) => {
+                let v = match expr {
+                    Some(e) => self.eval_expr_cf(e)?,
+                    None => Value::Unit,
+                };
+                Err(ControlFlow::Return(v))
+            }
+            Stmt::Abort(msg) => self.eval_stmt_abort(msg.as_deref()),
+            Stmt::Break(expr) => {
+                let v = match expr {
+                    Some(e) => Some(self.eval_expr_cf(e)?),
+                    None => None,
+                };
+                Err(ControlFlow::Break(v))
+            }
+            Stmt::Continue => Err(ControlFlow::Continue),
+            Stmt::For { var, iter, body } => self.eval_stmt_for(var, iter, body),
+            Stmt::While { cond, body, .. } => self.eval_stmt_while(cond, body),
+            Stmt::Loop { body } => self.eval_stmt_loop(body),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => self.eval_stmt_if(cond, then_branch, else_branch.as_deref()),
+            Stmt::Match { scrutinee, arms } => self.eval_stmt_match(scrutinee, arms),
+            Stmt::StepRound { round } => self.eval_stmt_step_round(round),
+            Stmt::Time { .. } | Stmt::BigO { .. } | Stmt::Plot { .. } => Ok(Value::Unit),
+            Stmt::Expr(e) => self.eval_expr_cf(e),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_stmt_sample(&mut self, pattern: &Pattern, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let val = if let Expr::Call { callee, .. } = &dist_expr.node {
+            let is_dist_call = matches!(
+                &callee.node,
+                Expr::Ident(n) if matches!(n.as_str(), "uniform" | "bernoulli" | "cbd" | "discrete_gauss" | "laplace" | "choose")
+            );
+            if is_dist_call {
+                self.eval_sample(dist_expr)?
+            } else {
+                self.eval_expr_cf(dist_expr)?
+            }
+        } else {
+            self.eval_sample(dist_expr)?
+        };
+        self.bind_pattern_assign(pattern, val.clone())?;
+        Ok(val)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_verify(&mut self, cond: &Spanned<Expr>, abort_msg: Option<&str>) -> Result<Value, ControlFlow> {
+        let ok = self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)?;
+        if !ok {
+            let msg = abort_msg.unwrap_or("verification_failed").to_string();
+            if let Some(party) = self.current_party.clone() {
+                let pv = self
+                    .party_views
+                    .entry(party.clone())
+                    .or_insert_with(|| PartyView::new(party));
+                pv.aborted = Some(msg.clone());
+            }
+            self.record_trace("abort", msg.clone());
+            return Err(ControlFlow::Abort(msg));
+        }
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_assert(&mut self, cond: &Spanned<Expr>, msg: Option<&str>) -> Result<Value, ControlFlow> {
+        let ok = self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)?;
+        if !ok {
+            let m = msg.unwrap_or("assertion failed");
+            return Err(ControlFlow::Error(format!("assertion failed: {m}")));
+        }
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_print(&mut self, exprs: &[Spanned<Expr>]) -> Result<Value, ControlFlow> {
+        let mut parts = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            let v = self.eval_expr_cf(e)?;
+            parts.push(match v {
+                Value::Str(s) => s,
+                other => other.to_display_string(),
+            });
+        }
+        self.prints.push(parts.join(" "));
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_log(&mut self, exprs: &[Spanned<Expr>]) -> Result<Value, ControlFlow> {
+        if self.suppress_logs {
+            return Ok(Value::Unit);
+        }
+        let mut parts = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            let v = self.eval_expr_cf(e)?;
+            parts.push(match v {
+                Value::Str(s) => s,
+                other => other.to_display_string(),
+            });
+        }
+        let line = parts.join(" ");
+        self.logs.push(line.clone());
+        self.record_trace("log", line);
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_output(&mut self, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(expr)?;
+        if let Some(party) = self.current_party.clone() {
+            let pv = self
+                .party_views
+                .entry(party.clone())
+                .or_insert_with(|| PartyView::new(party));
+            pv.outputs.push(v.to_display_string());
+        }
+        self.record_trace("output", v.to_display_string());
+        Ok(v)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_deliver(&mut self, party: &str, msg: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(msg)?;
+        let pv = self
+            .party_views
+            .entry(party.to_string())
+            .or_insert_with(|| PartyView::new(party));
+        pv.outputs.push(v.to_display_string());
+        pv.received.push((self.current_round, "F".to_string(), v.to_display_string()));
+        self.record_trace("deliver", format!("-> {party}: {v}"));
+        Ok(v)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_leak(&mut self, args: &[CallArg]) -> Result<Value, ControlFlow> {
+        let mut parts = Vec::new();
+        for a in args {
+            let v = self.eval_expr_cf(&a.value)?;
+            if let Some(n) = &a.name {
+                parts.push(format!("{n}={v}"));
+            } else {
+                parts.push(v.to_display_string());
+            }
+        }
+        self.record_trace("leak", parts.join(", "));
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_send(&mut self, msg: &Spanned<Expr>, to: &str) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(msg)?;
+        let from = self.current_party.clone().unwrap_or_else(|| "?".to_string());
+        let from_pv = self
+            .party_views
+            .entry(from.clone())
+            .or_insert_with(|| PartyView::new(from.clone()));
+        from_pv.sent.push((self.current_round, to.to_string(), v.to_display_string()));
+        let to_pv = self
+            .party_views
+            .entry(to.to_string())
+            .or_insert_with(|| PartyView::new(to));
+        to_pv.received.push((self.current_round, from.clone(), v.to_display_string()));
+        self.record_trace("send", format!("{from} -> {to}: {v}"));
+        Ok(v)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_yield(&mut self, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(expr)?;
+        if let Some(ys) = self.active_yields.as_mut() {
+            ys.push(v.clone());
+        }
+        Ok(v)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_abort(&mut self, msg: Option<&str>) -> Result<Value, ControlFlow> {
+        let m = msg.unwrap_or("abort").to_string();
+        if let Some(party) = self.current_party.clone() {
+            let pv = self
+                .party_views
+                .entry(party.clone())
+                .or_insert_with(|| PartyView::new(party));
+            pv.aborted = Some(m.clone());
+        }
+        Err(ControlFlow::Abort(m))
+    }
+
+    #[inline(never)]
+    fn eval_stmt_for(&mut self, var: &Pattern, iter: &Spanned<Expr>, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        let items = self.eval_iterable(iter)?;
+        let mut last = Value::Unit;
+        for item in items {
+            self.tick()?;
+            self.bind_pattern_assign(var, item)?;
+            match self.eval_block_cf(body) {
+                Ok(v) => last = v,
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(last)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_while(&mut self, cond: &Spanned<Expr>, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        let mut last = Value::Unit;
+        while self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)? {
+            self.tick()?;
+            match self.eval_block_cf(body) {
+                Ok(v) => last = v,
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(last)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_loop(&mut self, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        loop {
+            self.tick()?;
+            match self.eval_block_cf(body) {
+                Ok(_) => {}
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn eval_stmt_if(&mut self, cond: &Spanned<Expr>, then_branch: &[Spanned<Stmt>], else_branch: Option<&[Spanned<Stmt>]>) -> Result<Value, ControlFlow> {
+        if self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)? {
+            self.eval_block_cf(then_branch)
+        } else if let Some(eb) = else_branch {
+            self.eval_block_cf(eb)
+        } else {
+            Ok(Value::Unit)
+        }
+    }
+
+    #[inline(never)]
+    fn eval_stmt_match(&mut self, scrutinee: &Spanned<Expr>, arms: &[(Pattern, Vec<Spanned<Stmt>>)]) -> Result<Value, ControlFlow> {
+        let val = self.eval_expr_cf(scrutinee)?;
+        for (pat, body) in arms {
+            let mut bindings = Vec::new();
+            if self.match_pattern(pat, &val, &mut bindings)? {
+                self.push_scope();
+                for (k, v) in bindings {
+                    self.define_local(k, v);
+                }
+                let res = self.eval_block_cf(body);
+                self.pop_scope();
+                return res;
+            }
+        }
+        Err(ControlFlow::Error(format!("non-exhaustive match on {val}")))
+    }
+
+    #[inline(never)]
+    fn eval_stmt_step_round(&mut self, round: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let r = self.eval_expr_cf(round)?.as_i128().map_err(ControlFlow::Error)? as u64;
+        self.current_round = r;
+        self.record_trace("step_round", format!("round {r}"));
+        Ok(Value::Int(r as i128))
+    }
+
+    fn eval_iterable(&mut self, expr: &Spanned<Expr>) -> Result<Vec<Value>, ControlFlow> {
+        let v = self.eval_expr_cf(expr)?;
+        if dist::is_range_value(&v) {
+            return dist::range_to_vec(&v).map_err(ControlFlow::Error);
+        }
+        match v {
+            Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Ok(xs),
+            Value::Bytes(bs) => Ok(bs.into_iter().map(|b| Value::Int(b as i128)).collect()),
+            Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
+            other => Err(ControlFlow::Error(format!(
+                "value of type {} is not iterable",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn bind_pattern_assign(&mut self, pat: &Pattern, val: Value) -> Result<(), ControlFlow> {
+        match pat {
+            Pattern::Ident(name) => {
+                if name != "_" {
+                    self.set_var(name.clone(), val);
+                }
+                Ok(())
+            }
+            Pattern::Wildcard => Ok(()),
+            Pattern::Tuple(pats) => {
+                let items = match val {
+                    Value::Tuple(xs) | Value::List(xs) => xs,
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot destructure {} into tuple pattern",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if items.len() != pats.len() {
+                    return Err(ControlFlow::Error(format!(
+                        "tuple destructuring length mismatch: expected {}, got {}",
+                        pats.len(),
+                        items.len()
+                    )));
+                }
+                for (p, item) in pats.iter().zip(items.into_iter()) {
+                    self.bind_pattern_assign(p, item)?;
+                }
+                Ok(())
+            }
+            Pattern::Index { base, index } => {
+                let idx = self
+                    .eval_expr_cf(index)?
+                    .as_i128()
+                    .map_err(ControlFlow::Error)?;
+                let mut container = self
+                    .lookup_var(base)
+                    .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
+                match &mut container {
+                    Value::List(xs) => {
+                        let i = if idx < 0 {
+                            (xs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        if i < xs.len() {
+                            xs[i] = val;
+                        } else if i == xs.len() {
+                            // Supports sequential array construction like AES expand_key_128: `w[i] = ...`
+                            xs.push(val);
+                        } else {
+                            return Err(ControlFlow::Error(format!(
+                                "list index {idx} out of bounds (len {})",
+                                xs.len()
+                            )));
+                        }
+                    }
+                    Value::Bytes(bs) => {
+                        let i = idx as usize;
+                        let b = (val.as_i128().map_err(ControlFlow::Error)?.rem_euclid(256)) as u8;
+                        if i < bs.len() {
+                            bs[i] = b;
+                        } else if i == bs.len() {
+                            bs.push(b);
+                        } else {
+                            return Err(ControlFlow::Error(format!("bytes index {idx} out of bounds")));
+                        }
+                    }
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot index-assign into {}",
+                            other.type_name()
+                        )))
+                    }
+                }
+                self.set_var(base.clone(), container);
+                Ok(())
+            }
+            Pattern::Field { base, field } => {
+                let mut obj = self
+                    .lookup_var(base)
+                    .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
+                match &mut obj {
+                    Value::Map(m) => {
+                        m.insert(field.clone(), val);
+                    }
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot field-assign on {}",
+                            other.type_name()
+                        )))
+                    }
+                }
+                self.set_var(base.clone(), obj);
+                Ok(())
+            }
+            _ => Err(ControlFlow::Error(format!(
+                "unsupported assignment pattern: {pat:?}"
+            ))),
+        }
+    }
+
+    fn match_pattern(
+        &mut self,
+        pat: &Pattern,
+        val: &Value,
+        bindings: &mut Vec<(String, Value)>,
+    ) -> Result<bool, ControlFlow> {
+        match pat {
+            Pattern::Wildcard => Ok(true),
+            Pattern::Ident(name) => {
+                // If ident matches an existing nullary enum variant, compare equality!
+                if let Some(existing) = self.lookup_var(name) {
+                    if is_enum_variant(&existing) {
+                        return Ok(values_equal(&existing, val));
+                    }
+                }
+                if name != "_" {
+                    bindings.push((name.clone(), val.clone()));
+                }
+                Ok(true)
+            }
+            Pattern::Literal(lit_expr) => {
+                let lit = self.eval_expr_cf(lit_expr)?;
+                Ok(values_equal(&lit, val))
+            }
+            Pattern::Tuple(pats) => {
+                let Value::Tuple(xs) = val else {
+                    return Ok(false);
+                };
+                if xs.len() != pats.len() {
+                    return Ok(false);
+                }
+                for (p, x) in pats.iter().zip(xs.iter()) {
+                    if !self.match_pattern(p, x, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Field { base, field } => {
+                if let Some(Value::Map(enum_map)) = self.lookup_var(base) {
+                    if let Some(variant) = enum_map.get(field) {
+                        return Ok(values_equal(variant, val));
+                    }
+                }
+                Ok(false)
+            }
+            Pattern::Constructor { name, args } => {
+                let Value::Map(m) = val else {
+                    return Ok(false);
+                };
+                let is_var = matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant");
+                if !is_var {
+                    return Ok(false);
+                }
+                let vname = m.get("__name").and_then(|v| v.as_str().ok()).unwrap_or("");
+                let full_match = vname == name || name.ends_with(&format!(".{vname}"));
+                if !full_match {
+                    return Ok(false);
+                }
+                let Some(Value::List(vargs)) = m.get("args") else {
+                    return Ok(args.is_empty());
+                };
+                if vargs.len() != args.len() {
+                    return Ok(false);
+                }
+                for (p, a) in args.iter().zip(vargs.iter()) {
+                    if !self.match_pattern(p, a, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Index { .. } => Ok(false),
+        }
+    }
+
+    #[inline(never)]
+    pub fn eval_expr_cf(&mut self, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        self.tick()?;
+        match &expr.node {
+            Expr::Int(n) => Ok(Value::Int(*n)),
+            Expr::BigInt(raw) => {
+                let b = parse_raw_bigint(raw).map_err(ControlFlow::Error)?;
+                Ok(bigint_to_value(b))
+            }
+            Expr::Float(x) => Ok(Value::Float(*x)),
+            Expr::Bool(b) => Ok(Value::Bool(*b)),
+            Expr::Str(s) => Ok(Value::Str(s.clone())),
+            Expr::Bits { raw, width } => self.eval_expr_bits(raw, *width),
+            Expr::Ident(name) => self
+                .lookup_var(name)
+                .ok_or_else(|| ControlFlow::Error(format!("undefined identifier: {name}"))),
+            Expr::Unary { op, expr } => self.eval_expr_unary(*op, expr),
+            Expr::Binary { op, lhs, rhs } => self.eval_binary(*op, lhs, rhs),
+            Expr::Call { callee, using, args } => self.eval_call(callee, using, args),
+            Expr::Field { base, field } => {
+                let bv = self.eval_expr_cf(base)?;
+                self.eval_field(bv, field)
+            }
+            Expr::Index { base, index } => self.eval_expr_index(base, index),
+            Expr::Slice { base, start, end } => self.eval_expr_slice(base, start.as_deref(), end.as_deref()),
+            Expr::Range { start, end, inclusive } => self.eval_expr_range(start, end, *inclusive),
+            Expr::Tuple(xs) => self.eval_expr_seq(xs, false),
+            Expr::List(xs) => self.eval_expr_seq(xs, true),
+            Expr::Set(xs) => self.eval_expr_set(xs),
+            Expr::Map(pairs) => self.eval_expr_map(pairs),
+            Expr::ListComp { elem, var, iter, filter } => self.eval_expr_comp(elem, var, iter, filter.as_deref(), false),
+            Expr::SetComp { elem, var, iter, filter } => self.eval_expr_comp(elem, var, iter, filter.as_deref(), true),
+            Expr::Lambda { params, body } => self.eval_expr_lambda(params, body),
+            Expr::InlineSample(inner) => self.eval_sample(inner),
+            Expr::Card(inner) => self.eval_expr_card(inner),
+            Expr::IfExpr { cond, then_expr, else_expr } => self.eval_expr_if(cond, then_expr, else_expr),
+            Expr::Prob(event) => self.eval_expr_prob(event),
+            Expr::Realizes { proto, func } => {
+                let _p = self.eval_expr_cf(proto)?;
+                let _f = self.eval_expr_cf(func)?;
+                Ok(Value::Bool(true))
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn eval_expr_bits(&mut self, raw: &str, width: Option<usize>) -> Result<Value, ControlFlow> {
+        let b = parse_raw_bigint(raw).map_err(ControlFlow::Error)?;
+        match width {
+            Some(8) => Ok(Value::Int(math::mod_norm(&b, &BigInt::from(256)).to_i128().unwrap_or(0))),
+            Some(w) if w >= 16 => Ok(Value::Bytes(bigint_to_be_bytes_fixed(&b, (w + 7) / 8))),
+            Some(w) => Ok(bigint_to_value(b & ((BigInt::from(1u8) << w) - 1))),
+            None => Ok(bigint_to_value(b)),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_expr_unary(&mut self, op: UnaryOp, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(expr)?;
+        match op {
+            UnaryOp::Neg => {
+                if crypto::is_ec_point(&v) {
+                    crypto::ec_neg(&v).map_err(ControlFlow::Error)
+                } else {
+                    match v {
+                        Value::Int(n) => Ok(Value::Int(-n)),
+                        Value::BigInt(b) => Ok(bigint_to_value(-b)),
+                        Value::Float(x) => Ok(Value::Float(-x)),
+                        other => Err(ControlFlow::Error(format!("unary '-' unsupported for {}", other.type_name()))),
+                    }
+                }
+            }
+            UnaryOp::BitNot => match v {
+                Value::Int(n) => Ok(Value::Int(!n)),
+                Value::BigInt(b) => Ok(bigint_to_value(!b)),
+                Value::Bytes(bs) => Ok(Value::Bytes(bs.into_iter().map(|b| !b).collect())),
+                other => Err(ControlFlow::Error(format!("unary '~' unsupported for {}", other.type_name()))),
+            },
+            UnaryOp::Not => Ok(Value::Bool(!v.as_bool().map_err(ControlFlow::Error)?)),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_expr_index(&mut self, base: &Spanned<Expr>, index: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let bv = self.eval_expr_cf(base)?;
+        let iv = self.eval_expr_cf(index)?;
+        if stdlib::is_domain(&bv) {
+            let len = iv.as_i128().map_err(ControlFlow::Error)? as usize;
+            return Ok(make_array_domain(bv, len));
+        }
+        self.eval_index(&bv, &iv)
+    }
+
+    #[inline(never)]
+    fn eval_expr_slice(&mut self, base: &Spanned<Expr>, start: Option<&Spanned<Expr>>, end: Option<&Spanned<Expr>>) -> Result<Value, ControlFlow> {
+        let bv = self.eval_expr_cf(base)?;
+        let s = match start {
+            Some(e) => Some(self.eval_expr_cf(e)?.as_i128().map_err(ControlFlow::Error)?),
+            None => None,
+        };
+        let e = match end {
+            Some(e) => Some(self.eval_expr_cf(e)?.as_i128().map_err(ControlFlow::Error)?),
+            None => None,
+        };
+        self.eval_slice(&bv, s, e)
+    }
+
+    #[inline(never)]
+    fn eval_expr_range(&mut self, start: &Spanned<Expr>, end: &Spanned<Expr>, inclusive: bool) -> Result<Value, ControlFlow> {
+        let s = self.eval_expr_cf(start)?.as_i128().map_err(ControlFlow::Error)?;
+        let e = self.eval_expr_cf(end)?.as_i128().map_err(ControlFlow::Error)?;
+        Ok(dist::make_range_value(s, e, inclusive))
+    }
+
+    #[inline(never)]
+    fn eval_expr_seq(&mut self, xs: &[Spanned<Expr>], is_list: bool) -> Result<Value, ControlFlow> {
+        let mut out = Vec::with_capacity(xs.len());
+        for x in xs {
+            out.push(self.eval_expr_cf(x)?);
+        }
+        Ok(if is_list { Value::List(out) } else { Value::Tuple(out) })
+    }
+
+    #[inline(never)]
+    fn eval_expr_set(&mut self, xs: &[Spanned<Expr>]) -> Result<Value, ControlFlow> {
+        let mut out = Vec::with_capacity(xs.len());
+        for x in xs {
+            out.push(self.eval_expr_cf(x)?);
+        }
+        Ok(Value::Set(set_dedup(out)))
+    }
+
+    #[inline(never)]
+    fn eval_expr_map(&mut self, pairs: &[(Spanned<Expr>, Spanned<Expr>)]) -> Result<Value, ControlFlow> {
+        let mut m = BTreeMap::new();
+        for (k, v) in pairs {
+            let kv = match &k.node {
+                Expr::Ident(s) => s.clone(),
+                _ => match self.eval_expr_cf(k)? {
+                    Value::Str(s) => s,
+                    other => other.to_display_string(),
+                },
+            };
+            let vv = self.eval_expr_cf(v)?;
+            m.insert(kv, vv);
+        }
+        Ok(Value::Map(m))
+    }
+
+    #[inline(never)]
+    fn eval_expr_comp(&mut self, elem: &Spanned<Expr>, var: &Pattern, iter: &Spanned<Expr>, filter: Option<&Spanned<Expr>>, is_set: bool) -> Result<Value, ControlFlow> {
+        let items = self.eval_iterable(iter)?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            self.tick()?;
+            self.push_scope();
+            self.bind_pattern_local(var, item)?;
+            let keep = match filter {
+                Some(f) => self.eval_expr_cf(f)?.as_bool().map_err(ControlFlow::Error)?,
+                None => true,
+            };
+            if keep {
+                let val = self.eval_expr_cf(elem)?;
+                out.push(val);
+            }
+            self.pop_scope();
+        }
+        Ok(if is_set { Value::Set(set_dedup(out)) } else { Value::List(out) })
+    }
+
+    #[inline(never)]
+    fn eval_expr_lambda(&mut self, params: &[Param], body: &LambdaBody) -> Result<Value, ControlFlow> {
+        let base = self.frame_bases.last().copied().unwrap_or(0);
+        let mut captured = BTreeMap::new();
+        for scope in &self.scopes[base..] {
+            for (k, v) in scope {
+                captured.insert(k.clone(), v.clone());
+            }
+        }
+        if base == 0 {
+            captured.retain(|_, v| !matches!(v, Value::BuiltinFn(_)));
+        }
+        Ok(Value::Closure {
+            params: params.to_vec(),
+            body: body.clone(),
+            captured,
+        })
+    }
+
+    #[inline(never)]
+    fn eval_expr_card(&mut self, inner: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let v = self.eval_expr_cf(inner)?;
+        let n = math::value_len(&v).map_err(ControlFlow::Error)?;
+        Ok(Value::Int(n as i128))
+    }
+
+    #[inline(never)]
+    fn eval_expr_if(&mut self, cond: &Spanned<Expr>, then_expr: &Spanned<Expr>, else_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        if self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)? {
+            self.eval_expr_cf(then_expr)
+        } else {
+            self.eval_expr_cf(else_expr)
+        }
+    }
+
+    #[inline(never)]
+    fn eval_expr_prob(&mut self, event: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let trials = 1_000usize;
+        let mut hits = 0usize;
+        for _ in 0..trials {
+            self.push_scope();
+            let ok = self.eval_expr_cf(event)?.as_bool().unwrap_or(false);
+            self.pop_scope();
+            if ok {
+                hits += 1;
+            }
+        }
+        Ok(Value::Float((hits as f64) / (trials as f64)))
+    }
+
+    fn bind_pattern_local(&mut self, pat: &Pattern, val: Value) -> Result<(), ControlFlow> {
+        match pat {
+            Pattern::Ident(name) => {
+                if name != "_" {
+                    self.define_local(name.clone(), val);
+                }
+                Ok(())
+            }
+            Pattern::Wildcard => Ok(()),
+            Pattern::Tuple(pats) => {
+                let items = match val {
+                    Value::Tuple(xs) | Value::List(xs) => xs,
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot destructure {} into tuple pattern",
+                            other.type_name()
+                        )))
+                    }
+                };
+                for (p, it) in pats.iter().zip(items.into_iter()) {
+                    self.bind_pattern_local(p, it)?;
+                }
+                Ok(())
+            }
+            _ => self.bind_pattern_assign(pat, val),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Spanned<Expr>,
+        rhs: &Spanned<Expr>,
+    ) -> Result<Value, ControlFlow> {
+        if matches!(op, BinOp::And) {
+            let l = self.eval_expr_cf(lhs)?.as_bool().map_err(ControlFlow::Error)?;
+            if !l {
+                return Ok(Value::Bool(false));
+            }
+            return Ok(Value::Bool(
+                self.eval_expr_cf(rhs)?.as_bool().map_err(ControlFlow::Error)?,
+            ));
+        }
+        if matches!(op, BinOp::Or) {
+            let l = self.eval_expr_cf(lhs)?.as_bool().map_err(ControlFlow::Error)?;
+            if l {
+                return Ok(Value::Bool(true));
+            }
+            return Ok(Value::Bool(
+                self.eval_expr_cf(rhs)?.as_bool().map_err(ControlFlow::Error)?,
+            ));
+        }
+        let lv = self.eval_expr_cf(lhs)?;
+        let rv = self.eval_expr_cf(rhs)?;
+        match op {
+            BinOp::Eq => Ok(Value::Bool(values_equal(&lv, &rv))),
+            BinOp::Ne => Ok(Value::Bool(!values_equal(&lv, &rv))),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => eval_bin_cmp(op, &lv, &rv),
+            BinOp::Add => eval_bin_add(&lv, &rv),
+            BinOp::Sub => eval_bin_sub(&lv, &rv),
+            BinOp::Mul => eval_bin_mul(&lv, &rv),
+            BinOp::Div => eval_bin_div(&lv, &rv),
+            BinOp::Mod => eval_bin_mod(&lv, &rv),
+            BinOp::Pow => eval_bin_pow(&lv, &rv),
+            BinOp::ClMul => eval_bin_clmul(&lv, &rv),
+            BinOp::Xor => eval_bin_xor(&lv, &rv),
+            BinOp::BitAnd => eval_bin_bitand(&lv, &rv),
+            BinOp::BitOr => eval_bin_bitor(&lv, &rv),
+            BinOp::Shl => eval_bin_shl(lv, rv),
+            BinOp::Shr => eval_bin_shr(lv, rv),
+            BinOp::RotL => eval_bin_rotl(lv, rv),
+            BinOp::RotR => eval_bin_rotr(lv, rv),
+            BinOp::Concat => eval_bin_concat(&lv, &rv),
+            BinOp::Inter => eval_bin_inter(&lv, &rv),
+            BinOp::Union => eval_bin_union(&lv, &rv),
+            BinOp::In => eval_bin_in(&lv, &rv),
+            BinOp::Implies => Ok(Value::Bool(!lv.as_bool().map_err(ControlFlow::Error)? || rv.as_bool().map_err(ControlFlow::Error)?)),
+            BinOp::Iff => Ok(Value::Bool(lv.as_bool().map_err(ControlFlow::Error)? == rv.as_bool().map_err(ControlFlow::Error)?)),
+            BinOp::Indist => Ok(Value::Bool(values_equal(&lv, &rv))),
+            BinOp::Tensor | BinOp::After => Ok(Value::Tuple(vec![lv, rv])),
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+    }
+
+    fn eval_index(&mut self, base: &Value, index: &Value) -> Result<Value, ControlFlow> {
+        let idx = index.as_i128().map_err(ControlFlow::Error)?;
+        match base {
+            Value::List(xs) | Value::Tuple(xs) => {
+                let i = if idx < 0 {
+                    (xs.len() as i128 + idx) as usize
+                } else {
+                    idx as usize
+                };
+                xs.get(i).cloned().ok_or_else(|| {
+                    ControlFlow::Error(format!("index {idx} out of bounds (len {})", xs.len()))
+                })
+            }
+            Value::Bytes(bs) => {
+                // Support both byte indexing `bs[i]` and bit indexing when used on single-byte / explicit bit indices
+                let i = if idx < 0 {
+                    (bs.len() as i128 + idx) as usize
+                } else {
+                    idx as usize
+                };
+                bs.get(i).map(|b| Value::Int(*b as i128)).ok_or_else(|| {
+                    ControlFlow::Error(format!("byte index {idx} out of bounds (len {})", bs.len()))
+                })
+            }
+            Value::Str(s) => {
+                let chars: Vec<char> = s.chars().collect();
+                let i = if idx < 0 {
+                    (chars.len() as i128 + idx) as usize
+                } else {
+                    idx as usize
+                };
+                chars
+                    .get(i)
+                    .map(|c| Value::Str(c.to_string()))
+                    .ok_or_else(|| ControlFlow::Error(format!("string index {idx} out of bounds")))
+            }
+            Value::Map(m) => {
+                let k = match index {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                };
+                m.get(&k)
+                    .cloned()
+                    .ok_or_else(|| ControlFlow::Error(format!("map key '{k}' not found")))
+            }
+            Value::Int(n) => {
+                // Bit indexing on small int (e.g. `path.indices[i]` where indices is 8-bit)
+                let bit = (n >> (idx.max(0) as u32)) & 1;
+                Ok(Value::Int(bit))
+            }
+            other => Err(ControlFlow::Error(format!(
+                "cannot index into {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn eval_slice(
+        &mut self,
+        base: &Value,
+        start: Option<i128>,
+        end: Option<i128>,
+    ) -> Result<Value, ControlFlow> {
+        match base {
+            Value::List(xs) => {
+                let len = xs.len() as i128;
+                let s = start.unwrap_or(0).clamp(0, len) as usize;
+                let e = end.unwrap_or(len).clamp(0, len) as usize;
+                Ok(Value::List(if s <= e {
+                    xs[s..e].to_vec()
+                } else {
+                    Vec::new()
+                }))
+            }
+            Value::Bytes(bs) => {
+                let len = bs.len() as i128;
+                let s_raw = start.unwrap_or(0);
+                let e_raw = end.unwrap_or(len);
+                // Smart bit-slice support for `SHA256(...)[0..64]`, `H(...)[0..128]`, `block[32..64]`!
+                if (e_raw > len || (s_raw > 0 && s_raw >= len))
+                    && e_raw <= len * 8
+                    && s_raw % 8 == 0
+                    && e_raw % 8 == 0
+                {
+                    let sb = (s_raw / 8).clamp(0, len) as usize;
+                    let eb = (e_raw / 8).clamp(0, len) as usize;
+                    return Ok(Value::Bytes(if sb <= eb {
+                        bs[sb..eb].to_vec()
+                    } else {
+                        Vec::new()
+                    }));
+                }
+                let s = s_raw.clamp(0, len) as usize;
+                let e = e_raw.clamp(0, len) as usize;
+                Ok(Value::Bytes(if s <= e {
+                    bs[s..e].to_vec()
+                } else {
+                    Vec::new()
+                }))
+            }
+            Value::Str(str_val) => {
+                let chars: Vec<char> = str_val.chars().collect();
+                let len = chars.len() as i128;
+                let s = start.unwrap_or(0).clamp(0, len) as usize;
+                let e = end.unwrap_or(len).clamp(0, len) as usize;
+                Ok(Value::Str(if s <= e {
+                    chars[s..e].iter().collect()
+                } else {
+                    String::new()
+                }))
+            }
+            other => Err(ControlFlow::Error(format!(
+                "cannot slice {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn eval_field(&mut self, base: Value, field: &str) -> Result<Value, ControlFlow> {
+        // Matrix transpose shortcut `.T`
+        if field == "T" {
+            if matches!(base, Value::List(_)) {
+                return math::transpose_value(&base).map_err(ControlFlow::Error);
+            }
+        }
+        match base {
+            Value::Map(m) => {
+                if let Some(v) = m.get(field) {
+                    return Ok(v.clone());
+                }
+                if field == "len" {
+                    return Ok(Value::Int(
+                        m.keys().filter(|k| !k.starts_with("__")).count() as i128,
+                    ));
+                }
+                if field == "to_hex" && crypto::is_ec_point(&Value::Map(m.clone())) {
+                    return Ok(Value::Str(
+                        crypto::ec_point_to_hex(&Value::Map(m)).map_err(ControlFlow::Error)?,
+                    ));
+                }
+                // Check methods on Map/ECPoint/Namespace
+                Err(ControlFlow::Error(format!("field '{field}' not found on map")))
+            }
+            Value::PartyViewVal(pv) => match field {
+                "party" => Ok(Value::Str(pv.party)),
+                "inputs" => Ok(Value::Map(
+                    pv.inputs
+                        .into_iter()
+                        .map(|(k, v)| (k, Value::Str(v)))
+                        .collect(),
+                )),
+                "outputs" => Ok(Value::List(pv.outputs.into_iter().map(Value::Str).collect())),
+                "sent" => Ok(Value::List(
+                    pv.sent
+                        .into_iter()
+                        .map(|(r, t, m)| {
+                            Value::Tuple(vec![Value::Int(r as i128), Value::Str(t), Value::Str(m)])
+                        })
+                        .collect(),
+                )),
+                "received" => Ok(Value::List(
+                    pv.received
+                        .into_iter()
+                        .map(|(r, f, m)| {
+                            Value::Tuple(vec![Value::Int(r as i128), Value::Str(f), Value::Str(m)])
+                        })
+                        .collect(),
+                )),
+                "coins" => Ok(Value::List(
+                    pv.coins
+                        .into_iter()
+                        .map(|(k, v)| Value::Tuple(vec![Value::Str(k), Value::Str(v)]))
+                        .collect(),
+                )),
+                "ro_queries" => Ok(Value::List(
+                    pv.ro_queries
+                        .into_iter()
+                        .map(|(o, i, out)| {
+                            Value::Tuple(vec![Value::Str(o), Value::Str(i), Value::Str(out)])
+                        })
+                        .collect(),
+                )),
+                "aborted" => Ok(match pv.aborted {
+                    Some(s) => Value::Str(s),
+                    None => Value::Unit,
+                }),
+                other => Err(ControlFlow::Error(format!("unknown PartyView field '{other}'"))),
+            },
+            Value::Bytes(ref bs) => match field {
+                "len" => Ok(Value::Int(bs.len() as i128)),
+                "to_hex" => Ok(Value::Str(text_bytes::hex_encode(bs))),
+                other => Err(ControlFlow::Error(format!("unknown Bytes field '{other}'"))),
+            },
+            Value::Tuple(xs) => {
+                if field == "len" {
+                    return Ok(Value::Int(xs.len() as i128));
+                }
+                if let Ok(idx) = field.parse::<usize>() {
+                    return xs.get(idx).cloned().ok_or_else(|| {
+                        ControlFlow::Error(format!(
+                            "tuple index '.{idx}' out of bounds (len {})",
+                            xs.len()
+                        ))
+                    });
+                }
+                Err(ControlFlow::Error(format!(
+                    "field access '.{field}' unsupported on Tuple"
+                )))
+            }
+            Value::List(ref xs) => match field {
+                "len" => Ok(Value::Int(xs.len() as i128)),
+                other => Err(ControlFlow::Error(format!("unknown List field '{other}'"))),
+            },
+            Value::Str(ref s) => match field {
+                "len" => Ok(Value::Int(s.chars().count() as i128)),
+                "to_hex" => Ok(Value::Str(text_bytes::hex_encode(s.as_bytes()))),
+                other => Err(ControlFlow::Error(format!("unknown Str field '{other}'"))),
+            },
+            other => Err(ControlFlow::Error(format!(
+                "field access '.{field}' unsupported on {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_call(
+        &mut self,
+        callee: &Spanned<Expr>,
+        using: &[(String, Spanned<Expr>)],
+        args: &[CallArg],
+    ) -> Result<Value, ControlFlow> {
+        // Intercept zero-arg method calls like `.len()`, `.to_hex()`
+        if let Expr::Field { base, field } = &callee.node {
+            if args.is_empty() && using.is_empty() && matches!(field.as_str(), "len" | "to_hex") {
+                let bv = self.eval_expr_cf(base)?;
+                return self.eval_field(bv, field);
+            }
+        }
+
+        let callee_val = self.eval_expr_cf(callee)?;
+
+        // Special handling for `ElGamal.ThresholdExp(G, 2-of-2)` where `2-of-2` is declarative threshold syntax
+        if matches!(&callee_val, Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
+            let curve_arg = if let Some(a0) = args.first() {
+                self.eval_expr_cf(&a0.value)?
+            } else {
+                crypto::ristretto255_namespace()
+            };
+            return crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
+                .unwrap()
+                .map_err(ControlFlow::Error);
+        }
+
+        let mut using_vals = Vec::with_capacity(using.len());
+        for (k, vexpr) in using {
+            using_vals.push((k.clone(), self.eval_expr_cf(vexpr)?));
+        }
+
+        let mut pos_args = Vec::new();
+        let mut named_args = Vec::new();
+        for a in args {
+            let v = self.eval_expr_cf(&a.value)?;
+            if let Some(n) = &a.name {
+                named_args.push((n.clone(), v));
+            } else {
+                pos_args.push(v);
+            }
+        }
+
+        self.invoke_value(&callee_val, pos_args, named_args, using_vals)
+            .map_err(ControlFlow::Error)
+    }
+
+    #[inline(never)]
+    pub fn invoke_value(
+        &mut self,
+        callee: &Value,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+        using_vals: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        match callee {
+            Value::Closure {
+                params,
+                body,
+                captured,
+            } => {
+                self.push_frame();
+                for (k, v) in captured {
+                    self.define_local(k.clone(), v.clone());
+                }
+                self.bind_params(params, &pos_args, &named_args)?;
+                let res = match body {
+                    LambdaBody::Expr(e) => self.eval_expr_cf(e),
+                    LambdaBody::Block(stmts) => self.eval_block_cf(stmts),
+                };
+                self.pop_frame();
+                match res {
+                    Ok(v) | Err(ControlFlow::Return(v)) => Ok(v),
+                    Err(other) => Err(other.into_error_string()),
+                }
+            }
+            Value::ProtocolRef(pname) => {
+                let mut bound_params = BTreeMap::new();
+                for (k, v) in &named_args {
+                    if !k.contains('.') {
+                        bound_params.insert(k.clone(), v.clone());
+                    }
+                }
+                let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+                let mut bound_using = BTreeMap::new();
+                for (k, v) in using_vals {
+                    bound_using.insert(k, v);
+                }
+                // If called only with `using` or protocol-level config params (no party inputs), return curried BoundProtocol
+                if !has_party_inputs && (!bound_using.is_empty() || !bound_params.is_empty()) {
+                    return Ok(make_bound_protocol(pname, bound_params, bound_using));
+                }
+                let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
+                self.exec_protocol(pname, &bound_params, pos_args, named_args, using_vec)
+                    .map_err(|e| e.into_error_string())
+            }
+            Value::Map(m) => {
+                // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"))
+                if let Some(Value::Str(target)) = m.get("__call") {
+                    return stdlib::call_builtin(target, &pos_args, &named_args, self);
+                }
+                // BoundProtocol (curried protocol call: `SimpleOT(G = ...)(using H = ...)(S.m0 = ...)`)
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "BoundProtocol") {
+                    let pname = m
+                        .get("__name")
+                        .and_then(|v| v.as_str().ok())
+                        .ok_or("invalid BoundProtocol")?
+                        .to_string();
+                    let mut bound_params = match m.get("params") {
+                        Some(Value::Map(pm)) => pm.clone(),
+                        _ => BTreeMap::new(),
+                    };
+                    let mut bound_using = match m.get("using") {
+                        Some(Value::Map(um)) => um.clone(),
+                        _ => BTreeMap::new(),
+                    };
+                    for (k, v) in using_vals {
+                        bound_using.insert(k, v);
+                    }
+                    let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+                    if !has_party_inputs {
+                        for (k, v) in &named_args {
+                            bound_params.insert(k.clone(), v.clone());
+                        }
+                        if !bound_using.is_empty() && pos_args.is_empty() {
+                            // Still waiting for party inputs call if protocol takes inputs
+                            return Ok(make_bound_protocol(&pname, bound_params, bound_using));
+                        }
+                        if pos_args.is_empty() && !named_args.is_empty() {
+                            return Ok(make_bound_protocol(&pname, bound_params, bound_using));
+                        }
+                    }
+                    let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
+                    return self
+                        .exec_protocol(&pname, &bound_params, pos_args, named_args, using_vec)
+                        .map_err(|e| e.into_error_string());
+                }
+                Err(format!("map value is not callable: {m:?}"))
+            }
+            Value::BuiltinFn(name) => {
+                if let Some(fname) = name.strip_prefix("fn:") {
+                    return self.exec_user_fn(fname, &pos_args, &named_args);
+                }
+                if let Some(sname) = name.strip_prefix("sbox:") {
+                    return self.exec_sbox(sname, &pos_args);
+                }
+                if let Some(stname) = name.strip_prefix("struct:") {
+                    return self.exec_struct_ctor(stname, &pos_args, &named_args);
+                }
+                if let Some(vpath) = name.strip_prefix("ctor:") {
+                    let (ename, vname) = vpath.split_once('.').unwrap_or(("", vpath));
+                    return Ok(make_enum_variant(ename, vname, pos_args));
+                }
+                if let Some(tname) = name.strip_prefix("tag:") {
+                    return Ok(make_enum_variant("Msg", tname, pos_args));
+                }
+                if let Some(zname) = name.strip_prefix("zktx:") {
+                    return self.exec_zk_tx(zname, &pos_args, &named_args);
+                }
+                if !using_vals.is_empty() {
+                    let mut umap = BTreeMap::new();
+                    for (k, v) in using_vals {
+                        umap.insert(k, v);
+                    }
+                    self.using_stack.push(umap);
+                    let r = stdlib::call_builtin(name, &pos_args, &named_args, self);
+                    self.using_stack.pop();
+                    return r;
+                }
+                stdlib::call_builtin(name, &pos_args, &named_args, self)
+            }
+            other => Err(format!("value of type {} is not callable", other.type_name())),
+        }
+    }
+
+    fn bind_params(
+        &mut self,
+        params: &[Param],
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<(), String> {
+        for (i, p) in params.iter().enumerate() {
+            if let Some(v) = pos_args.get(i) {
+                self.define_local(p.name.clone(), v.clone());
+            } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == &p.name) {
+                self.define_local(p.name.clone(), v.clone());
+            } else if let Some(default_expr) = &p.default {
+                let v = self
+                    .eval_expr_cf(default_expr)
+                    .map_err(|e| e.into_error_string())?;
+                self.define_local(p.name.clone(), v);
+            } else {
+                self.define_local(p.name.clone(), Value::Unit);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_user_fn(
+        &mut self,
+        name: &str,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        let def = self
+            .fns
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("undefined function: {name}"))?;
+        let has_yield = stmts_contain_yield(&def.body);
+        let prev_yields = self.active_yields.take();
+        if has_yield {
+            self.active_yields = Some(Vec::new());
+        }
+        self.push_frame();
+        self.bind_params(&def.params, pos_args, named_args)?;
+        let res = self.eval_block_cf(&def.body);
+        self.pop_frame();
+        let collected = self.active_yields.take();
+        self.active_yields = prev_yields;
+        match res {
+            Ok(v) | Err(ControlFlow::Return(v)) => {
+                if let Some(ys) = collected {
+                    Ok(Value::List(ys))
+                } else {
+                    Ok(v)
+                }
+            }
+            Err(other) => Err(other.into_error_string()),
+        }
+    }
+
+    fn exec_sbox(&mut self, name: &str, pos_args: &[Value]) -> Result<Value, String> {
+        let def = self
+            .sboxes
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("undefined sbox: {name}"))?;
+        let x = pos_args
+            .first()
+            .ok_or_else(|| format!("sbox {name} expects 1 argument"))?;
+        if let Some(tbl) = &def.table {
+            let idx = x.as_i128()? as usize;
+            let val = tbl
+                .get(idx)
+                .copied()
+                .ok_or_else(|| format!("sbox {name} index {idx} out of bounds"))?;
+            return Ok(Value::Int(val));
+        }
+        self.push_frame();
+        self.define_local(def.param.name.clone(), x.clone());
+        let res = self.eval_block_cf(&def.body);
+        self.pop_frame();
+        match res {
+            Ok(v) | Err(ControlFlow::Return(v)) => Ok(v),
+            Err(other) => Err(other.into_error_string()),
+        }
+    }
+
+    fn exec_struct_ctor(
+        &mut self,
+        name: &str,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        let fields = self
+            .structs
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let mut m = BTreeMap::new();
+        m.insert("__type".to_string(), Value::Str("Struct".to_string()));
+        m.insert("__name".to_string(), Value::Str(name.to_string()));
+        if pos_args.len() == 1 && named_args.is_empty() {
+            if let Value::Map(inner) = &pos_args[0] {
+                for (k, v) in inner {
+                    m.insert(k.clone(), v.clone());
+                }
+                return Ok(Value::Map(m));
+            }
+        }
+        for (i, fname) in fields.iter().enumerate() {
+            if let Some(v) = pos_args.get(i) {
+                m.insert(fname.clone(), v.clone());
+            } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == fname) {
+                m.insert(fname.clone(), v.clone());
+            }
+        }
+        for (k, v) in named_args {
+            m.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        Ok(Value::Map(m))
+    }
+
+    fn exec_zk_tx(
+        &mut self,
+        name: &str,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        let def = self
+            .zk_txs
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("undefined zk_tx: {name}"))?;
+        self.push_frame();
+        let all_params: Vec<Param> = def
+            .public_params
+            .iter()
+            .chain(def.private_params.iter())
+            .cloned()
+            .collect();
+        self.bind_params(&all_params, pos_args, named_args)?;
+        for (sname, sexpr) in &def.state {
+            if self.lookup_var(sname).is_none() {
+                let v = self
+                    .eval_expr_cf(sexpr)
+                    .map_err(|e| e.into_error_string())?;
+                self.define_local(sname.clone(), v);
+            }
+        }
+        let mut ok = true;
+        for req in &def.requires {
+            match self.eval_stmt_cf(&req.node) {
+                Ok(Value::Bool(false)) => {
+                    ok = false;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        self.pop_frame();
+        Ok(Value::Bool(ok))
+    }
+
+    #[inline(never)]
+    fn exec_protocol(
+        &mut self,
+        name: &str,
+        bound_params: &BTreeMap<String, Value>,
+        _pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+        using_vals: Vec<(String, Value)>,
+    ) -> Result<Value, ControlFlow> {
+        let def = self
+            .protocols
+            .get(name)
+            .cloned()
+            .ok_or_else(|| ControlFlow::Error(format!("undefined protocol: {name}")))?;
+
+        let prev_round = self.current_round;
+        let prev_party = self.current_party.take();
+        let prev_views = std::mem::take(&mut self.party_views);
+
+        // Build `using` override map (defaults from protocol's `oracles:` clause + caller overrides)
+        let mut umap = BTreeMap::new();
+        for (oname, _oexpr) in &def.oracles {
+            umap.insert(
+                oname.clone(),
+                Value::BuiltinFn(format!("RO:{name}.{oname}")),
+            );
+        }
+        for (k, v) in using_vals {
+            umap.insert(k, v);
+        }
+        self.using_stack.push(umap);
+        self.push_frame();
+
+        // Bind protocol parameters
+        for (k, v) in bound_params {
+            self.define_local(k.clone(), v.clone());
+            // If param is an EC group (like `G = Ristretto255`), bind `g = G.G` and `Z_q = G.Scalar`
+            if let Some(curve) = crypto::is_curve_namespace(v) {
+                self.define_local("g".to_string(), crypto::curve_generator(curve));
+                self.define_local(
+                    "Z_q".to_string(),
+                    stdlib::make_domain("Z_q", Some(crypto::ec_order_for_curve(curve))),
+                );
+            }
+        }
+        for p in &def.params {
+            if !bound_params.contains_key(&p.name) {
+                if let Some(d) = &p.default {
+                    let v = self.eval_expr_cf(d)?;
+                    self.define_local(p.name.clone(), v);
+                }
+            }
+        }
+
+        // Bind dotted party inputs (e.g., `P.sk = sk`, `S.InitSet = s_set`, `L.RoundUpdate = l_upd`)
+        let mut round_arrays: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (k, v) in &named_args {
+            if let Some((party, var)) = k.split_once('.') {
+                let pv = self
+                    .party_views
+                    .entry(party.to_string())
+                    .or_insert_with(|| PartyView::new(party));
+                pv.inputs.insert(var.to_string(), v.to_display_string());
+                self.define_local(var.to_string(), v.clone());
+                if var == "RoundUpdate" {
+                    if let Value::List(xs) = v {
+                        round_arrays.insert("X_r".to_string(), xs.clone());
+                    }
+                }
+                if var == "msg" {
+                    if let Value::List(xs) = v {
+                        round_arrays.insert("msg_r".to_string(), xs.clone());
+                    }
+                }
+            } else {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
+
+        // Default keys for threshold ElGamal protocols if not explicitly supplied
+        if self.lookup_var("pk").is_none() {
+            let g = self
+                .lookup_var("g")
+                .unwrap_or_else(|| crypto::curve_generator("Ristretto255"));
+            self.define_local("pk".to_string(), g);
+        }
+        if self.lookup_var("sk_s").is_none() {
+            self.define_local("sk_s".to_string(), Value::Int(1));
+        }
+        if self.lookup_var("sk_l").is_none() {
+            self.define_local("sk_l".to_string(), Value::Int(1));
+        }
+        if self.lookup_var("ZKP").is_none() {
+            self.define_local("ZKP".to_string(), crypto::zkp_namespace());
+        }
+
+        let mut party_outputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let exec_res = self.exec_proto_stmts(&def.body, &round_arrays, &mut party_outputs);
+
+        let local_views = std::mem::replace(&mut self.party_views, prev_views);
+        // Merge views into session party_views so caller can inspect them too!
+        for (p, pv) in &local_views {
+            self.party_views.insert(p.clone(), pv.clone());
+        }
+        self.pop_frame();
+        self.using_stack.pop();
+        self.current_round = prev_round;
+        self.current_party = prev_party;
+
+        if let Err(cf) = exec_res {
+            match cf {
+                ControlFlow::Abort(msg) => {
+                    let mut res = BTreeMap::new();
+                    res.insert("aborted".to_string(), Value::Str(msg));
+                    let mut views_map = BTreeMap::new();
+                    for (p, pv) in local_views {
+                        views_map.insert(p, Value::PartyViewVal(pv));
+                    }
+                    res.insert("views".to_string(), Value::Map(views_map));
+                    return Ok(Value::Map(res));
+                }
+                other => return Err(other),
+            }
+        }
+
+        // Build result map exposing `res.<Party>.output` AND `res.views.<Party>`
+        let mut res = BTreeMap::new();
+        res.insert("aborted".to_string(), Value::Unit);
+        let mut views_map = BTreeMap::new();
+        for (party, pv) in local_views {
+            let mut pmap = BTreeMap::new();
+            let out_val = match party_outputs.get(&party) {
+                Some(outs) if outs.len() == 1 => outs[0].clone(),
+                Some(outs) => Value::List(outs.clone()),
+                None => Value::Unit,
+            };
+            pmap.insert("output".to_string(), out_val);
+            pmap.insert("view".to_string(), Value::PartyViewVal(pv.clone()));
+            res.insert(party.clone(), Value::Map(pmap));
+            views_map.insert(party, Value::PartyViewVal(pv));
+        }
+        res.insert("views".to_string(), Value::Map(views_map));
+        Ok(Value::Map(res))
+    }
+
+    fn exec_proto_stmts(
+        &mut self,
+        stmts: &[Spanned<ProtoStmt>],
+        round_arrays: &BTreeMap<String, Vec<Value>>,
+        party_outputs: &mut BTreeMap<String, Vec<Value>>,
+    ) -> Result<(), ControlFlow> {
+        for ps in stmts {
+            match &ps.node {
+                ProtoStmt::State(inits) => {
+                    for (name, expr) in inits {
+                        let v = self.eval_expr_cf(expr)?;
+                        self.define_local(name.clone(), v);
+                    }
+                }
+                ProtoStmt::ManualRound { round_num, body } => {
+                    self.current_round = *round_num;
+                    self.record_trace("round", format!("round {round_num}"));
+                    self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                }
+                ProtoStmt::LoopRound { var, range, body } => {
+                    let mut items = self.eval_iterable(range)?;
+                    // When caller passed a shorter round array (e.g., 2 RoundUpdates for delta=4), cap to actual supplied rounds
+                    for xs in round_arrays.values() {
+                        if !xs.is_empty() && xs.len() < items.len() {
+                            items.truncate(xs.len());
+                        }
+                    }
+                    for (idx, item) in items.into_iter().enumerate() {
+                        self.tick()?;
+                        self.define_local(var.clone(), item.clone());
+                        let rnum = item.as_i128().unwrap_or((idx + 1) as i128) as u64;
+                        self.current_round = rnum;
+                        for (alias, xs) in round_arrays {
+                            if let Some(elem) = xs.get(idx) {
+                                self.define_local(alias.clone(), elem.clone());
+                            }
+                        }
+                        self.record_trace("round", format!("round {var}={rnum}"));
+                        self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                    }
+                }
+                ProtoStmt::Phase { name, body } => {
+                    self.record_trace("phase", name.clone());
+                    self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                }
+                ProtoStmt::PartyBlock { party, body } => {
+                    self.current_party = Some(party.clone());
+                    self.party_views
+                        .entry(party.clone())
+                        .or_insert_with(|| PartyView::new(party));
+                    for st in body {
+                        match &st.node {
+                            Stmt::Output(e) => {
+                                let v = self.eval_expr_cf(e)?;
+                                if let Some(pv) = self.party_views.get_mut(party) {
+                                    pv.outputs.push(v.to_display_string());
+                                }
+                                party_outputs.entry(party.clone()).or_default().push(v.clone());
+                                self.record_trace("output", v.to_display_string());
+                            }
+                            other => {
+                                self.eval_stmt_cf(other)?;
+                            }
+                        }
+                    }
+                    // Capture state snapshot for party
+                    let snap = self.scopes.last().map(|s| {
+                        s.iter()
+                            .filter(|(k, _)| !k.starts_with("__"))
+                            .map(|(k, v)| (k.clone(), v.to_display_string()))
+                            .collect::<BTreeMap<_, _>>()
+                    });
+                    if let (Some(snap), Some(pv)) = (snap, self.party_views.get_mut(party)) {
+                        pv.state_snapshots.push((self.current_round, snap));
+                    }
+                    self.current_party = None;
+                }
+                ProtoStmt::SendArrow { from, to, msg } => {
+                    let v = self.eval_expr_cf(msg)?;
+                    let from_pv = self
+                        .party_views
+                        .entry(from.clone())
+                        .or_insert_with(|| PartyView::new(from));
+                    from_pv
+                        .sent
+                        .push((self.current_round, to.clone(), v.to_display_string()));
+                    let to_pv = self
+                        .party_views
+                        .entry(to.clone())
+                        .or_insert_with(|| PartyView::new(to));
+                    to_pv
+                        .received
+                        .push((self.current_round, from.clone(), v.to_display_string()));
+                    self.record_trace("send", format!("{from} -> {to}: {v}"));
+                }
+                ProtoStmt::OnHandler { .. } => {}
+                ProtoStmt::Stmt(st) => {
+                    self.eval_stmt_cf(st)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
+        let seed = sc.seed.unwrap_or(self.opts.seed);
+        let mut s = self.fork_with_seed(seed);
+        // Bind exact / random / generator inputs
+        let mut party_inputs = Vec::new();
+        for bind in &sc.inputs {
+            let key = bind.node.target.join(".");
+            let val = match &bind.node.kind {
+                InputBindKind::Exact(e) => s.eval_expr(e)?,
+                InputBindKind::Random { dist: d, constraint } => {
+                    let mut attempts = 0usize;
+                    loop {
+                        attempts += 1;
+                        if attempts > 10_000 {
+                            return Err(format!("scenario '{}': rejection sampling timed out for {key}", sc.name));
+                        }
+                        let cand = s.eval_sample(d).map_err(|e| e.into_error_string())?;
+                        let ok = match constraint {
+                            Some(c) => {
+                                s.push_scope();
+                                s.define_local(
+                                    bind.node.target.last().cloned().unwrap_or_default(),
+                                    cand.clone(),
+                                );
+                                let r = s.eval_expr(c).and_then(|v| v.as_bool()).unwrap_or(false);
+                                s.pop_scope();
+                                r
+                            }
+                            None => true,
+                        };
+                        if ok {
+                            break cand;
+                        }
+                    }
+                }
+                InputBindKind::Generator(g) => s.eval_expr(g)?,
+                InputBindKind::Coins { value, .. } => s.eval_expr(value)?,
+            };
+            party_inputs.push((key, val));
+        }
+        let target_val = s.eval_expr(&sc.target)?;
+        let res = s.invoke_value(&target_val, Vec::new(), party_inputs, Vec::new())?;
+        for exp in &sc.expects {
+            if let Expr::Ident(name) = &exp.node {
+                if name == "no_abort" {
+                    if let Value::Map(m) = &res {
+                        if let Some(Value::Str(msg)) = m.get("aborted") {
+                            return Err(format!("scenario '{}' aborted unexpectedly: {msg}", sc.name));
+                        }
+                    }
+                }
+            }
+        }
+        self.op_count += s.op_count;
+        self.party_views.extend(s.party_views);
+        self.trace.extend(s.trace);
+        Ok(res)
+    }
+}
+
+fn make_enum_variant(enum_name: &str, variant_name: &str, args: Vec<Value>) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Variant".to_string()));
+    m.insert("__enum".to_string(), Value::Str(enum_name.to_string()));
+    m.insert("__name".to_string(), Value::Str(variant_name.to_string()));
+    m.insert("args".to_string(), Value::List(args));
+    Value::Map(m)
+}
+
+fn is_enum_variant(v: &Value) -> bool {
+    matches!(v, Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant"))
+}
+
+fn make_bound_protocol(
+    name: &str,
+    params: BTreeMap<String, Value>,
+    using: BTreeMap<String, Value>,
+) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("BoundProtocol".to_string()));
+    m.insert("__name".to_string(), Value::Str(name.to_string()));
+    m.insert("params".to_string(), Value::Map(params));
+    m.insert("using".to_string(), Value::Map(using));
+    Value::Map(m)
+}
+
+fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::BigInt(x), Value::BigInt(y)) => Ok(x.cmp(y)),
+        (Value::Int(x), Value::BigInt(y)) => Ok(BigInt::from(*x).cmp(y)),
+        (Value::BigInt(x), Value::Int(y)) => Ok(x.cmp(&BigInt::from(*y))),
+        (Value::Float(_), _) | (_, Value::Float(_)) => {
+            let fx = value_to_f64(a)?;
+            let fy = value_to_f64(b)?;
+            fx.partial_cmp(&fy)
+                .ok_or_else(|| "cannot compare NaN".to_string())
+        }
+        (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        (Value::Bytes(x), Value::Bytes(y)) => Ok(x.cmp(y)),
+        _ => Err(format!(
+            "cannot compare {} and {}",
+            a.type_name(),
+            b.type_name()
+        )),
+    }
+}
+
+fn rot_bytes_left(bs: &[u8], shift: usize) -> Vec<u8> {
+    if bs.is_empty() {
+        return Vec::new();
+    }
+    let total_bits = bs.len() * 8;
+    let s = shift % total_bits;
+    if s == 0 {
+        return bs.to_vec();
+    }
+    let mask = (BigInt::from(1u8) << total_bits) - 1;
+    let v = BigInt::from_bytes_be(Sign::Plus, bs);
+    let r = ((&v << s) | (&v >> (total_bits - s))) & mask;
+    bigint_to_be_bytes_fixed(&r, bs.len())
+}
+
+fn rot_bytes_right(bs: &[u8], shift: usize) -> Vec<u8> {
+    if bs.is_empty() {
+        return Vec::new();
+    }
+    let total_bits = bs.len() * 8;
+    let s = shift % total_bits;
+    rot_bytes_left(bs, (total_bits - s) % total_bits)
+}
+
+fn stmts_contain_yield(stmts: &[Spanned<Stmt>]) -> bool {
+    for st in stmts {
+        match &st.node {
+            Stmt::Yield(_) => return true,
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                if stmts_contain_yield(body) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                if stmts_contain_yield(then_branch)
+                    || else_branch
+                        .as_ref()
+                        .is_some_and(|eb| stmts_contain_yield(eb))
+                {
+                    return true;
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                if arms.iter().any(|(_, b)| stmts_contain_yield(b)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[inline(never)]
+fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    let ord = compare_values(lv, rv).map_err(ControlFlow::Error)?;
+    let ok = match op {
+        BinOp::Lt => ord.is_lt(),
+        BinOp::Le => ord.is_le(),
+        BinOp::Gt => ord.is_gt(),
+        BinOp::Ge => ord.is_ge(),
+        _ => unreachable!(),
+    };
+    Ok(Value::Bool(ok))
+}
+
+#[inline(never)]
+fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
+        return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
+    }
+    match (lv, rv) {
+        (Value::Int(a), Value::Int(b)) => match a.checked_add(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) + BigInt::from(*b))),
+        },
+        (Value::Float(_), _) | (_, Value::Float(_)) => Ok(Value::Float(
+            value_to_f64(lv).map_err(ControlFlow::Error)?
+                + value_to_f64(rv).map_err(ControlFlow::Error)?,
+        )),
+        (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{a}{b}"))),
+        (Value::List(a), Value::List(b)) => {
+            let mut out = a.clone();
+            out.extend_from_slice(b);
+            Ok(Value::List(out))
+        }
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                + value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
+        let neg = crypto::ec_neg(rv).map_err(ControlFlow::Error)?;
+        return crypto::ec_add(lv, &neg).map_err(ControlFlow::Error);
+    }
+    match (lv, rv) {
+        (Value::Int(a), Value::Int(b)) => match a.checked_sub(*b) {
+            Some(s) => Ok(Value::Int(s)),
+            None => Ok(bigint_to_value(BigInt::from(*a) - BigInt::from(*b))),
+        },
+        (Value::Float(_), _) | (_, Value::Float(_)) => Ok(Value::Float(
+            value_to_f64(lv).map_err(ControlFlow::Error)?
+                - value_to_f64(rv).map_err(ControlFlow::Error)?,
+        )),
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                - value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
+        return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
+    }
+    if crypto::is_ec_point(lv) {
+        let s = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+        return crypto::ec_scalar_mul(lv, &s).map_err(ControlFlow::Error);
+    }
+    if crypto::is_ec_point(rv) {
+        let s = value_to_bigint(lv).map_err(ControlFlow::Error)?;
+        return crypto::ec_scalar_mul(rv, &s).map_err(ControlFlow::Error);
+    }
+    match (lv, rv) {
+        (Value::Int(a), Value::Int(b)) => match a.checked_mul(*b) {
+            Some(p) => Ok(Value::Int(p)),
+            None => Ok(bigint_to_value(BigInt::from(*a) * BigInt::from(*b))),
+        },
+        (Value::Float(_), _) | (_, Value::Float(_)) => Ok(Value::Float(
+            value_to_f64(lv).map_err(ControlFlow::Error)?
+                * value_to_f64(rv).map_err(ControlFlow::Error)?,
+        )),
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                * value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Float(_), _) | (_, Value::Float(_)) => {
+            let d = value_to_f64(rv).map_err(ControlFlow::Error)?;
+            if d == 0.0 {
+                return Err(ControlFlow::Error("division by zero".to_string()));
+            }
+            Ok(Value::Float(value_to_f64(lv).map_err(ControlFlow::Error)? / d))
+        }
+        (Value::Int(a), Value::Int(b)) => {
+            if *b == 0 {
+                return Err(ControlFlow::Error("division by zero".to_string()));
+            }
+            Ok(Value::Int(a / b))
+        }
+        _ => {
+            let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
+            let b = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+            if b.is_zero() {
+                return Err(ControlFlow::Error("division by zero".to_string()));
+            }
+            Ok(bigint_to_value(a / b))
+        }
+    }
+}
+
+#[inline(never)]
+fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Int(a), Value::Int(b)) => {
+            if *b == 0 {
+                return Err(ControlFlow::Error("modulo by zero".to_string()));
+            }
+            Ok(Value::Int(a.rem_euclid(*b)))
+        }
+        _ => {
+            let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
+            let b = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+            if b.is_zero() {
+                return Err(ControlFlow::Error("modulo by zero".to_string()));
+            }
+            Ok(bigint_to_value(math::mod_norm(&a, &b)))
+        }
+    }
+}
+
+#[inline(never)]
+fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if crypto::is_ec_point(lv) {
+        let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+        return crypto::ec_scalar_mul(lv, &exp).map_err(ControlFlow::Error);
+    }
+    match (lv, rv) {
+        (Value::Float(a), _) => Ok(Value::Float(a.powf(value_to_f64(rv).map_err(ControlFlow::Error)?))),
+        (_, Value::Float(b)) => Ok(Value::Float(value_to_f64(lv).map_err(ControlFlow::Error)?.powf(*b))),
+        _ => {
+            let base = value_to_bigint(lv).map_err(ControlFlow::Error)?;
+            let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+            if exp.is_negative() {
+                return Ok(Value::Float(base.to_f64().unwrap_or(0.0).powf(exp.to_f64().unwrap_or(0.0))));
+            }
+            let e_u32 = exp
+                .to_u32()
+                .ok_or_else(|| ControlFlow::Error("exponent too large for non-modular pow".to_string()))?;
+            Ok(bigint_to_value(base.pow(e_u32)))
+        }
+    }
+}
+
+#[inline(never)]
+fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    let mut x = value_to_bigint(lv).map_err(ControlFlow::Error)?;
+    let mut y = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+    let mut res = BigInt::zero();
+    while !y.is_zero() {
+        if (&y & BigInt::from(1)) == BigInt::from(1) {
+            res ^= &x;
+        }
+        x <<= 1;
+        y >>= 1;
+    }
+    Ok(bigint_to_value(res))
+}
+
+#[inline(never)]
+fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
+        (Value::Bytes(a), Value::Bytes(b)) => Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, b))),
+        (Value::Bytes(a), _) => {
+            let b = bigint_to_be_bytes_fixed(&value_to_bigint(rv).map_err(ControlFlow::Error)?, a.len());
+            Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, &b)))
+        }
+        (_, Value::Bytes(b)) => {
+            let a = bigint_to_be_bytes_fixed(&value_to_bigint(lv).map_err(ControlFlow::Error)?, b.len());
+            Ok(Value::Bytes(text_bytes::xor_bytes_slice(&a, b)))
+        }
+        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a ^ b)),
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                ^ value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Bytes(a), Value::Bytes(b)) => {
+            let len = a.len().max(b.len());
+            let mut out = vec![0u8; len];
+            for i in 0..len {
+                let av = if i >= len - a.len() { a[i - (len - a.len())] } else { 0 };
+                let bv = if i >= len - b.len() { b[i - (len - b.len())] } else { 0 };
+                out[i] = av & bv;
+            }
+            Ok(Value::Bytes(out))
+        }
+        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                & value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Bytes(a), Value::Bytes(b)) => {
+            let len = a.len().max(b.len());
+            let mut out = vec![0u8; len];
+            for i in 0..len {
+                let av = if i >= len - a.len() { a[i - (len - a.len())] } else { 0 };
+                let bv = if i >= len - b.len() { b[i - (len - b.len())] } else { 0 };
+                out[i] = av | bv;
+            }
+            Ok(Value::Bytes(out))
+        }
+        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
+        _ => Ok(bigint_to_value(
+            value_to_bigint(lv).map_err(ControlFlow::Error)?
+                | value_to_bigint(rv).map_err(ControlFlow::Error)?,
+        )),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    match lv {
+        Value::Bytes(bs) => {
+            let bits = bs.len() * 8;
+            let mask = (BigInt::from(1u8) << bits) - 1;
+            let v = (BigInt::from_bytes_be(Sign::Plus, &bs) << s) & mask;
+            Ok(Value::Bytes(bigint_to_be_bytes_fixed(&v, bs.len())))
+        }
+        Value::Int(a) => Ok(Value::Int(a << s.min(127))),
+        Value::BigInt(b) => Ok(bigint_to_value(b << s)),
+        other => Err(ControlFlow::Error(format!("'<<' unsupported for {}", other.type_name()))),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    match lv {
+        Value::Bytes(bs) => {
+            let v = BigInt::from_bytes_be(Sign::Plus, &bs) >> s;
+            Ok(Value::Bytes(bigint_to_be_bytes_fixed(&v, bs.len())))
+        }
+        Value::Int(a) => Ok(Value::Int(a >> s.min(127))),
+        Value::BigInt(b) => Ok(bigint_to_value(b >> s)),
+        other => Err(ControlFlow::Error(format!("'>>' unsupported for {}", other.type_name()))),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    match lv {
+        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_left(&bs, s))),
+        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_left((s % 64) as u32)) as i128)),
+        other => Err(ControlFlow::Error(format!("'<<<' unsupported for {}", other.type_name()))),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    match lv {
+        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_right(&bs, s))),
+        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_right((s % 64) as u32)) as i128)),
+        other => Err(ControlFlow::Error(format!("'>>>' unsupported for {}", other.type_name()))),
+    }
+}
+
+#[inline(never)]
+fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::List(a), Value::List(b)) => {
+            let mut out = a.clone();
+            out.extend_from_slice(b);
+            Ok(Value::List(out))
+        }
+        (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{a}{b}"))),
+        _ => {
+            let mut out = value_to_bytes_compact(lv).map_err(ControlFlow::Error)?;
+            out.extend_from_slice(&value_to_bytes_compact(rv).map_err(ControlFlow::Error)?);
+            Ok(Value::Bytes(out))
+        }
+    }
+}
+
+#[inline(never)]
+fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
+        return Err(ControlFlow::Error("inter expects sets/lists".to_string()));
+    };
+    let out: Vec<Value> = a.iter().filter(|x| b.iter().any(|y| values_equal(x, y))).cloned().collect();
+    Ok(Value::Set(set_dedup(out)))
+}
+
+#[inline(never)]
+fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
+        return Err(ControlFlow::Error("union expects sets/lists".to_string()));
+    };
+    let mut out = a.clone();
+    out.extend_from_slice(b);
+    Ok(Value::Set(set_dedup(out)))
+}
+
+#[inline(never)]
+fn eval_bin_in(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    match rv {
+        Value::Set(xs) | Value::List(xs) | Value::Tuple(xs) => {
+            Ok(Value::Bool(xs.iter().any(|x| values_equal(lv, x))))
+        }
+        Value::Map(m) => {
+            let k = match lv {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            };
+            Ok(Value::Bool(m.contains_key(&k)))
+        }
+        Value::Str(hay) => Ok(Value::Bool(hay.contains(lv.as_str().map_err(ControlFlow::Error)?))),
+        other => Err(ControlFlow::Error(format!("'in' unsupported for RHS {}", other.type_name()))),
+    }
+}

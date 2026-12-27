@@ -1,0 +1,112 @@
+use proofoven_syntax::Span;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Severity {
+    Error,
+    Warning,
+    Note,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OvenVerdict {
+    Baked,
+    ParBaked,
+    Underbaked,
+    BurntWeak,
+    Burnt,
+    Raw,
+}
+
+impl OvenVerdict {
+    pub fn exit_code(self, strict: bool) -> i32 {
+        match self {
+            OvenVerdict::Baked => 0,
+            OvenVerdict::ParBaked => if strict { 2 } else { 0 },
+            OvenVerdict::Raw => 1,
+            OvenVerdict::Underbaked => 3,
+            OvenVerdict::BurntWeak => 4,
+            OvenVerdict::Burnt => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OvenVerdict::Baked => "✓ BAKED",
+            OvenVerdict::ParBaked => "◐ PAR-BAKED",
+            OvenVerdict::Underbaked => "◔ UNDERBAKED",
+            OvenVerdict::BurntWeak => "⚠ BURNT (WEAK)",
+            OvenVerdict::Burnt => "🔥 BURNT",
+            OvenVerdict::Raw => "✗ RAW",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BurnCause {
+    SyntaxOrTypeError,
+    CapabilityGap,
+    SecretEscape,
+    BoundFalsified,
+    AttackWitness,
+    AdequacyCollapse,
+    WeakBitSecurity,
+    TightnessCollapse,
+    ImpureIoInProof,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticEnvelope {
+    pub code: String,
+    pub severity: Severity,
+    pub verdict_impact: OvenVerdict,
+    pub primary_span: Span,
+    pub secondary_spans: Vec<(Span, String)>,
+    pub message: String,
+    pub failing_hop: Option<String>,
+    pub burn_cause: Option<BurnCause>,
+    pub witness_artifact: Option<String>,
+    pub repair_recipe: Vec<String>,
+}
+
+impl DiagnosticEnvelope {
+    pub fn error(code: impl Into<String>, verdict: OvenVerdict, span: Span, msg: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            severity: Severity::Error,
+            verdict_impact: verdict,
+            primary_span: span,
+            secondary_spans: Vec::new(),
+            message: msg.into(),
+            failing_hop: None,
+            burn_cause: None,
+            witness_artifact: None,
+            repair_recipe: Vec::new(),
+        }
+    }
+
+    pub fn warning(code: impl Into<String>, span: Span, msg: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            severity: Severity::Warning,
+            verdict_impact: OvenVerdict::Baked,
+            primary_span: span,
+            secondary_spans: Vec::new(),
+            message: msg.into(),
+            failing_hop: None,
+            burn_cause: None,
+            witness_artifact: None,
+            repair_recipe: Vec::new(),
+        }
+    }
+
+    pub fn with_cause(mut self, cause: BurnCause) -> Self {
+        self.burn_cause = Some(cause);
+        self
+    }
+
+    pub fn with_repair(mut self, tip: impl Into<String>) -> Self {
+        self.repair_recipe.push(tip.into());
+        self
+    }
+}

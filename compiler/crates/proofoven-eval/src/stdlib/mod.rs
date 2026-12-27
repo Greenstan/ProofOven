@@ -1,0 +1,639 @@
+pub mod crypto;
+pub mod dist;
+pub mod math;
+pub mod text_bytes;
+
+use crate::eval::EvalSession;
+use crate::value::Value;
+use num_bigint::{BigInt, Sign};
+use num_traits::{Signed, ToPrimitive, Zero};
+use std::collections::BTreeMap;
+
+/// Default 256-bit prime used for generic `F_p` / Shamir / Poseidon2 when no explicit prime is passed.
+/// This is the BN254 scalar field prime (widely used in ZK circuits).
+pub fn default_field_prime() -> BigInt {
+    static P: std::sync::OnceLock<BigInt> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        parse_raw_bigint(
+            "21888242871839275222246405745257275088548364400416034343698204186575808495617",
+        )
+        .unwrap()
+    })
+    .clone()
+}
+
+pub fn parse_raw_bigint(raw: &str) -> Result<BigInt, String> {
+    let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+    if let Some(neg) = cleaned.strip_prefix('-') {
+        return Ok(-parse_raw_bigint(neg)?);
+    }
+    if let Some(hex) = cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X")) {
+        BigInt::parse_bytes(hex.as_bytes(), 16)
+            .ok_or_else(|| format!("invalid hex integer: {raw}"))
+    } else if let Some(bin) = cleaned.strip_prefix("0b").or_else(|| cleaned.strip_prefix("0B")) {
+        BigInt::parse_bytes(bin.as_bytes(), 2)
+            .ok_or_else(|| format!("invalid binary integer: {raw}"))
+    } else if let Some(oct) = cleaned.strip_prefix("0o").or_else(|| cleaned.strip_prefix("0O")) {
+        BigInt::parse_bytes(oct.as_bytes(), 8)
+            .ok_or_else(|| format!("invalid octal integer: {raw}"))
+    } else {
+        BigInt::parse_bytes(cleaned.as_bytes(), 10)
+            .ok_or_else(|| format!("invalid integer: {raw}"))
+    }
+}
+
+pub fn value_to_bigint(v: &Value) -> Result<BigInt, String> {
+    match v {
+        Value::Int(n) => Ok(BigInt::from(*n)),
+        Value::BigInt(b) => Ok(b.clone()),
+        Value::Bool(b) => Ok(BigInt::from(if *b { 1 } else { 0 })),
+        Value::Bytes(bs) => Ok(BigInt::from_bytes_be(Sign::Plus, bs)),
+        other => Err(format!("expected integer/bytes, got {}", other.type_name())),
+    }
+}
+
+pub fn bigint_to_value(b: BigInt) -> Value {
+    if let Some(n) = b.to_i128() {
+        Value::Int(n)
+    } else {
+        Value::BigInt(b)
+    }
+}
+
+pub fn bigint_to_be_bytes_fixed(b: &BigInt, len: usize) -> Vec<u8> {
+    let non_neg = if b.is_negative() { -b } else { b.clone() };
+    let (_, raw) = non_neg.to_bytes_be();
+    if raw.len() >= len {
+        raw[raw.len() - len..].to_vec()
+    } else {
+        let mut out = vec![0u8; len - raw.len()];
+        out.extend_from_slice(&raw);
+        out
+    }
+}
+
+pub fn bigint_to_le_bytes_fixed(b: &BigInt, len: usize) -> Vec<u8> {
+    let non_neg = if b.is_negative() { -b } else { b.clone() };
+    let (_, raw) = non_neg.to_bytes_le();
+    if raw.len() >= len {
+        raw[..len].to_vec()
+    } else {
+        let mut out = raw;
+        out.resize(len, 0u8);
+        out
+    }
+}
+
+pub fn value_to_f64(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Float(x) => Ok(*x),
+        Value::Int(n) => Ok(*n as f64),
+        Value::BigInt(b) => b
+            .to_f64()
+            .ok_or_else(|| format!("BigInt {b} cannot convert to Float")),
+        other => Err(format!("expected numeric value, got {}", other.type_name())),
+    }
+}
+
+pub fn value_to_bytes_compact(v: &Value) -> Result<Vec<u8>, String> {
+    match v {
+        Value::Bytes(bs) => Ok(bs.clone()),
+        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        Value::Int(n) => {
+            if *n == 0 {
+                Ok(vec![0])
+            } else if *n >= 0 && *n <= 0xff {
+                Ok(vec![*n as u8])
+            } else {
+                let (_, bs) = BigInt::from(*n).to_bytes_be();
+                Ok(bs)
+            }
+        }
+        Value::BigInt(b) => {
+            if b.is_zero() {
+                Ok(vec![0])
+            } else {
+                let (_, bs) = b.abs().to_bytes_be();
+                Ok(bs)
+            }
+        }
+        Value::Bool(b) => Ok(vec![if *b { 1 } else { 0 }]),
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                out.extend_from_slice(&value_to_bytes_compact(x)?);
+            }
+            Ok(out)
+        }
+        Value::Map(m) => {
+            if crypto::is_ec_point(v) {
+                return crypto::ec_point_to_bytes(v);
+            }
+            let mut out = Vec::new();
+            for (k, val) in m {
+                if k.starts_with("__") {
+                    continue;
+                }
+                out.extend_from_slice(k.as_bytes());
+                out.push(b':');
+                out.extend_from_slice(&value_to_bytes_compact(val)?);
+                out.push(b';');
+            }
+            Ok(out)
+        }
+        Value::Unit => Ok(Vec::new()),
+        other => Ok(other.to_display_string().into_bytes()),
+    }
+}
+
+pub fn values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Unit, Value::Unit) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
+        (Value::Int(x), Value::BigInt(y)) => &BigInt::from(*x) == y,
+        (Value::BigInt(x), Value::Int(y)) => x == &BigInt::from(*y),
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Int(x), Value::Float(y)) => (*x as f64) == *y,
+        (Value::Float(x), Value::Int(y)) => *x == (*y as f64),
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        // Allow comparing byte lists (like AES state_to_bytes output) directly against Bytes (like Hex(...))
+        (Value::Bytes(bs), Value::List(xs)) | (Value::List(xs), Value::Bytes(bs)) => {
+            if bs.len() != xs.len() {
+                return false;
+            }
+            bs.iter().zip(xs.iter()).all(|(b, x)| match x {
+                Value::Int(n) => *n >= 0 && *n <= 255 && (*n as u8) == *b,
+                Value::BigInt(bi) => bi.to_u8() == Some(*b),
+                _ => false,
+            })
+        }
+        // Allow comparing Bytes with Int/BigInt when checking zero/small constants
+        (Value::Bytes(bs), Value::Int(n)) | (Value::Int(n), Value::Bytes(bs)) => {
+            if *n < 0 {
+                return false;
+            }
+            let bi = BigInt::from_bytes_be(Sign::Plus, bs);
+            bi == BigInt::from(*n)
+        }
+        (Value::Bytes(bs), Value::BigInt(bi)) | (Value::BigInt(bi), Value::Bytes(bs)) => {
+            if bi.is_negative() {
+                return false;
+            }
+            BigInt::from_bytes_be(Sign::Plus, bs) == *bi
+        }
+        (Value::List(x), Value::List(y)) | (Value::Tuple(x), Value::Tuple(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| values_equal(u, v))
+        }
+        (Value::Set(x), Value::Set(y)) => {
+            x.len() == y.len() && x.iter().all(|u| y.iter().any(|v| values_equal(u, v)))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            if crypto::is_ec_point(a) && crypto::is_ec_point(b) {
+                return crypto::ec_points_equal(a, b);
+            }
+            if x.len() != y.len() {
+                return false;
+            }
+            x.iter()
+                .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
+        }
+        (Value::BuiltinFn(x), Value::BuiltinFn(y)) => x == y,
+        (Value::ProtocolRef(x), Value::ProtocolRef(y)) => x == y,
+        (Value::ModuleRef(x), Value::ModuleRef(y)) => x == y,
+        (Value::PartyViewVal(x), Value::PartyViewVal(y)) => x == y,
+        _ => false,
+    }
+}
+
+pub fn set_dedup(items: Vec<Value>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for item in items {
+        if !out.iter().any(|existing| values_equal(existing, &item)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub fn value_key_string(v: &Value) -> String {
+    match v {
+        Value::Str(s) => format!("s:{s}"),
+        Value::Int(n) => format!("i:{n}"),
+        Value::BigInt(b) => format!("bi:{b}"),
+        Value::Bool(b) => format!("b:{b}"),
+        Value::Bytes(bs) => format!("x:{}", text_bytes::hex_encode(bs)),
+        _ => v.to_display_string(),
+    }
+}
+
+pub fn make_builtin_fn(name: &str) -> Value {
+    Value::BuiltinFn(name.to_string())
+}
+
+pub fn make_namespace(tag: &str, entries: Vec<(&str, Value)>) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Namespace".to_string()));
+    m.insert("__name".to_string(), Value::Str(tag.to_string()));
+    for (k, v) in entries {
+        m.insert(k.to_string(), v);
+    }
+    Value::Map(m)
+}
+
+/// Install all built-in stdlib globals and namespaces into a fresh `EvalSession`.
+pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
+    // Formal GF(2)[X] polynomial indeterminate default (X = 2 => X^8+X^4+X^3+X+1 == 0x11b)
+    env.insert("X".to_string(), Value::Int(2));
+
+    // Codec namespaces (callable directly AND have `.encode`/`.decode`/`.lossy`)
+    env.insert("Alpha26".to_string(), text_bytes::alpha26_namespace());
+    env.insert("Hex".to_string(), text_bytes::hex_namespace());
+    env.insert("Utf8".to_string(), text_bytes::utf8_namespace());
+
+    // Text/byte functions
+    for name in [
+        "to_bytes_be",
+        "to_bytes_le",
+        "from_bytes_be",
+        "from_bytes_le",
+        "to_bits",
+        "from_bits",
+        "chunks",
+        "pad_pkcs7",
+        "unpad_pkcs7",
+        "pad_10star",
+        "transcript_encode",
+        "xor_bytes",
+    ] {
+        env.insert(name.to_string(), make_builtin_fn(name));
+    }
+
+    // Math, linalg, poly functions
+    for name in [
+        "crt",
+        "egcd",
+        "mod_inv",
+        "mod_pow",
+        "is_prime",
+        "gcd",
+        "lcm",
+        "sum",
+        "prod",
+        "zip",
+        "len",
+        "map",
+        "filter",
+        "fold",
+        "range",
+        "abs",
+        "min",
+        "max",
+        "gf_mul",
+        "transpose",
+        "mat_mul",
+        "det",
+        "inv",
+        "rref",
+        "poly_eval",
+        "lagrange_interp",
+        "push",
+        "append",
+        "reverse",
+        "sort",
+        "keys",
+        "values",
+        "str",
+        "int",
+        "float",
+        "bytes",
+        "set",
+        "list",
+    ] {
+        env.insert(name.to_string(), make_builtin_fn(name));
+    }
+    env.insert("empty_set".to_string(), Value::Set(Vec::new()));
+
+    // Distributions
+    for name in [
+        "uniform",
+        "bernoulli",
+        "cbd",
+        "discrete_gauss",
+        "laplace",
+        "choose",
+        "tvd",
+        "shannon_entropy",
+        "entropy",
+        "min_entropy",
+        "hist",
+    ] {
+        env.insert(name.to_string(), make_builtin_fn(name));
+    }
+
+    // Crypto primitives & namespaces
+    env.insert("SHA256".to_string(), make_builtin_fn("SHA256"));
+    env.insert("BLAKE3".to_string(), make_builtin_fn("BLAKE3"));
+    env.insert("Poseidon2".to_string(), make_builtin_fn("Poseidon2"));
+    env.insert("RandomOracle".to_string(), make_builtin_fn("RandomOracle"));
+    env.insert("ROM".to_string(), make_builtin_fn("RandomOracle"));
+    env.insert("AES128".to_string(), crypto::aes128_namespace());
+    env.insert("P256".to_string(), crypto::p256_namespace());
+    env.insert("Ristretto255".to_string(), crypto::ristretto255_namespace());
+    env.insert("BLS12_381".to_string(), crypto::bls12_381_namespace());
+    env.insert("PrimeOrderGroup".to_string(), crypto::p256_namespace());
+    env.insert("Shamir".to_string(), crypto::shamir_namespace());
+    env.insert("ElGamal".to_string(), crypto::elgamal_namespace());
+    env.insert("ZKP".to_string(), crypto::zkp_namespace());
+    env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
+    env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
+    env.insert("Curve".to_string(), make_namespace("Curve", vec![
+        ("P256", crypto::p256_namespace()),
+        ("P384", crypto::p256_namespace()),
+        ("Ristretto255", crypto::ristretto255_namespace()),
+        ("BLS12_381", crypto::bls12_381_namespace()),
+    ]));
+
+    // Type/Domain descriptors used as arguments to `uniform(...)`
+    env.insert("Z_26".to_string(), make_domain("Z_26", Some(BigInt::from(26))));
+    env.insert("Z_q".to_string(), make_domain("Z_q", Some(crypto::ristretto_order())));
+    env.insert("Z_p".to_string(), make_domain("Z_p", Some(default_field_prime())));
+    env.insert("F_p".to_string(), make_domain("F_p", Some(default_field_prime())));
+    env.insert("Byte".to_string(), make_domain("Byte", Some(BigInt::from(256))));
+    env.insert("Bits".to_string(), make_builtin_fn("BitsType"));
+    env.insert("Set".to_string(), make_builtin_fn("SetType"));
+    env.insert("Elem".to_string(), make_domain("Elem", None));
+    env.insert("Nat".to_string(), make_domain("Nat", None));
+    env.insert("Int".to_string(), make_domain("Int", None));
+    env.insert("Bool".to_string(), make_domain("Bool", Some(BigInt::from(2))));
+
+    // IO namespace (sandboxed by opts.allow_io)
+    env.insert("io".to_string(), text_bytes::io_namespace());
+
+    // `std` root namespace
+    let std_ns = make_namespace(
+        "std",
+        vec![
+            (
+                "text",
+                make_namespace(
+                    "std.text",
+                    vec![
+                        ("Alpha26", text_bytes::alpha26_namespace()),
+                        ("Hex", text_bytes::hex_namespace()),
+                        ("Utf8", text_bytes::utf8_namespace()),
+                    ],
+                ),
+            ),
+            (
+                "bytes",
+                make_namespace(
+                    "std.bytes",
+                    vec![
+                        ("to_bytes_be", make_builtin_fn("to_bytes_be")),
+                        ("to_bytes_le", make_builtin_fn("to_bytes_le")),
+                        ("from_bytes_be", make_builtin_fn("from_bytes_be")),
+                        ("from_bytes_le", make_builtin_fn("from_bytes_le")),
+                        ("to_bits", make_builtin_fn("to_bits")),
+                        ("from_bits", make_builtin_fn("from_bits")),
+                        ("chunks", make_builtin_fn("chunks")),
+                        ("pad_pkcs7", make_builtin_fn("pad_pkcs7")),
+                        ("unpad_pkcs7", make_builtin_fn("unpad_pkcs7")),
+                        ("pad_10star", make_builtin_fn("pad_10star")),
+                        ("transcript_encode", make_builtin_fn("transcript_encode")),
+                        ("xor_bytes", make_builtin_fn("xor_bytes")),
+                    ],
+                ),
+            ),
+            (
+                "math",
+                make_namespace(
+                    "std.math",
+                    vec![
+                        ("crt", make_builtin_fn("crt")),
+                        ("egcd", make_builtin_fn("egcd")),
+                        ("mod_inv", make_builtin_fn("mod_inv")),
+                        ("mod_pow", make_builtin_fn("mod_pow")),
+                        ("is_prime", make_builtin_fn("is_prime")),
+                        ("gcd", make_builtin_fn("gcd")),
+                        ("lcm", make_builtin_fn("lcm")),
+                        ("sum", make_builtin_fn("sum")),
+                        ("prod", make_builtin_fn("prod")),
+                        ("zip", make_builtin_fn("zip")),
+                        ("len", make_builtin_fn("len")),
+                        ("abs", make_builtin_fn("abs")),
+                        ("min", make_builtin_fn("min")),
+                        ("max", make_builtin_fn("max")),
+                        ("gf_mul", make_builtin_fn("gf_mul")),
+                    ],
+                ),
+            ),
+            (
+                "linalg",
+                make_namespace(
+                    "std.linalg",
+                    vec![
+                        ("transpose", make_builtin_fn("transpose")),
+                        ("mat_mul", make_builtin_fn("mat_mul")),
+                        ("det", make_builtin_fn("det")),
+                        ("inv", make_builtin_fn("inv")),
+                        ("rref", make_builtin_fn("rref")),
+                    ],
+                ),
+            ),
+            (
+                "poly",
+                make_namespace(
+                    "std.poly",
+                    vec![
+                        ("poly_eval", make_builtin_fn("poly_eval")),
+                        ("lagrange_interp", make_builtin_fn("lagrange_interp")),
+                    ],
+                ),
+            ),
+            (
+                "dist",
+                make_namespace(
+                    "std.dist",
+                    vec![
+                        ("uniform", make_builtin_fn("uniform")),
+                        ("bernoulli", make_builtin_fn("bernoulli")),
+                        ("cbd", make_builtin_fn("cbd")),
+                        ("discrete_gauss", make_builtin_fn("discrete_gauss")),
+                        ("laplace", make_builtin_fn("laplace")),
+                        ("choose", make_builtin_fn("choose")),
+                        ("tvd", make_builtin_fn("tvd")),
+                        ("shannon_entropy", make_builtin_fn("shannon_entropy")),
+                        ("entropy", make_builtin_fn("entropy")),
+                        ("min_entropy", make_builtin_fn("min_entropy")),
+                        ("hist", make_builtin_fn("hist")),
+                    ],
+                ),
+            ),
+            (
+                "crypto",
+                make_namespace(
+                    "std.crypto",
+                    vec![
+                        ("SHA256", make_builtin_fn("SHA256")),
+                        ("BLAKE3", make_builtin_fn("BLAKE3")),
+                        ("Poseidon2", make_builtin_fn("Poseidon2")),
+                        ("AES128", crypto::aes128_namespace()),
+                        ("Shamir", crypto::shamir_namespace()),
+                        ("ElGamal", crypto::elgamal_namespace()),
+                        ("ZKP", crypto::zkp_namespace()),
+                        ("RandomOracle", make_builtin_fn("RandomOracle")),
+                    ],
+                ),
+            ),
+            (
+                "ec",
+                make_namespace(
+                    "std.ec",
+                    vec![
+                        ("P256", crypto::p256_namespace()),
+                        ("Ristretto255", crypto::ristretto255_namespace()),
+                        ("BLS12_381", crypto::bls12_381_namespace()),
+                    ],
+                ),
+            ),
+            (
+                "hash",
+                make_namespace(
+                    "std.hash",
+                    vec![
+                        ("SHA256", make_builtin_fn("SHA256")),
+                        ("BLAKE3", make_builtin_fn("BLAKE3")),
+                        ("Poseidon2", make_builtin_fn("Poseidon2")),
+                    ],
+                ),
+            ),
+            ("io", text_bytes::io_namespace()),
+        ],
+    );
+    env.insert("std".to_string(), std_ns);
+}
+
+pub fn make_domain(kind: &str, modulus: Option<BigInt>) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Domain".to_string()));
+    m.insert("kind".to_string(), Value::Str(kind.to_string()));
+    if let Some(p) = modulus {
+        m.insert("modulus".to_string(), bigint_to_value(p));
+    }
+    Value::Map(m)
+}
+
+pub fn make_array_domain(elem: Value, len: usize) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ArrayDomain".to_string()));
+    m.insert("elem".to_string(), elem);
+    m.insert("len".to_string(), Value::Int(len as i128));
+    Value::Map(m)
+}
+
+pub fn is_domain(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Map(m) if matches!(
+            m.get("__type"),
+            Some(Value::Str(t)) if t == "Domain" || t == "ArrayDomain" || t == "BitsDomain" || t == "SetDomain"
+        )
+    )
+}
+
+pub fn call_builtin(
+    name: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    if let Some(res) = text_bytes::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = math::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = dist::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = crypto::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    // Type/domain helpers
+    match name {
+        "BitsType" => {
+            let bits = pos_args
+                .first()
+                .ok_or("Bits(n) expects 1 argument")?
+                .as_i128()?;
+            let mut m = BTreeMap::new();
+            m.insert("__type".to_string(), Value::Str("BitsDomain".to_string()));
+            m.insert("width".to_string(), Value::Int(bits));
+            Ok(Value::Map(m))
+        }
+        "SetType" => {
+            let elem = pos_args.first().cloned().unwrap_or(make_domain("Elem", None));
+            let k = pos_args.get(1).and_then(|v| v.as_i128().ok()).unwrap_or(4);
+            let mut m = BTreeMap::new();
+            m.insert("__type".to_string(), Value::Str("SetDomain".to_string()));
+            m.insert("elem".to_string(), elem);
+            m.insert("count".to_string(), Value::Int(k));
+            Ok(Value::Map(m))
+        }
+        "abort" => {
+            let msg = pos_args
+                .first()
+                .map(|v| match v {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                })
+                .unwrap_or_else(|| "abort".to_string());
+            Err(format!("ABORT:{msg}"))
+        }
+        "assert" => {
+            let cond = pos_args
+                .first()
+                .ok_or("assert expects condition")?
+                .as_bool()?;
+            if !cond {
+                let msg = pos_args
+                    .get(1)
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_else(|| "assertion failed".to_string());
+                return Err(format!("assertion failed: {msg}"));
+            }
+            Ok(Value::Unit)
+        }
+        "print" => {
+            let line = pos_args
+                .iter()
+                .map(|v| match v {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            session.prints.push(line);
+            Ok(Value::Unit)
+        }
+        "log" => {
+            let line = pos_args
+                .iter()
+                .map(|v| match v {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            session.logs.push(line);
+            Ok(Value::Unit)
+        }
+        _ => Err(format!("unknown builtin function: {name}")),
+    }
+}

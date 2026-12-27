@@ -1,0 +1,11 @@
+[package]
+name = "proofoven-latex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+serde.workspace = true
+blake3.workspace = true

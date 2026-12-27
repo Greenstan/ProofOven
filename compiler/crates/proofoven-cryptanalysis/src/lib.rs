@@ -1,0 +1,127 @@
+pub mod classical;
+pub mod proto_falsify;
+pub mod reduction_falsify;
+pub mod witness;
+
+pub use proofoven_eval;
+pub use proofoven_ir;
+pub use proofoven_syntax;
+pub use witness::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
+
+use proofoven_ir::{OvenVerdict, TypedIr};
+
+/// Run the Phase 1 L1 falsifier, classical cryptanalysis triggers, protocol/ZKP detectors,
+/// and exact-rational finite-domain reduction falsifier over a lowered `TypedIr`.
+pub fn run_l1_falsifier(ir: &TypedIr) -> AnalysisReport {
+    let mut witnesses = Vec::new();
+    let mut diagnostics = Vec::new();
+
+    let proto_res = proto_falsify::falsify_protocols(ir);
+    witnesses.extend(proto_res.witnesses);
+    diagnostics.extend(proto_res.extra_diagnostics);
+
+    let red_witnesses = reduction_falsify::falsify_reductions(ir);
+    witnesses.extend(red_witnesses);
+
+    // Zero False-Positive Contract: retain only independently re-executed witnesses.
+    witnesses.retain(|w| w.reexecuted_verified);
+
+    // Prepend witness diagnostics so every verified witness appears in `report.diagnostics`.
+    let mut all_diags: Vec<_> = witnesses.iter().map(|w| w.diagnostic.clone()).collect();
+    all_diags.extend(diagnostics);
+
+    let verdict = if witnesses
+        .iter()
+        .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
+    {
+        OvenVerdict::Burnt
+    } else if all_diags
+        .iter()
+        .any(|d| d.verdict_impact == OvenVerdict::Burnt)
+    {
+        OvenVerdict::Burnt
+    } else if all_diags
+        .iter()
+        .any(|d| d.verdict_impact == OvenVerdict::BurntWeak)
+    {
+        OvenVerdict::BurntWeak
+    } else if all_diags
+        .iter()
+        .any(|d| d.verdict_impact == OvenVerdict::Underbaked)
+    {
+        OvenVerdict::Underbaked
+    } else if ir.theorem_items.iter().any(|t| t.admit_count > 0) {
+        OvenVerdict::ParBaked
+    } else {
+        OvenVerdict::Baked
+    };
+
+    let cipher_count = ir.bitword_items.len() + ir.alglatq_items.len();
+    let horizon = EpistemicHorizonReceipt::for_l1(
+        !witnesses.is_empty(),
+        ir.proto_items.len(),
+        ir.theorem_items.len(),
+        cipher_count,
+    );
+
+    AnalysisReport {
+        verdict,
+        witnesses,
+        diagnostics: all_diags,
+        horizon,
+    }
+}
+
+/// Format a concise human-readable summary of an `AnalysisReport` (Burnt forensics or horizon receipt).
+pub fn attack_summary(report: &AnalysisReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Verdict: {}\n", report.verdict.label()));
+
+    if report.witnesses.is_empty() {
+        out.push_str(&format!("Status:  {}\n", report.horizon.verdict_label));
+        out.push_str(&format!("Horizon: {}\n", report.horizon.horizon_bounds));
+        out.push_str("Unmodeled classes:\n");
+        for cls in &report.horizon.unmodeled_classes {
+            out.push_str(&format!("  - {cls}\n"));
+        }
+        return out;
+    }
+
+    out.push_str(&format!(
+        "Verified Attack Witnesses: {}\n",
+        report.witnesses.len()
+    ));
+    for (i, w) in report.witnesses.iter().enumerate() {
+        out.push_str(&format!(
+            "\n#{}: [{} | {}] target=`{}` (reexecuted_verified={})\n",
+            i + 1,
+            w.attack_id,
+            w.attack_class,
+            w.target_name,
+            w.reexecuted_verified
+        ));
+        out.push_str(&format!("  Code:    {}\n", w.diagnostic.code));
+        out.push_str(&format!("  Summary: {}\n", w.summary));
+        if let Some(sec) = &w.recovered_secret {
+            out.push_str(&format!("  Secret:  {sec}\n"));
+        }
+        if let Some(adv) = w.observed_advantage {
+            if let Some(bound) = w.claimed_bound {
+                out.push_str(&format!("  Adv:     {adv:.4} (claimed bound: {bound:.4})\n"));
+            } else {
+                out.push_str(&format!("  Adv:     {adv:.4}\n"));
+            }
+        }
+        for step in &w.trace_steps {
+            out.push_str(&format!("    -> {step}\n"));
+        }
+        if !w.repair_recipe.is_empty() {
+            out.push_str("  Repair:\n");
+            for tip in &w.repair_recipe {
+                out.push_str(&format!("    * {tip}\n"));
+            }
+        }
+    }
+
+    out
+}

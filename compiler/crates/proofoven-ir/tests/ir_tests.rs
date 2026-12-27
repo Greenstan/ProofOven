@@ -1,0 +1,875 @@
+use proofoven_ir::{analyze_bigo, check_adequacy, lower_and_check, Effect, OvenVerdict};
+use proofoven_syntax::*;
+
+fn sp<T>(node: T) -> Spanned<T> {
+    Spanned::new(node, Span::new(0, 1, 1, 1))
+}
+
+fn sp_at<T>(node: T, line: usize) -> Spanned<T> {
+    Spanned::new(node, Span::new(line * 10, line * 10 + 5, line, 1))
+}
+
+fn ident(name: &str) -> Spanned<Expr> {
+    sp(Expr::Ident(name.to_string()))
+}
+
+fn param(name: &str, ty: Option<TypeExpr>) -> Param {
+    Param {
+        name: name.to_string(),
+        ty,
+        default: None,
+        is_secparam: false,
+        is_const: false,
+    }
+}
+
+fn attr(name: &str, args: Vec<Spanned<Expr>>) -> Attr {
+    Attr {
+        name: name.to_string(),
+        args: args.into_iter().map(|value| CallArg { name: None, value }).collect(),
+        span: Span::new(0, 1, 1, 1),
+    }
+}
+
+fn call(callee: Spanned<Expr>, args: Vec<Spanned<Expr>>) -> Spanned<Expr> {
+    sp(Expr::Call {
+        callee: Box::new(callee),
+        using: Vec::new(),
+        args: args.into_iter().map(|value| CallArg { name: None, value }).collect(),
+    })
+}
+
+fn field(base: Spanned<Expr>, name: &str) -> Spanned<Expr> {
+    sp(Expr::Field {
+        base: Box::new(base),
+        field: name.to_string(),
+    })
+}
+
+fn source_file(items: Vec<Spanned<TopDecl>>) -> SourceFile {
+    SourceFile {
+        items,
+        source: String::new(),
+    }
+}
+
+fn codes(diags: &[proofoven_ir::DiagnosticEnvelope]) -> Vec<&str> {
+    diags.iter().map(|d| d.code.as_str()).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 1. Dual BLAKE3 Digest & Zero-Effect Stripping Invariant
+// ---------------------------------------------------------------------------
+
+#[test]
+fn proof_pure_digest_invariant_under_non_semantic_additions() {
+    let base_fn = TopDecl::Fn {
+        attrs: Vec::new(),
+        name: "add_one".to_string(),
+        params: vec![param("x", None)],
+        ret: None,
+        cost: None,
+        body: vec![sp(Stmt::Return(Some(sp(Expr::Binary {
+            op: BinOp::Add,
+            lhs: Box::new(ident("x")),
+            rhs: Box::new(sp(Expr::Int(1))),
+        }))))],
+    };
+
+    let pure_ast = source_file(vec![
+        sp(TopDecl::Level(Level::L3)),
+        sp(base_fn.clone()),
+    ]);
+
+    let noisy_fn = TopDecl::Fn {
+        attrs: vec![attr("device", vec![ident("gpu")])],
+        name: "add_one".to_string(),
+        params: vec![param("x", None)],
+        ret: None,
+        cost: None,
+        body: vec![
+            sp_at(Stmt::Print(vec![sp(Expr::Str("debug".to_string()))]), 2),
+            sp_at(Stmt::Log(vec![ident("x")]), 3),
+            sp_at(Stmt::Time { expr: ident("x"), iters: None, device: Some("gpu".to_string()) }, 4),
+            sp_at(Stmt::BigO { target: ident("add_one"), vary: Vec::new() }, 5),
+            sp_at(Stmt::Plot { args: Vec::new() }, 6),
+            sp_at(Stmt::Return(Some(sp(Expr::Binary {
+                op: BinOp::Add,
+                lhs: Box::new(ident("x")),
+                rhs: Box::new(sp(Expr::Int(1))),
+            }))), 7),
+        ],
+    };
+
+    let noisy_ast = source_file(vec![
+        sp(TopDecl::Level(Level::L3)),
+        sp(noisy_fn),
+        sp(TopDecl::Test { attrs: Vec::new(), name: "t1".to_string(), body: vec![sp(Stmt::Print(vec![]))] }),
+        sp(TopDecl::Property { attrs: Vec::new(), name: "p1".to_string(), trials: 100, body: vec![] }),
+        sp(TopDecl::Bench { attrs: Vec::new(), name: Some("b1".to_string()), body: vec![] }),
+    ]);
+
+    let pure_res = lower_and_check(pure_ast);
+    let noisy_res = lower_and_check(noisy_ast);
+
+    assert_eq!(
+        pure_res.ir.proof_pure_digest, noisy_res.ir.proof_pure_digest,
+        "proof_pure_digest must be identical after stripping print/log/time/bigo/plot/test/property/bench/@device"
+    );
+    assert_ne!(
+        pure_res.ir.blake3_digest, noisy_res.ir.blake3_digest,
+        "full blake3_digest must differ when non-semantic items are added"
+    );
+    assert_eq!(pure_res.ir.stripped_non_semantic_count, 0);
+    // 1 @device + 5 stmts (print, log, time, bigo, plot) + 3 decls (test, property, bench) = 9
+    assert_eq!(noisy_res.ir.stripped_non_semantic_count, 9);
+}
+
+#[test]
+fn stratified_lowering_and_effects() {
+    let ast = source_file(vec![
+        sp(TopDecl::Level(Level::L2)),
+        sp(TopDecl::Module {
+            attrs: Vec::new(),
+            name: "M".to_string(),
+            params: Vec::new(),
+            body: vec![
+                sp(TopDecl::SBox {
+                    attrs: vec![attr("constant_time", vec![])],
+                    name: "AesSBox".to_string(),
+                    param: param("x", Some(TypeExpr::Bits(Some(Box::new(sp(Expr::Int(8))))))),
+                    ret: None,
+                    table: None,
+                    body: vec![],
+                }),
+                sp(TopDecl::Algebra {
+                    attrs: vec![attr("device", vec![ident("gpu")])],
+                    name: "G".to_string(),
+                    params: vec![param("lambda", None)],
+                    bounds: vec!["PrimeOrderGroup".to_string()],
+                    alias: None,
+                    body: vec![],
+                }),
+                sp(TopDecl::ZkTx {
+                    attrs: Vec::new(),
+                    name: "Tx".to_string(),
+                    public_params: vec![param("root", None)],
+                    private_params: vec![param("sk", None)],
+                    state: vec![],
+                    requires: vec![
+                        sp(Stmt::Expr(sp(Expr::Bool(true)))),
+                        sp(Stmt::Expr(sp(Expr::Bool(true)))),
+                    ],
+                }),
+                sp(TopDecl::Protocol {
+                    attrs: Vec::new(),
+                    name: "Schnorr".to_string(),
+                    params: Vec::new(),
+                    realizes: None,
+                    requires: Vec::new(),
+                    assuming: Vec::new(),
+                    threat: Some("malicious PPT".to_string()),
+                    oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("s/1".to_string()))]))],
+                    body: vec![
+                        sp(ProtoStmt::ManualRound {
+                            round_num: 1,
+                            body: vec![
+                                sp(ProtoStmt::PartyBlock {
+                                    party: "P".to_string(),
+                                    body: vec![sp(Stmt::Sample {
+                                        pattern: Pattern::Ident("r".to_string()),
+                                        dist: ident("Z_q"),
+                                    })],
+                                }),
+                                sp(ProtoStmt::SendArrow {
+                                    from: "P".to_string(),
+                                    to: "V".to_string(),
+                                    msg: ident("A"),
+                                }),
+                            ],
+                        }),
+                        sp(ProtoStmt::ManualRound {
+                            round_num: 2,
+                            body: vec![sp(ProtoStmt::PartyBlock {
+                                party: "V".to_string(),
+                                body: vec![sp(Stmt::Verify {
+                                    cond: sp(Expr::Bool(true)),
+                                    abort_msg: Some("bad_replay".to_string()),
+                                })],
+                            })],
+                        }),
+                    ],
+                }),
+            ],
+        }),
+    ]);
+
+    let res = lower_and_check(ast);
+    assert_eq!(res.ir.level, Level::L2);
+    assert_eq!(res.ir.bitword_items.len(), 1);
+    assert!(res.ir.bitword_items[0].constant_time);
+    assert_eq!(res.ir.alglatq_items.len(), 1);
+    assert_eq!(res.ir.alglatq_items[0].device_hint.as_deref(), Some("gpu"));
+    assert_eq!(res.ir.zktx_items.len(), 1);
+    assert_eq!(res.ir.zktx_items[0].constraint_count, 2);
+    assert_eq!(res.ir.proto_items.len(), 1);
+    assert_eq!(res.ir.proto_items[0].parties, vec!["P", "V"]);
+    assert!(res.ir.proto_items[0].has_verify);
+    assert!(res.ir.proto_items[0].has_replay_guard);
+    assert!(res.ir.proto_items[0].stateful);
+    assert!(res.ir.effects.contains(&Effect::Prob));
+    assert!(res.ir.effects.contains(&Effect::Network));
+    assert!(res.ir.effects.contains(&Effect::Abort));
+    assert!(res.ir.effects.contains(&Effect::Oracle("H".to_string())));
+}
+
+// ---------------------------------------------------------------------------
+// 2. Type, Purity, Constant-Time, Rigor, GPU, ZKP-Verify Diagnostics
+// ---------------------------------------------------------------------------
+
+#[test]
+fn impure_io_blocked_in_protocol_and_theorem_fn_but_allowed_in_test_bench_toplevel() {
+    let io_call = call(field(ident("io"), "read_json"), vec![sp(Expr::Str("v.json".to_string()))]);
+    let std_io_call = call(
+        field(field(ident("std"), "io"), "read_csv"),
+        vec![sp(Expr::Str("d.csv".to_string()))],
+    );
+
+    // Allowed: top-level, test, bench
+    let allowed = source_file(vec![
+        sp(TopDecl::Stmt(Stmt::Expr(io_call.clone()))),
+        sp(TopDecl::Test {
+            attrs: Vec::new(),
+            name: "ok_test".to_string(),
+            body: vec![sp(Stmt::Expr(io_call.clone()))],
+        }),
+        sp(TopDecl::Bench {
+            attrs: Vec::new(),
+            name: Some("ok_bench".to_string()),
+            body: vec![sp(Stmt::Expr(std_io_call.clone()))],
+        }),
+    ]);
+    let ok_res = lower_and_check(allowed);
+    assert!(!codes(&ok_res.diagnostics).contains(&"E_PROOF_IMPURE_IO"));
+
+    // Blocked: inside protocol and inside fn referenced by theorem
+    let blocked = source_file(vec![
+        sp(TopDecl::Fn {
+            attrs: Vec::new(),
+            name: "impure_helper".to_string(),
+            params: Vec::new(),
+            ret: None,
+            cost: None,
+            body: vec![sp(Stmt::Expr(std_io_call))],
+        }),
+        sp(TopDecl::Theorem {
+            attrs: Vec::new(),
+            name: "uses_impure".to_string(),
+            params: Vec::new(),
+            headers: TheoremHeaders {
+                claim: Some(call(ident("impure_helper"), vec![])),
+                ..Default::default()
+            },
+            proof: Vec::new(),
+            refine: Vec::new(),
+        }),
+        sp(TopDecl::Protocol {
+            attrs: Vec::new(),
+            name: "BadProto".to_string(),
+            params: Vec::new(),
+            realizes: None,
+            requires: Vec::new(),
+            assuming: Vec::new(),
+            threat: None,
+            oracles: Vec::new(),
+            body: vec![sp(ProtoStmt::Stmt(Stmt::Expr(io_call)))],
+        }),
+    ]);
+    let bad_res = lower_and_check(blocked);
+    let impure_count = bad_res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_PROOF_IMPURE_IO")
+        .count();
+    assert_eq!(impure_count, 2, "expected E_PROOF_IMPURE_IO for both protocol and theorem-referenced fn");
+}
+
+#[test]
+fn ambiguous_xor_on_bits_vs_exponentiation() {
+    let ast = source_file(vec![sp(TopDecl::Fn {
+        attrs: Vec::new(),
+        name: "f".to_string(),
+        params: vec![param("g", None), param("a", None)],
+        ret: None,
+        cost: None,
+        body: vec![
+            // Valid: g^a
+            sp(Stmt::Expr(sp(Expr::Binary {
+                op: BinOp::Pow,
+                lhs: Box::new(ident("g")),
+                rhs: Box::new(ident("a")),
+            }))),
+            // Invalid: 0x1b:8 ^ 0x57:8
+            sp(Stmt::Expr(sp(Expr::Binary {
+                op: BinOp::Pow,
+                lhs: Box::new(sp(Expr::Bits { raw: "0x1b".to_string(), width: Some(8) })),
+                rhs: Box::new(sp(Expr::Bits { raw: "0x57".to_string(), width: Some(8) })),
+            }))),
+        ],
+    })]);
+    let res = lower_and_check(ast);
+    let xor_diags: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_SYN_AMBIGUOUS_XOR")
+        .collect();
+    assert_eq!(xor_diags.len(), 1);
+}
+
+#[test]
+fn secret_branch_detected_unless_declassified() {
+    let bad_ast = source_file(vec![sp(TopDecl::Fn {
+        attrs: vec![attr("constant_time", vec![])],
+        name: "leak".to_string(),
+        params: vec![param("sk", None)],
+        ret: None,
+        cost: None,
+        body: vec![sp(Stmt::If {
+            cond: sp(Expr::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(ident("sk")),
+                rhs: Box::new(sp(Expr::Int(0))),
+            }),
+            then_branch: vec![sp(Stmt::Return(Some(sp(Expr::Int(1)))))],
+            else_branch: None,
+        })],
+    })]);
+    assert!(codes(&lower_and_check(bad_ast).diagnostics).contains(&"E_TYPE_SECRET_BRANCH"));
+
+    let ok_ast = source_file(vec![sp(TopDecl::Fn {
+        attrs: vec![attr("constant_time", vec![])],
+        name: "ok".to_string(),
+        params: vec![param("sk", None)],
+        ret: None,
+        cost: None,
+        body: vec![sp(Stmt::If {
+            cond: call(ident("declassify"), vec![ident("sk")]),
+            then_branch: vec![sp(Stmt::Return(Some(sp(Expr::Int(1)))))],
+            else_branch: None,
+        })],
+    })]);
+    assert!(!codes(&lower_and_check(ok_ast).diagnostics).contains(&"E_TYPE_SECRET_BRANCH"));
+}
+
+#[test]
+fn rigor_level_admit_and_sketch_diagnostics() {
+    let make_ast = |lvl: Level| {
+        source_file(vec![
+            sp(TopDecl::Level(lvl)),
+            sp(TopDecl::Sketch {
+                attrs: Vec::new(),
+                name: "todo_op".to_string(),
+                params: Vec::new(),
+                ret: None,
+            }),
+            sp(TopDecl::Theorem {
+                attrs: Vec::new(),
+                name: "t".to_string(),
+                params: Vec::new(),
+                headers: TheoremHeaders::default(),
+                proof: vec![sp(ProofItem::ByStrategy(HopStrategy {
+                    kind: "admit".to_string(),
+                    detail: "gap".to_string(),
+                    args: Vec::new(),
+                }))],
+                refine: Vec::new(),
+            }),
+        ])
+    };
+
+    let l3 = lower_and_check(make_ast(Level::L3));
+    assert_eq!(
+        l3.diagnostics.iter().filter(|d| d.code == "E_L3_ADMIT_FORBIDDEN").count(),
+        2
+    );
+
+    let l2 = lower_and_check(make_ast(Level::L2));
+    assert!(codes(&l2.diagnostics).contains(&"W_DRAFT_SKETCH"));
+    let admit_w = l2.diagnostics.iter().find(|d| d.code == "W_ADMIT_HOP").unwrap();
+    assert_eq!(admit_w.verdict_impact, OvenVerdict::ParBaked);
+}
+
+#[test]
+fn gpu_fallback_warning_on_stateful_while_and_send_arrow() {
+    let ast = source_file(vec![
+        sp(TopDecl::Fn {
+            attrs: vec![attr("device", vec![ident("gpu")])],
+            name: "spin".to_string(),
+            params: Vec::new(),
+            ret: None,
+            cost: None,
+            body: vec![sp(Stmt::While {
+                cond: sp(Expr::Bool(true)),
+                expected_iters: None,
+                body: vec![sp(Stmt::Break(None))],
+            })],
+        }),
+        sp(TopDecl::Protocol {
+            attrs: vec![attr("device", vec![ident("gpu")])],
+            name: "Chat".to_string(),
+            params: Vec::new(),
+            realizes: None,
+            requires: Vec::new(),
+            assuming: Vec::new(),
+            threat: None,
+            oracles: Vec::new(),
+            body: vec![sp(ProtoStmt::SendArrow {
+                from: "A".to_string(),
+                to: "B".to_string(),
+                msg: ident("m"),
+            })],
+        }),
+    ]);
+    let res = lower_and_check(ast);
+    assert_eq!(
+        res.diagnostics.iter().filter(|d| d.code == "W_GPU_FALLBACK_CPU").count(),
+        2
+    );
+}
+
+#[test]
+fn missing_zkp_verify_warning() {
+    let bad = source_file(vec![sp(TopDecl::Protocol {
+        attrs: Vec::new(),
+        name: "NoVfy".to_string(),
+        params: Vec::new(),
+        realizes: None,
+        requires: Vec::new(),
+        assuming: Vec::new(),
+        threat: None,
+        oracles: Vec::new(),
+        body: vec![
+            sp(ProtoStmt::State(vec![("acc".to_string(), sp(Expr::Int(0)))])),
+            sp(ProtoStmt::SendArrow {
+                from: "L".to_string(),
+                to: "S".to_string(),
+                msg: sp(Expr::Tuple(vec![ident("r"), ident("pi_L")])),
+            }),
+            sp(ProtoStmt::PartyBlock {
+                party: "S".to_string(),
+                body: vec![sp(Stmt::Assign {
+                    pattern: Pattern::Ident("acc".to_string()),
+                    ty: None,
+                    value: sp(Expr::Int(1)),
+                })],
+            }),
+        ],
+    })]);
+    assert!(codes(&lower_and_check(bad).diagnostics).contains(&"W_MISSING_ZKP_VFY"));
+
+    let good = source_file(vec![sp(TopDecl::Protocol {
+        attrs: Vec::new(),
+        name: "WithVfy".to_string(),
+        params: Vec::new(),
+        realizes: None,
+        requires: Vec::new(),
+        assuming: Vec::new(),
+        threat: None,
+        oracles: Vec::new(),
+        body: vec![
+            sp(ProtoStmt::State(vec![("acc".to_string(), sp(Expr::Int(0)))])),
+            sp(ProtoStmt::SendArrow {
+                from: "L".to_string(),
+                to: "S".to_string(),
+                msg: sp(Expr::Tuple(vec![ident("r"), ident("pi_L")])),
+            }),
+            sp(ProtoStmt::PartyBlock {
+                party: "S".to_string(),
+                body: vec![
+                    sp(Stmt::Verify {
+                        cond: call(field(ident("ZKP"), "verify"), vec![ident("pi_L")]),
+                        abort_msg: Some("bad_zkp".to_string()),
+                    }),
+                    sp(Stmt::Assign {
+                        pattern: Pattern::Ident("acc".to_string()),
+                        ty: None,
+                        value: sp(Expr::Int(1)),
+                    }),
+                ],
+            }),
+        ],
+    })]);
+    assert!(!codes(&lower_and_check(good).diagnostics).contains(&"W_MISSING_ZKP_VFY"));
+}
+
+// ---------------------------------------------------------------------------
+// 3. Model Adequacy Gates 1–5
+// ---------------------------------------------------------------------------
+
+#[test]
+fn adequacy_gates_1_through_5() {
+    let ast = source_file(vec![
+        // Stateful multi-round protocol with classical ROM under quantum threat,
+        // duplicate domain-sep tags, weak Soundness requirement, and unconditional abort.
+        sp(TopDecl::Protocol {
+            attrs: Vec::new(),
+            name: "StatefulP".to_string(),
+            params: Vec::new(),
+            realizes: Some(ident("F_Ideal")),
+            requires: vec![field(ident("ZKP"), "Soundness")],
+            assuming: Vec::new(),
+            threat: Some("malicious QPT".to_string()),
+            oracles: vec![
+                ("H1".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
+                ("H2".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
+            ],
+            body: vec![
+                sp(ProtoStmt::State(vec![("c".to_string(), sp(Expr::Int(0)))])),
+                sp(ProtoStmt::LoopRound {
+                    var: "r".to_string(),
+                    range: sp(Expr::Range {
+                        start: Box::new(sp(Expr::Int(1))),
+                        end: Box::new(ident("delta")),
+                        inclusive: true,
+                    }),
+                    body: vec![sp(ProtoStmt::Stmt(Stmt::Abort(Some("always".to_string()))))],
+                }),
+            ],
+        }),
+        // Simulator that calls ZKP.extract (violates Gate 3) and reads honest.sk (violates Gate 4)
+        sp(TopDecl::Simulator {
+            attrs: Vec::new(),
+            name: "BadSim".to_string(),
+            for_proto: ident("StatefulP"),
+            realizing: ident("F_Ideal"),
+            synthesize: false,
+            body: vec![
+                sp(Stmt::Assign {
+                    pattern: Pattern::Ident("w".to_string()),
+                    ty: None,
+                    value: call(field(ident("ZKP"), "extract"), vec![ident("pi")]),
+                }),
+                sp(Stmt::Assign {
+                    pattern: Pattern::Ident("s".to_string()),
+                    ty: None,
+                    value: field(ident("honest"), "sk"),
+                }),
+            ],
+        }),
+        // Theorem claiming stateless single-round game (Gate 1), reducing to undeclared LWE (Gate 4),
+        // with unused DLOG (W_UNUSED_ASSUMPTION).
+        sp(TopDecl::Theorem {
+            attrs: Vec::new(),
+            name: "BadThm".to_string(),
+            params: Vec::new(),
+            headers: TheoremHeaders {
+                assuming: vec![call(ident("DLOG"), vec![ident("G")])],
+                claim: Some(call(ident("SingleRound"), vec![ident("StatefulP")])),
+                ..Default::default()
+            },
+            proof: vec![sp(ProofItem::ByStrategy(HopStrategy {
+                kind: "reduce".to_string(),
+                detail: "LWE(n)".to_string(),
+                args: Vec::new(),
+            }))],
+            refine: Vec::new(),
+        }),
+        // Scenario targeting mismatched protocol name (Gate 2).
+        sp(TopDecl::Scenario {
+            attrs: Vec::new(),
+            name: "drift".to_string(),
+            target: ident("StatefulP_toy"),
+            seed: None,
+            inputs: Vec::new(),
+            parties: Vec::new(),
+            attacks: Vec::new(),
+            steps: Vec::new(),
+            expects: Vec::new(),
+        }),
+    ]);
+
+    let ir = lower_and_check(ast).ir;
+    let adeq = check_adequacy(&ir);
+    let c = codes(&adeq);
+
+    assert!(c.contains(&"E_ADEQ_STATEFUL_COLLAPSE"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_PROTOCOL_IDENTITY_MISMATCH"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_WEAK_PRIMITIVE"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_QUANTUM_RO_MISMATCH"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_DOMAIN_SEP_COLLISION"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_SIM_ISOLATION_VIOLATION"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_UNDECLARED_ASSUMPTION"), "got: {c:?}");
+    assert!(c.contains(&"W_UNUSED_ASSUMPTION"), "got: {c:?}");
+    assert!(c.contains(&"E_ADEQ_VACUOUS_PROTOCOL"), "got: {c:?}");
+}
+
+// ---------------------------------------------------------------------------
+// 4. Static Big-O Analyzer & W_BIGO_MISMATCH
+// ---------------------------------------------------------------------------
+
+#[test]
+fn static_bigo_inference_and_mismatch_warning() {
+    let range = |end: Spanned<Expr>| {
+        sp(Expr::Range {
+            start: Box::new(sp(Expr::Int(0))),
+            end: Box::new(end),
+            inclusive: false,
+        })
+    };
+
+    let ast = source_file(vec![
+        // O(1)
+        sp(TopDecl::Fn {
+            attrs: Vec::new(),
+            name: "const_fn".to_string(),
+            params: Vec::new(),
+            ret: None,
+            cost: Some("O(1)".to_string()),
+            body: vec![sp(Stmt::Return(Some(sp(Expr::Int(42)))))],
+        }),
+        // O(n) with mismatching declared O(1)
+        sp(TopDecl::Fn {
+            attrs: Vec::new(),
+            name: "lin_fn".to_string(),
+            params: vec![param("n", None)],
+            ret: None,
+            cost: Some("@ Cost { time: O(1) }".to_string()),
+            body: vec![sp(Stmt::For {
+                var: Pattern::Ident("i".to_string()),
+                iter: range(ident("n")),
+                body: vec![sp(Stmt::Expr(ident("i")))],
+            })],
+        }),
+        // O(n^2)
+        sp(TopDecl::Fn {
+            attrs: Vec::new(),
+            name: "quad_fn".to_string(),
+            params: vec![param("n", None)],
+            ret: None,
+            cost: Some("O(n^2)".to_string()),
+            body: vec![sp(Stmt::For {
+                var: Pattern::Ident("i".to_string()),
+                iter: range(ident("n")),
+                body: vec![sp(Stmt::For {
+                    var: Pattern::Ident("j".to_string()),
+                    iter: range(ident("n")),
+                    body: vec![sp(Stmt::Expr(ident("j")))],
+                })],
+            })],
+        }),
+        // Protocol O(delta * |X|)
+        sp(TopDecl::Protocol {
+            attrs: Vec::new(),
+            name: "MultiRound".to_string(),
+            params: vec![param("delta", None)],
+            realizes: None,
+            requires: Vec::new(),
+            assuming: Vec::new(),
+            threat: None,
+            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("mr".to_string()))]))],
+            body: vec![sp(ProtoStmt::LoopRound {
+                var: "r".to_string(),
+                range: sp(Expr::Range {
+                    start: Box::new(sp(Expr::Int(1))),
+                    end: Box::new(ident("delta")),
+                    inclusive: true,
+                }),
+                body: vec![sp(ProtoStmt::PartyBlock {
+                    party: "S".to_string(),
+                    body: vec![sp(Stmt::For {
+                        var: Pattern::Ident("x".to_string()),
+                        iter: ident("X"),
+                        body: vec![sp(Stmt::Expr(call(ident("H"), vec![ident("x")])))],
+                    })],
+                })],
+            })],
+        }),
+    ]);
+
+    let res = lower_and_check(ast);
+    let ests = analyze_bigo(&res.ir);
+    let by_name = |n: &str| ests.iter().find(|e| e.target == n).unwrap();
+
+    assert_eq!(by_name("const_fn").time, "O(1)");
+    assert!(by_name("const_fn").matches_declared);
+
+    assert_eq!(by_name("lin_fn").time, "O(n)");
+    assert!(!by_name("lin_fn").matches_declared);
+
+    assert_eq!(by_name("quad_fn").time, "O(n^2)");
+    assert!(by_name("quad_fn").matches_declared);
+
+    let mr = by_name("MultiRound");
+    assert_eq!(mr.rounds, "O(delta)");
+    assert_eq!(mr.time, "O(delta * |X|)");
+    assert_eq!(mr.queries, "O(delta * |X|)");
+
+    let mismatch_count = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_BIGO_MISMATCH")
+        .count();
+    assert_eq!(mismatch_count, 1);
+}
+
+#[test]
+fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
+    let ast = source_file(vec![
+        sp(TopDecl::Level(Level::L3)),
+        sp(TopDecl::Functionality {
+            attrs: Vec::new(),
+            name: "F_I_PSI_CA".to_string(),
+            params: Vec::new(),
+            parties: vec!["S".to_string(), "L".to_string()],
+            state: vec![("round_idx".to_string(), sp(Expr::Int(0)))],
+            leakage: Vec::new(),
+            body: vec![],
+        }),
+        sp(TopDecl::Protocol {
+            attrs: Vec::new(),
+            name: "I_PSI_CA_E".to_string(),
+            params: Vec::new(),
+            realizes: Some(ident("F_I_PSI_CA")),
+            requires: vec![
+                field(ident("ZKP"), "KnowledgeSoundness"),
+                field(ident("ZKP"), "HVZK"),
+            ],
+            assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
+            threat: Some("malicious static (1-of-2, PPT)".to_string()),
+            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("ipsica/w".to_string()))]))],
+            body: vec![
+                sp(ProtoStmt::State(vec![
+                    ("last_round".to_string(), sp(Expr::Int(0))),
+                    ("acc".to_string(), sp(Expr::Int(0))),
+                ])),
+                sp(ProtoStmt::LoopRound {
+                    var: "r".to_string(),
+                    range: sp(Expr::Range {
+                        start: Box::new(sp(Expr::Int(1))),
+                        end: Box::new(ident("delta")),
+                        inclusive: true,
+                    }),
+                    body: vec![
+                        sp(ProtoStmt::SendArrow {
+                            from: "L".to_string(),
+                            to: "S".to_string(),
+                            msg: sp(Expr::Tuple(vec![ident("r"), ident("C_r"), ident("pi_L")])),
+                        }),
+                        sp(ProtoStmt::PartyBlock {
+                            party: "S".to_string(),
+                            body: vec![
+                                sp(Stmt::Verify {
+                                    cond: sp(Expr::Binary {
+                                        op: BinOp::Eq,
+                                        lhs: Box::new(ident("r")),
+                                        rhs: Box::new(sp(Expr::Binary {
+                                            op: BinOp::Add,
+                                            lhs: Box::new(ident("last_round")),
+                                            rhs: Box::new(sp(Expr::Int(1))),
+                                        })),
+                                    }),
+                                    abort_msg: Some("replay".to_string()),
+                                }),
+                                sp(Stmt::Verify {
+                                    cond: call(field(ident("ZKP"), "verify"), vec![ident("pi_L")]),
+                                    abort_msg: Some("bad_zkp_l".to_string()),
+                                }),
+                                sp(Stmt::Assign {
+                                    pattern: Pattern::Ident("acc".to_string()),
+                                    ty: None,
+                                    value: call(ident("H"), vec![ident("r"), ident("C_r")]),
+                                }),
+                                sp(Stmt::Assign {
+                                    pattern: Pattern::Ident("last_round".to_string()),
+                                    ty: None,
+                                    value: ident("r"),
+                                }),
+                            ],
+                        }),
+                        sp(ProtoStmt::PartyBlock {
+                            party: "L".to_string(),
+                            body: vec![sp(Stmt::Output(ident("card_r")))],
+                        }),
+                    ],
+                }),
+            ],
+        }),
+        sp(TopDecl::Lemma {
+            attrs: Vec::new(),
+            name: "single_round_ddh_rerand".to_string(),
+            params: Vec::new(),
+            headers: TheoremHeaders {
+                assuming: vec![call(ident("DDH"), vec![ident("G")])],
+                claim: Some(sp(Expr::Binary {
+                    op: BinOp::Indist,
+                    lhs: Box::new(ident("Real_Rerand")),
+                    rhs: Box::new(ident("Ideal_DummyCt")),
+                })),
+                bound: Some(call(ident("Adv"), vec![call(ident("DDH"), vec![ident("G")])])),
+                ..Default::default()
+            },
+            proof: vec![sp(ProofItem::ByStrategy(HopStrategy {
+                kind: "reduce".to_string(),
+                detail: "DDH(G)".to_string(),
+                args: Vec::new(),
+            }))],
+        }),
+        sp(TopDecl::Theorem {
+            attrs: Vec::new(),
+            name: "ipsica_e_malicious_security".to_string(),
+            params: Vec::new(),
+            headers: TheoremHeaders {
+                requires: vec![
+                    field(ident("ZKP"), "KnowledgeSoundness"),
+                    field(ident("ZKP"), "HVZK"),
+                ],
+                assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
+                threat: Some("malicious static (1-of-2, PPT) in ROM(H)".to_string()),
+                claim: Some(sp(Expr::Realizes {
+                    proto: Box::new(ident("I_PSI_CA_E")),
+                    func: Box::new(ident("F_I_PSI_CA")),
+                })),
+                ..Default::default()
+            },
+            proof: vec![sp(ProofItem::Case {
+                kind: "corrupt".to_string(),
+                parties: vec!["L".to_string()],
+                using: Some(ident("Sim_L")),
+                body: vec![sp(ProofItem::HopChain {
+                    start: ident("Real"),
+                    hops: vec![
+                        HopStep {
+                            target: ident("H2"),
+                            strategy: HopStrategy {
+                                kind: "reduce".to_string(),
+                                detail: "ZKP.KnowledgeSoundness".to_string(),
+                                args: vec![ident("Extract_L")],
+                            },
+                            loss: Some(call(ident("Adv"), vec![call(ident("DLOG"), vec![ident("G")])])),
+                        },
+                        HopStep {
+                            target: ident("Ideal"),
+                            strategy: HopStrategy {
+                                kind: "hybrid".to_string(),
+                                detail: "r in 1..=delta".to_string(),
+                                args: vec![ident("single_round_ddh_rerand")],
+                            },
+                            loss: Some(call(ident("Adv"), vec![call(ident("DDH"), vec![ident("G")])])),
+                        },
+                    ],
+                })],
+            })],
+            refine: Vec::new(),
+        }),
+    ]);
+
+    let res = lower_and_check(ast);
+    assert!(
+        res.diagnostics.is_empty(),
+        "expected zero diagnostics on valid reactive protocol & theorem, got: {:?}",
+        res.diagnostics
+    );
+    assert_eq!(res.ir.theorem_items.len(), 2);
+    assert_eq!(res.ir.theorem_items[1].hop_count, 2);
+    assert_eq!(res.ir.theorem_items[1].admit_count, 0);
+}

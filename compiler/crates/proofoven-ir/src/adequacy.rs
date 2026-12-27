@@ -1,0 +1,1208 @@
+use proofoven_syntax::*;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
+use crate::lower::{
+    callee_base_name, collect_all_top_decls, collect_expr_idents, format_expr, is_quantum_text,
+    root_ident,
+};
+use crate::types::{ProtoItem, TypedIr};
+
+/// Run Model Adequacy Gates 1–5 on `TypedIr`.
+pub fn check_adequacy(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
+    let mut diags = Vec::new();
+    let all_decls = collect_all_top_decls(&ir.ast.items);
+
+    let proto_map: BTreeMap<&str, &ProtoItem> = ir
+        .proto_items
+        .iter()
+        .map(|p| (p.name.as_str(), p))
+        .collect();
+
+    // Collect protocol body digests for Gate 2.
+    let mut proto_digests: BTreeMap<String, Vec<(Span, String, Option<String>)>> = BTreeMap::new();
+    for decl in &all_decls {
+        if let TopDecl::Protocol { name, realizes, body, .. } = &decl.node {
+            let digest = canonical_proto_body_digest(body);
+            let real_name = realizes.as_ref().and_then(|e| expr_head_name(&e.node).map(str::to_string));
+            proto_digests
+                .entry(name.clone())
+                .or_default()
+                .push((decl.span, digest, real_name));
+        }
+    }
+
+    // Collect lemma/theorem assumption lists so `using <lemma>` marks assumptions consumed.
+    let mut lemma_assumps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for decl in &all_decls {
+        match &decl.node {
+            TopDecl::Lemma { name, headers, .. } | TopDecl::Theorem { name, headers, .. } => {
+                let mut list = Vec::new();
+                for a in &headers.assuming {
+                    collect_assumption_atoms(&a.node, &mut list);
+                }
+                lemma_assumps.insert(name.clone(), list);
+            }
+            _ => {}
+        }
+    }
+
+    // Collect imported symbol names (so external references aren't falsely flagged in Gate 2).
+    let mut imported_names: BTreeSet<String> = BTreeSet::new();
+    for decl in &all_decls {
+        if let TopDecl::Import(items) = &decl.node {
+            for it in items {
+                if let Some(alias) = &it.alias {
+                    imported_names.insert(alias.clone());
+                } else if !it.group.is_empty() {
+                    for g in &it.group {
+                        imported_names.insert(g.clone());
+                    }
+                } else if let Some(last) = it.path.last() {
+                    imported_names.insert(last.clone());
+                }
+            }
+        }
+    }
+
+    // Gate 1: Stateful collapse check
+    gate1_stateful_collapse(&all_decls, &proto_map, &mut diags);
+
+    // Gate 2: Protocol identity mismatch check
+    gate2_protocol_identity(&all_decls, &proto_digests, &imported_names, &mut diags);
+
+    // Gate 3: Weak primitive, quantum/classical RO mismatch, domain-separation collision
+    gate3_primitives_and_oracles(&all_decls, &proto_map, &mut diags);
+
+    // Gate 4: Simulator isolation & assumption cone hygiene
+    gate4_isolation_and_assumptions(&all_decls, &proto_map, &lemma_assumps, &mut diags);
+
+    // Gate 5: Vacuous protocol check
+    gate5_vacuous_protocols(&all_decls, &mut diags);
+
+    diags
+}
+
+// ---------------------------------------------------------------------------
+// Gate 1: E_ADEQ_STATEFUL_COLLAPSE
+// ---------------------------------------------------------------------------
+
+fn gate1_stateful_collapse(
+    decls: &[&Spanned<TopDecl>],
+    proto_map: &BTreeMap<&str, &ProtoItem>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for decl in decls {
+        let (name, headers, proof) = match &decl.node {
+            TopDecl::Theorem { name, headers, proof, .. }
+            | TopDecl::Lemma { name, headers, proof, .. } => (name, headers, proof),
+            _ => continue,
+        };
+
+        let Some(claim) = &headers.claim else {
+            continue;
+        };
+
+        // Reactive UC-style `realizes` claim is NOT a single-round stateless collapse.
+        if matches!(claim.node, Expr::Realizes { .. }) {
+            continue;
+        }
+        let has_reactive_case = proof_has_reactive_simulator(proof);
+        if has_reactive_case {
+            continue;
+        }
+
+        let mut claim_idents = BTreeSet::new();
+        collect_expr_idents(&claim.node, &mut claim_idents);
+
+        for ident in claim_idents {
+            if let Some(proto) = proto_map.get(ident.as_str()) {
+                if proto.stateful {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_STATEFUL_COLLAPSE",
+                            OvenVerdict::Underbaked,
+                            claim.span,
+                            format!(
+                                "theorem '{name}' claims a single-round stateless game on stateful multi-round protocol '{}' (rounds: {})",
+                                proto.name, proto.rounds_expr
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Model '{}' as a reactive 'realizes <Functionality>' claim with a stateful simulator.",
+                            proto.name
+                        )),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn proof_has_reactive_simulator(proof: &[Spanned<ProofItem>]) -> bool {
+    proof.iter().any(|item| match &item.node {
+        ProofItem::Case { using: Some(_), .. } => true,
+        ProofItem::Case { body, .. } => proof_has_reactive_simulator(body),
+        ProofItem::ByStrategy(s) if s.kind == "sim_synth" => true,
+        _ => false,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Gate 2: E_ADEQ_PROTOCOL_IDENTITY_MISMATCH
+// ---------------------------------------------------------------------------
+
+fn gate2_protocol_identity(
+    decls: &[&Spanned<TopDecl>],
+    proto_digests: &BTreeMap<String, Vec<(Span, String, Option<String>)>>,
+    imported_names: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // 2a. Duplicate protocol definitions with mismatched body digests
+    for (name, entries) in proto_digests {
+        if entries.len() > 1 {
+            let (first_span, first_digest, _) = &entries[0];
+            for (span, digest, _) in &entries[1..] {
+                if digest != first_digest {
+                    let mut d = DiagnosticEnvelope::error(
+                        "E_ADEQ_PROTOCOL_IDENTITY_MISMATCH",
+                        OvenVerdict::Underbaked,
+                        *span,
+                        format!(
+                            "protocol '{name}' has conflicting definitions (digest {} != {})",
+                            &first_digest[..8.min(first_digest.len())],
+                            &digest[..8.min(digest.len())]
+                        ),
+                    )
+                    .with_cause(BurnCause::AdequacyCollapse)
+                    .with_repair("Remove the duplicate/toy protocol copy so theorems and scenarios target the exact canonical definition.");
+                    d.secondary_spans.push((*first_span, "first protocol definition".to_string()));
+                    diags.push(d);
+                }
+            }
+        }
+    }
+
+    // Also collect other known runnable targets (schemes, functionalities, fns) for scenarios.
+    let mut known_targets: BTreeSet<&str> = proto_digests.keys().map(String::as_str).collect();
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Functionality { name, .. }
+            | TopDecl::Scheme { name, .. }
+            | TopDecl::Fn { name, .. } => {
+                known_targets.insert(name.as_str());
+            }
+            _ => {}
+        }
+    }
+
+    if proto_digests.is_empty() {
+        return;
+    }
+
+    // Map functionality -> list of (proto_name, digest, span).
+    let mut by_func: BTreeMap<String, Vec<(String, String, Span)>> = BTreeMap::new();
+    for (name, entries) in proto_digests {
+        if let Some((span, digest, Some(func))) = entries.first() {
+            by_func
+                .entry(func.clone())
+                .or_default()
+                .push((name.clone(), digest.clone(), *span));
+        }
+    }
+
+    // 2b. Check theorem `claim: P realizes F` target identity
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
+                if let Some(claim) = &headers.claim {
+                    if let Expr::Realizes { proto, func } = &claim.node {
+                        let p_name = expr_head_name(&proto.node).unwrap_or("");
+                        let f_name = expr_head_name(&func.node).unwrap_or("");
+                        if !p_name.is_empty()
+                            && !proto_digests.contains_key(p_name)
+                            && !imported_names.contains(p_name)
+                        {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_PROTOCOL_IDENTITY_MISMATCH",
+                                    OvenVerdict::Underbaked,
+                                    proto.span,
+                                    format!(
+                                        "theorem '{name}' targets protocol '{p_name}' which does not match any declared protocol definition"
+                                    ),
+                                )
+                                .with_cause(BurnCause::AdequacyCollapse)
+                                .with_repair("Point the theorem claim at the canonical protocol definition (avoid hand-copied toy variants)."),
+                            );
+                        } else if let Some(protos_for_f) = by_func.get(f_name) {
+                            if protos_for_f.len() > 1 {
+                                let (other_name, other_digest, other_span) = protos_for_f
+                                    .iter()
+                                    .find(|(n, _, _)| n != p_name)
+                                    .unwrap_or(&protos_for_f[0]);
+                                let cur_digest = proto_digests
+                                    .get(p_name)
+                                    .and_then(|v| v.first())
+                                    .map(|(_, d, _)| d.as_str())
+                                    .unwrap_or("");
+                                if cur_digest != other_digest {
+                                    let mut d = DiagnosticEnvelope::error(
+                                        "E_ADEQ_PROTOCOL_IDENTITY_MISMATCH",
+                                        OvenVerdict::Underbaked,
+                                        proto.span,
+                                        format!(
+                                            "theorem '{name}' targets '{p_name}' (digest {}) while '{other_name}' also realizes '{f_name}' (digest {})",
+                                            &cur_digest[..8.min(cur_digest.len())],
+                                            &other_digest[..8.min(other_digest.len())]
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::AdequacyCollapse)
+                                    .with_repair("Ensure theorems and scenarios reference the exact same canonical protocol digest.");
+                                    d.secondary_spans.push((*other_span, format!("divergent protocol '{other_name}'")));
+                                    diags.push(d);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TopDecl::Scenario { name, target, .. } => {
+                if let Some(t_name) = expr_head_name(&target.node) {
+                    if !known_targets.contains(t_name) && !imported_names.contains(t_name) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_PROTOCOL_IDENTITY_MISMATCH",
+                                OvenVerdict::Underbaked,
+                                target.span,
+                                format!(
+                                    "scenario '{name}' targets '{t_name}', which does not match any declared protocol, functionality, scheme, or function"
+                                ),
+                            )
+                            .with_cause(BurnCause::AdequacyCollapse)
+                            .with_repair("Update the scenario target to reference the canonical protocol name."),
+                        );
+                    }
+                }
+            }
+            TopDecl::Simulator { name, for_proto, .. } => {
+                if let Some(p_name) = expr_head_name(&for_proto.node) {
+                    if !proto_digests.contains_key(p_name) && !imported_names.contains(p_name) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_PROTOCOL_IDENTITY_MISMATCH",
+                                OvenVerdict::Underbaked,
+                                for_proto.span,
+                                format!(
+                                    "simulator '{name}' targets '{p_name}', which does not match any declared protocol definition"
+                                ),
+                            )
+                            .with_cause(BurnCause::AdequacyCollapse)
+                            .with_repair("Align the simulator's 'for' protocol name with the declared protocol."),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn canonical_proto_body_digest(body: &[Spanned<ProtoStmt>]) -> String {
+    let mut val = serde_json::to_value(body).unwrap_or(Value::Null);
+    strip_spans_json(&mut val);
+    let bytes = serde_json::to_vec(&val).unwrap_or_default();
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
+fn strip_spans_json(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            map.remove("span");
+            for v in map.values_mut() {
+                strip_spans_json(v);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                strip_spans_json(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 3: E_ADEQ_WEAK_PRIMITIVE, E_ADEQ_QUANTUM_RO_MISMATCH, E_ADEQ_DOMAIN_SEP_COLLISION
+// ---------------------------------------------------------------------------
+
+fn gate3_primitives_and_oracles(
+    decls: &[&Spanned<TopDecl>],
+    proto_map: &BTreeMap<&str, &ProtoItem>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // 3a. Domain separation collisions across ROM("...") / QROM("...") declarations
+    let mut dom_tags: BTreeMap<String, (String, Span)> = BTreeMap::new();
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Protocol { oracles, .. } => {
+                for (oname, oexpr) in oracles {
+                    record_rom_tag(oname, &oexpr.node, oexpr.span, &mut dom_tags, diags);
+                }
+            }
+            TopDecl::Oracle { name, body, .. } => {
+                for s in body {
+                    if let Stmt::Expr(e) | Stmt::Assign { value: e, .. } = &s.node {
+                        record_rom_tag(name, &e.node, e.span, &mut dom_tags, diags);
+                    }
+                }
+            }
+            TopDecl::Stub { name, as_ideal: Some(ideal), .. } => {
+                record_rom_tag(name, &ideal.node, ideal.span, &mut dom_tags, diags);
+            }
+            _ => {}
+        }
+    }
+
+    // Map simulator name -> target protocol name.
+    let mut sim_to_proto: BTreeMap<String, String> = BTreeMap::new();
+    for decl in decls {
+        if let TopDecl::Simulator { name, for_proto, .. } = &decl.node {
+            if let Some(p) = expr_head_name(&for_proto.node) {
+                sim_to_proto.insert(name.clone(), p.to_string());
+            }
+        }
+    }
+
+    // 3b. E_ADEQ_WEAK_PRIMITIVE: extract/ZKP.extract called with Soundness instead of KnowledgeSoundness
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Simulator { name, for_proto, body, .. } => {
+                let p_name = expr_head_name(&for_proto.node).unwrap_or("");
+                if let Some(proto) = proto_map.get(p_name) {
+                    if has_only_plain_soundness(&proto.requires) {
+                        if let Some(call_span) = find_extract_in_stmts(body) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_WEAK_PRIMITIVE",
+                                    OvenVerdict::Underbaked,
+                                    call_span,
+                                    format!(
+                                        "simulator '{name}' invokes extract/ZKP.extract, but protocol '{p_name}' only requires Soundness (not KnowledgeSoundness)"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair("Upgrade 'requires Soundness' to 'requires ZKP.KnowledgeSoundness' (or provide an explicit extractor)."),
+                            );
+                        }
+                    }
+                }
+            }
+            TopDecl::Theorem { name, headers, proof, .. }
+            | TopDecl::Lemma { name, headers, proof, .. } => {
+                let mut reqs: Vec<String> = headers
+                    .requires
+                    .iter()
+                    .map(|e| format_expr(&e.node))
+                    .collect();
+                // Also pull requires from referenced protocol if theorem doesn't restate them.
+                if reqs.is_empty() {
+                    if let Some(claim) = &headers.claim {
+                        if let Expr::Realizes { proto, .. } = &claim.node {
+                            if let Some(p) = expr_head_name(&proto.node).and_then(|n| proto_map.get(n)) {
+                                reqs.extend(p.requires.iter().cloned());
+                            }
+                        }
+                    }
+                }
+                if has_only_plain_soundness(&reqs) {
+                    if let Some(span) = find_extract_or_ks_in_proof(proof) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_WEAK_PRIMITIVE",
+                                OvenVerdict::Underbaked,
+                                span,
+                                format!(
+                                    "proof of '{name}' invokes extract/ZKP.extract (or KnowledgeSoundness), but requires only Soundness"
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair("Change 'requires ZKP.Soundness' to 'requires ZKP.KnowledgeSoundness'.")
+                            .with_repair("Verify the ZKP scheme supplies an extractability interface in Gate 3."),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3c. E_ADEQ_QUANTUM_RO_MISMATCH: classical ROM under quantum / QPT threat
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Protocol { name, threat, oracles, .. } => {
+                let q_threat = threat.as_deref().is_some_and(is_quantum_text);
+                if q_threat {
+                    for (oname, oexpr) in oracles {
+                        if is_classical_rom_expr(&oexpr.node) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_QUANTUM_RO_MISMATCH",
+                                    OvenVerdict::Underbaked,
+                                    oexpr.span,
+                                    format!(
+                                        "protocol '{name}' declares classical ROM oracle '{oname}' under a quantum/QPT threat model"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Replace '{oname}: ROM(...)' with '{oname}: QROM(...)' and lift reductions using qrom_o2h."
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
+                let q_threat = headers.threat.as_deref().is_some_and(is_quantum_text);
+                if !q_threat {
+                    continue;
+                }
+                let mut flagged = false;
+                if let Some(t) = &headers.threat {
+                    if has_classical_rom_text(t) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_QUANTUM_RO_MISMATCH",
+                                OvenVerdict::Underbaked,
+                                decl.span,
+                                format!(
+                                    "theorem '{name}' uses classical ROM under a quantum/QPT threat model"
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair("Replace classical 'ROM' with 'QROM' in the theorem threat model and proof."),
+                        );
+                        flagged = true;
+                    }
+                }
+                if !flagged {
+                    for a in &headers.assuming {
+                        if is_classical_rom_expr(&a.node) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_QUANTUM_RO_MISMATCH",
+                                    OvenVerdict::Underbaked,
+                                    a.span,
+                                    format!(
+                                        "theorem '{name}' assumes classical ROM under a quantum/QPT threat model"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair("Replace classical 'ROM' with 'QROM'."),
+                            );
+                            flagged = true;
+                            break;
+                        }
+                    }
+                }
+                // Check referenced protocols for classical ROM oracles.
+                if !flagged {
+                    if let Some(claim) = &headers.claim {
+                        let mut idents = BTreeSet::new();
+                        collect_expr_idents(&claim.node, &mut idents);
+                        for d2 in decls {
+                            if let TopDecl::Protocol { name: pname, oracles, .. } = &d2.node {
+                                if idents.contains(pname) {
+                                    for (oname, oexpr) in oracles {
+                                        if is_classical_rom_expr(&oexpr.node) {
+                                            diags.push(
+                                                DiagnosticEnvelope::error(
+                                                    "E_ADEQ_QUANTUM_RO_MISMATCH",
+                                                    OvenVerdict::Underbaked,
+                                                    oexpr.span,
+                                                    format!(
+                                                        "theorem '{name}' claims quantum/QPT security for protocol '{pname}', which uses classical ROM oracle '{oname}'"
+                                                    ),
+                                                )
+                                                .with_cause(BurnCause::CapabilityGap)
+                                                .with_repair(format!(
+                                                    "Upgrade oracle '{oname}' in protocol '{pname}' from ROM to QROM."
+                                                )),
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let _ = sim_to_proto;
+}
+
+fn record_rom_tag(
+    oracle_name: &str,
+    expr: &Expr,
+    span: Span,
+    seen: &mut BTreeMap<String, (String, Span)>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if let Expr::Call { callee, args, .. } = expr {
+        if matches!(callee_base_name(&callee.node), Some("ROM" | "QROM")) {
+            if let Some(arg) = args.first() {
+                if let Expr::Str(tag) = &arg.value.node {
+                    if let Some((prev_name, prev_span)) = seen.get(tag) {
+                        let mut d = DiagnosticEnvelope::error(
+                            "E_ADEQ_DOMAIN_SEP_COLLISION",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "oracle '{oracle_name}' reuses domain-separation tag \"{tag}\" already used by '{prev_name}'"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Assign a distinct domain tag to '{oracle_name}' (e.g., \"{tag}/{oracle_name}\")."
+                        ));
+                        d.secondary_spans.push((*prev_span, format!("previous oracle '{prev_name}' with same tag")));
+                        diags.push(d);
+                    } else {
+                        seen.insert(tag.clone(), (oracle_name.to_string(), span));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_classical_rom_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } => matches!(callee_base_name(&callee.node), Some("ROM")),
+        Expr::Ident(s) => s == "ROM",
+        _ => false,
+    }
+}
+
+fn has_classical_rom_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let needle = b"ROM";
+    if bytes.len() < 3 {
+        return false;
+    }
+    for i in 0..=(bytes.len() - 3) {
+        if &bytes[i..i + 3] == needle {
+            let left_is_q = i > 0 && (bytes[i - 1] == b'Q' || bytes[i - 1] == b'q');
+            let left_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && !left_is_q);
+            let right_ok = i + 3 == bytes.len() || !bytes[i + 3].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_only_plain_soundness(reqs: &[String]) -> bool {
+    let has_soundness = reqs
+        .iter()
+        .any(|r| r == "Soundness" || r.ends_with(".Soundness"));
+    let has_ks = reqs.iter().any(|r| {
+        let low = r.to_lowercase();
+        low.contains("knowledgesoundness")
+            || low.contains("extract")
+            || low.ends_with(".pok")
+            || low == "pok"
+    });
+    has_soundness && !has_ks
+}
+
+fn find_extract_in_stmts(stmts: &[Spanned<Stmt>]) -> Option<Span> {
+    for s in stmts {
+        if let Some(sp) = find_extract_in_stmt(&s.node, s.span) {
+            return Some(sp);
+        }
+    }
+    None
+}
+
+fn find_extract_in_stmt(stmt: &Stmt, span: Span) -> Option<Span> {
+    match stmt {
+        Stmt::Assign { value, .. } => find_extract_in_expr(&value.node, value.span),
+        Stmt::Sample { dist, .. } => find_extract_in_expr(&dist.node, dist.span),
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => find_extract_in_expr(&e.node, e.span),
+        Stmt::Return(Some(e)) => find_extract_in_expr(&e.node, e.span),
+        Stmt::If { cond, then_branch, else_branch } => find_extract_in_expr(&cond.node, cond.span)
+            .or_else(|| find_extract_in_stmts(then_branch))
+            .or_else(|| else_branch.as_deref().and_then(find_extract_in_stmts)),
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            find_extract_in_stmts(body)
+        }
+        Stmt::Match { arms, .. } => arms.iter().find_map(|(_, b)| find_extract_in_stmts(b)),
+        _ => {
+            let _ = span;
+            None
+        }
+    }
+}
+
+fn find_extract_in_expr(expr: &Expr, span: Span) -> Option<Span> {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            if matches!(callee_base_name(&callee.node), Some("extract")) {
+                return Some(span);
+            }
+            for a in args {
+                if let Some(sp) = find_extract_in_expr(&a.value.node, a.value.span) {
+                    return Some(sp);
+                }
+            }
+            None
+        }
+        Expr::Unary { expr, .. } => find_extract_in_expr(&expr.node, expr.span),
+        Expr::Binary { lhs, rhs, .. } => find_extract_in_expr(&lhs.node, lhs.span)
+            .or_else(|| find_extract_in_expr(&rhs.node, rhs.span)),
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => find_extract_in_expr(&e.node, e.span),
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => find_extract_in_stmts(stmts),
+        _ => None,
+    }
+}
+
+fn find_extract_or_ks_in_proof(proof: &[Spanned<ProofItem>]) -> Option<Span> {
+    for item in proof {
+        match &item.node {
+            ProofItem::Case { body, .. } => {
+                if let Some(sp) = find_extract_or_ks_in_proof(body) {
+                    return Some(sp);
+                }
+            }
+            ProofItem::Game { patches, body, .. } => {
+                for p in patches {
+                    match &p.node {
+                        GamePatch::OnHandler { body, .. } => {
+                            if let Some(sp) = find_extract_in_stmts(body) {
+                                return Some(sp);
+                            }
+                        }
+                        GamePatch::Stmt(s) => {
+                            if let Some(sp) = find_extract_in_stmt(s, p.span) {
+                                return Some(sp);
+                            }
+                        }
+                        GamePatch::Replace { replacement, .. } => {
+                            if let Some(sp) = find_extract_in_expr(&replacement.node, replacement.span) {
+                                return Some(sp);
+                            }
+                        }
+                    }
+                }
+                if let Some(sp) = find_extract_in_stmts(body) {
+                    return Some(sp);
+                }
+            }
+            ProofItem::HopChain { hops, .. } => {
+                for h in hops {
+                    if h.strategy.kind == "reduce"
+                        && h.strategy.detail.to_lowercase().contains("knowledgesoundness")
+                    {
+                        return Some(item.span);
+                    }
+                }
+            }
+            ProofItem::ByStrategy(strat) => {
+                if strat.kind == "reduce" && strat.detail.to_lowercase().contains("knowledgesoundness") {
+                    return Some(item.span);
+                }
+            }
+            ProofItem::Stmt(s) => {
+                if let Some(sp) = find_extract_in_stmt(s, item.span) {
+                    return Some(sp);
+                }
+            }
+            ProofItem::CheckBound { .. } => {}
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Gate 4: E_ADEQ_SIM_ISOLATION_VIOLATION, E_ADEQ_UNDECLARED_ASSUMPTION, W_UNUSED_ASSUMPTION
+// ---------------------------------------------------------------------------
+
+fn gate4_isolation_and_assumptions(
+    decls: &[&Spanned<TopDecl>],
+    _proto_map: &BTreeMap<&str, &ProtoItem>,
+    lemma_assumps: &BTreeMap<String, Vec<String>>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // 4a. Simulator isolation violation
+    for decl in decls {
+        if let TopDecl::Simulator { name, body, .. } = &decl.node {
+            check_sim_isolation_stmts(name, body, diags);
+        }
+    }
+
+    // 4b. Undeclared & unused assumptions on theorems and lemmas
+    for decl in decls {
+        let (name, headers, proof) = match &decl.node {
+            TopDecl::Theorem { name, headers, proof, .. }
+            | TopDecl::Lemma { name, headers, proof, .. } => (name, headers, proof),
+            _ => continue,
+        };
+
+        let mut declared_assumps: Vec<(String, Span)> = Vec::new();
+        for a in &headers.assuming {
+            let mut atoms = Vec::new();
+            collect_assumption_atoms(&a.node, &mut atoms);
+            for atom in atoms {
+                declared_assumps.push((atom, a.span));
+            }
+        }
+
+        let mut declared_reqs: Vec<String> = Vec::new();
+        for r in &headers.requires {
+            collect_assumption_atoms(&r.node, &mut declared_reqs);
+        }
+
+        let mut reduced: Vec<(String, Span)> = Vec::new();
+        let mut consumed_texts: BTreeSet<String> = BTreeSet::new();
+        collect_proof_assump_usage(proof, lemma_assumps, &mut reduced, &mut consumed_texts);
+
+        for (used, span) in &reduced {
+            let in_assump = declared_assumps.iter().any(|(d, _)| assump_matches(d, used));
+            let in_req = declared_reqs.iter().any(|d| assump_matches(d, used));
+            if !in_assump && !in_req {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ADEQ_UNDECLARED_ASSUMPTION",
+                        OvenVerdict::Underbaked,
+                        *span,
+                        format!(
+                            "proof of '{name}' reduces to assumption '{used}', which is not declared in its 'assuming' header"
+                        ),
+                    )
+                    .with_cause(BurnCause::AdequacyCollapse)
+                    .with_repair(format!("Add '{used}' to the 'assuming' header of '{name}'.")),
+                );
+            }
+        }
+
+        if !proof.is_empty() {
+            for (decl_a, span) in &declared_assumps {
+                let used = reduced.iter().any(|(u, _)| assump_matches(decl_a, u))
+                    || consumed_texts.iter().any(|c| assump_matches(decl_a, c));
+                if !used {
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_UNUSED_ASSUMPTION",
+                            *span,
+                            format!(
+                                "assumption '{decl_a}' declared on '{name}' is never consumed by any reduction hop or lemma"
+                            ),
+                        )
+                        .with_repair(format!("Remove '{decl_a}' from 'assuming' or cite it in a reduction hop.")),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_sim_isolation_stmts(
+    sim_name: &str,
+    stmts: &[Spanned<Stmt>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { value, .. } => check_sim_isolation_expr(sim_name, &value.node, value.span, diags),
+            Stmt::Sample { dist, .. } => check_sim_isolation_expr(sim_name, &dist.node, dist.span, diags),
+            Stmt::Recv { source, .. } => check_sim_isolation_expr(sim_name, &source.node, source.span, diags),
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
+            }
+            Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+                check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                check_sim_isolation_expr(sim_name, &msg.node, msg.span, diags);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
+            }
+            Stmt::For { iter, body, .. } => {
+                check_sim_isolation_expr(sim_name, &iter.node, iter.span, diags);
+                check_sim_isolation_stmts(sim_name, body, diags);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
+                check_sim_isolation_stmts(sim_name, body, diags);
+            }
+            Stmt::Loop { body } => check_sim_isolation_stmts(sim_name, body, diags),
+            Stmt::If { cond, then_branch, else_branch } => {
+                check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
+                check_sim_isolation_stmts(sim_name, then_branch, diags);
+                if let Some(eb) = else_branch {
+                    check_sim_isolation_stmts(sim_name, eb, diags);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                check_sim_isolation_expr(sim_name, &scrutinee.node, scrutinee.span, diags);
+                for (_, body) in arms {
+                    check_sim_isolation_stmts(sim_name, body, diags);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_sim_isolation_expr(
+    sim_name: &str,
+    expr: &Expr,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Field { base, field } => {
+            if root_ident(&base.node) == Some("honest")
+                && matches!(
+                    field.as_str(),
+                    "sk" | "input" | "inputs" | "secret" | "randomness" | "coins" | "witness" | "priv"
+                )
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ADEQ_SIM_ISOLATION_VIOLATION",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "simulator '{sim_name}' directly accesses honest party private value 'honest.{field}'"
+                        ),
+                    )
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair("Restrict the simulator to public messages, ideal-functionality leakage, and extracted adversary inputs."),
+                );
+            } else {
+                check_sim_isolation_expr(sim_name, &base.node, base.span, diags);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            check_sim_isolation_expr(sim_name, &callee.node, callee.span, diags);
+            for a in args {
+                check_sim_isolation_expr(sim_name, &a.value.node, a.value.span, diags);
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
+            check_sim_isolation_expr(sim_name, &expr.node, expr.span, diags);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_sim_isolation_expr(sim_name, &lhs.node, lhs.span, diags);
+            check_sim_isolation_expr(sim_name, &rhs.node, rhs.span, diags);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_sim_isolation_expr(sim_name, &x.node, x.span, diags);
+            }
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => {
+            check_sim_isolation_stmts(sim_name, stmts, diags);
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
+            check_sim_isolation_expr(sim_name, &then_expr.node, then_expr.span, diags);
+            check_sim_isolation_expr(sim_name, &else_expr.node, else_expr.span, diags);
+        }
+        _ => {}
+    }
+}
+
+fn collect_assumption_atoms(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Binary { op: BinOp::BitOr, lhs, rhs } => {
+            collect_assumption_atoms(&lhs.node, out);
+            collect_assumption_atoms(&rhs.node, out);
+        }
+        _ => out.push(format_expr(expr)),
+    }
+}
+
+fn assump_matches(declared: &str, used: &str) -> bool {
+    if declared == used {
+        return true;
+    }
+    let d_head = assump_head(declared);
+    let u_head = assump_head(used);
+    if d_head == u_head {
+        return true;
+    }
+    let d_tail = d_head.rsplit('.').next().unwrap_or(d_head);
+    let u_tail = u_head.rsplit('.').next().unwrap_or(u_head);
+    d_tail == u_tail
+}
+
+fn assump_head(s: &str) -> &str {
+    s.split('(').next().unwrap_or(s).trim()
+}
+
+fn collect_proof_assump_usage(
+    proof: &[Spanned<ProofItem>],
+    lemma_assumps: &BTreeMap<String, Vec<String>>,
+    reduced: &mut Vec<(String, Span)>,
+    consumed: &mut BTreeSet<String>,
+) {
+    for item in proof {
+        match &item.node {
+            ProofItem::Case { body, .. } => {
+                collect_proof_assump_usage(body, lemma_assumps, reduced, consumed);
+            }
+            ProofItem::HopChain { hops, .. } => {
+                for h in hops {
+                    record_strategy_usage(&h.strategy, item.span, lemma_assumps, reduced, consumed);
+                    if let Some(loss) = &h.loss {
+                        collect_expr_idents(&loss.node, consumed);
+                    }
+                }
+            }
+            ProofItem::ByStrategy(strat) => {
+                record_strategy_usage(strat, item.span, lemma_assumps, reduced, consumed);
+            }
+            ProofItem::Game { .. } | ProofItem::CheckBound { .. } | ProofItem::Stmt(_) => {}
+        }
+    }
+}
+
+fn record_strategy_usage(
+    strat: &HopStrategy,
+    span: Span,
+    lemma_assumps: &BTreeMap<String, Vec<String>>,
+    reduced: &mut Vec<(String, Span)>,
+    consumed: &mut BTreeSet<String>,
+) {
+    if strat.kind == "reduce" {
+        let name = if !strat.detail.is_empty() {
+            strat.detail.clone()
+        } else if let Some(first) = strat.args.first() {
+            format_expr(&first.node)
+        } else {
+            String::new()
+        };
+        if !name.is_empty() {
+            consumed.insert(name.clone());
+            reduced.push((name, span));
+        }
+    }
+    // If strategy invokes a lemma (e.g., `using single_round_ddh_rerand`), pull its assumptions.
+    if !strat.detail.is_empty() {
+        if let Some(assumps) = lemma_assumps.get(strat.detail.trim()) {
+            for a in assumps {
+                consumed.insert(a.clone());
+            }
+        }
+    }
+    for a in &strat.args {
+        let mut idents = BTreeSet::new();
+        collect_expr_idents(&a.node, &mut idents);
+        for id in idents {
+            if let Some(assumps) = lemma_assumps.get(&id) {
+                for la in assumps {
+                    consumed.insert(la.clone());
+                }
+            }
+            consumed.insert(id);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 5: E_ADEQ_VACUOUS_PROTOCOL
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Clone, Copy)]
+struct FlowStatus {
+    always_aborts: bool,
+    produced_output: bool,
+    abort_span: Option<Span>,
+}
+
+fn gate5_vacuous_protocols(decls: &[&Spanned<TopDecl>], diags: &mut Vec<DiagnosticEnvelope>) {
+    for decl in decls {
+        if let TopDecl::Protocol { name, body, .. } = &decl.node {
+            let flow = analyze_proto_flow(body);
+            if flow.always_aborts && !flow.produced_output {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ADEQ_VACUOUS_PROTOCOL",
+                        OvenVerdict::Underbaked,
+                        flow.abort_span.unwrap_or(decl.span),
+                        format!(
+                            "protocol '{name}' unconditionally aborts before producing any output or deliver (vacuous completeness failure)"
+                        ),
+                    )
+                    .with_cause(BurnCause::AdequacyCollapse)
+                    .with_repair("Ensure an honest execution path reaches 'output' or 'deliver' without unconditionally aborting."),
+                );
+            }
+        }
+    }
+}
+
+fn analyze_proto_flow(stmts: &[Spanned<ProtoStmt>]) -> FlowStatus {
+    let mut status = FlowStatus::default();
+    let mut handler_count = 0usize;
+    let mut aborting_handlers = 0usize;
+    let mut handler_abort_span = None;
+
+    for item in stmts {
+        if status.always_aborts {
+            break;
+        }
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                let sub = analyze_proto_flow(body);
+                if sub.produced_output {
+                    status.produced_output = true;
+                }
+                if sub.always_aborts && !status.produced_output {
+                    status.always_aborts = true;
+                    status.abort_span = sub.abort_span.or(Some(item.span));
+                }
+            }
+            ProtoStmt::PartyBlock { body, .. } => {
+                let sub = analyze_stmt_flow(body);
+                if sub.produced_output {
+                    status.produced_output = true;
+                }
+                if sub.always_aborts && !status.produced_output {
+                    status.always_aborts = true;
+                    status.abort_span = sub.abort_span.or(Some(item.span));
+                }
+            }
+            ProtoStmt::OnHandler { body, .. } => {
+                handler_count += 1;
+                let sub = analyze_stmt_flow(body);
+                if sub.produced_output {
+                    status.produced_output = true;
+                }
+                if sub.always_aborts && !sub.produced_output {
+                    aborting_handlers += 1;
+                    handler_abort_span = handler_abort_span.or(sub.abort_span);
+                }
+            }
+            ProtoStmt::Stmt(s) => {
+                let sub = analyze_single_stmt_flow(s, item.span);
+                if sub.produced_output {
+                    status.produced_output = true;
+                }
+                if sub.always_aborts && !status.produced_output {
+                    status.always_aborts = true;
+                    status.abort_span = sub.abort_span.or(Some(item.span));
+                }
+            }
+            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
+        }
+    }
+
+    if !status.always_aborts
+        && !status.produced_output
+        && handler_count > 0
+        && aborting_handlers == handler_count
+    {
+        status.always_aborts = true;
+        status.abort_span = handler_abort_span;
+    }
+
+    status
+}
+
+fn analyze_stmt_flow(stmts: &[Spanned<Stmt>]) -> FlowStatus {
+    let mut status = FlowStatus::default();
+    for s in stmts {
+        if status.always_aborts {
+            break;
+        }
+        let sub = analyze_single_stmt_flow(&s.node, s.span);
+        if sub.produced_output {
+            status.produced_output = true;
+        }
+        if sub.always_aborts && !status.produced_output {
+            status.always_aborts = true;
+            status.abort_span = sub.abort_span.or(Some(s.span));
+        }
+    }
+    status
+}
+
+fn analyze_single_stmt_flow(stmt: &Stmt, span: Span) -> FlowStatus {
+    match stmt {
+        Stmt::Output(_) | Stmt::Deliver { .. } => FlowStatus {
+            always_aborts: false,
+            produced_output: true,
+            abort_span: None,
+        },
+        Stmt::Abort(_) => FlowStatus {
+            always_aborts: true,
+            produced_output: false,
+            abort_span: Some(span),
+        },
+        Stmt::Verify { cond: Spanned { node: Expr::Bool(false), .. }, .. } => FlowStatus {
+            always_aborts: true,
+            produced_output: false,
+            abort_span: Some(span),
+        },
+        Stmt::If { then_branch, else_branch: Some(eb), .. } => {
+            let t = analyze_stmt_flow(then_branch);
+            let e = analyze_stmt_flow(eb);
+            FlowStatus {
+                always_aborts: t.always_aborts && e.always_aborts,
+                produced_output: t.produced_output || e.produced_output,
+                abort_span: t.abort_span.or(e.abort_span),
+            }
+        }
+        Stmt::If { then_branch, else_branch: None, .. } => {
+            let t = analyze_stmt_flow(then_branch);
+            FlowStatus {
+                always_aborts: false,
+                produced_output: t.produced_output,
+                abort_span: None,
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            analyze_stmt_flow(body)
+        }
+        Stmt::Match { arms, .. } => {
+            if arms.is_empty() {
+                return FlowStatus::default();
+            }
+            let flows: Vec<FlowStatus> = arms.iter().map(|(_, b)| analyze_stmt_flow(b)).collect();
+            FlowStatus {
+                always_aborts: flows.iter().all(|f| f.always_aborts),
+                produced_output: flows.iter().any(|f| f.produced_output),
+                abort_span: flows.iter().find_map(|f| f.abort_span),
+            }
+        }
+        _ => FlowStatus::default(),
+    }
+}
+
+fn expr_head_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(s) => Some(s.as_str()),
+        Expr::Call { callee, .. } => callee_base_name(&callee.node),
+        Expr::Field { field, .. } => Some(field.as_str()),
+        _ => None,
+    }
+}

@@ -1,0 +1,579 @@
+use crate::common::{build_eval_options, emit_io_error, parse_file_only};
+use crate::render::{
+    render_bench_table, render_card, render_party_views, render_test_table, render_trace_table,
+    RenderConfig,
+};
+use proofoven_eval::{
+    eval_expr, roast_file, run_benches, run_sweep, run_tests, TraceEvent, Value,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+fn write_trace_jsonl(path: &Path, trace: &[TraceEvent]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create dir `{}`: {e}", parent.display()))?;
+    }
+    let mut buf = String::new();
+    for ev in trace {
+        let line = serde_json::to_string(ev)
+            .map_err(|e| format!("failed to serialize trace event: {e}"))?;
+        buf.push_str(&line);
+        buf.push('\n');
+    }
+    fs::write(path, buf).map_err(|e| format!("failed to write trace `{}`: {e}", path.display()))
+}
+
+pub fn cmd_roast(
+    file: &Path,
+    using: &[String],
+    device: &str,
+    seed: Option<&str>,
+    save_trace: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
+    let start = Instant::now();
+    let (display, _source, ast) = match parse_file_only(file, cfg) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let opts = match build_eval_options(seed, device, using) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+    let used_seed = opts.seed;
+    let used_device = opts.device.clone();
+
+    let report = match roast_file(&ast, opts) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(tp) = save_trace
+        && let Err(e) = write_trace_jsonl(tp, &report.trace)
+    {
+        emit_io_error(&tp.display().to_string(), &e, cfg);
+        return 1;
+    }
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "file": display,
+            "seed": format!("0x{used_seed:016x}"),
+            "device": used_device,
+            "elapsed_ms": elapsed_ms,
+            "op_count": report.op_count,
+            "last_value": report.last_value.to_display_string(),
+            "prints": report.prints,
+            "logs": report.logs,
+            "warnings": report.warnings,
+            "party_views": report.party_views,
+            "trace_events": report.trace.len(),
+            "trace_saved_to": save_trace.map(|p| p.display().to_string()),
+        }));
+        return 0;
+    }
+
+    let mut sections = vec![vec![
+        format!(
+            "File    {}  (seed: 0x{used_seed:016x}, device: {used_device})",
+            cfg.bold(&display)
+        ),
+        format!(
+            "Stats   {} ops · {:.2}ms · {} trace event(s)",
+            report.op_count,
+            elapsed_ms,
+            report.trace.len()
+        ),
+    ]];
+
+    if !report.warnings.is_empty() {
+        let mut wsec = vec![cfg.amber("Warnings")];
+        for w in &report.warnings {
+            wsec.push(format!("  ⚠ {w}"));
+        }
+        sections.push(wsec);
+    }
+
+    if !report.prints.is_empty() || !report.logs.is_empty() {
+        let mut osec = vec![cfg.bold("Output")];
+        for line in &report.prints {
+            osec.push(line.clone());
+        }
+        for line in &report.logs {
+            osec.push(format!("{} {line}", cfg.dim("[log]")));
+        }
+        sections.push(osec);
+    }
+
+    if !report.party_views.is_empty() {
+        let mut psec = vec![cfg.bold("Party Views")];
+        psec.extend(
+            render_party_views(&report.party_views, cfg)
+                .lines()
+                .map(|l| l.to_string()),
+        );
+        sections.push(psec);
+    }
+
+    if report.last_value != Value::Unit {
+        sections.push(vec![format!(
+            "Result  {}",
+            cfg.emerald(&report.last_value.to_display_string())
+        )]);
+    }
+
+    if let Some(tp) = save_trace {
+        sections.push(vec![format!(
+            "Trace   saved {} event(s) → {}",
+            report.trace.len(),
+            tp.display()
+        )]);
+    }
+
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Roast",
+            &format!("[{:.1}ms]", elapsed_ms),
+            &sections,
+            cfg,
+            Some((245, 180, 65))
+        )
+    );
+    0
+}
+
+pub fn cmd_eval(
+    args: &[String],
+    using: &[String],
+    seed: Option<&str>,
+    device: &str,
+    cfg: &RenderConfig,
+) -> i32 {
+    let (file_opt, expr_str) = match args {
+        [expr] => (None, expr.as_str()),
+        [file, expr] => (Some(PathBuf::from(file)), expr.as_str()),
+        _ => {
+            emit_io_error(
+                "eval",
+                "usage: oven eval [<file.oven>] <expr>",
+                cfg,
+            );
+            return 1;
+        }
+    };
+
+    let loaded_ast = if let Some(ref path) = file_opt {
+        match parse_file_only(path, cfg) {
+            Ok((_display, _src, ast)) => Some(ast),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+
+    let expr = match proofoven_syntax::parse_expr(expr_str) {
+        Ok(e) => e,
+        Err(errs) => {
+            crate::common::emit_parse_errors("<eval>", expr_str, &errs, cfg);
+            return 1;
+        }
+    };
+
+    let opts = match build_eval_options(seed, device, using) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error("<eval>", &e, cfg);
+            return 1;
+        }
+    };
+
+    let report = match eval_expr(loaded_ast.as_ref(), &expr, opts) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_io_error("<eval>", &e, cfg);
+            return 1;
+        }
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "file": file_opt.as_ref().map(|p| p.display().to_string()),
+            "expr": expr_str,
+            "type": report.last_value.type_name(),
+            "value": report.last_value.to_display_string(),
+            "prints": report.prints,
+            "logs": report.logs,
+            "warnings": report.warnings,
+            "op_count": report.op_count,
+        }));
+        return 0;
+    }
+
+    for p in &report.prints {
+        println!("{p}");
+    }
+    if cfg.verbose {
+        for l in &report.logs {
+            eprintln!("{} {l}", cfg.dim("[log]"));
+        }
+        for w in &report.warnings {
+            eprintln!("{} {w}", cfg.amber("warning:"));
+        }
+    }
+    println!("{}", report.last_value.to_display_string());
+    0
+}
+
+pub fn cmd_sweep(
+    file: &Path,
+    expr_str: Option<&str>,
+    runs: usize,
+    seed: Option<&str>,
+    device: &str,
+    cfg: &RenderConfig,
+) -> i32 {
+    let (display, _source, ast) = match parse_file_only(file, cfg) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let parsed_expr = match expr_str {
+        Some(s) => match proofoven_syntax::parse_expr(s) {
+            Ok(e) => Some(e),
+            Err(errs) => {
+                crate::common::emit_parse_errors("<sweep-expr>", s, &errs, cfg);
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let opts = match build_eval_options(seed, device, &[]) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+    let used_seed = opts.seed;
+
+    let report = match run_sweep(&ast, parsed_expr.as_ref(), runs, opts) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": report.failed == 0,
+            "file": display,
+            "seed": format!("0x{used_seed:016x}"),
+            "expr": expr_str,
+            "report": report,
+        }));
+        return if report.failed == 0 { 0 } else { 1 };
+    }
+
+    let status_badge = if report.failed == 0 {
+        cfg.emerald("✓ PASS")
+    } else {
+        cfg.crimson(&format!("✗ {} FAILED", report.failed))
+    };
+    let sec = vec![
+        format!("File        {}  (seed: 0x{used_seed:016x})", cfg.bold(&display)),
+        format!("Expression  {}", expr_str.unwrap_or("<top-level>")),
+        format!("Runs        {}", report.runs),
+        format!(
+            "Passed      {}  ·  Failed: {}",
+            cfg.emerald(&report.passed.to_string()),
+            if report.failed == 0 {
+                "0".to_string()
+            } else {
+                cfg.crimson(&report.failed.to_string())
+            }
+        ),
+        format!("Mean Ops    {:.1}", report.mean_ops),
+        format!("Duration    {:.2} ms", report.duration_ms),
+        format!("Throughput  {:.1} trials/s", report.throughput_per_sec),
+    ];
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Sweep",
+            &status_badge,
+            &[sec],
+            cfg,
+            Some(if report.failed == 0 {
+                (52, 211, 153)
+            } else {
+                (239, 68, 68)
+            })
+        )
+    );
+    if report.failed == 0 { 0 } else { 1 }
+}
+
+pub fn cmd_trace(
+    file: &Path,
+    using: &[String],
+    device: &str,
+    seed: Option<&str>,
+    save_trace: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
+    let (display, _source, ast) = match parse_file_only(file, cfg) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let opts = match build_eval_options(seed, device, using) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+    let report = match roast_file(&ast, opts) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+
+    if let Some(tp) = save_trace
+        && let Err(e) = write_trace_jsonl(tp, &report.trace)
+    {
+        emit_io_error(&tp.display().to_string(), &e, cfg);
+        return 1;
+    }
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "file": display,
+            "trace": report.trace,
+            "party_views": report.party_views,
+            "trace_saved_to": save_trace.map(|p| p.display().to_string()),
+        }));
+        return 0;
+    }
+
+    let mut sections = vec![vec![format!(
+        "File  {}  ·  {} trace event(s) · {} party view(s)",
+        cfg.bold(&display),
+        report.trace.len(),
+        report.party_views.len()
+    )]];
+
+    if report.trace.is_empty() {
+        sections.push(vec!["(no trace events recorded)".to_string()]);
+    } else {
+        sections.push(
+            render_trace_table(&report.trace, cfg)
+                .lines()
+                .map(|l| l.to_string())
+                .collect(),
+        );
+    }
+
+    if !report.party_views.is_empty() {
+        let mut psec = vec![cfg.bold("Per-Party Message Flow")];
+        psec.extend(
+            render_party_views(&report.party_views, cfg)
+                .lines()
+                .map(|l| l.to_string()),
+        );
+        sections.push(psec);
+    }
+
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Trace",
+            &format!("{} events", report.trace.len()),
+            &sections,
+            cfg,
+            Some((125, 211, 252))
+        )
+    );
+    0
+}
+
+pub fn cmd_bench(file: &Path, device: &str, seed: Option<&str>, cfg: &RenderConfig) -> i32 {
+    let (display, _source, ast) = match parse_file_only(file, cfg) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let opts = match build_eval_options(seed, device, &[]) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+    let outcomes = match run_benches(&ast, opts) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error(&display, &e, cfg);
+            return 1;
+        }
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "file": display,
+            "benchmarks": outcomes,
+        }));
+        return 0;
+    }
+
+    let mut sections = vec![vec![format!(
+        "File  {}  ·  {} benchmark result(s)",
+        cfg.bold(&display),
+        outcomes.len()
+    )]];
+    if outcomes.is_empty() {
+        sections.push(vec!["(no `bench` blocks found)".to_string()]);
+    } else {
+        sections.push(
+            render_bench_table(&outcomes, cfg)
+                .lines()
+                .map(|l| l.to_string())
+                .collect(),
+        );
+    }
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Bench",
+            &format!("{} items", outcomes.len()),
+            &sections,
+            cfg,
+            Some((245, 180, 65))
+        )
+    );
+    0
+}
+
+pub fn cmd_test(files: &[PathBuf], seed: Option<&str>, device: &str, cfg: &RenderConfig) -> i32 {
+    if files.is_empty() {
+        emit_io_error("test", "no `.oven` files specified", cfg);
+        return 1;
+    }
+    let opts = match build_eval_options(seed, device, &[]) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error("test", &e, cfg);
+            return 1;
+        }
+    };
+
+    let mut all_rows = Vec::new();
+    let mut file_errors = Vec::new();
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+
+    for path in files {
+        let (display, _source, ast) = match parse_file_only(path, cfg) {
+            Ok(x) => x,
+            Err(_) => {
+                file_errors.push(path.display().to_string());
+                failed += 1;
+                continue;
+            }
+        };
+        match run_tests(&ast, opts.clone()) {
+            Ok(outcomes) => {
+                for o in outcomes {
+                    if o.passed {
+                        passed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    all_rows.push((display.clone(), o));
+                }
+            }
+            Err(e) => {
+                file_errors.push(format!("{display}: {e}"));
+                failed += 1;
+            }
+        }
+    }
+
+    if cfg.is_json() {
+        let json_rows: Vec<_> = all_rows
+            .iter()
+            .map(|(f, o)| {
+                serde_json::json!({
+                    "file": f,
+                    "outcome": o,
+                })
+            })
+            .collect();
+        cfg.print_json(&serde_json::json!({
+            "ok": failed == 0,
+            "passed": passed,
+            "failed": failed,
+            "file_errors": file_errors,
+            "results": json_rows,
+        }));
+        return if failed == 0 { 0 } else { 1 };
+    }
+
+    let badge = if failed == 0 {
+        cfg.emerald(&format!("✓ {passed} PASSED"))
+    } else {
+        cfg.crimson(&format!("✗ {failed} FAILED"))
+    };
+    let mut sections = vec![vec![format!(
+        "Files  {}  ·  Passed: {}  ·  Failed: {}",
+        files.len(),
+        passed,
+        failed
+    )]];
+    if !all_rows.is_empty() {
+        sections.push(
+            render_test_table(&all_rows, cfg)
+                .lines()
+                .map(|l| l.to_string())
+                .collect(),
+        );
+    }
+    if !file_errors.is_empty() {
+        let mut esec = vec![cfg.crimson("File Errors")];
+        for e in &file_errors {
+            esec.push(format!("  • {e}"));
+        }
+        sections.push(esec);
+    }
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Test",
+            &badge,
+            &sections,
+            cfg,
+            Some(if failed == 0 {
+                (52, 211, 153)
+            } else {
+                (239, 68, 68)
+            })
+        )
+    );
+    if failed == 0 { 0 } else { 1 }
+}

@@ -1,0 +1,102 @@
+// Phase 0-1 Algorithm Suite: Standalone Crypto Math, EC, Shamir SS & Distributions
+// Demonstrates CRT, egcd, mod_inv, is_prime, P256 scalar mul/add, Shamir (t, n)
+// secret sharing, and std.dist tvd/entropy -- with ZERO `protocol` wrapper!
+
+level L1
+import std.math.{crt, egcd, mod_inv, mod_pow, is_prime}
+import std.ec.P256
+import std.poly.{poly_eval, lagrange_interp}
+import std.dist.{uniform, cbd, tvd, entropy}
+
+// 1. Standalone CRT & RSA-CRT modular exponentiation helper
+fn rsa_crt_exp(m: Int, d: Int, p: Int, q: Int) -> Int:
+  dp = d % (p - 1)
+  dq = d % (q - 1)
+  sp = mod_pow(m % p, dp, p)
+  sq = mod_pow(m % q, dq, q)
+  return crt([sp, sq], [p, q])
+
+// 2. Standalone P256 Pedersen-style commitment & homomorphic add
+fn p256_pedersen_commit(G: P256.Point, H: P256.Point, m: P256.Scalar, r: P256.Scalar) -> P256.Point:
+  (G * m) + (H * r)
+
+// 3. Standalone Shamir (t, n) Secret Sharing over prime field F_p
+fn shamir_split(secret: F_p, t: Nat, n: Nat) -> (F_p, F_p)[*]:
+  verify t >= 1 and t <= n else abort("invalid_threshold")
+  coeffs = [secret] || [ <-$ uniform(F_p) | _ in 1..t ]
+  return [ (i, poly_eval(coeffs, i)) | i in 1..=n ]
+
+fn shamir_reconstruct(shares: (F_p, F_p)[*]) -> F_p:
+  poly = lagrange_interp(shares)
+  return poly_eval(poly, 0)
+
+// 4. Standalone statistical check using std.dist
+fn check_uniform_vs_cbd() -> (Real, Real):
+  u_samples   = [ <-$ uniform(0..16) | _ in 0..4096 ]
+  cbd_samples = [ cbd(2) | _ in 0..4096 ]
+  h_u   = entropy(u_samples)
+  h_cbd = entropy(cbd_samples)
+  return (h_u, h_cbd)
+
+test "standalone CRT, egcd, mod_inv, and is_prime":
+  // Sunzi's classic CRT example: x = 2 mod 3, 3 mod 5, 2 mod 7 => x = 23
+  x = crt([2, 3, 2], [3, 5, 7])
+  assert(x == 23, "CRT solution must be 23")
+  assert(x % 3 == 2 and x % 5 == 3 and x % 7 == 2)
+
+  // Extended GCD
+  (g, s, t) = egcd(240, 46)
+  assert(g == 2, "gcd(240, 46) == 2")
+  assert(240 * s + 46 * t == g, "Bezout identity failed")
+
+  // Modular inverse & primality
+  inv = mod_inv(17, 3120)
+  assert(inv == 2753, "17^-1 mod 3120 == 2753")
+  assert((17 * inv) % 3120 == 1)
+  assert(is_prime(65537) == true)
+  assert(is_prime(65535) == false)
+
+  // Toy RSA-CRT matches direct mod_pow
+  p = 61
+  q = 53
+  n = p * q
+  d = 2753
+  m = 65
+  assert(rsa_crt_exp(m, d, p, q) == mod_pow(m, d, n), "RSA-CRT mismatch")
+
+test "standalone P256 elliptic curve arithmetic":
+  a <-$ P256.Scalar
+  b <-$ P256.Scalar
+  P = P256.G * a
+  Q = P256.G * b
+  // Homomorphic scalar addition & DH commutativity
+  assert(P + Q == P256.G * (a + b), "P256 scalar additivity failed")
+  assert(Q * a == P * b, "P256 Diffie-Hellman commutativity failed")
+
+  // Pedersen commitment additive homomorphism
+  H = P256.G * 42
+  c1 = p256_pedersen_commit(P256.G, H, 10, a)
+  c2 = p256_pedersen_commit(P256.G, H, 25, b)
+  c_sum = p256_pedersen_commit(P256.G, H, 35, a + b)
+  assert(c1 + c2 == c_sum, "Pedersen homomorphism failed")
+
+property "Shamir reconstructs from any t-of-n shares" (trials = 1_000):
+  secret <-$ uniform(F_p)
+  shares = shamir_split(secret, t = 3, n = 5)
+  subset = [ shares[0], shares[2], shares[4] ]
+  assert(shamir_reconstruct(subset) == secret, "Shamir reconstruction failed")
+
+test "standalone std.dist tvd and entropy":
+  u1 = [ <-$ uniform(0..8) | _ in 0..8192 ]
+  u2 = [ <-$ uniform(0..8) | _ in 0..8192 ]
+  d = tvd(u1, u2)
+  assert(d < 0.05, "TVD between two uniform samples must be small")
+  (h_u, h_cbd) = check_uniform_vs_cbd()
+  assert(h_u > 3.8, "uniform(0..16) entropy should be near 4 bits")
+  assert(h_cbd > 1.7 and h_cbd < 2.3, "CBD(2) entropy should be near 2 bits")
+
+bench "Shamir Lagrange interpolation O(t^2) scaling":
+  s = 1234567
+  sh = shamir_split(s, t = 8, n = 16)
+  time(shamir_reconstruct(sh[0..8]), iters = 2_000)
+  bigo(shamir_reconstruct, vary = (t: 2..32))

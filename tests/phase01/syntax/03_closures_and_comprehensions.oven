@@ -1,0 +1,73 @@
+// Phase 0-1 Syntax Test 03: Arrow Closures, Comprehensions, Slicing & Codecs
+// Verifies normal & curried `=>` closures, higher-order functions, 1D/2D matrix
+// comprehensions (like AES ShiftRows), bit/list slicing, and Alpha26/Hex/Utf8.
+
+level L1
+import std.text.{Alpha26, Hex, Utf8}
+
+// 1. Higher-order function accepting an arrow closure
+fn apply_twice(f, x: Nat) -> Nat:
+  f(f(x))
+
+fn map_list(f, xs: Nat[*]) -> Nat[*]:
+  [ f(x) | x in xs ]
+
+// 2. 2D matrix comprehension (AES 4x4 column-major ShiftRows)
+fn shift_rows_4x4(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn inv_shift_rows_4x4(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + 4 - r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+// 3. Bit & array slicing
+fn split_and_swap(block: Bits(64)) -> Bits(64):
+  lo = block[0..32]
+  hi = block[32..64]
+  return hi || lo
+
+// 4. Filtered 1D comprehension & set comprehension
+fn odd_squares(limit: Nat) -> Nat[*]:
+  [ x^2 | x in 0..limit if x % 2 == 1 ]
+
+test "closures, comprehensions, slicing, and codecs":
+  // Normal multi-arg and single-arg arrow functions
+  add_k = (x, k) => x + k
+  inc   = (x) => x + 1
+  assert(add_k(10, 5) == 15)
+  assert(apply_twice(inc, 4) == 6)
+
+  // Curried arrow function specializing a shift cipher
+  make_shift = (k) => (pt) => [ (c + k) % 26 | c in pt ]
+  rot3 = make_shift(3)
+  ct = rot3(Alpha26("HELLO"))
+  assert(Alpha26.decode(ct) == "KHOOR", "curried shift failed")
+
+  // Map over list using inline closure
+  doubled = map_list((x) => x * 2, [1, 2, 3, 4])
+  assert(doubled == [2, 4, 6, 8])
+
+  // 2D matrix comprehension round-trip
+  mat = [
+    [0x00, 0x01, 0x02, 0x03],
+    [0x10, 0x11, 0x12, 0x13],
+    [0x20, 0x21, 0x22, 0x23],
+    [0x30, 0x31, 0x32, 0x33]
+  ]
+  shifted = shift_rows_4x4(mat)
+  assert(shifted[0][1] == 0x11, "row 1 shift mismatch")
+  assert(shifted[0][2] == 0x22, "row 2 shift mismatch")
+  assert(shifted[0][3] == 0x33, "row 3 shift mismatch")
+  assert(inv_shift_rows_4x4(shifted) == mat, "inv_shift_rows failed")
+
+  // Bit slicing
+  swapped = split_and_swap(0x11223344AABBCCDD:64)
+  assert(swapped == 0xAABBCCDD11223344:64)
+
+  // Filtered comprehension
+  assert(odd_squares(8) == [1, 9, 25, 49])
+
+  // Hex & Utf8 codecs
+  raw_hex = Hex("DEADBEEF")
+  assert(Hex.encode(raw_hex) == "deadbeef")
+  utf_bytes = Utf8("ProofOven")
+  assert(Utf8.decode(utf_bytes) == "ProofOven")

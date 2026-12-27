@@ -1,0 +1,13 @@
+[package]
+name = "proofoven-cryptanalysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+proofoven-eval = { path = "../proofoven-eval" }
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true

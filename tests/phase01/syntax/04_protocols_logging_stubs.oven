@@ -1,0 +1,72 @@
+// Phase 0-1 Syntax Test 04: Protocols, Arrows, Logging, Stubs & Generators
+// Verifies manual rounds, loop-driven rounds, inline `A -> B:` arrows,
+// `print`/`log`/`assert`, `stub`/`using` primitive swaps, and algorithmic generators.
+
+level L1
+import std.hash.SHA256
+
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+// 1. Manual 2-round Commit-Reveal protocol
+protocol CommitReveal
+  oracles H: ROM("commit_reveal/v1")
+:
+  round 1:
+    Alice: r <-$ uniform(Bits(128))
+           comm = H(val || r)
+           log("Alice.commit", comm)
+    Alice -> Bob: comm
+
+  round 2:
+    Alice -> Bob: (val, r)
+    Bob: verify H(val || r) == comm else abort("bad_opening")
+         log("Bob.accepted", val)
+         output val
+
+// 2. Loop-driven multi-round hash chain protocol
+protocol PingPongChain(rounds: Nat)
+  oracles H: ROM("pingpong/v1")
+:
+  state: last_r = 0, digest = 0x00:256
+
+  round r in 1..=rounds:
+    L: tag = H(r || digest || msg_r)
+    L -> S: (r, tag)
+    S: verify r == last_r + 1 else abort("out_of_order")
+       last_r = r
+       digest = H(digest || tag)
+       log("S.step", r, digest)
+    S -> L: (r, digest)
+    L: output digest
+
+// 3. Algorithmic input generator (both function & yield style)
+fn gen_msg(r: Nat) -> Bits(64):
+  SHA256(r || 0xABCD:16)[0..64]
+
+fn gen_stream(count: Nat):
+  for r in 1..=count:
+    yield gen_msg(r)
+
+// 4. Scenario combining exact, seeded random, algorithmic generator & pinned coins
+scenario "pingpong_with_generator" for PingPongChain(rounds = 4) [seed = 0x1337]:
+  inputs:
+    L.msg[1]     = 0x0102030405060708:64
+    L.msg[2]    <-$ uniform(Bits(64))
+    L.msg[3..=4] <- gen_msg(r)
+  parties: L honest, S honest
+  step round 1
+  for r in 2..=4:
+    step round r
+  expect: no_abort
+
+test "direct protocol call, stub swap, and PartyView logging":
+  // Concrete SHA256 execution
+  res_real = CommitReveal(using H = SHA256)(Alice.val = 0xCAFEBABE:32)
+  assert(res_real.Bob.output == 0xCAFEBABE:32, "concrete CommitReveal failed")
+
+  // Ideal RandomOracle stub swap
+  res_stub = CommitReveal(using H = H_ideal)(Alice.val = 0xCAFEBABE:32)
+  assert(res_stub.Bob.output == 0xCAFEBABE:32, "stub CommitReveal failed")
+
+  print("CommitReveal output =", res_real.Bob.output)
+  log(res_real.views.Alice, res_real.views.Bob)

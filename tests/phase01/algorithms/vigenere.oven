@@ -1,0 +1,77 @@
+// Phase 0-1 Algorithm Suite: Vigenere Cipher (Repeating BRK-20 & One-Time STR-27)
+// Demonstrates repeating-key Vigenere (broken when |k| < |pt|) and one-time pad
+// Vigenere (perfect secrecy when |k| >= |pt| and k is uniform & single-use).
+
+level L1
+import std.text.Alpha26
+
+fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  m = |key|
+  assert(m > 0, "Vigenere key must be non-empty")
+  return [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+fn vigenere_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  m = |key|
+  assert(m > 0, "Vigenere key must be non-empty")
+  return [ (ct[i] + 26 - (key[i % m] % 26)) % 26 | i in 0..|ct| ]
+
+// One-time Vigenere over Z_26 (enforces |key| >= |pt|)
+fn vigenere_otp_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  verify |key| >= |pt| else abort("otp_key_too_short")
+  return [ (pt[i] + key[i]) % 26 | i in 0..|pt| ]
+
+fn vigenere_otp_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  verify |key| >= |ct| else abort("otp_key_too_short")
+  return [ (ct[i] + 26 - (key[i] % 26)) % 26 | i in 0..|ct| ]
+
+// Algorithmic generator varying key-to-plaintext ratio
+fn gen_vigenere_case(pt_len: Nat, key_len: Nat) -> (Z_26[*], Z_26[*]):
+  pt  = [ (i * 5 + 1) % 26 | i in 0..pt_len ]
+  key = [ (j * 11 + 7) % 26 | j in 0..key_len ]
+  return (pt, key)
+
+// Index of Coincidence helper (used to distinguish repeating Vigenere from uniform)
+fn index_of_coincidence(xs: Z_26[*]) -> Real:
+  n = |xs|
+  if n < 2:
+    return 0.0
+  acc = 0
+  for letter in 0..26:
+    cnt = 0
+    for c in xs:
+      if c == letter:
+        cnt = cnt + 1
+    acc = acc + cnt * (cnt - 1)
+  return acc / (n * (n - 1))
+
+test "Vigenere classical KATs and key-length ratios":
+  // Classic KAT: ATTACKATDAWN + LEMON -> LXFOPVEFRNHR
+  pt  = Alpha26("ATTACKATDAWN")
+  key = Alpha26("LEMON")
+  ct  = vigenere_enc(pt, key)
+  assert(Alpha26.decode(ct) == "LXFOPVEFRNHR", "classic Vigenere KAT failed")
+  assert(vigenere_dec(ct, key) == pt, "decrypt mismatch")
+
+  // Key length 1 reduces to Caesar
+  assert(vigenere_enc(Alpha26("HELLO"), [3]) == Alpha26("KHOOR"))
+
+  // Key length == plaintext length (one-time Vigenere)
+  otp_k = Alpha26("XMCKLABCDEFG")
+  otp_c = vigenere_otp_enc(pt, otp_k)
+  assert(vigenere_otp_dec(otp_c, otp_k) == pt, "OTP Vigenere round-trip failed")
+
+  // Key length > plaintext length
+  (p2, k2) = gen_vigenere_case(10, 24)
+  assert(vigenere_dec(vigenere_enc(p2, k2), k2) == p2)
+
+property "Vigenere round-trip across key ratios m/n" (trials = 10_000):
+  n   <-$ uniform(1..128)
+  m   <-$ uniform(1..64)
+  pt  <-$ uniform(Z_26[n])
+  key <-$ uniform(Z_26[m])
+  assert(vigenere_dec(vigenere_enc(pt, key), key) == pt)
+
+bench "Vigenere linear scaling":
+  (pt_big, key_short) = gen_vigenere_case(512, 8)
+  time(vigenere_enc(pt_big, key_short), iters = 5_000)
+  bigo(vigenere_enc, vary = (n: 32..2048))

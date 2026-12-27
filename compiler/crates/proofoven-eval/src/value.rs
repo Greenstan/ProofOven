@@ -1,0 +1,266 @@
+use num_bigint::BigInt;
+use proofoven_syntax::{LambdaBody, Param};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartyView {
+    pub party: String,
+    pub inputs: BTreeMap<String, String>,
+    pub outputs: Vec<String>,
+    pub sent: Vec<(u64, String, String)>,     // (round, to, msg)
+    pub received: Vec<(u64, String, String)>, // (round, from, msg)
+    pub coins: Vec<(String, String)>,
+    pub ro_queries: Vec<(String, String, String)>, // (oracle, input, output)
+    pub state_snapshots: Vec<(u64, BTreeMap<String, String>)>,
+    pub aborted: Option<String>,
+}
+
+impl PartyView {
+    pub fn new(party: impl Into<String>) -> Self {
+        Self {
+            party: party.into(),
+            inputs: BTreeMap::new(),
+            outputs: Vec::new(),
+            sent: Vec::new(),
+            received: Vec::new(),
+            coins: Vec::new(),
+            ro_queries: Vec::new(),
+            state_snapshots: Vec::new(),
+            aborted: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraceEvent {
+    pub step: usize,
+    pub round: u64,
+    pub party: Option<String>,
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestOutcome {
+    pub name: String,
+    pub is_property: bool,
+    pub trials: usize,
+    pub passed: bool,
+    pub error: Option<String>,
+    pub shrunk_counterexample: Option<String>,
+    pub duration_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchOutcome {
+    pub name: String,
+    pub kind: String, // "time" | "bigo" | "plot"
+    pub summary: String,
+    pub ns_per_op: Option<f64>,
+    pub empirical_bigo: Option<String>,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvalOptions {
+    pub seed: u64,
+    pub max_steps: usize,
+    pub device: String,
+    pub using_overrides: BTreeMap<String, String>,
+    pub allow_io: bool,
+}
+
+impl Default for EvalOptions {
+    fn default() -> Self {
+        Self {
+            seed: 0x5052_4F4F_4630_3031,
+            max_steps: 2_000_000,
+            device: "cpu".to_string(),
+            using_overrides: BTreeMap::new(),
+            allow_io: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Unit,
+    Bool(bool),
+    Int(i128),
+    BigInt(BigInt),
+    Float(f64),
+    Str(String),
+    Bytes(Vec<u8>),
+    List(Vec<Value>),
+    Tuple(Vec<Value>),
+    Set(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+    Closure {
+        params: Vec<Param>,
+        body: LambdaBody,
+        captured: BTreeMap<String, Value>,
+    },
+    BuiltinFn(String),
+    ProtocolRef(String),
+    ModuleRef(String),
+    PartyViewVal(PartyView),
+}
+
+impl Value {
+    pub fn as_i128(&self) -> Result<i128, String> {
+        match self {
+            Value::Int(n) => Ok(*n),
+            Value::BigInt(b) => b
+                .try_into()
+                .map_err(|_| format!("BigInt {b} does not fit in i128")),
+            other => Err(format!("expected Int, got {}", other.type_name())),
+        }
+    }
+
+    pub fn as_bool(&self) -> Result<bool, String> {
+        match self {
+            Value::Bool(b) => Ok(*b),
+            other => Err(format!("expected Bool, got {}", other.type_name())),
+        }
+    }
+
+    pub fn as_str(&self) -> Result<&str, String> {
+        match self {
+            Value::Str(s) => Ok(s.as_str()),
+            other => Err(format!("expected Str, got {}", other.type_name())),
+        }
+    }
+
+    pub fn as_bytes(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Value::Bytes(b) => Ok(b.clone()),
+            Value::List(xs) => xs
+                .iter()
+                .map(|v| Ok((v.as_i128()?.rem_euclid(256)) as u8))
+                .collect(),
+            Value::Str(s) => Ok(s.as_bytes().to_vec()),
+            other => Err(format!("expected Bytes, got {}", other.type_name())),
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Unit => "Unit",
+            Value::Bool(_) => "Bool",
+            Value::Int(_) => "Int",
+            Value::BigInt(_) => "BigInt",
+            Value::Float(_) => "Float",
+            Value::Str(_) => "Str",
+            Value::Bytes(_) => "Bytes",
+            Value::List(_) => "List",
+            Value::Tuple(_) => "Tuple",
+            Value::Set(_) => "Set",
+            Value::Map(_) => "Map",
+            Value::Closure { .. } | Value::BuiltinFn(_) => "Fn",
+            Value::ProtocolRef(_) => "Protocol",
+            Value::ModuleRef(_) => "Module",
+            Value::PartyViewVal(_) => "PartyView",
+        }
+    }
+
+    pub fn to_display_string(&self) -> String {
+        format!("{self}")
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Unit => write!(f, "()"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Int(n) => write!(f, "{n}"),
+            Value::BigInt(b) => write!(f, "{b}"),
+            Value::Float(x) => write!(f, "{x}"),
+            Value::Str(s) => write!(f, "\"{s}\""),
+            Value::Bytes(bs) => {
+                write!(f, "0x")?;
+                for b in bs {
+                    write!(f, "{b:02x}")?;
+                }
+                Ok(())
+            }
+            Value::List(xs) => {
+                write!(f, "[")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                write!(f, "]")
+            }
+            Value::Tuple(xs) => {
+                write!(f, "(")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                write!(f, ")")
+            }
+            Value::Set(xs) => {
+                write!(f, "{{")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Map(m) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in m.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Closure { .. } => write!(f, "<closure>"),
+            Value::BuiltinFn(n) => write!(f, "<fn {n}>"),
+            Value::ProtocolRef(n) => write!(f, "<protocol {n}>"),
+            Value::ModuleRef(n) => write!(f, "<module {n}>"),
+            Value::PartyViewVal(v) => write!(
+                f,
+                "PartyView({}, outputs={}, sent={}, recv={})",
+                v.party,
+                v.outputs.len(),
+                v.sent.len(),
+                v.received.len()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EvalReport {
+    pub last_value: Value,
+    pub prints: Vec<String>,
+    pub logs: Vec<String>,
+    pub party_views: BTreeMap<String, PartyView>,
+    pub trace: Vec<TraceEvent>,
+    pub test_outcomes: Vec<TestOutcome>,
+    pub bench_outcomes: Vec<BenchOutcome>,
+    pub op_count: u64,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepReport {
+    pub runs: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub mean_ops: f64,
+    pub duration_ms: f64,
+    pub throughput_per_sec: f64,
+}

@@ -1,0 +1,202 @@
+// Phase 0-1 Large Case LC-03: Unified MPC, Threshold, OT/GC & zk_tx Showcase (~235 LOC)
+// Demonstrates seamless composition of Schnorr ID, Shamir (t, n) SS, 1-of-2 OT,
+// Garbled Circuit evaluation, and `zk_tx ShieldedTransfer` with direct calls & logging.
+
+level L1
+import std.hash.{SHA256, Poseidon2}
+import std.ec.{P256, Ristretto255}
+import std.poly.{poly_eval, lagrange_interp}
+
+module MpcZkShowcase:
+  // =========================================================================
+  // 1. Shamir (t, n) Secret Sharing + Additive Share Refresh
+  // =========================================================================
+  fn shamir_split(secret: F_p, t: Nat, n: Nat) -> (F_p, F_p)[*]:
+    verify t >= 1 and t <= n else abort("invalid_threshold")
+    coeffs = [secret] || [ <-$ uniform(F_p) | _ in 1..t ]
+    return [ (i, poly_eval(coeffs, i)) | i in 1..=n ]
+
+  fn shamir_reconstruct(shares: (F_p, F_p)[*]) -> F_p:
+    poly = lagrange_interp(shares)
+    return poly_eval(poly, 0)
+
+  fn shamir_add(s1: (F_p, F_p)[*], s2: (F_p, F_p)[*]) -> (F_p, F_p)[*]:
+    verify |s1| == |s2| else abort("share_len_mismatch")
+    return [ (s1[i].0, s1[i].1 + s2[i].1) | i in 0..|s1| ]
+
+  // =========================================================================
+  // 2. Manual 3-Round Schnorr Identification Protocol
+  // =========================================================================
+  protocol SchnorrID(G: PrimeOrderGroup(lambda))
+    threat malicious static (1-of-2, PPT)
+  :
+    round 1:
+      P: r <-$ Z_q
+         A = g^r
+         log("Schnorr.P.A", A)
+      P -> V: A
+
+    round 2:
+      V: c <-$ Z_q
+         log("Schnorr.V.c", c)
+      V -> P: c
+
+    round 3:
+      P: z = r + c * sk
+      P -> V: z
+      V: verify g^z == A * pk^c else abort("invalid_schnorr_proof")
+         output true
+
+  // =========================================================================
+  // 3. 1-of-2 Oblivious Transfer Protocol + Ideal Functionality
+  // =========================================================================
+  functionality F_OT:
+    parties: S, R
+    on input(S, Pair(m0, m1)):
+      s0 = m0
+      s1 = m1
+    on input(R, Bit(b)):
+      deliver(R, Msg(if b == 0 then s0 else s1))
+
+  protocol SimplestOT(G: PrimeOrderGroup(lambda))
+    realizes F_OT
+    oracles  H: ROM("showcase/ot")
+  :
+    round 1:
+      S: a <-$ Z_q
+         A = g^a
+      S -> R: A
+
+    round 2:
+      R: r <-$ Z_q
+         B = if b == 0 then g^r else A * g^r
+      R -> S: B
+
+    round 3:
+      S: k0 = H(0 || B^a)[0..128]
+         k1 = H(1 || (B * A^-1)^a)[0..128]
+         c0 = m0 xor k0
+         c1 = m1 xor k1
+      S -> R: (c0, c1)
+      R: kb = H(b || A^r)[0..128]
+         out = (if b == 0 then c0 else c1) xor kb
+         log("OT.R.received", out)
+         output out
+
+  // =========================================================================
+  // 4. Toy Yao Garbled Circuit: 2-Gate Half-Adder (XOR + AND)
+  // =========================================================================
+  struct WirePair:
+    w0: Bits(128)
+    w1: Bits(128)
+
+  struct GarbledTable:
+    rows: Bits(128)[4]
+
+  fn gate_pad(wa: Bits(128), wb: Bits(128), gid: Nat) -> Bits(128):
+    SHA256(wa || wb || gid)[0..128]
+
+  fn garble_xor(a: WirePair, b: WirePair, c: WirePair, gid: Nat) -> GarbledTable:
+    GarbledTable {
+      rows: [
+        gate_pad(a.w0, b.w0, gid) xor c.w0,
+        gate_pad(a.w0, b.w1, gid) xor c.w1,
+        gate_pad(a.w1, b.w0, gid) xor c.w1,
+        gate_pad(a.w1, b.w1, gid) xor c.w0
+      ]
+    }
+
+  fn garble_and(a: WirePair, b: WirePair, c: WirePair, gid: Nat) -> GarbledTable:
+    GarbledTable {
+      rows: [
+        gate_pad(a.w0, b.w0, gid) xor c.w0,
+        gate_pad(a.w0, b.w1, gid) xor c.w0,
+        gate_pad(a.w1, b.w0, gid) xor c.w0,
+        gate_pad(a.w1, b.w1, gid) xor c.w1
+      ]
+    }
+
+  fn eval_gate(tbl: GarbledTable, wa: Bits(128), wb: Bits(128), idx: Nat, gid: Nat) -> Bits(128):
+    tbl.rows[idx] xor gate_pad(wa, wb, gid)
+
+  // =========================================================================
+  // 5. High-Level ZKP Shielded Transaction Contract (`zk_tx`)
+  // =========================================================================
+  struct Note:
+    value:     F_p
+    recipient: F_p
+    nonce:     F_p
+
+  struct MerklePath:
+    siblings: F_p[8]
+    indices:  Bits(8)
+
+  fn commit_note(note: Note) -> F_p:
+    Poseidon2(note.value || note.recipient || note.nonce)
+
+  fn merkle_verify(root: F_p, leaf: F_p, path: MerklePath) -> Bool:
+    cur = leaf
+    for i in 0..8:
+      if path.indices[i] == 0:
+        cur = Poseidon2(cur || path.siblings[i])
+      else:
+        cur = Poseidon2(path.siblings[i] || cur)
+    return cur == root
+
+  zk_tx ShieldedTransfer(root: F_p, nullifier: F_p, new_commit: F_p)
+    private: (sk: F_p, note: Note, new_note: Note, path: MerklePath)
+    state:   spent_nullifiers = empty_set
+    require:
+      merkle_verify(root, commit_note(note), path)
+      nullifier == Poseidon2(sk || note.nonce)
+      not (nullifier in spent_nullifiers)
+      note.value == new_note.value
+      new_commit == commit_note(new_note)
+
+  // =========================================================================
+  // 6. Scenarios, Tests & Benchmarks
+  // =========================================================================
+  scenario "lc03_schnorr_honest" for SchnorrID(G = Ristretto255) [seed = 0x3001]:
+    inputs:
+      P.sk = 0x55AA1122
+      V.pk = Ristretto255.G * 0x55AA1122
+    parties: P honest, V honest
+    step round 1
+    step round 2
+    step round 3
+    expect: no_abort
+
+  test "LC-03 Shamir additive homomorphism, Schnorr, OT, and Garbled Half-Adder":
+    // Shamir additive homomorphism
+    sh_a = shamir_split(100, t = 3, n = 5)
+    sh_b = shamir_split(250, t = 3, n = 5)
+    sh_sum = shamir_add(sh_a, sh_b)
+    assert(shamir_reconstruct([ sh_sum[0], sh_sum[2], sh_sum[4] ]) == 350)
+
+    // Schnorr direct call + PartyView logging
+    sk = 987654
+    pk = Ristretto255.G * sk
+    res_s = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+    assert(res_s.V.output == true)
+    log(res_s.views.P, res_s.views.V)
+
+    // SimplestOT direct call
+    m0 = 0xAAAAAAAAAAAAAAAA1111111111111111:128
+    m1 = 0xBBBBBBBBBBBBBBBB2222222222222222:128
+    res_ot = SimplestOT(G = Ristretto255)(using H = SHA256)(S.m0 = m0, S.m1 = m1, R.b = 1)
+    assert(res_ot.R.output == m1)
+
+    // Garbled Half-Adder: (1, 1) -> sum = 0, carry = 1
+    wa = WirePair { w0: <-$ uniform(Bits(128)), w1: <-$ uniform(Bits(128)) }
+    wb = WirePair { w0: <-$ uniform(Bits(128)), w1: <-$ uniform(Bits(128)) }
+    ws = WirePair { w0: <-$ uniform(Bits(128)), w1: <-$ uniform(Bits(128)) }
+    wc = WirePair { w0: <-$ uniform(Bits(128)), w1: <-$ uniform(Bits(128)) }
+    g_sum   = garble_xor(wa, wb, ws, 10)
+    g_carry = garble_and(wa, wb, wc, 11)
+    assert(eval_gate(g_sum, wa.w1, wb.w1, 3, 10) == ws.w0, "1 xor 1 == 0")
+    assert(eval_gate(g_carry, wa.w1, wb.w1, 3, 11) == wc.w1, "1 and 1 == 1")
+
+  bench "LC-03 MPC and ZKP microbenchmarks":
+    sh = shamir_split(42, t = 4, n = 7)
+    time(shamir_reconstruct(sh[0..4]), iters = 2_000)
+    bigo(shamir_reconstruct, vary = (t: 2..24))

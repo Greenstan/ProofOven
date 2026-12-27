@@ -1,0 +1,97 @@
+// Phase 0-1 Syntax Test 02: Turing-Complete Control Flow
+// Verifies if/else, match, for (exclusive & inclusive ranges), while,
+// loop/break/continue, general & mutual recursion, and rejection sampling.
+
+level L1
+
+enum OpKind:
+  Add
+  Mul
+  Xor
+  Rot
+
+// 1. Match expression & if/else
+fn eval_op(op: OpKind, a: Nat, b: Nat) -> Nat:
+  match op:
+    OpKind.Add => a + b
+    OpKind.Mul => a * b
+    OpKind.Xor => (a + b) % 256
+    OpKind.Rot => (a * 2 + b) % 256
+
+fn classify_size(n: Nat) -> Str:
+  if n == 0:
+    return "empty"
+  else if n < 16:
+    return "small"
+  else:
+    return "large"
+
+// 2. General recursion with decreases measure
+fn gcd_euclid(a: Nat, b: Nat) -> Nat decreases b:
+  if b == 0:
+    return a
+  else:
+    return gcd_euclid(b, a % b)
+
+// 3. Mutual recursion
+fn is_even_rec(n: Nat) -> Bool decreases n:
+  if n == 0:
+    return true
+  else:
+    return is_odd_rec(n - 1)
+
+fn is_odd_rec(n: Nat) -> Bool decreases n:
+  if n == 0:
+    return false
+  else:
+    return is_even_rec(n - 1)
+
+// 4. For loops (exclusive 0..n and inclusive 1..=n)
+fn triangle_sum(n: Nat) -> Nat:
+  total = 0
+  for i in 1..=n:
+    total = total + i
+  return total
+
+// 5. While loop
+fn integer_log2(n: Nat) -> Nat:
+  v = n
+  bits = 0
+  while v > 1:
+    v = v / 2
+    bits = bits + 1
+  return bits
+
+// 6. Unrestricted loop with continue and break value
+fn first_divisible_odd(start: Nat, divisor: Nat) -> Nat:
+  cur = start
+  loop:
+    cur = cur + 1
+    if cur % 2 == 0:
+      continue
+    if cur % divisor == 0:
+      break cur
+
+// 7. Las Vegas rejection sampling with @ expected_iters annotation
+fn rejection_sample_mod(q: Nat, bound: Nat) -> Nat:
+  x <-$ uniform(0..q)
+  while x >= bound @ expected_iters(q / bound):
+    x <-$ uniform(0..q)
+  return x
+
+test "Turing-complete control flow":
+  assert(eval_op(OpKind.Add, 7, 5) == 12)
+  assert(eval_op(OpKind.Mul, 7, 5) == 35)
+  assert(classify_size(0) == "empty")
+  assert(classify_size(8) == "small")
+  assert(classify_size(64) == "large")
+
+  assert(gcd_euclid(252, 105) == 21)
+  assert(is_even_rec(10) == true)
+  assert(is_odd_rec(11) == true)
+  assert(triangle_sum(10) == 55)
+  assert(integer_log2(256) == 8)
+  assert(first_divisible_odd(10, 7) == 21)
+
+  s = rejection_sample_mod(16, 11)
+  assert(s < 11, "rejection sampler must stay below bound")

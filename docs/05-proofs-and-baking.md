@@ -1,0 +1,128 @@
+# 05 — Security Proofs & Baking (`oven bake`)
+
+ProofOven is designed so you can start with a fast whiteboard sketch and refine it all the way to a **Lean 4 kernel-certified, concrete bit-security proof**—without rewriting your protocol or silently introducing modeling gaps.
+
+---
+
+## 1. Progressive Formalization Levels (`L0` to `L3`)
+
+Declare a file's rigor level with `level L0`..`level L3` (or override on the command line via `oven bake --level L3`):
+
+| Level | Name | Permitted Constructs | What `oven bake` Checks |
+| :---: | :--- | :--- | :--- |
+| **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`) |
+| **L1** | **Runnable** | Concrete algebras/params, `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
+| **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)`, `by lean(...)` | Adequacy Gates 1–5, structural proof & bound ledger → **`◐ PAR-BAKED`** if any `admit` remains, **`🔥 BURNT`** on broken hops |
+| **L3** | **Certified** | Zero `sketch`, zero `admit`, zero `sorry`, concrete `refine` bounds, proven termination | Full Lean 4 kernel certificate + `#print axioms` audit + concrete bit-security → **`✓ BAKED`** or **`⚠ BURNT (WEAK)`** |
+
+---
+
+## 2. Writing Paper-Scale Proofs: `lemma`, `game ... with:`, Multi-Case `proof`, `~>` Chains & `refine`
+
+To keep 10-hop multi-party proofs concise and readable, `.oven` provides five dedicated proof structuring tools:
+
+1. **Reusable `lemma` declarations** — Factor out birthday bounds, single-round DDH re-randomization, or statistical TVD lemmas once and reuse them across hops.
+2. **Incremental game-diff patching (`game H2 = H1 with:`)** — Express each hybrid game as a 2–5 line diff (`replace ... by ...` or `on recv(...)`) instead of copy-pasting the entire protocol.
+3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(L):`, `case corrupt(S):`)** — Cover completeness and every corruption scenario cleanly inside one theorem.
+4. **Inline `~>` hop chains with `| loss:`** — Chain games visually with explicit proof strategies (`egg`, `bad_event`, `stat_tvd`, `renyi`, `reduce`, `hybrid`, `qrom_o2h`, `forking`, `tree_forking`, `induct`, `sim_synth`, `admit`, `lean`) and explicit per-hop advantage loss.
+5. **Automatic `check_bound` & concrete `refine`** — Verify the combined bound algebra against the theorem's `bound:` claim, then instantiate concrete parameters and security estimators.
+
+```oven
+lemma ro_collision_bound(q_H: Nat, delta: Nat, lambda: Nat)
+  bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
+proof:
+  by stat_tvd (birthday_bound)
+
+lemma single_round_ddh_rerand
+  assuming DDH(G)
+  claim:   Real_Rerand(enc) ~= Ideal_DummyCt(enc)
+  bound:   Adv(DDH(G))
+proof:
+  Real_Rerand
+    ~> H_blind       by egg (group_exp_comm, bijective_reparam)
+    ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
+
+theorem ipsica_e_malicious_security
+  requires ZKP.KnowledgeSoundness, ZKP.HVZK
+  assuming DDH(G), DLOG(G)
+  threat   malicious static (1-of-2, PPT) in ROM(H)
+  claim:   I_PSI_CA_E realizes F_I_PSI_CA
+  bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
+proof:
+  // Gate 5: Completeness / Non-Vacuity
+  case honest(S, L):
+    by egg (elgamal_hom_correct, zkp_complete)
+
+  // Case 1: Malicious Receiver L
+  case corrupt(L) using Sim_L:
+    game H1 = Real(I_PSI_CA_E) with:
+      replace H by LazyRO(H)
+    game H2 = H1 with:
+      on recv(l2s, (r, C_r, pi_L)):
+        X_hat = ZKP.extract(pi_L)
+        if not valid_witness(C_r, X_hat): bad_extract = true
+    game H3 = H2 with:
+      on query H(r, C_r):
+        if (r, C_r) in ro_tab: bad_coll = true
+
+    Real(I_PSI_CA_E)
+      ~> H1            by egg (rw_ro_lazy_eager)
+      ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L        | loss: Adv(DLOG(G))
+      ~> H3            by bad_event(bad_coll) using ro_collision_bound         | loss: (q_H + delta)^2 / 2^(lambda + 1)
+      ~> Ideal(Sim_L)  by hybrid r in 1..=delta using single_round_ddh_rerand  | loss: delta * Adv(DDH(G))
+
+  // Case 2: Malicious Sender S
+  case corrupt(S) using Sim_S:
+    game G1 = Real(I_PSI_CA_E) with:
+      replace L.prove by ZKP.sim_prove
+    game G2 = G1 with:
+      replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
+
+    Real(I_PSI_CA_E)
+      ~> G1            by hybrid r in 1..=delta using ZKP.HVZK                 | loss: 0
+      ~> G2            by hybrid r in 1..=delta using single_round_ddh_rerand  | loss: delta * Adv(DDH(G))
+      ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S        | loss: Adv(DLOG(G))
+
+  check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
+
+refine ipsica_e_malicious_security:
+  profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
+  target:  classical 128 bits
+  params:  G = Curve.P384
+  estimators:
+    DDH(G)  = PollardRho
+    DLOG(G) = PollardRho
+```
+
+---
+
+## 3. Model Adequacy Gates 1–5 (Anti-Shortcut Engine)
+
+Before any proof search or Lean 4 certification runs, `oven bake` enforces **five mandatory Model Adequacy Gates** so proofs cannot cheat by proving the wrong theorem:
+
+| Gate | Name | What It Prevents | Diagnostic Code |
+| :---: | :--- | :--- | :--- |
+| **Gate 1** | **Stateful / Multi-Round Fidelity** | Collapsing a stateful multi-round reactive functionality `F` into a single-round stateless IND game | `E_ADEQ_STATEFUL_COLLAPSE` |
+| **Gate 2** | **Protocol-to-Experiment Identity** | Hand-copying a simplified `Pi_toy` (dropping `zkpVfy`, domain tags, or checks) into the security experiment; enforces identical `BLAKE3(TypedIR)` digest | `E_ADEQ_PROTOCOL_IDENTITY_MISMATCH` |
+| **Gate 3** | **Primitive Capability & Oracle Hygiene** | Using `Soundness` when `Sim` calls `Extract` (`KnowledgeSoundness`), using classical `ROM` under `QPT`, inspecting `RO.query_list` in `QROM`, or colliding domain tags | `E_ADEQ_WEAK_PRIMITIVE`, `E_ADEQ_QUANTUM_RO_MISMATCH`, `E_ADEQ_QROM_CLASSICAL_INSPECT`, `E_ADEQ_DOMAIN_SEP_COLLISION` |
+| **Gate 4** | **Simulator Isolation & Assumption Cone** | Simulator reading honest private inputs/randomness, undeclared transitive assumptions, or quantum-broken assumptions (`DDH`/`RSA`) under PQ threat without a hybrid `\|` combiner | `E_ADEQ_SIM_ISOLATION_VIOLATION`, `E_ADEQ_UNDECLARED_ASSUMPTION`, `E_ADEQ_QUANTUM_BROKEN_ASSUMP` |
+| **Gate 5** | **Non-Vacuity & Completeness** | Trivially secure protocols that always abort (`abort`) or never deliver valid `F` outputs in honest execution; also checks termination of Las Vegas loops at L3 | `E_ADEQ_VACUOUS_PROTOCOL`, `E_LEAN_TERMINATION_UNPROVED` |
+
+---
+
+## 4. `oven bake` Verdicts & Exit Codes
+
+Every `oven bake` invocation terminates in one of six deterministic, formal verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
+
+| Verdict | Badge | Formal Meaning | Exit Code |
+| :--- | :--- | :--- | :---: |
+| **`BAKED`** | `✓ BAKED` | **L3 Certified Secure:** zero `admit`, Lean 4 kernel verified, `#print axioms` clean, Gate 5 non-vacuity passed, and either IT (`eps = 0` / stat `>= target`) or Computational with `lambda_prov >= target` (classical & quantum when `--quantum`) | `0` |
+| **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–5 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
+| **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–5, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
+| **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |
+| **`BURNT`** | `🔥 BURNT` | **Broken Protocol or Falsified Reduction:** Independently re-executed concrete `AttackWitness`, `ReductionFalsifier` counterexample (e.g., I-PSI-CA `1/4` bug), failing reduction hop, or Lean kernel rejection | `5` |
+| **`RAW`** | `✗ RAW` | **Compilation / Static Typing Error:** Syntax error, type mismatch, linear qubit cloning, constant-time violation, or `E_PROOF_IMPURE_IO` | `1` |
+
+When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a full **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete cryptographic repair recipe.
+
+Next: [06 — Cryptanalysis & Benchmarking](06-cryptanalysis-and-benchmarking.md).

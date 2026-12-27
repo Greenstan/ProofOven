@@ -1,0 +1,1252 @@
+use crate::ast::{ParseError, Span};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // Layout
+    Indent,
+    Dedent,
+    Newline,
+    Eof,
+
+    // Identifiers & literals
+    Ident(String),
+    Int { raw: String, radix: u32 },
+    Float { raw: String, value: f64 },
+    Str(String),
+
+    // The 26 hard keywords
+    Import,
+    Module,
+    Fn,
+    If,
+    Then,
+    Else,
+    Match,
+    For,
+    While,
+    Loop,
+    Break,
+    Continue,
+    In,
+    Return,
+    Verify,
+    Abort,
+    Send,
+    Recv,
+    And,
+    Or,
+    Not,
+    Xor,
+    True,
+    False,
+    Forall,
+    Exists,
+
+    // Multi-char operators & arrows
+    SampleArrow, // <-$ or ←$
+    LeftArrow,   // <- or ←
+    Arrow,       // -> or →
+    FatArrow,    // =>
+    Implies,     // ==> or ⇒
+    Iff,         // <==> or ⇔
+    HopArrow,    // ~>
+    Indist,      // ~= or ≈
+    RotL,        // <<< or ⋘
+    RotR,        // >>> or ⋙
+    Shl,         // <<
+    Shr,         // >>
+    PipePipe,    // || or ‖
+    AmpAmp,      // && or ∧
+    Le,          // <= or ≤
+    Ge,          // >= or ≥
+    EqEq,        // ==
+    NotEq,       // != or ≠
+    DotDotEq,    // ..=
+    DotDot,      // ..
+    CaretCaret,  // ^^
+    SeqComp,     // @> or ∘
+
+    // Single-char operators & punctuation
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Caret,
+    Tilde,
+    Bang,
+    Eq,
+    Lt,
+    Gt,
+    Amp,
+    Pipe,
+    At,
+    Colon,
+    Semicolon,
+    Comma,
+    Dot,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+}
+
+impl TokenKind {
+    pub fn describe(&self) -> &'static str {
+        match self {
+            TokenKind::Indent => "indentation",
+            TokenKind::Dedent => "dedent",
+            TokenKind::Newline => "newline",
+            TokenKind::Eof => "end of file",
+            TokenKind::Ident(_) => "identifier",
+            TokenKind::Int { .. } => "integer literal",
+            TokenKind::Float { .. } => "float literal",
+            TokenKind::Str(_) => "string literal",
+            TokenKind::Import => "'import'",
+            TokenKind::Module => "'module'",
+            TokenKind::Fn => "'fn'",
+            TokenKind::If => "'if'",
+            TokenKind::Then => "'then'",
+            TokenKind::Else => "'else'",
+            TokenKind::Match => "'match'",
+            TokenKind::For => "'for'",
+            TokenKind::While => "'while'",
+            TokenKind::Loop => "'loop'",
+            TokenKind::Break => "'break'",
+            TokenKind::Continue => "'continue'",
+            TokenKind::In => "'in'",
+            TokenKind::Return => "'return'",
+            TokenKind::Verify => "'verify'",
+            TokenKind::Abort => "'abort'",
+            TokenKind::Send => "'send'",
+            TokenKind::Recv => "'recv'",
+            TokenKind::And => "'and'",
+            TokenKind::Or => "'or'",
+            TokenKind::Not => "'not'",
+            TokenKind::Xor => "'xor'",
+            TokenKind::True => "'true'",
+            TokenKind::False => "'false'",
+            TokenKind::Forall => "'forall'",
+            TokenKind::Exists => "'exists'",
+            TokenKind::SampleArrow => "'<-$'",
+            TokenKind::LeftArrow => "'<-'",
+            TokenKind::Arrow => "'->'",
+            TokenKind::FatArrow => "'=>'",
+            TokenKind::Implies => "'==>'",
+            TokenKind::Iff => "'<==>'",
+            TokenKind::HopArrow => "'~>'",
+            TokenKind::Indist => "'~='",
+            TokenKind::RotL => "'<<<'",
+            TokenKind::RotR => "'>>>'",
+            TokenKind::Shl => "'<<'",
+            TokenKind::Shr => "'>>'",
+            TokenKind::PipePipe => "'||'",
+            TokenKind::AmpAmp => "'&&'",
+            TokenKind::Le => "'<='",
+            TokenKind::Ge => "'>='",
+            TokenKind::EqEq => "'=='",
+            TokenKind::NotEq => "'!='",
+            TokenKind::DotDotEq => "'..='",
+            TokenKind::DotDot => "'..'",
+            TokenKind::CaretCaret => "'^^'",
+            TokenKind::SeqComp => "'@>'",
+            TokenKind::Plus => "'+'",
+            TokenKind::Minus => "'-'",
+            TokenKind::Star => "'*'",
+            TokenKind::Slash => "'/'",
+            TokenKind::Percent => "'%'",
+            TokenKind::Caret => "'^'",
+            TokenKind::Tilde => "'~'",
+            TokenKind::Bang => "'!'",
+            TokenKind::Eq => "'='",
+            TokenKind::Lt => "'<'",
+            TokenKind::Gt => "'>'",
+            TokenKind::Amp => "'&'",
+            TokenKind::Pipe => "'|'",
+            TokenKind::At => "'@'",
+            TokenKind::Colon => "':'",
+            TokenKind::Semicolon => "';'",
+            TokenKind::Comma => "','",
+            TokenKind::Dot => "'.'",
+            TokenKind::LParen => "'('",
+            TokenKind::RParen => "')'",
+            TokenKind::LBracket => "'['",
+            TokenKind::RBracket => "']'",
+            TokenKind::LBrace => "'{'",
+            TokenKind::RBrace => "'}'",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}
+
+pub fn tokenize(source: &str) -> Result<Vec<Token>, Vec<ParseError>> {
+    let mut lexer = Lexer::new(source);
+    lexer.run();
+    if lexer.errors.is_empty() {
+        Ok(lexer.tokens)
+    } else {
+        Err(lexer.errors)
+    }
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+    col: usize,
+    at_line_start: bool,
+    indent_stack: Vec<usize>,
+    bracket_depth: usize,
+    tokens: Vec<Token>,
+    errors: Vec<ParseError>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            line: 1,
+            col: 1,
+            at_line_start: true,
+            indent_stack: vec![0],
+            bracket_depth: 0,
+            tokens: Vec::with_capacity(src.len() / 6 + 16),
+            errors: Vec::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        while self.pos < self.bytes.len() {
+            if self.at_line_start && self.bracket_depth == 0 {
+                if !self.handle_indentation() {
+                    continue;
+                }
+            }
+
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+
+            let b = self.bytes[self.pos];
+            match b {
+                b' ' | b'\t' => {
+                    self.advance_ascii(b);
+                }
+                b'\r' => {
+                    self.handle_newline(true);
+                }
+                b'\n' => {
+                    self.handle_newline(false);
+                }
+                b'/' if self.peek_byte(1) == Some(b'/') => {
+                    self.skip_line_comment();
+                }
+                b'/' if self.peek_byte(1) == Some(b'*') => {
+                    self.skip_block_comment();
+                }
+                b'"' => self.lex_string(),
+                b'0'..=b'9' => self.lex_number(),
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.lex_ident_ascii(),
+                b'(' => {
+                    self.emit_single(TokenKind::LParen);
+                    self.bracket_depth += 1;
+                }
+                b')' => {
+                    self.emit_single(TokenKind::RParen);
+                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                }
+                b'[' => {
+                    self.emit_single(TokenKind::LBracket);
+                    self.bracket_depth += 1;
+                }
+                b']' => {
+                    self.emit_single(TokenKind::RBracket);
+                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                }
+                b'{' => {
+                    self.emit_single(TokenKind::LBrace);
+                    self.bracket_depth += 1;
+                }
+                b'}' => {
+                    self.emit_single(TokenKind::RBrace);
+                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                }
+                b'<' => self.lex_lt(),
+                b'>' => self.lex_gt(),
+                b'-' => self.lex_minus(),
+                b'=' => self.lex_eq(),
+                b'~' => self.lex_tilde(),
+                b'|' => self.lex_pipe(),
+                b'&' => self.lex_amp(),
+                b'!' => self.lex_bang(),
+                b'.' => self.lex_dot(),
+                b'^' => self.lex_caret(),
+                b'@' => self.lex_at(),
+                b'+' => self.emit_single(TokenKind::Plus),
+                b'*' => self.emit_single(TokenKind::Star),
+                b'/' => self.emit_single(TokenKind::Slash),
+                b'%' => self.emit_single(TokenKind::Percent),
+                b':' => self.emit_single(TokenKind::Colon),
+                b';' => self.emit_single(TokenKind::Semicolon),
+                b',' => self.emit_single(TokenKind::Comma),
+                0x80..=0xFF => self.lex_unicode(),
+                _ => {
+                    let start = self.pos;
+                    let line = self.line;
+                    let col = self.col;
+                    self.advance_ascii(b);
+                    self.errors.push(ParseError {
+                        code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                        message: format!("unexpected character {:?}", b as char),
+                        span: Span::new(start, self.pos, line, col),
+                        hint: None,
+                    });
+                }
+            }
+        }
+
+        // Flush pending newline + dedents before EOF.
+        let eof_span = Span::new(self.pos, self.pos, self.line, self.col);
+        if self.needs_newline_before_eof() {
+            self.tokens.push(Token::new(TokenKind::Newline, eof_span));
+        }
+        while self.indent_stack.len() > 1 {
+            self.indent_stack.pop();
+            self.tokens.push(Token::new(TokenKind::Dedent, eof_span));
+        }
+        self.tokens.push(Token::new(TokenKind::Eof, eof_span));
+    }
+
+    fn needs_newline_before_eof(&self) -> bool {
+        matches!(
+            self.tokens.last().map(|t| &t.kind),
+            Some(k) if !matches!(k, TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent)
+        )
+    }
+
+    /// Returns `true` if caller should proceed to lex the token on this line,
+    /// or `false` if this line was blank/comment-only and we already moved past it.
+    fn handle_indentation(&mut self) -> bool {
+        let line_start_pos = self.pos;
+        let line_num = self.line;
+        let mut width: usize = 0;
+
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' => {
+                    width += 1;
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                b'\t' => {
+                    let step = 4 - (width % 4);
+                    width += step;
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                _ => break,
+            }
+        }
+
+        if self.pos >= self.bytes.len() {
+            self.at_line_start = false;
+            return false;
+        }
+
+        match self.bytes[self.pos] {
+            b'\r' => {
+                self.handle_newline(true);
+                return false;
+            }
+            b'\n' => {
+                self.handle_newline(false);
+                return false;
+            }
+            b'/' if self.peek_byte(1) == Some(b'/') => {
+                self.skip_line_comment();
+                return false;
+            }
+            b'/' if self.peek_byte(1) == Some(b'*') => {
+                self.skip_block_comment();
+                // Remain at_line_start if block comment ended right at newline/spaces.
+                return false;
+            }
+            _ => {}
+        }
+
+        self.at_line_start = false;
+        let current = *self.indent_stack.last().unwrap_or(&0);
+        let span = Span::new(line_start_pos, self.pos, line_num, 1);
+
+        if width > current {
+            self.indent_stack.push(width);
+            self.tokens.push(Token::new(TokenKind::Indent, span));
+        } else if width < current {
+            while let Some(&top) = self.indent_stack.last() {
+                if top > width {
+                    self.indent_stack.pop();
+                    self.tokens.push(Token::new(TokenKind::Dedent, span));
+                } else {
+                    break;
+                }
+            }
+            if *self.indent_stack.last().unwrap_or(&0) != width {
+                // Recover gracefully by pushing the new level so downstream tokens remain aligned.
+                self.errors.push(ParseError {
+                    code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                    message: format!("inconsistent indentation (got {width} spaces)"),
+                    span,
+                    hint: Some("align this line with an enclosing block's indentation".to_string()),
+                });
+                self.indent_stack.push(width);
+            }
+        }
+        true
+    }
+
+    fn handle_newline(&mut self, is_cr: bool) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        self.pos += 1;
+        if is_cr && self.bytes.get(self.pos) == Some(&b'\n') {
+            self.pos += 1;
+        }
+        self.line += 1;
+        self.col = 1;
+        if self.bracket_depth == 0 {
+            if let Some(last) = self.tokens.last() {
+                if !matches!(
+                    last.kind,
+                    TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent
+                ) {
+                    self.tokens
+                        .push(Token::new(TokenKind::Newline, Span::new(start, self.pos, line, col)));
+                }
+            }
+            self.at_line_start = true;
+        }
+    }
+
+    fn skip_line_comment(&mut self) {
+        self.pos += 2;
+        self.col += 2;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            self.pos += 1;
+            self.col += 1;
+        }
+    }
+
+    fn skip_block_comment(&mut self) {
+        let start = self.pos;
+        let start_line = self.line;
+        let start_col = self.col;
+        self.pos += 2;
+        self.col += 2;
+        let mut depth: usize = 1;
+
+        while self.pos < self.bytes.len() && depth > 0 {
+            let b = self.bytes[self.pos];
+            if b == b'/' && self.peek_byte(1) == Some(b'*') {
+                depth += 1;
+                self.pos += 2;
+                self.col += 2;
+            } else if b == b'*' && self.peek_byte(1) == Some(b'/') {
+                depth -= 1;
+                self.pos += 2;
+                self.col += 2;
+            } else if b == b'\r' {
+                self.pos += 1;
+                if self.bytes.get(self.pos) == Some(&b'\n') {
+                    self.pos += 1;
+                }
+                self.line += 1;
+                self.col = 1;
+            } else if b == b'\n' {
+                self.pos += 1;
+                self.line += 1;
+                self.col = 1;
+            } else if b >= 0x80 {
+                let ch = self.next_char();
+                let _ = ch;
+            } else {
+                self.pos += 1;
+                self.col += 1;
+            }
+        }
+
+        if depth > 0 {
+            self.errors.push(ParseError {
+                code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                message: "unterminated block comment".to_string(),
+                span: Span::new(start, self.pos, start_line, start_col),
+                hint: Some("close the comment with '*/'".to_string()),
+            });
+        }
+    }
+
+    fn lex_string(&mut self) {
+        let start = self.pos;
+        let start_line = self.line;
+        let start_col = self.col;
+        self.pos += 1; // opening '"'
+        self.col += 1;
+        let mut value = String::new();
+        let mut closed = false;
+
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    self.col += 1;
+                    closed = true;
+                    break;
+                }
+                b'\\' => {
+                    let esc_start = self.pos;
+                    let esc_line = self.line;
+                    let esc_col = self.col;
+                    self.pos += 1;
+                    self.col += 1;
+                    if self.pos >= self.bytes.len() {
+                        break;
+                    }
+                    let esc = self.next_char();
+                    match esc {
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        '\\' => value.push('\\'),
+                        '"' => value.push('"'),
+                        '\'' => value.push('\''),
+                        '0' => value.push('\0'),
+                        'x' => {
+                            if let Some(ch) = self.lex_hex_escape(2) {
+                                value.push(ch);
+                            } else {
+                                self.errors.push(ParseError {
+                                    code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                                    message: "invalid '\\x' escape sequence".to_string(),
+                                    span: Span::new(esc_start, self.pos, esc_line, esc_col),
+                                    hint: Some("expected two hex digits after '\\x'".to_string()),
+                                });
+                            }
+                        }
+                        'u' => {
+                            if self.bytes.get(self.pos) == Some(&b'{') {
+                                self.pos += 1;
+                                self.col += 1;
+                                let hex_start = self.pos;
+                                while self.pos < self.bytes.len()
+                                    && self.bytes[self.pos] != b'}'
+                                    && self.bytes[self.pos].is_ascii_hexdigit()
+                                {
+                                    self.pos += 1;
+                                    self.col += 1;
+                                }
+                                let hex = &self.src[hex_start..self.pos];
+                                if self.bytes.get(self.pos) == Some(&b'}') {
+                                    self.pos += 1;
+                                    self.col += 1;
+                                    if let Some(ch) = u32::from_str_radix(hex, 16)
+                                        .ok()
+                                        .and_then(char::from_u32)
+                                    {
+                                        value.push(ch);
+                                    } else {
+                                        self.errors.push(ParseError {
+                                            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                                            message: format!("invalid unicode scalar '\\u{{{hex}}}'"),
+                                            span: Span::new(esc_start, self.pos, esc_line, esc_col),
+                                            hint: None,
+                                        });
+                                    }
+                                } else {
+                                    self.errors.push(ParseError {
+                                        code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                                        message: "unterminated '\\u{...}' escape sequence"
+                                            .to_string(),
+                                        span: Span::new(esc_start, self.pos, esc_line, esc_col),
+                                        hint: None,
+                                    });
+                                }
+                            } else {
+                                self.errors.push(ParseError {
+                                    code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                                    message: "invalid '\\u' escape sequence".to_string(),
+                                    span: Span::new(esc_start, self.pos, esc_line, esc_col),
+                                    hint: Some("use '\\u{...}' syntax".to_string()),
+                                });
+                            }
+                        }
+                        other => {
+                            self.errors.push(ParseError {
+                                code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                                message: format!("unknown escape sequence '\\{other}'"),
+                                span: Span::new(esc_start, self.pos, esc_line, esc_col),
+                                hint: None,
+                            });
+                        }
+                    }
+                }
+                b'\r' => {
+                    value.push('\r');
+                    self.pos += 1;
+                    if self.bytes.get(self.pos) == Some(&b'\n') {
+                        value.push('\n');
+                        self.pos += 1;
+                    }
+                    self.line += 1;
+                    self.col = 1;
+                }
+                b'\n' => {
+                    value.push('\n');
+                    self.pos += 1;
+                    self.line += 1;
+                    self.col = 1;
+                }
+                _ if b >= 0x80 => {
+                    value.push(self.next_char());
+                }
+                _ => {
+                    value.push(b as char);
+                    self.pos += 1;
+                    self.col += 1;
+                }
+            }
+        }
+
+        if !closed {
+            self.errors.push(ParseError {
+                code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                message: "unterminated string literal".to_string(),
+                span: Span::new(start, self.pos, start_line, start_col),
+                hint: Some("add a closing '\"'".to_string()),
+            });
+        }
+
+        self.tokens.push(Token::new(
+            TokenKind::Str(value),
+            Span::new(start, self.pos, start_line, start_col),
+        ));
+    }
+
+    fn lex_hex_escape(&mut self, count: usize) -> Option<char> {
+        if self.pos + count > self.bytes.len() {
+            return None;
+        }
+        let slice = &self.src[self.pos..self.pos + count];
+        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let val = u32::from_str_radix(slice, 16).ok()?;
+        self.pos += count;
+        self.col += count;
+        char::from_u32(val)
+    }
+
+    fn lex_number(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+
+        if self.bytes[self.pos] == b'0' {
+            match self.peek_byte(1) {
+                Some(b'x') | Some(b'X') => {
+                    self.pos += 2;
+                    self.col += 2;
+                    let dstart = self.pos;
+                    while self.pos < self.bytes.len()
+                        && (self.bytes[self.pos].is_ascii_hexdigit()
+                            || self.bytes[self.pos] == b'_')
+                    {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                    let digits: String = self.src[dstart..self.pos]
+                        .chars()
+                        .filter(|&c| c != '_')
+                        .collect();
+                    let span = Span::new(start, self.pos, line, col);
+                    if digits.is_empty() {
+                        self.errors.push(ParseError {
+                            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                            message: "expected hexadecimal digits after '0x'".to_string(),
+                            span,
+                            hint: None,
+                        });
+                        return;
+                    }
+                    self.tokens.push(Token::new(
+                        TokenKind::Int {
+                            raw: format!("0x{digits}"),
+                            radix: 16,
+                        },
+                        span,
+                    ));
+                    return;
+                }
+                Some(b'b') | Some(b'B') => {
+                    self.pos += 2;
+                    self.col += 2;
+                    let dstart = self.pos;
+                    while self.pos < self.bytes.len()
+                        && matches!(self.bytes[self.pos], b'0' | b'1' | b'_')
+                    {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                    let digits: String = self.src[dstart..self.pos]
+                        .chars()
+                        .filter(|&c| c != '_')
+                        .collect();
+                    let span = Span::new(start, self.pos, line, col);
+                    if digits.is_empty() {
+                        self.errors.push(ParseError {
+                            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                            message: "expected binary digits after '0b'".to_string(),
+                            span,
+                            hint: None,
+                        });
+                        return;
+                    }
+                    self.tokens.push(Token::new(
+                        TokenKind::Int {
+                            raw: format!("0b{digits}"),
+                            radix: 2,
+                        },
+                        span,
+                    ));
+                    return;
+                }
+                Some(b'o') | Some(b'O') => {
+                    self.pos += 2;
+                    self.col += 2;
+                    let dstart = self.pos;
+                    while self.pos < self.bytes.len()
+                        && matches!(self.bytes[self.pos], b'0'..=b'7' | b'_')
+                    {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                    let digits: String = self.src[dstart..self.pos]
+                        .chars()
+                        .filter(|&c| c != '_')
+                        .collect();
+                    let span = Span::new(start, self.pos, line, col);
+                    if digits.is_empty() {
+                        self.errors.push(ParseError {
+                            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                            message: "expected octal digits after '0o'".to_string(),
+                            span,
+                            hint: None,
+                        });
+                        return;
+                    }
+                    self.tokens.push(Token::new(
+                        TokenKind::Int {
+                            raw: format!("0o{digits}"),
+                            radix: 8,
+                        },
+                        span,
+                    ));
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+        {
+            self.pos += 1;
+            self.col += 1;
+        }
+
+        let mut is_float = false;
+        if self.bytes.get(self.pos) == Some(&b'.')
+            && self
+                .peek_byte(1)
+                .map(|b| b.is_ascii_digit())
+                .unwrap_or(false)
+        {
+            is_float = true;
+            self.pos += 1;
+            self.col += 1;
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+            {
+                self.pos += 1;
+                self.col += 1;
+            }
+        }
+
+        if matches!(self.bytes.get(self.pos), Some(b'e') | Some(b'E')) {
+            let next1 = self.peek_byte(1);
+            let next2 = self.peek_byte(2);
+            let has_exp = matches!(next1, Some(b'0'..=b'9'))
+                || (matches!(next1, Some(b'+') | Some(b'-'))
+                    && matches!(next2, Some(b'0'..=b'9')));
+            if has_exp {
+                is_float = true;
+                self.pos += 1;
+                self.col += 1;
+                if matches!(self.bytes.get(self.pos), Some(b'+') | Some(b'-')) {
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                while self.pos < self.bytes.len()
+                    && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+                {
+                    self.pos += 1;
+                    self.col += 1;
+                }
+            }
+        }
+
+        let cleaned: String = self.src[start..self.pos]
+            .chars()
+            .filter(|&c| c != '_')
+            .collect();
+        let span = Span::new(start, self.pos, line, col);
+        if is_float {
+            match cleaned.parse::<f64>() {
+                Ok(value) => self
+                    .tokens
+                    .push(Token::new(TokenKind::Float { raw: cleaned, value }, span)),
+                Err(_) => self.errors.push(ParseError {
+                    code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                    message: format!("invalid float literal '{cleaned}'"),
+                    span,
+                    hint: None,
+                }),
+            }
+        } else {
+            self.tokens.push(Token::new(
+                TokenKind::Int {
+                    raw: cleaned,
+                    radix: 10,
+                },
+                span,
+            ));
+        }
+    }
+
+    fn lex_ident_ascii(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.pos += 1;
+                self.col += 1;
+            } else {
+                break;
+            }
+        }
+        let text = &self.src[start..self.pos];
+        let kind = keyword_or_ident(text);
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos, line, col)));
+    }
+
+    fn lex_lt(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        match (self.peek_byte(1), self.peek_byte(2), self.peek_byte(3)) {
+            (Some(b'='), Some(b'='), Some(b'>')) => {
+                self.advance_n(4);
+                self.tokens
+                    .push(Token::new(TokenKind::Iff, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'-'), Some(b'$'), _) => {
+                self.advance_n(3);
+                self.tokens.push(Token::new(
+                    TokenKind::SampleArrow,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            (Some(b'<'), Some(b'<'), _) => {
+                self.advance_n(3);
+                self.tokens
+                    .push(Token::new(TokenKind::RotL, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'-'), _, _) => {
+                self.advance_n(2);
+                self.tokens.push(Token::new(
+                    TokenKind::LeftArrow,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            (Some(b'<'), _, _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Shl, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'='), _, _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Le, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Lt, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_gt(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        match (self.peek_byte(1), self.peek_byte(2)) {
+            (Some(b'>'), Some(b'>')) => {
+                self.advance_n(3);
+                self.tokens
+                    .push(Token::new(TokenKind::RotR, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'>'), _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Shr, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'='), _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Ge, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Gt, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_minus(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'>') {
+            self.advance_n(2);
+            self.tokens
+                .push(Token::new(TokenKind::Arrow, Span::new(start, self.pos, line, col)));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Minus, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_eq(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        match (self.peek_byte(1), self.peek_byte(2)) {
+            (Some(b'='), Some(b'>')) => {
+                self.advance_n(3);
+                self.tokens
+                    .push(Token::new(TokenKind::Implies, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'='), _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::EqEq, Span::new(start, self.pos, line, col)));
+            }
+            (Some(b'>'), _) => {
+                self.advance_n(2);
+                self.tokens.push(Token::new(
+                    TokenKind::FatArrow,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Eq, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_tilde(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        match self.peek_byte(1) {
+            Some(b'>') => {
+                self.advance_n(2);
+                self.tokens.push(Token::new(
+                    TokenKind::HopArrow,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            Some(b'=') => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::Indist, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Tilde, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_pipe(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'|') {
+            self.advance_n(2);
+            self.tokens.push(Token::new(
+                TokenKind::PipePipe,
+                Span::new(start, self.pos, line, col),
+            ));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Pipe, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_amp(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'&') {
+            self.advance_n(2);
+            self.tokens
+                .push(Token::new(TokenKind::AmpAmp, Span::new(start, self.pos, line, col)));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Amp, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_bang(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'=') {
+            self.advance_n(2);
+            self.tokens
+                .push(Token::new(TokenKind::NotEq, Span::new(start, self.pos, line, col)));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Bang, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_dot(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        match (self.peek_byte(1), self.peek_byte(2)) {
+            (Some(b'.'), Some(b'=')) => {
+                self.advance_n(3);
+                self.tokens.push(Token::new(
+                    TokenKind::DotDotEq,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
+            (Some(b'.'), _) => {
+                self.advance_n(2);
+                self.tokens
+                    .push(Token::new(TokenKind::DotDot, Span::new(start, self.pos, line, col)));
+            }
+            _ => {
+                self.advance_n(1);
+                self.tokens
+                    .push(Token::new(TokenKind::Dot, Span::new(start, self.pos, line, col)));
+            }
+        }
+    }
+
+    fn lex_caret(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'^') {
+            self.advance_n(2);
+            self.tokens.push(Token::new(
+                TokenKind::CaretCaret,
+                Span::new(start, self.pos, line, col),
+            ));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::Caret, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_at(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        if self.peek_byte(1) == Some(b'>') {
+            self.advance_n(2);
+            self.tokens.push(Token::new(
+                TokenKind::SeqComp,
+                Span::new(start, self.pos, line, col),
+            ));
+        } else {
+            self.advance_n(1);
+            self.tokens
+                .push(Token::new(TokenKind::At, Span::new(start, self.pos, line, col)));
+        }
+    }
+
+    fn lex_unicode(&mut self) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        let ch = self.next_char();
+        let kind = match ch {
+            '←' => {
+                if self.bytes.get(self.pos) == Some(&b'$') {
+                    self.pos += 1;
+                    self.col += 1;
+                    TokenKind::SampleArrow
+                } else {
+                    TokenKind::LeftArrow
+                }
+            }
+            '→' => TokenKind::Arrow,
+            '⇒' => TokenKind::Implies,
+            '⇔' => TokenKind::Iff,
+            '≈' => TokenKind::Indist,
+            '⊕' => TokenKind::Xor,
+            '⋘' => TokenKind::RotL,
+            '⋙' => TokenKind::RotR,
+            '‖' => TokenKind::PipePipe,
+            '∧' => TokenKind::AmpAmp,
+            '∨' => TokenKind::Or,
+            '¬' => TokenKind::Not,
+            '≠' => TokenKind::NotEq,
+            '≤' => TokenKind::Le,
+            '≥' => TokenKind::Ge,
+            '∈' => TokenKind::In,
+            '∀' => TokenKind::Forall,
+            '∃' => TokenKind::Exists,
+            '∘' => TokenKind::SeqComp,
+            '⊗' => TokenKind::Ident("tensor".to_string()),
+            '∩' => TokenKind::Ident("inter".to_string()),
+            '∪' => TokenKind::Ident("union".to_string()),
+            _ if ch.is_alphabetic() => {
+                while self.pos < self.bytes.len() {
+                    let next = self.src[self.pos..].chars().next().unwrap();
+                    if next.is_alphanumeric() || next == '_' {
+                        self.pos += next.len_utf8();
+                        self.col += 1;
+                    } else {
+                        break;
+                    }
+                }
+                keyword_or_ident(&self.src[start..self.pos])
+            }
+            _ => {
+                self.errors.push(ParseError {
+                    code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                    message: format!("unexpected character '{ch}'"),
+                    span: Span::new(start, self.pos, line, col),
+                    hint: None,
+                });
+                return;
+            }
+        };
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos, line, col)));
+    }
+
+    fn emit_single(&mut self, kind: TokenKind) {
+        let start = self.pos;
+        let line = self.line;
+        let col = self.col;
+        self.pos += 1;
+        self.col += 1;
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos, line, col)));
+    }
+
+    fn peek_byte(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(self.pos + offset).copied()
+    }
+
+    fn advance_ascii(&mut self, _b: u8) {
+        self.pos += 1;
+        self.col += 1;
+    }
+
+    fn advance_n(&mut self, n: usize) {
+        self.pos += n;
+        self.col += n;
+    }
+
+    fn next_char(&mut self) -> char {
+        let ch = self.src[self.pos..].chars().next().unwrap();
+        self.pos += ch.len_utf8();
+        self.col += 1;
+        ch
+    }
+}
+
+/// Exactly the 26 hard reserved keywords from grammar-and-proof-dsl.md §2.1.
+/// All contextual keywords remain `TokenKind::Ident`.
+fn keyword_or_ident(text: &str) -> TokenKind {
+    match text {
+        "import" => TokenKind::Import,
+        "module" => TokenKind::Module,
+        "fn" => TokenKind::Fn,
+        "if" => TokenKind::If,
+        "then" => TokenKind::Then,
+        "else" => TokenKind::Else,
+        "match" => TokenKind::Match,
+        "for" => TokenKind::For,
+        "while" => TokenKind::While,
+        "loop" => TokenKind::Loop,
+        "break" => TokenKind::Break,
+        "continue" => TokenKind::Continue,
+        "in" => TokenKind::In,
+        "return" => TokenKind::Return,
+        "verify" => TokenKind::Verify,
+        "abort" => TokenKind::Abort,
+        "send" => TokenKind::Send,
+        "recv" => TokenKind::Recv,
+        "and" => TokenKind::And,
+        "or" => TokenKind::Or,
+        "not" => TokenKind::Not,
+        "xor" => TokenKind::Xor,
+        "true" => TokenKind::True,
+        "false" => TokenKind::False,
+        "forall" => TokenKind::Forall,
+        "exists" => TokenKind::Exists,
+        _ => TokenKind::Ident(text.to_string()),
+    }
+}

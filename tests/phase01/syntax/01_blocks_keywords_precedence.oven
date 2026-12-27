@@ -1,0 +1,65 @@
+// Phase 0-1 Syntax Test 01: Blocks, Contextual Keywords & Operator Precedence
+// Verifies indentation blocks vs `{}` blocks, contextual keywords as variable
+// names, and strict separation of `^` (exp), `xor` (bitwise), `||` (concat),
+// `or` (logical), `=>` (arrow fn), and `==>` (implication).
+
+level L1
+
+const AES_POLY = X^8 + X^4 + X^3 + X + 1
+const TWO_POW_16 = 2^16
+
+// 1. Indentation block (canonical)
+fn indent_mask(msg: Bits(64), key: Bits(64)) -> Bits(64):
+  masked = msg xor key
+  rotated = masked <<< 7
+  return rotated
+
+// 2. Braced block (equivalent CST lowering)
+fn braced_mask(msg: Bits(64), key: Bits(64)) -> Bits(64) {
+  masked = msg xor key
+  rotated = masked <<< 7
+  return rotated
+}
+
+// 3. Contextual keywords used freely as ordinary variable names
+fn contextual_vars(round: Nat, key: Bits(32), state: Bits(32), proof: Bits(32), nonce: Bits(32), party: Nat) -> Bits(32):
+  tag = key xor state
+  share = proof xor nonce
+  cost = round + party
+  bound = (tag <<< (cost % 32)) xor share
+  return bound
+
+// 4. Operator precedence: `^` right-associative exp > `*` > `+` > `<<` > `||` > `&` > `xor` > `and` > `or`
+fn precedence_checks(a: Nat, g: Nat, x: Nat, b: Bits(16), c: Bits(16)) -> (Nat, Nat, Bits(32), Bool):
+  // `a * g^x` parses as `a * (g^x)`
+  p1 = a * g^x
+  // `2^2^3` parses right-associatively as `2^(2^3) == 256`
+  p2 = 2^2^3
+  // `||` concatenates bitvectors; `xor` is bitwise XOR
+  cat_val = (b || c) xor (0x00FF:16 || 0xFF00:16)
+  // logical `or` and `and` are distinct from `||`
+  cond = (p2 == 256 and a > 0) or (x == 0)
+  return (p1, p2, cat_val, cond)
+
+// 5. Mixed indentation and single-line braced statements
+fn mixed_nesting(n: Nat) -> Nat:
+  acc = 0
+  for i in 1..=n { acc = acc + i^2 }
+  if acc > 10:
+    return acc
+  else { return acc + 1 }
+
+test "blocks, contextual keywords, and precedence":
+  m = 0x0123456789ABCDEF:64
+  k = 0xFEDCBA9876543210:64
+  assert(indent_mask(m, k) == braced_mask(m, k), "indent and brace blocks must match")
+
+  cv = contextual_vars(3, 0x11111111:32, 0x22222222:32, 0x33333333:32, 0x44444444:32, 2)
+  assert(cv != 0x00000000:32, "contextual keyword vars should evaluate")
+
+  (p1, p2, cat_val, cond) = precedence_checks(3, 2, 4, 0x1234:16, 0x5678:16)
+  assert(p1 == 48, "3 * 2^4 must be 48")
+  assert(p2 == 256, "2^2^3 must be 256")
+  assert(cat_val == 0x12CBA978:32, "concat + xor mismatch")
+  assert(cond == true, "logical or check failed")
+  assert(mixed_nesting(3) == 14, "1^2 + 2^2 + 3^2 == 14")

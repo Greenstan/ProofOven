@@ -1,0 +1,1858 @@
+// Phase 0-1 Large Case LC-04: 1,500-LOC Multi-Module Compiler & Incremental Stress Suite
+// Contains 50 structured modules mixing functions, arrow closures, comprehensions,
+// multi-round protocols, scenarios, lemmas, and unit tests in 100% keyboard ASCII.
+
+level L2
+import std.hash.SHA256
+import std.assump.DDH
+
+module StressMod_01(secparam lambda = 128):
+  const TAG_01: Bits(32) = 0x10010101:32
+  const SHIFT_01: Nat = 2
+
+  fn mix_word_01(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 2
+    t2 = t1 xor (TAG_01 || TAG_01)
+    return t2
+
+  fn transform_vec_01(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_01) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_01(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_01")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_01)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_01")
+         last_r = r
+         output r
+
+  lemma bound_01(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_01_sanity":
+    out = transform_vec_01([1, 2, 3, 4], 1)
+    assert(|out| == 4, "vec length mismatch in mod 01")
+    w = mix_word_01(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_01 non-zero")
+
+module StressMod_02(secparam lambda = 128):
+  const TAG_02: Bits(32) = 0x10020202:32
+  const SHIFT_02: Nat = 3
+
+  fn mix_word_02(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 3
+    t2 = t1 xor (TAG_02 || TAG_02)
+    return t2
+
+  fn transform_vec_02(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_02) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_02(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_02")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_02)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_02")
+         last_r = r
+         output r
+
+  lemma bound_02(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_02_sanity":
+    out = transform_vec_02([1, 2, 3, 4], 2)
+    assert(|out| == 4, "vec length mismatch in mod 02")
+    w = mix_word_02(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_02 non-zero")
+
+module StressMod_03(secparam lambda = 128):
+  const TAG_03: Bits(32) = 0x10030303:32
+  const SHIFT_03: Nat = 4
+
+  fn mix_word_03(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 4
+    t2 = t1 xor (TAG_03 || TAG_03)
+    return t2
+
+  fn transform_vec_03(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_03) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_03(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_03")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_03)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_03")
+         last_r = r
+         output r
+
+  lemma bound_03(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_03_sanity":
+    out = transform_vec_03([1, 2, 3, 4], 3)
+    assert(|out| == 4, "vec length mismatch in mod 03")
+    w = mix_word_03(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_03 non-zero")
+
+module StressMod_04(secparam lambda = 128):
+  const TAG_04: Bits(32) = 0x10040404:32
+  const SHIFT_04: Nat = 5
+
+  fn mix_word_04(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 5
+    t2 = t1 xor (TAG_04 || TAG_04)
+    return t2
+
+  fn transform_vec_04(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_04) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_04(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_04")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_04)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_04")
+         last_r = r
+         output r
+
+  lemma bound_04(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_04_sanity":
+    out = transform_vec_04([1, 2, 3, 4], 4)
+    assert(|out| == 4, "vec length mismatch in mod 04")
+    w = mix_word_04(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_04 non-zero")
+
+module StressMod_05(secparam lambda = 128):
+  const TAG_05: Bits(32) = 0x10050505:32
+  const SHIFT_05: Nat = 6
+
+  fn mix_word_05(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 6
+    t2 = t1 xor (TAG_05 || TAG_05)
+    return t2
+
+  fn transform_vec_05(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_05) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_05(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_05")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_05)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_05")
+         last_r = r
+         output r
+
+  lemma bound_05(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_05_sanity":
+    out = transform_vec_05([1, 2, 3, 4], 5)
+    assert(|out| == 4, "vec length mismatch in mod 05")
+    w = mix_word_05(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_05 non-zero")
+
+module StressMod_06(secparam lambda = 128):
+  const TAG_06: Bits(32) = 0x10060606:32
+  const SHIFT_06: Nat = 7
+
+  fn mix_word_06(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 7
+    t2 = t1 xor (TAG_06 || TAG_06)
+    return t2
+
+  fn transform_vec_06(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_06) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_06(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_06")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_06)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_06")
+         last_r = r
+         output r
+
+  lemma bound_06(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_06_sanity":
+    out = transform_vec_06([1, 2, 3, 4], 6)
+    assert(|out| == 4, "vec length mismatch in mod 06")
+    w = mix_word_06(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_06 non-zero")
+
+module StressMod_07(secparam lambda = 128):
+  const TAG_07: Bits(32) = 0x10070707:32
+  const SHIFT_07: Nat = 8
+
+  fn mix_word_07(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 8
+    t2 = t1 xor (TAG_07 || TAG_07)
+    return t2
+
+  fn transform_vec_07(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_07) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_07(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_07")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_07)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_07")
+         last_r = r
+         output r
+
+  lemma bound_07(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_07_sanity":
+    out = transform_vec_07([1, 2, 3, 4], 7)
+    assert(|out| == 4, "vec length mismatch in mod 07")
+    w = mix_word_07(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_07 non-zero")
+
+module StressMod_08(secparam lambda = 128):
+  const TAG_08: Bits(32) = 0x10080808:32
+  const SHIFT_08: Nat = 9
+
+  fn mix_word_08(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 9
+    t2 = t1 xor (TAG_08 || TAG_08)
+    return t2
+
+  fn transform_vec_08(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_08) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_08(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_08")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_08)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_08")
+         last_r = r
+         output r
+
+  lemma bound_08(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_08_sanity":
+    out = transform_vec_08([1, 2, 3, 4], 8)
+    assert(|out| == 4, "vec length mismatch in mod 08")
+    w = mix_word_08(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_08 non-zero")
+
+module StressMod_09(secparam lambda = 128):
+  const TAG_09: Bits(32) = 0x10090909:32
+  const SHIFT_09: Nat = 10
+
+  fn mix_word_09(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 10
+    t2 = t1 xor (TAG_09 || TAG_09)
+    return t2
+
+  fn transform_vec_09(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_09) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_09(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_09")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_09)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_09")
+         last_r = r
+         output r
+
+  lemma bound_09(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_09_sanity":
+    out = transform_vec_09([1, 2, 3, 4], 9)
+    assert(|out| == 4, "vec length mismatch in mod 09")
+    w = mix_word_09(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_09 non-zero")
+
+module StressMod_10(secparam lambda = 128):
+  const TAG_10: Bits(32) = 0x100A0A0A:32
+  const SHIFT_10: Nat = 11
+
+  fn mix_word_10(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 11
+    t2 = t1 xor (TAG_10 || TAG_10)
+    return t2
+
+  fn transform_vec_10(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_10) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_10(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_10")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_10)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_10")
+         last_r = r
+         output r
+
+  lemma bound_10(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_10_sanity":
+    out = transform_vec_10([1, 2, 3, 4], 10)
+    assert(|out| == 4, "vec length mismatch in mod 10")
+    w = mix_word_10(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_10 non-zero")
+
+module StressMod_11(secparam lambda = 128):
+  const TAG_11: Bits(32) = 0x100B0B0B:32
+  const SHIFT_11: Nat = 12
+
+  fn mix_word_11(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 12
+    t2 = t1 xor (TAG_11 || TAG_11)
+    return t2
+
+  fn transform_vec_11(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_11) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_11(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_11")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_11)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_11")
+         last_r = r
+         output r
+
+  lemma bound_11(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_11_sanity":
+    out = transform_vec_11([1, 2, 3, 4], 11)
+    assert(|out| == 4, "vec length mismatch in mod 11")
+    w = mix_word_11(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_11 non-zero")
+
+module StressMod_12(secparam lambda = 128):
+  const TAG_12: Bits(32) = 0x100C0C0C:32
+  const SHIFT_12: Nat = 13
+
+  fn mix_word_12(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 13
+    t2 = t1 xor (TAG_12 || TAG_12)
+    return t2
+
+  fn transform_vec_12(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_12) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_12(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_12")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_12)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_12")
+         last_r = r
+         output r
+
+  lemma bound_12(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_12_sanity":
+    out = transform_vec_12([1, 2, 3, 4], 12)
+    assert(|out| == 4, "vec length mismatch in mod 12")
+    w = mix_word_12(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_12 non-zero")
+
+module StressMod_13(secparam lambda = 128):
+  const TAG_13: Bits(32) = 0x100D0D0D:32
+  const SHIFT_13: Nat = 14
+
+  fn mix_word_13(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 14
+    t2 = t1 xor (TAG_13 || TAG_13)
+    return t2
+
+  fn transform_vec_13(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_13) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_13(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_13")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_13)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_13")
+         last_r = r
+         output r
+
+  lemma bound_13(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_13_sanity":
+    out = transform_vec_13([1, 2, 3, 4], 13)
+    assert(|out| == 4, "vec length mismatch in mod 13")
+    w = mix_word_13(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_13 non-zero")
+
+module StressMod_14(secparam lambda = 128):
+  const TAG_14: Bits(32) = 0x100E0E0E:32
+  const SHIFT_14: Nat = 15
+
+  fn mix_word_14(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 15
+    t2 = t1 xor (TAG_14 || TAG_14)
+    return t2
+
+  fn transform_vec_14(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_14) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_14(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_14")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_14)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_14")
+         last_r = r
+         output r
+
+  lemma bound_14(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_14_sanity":
+    out = transform_vec_14([1, 2, 3, 4], 14)
+    assert(|out| == 4, "vec length mismatch in mod 14")
+    w = mix_word_14(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_14 non-zero")
+
+module StressMod_15(secparam lambda = 128):
+  const TAG_15: Bits(32) = 0x100F0F0F:32
+  const SHIFT_15: Nat = 16
+
+  fn mix_word_15(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 1
+    t2 = t1 xor (TAG_15 || TAG_15)
+    return t2
+
+  fn transform_vec_15(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_15) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_15(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_15")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_15)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_15")
+         last_r = r
+         output r
+
+  lemma bound_15(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_15_sanity":
+    out = transform_vec_15([1, 2, 3, 4], 15)
+    assert(|out| == 4, "vec length mismatch in mod 15")
+    w = mix_word_15(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_15 non-zero")
+
+module StressMod_16(secparam lambda = 128):
+  const TAG_16: Bits(32) = 0x10101010:32
+  const SHIFT_16: Nat = 17
+
+  fn mix_word_16(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 2
+    t2 = t1 xor (TAG_16 || TAG_16)
+    return t2
+
+  fn transform_vec_16(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_16) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_16(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_16")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_16)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_16")
+         last_r = r
+         output r
+
+  lemma bound_16(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_16_sanity":
+    out = transform_vec_16([1, 2, 3, 4], 16)
+    assert(|out| == 4, "vec length mismatch in mod 16")
+    w = mix_word_16(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_16 non-zero")
+
+module StressMod_17(secparam lambda = 128):
+  const TAG_17: Bits(32) = 0x10111111:32
+  const SHIFT_17: Nat = 18
+
+  fn mix_word_17(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 3
+    t2 = t1 xor (TAG_17 || TAG_17)
+    return t2
+
+  fn transform_vec_17(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_17) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_17(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_17")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_17)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_17")
+         last_r = r
+         output r
+
+  lemma bound_17(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_17_sanity":
+    out = transform_vec_17([1, 2, 3, 4], 17)
+    assert(|out| == 4, "vec length mismatch in mod 17")
+    w = mix_word_17(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_17 non-zero")
+
+module StressMod_18(secparam lambda = 128):
+  const TAG_18: Bits(32) = 0x10121212:32
+  const SHIFT_18: Nat = 19
+
+  fn mix_word_18(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 4
+    t2 = t1 xor (TAG_18 || TAG_18)
+    return t2
+
+  fn transform_vec_18(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_18) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_18(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_18")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_18)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_18")
+         last_r = r
+         output r
+
+  lemma bound_18(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_18_sanity":
+    out = transform_vec_18([1, 2, 3, 4], 18)
+    assert(|out| == 4, "vec length mismatch in mod 18")
+    w = mix_word_18(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_18 non-zero")
+
+module StressMod_19(secparam lambda = 128):
+  const TAG_19: Bits(32) = 0x10131313:32
+  const SHIFT_19: Nat = 20
+
+  fn mix_word_19(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 5
+    t2 = t1 xor (TAG_19 || TAG_19)
+    return t2
+
+  fn transform_vec_19(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_19) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_19(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_19")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_19)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_19")
+         last_r = r
+         output r
+
+  lemma bound_19(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_19_sanity":
+    out = transform_vec_19([1, 2, 3, 4], 19)
+    assert(|out| == 4, "vec length mismatch in mod 19")
+    w = mix_word_19(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_19 non-zero")
+
+module StressMod_20(secparam lambda = 128):
+  const TAG_20: Bits(32) = 0x10141414:32
+  const SHIFT_20: Nat = 21
+
+  fn mix_word_20(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 6
+    t2 = t1 xor (TAG_20 || TAG_20)
+    return t2
+
+  fn transform_vec_20(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_20) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_20(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_20")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_20)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_20")
+         last_r = r
+         output r
+
+  lemma bound_20(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_20_sanity":
+    out = transform_vec_20([1, 2, 3, 4], 20)
+    assert(|out| == 4, "vec length mismatch in mod 20")
+    w = mix_word_20(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_20 non-zero")
+
+module StressMod_21(secparam lambda = 128):
+  const TAG_21: Bits(32) = 0x10151515:32
+  const SHIFT_21: Nat = 22
+
+  fn mix_word_21(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 7
+    t2 = t1 xor (TAG_21 || TAG_21)
+    return t2
+
+  fn transform_vec_21(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_21) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_21(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_21")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_21)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_21")
+         last_r = r
+         output r
+
+  lemma bound_21(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_21_sanity":
+    out = transform_vec_21([1, 2, 3, 4], 21)
+    assert(|out| == 4, "vec length mismatch in mod 21")
+    w = mix_word_21(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_21 non-zero")
+
+module StressMod_22(secparam lambda = 128):
+  const TAG_22: Bits(32) = 0x10161616:32
+  const SHIFT_22: Nat = 23
+
+  fn mix_word_22(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 8
+    t2 = t1 xor (TAG_22 || TAG_22)
+    return t2
+
+  fn transform_vec_22(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_22) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_22(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_22")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_22)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_22")
+         last_r = r
+         output r
+
+  lemma bound_22(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_22_sanity":
+    out = transform_vec_22([1, 2, 3, 4], 22)
+    assert(|out| == 4, "vec length mismatch in mod 22")
+    w = mix_word_22(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_22 non-zero")
+
+module StressMod_23(secparam lambda = 128):
+  const TAG_23: Bits(32) = 0x10171717:32
+  const SHIFT_23: Nat = 24
+
+  fn mix_word_23(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 9
+    t2 = t1 xor (TAG_23 || TAG_23)
+    return t2
+
+  fn transform_vec_23(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_23) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_23(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_23")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_23)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_23")
+         last_r = r
+         output r
+
+  lemma bound_23(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_23_sanity":
+    out = transform_vec_23([1, 2, 3, 4], 23)
+    assert(|out| == 4, "vec length mismatch in mod 23")
+    w = mix_word_23(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_23 non-zero")
+
+module StressMod_24(secparam lambda = 128):
+  const TAG_24: Bits(32) = 0x10181818:32
+  const SHIFT_24: Nat = 25
+
+  fn mix_word_24(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 10
+    t2 = t1 xor (TAG_24 || TAG_24)
+    return t2
+
+  fn transform_vec_24(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_24) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_24(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_24")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_24)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_24")
+         last_r = r
+         output r
+
+  lemma bound_24(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_24_sanity":
+    out = transform_vec_24([1, 2, 3, 4], 24)
+    assert(|out| == 4, "vec length mismatch in mod 24")
+    w = mix_word_24(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_24 non-zero")
+
+module StressMod_25(secparam lambda = 128):
+  const TAG_25: Bits(32) = 0x10191919:32
+  const SHIFT_25: Nat = 1
+
+  fn mix_word_25(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 11
+    t2 = t1 xor (TAG_25 || TAG_25)
+    return t2
+
+  fn transform_vec_25(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_25) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_25(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_25")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_25)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_25")
+         last_r = r
+         output r
+
+  lemma bound_25(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_25_sanity":
+    out = transform_vec_25([1, 2, 3, 4], 25)
+    assert(|out| == 4, "vec length mismatch in mod 25")
+    w = mix_word_25(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_25 non-zero")
+
+module StressMod_26(secparam lambda = 128):
+  const TAG_26: Bits(32) = 0x101A1A1A:32
+  const SHIFT_26: Nat = 2
+
+  fn mix_word_26(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 12
+    t2 = t1 xor (TAG_26 || TAG_26)
+    return t2
+
+  fn transform_vec_26(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_26) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_26(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_26")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_26)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_26")
+         last_r = r
+         output r
+
+  lemma bound_26(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_26_sanity":
+    out = transform_vec_26([1, 2, 3, 4], 26)
+    assert(|out| == 4, "vec length mismatch in mod 26")
+    w = mix_word_26(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_26 non-zero")
+
+module StressMod_27(secparam lambda = 128):
+  const TAG_27: Bits(32) = 0x101B1B1B:32
+  const SHIFT_27: Nat = 3
+
+  fn mix_word_27(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 13
+    t2 = t1 xor (TAG_27 || TAG_27)
+    return t2
+
+  fn transform_vec_27(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_27) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_27(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_27")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_27)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_27")
+         last_r = r
+         output r
+
+  lemma bound_27(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_27_sanity":
+    out = transform_vec_27([1, 2, 3, 4], 27)
+    assert(|out| == 4, "vec length mismatch in mod 27")
+    w = mix_word_27(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_27 non-zero")
+
+module StressMod_28(secparam lambda = 128):
+  const TAG_28: Bits(32) = 0x101C1C1C:32
+  const SHIFT_28: Nat = 4
+
+  fn mix_word_28(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 14
+    t2 = t1 xor (TAG_28 || TAG_28)
+    return t2
+
+  fn transform_vec_28(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_28) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_28(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_28")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_28)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_28")
+         last_r = r
+         output r
+
+  lemma bound_28(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_28_sanity":
+    out = transform_vec_28([1, 2, 3, 4], 28)
+    assert(|out| == 4, "vec length mismatch in mod 28")
+    w = mix_word_28(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_28 non-zero")
+
+module StressMod_29(secparam lambda = 128):
+  const TAG_29: Bits(32) = 0x101D1D1D:32
+  const SHIFT_29: Nat = 5
+
+  fn mix_word_29(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 15
+    t2 = t1 xor (TAG_29 || TAG_29)
+    return t2
+
+  fn transform_vec_29(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_29) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_29(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_29")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_29)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_29")
+         last_r = r
+         output r
+
+  lemma bound_29(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_29_sanity":
+    out = transform_vec_29([1, 2, 3, 4], 29)
+    assert(|out| == 4, "vec length mismatch in mod 29")
+    w = mix_word_29(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_29 non-zero")
+
+module StressMod_30(secparam lambda = 128):
+  const TAG_30: Bits(32) = 0x101E1E1E:32
+  const SHIFT_30: Nat = 6
+
+  fn mix_word_30(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 1
+    t2 = t1 xor (TAG_30 || TAG_30)
+    return t2
+
+  fn transform_vec_30(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_30) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_30(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_30")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_30)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_30")
+         last_r = r
+         output r
+
+  lemma bound_30(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_30_sanity":
+    out = transform_vec_30([1, 2, 3, 4], 30)
+    assert(|out| == 4, "vec length mismatch in mod 30")
+    w = mix_word_30(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_30 non-zero")
+
+module StressMod_31(secparam lambda = 128):
+  const TAG_31: Bits(32) = 0x101F1F1F:32
+  const SHIFT_31: Nat = 7
+
+  fn mix_word_31(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 2
+    t2 = t1 xor (TAG_31 || TAG_31)
+    return t2
+
+  fn transform_vec_31(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_31) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_31(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_31")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_31)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_31")
+         last_r = r
+         output r
+
+  lemma bound_31(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_31_sanity":
+    out = transform_vec_31([1, 2, 3, 4], 31)
+    assert(|out| == 4, "vec length mismatch in mod 31")
+    w = mix_word_31(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_31 non-zero")
+
+module StressMod_32(secparam lambda = 128):
+  const TAG_32: Bits(32) = 0x10202020:32
+  const SHIFT_32: Nat = 8
+
+  fn mix_word_32(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 3
+    t2 = t1 xor (TAG_32 || TAG_32)
+    return t2
+
+  fn transform_vec_32(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_32) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_32(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_32")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_32)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_32")
+         last_r = r
+         output r
+
+  lemma bound_32(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_32_sanity":
+    out = transform_vec_32([1, 2, 3, 4], 32)
+    assert(|out| == 4, "vec length mismatch in mod 32")
+    w = mix_word_32(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_32 non-zero")
+
+module StressMod_33(secparam lambda = 128):
+  const TAG_33: Bits(32) = 0x10212121:32
+  const SHIFT_33: Nat = 9
+
+  fn mix_word_33(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 4
+    t2 = t1 xor (TAG_33 || TAG_33)
+    return t2
+
+  fn transform_vec_33(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_33) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_33(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_33")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_33)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_33")
+         last_r = r
+         output r
+
+  lemma bound_33(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_33_sanity":
+    out = transform_vec_33([1, 2, 3, 4], 33)
+    assert(|out| == 4, "vec length mismatch in mod 33")
+    w = mix_word_33(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_33 non-zero")
+
+module StressMod_34(secparam lambda = 128):
+  const TAG_34: Bits(32) = 0x10222222:32
+  const SHIFT_34: Nat = 10
+
+  fn mix_word_34(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 5
+    t2 = t1 xor (TAG_34 || TAG_34)
+    return t2
+
+  fn transform_vec_34(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_34) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_34(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_34")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_34)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_34")
+         last_r = r
+         output r
+
+  lemma bound_34(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_34_sanity":
+    out = transform_vec_34([1, 2, 3, 4], 34)
+    assert(|out| == 4, "vec length mismatch in mod 34")
+    w = mix_word_34(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_34 non-zero")
+
+module StressMod_35(secparam lambda = 128):
+  const TAG_35: Bits(32) = 0x10232323:32
+  const SHIFT_35: Nat = 11
+
+  fn mix_word_35(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 6
+    t2 = t1 xor (TAG_35 || TAG_35)
+    return t2
+
+  fn transform_vec_35(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_35) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_35(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_35")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_35)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_35")
+         last_r = r
+         output r
+
+  lemma bound_35(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_35_sanity":
+    out = transform_vec_35([1, 2, 3, 4], 35)
+    assert(|out| == 4, "vec length mismatch in mod 35")
+    w = mix_word_35(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_35 non-zero")
+
+module StressMod_36(secparam lambda = 128):
+  const TAG_36: Bits(32) = 0x10242424:32
+  const SHIFT_36: Nat = 12
+
+  fn mix_word_36(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 7
+    t2 = t1 xor (TAG_36 || TAG_36)
+    return t2
+
+  fn transform_vec_36(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_36) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_36(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_36")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_36)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_36")
+         last_r = r
+         output r
+
+  lemma bound_36(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_36_sanity":
+    out = transform_vec_36([1, 2, 3, 4], 36)
+    assert(|out| == 4, "vec length mismatch in mod 36")
+    w = mix_word_36(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_36 non-zero")
+
+module StressMod_37(secparam lambda = 128):
+  const TAG_37: Bits(32) = 0x10252525:32
+  const SHIFT_37: Nat = 13
+
+  fn mix_word_37(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 8
+    t2 = t1 xor (TAG_37 || TAG_37)
+    return t2
+
+  fn transform_vec_37(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_37) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_37(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_37")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_37)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_37")
+         last_r = r
+         output r
+
+  lemma bound_37(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_37_sanity":
+    out = transform_vec_37([1, 2, 3, 4], 37)
+    assert(|out| == 4, "vec length mismatch in mod 37")
+    w = mix_word_37(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_37 non-zero")
+
+module StressMod_38(secparam lambda = 128):
+  const TAG_38: Bits(32) = 0x10262626:32
+  const SHIFT_38: Nat = 14
+
+  fn mix_word_38(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 9
+    t2 = t1 xor (TAG_38 || TAG_38)
+    return t2
+
+  fn transform_vec_38(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_38) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_38(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_38")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_38)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_38")
+         last_r = r
+         output r
+
+  lemma bound_38(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_38_sanity":
+    out = transform_vec_38([1, 2, 3, 4], 38)
+    assert(|out| == 4, "vec length mismatch in mod 38")
+    w = mix_word_38(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_38 non-zero")
+
+module StressMod_39(secparam lambda = 128):
+  const TAG_39: Bits(32) = 0x10272727:32
+  const SHIFT_39: Nat = 15
+
+  fn mix_word_39(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 10
+    t2 = t1 xor (TAG_39 || TAG_39)
+    return t2
+
+  fn transform_vec_39(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_39) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_39(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_39")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_39)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_39")
+         last_r = r
+         output r
+
+  lemma bound_39(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_39_sanity":
+    out = transform_vec_39([1, 2, 3, 4], 39)
+    assert(|out| == 4, "vec length mismatch in mod 39")
+    w = mix_word_39(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_39 non-zero")
+
+module StressMod_40(secparam lambda = 128):
+  const TAG_40: Bits(32) = 0x10282828:32
+  const SHIFT_40: Nat = 16
+
+  fn mix_word_40(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 11
+    t2 = t1 xor (TAG_40 || TAG_40)
+    return t2
+
+  fn transform_vec_40(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_40) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_40(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_40")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_40)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_40")
+         last_r = r
+         output r
+
+  lemma bound_40(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_40_sanity":
+    out = transform_vec_40([1, 2, 3, 4], 40)
+    assert(|out| == 4, "vec length mismatch in mod 40")
+    w = mix_word_40(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_40 non-zero")
+
+module StressMod_41(secparam lambda = 128):
+  const TAG_41: Bits(32) = 0x10292929:32
+  const SHIFT_41: Nat = 17
+
+  fn mix_word_41(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 12
+    t2 = t1 xor (TAG_41 || TAG_41)
+    return t2
+
+  fn transform_vec_41(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_41) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_41(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_41")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_41)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_41")
+         last_r = r
+         output r
+
+  lemma bound_41(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_41_sanity":
+    out = transform_vec_41([1, 2, 3, 4], 41)
+    assert(|out| == 4, "vec length mismatch in mod 41")
+    w = mix_word_41(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_41 non-zero")
+
+module StressMod_42(secparam lambda = 128):
+  const TAG_42: Bits(32) = 0x102A2A2A:32
+  const SHIFT_42: Nat = 18
+
+  fn mix_word_42(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 13
+    t2 = t1 xor (TAG_42 || TAG_42)
+    return t2
+
+  fn transform_vec_42(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_42) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_42(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_42")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_42)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_42")
+         last_r = r
+         output r
+
+  lemma bound_42(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_42_sanity":
+    out = transform_vec_42([1, 2, 3, 4], 42)
+    assert(|out| == 4, "vec length mismatch in mod 42")
+    w = mix_word_42(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_42 non-zero")
+
+module StressMod_43(secparam lambda = 128):
+  const TAG_43: Bits(32) = 0x102B2B2B:32
+  const SHIFT_43: Nat = 19
+
+  fn mix_word_43(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 14
+    t2 = t1 xor (TAG_43 || TAG_43)
+    return t2
+
+  fn transform_vec_43(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_43) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_43(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_43")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_43)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_43")
+         last_r = r
+         output r
+
+  lemma bound_43(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_43_sanity":
+    out = transform_vec_43([1, 2, 3, 4], 43)
+    assert(|out| == 4, "vec length mismatch in mod 43")
+    w = mix_word_43(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_43 non-zero")
+
+module StressMod_44(secparam lambda = 128):
+  const TAG_44: Bits(32) = 0x102C2C2C:32
+  const SHIFT_44: Nat = 20
+
+  fn mix_word_44(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 15
+    t2 = t1 xor (TAG_44 || TAG_44)
+    return t2
+
+  fn transform_vec_44(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_44) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_44(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_44")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_44)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_44")
+         last_r = r
+         output r
+
+  lemma bound_44(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_44_sanity":
+    out = transform_vec_44([1, 2, 3, 4], 44)
+    assert(|out| == 4, "vec length mismatch in mod 44")
+    w = mix_word_44(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_44 non-zero")
+
+module StressMod_45(secparam lambda = 128):
+  const TAG_45: Bits(32) = 0x102D2D2D:32
+  const SHIFT_45: Nat = 21
+
+  fn mix_word_45(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 1
+    t2 = t1 xor (TAG_45 || TAG_45)
+    return t2
+
+  fn transform_vec_45(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_45) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_45(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_45")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_45)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_45")
+         last_r = r
+         output r
+
+  lemma bound_45(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_45_sanity":
+    out = transform_vec_45([1, 2, 3, 4], 45)
+    assert(|out| == 4, "vec length mismatch in mod 45")
+    w = mix_word_45(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_45 non-zero")
+
+module StressMod_46(secparam lambda = 128):
+  const TAG_46: Bits(32) = 0x102E2E2E:32
+  const SHIFT_46: Nat = 22
+
+  fn mix_word_46(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 2
+    t2 = t1 xor (TAG_46 || TAG_46)
+    return t2
+
+  fn transform_vec_46(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_46) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_46(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_46")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_46)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_46")
+         last_r = r
+         output r
+
+  lemma bound_46(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_46_sanity":
+    out = transform_vec_46([1, 2, 3, 4], 46)
+    assert(|out| == 4, "vec length mismatch in mod 46")
+    w = mix_word_46(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_46 non-zero")
+
+module StressMod_47(secparam lambda = 128):
+  const TAG_47: Bits(32) = 0x102F2F2F:32
+  const SHIFT_47: Nat = 23
+
+  fn mix_word_47(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 3
+    t2 = t1 xor (TAG_47 || TAG_47)
+    return t2
+
+  fn transform_vec_47(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_47) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_47(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_47")
+  :
+    state: last_r = 0
+    round r in 1..=5:
+      A: s <-$ Z_q
+         m = H(r || TAG_47)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_47")
+         last_r = r
+         output r
+
+  lemma bound_47(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 5)] <= (q_H + 5)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_47_sanity":
+    out = transform_vec_47([1, 2, 3, 4], 47)
+    assert(|out| == 4, "vec length mismatch in mod 47")
+    w = mix_word_47(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_47 non-zero")
+
+module StressMod_48(secparam lambda = 128):
+  const TAG_48: Bits(32) = 0x10303030:32
+  const SHIFT_48: Nat = 24
+
+  fn mix_word_48(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 4
+    t2 = t1 xor (TAG_48 || TAG_48)
+    return t2
+
+  fn transform_vec_48(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_48) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_48(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_48")
+  :
+    state: last_r = 0
+    round r in 1..=2:
+      A: s <-$ Z_q
+         m = H(r || TAG_48)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_48")
+         last_r = r
+         output r
+
+  lemma bound_48(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 2)] <= (q_H + 2)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_48_sanity":
+    out = transform_vec_48([1, 2, 3, 4], 48)
+    assert(|out| == 4, "vec length mismatch in mod 48")
+    w = mix_word_48(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_48 non-zero")
+
+module StressMod_49(secparam lambda = 128):
+  const TAG_49: Bits(32) = 0x10313131:32
+  const SHIFT_49: Nat = 25
+
+  fn mix_word_49(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 5
+    t2 = t1 xor (TAG_49 || TAG_49)
+    return t2
+
+  fn transform_vec_49(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_49) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_49(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_49")
+  :
+    state: last_r = 0
+    round r in 1..=3:
+      A: s <-$ Z_q
+         m = H(r || TAG_49)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_49")
+         last_r = r
+         output r
+
+  lemma bound_49(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 3)] <= (q_H + 3)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_49_sanity":
+    out = transform_vec_49([1, 2, 3, 4], 49)
+    assert(|out| == 4, "vec length mismatch in mod 49")
+    w = mix_word_49(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_49 non-zero")
+
+module StressMod_50(secparam lambda = 128):
+  const TAG_50: Bits(32) = 0x10323232:32
+  const SHIFT_50: Nat = 1
+
+  fn mix_word_50(x: Bits(64), k: Bits(64)) -> Bits(64):
+    t1 = (x xor k) <<< 6
+    t2 = t1 xor (TAG_50 || TAG_50)
+    return t2
+
+  fn transform_vec_50(xs: Nat[*], k: Nat) -> Nat[*]:
+    f = (v) => (v + k + SHIFT_50) % 256
+    return [ f(x) | x in xs ]
+
+  protocol Proto_50(G: PrimeOrderGroup(lambda))
+    assuming DDH(G)
+    oracles  H: ROM("stress/mod_50")
+  :
+    state: last_r = 0
+    round r in 1..=4:
+      A: s <-$ Z_q
+         m = H(r || TAG_50)
+      A -> B: (r, g^s, m)
+      B: verify r == last_r + 1 else abort("replay_50")
+         last_r = r
+         output r
+
+  lemma bound_50(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + 4)] <= (q_H + 4)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  test "stress_mod_50_sanity":
+    out = transform_vec_50([1, 2, 3, 4], 50)
+    assert(|out| == 4, "vec length mismatch in mod 50")
+    w = mix_word_50(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64)
+    assert(w != 0x0000000000000000:64, "mix_word_50 non-zero")
+

@@ -1,0 +1,26 @@
+[package]
+name = "proofoven-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "oven"
+path = "src/main.rs"
+
+[[bin]]
+name = "proofoven"
+path = "src/bin/proofoven.rs"
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+proofoven-eval = { path = "../proofoven-eval" }
+proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis" }
+proofoven-latex = { path = "../proofoven-latex" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+owo-colors.workspace = true
+comfy-table.workspace = true

@@ -1,0 +1,63 @@
+// Phase 0-1 Syntax Test 05: zk_tx, Inline Tests, Property Tests, Bench & GPU Hint
+// Verifies high-level `zk_tx`, `test`, `property`, `bench` (`time`/`bigo`/`plot`),
+// and optional `@device(gpu)` placement hints.
+
+level L1
+import std.hash.Poseidon2
+
+struct Note:
+  value:     F_p
+  recipient: F_p
+  nonce:     F_p
+
+struct MerklePath:
+  siblings: F_p[8]
+  indices:  Bits(8)
+
+fn commit_note(n: Note) -> F_p:
+  Poseidon2(n.value || n.recipient || n.nonce)
+
+fn merkle_verify(root: F_p, leaf: F_p, path: MerklePath) -> Bool:
+  cur = leaf
+  for i in 0..8:
+    if path.indices[i] == 0:
+      cur = Poseidon2(cur || path.siblings[i])
+    else:
+      cur = Poseidon2(path.siblings[i] || cur)
+  return cur == root
+
+// 1. High-level ZKP shielded transaction contract
+zk_tx ShieldedTransfer(root: F_p, nullifier: F_p, new_commit: F_p)
+  private: (sk: F_p, note: Note, new_note: Note, path: MerklePath)
+  state:   spent_nullifiers = empty_set
+  require:
+    merkle_verify(root, commit_note(note), path)
+    nullifier == Poseidon2(sk || note.nonce)
+    not (nullifier in spent_nullifiers)
+    note.value == new_note.value
+    new_commit == commit_note(new_note)
+
+// 2. Optional GPU placement hint (no-op in Lean 4 proofs)
+@device(gpu)
+fn batch_poseidon(xs: F_p[*]) -> F_p[*]:
+  [ Poseidon2(x || 1) | x in xs ]
+
+// 3. Inline unit test
+test "commit_note determinism":
+  n1 = Note { value: 50, recipient: 7, nonce: 99 }
+  n2 = Note { value: 50, recipient: 7, nonce: 99 }
+  assert(commit_note(n1) == commit_note(n2), "commit_note must be deterministic")
+
+// 4. Inline property test with trials budget
+property "batch_poseidon preserves length" (trials = 500):
+  len <-$ uniform(1..32)
+  xs  <-$ uniform(F_p[len])
+  ys = batch_poseidon(xs)
+  assert(|ys| == len, "output length mismatch")
+
+// 5. In-code bench block (time, bigo, plot)
+bench "Poseidon2 batch & scaling":
+  sample = [ i | i in 0..64 ]
+  time(batch_poseidon(sample), iters = 1000, device = auto)
+  bigo(batch_poseidon, vary = (n: 16..256))
+  plot(xs = [16, 32, 64, 128, 256], ys = [12, 24, 48, 96, 192])

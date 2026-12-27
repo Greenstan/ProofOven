@@ -1,0 +1,100 @@
+// Phase 0-1 Algorithm Suite: Parameterized 1r-4r Feistel Network (BRK-21 / STR-28)
+// Accepts any round function closure F (even non-invertible!) or an IdealPRF stub,
+// demonstrates exact invertibility, 1r/2r CPA distinguishers, and O(r) scaling.
+
+level L1
+import std.hash.SHA256
+
+stub IdealPRF : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF
+
+// Generic r-round balanced Feistel encryption (without final swap)
+fn feistel_enc(rounds: Nat, F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  verify |rkeys| >= rounds else abort("insufficient_round_keys")
+  (l, r) = block
+  for i in 0..rounds:
+    next_l = r
+    next_r = l xor F(r, rkeys[i])
+    log("feistel.enc.round", i, next_l, next_r)
+    (l, r) = (next_l, next_r)
+  return (l, r)
+
+// Generic r-round balanced Feistel decryption (inverts even non-invertible F!)
+fn feistel_dec(rounds: Nat, F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  verify |rkeys| >= rounds else abort("insufficient_round_keys")
+  (l, r) = block
+  for step in 0..rounds:
+    i = rounds - 1 - step
+    prev_r = l
+    prev_l = r xor F(l, rkeys[i])
+    log("feistel.dec.round", i, prev_l, prev_r)
+    (l, r) = (prev_l, prev_r)
+  return (l, r)
+
+// Concrete non-invertible round function (truncates SHA-256 to 64 bits)
+fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
+  SHA256(x || k)[0..64]
+
+// Simple algebraic non-invertible round function (zeroes low bit)
+fn toy_noninv_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x <<< 5) xor (k >>> 3)) & 0xFFFFFFFFFFFFFFFE:64
+
+// 1-round Feistel CPA distinguisher (always distinguishes with advantage ~ 1)
+fn distinguish_1r_feistel(enc_oracle) -> Bool:
+  l0 = 0x1111111111111111:64
+  r0 = 0x2222222222222222:64
+  (c_l, _c_r) = enc_oracle((l0, r0))
+  // After 1 round: c_l == r0 identically!
+  return c_l == r0
+
+// 2-round Feistel CPA distinguisher (two queries with identical R_0)
+fn distinguish_2r_feistel(enc_oracle) -> Bool:
+  r0  = 0xAAAAAAAAAAAAAAAA:64
+  l0a = 0x0000000000000001:64
+  l0b = 0x0000000000000002:64
+  (cla, _cra) = enc_oracle((l0a, r0))
+  (clb, _crb) = enc_oracle((l0b, r0))
+  // After 2 rounds: cla xor clb == l0a xor l0b because F(r0, k0) cancels!
+  return (cla xor clb) == (l0a xor l0b)
+
+test "Feistel 1r-4r KATs, arrow closures, and 1r/2r distinguishers":
+  keys = [
+    0x0123456789ABCDEF:64,
+    0xFEDCBA9876543210:64,
+    0x0F1E2D3C4B5A6978:64,
+    0x89ABCDEF01234567:64
+  ]
+  pt = (0xCAFEBABE00112233:64, 0xDEADBEEF44556677:64)
+
+  // Test 1, 2, 3, and 4 rounds with concrete SHA round function
+  for r in 1..=4:
+    ct = feistel_enc(r, sha_round_fn, pt, keys)
+    rt = feistel_dec(r, sha_round_fn, ct, keys)
+    assert(rt == pt, "Feistel round-trip failed")
+
+  // Test with an inline non-invertible arrow closure F
+  inline_F = (x, k) => (x & k) xor (x <<< 11)
+  ct_inline = feistel_enc(4, inline_F, pt, keys)
+  assert(feistel_dec(4, inline_F, ct_inline, keys) == pt, "closure Feistel failed")
+
+  // Test with IdealPRF stub
+  ct_stub = feistel_enc(4, IdealPRF, pt, keys)
+  assert(feistel_dec(4, IdealPRF, ct_stub, keys) == pt, "stub Feistel failed")
+
+  // 1-round and 2-round Feistel are trivially distinguishable
+  oracle_1r = (blk) => feistel_enc(1, sha_round_fn, blk, keys)
+  oracle_2r = (blk) => feistel_enc(2, sha_round_fn, blk, keys)
+  assert(distinguish_1r_feistel(oracle_1r) == true, "1r distinguisher must fire")
+  assert(distinguish_2r_feistel(oracle_2r) == true, "2r distinguisher must fire")
+
+property "Feistel is invertible for arbitrary non-invertible F" (trials = 5_000):
+  l  <-$ uniform(Bits(64))
+  r  <-$ uniform(Bits(64))
+  ks <-$ uniform(Bits(64)[4])
+  ct = feistel_enc(4, toy_noninv_fn, (l, r), ks)
+  assert(feistel_dec(4, toy_noninv_fn, ct, ks) == (l, r))
+
+bench "Feistel 4-round throughput and O(rounds) scaling":
+  ks = [ 0x01:64, 0x02:64, 0x03:64, 0x04:64 ]
+  pt = (0x1234:64, 0x5678:64)
+  time(feistel_enc(4, sha_round_fn, pt, ks), iters = 5_000)
+  bigo(feistel_enc, vary = (rounds: 1..16))

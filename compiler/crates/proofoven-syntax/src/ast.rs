@@ -1,0 +1,672 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize, line: usize, col: usize) -> Self {
+        Self { start, end, line, col }
+    }
+
+    pub fn merge(self, other: Span) -> Span {
+        Span {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+            line: self.line.min(other.line),
+            col: if self.line <= other.line { self.col } else { other.col },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spanned<T> {
+    pub node: T,
+    pub span: Span,
+}
+
+impl<T> Spanned<T> {
+    pub fn new(node: T, span: Span) -> Self {
+        Self { node, span }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParseError {
+    pub code: String,
+    pub message: String,
+    pub span: Span,
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Level {
+    L0,
+    L1,
+    L2,
+    L3,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self::L1
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceFile {
+    pub items: Vec<Spanned<TopDecl>>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attr {
+    pub name: String,
+    pub args: Vec<CallArg>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportItem {
+    pub path: Vec<String>,
+    pub group: Vec<String>,
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option<TypeExpr>,
+    pub default: Option<Spanned<Expr>>,
+    pub is_secparam: bool,
+    pub is_const: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TypeExpr {
+    Named {
+        path: Vec<String>,
+        args: Vec<TypeArg>,
+    },
+    Bits(Option<Box<Spanned<Expr>>>),
+    Word(Box<Spanned<Expr>>),
+    Array {
+        elem: Box<TypeExpr>,
+        len: Option<Box<Spanned<Expr>>>,
+    },
+    Tuple(Vec<TypeExpr>),
+    Fn {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
+    Circuit {
+        input: Box<TypeExpr>,
+        output: Box<TypeExpr>,
+    },
+    Share {
+        inner: Box<TypeExpr>,
+        threshold: Box<Spanned<Expr>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TypeArg {
+    Type(TypeExpr),
+    Expr(Spanned<Expr>),
+    Star,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TopDecl {
+    Level(Level),
+    Import(Vec<ImportItem>),
+    Module {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Spanned<TopDecl>>,
+    },
+    SecParam {
+        name: String,
+        default: Option<Spanned<Expr>>,
+    },
+    Const {
+        name: String,
+        ty: Option<TypeExpr>,
+        value: Spanned<Expr>,
+    },
+    TypeAlias {
+        name: String,
+        params: Vec<Param>,
+        target: Option<TypeExpr>,
+    },
+    Struct {
+        attrs: Vec<Attr>,
+        name: String,
+        fields: Vec<(String, TypeExpr)>,
+    },
+    Enum {
+        attrs: Vec<Attr>,
+        name: String,
+        variants: Vec<(String, Vec<TypeExpr>)>,
+    },
+    Algebra {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        bounds: Vec<String>,
+        alias: Option<TypeExpr>,
+        body: Vec<Spanned<TopDecl>>,
+    },
+    SBox {
+        attrs: Vec<Attr>,
+        name: String,
+        param: Param,
+        ret: Option<TypeExpr>,
+        table: Option<Vec<Spanned<Expr>>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Scheme {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        bounds: Vec<String>,
+        body: Vec<Spanned<TopDecl>>,
+    },
+    Impl {
+        attrs: Vec<Attr>,
+        path: Vec<String>,
+        for_ty: Option<TypeExpr>,
+        body: Vec<Spanned<TopDecl>>,
+    },
+    Stub {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        ty: Option<TypeExpr>,
+        as_ideal: Option<Spanned<Expr>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Oracle {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        ty: Option<TypeExpr>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Assumption {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Functionality {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        parties: Vec<String>,
+        state: Vec<(String, Spanned<Expr>)>,
+        leakage: Vec<(String, Option<TypeExpr>)>,
+        body: Vec<Spanned<ProtoStmt>>,
+    },
+    Protocol {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        realizes: Option<Spanned<Expr>>,
+        requires: Vec<Spanned<Expr>>,
+        assuming: Vec<Spanned<Expr>>,
+        threat: Option<String>,
+        oracles: Vec<(String, Spanned<Expr>)>,
+        body: Vec<Spanned<ProtoStmt>>,
+    },
+    ZkTx {
+        attrs: Vec<Attr>,
+        name: String,
+        public_params: Vec<Param>,
+        private_params: Vec<Param>,
+        state: Vec<(String, Spanned<Expr>)>,
+        requires: Vec<Spanned<Stmt>>,
+    },
+    Game {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        base: Option<Spanned<Expr>>,
+        patches: Vec<Spanned<GamePatch>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Simulator {
+        attrs: Vec<Attr>,
+        name: String,
+        for_proto: Spanned<Expr>,
+        realizing: Spanned<Expr>,
+        synthesize: bool,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Scenario {
+        attrs: Vec<Attr>,
+        name: String,
+        target: Spanned<Expr>,
+        seed: Option<u64>,
+        inputs: Vec<Spanned<InputBind>>,
+        parties: Vec<String>,
+        attacks: Vec<Spanned<AttackBlock>>,
+        steps: Vec<Spanned<Stmt>>,
+        expects: Vec<Spanned<Expr>>,
+    },
+    Detector {
+        attrs: Vec<Attr>,
+        name: String,
+        ir_layer: String,
+        body: Vec<Spanned<Stmt>>,
+    },
+    AttackModel {
+        attrs: Vec<Attr>,
+        name: String,
+        ir_layer: String,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Test {
+        attrs: Vec<Attr>,
+        name: String,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Property {
+        attrs: Vec<Attr>,
+        name: String,
+        trials: usize,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Bench {
+        attrs: Vec<Attr>,
+        name: Option<String>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Fn {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        ret: Option<TypeExpr>,
+        cost: Option<String>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Sketch {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        ret: Option<TypeExpr>,
+    },
+    Lemma {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        headers: TheoremHeaders,
+        proof: Vec<Spanned<ProofItem>>,
+    },
+    Theorem {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        headers: TheoremHeaders,
+        proof: Vec<Spanned<ProofItem>>,
+        refine: Vec<Spanned<Stmt>>,
+    },
+    Refine {
+        target: String,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Stmt(Stmt),
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TheoremHeaders {
+    pub requires: Vec<Spanned<Expr>>,
+    pub assuming: Vec<Spanned<Expr>>,
+    pub threat: Option<String>,
+    pub claim: Option<Spanned<Expr>>,
+    pub bound: Option<Spanned<Expr>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GamePatch {
+    Replace {
+        target: Spanned<Expr>,
+        replacement: Spanned<Expr>,
+    },
+    OnHandler {
+        trigger: String,
+        args: Vec<Spanned<Expr>>,
+        guard: Option<Spanned<Expr>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Stmt(Stmt),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProofItem {
+    Case {
+        kind: String,
+        parties: Vec<String>,
+        using: Option<Spanned<Expr>>,
+        body: Vec<Spanned<ProofItem>>,
+    },
+    Game {
+        name: String,
+        base: Option<Spanned<Expr>>,
+        patches: Vec<Spanned<GamePatch>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    HopChain {
+        start: Spanned<Expr>,
+        hops: Vec<HopStep>,
+    },
+    ByStrategy(HopStrategy),
+    CheckBound {
+        lhs: Spanned<Expr>,
+        rhs: Spanned<Expr>,
+    },
+    Stmt(Stmt),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HopStep {
+    pub target: Spanned<Expr>,
+    pub strategy: HopStrategy,
+    pub loss: Option<Spanned<Expr>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HopStrategy {
+    pub kind: String,
+    pub detail: String,
+    pub args: Vec<Spanned<Expr>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum InputBindKind {
+    Exact(Spanned<Expr>),
+    Random {
+        dist: Spanned<Expr>,
+        constraint: Option<Spanned<Expr>>,
+    },
+    Generator(Spanned<Expr>),
+    Coins {
+        label: String,
+        value: Spanned<Expr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputBind {
+    pub target: Vec<String>,
+    pub index: Option<Spanned<Expr>>,
+    pub kind: InputBindKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttackBlock {
+    pub name: String,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProtoStmt {
+    State(Vec<(String, Spanned<Expr>)>),
+    ManualRound {
+        round_num: u64,
+        body: Vec<Spanned<ProtoStmt>>,
+    },
+    LoopRound {
+        var: String,
+        range: Spanned<Expr>,
+        body: Vec<Spanned<ProtoStmt>>,
+    },
+    Phase {
+        name: String,
+        body: Vec<Spanned<ProtoStmt>>,
+    },
+    PartyBlock {
+        party: String,
+        body: Vec<Spanned<Stmt>>,
+    },
+    SendArrow {
+        from: String,
+        to: String,
+        msg: Spanned<Expr>,
+    },
+    OnHandler {
+        trigger: String,
+        args: Vec<Spanned<Expr>>,
+        guard: Option<Spanned<Expr>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Stmt(Stmt),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Pattern {
+    Ident(String),
+    Wildcard,
+    Tuple(Vec<Pattern>),
+    Index { base: String, index: Box<Spanned<Expr>> },
+    Field { base: String, field: String },
+    Literal(Box<Spanned<Expr>>),
+    Constructor { name: String, args: Vec<Pattern> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Stmt {
+    Assign {
+        pattern: Pattern,
+        ty: Option<TypeExpr>,
+        value: Spanned<Expr>,
+    },
+    Sample {
+        pattern: Pattern,
+        dist: Spanned<Expr>,
+    },
+    Recv {
+        pattern: Pattern,
+        source: Spanned<Expr>,
+    },
+    Verify {
+        cond: Spanned<Expr>,
+        abort_msg: Option<String>,
+    },
+    Assert {
+        cond: Spanned<Expr>,
+        msg: Option<String>,
+    },
+    Print(Vec<Spanned<Expr>>),
+    Log(Vec<Spanned<Expr>>),
+    Output(Spanned<Expr>),
+    Deliver {
+        party: String,
+        msg: Spanned<Expr>,
+    },
+    Leak(Vec<CallArg>),
+    Send {
+        msg: Spanned<Expr>,
+        to: String,
+    },
+    Yield(Spanned<Expr>),
+    Return(Option<Spanned<Expr>>),
+    Abort(Option<String>),
+    Break(Option<Spanned<Expr>>),
+    Continue,
+    For {
+        var: Pattern,
+        iter: Spanned<Expr>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    While {
+        cond: Spanned<Expr>,
+        expected_iters: Option<Spanned<Expr>>,
+        body: Vec<Spanned<Stmt>>,
+    },
+    Loop {
+        body: Vec<Spanned<Stmt>>,
+    },
+    If {
+        cond: Spanned<Expr>,
+        then_branch: Vec<Spanned<Stmt>>,
+        else_branch: Option<Vec<Spanned<Stmt>>>,
+    },
+    Match {
+        scrutinee: Spanned<Expr>,
+        arms: Vec<(Pattern, Vec<Spanned<Stmt>>)>,
+    },
+    StepRound {
+        round: Spanned<Expr>,
+    },
+    Time {
+        expr: Spanned<Expr>,
+        iters: Option<Spanned<Expr>>,
+        device: Option<String>,
+    },
+    BigO {
+        target: Spanned<Expr>,
+        vary: Vec<(String, Spanned<Expr>)>,
+    },
+    Plot {
+        args: Vec<CallArg>,
+    },
+    Expr(Spanned<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Spanned<Expr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnaryOp {
+    Neg,
+    BitNot,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BinOp {
+    Pow,
+    Mul,
+    Div,
+    Mod,
+    ClMul,
+    Add,
+    Sub,
+    RotL,
+    RotR,
+    Shl,
+    Shr,
+    Concat,
+    Inter,
+    Union,
+    BitAnd,
+    Xor,
+    BitOr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    Indist,
+    And,
+    Or,
+    Implies,
+    Iff,
+    Tensor,
+    After,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LambdaBody {
+    Expr(Box<Spanned<Expr>>),
+    Block(Vec<Spanned<Stmt>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Expr {
+    Int(i128),
+    BigInt(String),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Bits {
+        raw: String,
+        width: Option<usize>,
+    },
+    Ident(String),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Spanned<Expr>>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
+    Call {
+        callee: Box<Spanned<Expr>>,
+        using: Vec<(String, Spanned<Expr>)>,
+        args: Vec<CallArg>,
+    },
+    Field {
+        base: Box<Spanned<Expr>>,
+        field: String,
+    },
+    Index {
+        base: Box<Spanned<Expr>>,
+        index: Box<Spanned<Expr>>,
+    },
+    Slice {
+        base: Box<Spanned<Expr>>,
+        start: Option<Box<Spanned<Expr>>>,
+        end: Option<Box<Spanned<Expr>>>,
+    },
+    Range {
+        start: Box<Spanned<Expr>>,
+        end: Box<Spanned<Expr>>,
+        inclusive: bool,
+    },
+    Tuple(Vec<Spanned<Expr>>),
+    List(Vec<Spanned<Expr>>),
+    Set(Vec<Spanned<Expr>>),
+    Map(Vec<(Spanned<Expr>, Spanned<Expr>)>),
+    ListComp {
+        elem: Box<Spanned<Expr>>,
+        var: Pattern,
+        iter: Box<Spanned<Expr>>,
+        filter: Option<Box<Spanned<Expr>>>,
+    },
+    SetComp {
+        elem: Box<Spanned<Expr>>,
+        var: Pattern,
+        iter: Box<Spanned<Expr>>,
+        filter: Option<Box<Spanned<Expr>>>,
+    },
+    Lambda {
+        params: Vec<Param>,
+        body: LambdaBody,
+    },
+    InlineSample(Box<Spanned<Expr>>),
+    Card(Box<Spanned<Expr>>),
+    IfExpr {
+        cond: Box<Spanned<Expr>>,
+        then_expr: Box<Spanned<Expr>>,
+        else_expr: Box<Spanned<Expr>>,
+    },
+    Prob(Box<Spanned<Expr>>),
+    Realizes {
+        proto: Box<Spanned<Expr>>,
+        func: Box<Spanned<Expr>>,
+    },
+}

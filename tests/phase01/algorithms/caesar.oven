@@ -1,0 +1,67 @@
+// Phase 0-1 Algorithm Suite: Caesar Cipher (BRK-19)
+// Includes from-scratch Z_26 implementation, Alpha26 codec, curried closure,
+// KATs, seeded random sweep, length-sweep generator, bench, and test blocks.
+
+level L1
+import std.text.Alpha26
+
+fn shift_add(c: Z_26, k: Z_26) -> Z_26:
+  (c + k) % 26
+
+fn shift_sub(c: Z_26, k: Z_26) -> Z_26:
+  (c + 26 - (k % 26)) % 26
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ shift_add(c, k) | c in pt ]
+
+fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ shift_sub(c, k) | c in ct ]
+
+// Curried closure builder specializing Caesar to key k
+fn make_caesar(k: Z_26):
+  (pt) => caesar_enc(pt, k)
+
+// Algorithmic length-sweep input generator
+fn gen_plaintext(len: Nat) -> Z_26[*]:
+  [ (i * 7 + 3) % 26 | i in 0..len ]
+
+// Exhaustive 26-key recovery helper (demonstrates trivial cryptanalysis)
+fn brute_force_find_key(pt: Z_26[*], ct: Z_26[*]) -> Z_26:
+  for k in 0..26:
+    if caesar_enc(pt, k) == ct:
+      return k
+  abort("no_key_found")
+
+test "Caesar KATs and edge cases":
+  // Standard shift +3
+  pt = Alpha26("HELLO")
+  ct = caesar_enc(pt, 3)
+  assert(Alpha26.decode(ct) == "KHOOR", "HELLO + 3 must be KHOOR")
+  assert(caesar_dec(ct, 3) == pt, "decrypt mismatch")
+
+  // Wraparound XYZ + 3 -> ABC
+  assert(Alpha26.decode(caesar_enc(Alpha26("XYZ"), 3)) == "ABC")
+
+  // Edge cases: shift 0, shift 25, empty, single char
+  assert(caesar_enc(pt, 0) == pt)
+  assert(Alpha26.decode(caesar_enc(Alpha26("A"), 25)) == "Z")
+  assert(caesar_enc([], 13) == [])
+
+  // Curried closure specialization
+  rot13 = make_caesar(13)
+  assert(rot13(rot13(pt)) == pt, "ROT13 must be an involution")
+
+  // Brute-force recovery succeeds in <= 26 trials
+  rec_k = brute_force_find_key(pt, ct)
+  assert(rec_k == 3, "recovered key must be 3")
+
+property "Caesar decrypt inverts encrypt across random lengths and keys" (trials = 10_000):
+  len <-$ uniform(0..128)
+  pt  <-$ uniform(Z_26[len])
+  k   <-$ uniform(0..26)
+  assert(caesar_dec(caesar_enc(pt, k), k) == pt, "round-trip failed")
+
+bench "Caesar throughput and O(n) scaling":
+  msg = gen_plaintext(256)
+  time(caesar_enc(msg, 3), iters = 10_000)
+  bigo(caesar_enc, vary = (n: 16..4096))

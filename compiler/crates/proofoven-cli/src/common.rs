@@ -1,0 +1,216 @@
+use crate::render::{render_parse_errors, RenderConfig};
+use proofoven_eval::EvalOptions;
+use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
+use proofoven_syntax::{Level, ParseError, SourceFile};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+pub struct LoadedFile {
+    pub path: String,
+    pub source: String,
+    pub ast: SourceFile,
+    pub ir: TypedIr,
+    pub diagnostics: Vec<DiagnosticEnvelope>,
+    pub elapsed_ms: f64,
+}
+
+pub fn parse_seed(raw: Option<&str>) -> Result<u64, String> {
+    match raw {
+        None => Ok(EvalOptions::default().seed),
+        Some(s) => {
+            let trimmed = s.trim();
+            if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+                u64::from_str_radix(hex, 16)
+                    .map_err(|e| format!("invalid hex seed `{trimmed}`: {e}"))
+            } else {
+                trimmed
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid integer seed `{trimmed}`: {e}"))
+            }
+        }
+    }
+}
+
+pub fn normalize_device(raw: &str) -> Result<String, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "auto" => Ok("cpu".to_string()),
+        "cpu" => Ok("cpu".to_string()),
+        "gpu" => Ok("gpu".to_string()),
+        other => Err(format!("invalid --device `{other}` (expected auto|cpu|gpu)")),
+    }
+}
+
+pub fn parse_level(raw: &str) -> Result<Level, String> {
+    match raw.to_ascii_uppercase().as_str() {
+        "L0" => Ok(Level::L0),
+        "L1" => Ok(Level::L1),
+        "L2" => Ok(Level::L2),
+        "L3" => Ok(Level::L3),
+        other => Err(format!("invalid level `{other}` (expected L0|L1|L2|L3)")),
+    }
+}
+
+pub fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::L0 => "L0",
+        Level::L1 => "L1",
+        Level::L2 => "L2",
+        Level::L3 => "L3",
+    }
+}
+
+pub fn parse_using_overrides(items: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for item in items {
+        let (k, v) = item
+            .split_once('=')
+            .ok_or_else(|| format!("invalid --using override `{item}` (expected KEY=VALUE)"))?;
+        map.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    Ok(map)
+}
+
+pub fn build_eval_options(
+    seed: Option<&str>,
+    device: &str,
+    using: &[String],
+) -> Result<EvalOptions, String> {
+    let mut opts = EvalOptions::default();
+    opts.seed = parse_seed(seed)?;
+    opts.device = normalize_device(device)?;
+    opts.using_overrides = parse_using_overrides(using)?;
+    Ok(opts)
+}
+
+pub fn read_source_file(path: &Path) -> Result<(String, String), String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+    Ok((path.display().to_string(), source))
+}
+
+pub fn parse_file_only(
+    path: &Path,
+    cfg: &RenderConfig,
+) -> Result<(String, String, SourceFile), i32> {
+    let (display, source) = match read_source_file(path) {
+        Ok(x) => x,
+        Err(msg) => {
+            emit_io_error(&display_or_path(path), &msg, cfg);
+            return Err(1);
+        }
+    };
+    match proofoven_syntax::parse(&source) {
+        Ok(ast) => Ok((display, source, ast)),
+        Err(errs) => {
+            emit_parse_errors(&display, &source, &errs, cfg);
+            Err(1)
+        }
+    }
+}
+
+pub fn parse_and_lower_file(path: &Path, cfg: &RenderConfig) -> Result<LoadedFile, i32> {
+    let start = Instant::now();
+    let (display, source) = match read_source_file(path) {
+        Ok(x) => x,
+        Err(msg) => {
+            emit_io_error(&display_or_path(path), &msg, cfg);
+            return Err(1);
+        }
+    };
+    let ast = match proofoven_syntax::parse(&source) {
+        Ok(a) => a,
+        Err(errs) => {
+            emit_parse_errors(&display, &source, &errs, cfg);
+            return Err(1);
+        }
+    };
+    let compiled = lower_and_check(ast.clone());
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    Ok(LoadedFile {
+        path: display,
+        source,
+        ast,
+        ir: compiled.ir,
+        diagnostics: compiled.diagnostics,
+        elapsed_ms,
+    })
+}
+
+fn display_or_path(path: &Path) -> String {
+    path.display().to_string()
+}
+
+pub fn emit_io_error(target: &str, msg: &str, cfg: &RenderConfig) {
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": false,
+            "verdict": OvenVerdict::Raw,
+            "target": target,
+            "error": msg,
+        }));
+    } else {
+        eprintln!("{} {msg}", cfg.bright_red("error:"));
+    }
+}
+
+pub fn emit_parse_errors(filename: &str, source: &str, errors: &[ParseError], cfg: &RenderConfig) {
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": false,
+            "verdict": OvenVerdict::Raw,
+            "file": filename,
+            "parse_errors": errors,
+        }));
+    } else {
+        print!("{}", render_parse_errors(filename, source, errors, cfg));
+    }
+}
+
+pub fn effect_label(e: &Effect) -> String {
+    match e {
+        Effect::Pure => "Pure".to_string(),
+        Effect::Prob => "Prob".to_string(),
+        Effect::State => "State".to_string(),
+        Effect::Oracle(o) => format!("Oracle<{o}>"),
+        Effect::Network => "Network".to_string(),
+        Effect::Abort => "Abort".to_string(),
+        Effect::Trace => "Trace".to_string(),
+        Effect::Io => "Io".to_string(),
+        Effect::Quantum => "Quantum".to_string(),
+    }
+}
+
+pub fn worst_diagnostic_verdict(diags: &[DiagnosticEnvelope]) -> Option<OvenVerdict> {
+    diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.verdict_impact)
+        .max()
+}
+
+pub fn dedup_diagnostics(diags: Vec<DiagnosticEnvelope>) -> Vec<DiagnosticEnvelope> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for d in diags {
+        let key = (
+            d.code.clone(),
+            d.primary_span.start,
+            d.primary_span.end,
+            d.message.clone(),
+        );
+        if seen.insert(key) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+pub fn short_digest(hex: &str) -> &str {
+    if hex.len() > 16 {
+        &hex[..16]
+    } else {
+        hex
+    }
+}

@@ -1,0 +1,83 @@
+// Phase 0-1 Syntax Test 06: Large-Scale Theorem, Lemma, Game Diff & Refine Syntax
+// Verifies `lemma`, `theorem`, `game H2 = H1 with:`, multi-case `proof`
+// (`honest` / `corrupt`), `~>` hop chains with `| loss:`, `check_bound`, and `refine`.
+
+level L2
+import std.assump.{DDH, DLOG}
+
+module ToyProofSyntax(secparam lambda = 128, delta = 16):
+  algebra G : PrimeOrderGroup(lambda)
+
+  functionality F_Toy:
+    parties: S, L
+    state:   count = 0
+    on input(L, Ping(x)):
+      count = count + 1
+      deliver(L, Pong(count))
+
+  protocol Pi_Toy
+    realizes F_Toy
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (1-of-2, PPT)
+    oracles  H: ROM("toy/h")
+  :
+    round r in 1..=delta:
+      L: a <-$ Z_q
+      L -> S: g^a
+      S: b <-$ Z_q
+         t = H(r || g^a)
+      S -> L: (g^b, t)
+      L: output r
+
+  lemma toy_birthday(q_H: Nat)
+    bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  lemma toy_ddh_step
+    assuming DDH(G)
+    claim:   Real_Step(G) ~= Ideal_Step(G)
+    bound:   Adv(DDH(G))
+  proof:
+    Real_Step
+      ~> H_mid      by egg (group_exp_comm)
+      ~> Ideal_Step by reduce DDH(G) using Red_ToyDDH
+
+  theorem toy_security
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (1-of-2, PPT) in ROM(H)
+    claim:   Pi_Toy realizes F_Toy
+    bound:   delta * Adv(DDH(G)) + Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
+  proof:
+    case honest(S, L):
+      by egg (toy_complete)
+
+    case corrupt(L) using Sim_L:
+      game H1 = Real(Pi_Toy) with:
+        replace H by LazyRO(H)
+      game H2 = H1 with:
+        on query H(r, elem):
+          if (r, elem) in ro_tab: bad_coll = true
+
+      Real(Pi_Toy)
+        ~> H1            by egg (rw_ro_lazy_eager)
+        ~> H2            by bad_event(bad_coll) using toy_birthday       | loss: (q_H + delta)^2 / 2^(lambda + 1)
+        ~> Ideal(Sim_L)  by hybrid r in 1..=delta using toy_ddh_step     | loss: delta * Adv(DDH(G))
+
+    case corrupt(S) using Sim_S:
+      game G1 = Real(Pi_Toy) with:
+        replace L.send_a by g^0
+
+      Real(Pi_Toy)
+        ~> G1            by admit("sender_step_outline", bound = Adv(DLOG(G))) | loss: Adv(DLOG(G))
+        ~> Ideal(Sim_S)  by hybrid r in 1..=delta using toy_ddh_step           | loss: delta * Adv(DDH(G))
+
+    check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
+
+  refine toy_security:
+    profile: delta = 16, q_H = 2^32, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256
+    estimators:
+      DDH(G)  = PollardRho
+      DLOG(G) = PollardRho
