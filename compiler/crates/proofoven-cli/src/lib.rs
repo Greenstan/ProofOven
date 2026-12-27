@@ -22,6 +22,7 @@ pub mod tui;
 pub mod tui_attack;
 pub mod workers;
 
+use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use render::{ColorMode, OutputFormat, RenderConfig};
@@ -63,10 +64,22 @@ impl From<ColorArg> for ColorMode {
     }
 }
 
+fn cli_styles() -> Styles {
+    Styles::styled()
+        .header(AnsiColor::BrightYellow.on_default() | Effects::BOLD)
+        .usage(AnsiColor::Yellow.on_default() | Effects::BOLD)
+        .literal(AnsiColor::Cyan.on_default() | Effects::BOLD)
+        .placeholder(AnsiColor::BrightBlack.on_default())
+        .valid(AnsiColor::Green.on_default() | Effects::BOLD)
+        .invalid(AnsiColor::Red.on_default() | Effects::BOLD)
+        .error(AnsiColor::BrightRed.on_default() | Effects::BOLD)
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "oven",
     version,
+    styles = cli_styles(),
     about = "ProofOven — Executable Cryptographic Specification, Falsification & Proof Workbench",
     long_about = None
 )]
@@ -474,7 +487,21 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = Cli::parse_from(args);
+    let raw_args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let show_root_banner = raw_args.len() == 1
+        || (raw_args.len() == 2 && matches!(raw_args[1].to_str(), Some("-h" | "--help")));
+    if show_root_banner {
+        let banner_cfg = RenderConfig::new(OutputFormat::Rich, ColorMode::Auto, false, false);
+        print!(
+            "{}",
+            render::render_logo_banner(
+                &banner_cfg,
+                "Executable specs, attacks & Lean 4 proofs",
+                Some("Run `oven repl` or `oven roast <file.oven>` to start"),
+            )
+        );
+    }
+    let cli = Cli::parse_from(raw_args);
     let cfg = RenderConfig::new(cli.format.into(), cli.color.into(), cli.quiet, cli.verbose);
 
     let skip_manifest = matches!(

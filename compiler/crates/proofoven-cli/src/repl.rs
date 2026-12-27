@@ -1,6 +1,7 @@
 use crate::common::{build_eval_options, emit_io_error, read_source_file};
 use crate::render::{
-    render_attack_report_card, render_bigo_table, render_card, render_party_views, RenderConfig,
+    render_attack_report_card, render_bigo_table, render_card, render_logo_banner,
+    render_party_views, RenderConfig,
 };
 use proofoven_cryptanalysis::run_l1_falsifier;
 use proofoven_eval::{Session, Value};
@@ -122,9 +123,13 @@ pub fn cmd_repl(
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     if interactive && !cfg.quiet {
-        println!(
-            "{} — type expressions, statements, or `:help` (`:q` to exit)",
-            cfg.gold("ProofOven REPL")
+        print!(
+            "{}",
+            render_logo_banner(
+                cfg,
+                "Cryptographic specs, proofs & attacks",
+                Some("Type expressions, :load <file>, :attack, :help, or :quit"),
+            )
         );
     }
 
@@ -132,7 +137,7 @@ pub fn cmd_repl(
     let mut stdout = io::stdout();
     loop {
         if interactive {
-            print!("{}", cfg.cyan("oven> "));
+            print!("{}", cfg.prompt("oven› "));
             let _ = stdout.flush();
         }
         let mut line = String::new();

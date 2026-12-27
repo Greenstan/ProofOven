@@ -157,6 +157,90 @@ impl RenderConfig {
             Err(e) => eprintln!("failed to serialize JSON output: {e}"),
         }
     }
+
+    pub fn brand_wordmark(&self) -> String {
+        if !self.use_color {
+            return "ProofOven".to_string();
+        }
+        // Warm hearth gradient matching website/public/og-image.svg (#FFF1A8 -> #FF781F)
+        let chars = ['P', 'r', 'o', 'o', 'f', 'O', 'v', 'e', 'n'];
+        let colors: [(u8, u8, u8); 9] = [
+            (255, 241, 168),
+            (255, 224, 128),
+            (255, 206, 94),
+            (255, 185, 51),
+            (255, 168, 42),
+            (255, 152, 36),
+            (255, 136, 32),
+            (255, 124, 30),
+            (232, 74, 20),
+        ];
+        let mut out = String::new();
+        for (ch, (r, g, b)) in chars.iter().zip(colors.iter()) {
+            out.push_str(&format!("{}", ch.truecolor(*r, *g, *b).bold()));
+        }
+        out
+    }
+
+    pub fn prompt(&self, text: &str) -> String {
+        self.bold_rgb(text, 255, 168, 42)
+    }
+}
+
+/// Renders the compact ProofOven hearth + chimney smoke-key logo banner
+/// (inspired by modern TUI developer tools like Claude Code / Antigravity).
+pub fn render_logo_banner(cfg: &RenderConfig, subtitle: &str, hint: Option<&str>) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let smoke = |s: &str| cfg.paint_rgb(s, 150, 156, 168);
+    let chimney = |s: &str| cfg.paint_rgb(s, 234, 159, 83);
+    let dome = |s: &str| cfg.paint_rgb(s, 247, 229, 197);
+    let flame_hi = |s: &str| cfg.bold_rgb(s, 255, 241, 168);
+    let flame_mid = |s: &str| cfg.bold_rgb(s, 255, 157, 46);
+    let flame_lo = |s: &str| cfg.bold_rgb(s, 232, 74, 20);
+    let base = |s: &str| cfg.bold_rgb(s, 200, 114, 46);
+
+    let line1 = format!(
+        "      {}   {}  {}",
+        smoke("o─┬┬"),
+        cfg.brand_wordmark(),
+        cfg.dim(&format!("v{version}"))
+    );
+    let line2 = format!(
+        "      {}      {}",
+        smoke("·"),
+        cfg.paint_rgb(subtitle, 196, 186, 174)
+    );
+    let line3 = match hint {
+        Some(h) => format!("    {}      {}", chimney("▄█▄"), cfg.dim(h)),
+        None => format!("    {}", chimney("▄█▄")),
+    };
+    let line4 = format!(
+        "  {}{}{}   {}",
+        dome("▄█████"),
+        chimney("█"),
+        dome("▄"),
+        cfg.dim("────────────────────────────────────────")
+    );
+    let line5 = format!(
+        " {}{}{}{}{}",
+        dome("███"),
+        chimney("▄"),
+        flame_hi("▲"),
+        chimney("▄"),
+        dome("███")
+    );
+    let line6 = format!(
+        " {}{}{}{}{}{}",
+        dome("██"),
+        chimney("█"),
+        flame_lo("("),
+        flame_mid("●"),
+        flame_lo(")"),
+        format!("{}{}", chimney("█"), dome("██"))
+    );
+    let line7 = format!(" {}", base("▀▀▀▀▀▀▀▀▀"));
+
+    format!("\n{line1}\n{line2}\n{line3}\n{line4}\n{line5}\n{line6}\n{line7}\n\n")
 }
 
 /// Strip ANSI escape sequences for width calculations.
