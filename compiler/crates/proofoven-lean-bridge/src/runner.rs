@@ -1,0 +1,259 @@
+use crate::LeanCertResult;
+use std::collections::{BTreeSet, HashMap};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+/// Strict Lean 4 foundation axiom whitelist permitted under `StrictClassical`.
+pub const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+
+static CERT_CACHE: OnceLock<Mutex<HashMap<String, LeanCertResult>>> = OnceLock::new();
+
+fn cert_cache() -> &'static Mutex<HashMap<String, LeanCertResult>> {
+    CERT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Compute the BLAKE3 cache key for a Lean 4 source file.
+pub fn source_blake3(lean_source: &str) -> String {
+    blake3::hash(lean_source.as_bytes()).to_hex().to_string()
+}
+
+/// Clear the in-memory certificate verification cache.
+pub fn clear_cache() {
+    if let Ok(mut guard) = cert_cache().lock() {
+        guard.clear();
+    }
+}
+
+/// Locate the `lake` binary on `PATH` or under `$HOME/.elan/bin`.
+pub fn find_lake() -> Result<PathBuf, String> {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("lake");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".elan").join("bin").join("lake");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err("E_LEAN_TOOLCHAIN_MISSING: could not locate `lake` on PATH or in $HOME/.elan/bin".to_string())
+}
+
+/// Build a `PATH` value that includes the directory containing `lake_bin`.
+pub(crate) fn path_with_lake_dir(lake_bin: &Path) -> String {
+    let mut entries = Vec::new();
+    if let Some(parent) = lake_bin.parent() {
+        entries.push(parent.to_path_buf());
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(entries)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Ensure `lean_root` looks like a valid Lake workspace.
+pub(crate) fn validate_lean_root(lean_root: &Path) -> Result<(), String> {
+    if !lean_root.is_dir() {
+        return Err(format!(
+            "E_LEAN_ROOT_INVALID: Lean root directory does not exist: {}",
+            lean_root.display()
+        ));
+    }
+    if !lean_root.join("lakefile.toml").is_file() && !lean_root.join("lakefile.lean").is_file() {
+        return Err(format!(
+            "E_LEAN_ROOT_INVALID: missing lakefile.toml/lakefile.lean in {}",
+            lean_root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Execute `lake env lean --stdin` inside `lean_root` and return `(success, stdout, stderr, elapsed_ms)`.
+pub(crate) fn run_lake_env_lean_stdin(
+    lean_root: &Path,
+    lean_source: &str,
+) -> Result<(bool, String, String, u64), String> {
+    validate_lean_root(lean_root)?;
+    let lake_bin = find_lake()?;
+    let path_env = path_with_lake_dir(&lake_bin);
+    let start = Instant::now();
+
+    let mut child = Command::new(&lake_bin)
+        .args(["env", "lean", "--stdin"])
+        .current_dir(lean_root)
+        .env("PATH", path_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("E_LEAN_SPAWN_FAILED: failed to spawn `lake env lean --stdin`: {e}"))?;
+
+    let stdin_handle = child.stdin.take();
+    let write_res = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            if let Some(mut stdin) = stdin_handle {
+                stdin.write_all(lean_source.as_bytes())?;
+                stdin.flush()?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        let output = child.wait_with_output();
+        let w = writer.join().map_err(|_| "stdin writer panicked".to_string());
+        (w, output)
+    });
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let output = write_res
+        .1
+        .map_err(|e| format!("E_LEAN_WAIT_FAILED: failed waiting on Lean kernel: {e}"))?;
+
+    // Ignore BrokenPipe if Lean exited early due to a syntax/import error.
+    if let Ok(Err(e)) = write_res.0 {
+        if e.kind() != std::io::ErrorKind::BrokenPipe && output.status.success() {
+            return Err(format!("E_LEAN_STDIN_FAILED: failed piping Lean source: {e}"));
+        }
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    Ok((output.status.success(), stdout, stderr, elapsed_ms))
+}
+
+/// Parse `#print axioms` output (plus `declaration uses 'sorry'` warnings) into `(axioms_used, per_theorem_axioms)`.
+pub fn parse_printed_axioms(output: &str) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+    let mut all_axioms = BTreeSet::new();
+    let mut per_theorem = Vec::new();
+    let mut remaining = output;
+
+    while let Some(pos) = remaining.find("depends on axioms:") {
+        let line_start = remaining[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let prefix = remaining[line_start..pos].trim();
+        let thm_name = prefix
+            .trim_matches('\'')
+            .trim()
+            .to_string();
+
+        let after = &remaining[pos + "depends on axioms:".len()..];
+        if let Some(open) = after.find('[') {
+            let list_tail = &after[open + 1..];
+            if let Some(close) = list_tail.find(']') {
+                let items: Vec<String> = list_tail[..close]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                for ax in &items {
+                    all_axioms.insert(ax.clone());
+                }
+                per_theorem.push((thm_name, items));
+                remaining = &list_tail[close + 1..];
+                continue;
+            }
+        }
+        remaining = after;
+    }
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.find("does not depend on any axioms") {
+            let thm_name = trimmed[..pos].trim().trim_matches('\'').to_string();
+            per_theorem.push((thm_name, Vec::new()));
+        }
+    }
+
+    if output.contains("declaration uses 'sorry'") {
+        all_axioms.insert("sorryAx".to_string());
+    }
+
+    (all_axioms.into_iter().collect(), per_theorem)
+}
+
+/// Partition used axioms into forbidden axioms outside [`ALLOWED_AXIOMS`].
+pub fn find_forbidden_axioms(axioms_used: &[String]) -> Vec<String> {
+    axioms_used
+        .iter()
+        .filter(|ax| !ALLOWED_AXIOMS.contains(&ax.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Verify an arbitrary Lean 4 source snippet against `lean_root` via `lake env lean --stdin`,
+/// parsing `#print axioms` output and caching clean verified results in memory by `BLAKE3(lean_source)`.
+pub fn verify_lean_source(
+    module_name: &str,
+    lean_source: &str,
+    lean_root: &Path,
+) -> Result<LeanCertResult, String> {
+    let cache_key = format!("{}::{}", lean_root.display(), source_blake3(lean_source));
+    let start = Instant::now();
+    if let Ok(guard) = cert_cache().lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            let mut hit = cached.clone();
+            hit.module_name = module_name.to_string();
+            hit.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(hit);
+        }
+    }
+
+    let (exit_ok, stdout, raw_stderr, elapsed_ms) = run_lake_env_lean_stdin(lean_root, lean_source)?;
+    let combined = if raw_stderr.is_empty() {
+        stdout.clone()
+    } else if stdout.is_empty() {
+        raw_stderr.clone()
+    } else {
+        format!("{stdout}\n{raw_stderr}")
+    };
+
+    let (axioms_used, _) = parse_printed_axioms(&combined);
+    let forbidden = find_forbidden_axioms(&axioms_used);
+    let axiom_audit_clean = forbidden.is_empty();
+    let verified = exit_ok && axiom_audit_clean;
+
+    let mut diag_stderr = String::new();
+    if !raw_stderr.trim().is_empty() {
+        diag_stderr.push_str(raw_stderr.trim_end());
+    }
+    if !exit_ok && !stdout.trim().is_empty() {
+        if !diag_stderr.is_empty() {
+            diag_stderr.push('\n');
+        }
+        diag_stderr.push_str(stdout.trim_end());
+    }
+    if !axiom_audit_clean {
+        if !diag_stderr.is_empty() {
+            diag_stderr.push('\n');
+        }
+        diag_stderr.push_str(&format!(
+            "E_LEAN_AXIOM_AUDIT_FAIL: forbidden axioms detected: [{}]",
+            forbidden.join(", ")
+        ));
+    }
+
+    let result = LeanCertResult {
+        module_name: module_name.to_string(),
+        lean_source: lean_source.to_string(),
+        verified,
+        axioms_used,
+        axiom_audit_clean,
+        elapsed_ms,
+        stderr: diag_stderr,
+    };
+
+    if result.verified {
+        if let Ok(mut guard) = cert_cache().lock() {
+            guard.insert(cache_key, result.clone());
+        }
+    }
+
+    Ok(result)
+}

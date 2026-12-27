@@ -1,0 +1,60 @@
+pub mod audit;
+pub mod emit;
+pub mod runner;
+
+use proofoven_ir::TypedIr;
+use proofoven_prover::ProverReport;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanCertResult {
+    pub module_name: String,
+    pub lean_source: String,
+    pub verified: bool,
+    pub axioms_used: Vec<String>,
+    pub axiom_audit_clean: bool,
+    pub elapsed_ms: u64,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxiomAuditReport {
+    pub bijection_ok: bool,
+    pub missing_lean_proofs: Vec<String>,
+    pub extra_lean_proofs: Vec<String>,
+    pub forbidden_axioms: Vec<String>,
+    pub checked_theorems: Vec<String>,
+    pub passed: bool,
+}
+
+/// Emit a Lean 4 `ProofCertificateV1` module from a `TypedIr` and `ProverReport`.
+pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
+    emit::emit_lean_certificate(ir, report)
+}
+
+/// Emit AND verify a Lean 4 certificate live using `lake env lean` against `lean_root`.
+pub fn verify_with_lean(
+    ir: &TypedIr,
+    report: &ProverReport,
+    lean_root: &Path,
+) -> Result<LeanCertResult, String> {
+    let module_name = emit::derive_module_name(ir, report);
+    let lean_source = emit::emit_lean_certificate(ir, report);
+    runner::verify_lean_source(&module_name, &lean_source, lean_root)
+}
+
+/// Audit `#print axioms` hygiene and 1-to-1 bijection between `proofoven-rewrite` and `RewriteSoundness.lean`.
+pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, String> {
+    audit::audit_axioms_and_bijection(lean_root)
+}
+
+/// Validate and kernel-check an LRAT UNSAT payload against `lean_root` (`E_LEAN_LRAT_INVALID` on corruption).
+pub fn verify_lrat_payload(
+    cnf_clauses: &[Vec<i64>],
+    lrat_text: &str,
+    lean_root: &Path,
+) -> Result<LeanCertResult, String> {
+    let lean_source = emit::emit_lrat_check_lean("LratCertificate", cnf_clauses, lrat_text)?;
+    runner::verify_lean_source("ProofOven.Cert.LratCertificate", &lean_source, lean_root)
+}

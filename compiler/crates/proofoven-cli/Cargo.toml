@@ -16,9 +16,13 @@ path = "src/bin/proofoven.rs"
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
 proofoven-eval = { path = "../proofoven-eval" }
+proofoven-rewrite = { path = "../proofoven-rewrite" }
+proofoven-prover = { path = "../proofoven-prover" }
+proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
 proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis" }
 proofoven-latex = { path = "../proofoven-latex" }
 clap.workspace = true
+clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

@@ -376,6 +376,46 @@ fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize) -> Vec<Va
     hints
 }
 
+fn collect_code_lenses(uri: &str, text: &str) -> Vec<Value> {
+    let mut lenses = Vec::new();
+    for (line_idx, line) in text.lines().enumerate() {
+        let trimmed_start = line.len() - line.trim_start().len();
+        let trimmed = &line[trimmed_start..];
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let rest_opt = trimmed
+            .strip_prefix("theorem ")
+            .or_else(|| trimmed.strip_prefix("lemma "));
+        if let Some(rest) = rest_opt {
+            let name_offset_in_trimmed = trimmed.len() - rest.len();
+            let rest_trimmed = rest.trim_start();
+            let leading_ws = rest.len() - rest_trimmed.len();
+            let name_len = rest_trimmed
+                .bytes()
+                .take_while(|b| is_ident_byte(*b))
+                .count();
+            if name_len > 0 {
+                let name = &rest_trimmed[..name_len];
+                let start_char = trimmed_start + name_offset_in_trimmed + leading_ws;
+                let end_char = start_char + name_len;
+                lenses.push(json!({
+                    "range": {
+                        "start": { "line": line_idx, "character": start_char },
+                        "end": { "line": line_idx, "character": end_char },
+                    },
+                    "command": {
+                        "title": format!("▶ Bake Theorem ({name})"),
+                        "command": "proofoven.bakeTheorem",
+                        "arguments": [uri, name],
+                    }
+                }));
+            }
+        }
+    }
+    lenses
+}
+
 impl LspState {
     pub fn update_document(&mut self, uri: &str, text: &str) -> (bool, Vec<Value>) {
         let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
@@ -416,6 +456,9 @@ impl LspState {
                             "textDocumentSync": 1,
                             "hoverProvider": true,
                             "inlayHintProvider": true,
+                            "codeLensProvider": {
+                                "resolveProvider": false,
+                            },
                         },
                         "serverInfo": {
                             "name": "oven-lsp",
@@ -541,6 +584,23 @@ impl LspState {
                     "jsonrpc": "2.0",
                     "id": id.unwrap_or(Value::Null),
                     "result": hints,
+                });
+                (vec![resp], None)
+            }
+            "textDocument/codeLens" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let lenses = self
+                    .cache
+                    .get(uri)
+                    .map(|doc| collect_code_lenses(uri, &doc.text))
+                    .unwrap_or_default();
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": lenses,
                 });
                 (vec![resp], None)
             }

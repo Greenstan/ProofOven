@@ -2,6 +2,7 @@ pub mod eval;
 pub mod runner;
 pub mod stdlib;
 pub mod value;
+pub mod vm;
 
 pub use eval::EvalSession;
 pub use eval::EvalSession as Session;
@@ -13,7 +14,20 @@ use proofoven_syntax::{Expr, SourceFile, Spanned};
 
 /// Execute a parsed `.oven` source file (top-level statements, scenarios, etc.).
 pub fn roast_file(ast: &SourceFile, opts: EvalOptions) -> Result<EvalReport, String> {
-    let mut session = EvalSession::new(opts);
+    roast_file_inner(ast, opts, true)
+}
+
+/// Execute a parsed `.oven` source file strictly with the AST tree-walker (bypassing the VM).
+pub fn roast_file_ast_only(ast: &SourceFile, opts: EvalOptions) -> Result<EvalReport, String> {
+    roast_file_inner(ast, opts, false)
+}
+
+fn roast_file_inner(
+    ast: &SourceFile,
+    opts: EvalOptions,
+    use_vm: bool,
+) -> Result<EvalReport, String> {
+    let mut session = EvalSession::new(opts).with_vm(use_vm);
     let mut last = session.load_file(ast)?;
     if let Some(target_name) = session.opts.scenario_filter.clone() {
         let sc = session

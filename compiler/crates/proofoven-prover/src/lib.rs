@@ -1,0 +1,27 @@
+pub mod bound_algebra;
+pub mod estimator;
+pub mod mutants;
+pub mod prover;
+pub mod recurrence;
+pub mod types;
+
+pub use bound_algebra::{parse_bound_ast, parse_bound_str, AdvKey, BoundExpr, BoundMismatch, StatTerm, SymCoeff};
+pub use estimator::{
+    estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho, estimate_symmetric,
+    estimate_theorem, RefineProfile,
+};
+pub use mutants::{soundness_mutant_suite, MutantSpec};
+pub use recurrence::{parse_and_solve, solve_master, solve_simple, MasterRecurrence, MasterSolution};
+pub use types::*;
+
+use proofoven_ir::TypedIr;
+
+/// Prove all theorems and lemmas in a `TypedIr` using `proofoven-rewrite`, bound algebra, and concrete estimators.
+pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
+    prover::prove_ir(ir, cfg)
+}
+
+/// Estimate concrete classical/quantum bit-security & tightness for a `TypedIr`.
+pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> {
+    prover::estimate_ir(ir, cfg)
+}

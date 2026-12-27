@@ -1,0 +1,10 @@
+# Linguist language mappings for GitHub / Git web UI syntax highlighting
+*.kitchen linguist-language=TOML
+*.scenario.oven linguist-language=Python
+*.oven linguist-language=Python
+*.pohint linguist-language=Python
+
+# Generated trace and lock artifacts
+*.oventrace.* linguist-generated=true
+proofoven.lock linguist-generated=true
+lean/lake-manifest.json linguist-generated=true

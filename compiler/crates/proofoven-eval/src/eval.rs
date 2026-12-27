@@ -147,6 +147,10 @@ pub struct EvalSession {
     pub loaded_imports: BTreeMap<PathBuf, BTreeMap<String, Value>>,
     import_stack: Vec<PathBuf>,
     import_defs: BTreeMap<PathBuf, ImportedDefs>,
+    pub vm_enabled: bool,
+    pub vm_fn_ids: BTreeMap<String, usize>,
+    pub vm_chunks: std::sync::Arc<Vec<Option<std::sync::Arc<crate::vm::BytecodeChunk>>>>,
+    vm_dirty: bool,
 }
 
 impl EvalSession {
@@ -192,6 +196,36 @@ impl EvalSession {
             loaded_imports: BTreeMap::new(),
             import_stack: Vec::new(),
             import_defs: BTreeMap::new(),
+            vm_enabled: true,
+            vm_fn_ids: BTreeMap::new(),
+            vm_chunks: std::sync::Arc::new(Vec::new()),
+            vm_dirty: false,
+        }
+    }
+
+    pub fn with_vm(mut self, enabled: bool) -> Self {
+        self.vm_enabled = enabled;
+        self
+    }
+
+    pub fn ensure_vm_compiled(&mut self) {
+        if !self.vm_enabled || !self.vm_dirty {
+            return;
+        }
+        self.vm_dirty = false;
+        let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
+        let needed = self.vm_fn_ids.len();
+        if chunks.len() < needed {
+            chunks.resize(needed, None);
+        }
+        let fn_ids = &self.vm_fn_ids;
+        for (name, &id) in fn_ids {
+            if chunks[id].is_none() {
+                if let Some(def) = self.fns.get(name) {
+                    chunks[id] = crate::vm::try_compile_fn(name, def, fn_ids)
+                        .map(std::sync::Arc::new);
+                }
+            }
         }
     }
 
@@ -217,6 +251,10 @@ impl EvalSession {
         cloned.loaded_imports = self.loaded_imports.clone();
         cloned.import_stack = self.import_stack.clone();
         cloned.import_defs = self.import_defs.clone();
+        cloned.vm_enabled = self.vm_enabled;
+        cloned.vm_fn_ids = self.vm_fn_ids.clone();
+        cloned.vm_chunks = std::sync::Arc::clone(&self.vm_chunks);
+        cloned.vm_dirty = self.vm_dirty;
         cloned
     }
 
@@ -281,8 +319,29 @@ impl EvalSession {
         let base = self.frame_bases.last().copied().unwrap_or(0);
         for i in (base..self.scopes.len()).rev() {
             if self.scopes[i].contains_key(&name) {
+                if i == 0 {
+                    if let Some(&id) = self.vm_fn_ids.get(&name) {
+                        if !matches!(&value, Value::BuiltinFn(tag) if tag == &format!("fn:{name}")) {
+                            let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
+                            if id < chunks.len() {
+                                chunks[id] = None;
+                            }
+                        }
+                    }
+                }
                 self.scopes[i].insert(name, value);
                 return;
+            }
+        }
+        let is_root = self.scopes.len() == 1;
+        if is_root {
+            if let Some(&id) = self.vm_fn_ids.get(&name) {
+                if !matches!(&value, Value::BuiltinFn(tag) if tag == &format!("fn:{name}")) {
+                    let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
+                    if id < chunks.len() {
+                        chunks[id] = None;
+                    }
+                }
             }
         }
         if let Some(top) = self.scopes.last_mut() {
@@ -410,6 +469,18 @@ impl EvalSession {
                             env: None,
                         },
                     );
+                    if let Some(&id) = self.vm_fn_ids.get(name) {
+                        let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
+                        if id < chunks.len() {
+                            chunks[id] = None;
+                        }
+                    } else {
+                        let id = self.vm_fn_ids.len();
+                        self.vm_fn_ids.insert(name.clone(), id);
+                        let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
+                        chunks.push(None);
+                    }
+                    self.vm_dirty = true;
                     self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
                 }
                 TopDecl::SBox {
@@ -1640,14 +1711,19 @@ impl EvalSession {
     #[inline(never)]
     fn eval_expr_lambda(&mut self, params: &[Param], body: &LambdaBody) -> Result<Value, ControlFlow> {
         let base = self.frame_bases.last().copied().unwrap_or(0);
+        let mut free_vars = BTreeSet::new();
+        collect_lambda_free_vars(body, params, &mut free_vars);
         let mut captured = BTreeMap::new();
         for scope in &self.scopes[base..] {
             for (k, v) in scope {
+                if !free_vars.contains(k) {
+                    continue;
+                }
+                if base == 0 && is_static_global_binding(v) {
+                    continue;
+                }
                 captured.insert(k.clone(), v.clone());
             }
-        }
-        if base == 0 {
-            captured.retain(|_, v| !matches!(v, Value::BuiltinFn(_)));
         }
         Ok(Value::Closure {
             params: params.to_vec(),
@@ -1829,7 +1905,7 @@ impl EvalSession {
         }
     }
 
-    fn eval_slice(
+    pub(crate) fn eval_slice(
         &mut self,
         base: &Value,
         start: Option<i128>,
@@ -1890,7 +1966,7 @@ impl EvalSession {
         }
     }
 
-    fn eval_field(&mut self, base: Value, field: &str) -> Result<Value, ControlFlow> {
+    pub(crate) fn eval_field(&mut self, base: Value, field: &str) -> Result<Value, ControlFlow> {
         // Matrix transpose shortcut `.T`
         if field == "T" {
             if matches!(base, Value::List(_)) {
@@ -2198,12 +2274,31 @@ impl EvalSession {
     }
 
     #[inline(never)]
-    fn exec_user_fn(
+    pub(crate) fn exec_user_fn(
         &mut self,
         name: &str,
         pos_args: &[Value],
         named_args: &[(String, Value)],
     ) -> Result<Value, String> {
+        if self.vm_enabled && named_args.is_empty() {
+            let overridden = !self.using_stack.is_empty()
+                && self.using_stack.iter().rev().any(|u| u.contains_key(name));
+            if !overridden {
+                if self.vm_dirty {
+                    self.ensure_vm_compiled();
+                }
+                if let Some(&fn_id) = self.vm_fn_ids.get(name) {
+                    let is_compiled = self
+                        .vm_chunks
+                        .get(fn_id)
+                        .and_then(|c| c.as_ref())
+                        .is_some();
+                    if is_compiled {
+                        return crate::vm::exec_vm(self, fn_id, pos_args);
+                    }
+                }
+            }
+        }
         let def = self
             .fns
             .get(name)
@@ -3254,6 +3349,192 @@ fn rot_bytes_right(bs: &[u8], shift: usize) -> Vec<u8> {
     rot_bytes_left(bs, (total_bits - s) % total_bits)
 }
 
+fn is_static_global_binding(v: &Value) -> bool {
+    match v {
+        Value::BuiltinFn(_) => true,
+        Value::Map(m) => matches!(
+            m.get("__type"),
+            Some(Value::Str(t)) if t == "Namespace" || t == "Domain"
+        ),
+        _ => false,
+    }
+}
+
+fn collect_lambda_free_vars(body: &LambdaBody, params: &[Param], out: &mut BTreeSet<String>) {
+    let mut bound = BTreeSet::new();
+    for p in params {
+        bound.insert(p.name.clone());
+    }
+    match body {
+        LambdaBody::Expr(e) => collect_expr_idents(&e.node, &bound, out),
+        LambdaBody::Block(stmts) => {
+            for st in stmts {
+                collect_stmt_idents(&st.node, &bound, out);
+            }
+        }
+    }
+}
+
+fn collect_stmt_idents(stmt: &Stmt, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Assign { value, pattern, .. } => {
+            collect_expr_idents(&value.node, bound, out);
+            if let Pattern::Index { base, index } = pattern {
+                if !bound.contains(base) {
+                    out.insert(base.clone());
+                }
+                collect_expr_idents(&index.node, bound, out);
+            } else if let Pattern::Field { base, .. } = pattern {
+                if !bound.contains(base) {
+                    out.insert(base.clone());
+                }
+            }
+        }
+        Stmt::Sample { dist, .. } => collect_expr_idents(&dist.node, bound, out),
+        Stmt::Recv { source, .. } => collect_expr_idents(&source.node, bound, out),
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            collect_expr_idents(&cond.node, bound, out)
+        }
+        Stmt::Print(es) | Stmt::Log(es) => {
+            for e in es {
+                collect_expr_idents(&e.node, bound, out);
+            }
+        }
+        Stmt::Output(e) | Stmt::Deliver { msg: e, .. } | Stmt::Send { msg: e, .. } | Stmt::Yield(e) | Stmt::Expr(e) | Stmt::StepRound { round: e } => {
+            collect_expr_idents(&e.node, bound, out)
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => collect_expr_idents(&e.node, bound, out),
+        Stmt::Leak(args) => {
+            for a in args {
+                collect_expr_idents(&a.value.node, bound, out);
+            }
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_expr_idents(&iter.node, bound, out);
+            for st in body {
+                collect_stmt_idents(&st.node, bound, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_idents(&cond.node, bound, out);
+            for st in body {
+                collect_stmt_idents(&st.node, bound, out);
+            }
+        }
+        Stmt::Loop { body } => {
+            for st in body {
+                collect_stmt_idents(&st.node, bound, out);
+            }
+        }
+        Stmt::If { cond, then_branch, else_branch } => {
+            collect_expr_idents(&cond.node, bound, out);
+            for st in then_branch {
+                collect_stmt_idents(&st.node, bound, out);
+            }
+            if let Some(eb) = else_branch {
+                for st in eb {
+                    collect_stmt_idents(&st.node, bound, out);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            collect_expr_idents(&scrutinee.node, bound, out);
+            for (_, body) in arms {
+                for st in body {
+                    collect_stmt_idents(&st.node, bound, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_idents(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(n) => {
+            if !bound.contains(n) {
+                out.insert(n.clone());
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
+            collect_expr_idents(&expr.node, bound, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_idents(&lhs.node, bound, out);
+            collect_expr_idents(&rhs.node, bound, out);
+        }
+        Expr::Call { callee, using, args } => {
+            collect_expr_idents(&callee.node, bound, out);
+            for (_, v) in using {
+                collect_expr_idents(&v.node, bound, out);
+            }
+            for a in args {
+                collect_expr_idents(&a.value.node, bound, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_expr_idents(&base.node, bound, out),
+        Expr::Index { base, index } => {
+            collect_expr_idents(&base.node, bound, out);
+            collect_expr_idents(&index.node, bound, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_expr_idents(&base.node, bound, out);
+            if let Some(s) = start {
+                collect_expr_idents(&s.node, bound, out);
+            }
+            if let Some(e) = end {
+                collect_expr_idents(&e.node, bound, out);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            collect_expr_idents(&start.node, bound, out);
+            collect_expr_idents(&end.node, bound, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_expr_idents(&x.node, bound, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_expr_idents(&k.node, bound, out);
+                collect_expr_idents(&v.node, bound, out);
+            }
+        }
+        Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
+            collect_expr_idents(&elem.node, bound, out);
+            collect_expr_idents(&iter.node, bound, out);
+            if let Some(f) = filter {
+                collect_expr_idents(&f.node, bound, out);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner = bound.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => collect_expr_idents(&e.node, &inner, out),
+                LambdaBody::Block(stmts) => {
+                    for st in stmts {
+                        collect_stmt_idents(&st.node, &inner, out);
+                    }
+                }
+            }
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            collect_expr_idents(&cond.node, bound, out);
+            collect_expr_idents(&then_expr.node, bound, out);
+            collect_expr_idents(&else_expr.node, bound, out);
+        }
+        Expr::Realizes { proto, func } => {
+            collect_expr_idents(&proto.node, bound, out);
+            collect_expr_idents(&func.node, bound, out);
+        }
+        _ => {}
+    }
+}
+
 fn stmts_contain_yield(stmts: &[Spanned<Stmt>]) -> bool {
     for st in stmts {
         match &st.node {
@@ -3288,7 +3569,7 @@ fn stmts_contain_yield(stmts: &[Spanned<Stmt>]) -> bool {
 }
 
 #[inline(never)]
-fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     let ord = compare_values(lv, rv).map_err(ControlFlow::Error)?;
     let ok = match op {
         BinOp::Lt => ord.is_lt(),
@@ -3301,7 +3582,7 @@ fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 }
 
 #[inline(never)]
-fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -3328,7 +3609,7 @@ fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         let neg = crypto::ec_neg(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_add(lv, &neg).map_err(ControlFlow::Error);
@@ -3350,7 +3631,7 @@ fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -3379,7 +3660,7 @@ fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Float(_), _) | (_, Value::Float(_)) => {
             let d = value_to_f64(rv).map_err(ControlFlow::Error)?;
@@ -3406,7 +3687,7 @@ fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {
@@ -3426,7 +3707,7 @@ fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     if crypto::is_ec_point(lv) {
         let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_scalar_mul(lv, &exp).map_err(ControlFlow::Error);
@@ -3449,7 +3730,7 @@ fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     let mut x = value_to_bigint(lv).map_err(ControlFlow::Error)?;
     let mut y = value_to_bigint(rv).map_err(ControlFlow::Error)?;
     let mut res = BigInt::zero();
@@ -3464,7 +3745,7 @@ fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
         (Value::Bytes(a), Value::Bytes(b)) => Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, b))),
@@ -3485,7 +3766,7 @@ fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());
@@ -3506,7 +3787,7 @@ fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());
@@ -3527,7 +3808,7 @@ fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
         Value::Bytes(bs) => {
@@ -3543,7 +3824,7 @@ fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
         Value::Bytes(bs) => {
@@ -3557,7 +3838,7 @@ fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
         Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_left(&bs, s))),
@@ -3567,7 +3848,7 @@ fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
     let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
     match lv {
         Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_right(&bs, s))),
@@ -3577,7 +3858,7 @@ fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
         (Value::List(a), Value::List(b)) => {
             let mut out = a.clone();
@@ -3594,7 +3875,7 @@ fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("inter expects sets/lists".to_string()));
     };
@@ -3603,7 +3884,7 @@ fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("union expects sets/lists".to_string()));
     };
@@ -3613,7 +3894,7 @@ fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
 }
 
 #[inline(never)]
-fn eval_bin_in(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+pub(crate) fn eval_bin_in(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match rv {
         Value::Set(xs) | Value::List(xs) | Value::Tuple(xs) => {
             Ok(Value::Bool(xs.iter().any(|x| values_equal(lv, x))))

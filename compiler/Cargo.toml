@@ -4,6 +4,9 @@ members = [
     "crates/proofoven-syntax",
     "crates/proofoven-ir",
     "crates/proofoven-eval",
+    "crates/proofoven-rewrite",
+    "crates/proofoven-prover",
+    "crates/proofoven-lean-bridge",
     "crates/proofoven-cryptanalysis",
     "crates/proofoven-latex",
     "crates/proofoven-cli",
@@ -32,3 +35,5 @@ comfy-table = "7.1"
 toml = "0.8"
 ratatui = "0.29"
 crossterm = "0.29"
+egg = "0.9"
+clap_complete = "4.5"

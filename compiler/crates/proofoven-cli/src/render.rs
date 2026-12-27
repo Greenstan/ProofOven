@@ -12,6 +12,7 @@ pub enum OutputFormat {
     Rich,
     Plain,
     Json,
+    Sarif,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,7 @@ impl RenderConfig {
             .ok()
             .is_some_and(|v| !v.is_empty());
         let use_color = match format {
-            OutputFormat::Json | OutputFormat::Plain => false,
+            OutputFormat::Json | OutputFormat::Plain | OutputFormat::Sarif => false,
             OutputFormat::Rich => match color {
                 ColorMode::Never => false,
                 ColorMode::Always => !no_color_env || std::env::var("NO_COLOR").is_err(),
@@ -56,6 +57,10 @@ impl RenderConfig {
 
     pub fn is_json(&self) -> bool {
         self.format == OutputFormat::Json
+    }
+
+    pub fn is_sarif(&self) -> bool {
+        self.format == OutputFormat::Sarif
     }
 
     pub fn paint_rgb(&self, text: &str, r: u8, g: u8, b: u8) -> String {

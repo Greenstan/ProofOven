@@ -1,11 +1,13 @@
 use crate::kitchen::{resolve_dir_against_manifest, ResolvedConfig};
 use crate::render::{render_parse_errors, RenderConfig};
+use crate::sarif::{build_sarif_parse_errors, build_sarif_single_error};
 use proofoven_eval::EvalOptions;
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
+use proofoven_prover::SecurityMetric;
 use proofoven_syntax::{Level, ParseError, SourceFile};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub struct LoadedFile {
@@ -60,6 +62,60 @@ pub fn level_name(level: Level) -> &'static str {
         Level::L2 => "L2",
         Level::L3 => "L3",
     }
+}
+
+pub fn parse_metric(raw: &str) -> Result<SecurityMetric, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "br-fixed" | "br" | "brfixed" => Ok(SecurityMetric::BrFixed),
+        "mw-workfactor" | "mw" | "mwworkfactor" => Ok(SecurityMetric::MwWorkfactor),
+        other => Err(format!(
+            "invalid --metric `{other}` (expected br-fixed|mw-workfactor)"
+        )),
+    }
+}
+
+pub fn metric_label(metric: SecurityMetric) -> &'static str {
+    match metric {
+        SecurityMetric::BrFixed => "br-fixed",
+        SecurityMetric::MwWorkfactor => "mw-workfactor",
+    }
+}
+
+fn is_valid_lean_root(dir: &Path) -> bool {
+    dir.is_dir() && (dir.join("lakefile.toml").is_file() || dir.join("lakefile.lean").is_file())
+}
+
+/// Locate the ProofOven `lean/` Lake workspace directory.
+pub fn find_lean_root(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    if let Ok(mut cur) = std::env::current_dir() {
+        loop {
+            let cand = cur.join("lean");
+            if is_valid_lean_root(&cand) {
+                return Some(cand);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent().map(Path::to_path_buf);
+        while let Some(dir) = cur {
+            let cand = dir.join("lean");
+            if is_valid_lean_root(&cand) {
+                return Some(cand);
+            }
+            cur = dir.parent().map(Path::to_path_buf);
+        }
+    }
+    let manifest_fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../lean");
+    if is_valid_lean_root(&manifest_fallback) {
+        return manifest_fallback.canonicalize().ok().or(Some(manifest_fallback));
+    }
+    None
 }
 
 pub fn parse_using_overrides(items: &[String]) -> Result<BTreeMap<String, String>, String> {
@@ -198,7 +254,9 @@ fn display_or_path(path: &Path) -> String {
 }
 
 pub fn emit_io_error(target: &str, msg: &str, cfg: &RenderConfig) {
-    if cfg.is_json() {
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif_single_error(target, "E_IO_OR_CLI", msg));
+    } else if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": false,
             "verdict": OvenVerdict::Raw,
@@ -211,7 +269,9 @@ pub fn emit_io_error(target: &str, msg: &str, cfg: &RenderConfig) {
 }
 
 pub fn emit_parse_errors(filename: &str, source: &str, errors: &[ParseError], cfg: &RenderConfig) {
-    if cfg.is_json() {
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif_parse_errors(filename, source, errors));
+    } else if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": false,
             "verdict": OvenVerdict::Raw,

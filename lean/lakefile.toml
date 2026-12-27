@@ -1,6 +1,6 @@
 name = "ProofOven"
 version = "0.1.0"
-defaultTargets = ["ProofOven"]
+defaultTargets = ["ProofOven", "ProofOvenMetatheory"]
 
 # Phase-0 sliced certifying kernel workspace (aligned with specs/04-security-prover-and-complexity/lean-kernel-plan.md).
 # ProofOven.Kernel imports only core Lean 4 Init leaf modules to keep elaboration sub-second.
@@ -10,3 +10,8 @@ defaultTargets = ["ProofOven"]
 name = "ProofOven"
 roots = ["ProofOven.Kernel"]
 globs = ["ProofOven.Kernel.*"]
+
+[[lean_lib]]
+name = "ProofOvenMetatheory"
+roots = ["ProofOven.Metatheory"]
+globs = ["ProofOven.Metatheory.*"]

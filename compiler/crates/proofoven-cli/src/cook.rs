@@ -1,9 +1,435 @@
-use crate::common::{emit_io_error, parse_and_lower_file, short_digest};
-use crate::compile::render_lean_stub;
+use crate::common::{emit_io_error, find_lean_root, parse_and_lower_file, short_digest};
 use crate::render::{render_card, RenderConfig};
 use proofoven_latex::{check_drift, export_latex, LatexStyle};
+use proofoven_lean_bridge::{emit_lean_certificate, verify_with_lean};
+use proofoven_prover::{prove_ir, ProverConfig};
+use proofoven_syntax::Level;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn rust_raw_string_literal(s: &str) -> String {
+    let mut hashes = 1usize;
+    loop {
+        let closing = format!("\"{}", "#".repeat(hashes));
+        if !s.contains(&closing) {
+            break;
+        }
+        hashes += 1;
+    }
+    let fence = "#".repeat(hashes);
+    format!("r{fence}\"{s}\"{fence}")
+}
+
+fn resolve_bin_output_path(
+    stem: &str,
+    out_opt: Option<&Path>,
+    kitchen_bin_out_dir: Option<&Path>,
+) -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    };
+    if let Some(out) = out_opt {
+        let as_str = out.to_string_lossy();
+        if out.is_dir() || as_str.ends_with('/') || as_str.ends_with('\\') {
+            out.join(exe_name)
+        } else {
+            out.to_path_buf()
+        }
+    } else if let Some(kdir) = kitchen_bin_out_dir {
+        kdir.join(exe_name)
+    } else {
+        PathBuf::from(exe_name)
+    }
+}
+
+fn generate_cooked_main_rs(source_name: &str, source_text: &str, default_entry: Option<&str>) -> String {
+    let src_lit = rust_raw_string_literal(source_text);
+    let name_lit = rust_raw_string_literal(source_name);
+    let entry_lit = match default_entry {
+        Some(e) => format!("Some({})", rust_raw_string_literal(e)),
+        None => "None".to_string(),
+    };
+
+    format!(
+        r#"use proofoven_eval::{{eval_expr, roast_file, EvalOptions}};
+use proofoven_syntax::{{parse, parse_expr}};
+use std::io::Read;
+
+const EMBEDDED_SOURCE: &str = {src_lit};
+const SOURCE_NAME: &str = {name_lit};
+const DEFAULT_ENTRY: Option<&str> = {entry_lit};
+
+fn parse_seed(raw: &str) -> Result<u64, String> {{
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {{
+        u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex seed: {{e}}"))
+    }} else {{
+        trimmed.parse::<u64>().map_err(|e| format!("invalid seed: {{e}}"))
+    }}
+}}
+
+fn print_usage() {{
+    println!("Standalone binary compiled by ProofOven from {{SOURCE_NAME}}");
+    if let Some(e) = DEFAULT_ENTRY {{
+        println!("Default entry: {{e}}");
+    }}
+    println!("Usage: <bin> [--eval <expr>] [--input <expr>] [--entry <fn>] [--stdin] [--seed <u64|0xhex>] [--format plain|json] [args...]");
+}}
+
+fn main() {{
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut eval_arg: Option<String> = None;
+    let mut input_arg: Option<String> = None;
+    let mut entry_override: Option<String> = DEFAULT_ENTRY.map(|s| s.to_string());
+    let mut use_stdin = false;
+    let mut json_fmt = false;
+    let mut seed_arg: Option<u64> = None;
+    let mut positional: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < raw_args.len() {{
+        match raw_args[i].as_str() {{
+            "-h" | "--help" => {{
+                print_usage();
+                return;
+            }}
+            "--stdin" => {{
+                use_stdin = true;
+                i += 1;
+            }}
+            "--format" => {{
+                i += 1;
+                if i < raw_args.len() {{
+                    json_fmt = raw_args[i].eq_ignore_ascii_case("json");
+                }}
+                i += 1;
+            }}
+            "--eval" => {{
+                i += 1;
+                if i < raw_args.len() {{
+                    eval_arg = Some(raw_args[i].clone());
+                }}
+                i += 1;
+            }}
+            "--input" => {{
+                i += 1;
+                if i < raw_args.len() {{
+                    input_arg = Some(raw_args[i].clone());
+                }}
+                i += 1;
+            }}
+            "--entry" => {{
+                i += 1;
+                if i < raw_args.len() {{
+                    entry_override = Some(raw_args[i].clone());
+                }}
+                i += 1;
+            }}
+            "--seed" => {{
+                i += 1;
+                if i < raw_args.len() {{
+                    match parse_seed(&raw_args[i]) {{
+                        Ok(s) => seed_arg = Some(s),
+                        Err(e) => {{
+                            eprintln!("error: {{e}}");
+                            std::process::exit(1);
+                        }}
+                    }}
+                }}
+                i += 1;
+            }}
+            other => {{
+                positional.push(other.to_string());
+                i += 1;
+            }}
+        }}
+    }}
+
+    let ast = match parse(EMBEDDED_SOURCE) {{
+        Ok(a) => a,
+        Err(errs) => {{
+            eprintln!("error: embedded ProofOven source failed to parse: {{errs:?}}");
+            std::process::exit(1);
+        }}
+    }};
+
+    let mut opts = EvalOptions::default();
+    if let Some(s) = seed_arg {{
+        opts.seed = s;
+    }}
+
+    let stdin_data = if use_stdin {{
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {{
+            eprintln!("error: failed reading stdin: {{e}}");
+            std::process::exit(1);
+        }}
+        Some(buf.trim().to_string())
+    }} else {{
+        None
+    }};
+
+    let expr_to_eval: Option<String> = if let Some(ev) = eval_arg {{
+        Some(ev)
+    }} else if let Some(inp) = input_arg {{
+        if let Some(ref entry) = entry_override {{
+            Some(format!("{{entry}}({{inp}})"))
+        }} else {{
+            Some(inp)
+        }}
+    }} else if let Some(ref s) = stdin_data {{
+        if s.is_empty() {{
+            None
+        }} else if let Some(ref entry) = entry_override {{
+            Some(format!("{{entry}}({{s}})"))
+        }} else {{
+            Some(s.clone())
+        }}
+    }} else if !positional.is_empty() {{
+        if let Some(ref entry) = entry_override {{
+            Some(format!("{{entry}}({{}})", positional.join(", ")))
+        }} else {{
+            Some(positional.join(" "))
+        }}
+    }} else {{
+        None
+    }};
+
+    let report_res = match expr_to_eval {{
+        Some(ref expr_str) => match parse_expr(expr_str) {{
+            Ok(parsed_expr) => eval_expr(Some(&ast), &parsed_expr, opts),
+            Err(errs) => Err(format!("failed to parse expression `{{expr_str}}`: {{errs:?}}")),
+        }},
+        None => roast_file(&ast, opts),
+    }};
+
+    match report_res {{
+        Ok(report) => {{
+            if json_fmt {{
+                let out = serde_json::json!({{
+                    "ok": true,
+                    "source": SOURCE_NAME,
+                    "entry": entry_override,
+                    "value": report.last_value.to_display_string(),
+                    "prints": report.prints,
+                    "logs": report.logs,
+                    "party_views": report.party_views,
+                    "trace_events": report.trace.len(),
+                }});
+                println!("{{}}", serde_json::to_string_pretty(&out).unwrap());
+            }} else {{
+                for p in &report.prints {{
+                    println!("{{p}}");
+                }}
+                let val_str = report.last_value.to_display_string();
+                if expr_to_eval.is_some() || (!val_str.is_empty() && val_str != "()") {{
+                    println!("{{val_str}}");
+                }}
+            }}
+        }}
+        Err(e) => {{
+            if json_fmt {{
+                let out = serde_json::json!({{
+                    "ok": false,
+                    "source": SOURCE_NAME,
+                    "error": e,
+                }});
+                println!("{{}}", serde_json::to_string_pretty(&out).unwrap());
+            }} else {{
+                eprintln!("error: {{e}}");
+            }}
+            std::process::exit(1);
+        }}
+    }}
+}}
+"#
+    )
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn compile_to_native_bin(
+    source_path: &str,
+    source_text: &str,
+    stem: &str,
+    entry: Option<&str>,
+    out_opt: Option<&Path>,
+    kitchen_bin_out_dir: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = match manifest_dir.parent() {
+        Some(p) => p,
+        None => {
+            emit_io_error("cook", "could not determine compiler crates directory", cfg);
+            return 1;
+        }
+    };
+    let syntax_dir = crates_dir.join("proofoven-syntax");
+    let eval_dir = crates_dir.join("proofoven-eval");
+
+    let out_path = resolve_bin_output_path(stem, out_opt, kitchen_bin_out_dir);
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        emit_io_error(
+            &parent.display().to_string(),
+            &format!("failed to create output directory: {e}"),
+            cfg,
+        );
+        return 1;
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let build_dir = std::env::temp_dir().join(format!(
+        "proofoven_cook_bin_{}_{}_{}",
+        std::process::id(),
+        nanos,
+        stem.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+    ));
+    let _guard = TempDirGuard(build_dir.clone());
+    let src_dir = build_dir.join("src");
+    if let Err(e) = fs::create_dir_all(&src_dir) {
+        emit_io_error(
+            &src_dir.display().to_string(),
+            &format!("failed to create temporary build directory: {e}"),
+            cfg,
+        );
+        return 1;
+    }
+
+    let syntax_str = syntax_dir.display().to_string().replace('\\', "/");
+    let eval_str = eval_dir.display().to_string().replace('\\', "/");
+    let cargo_toml = format!(
+        r#"[package]
+name = "proofoven_cooked_bin"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+proofoven-syntax = {{ path = "{syntax_str}" }}
+proofoven-eval = {{ path = "{eval_str}" }}
+serde_json = "1.0"
+"#
+    );
+    let main_rs = generate_cooked_main_rs(source_path, source_text, entry);
+
+    if let Err(e) = fs::write(build_dir.join("Cargo.toml"), cargo_toml) {
+        emit_io_error("cook", &format!("failed writing Cargo.toml: {e}"), cfg);
+        return 1;
+    }
+    if let Err(e) = fs::write(src_dir.join("main.rs"), main_rs) {
+        emit_io_error("cook", &format!("failed writing main.rs: {e}"), cfg);
+        return 1;
+    }
+
+    // Use a separate cached target dir so invoking `oven cook --to bin` inside
+    // `cargo test` never deadlocks on `compiler/target`.
+    let shared_target_dir = std::env::temp_dir().join("proofoven_cook_bin_target");
+    let run_cargo = |offline: bool| {
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(&build_dir)
+            .env("CARGO_TARGET_DIR", &shared_target_dir)
+            .arg("build");
+        if offline {
+            cmd.arg("--offline");
+        }
+        cmd.output()
+    };
+
+    let build_out = match run_cargo(true) {
+        Ok(o) if o.status.success() => o,
+        _ => match run_cargo(false) {
+            Ok(o) => o,
+            Err(e) => {
+                emit_io_error("cook", &format!("failed to spawn cargo: {e}"), cfg);
+                return 1;
+            }
+        },
+    };
+
+    if !build_out.status.success() {
+        let stderr = String::from_utf8_lossy(&build_out.stderr);
+        emit_io_error(
+            source_path,
+            &format!("native binary build failed:\n{stderr}"),
+            cfg,
+        );
+        return 1;
+    }
+
+    let built_name = if cfg!(windows) {
+        "proofoven_cooked_bin.exe"
+    } else {
+        "proofoven_cooked_bin"
+    };
+    let built_bin = shared_target_dir.join("debug").join(built_name);
+    if let Err(e) = fs::copy(&built_bin, &out_path) {
+        emit_io_error(
+            &out_path.display().to_string(),
+            &format!("failed copying compiled binary from `{}`: {e}", built_bin.display()),
+            cfg,
+        );
+        return 1;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&out_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(&out_path, perms);
+        }
+    }
+
+    let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "to": "bin",
+            "file": source_path,
+            "entry": entry,
+            "output": out_path.display().to_string(),
+            "size_bytes": size_bytes,
+        }));
+    } else {
+        let sec = vec![
+            format!("Source  {}", cfg.bold(source_path)),
+            format!("Entry   {}", entry.unwrap_or("(default roast / --eval)")),
+            format!("Binary  {} ({size_bytes} bytes)", cfg.cyan(&out_path.display().to_string())),
+        ];
+        print!(
+            "{}",
+            render_card(
+                "ProofOven Cook (Native Binary)",
+                &cfg.emerald("✓ BUILT"),
+                &[sec],
+                cfg,
+                Some((52, 211, 153))
+            )
+        );
+    }
+    0
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_cook(
@@ -13,6 +439,9 @@ pub fn cmd_cook(
     bib: bool,
     out_dir: Option<&Path>,
     kitchen_out_dir: Option<&Path>,
+    kitchen_bin_out_dir: Option<&Path>,
+    entry: Option<&str>,
+    verify_lean: bool,
     check: bool,
     strict_camera_ready: bool,
     cfg: &RenderConfig,
@@ -209,7 +638,11 @@ pub fn cmd_cook(
             };
             if let Some(dir) = out_dir {
                 if let Err(e) = fs::create_dir_all(dir) {
-                    emit_io_error(&dir.display().to_string(), &e.to_string(), cfg);
+                    emit_io_error(
+                        &dir.display().to_string(),
+                        &format!("failed to create output dir: {e}"),
+                        cfg,
+                    );
                     return 1;
                 }
                 let p = dir.join(format!("{stem}.ovenir.json"));
@@ -232,10 +665,48 @@ pub fn cmd_cook(
             0
         }
         "lean" => {
-            let lean = render_lean_stub(&loaded.ir);
+            let prover_cfg = ProverConfig {
+                strict_l3: loaded.ir.level == Level::L3,
+                ..ProverConfig::default()
+            };
+            let prover_report = prove_ir(&loaded.ir, &prover_cfg);
+            let lean = emit_lean_certificate(&loaded.ir, &prover_report);
+
+            let mut verified_res = None;
+            if verify_lean {
+                let lean_root = match find_lean_root(None) {
+                    Some(r) => r,
+                    None => {
+                        emit_io_error("cook", "could not locate `lean/` directory for --verify", cfg);
+                        return 5;
+                    }
+                };
+                match verify_with_lean(&loaded.ir, &prover_report, &lean_root) {
+                    Ok(res) => {
+                        if !res.verified || !res.axiom_audit_clean {
+                            emit_io_error(
+                                &loaded.path,
+                                &format!("Lean 4 verification failed:\n{}", res.stderr),
+                                cfg,
+                            );
+                            return 5;
+                        }
+                        verified_res = Some(res);
+                    }
+                    Err(e) => {
+                        emit_io_error(&loaded.path, &e, cfg);
+                        return 5;
+                    }
+                }
+            }
+
             if let Some(dir) = out_dir {
                 if let Err(e) = fs::create_dir_all(dir) {
-                    emit_io_error(&dir.display().to_string(), &e.to_string(), cfg);
+                    emit_io_error(
+                        &dir.display().to_string(),
+                        &format!("failed to create output dir: {e}"),
+                        cfg,
+                    );
                     return 1;
                 }
                 let p = dir.join(format!("{stem}.lean"));
@@ -248,6 +719,8 @@ pub fn cmd_cook(
                         "ok": true,
                         "to": "lean",
                         "written": [p.display().to_string()],
+                        "verified": verified_res.as_ref().map(|r| r.verified),
+                        "axioms_used": verified_res.as_ref().map(|r| &r.axioms_used),
                     }));
                 } else {
                     println!("→ {}", p.display());
@@ -257,14 +730,29 @@ pub fn cmd_cook(
                     "ok": true,
                     "to": "lean",
                     "lean": lean,
+                    "verified": verified_res.as_ref().map(|r| r.verified),
+                    "axioms_used": verified_res.as_ref().map(|r| &r.axioms_used),
                 }));
             } else {
                 print!("{lean}");
             }
             0
         }
+        "bin" => compile_to_native_bin(
+            &loaded.path,
+            &loaded.source,
+            stem,
+            entry,
+            out_dir,
+            kitchen_bin_out_dir,
+            cfg,
+        ),
         other => {
-            emit_io_error(other, "invalid --to target (expected latex|lean|ir)", cfg);
+            emit_io_error(
+                other,
+                "invalid --to target (expected latex|lean|ir|bin)",
+                cfg,
+            );
             1
         }
     }

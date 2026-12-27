@@ -1,0 +1,85 @@
+%YAML 1.2
+---
+name: ProofOven
+file_extensions:
+  - oven
+  - scenario.oven
+  - pohint
+scope: source.oven
+version: 2
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: attributes
+    - include: declarations
+    - include: keywords
+    - include: operators
+    - include: numbers
+    - include: types
+    - include: functions
+
+  comments:
+    - match: '//.*$'
+      scope: comment.line.double-slash.oven
+    - match: '/\*'
+      scope: comment.block.oven
+      push:
+        - meta_scope: comment.block.oven
+        - match: '\*/'
+          scope: comment.block.oven
+          pop: true
+
+  strings:
+    - match: '"'
+      scope: string.quoted.double.oven
+      push:
+        - meta_scope: string.quoted.double.oven
+        - match: '\\.'
+          scope: constant.character.escape.oven
+        - match: '"'
+          scope: string.quoted.double.oven
+          pop: true
+
+  attributes:
+    - match: '@[A-Za-z_][A-Za-z0-9_]*'
+      scope: meta.attribute.oven
+
+  declarations:
+    - match: '\b(level|module|secparam|const|type|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\b'
+      scope: keyword.declaration.oven
+
+  keywords:
+    - match: '\b(import|fn|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\b'
+      scope: keyword.control.oven
+    - match: '\b(and|or|not|xor|inter|union|tensor|after|clmul|forall|exists)\b'
+      scope: keyword.operator.word.oven
+    - match: '\b(true|false|empty_set)\b'
+      scope: constant.language.boolean.oven
+
+  operators:
+    - match: '<-\$|←\$'
+      scope: keyword.operator.sample.oven
+    - match: '<==>|==>|~>|~=|->|=>|<-|→'
+      scope: keyword.operator.arrow.oven
+    - match: '<<<|>>>|<<|>>|\^\^|\|\||&&|<=|>=|==|!=|\.\.=|\.\.|\^|\||&|~|⊕'
+      scope: keyword.operator.bit.oven
+
+  numbers:
+    - match: '\b0x[0-9A-Fa-f_]+(:[0-9]+)?\b'
+      scope: constant.numeric.hex.oven
+    - match: '\b0b[01_]+(:[0-9]+)?\b'
+      scope: constant.numeric.binary.oven
+    - match: '\b[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\b'
+      scope: constant.numeric.float.oven
+    - match: '\b[0-9][0-9_]*(:[0-9]+)?\b'
+      scope: constant.numeric.integer.oven
+
+  types:
+    - match: '\b(Bits|Byte|Word|Nat|Int|Bool|Str|Real|Complex|Float|FixedPoint|Field|Qubit|QReg|Share|Circuit|Z_[0-9a-zA-Z]+|F_[0-9a-zA-Z]+|GF|PrimeOrderGroup|PartyView|RandomOracle|L0|L1|L2|L3)\b'
+      scope: support.type.oven
+
+  functions:
+    - match: '\b[a-zA-Z_][a-zA-Z0-9_]*(?=\s*\()'
+      scope: entity.name.function.oven

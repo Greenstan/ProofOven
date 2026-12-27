@@ -1,0 +1,645 @@
+use proofoven_ir::{OvenVerdict, ProtoItem, TheoremItem, TypedIr};
+use proofoven_lean_bridge::audit::{
+    compute_bijection, contains_sorry_token, extract_soundness_theorems,
+};
+use proofoven_lean_bridge::emit::{emit_lrat_check_lean, sanitize_ident};
+use proofoven_lean_bridge::runner::{clear_cache, verify_lean_source};
+use proofoven_lean_bridge::{
+    audit_axioms_and_bijection, emit_lean_certificate, verify_lrat_payload, verify_with_lean,
+};
+use proofoven_prover::{
+    HopStatus, HopVerification, ProverReport, SecurityRegime, TheoremProofReport,
+};
+use proofoven_rewrite::RewriteProofTrace;
+use proofoven_syntax::{Level, SourceFile, Span};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+fn lean_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../lean")
+}
+
+fn make_ir(level: Level, protos: Vec<ProtoItem>, theorems: Vec<TheoremItem>) -> TypedIr {
+    let source = "// test fixture".to_string();
+    let digest = blake3::hash(source.as_bytes()).to_hex().to_string();
+    TypedIr {
+        blake3_digest: digest.clone(),
+        proof_pure_digest: digest,
+        level,
+        bitword_items: Vec::new(),
+        alglatq_items: Vec::new(),
+        proto_items: protos,
+        zktx_items: Vec::new(),
+        theorem_items: theorems,
+        effects: Vec::new(),
+        bigo_estimates: Vec::new(),
+        stripped_non_semantic_count: 0,
+        ast: SourceFile {
+            items: Vec::new(),
+            source,
+        },
+    }
+}
+
+fn make_proto(name: &str, rounds: &str, stateful: bool, has_verify: bool) -> ProtoItem {
+    ProtoItem {
+        name: name.to_string(),
+        realizes: Some(format!("F_{name}")),
+        parties: vec!["Alice".to_string(), "Bob".to_string()],
+        rounds_expr: rounds.to_string(),
+        stateful,
+        requires: Vec::new(),
+        assuming: Vec::new(),
+        threat: None,
+        has_verify,
+        has_replay_guard: true,
+        span: Span::default(),
+    }
+}
+
+fn make_hop(
+    from: &str,
+    to: &str,
+    strategy: &str,
+    loss_expr: &str,
+    status: HopStatus,
+    trace: Option<RewriteProofTrace>,
+    detail: &str,
+) -> HopVerification {
+    HopVerification {
+        case_name: "main".to_string(),
+        from_game: from.to_string(),
+        to_game: to.to_string(),
+        strategy: strategy.to_string(),
+        loss_expr: loss_expr.to_string(),
+        status,
+        proof_trace: trace,
+        detail: detail.to_string(),
+    }
+}
+
+fn make_report(
+    name: &str,
+    regime: SecurityRegime,
+    claimed_bound: &str,
+    hops: Vec<HopVerification>,
+    admit_count: usize,
+    verdict: OvenVerdict,
+) -> ProverReport {
+    ProverReport {
+        verdict,
+        theorems: vec![TheoremProofReport {
+            theorem_name: name.to_string(),
+            protocol_blake3: blake3::hash(name.as_bytes()).to_hex().to_string(),
+            verdict,
+            regime,
+            claimed_bound: claimed_bound.to_string(),
+            summed_hop_bound: claimed_bound.to_string(),
+            bound_algebra_valid: true,
+            hops,
+            admit_count,
+            complexity: None,
+            diagnostics: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+    }
+}
+
+#[test]
+fn live_perfect_it_certificates_verify_with_lean4() {
+    let root = lean_root();
+
+    let cases = vec![
+        (
+            "OTP_Perfect_Secrecy",
+            "0",
+            vec![make_hop(
+                "G_real",
+                "G_ideal",
+                "egg_equiv",
+                "0",
+                HopStatus::Verified,
+                Some(RewriteProofTrace {
+                    lhs: "(xor m (sample uniform))".to_string(),
+                    rhs: "(sample uniform)".to_string(),
+                    steps: Vec::new(),
+                    used_rules: vec!["xor_uniform_pad".to_string()],
+                    replayed_valid: true,
+                }),
+                "one-time pad masking equivalence",
+            )],
+        ),
+        (
+            "Shamir_Threshold_IT",
+            "0",
+            vec![make_hop(
+                "G0",
+                "G1",
+                "statistical_lagrange",
+                "0",
+                HopStatus::Verified,
+                None,
+                "t-1 shares independent of secret",
+            )],
+        ),
+        (
+            "Vigenere_OneTime_IT",
+            "0",
+            vec![make_hop(
+                "G_vig_real",
+                "G_vig_ideal",
+                "egg_equiv",
+                "0",
+                HopStatus::Verified,
+                Some(RewriteProofTrace {
+                    lhs: "(add_mod26 m (sample uniform26))".to_string(),
+                    rhs: "(sample uniform26)".to_string(),
+                    steps: Vec::new(),
+                    used_rules: vec!["alpha26_add_uniform".to_string()],
+                    replayed_valid: true,
+                }),
+                "m >= n modular shift uniformity",
+            )],
+        ),
+    ];
+
+    for (thm_name, bound, hops) in cases {
+        let ir = make_ir(
+            Level::L3,
+            vec![make_proto(thm_name, "1", false, false)],
+            vec![TheoremItem {
+                name: thm_name.to_string(),
+                claim: Some("game_indist".to_string()),
+                bound: Some(bound.to_string()),
+                assuming: Vec::new(),
+                requires: Vec::new(),
+                threat: None,
+                hop_count: hops.len(),
+                admit_count: 0,
+                span: Span::default(),
+            }],
+        );
+        let report = make_report(
+            thm_name,
+            SecurityRegime::PerfectIT,
+            bound,
+            hops,
+            0,
+            OvenVerdict::Baked,
+        );
+
+        let result = verify_with_lean(&ir, &report, &root)
+            .unwrap_or_else(|e| panic!("{thm_name} Lean invocation failed: {e}"));
+
+        assert!(
+            result.verified,
+            "{thm_name} failed Lean 4 verification.\nstderr:\n{}\nsource:\n{}",
+            result.stderr, result.lean_source
+        );
+        assert!(
+            result.axiom_audit_clean,
+            "{thm_name} failed axiom audit: {:?}\nstderr:\n{}",
+            result.axioms_used, result.stderr
+        );
+        assert!(!result.axioms_used.iter().any(|a| a == "sorryAx"));
+        assert!(result.lean_source.contains("ProofCertificateV1 String"));
+        assert!(result.lean_source.contains("isStrictL3Valid = true := by decide"));
+        assert!(result.lean_source.contains("ResourceGrade.seq_assoc"));
+        assert!(result.lean_source.contains("CostExpr.add_assoc"));
+    }
+}
+
+#[test]
+fn live_computational_multihop_certificates_verify_with_lean4() {
+    let root = lean_root();
+
+    let cases = vec![
+        (
+            "ElGamal_IND_CPA",
+            "Adv_DDH",
+            vec!["DDH".to_string()],
+            "game_indist",
+            vec![
+                make_hop(
+                    "G0",
+                    "G1",
+                    "egg_equiv",
+                    "0",
+                    HopStatus::Verified,
+                    None,
+                    "inline keygen",
+                ),
+                make_hop(
+                    "G1",
+                    "G2",
+                    "assumption_reduction:DDH",
+                    "1 * Adv_DDH",
+                    HopStatus::Verified,
+                    None,
+                    "replace g^(xy) with g^z",
+                ),
+                make_hop(
+                    "G2",
+                    "G3",
+                    "hybrid_lift",
+                    "q * Adv_DDH",
+                    HopStatus::Verified,
+                    None,
+                    "lift over q queries via DDH",
+                ),
+            ],
+        ),
+        (
+            "Schnorr_FS_EUF_CMA",
+            "2 * q * Adv_DL + q^2 / 2^lambda",
+            vec!["DL".to_string(), "ROM".to_string()],
+            "sim_secure",
+            vec![
+                make_hop(
+                    "G0",
+                    "G1",
+                    "bad_event",
+                    "q^2 / 2^lambda",
+                    HopStatus::Verified,
+                    None,
+                    "bad_collision_transcript",
+                ),
+                make_hop(
+                    "G1",
+                    "G2",
+                    "tree_forking",
+                    "2 * q * Adv_DL",
+                    HopStatus::Verified,
+                    None,
+                    "general fork arity 2",
+                ),
+            ],
+        ),
+        (
+            "I_PSI_CA_E_UC",
+            "n * Adv_DDH + 1/4",
+            vec!["DDH".to_string(), "PRF".to_string()],
+            "uc_realizes",
+            vec![
+                make_hop(
+                    "G_real",
+                    "G1",
+                    "egg_equiv",
+                    "0",
+                    HopStatus::Verified,
+                    Some(RewriteProofTrace {
+                        lhs: "(perm (mask x))".to_string(),
+                        rhs: "(mask (perm x))".to_string(),
+                        steps: Vec::new(),
+                        used_rules: vec!["perm_comm_mask".to_string()],
+                        replayed_valid: true,
+                    }),
+                    "permute blinded set",
+                ),
+                make_hop(
+                    "G1",
+                    "G2",
+                    "hybrid_lift",
+                    "n * Adv_DDH",
+                    HopStatus::Verified,
+                    None,
+                    "n-element DDH hybrid",
+                ),
+                make_hop(
+                    "G2",
+                    "G3",
+                    "assumption_reduction:PRF",
+                    "Adv_PRF",
+                    HopStatus::Verified,
+                    None,
+                    "replace PRF with random function",
+                ),
+                make_hop(
+                    "G3",
+                    "G_ideal",
+                    "qrom_o2h",
+                    "1/4",
+                    HopStatus::Verified,
+                    None,
+                    "O2H extraction step",
+                ),
+            ],
+        ),
+    ];
+
+    for (name, bound, assuming, claim, hops) in cases {
+        let ir = make_ir(
+            Level::L3,
+            vec![
+                make_proto(name, "2", true, true),
+                make_proto(&format!("{name}_aux"), "1", false, false),
+            ],
+            vec![TheoremItem {
+                name: name.to_string(),
+                claim: Some(claim.to_string()),
+                bound: Some(bound.to_string()),
+                assuming,
+                requires: Vec::new(),
+                threat: None,
+                hop_count: hops.len(),
+                admit_count: 0,
+                span: Span::default(),
+            }],
+        );
+        let report = make_report(
+            name,
+            SecurityRegime::Computational,
+            bound,
+            hops,
+            0,
+            OvenVerdict::Baked,
+        );
+
+        let result = verify_with_lean(&ir, &report, &root)
+            .unwrap_or_else(|e| panic!("{name} Lean invocation failed: {e}"));
+
+        assert!(
+            result.verified,
+            "{name} failed Lean 4 verification.\nstderr:\n{}\nsource:\n{}",
+            result.stderr, result.lean_source
+        );
+        assert!(
+            result.axiom_audit_clean,
+            "{name} failed axiom audit: {:?}",
+            result.axioms_used
+        );
+    }
+}
+
+#[test]
+fn live_l3_admit_hop_is_rejected_by_lean_kernel() {
+    let root = lean_root();
+
+    // Direct open admitHop at L3
+    let ir = make_ir(Level::L3, vec![make_proto("AdmitTest", "1", false, false)], Vec::new());
+    let report = make_report(
+        "AdmitDirect",
+        SecurityRegime::Computational,
+        "Adv_DDH",
+        vec![
+            make_hop("G0", "G1", "egg_equiv", "0", HopStatus::Verified, None, "ok"),
+            make_hop(
+                "G1",
+                "G2",
+                "admit",
+                "Adv_DDH",
+                HopStatus::Admitted,
+                None,
+                "unfinished gap",
+            ),
+        ],
+        1,
+        OvenVerdict::ParBaked,
+    );
+
+    let res = verify_with_lean(&ir, &report, &root).expect("Lean invocation should run");
+    assert!(!res.verified, "Lean 4 kernel MUST reject open admitHop at L3!");
+    assert!(res.lean_source.contains(".admitHop"));
+    assert!(!res.stderr.is_empty(), "expected Lean kernel diagnostic on stderr");
+
+    // Nested admit inside hybridLift at L3
+    let hybrid_admit = make_report(
+        "AdmitHybrid",
+        SecurityRegime::Computational,
+        "n * Adv_DDH",
+        vec![make_hop(
+            "G0",
+            "G1",
+            "hybrid_lift",
+            "n * Adv_DDH",
+            HopStatus::Admitted,
+            None,
+            "unproved inner hybrid step",
+        )],
+        1,
+        OvenVerdict::ParBaked,
+    );
+    let res2 = verify_with_lean(&ir, &hybrid_admit, &root).expect("Lean invocation should run");
+    assert!(!res2.verified, "Lean 4 kernel MUST reject admitted hybridLift at L3!");
+    assert!(res2.lean_source.contains(".hybridLift"));
+    assert!(res2.lean_source.contains(".admitHop"));
+
+    // Unlogged admit_count > 0 with empty hops list at L3
+    let unlogged = make_report(
+        "AdmitUnlogged",
+        SecurityRegime::Computational,
+        "0",
+        Vec::new(),
+        1,
+        OvenVerdict::ParBaked,
+    );
+    let res3 = verify_with_lean(&ir, &unlogged, &root).expect("Lean invocation should run");
+    assert!(!res3.verified, "Lean 4 kernel MUST reject unlogged admit_count at L3!");
+}
+
+#[test]
+fn lrat_valid_verifies_and_corrupted_fails_with_code() {
+    let root = lean_root();
+
+    // Unsatisfiable 2-variable CNF: (1 ∨ 2), (1 ∨ -2), (-1 ∨ 2), (-1 ∨ -2)
+    let cnf = vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]];
+    // Valid LRAT derivation:
+    //   5: (1) from clauses 1, 2
+    //   6: empty () from clauses 5, 3, 4
+    let valid_lrat = "\
+c valid minimal UNSAT LRAT proof
+5 1 0 1 2 0
+6 0 5 3 4 0
+";
+    let res = verify_lrat_payload(&cnf, valid_lrat, &root)
+        .expect("valid LRAT proof should pass Rust + Lean 4 verification");
+    assert!(
+        res.verified && res.axiom_audit_clean,
+        "valid LRAT failed Lean 4 check:\nstderr:\n{}\nsource:\n{}",
+        res.stderr,
+        res.lean_source
+    );
+
+    // MUT-LRAT-CORRUPT: flip hint clause ID
+    let corrupt_hint = "5 1 0 1 99 0\n6 0 5 3 4 0\n";
+    let err = verify_lrat_payload(&cnf, corrupt_hint, &root).unwrap_err();
+    assert!(
+        err.contains("E_LEAN_LRAT_INVALID"),
+        "expected E_LEAN_LRAT_INVALID, got: {err}"
+    );
+
+    // MUT-LRAT-CORRUPT: flip literal (invalid RUP step)
+    let corrupt_lit = "5 -1 0 1 2 0\n6 0 5 3 4 0\n";
+    let err2 = verify_lrat_payload(&cnf, corrupt_lit, &root).unwrap_err();
+    assert!(
+        err2.contains("E_LEAN_LRAT_INVALID"),
+        "expected E_LEAN_LRAT_INVALID, got: {err2}"
+    );
+
+    // MUT-LRAT-CORRUPT: clause ID 0
+    let corrupt_id = "0 1 0 1 2 0\n";
+    let err3 = emit_lrat_check_lean("BadId", &cnf, corrupt_id).unwrap_err();
+    assert!(err3.contains("E_LEAN_LRAT_INVALID"));
+
+    let res_struct = verify_lrat_payload(&[], valid_lrat, &root)
+        .expect("valid structural-only LRAT proof should pass Lean 4 check");
+    assert!(
+        res_struct.verified && res_struct.axiom_audit_clean,
+        "valid structural-only LRAT failed Lean 4 check:\nstderr:\n{}\nsource:\n{}",
+        res_struct.stderr,
+        res_struct.lean_source
+    );
+
+    // MUT-LRAT-CORRUPT: structural-only mode rejects bad hint ID >= step ID
+    let corrupt_struct = "5 1 0 1 7 0\n6 0 5 3 4 0\n";
+    let err4 = emit_lrat_check_lean("BadStruct", &[], corrupt_struct).unwrap_err();
+    assert!(err4.contains("E_LEAN_LRAT_INVALID"));
+}
+
+#[test]
+fn injected_sorry_is_caught_by_axiom_audit() {
+    let root = lean_root();
+    let bad_lean = "\
+import ProofOven.Kernel
+theorem sneaky_sorry : True := by sorry
+#print axioms sneaky_sorry
+";
+    let res = verify_lean_source("ProofOven.Cert.SneakySorry", bad_lean, &root)
+        .expect("Lean should execute even with sorry");
+    assert!(!res.axiom_audit_clean, "sorryAx MUST fail axiom audit!");
+    assert!(!res.verified, "certificate with sorryAx MUST NOT be verified!");
+    assert!(
+        res.axioms_used.iter().any(|a| a == "sorryAx"),
+        "expected sorryAx in axioms_used, got: {:?}",
+        res.axioms_used
+    );
+    assert!(
+        res.stderr.contains("E_LEAN_AXIOM_AUDIT_FAIL"),
+        "expected E_LEAN_AXIOM_AUDIT_FAIL in stderr, got: {}",
+        res.stderr
+    );
+
+    let custom_ax_lean = "\
+import ProofOven.Kernel
+axiom unsound_custom_axiom : False
+theorem fake_proof : False := unsound_custom_axiom
+#print axioms fake_proof
+";
+    let res_ax = verify_lean_source("ProofOven.Cert.FakeAxiom", custom_ax_lean, &root)
+        .expect("Lean should execute custom axiom snippet");
+    assert!(!res_ax.axiom_audit_clean);
+    assert!(!res_ax.verified);
+    assert!(res_ax
+        .axioms_used
+        .iter()
+        .any(|a| a.contains("unsound_custom_axiom")));
+    assert!(res_ax.stderr.contains("E_LEAN_AXIOM_AUDIT_FAIL"));
+}
+
+#[test]
+fn blake3_cache_serves_repeated_verification_fast() {
+    let root = lean_root();
+    clear_cache();
+
+    let ir = make_ir(Level::L3, vec![make_proto("CacheProto", "1", false, false)], Vec::new());
+    let report = make_report(
+        "CacheTest",
+        SecurityRegime::PerfectIT,
+        "0",
+        vec![make_hop("G0", "G1", "egg_equiv", "0", HopStatus::Verified, None, "id")],
+        0,
+        OvenVerdict::Baked,
+    );
+
+    let first = verify_with_lean(&ir, &report, &root).expect("first verify should succeed");
+    assert!(first.verified && first.axiom_audit_clean);
+
+    let second = verify_with_lean(&ir, &report, &root).expect("cached verify should succeed");
+    assert_eq!(second.verified, first.verified);
+    assert_eq!(second.axioms_used, first.axioms_used);
+    assert_eq!(second.lean_source, first.lean_source);
+    assert!(
+        second.elapsed_ms <= 5,
+        "expected sub-millisecond BLAKE3 cache hit, got {} ms",
+        second.elapsed_ms
+    );
+}
+
+#[test]
+fn live_audit_axioms_and_bijection_passes_on_kernel() {
+    let root = lean_root();
+    let report = audit_axioms_and_bijection(&root).expect("axiom audit should run cleanly");
+    assert!(
+        report.forbidden_axioms.is_empty(),
+        "expected zero forbidden axioms in Lean kernel, got: {:?}",
+        report.forbidden_axioms
+    );
+    assert!(report
+        .checked_theorems
+        .iter()
+        .any(|t| t.contains("Alpha26.encode_decode_id")));
+    assert!(report
+        .checked_theorems
+        .iter()
+        .any(|t| t.contains("ResourceGrade.seq_assoc")));
+    assert!(report
+        .checked_theorems
+        .iter()
+        .any(|t| t.contains("sim_secure_of_ssp_realizes")));
+
+    let manifest_len = proofoven_rewrite::rule_manifest().len();
+    let has_soundness_file = root.join("ProofOven/Metatheory/RewriteSoundness.lean").is_file();
+    if manifest_len == 0 || has_soundness_file {
+        assert!(
+            report.bijection_ok,
+            "expected bijection_ok=true (missing={:?}, extra={:?})",
+            report.missing_lean_proofs, report.extra_lean_proofs
+        );
+        assert!(report.passed, "expected axiom audit to pass, got: {report:#?}");
+    } else {
+        assert!(!report.bijection_ok);
+        assert_eq!(report.missing_lean_proofs.len(), manifest_len);
+        assert!(report.extra_lean_proofs.is_empty());
+        assert!(!report.passed);
+    }
+}
+
+#[test]
+fn helper_unit_checks_bijection_sorry_and_sanitization() {
+    let clean_src = "\
+-- zero sorry allowed here
+/- nested /- comment with sorry -/ still comment -/
+theorem xor_cancel_sound : True := trivial
+theorem ProofOven.Metatheory.pad_shift_sound : True := trivial
+def msg : String := \"not a sorry token\"
+";
+    let (ids, has_sorry) = extract_soundness_theorems(clean_src);
+    assert!(!has_sorry);
+    assert!(ids.contains("xor_cancel"));
+    assert!(ids.contains("pad_shift"));
+
+    let dirty_src = "theorem bad_sound : False := by sorry\n";
+    assert!(contains_sorry_token(dirty_src));
+    let (dirty_ids, dirty_sorry) = extract_soundness_theorems(dirty_src);
+    assert!(dirty_sorry);
+    assert!(dirty_ids.contains("bad"));
+
+    let rust: BTreeSet<String> = ["xor_cancel", "only_rust"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let (ok, missing, extra) = compute_bijection(&rust, &ids);
+    assert!(!ok);
+    assert_eq!(missing, vec!["only_rust"]);
+    assert_eq!(extra, vec!["pad_shift"]);
+
+    assert_eq!(sanitize_ident("123-foo!bar"), "m_123_foo_bar");
+    assert_eq!(sanitize_ident("theorem"), "po_theorem");
+    assert_eq!(sanitize_ident("///"), "proof");
+
+    let ir = make_ir(Level::L2, Vec::new(), Vec::new());
+    let report = make_report("L2Demo", SecurityRegime::PerfectIT, "0", Vec::new(), 0, OvenVerdict::Baked);
+    let src = emit_lean_certificate(&ir, &report);
+    assert!(src.contains("rigorLevel          := .L2"));
+    assert!(src.contains("schemaVersion = 1 := by rfl"));
+}

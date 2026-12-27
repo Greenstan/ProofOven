@@ -1,0 +1,567 @@
+use egg::{define_language, Analysis, DidMerge, EGraph, Id, Language, RecExpr, Symbol};
+use std::collections::{BTreeMap, BTreeSet};
+
+define_language! {
+    /// Binder-safe cryptographic e-graph language spanning all 4 rewrite strata.
+    pub enum CryptoLang {
+        // Stratum 1: Bitwise / Algebraic
+        "xor" = Xor([Id; 2]),
+        "and" = And([Id; 2]),
+        "or"  = Or([Id; 2]),
+        "add" = Add([Id; 2]),
+        "sub" = Sub([Id; 2]),
+        "mul" = Mul([Id; 2]),
+        "pow" = Pow([Id; 2]),
+        "inv" = Inv(Id),
+        "neg" = Neg(Id),
+        "mod" = Mod([Id; 2]),
+        "0"   = Zero,
+        "1"   = One,
+        Const(i64),
+
+        // Stratum 1: Group / ElGamal
+        "g"    = Gen,
+        "gexp" = GExp([Id; 2]),
+        "gmul" = GMul([Id; 2]),
+        "ginv" = GInv(Id),
+        "gid"  = GId,
+        "pair" = Pair([Id; 2]),
+
+        // Stratum 2: Probabilistic / Binder-Safe Distributions
+        "sample"      = Sample([Id; 3]), // (sample var dist body)
+        "U"           = Uniform,
+        "Zq"          = UniformZq,
+        "dead_sample" = DeadSample(Id),
+
+        // Stratum 3: Oracles / ROM
+        "ro"        = RO([Id; 2]),        // (ro tag x)
+        "lazy_ro"   = LazyRO([Id; 2]),    // (lazy_ro tag x)
+        "eager_ro"  = EagerRO([Id; 2]),   // (eager_ro tag x)
+        "presample" = Presample([Id; 2]), // (presample tag x)
+        "indep_ro"  = IndepRO([Id; 2]),   // (indep_ro t1 t2)
+
+        // Stratum 4: SSP Packages
+        "comp"   = Comp([Id; 2]),
+        "par"    = Par([Id; 2]),
+        "id_pkg" = IdPkg,
+        "hybrid" = Hybrid([Id; 2]),
+
+        // Variables & domain tags (kept last so keywords match first)
+        Symbol(Symbol),
+    }
+}
+
+/// Semantic metadata carried by every e-class in `CryptoAnalysis`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CryptoData {
+    /// Bare symbol name if this e-class represents a single syntactic symbol.
+    pub symbol: Option<Symbol>,
+    /// Minimal (intersection-sound) set of free variables across equivalent terms in this e-class.
+    /// If `v` is NOT in `free_vars`, some equivalent term in this e-class has zero free uses of `v`.
+    pub free_vars: BTreeSet<Symbol>,
+    /// Lower bound on free syntactic multiplicity per variable across equivalent terms in this e-class.
+    /// Missing key represents `0`.
+    pub var_counts: BTreeMap<Symbol, usize>,
+    /// Whether this e-class contains an unguarded secret-like symbol escape.
+    pub has_secret_escape: bool,
+    /// Domain tags observed inside oracle expressions in this e-class.
+    pub domain_tags: BTreeSet<Symbol>,
+    /// Constant integer value if known.
+    pub constant: Option<i64>,
+    /// True if this e-class is a uniform distribution token (`U` or `Zq`).
+    pub is_uniform: bool,
+}
+
+/// E-class analysis tracking free variables, exact/minimal variable multiplicities,
+/// domain tags, and secret-escape information for guarded cryptographic rewrites.
+#[derive(Debug, Clone, Default)]
+pub struct CryptoAnalysis;
+
+impl CryptoAnalysis {
+    fn add_counts(a: &BTreeMap<Symbol, usize>, b: &BTreeMap<Symbol, usize>) -> BTreeMap<Symbol, usize> {
+        let mut out = a.clone();
+        for (sym, count) in b {
+            *out.entry(*sym).or_insert(0) += *count;
+        }
+        out
+    }
+
+    fn union_sets(a: &BTreeSet<Symbol>, b: &BTreeSet<Symbol>) -> BTreeSet<Symbol> {
+        let mut out = a.clone();
+        out.extend(b.iter().copied());
+        out
+    }
+
+    fn intersect_sets(a: &BTreeSet<Symbol>, b: &BTreeSet<Symbol>) -> BTreeSet<Symbol> {
+        a.intersection(b).copied().collect()
+    }
+
+    fn min_counts(a: &BTreeMap<Symbol, usize>, b: &BTreeMap<Symbol, usize>) -> BTreeMap<Symbol, usize> {
+        let mut out = BTreeMap::new();
+        for (sym, c1) in a {
+            if let Some(c2) = b.get(sym) {
+                let m = (*c1).min(*c2);
+                if m > 0 {
+                    out.insert(*sym, m);
+                }
+            }
+        }
+        out
+    }
+
+    fn merge_data_of(a: &CryptoData, b: &CryptoData) -> CryptoData {
+        let symbol = a.symbol.or(b.symbol);
+        let free_vars = Self::intersect_sets(&a.free_vars, &b.free_vars);
+        let var_counts = Self::min_counts(&a.var_counts, &b.var_counts);
+        let has_secret_escape = a.has_secret_escape && b.has_secret_escape;
+        let domain_tags = Self::union_sets(&a.domain_tags, &b.domain_tags);
+        let constant = a.constant.or(b.constant);
+        let is_uniform = a.is_uniform || b.is_uniform;
+        CryptoData {
+            symbol,
+            free_vars,
+            var_counts,
+            has_secret_escape,
+            domain_tags,
+            constant,
+            is_uniform,
+        }
+    }
+}
+
+impl Analysis<CryptoLang> for CryptoAnalysis {
+    type Data = CryptoData;
+
+    fn make(egraph: &EGraph<CryptoLang, Self>, enode: &CryptoLang) -> Self::Data {
+        let d = |id: &Id| &egraph[*id].data;
+
+        match enode {
+            CryptoLang::Zero => CryptoData {
+                constant: Some(0),
+                ..CryptoData::default()
+            },
+            CryptoLang::One => CryptoData {
+                constant: Some(1),
+                ..CryptoData::default()
+            },
+            CryptoLang::Const(c) => CryptoData {
+                constant: Some(*c),
+                ..CryptoData::default()
+            },
+            CryptoLang::Gen | CryptoLang::GId | CryptoLang::IdPkg => CryptoData::default(),
+            CryptoLang::Uniform | CryptoLang::UniformZq => CryptoData {
+                is_uniform: true,
+                ..CryptoData::default()
+            },
+            CryptoLang::Symbol(sym) => {
+                let mut free_vars = BTreeSet::new();
+                free_vars.insert(*sym);
+                let mut var_counts = BTreeMap::new();
+                var_counts.insert(*sym, 1);
+                let has_secret_escape = sym.as_str().starts_with("secret_");
+                CryptoData {
+                    symbol: Some(*sym),
+                    free_vars,
+                    var_counts,
+                    has_secret_escape,
+                    domain_tags: BTreeSet::new(),
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+            CryptoLang::Sample([var, dist, body]) => {
+                let dist_d = d(dist);
+                let body_d = d(body);
+                let mut free_vars = body_d.free_vars.clone();
+                let mut var_counts = body_d.var_counts.clone();
+                // Remove binder variable from body scope only (dist is evaluated in outer scope).
+                if let Some(binder) = d(var).symbol {
+                    free_vars.remove(&binder);
+                    var_counts.remove(&binder);
+                }
+                free_vars = Self::union_sets(&free_vars, &dist_d.free_vars);
+                var_counts = Self::add_counts(&var_counts, &dist_d.var_counts);
+                let domain_tags = Self::union_sets(&dist_d.domain_tags, &body_d.domain_tags);
+                let has_secret_escape = dist_d.has_secret_escape || body_d.has_secret_escape;
+                CryptoData {
+                    symbol: None,
+                    free_vars,
+                    var_counts,
+                    has_secret_escape,
+                    domain_tags,
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+            CryptoLang::DeadSample(body) => d(body).clone(),
+            CryptoLang::RO([tag, x])
+            | CryptoLang::LazyRO([tag, x])
+            | CryptoLang::EagerRO([tag, x])
+            | CryptoLang::Presample([tag, x]) => {
+                let td = d(tag);
+                let xd = d(x);
+                let mut domain_tags = Self::union_sets(&td.domain_tags, &xd.domain_tags);
+                if let Some(tsym) = td.symbol {
+                    domain_tags.insert(tsym);
+                }
+                CryptoData {
+                    symbol: None,
+                    free_vars: Self::union_sets(&td.free_vars, &xd.free_vars),
+                    var_counts: Self::add_counts(&td.var_counts, &xd.var_counts),
+                    has_secret_escape: td.has_secret_escape || xd.has_secret_escape,
+                    domain_tags,
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+            CryptoLang::IndepRO([t1, t2]) => {
+                let d1 = d(t1);
+                let d2 = d(t2);
+                let mut domain_tags = Self::union_sets(&d1.domain_tags, &d2.domain_tags);
+                if let Some(s1) = d1.symbol {
+                    domain_tags.insert(s1);
+                }
+                if let Some(s2) = d2.symbol {
+                    domain_tags.insert(s2);
+                }
+                CryptoData {
+                    symbol: None,
+                    free_vars: Self::union_sets(&d1.free_vars, &d2.free_vars),
+                    var_counts: Self::add_counts(&d1.var_counts, &d2.var_counts),
+                    has_secret_escape: d1.has_secret_escape || d2.has_secret_escape,
+                    domain_tags,
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+            CryptoLang::GExp([base, exp]) => {
+                let bd = d(base);
+                let ed = d(exp);
+                let domain_tags = Self::union_sets(&bd.domain_tags, &ed.domain_tags);
+                // Exponentiating a secret hides it (only base exposure escapes).
+                let has_secret_escape = bd.has_secret_escape;
+                CryptoData {
+                    symbol: None,
+                    free_vars: Self::union_sets(&bd.free_vars, &ed.free_vars),
+                    var_counts: Self::add_counts(&bd.var_counts, &ed.var_counts),
+                    has_secret_escape,
+                    domain_tags,
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+            other => {
+                let mut free_vars = BTreeSet::new();
+                let mut var_counts = BTreeMap::new();
+                let mut domain_tags = BTreeSet::new();
+                let mut has_secret_escape = false;
+                for child in other.children() {
+                    let cd = d(child);
+                    free_vars.extend(cd.free_vars.iter().copied());
+                    for (sym, count) in &cd.var_counts {
+                        *var_counts.entry(*sym).or_insert(0) += *count;
+                    }
+                    domain_tags.extend(cd.domain_tags.iter().copied());
+                    has_secret_escape |= cd.has_secret_escape;
+                }
+                CryptoData {
+                    symbol: None,
+                    free_vars,
+                    var_counts,
+                    has_secret_escape,
+                    domain_tags,
+                    constant: None,
+                    is_uniform: false,
+                }
+            }
+        }
+    }
+
+    fn merge(&mut self, to: &mut Self::Data, from: Self::Data) -> DidMerge {
+        let merged = Self::merge_data_of(to, &from);
+        let did_to = merged != *to;
+        let did_from = merged != from;
+        *to = merged;
+        DidMerge(did_to, did_from)
+    }
+}
+
+/// Parse an s-expression string into a `RecExpr<CryptoLang>`.
+pub fn parse_expr(s: &str) -> Result<RecExpr<CryptoLang>, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err("empty s-expression".to_string());
+    }
+    trimmed
+        .parse::<RecExpr<CryptoLang>>()
+        .map_err(|e| format!("failed to parse CryptoLang s-expression '{trimmed}': {e}"))
+}
+
+/// Extract the root node ID of a non-empty `RecExpr`.
+pub fn root_id(expr: &RecExpr<CryptoLang>) -> Id {
+    Id::from(expr.as_ref().len() - 1)
+}
+
+/// Compute exact free variables of a concrete `RecExpr<CryptoLang>`.
+pub fn recexpr_free_vars(expr: &RecExpr<CryptoLang>) -> BTreeSet<Symbol> {
+    let mut out = BTreeSet::new();
+    let mut bound = BTreeMap::<Symbol, usize>::new();
+    collect_free_vars(expr, root_id(expr), &mut bound, &mut out);
+    out
+}
+
+fn collect_free_vars(
+    expr: &RecExpr<CryptoLang>,
+    id: Id,
+    bound: &mut BTreeMap<Symbol, usize>,
+    out: &mut BTreeSet<Symbol>,
+) {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => {
+            if bound.get(sym).copied().unwrap_or(0) == 0 {
+                out.insert(*sym);
+            }
+        }
+        CryptoLang::Sample([var, dist, body]) => {
+            // `dist` is evaluated in the outer scope.
+            collect_free_vars(expr, *dist, bound, out);
+            if let CryptoLang::Symbol(binder) = expr[*var] {
+                *bound.entry(binder).or_insert(0) += 1;
+                collect_free_vars(expr, *body, bound, out);
+                if let Some(c) = bound.get_mut(&binder) {
+                    *c -= 1;
+                    if *c == 0 {
+                        bound.remove(&binder);
+                    }
+                }
+            } else {
+                collect_free_vars(expr, *var, bound, out);
+                collect_free_vars(expr, *body, bound, out);
+            }
+        }
+        other => {
+            for child in other.children() {
+                collect_free_vars(expr, *child, bound, out);
+            }
+        }
+    }
+}
+
+/// Compute exact syntactic free-variable multiplicities of a concrete `RecExpr<CryptoLang>`.
+pub fn recexpr_var_counts(expr: &RecExpr<CryptoLang>) -> BTreeMap<Symbol, usize> {
+    let mut out = BTreeMap::new();
+    let mut bound = BTreeMap::<Symbol, usize>::new();
+    collect_var_counts(expr, root_id(expr), &mut bound, &mut out);
+    out
+}
+
+fn collect_var_counts(
+    expr: &RecExpr<CryptoLang>,
+    id: Id,
+    bound: &mut BTreeMap<Symbol, usize>,
+    out: &mut BTreeMap<Symbol, usize>,
+) {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => {
+            if bound.get(sym).copied().unwrap_or(0) == 0 {
+                *out.entry(*sym).or_insert(0) += 1;
+            }
+        }
+        CryptoLang::Sample([var, dist, body]) => {
+            collect_var_counts(expr, *dist, bound, out);
+            if let CryptoLang::Symbol(binder) = expr[*var] {
+                *bound.entry(binder).or_insert(0) += 1;
+                collect_var_counts(expr, *body, bound, out);
+                if let Some(c) = bound.get_mut(&binder) {
+                    *c -= 1;
+                    if *c == 0 {
+                        bound.remove(&binder);
+                    }
+                }
+            } else {
+                collect_var_counts(expr, *var, bound, out);
+                collect_var_counts(expr, *body, bound, out);
+            }
+        }
+        other => {
+            for child in other.children() {
+                collect_var_counts(expr, *child, bound, out);
+            }
+        }
+    }
+}
+
+/// Compute exact free-variable multiplicities in a subtree `id` of `expr`.
+pub fn subtree_var_counts(expr: &RecExpr<CryptoLang>, id: Id) -> BTreeMap<Symbol, usize> {
+    let mut out = BTreeMap::new();
+    let mut bound = BTreeMap::new();
+    collect_var_counts(expr, id, &mut bound, &mut out);
+    out
+}
+
+/// Compute exact free variables in a subtree `id` of `expr`.
+pub fn subtree_free_vars(expr: &RecExpr<CryptoLang>, id: Id) -> BTreeSet<Symbol> {
+    let mut out = BTreeSet::new();
+    let mut bound = BTreeMap::new();
+    collect_free_vars(expr, id, &mut bound, &mut out);
+    out
+}
+
+/// Pick a binder prefix that cannot collide with any free variable in `expr`.
+fn choose_fresh_prefix(expr: &RecExpr<CryptoLang>) -> String {
+    let fvs = recexpr_free_vars(expr);
+    let mut prefix = "__b".to_string();
+    while fvs.iter().any(|s| s.as_str().starts_with(&prefix)) {
+        prefix.push('_');
+    }
+    prefix
+}
+
+/// De Bruijn alpha-normalization: canonically renames every bound variable in `(sample v dist body)`
+/// to `__b0`, `__b1`, ... (choosing extra underscores if needed to avoid colliding with free vars).
+/// Two expressions are alpha-equivalent iff their `alpha_normalize` outputs are structurally equal.
+pub fn alpha_normalize(expr: &RecExpr<CryptoLang>) -> RecExpr<CryptoLang> {
+    let prefix = choose_fresh_prefix(expr);
+    let mut out = RecExpr::default();
+    let mut env: Vec<(Symbol, Symbol)> = Vec::new();
+    alpha_norm_rec(expr, root_id(expr), 0, &prefix, &mut env, &mut out);
+    out
+}
+
+fn alpha_norm_rec(
+    expr: &RecExpr<CryptoLang>,
+    id: Id,
+    depth: usize,
+    prefix: &str,
+    env: &mut Vec<(Symbol, Symbol)>,
+    out: &mut RecExpr<CryptoLang>,
+) -> Id {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => {
+            let mapped = env
+                .iter()
+                .rev()
+                .find(|(orig, _)| orig == sym)
+                .map(|(_, canon)| *canon)
+                .unwrap_or(*sym);
+            out.add(CryptoLang::Symbol(mapped))
+        }
+        CryptoLang::Sample([var, dist, body]) => {
+            // Normalize `dist` under the outer environment (before binding `var`).
+            let dist_id = alpha_norm_rec(expr, *dist, depth, prefix, env, out);
+            if let CryptoLang::Symbol(orig_var) = expr[*var] {
+                let canon_var = Symbol::from(format!("{prefix}{depth}"));
+                let var_id = out.add(CryptoLang::Symbol(canon_var));
+                env.push((orig_var, canon_var));
+                let body_id = alpha_norm_rec(expr, *body, depth + 1, prefix, env, out);
+                env.pop();
+                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+            } else {
+                let var_id = alpha_norm_rec(expr, *var, depth, prefix, env, out);
+                let body_id = alpha_norm_rec(expr, *body, depth, prefix, env, out);
+                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+            }
+        }
+        node => {
+            let cloned = node.clone().map_children(|c| alpha_norm_rec(expr, c, depth, prefix, env, out));
+            out.add(cloned)
+        }
+    }
+}
+
+/// Check exact capture-avoiding alpha-equivalence between two `CryptoLang` expressions.
+pub fn alpha_equiv(a: &RecExpr<CryptoLang>, b: &RecExpr<CryptoLang>) -> bool {
+    let na = alpha_normalize(a);
+    let nb = alpha_normalize(b);
+    na.to_string() == nb.to_string()
+}
+
+/// Extract the subtree rooted at `id` into a standalone `RecExpr<CryptoLang>`.
+pub fn extract_subtree(expr: &RecExpr<CryptoLang>, id: Id) -> RecExpr<CryptoLang> {
+    let mut out = RecExpr::default();
+    copy_subtree(expr, id, &mut out);
+    out
+}
+
+fn copy_subtree(expr: &RecExpr<CryptoLang>, id: Id, out: &mut RecExpr<CryptoLang>) -> Id {
+    let cloned = expr[id].clone().map_children(|c| copy_subtree(expr, c, out));
+    out.add(cloned)
+}
+
+/// Collect distinct bound variable names in order of first appearance (for alpha-renaming checks).
+pub fn bound_var_names(expr: &RecExpr<CryptoLang>) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    collect_bound_names(expr, root_id(expr), &mut out);
+    out
+}
+
+fn collect_bound_names(expr: &RecExpr<CryptoLang>, id: Id, out: &mut Vec<Symbol>) {
+    match &expr[id] {
+        CryptoLang::Sample([var, dist, body]) => {
+            collect_bound_names(expr, *dist, out);
+            if let CryptoLang::Symbol(sym) = expr[*var] {
+                if !out.contains(&sym) {
+                    out.push(sym);
+                }
+            }
+            collect_bound_names(expr, *body, out);
+        }
+        other => {
+            for child in other.children() {
+                collect_bound_names(expr, *child, out);
+            }
+        }
+    }
+}
+
+/// Rename bound variables of `expr` positionally according to `mapping` (preserving free vars).
+pub fn rename_bound_vars(expr: &RecExpr<CryptoLang>, target_names: &[Symbol]) -> RecExpr<CryptoLang> {
+    let mut out = RecExpr::default();
+    let mut env: Vec<(Symbol, Symbol)> = Vec::new();
+    let mut next_idx = 0usize;
+    rename_bound_rec(expr, root_id(expr), target_names, &mut next_idx, &mut env, &mut out);
+    out
+}
+
+fn rename_bound_rec(
+    expr: &RecExpr<CryptoLang>,
+    id: Id,
+    target_names: &[Symbol],
+    next_idx: &mut usize,
+    env: &mut Vec<(Symbol, Symbol)>,
+    out: &mut RecExpr<CryptoLang>,
+) -> Id {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => {
+            let mapped = env
+                .iter()
+                .rev()
+                .find(|(orig, _)| orig == sym)
+                .map(|(_, canon)| *canon)
+                .unwrap_or(*sym);
+            out.add(CryptoLang::Symbol(mapped))
+        }
+        CryptoLang::Sample([var, dist, body]) => {
+            let dist_id = rename_bound_rec(expr, *dist, target_names, next_idx, env, out);
+            if let CryptoLang::Symbol(orig_var) = expr[*var] {
+                let new_var = target_names.get(*next_idx).copied().unwrap_or(orig_var);
+                *next_idx += 1;
+                let var_id = out.add(CryptoLang::Symbol(new_var));
+                env.push((orig_var, new_var));
+                let body_id = rename_bound_rec(expr, *body, target_names, next_idx, env, out);
+                env.pop();
+                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+            } else {
+                let var_id = rename_bound_rec(expr, *var, target_names, next_idx, env, out);
+                let body_id = rename_bound_rec(expr, *body, target_names, next_idx, env, out);
+                out.add(CryptoLang::Sample([var_id, dist_id, body_id]))
+            }
+        }
+        node => {
+            let cloned = node
+                .clone()
+                .map_children(|c| rename_bound_rec(expr, c, target_names, next_idx, env, out));
+            out.add(cloned)
+        }
+    }
+}

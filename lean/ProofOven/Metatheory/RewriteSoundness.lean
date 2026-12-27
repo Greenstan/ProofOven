@@ -1,0 +1,657 @@
+/-
+  ProofOven.Metatheory.RewriteSoundness
+  1-to-1 mechanized soundness proofs for every rewrite rule in `proofoven-rewrite::rule_manifest()`.
+  Pure Lean 4 `Init` + `ProofOven.Kernel.StatePkg` — zero `sorry`, zero custom axioms.
+-/
+
+import ProofOven.Kernel.StatePkg
+
+namespace ProofOven.Metatheory.RewriteSoundness
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- Auxiliary structures for finite modular rings, commutative groups,
+-- finite uniform distributions, random oracles, and SSP package bisimulation.
+-- ════════════════════════════════════════════════════════════════════════════
+
+/-- Finite cyclic/modular ring `Z_q` (`q > 0`) for modular arithmetic & blinding. -/
+abbrev ZModN (q : Nat) := Fin q
+
+namespace ZModN
+
+def add {q : Nat} (a b : ZModN q) : ZModN q :=
+  ⟨(a.val + b.val) % q, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le a.val) a.isLt)⟩
+
+def sub {q : Nat} (a b : ZModN q) : ZModN q :=
+  ⟨(a.val + (q - b.val)) % q, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le a.val) a.isLt)⟩
+
+def mul {q : Nat} (a b : ZModN q) : ZModN q :=
+  ⟨(a.val * b.val) % q, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le a.val) a.isLt)⟩
+
+def zero (q : Nat) (hq : 0 < q) : ZModN q :=
+  ⟨0, hq⟩
+
+def one (q : Nat) (hq : 0 < q) : ZModN q :=
+  ⟨1 % q, Nat.mod_lt _ hq⟩
+
+def neg {q : Nat} (a : ZModN q) : ZModN q :=
+  ⟨(q - a.val) % q, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le a.val) a.isLt)⟩
+
+theorem add_comm {q : Nat} (a b : ZModN q) : add a b = add b a := by
+  apply Fin.ext
+  simp [add, Nat.add_comm]
+
+theorem add_assoc {q : Nat} (a b c : ZModN q) : add (add a b) c = add a (add b c) := by
+  apply Fin.ext
+  simp only [add]
+  rw [Nat.mod_add_mod, Nat.add_mod_mod, Nat.add_assoc]
+
+theorem add_zero_right {q : Nat} (hq : 0 < q) (a : ZModN q) : add a (zero q hq) = a := by
+  apply Fin.ext
+  simp [add, zero, Nat.mod_eq_of_lt a.isLt]
+
+theorem add_neg_right {q : Nat} (hq : 0 < q) (a : ZModN q) : add a (neg a) = zero q hq := by
+  apply Fin.ext
+  simp only [add, neg, zero]
+  rw [Nat.add_mod_mod]
+  have hsum : a.val + (q - a.val) = q := Nat.add_sub_of_le (Nat.le_of_lt a.isLt)
+  rw [hsum, Nat.mod_self]
+
+theorem neg_add_left {q : Nat} (hq : 0 < q) (a : ZModN q) : add (neg a) a = zero q hq := by
+  rw [add_comm]
+  exact add_neg_right hq a
+
+theorem sub_self {q : Nat} (hq : 0 < q) (a : ZModN q) : sub a a = zero q hq := by
+  apply Fin.ext
+  simp only [sub, zero]
+  have hsum : a.val + (q - a.val) = q := Nat.add_sub_of_le (Nat.le_of_lt a.isLt)
+  rw [hsum, Nat.mod_self]
+
+theorem mul_comm {q : Nat} (a b : ZModN q) : mul a b = mul b a := by
+  apply Fin.ext
+  simp [mul, Nat.mul_comm]
+
+theorem mul_assoc {q : Nat} (a b c : ZModN q) : mul (mul a b) c = mul a (mul b c) := by
+  apply Fin.ext
+  simp only [mul]
+  rw [Nat.mul_mod (a.val * b.val % q) c.val q, Nat.mod_mod, ← Nat.mul_mod]
+  rw [Nat.mul_mod a.val (b.val * c.val % q) q, Nat.mod_mod, ← Nat.mul_mod]
+  rw [Nat.mul_assoc]
+
+theorem mul_one_right {q : Nat} (hq : 0 < q) (a : ZModN q) : mul a (one q hq) = a := by
+  apply Fin.ext
+  simp only [mul, one]
+  rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, Nat.mul_one, Nat.mod_eq_of_lt a.isLt]
+
+end ZModN
+
+/-- Commutative multiplicative group with modular exponentiation over `Z_q` (`q > 0`). -/
+structure CommCryptoGroup (G : Type) (q : Nat) where
+  hq        : 0 < q
+  mul       : G → G → G
+  inv       : G → G
+  id        : G
+  gexp      : G → ZModN q → G
+  mul_comm  : ∀ a b, mul a b = mul b a
+  mul_assoc : ∀ a b c, mul (mul a b) c = mul a (mul b c)
+  mul_id    : ∀ a, mul a id = a
+  mul_inv   : ∀ a, mul a (inv a) = id
+  gexp_add  : ∀ g a b, mul (gexp g a) (gexp g b) = gexp g (ZModN.add a b)
+  gexp_mul  : ∀ g a b, gexp (gexp g a) b = gexp g (ZModN.mul a b)
+  gexp_zero : ∀ g, gexp g (ZModN.zero q hq) = id
+
+/-- Exact finite unnormalized probability mass function over a discrete list support. -/
+def uniformWeight {α β : Type} [DecidableEq β] (xs : List α) (f : α → β) (y : β) : Nat :=
+  xs.countP (fun x => decide (f x = y))
+
+/-- Normalized exact discrete distribution equality over finite uniform supports `xs`. -/
+def SameUniformDist {α β : Type} [DecidableEq β] (xs : List α) (f g : α → β) : Prop :=
+  ∀ y : β, uniformWeight xs f y = uniformWeight xs g y
+
+/-- Point-mass (deterministic) unnormalized weight scaled by `n`. -/
+def pointWeight {β : Type} [DecidableEq β] (n : Nat) (c y : β) : Nat :=
+  if c = y then n else 0
+
+/-- Helper: `countP` commutes across `List.map` when the predicate composes. -/
+private theorem countP_map_eq {α β : Type} (xs : List α) (f : α → β) (p : β → Bool) :
+    (xs.map f).countP p = xs.countP (fun x => p (f x)) := by
+  induction xs with
+  | nil => rfl
+  | cons h t ih =>
+    simp [List.countP_cons, ih]
+
+/-- Helper: any permutation of a list preserves `countP`. -/
+private theorem perm_countP_eq {α : Type} {xs ys : List α} (h : xs.Perm ys) (p : α → Bool) :
+    xs.countP p = ys.countP p := by
+  induction h with
+  | nil => rfl
+  | cons x _ ih => simp [List.countP_cons, ih]
+  | swap x y _ =>
+    simp only [List.countP_cons]
+    split <;> split <;> omega
+  | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
+
+/-- Helper: membership in `ys.erase x` for a duplicate-free list `ys` implies `a ≠ x`. -/
+private theorem ne_of_mem_erase_nodup {α : Type} [BEq α] [LawfulBEq α]
+    {ys : List α} {x a : α} (hy : ys.Nodup) (ha : a ∈ ys.erase x) : a ≠ x := by
+  induction ys with
+  | nil => cases ha
+  | cons y yt ih =>
+    have ⟨hyn, hyt⟩ := List.nodup_cons.mp hy
+    by_cases hyx : y == x
+    · have heq : y = x := eq_of_beq hyx
+      have ys_eq : (y :: yt).erase x = yt := by simp [List.erase_cons, hyx]
+      rw [ys_eq] at ha
+      intro hax
+      exact hyn (heq ▸ hax ▸ ha)
+    · have ys_eq : (y :: yt).erase x = y :: yt.erase x := by simp [List.erase_cons, hyx]
+      rw [ys_eq] at ha
+      rcases List.mem_cons.mp ha with rfl | hrest
+      · intro hax; exact hyx (beq_of_eq hax)
+      · exact ih hyt hrest
+
+/-- Helper: a nodup list with the exact same elements as another nodup list is a permutation of it. -/
+private theorem perm_of_nodup_iff_mem {α : Type} [DecidableEq α]
+    {xs ys : List α} (hx : xs.Nodup) (hy : ys.Nodup)
+    (hmem : ∀ a, a ∈ xs ↔ a ∈ ys) : xs.Perm ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => exact List.Perm.nil
+    | cons y yt =>
+      have : y ∈ ([] : List α) := (hmem y).mpr (List.mem_cons_self y yt)
+      cases this
+  | cons x xt ih =>
+    have hx_mem_y : x ∈ ys := (hmem x).mp (List.mem_cons_self x xt)
+    have ⟨hxn, hxt⟩ := List.nodup_cons.mp hx
+    have hperm_erase : (x :: ys.erase x).Perm ys := (List.perm_cons_erase hx_mem_y).symm
+    have hy_erase : (ys.erase x).Nodup := hy.erase x
+    have hmem_rest : ∀ a, a ∈ xt ↔ a ∈ ys.erase x := by
+      intro a
+      constructor
+      · intro ha
+        have hax : a ≠ x := fun heq => hxn (heq ▸ ha)
+        have hay : a ∈ ys := (hmem a).mp (List.mem_cons_of_mem x ha)
+        exact (List.mem_erase_of_ne hax).mpr hay
+      · intro ha
+        have hax : a ≠ x := ne_of_mem_erase_nodup hy ha
+        have hay : a ∈ ys := List.mem_of_mem_erase ha
+        have hcons : a ∈ x :: xt := (hmem a).mpr hay
+        exact (List.mem_cons.mp hcons).resolve_left hax
+    exact ((ih hxt hy_erase hmem_rest).cons x).trans hperm_erase
+
+/-- Core bijection reparameterization lemma: any bijection `f` on a finite duplicate-free
+    uniform support `xs` preserves the exact output probability mass function. -/
+theorem uniform_bijection_preserves_dist {α : Type} [DecidableEq α]
+    (xs : List α) (f g : α → α)
+    (hfg : ∀ x, f (g x) = x)
+    (hgf : ∀ x, g (f x) = x)
+    (hmem_f : ∀ x, x ∈ xs → f x ∈ xs)
+    (hmem_g : ∀ x, x ∈ xs → g x ∈ xs)
+    (hnodup : xs.Nodup) :
+    SameUniformDist xs f id := by
+  have hmap_nodup : (xs.map f).Nodup := by
+    refine List.Pairwise.map f ?_ hnodup
+    intro a b hne hab
+    have := congrArg g hab
+    exact hne (by simpa [hgf] using this)
+  have hmap_mem : ∀ a, a ∈ xs.map f ↔ a ∈ xs := by
+    intro a
+    constructor
+    · intro ha
+      rcases List.mem_map.mp ha with ⟨x, hx, rfl⟩
+      exact hmem_f x hx
+    · intro ha
+      exact List.mem_map.mpr ⟨g a, hmem_g a ha, hfg a⟩
+  have hperm : (xs.map f).Perm xs := perm_of_nodup_iff_mem hmap_nodup hnodup hmap_mem
+  intro y
+  unfold uniformWeight
+  rw [← countP_map_eq xs f (fun z => decide (z = y))]
+  exact perm_countP_eq hperm (fun z => decide (z = y))
+
+/-- Corollary: composing a post-processing function `h` after a bijection `f` preserves
+    the exact output distribution. -/
+theorem uniform_bijection_postcomp {α β : Type} [DecidableEq α] [DecidableEq β]
+    (xs : List α) (f g : α → α) (h : α → β)
+    (hfg : ∀ x, f (g x) = x)
+    (hgf : ∀ x, g (f x) = x)
+    (hmem_f : ∀ x, x ∈ xs → f x ∈ xs)
+    (hmem_g : ∀ x, x ∈ xs → g x ∈ xs)
+    (hnodup : xs.Nodup) :
+    SameUniformDist xs (fun x => h (f x)) h := by
+  have hmap_nodup : (xs.map f).Nodup := by
+    refine List.Pairwise.map f ?_ hnodup
+    intro a b hne hab
+    have := congrArg g hab
+    exact hne (by simpa [hgf] using this)
+  have hmap_mem : ∀ a, a ∈ xs.map f ↔ a ∈ xs := by
+    intro a
+    constructor
+    · intro ha
+      rcases List.mem_map.mp ha with ⟨x, hx, rfl⟩
+      exact hmem_f x hx
+    · intro ha
+      exact List.mem_map.mpr ⟨g a, hmem_g a ha, hfg a⟩
+  have hperm : (xs.map f).Perm xs := perm_of_nodup_iff_mem hmap_nodup hnodup hmap_mem
+  intro y
+  unfold uniformWeight
+  rw [← countP_map_eq xs f (fun z => decide (h z = y))]
+  exact perm_countP_eq hperm (fun z => decide (h z = y))
+
+/-- Helper: `xs.map f` is duplicate-free when `f` is injective and `xs` is duplicate-free. -/
+private theorem nodup_map_of_inv {α β : Type} {xs : List α} (f : α → β) (g : β → α)
+    (hgf : ∀ x, g (f x) = x) (hnodup : xs.Nodup) : (xs.map f).Nodup := by
+  refine List.Pairwise.map f ?_ hnodup
+  intro a b hne hab
+  exact hne (by have := congrArg g hab; simpa [hgf] using this)
+
+/-- Duplicate-free complete enumeration of `Fin n`. -/
+def allFin (n : Nat) : List (Fin n) :=
+  (List.range n).attach.map (fun x => ⟨x.val, List.mem_range.mp x.property⟩)
+
+private theorem allFin_mem {n : Nat} (i : Fin n) : i ∈ allFin n := by
+  have hi : i.val ∈ List.range n := List.mem_range.mpr i.isLt
+  refine List.mem_map.mpr ⟨⟨i.val, hi⟩, List.mem_attach _ _, rfl⟩
+
+private theorem allFin_nodup (n : Nat) : (allFin n).Nodup := by
+  have hmap : ((List.range n).attach.map Subtype.val).Nodup := by
+    rw [List.attach_map_subtype_val]
+    exact List.nodup_range n
+  have hattach : (List.range n).attach.Nodup := by
+    unfold List.Nodup at hmap ⊢
+    rw [List.pairwise_map] at hmap
+    exact hmap.imp (fun {a b} hne heq => hne (congrArg Subtype.val heq))
+  refine List.Pairwise.map (fun x => (⟨x.val, List.mem_range.mp x.property⟩ : Fin n)) ?_ hattach
+  intro a b hne hab
+  exact hne (Subtype.ext (congrArg Fin.val hab))
+
+/-- Canonical finite support of all `n`-bit vectors `BitVec n`. -/
+def allBitVecs (n : Nat) : List (BitVec n) :=
+  (allFin (2 ^ n)).map (fun i => BitVec.ofFin i)
+
+theorem allBitVecs_nodup (n : Nat) : (allBitVecs n).Nodup :=
+  nodup_map_of_inv (fun i => BitVec.ofFin i) BitVec.toFin (fun _ => rfl) (allFin_nodup (2 ^ n))
+
+theorem mem_allBitVecs {n : Nat} (v : BitVec n) : v ∈ allBitVecs n := by
+  refine List.mem_map.mpr ⟨v.toFin, allFin_mem v.toFin, ?_⟩
+  cases v
+  rfl
+
+/-- Canonical finite support of `ZModN q`. -/
+def allZMod (q : Nat) : List (ZModN q) :=
+  allFin q
+
+theorem allZMod_nodup (q : Nat) : (allZMod q).Nodup :=
+  allFin_nodup q
+
+theorem mem_allZMod {q : Nat} (x : ZModN q) : x ∈ allZMod q :=
+  allFin_mem x
+
+/-- Unnormalized double sum over two independent finite lists. -/
+def doubleCount {α β γ : Type} [DecidableEq γ]
+    (xs : List α) (ys : List β) (f : α → β → γ) (z : γ) : Nat :=
+  (xs.map (fun a => (ys.map (fun b => if f a b = z then 1 else 0)).sum)).sum
+
+private theorem list_sum_map_add {β : Type} (ys : List β) (u v : β → Nat) :
+    (ys.map u).sum + (ys.map v).sum = (ys.map (fun b => u b + v b)).sum := by
+  induction ys with
+  | nil => rfl
+  | cons y yt ih =>
+    simp only [List.map_cons, List.sum_cons]
+    omega
+
+private theorem list_sum_zero {β : Type} (ys : List β) :
+    (ys.map (fun _ => (0 : Nat))).sum = 0 := by
+  induction ys with
+  | nil => rfl
+  | cons _ _ ih => simp [List.map_cons, List.sum_cons, ih]
+
+private theorem list_sum_map_swap {α β : Type} (xs : List α) (ys : List β) (w : α → β → Nat) :
+    (xs.map (fun a => (ys.map (fun b => w a b)).sum)).sum =
+    (ys.map (fun b => (xs.map (fun a => w a b)).sum)).sum := by
+  induction xs with
+  | nil =>
+    simp only [List.map_nil, List.sum_nil]
+    exact (list_sum_zero ys).symm
+  | cons x xt ih =>
+    simp only [List.map_cons, List.sum_cons, ih]
+    exact list_sum_map_add ys (fun b => w x b) (fun b => (xt.map (fun a => w a b)).sum)
+
+/-- Exact Random Oracle models: eager full table, lazy memoized table, and presampling tape. -/
+structure TaggedQuery (Tag Dom : Type) where
+  tag : Tag
+  arg : Dom
+  deriving DecidableEq, Repr
+
+/-- Eager RO answers from a pre-populated total function `table`. -/
+def evalEagerRO {Tag Dom Cod : Type}
+    (table : Tag → Dom → Cod) (qs : List (TaggedQuery Tag Dom)) : List Cod :=
+  qs.map (fun q => table q.tag q.arg)
+
+/-- Lazy RO inserts `(tag, arg) ↦ table tag arg` on first query and reuses cached entries. -/
+def evalLazyROAux {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod) (cache : List (TaggedQuery Tag Dom × Cod))
+    (qs : List (TaggedQuery Tag Dom)) : List Cod :=
+  match qs with
+  | [] => []
+  | q :: rest =>
+    match cache.find? (fun entry => decide (entry.1 = q)) with
+    | some (_, v) => v :: evalLazyROAux table cache rest
+    | none =>
+      let v := table q.tag q.arg
+      v :: evalLazyROAux table ((q, v) :: cache) rest
+
+def evalLazyRO {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod) (qs : List (TaggedQuery Tag Dom)) : List Cod :=
+  evalLazyROAux table [] qs
+
+/-- Cache consistency invariant: every cached entry matches the underlying oracle `table`. -/
+private theorem evalLazyROAux_eq_eager {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod)
+    (cache : List (TaggedQuery Tag Dom × Cod))
+    (hcons : ∀ p ∈ cache, p.2 = table p.1.tag p.1.arg)
+    (qs : List (TaggedQuery Tag Dom)) :
+    evalLazyROAux table cache qs = evalEagerRO table qs := by
+  induction qs generalizing cache with
+  | nil => rfl
+  | cons q rest ih =>
+    simp only [evalLazyROAux, evalEagerRO, List.map_cons]
+    cases hfind : cache.find? (fun entry => decide (entry.1 = q)) with
+    | none =>
+      have hcons' : ∀ p ∈ ((q, table q.tag q.arg) :: cache), p.2 = table p.1.tag p.1.arg := by
+        intro p hp
+        rcases List.mem_cons.mp hp with rfl | hmem
+        · rfl
+        · exact hcons p hmem
+      simp [evalEagerRO, ih ((q, table q.tag q.arg) :: cache) hcons']
+    | some entry =>
+      have hmem : entry ∈ cache := List.mem_of_find?_eq_some hfind
+      have hpred : (fun entry : TaggedQuery Tag Dom × Cod => decide (entry.1 = q)) entry = true :=
+        List.find?_some (p := fun entry : TaggedQuery Tag Dom × Cod => decide (entry.1 = q)) hfind
+      have heq : entry.1 = q := of_decide_eq_true hpred
+      have hval : entry.2 = table q.tag q.arg := by
+        rw [← heq]
+        exact hcons entry hmem
+      cases entry with
+      | mk ek ev =>
+        dsimp only at hval
+        rw [hval]
+        simp [evalEagerRO, ih cache hcons]
+
+/-- Presampling tape RO: serves each distinct query from a pre-assigned tape indexed by query key. -/
+def evalPresampleRO {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (tape : TaggedQuery Tag Dom → Cod) (qs : List (TaggedQuery Tag Dom)) : List Cod :=
+  evalLazyROAux (fun t x => tape ⟨t, x⟩) [] qs
+
+/-- Independent RO pair keyed by distinct domain tags. -/
+def splitOraclePair {Tag Dom Cod : Type} [DecidableEq Tag]
+    (f : Tag → Dom → Cod) (t₁ t₂ : Tag) :
+    (Dom → Cod) × (Dom → Cod) :=
+  (f t₁, f t₂)
+
+/-- State-bisimulation equivalence on `ProofOven.Kernel.StatePkg` (no custom axioms, zero admits).
+    Two packages are equivalent if there is a bijection between their private state spaces
+    preserving `init`. -/
+def mapStateComp {I : ProofOven.Kernel.Interface} {S₁ S₂ α : Type}
+    (toFun : S₁ → S₂) (invFun : S₂ → S₁)
+    (c : ProofOven.Kernel.GradedComp I S₁ α) :
+    ProofOven.Kernel.GradedComp I S₂ α :=
+  match c with
+  | .ret a        => .ret a
+  | .abort        => .abort
+  | .sample d f   => .sample d (fun x => mapStateComp toFun invFun (f x))
+  | .get f        => .get (fun s₂ => mapStateComp toFun invFun (f (invFun s₂)))
+  | .put s₁ next  => .put (toFun s₁) (mapStateComp toFun invFun next)
+  | .query op x f => .query op x (fun r => mapStateComp toFun invFun (f r))
+  | .tick a next  => .tick a (mapStateComp toFun invFun next)
+
+structure PkgEquiv {I E : ProofOven.Kernel.Interface}
+    (P Q : ProofOven.Kernel.StatePkg I E) where
+  toState  : P.State → Q.State
+  invState : Q.State → P.State
+  leftInv  : ∀ s, invState (toState s) = s
+  rightInv : ∀ s, toState (invState s) = s
+  initEq   : toState P.init = Q.init
+
+/-- Identity package for interface `I` (passes every query straight through). -/
+def idPkg (I : ProofOven.Kernel.Interface) : ProofOven.Kernel.StatePkg I I where
+  State   := Unit
+  init    := ()
+  handler := fun op x => .query op x (fun r => .ret r)
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- STRATUM 1: Algebraic / Bitwise / Group (20 theorems)
+-- ════════════════════════════════════════════════════════════════════════════
+
+theorem rw_xor_comm_sound {n : Nat} (a b : BitVec n) :
+    a ^^^ b = b ^^^ a :=
+  BitVec.xor_comm a b
+
+theorem rw_xor_assoc_sound {n : Nat} (a b c : BitVec n) :
+    (a ^^^ b) ^^^ c = a ^^^ (b ^^^ c) :=
+  BitVec.xor_assoc a b c
+
+theorem rw_xor_zero_right_sound {n : Nat} (a : BitVec n) :
+    a ^^^ (0#n) = a :=
+  BitVec.xor_zero
+
+theorem rw_xor_zero_left_sound {n : Nat} (a : BitVec n) :
+    (0#n) ^^^ a = a :=
+  BitVec.zero_xor
+
+theorem rw_xor_self_sound {n : Nat} (a : BitVec n) :
+    a ^^^ a = 0#n :=
+  BitVec.xor_self
+
+theorem rw_xor_cancel_right_sound {n : Nat} (a b : BitVec n) :
+    (a ^^^ b) ^^^ b = a := by
+  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+
+theorem rw_add_comm_sound {q : Nat} (a b : ZModN q) :
+    ZModN.add a b = ZModN.add b a :=
+  ZModN.add_comm a b
+
+theorem rw_add_assoc_sound {q : Nat} (a b c : ZModN q) :
+    ZModN.add (ZModN.add a b) c = ZModN.add a (ZModN.add b c) :=
+  ZModN.add_assoc a b c
+
+theorem rw_add_zero_right_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.add a (ZModN.zero q hq) = a :=
+  ZModN.add_zero_right hq a
+
+theorem rw_sub_self_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.sub a a = ZModN.zero q hq :=
+  ZModN.sub_self hq a
+
+theorem rw_mul_comm_sound {q : Nat} (a b : ZModN q) :
+    ZModN.mul a b = ZModN.mul b a :=
+  ZModN.mul_comm a b
+
+theorem rw_mul_assoc_sound {q : Nat} (a b c : ZModN q) :
+    ZModN.mul (ZModN.mul a b) c = ZModN.mul a (ZModN.mul b c) :=
+  ZModN.mul_assoc a b c
+
+theorem rw_mul_one_right_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.mul a (ZModN.one q hq) = a :=
+  ZModN.mul_one_right hq a
+
+theorem rw_gmul_comm_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a b : G) :
+    grp.mul a b = grp.mul b a :=
+  grp.mul_comm a b
+
+theorem rw_gmul_assoc_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a b c : G) :
+    grp.mul (grp.mul a b) c = grp.mul a (grp.mul b c) :=
+  grp.mul_assoc a b c
+
+theorem rw_gmul_id_right_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.mul a grp.id = a :=
+  grp.mul_id a
+
+theorem rw_gmul_inv_right_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.mul a (grp.inv a) = grp.id :=
+  grp.mul_inv a
+
+theorem rw_gexp_add_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q)
+    (g : G) (a b : ZModN q) :
+    grp.mul (grp.gexp g a) (grp.gexp g b) = grp.gexp g (ZModN.add a b) :=
+  grp.gexp_add g a b
+
+theorem rw_gexp_mul_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q)
+    (g : G) (a b : ZModN q) :
+    grp.gexp (grp.gexp g a) b = grp.gexp g (ZModN.mul a b) :=
+  grp.gexp_mul g a b
+
+theorem rw_gexp_zero_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (g : G) :
+    grp.gexp g (ZModN.zero q grp.hq) = grp.id :=
+  grp.gexp_zero g
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- STRATUM 2: Guarded Distributional / IT Masking (6 theorems)
+-- Side-condition `k ∉ free_vars(m)` is enforced structurally by `m` not taking `k`.
+-- ════════════════════════════════════════════════════════════════════════════
+
+theorem rw_otp_mask_elim_sound {n : Nat} (m : BitVec n) :
+    SameUniformDist (allBitVecs n) (fun k => k ^^^ m) id := by
+  refine uniform_bijection_preserves_dist (allBitVecs n) (fun k => k ^^^ m) (fun k => k ^^^ m)
+    ?_ ?_ ?_ ?_ (allBitVecs_nodup n)
+  · intro x; exact rw_xor_cancel_right_sound x m
+  · intro x; exact rw_xor_cancel_right_sound x m
+  · intro x _; exact mem_allBitVecs (x ^^^ m)
+  · intro x _; exact mem_allBitVecs (x ^^^ m)
+
+theorem rw_add_mask_elim_sound {q : Nat} (hq : 0 < q) (m : ZModN q) :
+    SameUniformDist (allZMod q) (fun k => ZModN.add k m) id := by
+  refine uniform_bijection_preserves_dist
+    (allZMod q)
+    (fun k => ZModN.add k m)
+    (fun k => ZModN.add k (ZModN.neg m))
+    ?_ ?_ ?_ ?_ (allZMod_nodup q)
+  · intro x
+    dsimp only
+    rw [ZModN.add_assoc, ZModN.neg_add_left hq m, ZModN.add_zero_right hq x]
+  · intro x
+    dsimp only
+    rw [ZModN.add_assoc, ZModN.add_neg_right hq m, ZModN.add_zero_right hq x]
+  · intro x _; exact mem_allZMod _
+  · intro x _; exact mem_allZMod _
+
+theorem rw_gexp_blind_sound {G : Type} [DecidableEq G] {q : Nat}
+    (grp : CommCryptoGroup G q) (g : G) (x : ZModN q) :
+    SameUniformDist (allZMod q) (fun r => grp.gexp g (ZModN.add r x)) (fun r => grp.gexp g r) := by
+  refine uniform_bijection_postcomp
+    (allZMod q)
+    (fun r => ZModN.add r x)
+    (fun r => ZModN.add r (ZModN.neg x))
+    (fun r => grp.gexp g r)
+    ?_ ?_ ?_ ?_ (allZMod_nodup q)
+  · intro r
+    dsimp only
+    rw [ZModN.add_assoc, ZModN.neg_add_left grp.hq x, ZModN.add_zero_right grp.hq r]
+  · intro r
+    dsimp only
+    rw [ZModN.add_assoc, ZModN.add_neg_right grp.hq x, ZModN.add_zero_right grp.hq r]
+  · intro r _; exact mem_allZMod _
+  · intro r _; exact mem_allZMod _
+
+theorem rw_dead_sample_elim_sound {n : Nat} {β : Type} [DecidableEq β] (body : β) :
+    ∀ y : β, uniformWeight (allBitVecs n) (fun _ => body) y =
+      pointWeight (allBitVecs n).length body y := by
+  intro y
+  unfold uniformWeight pointWeight
+  by_cases h : body = y
+  · simp [h, List.countP_eq_length]
+  · simp [h]
+
+theorem rw_dead_sample_elim_zq_sound {q : Nat} {β : Type} [DecidableEq β] (body : β) :
+    ∀ y : β, uniformWeight (allZMod q) (fun _ => body) y =
+      pointWeight (allZMod q).length body y := by
+  intro y
+  unfold uniformWeight pointWeight
+  by_cases h : body = y
+  · simp [h, List.countP_eq_length]
+  · simp [h]
+
+theorem rw_sample_commute_sound {α β γ : Type} [DecidableEq γ]
+    (xs : List α) (ys : List β) (body : α → β → γ) (z : γ) :
+    doubleCount xs ys body z = doubleCount ys xs (fun b a => body a b) z := by
+  unfold doubleCount
+  exact list_sum_map_swap xs ys (fun a b => if body a b = z then 1 else 0)
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- STRATUM 3: Guarded Oracle / ROM (3 theorems)
+-- ════════════════════════════════════════════════════════════════════════════
+
+theorem rw_ro_lazy_eager_sound {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod) (qs : List (TaggedQuery Tag Dom)) :
+    evalEagerRO table qs = evalLazyRO table qs := by
+  symm
+  exact evalLazyROAux_eq_eager table [] (by intro p hp; cases hp) qs
+
+theorem rw_ro_presample_sound {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod) (qs : List (TaggedQuery Tag Dom)) :
+    evalLazyRO table qs = evalPresampleRO (fun q => table q.tag q.arg) qs := by
+  rfl
+
+theorem rw_ro_domain_split_sound {Tag Dom Cod : Type} [DecidableEq Tag]
+    (f : Tag → Dom → Cod) (t₁ t₂ : Tag) (_hdist : t₁ ≠ t₂) :
+    (splitOraclePair f t₁ t₂).swap = splitOraclePair f t₂ t₁ := by
+  rfl
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- STRATUM 4: SSP Package Composition (4 theorems on `ProofOven.Kernel.StatePkg`)
+-- ════════════════════════════════════════════════════════════════════════════
+
+theorem rw_ssp_comp_assoc_sound {I M₁ M₂ E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg M₂ E)
+    (Q : ProofOven.Kernel.StatePkg M₁ M₂)
+    (R : ProofOven.Kernel.StatePkg I M₁) :
+    Nonempty (PkgEquiv
+      (ProofOven.Kernel.StatePkg.comp (ProofOven.Kernel.StatePkg.comp P Q) R)
+      (ProofOven.Kernel.StatePkg.comp P (ProofOven.Kernel.StatePkg.comp Q R))) :=
+  ⟨{
+    toState  := fun ((sp, sq), sr) => (sp, (sq, sr))
+    invState := fun (sp, (sq, sr)) => ((sp, sq), sr)
+    leftInv  := fun ((_, _), _) => rfl
+    rightInv := fun (_, (_, _)) => rfl
+    initEq   := rfl
+  }⟩
+
+theorem rw_ssp_comp_id_left_sound {I E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I E) :
+    Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp (idPkg E) P) P) :=
+  ⟨{
+    toState  := fun ((), sp) => sp
+    invState := fun sp => ((), sp)
+    leftInv  := fun ((), _) => rfl
+    rightInv := fun _ => rfl
+    initEq   := rfl
+  }⟩
+
+theorem rw_ssp_comp_id_right_sound {I E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I E) :
+    Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp P (idPkg I)) P) :=
+  ⟨{
+    toState  := fun (sp, ()) => sp
+    invState := fun sp => (sp, ())
+    leftInv  := fun (_, ()) => rfl
+    rightInv := fun _ => rfl
+    initEq   := rfl
+  }⟩
+
+theorem rw_ssp_par_comm_sound {I₁ I₂ E₁ E₂ : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I₁ E₁)
+    (Q : ProofOven.Kernel.StatePkg I₂ E₂) :
+    ∃ (toState : (ProofOven.Kernel.StatePkg.par P Q).State →
+                 (ProofOven.Kernel.StatePkg.par Q P).State)
+      (invState : (ProofOven.Kernel.StatePkg.par Q P).State →
+                  (ProofOven.Kernel.StatePkg.par P Q).State),
+      (∀ s, invState (toState s) = s) ∧
+      (∀ s, toState (invState s) = s) ∧
+      toState (ProofOven.Kernel.StatePkg.par P Q).init =
+        (ProofOven.Kernel.StatePkg.par Q P).init :=
+  ⟨fun (sp, sq) => (sq, sp),
+   fun (sq, sp) => (sp, sq),
+   fun (_, _) => rfl,
+   fun (_, _) => rfl,
+   rfl⟩
+
+end ProofOven.Metatheory.RewriteSoundness

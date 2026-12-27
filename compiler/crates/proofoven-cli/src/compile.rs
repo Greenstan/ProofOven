@@ -3,6 +3,7 @@ use crate::common::{
     parse_file_only, short_digest, worst_diagnostic_verdict,
 };
 use crate::render::{render_card, render_diagnostics, RenderConfig};
+use crate::sarif::build_sarif;
 use proofoven_ir::{check_adequacy, OvenVerdict, Severity, TypedIr};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -464,6 +465,11 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
         OvenVerdict::Baked | OvenVerdict::ParBaked => 0,
     };
 
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif("check", &loaded.path, &loaded.source, &diags));
+        return exit_code;
+    }
+
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
@@ -641,6 +647,21 @@ pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
     } else {
         OvenVerdict::Baked
     });
+
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif("lint", &loaded.path, &loaded.source, &diags));
+        return if failed {
+            match verdict {
+                OvenVerdict::Raw => 1,
+                OvenVerdict::Underbaked => 3,
+                OvenVerdict::BurntWeak => 4,
+                OvenVerdict::Burnt => 5,
+                _ => 1,
+            }
+        } else {
+            0
+        };
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({

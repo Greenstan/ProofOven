@@ -1,0 +1,14 @@
+[package]
+name = "proofoven-lean-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+proofoven-rewrite = { path = "../proofoven-rewrite" }
+proofoven-prover = { path = "../proofoven-prover" }
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true

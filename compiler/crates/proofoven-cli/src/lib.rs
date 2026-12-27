@@ -1,17 +1,22 @@
+pub mod audit;
 pub mod bake;
 pub mod bigo;
 pub mod common;
 pub mod compile;
 pub mod cook;
 pub mod doctor;
+pub mod estimate;
 pub mod kitchen;
 pub mod lsp;
+pub mod mutate;
 pub mod render;
 pub mod repl;
 pub mod roast;
+pub mod sarif;
 pub mod tui;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 use render::{ColorMode, OutputFormat, RenderConfig};
 use std::path::PathBuf;
 
@@ -20,6 +25,7 @@ enum FormatArg {
     Rich,
     Plain,
     Json,
+    Sarif,
 }
 
 impl From<FormatArg> for OutputFormat {
@@ -28,6 +34,7 @@ impl From<FormatArg> for OutputFormat {
             FormatArg::Rich => OutputFormat::Rich,
             FormatArg::Plain => OutputFormat::Plain,
             FormatArg::Json => OutputFormat::Json,
+            FormatArg::Sarif => OutputFormat::Sarif,
         }
     }
 }
@@ -224,7 +231,7 @@ enum Commands {
         #[arg(long)]
         tui: bool,
     },
-    /// Run the flagship multi-stage security prover & falsifier pipeline
+    /// Run the flagship 5-stage security prover, falsifier & Lean 4 certifier pipeline
     Bake {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
@@ -234,6 +241,35 @@ enum Commands {
         /// Exit with code 2 on PAR-BAKED (open admits)
         #[arg(long)]
         strict: bool,
+        /// Target bit-security level (defaults to `security.target_bits` or 128)
+        #[arg(long)]
+        target_bits: Option<f64>,
+        /// Concrete security metric (br-fixed|mw-workfactor)
+        #[arg(long)]
+        metric: Option<String>,
+        /// Evaluate quantum / post-quantum bit security
+        #[arg(long)]
+        quantum: bool,
+        /// Export emitted Lean 4 ProofCertificateV1 into this directory
+        #[arg(long)]
+        export_lean: Option<PathBuf>,
+        /// Skip live Lean 4 kernel verification (fast unit mode)
+        #[arg(long)]
+        no_lean: bool,
+    },
+    /// Estimate concrete classical/quantum bit-security & tightness loss
+    Estimate {
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
+        /// Target bit-security level (defaults to `security.target_bits` or 128)
+        #[arg(long)]
+        target_bits: Option<f64>,
+        /// Concrete security metric (br-fixed|mw-workfactor)
+        #[arg(long)]
+        metric: Option<String>,
+        /// Evaluate quantum / post-quantum bit security
+        #[arg(long)]
+        quantum: bool,
     },
     /// Run the L1 cryptanalysis & falsifier engine directly
     #[command(alias = "burn")]
@@ -241,20 +277,44 @@ enum Commands {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
     },
-    /// Export synchronized publication artifacts (LaTeX, Lean, IR)
+    /// Run mandatory soundness mutation operators and verify kill rate
+    Mutate {
+        /// Mutation suite name (soundness)
+        #[arg(long, default_value = "soundness")]
+        suite: String,
+        /// Minimum required kill rate percentage (0.0–100.0)
+        #[arg(long, default_value_t = 100.0)]
+        require_kill_rate: f64,
+        /// Override path to `lean/` Lake workspace directory
+        #[arg(long)]
+        lean_root: Option<PathBuf>,
+    },
+    /// Audit live Lean 4 `#print axioms` hygiene and 1-to-1 Rust <-> Lean rewrite rule bijection
+    AuditAxioms {
+        /// Override path to `lean/` Lake workspace directory
+        #[arg(long)]
+        lean_root: Option<PathBuf>,
+    },
+    /// Export synchronized publication artifacts (LaTeX, Lean, IR, native binary)
     Cook {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
-        /// Export target (latex|lean|ir)
+        /// Export target (latex|lean|ir|bin)
         #[arg(long)]
         to: String,
+        /// Entry function or protocol for `--to bin`
+        #[arg(long)]
+        entry: Option<String>,
+        /// Verify emitted Lean 4 certificate live with `lake env lean`
+        #[arg(long)]
+        verify: bool,
         /// LaTeX style (cryptocode|algorithm2e|tikz)
         #[arg(long)]
         style: Option<String>,
         /// Include BibTeX references (`oven_refs.bib`)
         #[arg(long)]
         bib: bool,
-        /// Output directory for exported files
+        /// Output directory (or executable file path for `--to bin`)
         #[arg(long)]
         out: Option<PathBuf>,
         /// Verify provenance hash against existing generated `.tex` file
@@ -306,6 +366,11 @@ enum Commands {
     },
     /// Inspect ProofOven environment, project config, Lean kernel, CPU, GPU, and solvers
     Doctor,
+    /// Generate shell completions (bash, zsh, fish, powershell)
+    Completions {
+        /// Target shell
+        shell: Shell,
+    },
     /// Run the lightweight JSON-RPC 2.0 stdio LSP server
     Lsp {
         /// Communicate over stdio (default)
@@ -336,8 +401,10 @@ where
     let cli = Cli::parse_from(args);
     let cfg = RenderConfig::new(cli.format.into(), cli.color.into(), cli.quiet, cli.verbose);
 
-    let skip_manifest = matches!(cli.command, Commands::Init { .. })
-        && cli.manifest.is_none()
+    let skip_manifest = matches!(
+        cli.command,
+        Commands::Init { .. } | Commands::Completions { .. }
+    ) && cli.manifest.is_none()
         && cli.profile.is_none();
     let loaded_kitchen = if skip_manifest {
         None
@@ -368,6 +435,11 @@ where
     let kitchen_latex_out = resolved
         .latex_out_dir
         .as_deref()
+        .map(|d| kitchen::resolve_dir_against_manifest(d, manifest_dir));
+    let kitchen_bin_out = loaded_kitchen
+        .as_ref()
+        .and_then(|k| k.manifest.cook.bin.as_ref())
+        .and_then(|b| b.out_dir.as_deref())
         .map(|d| kitchen::resolve_dir_against_manifest(d, manifest_dir));
 
     match cli.command {
@@ -495,13 +567,75 @@ where
             file,
             level,
             strict,
+            target_bits,
+            metric,
+            quantum,
+            export_lean,
+            no_lean,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let eff_level = level.as_deref().or(resolved.level.as_deref());
-            bake::cmd_bake(&path, eff_level, strict || resolved.strict, &cfg)
+            let eff_level = level.as_deref().or_else(|| {
+                if resolved.profile_name.is_some() {
+                    resolved.level.as_deref()
+                } else {
+                    None
+                }
+            });
+            let eff_metric_raw = metric
+                .as_deref()
+                .or(resolved.metric.as_deref())
+                .unwrap_or("br-fixed");
+            let eff_metric = match common::parse_metric(eff_metric_raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    common::emit_io_error("bake", &e, &cfg);
+                    return 1;
+                }
+            };
+            let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
+            let bake_opts = bake::BakeOptions {
+                level: eff_level,
+                strict: strict || resolved.strict,
+                target_bits: eff_target_bits,
+                metric: eff_metric,
+                quantum: quantum || resolved.quantum,
+                export_lean: export_lean.as_deref(),
+                no_lean,
+            };
+            bake::cmd_bake(&path, &bake_opts, &cfg)
+        }
+        Commands::Estimate {
+            file,
+            target_bits,
+            metric,
+            quantum,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let eff_metric_raw = metric
+                .as_deref()
+                .or(resolved.metric.as_deref())
+                .unwrap_or("br-fixed");
+            let eff_metric = match common::parse_metric(eff_metric_raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    common::emit_io_error("estimate", &e, &cfg);
+                    return 1;
+                }
+            };
+            let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
+            estimate::cmd_estimate(
+                &path,
+                eff_target_bits,
+                eff_metric,
+                quantum || resolved.quantum,
+                &cfg,
+            )
         }
         Commands::Attack { file } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
@@ -510,9 +644,19 @@ where
             };
             bake::cmd_attack(&path, &cfg)
         }
+        Commands::Mutate {
+            suite,
+            require_kill_rate,
+            lean_root,
+        } => mutate::cmd_mutate(&suite, require_kill_rate, lean_root.as_deref(), &cfg),
+        Commands::AuditAxioms { lean_root } => {
+            audit::cmd_audit_axioms(lean_root.as_deref(), &cfg)
+        }
         Commands::Cook {
             file,
             to,
+            entry,
+            verify,
             style,
             bib,
             out,
@@ -534,6 +678,9 @@ where
                 bib || resolved.latex_bib,
                 out.as_deref(),
                 kitchen_latex_out.as_deref(),
+                kitchen_bin_out.as_deref(),
+                entry.as_deref(),
+                verify,
                 check,
                 strict_camera_ready || resolved.latex_strict_camera_ready,
                 &cfg,
@@ -562,6 +709,9 @@ where
                 bib || resolved.latex_bib,
                 out.as_deref(),
                 kitchen_latex_out.as_deref(),
+                kitchen_bin_out.as_deref(),
+                None,
+                false,
                 check,
                 strict_camera_ready || resolved.latex_strict_camera_ready,
                 &cfg,
@@ -583,6 +733,11 @@ where
         }
         Commands::Test { files } => roast::cmd_test(&files, seed, device, resolved, manifest_dir, &cfg),
         Commands::Doctor => doctor::cmd_doctor(&cfg),
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "oven", &mut std::io::stdout());
+            0
+        }
         Commands::Lsp { stdio } => lsp::cmd_lsp(stdio),
     }
 }

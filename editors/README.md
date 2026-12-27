@@ -22,3 +22,8 @@ Provides filetype detection (`*.oven`, `*.scenario.oven`, `*.pohint`, `*.kitchen
   end,
 }
 ```
+
+## Git & Terminal Diff Viewers (`editors/git/`)
+Provides GitHub Linguist mappings via `.gitattributes` (`.oven`, `.scenario.oven`, `.pohint`, `.kitchen`, and `linguist-generated=true` for trace/lock files) and a Sublime Syntax v2 grammar (`editors/git/ProofOven.sublime-syntax`) for native terminal highlighting in `bat` and `git-delta`.
+
+See [`editors/git/README.md`](git/README.md) for `bat cache --build` installation and `--map-syntax "*.kitchen:TOML"` setup.
