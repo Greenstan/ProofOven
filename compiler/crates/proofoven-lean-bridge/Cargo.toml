@@ -9,6 +9,7 @@ proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
 proofoven-rewrite = { path = "../proofoven-rewrite" }
 proofoven-prover = { path = "../proofoven-prover" }
+proofoven-certcheck = { path = "../proofoven-certcheck" }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

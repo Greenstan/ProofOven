@@ -1,0 +1,598 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Frontier Cryptographic Schemes
+// Wesolowski VDF, Rivest-Shamir-Wagner TLP, Ristretto255 Schnorr Adaptor Signatures,
+// Complete-Subtree Broadcast Encryption, and PLBE Index-Hiding Traitor Tracing.
+// Orchestrated in pure .oven over Layer-0 arithmetic/EC/SHA256/ChaCha20 kernels.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// Shared Helpers (Frontier AEAD, Ristretto255 Scalar Hashing & Sampling)
+// ===========================================================================
+
+fn frontier_aead_seal(key: Bytes, nonce: Bytes, domain: Bytes, aad: Bytes, pt: Bytes) -> Tuple:
+  enc_key = SHA256(Utf8("ProofOven::FrontierAEAD::enc::") || domain || key)
+  mac_key = SHA256(Utf8("ProofOven::FrontierAEAD::mac::") || domain || key)
+  body = ChaCha20.encrypt(enc_key, nonce, 1, pt)
+  mac_in = to_bytes_be(len(domain), 4) || domain || to_bytes_be(len(aad), 4) || aad || nonce || to_bytes_be(len(body), 4) || body
+  tag = HMAC_SHA256(mac_key, mac_in)
+  return (body, tag)
+
+fn frontier_aead_open(key: Bytes, nonce: Bytes, domain: Bytes, aad: Bytes, body: Bytes, tag: Bytes):
+  if len(tag) != 32:
+    return None
+  enc_key = SHA256(Utf8("ProofOven::FrontierAEAD::enc::") || domain || key)
+  mac_key = SHA256(Utf8("ProofOven::FrontierAEAD::mac::") || domain || key)
+  mac_in = to_bytes_be(len(domain), 4) || domain || to_bytes_be(len(aad), 4) || aad || nonce || to_bytes_be(len(body), 4) || body
+  expected = HMAC_SHA256(mac_key, mac_in)
+  if not __l0_ct_eq_bytes(expected, tag):
+    return None
+  return ChaCha20.decrypt(enc_key, nonce, 1, body)
+
+fn hash_to_ristretto_scalar(domain: Bytes, data: Bytes) -> Int:
+  d0 = SHA256(domain || Utf8("::0::") || data)
+  d1 = SHA256(domain || Utf8("::1::") || data)
+  l_ord = Ristretto255.order()
+  return from_bytes_be(d0 || d1) % l_ord
+
+fn sample_ristretto_scalar_nonzero() -> Int:
+  l_ord = Ristretto255.order()
+  while true @ expected_iters(2):
+    wide = __l0_rand_bytes(64)
+    s = from_bytes_be(wide) % l_ord
+    if s != 0:
+      return s
+  return 1
+
+// ===========================================================================
+// 1. Wesolowski (2019) Verifiable Delay Function (VDF)
+// ===========================================================================
+
+fn vdf_challenge_prime(g: Int, y: Int, t: Int) -> Int:
+  g_be = __l0_bigint_be(g)
+  y_be = __l0_bigint_be(y)
+  pre = Utf8("ProofOven::Wesolowski::H_prime::") || to_bytes_be(len(g_be), 4) || g_be || to_bytes_be(len(y_be), 4) || y_be || to_bytes_be(t, 8)
+  digest = SHA256(pre)
+  seed = digest[0..16]
+  seed = __l0_set_byte(seed, 0, int(seed[0]) | 128)
+  seed = __l0_set_byte(seed, 15, int(seed[15]) | 1)
+  cand = from_bytes_be(seed)
+  while not is_prime(cand) @ expected_iters(128):
+    cand = cand + 2
+  return cand
+
+fn vdf_eval(g_in: Int, t: Int, n: Int) -> Tuple:
+  if n < 3:
+    __l0_fail("VDF.eval requires modulus N >= 3")
+  if t < 0 or t > 5000000:
+    __l0_fail("VDF.eval T exceeds limit")
+  g = g_in % n
+  y = __l0_seq_square(g, t, n)
+  l_prime = vdf_challenge_prime(g, y, t)
+  pi = __l0_wesolowski_pi(g, l_prime, t, n)
+  return (y, pi)
+
+fn vdf_verify(g_in: Int, y_in: Int, pi_in: Int, t: Int, n: Int) -> Bool:
+  if n < 3:
+    __l0_fail("VDF.verify requires modulus N >= 3")
+  if y_in < 0 or y_in >= n or pi_in < 0 or pi_in >= n:
+    return false
+  g = g_in % n
+  l_prime = vdf_challenge_prime(g, y_in, t)
+  r = mod_pow(2, t, l_prime)
+  pi_l = mod_pow(pi_in, l_prime, n)
+  g_r = mod_pow(g, r, n)
+  lhs = (pi_l * g_r) % n
+  return lhs == y_in
+
+// ===========================================================================
+// 2. Rivest-Shamir-Wagner (1996) Time-Lock Puzzle (TLP)
+// ===========================================================================
+
+fn tlp_setup(p: Int, q: Int) -> Tuple:
+  if p < 3 or q < 3 or p == q:
+    __l0_fail("TLP.setup(p, q) requires distinct odd primes p, q >= 3")
+  if not is_prime(p) or not is_prime(q):
+    __l0_fail("TLP.setup(p, q) requires prime p and q")
+  n = p * q
+  phi_n = (p - 1) * (q - 1)
+  return (n, phi_n)
+
+fn tlp_derive_key(n: Int, a: Int, k_int: Int, t: Int) -> Tuple:
+  n_be = __l0_bigint_be(n)
+  a_be = __l0_bigint_be(a)
+  k_be = __l0_bigint_be(k_int)
+  pre = Utf8("ProofOven::RSW::TLP::key::") || to_bytes_be(len(n_be), 4) || n_be || to_bytes_be(len(a_be), 4) || a_be || to_bytes_be(t, 8) || to_bytes_be(len(k_be), 4) || k_be
+  key = SHA256(pre)
+  nonce_h = SHA256(Utf8("ProofOven::RSW::TLP::nonce::") || key)
+  nonce = nonce_h[0..12]
+  return (key, nonce)
+
+fn tlp_lock(msg, t: Int, n: Int, has_phi: Bool, phi_n: Int) -> Tuple:
+  if n < 15:
+    __l0_fail("TLP.lock requires composite modulus N >= 15")
+  if not has_phi:
+    if t < 0 or t > 5000000:
+      __l0_fail("TLP.lock T exceeds limit")
+  n_bytes = (__l0_bit_len(n) + 7) / 8
+  if n_bytes < 4:
+    n_bytes = 4
+  n_minus_3 = n - 3
+  a = 2
+  found = false
+  while not found @ expected_iters(4):
+    buf = __l0_rand_bytes(n_bytes)
+    cand = 2 + (from_bytes_be(buf) % n_minus_3)
+    if gcd(cand, n) == 1:
+      a = cand
+      found = true
+  k_int = 0
+  if has_phi:
+    e_exp = mod_pow(2, t, phi_n)
+    k_int = mod_pow(a, e_exp, n)
+  else:
+    k_int = __l0_seq_square(a, t, n)
+  (key, nonce) = tlp_derive_key(n, a, k_int, t)
+  encoded_msg = __l0_encode_typed_msg(msg)
+  (body, tag) = frontier_aead_seal(key, nonce, Utf8("RSW-TLP-v1"), to_bytes_be(t, 8), encoded_msg)
+  return (a, tag || body)
+
+fn tlp_open_with_k(a: Int, c_enc: Bytes, t: Int, n: Int, k_int: Int):
+  c_bytes = __l0_to_bytes(c_enc)
+  if len(c_bytes) < 32:
+    return None
+  tag = c_bytes[0..32]
+  body = c_bytes[32..len(c_bytes)]
+  (key, nonce) = tlp_derive_key(n, a, k_int, t)
+  pt = frontier_aead_open(key, nonce, Utf8("RSW-TLP-v1"), to_bytes_be(t, 8), body, tag)
+  if __l0_is_unit(pt):
+    return None
+  return __l0_decode_typed_msg(pt)
+
+fn tlp_unlock(a_in: Int, c_enc: Bytes, t: Int, n: Int):
+  if n < 15:
+    __l0_fail("TLP.unlock requires modulus N >= 15")
+  if t < 0 or t > 5000000:
+    __l0_fail("TLP.unlock T exceeds limit")
+  a = a_in % n
+  k_int = __l0_seq_square(a, t, n)
+  return tlp_open_with_k(a, c_enc, t, n, k_int)
+
+fn tlp_trapdoor_unlock(a_in: Int, c_enc: Bytes, t: Int, n: Int, phi_n: Int):
+  if n < 15 or phi_n < 2:
+    __l0_fail("TLP.trapdoor_unlock requires valid N and phi_N")
+  a = a_in % n
+  e_exp = mod_pow(2, t, phi_n)
+  k_int = mod_pow(a, e_exp, n)
+  return tlp_open_with_k(a, c_enc, t, n, k_int)
+
+// ===========================================================================
+// 3. Schnorr Adaptor Signatures over Ristretto255
+// ===========================================================================
+
+fn adaptor_challenge(r_adapted, pk, msg_bytes: Bytes) -> Int:
+  r_bytes = __l0_ec_bytes(r_adapted)
+  pk_bytes = __l0_ec_bytes(pk)
+  buf = r_bytes || pk_bytes || to_bytes_be(len(msg_bytes), 4) || msg_bytes
+  return hash_to_ristretto_scalar(Utf8("ProofOven::AdaptorSig::chal"), buf)
+
+fn adaptor_keygen() -> Tuple:
+  g = Ristretto255.generator()
+  sk = sample_ristretto_scalar_nonzero()
+  pk = sk * g
+  return (sk, pk)
+
+fn adaptor_pre_sign(sk: Int, stmt_t, msg_val) -> Map:
+  if not Ristretto255.is_on_curve(stmt_t):
+    __l0_fail("AdaptorSig.pre_sign stmt_T must be a valid Ristretto255 point")
+  g = Ristretto255.generator()
+  pk = sk * g
+  k = sample_ristretto_scalar_nonzero()
+  r_pt = k * g
+  r_adapted = r_pt + stmt_t
+  msg_bytes = __l0_to_bytes_compact(msg_val)
+  c = adaptor_challenge(r_adapted, pk, msg_bytes)
+  l_ord = Ristretto255.order()
+  s_hat = (k + c * sk) % l_ord
+  return { "__type": "AdaptorPreSig", "R": r_pt, "T": stmt_t, "s_hat": s_hat }
+
+fn adaptor_pre_verify(pk, stmt_t, msg_val, pre_sig) -> Bool:
+  if not Ristretto255.is_on_curve(pk) or not Ristretto255.is_on_curve(stmt_t):
+    return false
+  (ok_u, r_pt, t_pt, s_hat) = __l0_unpack_adaptor_presig(pre_sig)
+  if not ok_u:
+    return false
+  if not Ristretto255.is_on_curve(r_pt) or t_pt != stmt_t:
+    return false
+  r_adapted = r_pt + stmt_t
+  msg_bytes = __l0_to_bytes_compact(msg_val)
+  c = adaptor_challenge(r_adapted, pk, msg_bytes)
+  g = Ristretto255.generator()
+  lhs = s_hat * g
+  rhs = r_pt + c * pk
+  return lhs == rhs
+
+fn adaptor_adapt(pre_sig, witness_t: Int) -> Tuple:
+  (ok_u, r_pt, stmt_t, s_hat) = __l0_unpack_adaptor_presig(pre_sig)
+  if not ok_u:
+    __l0_fail("pre_sig must be AdaptorPreSig map or (R, T, s_hat) tuple")
+  l_ord = Ristretto255.order()
+  r_adapted = r_pt + stmt_t
+  s = (s_hat + witness_t) % l_ord
+  return (r_adapted, s)
+
+fn adaptor_verify(pk, msg_val, sig) -> Bool:
+  if not Ristretto255.is_on_curve(pk):
+    return false
+  (ok_s, r_adapted, s) = __l0_unpack_schnorr_sig(sig)
+  if not ok_s:
+    return false
+  if not Ristretto255.is_on_curve(r_adapted):
+    return false
+  msg_bytes = __l0_to_bytes_compact(msg_val)
+  c = adaptor_challenge(r_adapted, pk, msg_bytes)
+  g = Ristretto255.generator()
+  lhs = s * g
+  rhs = r_adapted + c * pk
+  return lhs == rhs
+
+fn adaptor_extract(pre_sig, sig) -> Int:
+  (ok_u, r_pt, stmt_t, s_hat) = __l0_unpack_adaptor_presig(pre_sig)
+  if not ok_u:
+    __l0_fail("pre_sig must be AdaptorPreSig map or (R, T, s_hat) tuple")
+  (ok_s, r_sig, s) = __l0_unpack_schnorr_sig(sig)
+  if not ok_s:
+    __l0_fail("signature must be (R, z) tuple")
+  l_ord = Ristretto255.order()
+  return (s - s_hat) % l_ord
+
+// ===========================================================================
+// 4. Complete-Subtree Broadcast Encryption (NNL01) over Ristretto255
+// ===========================================================================
+
+fn next_pow2_min2(n: Int) -> Int:
+  p = 2
+  while p < n @ expected_iters(9):
+    p = p * 2
+  return p
+
+fn broadcast_setup(n: Int) -> Tuple:
+  if n < 1 or n > 256:
+    __l0_fail("BroadcastEnc.setup(n) requires 1 <= n <= 256")
+  m_leaves = next_pow2_min2(n)
+  total_nodes = 2 * m_leaves - 1
+  node_sks = []
+  i = 0
+  while i < total_nodes @ expected_iters(total_nodes):
+    sk = sample_ristretto_scalar_nonzero()
+    node_sks = push(node_sks, sk)
+    i = i + 1
+  node_pks = __l0_ec_batch_mul_base(node_sks)
+  pk = { "__type": "BroadcastEncPK", "n": n, "tree_leaves": m_leaves, "node_pks": node_pks }
+  msk = { "__type": "BroadcastEncMSK", "n": n, "tree_leaves": m_leaves, "node_sks": node_sks }
+  return (pk, msk)
+
+fn broadcast_keygen(msk, user_id: Int) -> Map:
+  if not __l0_is_map(msk):
+    __l0_fail("BroadcastEnc.keygen expects msk map")
+  n = __l0_map_get(msk, "n")
+  m_leaves = __l0_map_get(msk, "tree_leaves")
+  if user_id < 1 or user_id > n:
+    __l0_fail("BroadcastEnc.keygen user_id out of range")
+  node_sks = __l0_map_get(msk, "node_sks")
+  path_keys = __l0_empty_map()
+  cur = m_leaves + user_id - 1
+  while cur >= 1 @ expected_iters(m_leaves):
+    path_keys = __l0_map_set(path_keys, str(cur), node_sks[cur - 1])
+    cur = cur / 2
+  return { "__type": "BroadcastEncSK", "user_id": user_id, "n": n, "tree_leaves": m_leaves, "path_keys": path_keys }
+
+fn encode_recipient_aad(ids: List) -> Bytes:
+  out = to_bytes_be(len(ids), 4)
+  i = 0
+  while i < len(ids) @ expected_iters(len(ids)):
+    out = out || to_bytes_be(ids[i], 4)
+    i = i + 1
+  return out
+
+fn list_contains_int(xs: List, target: Int) -> Bool:
+  i = 0
+  while i < len(xs) @ expected_iters(len(xs)):
+    if xs[i] == target:
+      return true
+    i = i + 1
+  return false
+
+fn complete_subtree_cover(m_leaves: Int, recipients: List) -> List:
+  total_nodes = 2 * m_leaves - 1
+  has_auth = []
+  has_rev = []
+  i = 0
+  while i <= total_nodes @ expected_iters(total_nodes):
+    has_auth = push(has_auth, false)
+    has_rev = push(has_rev, false)
+    i = i + 1
+  // Leaf level: nodes m_leaves .. (2 * m_leaves - 1) correspond to leaves 1..=m_leaves
+  leaf = 1
+  while leaf <= m_leaves @ expected_iters(m_leaves):
+    node = m_leaves + leaf - 1
+    if list_contains_int(recipients, leaf):
+      has_auth[node] = true
+    else:
+      has_rev[node] = true
+    leaf = leaf + 1
+  // Bottom-up merge for internal nodes (m_leaves - 1) down to 1
+  cover = []
+  node = m_leaves - 1
+  while node >= 1 @ expected_iters(m_leaves):
+    l_ch = 2 * node
+    r_ch = 2 * node + 1
+    la = has_auth[l_ch]
+    lr = has_rev[l_ch]
+    ra = has_auth[r_ch]
+    rr = has_rev[r_ch]
+    any_a = la or ra
+    any_r = lr or rr
+    has_auth[node] = any_a
+    has_rev[node] = any_r
+    if any_a and any_r:
+      if la and (not lr):
+        cover = push(cover, l_ch)
+      if ra and (not rr):
+        cover = push(cover, r_ch)
+    node = node - 1
+  if has_auth[1] and (not has_rev[1]):
+    cover = push(cover, 1)
+  return sort(cover)
+
+fn broadcast_encrypt(pk, recipient_set, msg) -> Map:
+  if not __l0_is_map(pk):
+    __l0_fail("BroadcastEnc.encrypt expects pk map")
+  n = __l0_map_get(pk, "n")
+  m_leaves = __l0_map_get(pk, "tree_leaves")
+  node_pks = __l0_map_get(pk, "node_pks")
+  recipients = __l0_sort_unique_ints(recipient_set, n)
+  aad = encode_recipient_aad(recipients)
+  dek = __l0_rand_bytes(32)
+  nonce = __l0_rand_bytes(12)
+  encoded_msg = __l0_encode_typed_msg(msg)
+  (body, aead_tag) = frontier_aead_seal(dek, nonce, Utf8("BroadcastCS-v1"), aad, encoded_msg)
+  cover = complete_subtree_cover(m_leaves, recipients)
+  ephem = sample_ristretto_scalar_nonzero()
+  g = Ristretto255.generator()
+  c0 = ephem * g
+  c0_bytes = __l0_ec_bytes(c0)
+  hdr = __l0_empty_map()
+  idx = 0
+  while idx < len(cover) @ expected_iters(len(cover)):
+    node_id = cover[idx]
+    shared_pt = ephem * node_pks[node_id - 1]
+    shared_bytes = __l0_ec_bytes(shared_pt)
+    mask = SHA256(Utf8("ProofOven::BroadcastCS::wrap::") || to_bytes_be(node_id, 4) || c0_bytes || shared_bytes || aad)
+    wrapped = xor_bytes(dek, mask)
+    tag_in = to_bytes_be(node_id, 4) || wrapped || aead_tag || aad
+    htag = HMAC_SHA256(mask, tag_in)
+    entry = { "wrapped": wrapped, "htag": htag }
+    hdr = __l0_map_set(hdr, str(node_id), entry)
+    idx = idx + 1
+  return { "__type": "BroadcastEncCT", "n": n, "c0": c0, "cover_size": len(cover), "header": hdr, "nonce": nonce, "body": body, "tag": aead_tag }
+
+fn broadcast_decrypt(sk, recipient_set, ct):
+  if not __l0_is_map(sk):
+    __l0_fail("BroadcastEnc.decrypt expects sk map")
+  if not __l0_is_map(ct):
+    __l0_fail("BroadcastEnc.decrypt expects ct map")
+  user_id = __l0_map_get(sk, "user_id")
+  m_leaves = __l0_map_get(sk, "tree_leaves")
+  n = __l0_map_get(ct, "n")
+  path_keys = __l0_map_get(sk, "path_keys")
+  hdr = __l0_map_get(ct, "header")
+  if not __l0_is_map(path_keys) or not __l0_is_map(hdr):
+    return None
+  if not __l0_has_key(ct, "c0"):
+    return None
+  c0 = __l0_map_get(ct, "c0")
+  if not Ristretto255.is_on_curve(c0):
+    return None
+  (ok_r, recipients) = __l0_try_sort_unique_ints(recipient_set, n)
+  if not ok_r:
+    return None
+  if not list_contains_int(recipients, user_id):
+    return None
+  aad = encode_recipient_aad(recipients)
+  if not __l0_has_key(ct, "nonce") or not __l0_has_key(ct, "body") or not __l0_has_key(ct, "tag"):
+    return None
+  nonce = __l0_to_bytes(__l0_map_get(ct, "nonce"))
+  body = __l0_to_bytes(__l0_map_get(ct, "body"))
+  aead_tag = __l0_to_bytes(__l0_map_get(ct, "tag"))
+  if len(nonce) != 12 or len(aead_tag) != 32:
+    return None
+  c0_bytes = __l0_ec_bytes(c0)
+  cur = m_leaves + user_id - 1
+  while cur >= 1 @ expected_iters(m_leaves):
+    k_str = str(cur)
+    if __l0_has_key(hdr, k_str) and __l0_has_key(path_keys, k_str):
+      entry = __l0_map_get(hdr, k_str)
+      sk_node = __l0_map_get(path_keys, k_str)
+      shared_pt = sk_node * c0
+      shared_bytes = __l0_ec_bytes(shared_pt)
+      mask = SHA256(Utf8("ProofOven::BroadcastCS::wrap::") || to_bytes_be(cur, 4) || c0_bytes || shared_bytes || aad)
+      wrapped = __l0_to_bytes(__l0_map_get(entry, "wrapped"))
+      htag = __l0_to_bytes(__l0_map_get(entry, "htag"))
+      if len(wrapped) != 32 or len(htag) != 32:
+        return None
+      tag_in = to_bytes_be(cur, 4) || wrapped || aead_tag || aad
+      expected_htag = HMAC_SHA256(mask, tag_in)
+      if not __l0_ct_eq_bytes(expected_htag, htag):
+        return None
+      dek = xor_bytes(wrapped, mask)
+      pt = frontier_aead_open(dek, nonce, Utf8("BroadcastCS-v1"), aad, body, aead_tag)
+      if __l0_is_unit(pt):
+        return None
+      return __l0_decode_typed_msg(pt)
+    cur = cur / 2
+  return None
+
+// ===========================================================================
+// 5. PLBE Index-Hiding Traitor Tracing (Boneh-Sahai-Waters) over Ristretto255
+// ===========================================================================
+
+fn tt_setup(n: Int) -> Tuple:
+  if n < 1 or n > 64:
+    __l0_fail("TraitorTracing.setup(n) requires 1 <= n <= 64")
+  user_sks = []
+  i = 0
+  while i < n @ expected_iters(n):
+    sk = sample_ristretto_scalar_nonzero()
+    user_sks = push(user_sks, sk)
+    i = i + 1
+  user_pks = __l0_ec_batch_mul_base(user_sks)
+  pk = { "__type": "TraitorTracingPK", "n": n, "user_pks": user_pks }
+  msk = { "__type": "TraitorTracingMSK", "n": n, "user_sks": user_sks, "user_pks": user_pks }
+  return (pk, msk)
+
+fn tt_keygen(msk, idx: Int) -> Map:
+  if not __l0_is_map(msk):
+    __l0_fail("TraitorTracing.keygen expects msk map")
+  n = __l0_map_get(msk, "n")
+  if idx < 1 or idx > n:
+    __l0_fail("TraitorTracing.keygen idx out of range")
+  sks = __l0_map_get(msk, "user_sks")
+  pks = __l0_map_get(msk, "user_pks")
+  return { "__type": "TraitorTracingSK", "idx": idx, "n": n, "sk": sks[idx - 1], "pk": pks[idx - 1] }
+
+fn tt_encrypt_index(pk, msg, cutoff_i: Int) -> Map:
+  if not __l0_is_map(pk):
+    __l0_fail("TraitorTracing.encrypt_index expects pk map")
+  n = __l0_map_get(pk, "n")
+  if cutoff_i < 1 or cutoff_i > (n + 1):
+    __l0_fail("TraitorTracing.encrypt_index cutoff_i out of range")
+  user_pks = __l0_map_get(pk, "user_pks")
+  if len(user_pks) != n:
+    __l0_fail("TraitorTracing pk user_pks length mismatch")
+  dek = __l0_rand_bytes(32)
+  nonce = __l0_rand_bytes(12)
+  encoded_msg = __l0_encode_typed_msg(msg)
+  (body, aead_tag) = frontier_aead_seal(dek, nonce, Utf8("PLBE-v1"), to_bytes_be(n, 4), encoded_msg)
+  r_list = []
+  j = 0
+  while j < n @ expected_iters(n):
+    r_j = sample_ristretto_scalar_nonzero()
+    r_list = push(r_list, r_j)
+    j = j + 1
+  c1_pts = __l0_ec_batch_mul_base(r_list)
+  slots = []
+  j = 1
+  while j <= n @ expected_iters(n):
+    c1_j = c1_pts[j - 1]
+    c1_bytes = __l0_ec_bytes(c1_j)
+    wrapped = Hex("")
+    slot_tag = Hex("")
+    if j >= cutoff_i:
+      shared_pt = r_list[j - 1] * user_pks[j - 1]
+      shared_bytes = __l0_ec_bytes(shared_pt)
+      mask = SHA256(Utf8("ProofOven::PLBE::slot::") || to_bytes_be(j, 4) || c1_bytes || shared_bytes)
+      wrapped = xor_bytes(dek, mask)
+      tag_in = to_bytes_be(j, 4) || wrapped || aead_tag
+      slot_tag = HMAC_SHA256(mask, tag_in)
+    else:
+      wrapped = __l0_rand_bytes(32)
+      slot_tag = __l0_rand_bytes(32)
+    slot = { "c1": c1_j, "wrapped": wrapped, "slot_tag": slot_tag }
+    slots = push(slots, slot)
+    j = j + 1
+  // Notice cutoff_i is intentionally NOT stored in the ciphertext (PLBE index-hiding)
+  return { "__type": "TraitorTracingCT", "n": n, "slots": slots, "nonce": nonce, "body": body, "tag": aead_tag }
+
+fn tt_decrypt(sk, ct):
+  if not __l0_is_map(sk):
+    __l0_fail("TraitorTracing.decrypt expects sk map")
+  if not __l0_is_map(ct):
+    __l0_fail("TraitorTracing.decrypt expects ct map")
+  idx = __l0_map_get(sk, "idx")
+  x_idx = __l0_map_get(sk, "sk")
+  n = __l0_map_get(ct, "n")
+  if idx < 1 or idx > n:
+    return None
+  slots = __l0_map_get(ct, "slots")
+  if not __l0_is_list(slots) or idx > len(slots):
+    return None
+  slot = slots[idx - 1]
+  if not __l0_is_map(slot) or not __l0_has_key(slot, "c1"):
+    return None
+  c1_j = __l0_map_get(slot, "c1")
+  if not Ristretto255.is_on_curve(c1_j):
+    return None
+  wrapped = __l0_to_bytes(__l0_map_get(slot, "wrapped"))
+  slot_tag = __l0_to_bytes(__l0_map_get(slot, "slot_tag"))
+  nonce = __l0_to_bytes(__l0_map_get(ct, "nonce"))
+  body = __l0_to_bytes(__l0_map_get(ct, "body"))
+  aead_tag = __l0_to_bytes(__l0_map_get(ct, "tag"))
+  if len(wrapped) != 32 or len(slot_tag) != 32 or len(nonce) != 12 or len(aead_tag) != 32:
+    return None
+  shared_pt = x_idx * c1_j
+  c1_bytes = __l0_ec_bytes(c1_j)
+  shared_bytes = __l0_ec_bytes(shared_pt)
+  mask = SHA256(Utf8("ProofOven::PLBE::slot::") || to_bytes_be(idx, 4) || c1_bytes || shared_bytes)
+  tag_in = to_bytes_be(idx, 4) || wrapped || aead_tag
+  expected_stag = HMAC_SHA256(mask, tag_in)
+  if not __l0_ct_eq_bytes(expected_stag, slot_tag):
+    return None
+  dek = xor_bytes(wrapped, mask)
+  pt = frontier_aead_open(dek, nonce, Utf8("PLBE-v1"), to_bytes_be(n, 4), body, aead_tag)
+  if __l0_is_unit(pt):
+    return None
+  return __l0_decode_typed_msg(pt)
+
+fn tt_pirate_succeeds_at(pk, keys: List, cutoff: Int) -> Bool:
+  probe = __l0_rand_bytes(16)
+  ct = tt_encrypt_index(pk, probe, cutoff)
+  i = 0
+  while i < len(keys) @ expected_iters(len(keys)):
+    dec = tt_decrypt(keys[i], ct)
+    if dec == probe:
+      return true
+    i = i + 1
+  return false
+
+fn tt_trace_keys(pk, msk, keys: List):
+  if not __l0_is_map(pk):
+    __l0_fail("TraitorTracing.trace_keys expects pk map")
+  if not __l0_is_map(msk):
+    __l0_fail("TraitorTracing.trace_keys expects msk map")
+  n = __l0_map_get(pk, "n")
+  msk_n = __l0_map_get(msk, "n")
+  if n != msk_n or n <= 0:
+    __l0_fail("TraitorTracing.trace_keys: pk and msk user count mismatch")
+  if len(keys) == 0:
+    return None
+  if not tt_pirate_succeeds_at(pk, keys, 1):
+    return None
+  if tt_pirate_succeeds_at(pk, keys, n + 1):
+    __l0_fail("PLBE invariant violated: pirate decrypted cutoff n+1")
+  lo = 1
+  hi = n + 1
+  while (lo + 1) < hi @ expected_iters(n):
+    mid = lo + (hi - lo) / 2
+    if tt_pirate_succeeds_at(pk, keys, mid):
+      lo = mid
+    else:
+      hi = mid
+  return lo
+
+theorem frontier_modes_security
+  assuming DDH(G), DLOG(G), AdaptiveRoot(N), RSW(N, T)
+  threat malicious (PPT)
+  claim: Real_FrontierModes ~= Ideal_FrontierModes
+  bound: Adv(DDH(G)) + Adv(DLOG(G)) + Adv(AdaptiveRoot(N)) + Adv(RSW(N, T))
+proof:
+  Real_FrontierModes
+    ~> H_VDF_Soundness    by reduce AdaptiveRoot(N) using Red_WesolowskiSoundness | loss: Adv(AdaptiveRoot(N))
+    ~> H_TLP_Sequential   by reduce RSW(N, T) using Red_RepeatedSquaring          | loss: Adv(RSW(N, T))
+    ~> H_Adaptor_Extract  by reduce DLOG(G) using Red_AdaptorExtract              | loss: Adv(DLOG(G))
+    ~> Ideal_FrontierModes by reduce DDH(G) using Red_PLBE_Broadcast_DDH          | loss: Adv(DDH(G))
+
+refine frontier_modes_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: G = Curve.P384

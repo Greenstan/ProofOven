@@ -1,9 +1,15 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod certcheck_bridge;
 pub mod crypto_expr;
 pub mod emit;
 pub mod runner;
+
+pub use certcheck_bridge::{
+    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean,
+    DifferentialCertReport, E_CERTCHECK_LEAN_DIVERGENCE,
+};
 
 use proofoven_ir::TypedIr;
 use proofoven_prover::ProverReport;

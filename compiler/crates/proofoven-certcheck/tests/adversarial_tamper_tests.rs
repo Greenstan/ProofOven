@@ -1,0 +1,1422 @@
+//! 45+ distinct adversarial tamper vectors verifying that every single forgery,
+//! bound violation, variable-capture trick, DoS attempt, axiom violation, and LRAT
+//! corruption is rejected with the exact expected `RejectReason` and diagnostic code.
+
+use num_bigint::BigUint;
+use proofoven_certcheck::*;
+use std::collections::BTreeMap;
+
+const VALID_BLAKE3: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn rat(n: u64, d: u64) -> NonNegRat {
+    NonNegRat::from_u64_ratio(n, d).unwrap()
+}
+
+fn bound_rat(n: u64, d: u64) -> RatBound {
+    RatBound::of_rat(rat(n, d))
+}
+
+fn bound_term(key: &str, n: u64, d: u64) -> RatBound {
+    RatBound::of_term(key, rat(n, d))
+}
+
+fn valid_unsat_lrat() -> (CnfFormula, Vec<LratStep>) {
+    // Unsatisfiable 2-var CNF: (1 v 2), (1 v -2), (-1 v 2), (-1 v -2)
+    let cnf = vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]];
+    let steps = vec![
+        LratStep::Add {
+            cid: 5,
+            lits: vec![1],
+            hints: vec![1, 2],
+        },
+        LratStep::Add {
+            cid: 6,
+            lits: vec![],
+            hints: vec![5, 3, 4],
+        },
+    ];
+    (cnf, steps)
+}
+
+fn make_valid_base_cert() -> ProofCertificateV1 {
+    // 3-hop chain: G0 -> G1 (CryptoExprEquiv) -> G2 (BadEvent 1/1000) -> G3 (Reduction DDH)
+    let lhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("a".into())),
+            Box::new(CryptoExpr::Var("b".into())),
+        )),
+    );
+    let rhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("b".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        )),
+    );
+
+    let mut terms = BTreeMap::new();
+    terms.insert("Adv_DDH".to_string(), rat(1, 1));
+    let claimed_bound = RatBound {
+        const_part: rat(1, 1000),
+        terms,
+    };
+
+    let (cnf, lrat_steps) = valid_unsat_lrat();
+
+    let mut cert = ProofCertificateV1 {
+        schema_version: 1,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "ElGamal_IND_CPA".into(),
+        theorem_name: "elgamal_ind_cpa_l3".into(),
+        typed_ir_blake3: VALID_BLAKE3.into(),
+        proof_pure_digest: String::new(),
+        claim_start: "G0".into(),
+        claim_end: "G3".into(),
+        declared_assumptions: vec!["DDH".into()],
+        claimed_bound,
+        hops: vec![
+            HopProof {
+                from_game: "G0".into(),
+                to_game: "G1".into(),
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs,
+                    rhs,
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_add_comm".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::bin_r(ExprPath::Here),
+                    }],
+                },
+            },
+            HopProof {
+                from_game: "G1".into(),
+                to_game: "G2".into(),
+                loss: bound_rat(1, 1000),
+                evidence: HopEvidence::BadEvent(BadEventEvidence {
+                    bad_flag: "bad_nonce_collision".into(),
+                    identical_outside: true,
+                    pr_bad_bound: bound_rat(1, 1000),
+                }),
+            },
+            HopProof {
+                from_game: "G2".into(),
+                to_game: "G3".into(),
+                loss: bound_term("Adv_DDH", 1, 1),
+                evidence: HopEvidence::Reduction(ReductionEvidence {
+                    assumption_name: "DDH".into(),
+                    adversary_name: "B_ddh".into(),
+                    advantage_factor: rat(1, 1),
+                    reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                }),
+            },
+        ],
+        axioms: vec![
+            "propext".into(),
+            "Classical.choice".into(),
+            "Quot.sound".into(),
+        ],
+        lrat_proofs: vec![AttachedLratProof {
+            name: "sbox_diff_unsat".into(),
+            cnf,
+            steps: lrat_steps,
+        }],
+    };
+    cert.seal_pure_digest();
+    cert
+}
+
+fn single_hop_cert(
+    assumptions: Vec<String>,
+    hop_loss: RatBound,
+    claimed: RatBound,
+    evidence: HopEvidence,
+) -> ProofCertificateV1 {
+    let mut cert = ProofCertificateV1 {
+        schema_version: 1,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "TestProto".into(),
+        theorem_name: "test_thm".into(),
+        typed_ir_blake3: VALID_BLAKE3.into(),
+        proof_pure_digest: String::new(),
+        claim_start: "G0".into(),
+        claim_end: "G1".into(),
+        declared_assumptions: assumptions,
+        claimed_bound: claimed,
+        hops: vec![HopProof {
+            from_game: "G0".into(),
+            to_game: "G1".into(),
+            loss: hop_loss,
+            evidence,
+        }],
+        axioms: vec!["propext".into()],
+        lrat_proofs: vec![],
+    };
+    cert.seal_pure_digest();
+    cert
+}
+
+// ============================================================================
+// Positive controls: all valid variants + JSON round-trip + empty chain
+// ============================================================================
+
+#[test]
+fn valid_full_certificate_and_all_evidence_variants_accept() {
+    let cert = make_valid_base_cert();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
+    assert_eq!(res.hops_checked, 3);
+    assert_eq!(res.lrat_proofs_checked, 1);
+    assert_eq!(res.cert_blake3.len(), 64);
+
+    // JSON round-trip check
+    let json = serde_json::to_string(&cert).unwrap();
+    let res_json = check_certificate_json(&json);
+    assert!(res_json.accepted);
+    assert_eq!(res_json.cert_blake3, res.cert_blake3);
+
+    // Empty hop chain with claim_start == claim_end is valid
+    let mut empty = cert.clone();
+    empty.claim_end = empty.claim_start.clone();
+    empty.hops.clear();
+    empty.lrat_proofs.clear();
+    empty.seal_pure_digest();
+    assert!(check_certificate(&empty, &CheckLimits::default()).accepted);
+
+    // Statistical
+    let stat = single_hop_cert(
+        vec![],
+        bound_rat(1, 512),
+        bound_rat(1, 512),
+        HopEvidence::Statistical(StatisticalEvidence {
+            method: StatMethod::LeftoverHashLemma,
+            detail: "universal hash entropy extraction".into(),
+            distance_max: bound_rat(1, 512),
+        }),
+    );
+    assert!(check_certificate(&stat, &CheckLimits::default()).accepted);
+
+    // QROM O2H
+    let qrom = single_hop_cert(
+        vec![],
+        bound_rat(1, 64),
+        bound_rat(1, 64),
+        HopEvidence::QromO2h(QromO2hEvidence {
+            variant: O2hVariant::SemiClassicalO2h,
+            query_count: 1024,
+            detail: "ML-KEM-768 FO transform O2H".into(),
+            extract_bound: bound_rat(1, 64),
+        }),
+    );
+    assert!(check_certificate(&qrom, &CheckLimits::default()).accepted);
+
+    // HCoeff (non-vacuous < 1)
+    let hcoeff = single_hop_cert(
+        vec![],
+        bound_rat(3, 100),
+        bound_rat(3, 100),
+        HopEvidence::HCoeff(HCoeffEvidence {
+            bad_flag: "key_mask_collision".into(),
+            bad_prob_bound: bound_rat(2, 100),
+            ratio_deficit_bound: bound_rat(1, 100),
+        }),
+    );
+    assert!(check_certificate(&hcoeff, &CheckLimits::default()).accepted);
+
+    // Indiff (Sponge & Chop-MD)
+    let indiff_sponge = single_hop_cert(
+        vec![],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Indiff(IndiffEvidence {
+            construction: "KeccakSponge".into(),
+            ideal_primitive: "RandomPermutation".into(),
+            simulator: "LazyPermSim".into(),
+            sim_isolated: true,
+            dist_bound: bound_rat(1, 1024),
+        }),
+    );
+    assert!(check_certificate(&indiff_sponge, &CheckLimits::default()).accepted);
+
+    let indiff_chop_md = single_hop_cert(
+        vec![],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Indiff(IndiffEvidence {
+            construction: "ChopMerkleDamgard".into(),
+            ideal_primitive: "IdealCompression".into(),
+            simulator: "CdmpSim".into(),
+            sim_isolated: true,
+            dist_bound: bound_rat(1, 1024),
+        }),
+    );
+    assert!(check_certificate(&indiff_chop_md, &CheckLimits::default()).accepted);
+
+    // AGM classical + AGM PQ-hybrid under quantum threat
+    let agm_classical = single_hop_cert(
+        vec!["q-SDH".into()],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Agm(AgmEvidence {
+            group_name: "BLS12-381".into(),
+            assumption_name: "q-SDH".into(),
+            poly_degree: 64,
+            field_bits: 255,
+            extract_bound: bound_rat(1, 1024),
+            quantum_threat: false,
+        }),
+    );
+    assert!(check_certificate(&agm_classical, &CheckLimits::default()).accepted);
+
+    let agm_pq_hybrid = single_hop_cert(
+        vec!["q-SDH+MLWE-Hybrid".into()],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Agm(AgmEvidence {
+            group_name: "BLS12-381".into(),
+            assumption_name: "q-SDH+MLWE-Hybrid".into(),
+            poly_degree: 64,
+            field_bits: 255,
+            extract_bound: bound_rat(1, 1024),
+            quantum_threat: true,
+        }),
+    );
+    assert!(check_certificate(&agm_pq_hybrid, &CheckLimits::default()).accepted);
+
+    // LeanWitness with clean axioms
+    let lw = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::LeanWitness(LeanWitnessEvidence {
+            theorem_name: "ProofOven.Cert.OTP.otp_perfect".into(),
+            axioms: vec!["propext".into(), "Classical.choice".into(), "Quot.sound".into()],
+        }),
+    );
+    assert!(check_certificate(&lw, &CheckLimits::default()).accepted);
+}
+
+// ============================================================================
+// Tamper Vectors 1-8: CryptoExpr rewrites, paths, capture tricks, legacy L3
+// ============================================================================
+
+#[test]
+fn tamper_01_forged_crypto_expr_rule_step() {
+    let mut cert = make_valid_base_cert();
+    // Claim g^(a+b) == g^a using rw_add_comm!
+    cert.hops[0].evidence = HopEvidence::CryptoExprEquiv {
+        lhs: CryptoExpr::BinOp(
+            CryptoBinOp::Gexp,
+            Box::new(CryptoExpr::Var("g".into())),
+            Box::new(CryptoExpr::BinOp(
+                CryptoBinOp::ModAdd,
+                Box::new(CryptoExpr::Var("a".into())),
+                Box::new(CryptoExpr::Var("b".into())),
+            )),
+        ),
+        rhs: CryptoExpr::BinOp(
+            CryptoBinOp::Gexp,
+            Box::new(CryptoExpr::Var("g".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        ),
+        steps: vec![CryptoExprStep {
+            rule_id: "rw_add_comm".into(),
+            dir: RewriteDir::Forward,
+            path: ExprPath::bin_r(ExprPath::Here),
+        }],
+    };
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite { hop_index: 0, .. })
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_REWRITE_REPLAY_FAILED"));
+}
+
+#[test]
+fn tamper_02_wrong_expr_path() {
+    let mut cert = make_valid_base_cert();
+    if let HopEvidence::CryptoExprEquiv { steps, .. } = &mut cert.hops[0].evidence {
+        // Point at BinL (which is Var("g")) instead of BinR (ModAdd(a, b))
+        steps[0].path = ExprPath::bin_l(ExprPath::Here);
+    }
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite {
+            hop_index: 0,
+            step_index: Some(0),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn tamper_03_sample_dist_expr_path_rejected() {
+    let expr = CryptoExpr::Sample(
+        "k".into(),
+        "BitVec".into(),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::Xor,
+            Box::new(CryptoExpr::Var("k".into())),
+            Box::new(CryptoExpr::Var("m".into())),
+        )),
+    );
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::CryptoExprEquiv {
+            lhs: expr.clone(),
+            rhs: expr,
+            steps: vec![CryptoExprStep {
+                rule_id: "rw_xor_comm".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::sample_dist(ExprPath::Here),
+            }],
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite {
+            hop_index: 0,
+            step_index: Some(0),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn tamper_04_unknown_rule_id() {
+    let mut cert = make_valid_base_cert();
+    if let HopEvidence::CryptoExprEquiv { steps, .. } = &mut cert.hops[0].evidence {
+        steps[0].rule_id = "rw_forged_magic_axiom".into();
+    }
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::UnknownRewriteRule {
+            hop_index: 0,
+            rule_id: "rw_forged_magic_axiom".into()
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_UNKNOWN_RULE"));
+}
+
+#[test]
+fn tamper_05_variable_capture_otp_mask_self_xor() {
+    // Attacker tries to prove `sample k : BitVec in k ^ k == sample k : BitVec in k`
+    // (claiming 0 is uniform random!) via rw_otp_mask_elim with m := k!
+    let lhs = CryptoExpr::Sample(
+        "k".into(),
+        "BitVec".into(),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::Xor,
+            Box::new(CryptoExpr::Var("k".into())),
+            Box::new(CryptoExpr::Var("k".into())),
+        )),
+    );
+    let rhs = CryptoExpr::Sample(
+        "k".into(),
+        "BitVec".into(),
+        Box::new(CryptoExpr::Var("k".into())),
+    );
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::CryptoExprEquiv {
+            lhs,
+            rhs,
+            steps: vec![CryptoExprStep {
+                rule_id: "rw_otp_mask_elim".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::Here,
+            }],
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite {
+            hop_index: 0,
+            step_index: Some(0),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn tamper_06_variable_capture_dead_assign_escape() {
+    // Attacker tries `let x = 0 in x == x` via rw_game_dead_assign_elim!
+    let lhs = CryptoExpr::LetBind(
+        "x".into(),
+        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+        Box::new(CryptoExpr::Var("x".into())),
+    );
+    let rhs = CryptoExpr::Var("x".into());
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::CryptoExprEquiv {
+            lhs,
+            rhs,
+            steps: vec![CryptoExprStep {
+                rule_id: "rw_game_dead_assign_elim".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::Here,
+            }],
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite {
+            hop_index: 0,
+            step_index: Some(0),
+            ..
+        })
+    ));
+
+    // Also verify capture-avoiding subst_expr alpha-renames inner binder instead of capturing!
+    let expr = CryptoExpr::LetBind(
+        "x".into(),
+        Box::new(CryptoExpr::Const(CryptoConst::One)),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("x".into())),
+            Box::new(CryptoExpr::Var("y".into())),
+        )),
+    );
+    let mut subst = BTreeMap::new();
+    subst.insert("y".to_string(), CryptoExpr::Var("x".into()));
+    let res_expr = subst_expr(&subst, &expr);
+    if let CryptoExpr::LetBind(binder, _, body) = res_expr {
+        assert_ne!(binder, "x", "binder must be alpha-renamed to avoid capturing free x");
+        assert!(has_free_var("x", &body), "substituted free x must remain free");
+    } else {
+        panic!("expected LetBind");
+    }
+}
+
+#[test]
+fn tamper_07_nonzero_loss_on_crypto_expr_equiv() {
+    let mut cert = make_valid_base_cert();
+    cert.hops[0].loss = bound_rat(1, 1000);
+    cert.claimed_bound = RatBound {
+        const_part: rat(2, 1000),
+        terms: cert.claimed_bound.terms.clone(),
+    };
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidCryptoExprRewrite { hop_index: 0, .. })
+    ));
+}
+
+#[test]
+fn tamper_08_legacy_raw_string_rewrite_forbidden_at_l3() {
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::LegacyRewriteEquiv {
+            lhs: "(xor a b)".into(),
+            rhs: "(xor b a)".into(),
+            steps: vec![CryptoStep {
+                rule_id: "rw_xor_comm".into(),
+                direction: "forward".into(),
+                before_exp: "(xor a b)".into(),
+                after_exp: "(xor b a)".into(),
+            }],
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::LegacyRewriteForbiddenAtL3 { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_LEGACY_REWRITE_L3"));
+}
+
+// ============================================================================
+// Tamper Vectors 9-14: Hop continuity, empty chain, 1-ulp bound violation
+// ============================================================================
+
+#[test]
+fn tamper_09_hop_discontinuity_skipped_game() {
+    let mut cert = make_valid_base_cert();
+    cert.hops[1].from_game = "G_FORGED".into();
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::HopDiscontinuity {
+            hop_index: 1,
+            expected: "G1".into(),
+            found: "G_FORGED".into(),
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_HOP_DISCONTINUITY"));
+}
+
+#[test]
+fn tamper_10_hop_start_mismatch() {
+    let mut cert = make_valid_base_cert();
+    cert.claim_start = "G_WRONG_START".into();
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::HopDiscontinuity {
+            hop_index: 0,
+            expected: "G_WRONG_START".into(),
+            found: "G0".into(),
+        })
+    );
+}
+
+#[test]
+fn tamper_11_hop_end_mismatch() {
+    let mut cert = make_valid_base_cert();
+    cert.claim_end = "G_WRONG_END".into();
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::HopDiscontinuity {
+            hop_index: 2,
+            expected: "G_WRONG_END".into(),
+            found: "G3".into(),
+        })
+    );
+}
+
+#[test]
+fn tamper_12_empty_chain_start_neq_end() {
+    let mut cert = make_valid_base_cert();
+    cert.hops.clear();
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::EmptyChainEndpointMismatch {
+            claim_start: "G0".into(),
+            claim_end: "G3".into(),
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_EMPTY_CHAIN_MISMATCH"));
+}
+
+#[test]
+fn tamper_13_one_ulp_bound_violation() {
+    // Hop loss is 1/1000000 + 1/1000001; claimed is 1/1000000 (violated by 1/1000001!)
+    let mut cert = make_valid_base_cert();
+    cert.hops[1].loss = RatBound::of_rat(rat(1, 1_000_000).add_exact(&rat(1, 1_000_001)));
+    cert.hops[1].evidence = HopEvidence::BadEvent(BadEventEvidence {
+        bad_flag: "bad".into(),
+        identical_outside: true,
+        pr_bad_bound: cert.hops[1].loss.clone(),
+    });
+    cert.claimed_bound.const_part = rat(1, 1_000_000);
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ClaimedBoundViolated { .. })
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_BOUND_EXCEEDED"));
+}
+
+#[test]
+fn tamper_14_symbolic_term_bound_violation() {
+    let mut cert = make_valid_base_cert();
+    // Claim only 999999/1000000 * Adv_DDH while hop incurs 1 * Adv_DDH
+    cert.claimed_bound
+        .terms
+        .insert("Adv_DDH".into(), rat(999_999, 1_000_000));
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ClaimedBoundViolated { .. })
+    ));
+}
+
+// ============================================================================
+// Tamper Vectors 15-17: Rational deserialization & constructor guards
+// ============================================================================
+
+#[test]
+fn tamper_15_zero_denominator_rejected() {
+    assert_eq!(
+        NonNegRat::new(BigUint::from(1u32), BigUint::from(0u32)),
+        Err(RatError::ZeroDenominator)
+    );
+    let cert = make_valid_base_cert();
+    let mut json = serde_json::to_string(&cert).unwrap();
+    json = json.replacen("\"den\":\"1000\"", "\"den\":\"0\"", 1);
+    let res = check_certificate_json(&json);
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::MalformedJson { .. })));
+}
+
+#[test]
+fn tamper_16_negative_numeric_json_rejected() {
+    let bad_json = r#"{"num": -1, "den": 5}"#;
+    assert!(serde_json::from_str::<NonNegRat>(bad_json).is_err());
+
+    let cert = make_valid_base_cert();
+    let mut json = serde_json::to_string(&cert).unwrap();
+    json = json.replacen("\"num\":\"1\"", "\"num\":-1", 1);
+    let res = check_certificate_json(&json);
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::MalformedJson { .. })));
+}
+
+#[test]
+fn tamper_17_negative_string_or_float_json_rejected() {
+    assert!(serde_json::from_str::<NonNegRat>(r#"{"num": "-1", "den": "5"}"#).is_err());
+    assert!(serde_json::from_str::<NonNegRat>(r#"{"num": "1.5", "den": "5"}"#).is_err());
+    assert!(serde_json::from_str::<NonNegRat>(r#"{"num": "NaN", "den": "1"}"#).is_err());
+    assert!(serde_json::from_str::<NonNegRat>(r#"{"num": "", "den": "1"}"#).is_err());
+}
+
+// ============================================================================
+// Tamper Vectors 18-32: All HopEvidence semantic invariants
+// ============================================================================
+
+#[test]
+fn tamper_18_undeclared_assumption_in_reduction() {
+    let cert = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_LWE", 1, 1),
+        bound_term("Adv_LWE", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "LWE".into(),
+            adversary_name: "B_lwe".into(),
+            advantage_factor: rat(1, 1),
+            reduction_loss_term: bound_term("Adv_LWE", 1, 1),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::UndeclaredAssumption {
+            hop_index: 0,
+            assumption_name: "LWE".into()
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_UNDECLARED_ASSUMPTION"));
+}
+
+#[test]
+fn tamper_19_zero_advantage_factor_in_reduction() {
+    let cert = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "DDH".into(),
+            adversary_name: "B_ddh".into(),
+            advantage_factor: NonNegRat::zero(),
+            reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::ZeroAdvantageFactor { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_ZERO_ADVANTAGE_FACTOR"));
+}
+
+#[test]
+fn tamper_20_bad_event_identical_outside_false() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::BadEvent(BadEventEvidence {
+            bad_flag: "bad_flag".into(),
+            identical_outside: false,
+            pr_bad_bound: bound_rat(1, 100),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::BadEventNotIdenticalOutside { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_BAD_EVENT_NOT_IDENTICAL"));
+}
+
+#[test]
+fn tamper_21_bad_event_empty_bad_flag() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::BadEvent(BadEventEvidence {
+            bad_flag: "   ".into(),
+            identical_outside: true,
+            pr_bad_bound: bound_rat(1, 100),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.reject_reason, Some(RejectReason::EmptyBadFlag { hop_index: 0 }));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_BAD_EVENT_EMPTY_FLAG"));
+}
+
+#[test]
+fn tamper_22_statistical_empty_detail_and_custom_method() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::Statistical(StatisticalEvidence {
+            method: StatMethod::Custom("".into()),
+            detail: "valid".into(),
+            distance_max: bound_rat(1, 100),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidStatisticalEvidence { hop_index: 0, .. })
+    ));
+
+    let cert2 = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::Statistical(StatisticalEvidence {
+            method: StatMethod::BirthdayBound,
+            detail: "".into(),
+            distance_max: bound_rat(1, 100),
+        }),
+    );
+    let res2 = check_certificate(&cert2, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert!(matches!(
+        res2.reject_reason,
+        Some(RejectReason::InvalidStatisticalEvidence { hop_index: 0, .. })
+    ));
+}
+
+#[test]
+fn tamper_23_qrom_o2h_zero_query_count() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 64),
+        bound_rat(1, 64),
+        HopEvidence::QromO2h(QromO2hEvidence {
+            variant: O2hVariant::StandardO2h,
+            query_count: 0,
+            detail: "invalid zero queries".into(),
+            extract_bound: bound_rat(1, 64),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidQromO2h { hop_index: 0, .. })
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_QROM_O2H_INVALID"));
+}
+
+#[test]
+fn tamper_24_hcoeff_vacuous_bound_ge_one() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 1),
+        bound_rat(1, 1),
+        HopEvidence::HCoeff(HCoeffEvidence {
+            bad_flag: "bad_transcript".into(),
+            bad_prob_bound: bound_rat(3, 5),
+            ratio_deficit_bound: bound_rat(2, 5), // sums to 1/1 -> vacuous!
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::VacuousHCoeffBound { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_HCOEFF_VACUOUS"));
+}
+
+#[test]
+fn tamper_25_hcoeff_exceeds_hop_loss() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(2, 100),
+        bound_rat(2, 100),
+        HopEvidence::HCoeff(HCoeffEvidence {
+            bad_flag: "bad_transcript".into(),
+            bad_prob_bound: bound_rat(2, 100),
+            ratio_deficit_bound: bound_rat(1, 100), // 3/100 > 2/100
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::HopLossExceedsClaim { hop_index: 0, .. })
+    ));
+}
+
+#[test]
+fn tamper_26_indiff_unchopped_merkle_damgard() {
+    for variant in ["MerkleDamgard", "merkle_damgard", "Merkle-Damgard", "MD"] {
+        let cert = single_hop_cert(
+            vec![],
+            bound_rat(1, 1024),
+            bound_rat(1, 1024),
+            HopEvidence::Indiff(IndiffEvidence {
+                construction: variant.into(),
+                ideal_primitive: "IdealCompression".into(),
+                simulator: "Sim".into(),
+                sim_isolated: true,
+                dist_bound: bound_rat(1, 1024),
+            }),
+        );
+        let res = check_certificate(&cert, &CheckLimits::default());
+        assert!(!res.accepted, "expected {variant} to be rejected");
+        assert_eq!(
+            res.reject_reason,
+            Some(RejectReason::IndiffUnchoppedMerkleDamgard {
+                hop_index: 0,
+                construction: variant.into()
+            })
+        );
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_INDIFF_UNCHOPPED_MD"));
+    }
+}
+
+#[test]
+fn tamper_27_indiff_simulator_not_isolated() {
+    let cert = single_hop_cert(
+        vec![],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Indiff(IndiffEvidence {
+            construction: "KeccakSponge".into(),
+            ideal_primitive: "RandomPermutation".into(),
+            simulator: "LeakySim".into(),
+            sim_isolated: false,
+            dist_bound: bound_rat(1, 1024),
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::IndiffSimulatorNotIsolated { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_INDIFF_SIM_NOT_ISOLATED"));
+}
+
+#[test]
+fn tamper_28_agm_quantum_threat_without_pq_hybrid() {
+    let cert = single_hop_cert(
+        vec!["q-SDH".into()],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Agm(AgmEvidence {
+            group_name: "BLS12-381".into(),
+            assumption_name: "q-SDH".into(),
+            poly_degree: 32,
+            field_bits: 255,
+            extract_bound: bound_rat(1, 1024),
+            quantum_threat: true,
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::AgmQuantumThreatWithoutPqHybrid { hop_index: 0 })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_AGM_QUANTUM_THREAT"));
+}
+
+#[test]
+fn tamper_29_agm_poly_degree_zero() {
+    let cert = single_hop_cert(
+        vec!["q-SDH".into()],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Agm(AgmEvidence {
+            group_name: "BLS12-381".into(),
+            assumption_name: "q-SDH".into(),
+            poly_degree: 0,
+            field_bits: 255,
+            extract_bound: bound_rat(1, 1024),
+            quantum_threat: false,
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidAgm { hop_index: 0, .. })
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
+}
+
+#[test]
+fn tamper_30_agm_field_bits_under_128() {
+    let cert = single_hop_cert(
+        vec!["q-SDH".into()],
+        bound_rat(1, 1024),
+        bound_rat(1, 1024),
+        HopEvidence::Agm(AgmEvidence {
+            group_name: "WeakCurve64".into(),
+            assumption_name: "q-SDH".into(),
+            poly_degree: 8,
+            field_bits: 127,
+            extract_bound: bound_rat(1, 1024),
+            quantum_threat: false,
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::InvalidAgm { hop_index: 0, .. })
+    ));
+}
+
+#[test]
+fn tamper_31_direct_admit_forbidden_at_l3() {
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::Admit {
+            reason: "TODO prove later".into(),
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::AdmitForbiddenAtL3 {
+            hop_index: 0,
+            reason: "TODO prove later".into()
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_ADMIT_FORBIDDEN_L3"));
+}
+
+#[test]
+fn tamper_32_hidden_admit_in_branch_and_hybrid() {
+    // Hidden Admit inside CaseSplit branch
+    let cert_branch = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::CaseSplit {
+            branches: vec![
+                HopEvidence::BadEvent(BadEventEvidence {
+                    bad_flag: "case_ok".into(),
+                    identical_outside: true,
+                    pr_bad_bound: bound_rat(1, 100),
+                }),
+                HopEvidence::Admit {
+                    reason: "sneaky branch gap".into(),
+                },
+            ],
+        },
+    );
+    let res = check_certificate(&cert_branch, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::AdmitForbiddenAtL3 {
+            hop_index: 0,
+            reason: "sneaky branch gap".into()
+        })
+    );
+
+    // Hidden Admit inside HybridLift
+    let cert_hybrid = single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::HybridLift {
+            count_expr: "q_queries".into(),
+            inner: Box::new(HopEvidence::Admit {
+                reason: "sneaky hybrid gap".into(),
+            }),
+        },
+    );
+    let res2 = check_certificate(&cert_hybrid, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert_eq!(
+        res2.reject_reason,
+        Some(RejectReason::AdmitForbiddenAtL3 {
+            hop_index: 0,
+            reason: "sneaky hybrid gap".into()
+        })
+    );
+}
+
+// ============================================================================
+// Tamper Vectors 33-38: Axioms, Digests, Schema/Rigor, Malformed JSON
+// ============================================================================
+
+#[test]
+fn tamper_33_forbidden_sorry_axiom_in_lean_witness() {
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::LeanWitness(LeanWitnessEvidence {
+            theorem_name: "ProofOven.Cert.Forged".into(),
+            axioms: vec!["propext".into(), "sorryAx".into()],
+        }),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::ForbiddenAxiom {
+            axiom: "sorryAx".into()
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_FORBIDDEN_AXIOM"));
+}
+
+#[test]
+fn tamper_34_custom_axiom_in_certificate_cone() {
+    let mut cert = make_valid_base_cert();
+    cert.axioms.push("ProofOven.Unsafe.trust_me_bro".into());
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::ForbiddenAxiom {
+            axiom: "ProofOven.Unsafe.trust_me_bro".into()
+        })
+    );
+}
+
+#[test]
+fn tamper_35_invalid_or_short_typed_ir_blake3() {
+    for bad in [
+        "deadbeef",
+        "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", // uppercase
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", // non-hex
+    ] {
+        let mut cert = make_valid_base_cert();
+        cert.typed_ir_blake3 = bad.into();
+        cert.seal_pure_digest();
+        let res = check_certificate(&cert, &CheckLimits::default());
+        assert!(!res.accepted);
+        assert_eq!(
+            res.reject_reason,
+            Some(RejectReason::InvalidTypedIrDigest { digest: bad.into() })
+        );
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_TYPED_IR_DIGEST"));
+    }
+}
+
+#[test]
+fn tamper_36_proof_pure_digest_mismatch() {
+    let mut cert = make_valid_base_cert();
+    // Flip a single character of proof_pure_digest
+    let mut chars: Vec<char> = cert.proof_pure_digest.chars().collect();
+    chars[0] = if chars[0] == 'a' { 'b' } else { 'a' };
+    cert.proof_pure_digest = chars.into_iter().collect();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ProofPureDigestMismatch { .. })
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_PURE_DIGEST_MISMATCH"));
+}
+
+#[test]
+fn tamper_37_malformed_json() {
+    let res = check_certificate_json("{ not valid json !!!");
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::MalformedJson { .. })));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_MALFORMED_JSON"));
+}
+
+#[test]
+fn tamper_38_wrong_schema_version_and_rigor_level() {
+    let mut cert = make_valid_base_cert();
+    cert.schema_version = 2;
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::InvalidSchemaVersion {
+            found: 2,
+            expected: 1
+        })
+    );
+
+    let mut cert2 = make_valid_base_cert();
+    cert2.rigor_level = RigorLevel::L2;
+    cert2.seal_pure_digest();
+    let res2 = check_certificate(&cert2, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert_eq!(
+        res2.reject_reason,
+        Some(RejectReason::UnsupportedRigorLevel {
+            found: RigorLevel::L2
+        })
+    );
+}
+
+// ============================================================================
+// Tamper Vectors 39-42: Resource Limit DoS Guards
+// ============================================================================
+
+#[test]
+fn tamper_39_dos_max_expr_depth() {
+    let mut deep = CryptoExpr::Var("x".into());
+    for _ in 0..40 {
+        deep = CryptoExpr::UnOp(CryptoUnOp::BvNot, Box::new(deep));
+    }
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::CryptoExprEquiv {
+            lhs: deep.clone(),
+            rhs: deep,
+            steps: vec![],
+        },
+    );
+    let limits = CheckLimits {
+        max_expr_depth: 16,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &limits);
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_expr_depth"
+    ));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_RESOURCE_LIMIT"));
+}
+
+#[test]
+fn tamper_40_dos_max_expr_nodes() {
+    let mut tree = CryptoExpr::Var("x".into());
+    for _ in 0..7 {
+        tree = CryptoExpr::BinOp(
+            CryptoBinOp::Xor,
+            Box::new(tree.clone()),
+            Box::new(tree),
+        );
+    }
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::CryptoExprEquiv {
+            lhs: tree.clone(),
+            rhs: tree,
+            steps: vec![],
+        },
+    );
+    let limits = CheckLimits {
+        max_expr_nodes: 64,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &limits);
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_expr_nodes"
+    ));
+}
+
+#[test]
+fn tamper_41_dos_max_rat_bits() {
+    let huge_den = BigUint::from(1u32) << 2048usize;
+    let huge_rat = NonNegRat::new(BigUint::from(1u32), huge_den).unwrap();
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::of_rat(huge_rat.clone()),
+        RatBound::of_rat(huge_rat.clone()),
+        HopEvidence::BadEvent(BadEventEvidence {
+            bad_flag: "tiny".into(),
+            identical_outside: true,
+            pr_bad_bound: RatBound::of_rat(huge_rat),
+        }),
+    );
+    let limits = CheckLimits {
+        max_rat_bits: 512,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &limits);
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_rat_bits"
+    ));
+}
+
+#[test]
+fn tamper_42_dos_max_hops() {
+    let cert = make_valid_base_cert(); // 3 hops
+    let limits = CheckLimits {
+        max_hops: 2,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &limits);
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_hops".into(),
+            actual: 3,
+            limit: 2
+        })
+    );
+}
+
+// ============================================================================
+// Tamper Vectors 43-47: LRAT UNSAT Verification & Forgeries
+// ============================================================================
+
+#[test]
+fn tamper_43_lrat_forged_hint_id() {
+    let mut cert = make_valid_base_cert();
+    cert.lrat_proofs[0].steps[0] = LratStep::Add {
+        cid: 5,
+        lits: vec![1],
+        hints: vec![1, 999], // 999 does not exist!
+    };
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_LRAT_INVALID"));
+}
+
+#[test]
+fn tamper_44_lrat_non_rup_step() {
+    // Clause [1, 2] is NOT unit under [-3] (open clause -> non-RUP!)
+    let mut cert = make_valid_base_cert();
+    cert.lrat_proofs[0].steps = vec![
+        LratStep::Add {
+            cid: 5,
+            lits: vec![3],
+            hints: vec![1],
+        },
+        LratStep::Add {
+            cid: 6,
+            lits: vec![],
+            hints: vec![5, 3, 4],
+        },
+    ];
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
+}
+
+#[test]
+fn tamper_45_lrat_missing_empty_clause() {
+    let mut cert = make_valid_base_cert();
+    // Valid RUP step [1], but proof stops before deriving []!
+    cert.lrat_proofs[0].steps = vec![LratStep::Add {
+        cid: 5,
+        lits: vec![1],
+        hints: vec![1, 2],
+    }];
+    cert.seal_pure_digest();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
+}
+
+#[test]
+fn tamper_46_lrat_empty_clause_forgery_on_sat_cnf() {
+    // Satisfiable CNF: (1 v 2), (1 v -2) — satisfied by x1 = true!
+    let sat_cnf = vec![vec![1, 2], vec![1, -2]];
+    let forged_steps = vec![
+        LratStep::Add {
+            cid: 3,
+            lits: vec![1],
+            hints: vec![1, 2],
+        },
+        LratStep::Add {
+            cid: 4,
+            lits: vec![],
+            hints: vec![3, 1, 2],
+        },
+    ];
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::LratUnsat {
+            cnf: sat_cnf,
+            steps: forged_steps,
+        },
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
+}
+
+#[test]
+fn tamper_47_lrat_dos_clause_limit() {
+    let (cnf, steps) = valid_unsat_lrat();
+    let cert = single_hop_cert(
+        vec![],
+        RatBound::zero(),
+        RatBound::zero(),
+        HopEvidence::LratUnsat { cnf, steps },
+    );
+    let limits = CheckLimits {
+        max_lrat_clauses: 2, // cnf has 4 clauses
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &limits);
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
+}

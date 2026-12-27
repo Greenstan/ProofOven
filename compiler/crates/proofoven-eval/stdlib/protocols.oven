@@ -1,0 +1,263 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Canonical Protocol Templates
+// Exposes std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13} with inline L3 proofs
+// so `oven bake`, `oven attack`, and `oven cook --to latex` can inspect them directly.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// 1. std.proto.PSI (Diffie-Hellman Private Set Intersection)
+// ===========================================================================
+
+protocol PSI
+  assuming DDH(G)
+  threat semi-honest (PPT)
+  oracles H_psi: ROM("std.proto/psi")
+:
+  parties: [Client, Server]
+
+  round 1:
+    Client:
+      alpha <-$ Z_q
+      x_blind = alpha * H_psi(X)
+    Client -> Server: x_blind
+
+  round 2:
+    Server:
+      beta <-$ Z_q
+      x_double = beta * x_blind
+      y_blind = beta * H_psi(Y)
+    Server -> Client: (x_double, y_blind)
+
+  round 3:
+    Client:
+      y_double = alpha * y_blind
+      inter_set = x_double inter y_double
+      output inter_set
+
+theorem std_proto_psi_security
+  assuming DDH(G)
+  threat semi-honest (PPT)
+  claim: Real_PSI ~= Ideal_PSI
+  bound: Adv(DDH(G))
+proof:
+  Real_PSI
+    ~> H_Blinded by egg (group_exp_comm) | loss: 0
+    ~> Ideal_PSI by reduce DDH(G) using Red_DH_PSI | loss: Adv(DDH(G))
+
+// ===========================================================================
+// 2. std.proto.PSI_CA (Private Set Intersection Cardinality)
+// ===========================================================================
+
+protocol PSI_CA
+  assuming DDH(G)
+  threat semi-honest (PPT)
+  oracles H_psica: ROM("std.proto/psi_ca")
+:
+  parties: [Client, Server]
+
+  round 1:
+    Client:
+      alpha <-$ Z_q
+      x_blind = alpha * H_psica(X)
+    Client -> Server: x_blind
+
+  round 2:
+    Server:
+      beta <-$ Z_q
+      x_double = beta * x_blind
+      y_blind = beta * H_psica(Y)
+    Server -> Client: (x_double, y_blind)
+
+  round 3:
+    Client:
+      y_double = alpha * y_blind
+      card = |x_double inter y_double|
+      output card
+
+theorem std_proto_psi_ca_security
+  assuming DDH(G)
+  threat semi-honest (PPT)
+  claim: Real_PSI_CA ~= Ideal_PSI_CA
+  bound: Adv(DDH(G))
+proof:
+  Real_PSI_CA
+    ~> H_Permuted by egg (group_exp_comm) | loss: 0
+    ~> Ideal_PSI_CA by reduce DDH(G) using Red_DH_PSI_CA | loss: Adv(DDH(G))
+
+// ===========================================================================
+// 3. std.proto.PSI_SUM (Private Set Intersection Sum with Additively Homomorphic PKE)
+// ===========================================================================
+
+protocol PSI_SUM
+  assuming DDH(G), DCR(N)
+  threat semi-honest (PPT)
+  oracles H_psisum: ROM("std.proto/psi_sum")
+:
+  parties: [Client, Server]
+
+  round 1:
+    Client:
+      alpha <-$ Z_q
+      (pk_h, sk_h) = Paillier.keygen(64)
+      x_blind = alpha * H_psisum(X)
+    Client -> Server: (pk_h, x_blind)
+
+  round 2:
+    Server:
+      beta <-$ Z_q
+      x_double = beta * x_blind
+      y_blind = beta * H_psisum(Y)
+      enc_vals = Paillier.encrypt(pk_h, v_sum)
+    Server -> Client: (x_double, y_blind, enc_vals)
+
+  round 3:
+    Client:
+      total = Paillier.decrypt(sk_h, enc_vals)
+      output total
+
+theorem std_proto_psi_sum_security
+  assuming DDH(G), DCR(N)
+  threat semi-honest (PPT)
+  claim: Real_PSI_SUM ~= Ideal_PSI_SUM
+  bound: Adv(DDH(G)) + Adv(DCR(N))
+proof:
+  Real_PSI_SUM
+    ~> H_Paillier    by reduce DCR(N) using Red_Paillier_DCR | loss: Adv(DCR(N))
+    ~> Ideal_PSI_SUM by reduce DDH(G) using Red_DH_PSI_SUM   | loss: Adv(DDH(G))
+
+// ===========================================================================
+// 4. std.proto.OT (Chou-Orlandi 1-out-of-2 Oblivious Transfer)
+// ===========================================================================
+
+protocol OT
+  assuming CDH(G)
+  threat malicious (PPT)
+  oracles H_ot: ROM("std.proto/ot")
+:
+  parties: [Sender, Receiver]
+
+  round 1:
+    Sender:
+      a <-$ Z_q
+      A = a * G
+    Sender -> Receiver: A
+
+  round 2:
+    Receiver:
+      b <-$ Z_q
+      B = b * G + choice * A
+    Receiver -> Sender: B
+
+  round 3:
+    Sender:
+      k0 = H_ot(a * B)
+      k1 = H_ot(a * (B - A))
+      e0 = xor_bytes(m0, k0)
+      e1 = xor_bytes(m1, k1)
+    Sender -> Receiver: (e0, e1)
+
+  round 4:
+    Receiver:
+      k_c = H_ot(b * A)
+      m_c = xor_bytes(e_c, k_c)
+      output m_c
+
+theorem std_proto_ot_security
+  assuming CDH(G)
+  threat malicious (PPT)
+  claim: Real_OT ~= Ideal_OT
+  bound: Adv(CDH(G))
+proof:
+  Real_OT
+    ~> H_Unchosen by egg (group_exp_comm) | loss: 0
+    ~> Ideal_OT   by reduce CDH(G) using Red_ChouOrlandi_CDH | loss: Adv(CDH(G))
+
+// ===========================================================================
+// 5. std.proto.NSL (Needham-Schroeder-Lowe Public-Key Mutual Authentication)
+// ===========================================================================
+
+protocol NSL
+  assuming IND_CCA2(PKE)
+  threat malicious (PPT)
+:
+  parties: [Initiator, Responder]
+
+  round 1:
+    Initiator:
+      na <-$ Bits(128)
+      m1 = RSA_OAEP.encrypt(pk_B, na || id_A)
+    Initiator -> Responder: m1
+
+  round 2:
+    Responder:
+      nb <-$ Bits(128)
+      // Lowe fix: include Responder identity id_B inside the encrypted second message
+      m2 = RSA_OAEP.encrypt(pk_A, na || nb || id_B)
+    Responder -> Initiator: m2
+
+  round 3:
+    Initiator:
+      m3 = RSA_OAEP.encrypt(pk_B, nb)
+    Initiator -> Responder: m3
+
+theorem std_proto_nsl_security
+  assuming IND_CCA2(PKE)
+  threat malicious (PPT)
+  claim: Real_NSL ~= Ideal_MutualAuth
+  bound: Adv(IND_CCA2(PKE))
+proof:
+  Real_NSL
+    ~> Ideal_MutualAuth by reduce IND_CCA2(PKE) using Red_NSL_Lowe_CCA2 | loss: Adv(IND_CCA2(PKE))
+
+// ===========================================================================
+// 6. std.proto.TLS13 (RFC 8446 Ephemeral DH + Transcript-Bound Finished)
+// ===========================================================================
+
+protocol TLS13
+  assuming DDH(G), PRF(SHA256)
+  threat malicious (PPT)
+:
+  parties: [Client, Server]
+
+  round 1:
+    Client:
+      x <-$ Z_q
+      gx = x * G
+      nc <-$ Bits(256)
+    Client -> Server: (nc, gx)
+
+  round 2:
+    Server:
+      y <-$ Z_q
+      gy = y * G
+      ns <-$ Bits(256)
+      dh_ss = y * gx
+      th = SHA256(nc || ns || gx || gy)
+      hs_key = HMAC_SHA256(dh_ss, th)
+      fin_s = HMAC_SHA256(hs_key, th)
+    Server -> Client: (ns, gy, fin_s)
+
+  round 3:
+    Client:
+      dh_ss_c = x * gy
+      th_c = SHA256(nc || ns || gx || gy)
+      hs_key_c = HMAC_SHA256(dh_ss_c, th_c)
+      fin_c = HMAC_SHA256(hs_key_c, th_c)
+      verify fin_s == fin_c else abort("tls13_finished_mismatch")
+    Client -> Server: fin_c
+
+theorem std_proto_tls13_security
+  assuming DDH(G), PRF(SHA256)
+  threat malicious (PPT)
+  claim: Real_TLS13 ~= Ideal_KeyExchange
+  bound: Adv(DDH(G)) + Adv(PRF(SHA256))
+proof:
+  Real_TLS13
+    ~> H_DH_Key        by reduce DDH(G) using Red_TLS13_EphDH       | loss: Adv(DDH(G))
+    ~> Ideal_KeyExchange by reduce PRF(SHA256) using Red_TLS13_HKDF | loss: Adv(PRF(SHA256))
+
+refine std_proto_tls13_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: G = Curve.P384

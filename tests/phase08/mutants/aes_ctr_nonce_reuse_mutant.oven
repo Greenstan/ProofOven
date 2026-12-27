@@ -1,0 +1,32 @@
+// Phase 8 Paired Broken Stdlib Mutant 2: AES-CTR Static Nonce/IV Reuse
+// MUTANT DEFECT: Reuses a fixed zero counter IV across distinct encryptions,
+// leaking the XOR of plaintexts (c1 xor c2 == m1 xor m2) and breaking IND-CPA.
+// Expected: Killed by IND-CPA nonce-reuse test and observational distinguisher.
+// 100% Keyboard ASCII.
+
+level L3
+
+fn aes_ctr_nonce_reuse_encrypt(pt: Bytes, key: Bytes) -> Bytes:
+  // BUG: Hardcoded all-zero IV reused for every message!
+  fixed_iv = Hex("00000000000000000000000000000000")
+  return AES_CTR.encrypt(pt, key, fixed_iv)
+
+protocol AES_CTR_NonceReuse_Mutant:
+  parties: [Sender, Eavesdropper]
+  round 1:
+    Sender:
+      k <-$ Bits(128)
+      iv = Hex("00000000000000000000000000000000")
+      c1 = AES_CTR.encrypt(m1, k, iv)
+      c2 = AES_CTR.encrypt(m2, k, iv)
+    Sender -> Eavesdropper: (c1, c2)
+
+test "mutant_aes_ctr_nonce_reuse_must_fail_ind_cpa":
+  key = Hex("2b7e151628aed2a6abf7158809cf4f3c")
+  m1 = Utf8("ATTACK AT DAWN!!")
+  m2 = Utf8("RETREAT AT NOON!")
+  c1 = aes_ctr_nonce_reuse_encrypt(m1, key)
+  c2 = aes_ctr_nonce_reuse_encrypt(m2, key)
+  // Two-time pad leak: c1 xor c2 == m1 xor m2!
+  // Security assertion demands ciphertext XOR must NOT equal plaintext XOR.
+  assert(xor_bytes(c1, c2) != xor_bytes(m1, m2))
