@@ -154,10 +154,10 @@ mod tests {
         sp(Expr::Ident(name.to_string()))
     }
 
-    fn build_sample_ipsica_ir(level: Level, digest: &str) -> TypedIr {
+    fn build_sample_psi_ca_ir(level: Level, digest: &str) -> TypedIr {
         let proto = TopDecl::Protocol {
             attrs: Vec::new(),
-            name: "I_PSI_CA_E".to_string(),
+            name: "PSI_CA".to_string(),
             params: vec![
                 Param {
                     name: "delta".to_string(),
@@ -174,7 +174,7 @@ mod tests {
                     is_const: false,
                 },
             ],
-            realizes: Some(ident("F_I_PSI_CA")),
+            realizes: Some(ident("F_PSI_CA")),
             requires: vec![ident("Schnorr"), ident("ElGamal")],
             assuming: vec![ident("DDH"), ident("ML_KEM")],
             threat: Some("Malicious(L), SemiHonest(S)".to_string()),
@@ -262,8 +262,8 @@ mod tests {
             bitword_items: Vec::new(),
             alglatq_items: Vec::new(),
             proto_items: vec![ProtoItem {
-                name: "I_PSI_CA_E".to_string(),
-                realizes: Some("F_I_PSI_CA".to_string()),
+                name: "PSI_CA".to_string(),
+                realizes: Some("F_PSI_CA".to_string()),
                 parties: vec!["L".to_string(), "S".to_string()],
                 rounds_expr: "delta + 1".to_string(),
                 stateful: true,
@@ -276,7 +276,7 @@ mod tests {
             }],
             zktx_items: Vec::new(),
             theorem_items: vec![TheoremItem {
-                name: "ipsica_malicious_sim".to_string(),
+                name: "psi_ca_malicious_sim".to_string(),
                 claim: Some("Sim_Secure".to_string()),
                 bound: Some("delta * Adv_DDH + 2^(-lambda)".to_string()),
                 assuming: vec!["DDH".to_string()],
@@ -288,7 +288,7 @@ mod tests {
             }],
             effects: Vec::new(),
             bigo_estimates: vec![BigOEstimate {
-                target: "I_PSI_CA_E".to_string(),
+                target: "PSI_CA".to_string(),
                 time: "O(delta * n)".to_string(),
                 rounds: "O(delta)".to_string(),
                 queries: "O(delta * n)".to_string(),
@@ -299,14 +299,14 @@ mod tests {
             stripped_non_semantic_count: 0,
             ast: SourceFile {
                 items: vec![sp(proto)],
-                source: "// I-PSI-CA-E FIPS-197 FIPS-203".to_string(),
+                source: "// PSI-CA FIPS-197 FIPS-203".to_string(),
             },
         }
     }
 
     #[test]
     fn provenance_header_and_drift_check_pass_and_fail() {
-        let ir = build_sample_ipsica_ir(Level::L2, "abcdef0123456789");
+        let ir = build_sample_psi_ca_ir(Level::L2, "abcdef0123456789");
         let bundle = export_latex(&ir, LatexStyle::Cryptocode, true).expect("export L2 succeeds");
 
         assert!(
@@ -318,7 +318,7 @@ mod tests {
         assert!(check_drift(&bundle.tex, &ir).is_ok());
 
         // Mutated IR digest must trigger drift failure.
-        let drifted_ir = build_sample_ipsica_ir(Level::L2, "deadbeef99999999");
+        let drifted_ir = build_sample_psi_ca_ir(Level::L2, "deadbeef99999999");
         let err = check_drift(&bundle.tex, &drifted_ir).unwrap_err();
         assert!(err.contains("drift detected"));
 
@@ -344,7 +344,7 @@ mod tests {
         assert!(converted.contains(r"\lambda"), "got: {converted}");
 
         // AST-level cryptocode translation.
-        let ir = build_sample_ipsica_ir(Level::L2, "hash1234");
+        let ir = build_sample_psi_ca_ir(Level::L2, "hash1234");
         let bundle = export_latex(&ir, LatexStyle::Cryptocode, false).unwrap();
         assert!(bundle.tex.contains(r"\sample"), "tex: {}", bundle.tex);
         assert!(bundle.tex.contains(r"\oplus"), "tex: {}", bundle.tex);
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn strict_camera_ready_rejects_l0_draft_and_non_strict_tags_podraft() {
-        let l0_ir = build_sample_ipsica_ir(Level::L0, "l0digest");
+        let l0_ir = build_sample_psi_ca_ir(Level::L0, "l0digest");
 
         // Strict mode rejects L0 drafts.
         let err = export_latex(&l0_ir, LatexStyle::Cryptocode, true).unwrap_err();
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn tikz_sequence_diagram_renders_multi_round_arrows() {
-        let ir = build_sample_ipsica_ir(Level::L2, "tikzhash");
+        let ir = build_sample_psi_ca_ir(Level::L2, "tikzhash");
         let bundle = export_latex(&ir, LatexStyle::Tikz, true).unwrap();
 
         assert!(bundle.tikz.contains(r"\begin{tikzpicture}"));
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn bigo_table_and_bibtex_generation_cover_all_references() {
-        let ir = build_sample_ipsica_ir(Level::L2, "tablehash");
+        let ir = build_sample_psi_ca_ir(Level::L2, "tablehash");
         let bundle = export_latex(&ir, LatexStyle::Algorithm2e, true).unwrap();
 
         // Algorithm2e output check.
@@ -413,7 +413,7 @@ mod tests {
             "boneh1998ddh",
             "nist2001fips197",
             "nist2024fips203",
-            "ipsica_protocol",
+            "psi_ca_protocol",
             "schnorr1991efficient",
             "shamir1979share",
             "elgamal1985public",
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn strict_camera_ready_rejects_unresolved_admits_and_renders_three_party_tikz() {
-        let mut ir = build_sample_ipsica_ir(Level::L2, "admitcheck");
+        let mut ir = build_sample_psi_ca_ir(Level::L2, "admitcheck");
         ir.theorem_items[0].admit_count = 2;
         let err = export_latex(&ir, LatexStyle::Cryptocode, true).unwrap_err();
         assert!(err.contains("2 unresolved admit"));

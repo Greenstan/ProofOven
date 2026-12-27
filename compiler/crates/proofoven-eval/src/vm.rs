@@ -1533,6 +1533,12 @@ fn is_pure_stdlib_call(name: &str) -> bool {
             | "to_bits"
             | "from_bits"
             | "xor_bytes"
+            | "set"
+            | "diff"
+            | "set_diff"
+            | "is_subset"
+            | "is_superset"
+            | "sym_diff"
     )
 }
 

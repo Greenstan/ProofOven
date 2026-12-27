@@ -2,7 +2,7 @@
 
 > **Module ID:** `02-stdlib-primitives-and-assumptions`  
 > **Status:** Draft Specification (v0.1)  
-> **Related Docs:** [`../../docs/architecture.md`](../../docs/architecture.md) · [`../../docs/alternatives.md`](../../docs/alternatives.md) · [`../../docs/case-study-i-psi-ca.md`](../../docs/case-study-i-psi-ca.md) · [`catalog.md`](catalog.md)
+> **Related Docs:** [`../../docs/architecture.md`](../../docs/architecture.md) · [`../../docs/alternatives.md`](../../docs/alternatives.md) · [`../../docs/reference/case-study-psi-ca.md`](../../docs/reference/case-study-psi-ca.md) · [`catalog.md`](catalog.md)
 
 ---
 
@@ -59,7 +59,7 @@ Users may freely mix **white-box** custom blocks (authored from scratch in Bit/W
 | **L0** | **Micro-Blocks & Codecs** | S-boxes (`aes_sbox`, `present_sbox`), Feistel/SPN/ARX round, `keccak_f1600`, `ntt_step`, `gadget_decomp`, `pairing_map`, `discrete_gauss`, `std.text.Alpha26` (`A..Z` ↔ `Z_26[*]`) / `Utf8` / `Hex` | Bit/Word & Algebraic | Custom cipher designers, classical textbook ciphers, MILP/SAT trail search, arithmetic circuits |
 | **L1** | **Abstract Primitives & Models** | `OWF`, `PRG`, `PRF`, `PRP`, `CRHF`, `MAC`, `AEAD`, `PKE`, `KEM`, `Sig`, `Commit`, `SigmaProtocol`, `ZKP`, `OT`, `SecretShare`, `FHE`, `VDF`, `ROM`, `QROM`, `AGM` | Algebraic & Protocol | Reduction proofs, generic constructions (`PRF → IND-CPA`, `FO`), adequacy checker |
 | **L2** | **Concrete Instantiations** | `AES-128`, `ChaCha20`, `SPECK-64/128`, `SHA-256`, `Poseidon`, `ElGamal`, `ML-KEM-768`, `ML-DSA-65`, `SLH-DSA`, `Groth16`, `PLONK`, `Nova`, `CKKS`, `TFHE` | All 3 | Executable specs, KAT verification, concrete bit-security sizing, real protocol instantiation |
-| **L3** | **Protocols & Ideal Functionalities** | `F_AUTH`, `F_KEYEX`, `F_COM`, `F_ZK`, `F_OT`, `F_PSI_CA`, `F_I_PSI_CA`, `I-PSI-CA-E`, `I-PSI-CA-BF`, `BGW`, `SPDZ`, `BB84` | Protocol | Multi-round reactive simulation, UC/CC composition, paper auditing |
+| **L3** | **Protocols & Ideal Functionalities** | `F_AUTH`, `F_KEYEX`, `F_COM`, `F_ZK`, `F_OT`, `F_PSI`, `F_PSI_CA`, `F_PSI_SUM`, `PSI-CA`, `PSI-SUM`, `BGW`, `SPDZ`, `BB84` | Protocol | Multi-round reactive simulation, UC/CC composition, paper auditing |
 
 Orthogonal to L0–L3 sits **Layer A (`Assumptions`)**: first-class computational, algebraic, and idealized-model assumptions (Section 4).
 
@@ -72,7 +72,7 @@ Every component node exposes a typed signature partitioned into **seven port kin
 | **Data Port (In/Out)** | `in`, `out` | Pure typed values (length-indexed bitvectors, field/group/ring elements, structs) | `in pt: Bits[128]`, `out ct: Group[G] × Group[G]` |
 | **Parameter Slot** | `param` | Compile-time structural/security parameters (dimensions, modulus, rounds, `λ`) | `param λ: SecParam = 128`, `param rounds: Nat = 10` |
 | **Generic Subcomponent Slot** | `slot` | Higher-order interface hole accepting any component implementing a trait | `slot H: CRHF`, `slot zkp: SigmaProtocol + KnowledgeSoundness` |
-| **Oracle / Channel Port** | `oracle`, `uses oracle` | Reactive bidirectional oracle interface (enforces domain separation & query counting) | `uses oracle H: ROM[Domain<"I-PSI-CA">, Bits[256], Zp]` |
+| **Oracle / Channel Port** | `oracle`, `uses oracle` | Reactive bidirectional oracle interface (enforces domain separation & query counting) | `uses oracle H: ROM[Domain<"PSI-CA">, Bits[256], Zp]` |
 | **State Handle** | `state` | Persistent private memory (disjointness checked for SSProve-style framing) | `state db: Map<Sid, (Scalar, Vec<Elem>)>` |
 | **Randomness / Noise Port** | `rand` | Explicitly typed sampling distribution (uniform, discrete Gaussian, Bernoulli) | `rand e: DiscreteGauss[σ = 3.2]` |
 | **Assumption & Cost Effect** | `uses assumption`, `cost` | Required hardness assumptions, runtime/query budgets, and concrete advantage output | `uses assumption DDH[G]`, `cost q_ro ≤ q` |
@@ -85,14 +85,14 @@ use std::zk::SigmaBullets;
 use std::oracle::ROM;
 use std::assump::{DDH, DLOG};
 
-protocol MyThresholdIPsiCa<
+protocol MyThresholdPsiCa<
     secparam λ = 128,
     δ: Nat,                           // adaptive round budget
     G: PrimeOrderGroup<λ>,
-    H: ROM::Oracle<Domain<"ipsica/w">, Bits<*>, G::Scalar>,
+    H: ROM::Oracle<Domain<"psi_ca/w">, Bits<*>, G::Scalar>,
     ZKP: SigmaBullets::Relation       // required trait: HVZK + KnowledgeSoundness
 >
-  realizes F_I_PSI_CA<δ>
+  realizes F_PSI_CA<δ>
   requires ZKP::KnowledgeSoundness    // adequacy gate: bare Soundness rejected!
   uses assumption DDH<G>, DLOG<G>
   threat MaliciousStatic(corrupt in {S, L})
@@ -104,7 +104,7 @@ protocol MyThresholdIPsiCa<
     // and enforces zkpVfy on every state transition.
     oracle round_step(sid: Sid, msg: enc::Ciphertext, π: pf::Proof) -> Response ! Abort {
         verify pf.verify(sid, msg, π) else abort;
-        let w = H.query(tag("ipsica/w"), msg.nonce);
+        let w = H.query(tag("psi_ca/w"), msg.nonce);
         state[sid].acc = enc.hom_add(state[sid].acc, enc.scalar_mul(msg, w));
         enc.partial_dec(state[sid].acc)
     }
@@ -115,7 +115,7 @@ protocol MyThresholdIPsiCa<
 
 When components are wired together (visually or textually), `proofoven-ir` (type/effect checking) and `proofoven-prover` (adequacy gate) enforce six invariants before any proof or simulation runs:
 
-1. **Trait & Security-Property Subsumption:** Filling a `slot` requiring `KnowledgeSoundness` (with `Extract`) with a primitive that only declares `Soundness` is a hard compile error—directly preventing the I-PSI-CA Def. 3 bug ([`case-study-i-psi-ca.md`](../../docs/case-study-i-psi-ca.md)).
+1. **Trait & Security-Property Subsumption:** Filling a `slot` requiring `KnowledgeSoundness` (with `Extract`) with a primitive that only declares `Soundness` is a hard compile error—directly preventing the reactive PSI-CA Def. 3 bug ([`case-study-psi-ca.md`](../../docs/reference/case-study-psi-ca.md)).
 2. **Algebraic & Domain Compatibility:** Incompatible groups (e.g., wiring a `HiddenOrderGroup` into a `PrimeOrderGroup` slot, or pairing `G₁` with `G₂` in an asymmetric Type-3 pairing without a homomorphism), mismatched moduli/NTT dimensions, or wrong bit widths are rejected statically.
 3. **State Disjointness & Framing:** Two reactive packages composed in parallel must have disjoint private `state` namespaces unless explicitly mediated via a shared channel/oracle port.
 4. **Domain Separation for Idealized Oracles:** Every call site sharing a `ROM` or `QROM` instance must declare a distinct compile-time `Domain<...>` prefix tag (or pass an explicit `unseparated_ro` opt-in lint warning), blocking cross-protocol oracle collisions and accidental omission of RO weights like `H(β, j')`.
@@ -350,14 +350,14 @@ During E-graph / proof checking, each `Computational` hop supplies:
 For every proved theorem, `oven estimate <Target> --target-bits 128 --t 2^80 --q-ro 2^64` evaluates the symbolic `BoundExpr` AST and emits a structured breakdown:
 
 ```text
-Security Budget: MyThresholdIPsiCa (λ = 128, δ = 2^16 rounds, t = 2^80, q_ro = 2^64)
+Security Budget: MyThresholdPsiCa (λ = 128, δ = 2^16 rounds, t = 2^80, q_ro = 2^64)
 Model: Classical + ROM
 ──────────────────────────────────────────────────────────────────────────────────
 Term                       Origin                     Formula                          Value (log₂)
 ──────────────────────────────────────────────────────────────────────────────────
 DDH[G] (P-256)             ElGamal re-enc hybrid      δ · Adv_DDH(t + 4δ·t_exp)        2^-112.0
 DLOG[G] (P-256)            Σ-Bullets extract (fork)   √(q_ro · Adv_DLOG(2t + ...))     2^-56.0  ⚠ BOTTLENECK
-RO collision               Domain "ipsica/w"          q_ro² / 2^256                    2^-128.0
+RO collision               Domain "psi_ca/w"          q_ro² / 2^256                    2^-128.0
 Statistical blinding       HVZK transcript            0 (PerfectIT)                    0
 ──────────────────────────────────────────────────────────────────────────────────
 Effective security: ~56.0 bits (tightness loss from non-tight Forking Lemma + δ).
@@ -371,13 +371,13 @@ The Rust compiler lowers `uses assumption` directly into Lean 4 theorem argument
 
 ```lean
 -- Generated theorem skeleton checked by Lean 4 kernel:
-theorem my_threshold_ipsica_secure
+theorem my_threshold_psi_ca_secure
     (G : PrimeOrderGroup λ) (δ : ℕ) (t : Time) (q : QueryVec)
     -- Every declared assumption is an explicit theorem hypothesis:
     (h_ddh  : ∀ (B : Adv), B.time ≤ t + 4 * δ * G.expCost → Adv_DDH G B ≤ ε_ddh)
     (h_dlog : ∀ (B : Adv), B.time ≤ 2 * t + forkCost δ → Adv_DLOG G B ≤ ε_dlog)
     : ∃ Sim : Simulator,
-        IsSimBound (Real MyThresholdIPsiCa) (Ideal F_I_PSI_CA Sim)
+        IsSimBound (Real MyThresholdPsiCa) (Ideal F_PSI_CA Sim)
                    (δ * ε_ddh + Real.sqrt (q.ro * ε_dlog) + (q.ro : ℝ)^2 / 2^256) := by
   ... -- certified replay of E-graph & manual proof steps
 ```
@@ -468,7 +468,7 @@ Aligned with the master execution timeline in [`../ROADMAP.md`](../ROADMAP.md) (
 | Phase | Target `ROADMAP.md` Phase | Concrete Deliverables | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | **M2.1: Contract & Assumption Core** | Phase 0 (Months 1–2) | `proofoven-ir` component ports, `po-assump` schema + reduction graph, stdlib manifest parser, `std.text.Alpha26` / `Utf8` / `Hex` codecs, initial Lean 4 `StatePkg`/`Assumption` defs | Compiles `PRF`, `ElGamal`, `DDH`, `DLOG`, `OTP`, `Shamir`, and from-scratch Caesar/Vigenère with assumption-cone checking & Lean theorem generation |
-| **M2.2: MVP Benchmark Primitives** | Phases 1–2 (Months 3–9, V1.0) | Full `Certified` 4-rep bundles for V1.0 benchmarks: `PRF`/`IND-CPA`, `ElGamal`/`DDH`, `Schnorr`/`Fiat–Shamir`/`ROM`, `Threshold Exp-ElGamal` + `Σ-Bullets` (`I-PSI-CA-E`), `OTP`/`Shamir` | All V1.0 proofs `✓ BAKED` in Lean 4 with zero extra axioms; I-PSI-CA `KnowledgeSoundness` & dropped-term checks trigger as designed |
+| **M2.2: MVP Benchmark Primitives** | Phases 1–2 (Months 3–9, V1.0) | Full `Certified` 4-rep bundles for V1.0 benchmarks: `PRF`/`IND-CPA`, `ElGamal`/`DDH`, `Schnorr`/`Fiat–Shamir`/`ROM`, `Threshold Exp-ElGamal` + `Σ-Bullets` (`PSI-CA` / `PSI-SUM`), `OTP`/`Shamir` | All V1.0 proofs `✓ BAKED` in Lean 4 with zero extra axioms; reactive `PSI-CA` `KnowledgeSoundness` & dropped-term checks trigger as designed |
 | **M2.3: Symmetric & Solver Expansion** | Phase 3a–3b (Months 10–14, V1.3–V1.5) | `po-solver-gen` for DDT/LAT/BCT → MILP/SAT/CP; `AES`, `DES`, `ChaCha20`, `SPECK`, `SHA-2/3`, `Ascon`, `Poseidon2`, `Poly1305`, `AEAD`, `ML-KEM`/`ML-DSA`/`SLH-DSA`, `LWE`/`MLWE`/`SIS`/`RSA` | Reduced-round `DES`/`ChaCha20`/`SPECK` differential trails reproduced & verified; AES-4r LRAT bound certified; Tier 0 pure-Rust `proofoven-estimators` PQC budgets green |
 | **M2.4: QROM, ZKP & MPC/FHE** | Phase 4 (Months 15–19, V2.0) | `QROM` Layer-1 Unruh & semi-classical `O2H`, `Groth16`/`PLONK`/`STARK`, `BGW`/`GMW`/`SPDZ`/`PSI`, `BFV`/`CKKS`/`TFHE` (`VerifiedSpec` → `Audited`) | Concrete parameter calculator produces accurate BKZ/Grover/O2H budgets; `post_quantum` lint rejects classical-only protocols |
 | **M2.5: Registry & Advanced Frontiers** | Phase 5 (Months 20–30+, V3.0+) | Federated registry + `SecSemVer` checker + advisory engine + `oven pantry audit`; `VerifiedSpec` interfaces for `iO`/`FE`/`ABE`/`VDF`/`TLP`/`WE`/`Nova` + JLS21 assumption graph | Third-party researcher can publish a custom primitive via `oven pantry publish`, pass CI gates, and receive automated advisory alerts when a mocked assumption is broken |

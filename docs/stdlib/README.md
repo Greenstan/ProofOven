@@ -1,0 +1,76 @@
+# ProofOven Standard Library & Master Security Matrix
+
+Every primitive, utility, and protocol in ProofOven's standard library is documented with a standardized **Security & Industry Profile Card** covering its security classification, hardness assumptions, concrete classical & quantum bit-security, real-world standards, known attacks/pitfalls, ProofOven diagnostics, and recommended migration targets — followed by exact `API & Signatures` and a runnable 100%-ASCII `.oven` example.
+
+---
+
+## Master Security Matrix
+
+| Primitive / Module | Import Path | Security Status | Classical / Quantum Bits | Primary Assumptions | Standards / Industry Use | Guide |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`std.math` / `GF(2^n)` / `Z(n)`** | `std.math` | `SECURE` | Algebraic building block (exact) | None (mathematical utility) | NIST/RFC field & modular arithmetic | [math-and-algebra.md](math-and-algebra.md) |
+| **`std.linalg` / `std.poly` (`ntt`/`intt`)** | `std.linalg`, `std.poly` | `SECURE` | Algebraic building block (exact) | None (mathematical utility) | AES MDS, Shamir, FIPS 203 NTT | [math-and-algebra.md](math-and-algebra.md) |
+| **Set Algebra (`-`, `<=`, `xor`, `inter`, `union`)** | Built-in `Set(T)` | `SECURE` | Exact finite-set semantics | None | PSI, functionalities, trace specs | [math-and-algebra.md](math-and-algebra.md) |
+| **`std.bytes` / `std.text` / `hex"..."`** | `std.bytes`, `std.text` | `SECURE` | Deterministic encoding | None (canonical framing) | RFC/NIST KATs, Fiat-Shamir framing | [bytes-and-codecs.md](bytes-and-codecs.md) |
+| **`std.io`** *(sandboxed)* | `std.io` | `SECURE` *(test/exec only)* | N/A (blocked in proofs: `E_PROOF_IMPURE_IO`) | None | NIST ACVP / Wycheproof vector I/O | [bytes-and-codecs.md](bytes-and-codecs.md) |
+| **`std.dist` & `ChaCha20Rng` / `OsRng`** | `std.dist` | `SECURE` | 256 b classical / 128 b quantum (`--seed os`) | ChaCha20 PRF / OS entropy | RFC 8439 CSPRNG, FIPS 203 CBD | [distributions-and-rng.md](distributions-and-rng.md) |
+| **`SHA256`** | `std.hash.SHA256` / `std.crypto.SHA256` | `SECURE` | 128 b coll (256 b pre) / 85–128 b Q | CRHF / ROM | NIST FIPS 180-4, TLS, Bitcoin | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`SHA3_256`** | `std.hash.SHA3_256` / `std.crypto.SHA3_256` | `SECURE` | 128 b coll (256 b pre) / 85–128 b Q | Keccak sponge / CRHF / QROM | NIST FIPS 202, FIPS 203/204/205 | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`BLAKE3`** | `std.hash.BLAKE3` / `std.crypto.BLAKE3` | `SECURE` | 128 b coll (256 b pre) / 85–128 b Q | ChaCha-derived compression / CRHF | Bao, Rust ecosystem, ProofOven IR | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`HMAC_SHA256`** | `std.hash.HMAC_SHA256` | `SECURE` | 256 b key / 128 b Q (Grover) | SHA-256 PRF / NMAC | RFC 2104, RFC 4231, TLS, JWT | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`merkle_root`** | `std.crypto.merkle_root` | `SECURE` | 128 b coll / 85–128 b Q (BLAKE3) | CRHF (`BLAKE3`) | Rollups, transparency logs, PQC trees | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`ROM`** (`RandomOracle`) | `std.oracle.ROM` / `std.crypto.RandomOracle` | `THEORETICAL (INTERFACE)` | Idealized `2^-lambda` per query | Idealized ROM (use `QROM` for PQ) | Fiat-Shamir, OAEP, FO transform | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`Poseidon2`** *(planned full KAT/GB)* | `std.hash.Poseidon2` | `SECURE` *(ZK algebraic)* | 128 b classical / ~64–85 b Q (param-dep) | Algebraic sponge / GB hardness | Plonky3, SP1, zkEVMs | [hashing-and-macs.md](hashing-and-macs.md) |
+| **`AES128`** *(block primitive)* | `std.crypto.AES128` | `SECURE` *(with safe mode)* | 128 b classical / 64 b Q (Grover) | AES-128 PRP | NIST FIPS 197 (use with AEAD/MAC) | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`ChaCha20`** | `std.crypto.ChaCha20` | `SECURE` *(with MAC)* | 256 b classical / 128 b Q (Grover) | ChaCha20 PRF | RFC 8439, TLS 1.3, WireGuard | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`OTP`** (One-Time Pad) | `std.sym.OTP` | `SECURE` *(IT, 1-time key)* | Infinite (`eps = 0`) if key never reused | Information-Theoretic (`IT`) | Vernam cipher, QKD key consumption | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`AES-GCM` / `SPECK` / `Ascon`** *(planned)* | `std.crypto.*` *(roadmap)* | `SECURE` (`AES-GCM`, `Ascon`) | 128–256 b classical / 64–128 b Q | PRP + GHASH / Ascon-p / ARX PRP | NIST SP 800-38D, SP 800-232 | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`P256`** (NIST P-256) | `std.ec.P256` | `SECURE` *(classical; Q-broken)* | 128 b classical / 0 b Q (Shor) | ECDLP / DDH on P-256 | FIPS 186-5, TLS, WebAuthn | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`Ristretto255`** | `std.ec.Ristretto255` | `SECURE` *(classical; Q-broken)* | 126 b classical / 0 b Q (Shor) | Prime-order DLOG / DDH | RFC 9496, Signal, Bulletproofs | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`BLS12_381`** | `std.ec.BLS12_381` | `SECURE` *(classical; Q-broken)* | ~126–128 b classical / 0 b Q (Shor) | SXDH / co-CDH (Type-3 pairing) | Ethereum Consensus, Zcash, IETF BLS | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`batch_ec_mul`** | `std.ec.batch_ec_mul` | `SECURE` *(classical; Q-broken)* | Matches curve (126–128 b cl / 0 b Q) | Inherited from curve | PSI blinding, MSM, batch ZKP | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`ElGamal`** (Std & Threshold Exp) | `std.crypto.ElGamal` / `std.pk.ElGamal` | `SECURE` *(IND-CPA; Q-broken)* | 126–128 b classical / 0 b Q (Shor) | DDH in prime-order group `G` | E-voting, PSI-CA/SUM, threshold enc | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`RSA-OAEP` / `RSA-PSS`** *(planned)* | `std.pk.*` *(roadmap)* | `SECURE` *(>=3072b; Q-broken)* | 128 b (3072b) / 0 b Q (Shor) | RSA + ROM | RFC 8017 (PKCS#1 v2.2), X.509 | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`MLKEM`** (`512`/`768`/`1024`) | `std.crypto.MLKEM` | `STANDARDIZED PQC` | 118/183/256 b cl · 107/166/232 b Q | MLWE + FO (QROM) | NIST FIPS 203, TLS 1.3 hybrid | [post-quantum.md](post-quantum.md) |
+| **`LWE` / `MLWE`** | `std.pq.LWE` / `std.assump.MLWE` | `STANDARDIZED PQC` | Parameterized (128–256 b PQ) | Worst-case GapSVP -> LWE/MLWE | FIPS 203/204, FHE (TFHE/BFV/CKKS) | [post-quantum.md](post-quantum.md) |
+| **`ML-DSA` / `SLH-DSA`** *(planned)* | `std.pq.*` *(roadmap)* | `STANDARDIZED PQC` | 128–256 b classical & quantum | MLWE+MSIS / Hash-only CRHF | NIST FIPS 204, NIST FIPS 205 | [post-quantum.md](post-quantum.md) |
+| **`Shamir`** Secret Sharing | `std.crypto.Shamir` | `SECURE` *(IT)* | Infinite (`eps = 0`) for `< t` shares | Information-Theoretic (`IT`) | Threshold wallets, HSMs, BGW MPC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
+| **OT / PSI / PSI-CA / PSI-SUM / GC** | `std.mpc.*` | `SECURE` | 128 b classical (or PQ via MLWE/LPN) | DDH+ROM, MLWE, PRF/TCCR | Private contact discovery, ads, 2PC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
+| **`SigmaBullets` / Pedersen / FS / `zk_tx`** | `std.crypto.ZKP`, `std.zk.*` | `SECURE` *(classical; Q-broken)* | 128 b classical / 0 b Q (DLOG) | DLOG + ROM (Pedersen hiding is IT) | Confidential txs, range proofs, rollups | [zkp-and-commitments.md](zkp-and-commitments.md) |
+| **Traitor Tracing (`BSW06`/`PLBE`/`BZ14`)** | `std.adv.TraitorTracing` | `THEORETICAL (INTERFACE)` | 128 b classical (pairing/iO-dep) | SXDH/DLIN or LWE/iO | DRM, broadcast key forensics | [advanced-encryption-and-obfuscation.md](advanced-encryption-and-obfuscation.md) |
+| **Broadcast Enc / ABE / FE / `iO`** | `std.adv.*` | `THEORETICAL (INTERFACE)` | Param/assumption dependent | q-BDHE, LWE, DDH, JLS21 (`iO`) | Access-controlled cloud, research | [advanced-encryption-and-obfuscation.md](advanced-encryption-and-obfuscation.md) |
+| **`std.classical.*`** (Caesar, Vigenere, Subst, Affine, Hill, Enigma) | `std.classical.*` | `TOY (EDUCATIONAL)` | `0 b — broken` | None (broken) | Teaching & cryptanalysis demos ONLY | [classical-and-legacy.md](classical-and-legacy.md) |
+| **`std.legacy.*`** (DES, MD5, SHA1, RC4, ECB, TextbookRSA) | `std.legacy.*` | `BROKEN` | `0 b — broken` (or `<= 56 b`) | None (broken) | Historical audit & attack testing ONLY | [classical-and-legacy.md](classical-and-legacy.md) |
+| **`std.legacy.*`** (3DES, CBC-PKCS7, RSA-PKCS1v15) | `std.legacy.*` | `LEGACY (DEPRECATED)` | `<= 80–112 b` / `0 b Q` | Deprecated | Legacy interop ONLY (migrate ASAP) | [classical-and-legacy.md](classical-and-legacy.md) |
+| **`std.assump.*`** (`DDH`, `DLOG`, `IND-CPA`, `ZK`, `KS`, `LWE`/`MLWE`/`SIS`, `iO`) | `std.assump.*` | `THEORETICAL (INTERFACE)` | Calibrated via `oven estimate` | Core hardness taxonomy | Formal proofs & concrete bounds | [assumptions.md](assumptions.md) |
+
+---
+
+## Security Status Legend
+
+- **`SECURE`** — Modern cryptographic construction meeting `>= 128`-bit classical security when used according to its contract (note: classical EC/DDH/RSA schemes are `0 b` against a fault-tolerant quantum computer running Shor's algorithm).
+- **`STANDARDIZED PQC`** — NIST-standardized or conservatively vetted post-quantum primitive resistant to both classical and quantum adversaries.
+- **`LEGACY (DEPRECATED)`** — Historically deployed scheme now deprecated by NIST/IETF due to small block size, padding oracles, or insufficient key strength; emits **`W_LEGACY_PRIMITIVE`**.
+- **`BROKEN`** — Cryptographically broken in practice; emits **`W_BROKEN_PRIMITIVE`** (error under `--strict` / `L3`) and fails `oven attack` with a verified witness.
+- **`TOY (EDUCATIONAL)`** — Classical pen-and-paper or classroom cipher (`0 b — broken`) provided strictly for pedagogy and `oven attack` demonstrations; emits **`W_BROKEN_PRIMITIVE`**.
+- **`THEORETICAL (INTERFACE)`** — Abstract cryptographic model, oracle, assumption, or frontier primitive interface (e.g., `ROM`, `iO`, `PLBE`, `FE`) used for formal modeling and reductions.
+
+---
+
+## Import Map
+
+```oven
+import std.math.{crt, egcd, mod_inv, mod_pow, is_prime, gcd, lcm, GF, Z}
+import std.linalg.{Matrix, transpose, mat_mul, det, inv, rref}
+import std.poly.{poly_eval, lagrange_interp, ntt, intt}
+import std.bytes.{to_bytes_be, from_bytes_be, chunks, reshape, flatten, rotl, rotr, transcript_encode}
+import std.text.{Alpha26, Hex, Utf8}
+import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, tvd, entropy, min_entropy, hist}
+import std.hash.{SHA256, SHA3_256, BLAKE3, HMAC_SHA256, Poseidon2}
+import std.crypto.{AES128, ChaCha20, MLKEM, Shamir, ElGamal, ZKP, RandomOracle, merkle_root}
+import std.ec.{P256, Ristretto255, BLS12_381, batch_ec_mul}
+import std.io                                   // Test/script harnesses ONLY (E_PROOF_IMPURE_IO in proofs)
+import std.assump.{DDH, DLOG, IND_CPA, ZK, KS, LWE, MLWE, SIS, iO}
+import std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP} // Emits W_BROKEN_PRIMITIVE in protocols
+import std.legacy.{DES, TripleDES, RC4, MD5, SHA1, CRC32, AES_ECB, AES_CBC_NoMAC, TextbookRSA} // Emits W_BROKEN_PRIMITIVE / W_LEGACY_PRIMITIVE
+```

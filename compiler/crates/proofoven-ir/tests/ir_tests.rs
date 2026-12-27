@@ -713,12 +713,12 @@ fn static_bigo_inference_and_mismatch_warning() {
 }
 
 #[test]
-fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
+fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
     let ast = source_file(vec![
         sp(TopDecl::Level(Level::L3)),
         sp(TopDecl::Functionality {
             attrs: Vec::new(),
-            name: "F_I_PSI_CA".to_string(),
+            name: "F_PSI_CA".to_string(),
             params: Vec::new(),
             parties: vec!["S".to_string(), "L".to_string()],
             state: vec![("round_idx".to_string(), sp(Expr::Int(0)))],
@@ -727,16 +727,16 @@ fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
         }),
         sp(TopDecl::Protocol {
             attrs: Vec::new(),
-            name: "I_PSI_CA_E".to_string(),
+            name: "PSI_CA".to_string(),
             params: Vec::new(),
-            realizes: Some(ident("F_I_PSI_CA")),
+            realizes: Some(ident("F_PSI_CA")),
             requires: vec![
                 field(ident("ZKP"), "KnowledgeSoundness"),
                 field(ident("ZKP"), "HVZK"),
             ],
             assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
             threat: Some("malicious static (1-of-2, PPT)".to_string()),
-            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("ipsica/w".to_string()))]))],
+            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("psi_ca/w".to_string()))]))],
             body: vec![
                 sp(ProtoStmt::State(vec![
                     ("last_round".to_string(), sp(Expr::Int(0))),
@@ -816,7 +816,7 @@ fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
         }),
         sp(TopDecl::Theorem {
             attrs: Vec::new(),
-            name: "ipsica_e_malicious_security".to_string(),
+            name: "psi_ca_malicious_security".to_string(),
             params: Vec::new(),
             headers: TheoremHeaders {
                 requires: vec![
@@ -826,8 +826,8 @@ fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
                 assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
                 threat: Some("malicious static (1-of-2, PPT) in ROM(H)".to_string()),
                 claim: Some(sp(Expr::Realizes {
-                    proto: Box::new(ident("I_PSI_CA_E")),
-                    func: Box::new(ident("F_I_PSI_CA")),
+                    proto: Box::new(ident("PSI_CA")),
+                    func: Box::new(ident("F_PSI_CA")),
                 })),
                 ..Default::default()
             },
@@ -872,4 +872,103 @@ fn valid_ipsica_like_reactive_protocol_has_no_false_positives() {
     assert_eq!(res.ir.theorem_items.len(), 2);
     assert_eq!(res.ir.theorem_items[1].hop_count, 2);
     assert_eq!(res.ir.theorem_items[1].admit_count, 0);
+}
+
+#[test]
+fn broken_and_legacy_primitives_emit_warnings_unless_allowed() {
+    let broken_src = r#"
+import std.legacy.MD5
+import std.classical.Caesar
+
+protocol WeakAuth:
+  round 1:
+    A: h = MD5(x)
+       c = DES.encrypt(k, x)
+       e = AES_ECB.encrypt(k, x)
+       r = TextbookRSA.encrypt(pk, x)
+    A -> B: (h, c, e, r)
+    B: output h
+"#;
+    let ast = proofoven_syntax::parse(broken_src).expect("parse broken_src");
+    let res = lower_and_check(ast);
+    let broken_diags: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_BROKEN_PRIMITIVE")
+        .collect();
+    assert!(
+        broken_diags.len() >= 5,
+        "expected W_BROKEN_PRIMITIVE for MD5/Caesar/DES/AES_ECB/TextbookRSA, got: {:?}",
+        res.diagnostics
+    );
+    assert!(broken_diags.iter().any(|d| d.message.contains("MD5") && d.message.contains("SHA256")));
+    assert!(broken_diags.iter().any(|d| d.message.contains("DES") && d.message.contains("AES_GCM")));
+    assert!(broken_diags.iter().any(|d| d.message.contains("AES_ECB") && d.message.contains("AES_GCM")));
+    assert!(broken_diags.iter().any(|d| d.message.contains("Caesar")));
+
+    // Deprecated legacy primitives emit W_LEGACY_PRIMITIVE
+    let legacy_src = r#"
+import std.legacy.TripleDES
+
+fn old_encrypt(k, m):
+  a = TripleDES.encrypt(k, m)
+  b = AES_CBC_NoMAC.encrypt(k, m)
+  return (a, b)
+"#;
+    let ast_leg = proofoven_syntax::parse(legacy_src).expect("parse legacy_src");
+    let res_leg = lower_and_check(ast_leg);
+    let leg_diags: Vec<_> = res_leg
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_LEGACY_PRIMITIVE")
+        .collect();
+    assert!(
+        leg_diags.len() >= 2,
+        "expected W_LEGACY_PRIMITIVE for TripleDES and AES_CBC_NoMAC, got: {:?}",
+        res_leg.diagnostics
+    );
+    assert!(leg_diags.iter().any(|d| d.message.contains("TripleDES") && d.message.contains("AES_GCM")));
+    assert!(leg_diags.iter().any(|d| d.message.contains("AES_CBC_NoMAC") && d.message.contains("AES_GCM")));
+
+    // `@allow(legacy_primitive)` at declaration level suppresses warnings inside that declaration
+    let allowed_decl_src = r#"
+import std.legacy.MD5
+
+@allow(legacy_primitive)
+protocol HistoricalDemo:
+  round 1:
+    A: h = MD5(x)
+    A -> B: h
+    B: output h
+"#;
+    let ast_allow = proofoven_syntax::parse(allowed_decl_src).expect("parse allowed_decl_src");
+    let res_allow = lower_and_check(ast_allow);
+    assert!(
+        !res_allow
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_BROKEN_PRIMITIVE" || d.code == "W_LEGACY_PRIMITIVE"),
+        "expected @allow(legacy_primitive) to suppress legacy warnings, got: {:?}",
+        res_allow.diagnostics
+    );
+
+    // `[allow(legacy_primitive)]` at file level suppresses warnings across the file
+    let allowed_file_src = r#"
+[allow(legacy_primitive)]
+import std.classical.Vigenere
+import std.legacy.TripleDES
+
+fn demo(k, m):
+  return TripleDES.encrypt(k, Vigenere.encrypt(k, m))
+"#;
+    let ast_file = proofoven_syntax::parse(allowed_file_src).expect("parse allowed_file_src");
+    let res_file = lower_and_check(ast_file);
+    assert!(
+        !res_file
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_BROKEN_PRIMITIVE" || d.code == "W_LEGACY_PRIMITIVE"),
+        "expected file-level [allow(legacy_primitive)] to suppress legacy warnings, got: {:?}",
+        res_file.diagnostics
+    );
 }

@@ -275,18 +275,18 @@ fn w1_classics_falls_back_cleanly() {
 }
 
 #[test]
-fn ipsica_protocol_falls_back_cleanly() {
-    let p = repo_root().join("benchmarks/i-psi-ca/ipsica_e.oven");
+fn psi_ca_protocol_falls_back_cleanly() {
+    let p = repo_root().join("benchmarks/psi/psi_ca.oven");
     if !p.exists() {
-        eprintln!("[stage_b] skipping ipsica_e.oven (file not found)");
+        eprintln!("[stage_b] skipping psi_ca.oven (file not found)");
         return;
     }
-    let src = fs::read_to_string(&p).expect("read ipsica_e.oven");
-    let ast = parse(&src).expect("parse ipsica_e.oven");
-    let res = try_transpile_to_safe_rust(&ast, "ipsica_e.oven");
+    let src = fs::read_to_string(&p).expect("read psi_ca.oven");
+    let ast = parse(&src).expect("parse psi_ca.oven");
+    let res = try_transpile_to_safe_rust(&ast, "psi_ca.oven");
     assert!(
         res.is_err(),
-        "ipsica_e.oven uses protocol/EC/sampling constructs and should return Err for fallback"
+        "psi_ca.oven uses protocol/EC/sampling constructs and should return Err for fallback"
     );
-    eprintln!("[stage_b] ipsica_e fallback reason: {}", res.unwrap_err());
+    eprintln!("[stage_b] psi_ca fallback reason: {}", res.unwrap_err());
 }

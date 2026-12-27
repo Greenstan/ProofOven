@@ -11,6 +11,9 @@ pub use eval::EvalSession;
 pub use eval::EvalSession as Session;
 pub use proofoven_ir;
 pub use proofoven_syntax;
+pub use stdlib::meta::{
+    all_primitive_meta, lookup_primitive_meta, PrimitiveMeta, SecurityStatus,
+};
 pub use value::*;
 
 use proofoven_syntax::{Expr, SourceFile, Spanned};

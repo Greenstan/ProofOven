@@ -105,7 +105,7 @@ The **Model Adequacy Checker** runs *deterministically before proof search* and 
 
 #### Gate 1: Multi-Round & Persistent State Anti-Collapse
 - **Static Inspection:** Computes the stateful call graph of `Π` and `F`:
-  - Detects mutable state fields (`State<S>`), append-only logs, databases, accumulators, or multi-phase entrypoints (e.g., I-PSI-CA's `Setup`, `Update(op, x)`, `Query()`).
+  - Detects mutable state fields (`State<S>`), append-only logs, databases, accumulators, or multi-phase entrypoints (e.g., reactive `PSI-CA`'s `Setup`, `Update(op, x)`, `Query()`).
   - Checks whether outputs in round $r$ depend on state mutated in rounds $1 \dots r-1$ (data-dependence cycle through persistent state).
 - **Enforcement Rule:** If `Π` or `F` is stateful or exposes $\ge 2$ reactive entrypoints, the gate **blocks** any `OneShot` / single-round security goal or any experiment that resets state between queries. It mandates a reactive multi-round environment $\mathcal{Z}$ with adaptive query scheduling over $\delta$ rounds and persistent cross-round adversary view.
 
@@ -115,7 +115,7 @@ The **Model Adequacy Checker** runs *deterministically before proof search* and 
 
 #### Gate 3: Primitive Interface & Security-Strength Adequacy
 - **Static Inspection:** Inspects every primitive capability invoked by `Π` *and* by any candidate simulator `S` or reduction `B` against the declared assumptions $\mathcal{A}$:
-  - **Extractability Check:** If a malicious-party simulation requires extracting a party's private input/witness (e.g., malicious client in ZK-augmented I-PSI-CA or malicious prover in Sigma/SNARK), the gate **blocks** plain `Soundness` and mandates `KnowledgeSoundness` (with explicit `Extract` interface) plus verification of compatibility with composition (`StraightLineExtract` for UC/adaptive, `RewindingExtract` only permitted in standalone non-concurrent scenarios).
+  - **Extractability Check:** If a malicious-party simulation requires extracting a party's private input/witness (e.g., malicious client in ZK-augmented `PSI-CA` / `PSI-SUM` or malicious prover in Sigma/SNARK), the gate **blocks** plain `Soundness` and mandates `KnowledgeSoundness` (with explicit `Extract` interface) plus verification of compatibility with composition (`StraightLineExtract` for UC/adaptive, `RewindingExtract` only permitted in standalone non-concurrent scenarios).
   - **RO Programmability & Quantum Compatibility:** If `S` or `B` programs or inspects random oracle queries (`RO.program`, `RO.query_list`), the gate rejects `NonProgrammableROM` or `STD` claims; if $\mathcal{T}.\text{adversary} = \text{Quantum}$, classical query-list inspection (`RO.query_list`) is **blocked** unless routed through certified QROM O2H / Compressed-Oracle / Measure-and-Reprogram primitives.
   - **Domain Separation & Key-Reuse Check:** Verifies that distinct hash usages (e.g., $H_1$ vs. $H_2$, or Fiat-Shamir vs. key derivation) carry provably disjoint domain-separation prefixes; otherwise flags `DomainSeparationCollision` and refuses to treat them as independent random oracles.
   - **Channel Authentication & Replay Guard:** Checks whether `Π` assumes authenticated/confidential channels ($\mathcal{F}_{\text{auth}}, \mathcal{F}_{\text{smt}}$) and forces those exact hybrid functionalities into the theorem's explicit assumption list.
@@ -215,7 +215,7 @@ Equality saturation handles zero-loss equivalences; computational hops are drive
      $$G_{\text{curr}} \equiv_{\text{e-graph}} \mathcal{R} \circ L_A \quad \text{and} \quad G_{\text{next}} := \mathcal{R} \circ R_A$$
    - Automatically computes the exact **Cost & Query Overhead** of $\mathcal{R}$: counts every primitive op, group exponentiation, hash evaluation, and oracle call performed inside $\mathcal{R}$ per environment query to emit the exact reduction time $t' = t + t_{\mathcal{R}}(\vec{q})$ and query translation $\vec{q}' = \phi_{\mathcal{R}}(\vec{q})$.
 3. **$\delta$-Round / Multi-Instance Hybrid Lifting:**
-   - When a pattern occurs across a loop, array, session table, or $\delta$ reactive protocol rounds (e.g., $\delta$ updates/queries in I-PSI-CA, or $U$ users in multi-user IND-CPA):
+   - When a pattern occurs across a loop, array, session table, or $\delta$ reactive protocol rounds (e.g., $\delta$ updates/queries in reactive `PSI-CA`, or $U$ users in multi-user IND-CPA):
    - The engine constructs the parameterized hybrid package $H(i)$ for $i \in \{0, \dots, \delta\}$: rounds $< i$ use $R_A$ (ideal/random), rounds $\ge i$ use $L_A$ (real).
    - Verifies boundary equivalences $H(0) \equiv G_{\text{curr}}$ and $H(\delta) \equiv G_{\text{next}}$ in the e-graph.
    - Synthesizes the single-step distinguishing reduction $\mathcal{B}_{\text{hyb}}$ that samples $i^* \leftarrow \{0, \dots, \delta - 1\}$ (or applies the telescoping sum), proves $H(i) \equiv \mathcal{B}_{\text{hyb}}(i) \circ L_A$ and $H(i+1) \equiv \mathcal{B}_{\text{hyb}}(i) \circ R_A$, and emits the exact multiplicative tightness factor $\delta$:
@@ -223,7 +223,7 @@ Equality saturation handles zero-loss equivalences; computational hops are drive
 
 ### 2.3 Template-Based Simulator Synthesis via CEGIS
 
-For simulation-based goals (`Real_Π ≈ Ideal_F ∘ S`), the simulator `S` is often *not* given by the user. ProofOven synthesizes `S` deterministically using **Counterexample-Guided Inductive Synthesis (CEGIS)** over a domain-specific **Simulator Sketch Grammar** for canonical protocol classes (2PC, PSI / I-PSI-CA, OPRF, OT-extension, Sigma/ZK protocols, AKE):
+For simulation-based goals (`Real_Π ≈ Ideal_F ∘ S`), the simulator `S` is often *not* given by the user. ProofOven synthesizes `S` deterministically using **Counterexample-Guided Inductive Synthesis (CEGIS)** over a domain-specific **Simulator Sketch Grammar** for canonical protocol classes (2PC, PSI / PSI-CA / PSI-SUM, OPRF, OT-extension, Sigma/ZK protocols, AKE):
 
 ```mermaid
 flowchart LR
@@ -236,7 +236,7 @@ flowchart LR
 
 **Canonical Simulator Template Library:**
 1. **`DummyInputExec`**: Runs honest party code on canonical dummy inputs (e.g., $0^\ell$ or random set elements) and relies on IND-CPA / OT / garbled-circuit privacy to erase real inputs.
-2. **`OutputBackpatchBlinding`**: Intercepts ideal leakage from `F` (e.g., intersection cardinality $|X \cap Y|$ or delta $\Delta_r$ in round $r$ of I-PSI-CA), samples fresh uniform tags for non-intersecting elements, and constructs a permutation-invariant matching subset of size $|X \cap Y|$ consistent across rounds.
+2. **`OutputBackpatchBlinding`**: Intercepts ideal leakage from `F` (e.g., intersection cardinality $|X \cap Y|$ or delta $\Delta_r$ in round $r$ of reactive `PSI-CA`), samples fresh uniform tags for non-intersecting elements, and constructs a permutation-invariant matching subset of size $|X \cap Y|$ consistent across rounds.
 3. **`ROProgramEquivocate`**: Maintains an internal lazy RO table `T_sim`; answers corrupted party RO queries uniformly, then backpatches `T_sim[x] := target` once `F` reveals outputs (guarded by a bad-event check `x ∈ dom(T_sim)` bounded by guessing probability).
 4. **`ExtractThenSimulate`**: Invokes `KnowledgeSoundness.Extract` (or trapdoor decryption `Dec(td, ct)` / `CRS.td`) on corrupted party's proof/ciphertext to recover effective input $\hat{x}$, forwards $\hat{x}$ to `F`, and runs template (2) or (3) on `F`'s response.
 
@@ -251,7 +251,7 @@ Program equivalence for probabilistic interactive systems and existence of crypt
 
 | Tier | Scope of Protocols & Proofs | User Input Required | Soundness Guarantee |
 | :--- | :--- | :--- | :--- |
-| **Tier 1: Fully Automatic** | Canonical symmetric/AEAD/KEM-DEM/FO-transform constructions, DDH/OPRF/PSI/I-PSI-CA/OT-extension/2PC protocols, standard Sigma/NIZK compositions, $\delta$-round hybrid lifts, bounded CEGIS simulator templates, IT blinding & secret sharing. | Only `(Π, F/Goal, A, T)`. Zero proof scripts. | 100% Lean 4 kernel-verified. |
+| **Tier 1: Fully Automatic** | Canonical symmetric/AEAD/KEM-DEM/FO-transform constructions, DDH/OPRF/PSI/PSI-CA/PSI-SUM/OT-extension/2PC protocols, standard Sigma/NIZK compositions, $\delta$-round hybrid lifts, bounded CEGIS simulator templates, IT blinding & secret sharing. | Only `(Π, F/Goal, A, T)`. Zero proof scripts. | 100% Lean 4 kernel-verified. |
 | **Tier 2: Hint-Guided Semi-Automatic** | Protocols needing custom cross-round state invariants, non-standard intermediate game definitions, custom algebraic identities, or bespoke simulator skeletons (e.g., stateful ratchet protocols like Signal/MLS, complex adaptive-corruption equivocation). | Typed **Proof Hints** (`.pohint` file): milestone game sketches, loop/state invariants, custom assumption orderings, or simulator skeleton. | Hints are **untrusted advice**; every hop and invariant is still 100% Lean 4 kernel-verified. |
 | **Tier 3: Interactive Lean 4 Fallback** | Frontier proof techniques outside automated tactics: bespoke AGM/GGM polynomial root bounds, new QROM compressed-oracle theorems, novel lattice Rényi-divergence / smudging proofs, custom forking-lemma variants. | ProofOven exports the exact Lean 4 file with Model-Adequacy-certified theorem statement, package definitions, and completed hops, leaving explicit `sorry` subgoals for the human cryptographer. | Partial verification clearly flagged (`INCOMPLETE: k open Lean obligations`) until all `sorry`s are closed and checked by `lean`. |
 
@@ -323,7 +323,7 @@ We evaluated building directly on `Verified-zkEVM/VCVio` versus implementing a c
 | Dimension | `Verified-zkEVM/VCVio` (Direct Foundation) | Custom Minimal Lean 4 Reactive Core (`ProofOven.Kernel`) |
 | :--- | :--- | :--- |
 | **Core Abstraction** | `OracleComp` (free monad over polynomial functor `OracleSpec`), `QueryImpl`, `simulateQ`, `evalDist` to `PMF`/`SPMF`. | `StatePkg` (SSP reactive packages with explicit `State`, `Interface`, `comp`/`par` algebra) + `GradedComp`. |
-| **Reactive Multi-Round / UC Support** | Weak out of the box: designed primarily for single-shot oracle games (SNARKs, Fiat-Shamir); lacks first-class SSP disjoint-state framing, session tables, and UC environment composition. | First-class: built directly for reactive stateful simulation, multi-round I-PSI-CA / MPC, and SSP/UC composition. |
+| **Reactive Multi-Round / UC Support** | Weak out of the box: designed primarily for single-shot oracle games (SNARKs, Fiat-Shamir); lacks first-class SSP disjoint-state framing, session tables, and UC environment composition. | First-class: built directly for reactive stateful simulation, multi-round `PSI-CA` / `PSI-SUM` / MPC, and SSP/UC composition. |
 | **Separable Cost & Query Grading** | Partial: query counting is possible via `QueryImpl` instrumentation, but no built-in algebraic cost/runtime model (`t' = t + O(...)`) required for concrete tightness accounting. | Native: `tick` + `ResourceGrade` are first-class in `GradedComp`, automatically synthesizing reduction overhead proofs. |
 | **Quantum / QROM Support** | None currently; `OracleComp` assumes classical query-response types and classical `PMF`/`SPMF` semantics. | Designed with clean separation for `ProofOven.Quantum` (QROM lifting layer + finite-dim Hilbert/Kraus semantics). |
 | **Ecosystem & Mathlib Coupling** | Tightly coupled to `ArkLib` / `Verified-zkEVM` conventions and specific Mathlib snapshots; higher TCB surface and upgrade churn. | Minimal TCB (~3.5k–5k LOC) depending only on stable Mathlib primitives (`PMF`, `ENNReal`, `Fintype`, `Matrix`, `InnerProductSpace`). |
@@ -427,25 +427,25 @@ Beyond cryptographic break-cost estimation, cryptographers constantly need the *
 
 ---
 
-## 5. End-to-End Walkthrough: Stateful I-PSI-CA (Classical vs. Post-Quantum)
+## 5. End-to-End Walkthrough: Stateful Multi-Round `PSI-CA` (Classical vs. Post-Quantum)
 
-To make the architecture concrete, consider verifying an **Incremental Private Set Intersection Cardinality (I-PSI-CA)** protocol $\Pi_{\text{IPSI}}$ with a persistent server dataset $Y$, repeated client updates (`Insert`, `Delete`) and cardinality queries (`Query`) over $\delta = 2^{20}$ rounds:
+To make the architecture concrete, consider verifying a **Stateful Multi-Round Private Set Intersection Cardinality (`PSI-CA`)** protocol $\Pi_{\text{PSI-CA}}$ with a persistent server dataset $Y$, repeated client updates (`Insert`, `Delete`) and cardinality queries (`Query`) over $\delta = 2^{20}$ rounds:
 
 1. **Anti-Shortcut Gate (Model Adequacy Checker):**
-   - Inspects $\Pi_{\text{IPSI}}$ and $\mathcal{F}_{\text{IPSI-CA}}$: detects persistent server state `DB` and 3 reactive entrypoints (`Setup`, `Update`, `Query`).
-   - **Blocks** any attempt to verify a single-round `PSI-CA` experiment (`AdequacyError::StatefulProtocolRequiresMultiRound`).
-   - Verifies `Real_Π` hashes identically to `H(Π_IPSI)`.
-   - Under `MaliciousClient`, checks that if the client sends blinded group elements $H(x)^r$ with a ZK proof of well-formedness, plain `Soundness` is **blocked** unless `KnowledgeSoundness` (`Extract`) is provided so the simulator can extract $\hat{x}$ to feed $\mathcal{F}_{\text{IPSI-CA}}$.
+   - Inspects $\Pi_{\text{PSI-CA}}$ and $\mathcal{F}_{\text{PSI-CA}}$: detects persistent server state `DB` and 3 reactive entrypoints (`Setup`, `Update`, `Query`).
+   - **Blocks** any attempt to verify a single-round stateless `PSI-CA` experiment (`AdequacyError::StatefulProtocolRequiresMultiRound`).
+   - Verifies `Real_Π` hashes identically to `H(Π_PSI_CA)`.
+   - Under `MaliciousClient`, checks that if the client sends blinded group elements $H(x)^r$ with a ZK proof of well-formedness, plain `Soundness` is **blocked** unless `KnowledgeSoundness` (`Extract`) is provided so the simulator can extract $\hat{x}$ to feed $\mathcal{F}_{\text{PSI-CA}}$.
 2. **Scenario Matrix Generation:**
    - Automatically generates 4 cells: `(Honest, Honest)` [Correctness], `(SemiHonest Client, Honest Server)`, `(Malicious Client, Honest Server)`, `(Honest Client, SemiHonest Server)`, across both `Classical (ROM)` and `Quantum (QROM)` threat models.
 3. **Deterministic Rust Proof Search (e.g., Semi-Honest Client, Classical ROM):**
-   - CEGIS synthesizes simulator `S_client` using `OutputBackpatchBlinding`: tracks round-by-round cardinality deltas from $\mathcal{F}_{\text{IPSI-CA}}$ and serves fresh random group elements for unmatched items while keeping persistent handles for matched items across updates.
+   - CEGIS synthesizes simulator `S_client` using `OutputBackpatchBlinding`: tracks round-by-round cardinality deltas from $\mathcal{F}_{\text{PSI-CA}}$ and serves fresh random group elements for unmatched items while keeping persistent handles for matched items across updates.
    - `egg` applies lazy-RO, state-framing, and bijective exponent-blinding rewrites.
    - Pattern matcher applies **OPRF / One-More-DDH** (or **DDH + ROM**) via **$\delta$-Round Hybrid Lifting** across $\delta$ rounds, exporting exact reduction bound:
-     $$\text{Adv}^{\text{IPSI-CA}}(\mathcal{A}) \le \delta \cdot \text{Adv}^{\text{DDH}}(\mathcal{B}) + \frac{(q_H + \delta |X|)^2}{2^{\ell+1}}$$
+     $$\text{Adv}^{\text{PSI-CA}}(\mathcal{A}) \le \delta \cdot \text{Adv}^{\text{DDH}}(\mathcal{B}) + \frac{(q_H + \delta |X|)^2}{2^{\ell+1}}$$
      with reduction overhead $t' = t + O(\delta \cdot |X| \cdot t_{\text{exp}})$.
 4. **Lean 4 Kernel Certification:**
-   - Rust emits `IPSI_Security.lean` targeting `ProofOven.Kernel`. Lean checks all e-graph rewrite lemmas, `Hybrid.delta_round_lift`, `Real_Π` definitional equality, simulator interface isolation, and `ResourceGrade` overhead proof.
+   - Rust emits `PSI_CA_Security.lean` targeting `ProofOven.Kernel`. Lean checks all e-graph rewrite lemmas, `Hybrid.delta_round_lift`, `Real_Π` definitional equality, simulator interface isolation, and `ResourceGrade` overhead proof.
 5. **Concrete Complexity & Break-Cost Output (Example Report):**
 
 | Deployment Profile ($\delta = 2^{20}, |X| = 2^{12}, q_H = 2^{40}$) | Classical Bit-Security ($\lambda_{\text{prov}}$ / $\lambda_{\text{direct}}$) | Quantum Bit-Security | Bottleneck & Tightest Attack | Recommended 128-bit Params |
@@ -503,17 +503,17 @@ proofoven/
 ## 7. Verification Strategy, Phased Roadmap & Risk Mitigation
 
 ### 7.1 Verification & Benchmark Suite
-1. **Anti-Shortcut Adversarial Test Suite (Must-Reject Corpus):** 25+ crafted "cheating" specs—single-round collapse of I-PSI-CA, silently edited `Π_toy` missing domain tags, malicious-client proof using plain `Soundness`, classical ROM proof claimed under `Quantum` threat model, simulator peeking at honest state—all **must** be rejected deterministically by `proofoven-adequacy` and by the Lean 4 typechecker.
+1. **Anti-Shortcut Adversarial Test Suite (Must-Reject Corpus):** 25+ crafted "cheating" specs—single-round collapse of reactive `PSI-CA`, silently edited `Π_toy` missing domain tags, malicious-client proof using plain `Soundness`, classical ROM proof claimed under `Quantum` threat model, simulator peeking at honest state—all **must** be rejected deterministically by `proofoven-adequacy` and by the Lean 4 typechecker.
 2. **End-to-End Certified Benchmark Suite:**
    - *IT / Statistical:* One-Time Pad, Shamir Secret Sharing, Statistical Blinding.
    - *Classical Game-Based:* ElGamal IND-CPA, Hashed ElGamal / Fujisaki–Okamoto IND-CCA, Schnorr EUF-CMA (with Forking Lemma tightness tracking).
-   - *Reactive Simulation:* 2-party OT, EC-OPRF, Stateful Multi-Round **I-PSI-CA** (semi-honest & malicious-client with NIZK-KS).
+   - *Reactive Simulation:* 2-party OT, EC-OPRF, Stateful Multi-Round **`PSI-CA` / `PSI-SUM`** (semi-honest & malicious-client with NIZK-KS).
    - *Post-Quantum / QROM:* ML-KEM (FO implicit rejection via Double-Sided / SC-O2H + `lattice-estimator`), PQ-OPRF / Lattice-PSI.
 3. **Estimator Cross-Validation:** Pin regression tests verifying `proofoven-complexity` matches published NIST FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA), NIST SP 800-57 (RSA/ECC), and `malb/lattice-estimator` reference vectors within $\pm 0.5$ bits.
 
 ### 7.2 Phased Delivery Plan (Aligned with `ROADMAP.md` Phases 0–5)
 See [`lean-kernel-plan.md`](lean-kernel-plan.md#7-phased-implementation-plan-aligned-with-roadmapmd-phases-05) for exact exit gates:
-- **Phase 0–1 (Foundations & Fast Falsification):** Sliced `ProofOven.Kernel` (`Dist`, `CostPoly`, `Interface`, `GradedComp`, `AxiomAudit`), warning-mode adequacy checks, and `ReductionFalsifier` (catching I-PSI-CA `1/4` bugs in `< 2 s`).
+- **Phase 0–1 (Foundations & Fast Falsification):** Sliced `ProofOven.Kernel` (`Dist`, `CostPoly`, `Interface`, `GradedComp`, `AxiomAudit`), warning-mode adequacy checks, and `ReductionFalsifier` (catching reactive `PSI-CA` `1/4` reduction bugs in `< 2 s`).
 - **Phase 2 (V1.0 — Full Adequacy, Deterministic Prover & Lean Core):** Full Anti-Shortcut Gate (Gates 1–4), Scenario Matrix, 4-stratum `egg` saturation + secret-isolation factoring, $\delta$-round hybrid lifter, `ProofCertificateV1` + warm Lean 4 LSP worker, `.pohint` support, and native Pollard-$\rho$/GNFS tightness accounting.
 - **Phase 3a (V1.3 — Clean-Room Estimators, Lattice & LRAT Bounds):** Tier 0 pure-Rust **`proofoven-estimators`** (replacing Python/Sage IPC for `lattice-estimator` & `CryptographicEstimators`), **`proofoven-lattice`**, default-bundled `HiGHS`/`CaDiCaL` LRAT bounds, and 128/192/256-bit parameter synthesis.
 - **Phase 3b (V1.5 — CEGIS, `proofoven-solver` `QF_BV` & Lean Bridges):** Canonical 2PC/PSI/ZK CEGIS synthesizer, pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), optional `@pack/smt`, and Tier 1 Lean bridges (**`VCVio`**, **`SampCert`**, **`CompPoly`**, **`ArkLib`**).

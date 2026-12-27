@@ -299,7 +299,7 @@ scenario "dup_coins" for DummyProto:
 }
 
 // ---------------------------------------------------------------------------
-// 3. Finite-Domain Exact-Rational Reduction Falsifier (I-PSI-CA 1/4 bug)
+// 3. Finite-Domain Exact-Rational Reduction Falsifier (1/4 guessing bug)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -327,9 +327,9 @@ fn exact_rational_reduction_falsifier_catches_quarter_gt_zero() {
         .expect("1/3 > 0.333333 must be caught exactly");
     assert!(w_exact.reexecuted_verified);
 
-    // Parsed theorem triggering canonical I-PSI-CA Prop A.2 1/4 bug:
+    // Parsed theorem triggering canonical 1/4 unconditioned guessing bug:
     let src = r#"
-theorem ipsica_prop_a2_guess
+theorem psi_ca_prop_a2_guess
   claim: Adv_Guess(A) == 0
   bound: 0
 proof:
@@ -341,56 +341,56 @@ proof:
     let wt = report
         .witnesses
         .iter()
-        .find(|w| w.attack_id == "RED-IPSICA-QUARTER")
-        .expect("expected RED-IPSICA-QUARTER witness");
+        .find(|w| w.attack_id == "RED-PSI-QUARTER")
+        .expect("expected RED-PSI-QUARTER witness");
     assert!(wt.reexecuted_verified);
     assert_eq!(wt.observed_advantage, Some(0.25));
 }
 
 // ---------------------------------------------------------------------------
-// 4. Clean Hardened I_PSI_CA_E -> Zero Witnesses + Epistemic Horizon Receipt
+// 4. Clean Hardened PSI_CA -> Zero Witnesses + Epistemic Horizon Receipt
 // ---------------------------------------------------------------------------
 
 #[test]
-fn hardened_ipsica_e_clean_with_epistemic_horizon_receipt() {
+fn hardened_psi_ca_clean_with_epistemic_horizon_receipt() {
     let src = r#"
 level L3
-module IPSICA_E(secparam lambda = 128, delta, m_max):
-  protocol I_PSI_CA_E(ZKP: SigmaBullets)
-    realizes F_I_PSI_CA
+module PSI_CA_Suite(secparam lambda = 128, delta, m_max):
+  protocol PSI_CA(ZKP: SigmaBullets)
+    realizes F_PSI_CA
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("ipsica/w")
+    oracles  H: ROM("psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc = enc.zero()
 
     round r in 1..=delta:
       L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+         pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
       L -> S: (r, C_r, pi_L)
 
       S: verify r == last_round + 1                      else abort("replay")
-         verify ZKP.verify("ipsica/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
+         verify ZKP.verify("psi_ca/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
          w = H(r, C_r)
          acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
          last_round = r
          (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
+      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
          output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
 
-  theorem ipsica_e_malicious_security
+  theorem psi_ca_malicious_security
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT) in ROM(H)
-    claim:   I_PSI_CA_E realizes F_I_PSI_CA
+    claim:   PSI_CA realizes F_PSI_CA
     bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
   proof:
     case corrupt(L) using Sim_L:
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> H1           by egg (rw_ro_lazy_eager)
         ~> H2           by reduce ZKP.KnowledgeSoundness using Extract_L | loss: Adv(DLOG(G))
         ~> H3           by bad_event(bad_coll) using ro_collision_bound  | loss: (q_H + delta)^2 / 2^(lambda + 1)
@@ -399,7 +399,7 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
     let report = compile_l1(src);
     assert!(
         report.witnesses.is_empty(),
-        "hardened I_PSI_CA_E must have zero false-positive witnesses: {:?}",
+        "hardened PSI_CA must have zero false-positive witnesses: {:?}",
         report.witnesses
     );
     assert_eq!(report.verdict, OvenVerdict::Baked);

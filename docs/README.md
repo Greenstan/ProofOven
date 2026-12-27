@@ -1,6 +1,6 @@
 # ProofOven Documentation
 
-Welcome to **ProofOven**—a keyboard-first, Turing-complete cryptographic programming language (`.oven`), multi-party simulator, cryptanalysis workbench, and Lean 4-certified security prover.
+Welcome to **ProofOven** — a keyboard-first, Turing-complete cryptographic programming language (`.oven`), multi-party simulator, cryptanalysis workbench, and Lean 4-certified security prover.
 
 Write a cipher, mathematical utility, ZKP contract, or multi-round interactive protocol **once** in clean ASCII math notation, then:
 - **Execute & debug** (`oven eval`, `oven repl`, `oven roast`, `oven sweep`, `oven trace`)
@@ -11,31 +11,55 @@ Write a cipher, mathematical utility, ZKP contract, or multi-round interactive p
 
 ---
 
-## Documentation Index
+## Modular 4-Track Documentation Map
 
-| # | Guide | What You Will Learn |
+### Track 1 — Language, Protocols & Proofs (`guide/`)
+
+| # | Document | What You Will Learn |
 | :-: | :--- | :--- |
-| **01** | [Syntax & Basics](01-syntax-and-basics.md) | Indentation vs `{}` blocks, 26 hard keywords + contextual `field`, keyboard-first ASCII + LSP math prettification, `hex"..."` byte literals, pipe `\|>` & compound assignments (`xor=`, `+=`, `<<=`), operator precedence (`^` vs `xor` vs `\|\|`), width-aware `Byte`, Turing-complete control flow, 1D/2D comprehensions & slicing |
-| **02** | [Functions & Standard Library](02-functions-and-stdlib.md) | `fn`, normal & curried arrow functions (`=>`), direct calls in `oven eval` / `oven repl`, first-class `GF(2^n, poly)`, `Z(n)` modular rings, `Matrix(F, ...)`, elementwise `xor`, `chunks`/`reshape`/`flatten`/`rotl`/`.map(f)`, and standalone stdlib (`std.math`, `std.ec`, `std.bytes`, `std.text`, `std.dist`, `std.linalg`, `std.poly`, sandboxed `std.io`) |
-| **03** | [Protocols & Scenarios](03-protocols-and-scenarios.md) | `functionality`, manual (`round 1:`) & looped (`round r in 1..=delta:`) multi-round `protocol`s, inline `L -> S:` arrows, reactive `on` triggers, `PartyView` logging, `print`/`log`/`assert`, `stub`/`using` swaps, `scenario` inputs (`=`, `<-$`, `where`, `<- gen(r)`, `coins(...)`) |
-| **04** | [Zero-Knowledge Proofs & Contracts](04-zkp-and-contracts.md) | `circuit`, `ZKP.prove`/`ZKP.verify`, high-level `zk_tx` / `contract` shielded transaction proofs, R1CS/PLONK lowering, and automated under-constraint & Frozen Heart detection |
-| **05** | [Security Proofs & Baking](05-proofs-and-baking.md) | Progressive L0–L3 rigor, `lemma`, `theorem`, incremental `game H2 = H1 with:` diffs, multi-case `proof` (`honest`/`corrupt`), `~>` hop chains with `\| loss:`, `refine`, Model Adequacy Gates 1–5, and `oven bake` verdicts (`✓ BAKED` through `🔥 BURNT`) |
-| **06** | [Cryptanalysis & Benchmarking](06-cryptanalysis-and-benchmarking.md) | `oven attack`/`burn`, Epistemic Horizon Receipts, user-defined `detector`/`attack_model`, inline `test` & `property` blocks, in-code `bench` (`time`/`bigo`/`plot`), `oven bigo`, and optional GPU offload (`--device`, `@device(gpu)`) |
-| **07** | [CLI & Cooking Deliverables](07-cli-and-cooking.md) | Complete `oven` CLI reference (`roast`, `eval`, `repl`, `bake`, `cook --to latex\|bin\|lean\|rust`, `sweep`, `trace`, `bigo`, `bench`, `test`, `diff`, `lsp`, `doctor`) |
+| **01** | [Syntax & Basics](guide/01-syntax-and-basics.md) | Indentation vs `{}` blocks, 26 hard keywords + contextual `field`, keyboard-first ASCII + LSP prettification, `hex"..."`, operator precedence (`^` vs `xor` vs `\|\|`), width-aware `Byte`, Turing-complete control flow, comprehensions & slicing |
+| **02** | [Functions & Pipelines](guide/02-functions-and-pipelines.md) | `fn`, normal & curried arrow closures (`=>`), dataflow pipes (`\|>`), auto-broadcasting `.map(f)`, and zero-boilerplate `oven eval` / `oven repl` |
+| **03** | [Protocols & Scenarios](guide/03-protocols-and-scenarios.md) | `functionality`, manual (`round 1:`) & looped (`round r in 1..=delta:`) multi-round `protocol`s (Schnorr, PSI, PSI-CA, PSI-SUM), inline `A -> B:` arrows, `PartyView` logging, `stub`/`using` swaps, and rich `scenario` harnesses |
+| **04** | [Zero-Knowledge Proofs & Contracts](guide/04-zkp-and-contracts.md) | Arithmetic `circuit`s, `ZKP.prove`/`ZKP.verify`, high-level `zk_tx` / `contract` shielded transactions, `UnderConstrainedCircuitDetector`, and Frozen Heart checks |
+| **05** | [Security Proofs & Baking](guide/05-proofs-and-baking.md) | Progressive L0–L3 rigor, `lemma`, `theorem`, incremental `game H2 = H1 with:` diffs, `~>` hop chains, Adequacy Gates 1–5, `Owl` info-flow pre-pass, CEGIS simulator synthesis, Lean 4 `PRHL` & ecosystem bridges |
+| **06** | [Cryptanalysis & Benchmarking](guide/06-cryptanalysis-and-bench.md) | `oven attack`/`burn`, pure-Rust `proofoven-solver` (CDCL/LRAT/`QF_BV`), `ConcurrentRosDetector`, custom `detector`/`attack_model` plugins, `test`/`property`, `bench`/`oven bigo`, sweeps, and GPU offload |
 
-### Architecture, Editors & Design References
+### Track 2 — Standard Library & Security Profiles (`stdlib/`)
 
-- [Architecture Overview](architecture.md) — Core design principles, reactive packages, 4-representation primitive contract, 3-layer verification pipeline, and memory-safety runtime architecture
-- [Runtime & Safety-First Optimization Plan](../specs/06-rust-runtime-and-integrations/plan.md#25-safety-first-vm-native-codegen--optional-jit-optimization-plan) — Staged safe VM (`#![forbid(unsafe_code)]`), native Rust transpilation, isolated Cranelift JIT boundaries, and leak/UB verification gates
-- [Editor & Git Syntax Highlighting](../editors/) — VS Code extension, Neovim syntax/filetype support, and Git (`bat`/`git-delta` + `.gitattributes` for GitHub)
-- [Alternatives & Landscape](alternatives.md) — Detailed comparison against EasyCrypt, SSProve, VCVio, Cryptol, CryptoVerif, Tamarin, CLAASP, and Jasmin/HACL\*
-- [Case Study: I-PSI-CA Proof Audit](case-study-i-psi-ca.md) — How ProofOven catches stateful single-round collapses, dropped advantage terms, and Appendix A reduction bugs
+Every primitive in `stdlib/` carries a standardized **Security & Industry Profile Card** (status, assumptions, classical/quantum bit-security, standards, attacks/pitfalls, ProofOven diagnostics, replacement) plus API signatures and a runnable ASCII `.oven` example.
+
+- **[Stdlib Landing & Master Security Matrix](stdlib/README.md)** — At-a-glance security classification & import map
+- [Math & Algebra](stdlib/math-and-algebra.md) — `std.math`, `GF(2^n)`, `Z(n)`, `std.linalg`, `std.poly` (`ntt`/`intt`), Set operations (`-`, `<=`, `xor`, `inter`, `union`)
+- [Bytes & Codecs](stdlib/bytes-and-codecs.md) — `std.bytes`, `std.text`, `hex"..."`, `chunks`/`flatten`/`rotl`, sandboxed `std.io`
+- [Distributions & RNG](stdlib/distributions-and-rng.md) — `std.dist`, `ChaCha20Rng`, `--seed os` / `OsRng`
+- [Hashing & MACs](stdlib/hashing-and-macs.md) — `SHA256`, `SHA3_256`, `BLAKE3`, `HMAC_SHA256`, `merkle_root`, `ROM` (+ planned `Poseidon2`)
+- [Symmetric Encryption](stdlib/symmetric-encryption.md) — `AES128`, `ChaCha20`, `OTP` (+ planned `AES-GCM`, `SPECK`, `Ascon`)
+- [Public-Key & Elliptic Curves](stdlib/public-key-and-ec.md) — `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal` (+ planned `RSA-OAEP`/`PSS`)
+- [Post-Quantum Cryptography](stdlib/post-quantum.md) — `MLKEM` (512/768/1024), `LWE`/`MLWE` (+ planned `ML-DSA`, `SLH-DSA`)
+- [MPC, 2PC & Garbling](stdlib/mpc-2pc-and-garbling.md) — Shamir SS, OT, PSI, PSI-CA, PSI-SUM, Garbled Circuits
+- [ZKP & Commitments](stdlib/zkp-and-commitments.md) — `SigmaBullets`, Pedersen, Fiat-Shamir, `zk_tx`
+- [Advanced Encryption & Obfuscation](stdlib/advanced-encryption-and-obfuscation.md) — Traitor Tracing (`BSW06`/`PLBE`/`BZ14`), Broadcast Encryption, ABE, FE, `iO`
+- [Classical & Legacy Schemes](stdlib/classical-and-legacy.md) — `std.classical.*` & `std.legacy.*` (broken/deprecated schemes + compiler guardrails)
+- [Hardness Assumptions](stdlib/assumptions.md) — `std.assump` (`DDH`, `DLOG`, `IND-CPA`, `ZK`, `KS`, `LWE`/`MLWE`/`SIS`, `iO`)
+
+### Track 3 — CLI, Pantry & Editors (`cli/`)
+
+- [CLI Commands Reference](cli/commands.md) — `roast`, `eval`, `repl`, `bake`, `cook`, `attack`, `estimate`, `diff`, `trace`, `bigo`, `sweep`, `test`, `bench`, `workers`
+- [Pantry & Kitchen Manifests](cli/pantry-and-kitchen.md) — `oven pantry`, `ProofOven.kitchen`, `proofoven.lock`, and optional Tier-2 `@pack/*` packs
+- [Editors & LSP](cli/editors-and-lsp.md) — VS Code, Neovim, Git/GitHub highlighting, and `oven lsp`
+
+### Track 4 — Architecture, Diagnostics & Case Studies (`reference/`)
+
+- [Architecture Overview](reference/architecture.md) — Reactive packages, 4-representation primitive contract, 3-layer verification pipeline, and `#![forbid(unsafe_code)]` runtime
+- [Alternatives & Landscape](reference/alternatives.md) — Detailed comparison against VCVio, EasyCrypt, SSProve, Cryptol, CryptoVerif, Tamarin, and Jasmin/HACL\*
+- [Diagnostics Reference](reference/diagnostics.md) — Complete index of `E_*`, `W_*` (including `W_BROKEN_PRIMITIVE` and `W_LEGACY_PRIMITIVE`), and `BRK-*` cryptanalysis codes
+- [Case Study: Multi-Round PSI-CA Proof Audit](reference/case-study-psi-ca.md) — How ProofOven catches stateful single-round collapses, dropped advantage terms, and broken guessing reductions
 
 ---
 
 ## 5-Minute Quickstart
 
-### 1. Write & Run a Classical Cipher (Caesar)
+### 1. Write & Attack a Classical Cipher (Caesar)
 
 Create `caesar.oven` using 100% plain keyboard ASCII:
 
@@ -58,17 +82,17 @@ test "Caesar round-trip":
   assert(caesar_dec(ct, 3) == pt, "decrypt mismatch")
 ```
 
-Run it directly—no `main` or `scenario` boilerplate needed:
+Run it directly — no `main` or `scenario` boilerplate needed:
 
 ```bash
 oven test caesar.oven
 oven eval caesar.oven 'Alpha26.decode(caesar_enc(Alpha26("HELLO"), 3))'
 # => "KHOOR"
 oven attack caesar.oven --pillar sym
-# => 🔥 BURNT: 26-key exhaustive & frequency key-recovery witness
+# => 🔥 BURNT (BRK-19): 26-key exhaustive & frequency key-recovery witness
 ```
 
-### 2. Standalone Crypto Math (CRT & Elliptic Curves — Zero `protocol` Wrapper)
+### 2. Standalone Crypto Math (CRT & Elliptic Curves)
 
 ProofOven works directly as a high-speed cryptographic calculator and scripting language:
 
@@ -97,73 +121,68 @@ oven roast math_demo.oven
 oven repl math_demo.oven
 ```
 
-### 3. Multi-Round Reactive Protocol (`I-PSI-CA-E`) — Roast, Bake, and Cook
+### 3. Interactive Protocols: Schnorr ID & Standard DH-Based PSI-CA
 
-Model a multi-round protocol with inline party arrows (`L -> S:`), run seeded simulations, verify its malicious-security proof, and export Overleaf-ready LaTeX:
+Model a classic 3-move Schnorr identification protocol or a standard Private Set Intersection Cardinality (PSI-CA) protocol using inline party arrows (`A -> B:`), simulate it, verify its security proof, and export camera-ready LaTeX:
 
 ```oven
 level L2
-import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.ec.Ristretto255
+import std.oracle.ROM
 import std.assump.{DDH, DLOG}
 
-module IPSICA_Quick(secparam lambda = 128, delta = 4, m_max = 64):
+module PSICA_Quick(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
   type Elem = Bits(256)
 
-  functionality F_I_PSI_CA:
-    parties: S, L
-    state:   gamma = empty_set, round_idx = 0
-    leakage: round_sizes: (Nat, Nat)
+  functionality F_PSI_CA:
+    parties: C, S
+    leakage: sizes: (Nat, Nat)
 
-    on input(S, InitSet(Y)):
-      gamma = Y
-      leak(round_sizes = (|Y|, 0))
+    on input(S, ServerSet(Y)):
+      leak(sizes = (|Y|, 0))
 
-    on input(L, RoundUpdate(X_r)) when round_idx < delta:
-      round_idx = round_idx + 1
-      deliver(L, RoundCard(round_idx, |X_r inter gamma|))
+    on input(C, ClientSet(X)):
+      leak(sizes = (|Y|, |X|))
+      deliver(C, Card(|X inter Y|))
 
-  protocol I_PSI_CA_E(ZKP: SigmaBullets)
-    realizes F_I_PSI_CA
-    requires ZKP.KnowledgeSoundness, ZKP.HVZK
-    assuming DDH(G), DLOG(G)
-    threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("ipsica/w")
+  protocol DH_PSI_CA
+    realizes F_PSI_CA
+    assuming DDH(G)
+    threat   semi-honest (1-of-2, PPT)
+    oracles  H: ROM("psica/h2g")
   :
-    enc = ElGamal.ThresholdExp(G, 2-of-2)
-    state: last_round = 0, acc = enc.zero()
+    round 1:
+      C: a <-$ Z_q
+         A_set = [ H(x)^a | x in X ]
+      C -> S: A_set
 
-    round r in 1..=delta:
-      L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
-      L -> S: (r, C_r, pi_L)
+    round 2:
+      S: b <-$ Z_q
+         B_set  = shuffle([ u^b | u in A_set ])
+         S_tags = shuffle([ H(y)^b | y in Y ])
+      S -> C: (B_set, S_tags)
 
-      S: verify r == last_round + 1                    else abort("replay")
-         verify ZKP.verify("ipsica/l", (r, C_r), pi_L) else abort("bad_zkp_l")
-         w = H(r, C_r)
-         acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
-         last_round = r
-         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
-      S -> L: (r, d_r, pi_S)
-
-      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S) else abort("bad_zkp_s")
-         output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
+    round 3:
+      C: S_double = { t^a | t in S_tags }
+         B_double = { v | v in B_set }
+         output Card(|B_double inter S_double|)
 ```
 
 Run the full workflow from the terminal:
 
 ```bash
-oven roast ipsica_e.oven --seed 0xC0FFEE       # Execute & inspect per-party views
-oven bigo  ipsica_e.oven --empirical           # Check O(delta * |X|) scaling
-oven bake  ipsica_e.oven --level L3            # Prove security (✓ BAKED / 🔥 BURNT)
-oven cook  ipsica_e.oven --to latex --out tex/ # Export zero-drift cryptocode LaTeX
-oven cook  ipsica_e.oven --to bin --entry I_PSI_CA_E --out ./ipsica-cli
+oven roast psi_ca.oven --seed 0xC0FFEE       # Execute & inspect per-party views
+oven bigo  psi_ca.oven --empirical           # Check O(|X| + |Y|) scaling
+oven bake  psi_ca.oven --level L3            # Prove security (✓ BAKED / 🔥 BURNT)
+oven cook  psi_ca.oven --to latex --out tex/ # Export zero-drift cryptocode LaTeX
+oven cook  psi_ca.oven --to bin --entry DH_PSI_CA --out ./psi-ca-cli
 ```
 
 ---
 
 ## Next Steps
 
-- New to `.oven`? Start with [01 — Syntax & Basics](01-syntax-and-basics.md).
-- Building standalone algorithms, ciphers, or math experiments? Read [02 — Functions & Standard Library](02-functions-and-stdlib.md).
-- Designing interactive protocols or auditing papers? Jump to [03 — Protocols & Scenarios](03-protocols-and-scenarios.md) and [05 — Security Proofs & Baking](05-proofs-and-baking.md).
+- New to `.oven`? Start with [01 — Syntax & Basics](guide/01-syntax-and-basics.md).
+- Looking up a primitive's security status, bit-security, or API? Jump to the [Stdlib Master Security Matrix](stdlib/README.md).
+- Need CLI flags, `ProofOven.kitchen`, or editor setup? See [CLI Commands](cli/commands.md) and [Editors & LSP](cli/editors-and-lsp.md).

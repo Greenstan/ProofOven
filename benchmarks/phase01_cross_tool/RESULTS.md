@@ -29,7 +29,7 @@
 | **Python 3 (pure)** | 107 | 118 | 2838 | 3521 | 164.42 | 167.66 | 150.00 | 91.2% | 15.12 |
 | **Rust (num-bigint release)** | 136 | 147 | 4757 | 5555 | 97.88 | 98.13 | 90.00 | 91.9% | 2.50 |
 
-## W4: Protocols (Schnorr 3-Round 10x + Reactive I-PSI-CA-E)
+## W4: Protocols (Schnorr 3-Round 10x + Reactive PSI-CA)
 
 | Tool | Norm LOC | Raw LOC | Norm Chars | Raw Chars | Wall Med (ms) | Wall p95 (ms) | CPU (ms) | CPU % | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -52,7 +52,7 @@
 
 1. **Code Conciseness (LOC & Characters — Core Ergonomics Win):**
    - On **W3 (CRT + P-256 ECC + Shamir)**, ProofOven takes **16 normalized LOC (597 chars)** vs. **101 LOC (2,649 chars)** in pure Python (**6.3× shorter**) and **123 LOC (4,650+ chars)** in Rust (**7.7× shorter**).
-   - On **W4 (Schnorr 3-Round + Multi-Round `I-PSI-CA-E` with ideal functionality + security headers)**, ProofOven expresses both the executable multi-party protocol *and* security/adequacy metadata in **~53 LOC**, roughly **1.4×–1.6× shorter than EasyCrypt** (which cannot execute concrete inputs directly) and **1.1×–1.3× shorter than ProVerif** (which cannot compute concrete elliptic-curve/set cardinalities).
+   - On **W4 (Schnorr 3-Round + Multi-Round `PSI_CA` with ideal functionality + security headers)**, ProofOven expresses both the executable multi-party protocol *and* security/adequacy metadata in **~53 LOC**, roughly **1.4×–1.6× shorter than EasyCrypt** (which cannot execute concrete inputs directly) and **1.1×–1.3× shorter than ProVerif** (which cannot compute concrete elliptic-curve/set cardinalities).
    - On **W1 & W2 (from-scratch ciphers)**, ProofOven matches or beats Python and Cryptol in LOC/characters while staying ~2× shorter than pure Rust — and runs `oven bake` (automated Caesar/Vigenère/Feistel breaking) + `oven cook --to latex` on the *exact same file*.
 2. **Runtime Speed, CPU & Memory Profile (Honest Phase 1 Baseline):**
    - **Low memory footprint:** `oven` runs in ~4–8 MiB Peak RSS (significantly lighter than Python's ~15–25 MiB interpreter baseline).

@@ -1,6 +1,7 @@
 use crate::stdlib::{
     self, bigint_to_be_bytes_fixed, bigint_to_value, crypto, dist, make_array_domain,
-    math, parse_raw_bigint, set_dedup, text_bytes, value_to_bigint, value_to_bytes_compact,
+    math, parse_raw_bigint, set_dedup, set_diff_values, set_is_proper_subset, set_is_subset,
+    set_sym_diff_values, text_bytes, value_key_string, value_to_bigint, value_to_bytes_compact,
     value_to_f64, values_equal,
 };
 use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome, TraceEvent, Value};
@@ -12,7 +13,7 @@ use proofoven_syntax::{
 };
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -947,11 +948,33 @@ impl EvalSession {
             return Ok(());
         }
         if item.path.first().map(|s| s.as_str()) == Some("std") {
-            if let Some(alias) = &item.alias {
-                if let Some(last) = item.path.last() {
-                    if let Some(val) = stdlib::lookup_stdlib(last) {
-                        self.define_local(alias.clone(), val.clone());
+            // Walk `std` namespace tree to bind imported stdlib symbols (e.g. `std.classical.Caesar`, `std.legacy.{DES, MD5}`)
+            let mut cur: Option<&Value> = stdlib::lookup_stdlib("std");
+            for seg in &item.path[1..] {
+                cur = match cur {
+                    Some(Value::Map(m)) => m.get(seg),
+                    _ => None,
+                };
+            }
+            if !item.group.is_empty() {
+                if let Some(Value::Map(m)) = cur {
+                    for sym in &item.group {
+                        if let Some(val) = m.get(sym) {
+                            self.define_local(sym.clone(), val.clone());
+                        }
                     }
+                }
+            } else if let Some(alias) = &item.alias {
+                if let Some(val) = cur.or_else(|| {
+                    item.path
+                        .last()
+                        .and_then(|last| stdlib::lookup_stdlib(last))
+                }) {
+                    self.define_local(alias.clone(), val.clone());
+                }
+            } else if item.path.len() >= 2 {
+                if let (Some(last), Some(val)) = (item.path.last(), cur) {
+                    self.define_local(last.clone(), val.clone());
                 }
             }
             return Ok(());
@@ -4030,6 +4053,16 @@ fn stmts_contain_yield(stmts: &[Spanned<Stmt>]) -> bool {
 
 #[inline(never)]
 pub(crate) fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if let (Value::Set(a), Value::Set(b)) = (lv, rv) {
+        let ok = match op {
+            BinOp::Le => set_is_subset(a, b),
+            BinOp::Lt => set_is_proper_subset(a, b),
+            BinOp::Ge => set_is_subset(b, a),
+            BinOp::Gt => set_is_proper_subset(b, a),
+            _ => unreachable!(),
+        };
+        return Ok(Value::Bool(ok));
+    }
     let ord = compare_values(lv, rv).map_err(ControlFlow::Error)?;
     let ok = match op {
         BinOp::Lt => ord.is_lt(),
@@ -4223,6 +4256,9 @@ pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if let (Value::Set(a), Value::Set(b)) = (lv, rv) {
+        return Ok(Value::Set(set_diff_values(a, b)));
+    }
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         let neg = crypto::ec_neg(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_add(lv, &neg).map_err(ControlFlow::Error);
@@ -4596,6 +4632,7 @@ pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
 #[inline(never)]
 pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
+        (Value::Set(a), Value::Set(b)) => Ok(Value::Set(set_sym_diff_values(a, b))),
         (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
         (Value::List(a), Value::List(b)) => {
             if a.len() != b.len() {
@@ -4881,8 +4918,16 @@ pub(crate) fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("inter expects sets/lists".to_string()));
     };
-    let out: Vec<Value> = a.iter().filter(|x| b.iter().any(|y| values_equal(x, y))).cloned().collect();
-    Ok(Value::Set(set_dedup(out)))
+    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = HashSet::with_capacity(a.len().min(b_keys.len()));
+    let mut out = Vec::with_capacity(a.len().min(b_keys.len()));
+    for x in a {
+        let k = value_key_string(x);
+        if b_keys.contains(&k) && seen.insert(k) {
+            out.push(x.clone());
+        }
+    }
+    Ok(Value::Set(out))
 }
 
 #[inline(never)]
@@ -4890,9 +4935,14 @@ pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("union expects sets/lists".to_string()));
     };
-    let mut out = a.clone();
-    out.extend_from_slice(b);
-    Ok(Value::Set(set_dedup(out)))
+    let mut seen = HashSet::with_capacity(a.len() + b.len());
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    for x in a.iter().chain(b.iter()) {
+        if seen.insert(value_key_string(x)) {
+            out.push(x.clone());
+        }
+    }
+    Ok(Value::Set(out))
 }
 
 #[inline(never)]

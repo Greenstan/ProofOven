@@ -16,12 +16,12 @@ pub fn soundness_mutant_suite() -> Vec<MutantSpec> {
     vec![
         MutantSpec {
             id: "MUT-ZKP-DROP",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Delete zkpVfy check on server message handler allowing forged proofs.",
             expected_codes: &["E_PROOF_SIM_FAIL", "W_MISSING_ZKP_VFY"],
             expected_verdict: OvenVerdict::Burnt,
             mutated_source: r#"level L2
-protocol I_PSI_CA_ZkpDrop:
+protocol PSI_CA_ZkpDrop:
   state: acc = 0
   round 1:
     L -> S: (C_1, pi_L)
@@ -45,12 +45,12 @@ proof:
         },
         MutantSpec {
             id: "MUT-WEAKEN-PRIM",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Downgrade KnowledgeSoundness to plain Soundness while invoking ZKP.extract.",
             expected_codes: &["E_ADEQ_WEAK_PRIMITIVE", "E_ADEQ_QUANTUM_RO_MISMATCH"],
             expected_verdict: OvenVerdict::Underbaked,
             mutated_source: r#"level L3
-theorem ipsica_weak_zkp
+theorem psi_ca_weak_zkp
   requires ZKP.Soundness
   claim: Real ~= Ideal
   bound: 0
@@ -61,13 +61,13 @@ proof:
 "#,
         },
         MutantSpec {
-            id: "MUT-IPSICA-QUARTER",
-            target: "I-PSI-CA-E",
-            description: "Inject the Appendix A 1/4 guessing loss while claiming zero advantage bound.",
+            id: "MUT-PSI-QUARTER",
+            target: "PSI-CA",
+            description: "Inject the 1/4 unconditioned guessing loss while claiming zero advantage bound.",
             expected_codes: &["E_REDUCTION_FALSIFIED", "E_LEAN_BOUND_MISMATCH"],
             expected_verdict: OvenVerdict::Burnt,
             mutated_source: r#"level L2
-theorem ipsica_quarter_bug
+theorem psi_ca_quarter_bug
   claim: Real ~= Ideal
   bound: 0
 proof:
@@ -76,7 +76,7 @@ proof:
         },
         MutantSpec {
             id: "MUT-ROUND-COLLAPSE",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Collapse a stateful multi-round protocol into a single-round stateless IND claim.",
             expected_codes: &["E_ADEQ_STATEFUL_COLLAPSE"],
             expected_verdict: OvenVerdict::Underbaked,
@@ -100,7 +100,7 @@ proof:
         },
         MutantSpec {
             id: "MUT-TOY-DRIFT",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Substitute a simplified toy protocol Pi_toy inside the security experiment.",
             expected_codes: &["E_ADEQ_PROTOCOL_IDENTITY_MISMATCH"],
             expected_verdict: OvenVerdict::Underbaked,
@@ -168,7 +168,7 @@ proof:
         },
         MutantSpec {
             id: "MUT-SIM-LEAK",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Simulator directly reads honest party private input or secret key.",
             expected_codes: &["E_ADEQ_SIM_ISOLATION_VIOLATION", "E_PROVER_SECRET_ESCAPE"],
             expected_verdict: OvenVerdict::Burnt,
@@ -235,12 +235,12 @@ proof:
         },
         MutantSpec {
             id: "MUT-REPLAY-GUARD",
-            target: "I-PSI-CA-E",
+            target: "PSI-CA",
             description: "Strip round counter replay guard in stateful server handler.",
             expected_codes: &["E_PROTO_REPLAY_FOUND"],
             expected_verdict: OvenVerdict::Burnt,
             mutated_source: r#"level L2
-protocol IPSICA_NoReplayGuard:
+protocol PSI_CA_NoReplayGuard:
   state: acc = 0
   round r in 1..=4:
     L -> S: (r, C_r)

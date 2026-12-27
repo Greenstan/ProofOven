@@ -276,7 +276,7 @@ fn live_computational_multihop_certificates_verify_with_lean4() {
             ],
         ),
         (
-            "I_PSI_CA_E_UC",
+            "PSI_CA_UC",
             "n * Adv_DDH + 1/4",
             vec!["DDH".to_string(), "PRF".to_string()],
             "uc_realizes",

@@ -114,7 +114,7 @@ proof:
 }
 
 // ---------------------------------------------------------------------------
-// 3. Valid Computational Proofs (PRF->IND-CPA, Feistel, ElGamal, Schnorr, I-PSI-CA-E)
+// 3. Valid Computational Proofs (PRF->IND-CPA, Feistel, ElGamal, Schnorr, PSI-CA)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -194,12 +194,12 @@ module CompSuite(secparam lambda = 128, delta = 16):
 }
 
 #[test]
-fn flagship_ipsica_e_file_proves_baked() {
-    let ipsica_src = include_str!("../../../../benchmarks/i-psi-ca/ipsica_e.oven");
-    let (_, report) = compile_and_prove(ipsica_src, &ProverConfig::default());
-    let thm = find_theorem(&report, "ipsica_e_malicious_security");
-    assert!(thm.bound_algebra_valid, "I-PSI-CA-E bound invalid: {:?}", thm.diagnostics);
-    assert_eq!(thm.verdict, OvenVerdict::Baked, "I-PSI-CA-E diags: {:?}", thm.diagnostics);
+fn flagship_psi_ca_file_proves_baked() {
+    let psi_ca_src = include_str!("../../../../benchmarks/psi/psi_ca.oven");
+    let (_, report) = compile_and_prove(psi_ca_src, &ProverConfig::default());
+    let thm = find_theorem(&report, "psi_ca_malicious_security");
+    assert!(thm.bound_algebra_valid, "PSI-CA bound invalid: {:?}", thm.diagnostics);
+    assert_eq!(thm.verdict, OvenVerdict::Baked, "PSI-CA diags: {:?}", thm.diagnostics);
     assert_eq!(thm.regime, SecurityRegime::Computational);
     let est = thm.complexity.as_ref().unwrap();
     assert!(est.overall_provable_bits >= 128.0, "expected >= 128b on P-384, got {est:?}");
@@ -568,7 +568,7 @@ fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_m
         "MUT-ZKP-DROP",
         "MUT-ASSUMP-DROP",
         "MUT-WEAKEN-PRIM",
-        "MUT-IPSICA-QUARTER",
+        "MUT-PSI-QUARTER",
         "MUT-ROUND-COLLAPSE",
         "MUT-TOY-DRIFT",
         "MUT-FS-OMIT",
@@ -601,7 +601,7 @@ fn soundness_mutant_suite_contains_all_14_mandatory_operators_and_kills_prover_m
             "MUT-ZKP-DROP"
                 | "MUT-ASSUMP-DROP"
                 | "MUT-WEAKEN-PRIM"
-                | "MUT-IPSICA-QUARTER"
+                | "MUT-PSI-QUARTER"
                 | "MUT-ROUND-COLLAPSE"
                 | "MUT-TOY-DRIFT"
                 | "MUT-QUBIT-CLONE"

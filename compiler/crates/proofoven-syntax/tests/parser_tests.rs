@@ -230,7 +230,7 @@ fn test_comprehensions_maps_sets_slices_and_using() {
     let _ = must_parse_expr("AES128.encrypt(pt, <-$ uniform(Bits(128)))");
 
     // `using` primitive swap + dotted named call args
-    let call = must_parse_expr("I_PSI_CA_E(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2}])");
+    let call = must_parse_expr("PSI_CA(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2}])");
     match call.node {
         Expr::Call { using, args, .. } => {
             assert_eq!(using.len(), 1);
@@ -320,17 +320,17 @@ protocol SchnorrID(G: PrimeOrderGroup(lambda)):
 }
 
 #[test]
-fn test_full_ipsica_e_from_spec() {
+fn test_full_psi_ca_from_spec() {
     let src = r#"
 level L3
 import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
 import std.assump.{DDH, DLOG}
 
-module IPSICA_E(secparam lambda = 128, delta, m_max):
+module PSI_CA_Suite(secparam lambda = 128, delta, m_max):
   algebra G : PrimeOrderGroup(lambda)
   type Elem = Bits(256)
 
-  functionality F_I_PSI_CA:
+  functionality F_PSI_CA:
     parties: S, L
     state:   gamma = empty_set, round_idx = 0
     leakage: round_sizes: (Nat, Nat)
@@ -345,34 +345,34 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
       leak(round_sizes = (|gamma|, |X_r|))
       deliver(L, RoundCard(round_idx, card_r))
 
-  @latex(fig = "fig:ipsica-e", style = "cryptocode")
-  protocol I_PSI_CA_E(ZKP: SigmaBullets)
-    realizes F_I_PSI_CA
+  @latex(fig = "fig:psi-ca", style = "cryptocode")
+  protocol PSI_CA(ZKP: SigmaBullets)
+    realizes F_PSI_CA
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("ipsica/w")
+    oracles  H: ROM("psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc = enc.zero()
 
     round r in 1..=delta:
       L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+         pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
       L -> S: (r, C_r, pi_L)
 
       S: verify r == last_round + 1                      else abort("replay")
-         verify ZKP.verify("ipsica/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
+         verify ZKP.verify("psi_ca/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
          w = H(r, C_r)
          acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
          last_round = r
          (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
+      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
          output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
 
-  scenario "ipsica_e_replay_check" for I_PSI_CA_E(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
+  scenario "psi_ca_replay_check" for PSI_CA(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
     inputs:
       S.InitSet             = { 0x01, 0x02, 0x03 }
       L.RoundUpdate[1]     <-$ uniform(Set(Elem, 8))
@@ -402,18 +402,18 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
       ~> H_blind       by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
 
-  theorem ipsica_e_malicious_security
+  theorem psi_ca_malicious_security
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT) in ROM(H)
-    claim:   I_PSI_CA_E realizes F_I_PSI_CA
+    claim:   PSI_CA realizes F_PSI_CA
     bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
   proof:
     case honest(S, L):
       by egg (elgamal_hom_correct, zkp_complete)
 
     case corrupt(L) using Sim_L:
-      game H1 = Real(I_PSI_CA_E) with:
+      game H1 = Real(PSI_CA) with:
         replace H by LazyRO(H)
       game H2 = H1 with:
         on recv(l2s, (r, C_r, pi_L)):
@@ -423,26 +423,26 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
         on query H(r, C_r):
           if (r, C_r) in ro_tab: bad_coll = true
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> H1            by egg (rw_ro_lazy_eager)
         ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L  | loss: Adv(DLOG(G))
         ~> H3            by bad_event(bad_coll) using ro_collision_bound   | loss: (q_H + delta)^2 / 2^(lambda + 1)
         ~> Ideal(Sim_L)  by hybrid r in 1..=delta using single_round_ddh_rerand | loss: delta * Adv(DDH(G))
 
     case corrupt(S) using Sim_S:
-      game G1 = Real(I_PSI_CA_E) with:
+      game G1 = Real(PSI_CA) with:
         replace L.prove by ZKP.sim_prove
       game G2 = G1 with:
         replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> G1            by hybrid r in 1..=delta using ZKP.HVZK               | loss: 0
         ~> G2            by hybrid r in 1..=delta using single_round_ddh_rerand | loss: delta * Adv(DDH(G))
         ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S      | loss: Adv(DLOG(G))
 
     check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
 
-  refine ipsica_e_malicious_security:
+  refine psi_ca_malicious_security:
     profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
     params:  G = Curve.P384
@@ -455,7 +455,7 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
     assert_eq!(sf.items[0].node, TopDecl::Level(Level::L3));
     match &sf.items[3].node {
         TopDecl::Module { name, body, .. } => {
-            assert_eq!(name, "IPSICA_E");
+            assert_eq!(name, "PSI_CA_Suite");
             assert_eq!(body.len(), 9);
             // Verify Scenario seed parsed properly
             match &body[4].node {
@@ -469,13 +469,13 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
             // Verify Theorem proof cases
             match &body[7].node {
                 TopDecl::Theorem { name, proof, .. } => {
-                    assert_eq!(name, "ipsica_e_malicious_security");
+                    assert_eq!(name, "psi_ca_malicious_security");
                     assert_eq!(proof.len(), 4); // 3 cases + check_bound
                 }
                 other => panic!("expected Theorem, got {other:?}"),
             }
         }
-        other => panic!("expected Module IPSICA_E, got {other:?}"),
+        other => panic!("expected Module PSI_CA_Suite, got {other:?}"),
     }
 }
 
@@ -510,7 +510,7 @@ fn rejection_sample(max_val) @ Cost { time: O(1) } decreases max_val:
 bench "Caesar & PSI-CA":
   time(enc3(Alpha26("HELLO")), iters = 10_000)
   time(batch_exp(big_set, a), device = gpu)
-  bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))
+  bigo(PSI_CA, vary = (delta: 1..32, n: 16..256))
   plot(xs = [16, 32, 64, 128], ys = sweep_times)
 
 test "AES-128 NIST FIPS 197":
@@ -633,7 +633,7 @@ fn test_parse_performance_1500_lines() {
 }
 
 #[test]
-fn test_remaining_decls_stmts_and_ipsica_format_idempotence() {
+fn test_remaining_decls_stmts_and_psi_ca_format_idempotence() {
     let src = r#"
 secparam lambda = 128
 const BLOCK_LEN: Int = 16

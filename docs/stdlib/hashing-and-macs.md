@@ -1,0 +1,208 @@
+# Hashing, MACs & Random Oracles (`std.hash`, `std.crypto`, `std.oracle.ROM`)
+
+Cryptographic hash functions, keyed message authentication codes, parallel Merkle trees, algebraic ZK hashes, and idealized Random Oracles.
+
+---
+
+## 1. `SHA256`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | Collision Resistance (`CRHF`), Preimage Resistance, or Random Oracle (`ROM`) |
+| **Concrete Security** | 128 b collision / 256 b preimage (classical) · ~85 b BHT / 128 b CNS collision, 128 b Grover preimage (quantum) |
+| **Standards & Industry Use** | NIST FIPS 180-4; TLS 1.3, X.509, Bitcoin, Git, NIST SP 800-57 |
+| **Known Attacks & Pitfalls** | Vulnerable to **length-extension attacks** if used naively as `SHA256(key \|\| msg)` for a MAC; truncated outputs lower birthday collision bound |
+| **ProofOven Detection** | `oven attack --pillar proto` / `oven lint` flags raw `H(k \|\| m)` MACs (`W_KEY_OR_AUTH_BROKEN`) and missing domain separation (`E_ADEQ_DOMAIN_SEP_COLLISION`) |
+| **Recommended Replacement** | Use `HMAC_SHA256` for MACs, or `SHA3_256` / `BLAKE3` when length-extension immunity is desired |
+
+#### API & Signatures
+
+- `SHA256(msg: Byte[*] | Str) -> Byte[32]`
+
+#### Runnable Example
+
+```oven
+import std.hash.SHA256
+import std.text.Hex
+
+test "FIPS 180-4 SHA-256 vector":
+  digest = SHA256("abc")
+  assert(Hex.encode(digest) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+```
+
+---
+
+## 2. `SHA3_256`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | Keccak-f[1600] sponge indifferentiability (`CRHF` / `ROM` / `QROM`) |
+| **Concrete Security** | 128 b collision / 256 b preimage (classical) · ~85–128 b collision / 128 b preimage (quantum); capacity `c = 512` bits |
+| **Standards & Industry Use** | NIST FIPS 202; post-quantum FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), Ethereum |
+| **Known Attacks & Pitfalls** | Immune to length-extension attacks; still requires explicit domain separation across protocol contexts |
+| **ProofOven Detection** | `oven bake` checks domain-separation hygiene (`E_ADEQ_DOMAIN_SEP_COLLISION`) and sponge capacity bounds |
+| **Recommended Replacement** | N/A — modern NIST standard (use `BLAKE3` if maximum CPU/tree speed is needed) |
+
+#### API & Signatures
+
+- `SHA3_256(msg: Byte[*] | Str) -> Byte[32]`
+
+#### Runnable Example
+
+```oven
+import std.hash.SHA3_256
+import std.text.Hex
+
+test "FIPS 202 SHA3-256 vector":
+  digest = SHA3_256("abc")
+  assert(Hex.encode(digest) == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
+```
+
+---
+
+## 3. `BLAKE3`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | BLAKE3 ARX compression & Merkle tree-mode indifferentiability (`CRHF` / `ROM`) |
+| **Concrete Security** | 128 b collision / 256 b preimage (classical) · ~85–128 b collision / 128 b preimage (quantum) |
+| **Standards & Industry Use** | BLAKE3 specification (O'Connor et al.); Bao verified streaming, Rust ecosystem, ProofOven IR & lockfile provenance |
+| **Known Attacks & Pitfalls** | 7-round ChaCha-like compression has conservative safety margin; still requires explicit domain separation when reused across sub-protocols |
+| **ProofOven Detection** | `oven bake` enforces domain-tag uniqueness (`E_ADEQ_DOMAIN_SEP_COLLISION`) |
+| **Recommended Replacement** | N/A — recommended default for high-throughput hashing; use `SHA256` or `SHA3_256` when NIST FIPS compliance is mandated |
+
+#### API & Signatures
+
+- `BLAKE3(msg: Byte[*] | Str) -> Byte[32]`
+
+#### Runnable Example
+
+```oven
+import std.hash.BLAKE3
+
+test "BLAKE3 digest length and determinism":
+  d1 = BLAKE3("ProofOven")
+  d2 = BLAKE3("ProofOven")
+  assert(len(d1) == 32)
+  assert(d1 == d2)
+```
+
+---
+
+## 4. `HMAC_SHA256`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | SHA-256 compression function PRF / NMAC assumption |
+| **Concrete Security** | 256 b key / 128 b tag forgery resistance (classical) · 128 b quantum (Grover key search) |
+| **Standards & Industry Use** | RFC 2104, RFC 4231, FIPS 198-1; TLS 1.3, HKDF (RFC 5869), JWT, IPsec |
+| **Known Attacks & Pitfalls** | Non-constant-time tag comparison leaks MAC bytes via timing; truncating tags below 128 bits weakens forgery resistance; MAC-then-Encrypt is fragile compared to Encrypt-then-MAC |
+| **ProofOven Detection** | `oven check` flags secret-dependent tag branches (`E_TYPE_SECRET_BRANCH`); `oven attack` checks unauthenticated ciphertexts (`W_KEY_OR_AUTH_BROKEN`) |
+| **Recommended Replacement** | N/A — standard MAC; for combined encryption + authentication prefer AEAD (`AES-GCM` / `ChaCha20-Poly1305`) |
+
+#### API & Signatures
+
+- `HMAC_SHA256(key: Byte[*] | Str, msg: Byte[*] | Str) -> Byte[32]`
+
+#### Runnable Example
+
+```oven
+import std.hash.HMAC_SHA256
+import std.text.Hex
+
+test "RFC 4231 Test Case 2":
+  tag = HMAC_SHA256("Jefe", "what do ya want for nothing?")
+  assert(Hex.encode(tag) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+```
+
+---
+
+## 5. `merkle_root`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | Collision Resistance (`CRHF`) of underlying `BLAKE3` hash |
+| **Concrete Security** | 128 b collision / second-preimage resistance (classical) · ~85–128 b quantum |
+| **Standards & Industry Use** | Certificate Transparency, ZK rollups, hash-based PQ signatures (SLH-DSA / XMSS), verifiable logs |
+| **Known Attacks & Pitfalls** | Second-preimage leaf/internal-node confusion if domain separation prefixes (`0x00` leaf vs `0x01` internal) are omitted; odd-leaf duplication malleability |
+| **ProofOven Detection** | `oven bake` checks domain-separation hygiene; `--device auto\|cpu\|gpu` runs Tier-A parallel Merkle hashing (`W_GPU_FALLBACK_CPU` if no GPU) |
+| **Recommended Replacement** | N/A — canonical parallel Merkle tree root helper |
+
+#### API & Signatures
+
+- `merkle_root(leaves: (Byte[*] | Str)[*]) -> Byte[32]` — parallel `BLAKE3` binary Merkle root
+
+#### Runnable Example
+
+```oven
+import std.crypto.merkle_root
+
+test "Parallel BLAKE3 Merkle root":
+  r1 = merkle_root(["leaf0", "leaf1", "leaf2", "leaf3"])
+  r2 = merkle_root(["leaf0", "leaf1", "leaf2", "leaf4"])
+  assert(len(r1) == 32)
+  assert(r1 != r2)
+```
+
+---
+
+## 6. `ROM` (`RandomOracle`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `THEORETICAL (INTERFACE)` |
+| **Required Assumptions** | Idealized Random Oracle Model (`ROM`); NOT sound against superposition quantum queries (requires `QROM`) |
+| **Concrete Security** | Idealized `q_H^2 / 2^(lambda + 1)` collision bound, `q_H / 2^lambda` guessing bound |
+| **Standards & Industry Use** | Security proofs for Fiat-Shamir, RSA-OAEP, RSA-PSS, Fujisaki-Okamoto transform, ECDH-PSI |
+| **Known Attacks & Pitfalls** | Using `ROM` under a quantum (`QPT`) threat model; inspecting `RO.query_list` classically under `QROM`; reusing the same domain tag across independent oracle calls |
+| **ProofOven Detection** | Adequacy Gate 3 enforces **`E_ADEQ_QUANTUM_RO_MISMATCH`**, **`E_ADEQ_QROM_CLASSICAL_INSPECT`**, and **`E_ADEQ_DOMAIN_SEP_COLLISION`** |
+| **Recommended Replacement** | Instantiate with `SHA256`, `SHA3_256`, or `BLAKE3` via `using H = ...` for execution; use `QROM` + `qrom_o2h` for post-quantum proofs |
+
+#### API & Signatures
+
+- `oracles H: ROM("domain/tag")` — protocol-level lazy/eager programmable Random Oracle
+- `stub H_ideal : Bits(*) -> Bits(256) as RandomOracle` — executable stub swappable via `using H = ...`
+
+#### Runnable Example
+
+```oven
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+fn derive_tag(x: Str) -> Byte[32]:
+  H_ideal(x)
+```
+
+---
+
+## 7. `Poseidon2` *(Planned Full Algebraic KAT / Grobner Suite)*
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(ZK-friendly algebraic hash; planned full KAT & Grobner audit)* |
+| **Required Assumptions** | Algebraic sponge / resistance to Grobner-basis, interpolation, and CICO attacks |
+| **Concrete Security** | 128 b classical (parameterized over BN254/BLS12-381/Goldilocks fields) · ~64–85 b quantum collision |
+| **Standards & Industry Use** | Grassi et al. (2023); Plonky3, SP1, Halo2, zkEVMs, shielded `zk_tx` circuits |
+| **Known Attacks & Pitfalls** | Insufficient full or partial rounds enable algebraic Grobner-basis / interpolation breaks; NOT a drop-in replacement for SHA-2/3 outside ZK circuits |
+| **ProofOven Detection** | `oven attack --pillar zk` checks circuit constraints (`E_ZK_UNCONSTRAINED_WITNESS`); `@pack/groebner` supports algebraic round-reduced audits |
+| **Recommended Replacement** | Use `Poseidon2` inside arithmetic ZK circuits (`zk_tx`); use `SHA3_256` or `BLAKE3` for general hashing |
+
+#### API & Signatures
+
+- `Poseidon2(inputs: Field[*]) -> Field` *(available in `std.hash.Poseidon2` and `std.crypto.Poseidon2`)*
+
+#### Runnable Example
+
+```oven
+import std.hash.Poseidon2
+
+fn note_commitment(val: Int, nonce: Int) -> Int:
+  Poseidon2(val, nonce)
+
+test "Poseidon2 deterministic commitment":
+  assert(note_commitment(100, 7) == note_commitment(100, 7))
+```

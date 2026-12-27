@@ -7,6 +7,7 @@ use crate::lower::{
     collect_pattern_idents, collect_stmt_idents, collect_stmts_idents, expr_contains_verify_call,
     extract_device_hint, format_expr, has_attr, is_bit_level_type, is_io_expr,
 };
+use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
 use crate::types::TypedIr;
 
 /// Run static type, purity, constant-time, rigor-level, GPU-offload, and ZKP-verify checks.
@@ -153,7 +154,70 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
         }
     }
 
+    // 7. W_BROKEN_PRIMITIVE / W_LEGACY_PRIMITIVE
+    check_legacy_primitive_guardrails(ir, &mut diags);
+
     diags
+}
+
+fn check_legacy_primitive_guardrails(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    let mut emitted: BTreeSet<(&'static str, String)> = BTreeSet::new();
+    for finding in scan_legacy_primitives(&ir.ast) {
+        if finding.allowed_by_attr {
+            continue;
+        }
+        let key = (finding.primitive.name, finding.context.clone());
+        if !emitted.insert(key) {
+            continue;
+        }
+        match finding.primitive.status {
+            PrimitiveStatus::Broken => {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_BROKEN_PRIMITIVE",
+                        finding.span,
+                        format!(
+                            "broken/toy primitive `{}` used in {} ({}); replace with {}",
+                            finding.primitive.name,
+                            finding.context,
+                            finding.primitive.broken_assumption,
+                            finding.primitive.replacement
+                        ),
+                    )
+                    .with_repair(format!(
+                        "Replace `{}` with {}.",
+                        finding.primitive.name, finding.primitive.replacement
+                    ))
+                    .with_repair(
+                        "For educational/historical scripts, silence this warning with `@allow(legacy_primitive)`.",
+                    ),
+                );
+            }
+            PrimitiveStatus::Legacy => {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_LEGACY_PRIMITIVE",
+                        finding.span,
+                        format!(
+                            "deprecated/weak legacy primitive `{}` used in {} ({}); replace with {}",
+                            finding.primitive.name,
+                            finding.context,
+                            finding.primitive.broken_assumption,
+                            finding.primitive.replacement
+                        ),
+                    )
+                    .with_repair(format!(
+                        "Replace `{}` with {}.",
+                        finding.primitive.name, finding.primitive.replacement
+                    ))
+                    .with_repair(
+                        "For legacy interop or educational scripts, silence this warning with `@allow(legacy_primitive)`.",
+                    ),
+                );
+            }
+            PrimitiveStatus::Recommended => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

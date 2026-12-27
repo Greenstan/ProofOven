@@ -98,7 +98,7 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | ProofOven ID | Name | Refs (K–L / B–S / Std) | Notes / Security Properties | Assumptions & Model | 4-Rep | Prio |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
 | `pk.enc.elgamal` | ElGamal Encryption | K–L §12.4 / B–S §11.4 | Multiplicative homomorphic PKE over prime-order `G`; `IND_CPA` (malleable!) | `DDH[G]`, `Std`, `Q-Broken` | E, S, R, L | P0 |
-| `pk.enc.thresh_exp_elgamal` | Threshold Exp-ElGamal | Pedersen 1991 / I-PSI-CA | `t`-of-`n` threshold keygen + additive-in-exponent (`g^m`), partial decryption + DLEQ proof; **primary I-PSI-CA benchmark primitive** | `DDH[G]`, `Std` (+ `ROM` for DLEQ), `Q-Broken` | E, S, R, L | P0 |
+| `pk.enc.thresh_exp_elgamal` | Threshold Exp-ElGamal | Pedersen 1991 / PSI-CA & PSI-SUM | `t`-of-`n` threshold keygen + additive-in-exponent (`g^m`), partial decryption + DLEQ proof; **primary PSI-CA / PSI-SUM benchmark primitive** | `DDH[G]`, `Std` (+ `ROM` for DLEQ), `Q-Broken` | E, S, R, L | P0 |
 | `pk.enc.paillier` | Paillier Encryption | K–L §13.9 / B–S §11.9 | Additive homomorphic PKE over `ℤ_{N²}*`; `IND_CPA` | `DCR[N]`, `Std`, `Q-Broken` | E, S, R, L | P1 |
 | `pk.enc.rsa_oaep` | RSA-OAEP | K–L §12.5 / B–S §12.4 / PKCS#1 v2.2 | `IND_CCA2` (note: textbook RSA included only with `Insecure` lint!) | `RSA[N]` (+ partial-domain OW), `ROM`, `Q-Broken` | E, S, R, L | P1 |
 | `pk.enc.cramer_shoup` | Cramer–Shoup | K–L §12.7 / B–S §12.3 | `IND_CCA2` without `ROM` | `DDH[G]` + `TCR` (`CRHF`), `Std`, `Q-Broken` | E, S, R, L | P2 |
@@ -173,7 +173,7 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | ProofOven ID | Name | Refs | Setup / Proof Size / Verifier | Primary Assumptions & Model | 4-Rep | Prio |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
 | `zk.bp.bulletproofs` | **Bulletproofs** (+ Bulletproofs+) | Bünz et al. 2018 / Chung et al. 2022 | Transparent; `O(log n)` range proofs, R1CS, aggregated proofs | `DLOG[G]`, `ROM` (or `AGM+ROM`) | E, S, R, L | P1 |
-| `zk.bp.sigma_bullets` | **Σ-Bullets** | I-PSI-CA / composed Σ + IPA | Hybrid Σ-protocol + Bulletproofs range/re-encryption proof (**primary I-PSI-CA-E/BF benchmark!**); exposes `KnowledgeSoundness` (`Extract`) | `DLOG[G]` + `DDH[G]`, `ROM` | E, S, R, L | P0 |
+| `zk.bp.sigma_bullets` | **Σ-Bullets** | Composed Σ + IPA | Hybrid Σ-protocol + Bulletproofs range/re-encryption proof (**primary PSI-CA / PSI-SUM benchmark!**); exposes `KnowledgeSoundness` (`Extract`) | `DLOG[G]` + `DDH[G]`, `ROM` | E, S, R, L | P0 |
 | `zk.snark.groth16` | **Groth16** | Groth 2016 / FKL 2018 | Circuit-specific SRS; 3 group elems (`O(1)`); 3 pairings; simulation-extractable variant | `q-type` (`q-DL` / `GGM` / `AGM`), `Q-Broken` | E, S (R1CS), R, L | P1 |
 | `zk.snark.plonk` | **PLONK** (+ Plookup / Halo2-IPA) | Gabizon–Williamson–Ciobotaru 2019 | Universal updatable SRS (with `KZG`) or transparent (with `IPA`); custom gates & lookup args | `KZG`: `q-SDH` + `AGM` + `ROM`; `IPA`: `DLOG` + `ROM` | E, S (PLONKish), R, L | P1 |
 | `zk.stark.fri` | **STARKs / FRI** (+ DEEP-FRI; STIR/WHIR notes) | Ben-Sasson et al. 2018 | Transparent, hash-only, `O(log² n)` proof; AIR arithmetization; Reed–Solomon proximity gap | `CRHF` (`Hash`), `ROM` / `QROM`, `PQ` | E, S (AIR), R, L | P2 |
@@ -201,9 +201,9 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `mpc.proto.bgw` | **BGW** | Ben-Or–Goldwasser–Wigderson 1988 | Arithmetic circuit MPC; `t < n/2` semi-honest, `t < n/3` malicious (with VSS) | `IT` (private channels) | E, S, R, L | P1 |
 | `mpc.proto.gmw` | **GMW** | Goldreich–Micali–Wigderson 1987 | Boolean/arithmetic MPC; OT-based AND gates (`O(depth)` rounds) | `F_OT` (`DDH`/`LPN`/`MLWE`) | E, S, R, L | P1 |
 | `mpc.proto.spdz` | **SPDZ** (+ MASCOT / Overdrive) | Damgård et al. 2012 / Keller et al. | Dishonest majority `t < n`, active security with MAC abort (`IT` MAC + preprocessing) | `F_PREP` (`LWE`/`BGV`/`OT`) | E, S, R, L | P2 |
-| `mpc.proto.psi` | **PSI** (ECDH-PSI, OPRF/VOLE-PSI) | Meadows 1986 / Rindal–Schoppmann 2021 | Implements `F_PSI`; semi-honest & malicious (`O(n)` VOLE-PSI) | `DDH`+`ROM` or `VOLE`/`LPN` | E, S, R, L | P1 |
-| `mpc.proto.psi_ca` | **PSI-CA** (PSI Cardinality) | De Cristofaro et al. 2012 | Implements `F_PSI_CA` (reveals only `|X ∩ Y|`) | `DDH` + `ROM` | E, S, R, L | P1 |
-| `mpc.proto.i_psi_ca` | **I-PSI-CA** (`I-PSI-CA-E` & `I-PSI-CA-BF`) | ProofOven Case Study ([`case-study-i-psi-ca.md`](../../docs/case-study-i-psi-ca.md)) | Reactive multi-round `F_I_PSI_CA` (stateful `(γ, a⃗)` across `δ` rounds); **primary adequacy + Lean simulation benchmark!** | `DDH[G]` + `DLOG[G]` (`Σ-Bullets`) + `ROM` | E, S (SMT), R, L | P0 |
+| `mpc.proto.psi` | **PSI** (ECDH-PSI, OPRF/VOLE-PSI) | Meadows 1986 / Rindal–Schoppmann 2021 | Implements `F_PSI` (reveals exact intersection `X inter Y`); semi-honest & malicious (`O(n)` VOLE-PSI) | `DDH`+`ROM` or `VOLE`/`LPN` | E, S (SMT), R, L | P0 |
+| `mpc.proto.psi_ca` | **PSI-CA** (PSI Cardinality, single & multi-round reactive) | De Cristofaro et al. 2012 / ProofOven Case Study ([`case-study-psi-ca.md`](../../docs/reference/case-study-psi-ca.md)) | Implements `F_PSI_CA` (reveals only `|X inter Y|`, incl. stateful reactive `δ`-round updates); **primary adequacy + Lean simulation benchmark!** | `DDH[G]` + `DLOG[G]` (`Σ-Bullets`) + `ROM` | E, S (SMT), R, L | P0 |
+| `mpc.proto.psi_sum` | **PSI-SUM** (PSI with Associated Sum) | Ion et al. 2020 (Private Join & Compute) | Implements `F_PSI_SUM` (reveals `|X inter Y|` and `sum(X inter Y)` via additive-homomorphic Threshold Exp-ElGamal / Paillier + `Σ-Bullets`) | `DDH[G]` / `DCR[N]` + `DLOG[G]` + `ROM` | E, S (SMT), R, L | P0 |
 
 ### 6.3 Fully Homomorphic Encryption (FHE) & PPML Layers
 
@@ -224,6 +224,8 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | ProofOven ID | Name | Refs | Interface / Core Construction | Primary Assumptions & Model | 4-Rep | Prio |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
 | `adv.obf.io` | **Indistinguishability Obfuscation (iO)** | Garg et al. 2013 / **Jain–Lin–Sahai 2021** | `Obf(C₁) ≈ Obf(C₂)` for functionally equivalent equal-size circuits `C₁ ≡ C₂` | **JLS21** (sub-exp): `SXDH` + `LWE` + `LPN(ℤ_p)` + `PRG_NC0` (`Std`, `Q-Broken` due to `SXDH`) | E (interface), S, R, L | P3 |
+| `adv.broadcast.be` | **Broadcast Encryption (BE)** | Boneh–Gentry–Waters 2005 (BGW05) | `Enc(S, m)` decryptable by any `i ∈ S` with constant/sublinear header; collusion-resistant against `U \ S` | `q-BDHE` (pairing, `Q-Broken`) or `iO`+`OWF` / `LWE` (`PQ`) | E (`BGW05`), S, R, L | P3 |
+| `adv.broadcast.traitor_tracing` | **Traitor Tracing** (`BSW06` / `PLBE` / `BZ14`) | Boneh–Sahai–Waters 2006 (**BSW06**) / Boneh–Zhandry 2014 (**BZ14**) | Pairing-based `BSW06` traitor tracing over **`BLS12_381`** (`O(√N)` ciphertext/keys) via **Private Linear Broadcast Encryption (PLBE)**, black-box pirate-decoder **`Trace(D)`** soundness game (`Pr[Trace^D(tk) ∈ S_coll] ≥ 1 - negl` for any `ε`-good pirate decoder `D`), plus **`BZ14` iO-based traitor tracing** (`O(1)` ciphertext/keys via `iO` + `PRG` / punctured PRF) | `BSW06`/`PLBE`: `SXDH` + `SubgroupDecision` / `DLIN` over `BLS12_381` (`Std`, `Q-Broken`); `BZ14`: `iO` + `OWF` (`Std`) | E (`BSW06`/`PLBE` + `Trace(D)`), S, R, L | P3 |
 | `adv.enc.fe` | **Functional Encryption (FE)** | Boneh–Sahai–Waters 2011 / Abdalla et al. | `Enc(x)`, `KeyGen(msk, f)` → `Dec` reveals `f(x)` only; includes `IPFE` (inner-product FE) & `MIFE` | `IPFE`: `DDH`/`DCR`/`LWE`; general `FE`: `iO`+`OWF` | E (`IPFE`), S, R, L | P3 |
 | `adv.enc.abe` | **Attribute-Based Encryption (ABE)** | Goyal et al. 2006 / Bethencourt–Sahai–Waters 2007 | `KP-ABE` (policy in key) & `CP-ABE` (policy in ct); LSSS access structures | `BDH`/`DBDH`/`q-BDHE` (pairing) or `LWE` (`PQ`) | E, S, R, L | P3 |
 | `adv.time.tlp` | **Time-Lock Puzzles (TLP)** | **RSW 1996** / Malavolta–Thyagarajan 2019 | Sequential modular squaring `y = x^{2^T} mod N`; trapdoor generation via `φ(N)` | `RSW` Sequential Squaring + `Factoring`/`DCR`, `Q-Broken` | E, S, R, L | P2 |
@@ -233,9 +235,61 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 
 ---
 
-## 8. Hardness Assumptions Catalog (Layer A)
+## 8. Educational & Legacy Primitives (`std.classical.*` & `std.legacy.*`) & `PrimitiveMeta` Guardrails
 
-### 8.1 Core Hardness Assumptions Table
+ProofOven ships historical textbook ciphers and deprecated legacy primitives explicitly separated from modern production namespaces so students, educators, and cryptanalysts can run attacks, reproduce historical breaks, and audit legacy migrations **without any risk of silently shipping broken cryptography**.
+
+### 8.1 Educational Classical Ciphers (`std.classical.*`)
+
+| ProofOven ID | Name | Refs (K–L / B–S) | Security Status & Guardrail | Recommended Replacement | 4-Rep | Prio |
+| :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| `std.classical.caesar` | Caesar Shift Cipher (`Z_26`) | K–L §1.3 | `Broken` (`~4.7` bits; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` / `ChaCha20_Poly1305` | E, S, R, L | P0 |
+| `std.classical.vigenere` | Vigenère Cipher (Repeating vs. One-Time `m ≥ n`) | K–L §1.3 | `Broken` for repeating key (`m < n`: emits **`W_BROKEN_PRIMITIVE`**); `PerfectIT` (`ε = 0`) when one-time `m ≥ n` | `std.sym.OTP` (IT) or `AES_GCM` | E, S, R, L | P0 |
+| `std.classical.affine` | Affine Cipher (`a·x + b mod 26`) | K–L §1.3 | `Broken` (`~8.3` bits; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
+| `std.classical.substitution` | Monoalphabetic Substitution (`S_26`) | K–L §1.3 | `Broken` (frequency / digram attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
+| `std.classical.playfair` | Playfair Digram Cipher | Textbook Classical | `Broken` (digram frequency attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
+| `std.classical.hill` | Hill Matrix Cipher (`GL_d(Z_26)`) | Textbook Classical | `Broken` (known-plaintext linear algebra attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
+
+### 8.2 Legacy & Deprecated Primitives (`std.legacy.*`)
+
+| ProofOven ID | Name | Historical Std | Security Status & Guardrail | Recommended Replacement | 4-Rep | Prio |
+| :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| `std.legacy.md5` | MD5 Hash (128-bit) | RFC 1321 | `Broken` (chosen-prefix collisions; emits **`W_BROKEN_PRIMITIVE`**) | `std.hash.SHA256` / `SHA3_256` / `BLAKE3` | E, S, L | P1 |
+| `std.legacy.sha1` | SHA-1 Hash (160-bit) | FIPS 180-1 | `Broken` (SHAttered / chosen-prefix collisions; emits **`W_BROKEN_PRIMITIVE`**) | `std.hash.SHA256` / `SHA3_256` | E, S, L | P1 |
+| `std.legacy.des` | Single DES (56-bit) | FIPS 46-3 | `Broken` (56-bit key + DC/LC; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` / `ChaCha20_Poly1305` | E, S (MILP/SAT), R, L | P0 |
+| `std.legacy.3des` | Triple-DES / TDEA (112-bit eff., 64-bit block) | NIST SP 800-67 (disallowed 2024) | `Legacy` (Sweet32 $2^{32}$-block birthday limit; emits **`W_LEGACY_PRIMITIVE`**) | `std.sym.AES_GCM` | E, S, R, L | P1 |
+| `std.legacy.rc4` | RC4 Stream Cipher | RFC 7465 (prohibited) | `Broken` (FMS/Mantin/Royal Holloway biases; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.ChaCha20_Poly1305` | E, S, L | P1 |
+| `std.legacy.textbook_rsa` | Unpadded Textbook RSA | K–L §12.5 (counterexample) | `Broken` (deterministic, malleable, Håstad/Bleichenbacher; emits **`W_BROKEN_PRIMITIVE`**) | `std.pk.RSA_OAEP` / `RSA_PSS` / `ML_KEM` | E, S, R, L | P0 |
+| `std.legacy.ecb_mode` | Electronic Codebook (ECB) Mode | NIST SP 800-38A | `Broken` (not IND-CPA; identical blocks leak; emits **`W_BROKEN_PRIMITIVE`**) | `AES_GCM` / `AES_CTR` + `HMAC` (`EtM`) | E, S, R, L | P0 |
+
+### 8.3 Central `PrimitiveMeta` Registry & Compiler/Prover Guardrails
+
+Every built-in primitive in `proofoven-std` is registered in a single central **`PrimitiveMeta`** registry (queried by `proofoven-ir`, `proofoven-eval`, `proofoven-prover`, `oven lint`, `oven bake`, and the modular `docs/stdlib/` Security & Industry Profile cards):
+
+```rust
+pub struct PrimitiveMeta {
+    pub id: &'static str,                      // e.g., "std.legacy.md5", "pq.kem.ml_kem"
+    pub module: &'static str,                  // e.g., "std.legacy", "std.classical", "std.pq"
+    pub status: PrimitiveStatus,               // Modern | Legacy | Broken | Educational
+    pub quantum_status: QuantumStatus,         // PostQuantum | QuantumBroken | InformationTheoretic | SubexpQuantum
+    pub classical_bits: Option<u16>,           // Nominal direct classical security (None if broken/IT)
+    pub recommended_replacement: Option<&'static str>,
+    pub standard_refs: &'static [&'static str],// e.g., ["NIST FIPS 203", "RFC 8439"]
+    pub warning_code: Option<&'static str>,    // None | Some("W_LEGACY_PRIMITIVE") | Some("W_BROKEN_PRIMITIVE")
+}
+```
+
+**Enforcement & Opt-In Policy:**
+1. **`W_BROKEN_PRIMITIVE`:** Emitted automatically whenever code imports or invokes any primitive with `status = Broken | Educational` (`std.classical.*`, `std.legacy.{md5,sha1,des,rc4,textbook_rsa,ecb_mode}`), printing the exact break class and `recommended_replacement`.
+2. **`W_LEGACY_PRIMITIVE`:** Emitted automatically whenever code imports or invokes a deprecated/marginal primitive with `status = Legacy` (e.g., `std.legacy.3des`, legacy SHA-1 HMAC, or small-block modes).
+3. **Explicit Opt-In (`@allow(legacy_primitive)`):** Researchers, educators, and cryptanalysis test cases suppress the compile/lint warning cleanly by annotating the enclosing function, module, `test`, or `scenario` with **`@allow(legacy_primitive)`** (or project-wide in `ProofOven.kitchen` for dedicated cryptanalysis repos).
+4. **Prover Unbypassability:** `@allow(legacy_primitive)` silences static *lint* noise for execution/cryptanalysis, **never** security certification — `oven bake` still consults `PrimitiveMeta` and automatically refuses `✓ BAKED` (`🔥 BURNT` for `Broken` primitives, `⚠ BURNT (WEAK)` for sub-threshold `Legacy` primitives) while surfacing every legacy dependency in the Fine-Print Threat-Model Receipt.
+
+---
+
+## 9. Hardness Assumptions Catalog (Layer A)
+
+### 9.1 Core Hardness Assumptions Table
 
 | Assumption ID | Full Name | Family | Class | Falsifiable? | Quantum Status | Textbook / Primary Ref | Typical `Adv(t, q)` / Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -274,7 +328,7 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `assump.agm` | **Algebraic Group Model (`AGM`)** | Idealized Model | Model | `NonFalsifiable` (model) | **`Q-Broken`** (group) | **FKL 2018** (CRYPTO) | Adversary must output linear-in-exponent representation of every group elem; weaker than `GGM`, stronger than `Std` |
 | `assump.ggm` | Generic Group Model (`GGM`) | Idealized Model | Model | `NonFalsifiable` (model) | N/A | Shoup 1997 / Maurer | Idealized handle-only group oracle; `Std ≺ AGM ≺ GGM` |
 
-### 8.2 Assumption Reduction & Implication Graph
+### 9.2 Assumption Reduction & Implication Graph
 
 ProofOven's `po-assump` crate encodes known implications directly so users can automatically see when one assumption subsumes another, or which classical/quantum breaks cascade:
 
@@ -327,16 +381,16 @@ flowchart LR
 
 ---
 
-## 9. Textbook & Benchmark Coverage Cross-Check
+## 10. Textbook & Benchmark Coverage Cross-Check
 
 | Benchmark / Reference | Covered Items in Catalog |
 | :--- | :--- |
 | **ProofOven MVP #1** (`PRF → IND-CPA`) | `sym.abs.prf`, `sym.abs.prg`, `assump.owf` |
 | **ProofOven MVP #2** (`ElGamal / DDH`) | `pk.enc.elgamal`, `assump.ddh`, `assump.dlog` |
 | **ProofOven MVP #3** (`Fiat–Shamir / Schnorr`) | `zk.abs.sigma`, `zk.transform.fiat_shamir`, `pk.sig.schnorr`, `sym.oracle.rom` |
-| **ProofOven MVP #4** (`I-PSI-CA-E / I-PSI-CA-BF`) | `pk.enc.thresh_exp_elgamal`, `zk.bp.sigma_bullets`, `mpc.proto.i_psi_ca`, `sym.oracle.rom`, `assump.ddh`, `assump.dlog` |
+| **ProofOven MVP #4** (`PSI-CA / PSI-SUM`) | `pk.enc.thresh_exp_elgamal`, `zk.bp.sigma_bullets`, `mpc.proto.psi`, `mpc.proto.psi_ca`, `mpc.proto.psi_sum`, `sym.oracle.rom`, `assump.ddh`, `assump.dlog` |
 | **ProofOven MVP #5** (`OTP / Shamir`) | `sym.abs.otp`, `mpc.ss.shamir`, `mpc.ss.additive` |
 | **ProofOven MVP #6** (`DES / ChaCha20 / SPECK`) | `sym.sbox.des`, `sym.constr.feistel`, `sym.constr.arx`, `sym.cipher.des`, `sym.cipher.chacha20`, `sym.cipher.speck` |
-| **Katz–Lindell (3rd ed.)** | OTP, PRG/PRF/PRP, MAC, AEAD, CRHF, MD, Sponge, ROM, DES, AES, DH/ECDH, RSA-OAEP/PSS, ElGamal, Cramer–Shoup, Paillier, QR, Schnorr, ECDSA, Shamir |
+| **Katz–Lindell (3rd ed.)** | `std.classical.*` (Caesar, Vigenère, Affine, Substitution), `std.legacy.*` (`PrimitiveMeta` guardrails), OTP, PRG/PRF/PRP, MAC, AEAD, CRHF, MD, Sponge, ROM, DES, AES, DH/ECDH, RSA-OAEP/PSS, ElGamal, Cramer–Shoup, Paillier, QR, Schnorr, ECDSA, Shamir |
 | **Boneh–Shoup** | Stream/Block/ARX/SPN/Feistel, MAC/AEAD, Hash/ROM/KDF, DH/KEM-DEM/FO, RSA/ElGamal/Paillier/LWE, Pairings/BLS, Σ-protocols/FS/Commitments/Pedersen |
-| **Modern Frontiers (2024–2026)** | NIST FIPS 203/204/205/206 (`ML-KEM`, `ML-DSA`, `SLH-DSA`, `FN-DSA`), `HQC`, `Classic McEliece`, `CSIDH`/`SQIsign 2.0`, `QROM`/AHU19 `O2H`, `Bulletproofs`/`Groth16`/`PLONK`/`STARK`/`Nova`, `BGW`/`GMW`/`SPDZ`/`PSI`, `BFV`/`BGV`/`CKKS`/`TFHE`, `PPML`, `iO`/`FE`/`ABE`/`RSW`/`Pietrzak`/`Wesolowski`/`WE`, `AGM`/`FKL18` |
+| **Modern Frontiers (2024–2026)** | NIST FIPS 203/204/205/206 (`ML-KEM`, `ML-DSA`, `SLH-DSA`, `FN-DSA`), `HQC`, `Classic McEliece`, `CSIDH`/`SQIsign 2.0`, `QROM`/AHU19 `O2H`, `Bulletproofs`/`Groth16`/`PLONK`/`STARK`/`Nova`, `BGW`/`GMW`/`SPDZ`/`PSI`/`PSI-CA`/`PSI-SUM`, `BFV`/`BGV`/`CKKS`/`TFHE`, `PPML`, `iO`/`Broadcast Encryption (BGW05)`/**`Traitor Tracing (BSW06/PLBE/BZ14)`**/`FE`/`ABE`/`RSW`/`Pietrzak`/`Wesolowski`/`WE`, `AGM`/`FKL18` |

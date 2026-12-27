@@ -2943,8 +2943,12 @@ pub fn call(
             d_r.insert("__type".to_string(), Value::Str("PartialDec".to_string()));
             d_r.insert("card".to_string(), Value::Int(card));
             let d_r_val = Value::Map(d_r);
+            let tag = pos_args
+                .get(2)
+                .and_then(|v| v.as_str().ok())
+                .unwrap_or("psi_ca/s");
             let pi_s = build_zkp_proof(
-                "ipsica/s",
+                tag,
                 &Value::Tuple(vec![r, d_r_val.clone()]),
                 &Value::Int(card),
             )?;

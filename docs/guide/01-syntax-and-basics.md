@@ -6,7 +6,7 @@
 
 ## 1. Indentation-Clean Blocks vs. Optional `{}` Braces
 
-Significant indentation (`:` followed by an indented suite, as in Python or Lean 4) is the canonical style. Curly braces `{ ... }` are also supported—especially useful for single-line expressions, inline closures, and quick protocol actions. Both lower identically into the same lossless CST.
+Significant indentation (`:` followed by an indented suite, as in Python or Lean 4) is the canonical style. Curly braces `{ ... }` are also supported — especially useful for single-line expressions, inline closures, and quick protocol actions. Both lower identically into the same lossless CST.
 
 ```oven
 // Indentation-based block (canonical)
@@ -52,7 +52,7 @@ verify   abort    send     recv     and      or       not
 xor      true     false    forall   exists
 ```
 
-All other declaration and clause words—including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`—are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
+All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
 
 ```oven
 fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) -> Bits(128):
@@ -69,7 +69,7 @@ fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) ->
 
 | Concept | Canonical Keyboard ASCII | LSP Visual Prettification | LaTeX Export (`oven cook --to latex`) |
 | :--- | :--- | :---: | :--- |
-| Bitwise XOR / direct sum | `xor` (or `^^`) | `⊕` | `\oplus` |
+| Bitwise XOR / symmetric set diff | `xor` (or `^^`) | `⊕` | `\oplus` |
 | Random sampling | `<-$` | `←$` | `\sample` |
 | Return type / party send | `->` | `→` | `\rightarrow` |
 | Dataflow pipe | `\|>` | `▷` | `\triangleright` |
@@ -77,7 +77,7 @@ fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) ->
 | Logical implication / iff | `==>`, `<==>` | `⇒`, `⇔` | `\Rightarrow`, `\Leftrightarrow` |
 | Rotate left / right | `<<<`, `>>>` | `⋘`, `⋙` | `\lll`, `\ggg` |
 | Bitvector concat / parallel | `\|\|` | `‖` | `\mathbin{\|}` |
-| Set intersection / union / mem | `inter`, `union`, `in` | `∩`, `∪`, `∈` | `\cap`, `\cup`, `\in` |
+| Set intersection / union / diff / subset / mem | `inter`, `union`, `-`, `<=`, `in` | `∩`, `∪`, `\`, `⊆`, `∈` | `\cap`, `\cup`, `\setminus`, `\subseteq`, `\in` |
 | Tensor / package composition | `tensor`, `after` | `⊗`, `∘` | `\otimes`, `\circ` |
 | Indistinguishability | `~=` | `≈` | `\approx` |
 | Comparisons | `<=`, `>=`, `!=` | `≤`, `≥`, `≠` | `\le`, `\ge`, `\neq` |
@@ -89,11 +89,11 @@ When editing in VS Code, Neovim, or Zed with `oven lsp`, **opt-in visual math pr
 
 ## 4. Operator Precedence (Resolving the `^` Ambiguity)
 
-In cryptographic notation, `g^a` and `2^lambda` mean exponentiation—never bitwise XOR. `.oven` enforces this unambiguously:
+In cryptographic notation, `g^a` and `2^lambda` mean exponentiation — never bitwise XOR. `.oven` enforces this unambiguously:
 
 - **`^` is strictly Exponentiation** (right-associative, high precedence): `a * g^x` parses as `a * (g^x)`, and `2^2^3` parses as `2^(2^3)`.
-- **`xor` is strictly Bitwise XOR** (lower precedence than `+`, `<<`, `||`, `&`). Using C-style `^` on bitvectors/words raises diagnostic `E_SYN_AMBIGUOUS_XOR` with a quick-fix suggesting `xor`.
-- **`||` is Concatenation** (on `Bits`) or **Parallel Composition** (on packages)—completely separate from logical `or`.
+- **`xor` is strictly Bitwise XOR / Symmetric Set Difference** (lower precedence than `+`, `<<`, `||`, `&`). Using C-style `^` on bitvectors/words raises diagnostic `E_SYN_AMBIGUOUS_XOR` with a quick-fix suggesting `xor`.
+- **`||` is Concatenation** (on `Bits`/lists) or **Parallel Composition** (on packages) — completely separate from logical `or`.
 - **`=>` is Arrow Function** (`(x) => x xor k`), distinct from **`->`** (return types and party message arrows) and **`==>`** (logical implication).
 
 | Prec | Operators (Canonical ASCII) | Assoc | Meaning |
@@ -103,13 +103,13 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation—never bitw
 | **12** | `^` | Right | Exponentiation (`g^a`, `x^-1`, `2^lambda`, `X^256`) |
 | **11** | `tensor`, `after` / `@>` | Left | Tensor product, sequential package composition |
 | **10** | `*`, `/`, `%`, `clmul` | Left | Multiply, divide, modulo, carry-less multiply |
-| **9** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word) |
+| **9** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word, set difference `A - B`) |
 | **8** | `<<<`, `>>>`, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
 | **7** | `\|\|`, `inter`, `union` | Left | Concatenation / parallel comp; set intersection & union |
 | **6** | `&` | Left | Bitwise AND |
-| **5** | `xor`, `^^` | Left | Bitwise XOR / direct sum |
+| **5** | `xor`, `^^` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
 | **4** | `\|` | Left | Bitwise OR (bit exprs) / hybrid assumption OR (`assuming DDH \| MLWE`) |
-| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons, set membership, indistinguishability |
+| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons, set subset (`<=`), set membership (`in`), indistinguishability |
 | **2** | `and`, `&&` | Left | Logical AND |
 | **1** | `or` | Left | Logical OR |
 | **0.5** | `\|>` | Left | Dataflow pipe (`x \|> f`, `x \|> g(a, b)`, `x \|> xor(k)`) |
@@ -117,22 +117,11 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation—never bitw
 
 *(Inner product uses `inner(a, b)` so `<` and `>` never collide with comparison operators. Compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` are statement-level.)*
 
-### Dataflow Pipe Operator (`|>`)
-
-The left-associative pipe operator `|>` feeds the left-hand expression as the first argument to the right-hand call or callable, keeping multi-stage round functions readable left-to-right:
-
-```oven
-// `x |> f`       desugars to `f(x)`
-// `x |> g(a, b)` desugars to `g(x, a, b)`
-// `x |> xor(k)`  desugars to `x xor k` (supports scalars, 1D byte lists, and 2D states)
-st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
-```
-
 ---
 
 ## 5. Types & Bidirectional Literal Inference
 
-Literals infer their numeric, field, or bitvector type from context—eliminating turbofish casts:
+Literals infer their numeric, field, or bitvector type from context — eliminating turbofish casts:
 
 | Literal / Type | Examples | Notes |
 | :--- | :--- | :--- |
@@ -142,7 +131,7 @@ Literals infer their numeric, field, or bitvector type from context—eliminatin
 | **Reals & Probabilities** | `Real`, `Rat`, `Float`, `FixedPoint` | Exact rationals (`1/4`, `2^-128`) for bounds & TVD |
 | **Collections & Records** | `T[n]`, `T[*]`, `Set(T)`, `Map(K, V)`, `struct`, `enum` | Fixed-length arrays, dynamic lists, finite sets, maps |
 | **Quantum & Secret Types** | `Qubit`, `QReg(n)`, `Share(T, t)`, `Circuit(A -> B)` | Linear ownership inferred automatically for `Qubit`/`QReg` |
-| **Strings & Domain Tags** | `Str`, `"ipsica/w"` | Automatically typed as `Domain<"ipsica/w">` in oracle positions |
+| **Strings & Domain Tags** | `Str`, `"psica/h2g"` | Automatically typed as `Domain<"psica/h2g">` in oracle positions |
 
 ```oven
 // Contextual `field` declarations for binary extension fields & modular rings
@@ -169,7 +158,7 @@ enum Mode:
 ### `hex"..."` Byte Literals & Width-Aware `Byte`
 
 - **`hex"..."` / `HEX"..."` literals** decode directly into byte arrays and ignore spaces and `_` separators for readability (`hex"0011 22_33"` equals `hex"00112233"`).
-- **Width-aware `Byte`** keeps all bitwise operations (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~`) strictly within 8 bits—no manual `& 0xFF` masks are needed:
+- **Width-aware `Byte`** keeps all bitwise operations (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~`) strictly within 8 bits — no manual `& 0xFF` masks are needed:
 
 ```oven
 b = Byte(0x81)
@@ -191,7 +180,7 @@ inv = if x == F(0) then F(0) else F(x)^-1
 
 ## 6. Turing-Complete Control Flow
 
-`.oven` is **fully Turing complete**—supporting `if`/`else`, `match`, `for`, `while`, `loop` (`break`/`continue`), mutable local state, and general/mutual recursion:
+`.oven` is **fully Turing complete** — supporting `if`/`else`, `match`, `for`, `while`, `loop` (`break`/`continue`), mutable local state, and general/mutual recursion:
 
 ```oven
 // If / else & match
@@ -233,7 +222,7 @@ fn sample_bounded(q: Nat, bound: Nat) -> Nat:
 
 ---
 
-## 7. Comprehensions (1D / 2D) & Slicing
+## 7. Comprehensions (1D / 2D), Slicing & Set Operations
 
 List, matrix, and set comprehensions keep cryptographic transformations concise and readable:
 
@@ -245,8 +234,13 @@ evens = [ x * 2 | x in 0..8 if x % 2 == 0 ]
 fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
   [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
 
-// Set comprehension over elements
+// Set comprehension & native set algebra (`inter`, `union`, `-`, `xor`, `<=`)
 hashed = { SHA256(x) | x in inputs }
+common = A inter B
+either = A union B
+only_a = A - B
+symdiff = A xor B
+is_sub = common <= A
 
 // Bit and array slicing
 fn split_block(b: Bits(128)) -> (Bits(64), Bits(64)):
@@ -255,11 +249,6 @@ fn split_block(b: Bits(128)) -> (Bits(64), Bits(64)):
   return (left, right)
 
 // Range forms: exclusive `0..4` => [0, 1, 2, 3], inclusive `1..=4` => [1, 2, 3, 4]
-
-// Shape helpers, elementwise `xor`, and auto-broadcasting `.map(f)`
-st = chunks(hex"00112233 44556677 8899aabb ccddeeff", 4)
-st = st.map(sbox) |> shift_rows |> xor(round_key)
-out = flatten(st)
 ```
 
-Next: [02 — Functions & Standard Library](02-functions-and-stdlib.md).
+Next: [02 — Functions & Pipelines](02-functions-and-pipelines.md).

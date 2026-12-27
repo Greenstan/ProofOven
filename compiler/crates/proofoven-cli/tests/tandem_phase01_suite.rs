@@ -37,13 +37,15 @@ const ALL_19_OVEN_FILES: &[&str] = &[
     "tests/phase01/algorithms/aes128.oven",
     "tests/phase01/algorithms/math_crt_ec.oven",
     "tests/phase01/algorithms/schnorr_and_ot.oven",
-    "tests/phase01/algorithms/ipsica_e.oven",
+    "tests/phase01/algorithms/psi_ca.oven",
     "tests/phase01/large_cases/lc01_cipher_lab.oven",
-    "tests/phase01/large_cases/lc02_ipsica_suite.oven",
+    "tests/phase01/large_cases/lc02_psi_suite.oven",
     "tests/phase01/large_cases/lc03_mpc_zk_showcase.oven",
     "tests/phase01/large_cases/lc04_stress_1500loc.oven",
     "benchmarks/symmetric/aes128_and_classics.oven",
-    "benchmarks/i-psi-ca/ipsica_e.oven",
+    "benchmarks/psi/psi_ca.oven",
+    "benchmarks/psi/psi_sum.oven",
+    "benchmarks/psi/psi_ecdh.oven",
 ];
 
 #[test]
@@ -88,7 +90,7 @@ fn tandem_syntax_and_algorithm_executable_tests_pass() {
         "tests/phase01/algorithms/feistel.oven",
         "tests/phase01/algorithms/math_crt_ec.oven",
         "tests/phase01/algorithms/schnorr_and_ot.oven",
-        "tests/phase01/algorithms/ipsica_e.oven",
+        "tests/phase01/algorithms/psi_ca.oven",
         "tests/phase01/large_cases/lc03_mpc_zk_showcase.oven",
         "benchmarks/symmetric/aes128_and_classics.oven",
     ];
@@ -122,19 +124,21 @@ fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
         assert!(stdout.contains("Repair Recipe"), "expected Repair Recipe on {broken}:\n{stdout}");
     }
 
-    let underbaked = run_oven(&["bake", "tests/phase01/large_cases/lc02_ipsica_suite.oven", "--format", "plain"]);
+    let underbaked = run_oven(&["bake", "tests/phase01/large_cases/lc02_psi_suite.oven", "--format", "plain"]);
     let ub_out = String::from_utf8_lossy(&underbaked.stdout);
     assert_eq!(
         underbaked.status.code(),
         Some(3),
-        "expected UNDERBAKED (exit 3) on lc02_ipsica_suite.oven:\n{ub_out}"
+        "expected UNDERBAKED (exit 3) on lc02_psi_suite.oven:\n{ub_out}"
     );
     assert!(ub_out.contains("E_ADEQ_PROTOCOL_IDENTITY_MISMATCH"));
 
     for clean in [
         "tests/phase01/algorithms/aes128.oven",
-        "tests/phase01/algorithms/ipsica_e.oven",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "tests/phase01/algorithms/psi_ca.oven",
+        "benchmarks/psi/psi_ca.oven",
+        "benchmarks/psi/psi_sum.oven",
+        "benchmarks/psi/psi_ecdh.oven",
     ] {
         let out = run_oven(&["bake", clean, "--format", "plain"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -155,7 +159,7 @@ fn tandem_cook_latex_bib_drift_check_and_direct_eval() {
 
     let cook = run_oven(&[
         "cook",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--to",
         "latex",
         "--bib",
@@ -165,13 +169,13 @@ fn tandem_cook_latex_bib_drift_check_and_direct_eval() {
         "plain",
     ]);
     assert!(cook.status.success(), "cook failed: {}", String::from_utf8_lossy(&cook.stderr));
-    assert!(tmp_dir.join("ipsica_e.tex").exists());
-    assert!(tmp_dir.join("ipsica_e.tikz.tex").exists());
+    assert!(tmp_dir.join("psi_ca.tex").exists());
+    assert!(tmp_dir.join("psi_ca.tikz.tex").exists());
     assert!(tmp_dir.join("oven_refs.bib").exists());
 
     let check = run_oven(&[
         "cook",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--to",
         "latex",
         "--check",

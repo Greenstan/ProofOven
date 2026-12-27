@@ -127,7 +127,7 @@ fn init_check_fmt_lint_attack_sweep_trace_test_repl_and_cook_check() {
     let latex_dir = tmp.join("latex_out");
     let cook_out = run_oven(&[
         "cook",
-        "tests/phase01/algorithms/ipsica_e.oven",
+        "tests/phase01/algorithms/psi_ca.oven",
         "--to",
         "latex",
         "--bib",
@@ -135,14 +135,14 @@ fn init_check_fmt_lint_attack_sweep_trace_test_repl_and_cook_check() {
         latex_dir.to_str().unwrap(),
     ]);
     assert!(cook_out.status.success(), "cook: {}", String::from_utf8_lossy(&cook_out.stderr));
-    assert!(latex_dir.join("ipsica_e.tex").exists());
-    assert!(latex_dir.join("ipsica_e.tikz.tex").exists());
-    assert!(latex_dir.join("ipsica_e_bigo.tex").exists());
+    assert!(latex_dir.join("psi_ca.tex").exists());
+    assert!(latex_dir.join("psi_ca.tikz.tex").exists());
+    assert!(latex_dir.join("psi_ca_bigo.tex").exists());
     assert!(latex_dir.join("oven_refs.bib").exists());
 
     let drift_out = run_oven(&[
         "latex",
-        "tests/phase01/algorithms/ipsica_e.oven",
+        "tests/phase01/algorithms/psi_ca.oven",
         "--out",
         latex_dir.to_str().unwrap(),
         "--check",
@@ -213,10 +213,10 @@ fn roast_math_crt_ec_succeeds() {
 }
 
 #[test]
-fn cook_ipsica_latex_emits_cryptocode_and_provenance_header() {
+fn cook_psi_ca_latex_emits_cryptocode_and_provenance_header() {
     let out = run_oven(&[
         "cook",
-        "tests/phase01/algorithms/ipsica_e.oven",
+        "tests/phase01/algorithms/psi_ca.oven",
         "--to",
         "latex",
         "--bib",
@@ -243,8 +243,8 @@ fn cook_ipsica_latex_emits_cryptocode_and_provenance_header() {
 }
 
 #[test]
-fn bigo_ipsica_prints_delta_scaling() {
-    let out = run_oven(&["bigo", "tests/phase01/algorithms/ipsica_e.oven"]);
+fn bigo_psi_ca_prints_delta_scaling() {
+    let out = run_oven(&["bigo", "tests/phase01/algorithms/psi_ca.oven"]);
     assert!(
         out.status.success(),
         "stderr: {}\nstdout: {}",
@@ -349,4 +349,179 @@ fn lsp_stdio_initialize_diagnostics_shutdown() {
         stdout.contains("textDocument/publishDiagnostics"),
         "stdout: {stdout}"
     );
+}
+
+#[test]
+fn bake_burns_protocols_using_broken_and_legacy_primitives_and_lint_respects_allow() {
+    let tmp = std::env::temp_dir().join(format!("oven_legacy_guard_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Broken primitives (MD5, DES, AES_ECB) -> BURNT (exit 5) with replacement advice
+    let md5_file = tmp.join("md5_proto.oven");
+    std::fs::write(
+        &md5_file,
+        r#"level L1
+import std.legacy.MD5
+
+protocol BrokenHashProto:
+  round 1:
+    A: h = MD5(x)
+       c = DES.encrypt(k, x)
+       e = AES_ECB.encrypt(k, x)
+    A -> B: (h, c, e)
+    B: output h
+"#,
+    )
+    .unwrap();
+
+    let lint_out = run_oven(&["lint", md5_file.to_str().unwrap(), "--format", "json"]);
+    let lint_json: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
+    let diags = lint_json["diagnostics"].as_array().unwrap();
+    assert!(
+        diags.iter().any(|d| d["code"] == "W_BROKEN_PRIMITIVE"),
+        "expected W_BROKEN_PRIMITIVE in lint diagnostics: {diags:?}"
+    );
+
+    let bake_out = run_oven(&["bake", md5_file.to_str().unwrap(), "--format", "plain"]);
+    assert_eq!(
+        bake_out.status.code(),
+        Some(5),
+        "expected BURNT (exit 5) for MD5/DES/AES_ECB protocol, stdout:\n{}",
+        String::from_utf8_lossy(&bake_out.stdout)
+    );
+    let bake_stdout = String::from_utf8_lossy(&bake_out.stdout);
+    assert!(bake_stdout.contains("BURNT"), "stdout:\n{bake_stdout}");
+    assert!(bake_stdout.contains("SHA256"), "expected SHA256 replacement: {bake_stdout}");
+    assert!(bake_stdout.contains("AES_GCM"), "expected AES_GCM replacement: {bake_stdout}");
+
+    // 2. Weak legacy primitive (TripleDES) -> BURNT (WEAK) (exit 4)
+    let tdes_file = tmp.join("tdes_proto.oven");
+    std::fs::write(
+        &tdes_file,
+        r#"level L1
+import std.legacy.TripleDES
+
+protocol LegacyTripleDesProto:
+  round 1:
+    A: c = TripleDES.encrypt(k, m)
+    A -> B: c
+    B: output c
+"#,
+    )
+    .unwrap();
+
+    let tdes_bake = run_oven(&["bake", tdes_file.to_str().unwrap(), "--format", "plain"]);
+    assert_eq!(
+        tdes_bake.status.code(),
+        Some(4),
+        "expected BURNT (WEAK) (exit 4) for TripleDES protocol, stdout:\n{}",
+        String::from_utf8_lossy(&tdes_bake.stdout)
+    );
+    let tdes_stdout = String::from_utf8_lossy(&tdes_bake.stdout);
+    assert!(tdes_stdout.contains("BURNT (WEAK)"), "stdout:\n{tdes_stdout}");
+    assert!(tdes_stdout.contains("Sweet32"), "expected Sweet32 broken assumption: {tdes_stdout}");
+    assert!(tdes_stdout.contains("AES_GCM"), "expected AES_GCM replacement: {tdes_stdout}");
+
+    // 3. `@allow(legacy_primitive)` silences `oven lint --deny-warnings`
+    let allowed_file = tmp.join("allowed_legacy.oven");
+    std::fs::write(
+        &allowed_file,
+        r#"@allow(legacy_primitive)
+import std.legacy.MD5
+
+fn demo(x):
+  return MD5(x)
+"#,
+    )
+    .unwrap();
+    let allow_lint = run_oven(&[
+        "lint",
+        allowed_file.to_str().unwrap(),
+        "--deny-warnings",
+        "--format",
+        "json",
+    ]);
+    assert!(
+        allow_lint.status.success(),
+        "expected @allow(legacy_primitive) to pass --deny-warnings:\n{}",
+        String::from_utf8_lossy(&allow_lint.stdout)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lsp_hover_enriches_stdlib_primitives_with_security_metadata() {
+    let doc_src = "x = MD5(a)\ny = SHA256(a)\nz = TripleDES(k, a)\nw = MLKEM(s)\n";
+    let mut child = Command::new(oven_bin())
+        .args(["lsp", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn oven lsp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let msgs = [
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "capabilities": {} }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///tmp/hover_prims.oven",
+                    "languageId": "proofoven",
+                    "version": 1,
+                    "text": doc_src
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": "file:///tmp/hover_prims.oven" },
+                "position": { "line": 0, "character": 5 }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": "file:///tmp/hover_prims.oven" },
+                "position": { "line": 3, "character": 5 }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "shutdown",
+            "params": null
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+    for m in &msgs {
+        let body = serde_json::to_string(m).unwrap();
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+    }
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("BROKEN"), "expected BROKEN hover for MD5: {stdout}");
+    assert!(stdout.contains("SHA256 or BLAKE3"), "expected replacement in MD5 hover: {stdout}");
+    assert!(stdout.contains("RECOMMENDED"), "expected RECOMMENDED hover for MLKEM: {stdout}");
+    assert!(stdout.contains("FIPS 203"), "expected FIPS 203 in MLKEM hover: {stdout}");
 }

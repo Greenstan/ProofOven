@@ -106,13 +106,13 @@ protocol SafeProto:
 }
 
 #[test]
-fn infoflow_passes_flagship_ipsica_e_and_schnorr() {
-    let ipsica_src = include_str!("../../../../tests/phase01/algorithms/ipsica_e.oven");
-    let (ast1, ir1) = parse_and_lower(ipsica_src);
+fn infoflow_passes_flagship_psi_ca_and_schnorr() {
+    let psi_ca_src = include_str!("../../../../tests/phase01/algorithms/psi_ca.oven");
+    let (ast1, ir1) = parse_and_lower(psi_ca_src);
     let rep1 = check_infoflow(&ast1, &ir1);
     assert!(
         rep1.ok,
-        "flagship I_PSI_CA_E should have zero secret leaks, got: {:?}",
+        "flagship PSI_CA should have zero secret leaks, got: {:?}",
         rep1.findings
     );
 
@@ -131,29 +131,29 @@ fn infoflow_passes_flagship_ipsica_e_and_schnorr() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn cegis_synthesizes_extractor_ideal_simulator_for_ipsica_e() {
-    let ipsica_src = include_str!("../../../../tests/phase01/algorithms/ipsica_e.oven");
-    let (ast, ir) = parse_and_lower(ipsica_src);
+fn cegis_synthesizes_extractor_ideal_simulator_for_psi_ca() {
+    let psi_ca_src = include_str!("../../../../tests/phase01/algorithms/psi_ca.oven");
+    let (ast, ir) = parse_and_lower(psi_ca_src);
 
-    let results = synthesize_simulator(&ast, &ir, Some("I_PSI_CA_E"));
+    let results = synthesize_simulator(&ast, &ir, Some("PSI_CA"));
     assert_eq!(results.len(), 1);
     let res = &results[0];
 
     assert!(res.synthesized);
-    assert_eq!(res.protocol, "I_PSI_CA_E");
-    assert_eq!(res.functionality, "F_I_PSI_CA");
+    assert_eq!(res.protocol, "PSI_CA");
+    assert_eq!(res.functionality, "F_PSI_CA");
     assert_eq!(res.template, SimTemplate::ExtractorIdeal);
     assert_eq!(res.iterations, 4);
     assert!(
-        res.oven_code.contains("simulator Sim_I_PSI_CA_E for I_PSI_CA_E realizing F_I_PSI_CA:"),
+        res.oven_code.contains("simulator Sim_PSI_CA for PSI_CA realizing F_PSI_CA:"),
         "unexpected oven_code:\n{}",
         res.oven_code
     );
     assert!(
         res.oven_code.contains("ZKP.Extract")
-            && res.oven_code.contains("F_I_PSI_CA.query")
+            && res.oven_code.contains("F_PSI_CA.query")
             && res.oven_code.contains("HVZK.Sim"),
-        "ExtractorIdeal simulator must invoke ZKP.Extract, F_I_PSI_CA.query, and HVZK.Sim:\n{}",
+        "ExtractorIdeal simulator must invoke ZKP.Extract, F_PSI_CA.query, and HVZK.Sim:\n{}",
         res.oven_code
     );
     assert!(
@@ -166,7 +166,7 @@ fn cegis_synthesizes_extractor_ideal_simulator_for_ipsica_e() {
     let parsed = proofoven_syntax::parse(&res.oven_code);
     assert!(
         parsed.is_ok(),
-        "synthesized I_PSI_CA_E simulator failed to parse: {:?}\ncode:\n{}",
+        "synthesized PSI_CA simulator failed to parse: {:?}\ncode:\n{}",
         parsed.err(),
         res.oven_code
     );

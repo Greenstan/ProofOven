@@ -197,7 +197,7 @@
       ]
     },
     {
-      "name": "W4: Protocols (Schnorr 3-Round 10x + Reactive I-PSI-CA-E)",
+      "name": "W4: Protocols (Schnorr 3-Round 10x + Reactive PSI-CA)",
       "entries": [
         {
           "tool": "ProofOven (.oven roast)",

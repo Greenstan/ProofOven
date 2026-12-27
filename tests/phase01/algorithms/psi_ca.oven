@@ -1,20 +1,20 @@
-// ProofOven Flagship Benchmark: Multi-Round Reactive I-PSI-CA-E (100% Keyboard ASCII)
-// Canonical flagship specification combining F_I_PSI_CA, I_PSI_CA_E, scenarios,
-// reusable lemmas, multi-case security proof, and concrete bit-security refinement.
+// Phase 0-1 Flagship Algorithm Suite: Full Multi-Round Reactive PSI-CA
+// Includes F_PSI_CA, PSI_CA, exact/random/generator scenarios, concrete vs
+// stub RandomOracle swaps, reusable lemmas, 3-case security theorem, and refine.
 
 level L3
 import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
 import std.hash.SHA256
 import std.assump.{DDH, DLOG}
 
-module IPSICA_E(secparam lambda = 128, delta = 4, m_max = 64):
+module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
   algebra G : PrimeOrderGroup(lambda)
   type Elem = Bits(256)
 
   stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 
-  // 1. Reactive Multi-Round Stateful Ideal Functionality (Fig. 2 of I-PSI-CA)
-  functionality F_I_PSI_CA:
+  // 1. Reactive Multi-Round Stateful Ideal Functionality for PSI-CA
+  functionality F_PSI_CA:
     parties: S, L
     state:   gamma = empty_set, round_idx = 0
     leakage: round_sizes: (Nat, Nat)
@@ -29,41 +29,62 @@ module IPSICA_E(secparam lambda = 128, delta = 4, m_max = 64):
       leak(round_sizes = (|gamma|, |X_r|))
       deliver(L, RoundCard(round_idx, card_r))
 
-  // 2. Concrete Multi-Round Protocol
-  @latex(fig = "fig:ipsica-e", style = "cryptocode")
-  protocol I_PSI_CA_E(ZKP: SigmaBullets)
-    realizes F_I_PSI_CA
+  // 2. Concrete Multi-Round PSI-CA Protocol
+  @latex(fig = "fig:psi-ca", style = "cryptocode")
+  protocol PSI_CA(ZKP: SigmaBullets)
+    realizes F_PSI_CA
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("ipsica/w")
+    oracles  H: ROM("psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc = enc.zero()
 
     round r in 1..=delta:
       L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+         pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
+         log("L.send", r, |X_r|)
       L -> S: (r, C_r, pi_L)
 
       S: verify r == last_round + 1                    else abort("replay")
-         verify ZKP.verify("ipsica/l", (r, C_r), pi_L) else abort("bad_zkp_l")
+         verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
          w = H(r, C_r)
          acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
          last_round = r
          (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+         log("S.respond", r)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S) else abort("bad_zkp_s")
-         output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
+      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+         card = enc.combine_dlog_small(sk_l, d_r, m_max)
+         log("L.card", r, card)
+         output RoundCard(r, card)
 
-  // 3. Executable Replay-Check Scenario
-  scenario "ipsica_e_replay_check" for I_PSI_CA_E(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
+  // 3. Algorithmic Input Generator
+  fn gen_round_set(r: Nat) -> Set(Elem):
+    { SHA256(r || i) | i in 0..(r * 4) }
+
+  // 4. Executable Scenarios (Exact, Random, Constrained, Generator, Replay Attack)
+  scenario "psi_ca_exact_cardinalities" for PSI_CA(ZKP = SigmaBullets.Default) [seed = 0xAA01]:
+    inputs:
+      S.InitSet        = { 0x01, 0x02, 0x03, 0x04 }
+      L.RoundUpdate[1] = empty_set
+      L.RoundUpdate[2] = { 0x02, 0x99 }
+      L.RoundUpdate[3] = { 0x01, 0x02, 0x03, 0x04 }
+      L.RoundUpdate[4] = { 0xAA, 0xBB }
+    parties: L honest, S honest
+    for r in 1..=4:
+      step round r
+    expect: no_abort
+
+  scenario "psi_ca_replay_and_constrained" for PSI_CA(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
     inputs:
       S.InitSet             = { 0x01, 0x02, 0x03 }
       L.RoundUpdate[1]     <-$ uniform(Set(Elem, 8))
-      L.RoundUpdate[2..=4] <-$ uniform(Set(Elem, 8))
+      L.RoundUpdate[2..=3] <-$ uniform(Set(Elem, 8))
                                where |L.RoundUpdate inter S.InitSet| == 2
+      L.RoundUpdate[4]     <-  gen_round_set(4)
       L.coins("zkp_nonce", round = 2) = 0x0000_0001
     parties: L malicious(replay_r2), S semi-honest
     attack replay_r2:
@@ -71,10 +92,23 @@ module IPSICA_E(secparam lambda = 128, delta = 4, m_max = 64):
         forward cap
         inject cap into (to = S, round = 3)
     step round 1
-    for r in 2..=4: step round r
+    for r in 2..=4:
+      step round r
     expect: no_nonce_reuse, abort_on_replay(S, round = 3)
 
-  // 4. Reusable Lemmas + Full 3-Case Malicious Security Theorem
+  // 5. Concrete vs Stub Swap Test & Big-O Benchmark
+  test "concrete SHA256 vs ideal RandomOracle stub":
+    s_set = { 0x01, 0x02, 0x03 }
+    l_upd = [ { 0x02, 0x99 }, { 0x01, 0x03 } ]
+    res_real = PSI_CA(ZKP = SigmaBullets.Default)(using H = SHA256)(S.InitSet = s_set, L.RoundUpdate = l_upd)
+    res_stub = PSI_CA(ZKP = SigmaBullets.Default)(using H = H_ideal)(S.InitSet = s_set, L.RoundUpdate = l_upd)
+    assert(res_real.L.output == res_stub.L.output, "concrete and stub outputs must agree")
+    log(res_real.views.S, res_real.views.L)
+
+  bench "PSI-CA complexity scaling":
+    bigo(PSI_CA, vary = (delta: 1..16, n: 8..128))
+
+  // 6. Reusable Lemmas + Full 3-Case Malicious Security Theorem
   lemma ro_collision_bound(q_H: Nat)
     bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
   proof:
@@ -89,18 +123,18 @@ module IPSICA_E(secparam lambda = 128, delta = 4, m_max = 64):
       ~> H_blind       by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
 
-  theorem ipsica_e_malicious_security
+  theorem psi_ca_malicious_security
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT) in ROM(H)
-    claim:   I_PSI_CA_E realizes F_I_PSI_CA
+    claim:   PSI_CA realizes F_PSI_CA
     bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
   proof:
     case honest(S, L):
       by egg (elgamal_hom_correct, zkp_complete)
 
     case corrupt(L) using Sim_L:
-      game H1 = Real(I_PSI_CA_E) with:
+      game H1 = Real(PSI_CA) with:
         replace H by LazyRO(H)
       game H2 = H1 with:
         on recv(l2s, (r, C_r, pi_L)):
@@ -110,32 +144,29 @@ module IPSICA_E(secparam lambda = 128, delta = 4, m_max = 64):
         on query H(r, C_r):
           if (r, C_r) in ro_tab: bad_coll = true
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> H1            by egg (rw_ro_lazy_eager)
         ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L        | loss: Adv(DLOG(G))
         ~> H3            by bad_event(bad_coll) using ro_collision_bound         | loss: (q_H + delta)^2 / 2^(lambda + 1)
         ~> Ideal(Sim_L)  by hybrid r in 1..=delta using single_round_ddh_rerand  | loss: delta * Adv(DDH(G))
 
     case corrupt(S) using Sim_S:
-      game G1 = Real(I_PSI_CA_E) with:
+      game G1 = Real(PSI_CA) with:
         replace L.prove by ZKP.sim_prove
       game G2 = G1 with:
         replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> G1            by hybrid r in 1..=delta using ZKP.HVZK                 | loss: 0
         ~> G2            by hybrid r in 1..=delta using single_round_ddh_rerand  | loss: delta * Adv(DDH(G))
         ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S        | loss: Adv(DLOG(G))
 
     check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
 
-  refine ipsica_e_malicious_security:
+  refine psi_ca_malicious_security:
     profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
     params:  G = Curve.P384
     estimators:
       DDH(G)  = PollardRho
       DLOG(G) = PollardRho
-
-  bench "Flagship I-PSI-CA-E complexity scaling":
-    bigo(I_PSI_CA_E, vary = (delta: 1..16, n: 8..128))

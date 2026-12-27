@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-**ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core so it can do nerdy stuff _blazingly_ fast .
+**ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core so it can do nerdy stuff _blazingly_ fast.
 
 ## Master Specification & Module Plans
 
@@ -25,22 +25,29 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 
 ## Documentation & Guides
 
-- **[`docs/README.md`](docs/README.md)** — Full 7-part language, stdlib, protocol, ZKP, proof-baking, cryptanalysis, and `oven` CLI user guide
-- **[`docs/architecture.md`](docs/architecture.md)** — Core design, three-layer verification pipeline, and safety-first runtime architecture
-- **[`docs/alternatives.md`](docs/alternatives.md)** — High-level tool comparison matrix
-- **[`docs/case-study-i-psi-ca.md`](docs/case-study-i-psi-ca.md)** — Benchmark #1 proof audit (Incremental PSI-CA)
+ProofOven's documentation is organized into **four modular tracks**:
+
+- **[`docs/README.md`](docs/README.md)** — Documentation landing page & 5-minute quickstart (Caesar, Crypto Math, Standard PSI-CA & Schnorr)
+- **Track 1 — Language & Proof Guide (`docs/guide/`):**
+  - [`01-syntax-and-basics.md`](docs/guide/01-syntax-and-basics.md) · [`02-functions-and-pipelines.md`](docs/guide/02-functions-and-pipelines.md) · [`03-protocols-and-scenarios.md`](docs/guide/03-protocols-and-scenarios.md) · [`04-zkp-and-contracts.md`](docs/guide/04-zkp-and-contracts.md) · [`05-proofs-and-baking.md`](docs/guide/05-proofs-and-baking.md) · [`06-cryptanalysis-and-bench.md`](docs/guide/06-cryptanalysis-and-bench.md)
+- **Track 2 — Standard Library & Security Profiles (`docs/stdlib/`):**
+  - [`docs/stdlib/README.md`](docs/stdlib/README.md) — **Master Security Matrix**, import map, and standardized Security & Industry Profile Cards for every primitive (math, bytes, RNG, hashing, symmetric, EC/PK, PQC, MPC/PSI, ZKP, advanced encryption/iO, classical/legacy, assumptions)
+- **Track 3 — CLI, Pantry & Editors (`docs/cli/`):**
+  - [`commands.md`](docs/cli/commands.md) · [`pantry-and-kitchen.md`](docs/cli/pantry-and-kitchen.md) · [`editors-and-lsp.md`](docs/cli/editors-and-lsp.md)
+- **Track 4 — Architecture, Diagnostics & Case Studies (`docs/reference/`):**
+  - [`architecture.md`](docs/reference/architecture.md) · [`alternatives.md`](docs/reference/alternatives.md) · [`diagnostics.md`](docs/reference/diagnostics.md) · [`case-study-psi-ca.md`](docs/reference/case-study-psi-ca.md)
 - **[`benchmarks/phase01_cross_tool/RESULTS.md`](benchmarks/phase01_cross_tool/RESULTS.md)** — Cross-tool LOC, runtime, CPU, and RSS benchmarks (ProofOven vs. Python, Rust, Cryptol, EasyCrypt, ProVerif)
 
 ## Repository Layout
 
 - `assets/` — Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`)
-- `compiler/` — 9-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + 33 `egg` rules, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`)
-- `lean/` — Lean 4.16.0 certifying core (`ProofOven.Kernel` + `ProofOven.Metatheory` with 33 zero-`sorry` `RewriteSoundness` theorems & compile-time `AxiomAudit`)
-- `docs/` — 7-part user guide, architecture overview, alternatives, and case studies
+- `compiler/` — 12-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + `egg` rules, `solver` CDCL/LRAT/`QF_BV`, `estimators`, `lattice`, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`)
+- `lean/` — Lean 4.16.0 certifying core (`ProofOven.Kernel`, `ProofOven.Metatheory`, `ProofOven.Interop` with zero-`sorry` `RewriteSoundness`, `PRHL`, `EcosystemBridges`, and compile-time `AxiomAudit`)
+- `docs/` — 4-track modular documentation (`guide/`, `stdlib/`, `cli/`, `reference/`)
 - `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + safety-first optimization & benchmark matrices
 - `editors/` — Syntax highlighting & icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub)
-- `tests/` — Phase 0–1 language/protocol/algorithm suite & Phase 2 crypto ergonomics test corpus (`tests/phase02_ergonomics/`)
-- `benchmarks/` — Target validation benchmarks (`i-psi-ca/`, `phase01_cross_tool/`)
+- `tests/` — Phase 0–3 language, protocol, algorithm, ergonomics, ZK/ROS, and cryptanalysis test corpus
+- `benchmarks/` — Target validation benchmarks (`psi/`, `symmetric/`, `phase01_cross_tool/`)
 - `ProofOven.kitchen` — Project manifest (`.kitchen` TOML-syntax config)
 
 ## License

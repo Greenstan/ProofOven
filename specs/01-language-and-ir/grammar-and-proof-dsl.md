@@ -42,7 +42,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 | **Explicit-Width Bitvector** | `0x1b:8`, `0b10110:5`, `0^lambda` | Optional `:w` width suffix when unconstrained by context |
 | **Real / Exact Rational / Prob** | `0.25`, `1/4`, `3.2`, `2^-128` | Exact `Rat` / `Real` (critical for `ReductionFalsifier` & TVD bounds) |
 | **Polynomial Literal** | `X^256 + 1`, `X^8 + X^4 + X^3 + X + 1` | Folded directly inside `GF(2^n, ...)` (e.g., `0x11b`) / `PolyRing(...)` |
-| **Domain Tag / String** | `"ipsica/w"`, `"H1"` | Automatically typed as `Domain<"ipsica/w">` in oracle positions, else `Str` |
+| **Domain Tag / String** | `"psi_ca/w"`, `"H1"` | Automatically typed as `Domain<"psi_ca/w">` in oracle positions, else `Str` |
 | **Attributes & Doc Comments** | `[constant_time, ddt, lat]`, `@latex(fig = "fig:4")`, `/// doc` | Preserved losslessly in CST |
 
 ### 2.3 Resolving the Classic Crypto `^` Ambiguity (Precedence Table)
@@ -375,7 +375,7 @@ ct = Caesar.enc(Alpha26("HELLO"), 3)               // => [10, 7, 14, 14, 17] ("K
 ct2 = AES128.encrypt(pt, <-$ uniform(Bits(128)))   // random key draw inline
 
 // Call a multi-party protocol just like a function (named per-party inputs):
-res = I_PSI_CA_E(S.InitSet = {0x01, 0x02, 0x03}, L.RoundUpdate = [{0x02, 0x99}])
+res = PSI_CA(S.InitSet = {0x01, 0x02, 0x03}, L.RoundUpdate = [{0x02, 0x99}])
 res.L.output                                       // => [RoundCard(1, 1)]
 res.views.S                                        // => full PartyView (messages, coins, RO queries, state)
 ```
@@ -395,13 +395,13 @@ assert(Caesar.dec(ct, 3) == Alpha26("HELLO"), "round-trip failed")
 
 // 2. Concrete primitive vs. high-level ideal stub swap (`stub` + `using`)
 stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
-res_real = I_PSI_CA_E(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
-res_stub = I_PSI_CA_E(using H = H_ideal)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
+res_real = PSI_CA(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
+res_stub = PSI_CA(using H = H_ideal)(S.InitSet = {1, 2}, L.RoundUpdate = [{2, 9}])
 log(res_real.views.S, res_real.views.L)            // full multi-round inputs, outputs, coins & messages
 
 // 3. Algorithmic input generator (drive ciphers, OT, MPC, garbling, obfuscation, or protocols)
 gen_sets = (r) => { SHA256(r || i) | i in 0..(r * 8) }
-res_gen  = I_PSI_CA_E(S.InitSet = gen_sets(1), L.RoundUpdate = [gen_sets(r) | r in 1..=5])
+res_gen  = PSI_CA(S.InitSet = gen_sets(1), L.RoundUpdate = [gen_sets(r) | r in 1..=5])
 
 // 4. High-level ZKP contract-style transaction proof (compiles to R1CS/PLONK + Picus check)
 zk_tx ShieldedTransfer(root: Field, nullifier: Field, new_commit: Field)
@@ -419,7 +419,7 @@ fn batch_exp(xs: Elem[*], a: Z_q) -> G[*]:
 bench "Caesar & PSI-CA":
   time(enc3(Alpha26("HELLO")), iters = 10_000)             // local device ns/op, p50/p95, MB/s
   time(batch_exp(big_set, a), device = gpu)                // GPU-accelerated timing (auto-falls back to CPU)
-  bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))      // static + empirical O(delta * n)
+  bigo(PSI_CA, vary = (delta: 1..32, n: 16..256))          // static + empirical O(delta * n)
   plot(xs = [16, 32, 64, 128], ys = sweep_times)           // Braille terminal + PGFPlots/SVG export
 
 // 6. Inline unit & property tests (w/ automatic shrinking) + executable distributions
@@ -434,21 +434,21 @@ property "Shamir reconstructs any t shares" (trials = 5_000):
 
 ---
 
-## 6. Canonical Paper-Scale Flagship Example: Full Malicious `I-PSI-CA-E` (100% Keyboard ASCII)
+## 6. Canonical Paper-Scale Flagship Example: Full Malicious Reactive `PSI-CA` (100% Keyboard ASCII)
 
-This complete example reconciles `docs/case-study-i-psi-ca.md`, Module 02, Module 03, and Module 04 in clean v2 keyboard-first ASCII—demonstrating a reactive multi-round protocol, exact & random `scenario` inputs with manual/looped stepping, modular `lemma`s, `game ... with:` diffs, multi-case `proof` (`honest`, `corrupt(L)`, `corrupt(S)`), and concrete `refine` bit-security:
+This complete example reconciles `docs/reference/case-study-psi-ca.md`, Module 02, Module 03, and Module 04 in clean v2 keyboard-first ASCII—demonstrating a reactive multi-round protocol, exact & random `scenario` inputs with manual/looped stepping, modular `lemma`s, `game ... with:` diffs, multi-case `proof` (`honest`, `corrupt(L)`, `corrupt(S)`), and concrete `refine` bit-security:
 
 ```oven
 level L3
 import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
 import std.assump.{DDH, DLOG}
 
-module IPSICA_E(secparam lambda = 128, delta, m_max):
+module PSI_CA_Suite(secparam lambda = 128, delta, m_max):
   algebra G : PrimeOrderGroup(lambda)
   type Elem = Bits(256)
 
-  // 1. Reactive Multi-Round Stateful Ideal Functionality (Fig. 2 of I-PSI-CA)
-  functionality F_I_PSI_CA:
+  // 1. Reactive Multi-Round Stateful Ideal Functionality (PSI-CA)
+  functionality F_PSI_CA:
     parties: S, L
     state:   gamma = empty_set, round_idx = 0
     leakage: round_sizes: (Nat, Nat)
@@ -464,35 +464,35 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
       deliver(L, RoundCard(round_idx, card_r))
 
   // 2. Concrete Multi-Round Protocol (Loop-Driven Rounds + Inline Arrows)
-  @latex(fig = "fig:ipsica-e", style = "cryptocode")
-  protocol I_PSI_CA_E(ZKP: SigmaBullets)
-    realizes F_I_PSI_CA
+  @latex(fig = "fig:psi-ca", style = "cryptocode")
+  protocol PSI_CA(ZKP: SigmaBullets)
+    realizes F_PSI_CA
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("ipsica/w")
+    oracles  H: ROM("psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc = enc.zero()
 
     round r in 1..=delta:
       L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-         pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+         pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
       L -> S: (r, C_r, pi_L)
 
       S: verify r == last_round + 1                      else abort("replay")
-         verify ZKP.verify("ipsica/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
+         verify ZKP.verify("psi_ca/l", (r, C_r), pi_L)   else abort("bad_zkp_l")
          w = H(r, C_r)
          acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
          last_round = r
          (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
+      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S)   else abort("bad_zkp_s")
          output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
 
   // 3. Executable Scenario (Mix Exact `=`, Random `<-$`, Manual & Looped Rounds)
-  scenario "ipsica_e_replay_check" for I_PSI_CA_E(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
+  scenario "psi_ca_replay_check" for PSI_CA(ZKP = SigmaBullets.Default) [seed = 0xC0FFEE]:
     inputs:
       S.InitSet             = { 0x01, 0x02, 0x03 }               // exact set
       L.RoundUpdate[1]     <-$ uniform(Set(Elem, 8))             // seeded random
@@ -523,11 +523,11 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
       ~> H_blind       by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
 
-  theorem ipsica_e_malicious_security
+  theorem psi_ca_malicious_security
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT) in ROM(H)
-    claim:   I_PSI_CA_E realizes F_I_PSI_CA
+    claim:   PSI_CA realizes F_PSI_CA
     bound:   delta * Adv(DDH(G)) + 2 * Adv(DLOG(G)) + (q_H + delta)^2 / 2^lambda
   proof:
     // Gate 5: Non-Vacuity / Completeness
@@ -536,7 +536,7 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
 
     // Case 1: Malicious Receiver L
     case corrupt(L) using Sim_L:
-      game H1 = Real(I_PSI_CA_E) with:
+      game H1 = Real(PSI_CA) with:
         replace H by LazyRO(H)
       game H2 = H1 with:
         on recv(l2s, (r, C_r, pi_L)):
@@ -546,7 +546,7 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
         on query H(r, C_r):
           if (r, C_r) in ro_tab: bad_coll = true
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> H1            by egg (rw_ro_lazy_eager)
         ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L  | loss: Adv(DLOG(G))
         ~> H3            by bad_event(bad_coll) using ro_collision_bound   | loss: (q_H + delta)^2 / 2^(lambda + 1)
@@ -554,19 +554,19 @@ module IPSICA_E(secparam lambda = 128, delta, m_max):
 
     // Case 2: Malicious Sender S
     case corrupt(S) using Sim_S:
-      game G1 = Real(I_PSI_CA_E) with:
+      game G1 = Real(PSI_CA) with:
         replace L.prove by ZKP.sim_prove
       game G2 = G1 with:
         replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
 
-      Real(I_PSI_CA_E)
+      Real(PSI_CA)
         ~> G1            by hybrid r in 1..=delta using ZKP.HVZK               | loss: 0
         ~> G2            by hybrid r in 1..=delta using single_round_ddh_rerand | loss: delta * Adv(DDH(G))
         ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S      | loss: Adv(DLOG(G))
 
     check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
 
-  refine ipsica_e_malicious_security:
+  refine psi_ca_malicious_security:
     profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
     params:  G = Curve.P384
@@ -625,7 +625,7 @@ pub struct DiagnosticEnvelope {
 | **`E_PROVER_SECRET_ESCAPE`** | Proof Search | `🔥 BURNT` (`5`) | Secret variable inside assumption pattern $L_A$ leaks into reduction context $\mathcal{R}$ |
 | **`E_PROVER_BUDGET_EXHAUSTED`** | Proof Search | `◔ UNDERBAKED` (`3`) | Deterministic E-graph / CEGIS / solver time or node limit reached (`Inconclusive`) |
 | **`E_PROOF_SIM_FAIL`** | Prover / Falsifier | `🔥 BURNT` (`5`) | Malicious simulation fails; adversary distinguishes `Real` from `Ideal ∘ Sim` (**`MUT-ZKP-DROP`**) |
-| **`E_REDUCTION_FALSIFIED`** | `ReductionFalsifier` | `🔥 BURNT` (`5`) | Finite-domain adversary counterexample strictly violates claimed hop bound (**`MUT-IPSICA-QUARTER`**) |
+| **`E_REDUCTION_FALSIFIED`** | `ReductionFalsifier` | `🔥 BURNT` (`5`) | Finite-domain adversary counterexample strictly violates claimed hop bound (**`MUT-PSICA-QUARTER`**) |
 | **`E_PROTO_REPLAY_FOUND`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Re-executed multi-session replay trace accepted by honest party (**`MUT-REPLAY-GUARD`**) |
 | **`E_PROTO_REFLECTION_FOUND`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Re-executed cross-session reflection / MITM trace |
 | **`E_PROTO_ROS_CONCURRENT_LINEAR`** | `po-proto-falsify` | `🔥 BURNT` (`5`) | Concurrent multi-session linear challenge vulnerability (ROS / Wagner $k$-sum forgery in blind/threshold sigs) |
@@ -636,7 +636,7 @@ pub struct DiagnosticEnvelope {
 | **`E_COMPLEX_BELOW_TARGET`** | Complexity Engine | `⚠ BURNT (WEAK)` (`4`) | Valid proof, but concrete classical or quantum $\lambda_{\text{prov}} < \lambda_{\text{target}}$ |
 | **`E_COMPLEX_TIGHTNESS_COLLAPSE`** | Complexity Engine | `⚠ BURNT (WEAK)` (`4`) | Direct assumption meets target, but non-tight hop loss ($q_H$, $\delta$, $\sqrt{\cdot}$) drops $\lambda_{\text{prov}}$ below target |
 | **`E_LEAN_UNKNOWN_ASSUMP`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Emitted Lean certificate references an undeclared hypothesis (**`MUT-ASSUMP-DROP`**) |
-| **`E_LEAN_BOUND_MISMATCH`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Lean kernel rejects claimed concrete bound algebra / dropped term (**`MUT-IPSICA-QUARTER`**) |
+| **`E_LEAN_BOUND_MISMATCH`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Lean kernel rejects claimed concrete bound algebra / dropped term (**`MUT-PSICA-QUARTER`**) |
 | **`E_LEAN_COST_MISMATCH`** | Lean 4 Kernel | `🔥 BURNT` (`5`) | Exported `ResourceGrade` undercounts `tick`s or oracle queries (**`MUT-COST-UNDERCOUNT`**) |
 | **`E_LEAN_TERMINATION_UNPROVED`** | Lean 4 Kernel | `◔ UNDERBAKED` (`3`) | Unbounded `while`/`loop`/recursion at L3 lacks `decreases`, fuel bound, or `Pr[terminates] = 1` proof |
 | **`E_LEAN_LRAT_INVALID`** | Lean 4 LRAT | `🔥 BURNT` (`5`) | Corrupt SAT LRAT proof rejected by Lean kernel (`Std.Tactic.BVDecide.LRAT`) (**`MUT-LRAT-CORRUPT`**) |
@@ -648,6 +648,8 @@ pub struct DiagnosticEnvelope {
 | **`W_KEY_OR_AUTH_BROKEN`** | Cryptanalysis | *(Paired w/ Error)* | Downstream concrete key/authentication recovery confirmed (**`MUT-NONCE-REUSE`**) |
 | **`W_UNUSED_ASSUMPTION`** | Assumption Cone | *(Warning)* | Declared assumption never consumed by any reduction hop |
 | **`W_EVOLVING_ASSUMPTION`** | Assumption Cone | *(Warning)* | Theorem depends on an `Evolving` or `Heuristic` assumption status |
+| **`W_BROKEN_PRIMITIVE`** | `PrimitiveMeta` Guardrail | *(Warning / `🔥 BURNT` in bake)* | Educational or cryptanalytically broken primitive (`std.classical.*`, `std.legacy.{md5,sha1,des,rc4,textbook_rsa,ecb_mode}`) used without `@allow(legacy_primitive)` |
+| **`W_LEGACY_PRIMITIVE`** | `PrimitiveMeta` Guardrail | *(Warning / `⚠ BURNT (WEAK)` in bake)* | Deprecated/legacy primitive (`std.legacy.3des`, legacy modes) used without `@allow(legacy_primitive)` |
 | **`W_BIGO_MISMATCH`** | Big-$O$ Analyzer | *(Warning)* | Declared `@ Cost { time: O(...) }` disagrees with static recurrence inference or empirical `oven bigo --empirical` scaling |
 | **`W_GPU_FALLBACK_CPU`** | Execution (`proofoven-eval`) | *(Warning)* | Explicit `@device(gpu)` or `--device gpu` requested on unavailable hardware or non-offloadable sequential/stateful code; fell back cleanly to CPU `rayon` + `pulp` |
 

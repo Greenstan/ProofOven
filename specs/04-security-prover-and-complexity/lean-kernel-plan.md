@@ -17,9 +17,9 @@ ProofOven's soundness rests on a strict separation of concerns:
 | :--- | :--- | :--- |
 | **Trusted Kernel Size (`ProofOven.Kernel`)** | **≤ 4,500 LOC** (zero `sorry`, zero `unsafe`) | CI LOC & axiom audit (`oven audit-axioms --strict`) |
 | **Incremental Certificate Re-Check Latency** | **< 1.5 s** (p95, warm Lean LSP + `.olean` cache) | Strict Mathlib import slicing + per-hop BLAKE3 cache |
-| **Cold Certificate Check (`I-PSI-CA-E`)** | **< 15 s** (prebuilt kernel `.olean`s) | Direct proof-term combinators (no `aesop`/blind `simp` loops) |
+| **Cold Certificate Check (Reactive `PSI-CA`)** | **< 15 s** (prebuilt kernel `.olean`s) | Direct proof-term combinators (no `aesop`/blind `simp` loops) |
 | **Rewrite Rule Soundness Coverage** | **100% 1-to-1 bijection** | CI manifest lock (`rewrites.manifest.json` ↔ `RewriteSoundness.lean`) |
-| **`ReductionFalsifier` Fast-Burn Latency** | **< 2.0 s** on broken reductions (e.g., I-PSI-CA `1/4` bug) | Progressive finite-domain shrinking + exact rational WMC/SMT |
+| **`ReductionFalsifier` Fast-Burn Latency** | **< 2.0 s** on broken reductions (e.g., reactive `PSI-CA` `1/4` guessing bug) | Progressive finite-domain shrinking + exact rational WMC/SMT |
 
 ---
 
@@ -164,7 +164,7 @@ structure StatePkg (I E : Interface) where
 6. **General Forking Lemma (`Forking.general_forking`):** Bellare–Neven (2006) concrete bound `ε_fork ≥ ε * (ε / q_H - 1 / |Ch|)` with runtime `2 * t + t_fork` for Fiat–Shamir / $\Sigma$-Bullets knowledge extraction.
 
 **Reactive Scope Clarity (V1.0 Atomic `StatePkg` vs. Phase 4–5 Re-Entrant Asynchronous UC):**
-- **V1.0 (`StatePkg` — `SSP_Realizes` / `Sim_Secure`):** `handler` executes atomically per turn (`on input` / `on recv`), which is exact for Game-Based proofs, SSP, and turn-based/synchronous multi-round reactive protocols (including `I-PSI-CA-E`, 2PC, OPRF, OT, KEMs, Signatures, Sigma/NIZK).
+- **V1.0 (`StatePkg` — `SSP_Realizes` / `Sim_Secure`):** `handler` executes atomically per turn (`on input` / `on recv`), which is exact for Game-Based proofs, SSP, and turn-based/synchronous multi-round reactive protocols (including `PSI-CA` / `PSI-SUM`, 2PC, OPRF, OT, KEMs, Signatures, Sigma/NIZK).
 - **Phase 4–5 (Resumption ITM + Coin-Tape Layer — Full Async `UC_Realizes`):** Adds small-step `Yield` continuations and explicit randomness-tape logging for arbitrary re-entrant multi-session asynchronous UC scheduling and adaptive-corruption-without-erasures (`CDNO` deniable encryption).
 - **Closing the Dual-Lowering TCB Gap:** `BitWordSem.lean`, `AlgLatQSem.lean`, and `ProtoSem.lean` expose computable Lean reference evaluators (`#eval` / compiled runner) differentially cross-checked against `proofoven-eval` on small KAT & `proptest` traces in Tier-1 PR CI to guarantee bit-exact alignment between Rust execution and Lean semantics.
 
@@ -303,7 +303,7 @@ import ProofOven.Kernel.Meta
 import ProofOven.Kernel.Rewrites
 import ProofOven.Std.PK.ElGamal
 
-namespace ProofOven.Cert.IPSICA_E
+namespace ProofOven.Cert.PSI_CA
 
 theorem hop_0_lazy_ro : PkgIndist H0 H1 0 := by
   refine ProofOven.Kernel.Rewrites.rw_ro_lazy_eager ?_
@@ -318,18 +318,18 @@ theorem hop_2_delta_ddh (h_ddh : DDHBound G ε_ddh) :
   refine Hybrid.delta_round_lift H_hyb (fun i => ?_)
   exact SSP.whiskering (RedDDH i) (DDH.Real G) (DDH.Ideal G) ε_ddh h_ddh
 
-theorem ipsica_e_malicious_sim
+theorem psi_ca_malicious_sim
     (h_ddh : DDHBound G ε_ddh)
     (h_ks  : KnowledgeSoundBound ZKP ε_ks) :
-    PkgIndist (RealPkg I_PSI_CA_E) (IdealPkg F_I_PSI_CA ∘ Sim_IPSICA)
+    PkgIndist (RealPkg PSI_CA) (IdealPkg F_PSI_CA ∘ Sim_PSI_CA)
       (δ * ε_ddh + ε_ks + stat_coll) := by
   refine GameHop.triangle_ineq hop_0_lazy_ro ?_
   refine GameHop.triangle_ineq (hop_1_extract_zkp h_ks) ?_
   exact GameHop.bound_mono (hop_2_delta_ddh h_ddh) (by bound_norm)
 
 -- Mandatory Axiom Audit Epilogue (fails build on sorryAx or undocumented axioms)
-#proofoven_audit_axioms ipsica_e_malicious_sim [StrictClassical]
-end ProofOven.Cert.IPSICA_E
+#proofoven_audit_axioms psi_ca_malicious_sim [StrictClassical]
+end ProofOven.Cert.PSI_CA
 ```
 
 **Caching & Warm Worker Flow:**
@@ -374,7 +374,7 @@ When S3 matches assumption pattern $L_A$ (e.g., `DDH` secrets `a, b`) inside gam
 
 ### 5.2 `ReductionFalsifier` Concrete Algorithm (`proofoven-cryptanalysis::proto_falsify`)
 
-Before `oven bake` spends seconds running full E-graph/CEGIS/Lean proof search—or whenever a `hop H_i ~> H_j` fails to discharge—`ReductionFalsifier` tests whether the claimed hop inequality $|\Pr[G_{\text{left}}(\mathcal{A}) = 1] - \Pr[G_{\text{right}}(\mathcal{A}) = 1]| \le \varepsilon_{\text{claimed}}$ is **mathematically false** (e.g., I-PSI-CA Appendix A's invalid `1/4` guessing reduction or dropped advantage term):
+Before `oven bake` spends seconds running full E-graph/CEGIS/Lean proof search—or whenever a `hop H_i ~> H_j` fails to discharge—`ReductionFalsifier` tests whether the claimed hop inequality $|\Pr[G_{\text{left}}(\mathcal{A}) = 1] - \Pr[G_{\text{right}}(\mathcal{A}) = 1]| \le \varepsilon_{\text{claimed}}$ is **mathematically false** (e.g., a reactive `PSI-CA` draft's invalid `1/4` guessing reduction or dropped advantage term):
 
 1. **Progressive Finite-Domain Instantiation Schedule:**
    Instantiates symbolic parameters on an ascending ladder of tiny exact finite models (respecting user overrides from `.pohint` `falsify_domain`):
@@ -413,9 +413,9 @@ Every Lean theorem emitted by `proofoven-lean-bridge` ends with `#proofoven_audi
 | Phase (`ROADMAP.md`) | Kernel, Wire Protocol & Search Deliverables | Hard Exit Gate |
 | :--- | :--- | :--- |
 | **Phase 0** *(Months 1–2)* | Initialize `lean/` Lake workspace with strict Mathlib leaf slicing; implement `Dist.lean`, `CostExpr.lean`, `Interface.lean`, `GradedComp.lean`, and `AxiomAudit.lean`. | `lake build ProofOven` succeeds cleanly; single-file leaf import load time `< 1.0 s`; zero `sorry`. |
-| **Phase 1** *(Months 3–5)* | Implement `ReductionFalsifier` (Stages F0–F2 with exact `BigRational` + `Z3`) and wire into `oven bake --level L1`. | Catches I-PSI-CA Appendix A `1/4` guessing bug & dropped advantage term in `< 2.0 s` with re-executed rational counterexample (`E_REDUCTION_FALSIFIED`). |
-| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `PRHL.lean` (Tier 0 relational combinators), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock (33 rules), `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching (`@pack/lean`), and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and `I-PSI-CA-E`. |
+| **Phase 1** *(Months 3–5)* | Implement `ReductionFalsifier` (Stages F0–F2 with exact `BigRational` + `Z3`) and wire into `oven bake --level L1`. | Catches reactive `PSI-CA` `1/4` guessing bug & dropped advantage term in `< 2.0 s` with re-executed rational counterexample (`E_REDUCTION_FALSIFIED`). |
+| **Phase 2** *(Months 6–9, **V1.0**)* | Complete `StatePkg.lean` (`SSP_Realizes` / `Sim_Secure`), `PRHL.lean` (Tier 0 relational combinators), `Adequacy.lean`, `Meta.lean` (triangle ineq, Fundamental Lemma, $\delta$-hybrid, Forking), `Rewrites.lean` + CI bijection lock (33 rules), `BoundNorm.lean`, `ProofCertificateV1` emitter, warm Lean 4 LSP worker pool, precompiled kernel `.olean` tarball caching (`@pack/lean`), and 4-stratum binder-safe `egg` saturation + secret-isolation factoring (with explicit `.oven` `simulator` blocks for V1.0). | Full `✓ BAKED` Lean 4 certificates (zero `sorry`, clean `StrictClassical` axiom audit, `< 1.5 s` warm hop check) for `OTP`, `Shamir`, `PRF→IND-CPA`, `ElGamal/DDH`, `Schnorr/FS`, and reactive `PSI-CA` / `PSI-SUM`. |
 | **Phase 3a** *(Months 10–12, V1.3)* | Add `CryptanalyticBoundCert` (`HiGHS` search → `CaDiCaL` SAT + `Std.Tactic.BVDecide.LRAT`) wired to default-bundled permissive solvers (`default = ["bundled-cadical", "bundled-highs"]`). | AES-4r/PRESENT/Ascon `MinTrailActiveSBoxes` bounds Lean-certified via LRAT. |
-| **Phase 3b** *(Months 12–14, V1.5)* | Add `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), Tier 1 bridges (`VCVioBridge`, `SampCertBridge`, `CompPolyBridge`, `ArkLibBridge`), pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | `VCVio`/`SampCert`/`CompPoly`/`ArkLib` bridge soundness checks green; CEGIS auto-synthesizes `I-PSI-CA-E` simulator. |
+| **Phase 3b** *(Months 12–14, V1.5)* | Add `TreeForking` (AFK21), isolated Tier-B `ProofOven.Measure` (`SMeasure` for continuous DP & CKKS), Tier 1 bridges (`VCVioBridge`, `SampCertBridge`, `CompPolyBridge`, `ArkLibBridge`), pure-Rust **`proofoven-solver`** (`QF_BV` CDCL SAT+LRAT), and automated **CEGIS simulator synthesis** emitting `ProofCertificateV1`. | `VCVio`/`SampCert`/`CompPoly`/`ArkLib` bridge soundness checks green; CEGIS auto-synthesizes reactive `PSI-CA` simulator. |
 | **Phase 4** *(Months 15–19, V2.0)* | Implement `ProofOven.Quantum.QOracle` & `QromLifting` (`AuditedQromLayer1` O2H / SC-O2H / DS-O2H / M&R), **`egglog` 33 → 65 → 120+ rule rollout** (each batch Lean-verified under `@[proofoven_rewrite_sound]`), `QromO2h` + `WellFoundedInduction` (IVC/Nova) certificate emission. | 120+ rules pass bijection lock; ML-KEM FO-transform `✓ BAKED` under `--quantum` with audited `AHU19_SC_O2H` tag visibly reported in dossier. |
 | **Phase 5** *(Months 20–30+, V3.0+)* | Complete `ProofOven.Quantum.DensitySem` discharging Layer-1 O2H and classical-lift axioms from finite-dimensional Kraus/cq-state semantics. | Zero Phase-4 quantum axioms remaining in `#print axioms` for ML-KEM FO & BB84 QKD. |

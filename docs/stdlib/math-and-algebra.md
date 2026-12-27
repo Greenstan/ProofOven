@@ -1,0 +1,192 @@
+# Math & Algebra (`std.math`, `GF(2^n)`, `Z(n)`, `std.linalg`, `std.poly`, `Set`)
+
+ProofOven provides exact arbitrary-precision integer number theory, finite extension fields, modular rings, field linear algebra, polynomial/NTT routines, and native finite-set algebra — all executable standalone without any `protocol` wrapper.
+
+---
+
+## 1. Number Theory (`std.math`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | None (exact deterministic mathematical primitives) |
+| **Concrete Security** | Exact arbitrary-precision arithmetic (`BigInt`); security depends on caller's protocol parameters |
+| **Standards & Industry Use** | Number-theoretic foundations for RSA, DH/ECDH, CRT optimization, primality testing (FIPS 186-5 / Baillie-PSW) |
+| **Known Attacks & Pitfalls** | Timing side-channels if secret exponents/moduli branch on secret bits; small moduli fail factoring/DLOG bounds |
+| **ProofOven Detection** | `oven check` flags secret-dependent branches (`E_TYPE_SECRET_BRANCH`); `oven attack --pillar nt` catches small RSA/CRT/HNP bugs |
+| **Recommended Replacement** | N/A — use directly; for constant-time group ops prefer `std.ec.*` or `std.crypto.MLKEM` |
+
+#### API & Signatures
+
+- `gcd(a: Int, b: Int) -> Int` · `lcm(a: Int, b: Int) -> Int`
+- `egcd(a: Int, b: Int) -> (Int, Int, Int)` — returns `(g, s, t)` with `a * s + b * t == g`
+- `mod_inv(a: Int, n: Int) -> Int` — multiplicative inverse modulo `n`
+- `mod_pow(base: Int, exp: Int, n: Int) -> Int` — fast square-and-multiply modular exponentiation
+- `crt(remainders: Int[*], moduli: Int[*]) -> Int` — Chinese Remainder Theorem solver
+- `is_prime(n: Int) -> Bool` — deterministic / Baillie-PSW primality test
+- `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`, `min(a, b)`, `max(a, b)`
+
+#### Runnable Example
+
+```oven
+import std.math.{crt, egcd, mod_inv, mod_pow, is_prime}
+
+fn rsa_crt_demo() -> Bool:
+  x = crt([2, 3, 2], [3, 5, 7])
+  (g, s, t) = egcd(240, 46)
+  inv = mod_inv(17, 3120)
+  p_ok = is_prime(65537)
+  pw = mod_pow(2, 16, 65537)
+  return (x == 23) and (g == 2) and (240 * s + 46 * t == 2) and ((17 * inv) % 3120 == 1) and p_ok and (pw == 65536)
+
+test "std.math basics":
+  assert(rsa_crt_demo())
+```
+
+---
+
+## 2. Binary Extension Fields `GF(2^n)` & Modular Rings `Z(n)`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | None (exact algebraic structures) |
+| **Concrete Security** | Exact field/ring semantics; cryptographic hardness depends on irreducible polynomial / prime size |
+| **Standards & Industry Use** | `GF(2^8, 0x11B)` in AES (FIPS 197); `GF(2^128)` in GHASH (SP 800-38D); `Z(3329)` in ML-KEM (FIPS 203) |
+| **Known Attacks & Pitfalls** | Using a reducible polynomial in `GF(2^n, poly)` breaks invertibility; calling `x^-1` on `0` or non-unit in composite `Z(n)` aborts |
+| **ProofOven Detection** | `oven check` validates field operations; `oven test` catches non-invertible elements |
+| **Recommended Replacement** | N/A — canonical ProofOven algebraic constructors |
+
+#### API & Signatures
+
+- `field F = GF(2^k, poly)` — creates binary extension field with integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; supports `+`, `-`, `*`, `/`, `^`, `^-1`
+- `field R = Z(n)` — creates modular ring `Z / nZ` (prime field when `n` is prime); supports `+`, `-`, `*`, `/`, `^`, `^-1`
+- `gf_mul(a: Int, b: Int, poly: Int) -> Int` — low-level carry-less multiplication modulo `poly`
+
+#### Runnable Example
+
+```oven
+field F  = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+field Zp = Z(65537)
+
+test "GF(2^8) and Z(n) arithmetic":
+  a = F(0x57)
+  b = F(0x83)
+  assert(a * b == F(0xc1))
+  assert(a * a^-1 == F(1))
+
+  x = Zp(12345)
+  assert(x * x^-1 == Zp(1))
+  assert(x^65536 == Zp(1))
+```
+
+---
+
+## 3. Finite-Field Linear Algebra (`std.linalg`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | None (exact algebraic linear algebra over `GF(2^n)` or `Z(n)`) |
+| **Concrete Security** | Exact matrix operations; branch number and MDS properties govern diffusion in SPN ciphers |
+| **Standards & Industry Use** | AES `MixColumns` MDS matrix (FIPS 197), Poseidon2 MDS layers, linear-code parity-check matrices, Gaussian elimination |
+| **Known Attacks & Pitfalls** | Singular matrices fail `inv(A)`; weak non-MDS diffusion matrices yield low active S-box counts |
+| **ProofOven Detection** | `oven attack --pillar sym` finds low-weight trails if diffusion matrix has weak branch number |
+| **Recommended Replacement** | N/A — canonical linear algebra module |
+
+#### API & Signatures
+
+- `Matrix(F, rows_data)` — constructs a typed matrix over field/ring `F`
+- `A * B`, `M * v`, `mat_mul(A, B)` — matrix-matrix and matrix-vector multiplication over `F`
+- `transpose(A)` (or `A.T`) — matrix transpose
+- `det(A)` — exact determinant over `F`
+- `inv(A)` — exact matrix inverse over `F`
+- `rref(A)` — reduced row-echelon form over `F`
+
+#### Runnable Example
+
+```oven
+import std.linalg.{Matrix, transpose, det, inv, rref}
+
+field F = GF(2^8, 0x11B)
+const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
+
+test "AES MixColumns MDS matrix":
+  col = [Byte(0xdb), Byte(0x13), Byte(0x53), Byte(0x45)]
+  out = MDS * col
+  assert(out == [Byte(0x8e), Byte(0x4d), Byte(0xa1), Byte(0xbc)])
+  assert(det(MDS) != F(0))
+  inv_mds = inv(MDS)
+  assert((inv_mds * out) == col)
+```
+
+---
+
+## 4. Polynomials & NTT (`std.poly`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | None (exact polynomial & NTT arithmetic over finite fields/rings) |
+| **Concrete Security** | Exact algebraic transforms; `ntt`/`intt` over `Z_3329` match FIPS 203 ML-KEM ring arithmetic bit-for-bit |
+| **Standards & Industry Use** | Shamir Secret Sharing (`lagrange_interp`), Reed-Solomon/FRI codes, NIST FIPS 203 ML-KEM (`ntt`/`intt` over `Z_3329`) |
+| **Known Attacks & Pitfalls** | Duplicate x-coordinates in `lagrange_interp` cause division by zero; wrong transform length not dividing `q - 1` fails NTT root-of-unity preconditions |
+| **ProofOven Detection** | `oven test` and `oven roast --device auto|cpu|gpu` verify bit-exact `intt(ntt(v)) == v` (emits `W_GPU_FALLBACK_CPU` if GPU unavailable) |
+| **Recommended Replacement** | N/A — canonical polynomial & NTT module |
+
+#### API & Signatures
+
+- `poly_eval(coeffs: Int[*], x: Int) -> Int` — Horner evaluation of polynomial at `x`
+- `lagrange_interp(points: (Int, Int)[*]) -> Int[*]` — exact Lagrange interpolation
+- `ntt(v: Int[*]) -> Int[*]` — forward Number Theoretic Transform over `Z_3329` (Tier-A CPU/GPU accelerated)
+- `intt(v_hat: Int[*]) -> Int[*]` — inverse Number Theoretic Transform over `Z_3329`
+
+#### Runnable Example
+
+```oven
+import std.poly.{poly_eval, lagrange_interp, ntt, intt}
+
+test "NTT round-trip over Z_3329":
+  v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
+  v_hat = ntt(v)
+  assert(intt(v_hat) == v)
+```
+
+---
+
+## 5. Finite Set Operations (`Set(T)`: `-`, `<=`, `xor`, `inter`, `union`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` |
+| **Required Assumptions** | None (exact mathematical finite-set algebra) |
+| **Concrete Security** | Exact deterministic set semantics; cardinality `\|S\|` and membership `x in S` lower directly to Lean 4 finite sets |
+| **Standards & Industry Use** | Ideal functionalities (`F_PSI`, `F_PSI_CA`, `F_PSI_SUM`), nullifier sets in `zk_tx`, corruption sets in MPC |
+| **Known Attacks & Pitfalls** | Leaking exact set differences `A - B` or symmetric differences `A xor B` violates PSI-CA leakage contracts unless explicitly declared in `leakage:` |
+| **ProofOven Detection** | `oven bake` checks leakage fidelity via Adequacy Gate 4 & `Owl` info-flow (`E_INFOFLOW_SECRET_LEAK`) |
+| **Recommended Replacement** | N/A — native ProofOven set algebra |
+
+#### API & Signatures
+
+- `empty_set`, `{ a, b, c }`, `{ expr | x in xs if cond }` — set literals & comprehensions
+- `A inter B` — intersection
+- `A union B` — union
+- `A - B` — set difference (elements in `A` not in `B`)
+- `A xor B` — symmetric set difference `(A - B) union (B - A)`
+- `A <= B` — subset test (`true` iff every element of `A` is in `B`)
+- `x in A` — membership test
+- `|A|` — cardinality (`Nat`)
+
+#### Runnable Example
+
+```oven
+test "Native set algebra":
+  A = { 1, 2, 3, 4 }
+  B = { 3, 4, 5 }
+  assert((A inter B) == { 3, 4 })
+  assert((A union B) == { 1, 2, 3, 4, 5 })
+  assert((A - B) == { 1, 2 })
+  assert((A xor B) == { 1, 2, 5 })
+  assert((A inter B) <= A)
+  assert(|A inter B| == 2)
+```

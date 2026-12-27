@@ -222,7 +222,7 @@ For massively data-parallel cryptographic workloads (10×–100× faster on GPU 
 To capture ~95% of real-world GPU crypto speedups without bloating the core compiler with a general Turing-complete `.oven`-to-GPU compiler, GPU support is split into two clean, opt-in tiers:
 
 1. **Tier A — GPU-Accelerated Stdlib Kernels (Phase 3–4 · Zero Language Changes):**
-   - Optional GPU implementations behind `proofoven-eval`'s existing primitive traits for high-parallelism bottlenecks: **MSM** (Groth16/PLONK/Bulletproofs), **NTT/FFT** polynomial transforms (PQC/FHE/STARKs), **batch group exponentiation** (large-set `I-PSI-CA`), **Poseidon2/BLAKE3 Merkle hashing**, **Pollard-$\rho$/BSGS DLOG search**, and **FHE/TFHE** batched bootstrapping.
+   - Optional GPU implementations behind `proofoven-eval`'s existing primitive traits for high-parallelism bottlenecks: **MSM** (Groth16/PLONK/Bulletproofs), **NTT/FFT** polynomial transforms (PQC/FHE/STARKs), **batch group exponentiation** (large-set `PSI` / `PSI-CA` / `PSI-SUM`), **Poseidon2/BLAKE3 Merkle hashing**, **Pollard-$\rho$/BSGS DLOG search**, and **FHE/TFHE** batched bootstrapping.
    - **Portable Default:** Rust-native **`wgpu`** (`MIT OR Apache-2.0`, targeting Apple Metal, Vulkan, and DX12).
    - **Optional High-Throughput NVIDIA Backend:** Feature-gated **`cudarc` / `icicle`** CUDA backend (or isolated Tier-2 worker where license-appropriate).
 2. **Tier B — Pure `BitWordIR` & Parallel Comprehension Offload (Phase 4–5 · `wgpu` / WGSL):**
@@ -388,11 +388,11 @@ ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard id
 Every `.oven` workspace is anchored by **`ProofOven.kitchen`** (a `.kitchen` config file using clean TOML syntax, pinned deterministically by `proofoven.lock` using BLAKE3 digests). Every section has sensible defaults so a minimal manifest needs only `[project]`, while CLI flags always override profile and manifest defaults (`CLI flags > --profile > ProofOven.kitchen > defaults`):
 ```toml
 [project]
-name = "ipsica-paper"
+name = "psi-ca-paper"
 version = "0.1.0"
 edition = "2026"
 level = "L3"                          # Default progressive rigor level (L0..L3)
-entry = "src/ipsica_e.oven"           # Default entrypoint for `oven roast` / `bake` / `cook`
+entry = "src/psi_ca.oven"             # Default entrypoint for `oven roast` / `bake` / `cook`
 src_dirs = ["src"]
 test_dirs = ["tests"]
 

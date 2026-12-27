@@ -2014,6 +2014,50 @@ pub fn call(
             None => Ok(Value::Set(Vec::new())),
             _ => Err("set expects an iterable".to_string()),
         })(),
+        "diff" | "set_diff" => (|| {
+            if pos_args.len() != 2 {
+                return Err(format!("{name}(A, B) expects 2 arguments"));
+            }
+            let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) =
+                (&pos_args[0], &pos_args[1])
+            else {
+                return Err(format!("{name} expects sets or lists"));
+            };
+            Ok(Value::Set(crate::stdlib::set_diff_values(a, b)))
+        })(),
+        "sym_diff" => (|| {
+            if pos_args.len() != 2 {
+                return Err("sym_diff(A, B) expects 2 arguments".to_string());
+            }
+            let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) =
+                (&pos_args[0], &pos_args[1])
+            else {
+                return Err("sym_diff expects sets or lists".to_string());
+            };
+            Ok(Value::Set(crate::stdlib::set_sym_diff_values(a, b)))
+        })(),
+        "is_subset" => (|| {
+            if pos_args.len() != 2 {
+                return Err("is_subset(A, B) expects 2 arguments".to_string());
+            }
+            let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) =
+                (&pos_args[0], &pos_args[1])
+            else {
+                return Err("is_subset expects sets or lists".to_string());
+            };
+            Ok(Value::Bool(crate::stdlib::set_is_subset(a, b)))
+        })(),
+        "is_superset" => (|| {
+            if pos_args.len() != 2 {
+                return Err("is_superset(A, B) expects 2 arguments".to_string());
+            }
+            let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) =
+                (&pos_args[0], &pos_args[1])
+            else {
+                return Err("is_superset expects sets or lists".to_string());
+            };
+            Ok(Value::Bool(crate::stdlib::set_is_subset(b, a)))
+        })(),
         "list" => (|| match pos_args.first() {
             Some(Value::List(xs) | Value::Tuple(xs) | Value::Set(xs)) => Ok(Value::List(xs.clone())),
             Some(Value::Bytes(bs)) => Ok(Value::List(bs.iter().map(|b| Value::Byte(*b)).collect())),

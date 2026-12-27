@@ -1,13 +1,15 @@
 pub mod crypto;
 pub mod dist;
+pub mod legacy;
 pub mod math;
+pub mod meta;
 pub mod text_bytes;
 
 use crate::eval::EvalSession;
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 static STDLIB_GLOBALS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
@@ -327,7 +329,15 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| values_equal(u, v))
         }
         (Value::Set(x), Value::Set(y)) => {
-            x.len() == y.len() && x.iter().all(|u| y.iter().any(|v| values_equal(u, v)))
+            if x.len() != y.len() {
+                return false;
+            }
+            if x.len() <= 8 {
+                x.iter().all(|u| y.iter().any(|v| values_equal(u, v)))
+            } else {
+                let y_keys: HashSet<String> = y.iter().map(value_key_string).collect();
+                x.iter().all(|u| y_keys.contains(&value_key_string(u)))
+            }
         }
         (Value::Map(x), Value::Map(y)) => {
             if crypto::is_ec_point(a) && crypto::is_ec_point(b) {
@@ -348,13 +358,61 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
 }
 
 pub fn set_dedup(items: Vec<Value>) -> Vec<Value> {
-    let mut out = Vec::new();
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
     for item in items {
-        if !out.iter().any(|existing| values_equal(existing, &item)) {
+        if seen.insert(value_key_string(&item)) {
             out.push(item);
         }
     }
     out
+}
+
+pub fn set_diff_values(a: &[Value], b: &[Value]) -> Vec<Value> {
+    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = HashSet::with_capacity(a.len());
+    let mut out = Vec::new();
+    for x in a {
+        let k = value_key_string(x);
+        if !b_keys.contains(&k) && seen.insert(k) {
+            out.push(x.clone());
+        }
+    }
+    out
+}
+
+pub fn set_sym_diff_values(a: &[Value], b: &[Value]) -> Vec<Value> {
+    let a_keys: HashSet<String> = a.iter().map(value_key_string).collect();
+    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = HashSet::with_capacity(a.len() + b.len());
+    let mut out = Vec::new();
+    for x in a {
+        let k = value_key_string(x);
+        if !b_keys.contains(&k) && seen.insert(k) {
+            out.push(x.clone());
+        }
+    }
+    for y in b {
+        let k = value_key_string(y);
+        if !a_keys.contains(&k) && seen.insert(k) {
+            out.push(y.clone());
+        }
+    }
+    out
+}
+
+pub fn set_is_subset(a: &[Value], b: &[Value]) -> bool {
+    if a.is_empty() {
+        return true;
+    }
+    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    a.iter().all(|x| b_keys.contains(&value_key_string(x)))
+}
+
+pub fn set_is_proper_subset(a: &[Value], b: &[Value]) -> bool {
+    let a_keys: HashSet<String> = a.iter().map(value_key_string).collect();
+    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    a_keys.len() < b_keys.len() && a_keys.iter().all(|k| b_keys.contains(k))
 }
 
 pub fn value_key_string(v: &Value) -> String {
@@ -362,7 +420,7 @@ pub fn value_key_string(v: &Value) -> String {
         Value::Str(s) => format!("s:{s}"),
         Value::Int(n) => format!("i:{n}"),
         Value::Byte(b) => format!("i:{b}"),
-        Value::BigInt(b) => format!("bi:{b}"),
+        Value::BigInt(b) => format!("i:{b}"),
         Value::GfElem { val, deg, poly } => format!("gf:{deg}:{poly}:{val}"),
         Value::ModInt { val, modulus } => format!("zm:{modulus}:{val}"),
         Value::Bool(b) => format!("b:{b}"),
@@ -466,6 +524,11 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "bytes",
         "set",
         "list",
+        "diff",
+        "set_diff",
+        "is_subset",
+        "is_superset",
+        "sym_diff",
     ] {
         env.insert(name.to_string(), make_builtin_fn(name));
     }
@@ -601,6 +664,11 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("rotr", make_builtin_fn("rotr")),
                         ("map2d", make_builtin_fn("map2d")),
                         ("map_deep", make_builtin_fn("map_deep")),
+                        ("diff", make_builtin_fn("diff")),
+                        ("set_diff", make_builtin_fn("set_diff")),
+                        ("is_subset", make_builtin_fn("is_subset")),
+                        ("is_superset", make_builtin_fn("is_superset")),
+                        ("sym_diff", make_builtin_fn("sym_diff")),
                     ],
                 ),
             ),
@@ -695,6 +763,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     ],
                 ),
             ),
+            ("classical", legacy::classical_namespace()),
+            ("legacy", legacy::legacy_namespace()),
             ("io", text_bytes::io_namespace()),
         ],
     );
@@ -745,6 +815,9 @@ pub fn call_builtin(
         return res;
     }
     if let Some(res) = crypto::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = legacy::call(name, pos_args, named_args, session) {
         return res;
     }
     // Type/domain helpers

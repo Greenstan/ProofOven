@@ -228,10 +228,10 @@ fn attack_pillar_bv_passes_pure_rust_solver_qfbv_and_lrat() {
 }
 
 #[test]
-fn bake_synthesize_sim_for_ipsica_benchmark() {
+fn bake_synthesize_sim_for_psi_ca_benchmark() {
     let out = run_oven(&[
         "bake",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--synthesize-sim",
         "--no-lean",
         "--format",
@@ -250,7 +250,7 @@ fn bake_synthesize_sim_for_ipsica_benchmark() {
         .expect("synthesized_simulators array");
     assert!(
         !sims.is_empty(),
-        "expected at least one synthesized simulator for ipsica_e.oven"
+        "expected at least one synthesized simulator for psi_ca.oven"
     );
     let first = &sims[0];
     assert_eq!(first["synthesized"], true);

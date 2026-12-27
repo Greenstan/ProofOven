@@ -297,7 +297,9 @@ impl<'a> Parser<'a> {
 
         // Check hard keywords first.
         match &self.peek().kind {
-            TokenKind::Import if attrs.is_empty() => return self.parse_import_decl(start),
+            TokenKind::Import if attrs.is_empty() || attrs.iter().all(is_file_allow_attr) => {
+                return self.parse_import_decl(start);
+            }
             TokenKind::Module => return self.parse_module_decl(attrs, start),
             TokenKind::Fn => return self.parse_fn_decl(attrs, start),
             _ => {}
@@ -306,7 +308,10 @@ impl<'a> Parser<'a> {
         // Check contextual top-level declaration keywords (only when syntactically starting a decl).
         if let TokenKind::Ident(kw) = self.peek().kind.clone() {
             match kw.as_str() {
-                "level" if attrs.is_empty() && self.looks_like_level_decl() => {
+                "level"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.looks_like_level_decl() =>
+                {
                     return self.parse_level_decl(start);
                 }
                 "secparam" if attrs.is_empty() && self.is_ident_at(1) => {
@@ -437,10 +442,11 @@ impl<'a> Parser<'a> {
 
     fn is_decl_head_at(&self, offset: usize) -> bool {
         match &self.peek_at(offset).kind {
-            TokenKind::Module | TokenKind::Fn | TokenKind::At => true,
+            TokenKind::Module | TokenKind::Fn | TokenKind::Import | TokenKind::At => true,
             TokenKind::Ident(kw) => matches!(
                 kw.as_str(),
-                "struct"
+                "level"
+                    | "struct"
                     | "enum"
                     | "algebra"
                     | "sbox"
@@ -4588,7 +4594,7 @@ impl<'a> Parser<'a> {
                         .map(|t| t.span)
                         .unwrap_or_else(|| self.prev_span());
 
-                    // Support `I_PSI_CA_E(using H = SHA256)(S.InitSet = ..., ...)` as a single Call node.
+                    // Support `PSI_CA(using H = SHA256)(S.InitSet = ..., ...)` as a single Call node.
                     let mut final_args = if !using.is_empty()
                         && args.is_empty()
                         && matches!(self.peek().kind, TokenKind::LParen)
@@ -5242,4 +5248,19 @@ fn expr_base_name(expr: &Expr) -> String {
         Expr::Index { base, .. } => format!("{}[]", expr_base_name(&base.node)),
         _ => String::new(),
     }
+}
+
+fn is_file_allow_attr(attr: &Attr) -> bool {
+    if attr.name == "allow" {
+        return true;
+    }
+    if attr.name.is_empty() {
+        return attr.args.iter().any(|a| {
+            matches!(
+                &a.value.node,
+                Expr::Call { callee, .. } if matches!(&callee.node, Expr::Ident(s) if s == "allow")
+            )
+        });
+    }
+    false
 }

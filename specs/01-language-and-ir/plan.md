@@ -800,20 +800,20 @@ module AES128:
 
 ### Example (b): Multi-Round Protocol & Ideal Functionality — Semi-Honest Imbalanced PSI-CA Variant
 
-> **Note:** Below is a compact semi-honest variant illustrating Layer 3 (`ProtoIR`) + Layer 2 (`AlgLatQIR`) composition. For the **canonical reactive $\delta$-round malicious `I-PSI-CA-E` benchmark** (matching `docs/case-study-i-psi-ca.md` with threshold Exp-ElGamal, $\Sigma$-Bullets `KnowledgeSoundness`, `verify zkpVfy`, `scenario`, and L2→L3 `proof`/`refine` blocks), see [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md#6-canonical-flagship-example-reactive-δ-round-malicious-i-psi-ca-e).
+> **Note:** Below is a compact semi-honest variant illustrating Layer 3 (`ProtoIR`) + Layer 2 (`AlgLatQIR`) composition. For the **canonical reactive $\delta$-round malicious `PSI-CA` benchmark** (matching `docs/reference/case-study-psi-ca.md` with threshold Exp-ElGamal, $\Sigma$-Bullets `KnowledgeSoundness`, `verify zkpVfy`, `scenario`, and L2→L3 `proof`/`refine` blocks), see [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md#6-canonical-paper-scale-flagship-example-full-malicious-reactive-psi-ca-100-keyboard-ascii).
 
-Demonstrates Layer 3 (`ProtoIR`) composing with Layer 2 (`AlgLatQIR`): **Imbalanced / Interactive Private Set Intersection Cardinality with Encrypted Output (`I-PSI-CA-E`)**. A Client with small set $X$ ($|X| = m$) and a Server with large set $Y$ ($|Y| = n \gg m$) interact over authenticated channels using a Random Oracle (`F_RO`), Diffie-Hellman blinding, and additive/exponential ElGamal encryption over a prime-order cyclic group $\mathbb{G}$ so the Client learns only an ElGamal ciphertext encrypting $|X \cap Y|$ (decryptable jointly or by a designated evaluator) while leaking only $(m, n)$.
+Demonstrates Layer 3 (`ProtoIR`) composing with Layer 2 (`AlgLatQIR`): **Private Set Intersection Cardinality with Encrypted Output (`PSI-CA`, extending naturally to `PSI-SUM`)**. A Client with small set $X$ ($|X| = m$) and a Server with large set $Y$ ($|Y| = n \gg m$) interact over authenticated channels using a Random Oracle (`F_RO`), Diffie-Hellman blinding, and additive/exponential ElGamal encryption over a prime-order cyclic group $\mathbb{G}$ so the Client learns only an ElGamal ciphertext encrypting $|X \cap Y|$ (decryptable jointly or by a designated evaluator) while leaking only $(m, n)$.
 
 ```oven
-module IPSICAE<secparam λ, G: CyclicGroup<order = p, gen = g>> {
+module PSI_CA_Encrypted<secparam λ, G: CyclicGroup<order = p, gen = g>> {
     use std::alg::ElGamal<G>;
     use std::ideal::F_RO;
 
     type Elem = Bits<256>;
     type Ct   = ElGamal::Ciphertext; // (c1: G, c2: G)
 
-    // 1. Ideal Functionality for Interactive/Imbalanced PSI-CA with Encrypted Output
-    functionality F_IPSICAE<m: Nat, n: Nat> {
+    // 1. Ideal Functionality for PSI-CA with Encrypted Output
+    functionality F_PSI_CA<m: Nat, n: Nat> {
         parties { Client, Server, Evaluator };
         state {
             pk: Option<ElGamal::PubKey> = None,
@@ -850,7 +850,7 @@ module IPSICAE<secparam λ, G: CyclicGroup<order = p, gen = g>> {
     }
 
     // 2. Concrete Multi-Round Protocol in the F_RO-Hybrid Model
-    protocol I_PSI_CA_E<m: Nat, n: Nat> realizes F_IPSICAE<m, n> {
+    protocol PSI_CA<m: Nat, n: Nat> realizes F_PSI_CA<m, n> {
         corruption_model {
             behavior: SemiHonest,
             timing: Static,
@@ -912,9 +912,9 @@ module IPSICAE<secparam λ, G: CyclicGroup<order = p, gen = g>> {
         }
     }
 
-    theorem ipsicae_uc_secure {
+    theorem psi_ca_uc_secure {
         exists sim: Simulator<PPT>,
-            UC_Realizes(I_PSI_CA_E<m, n>, F_IPSICAE<m, n>, sim)
+            UC_Realizes(PSI_CA<m, n>, F_PSI_CA<m, n>, sim)
             assuming (DDH<G>, ROM<H>)
     }
 }

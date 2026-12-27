@@ -1,4 +1,4 @@
-(* ProVerif Reference W4: Schnorr 3-Round + Multi-Round I-PSI-CA-E Spec (LOC & Char Reference) *)
+(* ProVerif Reference W4: Schnorr 3-Round + Multi-Round PSI-CA Spec (LOC & Char Reference) *)
 free c : channel.
 
 type group.
@@ -45,19 +45,19 @@ let SchnorrV(pk: group) =
 let PsiLeader(pk: group, sk_l: scalar, x_r: elem, r: nat) =
   new wit: scalar;
   let C_r = enc_batch(pk, x_r, wit) in
-  let pi_l = zkp_prove("ipsica/l", r, C_r, wit) in
+  let pi_l = zkp_prove("psi_ca/l", r, C_r, wit) in
   out(c, (r, C_r, pi_l));
   in(c, (r2: nat, d_r: ct, pi_s: proof));
-  if r2 = r && zkp_verify("ipsica/s", r2, d_r, pi_s) = true then
+  if r2 = r && zkp_verify("psi_ca/s", r2, d_r, pi_s) = true then
     event PsiRoundOut(r2, combine_dlog(sk_l, d_r)).
 
 let PsiServer(pk: group, sk_s: scalar, acc0: ct, expected_r: nat) =
   in(c, (r: nat, C_r: ct, pi_l: proof));
-  if r = expected_r && zkp_verify("ipsica/l", r, C_r, pi_l) = true then
+  if r = expected_r && zkp_verify("psi_ca/l", r, C_r, pi_l) = true then
     let w = H(r, C_r) in
     let acc1 = hom_add(acc0, rerand_mul(pk, C_r, w)) in
     let d_r = partial_dec(sk_s, acc1) in
-    let pi_s = zkp_prove("ipsica/s", r, d_r, sk_s) in
+    let pi_s = zkp_prove("psi_ca/s", r, d_r, sk_s) in
     out(c, (r, d_r, pi_s)).
 
 process

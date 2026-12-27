@@ -1,0 +1,209 @@
+# Classical & Legacy Schemes (`std.classical.*` & `std.legacy.*`)
+
+ProofOven includes educational classical ciphers (`std.classical.*`) and historical broken/deprecated schemes (`std.legacy.*`) **solely for pedagogy, historical auditing, and automated cryptanalysis testing (`oven attack`)**.
+
+### Built-In Compiler Guardrails
+
+- Importing or invoking any `TOY (EDUCATIONAL)` or `BROKEN` scheme inside a `protocol` or production `module` triggers **`W_BROKEN_PRIMITIVE`** (upgraded to a hard error under `--strict` or `level L3`).
+- Importing or invoking a `LEGACY (DEPRECATED)` scheme triggers **`W_LEGACY_PRIMITIVE`** with a concrete migration recipe.
+- Running `oven attack` against these schemes automatically synthesizes and re-executes concrete key-recovery or distinguisher witnesses (`🔥 BURNT`).
+
+---
+
+## 1. Classical Educational Ciphers (`std.classical.*`)
+
+### 1.1 `Caesar` (`std.classical.Caesar`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `TOY (EDUCATIONAL)` |
+| **Required Assumptions** | None — trivially broken |
+| **Concrete Security** | `0 b — broken` (keyspace size 26, `< 5` bits) |
+| **Standards & Industry Use** | Historical / Katz-Lindell §1.1 classroom example ONLY — NEVER use in software |
+| **Known Attacks & Pitfalls** | 26-key exhaustive search and English unigram frequency analysis recover the key in `< 1 ms` |
+| **ProofOven Detection** | `oven attack --pillar sym` emits **`BRK-19`** (`🔥 BURNT`) with recovered shift `k`; `oven check` emits **`W_BROKEN_PRIMITIVE`** in protocols |
+| **Recommended Replacement** | `ChaCha20` + `HMAC_SHA256` or `AES128` (in an authenticated mode) |
+
+#### API & Signatures
+
+- `std.classical.Caesar.encrypt(pt, shift)` / `std.classical.Caesar.decrypt(ct, shift)`
+- Custom inline form: `caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]` / `caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]`
+
+#### Runnable Example
+
+```oven
+import std.text.Alpha26
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c + k) % 26 | c in pt ]
+
+fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c - k + 26) % 26 | c in ct ]
+
+test "Caesar educational round-trip (broken by BRK-19)":
+  ct = caesar_enc(Alpha26("HELLO"), 3)
+  assert(Alpha26.decode(ct) == "KHOOR")
+  assert(Alpha26.decode(caesar_dec(ct, 3)) == "HELLO")
+```
+
+### 1.2 `Vigenere`, `Affine`, `Substitution`, `Hill` & `OTP` (`std.classical.*`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `TOY (EDUCATIONAL)` |
+| **Required Assumptions** | None — trivially broken (`OTP` is IT-secure ONLY for single-use uniform keys, never reuse!) |
+| **Concrete Security** | `0 b — broken` (`Vigenere`, `Affine`, `Substitution`, `Hill`) |
+| **Standards & Industry Use** | Historical / Katz-Lindell §1.2 classroom examples ONLY — NEVER use in software |
+| **Known Attacks & Pitfalls** | Kasiski/Friedman + chi-squared breaks `Vigenere`; known-plaintext linear algebra breaks `Affine` and `Hill`; frequency/hill-climbing breaks `Substitution` |
+| **ProofOven Detection** | `oven attack --pillar sym` emits **`BRK-20`** (Vigenere) and **`BRK-21`** (Substitution/Affine) with verified key recovery; `oven check` emits **`W_BROKEN_PRIMITIVE`** |
+| **Recommended Replacement** | `ChaCha20` + `HMAC_SHA256` or `AES128` (in an authenticated mode) |
+
+#### API & Signatures
+
+- `std.classical.Vigenere.{encrypt, decrypt}`
+- `std.classical.Affine.{encrypt, decrypt}`
+- `std.classical.Substitution.{encrypt, decrypt}`
+- `std.classical.Hill.{encrypt, decrypt}`
+- `std.classical.OTP.{encrypt, decrypt}`
+
+#### Runnable Example
+
+```oven
+import std.text.Alpha26
+
+fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+
+test "Vigenere educational vector (broken by BRK-20)":
+  ct = vigenere_enc(Alpha26("ATTACK"), Alpha26("KEY"))
+  assert(Alpha26.decode(ct) == "KXRYGI")
+```
+
+---
+
+## 2. Broken Historical Primitives (`std.legacy.*`)
+
+### 2.1 `DES` (56-bit Data Encryption Standard)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `BROKEN` |
+| **Required Assumptions** | None — keyspace exhaustively searchable; 64-bit block vulnerable to birthday attacks |
+| **Concrete Security** | `0 b — broken` (56-bit key cracked in hours on commodity FPGAs; 64-bit Sweet32 birthday at `2^32` blocks; reduced-round DC/LC trails) |
+| **Standards & Industry Use** | Withdrawn FIPS 46-3 (superseded by AES in 2001); retained ONLY for reduced-round differential/linear cryptanalysis benchmarks |
+| **Known Attacks & Pitfalls** | Exhaustive 56-bit brute force (EFF Deep Crack / COPACOBANA), Biham-Shamir differential cryptanalysis, Matsui linear cryptanalysis (`2^43` known plaintexts), Sweet32 |
+| **ProofOven Detection** | `oven check` / `oven bake` emits **`W_BROKEN_PRIMITIVE`**; `oven attack --pillar sym` finds differential/linear trails |
+| **Recommended Replacement** | `AES128` (with AEAD/MAC) or `ChaCha20` + `HMAC_SHA256` |
+
+#### API & Signatures
+
+- `std.legacy.DES.encrypt(key_56, block_64)` *(benchmark & cryptanalysis use only)*
+
+#### Runnable Example *(Feistel structure demo)*
+
+```oven
+fn feistel_step(l: Int, r: Int, f_val: Int) -> (Int, Int):
+  (r, l xor f_val)
+
+test "Feistel involution sanity":
+  (l1, r1) = feistel_step(0x1234, 0x5678, 0xabcd)
+  (r0, l0) = feistel_step(r1, l1, 0xabcd)
+  assert(l0 == 0x1234 and r0 == 0x5678)
+```
+
+### 2.2 `MD5`, `SHA1` & `CRC32`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `BROKEN` |
+| **Required Assumptions** | None — practical chosen-prefix collisions demonstrated (`MD5`/`SHA1`); `CRC32` is a linear non-cryptographic checksum |
+| **Concrete Security** | `0 b — broken` for collision resistance (`MD5`: seconds; `SHA1`: `< 2^63` SHAttered/Shambles; `CRC32`: trivial linear forgery) |
+| **Standards & Industry Use** | Deprecated by NIST SP 800-131A, IETF RFC 6151 / RFC 9155; forbidden for signatures, certificates, and integrity |
+| **Known Attacks & Pitfalls** | Wang et al. modular differential collisions (`MD5`), Flame malware rogue CA attack, SHAttered PDF collision (`SHA1`), linear forgery (`CRC32`), length-extension attacks |
+| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_BROKEN_PRIMITIVE`**; custom `attack_model` rules reject `MD5`/`SHA1`/`CRC32` |
+| **Recommended Replacement** | `SHA256`, `SHA3_256`, or `BLAKE3` (and `HMAC_SHA256` for MACs) |
+
+#### API & Signatures
+
+- `std.legacy.MD5(msg)` / `std.legacy.SHA1(msg)` / `std.legacy.CRC32(msg)` *(all emit `W_BROKEN_PRIMITIVE`)*
+
+#### Runnable Example *(Policy detector blocking MD5)*
+
+```oven
+attack_model NoBrokenHash:
+  code = "E_ATK_BROKEN_HASH"
+  severity = "error"
+  forbid = ["MD5", "SHA1"]
+  repair_hint = "Replace MD5/SHA1 with SHA256, SHA3_256, or BLAKE3."
+```
+
+### 2.3 `ECB` Mode, `RC4` & `TextbookRSA`
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `BROKEN` |
+| **Required Assumptions** | None — fail IND-CPA (`ECB`, `TextbookRSA`) or suffer severe keystream biases (`RC4`) |
+| **Concrete Security** | `0 b — broken` (deterministic encryption leaks plaintext equality immediately; RC4 biases recover plaintext cookies/passwords) |
+| **Standards & Industry Use** | Forbidden in TLS 1.3 (RFC 7465 bans RC4), NIST SP 800-38A warns against ECB; `TextbookRSA` is purely pedagogical |
+| **Known Attacks & Pitfalls** | `ECB`: identical plaintext blocks produce identical ciphertext blocks (ECB Penguin); `RC4`: Fluhrer-Mantin-Shamir, Mantin/AlFardan biases; `TextbookRSA`: deterministic, multiplicative malleability, Hastad `e = 3` broadcast cube-root attack |
+| **ProofOven Detection** | `oven attack --pillar sym` emits **`BRK-ECB`** (`🔥 BURNT`); `--pillar nt` runs Hastad/Coppersmith on textbook RSA; `oven check` emits **`W_BROKEN_PRIMITIVE`** |
+| **Recommended Replacement** | `ChaCha20` + `HMAC_SHA256` / `AES-GCM` for symmetric; `MLKEM` (or `RSA-OAEP` >= 3072 b) for public-key |
+
+#### API & Signatures
+
+- `std.legacy.AES_ECB.{encrypt, decrypt}`
+- `std.legacy.RC4.{encrypt, decrypt}`
+- `std.legacy.TextbookRSA.{encrypt, decrypt}` *(all trigger `W_BROKEN_PRIMITIVE`)*
+
+#### Runnable Example *(ECB block-leak demonstration)*
+
+```oven
+import std.crypto.AES128
+
+fn ecb_encrypt_two_blocks(key: Byte[16], b1: Byte[16], b2: Byte[16]) -> (Byte[16], Byte[16]):
+  // BROKEN: identical blocks produce identical ciphertexts (caught by BRK-ECB)
+  (AES128.encrypt(key, b1), AES128.encrypt(key, b2))
+
+test "ECB leaks equal plaintext blocks":
+  k = hex"00010203 04050607 08090a0b 0c0d0e0f"
+  b = hex"11111111 11111111 11111111 11111111"
+  (c1, c2) = ecb_encrypt_two_blocks(k, b, b)
+  assert(c1 == c2)
+```
+
+---
+
+## 3. Legacy Deprecated Primitives (`std.legacy.*`: `3DES`, `CBC-PKCS7`, `RSA-PKCS1v15`)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `LEGACY (DEPRECATED)` |
+| **Required Assumptions** | Deprecated 64-bit block cipher (`3DES`), unauthenticated padding (`CBC-PKCS7`), or fragile PKCS#1 v1.5 decryption (`RSA-PKCS1v15`) |
+| **Concrete Security** | `3DES`: <= 112 b key / **32 b block birthday (Sweet32)** · `CBC-PKCS7`: `0 b` under padding oracle · `RSA-PKCS1v15`: `0 b` under Bleichenbacher oracle / `0 b` quantum |
+| **Standards & Industry Use** | Disallowed by NIST SP 800-131A Rev 2 (after 2023) and removed from TLS 1.3; legacy banking/enterprise interop only |
+| **Known Attacks & Pitfalls** | Sweet32 (`2^32` 64-bit blocks), Vaudenay/POODLE/Lucky13 CBC padding oracles, Bleichenbacher/ROBOT PKCS#1 v1.5 chosen-ciphertext oracles |
+| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_LEGACY_PRIMITIVE`**; `oven attack --pillar proto` flags unauthenticated decryption (`W_KEY_OR_AUTH_BROKEN`) |
+| **Recommended Replacement** | Migrate to `ChaCha20` + `HMAC_SHA256` / `AES-GCM` (symmetric) and `MLKEM` / `RSA-OAEP` (public-key) |
+
+#### API & Signatures
+
+- `std.legacy.TripleDES.{encrypt, decrypt}`
+- `std.legacy.AES_CBC_NoMAC.{encrypt, decrypt}` *(all emit `W_LEGACY_PRIMITIVE`)*
+
+#### Runnable Example *(Safe Encrypt-then-MAC replacement)*
+
+```oven
+import std.crypto.{ChaCha20, HMAC_SHA256}
+
+fn safe_encrypt_then_mac(ek: Byte[32], mk: Byte[32], nonce: Byte[12], msg: Str) -> (Byte[*], Byte[32]):
+  ct  = ChaCha20.encrypt(ek, nonce, 1, msg)
+  tag = HMAC_SHA256(mk, ct)
+  return (ct, tag)
+
+test "Safe Encrypt-then-MAC verifies before decrypt":
+  ek = hex"0001020304050607 08090a0b0c0d0e0f 1011121314151617 18191a1b1c1d1e1f"
+  mk = hex"ffeeddccbbaa9988 7766554433221100 0011223344556677 8899aabbccddeeff"
+  n  = hex"00000000 00000001 00000000"
+  (ct, tag) = safe_encrypt_then_mac(ek, mk, n, "authenticated")
+  assert(HMAC_SHA256(mk, ct) == tag)
+```

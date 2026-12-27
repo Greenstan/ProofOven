@@ -387,16 +387,16 @@ fn inspect_theorem(
         }
     }
 
-    // 3. Canonical I-PSI-CA Appendix A Prop. A.2/A.3 `1/4` unconditioned guessing bug.
+    // 3. Canonical unconditioned `1/4` guessing bug in finite-domain reductions.
     let low_name = name.to_lowercase();
     let claim_text = headers
         .claim
         .as_ref()
         .map(|c| format_expr_compact(&c.node).to_lowercase())
         .unwrap_or_default();
-    let mentions_ipsica_bug = low_name.contains("prop_a2")
+    let mentions_quarter_bug = low_name.contains("prop_a2")
         || low_name.contains("prop_a3")
-        || low_name.contains("ipsica_guess")
+        || low_name.contains("psi_guess")
         || (claim_text.contains("guess") && !claim_text.contains("fresh"))
         || (low_name.contains("guess") && (bound_is_zero || bound_is_negl));
     let conditioned_on_fresh = headers
@@ -406,13 +406,13 @@ fn inspect_theorem(
         || claim_text.contains("conditioned")
         || claim_text.contains("e_fresh");
 
-    if mentions_ipsica_bug && !conditioned_on_fresh && (bound_is_zero || bound_is_negl) {
+    if mentions_quarter_bug && !conditioned_on_fresh && (bound_is_zero || bound_is_negl) {
         // Exact 4-outcome finite-domain guessing experiment:
         // Real = (1/2, 1/4, 1/4, 0), Ideal = (1/4, 1/4, 1/4, 1/4) => exact TVD = 1/4.
         let dist_real = [(1u64, 2u64), (1, 4), (1, 4), (0, 1)];
         let dist_ideal = [(1u64, 4u64), (1, 4), (1, 4), (1, 4)];
         if let Some(w) = falsify_finite_bound_named(
-            "RED-IPSICA-QUARTER",
+            "RED-PSI-QUARTER",
             name,
             span,
             0,
@@ -446,7 +446,7 @@ fn witness_from_rat_violation(
 
     let is_quarter = loss == Rat { num: 1, den: 4 };
     let attack_id = if is_quarter {
-        "RED-IPSICA-QUARTER"
+        "RED-PSI-QUARTER"
     } else {
         "RED-FINITE-TVD"
     };

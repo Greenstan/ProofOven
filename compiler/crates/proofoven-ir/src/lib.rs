@@ -1,13 +1,20 @@
+#![forbid(unsafe_code)]
+
 pub mod adequacy;
 pub mod bigo;
 pub mod diag;
 pub mod lower;
+pub mod primitives;
 pub mod typecheck;
 pub mod types;
 
 pub use adequacy::check_adequacy;
 pub use bigo::analyze_bigo;
 pub use diag::*;
+pub use primitives::{
+    lookup_primitive, lookup_weak_or_broken_primitive, scan_legacy_primitives,
+    LegacyPrimitiveFinding, PrimitiveInfo, PrimitiveStatus,
+};
 pub use types::*;
 
 use proofoven_syntax::SourceFile;

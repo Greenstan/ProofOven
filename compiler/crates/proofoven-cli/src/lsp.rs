@@ -1,5 +1,8 @@
 use crate::common::{effect_label, short_digest};
-use proofoven_ir::{check_adequacy, lower_and_check, Severity, TypedIr};
+use proofoven_ir::{
+    check_adequacy, lookup_primitive, lower_and_check, PrimitiveInfo, PrimitiveStatus, Severity,
+    TypedIr,
+};
 use proofoven_syntax::Span;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -254,6 +257,8 @@ fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> {
     } else if let Some(est) = bigo {
         found = true;
         lines.push(format!("### `{}` (*Symbol*)", est.target));
+    } else if let Some(prim) = lookup_primitive(ident) {
+        return Some(format_primitive_hover_markdown(prim));
     }
 
     if !found {
@@ -278,6 +283,26 @@ fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> {
         short_digest(&ir.blake3_digest)
     ));
     Some(lines.join("\n"))
+}
+
+fn format_primitive_hover_markdown(prim: &PrimitiveInfo) -> String {
+    let status_badge = match prim.status {
+        PrimitiveStatus::Recommended => "✓ **RECOMMENDED**",
+        PrimitiveStatus::Legacy => "⚠ **LEGACY / DEPRECATED**",
+        PrimitiveStatus::Broken => "🔥 **BROKEN** (Do Not Use)",
+    };
+    let mut lines = vec![
+        format!("### `{}` (*{} · Stdlib Primitive*)", prim.name, prim.category),
+        format!("- **Security Status**: {status_badge}"),
+        format!("- **Classical Security**: `{}`", prim.classical_bits),
+        format!("- **Quantum Security**: `{}`", prim.quantum_bits),
+        format!("- **Known Attacks**: {}", prim.known_attacks),
+        format!("- **Replacement**: {}", prim.replacement),
+    ];
+    if !prim.broken_assumption.is_empty() {
+        lines.push(format!("- **Broken Assumption**: {}", prim.broken_assumption));
+    }
+    lines.join("\n")
 }
 
 fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize) -> Vec<Value> {
@@ -541,9 +566,12 @@ impl LspState {
                     .cache
                     .get(uri)
                     .and_then(|doc| {
-                        let ir = doc.ir.as_ref()?;
                         let ident = ident_at_position(&doc.text, line, character)?;
-                        let md = build_hover_markdown(ir, &ident)?;
+                        let md = if let Some(ir) = doc.ir.as_ref() {
+                            build_hover_markdown(ir, &ident)
+                        } else {
+                            lookup_primitive(&ident).map(format_primitive_hover_markdown)
+                        }?;
                         Some(json!({
                             "contents": {
                                 "kind": "markdown",

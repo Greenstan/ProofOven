@@ -1,0 +1,152 @@
+# 02 — Functions & Pipelines
+
+ProofOven treats cryptographic functions, closures, dataflow pipelines, and collection transforms as **first-class standalone primitives**. You never need to wrap a cipher, mathematical algorithm, or statistical experiment inside a `protocol` block just to run or test it.
+
+For the complete standard library reference with standardized Security & Industry Profile Cards, see the [Standard Library](../stdlib/README.md).
+
+---
+
+## 1. Named Functions (`fn`) & Arrow Closures (`=>`)
+
+Named functions use `fn`, while anonymous functions — both multi-argument and curried — use the `=>` arrow syntax:
+
+```oven
+fn rotl32(x: Word(32), n: Nat) -> Word(32):
+  x <<< n
+
+// Single-argument and multi-argument arrow functions
+double = (x) => x * 2
+mask   = (x, k) => x xor k
+
+// Curried arrow functions (returns a specialized function)
+make_caesar = (k) => (pt) => [ (c + k) % 26 | c in pt ]
+rot13       = make_caesar(13)
+
+// Block-bodied closure
+feistel_round = (F) => (l, r, rk) => {
+  new_l = r
+  new_r = l xor F(r, rk)
+  return (new_l, new_r)
+}
+
+// Higher-order function accepting a closure as round function F
+fn feistel_encrypt(rounds: Nat, F, block: (Bits(64), Bits(64)), keys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..rounds:
+    (l, r) = (r, l xor F(r, keys[i]))
+  return (l, r)
+```
+
+Functions may also carry optional effect rows (`! Prob`, `! Abort`, `! Quantum`) and cost annotations (`@ Cost { time: O(n) }`), though both are inferred automatically when omitted.
+
+---
+
+## 2. Dataflow Pipe Chains (`|>`)
+
+The left-associative pipe operator `|>` feeds the left-hand expression as the first argument to the right-hand call or callable, keeping multi-stage cipher rounds and transcript transforms readable left-to-right:
+
+```oven
+fn double(x: Int) -> Int: x * 2
+fn mix(x: Int, a: Int, b: Int) -> Int: x * a + b
+
+// `x |> f`       desugars to `f(x)`
+// `x |> g(a, b)` desugars to `g(x, a, b)`
+// `x |> xor(k)`  desugars to `x xor k` (supports scalars, 1D byte lists, and 2D states)
+val = 5 |> double |> mix(3, 4) |> xor(0x0f)
+
+// Round pipeline on a 4x4 cipher state
+st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+```
+
+---
+
+## 3. Auto-Broadcasting `.map(f)`, `map2d`, `map_deep` & Shape Helpers
+
+Cipher states and matrix pipelines frequently alternate between per-cell operations (`sbox`), per-column/per-row operations (`mix_col`), and full-state XORs (`AddRoundKey`). ProofOven makes these zero-boilerplate:
+
+- **`xs.map(f)`**:
+  - On a 1D list/byte array, applies `f` to every element.
+  - On a 2D state `st`, **auto-broadcasts** scalar-parameter functions across every cell (`st.map(sbox)`), while applying list/column-parameter functions per inner row/column (`st.map(mix_col)`).
+- **`map2d(mat, f)`**: Explicitly maps `f` over every cell of a 2D matrix.
+- **`map_deep(xs, f)`**: Maps `f` recursively over nested lists of arbitrary depth.
+- **`chunks(xs, n)` / `reshape(xs, rows, cols)` / `flatten(xss)`**: Pack flat byte arrays into 2D states/matrices and flatten back.
+- **`rotl(xs, k)` / `rotr(xs, k)`**: Cyclic left/right rotation on lists, byte arrays, or width-aware `Byte` values.
+- **Elementwise `xor`**: `a xor b` and `a |> xor(b)` apply elementwise across 1D lists, byte arrays, and 2D matrices/states.
+
+### End-to-End Pipeline Example: Algebraic AES-128 Encryption
+
+Combining `field F = GF(2^8, ...)`, `Matrix(F, ...)`, width-aware `Byte` + `<<<`, `chunks`/`flatten`/`rotl`, auto-broadcasting `.map(sbox)`, `|>`, `|> xor(...)`, and `hex"..."` expresses full NIST FIPS 197 AES-128 encryption in ~26 lines without hardcoded S-box tables:
+
+```oven
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
+
+fn sbox(x: Byte) -> Byte:
+  fx = F(x)
+  b = Byte(if fx == F(0) then F(0) else fx^-1)
+  b xor (b <<< 1) xor (b <<< 2) xor (b <<< 3) xor (b <<< 4) xor 0x63
+
+fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  MDS * col
+
+fn mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(mix_col)
+
+fn expand_key(key: Byte[16]) -> Byte[4][4][11]:
+  w = chunks(key, 4)
+  for i in 4..44:
+    t = w[i - 1]
+    if i % 4 == 0:
+      t = rotl(t, 1).map(sbox)
+      t[0] xor= Byte(F(2)^(i / 4 - 1))
+    w[i] = w[i - 4] xor t
+  chunks(w, 4)
+
+fn aes128_encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = chunks(pt, 4) |> xor(rks[0])
+  for r in 1..10:
+    st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+  st.map(sbox) |> shift_rows |> xor(rks[10]) |> flatten
+
+test "FIPS 197 Appendix B":
+  pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
+  key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  ct  = hex"3925841d 02dc09fb dc118597 196a0b32"
+  assert(aes128_encrypt(pt, key) == ct)
+```
+
+---
+
+## 4. Direct Invocation (`oven eval` & `oven repl`)
+
+Any `fn`, arrow closure, `zk_tx`, or `protocol` can be called directly from the command line or interactively in the REPL without writing a `scenario`:
+
+```bash
+# Evaluate an expression against a file
+oven eval caesar.oven 'Alpha26.decode(caesar_enc(Alpha26("ATTACKATDAWN"), 7))'
+
+# Sample random values inline with `<-$` (deterministic seed or live OS entropy)
+oven eval aes128.oven 'aes128_encrypt(hex"00112233445566778899aabbccddeeff", <-$ uniform(Bits(128)))' --seed 0x42
+oven eval aes128.oven 'aes128_encrypt(hex"00112233445566778899aabbccddeeff", <-$ uniform(Bits(128)))' --seed os
+
+# Launch interactive REPL
+oven repl math_demo.oven
+```
+
+Inside `oven repl`:
+
+```text
+oven> make_shift = (k) => (s) => Alpha26.decode([ (c + k) % 26 | c in Alpha26(s) ])
+oven> make_shift(3)("HELLO")
+"KHOOR"
+oven> k <-$ uniform(Bits(128))
+oven> :time aes128_encrypt(pt, k)
+oven> :bigo feistel_encrypt
+oven> :bake
+```
+
+Next: [03 — Protocols & Scenarios](03-protocols-and-scenarios.md). See also the [Standard Library](../stdlib/README.md).

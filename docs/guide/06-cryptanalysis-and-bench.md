@@ -1,6 +1,6 @@
 # 06 — Cryptanalysis, Testing & Benchmarking
 
-ProofOven pairs formal proof checking with an integrated, extensible cryptanalysis engine, built-in unit/property testing, wall-clock & Big-$O$ benchmarking, and optional GPU acceleration.
+ProofOven pairs formal proof checking with an integrated, extensible cryptanalysis engine, built-in unit/property testing, wall-clock & Big-$O$ benchmarking, parameter sweeps, and optional GPU acceleration.
 
 ---
 
@@ -10,8 +10,8 @@ ProofOven pairs formal proof checking with an integrated, extensible cryptanalys
 
 | Pillar | Flag | Built-In Attack Capabilities | Output / Certification |
 | :--- | :--- | :--- | :--- |
-| **Pillar 1: Number-Theoretic & Algebraic** | `--pillar nt` | CRT / Håstad broadcast, Coppersmith (`cuso`), Wiener / Boneh–Durfee, Pohlig–Hellman / BSGS / Pollard-$\rho$, lattice LLL/BKZ (`flatter`/`fplll`) for ECDSA HNP & small LWE, Gröbner bases (`msolve`) | Re-executed key/plaintext recovery witness (`🔥 BURNT`) |
-| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, boomerang, impossible-differential, and ARX/RX trails + classical Caesar/Vigenère/Feistel breaks | Re-executed distinguisher/key-recovery witness, Active S-box heatmap, or **Lean 4 LRAT-certified `MinTrailActiveSBoxes`** lower bound (`--certify-lrat`) |
+| **Pillar 1: Number-Theoretic & Algebraic** | `--pillar nt` | CRT / Hastad broadcast, Coppersmith (`cuso`), Wiener / Boneh-Durfee, Pohlig-Hellman / BSGS / Pollard-$\rho$, lattice LLL/BKZ (`proofoven-lattice` + optional `flatter`/`fplll`) for ECDSA HNP & small LWE, Grobner bases (`msolve`) | Re-executed key/plaintext recovery witness (`🔥 BURNT`) |
+| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, boomerang, impossible-differential, and ARX/RX trails + classical Caesar (`BRK-19`), Vigenere (`BRK-20`), Substitution (`BRK-21`), and ECB (`BRK-ECB`) breaks | Re-executed distinguisher/key-recovery witness, Active S-box heatmap, or **Lean 4 LRAT-certified `MinTrailActiveSBoxes`** lower bound (`--certify-lrat`) |
 | **Pillar 3: Protocol, ZK & Concurrent ROS Falsification** | `--pillar proto` / `--pillar zk` / `--pillar ros` | Bounded SMT & static detectors for replay, reflection, missing `zkpVfy`, nonce reuse, Frozen Heart (`E_FS_WEAK_TRANSCRIPT`), **`ConcurrentRosDetector`** (`E_PROTO_CONCURRENT_ROS` for concurrent 3-move linear Schnorr-like protocols), `Picus`-style **`UnderConstrainedCircuitDetector`** (`E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, `W_ZK_UNBOUND_PUBLIC`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` witness or concrete dual-witness counterexample (`🔥 BURNT`) |
 
 ```bash
@@ -45,7 +45,7 @@ Only `oven bake --level L3` with a Lean 4 certificate can issue `✓ BAKED`.
 
 ---
 
-## 2. User-Defined `detector` & `attack_model` Blocks
+## 2. User-Defined `detector` & `attack_model` Plugins
 
 ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` without forking the compiler. Authors can define custom static/policy detectors (`detector`) and custom attack models (`attack_model`) registered dynamically by `DetectorRegistry`:
 
@@ -92,7 +92,7 @@ oven test caesar.oven --seed 0x50524F4F46
 
 ---
 
-## 4. In-Code `bench` (`time`, `bigo`, `plot`) & `oven bigo`
+## 4. In-Code `bench` (`time`, `bigo`, `plot`), `oven bigo` & Sweeps
 
 Measure both **concrete wall-clock latency** on your local device and **asymptotic Big-$O$ / $\Theta$ scaling** directly inside `.oven`:
 
@@ -102,17 +102,18 @@ bench "Cipher & Protocol Scaling":
   time(caesar_enc(Alpha26("THEQUICKBROWNFOX"), 7), iters = 10_000)
 
   // Static IR recurrence inference + empirical op-count curve fit
-  bigo(I_PSI_CA_E, vary = (delta: 1..16, n: 16..256))
+  bigo(MultiRound_PSICA, vary = (delta: 1..16, n: 16..256))
 
   // Terminal Braille curve + optional PGFPlots / SVG export
-  plot(xs = [16, 32, 64, 128, 256], ys = sweep_times, title = "I-PSI-CA-E ms vs |X|")
+  plot(xs = [16, 32, 64, 128, 256], ys = sweep_times, title = "PSI-CA ms vs |X|")
 ```
 
-Run benchmarks or standalone complexity analysis from the CLI:
+Run benchmarks, complexity analysis, or parallel Monte Carlo parameter sweeps from the CLI:
 
 ```bash
 oven bench aes128.oven
-oven bigo  ipsica_e.oven --target I_PSI_CA_E --axes all --empirical --latex
+oven bigo  psi_ca.oven --target MultiRound_PSICA --axes all --empirical --latex
+oven sweep aes128.oven --runs 100000 --grid rounds=1..10 --device auto
 ```
 
 - **`oven bigo`** analyzes multi-axis complexity: `time`, `depth` (sequential depth for VDFs/TLPs), `comm` (communication bits), `rounds`, `queries` (per-oracle), `space`, and `qubits`.
@@ -122,7 +123,7 @@ oven bigo  ipsica_e.oven --target I_PSI_CA_E --axes all --empirical --latex
 
 ## 5. Optional GPU Acceleration (`--device` & `@device(gpu)`)
 
-For data-parallel cryptographic workloads—such as batched group exponentiations, multi-scalar multiplications (MSM), NTTs, Merkle trees, and large-scale symmetric sweeps—ProofOven supports optional GPU acceleration (`wgpu` Metal/Vulkan/DX12 and optional CUDA) without changing program semantics or proofs:
+For data-parallel cryptographic workloads — such as batched group exponentiations (`batch_ec_mul`), multi-scalar multiplications (MSM), NTTs (`ntt`/`intt`), Merkle trees (`merkle_root`), and large-scale symmetric sweeps — ProofOven supports optional GPU acceleration (`wgpu` Metal/Vulkan/DX12 and optional CUDA) without changing program semantics or proofs:
 
 ```oven
 @device(gpu)
@@ -138,7 +139,7 @@ Control device placement globally on the CLI:
 
 ```bash
 oven sweep aes128.oven --runs 1000000 --device auto   # auto | cpu | gpu
-oven bench ipsica_e.oven --device gpu
+oven bench psi_ca.oven --device gpu
 ```
 
 - **Zero Proof Impact:** `@device(gpu)` is purely an execution placement hint and is a complete no-op during `oven bake` / Lean 4 lowering.
@@ -148,6 +149,6 @@ oven bench ipsica_e.oven --device gpu
 
 ## 6. Recorded Phase 0–1 Cross-Tool Benchmarks
 
-Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](../benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](../benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](../../benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](../../benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
 
-Next: [07 — CLI & Cooking Deliverables](07-cli-and-cooking.md).
+Next: explore the [Standard Library](../stdlib/README.md) or the [CLI Commands Reference](../cli/commands.md).

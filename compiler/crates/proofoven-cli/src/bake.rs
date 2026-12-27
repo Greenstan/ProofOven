@@ -17,7 +17,9 @@ use proofoven_cryptanalysis::{
     run_l1_falsifier, AnalysisReport, AttackWitness, EpistemicHorizonReceipt,
 };
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
-use proofoven_ir::{DiagnosticEnvelope, OvenVerdict, Severity};
+use proofoven_ir::{
+    scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict, PrimitiveStatus, Severity,
+};
 use proofoven_lean_bridge::{emit_lean_certificate, verify_with_lean, LeanCertResult};
 use proofoven_prover::{
     check_infoflow, prove_ir, synthesize_simulator, CegisResult, HopStatus, InfoFlowReport,
@@ -192,6 +194,113 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     }
 }
 
+/// Guardrail: if a protocol targeted by `oven bake` imports `std.classical.*` or
+/// `std.legacy.*`, or uses broken/legacy primitives (`MD5`, `SHA1`, `DES`, `RC4`,
+/// `AES_ECB`, `TextbookRSA`, `TripleDES`, `AES_CBC_NoMAC`, etc.), automatically
+/// burn it with `🔥 BURNT` (or `⚠ BURNT (WEAK)` for `TripleDES` / `AES_CBC_NoMAC`),
+/// citing the exact broken assumption and modern replacement suggestion.
+fn inject_legacy_primitive_protocol_witnesses(
+    ast: &proofoven_syntax::SourceFile,
+    ir: &proofoven_ir::TypedIr,
+    analysis: &mut AnalysisReport,
+) {
+    if ir.proto_items.is_empty() {
+        return;
+    }
+    let default_proto = ir.proto_items[0].name.clone();
+    let findings = scan_legacy_primitives(ast);
+    let mut seen: std::collections::BTreeSet<(&'static str, String)> =
+        std::collections::BTreeSet::new();
+
+    for f in findings {
+        let applies = f.in_protocol.is_some() || f.is_import;
+        if !applies {
+            continue;
+        }
+        let target = f
+            .in_protocol
+            .clone()
+            .unwrap_or_else(|| default_proto.clone());
+        if !seen.insert((f.primitive.name, target.clone())) {
+            continue;
+        }
+
+        let (verdict_impact, diag_code, attack_class, cause) = match f.primitive.status {
+            PrimitiveStatus::Broken => (
+                OvenVerdict::Burnt,
+                "E_BROKEN_PRIMITIVE",
+                "BrokenPrimitive",
+                BurnCause::AttackWitness,
+            ),
+            PrimitiveStatus::Legacy => (
+                OvenVerdict::BurntWeak,
+                "E_LEGACY_PRIMITIVE_WEAK",
+                "WeakLegacyPrimitive",
+                BurnCause::WeakBitSecurity,
+            ),
+            PrimitiveStatus::Recommended => continue,
+        };
+
+        let attack_id = format!(
+            "LEG-{}",
+            f.primitive
+                .name
+                .to_ascii_uppercase()
+                .replace(['.', '_'], "-")
+        );
+        let summary = format!(
+            "Protocol `{target}` uses {} primitive `{}` ({}): {}. Recommended replacement: {}.",
+            if verdict_impact == OvenVerdict::Burnt {
+                "broken"
+            } else {
+                "weak legacy"
+            },
+            f.primitive.name,
+            f.context,
+            f.primitive.broken_assumption,
+            f.primitive.replacement
+        );
+        let repairs = vec![
+            format!(
+                "Replace `{}` with {}.",
+                f.primitive.name, f.primitive.replacement
+            ),
+            format!(
+                "Known attacks on `{}`: {}",
+                f.primitive.name, f.primitive.known_attacks
+            ),
+        ];
+        let mut diag = DiagnosticEnvelope::error(diag_code, verdict_impact, f.span, summary.clone())
+            .with_cause(cause);
+        for tip in &repairs {
+            diag = diag.with_repair(tip.clone());
+        }
+        let witness = AttackWitness {
+            attack_id,
+            attack_class: attack_class.to_string(),
+            target_name: target,
+            summary,
+            reexecuted_verified: true,
+            trace_steps: vec![
+                format!("Detected `{}` via {}", f.primitive.name, f.context),
+                format!("Broken assumption: {}", f.primitive.broken_assumption),
+                format!(
+                    "Classical: {} | Quantum: {}",
+                    f.primitive.classical_bits, f.primitive.quantum_bits
+                ),
+            ],
+            recovered_secret: None,
+            observed_advantage: Some(1.0),
+            claimed_bound: None,
+            repair_recipe: repairs,
+            diagnostic: diag.clone(),
+        };
+        analysis.witnesses.push(witness);
+        analysis.diagnostics.push(diag);
+        analysis.verdict = combine_verdict(analysis.verdict, verdict_impact);
+    }
+}
+
 fn hop_status_label(status: HopStatus) -> &'static str {
     match status {
         HopStatus::Verified => "✓ verified",
@@ -305,7 +414,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     };
 
     // Stage 2: L1 Falsifier & Cryptanalysis
-    let analysis = run_l1_falsifier(ir);
+    let mut analysis = run_l1_falsifier(ir);
+    inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis);
     let has_burnt = analysis.verdict == OvenVerdict::Burnt
         || analysis
             .witnesses

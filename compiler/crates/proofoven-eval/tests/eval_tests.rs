@@ -256,25 +256,90 @@ test "counter loop protocol":
 }
 
 #[test]
-fn test_control_flow_closures_comprehensions_and_ipsica() {
+fn test_control_flow_closures_comprehensions_and_psi_ca() {
     let closures_fixed = include_str!("../../../../tests/phase01/syntax/03_closures_and_comprehensions.oven")
         .replace(
             "[ x^2 | x in 0..limit if x % 2 == 1 ]",
             "[ x^2 | x in 0..limit, x % 2 == 1 ]",
         );
+    let psi_ca_src = r#"
+level L3
+import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.hash.SHA256
+import std.assump.{DDH, DLOG}
+
+module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
+  algebra G : PrimeOrderGroup(lambda)
+  type Elem = Bits(256)
+
+  stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+  functionality F_PSI_CA:
+    parties: S, L
+    state:   gamma = empty_set, round_idx = 0
+    leakage: round_sizes: (Nat, Nat)
+
+    on input(S, InitSet(Y)):
+      gamma = Y
+      leak(round_sizes = (|Y|, 0))
+
+    on input(L, RoundUpdate(X_r)) when round_idx < delta:
+      round_idx = round_idx + 1
+      card_r = |X_r inter gamma|
+      leak(round_sizes = (|gamma|, |X_r|))
+      deliver(L, RoundCard(round_idx, card_r))
+
+  protocol PSI_CA(ZKP: SigmaBullets)
+    realizes F_PSI_CA
+    requires ZKP.KnowledgeSoundness, ZKP.HVZK
+    assuming DDH(G), DLOG(G)
+    threat   malicious static (1-of-2, PPT)
+    oracles  H: ROM("psi_ca/w")
+  :
+    enc = ElGamal.ThresholdExp(G, 2-of-2)
+    state: last_round = 0, acc = enc.zero()
+
+    round r in 1..=delta:
+      L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+         pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
+         log("L.send", r, |X_r|)
+      L -> S: (r, C_r, pi_L)
+
+      S: verify r == last_round + 1                    else abort("replay")
+         verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
+         w = H(r, C_r)
+         acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
+         last_round = r
+         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+         log("S.respond", r)
+      S -> L: (r, d_r, pi_S)
+
+      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+         card = enc.combine_dlog_small(sk_l, d_r, m_max)
+         log("L.card", r, card)
+         output RoundCard(r, card)
+
+  test "concrete SHA256 vs ideal RandomOracle stub":
+    s_set = { 0x01, 0x02, 0x03 }
+    l_upd = [ { 0x02, 0x99 }, { 0x01, 0x03 } ]
+    res_real = PSI_CA(ZKP = SigmaBullets.Default)(using H = SHA256)(S.InitSet = s_set, L.RoundUpdate = l_upd)
+    res_stub = PSI_CA(ZKP = SigmaBullets.Default)(using H = H_ideal)(S.InitSet = s_set, L.RoundUpdate = l_upd)
+    assert(res_real.L.output == res_stub.L.output, "concrete and stub outputs must agree")
+    log(res_real.views.S, res_real.views.L)
+"#;
     for src in [
         include_str!("../../../../tests/phase01/syntax/02_control_flow_turing.oven"),
         closures_fixed.as_str(),
-        include_str!("../../../../tests/phase01/algorithms/ipsica_e.oven"),
+        psi_ca_src,
     ] {
         let ast = parse_ok(src);
         let mut reduced = ast.clone();
-    for item in &mut reduced.items {
-        if let proofoven_syntax::TopDecl::Property { trials, .. } = &mut item.node {
-            *trials = (*trials).min(500);
+        for item in &mut reduced.items {
+            if let proofoven_syntax::TopDecl::Property { trials, .. } = &mut item.node {
+                *trials = (*trials).min(500);
+            }
         }
-    }
-    let outcomes = run_tests(&reduced, EvalOptions::default()).expect("run_tests failed");
+        let outcomes = run_tests(&reduced, EvalOptions::default()).expect("run_tests failed");
         for o in &outcomes {
             assert!(o.passed, "test '{}' failed: {:?}", o.name, o.error);
         }

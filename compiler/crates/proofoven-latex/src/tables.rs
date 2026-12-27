@@ -68,11 +68,11 @@ enum RefKey {
     ChaCha20,
     Ddh,
     ElGamal,
-    IPsiCa,
     KatzLindell,
     MlDsaFips204,
     MlKemFips203,
     P256,
+    PsiCa,
     Ristretto255,
     Schnorr,
     Sha3Fips202,
@@ -116,8 +116,8 @@ fn scan_text_for_refs(text: &str, found: &mut BTreeSet<RefKey>) {
     if compact.contains("chacha20") || compact.contains("rfc8439") {
         found.insert(RefKey::ChaCha20);
     }
-    if compact.contains("ipsica") {
-        found.insert(RefKey::IPsiCa);
+    if compact.contains("psica") || compact.contains("psisum") || compact.contains("ecdhpsi") {
+        found.insert(RefKey::PsiCa);
     }
     if has_word("schnorr") || compact.contains("schnorr") {
         found.insert(RefKey::Schnorr);
@@ -419,11 +419,16 @@ fn bibtex_entry(key: RefKey) -> &'static str {
             "  year    = {2002}\n",
             "}\n",
         ),
-        RefKey::IPsiCa => concat!(
-            "@misc{ipsica_protocol,\n",
-            "  title        = {Iterative Private Set Intersection Cardinality ({I-PSI-CA})},\n",
-            "  howpublished = {Cryptology ePrint Archive / ProofOven Standard Benchmark},\n",
-            "  note         = {Multi-round reactive private set intersection cardinality protocol}\n",
+        RefKey::PsiCa => concat!(
+            "@inproceedings{psi_ca_protocol,\n",
+            "  author    = {Emiliano De Cristofaro and Paolo Gasti and Gene Tsudik},\n",
+            "  title     = {Fast and Private Computation of Cardinality of Set Intersection and Union ({PSI-CA})},\n",
+            "  booktitle = {Cryptology and Network Security (CANS)},\n",
+            "  series    = {LNCS},\n",
+            "  volume    = {7712},\n",
+            "  pages     = {218--231},\n",
+            "  publisher = {Springer},\n",
+            "  year      = {2012}\n",
             "}\n",
         ),
         RefKey::Schnorr => concat!(

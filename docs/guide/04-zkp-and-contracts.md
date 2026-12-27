@@ -4,19 +4,20 @@ ProofOven supports Zero-Knowledge Proofs at **two complementary levels of abstra
 1. **Protocol-level `circuit` & `ZKP.prove` / `ZKP.verify`** — Fine-grained arithmetic relations, Sigma protocols, Bulletproofs, Groth16, PLONK, and recursive folding (Nova).
 2. **High-level `zk_tx` / `contract` blocks** — Concise, shielded-transaction / smart-contract syntax that automatically lowers to typed `circuit` constraints (R1CS / PLONKish) plus `ZKP.prove`/`ZKP.verify` wrappers.
 
-Both forms pass through ProofOven's **`Picus`-style Under-Constrained Circuit Detector** (`cvc5` `QF_FF`) and **Frozen Heart Fiat-Shamir Checker**.
+Both forms pass through ProofOven's **`Picus`-style `UnderConstrainedCircuitDetector`** and **Frozen Heart Fiat-Shamir Checker**. See also [ZKP & Commitments Stdlib](../stdlib/zkp-and-commitments.md).
 
 ---
 
 ## 1. Arithmetic Circuits & `ZKP.prove` / `ZKP.verify`
 
-Use `Circuit(In -> Out)` or `scheme Relation` to define explicit arithmetic constraint systems over a prime field `F_p`, then invoke any compatible proving backend (`SigmaBullets`, `Groth16`, `PLONK`, `FRI`):
+Use `@circuit`, `Circuit(In -> Out)`, or `scheme Relation` to define explicit arithmetic constraint systems over a prime field `F_p`, then invoke any compatible proving backend (`SigmaBullets`, `Groth16`, `PLONK`, `FRI`):
 
 ```oven
 import std.hash.Poseidon2
 import std.zk.{PLONK, SigmaBullets}
 
-// Explicit arithmetic relation for a Pedersen-style preimage & range check
+// Explicit arithmetic relation for a commitment preimage check
+@circuit
 fn commitment_rel(public_comm: F_p, x: F_p, r: F_p) -> Bool:
   c = Poseidon2(x || r)
   return c == public_comm
@@ -72,6 +73,7 @@ zk_tx ShieldedTransfer(root: F_p, nullifier: F_p, new_commit: F_p)
     nullifier == Poseidon2(sk || note.nonce)
     not (nullifier in nullifier_set)
     note.value == new_note.value
+    note.value >= 0 and note.value < 1000000
     new_commit == commit_note(new_note)
 ```
 
@@ -85,13 +87,13 @@ zk_tx ShieldedTransfer(root: F_p, nullifier: F_p, new_commit: F_p)
 
 ## 3. Automated Under-Constraint & Fiat-Shamir Bug Detection
 
-Real-world ZK vulnerabilities rarely stem from breaking the underlying pairing or polynomial commitment—they stem from **under-constrained circuits** or **weak Fiat-Shamir transcripts**.
+Real-world ZK vulnerabilities rarely stem from breaking the underlying pairing or polynomial commitment — they stem from **under-constrained circuits** or **weak Fiat-Shamir transcripts**.
 
 ### 3.1 `Picus`-Style `UnderConstrainedCircuitDetector` (`oven attack --pillar zk`)
 
-A circuit is **under-constrained** if distinct witness assignments satisfy all constraints for the same public inputs (breaking determinism / uniqueness—e.g., forgetting to bind a private witness, leaving degrees of freedom in the constraint system, omitting a range check, or failing to bind a public input).
+A circuit is **under-constrained** if distinct witness assignments satisfy all constraints for the same public inputs (breaking determinism / uniqueness — e.g., forgetting to bind a private witness, leaving degrees of freedom in the constraint system, omitting a range check, or failing to bind a public input).
 
-`UnderConstrainedCircuitDetector` analyzes both `zk_tx` contracts and `@circuit` functions and emits four structured diagnostic codes:
+`UnderConstrainedCircuitDetector` analyzes both `zk_tx` contracts and `@circuit` functions and emits four structured diagnostic codes (see [Diagnostics Reference](../reference/diagnostics.md)):
 
 | Diagnostic Code | Severity | Condition Detected |
 | :--- | :---: | :--- |

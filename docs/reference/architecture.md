@@ -1,0 +1,65 @@
+# ProofOven Architecture
+
+## Core Design Principles
+
+1. **Build on Lean 4, don't re-invent a theorem-prover kernel.** Lean 4 provides a tiny trusted kernel for finite probability/measure theory, algebra, polynomials, and groups — with ProofOven's core `ProofOven.Kernel`, `ProofOven.Metatheory`, and `ProofOven.Interop` modules compiling cleanly over pure `Init` with zero `sorry`.
+2. **One core abstraction for game-based, simulation-based, and IT security:**
+   - Reactive stateful **Packages** (oracle interfaces + persistent state + optional cost/query grading).
+   - A **game** is a closed composition of packages.
+   - A **reduction** is a wrapper/context around an interface.
+   - **Real vs. Ideal simulation** is proving `Real(Pi, A) ~=_eps Ideal(F, Sim(A))`.
+   - **Information-theoretic security** is the special case with zero computational assumption terms and unbounded adversary runtime (`runtime = inf`):
+     - Perfect security: `eps = 0`
+     - Statistical security: `TVD(Real, Ideal) <= eps`
+3. **First-class adequacy checking:** Instead of letting authors define ad-hoc games, the user specifies `(F, Pi, ThreatModel)` and ProofOven deterministically synthesizes the required theorem statement (e.g., forcing multi-round simulation when `F` is stateful and reactive).
+4. **Deterministic, LLM-free proof & attack search:**
+   - **E-graphs / equality saturation (`egg`)** for commuting independent samples, lazy/eager RO sampling, bijective blinding, and assumption matching (backed by 33 zero-`sorry` `RewriteSoundness` theorems in Lean 4).
+   - **`Owl`-style static info-flow pre-pass** for rapid detection of un-blinded secret leaks before heavy proof search.
+   - **Template-based CEGIS** for canonical simulator synthesis.
+   - **Bounded Model Checking + SMT + Pure-Rust `proofoven-solver` (CDCL/1-UIP/LRAT/`QF_BV`)** for protocol attack traces (replay, missing `zkpVfy`, Frozen Heart, concurrent ROS, under-constrained ZK circuits).
+   - **MILP / SAT / CP** for symmetric cryptanalysis (differential/linear trails, boomerang, active S-box lower bounds with LRAT certification).
+5. **Four representations per built-in primitive:**
+   Every native stdlib primitive carries:
+   - Fast executable code (safe Rust VM + codegen for test vectors & benchmarks),
+   - Cryptanalysis solver encoding (SAT/MILP/SMT models, DDT/LAT tables),
+   - Rewrite rules (for deterministic E-graph game hopping),
+   - Formal Lean 4 interface & lemmas (for certificate verification).
+
+## Three-Layer Verification Pipeline
+
+```text
+Layer 1: Specification, Info-Flow & Model Adequacy Checker
+         (Owl-style secret-taint pre-pass; generates the required theorem
+          from Pi, F, ThreatModel; enforces protocol-to-experiment identity
+          via BLAKE3(TypedIR) and required primitive interfaces such as
+          Extract for KnowledgeSoundness)
+                       |
+                       v
+Layer 2: Deterministic Search & Solver Backends (Rust)
+         (E-graph rewriting, hybrid lifting, CEGIS simulator synthesis,
+          SMT/ZK/ROS falsification, pure-Rust proofoven-solver CDCL/QF_BV,
+          MILP/SAT symmetric cryptanalysis)
+                       | emits checkable certificates
+                       v
+Layer 3: Lean 4 Certifying Core
+         (Verifies every hop, PRHL coupling, bound, LRAT proof, and
+          #print axioms hygiene; bridges to VCVio, SampCert, CompPoly, ArkLib)
+```
+
+## Runtime Execution & Memory-Safety Architecture
+
+ProofOven strictly separates **fast concrete execution** (`proofoven-eval`, `oven cook --to bin`) from **formal proof certification** (`TypedIR` -> `egg` -> Lean 4 kernel):
+
+1. **100% Safe Rust Core (`#![forbid(unsafe_code)]`):** The parser, IR, AST evaluator, Bytecode VM, stdlib, rewriter, prover, solver, and generated `cook --to rust` output forbid `unsafe` code.
+2. **Structurally Acyclic Values (Zero Reference-Cycle Leaks):** Runtime values carry no interior mutability (`RefCell`/`Mutex`), and copy-on-write (`Arc`) collection sharing cannot form reference cycles — guaranteeing deterministic deallocation with zero memory leaks.
+3. **Bounded Resource & Fuel Budgets:** Execution enforces hard limits on call depth, loop steps, heap allocations, and optional lookup/code caches so untrusted or runaway scripts terminate cleanly with diagnostics.
+4. **Isolated Optional Acceleration:** Hardware/GPU kernels (`wgpu`) and any optional Tier-2 solver packs (`@pack/*`) are isolated behind strict safety or subprocess/IPC boundaries, never touch Lean proof terms directly, and are differentially verified bit-for-bit against the safe reference evaluator. *(See [`specs/06-rust-runtime-and-integrations/plan.md`](../../specs/06-rust-runtime-and-integrations/plan.md#25-safety-first-vm-native-codegen--optional-jit-optimization-plan) for the staged optimization & verification plan.)*
+
+## Core Benchmark Proofs
+
+1. **PRF -> IND-CPA encryption** (basic package composition & game hopping)
+2. **ElGamal / DDH** (algebraic bijection & group theory)
+3. **Fiat-Shamir / Schnorr** (lazy random oracle + rewinding / forking lemma + ROS detection)
+4. **Multi-Round PSI-CA** (stateful reactive simulation with malicious Client and malicious Server, catching single-round modeling gaps and invalid guessing reductions — see [Case Study: Multi-Round PSI-CA](case-study-psi-ca.md))
+5. **One-Time Pad / Shamir Secret Sharing** (perfect IT security, `eps = 0`, unbounded adversary)
+6. **Reduced-round AES / DES / ChaCha / SPECK** (`BitWordIR` + MILP/SAT/`QF_BV` differential trail search + LRAT bounds)

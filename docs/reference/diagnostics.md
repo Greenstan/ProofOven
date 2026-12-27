@@ -1,0 +1,88 @@
+# Diagnostics Reference (`E_*`, `W_*`, `BRK-*`)
+
+ProofOven emits structured, machine-readable diagnostics across CLI cards, `--format json`, `--format sarif`, and `oven lsp`. Every error (`E_*`), warning (`W_*`), and verified cryptanalysis break (`BRK-*`) carries a stable code, source span, root-cause explanation, and repair hint.
+
+---
+
+## 1. Syntax, Type & Purity Errors (`E_SYN_*`, `E_TYPE_*`, `E_PROOF_*`)
+
+| Code | Severity | Meaning & Typical Trigger | Recommended Fix |
+| :--- | :---: | :--- | :--- |
+| **`E_SYN_AMBIGUOUS_XOR`** | Error | C-style `^` used on bitvectors/bytes/words where bitwise XOR was intended (`^` is strictly exponentiation) | Replace `^` with `xor` (or `^^`) |
+| **`E_TYPE_SECRET_BRANCH`** | Error | Secret-tainted value controls a conditional branch or secret-dependent array index in constant-time mode | Replace with constant-time selection (`ct_select`) or move outside secret scope |
+| **`E_PROOF_IMPURE_IO`** | Error | `std.io.*` file I/O called inside a `protocol`, `functionality`, `game`, or proof-targeted `fn` | Move external I/O to a `test`, `property`, `bench`, `scenario`, or top-level driver script |
+| **`E_L3_ADMIT_FORBIDDEN`** | Error | `by admit(...)` encountered while baking at rigor level `L3` (or with `--strict`) | Replace every `admit` with a verified proof tactic (`egg`, `reduce`, `hybrid`, `stat_tvd`, `lean`) |
+| **`E_IO_OR_CLI`** | Error | Invalid CLI flags, missing input file, or disallowed workspace path | Check path and CLI arguments via `oven <cmd> --help` |
+
+---
+
+## 2. Model Adequacy Gates 1–5 & Info-Flow (`E_ADEQ_*`, `E_INFOFLOW_*`)
+
+| Code | Gate / Pass | Meaning & Typical Trigger | Recommended Fix |
+| :--- | :---: | :--- | :--- |
+| **`E_ADEQ_STATEFUL_COLLAPSE`** | Gate 1 | Attempting to prove a stateful multi-round reactive `functionality` using a single-round stateless IND game | State a multi-round simulation theorem (`claim: Pi realizes F`) with explicit `Sim` and `hybrid` lifting |
+| **`E_ADEQ_PROTOCOL_IDENTITY_MISMATCH`** | Gate 2 | Security experiment or game references a hand-copied toy protocol whose `BLAKE3(TypedIR)` differs from `Pi` | Reference `Real(Pi)` directly and use `game H1 = Real(Pi) with:` incremental diffs |
+| **`E_ADEQ_WEAK_PRIMITIVE`** | Gate 3 | Simulator calls `Extract`, but protocol only requires plain `Soundness` instead of `KnowledgeSoundness` | Upgrade protocol requirement to `requires ZKP.KnowledgeSoundness` and supply an extractable proof system |
+| **`E_ADEQ_QUANTUM_RO_MISMATCH`** | Gate 3 | Classical `ROM` used under a quantum (`QPT`) threat model | Switch oracle model to `QROM` and use `qrom_o2h` / semi-classical O2H bounds |
+| **`E_ADEQ_QROM_CLASSICAL_INSPECT`** | Gate 3 | Proof attempts classical inspection of `RO.query_list` inside `QROM` | Replace classical query-list inspection with compressed-oracle or O2H reprogramming |
+| **`E_ADEQ_DOMAIN_SEP_COLLISION`** | Gate 3 | Two distinct oracle calls or `ZKP.prove`/`verify` contexts reuse the same `Domain<"...">` tag | Assign unique, hierarchical domain tags (e.g., `"psica/c"`, `"psica/s"`, `"psica/round_w"`) |
+| **`E_ADEQ_SIM_ISOLATION_VIOLATION`** | Gate 4 | Simulator reads an honest party's private inputs, secret keys, or private randomness | Restrict simulator strictly to corrupted views, ideal `F` leakage, and programmable oracles |
+| **`E_ADEQ_UNDECLARED_ASSUMPTION`** | Gate 4 | A proof hop or imported primitive relies on a hardness assumption omitted from the theorem's `assuming` clause | Declare the transitive assumption explicitly in `assuming ...` |
+| **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** | Gate 4 | Quantum-broken assumption (`DDH`, `DLOG`, `RSA`, `Factoring`) used under `--quantum` / `QPT` without a hybrid `\|` PQ combiner | Migrate to PQ assumptions (`MLWE`, `MSIS`, `CRHF`) or use a hybrid combiner (`DDH \| MLWE`) |
+| **`E_ADEQ_VACUOUS_PROTOCOL`** | Gate 5 | Protocol always aborts or fails to realize `F` during honest execution (trivial vacuous security) | Fix honest execution path and ensure `case honest:` completes |
+| **`E_INFOFLOW_SECRET_LEAK`** | `Owl` Pre-Pass | Un-blinded, un-declassified `Secret`-labeled value flows to `send`, public `output`, or adversary view | Blind/encrypt the value first or explicitly justify intended leakage via `declassify(...)` |
+
+---
+
+## 3. Security Prover, Bound Algebra & Lean 4 Kernel (`E_LEAN_*`, `E_REDUCTION_*`, `E_COMPLEX_*`)
+
+| Code | Severity | Meaning & Typical Trigger | Recommended Fix |
+| :--- | :---: | :--- | :--- |
+| **`E_REDUCTION_FALSIFIED`** | Error (`🔥 BURNT`) | `ReductionFalsifier` found a concrete counterexample disproving a reduction step (e.g., invalid `1/4` guessing reduction where wrong-guess bias fails to cancel) | Abort/output uniform random bit on bad guesses or prove an exact conditional reduction |
+| **`E_LEAN_BOUND_MISMATCH`** | Error | Claimed theorem `bound:` omits or under-counts an advantage term present in the `~>` hop chain | Include all hop losses in the theorem `bound:` clause |
+| **`E_LEAN_COST_MISMATCH`** | Error | Reduction runtime or oracle query count exceeds the declared adversary resource budget | Adjust reduction cost annotations or bound parameters |
+| **`E_COMPLEX_BELOW_TARGET`** | Error (`⚠ BURNT (WEAK)`) | Valid proof, but concrete classical or quantum bit-security falls below `--target-bits` | Increase group/modulus/lattice parameters (`oven estimate --synthesize-params`) or tighten reduction |
+| **`E_LEAN_TERMINATION_UNPROVED`** | Error | Unbounded `while`/`loop` lacks a `decreases` measure or proven Las Vegas termination bound at `L3` | Supply `decreases` measure or `@ expected_iters(...)` bound |
+| **`E_LEAN_KERNEL_REJECT`** | Error (`🔥 BURNT`) | Lean 4 kernel rejected a generated proof term or certificate | Inspect Burnt Forensics trace; verify rewrite preconditions and coupling invariants |
+| **`E_LEAN_AXIOM_AUDIT_FAIL`** | Error | Generated Lean proof depends on `sorryAx` or an unapproved axiom (`oven audit-axioms`) | Eliminate `sorry`/unapproved axioms; only `propext`, `Classical.choice`, `Quot.sound` are allowed |
+| **`E_LEAN_LRAT_INVALID`** | Error | SAT UNSAT/S-box lower-bound LRAT proof failed independent verification | Re-run `--certify-lrat` or inspect solver output |
+| **`E_LEAN_TOOLCHAIN_MISSING`** / **`E_LEAN_BUILD_FAILED`** / **`E_LEAN_ROOT_INVALID`** / **`E_LEAN_SPAWN_FAILED`** / **`E_LEAN_BRIDGE_ERROR`** | Error | Local Lean 4 runtime or `.olean` cache misconfigured | Run `oven doctor` and `oven pantry install @pack/lean` |
+
+---
+
+## 4. Cryptanalysis, Protocol, ZK & ROS Findings (`E_PROTO_*`, `E_ZK_*`, `E_FS_*`, `E_NONCE_*`, `E_CA_*`, `BRK-*`)
+
+| Code | Pillar | Meaning & Typical Trigger | Recommended Fix |
+| :--- | :---: | :--- | :--- |
+| **`E_PROTO_REPLAY_FOUND`** | `proto` | Replaying a prior round's message is accepted by a receiver | Add monotonic round counter / session-ID binding and `verify r == last_round + 1` |
+| **`E_PROTO_CONCURRENT_ROS`** | `ros` | `ConcurrentRosDetector` flagged a 3-move linear Schnorr-like protocol run with high concurrency (`@max_concurrency(> 1)`), vulnerable to Wagner/Benhamouda ROS forgery | Bind session transcript with Fiat-Shamir or use MuSig2-style multi-nonce commitments |
+| **`E_FS_WEAK_TRANSCRIPT`** | `proto` / `zk` | Frozen Heart: Fiat-Shamir challenge hash omits public key, statement, CRS, or first-round commitment | Include domain tag + full public statement + all prover commitments via `transcript_encode(...)` |
+| **`E_NONCE_REUSE`** | `proto` / `sym` | Nonce/ephemeral scalar reused across two encryptions or signatures (catastrophic for ECDSA/Schnorr/AES-GCM/OTP) | Sample fresh randomness per message (`<-$`) or derive deterministically via RFC 6979 / PRF |
+| **`E_PROOF_SIM_FAIL`** | `proto` | Simulator output distribution diverges from real execution transcript | Fix simulator programming / extraction logic |
+| **`E_ZK_UNCONSTRAINED_WITNESS`** | `zk` | `private:` witness wire never appears in any `require`/`verify`/`assert` constraint (dual-witness counterexample `w1 != w2`) | Constrain every private witness wire or remove unused witnesses |
+| **`E_ZK_UNDERDETERMINED_SYSTEM`** | `zk` | Fewer independent constraint equations than private witness variables (`dof > 0`) | Add missing binding equations so witness is uniquely determined |
+| **`E_CA_ATTACK_VERIFIED`** | `sym` / `nt` | Generic verified cryptanalysis attack re-executed successfully against `proofoven-eval` | See witness report and migrate to a `SECURE` or `STANDARDIZED PQC` primitive |
+| **`E_DET_*` / `E_ATK_*` / `E_POLICY_*`** | Custom plugin | User-defined `detector` or `attack_model` rule fired (`--plugin <id>`) | Follow the plugin's declared `repair_hint` |
+| **`BRK-19`** | `sym` (classical) | Verified Caesar cipher break (26-key exhaustive & frequency recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |
+| **`BRK-20`** | `sym` (classical) | Verified Vigenere / polyalphabetic break (Kasiski/Friedman + chi-squared recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |
+| **`BRK-21`** | `sym` (classical) | Verified monoalphabetic substitution / affine cipher break (frequency & hill-climbing recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |
+| **`BRK-ECB`** | `sym` | Verified ECB mode structural leakage / indistinguishable-plaintext violation (repeated blocks) | Replace ECB with authenticated mode (`AES-GCM`, `ChaCha20-Poly1305`, or `AES-CTR` + `HMAC_SHA256`) |
+
+---
+
+## 5. Warnings & Security-Profile Guardrails (`W_*`)
+
+| Code | Severity | Meaning & Typical Trigger | Recommended Fix |
+| :--- | :---: | :--- | :--- |
+| **`W_BROKEN_PRIMITIVE`** | Warning (Error in `--strict` / `L3`) | Imported or invoked a known-broken or educational primitive from `std.classical.*` or `std.legacy.*` (e.g., `Caesar`, `Vigenere`, `DES`, `MD5`, `SHA1`, `RC4`, `TextbookRSA`, `ECB`) in a production/protocol context | Replace with the recommended `SECURE` or `STANDARDIZED PQC` alternative from the [Stdlib Master Security Matrix](../stdlib/README.md) |
+| **`W_LEGACY_PRIMITIVE`** | Warning | Imported or invoked a deprecated/legacy primitive from `std.legacy.*` (e.g., `3DES`, `CBC_PKCS7`, `RSA_PKCS1v15`, `DSA_1024`) | Migrate to `AES-GCM`/`ChaCha20-Poly1305`, `SHA256`/`SHA3_256`/`BLAKE3`, `Ed25519`/`ML-DSA`, or `MLKEM` |
+| **`W_ZK_MISSING_RANGE_CHECK`** | Warning | Balance/amount-like private witness participates in field arithmetic without an explicit range bound (`<`, `<=`, `>=`) | Add explicit non-negativity and upper-bound constraints to prevent field wrap-around |
+| **`W_ZK_UNBOUND_PUBLIC`** | Warning | Public input parameter in `zk_tx` / `@circuit` is never referenced in any constraint | Bind all public statement inputs (e.g., `recipient`, `root`) inside `require:` |
+| **`W_MISSING_ZKP_VFY`** | Warning | Protocol receives a ZKP proof message `pi` without a matching `verify ZKP.verify(...)` statement | Add `verify ZKP.verify("domain", stmt, pi) else abort(...)` before using the message |
+| **`W_KEY_OR_AUTH_BROKEN`** | Warning | Unauthenticated ciphertext or weak key-derivation / missing MAC verification detected | Use Encrypt-then-MAC (`HMAC_SHA256`) or an AEAD construction |
+| **`W_SYM_WEAK_SBOX`** | Warning | Custom S-box has high differential uniformity or linear bias (weak cryptographic resistance) | Use an APN/AES-grade S-box (`diff <= 4/256`) or verify active S-box bounds via `--certify-lrat` |
+| **`W_BIGO_MISMATCH`** | Warning | Empirical or static recurrence complexity disagrees with declared `@ Cost { ... }` annotation | Fix algorithm complexity or update `@ Cost` bound |
+| **`W_GPU_FALLBACK_CPU`** | Warning | `--device gpu` or `@device(gpu)` requested, but no GPU adapter is present or routine is stateful/sequential | Informational; ProofOven transparently runs the bit-exact multi-threaded CPU kernel |
+| **`W_ADMIT_HOP`** | Warning | Proof contains an open `by admit(...)` hop (results in `◐ PAR-BAKED` at L2) | Complete the hop proof before targeting `L3` |
+| **`W_DRAFT_SKETCH`** | Warning | File contains `L0` `sketch` opaque placeholders | Replace `sketch` items with concrete definitions before `L1`–`L3` |
+| **`W_UNUSED_ASSUMPTION`** | Warning | Assumption declared in `assuming ...` is never referenced by any proof hop | Remove unused assumption to tighten the theorem statement |

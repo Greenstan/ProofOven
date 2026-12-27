@@ -1,4 +1,4 @@
-(* EasyCrypt Reference W4: Schnorr 3-Round + Multi-Round I-PSI-CA-E Spec (LOC & Char Reference) *)
+(* EasyCrypt Reference W4: Schnorr 3-Round + Multi-Round PSI-CA Spec (LOC & Char Reference) *)
 require import AllCore Int List FSet Distr.
 
 type group, scalar, elem, ct, proof.
@@ -30,12 +30,12 @@ module SchnorrID = {
   }
 }.
 
-module type F_I_PSI_CA_T = {
+module type F_PSI_CA_T = {
   proc init_set(y : elem fset) : unit
   proc round_update(x_r : elem fset) : int * int
 }.
 
-module F_I_PSI_CA : F_I_PSI_CA_T = {
+module F_PSI_CA : F_PSI_CA_T = {
   var gamma : elem fset
   var round_idx : int
 
@@ -52,7 +52,7 @@ module F_I_PSI_CA : F_I_PSI_CA_T = {
   }
 }.
 
-module I_PSI_CA_E = {
+module PSI_CA = {
   var last_round : int
   var acc : ct
 
@@ -69,13 +69,13 @@ module I_PSI_CA_E = {
     var d_r : ct;
     var out : (int * int) option;
     (c_r, wit) <$ enc_batch pk x_r;
-    pi_l <$ zkp_prove "ipsica/l" (r, c_r) wit;
-    if (r = last_round + 1 /\ zkp_verify "ipsica/l" (r, c_r) pi_l) {
+    pi_l <$ zkp_prove "psi_ca/l" (r, c_r) wit;
+    if (r = last_round + 1 /\ zkp_verify "psi_ca/l" (r, c_r) pi_l) {
       w <- H (r, c_r);
       acc <- hom_add acc (rerand_mul pk c_r w);
       last_round <- r;
       (d_r, pi_s) <$ partial_dec sk_s acc;
-      if (zkp_verify "ipsica/s" (r, [d_r]) pi_s) {
+      if (zkp_verify "psi_ca/s" (r, [d_r]) pi_s) {
         out <- Some (r, combine_dlog sk_l d_r 64);
       } else {
         out <- None;

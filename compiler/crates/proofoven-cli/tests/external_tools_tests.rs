@@ -104,7 +104,7 @@ fn live_tectonic_compiles_oven_cook_latex_to_pdf() {
     let tmp_str = tmp.to_string_lossy().to_string();
 
     for file in [
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "tests/phase01/algorithms/schnorr_and_ot.oven",
     ] {
         let cook = Command::new(oven)
@@ -128,9 +128,9 @@ fn live_tectonic_compiles_oven_cook_latex_to_pdf() {
 \usepackage[n,operators,advantage,sets,adversary,landau,probability,notions,logic,ff,mm,primitives,events,complexity,asymptotics,keys]{cryptocode}
 \providecommand{\PODraft}{\textbf{[DRAFT]}}
 \begin{document}
-\input{ipsica_e.tex}
-\input{ipsica_e.tikz.tex}
-\input{ipsica_e_bigo.tex}
+\input{psi_ca.tex}
+\input{psi_ca.tikz.tex}
+\input{psi_ca_bigo.tex}
 \input{schnorr_and_ot.tex}
 \input{schnorr_and_ot.tikz.tex}
 \end{document}

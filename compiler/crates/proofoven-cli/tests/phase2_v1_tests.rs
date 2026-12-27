@@ -37,7 +37,7 @@ fn run_oven(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn bake_l3_live_lean4_certifies_ipsica_e_and_otp_as_baked() {
+fn bake_l3_live_lean4_certifies_psi_ca_and_otp_as_baked() {
     let tmp = make_temp_dir("bake_l3");
     let export_dir = tmp.join("lean_export");
     let otp_file = tmp.join("otp_l3.oven");
@@ -53,38 +53,38 @@ proof:
     )
     .unwrap();
 
-    // 1. Flagship I-PSI-CA-E at L3 with live Lean 4 certification
-    let ipsica_out = run_oven(&[
+    // 1. Flagship PSI-CA at L3 with live Lean 4 certification
+    let psi_ca_out = run_oven(&[
         "bake",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--export-lean",
         export_dir.to_str().unwrap(),
         "--format",
         "json",
     ]);
     assert_eq!(
-        ipsica_out.status.code(),
+        psi_ca_out.status.code(),
         Some(0),
         "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&ipsica_out.stdout),
-        String::from_utf8_lossy(&ipsica_out.stderr)
+        String::from_utf8_lossy(&psi_ca_out.stdout),
+        String::from_utf8_lossy(&psi_ca_out.stderr)
     );
-    let ipsica_json: serde_json::Value =
-        serde_json::from_slice(&ipsica_out.stdout).expect("valid JSON");
-    assert_eq!(ipsica_json["verdict"], "Baked");
-    assert_eq!(ipsica_json["lean_cert"]["verified"], true);
-    assert_eq!(ipsica_json["lean_cert"]["axiom_audit_clean"], true);
-    assert!(export_dir.join("ipsica_e.lean").is_file());
+    let psi_ca_json: serde_json::Value =
+        serde_json::from_slice(&psi_ca_out.stdout).expect("valid JSON");
+    assert_eq!(psi_ca_json["verdict"], "Baked");
+    assert_eq!(psi_ca_json["lean_cert"]["verified"], true);
+    assert_eq!(psi_ca_json["lean_cert"]["axiom_audit_clean"], true);
+    assert!(export_dir.join("psi_ca.lean").is_file());
 
     // Verify human-readable rich output shows ✓ BAKED badge
-    let ipsica_plain = run_oven(&[
+    let psi_ca_plain = run_oven(&[
         "bake",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--format",
         "plain",
     ]);
-    assert_eq!(ipsica_plain.status.code(), Some(0));
-    let plain_stdout = String::from_utf8_lossy(&ipsica_plain.stdout);
+    assert_eq!(psi_ca_plain.status.code(), Some(0));
+    let plain_stdout = String::from_utf8_lossy(&psi_ca_plain.stdout);
     assert!(plain_stdout.contains("BAKED"), "stdout: {plain_stdout}");
     assert!(plain_stdout.contains("Live Lean 4 kernel verified"), "stdout: {plain_stdout}");
 
@@ -381,7 +381,7 @@ fn cook_to_lean_emits_valid_lean4_certificate() {
 
     let out = run_oven(&[
         "cook",
-        "benchmarks/i-psi-ca/ipsica_e.oven",
+        "benchmarks/psi/psi_ca.oven",
         "--to",
         "lean",
         "--out",
@@ -401,7 +401,7 @@ fn cook_to_lean_emits_valid_lean4_certificate() {
     assert_eq!(json["ok"], true);
     assert_eq!(json["verified"], true);
 
-    let cert_file = lean_dir.join("ipsica_e.lean");
+    let cert_file = lean_dir.join("psi_ca.lean");
     assert!(cert_file.is_file());
     let cert_text = std::fs::read_to_string(&cert_file).unwrap();
     assert!(cert_text.contains("ProofCertificateV1 String"));

@@ -1,23 +1,24 @@
-# 07 — CLI & Cooking Deliverables (`oven`)
+# CLI Commands Reference (`oven`)
 
 The `oven` binary (installed alongside identical alias `proofoven`) is the unified command-line workbench for compiling, running, debugging, testing, benchmarking, attacking, proving, and exporting `.oven` projects.
 
 ---
 
-## 1. Mental Model: Roast, Bake, Cook
+## 1. Mental Model: Roast, Bake, Cook, Burn
 
 | Verb | Command | Purpose |
 | :--- | :--- | :--- |
 | **Roast** | `oven roast` / `eval` / `repl` | **Execute & inspect:** run ciphers, scripts, and multi-party protocols on exact, random, or generated inputs and inspect `PartyView` logs |
-| **Bake** | `oven bake` | **Prove security:** run Adequacy Gates 1–5, bounded falsification, E-graph/hybrid proof search, Lean 4 certification, and concrete bit-security estimation |
-| **Cook** | `oven cook --to ...` | **Export deliverables:** produce Overleaf-ready LaTeX (`--to latex`), standalone native CLI binaries (`--to bin`), Lean 4 modules (`--to lean`), or verified Rust (`--to rust`) |
-| **Burn** | `oven attack` / `oven burn` | **Break & falsify:** run cryptanalysis pillars (NT/algebraic, MILP/SAT symmetric trails, protocol/ZK falsifiers) and emit re-executed witnesses or Epistemic Horizon Receipts |
+| **Bake** | `oven bake` | **Prove security:** run `Owl` info-flow, Adequacy Gates 1–5, bounded falsification, E-graph/hybrid/CEGIS proof search, Lean 4 certification, and concrete bit-security estimation |
+| **Cook** | `oven cook --to ...` | **Export deliverables:** produce Overleaf-ready LaTeX (`--to latex`), standalone native CLI binaries (`--to bin`), Lean 4 modules (`--to lean`), or certified Rust (`--to rust`) |
+| **Burn** | `oven attack` / `oven burn` | **Break & falsify:** run cryptanalysis pillars (NT/algebraic, MILP/SAT/`QF_BV` trails, protocol/ZK/ROS falsifiers, custom plugins) and emit re-executed witnesses or Epistemic Horizon Receipts |
 
 ---
 
 ## 2. Core Execution & Playground Commands
 
 ### `oven roast` — Deterministic Execution & `PartyView` Inspector
+
 ```bash
 oven roast <file.oven> \
   [--scenario <name|file.scenario.oven>] \
@@ -31,36 +32,45 @@ oven roast <file.oven> \
   [--redact-secrets] \
   [--save-trace <path>]
 ```
-Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics). Pass `--seed os` to seed the ChaCha20 CSPRNG with 256 bits of live OS entropy (`OsRng`) instead of the default fixed deterministic seed.
+
+Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics). Pass `--seed os` to seed the `ChaCha20Rng` CSPRNG with 256 bits of live OS entropy (`OsRng`) instead of the default fixed deterministic seed.
 
 ### `oven eval` — Direct One-Liner Evaluation
+
 ```bash
 oven eval <file.oven> '<expr>' [--using <name=impl>] [--seed <hex|os>] [--format rich|plain|json]
 ```
+
 Evaluates any function, arrow closure, cipher, `zk_tx`, or protocol directly without a `scenario` block. Supports `--seed os` for live 256-bit `OsRng` entropy.
 
 ### `oven repl` — Interactive Cryptographic Playground
+
 ```bash
 oven repl [<file.oven>...]
 ```
+
 Interactive session supporting bindings, arrow functions (`=>`), random draws (`<-$`), direct protocol calls, and meta-commands (`:time`, `:bigo`, `:trace`, `:bake`, `:type`).
 
 ### `oven sweep` — Parallel Monte Carlo & Parameter-Grid Sweeps
+
 ```bash
 oven sweep <file.oven> --runs <N> \
   [--grid <param=a..b>] [--input <Party.port=val>] [--gen <fn>] \
   [--random-inputs] [--seed <hex|os>] [--threads <N>] [--device auto|cpu|gpu] \
   [--out <file.parquet>]
 ```
+
 Runs multi-threaded `rayon` + `pulp` SIMD (or optional GPU) sweeps with live progress bars, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and sparklines. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
 
 ### `oven trace` — Time-Travel Subcomponent Debugger
+
 ```bash
 oven trace <file.oven | trace.oventrace.jsonl> \
   [--tui] [--dap-stdio] \
   [--breakpoint <spec>] \
   [--break-on abort|oracle:<H>|nonce_reuse|round:<r>]
 ```
+
 Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. `--break-on` halts automatically on protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or specific protocol rounds (`round:<r>`).
 
 ---
@@ -68,6 +78,7 @@ Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`)
 ## 3. Security Proving, Cryptanalysis & Complexity Commands
 
 ### `oven bake` — 5-Stage Security Prover & Forensics
+
 ```bash
 oven bake <file.oven> \
   [--level L1|L2|L3] [--scenario <id|all>] \
@@ -76,31 +87,46 @@ oven bake <file.oven> \
   [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
+
 Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0`, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
+
 ```bash
 oven attack <file.oven | target.json> \
   [--pillar nt|sym|proto|zk|ros|bv|all] [--attack <name>] [--plugin <id>] \
   [--budget <sec>] [--certify-lrat] [--tui]
 ```
-Runs built-in cryptanalysis pillars—including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`)—plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
+
+Runs built-in cryptanalysis pillars — including `UnderConstrainedCircuitDetector` (`--pillar zk`), `ConcurrentRosDetector` (`--pillar ros`), and pure-Rust `proofoven-solver` `QF_BV` bit-blasting (`--pillar bv`) — plus custom `.oven` `detector`/`attack_model` plugins (`--plugin <id>`); emits re-executed witnesses, Lean 4 LRAT S-box lower bounds, or Epistemic Horizon Receipts.
 
 ### `oven estimate` — Concrete Classical/Quantum Bit-Security & Parameter Synthesis
+
 ```bash
 oven estimate <file.oven> \
   [--target-bits 128|192|256] [--metric br-fixed|mw-workfactor] \
   [--quantum] [--synthesize-params] [--plot]
 ```
+
 Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`.
 
+### `oven diff` — Semantic Cryptographic Diff
+
+```bash
+oven diff <v1.oven> <v2.oven> [--format rich|json]
+```
+
+Compares two `.oven` specifications semantically, highlighting changed threat models, hardness assumptions, oracle domains, concrete bit-security deltas, Big-$O$ shifts, and modified game-hop bounds.
+
 ### `oven bigo` (alias `oven complexity`) — Multi-Axis Big-$O$ Analyzer
+
 ```bash
 oven bigo <file.oven> \
   [--target <fn|protocol>] \
   [--axes all|time|depth|comm|rounds|queries|space|qubits] \
   [--empirical] [--sweep <n=8..256>] [--latex]
 ```
+
 Statically infers Big-$O$ / $\Theta$ bounds from `TypedIR`, optionally validates against empirical op-count sweeps (flagging `W_BIGO_MISMATCH`), and emits LaTeX complexity tables.
 
 ---
@@ -117,30 +143,29 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 
 | Target | Deliverable Produced | Key Flags |
 | :--- | :--- | :--- |
-| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits a companion BibTeX `oven_refs.bib` for referenced standards/assumptions), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
-| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted (fixed deterministic seed remains default for `roast`/`eval`/`test`/`sweep`, with `--seed os` opt-in). | `--entry <name>`, `--out <binary>`, `--release` |
+| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits companion BibTeX `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
+| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted | `--entry <name>`, `--out <binary>`, `--release` |
 | **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>` |
-| **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` → `Aeneas` → Lean 4. | `--certify` (Tier 0), `--verify-aeneas` (Tier 2 `@pack/verify-rust`), `--release` |
+| **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` -> `Aeneas` -> Lean 4 | `--certify`, `--verify-aeneas`, `--release` |
 
 ---
 
-## 5. Testing, Benchmarking, Diffing & Toolchain Commands
+## 5. Testing, Benchmarking, Workers & Toolchain Commands
 
 | Command | Synopsis | Purpose |
 | :--- | :--- | :--- |
-| **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
-| **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible Nix/Docker benchmark workloads |
-| **`oven diff`** | `oven diff <v1.oven> <v2.oven> [--format rich\|json]` | Semantic cryptographic diff comparing two `.oven` specs (e.g., `oven diff tests/phase03a/protocol_v1.oven tests/phase03a/protocol_v2.oven`), highlighting changed threat models, assumptions, oracles, bit-security deltas, Big-$O$ shifts, and modified game-hop bounds |
-| **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` (`.kitchen` TOML-syntax manifest) project |
+| **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex\|os>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
+| **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible benchmark workloads |
+| **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` project |
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
 | **`oven mutate`** | `oven mutate --suite soundness [--require-kill-rate 100]` | Runs the 14 mandatory soundness mutation operators (`MUT-*`) |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 1-to-1 rewrite soundness coverage |
-| **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and visual math prettification |
-| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters (`wgpu`/CUDA), bundled permissive solvers (`CaDiCaL`/`HiGHS`), pure-Rust engines (`proofoven-solver`/`proofoven-estimators`/`proofoven-lattice`), optional Tier-2 `@pack/*` IPC packs, and disk cache health |
-| **`oven pantry`** | `oven pantry install\|i\|remove\|rm\|list\|ls\|update\|up\|search\|audit\|vendor\|publish [<pkg\|@pack/*>]` | Unified package, dependency & optional Tier-2 pack manager (`@pack/smt`, `@pack/verify-rust`, `@pack/groebner`, `@pack/sieving`, `@pack/lean`), security-advisory auditing, air-gapped vendoring, and `SecSemVer` publishing |
-| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects (`oven workers status`) and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
+| **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
+| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
+| **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
+| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
 
 ---
@@ -153,3 +178,5 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 - `--cache-dir <path>` / `--no-cache` — Control L2 BLAKE3 disk cache
 - `--threads <N>` / `--timeout <secs>` — Hard thread and wall-clock caps
 - `--device auto|cpu|gpu` — Execution backend selection (`roast`/`sweep`/`bench`/`attack`/`cook`)
+
+Next: [Pantry & Kitchen Manifests](pantry-and-kitchen.md).
