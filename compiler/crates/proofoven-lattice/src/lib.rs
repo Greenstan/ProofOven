@@ -13,7 +13,7 @@ pub mod rsa_audit;
 pub use bkz::bkz_reduce;
 pub use boneh_durfee::boneh_durfee_factor;
 pub use dlog::{bsgs_mod_p, pollard_rho_mod_p};
-pub use hnp::{solve_hnp_lattice, HnpSample};
+pub use hnp::{solve_hnp_lattice, solve_hnp_lattice_with_block, HnpSample};
 pub use lll::{babai_cvp, lll_reduce, vec_norm_sq};
 pub use rsa_audit::{
     bellcore_fault_factor, coppersmith_factor_roots, coppersmith_small_root, ecm_factor,

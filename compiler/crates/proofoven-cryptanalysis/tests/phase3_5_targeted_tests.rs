@@ -54,6 +54,8 @@ fn rsa_hastad_broadcast_recovers_message() {
         .map(|n| RsaCongruence {
             c: m.modpow(&BigInt::from(e), n),
             n: n.clone(),
+            a: None,
+            b: None,
         })
         .collect();
     let rep = audit(&[ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
@@ -439,8 +441,8 @@ fn rsa_broadcast_pairwise_gcd_runs_below_e_threshold() {
     let q1 = bi("10009");
     let q2 = bi("10037");
     let pairs = vec![
-        RsaCongruence { c: bi("4"), n: &p * &q1 },
-        RsaCongruence { c: bi("4"), n: &p * &q2 },
+        RsaCongruence { c: bi("4"), n: &p * &q1, a: None, b: None },
+        RsaCongruence { c: bi("4"), n: &p * &q2, a: None, b: None },
     ];
     let rep = audit(&[ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
         label: Some("short".to_string()),
@@ -458,8 +460,8 @@ fn rsa_broadcast_pairwise_gcd_runs_below_e_threshold() {
 #[test]
 fn rsa_broadcast_skipped_hastad_horizon_is_honest() {
     let pairs = vec![
-        RsaCongruence { c: bi("8"), n: bi("10007") },
-        RsaCongruence { c: bi("8"), n: bi("10009") },
+        RsaCongruence { c: bi("8"), n: bi("10007"), a: None, b: None },
+        RsaCongruence { c: bi("8"), n: bi("10009"), a: None, b: None },
     ];
     let rep = audit(&[ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
         label: Some("few".to_string()),
@@ -933,4 +935,36 @@ fn rsa_keyfile_pem_spki_private_and_openssh_parse() {
     let doc = load_rsa_key_file(&tmp, &BTreeMap::new()).unwrap();
     assert_eq!(doc.targets.len(), 1);
     let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn ecdsa_hnp_honors_and_clamps_bkz_block_size_metadata() {
+    let q = bi("2147483659");
+    let (samples, _d) = make_hnp_samples(&q, 10, false);
+    let mut budget = AttackBudget::default();
+    let rep = audit_targets(
+        &[ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+            label: Some("bkz".to_string()),
+            curve_order_q: q,
+            samples,
+            leaked_msb_bits: Some(10),
+            leaked_lsb_bits: None,
+            public_key: None,
+            bkz_block_size: Some(25),
+        })],
+        &AuditPolicy::default(),
+        &mut budget,
+    );
+    assert!(rep.witnesses.iter().any(|w| w.attack_id == "BRK-ECDSA-HNP"));
+    let horizon = &rep.targets[0].horizon;
+    assert!(horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("BKZ-20")));
+    assert!(
+        horizon.horizon_bounds.contains("clamped to supported BKZ range 2..=20")
+            || rep.horizon.horizon_bounds.contains("clamped to supported BKZ range 2..=20"),
+        "bounds={:?}",
+        horizon.horizon_bounds
+    );
 }

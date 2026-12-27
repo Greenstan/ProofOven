@@ -71,6 +71,17 @@ pub fn solve_hnp_lattice(
     samples: &[HnpSample],
     verify_candidate: Option<&dyn Fn(&BigInt) -> bool>,
 ) -> Option<BigInt> {
+    solve_hnp_lattice_with_block(n, samples, verify_candidate, None)
+}
+
+/// Same as [`solve_hnp_lattice`], with an optional BKZ block size (clamped to
+/// the pure-Rust BKZ engine's supported range `2..=20`).
+pub fn solve_hnp_lattice_with_block(
+    n: &BigInt,
+    samples: &[HnpSample],
+    verify_candidate: Option<&dyn Fn(&BigInt) -> bool>,
+    bkz_block_size: Option<usize>,
+) -> Option<BigInt> {
     let m = samples.len();
     if m < 2 || n <= &BigInt::one() {
         return None;
@@ -148,7 +159,8 @@ pub fn solve_hnp_lattice(
     }
 
     if dim <= 45 {
-        let bkz_basis = bkz_reduce(&lll_basis, 10, 4);
+        let block = bkz_block_size.unwrap_or(10).clamp(2, 20);
+        let bkz_basis = bkz_reduce(&lll_basis, block, 4);
         if let Some(d) = check_rows(&bkz_basis) {
             return Some(d);
         }

@@ -2,9 +2,10 @@
 //! key-file decoders added after the initial Phase 3.5 implementation.
 
 use num_bigint::BigInt;
+use num_integer::Integer;
 use proofoven_cryptanalysis::targeted::{
     audit_targets, parse_bigint, AttackBudget, AuditPolicy, ConcreteTarget, PartialPrimeHint,
-    RsaKeyTarget,
+    RsaBroadcastTarget, RsaCongruence, RsaKeyTarget,
 };
 use proofoven_cryptanalysis::targeted_keys::{load_rsa_key_file, parse_rsa_key_text};
 use proofoven_lattice::{
@@ -1016,4 +1017,188 @@ fn keyfile_x509_certificate_and_openssh_private_key_parse() {
         b64(&enc)
     );
     assert!(parse_rsa_key_text(&enc_pem).is_err());
+}
+
+#[test]
+fn linear_padded_hastad_broadcast_recovers_message_and_negative() {
+    let e = 3u32;
+    let m = bi("42");
+    let mods = [bi("1009"), bi("1013"), bi("1019"), bi("1021"), bi("1031")];
+    let pads = [
+        (bi("2"), bi("5")),
+        (bi("3"), bi("7")),
+        (bi("5"), bi("11")),
+        (bi("7"), bi("13")),
+        (bi("11"), bi("17")),
+    ];
+    let pairs: Vec<_> = mods
+        .iter()
+        .zip(pads.iter())
+        .map(|(n, (a, b))| {
+            let x = a * &m + b;
+            RsaCongruence {
+                c: x.modpow(&BigInt::from(e), n),
+                n: n.clone(),
+                a: Some(a.clone()),
+                b: Some(b.clone()),
+            }
+        })
+        .collect();
+    let rep = audit(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
+        label: Some("linear".to_string()),
+        e,
+        pairs: pairs.clone(),
+    }));
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-HASTAD")
+        .unwrap_or_else(|| panic!("checks={:?}", rep.targets[0].checks));
+    assert!(w.reexecuted_verified);
+    assert!(w.summary.contains("linearly-padded"));
+    assert!(w.recovered_secret.as_deref().unwrap().contains("2a"));
+
+    // Negative: unrelated ciphertexts under different affine pads must not recover m.
+    let bad_pairs: Vec<_> = mods
+        .iter()
+        .zip(pads.iter())
+        .enumerate()
+        .map(|(i, (n, (a, b)))| RsaCongruence {
+            c: (a * bi(&(999 + i * 7).to_string()) + b).modpow(&BigInt::from(e), n),
+            n: n.clone(),
+            a: Some(a.clone()),
+            b: Some(b.clone()),
+        })
+        .collect();
+    let rep_bad = audit(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
+        label: Some("linear_bad".to_string()),
+        e,
+        pairs: bad_pairs,
+    }));
+    assert!(
+        !rep_bad
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-HASTAD"),
+        "unexpected witness={:?}",
+        rep_bad.witnesses
+    );
+
+    // Plain broadcast still works with default a=1,b=0.
+    let plain_pairs: Vec<_> = mods
+        .iter()
+        .map(|n| RsaCongruence {
+            c: m.modpow(&BigInt::from(e), n),
+            n: n.clone(),
+            a: None,
+            b: None,
+        })
+        .collect();
+    let rep_plain = audit(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
+        label: Some("plain".to_string()),
+        e,
+        pairs: plain_pairs,
+    }));
+    assert!(rep_plain.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-HASTAD"));
+}
+
+#[test]
+fn multi_prime_rsa_crt_validation_and_witness() {
+    let p = bi("10007");
+    let q = bi("10009");
+    let r = bi("10037");
+    let n = &p * &q * &r;
+    let e = bi("65537");
+    let lcm = {
+        let p1 = &p - bi("1");
+        let q1 = &q - bi("1");
+        let r1 = &r - bi("1");
+        let l1 = (&p1 * &q1) / p1.gcd(&q1);
+        (&l1 * &r1) / l1.gcd(&r1)
+    };
+    let d = mod_inv(&e, &lcm).unwrap();
+    let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+    key.primes = vec![p.clone(), q.clone(), r.clone()];
+    key.d = Some(d.clone());
+    let rep = audit(ConcreteTarget::RsaKey(key));
+    assert!(
+        rep.targets[0].checks.iter().any(|c| {
+            c.name == "RSA CRT key consistency"
+                && c.detail.contains("3 probable primes")
+        }),
+        "checks={:?}",
+        rep.targets[0].checks
+    );
+    assert!(!rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+
+    // Invalid multi-prime product must emit a CRT witness.
+    let mut bad = RsaKeyTarget::public(n, e);
+    bad.primes = vec![p, q.clone(), q];
+    let rep_bad = audit(ConcreteTarget::RsaKey(bad));
+    assert!(rep_bad.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+}
+
+#[test]
+fn dlog_pollard_rho_fallback_for_large_explicit_order() {
+    use proofoven_cryptanalysis::targeted::{audit_targets, DiscreteLogTarget};
+    // Safe prime p = 2*q + 1, q = 16777259 (> 2^24), g = 4 has order q, h = g^1234567.
+    let p = bi("33554519");
+    let q = bi("16777259");
+    let g = bi("4");
+    let h = bi("16546656");
+    let target = ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+        label: Some("large_prime_order".to_string()),
+        g,
+        h,
+        p,
+        order: Some(q),
+        order_bound: None,
+    });
+    let mut policy = AuditPolicy::default();
+    policy.max_dlog_order_bits = 10;
+    let mut budget = AttackBudget::default();
+    let rep = audit_targets(&[target], &policy, &mut budget);
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-DLP-SMALL")
+        .unwrap_or_else(|| panic!("checks={:?}", rep.targets[0].checks));
+    assert!(w.reexecuted_verified);
+    assert!(w.recovered_secret.as_deref().unwrap().contains("12d687"));
+    assert!(rep.targets[0]
+        .horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("Pollard-rho memoryless fallback")));
+}
+
+#[test]
+fn target_json_parses_linear_broadcast_padding_and_multiprime_primes() {
+    use proofoven_cryptanalysis::targeted::parse_targets_json;
+    let broadcast = r#"{
+        "kind":"rsa_broadcast","label":"lin","e":3,
+        "pairs":[
+            {"c":"0x1","n":"0x3f1","a":"0x2","b":"0x5"},
+            {"c":"0x2","n":"0x3f5"}
+        ]
+    }"#;
+    let parsed = parse_targets_json(broadcast).unwrap();
+    let ConcreteTarget::RsaBroadcast(b) = &parsed[0] else {
+        panic!("expected broadcast");
+    };
+    assert_eq!(b.pairs[0].a, Some(bi("0x2")));
+    assert_eq!(b.pairs[0].b, Some(bi("0x5")));
+    assert_eq!(b.pairs[1].a, None);
+    assert_eq!(b.pairs[1].b, None);
+
+    let multiprime = r#"{
+        "kind":"rsa_key","n":"0xf6b20c39","e":"0x10001",
+        "primes":["0x2717","0x2719","0x2735"]
+    }"#;
+    let parsed = parse_targets_json(multiprime).unwrap();
+    let ConcreteTarget::RsaKey(k) = &parsed[0] else {
+        panic!("expected rsa_key");
+    };
+    assert_eq!(k.primes.len(), 3);
+    assert_eq!(k.primes[0], bi("0x2717"));
 }

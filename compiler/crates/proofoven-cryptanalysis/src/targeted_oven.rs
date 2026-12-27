@@ -35,7 +35,7 @@ pub struct OvenExtraction {
 fn kind_param_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "rsa_key" => &[
-            "n", "e", "c", "p", "q", "d", "dp", "dq", "qinv",
+            "n", "e", "c", "p", "q", "d", "dp", "dq", "qinv", "primes", "factors",
             "faulty_signature", "signature", "message", "related_c", "related_delta",
             "pad_bits", "message_prefix", "message_prefix_shift",
         ],
@@ -286,6 +286,14 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
                 t.dp = map_big(m, "dp");
                 t.dq = map_big(m, "dq");
                 t.qinv = map_big(m, "qinv");
+                if let Some(Value::List(items)) =
+                    m.get("primes").or_else(|| m.get("factors"))
+                {
+                    t.primes = items
+                        .iter()
+                        .filter_map(bigint_from_value)
+                        .collect();
+                }
                 t.partial_p_msb = m.get("partial_p_msb").and_then(partial_hint_from_value);
                 t.partial_p_lsb = m.get("partial_p_lsb").and_then(partial_hint_from_value);
                 t.partial_d_msb = m.get("partial_d_msb").and_then(partial_hint_from_value);
@@ -318,6 +326,8 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
                     pairs.push(RsaCongruence {
                         c: map_big(pm, "c")?,
                         n: map_big(pm, "n")?,
+                        a: map_big(pm, "a"),
+                        b: map_big(pm, "b"),
                     });
                 }
                 Some(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
@@ -1243,7 +1253,12 @@ pub fn broadcast_target(
         e,
         pairs: pairs
             .into_iter()
-            .map(|(c, n)| RsaCongruence { c, n })
+            .map(|(c, n)| RsaCongruence {
+                c,
+                n,
+                a: None,
+                b: None,
+            })
             .collect(),
     })
 }

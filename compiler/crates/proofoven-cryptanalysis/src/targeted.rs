@@ -20,7 +20,7 @@ use proofoven_lattice::{
     coppersmith_factor_roots, coppersmith_small_root, ecm_factor, factor_from_crt_exponent,
     factor_from_private_exponent, franklin_reiter_related, hastad_crt_root_check, lll_reduce,
     pollard_pm1_factor, pollard_rho_factor, pollard_rho_mod_p, roca_fingerprint,
-    solve_hnp_lattice, squfof_factor, wiener_continued_fraction_check, williams_pp1_factor,
+    solve_hnp_lattice_with_block, squfof_factor, wiener_continued_fraction_check, williams_pp1_factor,
     HnpSample, RelatedMessageResult,
 };
 use proofoven_syntax::Span;
@@ -248,6 +248,9 @@ pub struct RsaKeyTarget {
     pub partial_dq_msb: Option<PartialPrimeHint>,
     #[serde(default)]
     pub partial_dq_lsb: Option<PartialPrimeHint>,
+    /// Multi-prime RSA factor list (`n = prod(primes)`). Empty for ordinary 2-prime keys.
+    #[serde(default, alias = "factors", with = "bigint_vec")]
+    pub primes: Vec<BigInt>,
     // Fault / Bellcore material.
     #[serde(default, with = "bigint_opt")]
     pub faulty_signature: Option<BigInt>,
@@ -290,6 +293,7 @@ impl RsaKeyTarget {
             partial_dp_lsb: None,
             partial_dq_msb: None,
             partial_dq_lsb: None,
+            primes: Vec::new(),
             faulty_signature: None,
             signature: None,
             message: None,
@@ -308,6 +312,12 @@ pub struct RsaCongruence {
     pub c: BigInt,
     #[serde(with = "bigint_json")]
     pub n: BigInt,
+    /// Optional affine padding coefficient `a` in `c = (a*m + b)^e mod n` (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "bigint_opt")]
+    pub a: Option<BigInt>,
+    /// Optional affine padding offset `b` in `c = (a*m + b)^e mod n` (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "bigint_opt")]
+    pub b: Option<BigInt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1266,7 +1276,98 @@ fn rsa_crt_checks(
         || t.dq.is_some()
         || t.qinv.is_some();
 
-    if !supplied_private {
+    if !t.primes.is_empty() {
+        let k = t.primes.len();
+        let mut crt_scope = vec!["product(primes)=n", "probable primality"];
+        if t.d.is_some() {
+            crt_scope.push("e*d mod lcm(p_i-1)");
+        }
+        crt_scope.push("decryption probes");
+        searched.push(format!(
+            "RSA multi-prime CRT consistency ({} primes: {})",
+            k,
+            crt_scope.join(", ")
+        ));
+        let mut issues: Vec<String> = Vec::new();
+        let mut material = String::new();
+        if k < 2 {
+            issues.push("multi-prime factor list requires at least 2 primes".to_string());
+        }
+        let mut product = BigInt::one();
+        for (idx, p) in t.primes.iter().enumerate() {
+            product *= p;
+            if p <= &BigInt::one() {
+                issues.push(format!("prime[{idx}] <= 1"));
+            } else if !is_probable_prime(p) {
+                issues.push(format!("prime[{idx}] failed deterministic Miller-Rabin probable-prime check"));
+            }
+            for prev in &t.primes[..idx] {
+                if prev == p {
+                    issues.push(format!("duplicate prime factor at index {idx}"));
+                    break;
+                }
+            }
+        }
+        if product != t.n {
+            issues.push("product(primes) == n failed".to_string());
+        }
+        let mut lcm = BigInt::one();
+        for p in &t.primes {
+            if p > &BigInt::one() {
+                let pm1 = p - BigInt::one();
+                lcm = (&lcm / lcm.gcd(&pm1)) * &pm1;
+            }
+        }
+        if let Some(d) = &t.d {
+            if d <= &BigInt::zero() {
+                issues.push("private exponent d <= 0".to_string());
+            } else if !((&t.e * d - BigInt::one()) % &lcm).is_zero() {
+                issues.push("e*d == 1 mod lcm(p_i-1) failed".to_string());
+            }
+        }
+        if issues.is_empty() {
+            let probe_d = t.d.clone().or_else(|| mod_inv(&t.e, &lcm));
+            if probe_d.is_none() {
+                issues.push("e is not invertible modulo lcm(p_i-1)".to_string());
+            } else if let Some(d) = &probe_d {
+                for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                    let m = mod_norm(&BigInt::from(msg), &t.n);
+                    if !m.gcd(&t.n).is_one() {
+                        continue;
+                    }
+                    let c = m.modpow(&t.e, &t.n);
+                    if c.modpow(d, &t.n) != m {
+                        issues.push(format!(
+                            "multi-prime decryption probe failed for m={msg}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        material.push_str(
+            &t.primes
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("p{i}=0x{:x}", p))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        material.push_str(&format!(", issues={}", issues.join("; ")));
+        let passed_detail = format!(
+            "product of {k} probable primes == n, e*d relation and decryption round-trips verified"
+        );
+        emit_crt_validation_result(
+            &name,
+            issues,
+            material,
+            &passed_detail,
+            policy,
+            checks,
+            witnesses,
+            diagnostics,
+        );
+    } else if !supplied_private {
         checks.push(CheckResult::skipped(
             "RSA CRT key consistency",
             "no private/CRT components supplied (public-only audit)",
@@ -2666,6 +2767,97 @@ fn audit_rsa_key(
     }
 }
 
+
+fn hastad_pair_plaintext_ok(m: &BigInt, e: u32, pair: &RsaCongruence) -> bool {
+    let a = pair.a.clone().unwrap_or_else(BigInt::one);
+    let b = pair.b.clone().unwrap_or_else(BigInt::zero);
+    let x = mod_norm(&(&a * m + &b), &pair.n);
+    x.modpow(&BigInt::from(e), &pair.n) == mod_norm(&pair.c, &pair.n)
+}
+
+/// Linear-padded Håstad broadcast via monic CRT polynomial + univariate Coppersmith.
+/// Each congruence is `(a_i*m + b_i)^e == c_i (mod n_i)` with pairwise-coprime `n_i`.
+fn hastad_linear_padded_root(e: u32, pairs: &[RsaCongruence]) -> Option<BigInt> {
+    if e < 2 || e > 9 || pairs.len() < e as usize {
+        return None;
+    }
+    let degree = e as usize;
+    let mut polys: Vec<Vec<BigInt>> = Vec::with_capacity(pairs.len());
+    for p in pairs {
+        if p.n <= BigInt::one() {
+            return None;
+        }
+        let n = &p.n;
+        let a = mod_norm(&p.a.clone().unwrap_or_else(BigInt::one), n);
+        let b = mod_norm(&p.b.clone().unwrap_or_else(BigInt::zero), n);
+        if a.is_zero() {
+            return None;
+        }
+        // (a*x + b)^e - c
+        let mut coeffs = vec![BigInt::zero(); degree + 1];
+        let mut binom = BigInt::one();
+        let mut a_pow = BigInt::one();
+        for j in 0..=degree {
+            let b_pow = pow_big(&b, degree - j);
+            coeffs[j] = mod_norm(&(&binom * &a_pow * &b_pow), n);
+            if j == 0 {
+                coeffs[j] = mod_norm(&(&coeffs[j] - &p.c), n);
+            }
+            if j < degree {
+                binom = binom * BigInt::from(degree - j) / BigInt::from(j + 1);
+                a_pow = (&a_pow * &a) % n;
+            }
+        }
+        // Normalize to monic by multiplying by a^{-e}.
+        let lead_inv = mod_inv(&coeffs[degree], n)?;
+        for c in coeffs.iter_mut() {
+            *c = mod_norm(&(&*c * &lead_inv), n);
+        }
+        polys.push(coeffs);
+    }
+
+    // CRT coefficient-wise to a monic polynomial modulo N = prod n_i.
+    let mut combined = vec![BigInt::zero(); degree + 1];
+    let mut modulus = BigInt::one();
+    for (p, coeffs) in pairs.iter().zip(polys.iter()) {
+        let n = &p.n;
+        let inv = mod_inv(&modulus, n)?;
+        for j in 0..=degree {
+            let diff = mod_norm(&(&coeffs[j] - &combined[j]), n);
+            let t = mod_norm(&(&diff * &inv), n);
+            combined[j] += &t * &modulus;
+        }
+        modulus *= n;
+        for c in combined.iter_mut() {
+            *c = mod_norm(c, &modulus);
+        }
+    }
+    let min_n = pairs.iter().map(|p| p.n.clone()).min()?;
+    let x_bound = &min_n - BigInt::one();
+    for m in [2usize, 3, 4, 5] {
+        let roots = coppersmith_small_root(&modulus, &combined, &x_bound, m);
+        for root in roots {
+            let cand = mod_norm(&root, &modulus);
+            if pairs.iter().all(|p| hastad_pair_plaintext_ok(&cand, e, p)) {
+                return Some(cand);
+            }
+            let neg = mod_norm(&(-&root), &modulus);
+            if pairs.iter().all(|p| hastad_pair_plaintext_ok(&neg, e, p)) {
+                return Some(neg);
+            }
+        }
+    }
+    None
+}
+
+fn pow_big(base: &BigInt, exp: usize) -> BigInt {
+    let mut acc = BigInt::one();
+    for _ in 0..exp {
+        acc *= base;
+    }
+    acc
+}
+
 fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> TargetAuditReport {
     let target_name = t.label.clone().unwrap_or_else(|| "rsa_broadcast".to_string());
     let mut checks = Vec::new();
@@ -2674,7 +2866,7 @@ fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> Tar
     let mut searched: Vec<String> = Vec::new();
     let mut bounds = vec![format!("RSA broadcast e={}, pairs={}", t.e, t.pairs.len())];
     let unmodeled = vec![
-        "RSA linearly-padded broadcast (Coppersmith bivariate/multivariate)".to_string(),
+        "RSA linearly-padded broadcast with e > 9 or non-affine/higher-degree padding".to_string(),
         "RSA broadcast with non-coprime moduli beyond pairwise GCD".to_string(),
     ];
 
@@ -2764,44 +2956,71 @@ fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> Tar
                     "attack budget exhausted",
                 ));
             } else {
-                searched.push("RSA Håstad broadcast CRT + exact e-th root check".to_string());
+                searched.push(format!(
+                    "RSA Håstad broadcast CRT + exact e-th root / linear-padded monic Coppersmith (e={})",
+                    t.e
+                ));
                 let congruences: Vec<(BigInt, BigInt)> = t
                     .pairs
                     .iter()
                     .map(|p| (p.c.clone(), p.n.clone()))
                     .collect();
                 let e_i = t.e;
-                let found = hastad_crt_root_check(e_i, &congruences);
-                // Independent verification of every congruence.
+                let exact_found = hastad_crt_root_check(e_i, &congruences)
+                    .filter(|m| t.pairs.iter().all(|p| hastad_pair_plaintext_ok(m, e_i, p)));
+                let (found, via_linear) = if let Some(m) = exact_found {
+                    (Some(m), false)
+                } else {
+                    let linear = hastad_linear_padded_root(e_i, &t.pairs);
+                    let via_linear = linear.is_some();
+                    (linear, via_linear)
+                };
                 if let Some(m) = found
-                    && t.pairs.iter().all(|p| {
-                        m.modpow(&BigInt::from(t.e), &p.n) == mod_norm(&p.c, &p.n)
-                    })
+                    && t.pairs.iter().all(|p| hastad_pair_plaintext_ok(&m, e_i, p))
                 {
-                    let summary = format!(
-                        "RSA broadcast message recovered for target `{target_name}` via CRT root extraction"
-                    );
+                    let summary = if via_linear {
+                        format!(
+                            "RSA linearly-padded broadcast message recovered for target `{target_name}` via monic CRT Coppersmith"
+                        )
+                    } else {
+                        format!(
+                            "RSA broadcast message recovered for target `{target_name}` via CRT root extraction"
+                        )
+                    };
+                    let steps = if via_linear {
+                        vec![
+                            format!(
+                                "normalized (a_i*x+b_i)^{e_i}-c_i monic per modulus and combined coefficients via CRT"
+                            ),
+                            format!(
+                                "ran univariate Coppersmith small-root search and verified all {} affine congruences",
+                                t.pairs.len()
+                            ),
+                        ]
+                    } else {
+                        vec![
+                            format!("combined {} congruences with CRT (e={e_i})", t.pairs.len()),
+                            "verified (a_i*m+b_i)^e == c_i (mod n_i) for every pair".to_string(),
+                        ]
+                    };
                     let w = build_witness(
                         "BRK-RSA-HASTAD",
                         "MessageRecovery",
                         &target_name,
                         &summary,
                         format!("m=0x{:x}", m),
-                        vec![
-                            format!("combined {} congruences with CRT (e={})", t.pairs.len(), t.e),
-                            "verified m^e == c_i (mod n_i) for every pair".to_string(),
-                        ],
-                        vec!["Use randomized OAEP padding and avoid broadcasting the same plaintext under low e to >= e recipients".to_string()],
+                        steps,
+                        vec!["Use randomized OAEP padding and avoid broadcasting related plaintexts under low e to >= e recipients".to_string()],
                     );
                     checks.push(CheckResult::broken("RSA Håstad broadcast", "BRK-RSA-HASTAD", &summary));
                     witnesses.push(w);
                 } else {
                     checks.push(CheckResult::passed(
                         "RSA Håstad broadcast",
-                        "CRT root check found no exact small plaintext",
+                        "CRT root / linear-padded Coppersmith search found no exact small plaintext",
                     ));
                     bounds.push(
-                        "Håstad CRT root check completed without an exact small plaintext"
+                        "Håstad CRT exact-root and linear-padded Coppersmith checks completed without an exact small plaintext"
                             .to_string(),
                     );
                 }
@@ -3210,6 +3429,32 @@ fn audit_dlog(
             }
         }
 
+        // Memoryless Pollard-rho fallback for explicit orders that were not
+        // solved by bounded BSGS or Pohlig-Hellman.
+        if recovered.is_none()
+            && let Some(order) = &t.order
+            && *order > BigInt::one()
+        {
+            let steps = budget.remaining().min(300_000) as usize;
+            if steps == 0 {
+                budget_limited = true;
+                bounds.push("DLP Pollard-rho fallback skipped: budget exhausted".to_string());
+            } else if !budget.charge(steps as u64) {
+                budget_limited = true;
+                bounds.push("DLP Pollard-rho fallback skipped: budget exhausted".to_string());
+            } else {
+                searched.push(format!(
+                    "DLP Pollard-rho memoryless fallback (explicit order bits={}, steps={steps})",
+                    order.bits()
+                ));
+                if let Some(x) = pollard_rho_mod_p(&g, &h, &t.p, order, steps)
+                    && verify_dlog(&t.g, &t.h, &t.p, &x)
+                {
+                    recovered = Some(x);
+                }
+            }
+        }
+
         if let Some(x) = recovered {
             let summary = format!(
                 "Discrete logarithm recovered for target `{target_name}` (g^x == h mod p verified)"
@@ -3239,7 +3484,7 @@ fn audit_dlog(
         } else if checks.iter().all(|c| matches!(c.status, CheckStatus::Passed)) {
             checks.push(CheckResult::passed(
                 "DLP targeted attacks",
-                "no discrete log recovered within BSGS/Pohlig-Hellman budget",
+                "no discrete log recovered within BSGS/Pohlig-Hellman/Pollard-rho budget",
             ));
         }
     }
@@ -3394,7 +3639,7 @@ fn audit_hnp(
     let mut unmodeled = vec![
         "P256/P384 etc. public-key point verification when no public_key is supplied".to_string(),
         "Implicit-elimination/dual-attack HNP variants for very small biases".to_string(),
-        "Lattice estimator exact BKZ/sieving cost beyond LLL/BKZ-10 default".to_string(),
+        "Lattice estimator exact BKZ/sieving cost beyond the built-in BKZ block cap (20)".to_string(),
     ];
 
     let q_bits = t.curve_order_q.bits();
@@ -3519,6 +3764,7 @@ fn audit_hnp(
         }
 
         // 2) HNP lattice attack when a leak width is supplied.
+        let effective_bkz = t.bkz_block_size.map(|b| b.clamp(2, 20));
         if recovered.is_none() && budget_limited {
             checks.push(CheckResult::skipped(
                 "ECDSA/Schnorr HNP",
@@ -3543,10 +3789,11 @@ fn audit_hnp(
                 }
                 Some((leak_mode, leaked_bits)) => {
                     if let Some(bs) = t.bkz_block_size
-                        && bs != 10
+                        && bs != effective_bkz.unwrap_or(10)
                     {
                         bounds.push(format!(
-                            "requested bkz_block_size={bs}; HNP solver uses fixed LLL + BKZ-10 fallback"
+                            "requested bkz_block_size={bs}; clamped to supported BKZ range 2..=20 (using {})",
+                            effective_bkz.unwrap_or(10)
                         ));
                     }
                     let hnp_cost = (t.samples.len() as u64).saturating_mul(1000).max(1);
@@ -3561,7 +3808,8 @@ fn audit_hnp(
                         ));
                     } else {
                         searched.push(format!(
-                            "ECDSA/Schnorr HNP lattice (LLL -> BKZ-10, leak={:?} {} bits, m={})",
+                            "ECDSA/Schnorr HNP lattice (LLL -> BKZ-{}, leak={:?} {} bits, m={})",
+                            effective_bkz.unwrap_or(10),
                             leak_mode,
                             leaked_bits,
                             t.samples.len()
@@ -3604,10 +3852,11 @@ fn audit_hnp(
                         }
                         let verifier =
                             |d: &BigInt| verify_ecdsa_hnp_candidate(t, leak_mode, leaked_bits, d);
-                        if let Some(d) = solve_hnp_lattice(
+                        if let Some(d) = solve_hnp_lattice_with_block(
                             &t.curve_order_q,
                             &lattice_samples,
                             Some(&verifier),
+                            effective_bkz,
                         ) && verify_ecdsa_hnp_candidate(t, leak_mode, leaked_bits, &d)
                         {
                             recovered = Some((d, false));
@@ -3665,10 +3914,13 @@ fn audit_hnp(
         } else if !checks.iter().any(|c| matches!(c.status, CheckStatus::Skipped { .. })) {
             checks.push(CheckResult::passed(
                 "ECDSA/Schnorr HNP",
-                "no secret scalar recovered within LLL/BKZ-10 budget",
+                format!(
+                    "no secret scalar recovered within LLL/BKZ-{} budget",
+                    effective_bkz.unwrap_or(10)
+                ),
             ));
             unmodeled.push(
-                "Larger BKZ block sizes / more samples than LLL+BKZ-10 default".to_string(),
+                "BKZ block sizes above the pure-Rust cap (20) or more samples than policy max".to_string(),
             );
         }
     }
@@ -4467,6 +4719,22 @@ pub fn apply_target_params(
                 "message_prefix_shift",
                 &mut t.message_prefix_shift,
             )?;
+            if params.contains_key("primes") && params.contains_key("factors") {
+                return Err(
+                    "ambiguous parameters: specify only one of `primes` and `factors` for rsa_key"
+                        .to_string(),
+                );
+            }
+            for key in ["primes", "factors"] {
+                if let Some(raw) = params.get(key) {
+                    t.primes = raw
+                        .split(',')
+                        .map(parse_bigint)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    remaining.remove(key);
+                    break;
+                }
+            }
         }
         ConcreteTarget::RsaBroadcast(t) => {
             if let Some(raw) = params.get("e") {
