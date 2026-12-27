@@ -42,6 +42,15 @@ Layer 3: Lean 4 Certifying Core
          (Verifies every hop, coupling, bound, and solver certificate)
 ```
 
+## Runtime Execution & Memory-Safety Architecture
+
+ProofOven strictly separates **fast concrete execution** (`proofoven-eval`, `oven cook --to bin`) from **formal proof certification** (`TypedIR` → `egg` → Lean 4 kernel):
+
+1. **100% Safe Rust Core (`#![forbid(unsafe_code)]`):** The parser, IR, AST evaluator, Bytecode VM, stdlib, rewriter, prover, and generated `cook --to rust` output forbid `unsafe` code.
+2. **Structurally Acyclic Values (Zero Reference-Cycle Leaks):** Runtime values carry no interior mutability (`RefCell`/`Mutex`), and copy-on-write (`Arc`) collection sharing cannot form reference cycles—guaranteeing deterministic deallocation with zero memory leaks.
+3. **Bounded Resource & Fuel Budgets:** Execution enforces hard limits on call depth, loop steps, heap allocations, and optional lookup/code caches so untrusted or runaway scripts terminate cleanly with diagnostics.
+4. **Isolated Optional Acceleration:** Hardware/GPU kernels (`wgpu`) and any future feature-gated Cranelift JIT (`proofoven-jit`) are isolated in dedicated crates behind strict safety boundaries, never touch proof terms, and are differentially verified bit-for-bit against the safe reference evaluator. *(See [`specs/06-rust-runtime-and-integrations/plan.md`](../specs/06-rust-runtime-and-integrations/plan.md) §2.5 for the full staged optimization & verification plan.)*
+
 ## MVP Benchmark Proofs
 
 1. **PRF → IND-CPA encryption** (basic package composition & game hopping)

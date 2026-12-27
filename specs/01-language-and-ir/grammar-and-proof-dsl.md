@@ -31,16 +31,17 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 `import`, `module`, `fn`, `if`, `then`, `else`, `match`, `for`, `while`, `loop`, `break`, `continue`, `in`, `return`, `verify`, `abort`, `send`, `recv`, `and`, `or`, `not`, `xor`, `true`, `false`, `forall`, `exists`.
 
 **Contextual Declaration & Clause Keywords** *(recognized only at declaration heads or specific clauses; freely usable as identifiers everywhere else)*:
-`level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
+`level`, `secparam`, `const`, `field`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
 
 ### 2.2 Literals & Bidirectional Type Inference
 
 | Literal Class | Examples | Typed Interpretation |
 | :--- | :--- | :--- |
 | **Int / SymNat / Inferred Field** | `0`, `1`, `256`, `3329`, `0x63` | Inferred bidirectionally as `Nat`, `SymNat`, `Byte`, `Word(w)`, `GF(2^n)`, or `Z_q` from context! |
+| **Hex Byte Literal** | `hex"00112233"`, `HEX"0011_2233 4455"` | Exact `Bytes` literal (spaces/`_` allowed as visual separators; even hex-digit count enforced at lex time) |
 | **Explicit-Width Bitvector** | `0x1b:8`, `0b10110:5`, `0^lambda` | Optional `:w` width suffix when unconstrained by context |
 | **Real / Exact Rational / Prob** | `0.25`, `1/4`, `3.2`, `2^-128` | Exact `Rat` / `Real` (critical for `ReductionFalsifier` & TVD bounds) |
-| **Polynomial Literal** | `X^256 + 1`, `X^8 + X^4 + X^3 + X + 1` | Parsed directly inside `GF(...)` / `PolyRing(...)` (or `poly(...)` in expressions) |
+| **Polynomial Literal** | `X^256 + 1`, `X^8 + X^4 + X^3 + X + 1` | Folded directly inside `GF(2^n, ...)` (e.g., `0x11b`) / `PolyRing(...)` |
 | **Domain Tag / String** | `"ipsica/w"`, `"H1"` | Automatically typed as `Domain<"ipsica/w">` in oracle positions, else `Str` |
 | **Attributes & Doc Comments** | `[constant_time, ddt, lat]`, `@latex(fig = "fig:4")`, `/// doc` | Preserved losslessly in CST |
 
@@ -61,14 +62,15 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 | **8** | `<<<` *(⋘)*, `>>>` *(⋙)*, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
 | **7** | `\|\|` *(‖)*, `inter` *(∩)*, `union` *(∪)* | Left | Bitvector concat; parallel package comp; set intersection/union |
 | **6** | `&` | Left | Bitwise AND |
-| **5** | `xor` / `^^` *(⊕)* | Left | Bitwise XOR / direct sum |
+| **5** | `xor` / `^^` *(⊕)* | Left | Bitwise XOR / direct sum (elementwise on matching-shape arrays/matrices) |
 | **4** | `\|` | Left | Bitwise OR (bit exprs) / Assumption disjunction (`assuming DDH \| MLWE`) |
+| **3.5** | `\|>` | Left | Pipeline application (`x \|> f` → `f(x)`, `x \|> f(a)` → `f(x, a)`, `x \|> xor(k)` → `x xor k`) |
 | **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` *(∈)*, `~=` *(≈)* | None | Comparisons, set membership, indistinguishability relation |
 | **2** | `and` / `&&` *(∧)* | Left | Logical AND |
 | **1** | `or` *(∨)* | Left | Logical OR (distinct from `\|\|` concat!) |
 | **0** | `=>` *(arrow fn)*; `==>` *(⇒)*, `<==>` *(⇔)* | Right | First-class arrow function `(x) => expr` (distinct from `->` return type / party send); logical implication & equivalence in specs/theorems |
 
-*(Inner product uses `inner(a, b)` or optional `⟨a, b⟩` so `<` and `>` never clash with comparisons.)*
+*(Statement-level compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` desugar cleanly on identifier, nested index, and field targets. Inner product uses `inner(a, b)` or optional `⟨a, b⟩` so `<` and `>` never clash with comparisons.)*
 
 ### 2.4 Turing Completeness & Sound Lean 4 Lowering Contract
 

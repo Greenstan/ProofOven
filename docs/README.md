@@ -15,17 +15,19 @@ Write a cipher, mathematical utility, ZKP contract, or multi-round interactive p
 
 | # | Guide | What You Will Learn |
 | :-: | :--- | :--- |
-| **01** | [Syntax & Basics](01-syntax-and-basics.md) | Indentation vs `{}` blocks, 26 hard keywords, keyboard-first ASCII + LSP math prettification, operator precedence (`^` vs `xor` vs `\|\|`), types & literals, Turing-complete control flow, 1D/2D comprehensions & slicing |
-| **02** | [Functions & Standard Library](02-functions-and-stdlib.md) | `fn`, normal & curried arrow functions (`=>`), direct calls in `oven eval` / `oven repl`, standalone math/crypto without protocols (`std.math`, `std.ec`, `std.bytes`, `std.text`, `std.dist`, `std.linalg`, `std.poly`, sandboxed `std.io`) |
+| **01** | [Syntax & Basics](01-syntax-and-basics.md) | Indentation vs `{}` blocks, 26 hard keywords + contextual `field`, keyboard-first ASCII + LSP math prettification, `hex"..."` byte literals, pipe `\|>` & compound assignments (`xor=`, `+=`, `<<=`), operator precedence (`^` vs `xor` vs `\|\|`), width-aware `Byte`, Turing-complete control flow, 1D/2D comprehensions & slicing |
+| **02** | [Functions & Standard Library](02-functions-and-stdlib.md) | `fn`, normal & curried arrow functions (`=>`), direct calls in `oven eval` / `oven repl`, first-class `GF(2^n, poly)`, `Z(n)` modular rings, `Matrix(F, ...)`, elementwise `xor`, `chunks`/`reshape`/`flatten`/`rotl`/`.map(f)`, and standalone stdlib (`std.math`, `std.ec`, `std.bytes`, `std.text`, `std.dist`, `std.linalg`, `std.poly`, sandboxed `std.io`) |
 | **03** | [Protocols & Scenarios](03-protocols-and-scenarios.md) | `functionality`, manual (`round 1:`) & looped (`round r in 1..=delta:`) multi-round `protocol`s, inline `L -> S:` arrows, reactive `on` triggers, `PartyView` logging, `print`/`log`/`assert`, `stub`/`using` swaps, `scenario` inputs (`=`, `<-$`, `where`, `<- gen(r)`, `coins(...)`) |
 | **04** | [Zero-Knowledge Proofs & Contracts](04-zkp-and-contracts.md) | `circuit`, `ZKP.prove`/`ZKP.verify`, high-level `zk_tx` / `contract` shielded transaction proofs, R1CS/PLONK lowering, and automated under-constraint & Frozen Heart detection |
 | **05** | [Security Proofs & Baking](05-proofs-and-baking.md) | Progressive L0–L3 rigor, `lemma`, `theorem`, incremental `game H2 = H1 with:` diffs, multi-case `proof` (`honest`/`corrupt`), `~>` hop chains with `\| loss:`, `refine`, Model Adequacy Gates 1–5, and `oven bake` verdicts (`✓ BAKED` through `🔥 BURNT`) |
 | **06** | [Cryptanalysis & Benchmarking](06-cryptanalysis-and-benchmarking.md) | `oven attack`/`burn`, Epistemic Horizon Receipts, user-defined `detector`/`attack_model`, inline `test` & `property` blocks, in-code `bench` (`time`/`bigo`/`plot`), `oven bigo`, and optional GPU offload (`--device`, `@device(gpu)`) |
 | **07** | [CLI & Cooking Deliverables](07-cli-and-cooking.md) | Complete `oven` CLI reference (`roast`, `eval`, `repl`, `bake`, `cook --to latex\|bin\|lean\|rust`, `sweep`, `trace`, `bigo`, `bench`, `test`, `diff`, `lsp`, `doctor`) |
 
-### Architecture & Design References
+### Architecture, Editors & Design References
 
-- [Architecture Overview](architecture.md) — Core design principles, reactive packages, 4-representation primitive contract, and 3-layer verification pipeline
+- [Architecture Overview](architecture.md) — Core design principles, reactive packages, 4-representation primitive contract, 3-layer verification pipeline, and memory-safety runtime architecture
+- [Runtime & Safety-First Optimization Plan](../specs/06-rust-runtime-and-integrations/plan.md#25-safety-first-vm-native-codegen--optional-jit-optimization-plan) — Staged safe VM (`#![forbid(unsafe_code)]`), native Rust transpilation, isolated Cranelift JIT boundaries, and leak/UB verification gates
+- [Editor & Git Syntax Highlighting](../editors/) — VS Code extension, Neovim syntax/filetype support, and Git (`bat`/`git-delta` + `.gitattributes` for GitHub)
 - [Alternatives & Landscape](alternatives.md) — Detailed comparison against EasyCrypt, SSProve, VCVio, Cryptol, CryptoVerif, Tamarin, CLAASP, and Jasmin/HACL\*
 - [Case Study: I-PSI-CA Proof Audit](case-study-i-psi-ca.md) — How ProofOven catches stateful single-round collapses, dropped advantage terms, and Appendix A reduction bugs
 

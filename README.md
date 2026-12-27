@@ -23,21 +23,26 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 | **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |
 | **08. Verification, Benchmarks & Exotic Test Suite** | [`specs/08-verification-and-test-suite/plan.md`](specs/08-verification-and-test-suite/plan.md) · [`benchmark-and-exotic-matrix.md`](specs/08-verification-and-test-suite/benchmark-and-exotic-matrix.md) |
 
-## Additional Documentation
+## Documentation & Guides
 
-- [`docs/architecture.md`](docs/architecture.md) — Early architecture summary
-- [`docs/alternatives.md`](docs/alternatives.md) — High-level tool comparison matrix
-- [`docs/case-study-i-psi-ca.md`](docs/case-study-i-psi-ca.md) — Benchmark #1 proof audit (Incremental PSI-CA)
+- **[`docs/README.md`](docs/README.md)** — Full 7-part language, stdlib, protocol, ZKP, proof-baking, cryptanalysis, and `oven` CLI user guide
+- **[`docs/architecture.md`](docs/architecture.md)** — Core design, three-layer verification pipeline, and safety-first runtime architecture
+- **[`docs/alternatives.md`](docs/alternatives.md)** — High-level tool comparison matrix
+- **[`docs/case-study-i-psi-ca.md`](docs/case-study-i-psi-ca.md)** — Benchmark #1 proof audit (Incremental PSI-CA)
+- **[`benchmarks/phase01_cross_tool/RESULTS.md`](benchmarks/phase01_cross_tool/RESULTS.md)** — Cross-tool LOC, runtime, CPU, and RSS benchmarks (ProofOven vs. Python, Rust, Cryptol, EasyCrypt, ProVerif)
 
 ## Repository Layout
 
 - `assets/` — Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`)
-- `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + web tooling & benchmark matrices
-- `docs/` — Overview docs and case studies
-- `compiler/` — *(planned)* 10-crate Rust compiler, execution, prover, cryptanalysis, and LaTeX workspace
-- `lean/` — *(planned)* Lean 4 + Mathlib certifying core (reactive packages, IT/stat/comp bounds, QROM/O2H, LRAT checker, VCVio bridge)
-- `benchmarks/` — Target validation benchmarks (`i-psi-ca/`, `symmetric/`)
+- `compiler/` — 9-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + 33 `egg` rules, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`)
+- `lean/` — Lean 4.16.0 certifying core (`ProofOven.Kernel` + `ProofOven.Metatheory` with 33 zero-`sorry` `RewriteSoundness` theorems & compile-time `AxiomAudit`)
+- `docs/` — 7-part user guide, architecture overview, alternatives, and case studies
+- `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + safety-first optimization & benchmark matrices
+- `editors/` — Syntax highlighting & icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub)
+- `tests/` — Phase 0–1 language/protocol/algorithm suite & Phase 2 crypto ergonomics test corpus (`tests/phase02_ergonomics/`)
+- `benchmarks/` — Target validation benchmarks (`i-psi-ca/`, `phase01_cross_tool/`)
+- `ProofOven.kitchen` — Project manifest (`.kitchen` TOML-syntax config)
 
 ## License
 
-TBD (Core Rust workspace designed for MIT / Apache-2.0 with subprocess/IPC isolation for LGPL/GPL external solvers)
+Core Rust workspace designed for `MIT OR Apache-2.0` with strict subprocess/IPC isolation for external LGPL/GPL solvers.

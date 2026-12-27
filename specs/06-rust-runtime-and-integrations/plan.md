@@ -198,6 +198,34 @@ To capture ~95% of real-world GPU crypto speedups without bloating the core comp
 - **Graceful CPU Fallback:** Inherently sequential or dynamic code (VDF squaring, CBC, stateful `while` loops) and machines without a supported GPU transparently execute on CPU `rayon` + `pulp` SIMD (emitting `W_GPU_FALLBACK_CPU` only when `@device(gpu)` or `--device gpu` was explicitly requested).
 - **Zero Proof-Soundness Impact:** `@device(...)` is stripped during Lean 4 lowering; formal proofs always run over canonical `TypedIR` → Lean 4, and every GPU kernel is differentially tested bit-for-bit against CPU `proofoven-eval` in Module 08 CI.
 
+### 2.5 Safety-First VM, Native Codegen & Optional JIT Optimization Plan
+
+To beat interpreted peers (Python) by **5×–25×** and match/beat hand-written native Rust **without introducing memory leaks, undefined behavior, or proof-soundness risks**, runtime optimization proceeds in three strictly gated stages:
+
+#### Non-Negotiable Safety Invariants
+1. **`#![forbid(unsafe_code)]` across core compiler & VM crates:** `proofoven-syntax`, `proofoven-ir`, `proofoven-eval`, `proofoven-prover`, and `oven cook --to rust` generated code strictly forbid `unsafe` (no custom raw-pointer NaN-boxing or hand-rolled arenas).
+2. **Structurally Acyclic Values (Zero Reference-Cycle Leaks):** `Value` forbids interior mutability (`RefCell`/`Mutex`) and captures immutable snapshots via copy-on-write (`Arc`). Because no value can hold a mutable reference back to itself, reference cycles are impossible and all heap values drop deterministically on scope exit.
+3. **Hard Resource & Fuel Budgets:** Call depth, loop step count, heap allocation count, pure LUT memory, and optional JIT code cache enforce explicit caps (`max_steps`, `max_call_depth`, `max_heap_values`, `max_jit_bytes`), failing cleanly with structured diagnostics instead of OOM or stack overflow.
+4. **Zero Impact on Formal Soundness:** Runtime optimizations live strictly below `proofoven-eval` / `oven cook --to bin`; `oven bake` always checks canonical `TypedIR` → `egg` → Lean 4.
+
+#### Three Staged Optimization Tiers
+- **Stage A — 100% Safe Rust Fast VM & Lazy Startup (`#![forbid(unsafe_code)]`):**
+  1. **Lazy stdlib initialization** (`OnceLock` / on-demand namespace materialization) to cut CLI startup floor from `~10 ms` to `~3–4 ms`.
+  2. **Copy-on-Write (`Arc<Vec<Value>>` / `Arc<[u8]>`)** for `List`, `Bytes`, `Matrix`, and `Str` (O(1) refcount copy on `LoadLocal`, `Arc::make_mut` on mutation — zero deep clones, zero cycles).
+  3. **Compact safe `VmVal` (16 B)** with inline `i64` fast path (`Box<i128>` cold path), compact `Copy` opcodes, and fused local/immediate ops (`AddLocalImm`, `ShlLocalImm`, `AndLocalImm`, `XorLocalLocal`, `ForRangeStep`).
+  4. **Bounded leaf-function bytecode inlining** (`<= 24` ops, depth `<= 2`, growth `<= 2×`) and **protocol round-loop lowering to the VM** (eliminating AST-walker overhead on multi-round protocols).
+  5. **Opt-in pure finite-domain LUT synthesis (`fn(Byte) -> Byte`):** Only for statically proven pure, bounded functions (disabled whenever `@constant_time` is annotated; 256 B cap per function with bounded global LUT budget).
+- **Stage B — Safe Native Rust Transpilation in `oven cook --to rust / bin` (`#![forbid(unsafe_code)]`):**
+  - Lower `BitWordIR` and statically typed functions directly into safe, idiomatic Rust (`u8`, `u64`, `[u8; 16]`, checked or provably-in-bounds loops, zero `unsafe`) compiled with `rustc --release`, falling back to `proofoven-eval` only for dynamic/protocol features not yet lowered. Achieves full native Rust speed (`~3.4 ms`, `~1.9 MiB` RSS) with zero W^X executable-memory surface.
+- **Stage C — Optional Isolated Cranelift JIT (`proofoven-jit` feature-gated crate):**
+  - Strictly separate, opt-in crate (disabled during `oven bake` and untrusted runs). Uses `cranelift-jit`'s audited W^X allocator exclusively; compiles only pure numeric/`BitWordIR` leaf functions with injected loop-backedge fuel checks, a hard code-memory cap (e.g., 16 MiB), deterministic `JITModule` drop cleanup, and transparent fallback to Stage A VM on overflow/unsupported ops.
+
+#### Mandatory Safety & Verification Gates (Required Before Merging Any Stage)
+1. **Bit-for-Bit Differential Equivalence:** `AST eval == Fast VM == cook --to bin == JIT` across `tests/phase01`, `tests/phase02_ergonomics`, and all benchmark workloads.
+2. **Leak & UB Verification:** `cargo miri test` on pure VM/stdlib unit suites + Linux ASAN/LSAN (`-Zsanitizer=address`) or `valgrind --leak-check=full` on 100k-iteration stress, session create/drop, recursion, and error-unwind loops proving **0 bytes lost** and flat RSS.
+3. **Constant-Time Hygiene:** Stdlib primitives (`std.crypto.AES`, `std.ec.P256`, `SHA256`) remain backed by constant-time RustCrypto crates; LUT synthesis is strictly forbidden on `@constant_time` functions.
+4. **Throughput & Startup Benchmarks:** Measure both CLI wall time (W1–W5) and larger-batch throughput (1,000× AES / 1,000× P-256) alongside CPU ms and peak RSS.
+
 ---
 
 ## 3. Clean FFI / IPC Isolation for External Engines
