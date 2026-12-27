@@ -19,6 +19,8 @@ Deterministic byte manipulation, array reshaping, canonical transcript framing, 
 #### API & Signatures
 
 - `hex"..."` / `HEX"..."` — inline byte-array literal ignoring spaces and `_` separators
+- `bytes(x)` — converts a byte list, string, or byte value to `Byte[*]`
+- `x.to_hex` / `x.to_hex()` — built-in method encoding `Bytes`, `Str`, or elliptic-curve points to lowercase hex (`x.len` / `x.len()` returns byte length)
 - `Byte(x)` — width-aware 8-bit byte (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~` stay in `0..256`)
 - `chunks(xs, n)` — splits list or `Byte[*]` into chunks of size `n` (`n > 0`)
 - `reshape(xs, rows, cols)` / `flatten(xss)` — reshape flat arrays to/from 2D matrices (e.g., 4×4 AES state)
@@ -84,8 +86,8 @@ test "Bytes, shapes, endianness, padding, and transcript framing":
 #### API & Signatures
 
 - `Alpha26(s: Str) -> Z_26[*]` / `Alpha26.decode(xs: Z_26[*]) -> Str`
-- `Hex(s: Str) -> Byte[*]` / `Hex.encode(bs: Byte[*]) -> Str`
-- `Utf8(s: Str) -> Byte[*]` / `Utf8.decode(bs: Byte[*]) -> Str`
+- `Hex(s: Str) -> Byte[*]` / `Hex.encode(bs: Byte[*]) -> Str` (shorthand method: `bs.to_hex()` / `bs.to_hex`)
+- `Utf8(s: Str) -> Byte[*]` / `Utf8.decode(bs: Byte[*]) -> Str` (general string cast: `str(val)`)
 
 #### Runnable Example
 

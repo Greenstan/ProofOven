@@ -192,10 +192,26 @@ Every `protocol` is directly callable as an expression — passing per-party inp
 res = SchnorrID(P.sk = sk, V.pk = pk)
 assert(res.V.output == true, "honest Schnorr must accept")
 
-// Inspect complete per-party views (inputs, outputs, coins, messages, RO queries, state)
+// Inspect complete per-party views (inputs, outputs, coins, messages, RO queries, abort status)
 print("Verifier output =", res.V.output)
 log(res.views.P, res.views.V)
+assert(res.aborted == None and res.views.V.aborted == None)
 ```
+
+#### `PartyView` Fields & Protocol Result Inspection
+
+Every `res.views.<Party>` object exposes eight read-only inspection fields:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `.party` | `Str` | Party name (`"P"`, `"V"`, `"C"`, `"S"`, ...) |
+| `.inputs` | `Map` | Named inputs supplied to the party |
+| `.outputs` | `Str[*]` | Formatted outputs emitted by `output ...` |
+| `.sent` | `(Int, Str, Str)[*]` | Sent messages recorded as `(round, to_party, formatted_msg)` |
+| `.received` | `(Int, Str, Str)[*]` | Received messages recorded as `(round, from_party, formatted_msg)` |
+| `.coins` | `(Str, Str)[*]` | Recorded random draws `(label, formatted_value)` |
+| `.ro_queries` | `(Str, Str, Str)[*]` | Random Oracle queries `(oracle_name, formatted_input, formatted_output)` |
+| `.aborted` | `Str \| Unit` | Abort reason string if the party executed `abort("...")`, otherwise `Unit` (top-level `res.aborted` mirrors the first protocol abort) |
 
 - **`print(...)`** — Prints formatted values to the execution output / trace log.
 - **`log(...)`** — Emits structured trace events (party inputs, outputs, coins, round transitions, `PartyView` snapshots) viewable in `oven roast` and `oven trace --tui`.

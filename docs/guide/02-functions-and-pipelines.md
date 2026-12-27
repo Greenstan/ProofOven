@@ -73,6 +73,25 @@ Cipher states and matrix pipelines frequently alternate between per-cell operati
 - **`rotl(xs, k)` / `rotr(xs, k)`**: Cyclic left/right rotation on lists, byte arrays, or width-aware `Byte` values.
 - **Elementwise `xor`**: `a xor b` and `a |> xor(b)` apply elementwise across 1D lists, byte arrays, and 2D matrices/states.
 
+### Built-In Collection Helpers, Conversions & Value Methods
+
+| Category | Built-Ins & Methods | Notes |
+| :--- | :--- | :--- |
+| **Higher-Order & Iteration** | `map(xs, f)`, `filter(xs, pred)`, `fold(xs, init, f)`, `zip(a, b)`, `range(end)` / `range(start, end, step?)` | Left fold `fold(xs, init, (acc, x) => ...)` works with named `fn`s and arrow closures |
+| **Ordering & Aggregation** | `sort(xs)`, `reverse(xs)`, `sum(xs)`, `prod(xs)`, `min(xs)`, `max(xs)`, `len(x)` | `sort` sorts integers, floats, or strings ascending; `reverse` works on lists, bytes, and strings |
+| **Map Inspection** | `keys(m)`, `values(m)` | Returns non-internal map keys or values as a list |
+| **Type Conversions** | `int(x)`, `float(x)`, `str(x)`, `bytes(x)`, `list(x)`, `set(x)`, `Byte(x)` | `int("0xff")` parses decimal or hex strings; `set(xs)` deduplicates iterables |
+| **Value Methods & Properties** | `xs.map(f)`, `x.len` / `x.len()`, `x.to_hex` / `x.to_hex()`, `tup.0` / `tup.1` | `.to_hex` works on `Bytes`, `Str`, and elliptic-curve points (`P256`, `Ristretto255`, `BLS12_381`); `.len` works on `List`, `Bytes`, `Str`, `Tuple`, and `Map` |
+
+```oven
+test "Collection helpers, conversions, and built-in methods":
+  nums = [4, 1, 3, 2]
+  assert(sort(nums) == [1, 2, 3, 4])
+  assert(fold(nums, 0, (acc, x) => acc + x) == 10)
+  assert(int("42") == 42 and str(42) == "42" and float(3) == 3.0)
+  assert(hex"deadbeef".to_hex() == "deadbeef" and hex"deadbeef".len() == 4)
+```
+
 ### End-to-End Pipeline Example: Algebraic AES-128 Encryption
 
 Combining `field F = GF(2^8, ...)`, `Matrix(F, ...)`, width-aware `Byte` + `<<<`, `chunks`/`flatten`/`rotl`, auto-broadcasting `.map(sbox)`, `|>`, `|> xor(...)`, and `hex"..."` expresses full NIST FIPS 197 AES-128 encryption in ~26 lines without hardcoded S-box tables:

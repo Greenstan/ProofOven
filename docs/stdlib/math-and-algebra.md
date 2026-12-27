@@ -137,13 +137,14 @@ import std.linalg.{Matrix, transpose, det, inv, rref}
 field F = GF(2^8, 0x11B)
 const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
 
-test "AES MixColumns MDS matrix":
+test "AES MixColumns MDS matrix & modular matrix inverse":
   col = [Byte(0xdb), Byte(0x13), Byte(0x53), Byte(0x45)]
   out = MDS * col
   assert(out == [Byte(0x8e), Byte(0x4d), Byte(0xa1), Byte(0xbc)])
-  assert(det(MDS) != F(0))
-  inv_mds = inv(MDS)
-  assert((inv_mds * out) == col)
+  A = [[2, 1], [5, 3]]
+  assert(det(A, 97) == 1)
+  inv_a = inv(A, 97)
+  assert(mat_mul(A, inv_a, 97) == [[1, 0], [0, 1]])
 ```
 
 #### Further Reading
@@ -227,14 +228,15 @@ test "Polynomial evaluation, Lagrange interpolation forms, NTT, and NTT_trace":
 
 #### API & Signatures
 
-- `empty_set`, `{ a, b, c }`, `{ expr | x in xs if cond }` — set literals & comprehensions
+- `empty_set`, `{ a, b, c }`, `{ expr | x in xs if cond }`, `set(xs)` — set literals, comprehensions, and deduplicating constructor
 - `A inter B` — intersection
 - `A union B` — union
-- `A - B` — set difference (elements in `A` not in `B`)
-- `A xor B` — symmetric set difference `(A - B) union (B - A)`
-- `A <= B` — subset test (`true` iff every element of `A` is in `B`)
+- `A - B` / `diff(A, B)` / `set_diff(A, B)` — set difference (elements in `A` not in `B`)
+- `A xor B` / `sym_diff(A, B)` — symmetric set difference `(A - B) union (B - A)`
+- `A <= B` / `is_subset(A, B)` — subset test (`true` iff every element of `A` is in `B`)
+- `A >= B` / `is_superset(A, B)` — superset test (`true` iff every element of `B` is in `A`)
 - `x in A` — membership test
-- `|A|` — cardinality (`Nat`)
+- `|A|` / `len(A)` — cardinality (`Nat`)
 
 #### Runnable Example
 
@@ -244,9 +246,10 @@ test "Native set algebra":
   B = { 3, 4, 5 }
   assert((A inter B) == { 3, 4 })
   assert((A union B) == { 1, 2, 3, 4, 5 })
-  assert((A - B) == { 1, 2 })
-  assert((A xor B) == { 1, 2, 5 })
-  assert((A inter B) <= A)
+  assert((A - B) == { 1, 2 } and diff(A, B) == { 1, 2 })
+  assert((A xor B) == { 1, 2, 5 } and sym_diff(A, B) == { 1, 2, 5 })
+  assert((A inter B) <= A and is_subset(A inter B, A))
+  assert(A >= (A inter B) and is_superset(A, A inter B))
   assert(|A inter B| == 2)
 ```
 
