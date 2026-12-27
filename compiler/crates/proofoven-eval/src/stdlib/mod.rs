@@ -4,6 +4,7 @@ pub mod frontier;
 pub mod legacy;
 pub mod math;
 pub mod meta;
+pub mod pk_sym_extra;
 pub mod text_bytes;
 pub mod trace_primitives;
 
@@ -603,6 +604,10 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     );
     env.insert("ZKP".to_string(), crypto::zkp_namespace());
     env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
+    env.insert("RSA_OAEP".to_string(), pk_sym_extra::rsa_oaep_namespace());
+    env.insert("RSA_PSS".to_string(), pk_sym_extra::rsa_pss_namespace());
+    env.insert("SPECK".to_string(), pk_sym_extra::speck_namespace());
+    env.insert("Ascon".to_string(), pk_sym_extra::ascon_namespace());
 
     // Frontier / Advanced Cryptographic Primitives (also exposed under `std.adv.*`)
     env.insert("TraitorTracing".to_string(), frontier::traitor_tracing_namespace());
@@ -797,8 +802,20 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("Paillier", crypto::paillier_namespace()),
                         ("goldreich_levin_bit", make_builtin_fn("goldreich_levin_bit")),
                         ("ZKP", crypto::zkp_namespace()),
+                        ("SPECK", pk_sym_extra::speck_namespace()),
+                        ("Ascon", pk_sym_extra::ascon_namespace()),
                         ("RandomOracle", make_builtin_fn("RandomOracle")),
                         ("merkle_root", make_builtin_fn("merkle_root")),
+                    ],
+                ),
+            ),
+            (
+                "pk",
+                make_namespace(
+                    "std.pk",
+                    vec![
+                        ("RSA_OAEP", pk_sym_extra::rsa_oaep_namespace()),
+                        ("RSA_PSS", pk_sym_extra::rsa_pss_namespace()),
                     ],
                 ),
             ),
@@ -911,6 +928,9 @@ pub fn call_builtin(
         return res;
     }
     if let Some(res) = frontier::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = pk_sym_extra::call(name, pos_args, named_args, session) {
         return res;
     }
     if let Some(res) = trace_primitives::call(name, pos_args, named_args, session) {

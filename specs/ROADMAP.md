@@ -51,6 +51,8 @@ flowchart LR
     P35 --> P4["Phase 4 (V2.0)\nMonths 15–19\nTauri 2 Studio, egglog 120+,\nQROM/O2H & Benchmarks"]
     P4 --> P5["Phase 5 (V3.0)\nMonths 20–30+\nExotic 24-Protocol Suite,\nAeneas Codegen, Registry &\nConference Review Hub"]
     P5 --> P6["Phase 6 (V3.5+)\nFoundational Depth,\nZero-TCB Game Lowering,\nTrace Equiv & Perf Leadership"]
+    P6 --> P7["Phase 7 (V4.0)\nIndependent proofoven-certcheck\n& Advanced Cryptanalysis Tracks"]
+    P7 --> P8["Phase 8 (V4.5+)\nSelf-Hosted Certified\n.oven Standard Library"]
 ```
 
 ### Phase 0 — Core Skeleton, Rich `oven` CLI, `ProofOven.kitchen` & L0 Sketch Mode *(Months 1–2 | Essential)*
@@ -116,12 +118,18 @@ flowchart LR
   - **Relational `egglog`, Linear-First `AC4` ZK & Full Symmetric Trails (Pillar 6.4):** Migrate to true relational `egglog` (150+ Lean-verified rules, `< 25 ms` saturation, stateful frame side-conditions & MBA simplification); add sparse $\mathbb{F}_p$ Gaussian elimination ahead of `qf_ff.rs` Buchberger (`AC4` linear-first ZK checking for both under- and over-constrained circuits, scaling to multi-thousand-gate Circom/Halo2); expand `symmetric_trails` to impossible-differential, boomerang/BCT MILP, rotational-XOR, and division-property trails at **50×–200× CLAASP speed** with Lean-verified LRAT bounds.
 * **Go/No-Go Gate:** `proofoven-rewrite` fully outside the L3 TCB via Lean `CryptoExpr` AST replay; ≥5 canonical protocols (`OTP`, `ElGamal/DDH`, `EtM IND-CCA`, `Schnorr/FS`, `PSI-CA`) certified end-to-end from `.oven` game ASTs into `StatePkg`/`PRHL` (`0` `sorry`, `< 2.0 s` warm check); clean-room trace-equivalence matches Tamarin/DeepSec verdicts at ≥5× speedup; `AC4` linear-first ZK reaches ≥95% solved rate in `< 1 s`; full assembly-level CT (`0` secret `div`/`jcc`/table-loads) + `dudect` + cross-backend zero-seam parity pass cleanly.
 
-### Late-Horizon Planned Cryptanalysis Tracks *(Post-Phase-5 / Deferred; No Syntax/Build Bloat)*
+### Phase 7 — V4.0 Independent `proofoven-certcheck` & Advanced Cryptanalysis Tracks *(Post-Phase-6; No Syntax/Build Bloat)*
+- **Independent Rust Certificate Checker (`proofoven-certcheck`):** small, `#![forbid(unsafe_code)]`, `wasm32`-compatible crate sharing zero code with `proofoven-prover`, mirroring `HopProof.lean`'s deterministic checks for sub-millisecond Lean-free default checks and verified against `HopProof.lean` via `@pack/verify-rust` (Aeneas) + CI differential parity.
 - **Generic Multivariate Coppersmith Engine (`proofoven-lattice`):** parameterized multivariate small-root lattice driver (monomial shifts, deterministic budget, resultant/linear-algebra root extraction) to complete full Ernst/Blomer–May partial-`d`/`dp`/`dq` families, higher-degree affine linear-padded Håstad (`e > 9`), and structured-prime/Coppersmith variants. Every candidate root is independently re-verified; positive/negative fixture matrices and honest skipped-bound horizons are mandatory.
 - **Bounded Protocol/Spec Symbolic Checker (`proofoven-cryptanalysis::proto_falsify`):** finite-session Dolev–Yao reachability over existing `.oven` protocol/scenario semantics and traces for secrecy, authentication/injective agreement, replay, and correspondence — no new syntax. Emits concrete replayable counterexample traces and bounded horizons; dev/CI differential checks against Tamarin/ProVerif only; distinct from the Phase-5 unbounded clean-room Horn/MSR engine.
 - **Generic Symmetric Cipher Front-End:** generic SPN/Feistel/ARX/Sponge model loader (stdlib/JSON/`.oven` maps) lowering into existing Bit/Word IR and MILP/SAT/QF_BV/LRAT paths without grammar changes; model-translation differential tests and LRAT-certified optimality tests.
 - **Moderate Factoring & GNFS Boundary:** add pure-Rust SIQS with deterministic caps and `BRK-RSA-SIQS` verification; keep GNFS out of core as an explicit `unmodeled_attack_classes` entry or optional isolated external plugin/pack.
 - **Verification discipline:** `#![forbid(unsafe_code)]`, `wasm32` compatibility, deterministic operation budgets, independent witness re-execution (`reexecuted_verified: true`), and no general completeness/security claims on negative results.
+
+### Phase 8 — V4.5+ Self-Hosted Certified `.oven` Standard Library *(See [`specs/10-phase8-self-hosted-verified-stdlib/plan.md`](10-phase8-self-hosted-verified-stdlib/plan.md))*
+* **Architecture (2-Layer Hybrid):** Keep low-level constant-time arithmetic, EC/pairing, NTT, block/hash cores, SIMD, and GPU kernels in `#![forbid(unsafe_code)]` Rust (Layer 0). Migrate **higher-level modes, padding layers, composite schemes, and interactive protocols** (`HMAC`/`HKDF`, `AES-CBC`/`CTR`/`EtM`, `RSA_OAEP`/`RSA_PSS` padding, `ElGamal`, `Schnorr`, `Shamir`, `FROST`, `AdaptorSig`, `TraitorTracing` PLBE loop, `BroadcastEnc`, `PathORAM`, `VDF`/`TLP`, `PSI`/`PSI-CA`/`PSI-SUM`, `OT`, `TLS 1.3`, `NSL`, `Signal Double Ratchet`, `MLS TreeKEM`, `Helios Mixnet`) into embedded self-hosted **`stdlib/*.oven`** modules (Layer 1).
+* **Why:** Eliminates black-box opacity so ProofOven formally certifies (`oven bake` L3), falsifies (`oven attack` / `symbolic_msr`), traces (`oven trace --into-primitives`), and typesets (`oven cook --to latex`) **its own standard library** while preserving Layer 0 Rust speed (`≤ 1.15×` composite overhead).
+* **Go/No-Go Gate:** 100% NIST/RFC/Wycheproof KAT + `wasm32` parity against Layer 0 Rust baselines; `oven verify-artifact stdlib/ --strict` passes **`Gold / Certified`** (`0` `sorry`, `0` custom axioms, `0` open admits, 100% kill rate on paired stdlib mutants).
 
 
 ---

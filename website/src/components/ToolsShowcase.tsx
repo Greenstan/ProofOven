@@ -8,6 +8,7 @@ import {
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight } from 'lucide-react'
 import {
+  ArtifactIcon,
   AttackIcon,
   BakeIcon,
   BigOIcon,
@@ -15,6 +16,7 @@ import {
   EstimateIcon,
   PantryIcon,
   RoastIcon,
+  StudioIcon,
   TestIcon,
   TraceIcon,
 } from './ToolIcons'
@@ -32,8 +34,8 @@ interface ToolSpec {
   cmd: string
   shortName: string
   role: string
-  group: 'Core' | 'Analysis' | 'Roadmap'
-  status: 'AVAILABLE' | 'SOON'
+  group: 'Core' | 'Analysis' | 'Ecosystem'
+  status: 'AVAILABLE'
   accent: string
   Icon: ComponentType<SVGProps<SVGSVGElement>>
   description: string
@@ -44,7 +46,7 @@ interface ToolSpec {
   panelSubtitle: string
   panelKind: 'bars' | 'list' | 'verdicts'
   bars?: BarRow[]
-  listItems?: Array<{ tag: string; text: string; soon?: boolean }>
+  listItems?: Array<{ tag: string; text: string }>
   panelNote?: string
 }
 
@@ -87,7 +89,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#0D9488',
     Icon: BakeIcon,
     description:
-      'Verify security games progressively from high-level sketches (L0) to machine-checked Lean 4 certificates (L3) — checking information flow, reduction soundness, and concrete bit-security.',
+      'Verify security games progressively from high-level sketches (L0) to zero-sorry Lean 4 certificates (L3) — backed by 120/120 Lean-verified rewrite rules, Layer-2 DensitySem (SC-O2H & Unruh O2H), AsyncUC, Adequacy Gates 1–6, Owl info-flow, and concrete bit-security bounds.',
     commands: [
       'oven bake psi_ca.oven --level L2 --synthesize-sim',
       'oven bake hybrid_kem.oven --level L3 --quantum',
@@ -95,8 +97,8 @@ const TOOLS: ToolSpec[] = [
     ],
     docsRoute: '/guide/05-proofs-and-baking',
     docsLabel: 'Proofs & baking',
-    panelTitle: 'Formal verdicts & CI exit codes',
-    panelSubtitle: 'Consistent machine-readable outcomes across terminal, JSON, and SARIF',
+    panelTitle: 'Formal verdicts & Lean 4 kernel guarantees',
+    panelSubtitle: '251 audited kernel theorems (120/120 rewrite rules, 97 DensitySem, 24 AsyncUC)',
     panelKind: 'verdicts',
     listItems: [
       { tag: '✓ BAKED (0)', text: 'Zero admits, Lean 4 kernel verified, clean axioms, and proven bits meet target' },
@@ -110,30 +112,30 @@ const TOOLS: ToolSpec[] = [
     id: 'attack',
     cmd: 'oven attack',
     shortName: 'attack',
-    role: 'Automated Cryptanalysis',
+    role: 'Automated Cryptanalysis & Symbolic MSR',
     group: 'Core',
     status: 'AVAILABLE',
     accent: '#EA580C',
     Icon: AttackIcon,
     description:
-      'Run built-in cryptanalysis engines on specs or concrete Mode B targets (keys, moduli, signatures, traces, S-boxes), with custom detector/attack_model plugins. Every reported break is independently re-executed — zero false positives.',
+      'Run built-in cryptanalysis pillars, the Tier-0 clean-room Rust Horn-Clause + Stateful Multiset Rewriting (MSR) symbolic protocol engine, or Mode B concrete target audits (keys, moduli, signatures, traces, S-boxes). Every reported break is independently re-executed — zero false positives.',
     commands: [
       'oven attack caesar.oven --pillar sym',
+      'oven attack protocol.oven --pillar proto',
       'oven attack weak_rsa.json --format json',
-      'oven attack candidates.json --select-key',
       'oven attack --from-trace reuse.oventrace.jsonl',
       'oven attack schnorr.oven --pillar ros',
     ],
     docsRoute: '/guide/06-cryptanalysis-and-bench',
     docsLabel: 'Cryptanalysis',
-    panelTitle: 'Attack pillars, Mode B targets & pure-Rust solver',
+    panelTitle: 'Attack pillars, Tier-0 Horn/MSR & Mode B targets',
     panelSubtitle: 'Reports the exact search horizon when no attack is found — never claims "Secure"',
     panelKind: 'list',
     listItems: [
+      { tag: '--pillar proto', text: 'Tier-0 Horn-Clause + Stateful MSR symbolic engine (unbounded-session secrecy, injective agreement & replay)' },
       { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE' },
-      { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/CFRAC/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, related/stereotyped, common-modulus RSA, affine linear-padded Håstad, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, partial-d hints, DLP + Pollard-rho, configurable-BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
-      { tag: '--from-trace', text: 'Extract concrete targets from v2 structured or legacy v1 .oventrace.jsonl' },
-      { tag: '--pillar sym', text: 'MILP/SAT differential & linear trails, classical cipher breaks & ECB leaks' },
+      { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/CFRAC/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, common-modulus RSA, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, DLP, BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
+      { tag: '--pillar sym', text: 'Bundled HiGHS MILP & CaDiCaL SAT differential/linear trails, classical breaks & ECB leaks' },
       { tag: '--pillar bv', text: 'Pure-Rust CDCL SAT solver with LRAT proofs and bit-vector bit-blasting' },
       { tag: '--pillar zk', text: 'Under-constrained witnesses, missing range checks & Fiat-Shamir Frozen Heart' },
       { tag: '--pillar ros', text: 'Concurrent 3-move linear Schnorr & blind-signature ROS attack detector' },
@@ -143,17 +145,18 @@ const TOOLS: ToolSpec[] = [
     id: 'cook',
     cmd: 'oven cook',
     shortName: 'cook',
-    role: 'Single-Source Exporter',
+    role: 'Single-Source Certified Exporter',
     group: 'Core',
     status: 'AVAILABLE',
     accent: '#CA8A04',
     Icon: CookIcon,
     description:
-      'Export Overleaf-ready LaTeX, standalone native executables, Lean 4 proof modules, or safe no_std Rust directly from one hash-pinned .oven specification.',
+      'Export Overleaf-ready LaTeX, standalone native executables, Lean 4 proof modules, or safe #![forbid(unsafe_code)] Rust — with Tier-0 Lean 4 translation-validation certificates (--to rust --certify) and optional Tier-2 Charon/Aeneas auditing (--verify-aeneas).',
     commands: [
       'oven cook psi_ca.oven --to latex --out tex/',
       'oven cook psi_ca.oven --to bin --out ./psi-ca',
       'oven cook cipher.oven --to rust --certify',
+      'oven cook cipher.oven --to rust --verify-aeneas',
     ],
     docsRoute: '/cli/commands',
     docsLabel: 'Export targets',
@@ -164,7 +167,8 @@ const TOOLS: ToolSpec[] = [
       { tag: '--to latex', text: 'cryptocode, algorithm2e, TikZ sequence diagrams & companion BibTeX' },
       { tag: '--to bin', text: 'Standalone native executable defaulting to live 256-bit OS entropy' },
       { tag: '--to lean', text: 'Standalone Lean 4 certificate module ready for lake build' },
-      { tag: '--to rust', text: 'Safe no_std Rust with optional Aeneas formal verification bridge' },
+      { tag: '--to rust --certify', text: 'Safe no_std Rust + Lean 4 .cert.lean translation-validation proof & dudect/disasm CT audit' },
+      { tag: '--verify-aeneas', text: 'Tier-2 external Rust-to-Lean functional audit via @pack/verify-rust (Charon + Aeneas)' },
     ],
   },
   {
@@ -250,64 +254,120 @@ const TOOLS: ToolSpec[] = [
     panelNote: 'Same batch takes 12 lines in ProofOven vs 29 (Python) and 39 (Rust).',
   },
   {
-    id: 'pantry',
-    cmd: 'oven pantry',
-    shortName: 'pantry',
-    role: 'Packages & Solver Packs',
-    group: 'Roadmap',
-    status: 'SOON',
-    accent: '#D97706',
-    Icon: PantryIcon,
-    description:
-      'Manage ProofOven.kitchen manifests, reproducible lockfiles, and optional isolated solver packs for Lean 4, SMT, and algebraic backends.',
-    commands: [
-      'oven pantry install @pack/lean',
-      'oven pantry install @pack/smt',
-      'oven doctor',
-    ],
-    docsRoute: '/cli/pantry-and-kitchen',
-    docsLabel: 'Pantry & Kitchen',
-    panelTitle: 'Built-in core & optional solver packs',
-    panelSubtitle: 'Heavy external toolchains are opt-in and isolated in separate processes',
-    panelKind: 'list',
-    listItems: [
-      { tag: '@pack/lean', text: 'Prebuilt Lean 4 toolchain & cached proof libraries' },
-      { tag: '@pack/smt', text: 'External Z3 / cvc5 finite-field SMT solver integration' },
-      { tag: '@pack/verify-rust', text: 'Charon + Aeneas Rust-to-Lean verification bridge' },
-      { tag: '@pack/groebner', text: 'msolve Gröbner-basis algebraic solver', soon: true },
-      { tag: 'registry', text: 'Remote package publishing with oven pantry publish', soon: true },
-    ],
-  },
-  {
     id: 'trace',
     cmd: 'oven trace',
     shortName: 'trace',
     role: 'Time-Travel Debugger',
-    group: 'Roadmap',
-    status: 'SOON',
+    group: 'Analysis',
+    status: 'AVAILABLE',
     accent: '#B45309',
     Icon: TraceIcon,
     description:
-      'Step forward and backward through saved .oventrace.jsonl transcripts with side-by-side PartyView panes, conditional breakpoints, and DAP editor integration.',
+      'Step forward and backward through saved .oventrace.jsonl transcripts with side-by-side PartyView panes, conditional breakpoints, opt-in primitive round inspection, and DAP editor integration.',
     commands: [
       'oven trace psi_ca.oven --tui --break-on nonce_reuse',
+      'oven trace cipher.oven --into-primitives',
       'oven trace run.oventrace.jsonl --dap-stdio',
     ],
     docsRoute: '/cli/commands',
-    docsLabel: 'Tracing roadmap',
-    panelTitle: 'Time-travel protocol debugging',
-    panelSubtitle: 'Inspect messages, coin flips, and oracle queries without re-running',
+    docsLabel: 'Trace reference',
+    panelTitle: 'Time-travel protocol & primitive debugging',
+    panelSubtitle: 'Inspect messages, coin flips, oracle queries, and inner cipher rounds without re-running',
     panelKind: 'list',
     listItems: [
       { tag: '--break-on', text: 'Halt on abort, oracle:<H>, nonce_reuse, or round:<r>' },
       { tag: '--dap-stdio', text: 'Connect VS Code / Neovim breakpoints & reverse stepping' },
-      { tag: '--into-primitives', text: 'Step inside SHA-256 rounds, AES SubBytes & NTT butterflies', soon: true },
-      { tag: 'round inspector', text: 'Opt-in per-round compression and state diff inspector', soon: true },
+      { tag: '--into-primitives', text: 'Step inside SHA-256 rounds, AES-128 SubBytes/MixColumns, ChaCha20 & NTT butterflies' },
+      { tag: 'round inspector', text: 'Opt-in per-round compression and state diff inspector with zero fast-path overhead' },
+    ],
+  },
+  {
+    id: 'studio',
+    cmd: 'oven studio',
+    shortName: 'studio',
+    role: 'Visual Desktop Workbench (Tauri 2)',
+    group: 'Ecosystem',
+    status: 'AVAILABLE',
+    accent: '#4F46E5',
+    Icon: StudioIcon,
+    description:
+      'Launch the standalone Tauri 2 desktop workbench wired to the local oven CLI — featuring a live Visual Protocol Flow Diagram, 2-way CST-synced ProtocolNodeComposer, clickable AES 4×4 Active S-Box Heatmap, and 41-primitive searchable stdlib picker.',
+    commands: [
+      'oven studio protocol.oven',
+      'oven studio --check',
+      'oven kernel notebook.oven.md --install-jupyter',
+    ],
+    docsRoute: '/cli/editors-and-lsp',
+    docsLabel: 'Studio & LSP',
+    panelTitle: 'Interactive cryptographic workbench',
+    panelSubtitle: 'Visual diagrams stay losslessly synchronized with ASCII .oven source on disk',
+    panelKind: 'list',
+    listItems: [
+      { tag: 'Protocol Flow', text: 'Interactive Sequence Diagram & Component Dataflow canvas with click-to-jump & SVG export' },
+      { tag: '2-Way Composer', text: 'CST-synced visual builder for parties, rounds, and arrows preserving comments & indentation' },
+      { tag: 'S-Box Heatmap', text: 'Clickable 4×4 AES state matrix showing SubBytes, DDT weight bits, LAT bias & wide-trail bounds' },
+      { tag: 'Jupyter Kernel', text: 'Run literate .oven.md notebooks or connect Jupyter via oven kernel --stdio' },
+    ],
+  },
+  {
+    id: 'verify-artifact',
+    cmd: 'oven verify-artifact',
+    shortName: 'verify-artifact',
+    role: 'Conference Badges & 24/24 Exotic Scorecard',
+    group: 'Ecosystem',
+    status: 'AVAILABLE',
+    accent: '#D97706',
+    Icon: ArtifactIcon,
+    description:
+      'Audit a paper artifact directory end-to-end (checks, Adequacy Gates, tests, falsifiers, mutation kill-rate & Lean 4 axioms) to mint BLAKE3-stamped ArtifactBadgeV1 SVG conference badges — and score the 24/24 Exotic Completeness Matrix (EX-01..EX-24).',
+    commands: [
+      'oven verify-artifact paper_artifact/ --strict --out-badge badge.svg',
+      'oven exotic-scorecard --format rich',
+      'oven audit-axioms --strict',
+    ],
+    docsRoute: '/cli/commands',
+    docsLabel: 'Artifact verifier',
+    panelTitle: 'Reproducible conference evaluation & scorecard',
+    panelSubtitle: 'Cryptographically bound receipts for IACR, IEEE S&P, CCS, and USENIX Security artifacts',
+    panelKind: 'list',
+    listItems: [
+      { tag: 'Gold / Certified', text: 'Zero errors, zero witnesses, zero admits, L3 Lean-certified + --strict mutation/axiom pass' },
+      { tag: 'Silver / Functional', text: 'Runnable, clean specification & tests (L1/L2 outline or open admit steps)' },
+      { tag: 'SVG Badge', text: 'Editorial conference verification badge stamped with short BLAKE3 provenance digest' },
+      { tag: '24/24 Exotic Matrix', text: 'oven exotic-scorecard evaluates EX-01..EX-24 (VDF, TLP, QKD, iO, IPFE, ABE, FROST, PathORAM, zkML) on a 0–20 rubric' },
+    ],
+  },
+  {
+    id: 'pantry',
+    cmd: 'oven pantry',
+    shortName: 'pantry',
+    role: 'Packages & Isolated Solver Packs',
+    group: 'Ecosystem',
+    status: 'AVAILABLE',
+    accent: '#059669',
+    Icon: PantryIcon,
+    description:
+      'Manage ProofOven.kitchen manifests, reproducible proofoven.lock lockfiles, offline mirrors, and optional subprocess-isolated Tier-2 solver packs for Lean 4, SMT, Rust-to-Lean auditing, and algebraic backends.',
+    commands: [
+      'oven pantry install @pack/lean',
+      'oven pantry install @pack/smt --mirror ./mirror',
+      'oven doctor',
+    ],
+    docsRoute: '/cli/pantry-and-kitchen',
+    docsLabel: 'Pantry & Kitchen',
+    panelTitle: 'Permissive core & optional IPC solver packs',
+    panelSubtitle: 'Heavy or copyleft external toolchains remain opt-in and isolated in separate processes',
+    panelKind: 'list',
+    listItems: [
+      { tag: '@pack/lean', text: 'Prebuilt Lean 4 toolchain & cached ProofOven .olean proof libraries' },
+      { tag: '@pack/smt', text: 'External Z3 / cvc5 finite-field (QF_FF) SMT solver subprocess IPC' },
+      { tag: '@pack/verify-rust', text: 'Charon + Aeneas Rust-to-Lean functional verification bridge' },
+      { tag: '--mirror / vendor', text: 'Offline/air-gapped mirrors, lockfile auditing, and local vendoring for reproducible CI' },
     ],
   },
 ]
 
-const GROUPS: Array<ToolSpec['group']> = ['Core', 'Analysis', 'Roadmap']
+const GROUPS: Array<ToolSpec['group']> = ['Core', 'Analysis', 'Ecosystem']
 
 export function ToolsShowcase() {
   const [activeId, setActiveId] = useState(TOOLS[0].id)
@@ -396,11 +456,6 @@ export function ToolsShowcase() {
                               {t.shortName}
                             </span>
                           </span>
-                          {t.status === 'SOON' && (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 uppercase dark:text-amber-300">
-                              soon
-                            </span>
-                          )}
                         </a>
                       )
                     })}
@@ -442,11 +497,6 @@ export function ToolsShowcase() {
                       </h3>
                       <div className="mt-0.5 text-xs font-medium text-[var(--po-text-2)]">
                         {tool.role}
-                        {tool.status === 'SOON' && (
-                          <span className="ml-2 font-mono text-[10px] font-bold tracking-wider text-amber-700 uppercase dark:text-amber-300">
-                            · Coming soon
-                          </span>
-                        )}
                       </div>
                     </div>
                   </div>
@@ -560,11 +610,6 @@ export function ToolsShowcase() {
                                 <span className="flex-1 text-xs leading-snug text-[var(--po-text-2)]">
                                   {item.text}
                                 </span>
-                                {item.soon && (
-                                  <span className="w-fit shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 uppercase dark:text-amber-300">
-                                    soon
-                                  </span>
-                                )}
                               </li>
                             ))}
                           </ul>

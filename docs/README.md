@@ -32,13 +32,13 @@ Every primitive in `stdlib/` carries a standardized **Security & Industry Profil
 - [Math & Algebra](stdlib/math-and-algebra.md) — `std.math`, `GF(2^n)`, `Z(n)`, `std.linalg`, `std.poly` (`ntt`/`intt`), Set operations (`-`, `<=`, `xor`, `inter`, `union`)
 - [Bytes & Codecs](stdlib/bytes-and-codecs.md) — `std.bytes`, `std.text`, `hex"..."`, `chunks`/`flatten`/`rotl`, sandboxed `std.io`
 - [Distributions & RNG](stdlib/distributions-and-rng.md) — `std.dist`, `ChaCha20Rng`, `--seed os` / `OsRng`
-- [Hashing & MACs](stdlib/hashing-and-macs.md) — `SHA256`, `SHA3_256`, `BLAKE3`, `HMAC_SHA256`, `merkle_root`, `ROM` (+ planned `Poseidon2`)
-- [Symmetric Encryption](stdlib/symmetric-encryption.md) — `AES128`, `ChaCha20`, `OTP` (+ planned `AES-GCM`, `SPECK`, `Ascon`)
-- [Public-Key & Elliptic Curves](stdlib/public-key-and-ec.md) — `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal` (+ planned `RSA-OAEP`/`PSS`)
+- [Hashing & MACs](stdlib/hashing-and-macs.md) — `SHA256`, `SHA3_256`, `BLAKE3`, `HMAC_SHA256`, `merkle_root`, `Poseidon2`, `ROM`
+- [Symmetric Encryption](stdlib/symmetric-encryption.md) — `AES128`, `AES_GCM`, `ChaCha20`, `ChaCha20_Poly1305`, `AES_CMAC`, `AES_CFB`/`OFB`/`CTR`, `SPECK`, `Ascon`, `OTP`
+- [Public-Key & Elliptic Curves](stdlib/public-key-and-ec.md) — `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `RSA_OAEP`, `RSA_PSS`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`
 - [Post-Quantum Cryptography](stdlib/post-quantum.md) — `MLKEM` (512/768/1024), `LWE`/`MLWE` (+ planned `ML-DSA`, `SLH-DSA`)
 - [MPC, 2PC & Garbling](stdlib/mpc-2pc-and-garbling.md) — Shamir SS, OT, PSI, PSI-CA, PSI-SUM, Garbled Circuits
 - [ZKP & Commitments](stdlib/zkp-and-commitments.md) — `SigmaBullets`, Pedersen, Fiat-Shamir, `zk_tx`
-- [Advanced Encryption & Obfuscation](stdlib/advanced-encryption-and-obfuscation.md) — Traitor Tracing (`BSW06`/`PLBE`/`BZ14`), Broadcast Encryption, ABE, FE, `iO`
+- [Advanced & Frontier (`std.adv.*`)](stdlib/advanced-encryption-and-obfuscation.md) — `TraitorTracing`, `BroadcastEnc`, `IPFE`, `ABE`, `PuncturedPRF`, `iO`, `VDF`, `TLP`, `FROST`, `AdaptorSig`, `PathORAM`
 - [Classical & Legacy Schemes](stdlib/classical-and-legacy.md) — `std.classical.*` & `std.legacy.*` (broken/deprecated schemes + compiler guardrails)
 - [Hardness Assumptions](stdlib/assumptions.md) — `std.assump` (`DDH`, `DLOG`, `IND-CPA`, `ZK`, `KS`, `LWE`/`MLWE`/`SIS`, `iO`)
 

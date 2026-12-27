@@ -1,6 +1,6 @@
-# Public-Key & Elliptic Curves (`P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`, Planned RSA)
+# Public-Key & Elliptic Curves (`P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`, `RSA_OAEP`, `RSA_PSS`)
 
-Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar multiplication, ElGamal encryption, factoring/QR/DCR public-key primitives (`Rabin`, `GoldwasserMicali`, `Paillier`), the Goldreich-Levin hard-core predicate, and planned RSA-OAEP/PSS primitives.
+Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar multiplication, ElGamal encryption, factoring/QR/DCR public-key primitives (`Rabin`, `GoldwasserMicali`, `Paillier`), the Goldreich-Levin hard-core predicate, and concrete `#![forbid(unsafe_code)]` RFC 8017 `RSA_OAEP` and `RSA_PSS` primitives.
 
 > **Post-Quantum Note:** Every discrete-logarithm, pairing, and RSA primitive below is **broken (`0 b`) by a fault-tolerant quantum computer running Shor's algorithm**. For quantum-resistant key establishment, see [Post-Quantum Cryptography](post-quantum.md) (`MLKEM`) or combine classically with a hybrid combiner (`DDH | MLWE`).
 
@@ -447,38 +447,53 @@ test "Goldreich-Levin hard-core predicate across input types":
 
 ---
 
-## 10. Planned Classical Public-Key Primitives (`RSA-OAEP`, `RSA-PSS`)
+## 10. RFC 8017 RSA Primitives (`RSA_OAEP`, `RSA_PSS`)
+
+Implemented concretely in pure Rust under `#![forbid(unsafe_code)]` (with `MGF1-SHA256`, randomized OAEP/PSS encoding, constant-time/label-bound OAEP unpadding, and `wasm32` support) under `std.pk.{RSA_OAEP, RSA_PSS}`.
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(planned stdlib; `>= 3072`-bit modulus required; quantum-broken by Shor)* |
-| **Required Assumptions** | `RSA(N)` + `ROM` (MGF1 / SHA-256) |
+| **Security Status** | `SECURE` *(concrete `#![forbid(unsafe_code)]` RFC 8017; `>= 3072`-bit modulus required for 128-bit production security; quantum-broken by Shor)* |
+| **Required Assumptions** | `RSA(N)` + `ROM` (`MGF1-SHA256`) |
 | **Concrete Security** | 112 b (2048 b, legacy transition), 128 b (3072 b), 140 b (4096 b) classical (GNFS) · **0 b quantum** (Shor) |
-| **Standards & Industry Use** | RFC 8017 (PKCS#1 v2.2), NIST SP 800-56B / FIPS 186-5; TLS certificates, S/MIME, code signing |
-| **Known Attacks & Pitfalls** | Never use textbook RSA (`std.legacy.TextbookRSA` -> `BROKEN`, Hastad/Coppersmith/malleability) or PKCS#1 v1.5 encryption (Bleichenbacher padding oracle -> `W_LEGACY_PRIMITIVE`); small `d` enables Wiener/Boneh-Durfee attacks |
-| **ProofOven Detection** | `oven attack --pillar nt` runs Hastad broadcast, Coppersmith, and Wiener/Boneh-Durfee attacks; `oven check` flags `TextbookRSA` with `W_BROKEN_PRIMITIVE` |
-| **Recommended Replacement** | Prefer `MLKEM` (for KEM) and `Ed25519` / `ML-DSA` (for signatures) in new protocols |
+| **Standards & Industry Use** | RFC 8017 (PKCS#1 v2.2), NIST SP 800-56B / FIPS 186-5; TLS certificates, S/MIME, code signing, key transport |
+| **Known Attacks & Pitfalls** | Never use textbook RSA (`std.legacy.TextbookRSA` -> `BROKEN`, Hastad/Coppersmith/malleability) or PKCS#1 v1.5 encryption (Bleichenbacher padding oracle -> `W_LEGACY_PRIMITIVE`); small `d` enables Wiener/Boneh-Durfee attacks; `RSA_OAEP` requires a matching `label` on decryption and rejects tampered ciphertexts with `None` |
+| **ProofOven Detection** | `oven attack --pillar nt` runs Hastad broadcast, Coppersmith, and Wiener/Boneh-Durfee attacks; `oven check` flags `TextbookRSA` with `W_BROKEN_PRIMITIVE`; `oven bake --quantum` flags standalone RSA with `E_ADEQ_QUANTUM_BROKEN_ASSUMP` |
+| **Recommended Replacement** | Prefer `MLKEM` (for KEM) and `Ed25519` / `ML-DSA` (for signatures) in new post-quantum protocols |
 
-#### API & Signatures *(Planned)*
+#### API & Signatures
 
-- `RSA_OAEP.encrypt(pk, msg, label)` / `RSA_OAEP.decrypt(sk, ct, label)`
-- `RSA_PSS.sign(sk, msg)` / `RSA_PSS.verify(pk, msg, sig)`
+**`std.pk.RSA_OAEP` (RFC 8017 §7.1 RSAES-OAEP with SHA-256 / MGF1-SHA256):**
+- `RSA_OAEP.keygen(bits?: Nat) -> (pk, sk)` — generates an RSA keypair (`bits` optional; defaults to a fast test/interactive modulus size; use `>= 2048`/`3072` for production bit-security)
+- `RSA_OAEP.encrypt(pk, msg: Byte[*] | Str, label?: Byte[*] | Str) -> Byte[*]` — randomized OAEP encryption bound to optional `label` (defaults to empty bytes `""`)
+- `RSA_OAEP.decrypt(sk, ct: Byte[*], label?: Byte[*] | Str) -> Byte[*] | None` — decrypts and verifies OAEP padding & label hash; returns `None` on invalid padding, tampered ciphertext, or mismatched label
 
-#### Runnable Example *(Modular RSA core arithmetic)*
+**`std.pk.RSA_PSS` (RFC 8017 §8.1 RSASSA-PSS with SHA-256 / MGF1-SHA256):**
+- `RSA_PSS.keygen(bits?: Nat) -> (pk, sk)` — generates an RSA signing keypair (`bits` optional)
+- `RSA_PSS.sign(sk, msg: Byte[*] | Str, salt_len?: Nat) -> Byte[*]` — probabilistic PSS signature (optional `salt_len`, defaults to SHA-256 digest length `32`)
+- `RSA_PSS.verify(pk, msg: Byte[*] | Str, sig: Byte[*], salt_len?: Nat) -> Bool` — verifies the PSS signature against `(pk, msg, salt_len?)`
+
+#### Runnable Example (Randomized `RSA_OAEP` + Label Binding & `RSA_PSS` Signatures)
 
 ```oven
-import std.math.{mod_pow, mod_inv}
+import std.pk.{RSA_OAEP, RSA_PSS}
+import std.text.Utf8
 
-test "RSA modular trapdoor core (toy educational modulus)":
-  p = 61
-  q = 53
-  n = p * q
-  phi = (p - 1) * (q - 1)
-  e = 17
-  d = mod_inv(e, phi)
-  m = 65
-  c = mod_pow(m, e, n)
-  assert(mod_pow(c, d, n) == m)
+test "RFC 8017 RSA_OAEP encryption/tamper rejection and RSA_PSS signing":
+  // 1. RSA-OAEP: randomized ciphertexts & label-authenticated decryption
+  (pk, sk) = RSA_OAEP.keygen()
+  ct1 = RSA_OAEP.encrypt(pk, "proofoven-oaep-secret", "session:v1")
+  ct2 = RSA_OAEP.encrypt(pk, "proofoven-oaep-secret", "session:v1")
+  assert(ct1 != ct2)
+  pt = RSA_OAEP.decrypt(sk, ct1, "session:v1")
+  assert(Utf8.decode(pt) == "proofoven-oaep-secret")
+  assert(RSA_OAEP.decrypt(sk, ct1, "wrong-label") == None)
+
+  // 2. RSA-PSS: probabilistic signature generation & tamper rejection
+  (spk, ssk) = RSA_PSS.keygen()
+  sig = RSA_PSS.sign(ssk, "approve:tx-42")
+  assert(RSA_PSS.verify(spk, "approve:tx-42", sig))
+  assert(!RSA_PSS.verify(spk, "approve:tx-99", sig))
 ```
 
 #### Further Reading

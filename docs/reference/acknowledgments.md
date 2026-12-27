@@ -22,13 +22,13 @@ All Tier 1 dependencies are governed by strictly permissive SPDX licenses (enfor
 | [**`egg`**](https://github.com/egraphs-good/egg) · [**`egglog`**](https://github.com/egraphs-good/egglog) | E-graph equality saturation for algebraic/cryptographic rewriting (`proofoven-rewrite`) | Linked (`egg 0.9.5`) / Planned (`egglog`) | `MIT` |
 | [**`salsa`**](https://github.com/salsa-rs/salsa) | Incremental, demand-driven query engine for IDE/LSP & compiler passes | Planned | `Apache-2.0 OR MIT` |
 | [**`cranelift`**](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift) | Optional native JIT backend for high-throughput protocol/oracle simulation | Optional / Planned | `Apache-2.0 WITH LLVM-exception` |
-| [**`wgpu`**](https://github.com/gfx-rs/wgpu) | Cross-platform WebGPU compute backend for parallel cryptanalysis workloads | Planned | `MIT OR Apache-2.0` |
+| [**`wgpu`**](https://github.com/gfx-rs/wgpu) | Cross-platform WebGPU compute backend for parallel cryptanalysis workloads | Feature-gated / Linked | `MIT OR Apache-2.0` |
 
 ### Cryptography, Finite Fields & Post-Quantum Primitives
 
 | Project | Role in ProofOven | Status | SPDX License |
 | :--- | :--- | :--- | :--- |
-| [**`arkworks`**](https://github.com/arkworks-rs) | Finite fields, elliptic curves, pairings, and R1CS/SNARK algebra | Planned | `MIT OR Apache-2.0` |
+| [**`arkworks`**](https://github.com/arkworks-rs) | Finite fields, elliptic curves, pairings (`ark-bls12-381`), and R1CS/SNARK algebra | Linked (`ark-bls12-381`) | `MIT OR Apache-2.0` |
 | [**`curve25519-dalek`**](https://github.com/dalek-cryptography/curve25519-dalek) | Constant-time Curve25519 / Ristretto255 group arithmetic | Planned | `BSD-3-Clause` |
 | [**RustCrypto**](https://github.com/RustCrypto) (`aes`, `sha2`, `p256`) | Block ciphers, hash functions, and NIST P-256 primitives | Linked (`aes`, `sha2`) / Planned (`p256`) | `MIT OR Apache-2.0` |
 | [**`blake3`**](https://github.com/BLAKE3-team/BLAKE3) | Fast cryptographic hashing for content-addressed IR and proof artifacts | Linked | `CC0-1.0 OR Apache-2.0` |
@@ -38,8 +38,8 @@ All Tier 1 dependencies are governed by strictly permissive SPDX licenses (enfor
 
 | Project | Role in ProofOven | Status | SPDX License |
 | :--- | :--- | :--- | :--- |
-| [**CaDiCaL**](https://github.com/arminbiere/cadical) · [**`rustsat`**](https://github.com/chrjabs/rustsat) | Permissive CDCL SAT solver & Rust SAT encoding/LRAT proof interface | Planned | `MIT` |
-| [**HiGHS**](https://github.com/ERGO-Code/HiGHS) | High-performance linear & mixed-integer programming (MILP) solver for differential/linear trail search | Planned | `MIT` |
+| [**CaDiCaL**](https://github.com/arminbiere/cadical) · [**`rustsat`**](https://github.com/chrjabs/rustsat) | Permissive CDCL SAT solver & Rust SAT encoding/LRAT proof interface | Bundled default | `MIT` |
+| [**HiGHS**](https://github.com/ERGO-Code/HiGHS) | High-performance linear & mixed-integer programming (MILP) solver for differential/linear trail search | Bundled default | `MIT` |
 
 ### Lean 4 Certifying Core & Mathematical Libraries
 
@@ -57,13 +57,13 @@ All Tier 1 dependencies are governed by strictly permissive SPDX licenses (enfor
 | Project | Role in ProofOven | Status | SPDX License |
 | :--- | :--- | :--- | :--- |
 | [**`rayon`**](https://github.com/rayon-rs/rayon) | Work-stealing data parallelism for simulation & cryptanalysis | Linked | `MIT OR Apache-2.0` |
-| [**`pulp`**](https://github.com/sarah-quinones/pulp) | Portable explicit SIMD dispatch for algebraic & lattice kernels | Planned | `MIT` |
+| [**`pulp`**](https://github.com/sarah-quinones/pulp) | Portable explicit SIMD dispatch for algebraic & lattice kernels | Linked | `MIT` |
 | [**`rtrb`**](https://github.com/mgeier/rtrb) | Lock-free single-producer/single-consumer ring buffer for streaming telemetry | Planned | `MIT OR Apache-2.0` |
 | [**`clap`**](https://github.com/clap-rs/clap) (`clap_complete`) | Command-line argument parsing and shell completions (`oven` CLI) | Linked | `MIT OR Apache-2.0` |
 | [**`ratatui`**](https://github.com/ratatui/ratatui) · [**`crossterm`**](https://github.com/crossterm-rs/crossterm) | Interactive terminal UI dashboard (`oven` TUI) | Linked | `MIT` |
 | [**`miette`**](https://github.com/zkat/miette) · [**`ariadne`**](https://github.com/zesterer/ariadne) | Rich span-annotated compiler and proof diagnostics | Planned | `Apache-2.0` · `MIT` |
-| [**`tower-lsp`**](https://github.com/ebkalderon/tower-lsp) | Language Server Protocol server for editor integrations | Planned | `MIT OR Apache-2.0` |
-| [**Tauri 2**](https://github.com/tauri-apps/tauri) | Native desktop shell for the ProofOven Visual Studio workbench | Planned | `MIT OR Apache-2.0` |
+| [**`tower-lsp`**](https://github.com/ebkalderon/tower-lsp) | Language Server Protocol server for editor integrations | Linked | `MIT OR Apache-2.0` |
+| [**Tauri 2**](https://github.com/tauri-apps/tauri) | Native desktop shell for the ProofOven Visual Studio workbench | Active (`studio/`) | `MIT OR Apache-2.0` |
 
 ---
 

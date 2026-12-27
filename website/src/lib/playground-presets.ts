@@ -162,6 +162,116 @@ module ElGamalProof(secparam lambda = 128):
       DDH(G) = PollardRho
 `,
   },
+  {
+    id: 'mlkem-aead',
+    name: 'ML-KEM-768 + AES-GCM & Ascon Channel',
+    tagline: 'NIST FIPS 203 post-quantum key exchange feeding AES-GCM and NIST SP 800-232 Ascon AEAD',
+    defaultCmd: 'roast',
+    code: `import std.crypto.{MLKEM, AES_GCM, Ascon}
+import std.bytes.chunks
+import std.text.Utf8
+
+test "ML-KEM-768 + AES-GCM & Ascon authenticated channel":
+  // 1. Post-quantum key establishment (NIST FIPS 203)
+  (pk, sk) = MLKEM.keygen(768)
+  (ct_kem, ss_alice) = MLKEM.encaps(pk)
+  ss_bob = MLKEM.decaps(sk, ct_kem)
+  assert(ss_alice == ss_bob)
+
+  // Derive two 128-bit AEAD keys from the 32-byte ML-KEM shared secret
+  keys = chunks(ss_alice, 16)
+  k_gcm = keys[0]
+  k_ascon = keys[1]
+
+  // 2. AES-128-GCM authenticated payload (NIST SP 800-38D)
+  n12 = hex"cafebabefacedbaddecaf888"
+  (c_gcm, t_gcm) = AES_GCM.encrypt(k_gcm, n12, "pq-chan/v1", "Hello via AES-GCM!")
+  pt_gcm = Utf8.decode(AES_GCM.decrypt(k_gcm, n12, "pq-chan/v1", c_gcm, t_gcm))
+  assert(pt_gcm == "Hello via AES-GCM!")
+
+  // 3. Ascon-AEAD128 + Ascon-Hash256 (NIST SP 800-232)
+  n16 = hex"0001020304050607 08090a0b0c0d0e0f"
+  (c_asc, t_asc) = Ascon.encrypt(k_ascon, n16, "pq-chan/v1", "Hello via Ascon!")
+  pt_asc = Ascon.decrypt(k_ascon, n16, "pq-chan/v1", c_asc, t_asc)
+  assert(Utf8.decode(pt_asc) == "Hello via Ascon!")
+  assert(Ascon.decrypt(k_ascon, n16, "tampered-aad", c_asc, t_asc) == None)
+
+  digest = Ascon.hash("pq-chan/v1")
+  assert(len(digest) == 32)
+  print("AES-GCM:", pt_gcm)
+  print("Ascon:  ", Utf8.decode(pt_asc))
+`,
+  },
+  {
+    id: 'rsa-oaep-pss',
+    name: 'RSA-OAEP, RSA-PSS & SPECK',
+    tagline: 'RFC 8017 randomized OAEP encryption with tamper rejection, PSS signatures, and SPECK',
+    defaultCmd: 'roast',
+    code: `import std.pk.{RSA_OAEP, RSA_PSS}
+import std.crypto.SPECK
+import std.text.Utf8
+
+test "RSA-OAEP, RSA-PSS & SPECK-128/128":
+  // 1. RFC 8017 RSA-OAEP: randomized ciphertexts & label tamper rejection
+  (pk, sk) = RSA_OAEP.keygen()
+  ct1 = RSA_OAEP.encrypt(pk, "secret-session-key", "ctx:v1")
+  ct2 = RSA_OAEP.encrypt(pk, "secret-session-key", "ctx:v1")
+  assert(ct1 != ct2)
+  pt = RSA_OAEP.decrypt(sk, ct1, "ctx:v1")
+  assert(Utf8.decode(pt) == "secret-session-key")
+  assert(RSA_OAEP.decrypt(sk, ct1, "wrong-label") == None)
+
+  // 2. RFC 8017 RSA-PSS: probabilistic signing & tamper rejection
+  (spk, ssk) = RSA_PSS.keygen()
+  sig = RSA_PSS.sign(ssk, "approve-transfer:42")
+  assert(RSA_PSS.verify(spk, "approve-transfer:42", sig))
+  assert(!RSA_PSS.verify(spk, "approve-transfer:99", sig))
+
+  // 3. SPECK-128/128 lightweight ARX block cipher
+  key = hex"0f0e0d0c0b0a0908 0706050403020100"
+  blk = hex"6c61766975716520 7469206564616d20"
+  ct_s = SPECK.encrypt(key, blk)
+  assert(SPECK.decrypt(key, ct_s) == blk)
+  print("RSA-OAEP decrypted:", Utf8.decode(pt))
+  print("RSA-PSS verified:  true")
+`,
+  },
+  {
+    id: 'frost-traitor',
+    name: 'FROST Threshold Sig & Traitor Tracing',
+    tagline: 'RFC 9591 2-of-3 FROST Schnorr signatures & PLBE black-box TraitorTracing (std.adv.*)',
+    defaultCmd: 'roast',
+    code: `import std.adv.{FROST, TraitorTracing}
+
+test "FROST 2-of-3 threshold Schnorr & PLBE TraitorTracing":
+  // 1. RFC 9591 FROST 2-of-3 threshold Schnorr over Ristretto255
+  (gpk, shares) = FROST.keygen(2, 3)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  (n3, c3) = FROST.nonce_commit(shares[2])
+  comms = [c1, c3]
+  z1 = FROST.sign_share(shares[0], n1, comms, "treasury-tx-01")
+  z3 = FROST.sign_share(shares[2], n3, comms, "treasury-tx-01")
+  sig = FROST.aggregate(comms, [z1, z3], "treasury-tx-01")
+  assert(FROST.verify(gpk, "treasury-tx-01", sig))
+  assert(!FROST.verify(gpk, "forged-tx-99", sig))
+
+  // 2. PLBE Traitor Tracing: broadcast, index probe, and black-box tracing
+  (pk, msk) = TraitorTracing.setup(8)
+  sk3 = TraitorTracing.keygen(msk, 3)
+  sk6 = TraitorTracing.keygen(msk, 6)
+  ct  = TraitorTracing.encrypt(pk, "broadcast-stream-key")
+  assert(TraitorTracing.decrypt(sk3, ct) == "broadcast-stream-key")
+
+  probe = TraitorTracing.encrypt_index(pk, "probe", 5)
+  assert(TraitorTracing.decrypt(sk3, probe) == None)
+  assert(TraitorTracing.decrypt(sk6, probe) == "probe")
+
+  traitor = TraitorTracing.trace_keys(pk, msk, [sk3, sk6])
+  assert(traitor == 6)
+  print("FROST 2-of-3 verified: true")
+  print("Traced pirate key idx:", traitor)
+`,
+  },
 ]
 
 export function encodeCodeToHash(code: string): string {

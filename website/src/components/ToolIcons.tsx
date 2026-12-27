@@ -348,3 +348,91 @@ export function TraceIcon({ className = 'h-12 w-12', ...props }: IconProps) {
     </svg>
   )
 }
+
+export function StudioIcon({ className = 'h-12 w-12', ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Desktop workbench frame */}
+      <rect
+        x="8"
+        y="11"
+        width="48"
+        height="34"
+        rx="7"
+        fill="#E0E7FF"
+        stroke={INK}
+        strokeWidth="4"
+      />
+      {/* Top window bar */}
+      <path d="M10 21 H54" stroke={INK} strokeWidth="3.5" />
+      <circle cx="15" cy="16" r="1.8" fill="#EF4444" />
+      <circle cx="21" cy="16" r="1.8" fill="#F59E0B" />
+      <circle cx="27" cy="16" r="1.8" fill="#22C55E" />
+      {/* Protocol flow nodes + arrow */}
+      <circle cx="21" cy="33" r="5" fill="#818CF8" stroke={INK} strokeWidth="3.2" />
+      <circle cx="43" cy="33" r="5" fill="#FB923C" stroke={INK} strokeWidth="3.2" />
+      <path
+        d="M27 33 H37"
+        stroke={INK}
+        strokeWidth="3.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M34 29.5 L38 33 L34 36.5"
+        stroke={INK}
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Stand */}
+      <path d="M26 45 L23 53 H41 L38 45" fill="#CBD5E1" stroke={INK} strokeWidth="3.8" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function ArtifactIcon({ className = 'h-12 w-12', ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Ribbon tails */}
+      <path
+        d="M23 39 L18 55 L26 51 L31 56 L32 42"
+        fill="#F59E0B"
+        stroke={INK}
+        strokeWidth="3.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M41 39 L46 55 L38 51 L33 56 L32 42"
+        fill="#F59E0B"
+        stroke={INK}
+        strokeWidth="3.6"
+        strokeLinejoin="round"
+      />
+      {/* Gold rosette seal */}
+      <circle
+        cx="32"
+        cy="26"
+        r="16"
+        fill="#FDE047"
+        stroke={INK}
+        strokeWidth="4"
+      />
+      <circle
+        cx="32"
+        cy="26"
+        r="10.5"
+        fill="#FACC15"
+        stroke={INK}
+        strokeWidth="2.6"
+      />
+      {/* Verified checkmark */}
+      <path
+        d="M27 26.5 L30.5 30 L38 22.5"
+        stroke={INK}
+        strokeWidth="3.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

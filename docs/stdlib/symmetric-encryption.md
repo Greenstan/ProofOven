@@ -1,6 +1,6 @@
-# Symmetric Encryption (`AES128`, `AES_GCM`, `ChaCha20`, `ChaCha20_Poly1305`, `AES_CFB`/`OFB`/`CTR`, `OTP`, Tracing & Planned Lightweight)
+# Symmetric Encryption (`AES128`, `AES_GCM`, `ChaCha20`, `ChaCha20_Poly1305`, `AES_CFB`/`OFB`/`CTR`, `SPECK`, `Ascon`, `OTP` & Tracing)
 
-Block ciphers, authenticated encryption (AEAD), NIST confidentiality modes, stream ciphers, information-theoretic One-Time Pad, step-by-step subcomponent tracing, and planned lightweight symmetric primitives.
+Block ciphers, authenticated encryption (AEAD), NIST confidentiality modes, stream ciphers, information-theoretic One-Time Pad, step-by-step subcomponent tracing, and concrete `#![forbid(unsafe_code)]` lightweight symmetric primitives (`SPECK` and NIST SP 800-232 `Ascon`).
 
 ---
 
@@ -377,33 +377,52 @@ test "Step-by-step AES128_trace and ChaCha20_trace":
 
 ---
 
-## 8. Planned Lightweight Symmetric Primitives (`SPECK`, `Ascon`)
+## 8. Lightweight Symmetric Primitives (`SPECK`, `Ascon`)
 
-### 8.1 `SPECK` *(Planned)*
+Both `SPECK` and `Ascon` ship as concrete, pure-Rust `#![forbid(unsafe_code)]`, `wasm32`-compatible implementations under `std.crypto.{SPECK, Ascon}`.
+
+### 8.1 `SPECK` (ARX Lightweight Block Cipher Family)
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(128-bit key/block variants; planned ARX trail benchmark)* |
+| **Security Status** | `SECURE` *(concrete `#![forbid(unsafe_code)]` for `SPECK-128/128`; `SPECK-32/64` & `SPECK-64/128` are benchmark/educational small-block variants)* |
 | **Required Assumptions** | SPECK ARX `PRP` |
-| **Concrete Security** | 128 b classical / 64 b quantum for `SPECK-128/128`; 32/64-bit block variants are `LEGACY (DEPRECATED)` / benchmark-only |
-| **Standards & Industry Use** | Beaulieu et al. (2013); primary academic ARX differential/linear trail benchmark |
-| **Known Attacks & Pitfalls** | Small-block variants (`SPECK-32/64`, `SPECK-64/128`) suffer birthday collisions and reduced-round differential trails |
-| **ProofOven Detection** | `oven attack --pillar bv` uses `proofoven-solver` `QF_BV` bit-blasting + Lipmaa-Moriai `xdp+` for differential trails |
-| **Recommended Replacement** | Use `ChaCha20` or `AES128` (with MAC/AEAD) or `Ascon` for production lightweight encryption |
+| **Concrete Security** | 128 b classical / 64 b quantum for `SPECK-128/128`; 32/64-bit block variants are `LEGACY (DEPRECATED)` / ARX trail benchmark-only |
+| **Standards & Industry Use** | Beaulieu et al. (2013); canonical academic ARX differential/linear trail cryptanalysis benchmark |
+| **Known Attacks & Pitfalls** | Small-block variants (`SPECK-32/64`, `SPECK-64/128`) suffer birthday collisions and reduced-round differential trails; as a raw block cipher, always pair `SPECK-128/128` with a safe mode + MAC/AEAD |
+| **ProofOven Detection** | `oven attack --pillar bv` uses `proofoven-solver` `QF_BV` bit-blasting + Lipmaa-Moriai `xdp+` for ARX differential trail search |
+| **Recommended Replacement** | Use `Ascon`, `ChaCha20_Poly1305`, or `AES_GCM` for production lightweight authenticated encryption |
 
-#### API & Signatures *(Planned)*
+#### API & Signatures
 
-- `SPECK.encrypt_round(x: Word(32), y: Word(32), k: Word(32)) -> (Word(32), Word(32))`
+- `SPECK.encrypt(key: Byte[16], pt: Byte[16]) -> Byte[16]` / `SPECK.decrypt(key: Byte[16], ct: Byte[16]) -> Byte[16]` *(default `SPECK-128/128`)*
+- `SPECK.encrypt_32_64(key: Byte[8], pt: Byte[4]) -> Byte[4]` / `SPECK.decrypt_32_64(key: Byte[8], ct: Byte[4]) -> Byte[4]` *(22 rounds, 32-bit block / 64-bit key)*
+- `SPECK.encrypt_64_128(key: Byte[16], pt: Byte[8]) -> Byte[8]` / `SPECK.decrypt_64_128(key: Byte[16], ct: Byte[8]) -> Byte[8]` *(27 rounds, 64-bit block / 128-bit key)*
+- `SPECK.encrypt_128_128(key: Byte[16], pt: Byte[16]) -> Byte[16]` / `SPECK.decrypt_128_128(key: Byte[16], ct: Byte[16]) -> Byte[16]` *(32 rounds, 128-bit block / 128-bit key)*
 
-#### Runnable Example *(User-defined SPECK round in `.oven`)*
+#### Runnable Example (SPECK-128/128, SPECK-64/128 & SPECK-32/64 Round-Trips)
 
 ```oven
-fn speck64_round(x: Int, y: Int, k: Int) -> (Int, Int):
-  m = 4294967296
-  x1 = (((x >> 8) | ((x << 24) % m)) + y) % m
-  x2 = x1 xor k
-  y1 = (((y << 3) % m) | (y >> 29)) xor x2
-  return (x2, y1)
+import std.crypto.SPECK
+
+test "SPECK-128/128, SPECK-64/128, and SPECK-32/64 round-trips":
+  // 1. Default SPECK-128/128 (16-byte key, 16-byte block)
+  k128 = hex"0f0e0d0c0b0a0908 0706050403020100"
+  p128 = hex"6c61766975716520 7469206564616d20"
+  c128 = SPECK.encrypt(k128, p128)
+  assert(c128 == SPECK.encrypt_128_128(k128, p128))
+  assert(SPECK.decrypt(k128, c128) == p128)
+
+  // 2. SPECK-64/128 (16-byte key, 8-byte block)
+  p64 = hex"3b726574 7475432d"
+  c64 = SPECK.encrypt_64_128(k128, p64)
+  assert(SPECK.decrypt_64_128(k128, c64) == p64)
+
+  // 3. SPECK-32/64 (8-byte key, 4-byte block)
+  k64 = hex"19181110 09080100"
+  p32 = hex"6574694c"
+  c32 = SPECK.encrypt_32_64(k64, p32)
+  assert(SPECK.decrypt_32_64(k64, c32) == p32)
 ```
 
 #### Further Reading
@@ -411,28 +430,48 @@ fn speck64_round(x: Int, y: Int, k: Int) -> (Int, Int):
 - [Beaulieu et al. — The SIMON and SPECK Families of Lightweight Block Ciphers (ePrint 2013/404)](https://eprint.iacr.org/2013/404)
 - [Lipmaa & Moriai — Efficient Algorithms for Computing Differential Properties of Addition (FSE 2001)](https://link.springer.com/chapter/10.1007/3-540-45473-X_28)
 
-### 8.2 `Ascon-AEAD128` *(Planned)*
+### 8.2 `Ascon` (NIST SP 800-232 `Ascon-AEAD128` & `Ascon-Hash256`)
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(planned NIST lightweight AEAD)* |
+| **Security Status** | `SECURE` *(concrete `#![forbid(unsafe_code)]` NIST SP 800-232 lightweight AEAD + 256-bit sponge hash)* |
 | **Required Assumptions** | `Ascon-p` 320-bit permutation indifferentiability |
-| **Concrete Security** | 128 b classical · ~64 b quantum (Grover key search) |
-| **Standards & Industry Use** | NIST SP 800-232 (Lightweight Cryptography Standard); IoT & embedded constrained devices |
-| **Known Attacks & Pitfalls** | Nonce reuse breaks confidentiality and allows state recovery in duplex sponge AEAD |
+| **Concrete Security** | 128 b classical · ~64 b quantum (Grover key search) for AEAD; 128 b collision / 256 b preimage for `Ascon.hash` |
+| **Standards & Industry Use** | NIST SP 800-232 (Lightweight Cryptography Standard); IoT, embedded microcontrollers, constrained AEAD + hashing |
+| **Known Attacks & Pitfalls** | Nonce reuse breaks confidentiality and allows state recovery in duplex sponge AEAD; constant-time tag verification rejects forged tags/AAD with `None` |
 | **ProofOven Detection** | `oven attack --pillar sym` checks nonce reuse (`E_NONCE_REUSE`) and reduced-round permutation trails |
-| **Recommended Replacement** | Use `ChaCha20` + `HMAC_SHA256` until built-in `Ascon` lands |
+| **Recommended Replacement** | N/A — NIST-standardized lightweight AEAD & hash (use `ChaCha20_Poly1305` when 256-bit keys / 128-bit PQ symmetric margin are needed) |
 
-#### API & Signatures *(Planned)*
+#### API & Signatures
 
-- `Ascon.seal(key: Byte[16], nonce: Byte[16], aad: Byte[*], pt: Byte[*]) -> (Byte[*], Byte[16])`
-- `Ascon.open(key: Byte[16], nonce: Byte[16], aad: Byte[*], ct: Byte[*], tag: Byte[16]) -> Option(Byte[*])`
+- `Ascon.encrypt(key: Byte[16], nonce: Byte[16], aad: Byte[*] | Str, pt: Byte[*] | Str) -> (Byte[*], Byte[16])` — authenticates `aad` and encrypts `pt`, returning `(ct, tag)`
+- `Ascon.decrypt(key: Byte[16], nonce: Byte[16], aad: Byte[*] | Str, ct: Byte[*], tag: Byte[16]) -> Byte[*] | None` — verifies the 16-byte tag in constant time; returns plaintext bytes on success or `None` on mismatch/tampering
+- `Ascon.hash(msg: Byte[*] | Str) -> Byte[32]` — computes a 32-byte (256-bit) Ascon-Hash256 sponge digest
 
-#### Runnable Example *(Sbox/diffusion prototype)*
+#### Runnable Example (`Ascon-AEAD128` Seal/Open, Tamper Rejection & `Ascon.hash`)
 
 ```oven
-fn ascon_sbox_bit(x0: Int, x1: Int, x2: Int, x3: Int, x4: Int) -> Int:
-  (x0 xor x4) xor ((x1 xor 1) & x2)
+import std.crypto.Ascon
+import std.text.Utf8
+
+test "NIST SP 800-232 Ascon-AEAD128 and Ascon-Hash256":
+  key   = hex"0001020304050607 08090a0b0c0d0e0f"
+  nonce = hex"1011121314151617 18191a1b1c1d1e1f"
+  aad   = "iot-frame:01"
+  msg   = "lightweight authenticated sensor reading"
+
+  (ct, tag) = Ascon.encrypt(key, nonce, aad, msg)
+  assert(len(tag) == 16)
+
+  pt = Ascon.decrypt(key, nonce, aad, ct, tag)
+  assert(Utf8.decode(pt) == msg)
+
+  // Tampered AAD or tag returns None
+  assert(Ascon.decrypt(key, nonce, "iot-frame:99", ct, tag) == None)
+
+  // 256-bit Ascon sponge digest
+  digest = Ascon.hash(msg)
+  assert(len(digest) == 32)
 ```
 
 #### Further Reading

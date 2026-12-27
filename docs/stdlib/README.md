@@ -30,7 +30,8 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 | **`AES_CFB` / `AES_OFB` / `AES_CTR`** | `std.crypto.AES_{CFB,OFB,CTR}` | `SECURE` *(conf-only; pair w/ MAC)* | 128 b classical / 64 b Q (Grover) | AES-128 PRP + fresh IV/ctr | NIST SP 800-38A (`W_AN_ENC_WITHOUT_MAC`) | [symmetric-encryption.md](symmetric-encryption.md) |
 | **`ChaCha20`** / **`ChaCha20_trace`** | `std.crypto.ChaCha20`, `ChaCha20_trace` | `SECURE` *(with MAC)* | 256 b classical / 128 b Q (Grover) | ChaCha20 PRF | RFC 8439, TLS 1.3, WireGuard | [symmetric-encryption.md](symmetric-encryption.md) |
 | **`OTP`** (One-Time Pad) | `std.sym.OTP` | `SECURE` *(IT, 1-time key)* | Infinite (`eps = 0`) if key never reused | Information-Theoretic (`IT`) | Vernam cipher, QKD key consumption | [symmetric-encryption.md](symmetric-encryption.md) |
-| **`SPECK` / `Ascon`** *(planned)* | `std.crypto.*` *(roadmap)* | `SECURE` (`Ascon`) | 128 b classical / 64 b Q | Ascon-p / ARX PRP | NIST SP 800-232 | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`SPECK`** *(32/64, 64/128, 128/128)* | `std.crypto.SPECK` | `SECURE` *(128/128)* | 128 b classical / 64 b Q (`128/128`) | SPECK ARX PRP | Beaulieu et al. (2013), ARX trail benchmarks | [symmetric-encryption.md](symmetric-encryption.md) |
+| **`Ascon`** *(AEAD128 + Hash256)* | `std.crypto.Ascon` | `SECURE` *(AEAD + Hash)* | 128 b classical / 64 b Q | Ascon-p 320-bit permutation | NIST SP 800-232 Lightweight Crypto | [symmetric-encryption.md](symmetric-encryption.md) |
 | **`P256`** (NIST P-256) | `std.ec.P256` | `SECURE` *(classical; Q-broken)* | 128 b classical / 0 b Q (Shor) | ECDLP / DDH on P-256 | FIPS 186-5, TLS, WebAuthn | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`Ristretto255`** | `std.ec.Ristretto255` | `SECURE` *(classical; Q-broken)* | 126 b classical / 0 b Q (Shor) | Prime-order DLOG / DDH | RFC 9496, Signal, Bulletproofs | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`BLS12_381`** *(concrete `ark-bls12-381`, `#![forbid(unsafe_code)]`)* | `std.ec.BLS12_381` | `SECURE` *(classical; Q-broken)* | ~126–128 b classical / 0 b Q (Shor) | SXDH / co-CDH (Type-3 pairing) | Ethereum Consensus, Zcash, IETF BLS | [public-key-and-ec.md](public-key-and-ec.md) |
@@ -40,7 +41,8 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 | **`GoldwasserMicali`** (QR PKE) | `std.crypto.GoldwasserMicali` | `SECURE` *(IND-CPA; Q-broken)* | Factoring/QR (128 b @ 3072b) / 0 b Q | Quadratic Residuosity (`QR`) | XOR-homomorphic PKE, PIR, pedagogy | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`Paillier`** (DCR PKE) | `std.crypto.Paillier` | `SECURE` *(IND-CPA; Q-broken)* | Factoring/DCR (128 b @ 3072b) / 0 b Q | Decisional Composite Residuosity (`DCR`) | Additive homomorphic enc, threshold ECDSA | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`goldreich_levin_bit`** | `std.crypto.goldreich_levin_bit` | `SECURE` *(hard-core predicate)* | Reduction-preserving (`poly(n, 1/eps)`) | Any One-Way Function (`OWF`) | Generic PRGs & hard-core reductions | [public-key-and-ec.md](public-key-and-ec.md) |
-| **`RSA-OAEP` / `RSA-PSS`** *(planned)* | `std.pk.*` *(roadmap)* | `SECURE` *(>=3072b; Q-broken)* | 128 b (3072b) / 0 b Q (Shor) | RSA + ROM | RFC 8017 (PKCS#1 v2.2), X.509 | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`RSA_OAEP`** *(RFC 8017 PKE)* | `std.pk.RSA_OAEP` | `SECURE` *(>=3072b; Q-broken)* | 128 b (3072b) / 0 b Q (Shor) | RSA + ROM (MGF1-SHA256) | RFC 8017 (PKCS#1 v2.2), NIST SP 800-56B | [public-key-and-ec.md](public-key-and-ec.md) |
+| **`RSA_PSS`** *(RFC 8017 Sig)* | `std.pk.RSA_PSS` | `SECURE` *(>=3072b; Q-broken)* | 128 b (3072b) / 0 b Q (Shor) | RSA + ROM (MGF1-SHA256) | RFC 8017 (PKCS#1 v2.2), FIPS 186-5, X.509 | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`MLKEM`** (`512`/`768`/`1024`) | `std.crypto.MLKEM` | `STANDARDIZED PQC` | 118/183/256 b cl · 107/166/232 b Q | MLWE + FO (QROM) | NIST FIPS 203, TLS 1.3 hybrid | [post-quantum.md](post-quantum.md) |
 | **`LWE` / `MLWE`** | `std.pq.LWE` / `std.assump.MLWE` | `STANDARDIZED PQC` | Parameterized (128–256 b PQ) | Worst-case GapSVP -> LWE/MLWE | FIPS 203/204, FHE (TFHE/BFV/CKKS) | [post-quantum.md](post-quantum.md) |
 | **`ML-DSA` / `SLH-DSA`** *(planned)* | `std.pq.*` *(roadmap)* | `STANDARDIZED PQC` | 128–256 b classical & quantum | MLWE+MSIS / Hash-only CRHF | NIST FIPS 204, NIST FIPS 205 | [post-quantum.md](post-quantum.md) |
@@ -96,7 +98,8 @@ import std.bytes.{to_bytes_be, from_bytes_be, chunks, reshape, flatten, rotl, ro
 import std.text.{Alpha26, Hex, Utf8}
 import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, tvd, entropy, min_entropy, hist}
 import std.hash.{SHA256, SHA3_256, BLAKE3, HMAC_SHA256, Poseidon2}
-import std.crypto.{AES128, AES_GCM, ChaCha20, ChaCha20_Poly1305, AES_CMAC, AES_CFB, AES_OFB, AES_CTR, SHA256_trace, AES128_trace, ChaCha20_trace, MLKEM, Shamir, ElGamal, Rabin, GoldwasserMicali, Paillier, goldreich_levin_bit, ZKP, RandomOracle, merkle_root}
+import std.crypto.{AES128, AES_GCM, ChaCha20, ChaCha20_Poly1305, AES_CMAC, AES_CFB, AES_OFB, AES_CTR, SPECK, Ascon, SHA256_trace, AES128_trace, ChaCha20_trace, MLKEM, Shamir, ElGamal, Rabin, GoldwasserMicali, Paillier, goldreich_levin_bit, ZKP, RandomOracle, merkle_root}
+import std.pk.{RSA_OAEP, RSA_PSS}
 import std.ec.{P256, Ristretto255, BLS12_381, batch_ec_mul}
 import std.adv.{TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, iO, VDF, TLP, FROST, AdaptorSig, PathORAM}
 import std.io                                   // Test/script harnesses ONLY (E_PROOF_IMPURE_IO in proofs)

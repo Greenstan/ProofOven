@@ -25,18 +25,18 @@ const FEATURES = [
     link: '/guide/03-protocols-and-scenarios',
   },
   {
-    title: 'Security Profile Guardrails',
-    body: 'Every stdlib primitive documents its status, hardness assumptions, classical vs. quantum bits, known attacks, and compiler warnings.',
+    title: 'Security Profile Guardrails & Frontier Stdlib',
+    body: 'Concrete #![forbid(unsafe_code)] primitives — from ML-KEM, RSA-OAEP/PSS, SPECK & Ascon to std.adv.* frontier crypto (FROST, ABE, IPFE, TraitorTracing, VDF, PathORAM) — each with bit-security profiles and compiler warnings.',
     link: '/stdlib',
   },
   {
-    title: 'Automated Cryptanalysis',
-    body: 'Synthesize concrete witnesses for replay, nonce reuse, Frozen Heart, concurrent ROS, under-constrained ZK, and broken ciphers.',
+    title: 'Automated Cryptanalysis & Symbolic MSR',
+    body: 'Combine Tier-0 Horn-Clause + Stateful MSR symbolic protocol verification with re-executed witnesses for replay, nonce reuse, Frozen Heart, concurrent ROS, under-constrained ZK, and broken ciphers.',
     link: '/guide/06-cryptanalysis-and-bench',
   },
   {
     title: 'Lean 4 Certified Proofs',
-    body: 'Move from L0 sketches to L3 zero-sorry Lean 4 proofs enforced by Adequacy Gates 1–5, egg rewriting, and Owl info-flow checks.',
+    body: 'Move from L0 sketches to L3 zero-sorry Lean 4 proofs enforced by Adequacy Gates 1–6 (incl. Mobile/Cohort), 120/120 verified egg rewrite rules, DensitySem/AsyncUC, and Owl info-flow checks.',
     link: '/guide/05-proofs-and-baking',
   },
   {

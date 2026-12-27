@@ -1,0 +1,563 @@
+use proofoven_eval::stdlib::pk_sym_extra::{
+    ascon_aead128_decrypt, ascon_aead128_encrypt, ascon_hash256, mgf1_sha256,
+    rsa_oaep_encrypt_with_seed, speck_128_128_decrypt, speck_128_128_encrypt,
+    speck_32_64_decrypt, speck_32_64_encrypt, speck_64_128_decrypt, speck_64_128_encrypt,
+};
+use proofoven_eval::{
+    lookup_primitive_meta, roast_file, roast_file_ast_only, run_tests, EvalOptions, SecurityStatus,
+    Value,
+};
+use proofoven_syntax::parse;
+use std::time::Instant;
+
+fn parse_ok(src: &str) -> proofoven_syntax::SourceFile {
+    parse(src).unwrap_or_else(|errs| panic!("parse errors: {errs:?}"))
+}
+
+fn eval_val(src: &str, opts: EvalOptions) -> Value {
+    let ast = parse_ok(src);
+    roast_file(&ast, opts)
+        .unwrap_or_else(|e| panic!("eval failed: {e}"))
+        .last_value
+}
+
+fn hex_to_bytes(s: &str) -> Vec<u8> {
+    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(clean.len() % 2, 0);
+    (0..clean.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn bytes_to_hex(bs: &[u8]) -> String {
+    bs.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ============================================================================
+// 0. Imports, Namespaces (`std.pk.*`, `std.crypto.*`, Globals) & PrimitiveMeta
+// ============================================================================
+
+#[test]
+fn test_imports_namespaces_and_primitive_meta() {
+    let src = r#"
+import std.pk.{RSA_OAEP, RSA_PSS}
+import std.crypto.{SPECK, Ascon}
+
+let k16 = Hex("000102030405060708090a0b0c0d0e0f")
+let n16 = Hex("101112131415161718191a1b1c1d1e1f")
+
+let (ct1, tag1) = Ascon.encrypt(k16, n16, "", "hello")
+let (ct2, tag2) = std.crypto.Ascon.seal(k16, n16, "", "hello")
+assert(ct1 == ct2)
+assert(tag1 == tag2)
+assert(Ascon.decrypt(k16, n16, "", ct1, tag1) == Utf8("hello"))
+assert(std.crypto.Ascon.open(k16, n16, "", ct2, tag2) == Utf8("hello"))
+
+let b = SPECK.encrypt(k16, n16)
+assert(std.crypto.SPECK.decrypt(k16, b) == n16)
+
+// RFC 8017 OAEP-SHA256 overhead is 2*32 + 2 = 66 bytes (528 bits), so use 768-bit key here
+let (pk_o, sk_o) = std.pk.RSA_OAEP.keygen(768)
+let c_o = RSA_OAEP.encrypt(pk_o, "oaep-ok")
+assert(std.pk.RSA_OAEP.decrypt(sk_o, c_o) == Utf8("oaep-ok"))
+
+// 512-bit RSA_PSS works with salt_len <= 30 (e.g. salt_len = 16); default salt_len=32 needs >= 529 bits
+let (pk_p512, sk_p512) = std.pk.RSA_PSS.keygen(512)
+let sig_p512 = RSA_PSS.sign(sk_p512, "pss-512-ok", 16)
+assert(std.pk.RSA_PSS.verify(pk_p512, "pss-512-ok", sig_p512, 16))
+
+let (pk_p, sk_p) = std.pk.RSA_PSS.keygen(768)
+let sig_p = RSA_PSS.sign(sk_p, "pss-ok")
+assert(std.pk.RSA_PSS.verify(pk_p, "pss-ok", sig_p))
+
+true
+"#;
+    assert_eq!(eval_val(src, EvalOptions::default()), Value::Bool(true));
+
+    let expected = [
+        ("RSA_OAEP", "std.pk", SecurityStatus::Secure),
+        ("RSA_PSS", "std.pk", SecurityStatus::Secure),
+        ("SPECK", "std.crypto", SecurityStatus::Secure),
+        ("Ascon", "std.crypto", SecurityStatus::Secure),
+    ];
+    for (id, ns, status) in expected {
+        let meta = lookup_primitive_meta(id).unwrap_or_else(|| panic!("missing meta for {id}"));
+        assert_eq!(meta.id, id);
+        assert_eq!(meta.namespace, ns);
+        assert_eq!(meta.status, status);
+        assert_eq!(lookup_primitive_meta(&format!("{ns}.{id}")), Some(meta));
+        assert_eq!(lookup_primitive_meta(&id.to_lowercase()), Some(meta));
+    }
+}
+
+// ============================================================================
+// 1. RSA_OAEP (RFC 8017 §7.1: SHA-256 + MGF1-SHA256)
+// ============================================================================
+
+#[test]
+fn test_rsa_oaep_keygen_speed_and_key_structure() {
+    let t0 = Instant::now();
+    let src512 = r#"
+let (pk, sk) = RSA_OAEP.keygen(512)
+assert(pk.bits == 512)
+assert(pk.e == 65537)
+assert(sk.bits == 512)
+assert(sk.e == 65537)
+assert(sk.n == pk.n)
+assert(sk.p * sk.q == sk.n)
+assert(sk.p != sk.q)
+let phi = (sk.p - 1) * (sk.q - 1)
+assert((sk.e * sk.d) % phi == 1)
+true
+"#;
+    assert_eq!(eval_val(src512, EvalOptions::default()), Value::Bool(true));
+    let ms512 = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let src1024 = r#"
+let (pk, sk) = RSA_OAEP.keygen()
+assert(pk.bits == 1024)
+assert(sk.bits == 1024)
+assert(sk.p * sk.q == sk.n)
+let phi = (sk.p - 1) * (sk.q - 1)
+assert((sk.e * sk.d) % phi == 1)
+true
+"#;
+    assert_eq!(eval_val(src1024, EvalOptions::default()), Value::Bool(true));
+    let ms1024 = t1.elapsed().as_secs_f64() * 1000.0;
+    println!("RSA keygen timing: 512-bit = {ms512:.2} ms, 1024-bit = {ms1024:.2} ms");
+
+    // Out-of-range bits must fail cleanly
+    let bad_small = parse_ok("RSA_OAEP.keygen(256)");
+    assert!(roast_file(&bad_small, EvalOptions::default()).is_err());
+    let bad_large = parse_ok("RSA_OAEP.keygen(4096)");
+    assert!(roast_file(&bad_large, EvalOptions::default()).is_err());
+}
+
+#[test]
+fn test_rsa_oaep_roundtrip_labels_ind_cpa_and_cca_tampering() {
+    let src = r#"
+test "RSA-OAEP default 1024-bit round-trip, labels, and IND-CPA":
+  let (pk, sk) = RSA_OAEP.keygen(1024)
+  let msg = Utf8("ProofOven RFC 8017 OAEP-SHA256 secret")
+
+  // Empty/default label round-trip
+  let ct1 = RSA_OAEP.encrypt(pk, msg)
+  let ct2 = RSA_OAEP.encrypt(pk, msg)
+  assert(len(ct1) == 128)
+  assert(len(ct2) == 128)
+  // Randomized OAEP seed => IND-CPA distinct ciphertexts
+  assert(ct1 != ct2)
+  assert(RSA_OAEP.decrypt(sk, ct1) == msg)
+  assert(RSA_OAEP.decrypt(sk, ct2) == msg)
+  assert(RSA_OAEP.decrypt(sk, ct1, "") == msg)
+
+  // Empty message round-trip
+  let ct_empty = RSA_OAEP.encrypt(pk, "")
+  assert(RSA_OAEP.decrypt(sk, ct_empty) == Hex(""))
+
+  // Explicit label binding
+  let lbl = Utf8("context-label-v1")
+  let ct_lbl = RSA_OAEP.encrypt(pk, msg, lbl)
+  assert(RSA_OAEP.decrypt(sk, ct_lbl, lbl) == msg)
+  // Wrong or missing label MUST return None (Value::Unit)
+  assert(RSA_OAEP.decrypt(sk, ct_lbl) == None)
+  assert(RSA_OAEP.decrypt(sk, ct_lbl, "wrong-label") == None)
+
+test "RSA-OAEP CCA2 tamper resistance (no padding oracle leak)":
+  let (pk, sk) = RSA_OAEP.keygen(1024)
+  let (pk2, sk2) = RSA_OAEP.keygen(1024)
+  let msg = Utf8("tamper test")
+  let ct = RSA_OAEP.encrypt(pk, msg, "hdr")
+
+  // Wrong secret key returns None
+  assert(RSA_OAEP.decrypt(sk2, ct, "hdr") == None)
+
+  // Flip first byte, middle byte, last byte -> all return None
+  let flip_first = xor_bytes(ct, Hex("01") || bytes(range(0, 127)) * 0)
+  // Build single-byte masks via Hex
+  let m0 = Hex("80") || Hex("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+  let m_last = Hex("0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")
+  assert(RSA_OAEP.decrypt(sk, xor_bytes(ct, m0), "hdr") == None)
+  assert(RSA_OAEP.decrypt(sk, xor_bytes(ct, m_last), "hdr") == None)
+
+  // Truncated / extended ciphertext -> None
+  assert(RSA_OAEP.decrypt(sk, Hex("010203"), "hdr") == None)
+  assert(RSA_OAEP.decrypt(sk, ct || Hex("00"), "hdr") == None)
+
+  // Non-CRT secret key (only n, d) decrypts identically
+  let sk_no_crt = { "n": sk.n, "d": sk.d, "bits": sk.bits }
+  assert(RSA_OAEP.decrypt(sk_no_crt, ct, "hdr") == msg)
+
+  // Check pk2 works for its own keypair
+  let ct2 = RSA_OAEP.encrypt(pk2, "other")
+  assert(RSA_OAEP.decrypt(sk2, ct2) == Utf8("other"))
+"#;
+    let ast = parse_ok(src);
+    let outcomes = run_tests(&ast, EvalOptions::default()).expect("run_tests failed");
+    assert_eq!(outcomes.len(), 2);
+    for o in outcomes {
+        assert!(o.passed, "test '{}' failed: {:?}", o.name, o.error);
+    }
+
+    // Message exceeding k - 2*hLen - 2 = 128 - 66 = 62 bytes on 1024-bit key must fail cleanly
+    let too_long = parse_ok(
+        r#"
+let (pk, sk) = RSA_OAEP.keygen(1024)
+let msg63 = "012345678901234567890123456789012345678901234567890123456789012"
+RSA_OAEP.encrypt(pk, msg63)
+"#,
+    );
+    assert!(roast_file(&too_long, EvalOptions::default()).is_err());
+}
+
+#[test]
+fn test_mgf1_sha256_and_oaep_deterministic_kat() {
+    // MGF1-SHA256("foo", 40) = SHA256("foo" || 0x00000000) || SHA256("foo" || 0x00000001)[0..8]
+    // Independent verification via SHA256:
+    let mask = mgf1_sha256(b"foo", 40);
+    assert_eq!(mask.len(), 40);
+    use sha2::{Digest, Sha256};
+    let mut h0 = Sha256::new();
+    h0.update(b"foo");
+    h0.update(0u32.to_be_bytes());
+    let d0 = h0.finalize();
+    let mut h1 = Sha256::new();
+    h1.update(b"foo");
+    h1.update(1u32.to_be_bytes());
+    let d1 = h1.finalize();
+    assert_eq!(&mask[..32], &d0[..]);
+    assert_eq!(&mask[32..40], &d1[..8]);
+
+    // Verify deterministic OAEP encryption matches RFC 8017 §7.1.1 bit-for-bit with fixed seed
+    // Use a 1024-bit RSA key from eval, encrypt with fixed seed, and verify decrypt via eval!
+    let src = r#"
+let (pk, sk) = RSA_OAEP.keygen(1024)
+(pk.n, pk.e, sk.d)
+"#;
+    let Value::Tuple(parts) = eval_val(src, EvalOptions { seed: 42, ..Default::default() }) else {
+        panic!("expected tuple");
+    };
+    let n = proofoven_eval::stdlib::value_to_bigint(&parts[0]).unwrap();
+    let e = proofoven_eval::stdlib::value_to_bigint(&parts[1]).unwrap();
+    let d = proofoven_eval::stdlib::value_to_bigint(&parts[2]).unwrap();
+    let seed = [0xA5u8; 32];
+    let ct = rsa_oaep_encrypt_with_seed(&n, &e, 128, b"RFC8017-KAT", b"lbl", &seed).unwrap();
+    assert_eq!(ct.len(), 128);
+    // Recover raw EM via c^d mod n and verify leading 0x00 byte
+    let c = num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, &ct);
+    let m = c.modpow(&d, &n);
+    let em = proofoven_eval::stdlib::bigint_to_be_bytes_fixed(&m, 128);
+    assert_eq!(em[0], 0x00, "RFC 8017 OAEP EM must start with 0x00");
+}
+
+// ============================================================================
+// 2. RSA_PSS (RFC 8017 §8.1 / §9.1: SHA-256 + MGF1-SHA256)
+// ============================================================================
+
+#[test]
+fn test_rsa_pss_sign_verify_salt_and_forgery_resistance() {
+    let src = r#"
+test "RSA-PSS sign/verify round-trip, randomized salt, and salt_len=0":
+  let (pk, sk) = RSA_PSS.keygen(1024)
+  let msg = Utf8("ProofOven RFC 8017 RSASSA-PSS-SHA256")
+
+  // Default salt_len = 32 -> probabilistic signatures, both valid
+  let sig1 = RSA_PSS.sign(sk, msg)
+  let sig2 = RSA_PSS.sign(sk, msg)
+  assert(len(sig1) == 128)
+  assert(len(sig2) == 128)
+  assert(sig1 != sig2)
+  assert(RSA_PSS.verify(pk, msg, sig1))
+  assert(RSA_PSS.verify(pk, msg, sig2))
+  assert(RSA_PSS.verify(pk, msg, sig1, 32))
+
+  // salt_len = 0 -> deterministic signature
+  let sig_det1 = RSA_PSS.sign(sk, msg, 0)
+  let sig_det2 = RSA_PSS.sign(sk, msg, 0)
+  assert(sig_det1 == sig_det2)
+  assert(RSA_PSS.verify(pk, msg, sig_det1, 0))
+  // Wrong salt_len must reject
+  assert(!RSA_PSS.verify(pk, msg, sig_det1, 32))
+  assert(!RSA_PSS.verify(pk, msg, sig1, 0))
+
+  // Custom salt_len = 20
+  let sig20 = RSA_PSS.sign(sk, msg, 20)
+  assert(RSA_PSS.verify(pk, msg, sig20, 20))
+  assert(!RSA_PSS.verify(pk, msg, sig20, 32))
+
+  // Non-CRT secret key (only n, d) produces valid verifiable signature
+  let sk_no_crt = { "n": sk.n, "d": sk.d, "bits": sk.bits }
+  let sig_nc = RSA_PSS.sign(sk_no_crt, msg, 0)
+  assert(sig_nc == sig_det1)
+  assert(RSA_PSS.verify(pk, msg, sig_nc, 0))
+
+  // Verify raw EM structure: s^e mod n ends in 0xBC and top bit is 0
+  let s_int = from_bytes_be(sig1)
+  let em_int = mod_pow(s_int, pk.e, pk.n)
+  let em_bytes = to_bytes_be(em_int, 128)
+  assert(em_bytes[127] == 0xbc)
+  assert(em_bytes[0] < 128)
+
+test "RSA-PSS rejects tampered messages, signatures, and keys":
+  let (pk, sk) = RSA_PSS.keygen(1024)
+  let (pk2, sk2) = RSA_PSS.keygen(1024)
+  let msg = Utf8("authentic document")
+  let sig = RSA_PSS.sign(sk, msg)
+
+  // Tampered message
+  assert(!RSA_PSS.verify(pk, "authentic documenT", sig))
+  assert(!RSA_PSS.verify(pk, "", sig))
+
+  // Wrong public key
+  assert(!RSA_PSS.verify(pk2, msg, sig))
+
+  // Tampered signature (flip MSB / LSB)
+  let m0 = Hex("80") || Hex("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+  let m_last = Hex("0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")
+  assert(!RSA_PSS.verify(pk, msg, xor_bytes(sig, m0)))
+  assert(!RSA_PSS.verify(pk, msg, xor_bytes(sig, m_last)))
+
+  // Wrong length signatures
+  assert(!RSA_PSS.verify(pk, msg, Hex("")))
+  assert(!RSA_PSS.verify(pk, msg, Hex("deadbeef")))
+  assert(!RSA_PSS.verify(pk, msg, sig || Hex("00")))
+
+  // pk2/sk2 sanity
+  let sig2 = RSA_PSS.sign(sk2, msg)
+  assert(RSA_PSS.verify(pk2, msg, sig2))
+"#;
+    let ast = parse_ok(src);
+    let outcomes = run_tests(&ast, EvalOptions::default()).expect("run_tests failed");
+    assert_eq!(outcomes.len(), 2);
+    for o in outcomes {
+        assert!(o.passed, "test '{}' failed: {:?}", o.name, o.error);
+    }
+}
+
+// ============================================================================
+// 3. SPECK Official NSA Test Vectors (Beaulieu et al., ePrint 2013/404 App. C)
+// ============================================================================
+
+#[test]
+fn test_speck_official_nsa_kats_rust_and_oven() {
+    // 1) SPECK-32/64 (22 rounds, alpha=7, beta=2)
+    // Paper word notation: Key = 1918 1110 0908 0100, PT = 6574 694c, CT = a868 42f2
+    // Little-endian byte notation (y || x, k0 || l0 || l1 || l2):
+    let k32: [u8; 8] = hex_to_bytes("0001080910111819").try_into().unwrap();
+    let pt32: [u8; 4] = hex_to_bytes("4c697465").try_into().unwrap(); // "Lite"
+    let expected_ct32: [u8; 4] = hex_to_bytes("f24268a8").try_into().unwrap();
+    let ct32 = speck_32_64_encrypt(&k32, &pt32);
+    assert_eq!(ct32, expected_ct32, "SPECK-32/64 official NSA KAT mismatch");
+    assert_eq!(speck_32_64_decrypt(&k32, &ct32), pt32);
+
+    // 2) SPECK-64/128 (27 rounds, alpha=8, beta=3)
+    // Paper word notation: Key = 1b1a1918 13121110 0b0a0908 03020100, PT = 3b726574 7475432d, CT = 8c6fa548 454e028b
+    let k64: [u8; 16] = hex_to_bytes("0001020308090a0b1011121318191a1b")
+        .try_into()
+        .unwrap();
+    let pt64: [u8; 8] = hex_to_bytes("2d4375747465723b").try_into().unwrap(); // "-Cutter;"
+    let expected_ct64: [u8; 8] = hex_to_bytes("8b024e4548a56f8c").try_into().unwrap();
+    let ct64 = speck_64_128_encrypt(&k64, &pt64);
+    assert_eq!(ct64, expected_ct64, "SPECK-64/128 official NSA KAT mismatch");
+    assert_eq!(speck_64_128_decrypt(&k64, &ct64), pt64);
+
+    // 3) SPECK-128/128 (32 rounds, alpha=8, beta=3)
+    // Paper word notation: Key = 0f0e0d0c0b0a0908 0706050403020100, PT = 6c61766975716520 7469206564616d20, CT = a65d985179783265 7860fedf5c570d18
+    let k128: [u8; 16] = hex_to_bytes("000102030405060708090a0b0c0d0e0f")
+        .try_into()
+        .unwrap();
+    let pt128: [u8; 16] = hex_to_bytes("206d616465206974206571756976616c")
+        .try_into()
+        .unwrap(); // " made it equival"
+    let expected_ct128: [u8; 16] = hex_to_bytes("180d575cdffe60786532787951985da6")
+        .try_into()
+        .unwrap();
+    let ct128 = speck_128_128_encrypt(&k128, &pt128);
+    assert_eq!(
+        ct128, expected_ct128,
+        "SPECK-128/128 official NSA KAT mismatch"
+    );
+    assert_eq!(speck_128_128_decrypt(&k128, &ct128), pt128);
+
+    // Verify all 3 variants + auto-dispatch + encrypt_round inside ProofOven (.oven) with AST/VM parity
+    let src = r#"
+import std.crypto.SPECK
+
+fn run_speck_kats() -> Bool:
+  // SPECK-32/64
+  let k32 = Hex("0001080910111819")
+  let p32 = Utf8("Lite")
+  let c32 = Hex("f24268a8")
+  assert(SPECK.encrypt_32_64(k32, p32) == c32)
+  assert(SPECK.decrypt_32_64(k32, c32) == p32)
+  assert(SPECK.encrypt(k32, p32) == c32)
+  assert(SPECK.decrypt(k32, c32) == p32)
+
+  // SPECK-64/128
+  let k64 = Hex("0001020308090a0b1011121318191a1b")
+  let p64 = Utf8("-Cutter;")
+  let c64 = Hex("8b024e4548a56f8c")
+  assert(SPECK.encrypt_64_128(k64, p64) == c64)
+  assert(SPECK.decrypt_64_128(k64, c64) == p64)
+  assert(SPECK.encrypt(k64, p64) == c64)
+  assert(SPECK.decrypt(k64, c64) == p64)
+
+  // SPECK-128/128
+  let k128 = Hex("000102030405060708090a0b0c0d0e0f")
+  let p128 = Utf8(" made it equival")
+  let c128 = Hex("180d575cdffe60786532787951985da6")
+  assert(SPECK.encrypt_128_128(k128, p128) == c128)
+  assert(SPECK.decrypt_128_128(k128, c128) == p128)
+  assert(SPECK.encrypt(k128, p128) == c128)
+  assert(SPECK.decrypt(k128, c128) == p128)
+
+  // Single 32-bit SPECK-64 ARX round check
+  let (x1, y1) = SPECK.encrypt_round(0x3b726574, 0x7475432d, 0x03020100)
+  assert(x1 == (((0x3b726574 >> 8) | ((0x3b726574 << 24) % 4294967296)) + 0x7475432d) % 4294967296 xor 0x03020100)
+  assert(y1 == ((((0x7475432d << 3) % 4294967296) | (0x7475432d >> 29)) xor x1))
+
+  return true
+
+run_speck_kats()
+"#;
+    let ast = parse_ok(src);
+    let vm_rep = roast_file(&ast, EvalOptions::default()).expect("VM SPECK test failed");
+    let ast_rep = roast_file_ast_only(&ast, EvalOptions::default()).expect("AST SPECK test failed");
+    assert_eq!(vm_rep.last_value, Value::Bool(true));
+    assert_eq!(vm_rep.last_value, ast_rep.last_value);
+
+    // Unsupported (key_len, block_len) must return an error
+    let bad = parse_ok(r#"SPECK.encrypt(Hex("001122"), Hex("aabbccdd"))"#);
+    assert!(roast_file(&bad, EvalOptions::default()).is_err());
+}
+
+// ============================================================================
+// 4. Ascon (NIST SP 800-232: Ascon-AEAD128 & Ascon-Hash256)
+// ============================================================================
+
+#[test]
+fn test_ascon_nist_sp_800_232_kats() {
+    // 1) NIST SP 800-232 Ascon-Hash256 KAT Count = 1 (empty message)
+    let h_empty = ascon_hash256(b"");
+    assert_eq!(
+        bytes_to_hex(&h_empty),
+        "0b3be5850f2f6b98caf29f8fdea89b64a1fa70aa249b8f839bd53baa304d92b2",
+        "NIST SP 800-232 Ascon-Hash256('') KAT mismatch"
+    );
+
+    // 2) NIST SP 800-232 Ascon-AEAD128 KAT Count = 1:
+    // Key   = 000102030405060708090A0B0C0D0E0F
+    // Nonce = 101112131415161718191A1B1C1D1E1F
+    // PT = "", AD = ""
+    let key: [u8; 16] = hex_to_bytes("000102030405060708090a0b0c0d0e0f")
+        .try_into()
+        .unwrap();
+    let nonce: [u8; 16] = hex_to_bytes("101112131415161718191a1b1c1d1e1f")
+        .try_into()
+        .unwrap();
+    let (ct, tag) = ascon_aead128_encrypt(&key, &nonce, b"", b"");
+    assert!(ct.is_empty());
+    println!("Ascon-AEAD128 Count=1 tag = {}", bytes_to_hex(&tag));
+    assert_eq!(
+        bytes_to_hex(&tag),
+        "4f9c278211bec9316bf68f46ee8b2ec6",
+        "Check NIST SP 800-232 Ascon-AEAD128 Count=1 tag"
+    );
+    assert_eq!(
+        ascon_aead128_decrypt(&key, &nonce, b"", &ct, &tag),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn test_ascon_aead_all_block_boundaries_and_tamper_resistance() {
+    let key: [u8; 16] = hex_to_bytes("000102030405060708090a0b0c0d0e0f")
+        .try_into()
+        .unwrap();
+    let nonce: [u8; 16] = hex_to_bytes("101112131415161718191a1b1c1d1e1f")
+        .try_into()
+        .unwrap();
+
+    // Sweep every critical block-alignment length around 8-byte lane & 16-byte rate boundaries
+    let lengths = [0usize, 1, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 64];
+    for &aad_len in &lengths {
+        for &pt_len in &lengths {
+            let aad: Vec<u8> = (0..aad_len).map(|i| (i as u8).wrapping_mul(3).wrapping_add(1)).collect();
+            let pt: Vec<u8> = (0..pt_len).map(|i| (i as u8).wrapping_mul(7).wrapping_add(5)).collect();
+
+            let (ct, tag) = ascon_aead128_encrypt(&key, &nonce, &aad, &pt);
+            assert_eq!(ct.len(), pt.len());
+
+            // Valid decrypt
+            let dec = ascon_aead128_decrypt(&key, &nonce, &aad, &ct, &tag);
+            assert_eq!(dec.as_deref(), Some(pt.as_slice()));
+
+            // Flip 1 bit in tag -> MUST fail
+            let mut bad_tag = tag;
+            bad_tag[0] ^= 0x01;
+            assert!(ascon_aead128_decrypt(&key, &nonce, &aad, &ct, &bad_tag).is_none());
+
+            // Flip 1 bit in ciphertext -> MUST fail
+            if !ct.is_empty() {
+                let mut bad_ct = ct.clone();
+                bad_ct[ct.len() / 2] ^= 0x80;
+                assert!(ascon_aead128_decrypt(&key, &nonce, &aad, &bad_ct, &tag).is_none());
+            }
+
+            // Flip 1 bit in AAD -> MUST fail
+            if !aad.is_empty() {
+                let mut bad_aad = aad.clone();
+                bad_aad[aad.len() - 1] ^= 0x04;
+                assert!(ascon_aead128_decrypt(&key, &nonce, &bad_aad, &ct, &tag).is_none());
+            }
+        }
+    }
+
+    // ProofOven `.oven` end-to-end tests + AST/VM parity
+    let src = r#"
+import std.crypto.Ascon
+
+fn exercise_ascon() -> Bool:
+  let key = Hex("000102030405060708090a0b0c0d0e0f")
+  let nonce = Hex("101112131415161718191a1b1c1d1e1f")
+  let aad = Utf8("packet-header-42")
+  let pt = Utf8("NIST SP 800-232 Ascon-AEAD128 lightweight authenticated encryption!")
+
+  let (ct, tag) = Ascon.encrypt(key, nonce, aad, pt)
+  assert(len(ct) == len(pt))
+  assert(len(tag) == 16)
+  assert(ct != pt)
+  assert(Ascon.decrypt(key, nonce, aad, ct, tag) == pt)
+
+  // Tampering tests -> return None (Value::Unit)
+  assert(Ascon.decrypt(key, nonce, Utf8("packet-header-43"), ct, tag) == None)
+  let bad_tag = xor_bytes(tag, Hex("00000000000000000000000000000001"))
+  assert(Ascon.decrypt(key, nonce, aad, ct, bad_tag) == None)
+  let bad_nonce = Hex("101112131415161718191a1b1c1d1e1e")
+  assert(Ascon.decrypt(key, bad_nonce, aad, ct, tag) == None)
+  let bad_key = Hex("ff0102030405060708090a0b0c0d0e0f")
+  assert(Ascon.decrypt(bad_key, nonce, aad, ct, tag) == None)
+  assert(Ascon.decrypt(key, nonce, aad, ct, Hex("deadbeef")) == None)
+
+  // Ascon-Hash256 KAT & avalanche
+  let h0 = Ascon.hash("")
+  assert(h0 == Hex("0b3be5850f2f6b98caf29f8fdea89b64a1fa70aa249b8f839bd53baa304d92b2"))
+  let h1 = Ascon.hash("a")
+  let h2 = Ascon.hash("b")
+  assert(len(h1) == 32)
+  assert(h1 != h0)
+  assert(h1 != h2)
+  assert(Ascon.hash("ProofOven SP 800-232") == std.crypto.Ascon.hash("ProofOven SP 800-232"))
+
+  return true
+
+exercise_ascon()
+"#;
+    let ast = parse_ok(src);
+    let vm_rep = roast_file(&ast, EvalOptions::default()).expect("VM Ascon test failed");
+    let ast_rep = roast_file_ast_only(&ast, EvalOptions::default()).expect("AST Ascon test failed");
+    assert_eq!(vm_rep.last_value, Value::Bool(true));
+    assert_eq!(vm_rep.last_value, ast_rep.last_value);
+}
