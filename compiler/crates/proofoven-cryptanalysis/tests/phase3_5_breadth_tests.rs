@@ -1,0 +1,716 @@
+//! Independent scenario matrix for the broader Mode-B RSA attack surface and
+//! key-file decoders added after the initial Phase 3.5 implementation.
+
+use num_bigint::BigInt;
+use proofoven_cryptanalysis::targeted::{
+    audit_targets, parse_bigint, AttackBudget, AuditPolicy, ConcreteTarget, PartialPrimeHint,
+    RsaKeyTarget,
+};
+use proofoven_cryptanalysis::targeted_keys::{load_rsa_key_file, parse_rsa_key_text};
+use proofoven_lattice::{
+    bellcore_fault_factor, ecm_factor, factor_from_crt_exponent, factor_from_private_exponent,
+    franklin_reiter_related, pollard_pm1_factor, pollard_rho_factor, roca_fingerprint,
+    williams_pp1_factor, RelatedMessageResult,
+};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn bi(s: &str) -> BigInt {
+    parse_bigint(s).unwrap()
+}
+
+fn mod_inv(a: &BigInt, n: &BigInt) -> Option<BigInt> {
+    use num_integer::Integer;
+    use num_traits::One;
+    let r = ((a % n) + n) % n;
+    let eg = r.extended_gcd(n);
+    if eg.gcd.is_one() {
+        Some(((eg.x % n) + n) % n)
+    } else {
+        None
+    }
+}
+
+fn audit(target: ConcreteTarget) -> proofoven_cryptanalysis::ConcreteAuditReport {
+    let mut budget = AttackBudget::default();
+    audit_targets(&[target], &AuditPolicy::default(), &mut budget)
+}
+
+fn rsa_target(p: &BigInt, q: &BigInt, e: &BigInt) -> RsaKeyTarget {
+    let n = p * q;
+    let phi = (p - 1) * (q - 1);
+    let d = mod_inv(e, &phi).expect("e invertible modulo phi");
+    let dp = mod_inv(e, &(p - 1)).expect("e invertible modulo p-1");
+    let dq = mod_inv(e, &(q - 1)).expect("e invertible modulo q-1");
+    let qinv = mod_inv(q, p).expect("q invertible modulo p");
+    let mut key = RsaKeyTarget::public(n, e.clone());
+    key.d = Some(d);
+    key.dp = Some(dp);
+    key.dq = Some(dq);
+    key.qinv = Some(qinv);
+    key
+}
+
+fn temp_path(name: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join("proofoven_phase3_5_breadth_tests")
+        .join(format!("{}_{}", std::process::id(), name))
+}
+
+fn write_temp(name: &str, bytes: &[u8]) -> PathBuf {
+    let path = temp_path(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+// ---------------------------------------------------------------------------
+// Independent factoring primitives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn factoring_primitives_on_multiple_known_scenarios_and_negatives() {
+    // (a) Pollard p-1: 10009 - 1 = 2^3 * 3^2 * 139 (smooth in B1=200).
+    let p_smooth_minus = bi("10009");
+    let q = bi("1000003");
+    let n = &p_smooth_minus * &q;
+    let mut ops = 5_000_000u64;
+    let (a, b) = pollard_pm1_factor(&n, 200, 1000, &mut ops).expect("p-1 factor");
+    assert_eq!(&a * &b, n);
+    assert!(a == p_smooth_minus || a == q);
+
+    // (b) Williams p+1: 10007 + 1 = 10008 = 2^3 * 3^2 * 139.
+    let p_smooth_plus = bi("10007");
+    let n2 = &p_smooth_plus * &q;
+    let mut ops = 5_000_000u64;
+    let (a, b) = williams_pp1_factor(&n2, 200, &mut ops).expect("p+1 factor");
+    assert_eq!(&a * &b, n2);
+
+    // (c) Pollard rho on several distinct composites (balanced and unbalanced).
+    for (ps, qs, seed) in [
+        ("10007", "10009", 1u64),
+        ("1000003", "1500007", 7),
+        ("65537", "2000003", 17),
+    ] {
+        let p = bi(ps);
+        let q = bi(qs);
+        let n = &p * &q;
+        let mut ops = 2_000_000u64;
+        let (a, b) = pollard_rho_factor(&n, seed, &mut ops).expect("rho factor");
+        assert_eq!(&a * &b, n);
+        assert!(a > BigInt::from(1) && b > BigInt::from(1));
+    }
+
+    // (d) ECM on multiple primes of different bit sizes.
+    for (ps, qs) in [("65537", "2000003"), ("1000003", "1500007")] {
+        let p = bi(ps);
+        let q = bi(qs);
+        let n = &p * &q;
+        let mut ops = 5_000_000u64;
+        let (a, b) = ecm_factor(&n, 2000, 24, &mut ops).expect("ecm factor");
+        assert_eq!(&a * &b, n);
+    }
+
+    // Negative: exhausted operation budgets must return None without fabricating factors.
+    let composite = bi("10007") * bi("2000003");
+    let mut ops = 0u64;
+    assert!(pollard_pm1_factor(&composite, 200, 1000, &mut ops).is_none());
+    let mut ops = 0u64;
+    assert!(williams_pp1_factor(&composite, 200, &mut ops).is_none());
+    let mut ops = 0u64;
+    assert!(pollard_rho_factor(&composite, 1, &mut ops).is_none());
+    let mut ops = 0u64;
+    assert!(ecm_factor(&composite, 2000, 24, &mut ops).is_none());
+
+    // Negative: prime modulus has no nontrivial factor.
+    let prime = bi("1000003");
+    let mut ops = 200_000u64;
+    assert!(pollard_pm1_factor(&prime, 200, 1000, &mut ops).is_none());
+    let mut ops = 200_000u64;
+    assert!(williams_pp1_factor(&prime, 200, &mut ops).is_none());
+    let mut ops = 200_000u64;
+    assert!(pollard_rho_factor(&prime, 1, &mut ops).is_none());
+    let mut ops = 200_000u64;
+    assert!(ecm_factor(&prime, 500, 4, &mut ops).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Private exponent / CRT exponent leakage
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d_dp_dq_recovery_across_multiple_keys_and_negative_cases() {
+    for (ps, qs, es) in [
+        ("10007", "10009", "65537"),
+        ("1000003", "1500007", "65537"),
+        ("65537", "2000003", "65537"),
+        ("1000000007", "1000000009", "65537"),
+    ] {
+        let p = bi(ps);
+        let q = bi(qs);
+        let n = &p * &q;
+        let e = bi(es);
+        let key = rsa_target(&p, &q, &e);
+        let d = key.d.as_ref().unwrap();
+        let (a, b) = factor_from_private_exponent(&n, &e, d).expect("factor from d");
+        assert_eq!(&a * &b, n);
+        assert!(a == p || a == q);
+
+        let (a, b) = factor_from_crt_exponent(&n, &e, key.dp.as_ref().unwrap()).expect("dp factor");
+        assert_eq!(&a * &b, n);
+        let (a, b) = factor_from_crt_exponent(&n, &e, key.dq.as_ref().unwrap()).expect("dq factor");
+        assert_eq!(&a * &b, n);
+    }
+
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let e = bi("65537");
+    assert!(factor_from_private_exponent(&n, &e, &bi("1")).is_none());
+    assert!(factor_from_private_exponent(&n, &e, &bi("2")).is_none());
+    assert!(factor_from_crt_exponent(&n, &e, &bi("1")).is_none());
+    assert!(factor_from_crt_exponent(&n, &e, &bi("2")).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Bellcore CRT fault attack
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bellcore_fault_both_branches_and_negative_cases() {
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let e = bi("65537");
+    let key = rsa_target(&p, &q, &e);
+    let d = key.d.unwrap();
+    let dp = key.dp.unwrap();
+    let dq = key.dq.unwrap();
+    let qinv = key.qinv.unwrap();
+    let pinv = mod_inv(&p, &q).unwrap();
+    let m = bi("1234567");
+
+    // Fault in the q branch: signature is correct mod p, faulty mod q.
+    let m1 = m.modpow(&d, &p);
+    let m2 = (&m.modpow(&dq, &q) + 1) % &q;
+    let h = ((&m2 - &m1) * &qinv) % &p;
+    let faulty_q = &m1 + &h * &p;
+    let (a, b) = bellcore_fault_factor(&n, &e, &faulty_q, &m).expect("fault-in-q factor");
+    assert_eq!(&a * &b, n);
+
+    // Fault in the p branch: signature is correct mod q, faulty mod p.
+    let m2 = m.modpow(&d, &q);
+    let m1 = (&m.modpow(&dp, &p) + 1) % &p;
+    let h = ((&m2 - &m1) * &pinv) % &q;
+    let faulty_p = &m1 + &h * &p;
+    let (a, b) = bellcore_fault_factor(&n, &e, &faulty_p, &m).expect("fault-in-p factor");
+    assert_eq!(&a * &b, n);
+
+    // Negative: a correct signature and an unrelated message reveal no factor.
+    let valid = m.modpow(&d, &n);
+    assert!(bellcore_fault_factor(&n, &e, &valid, &m).is_none());
+    assert!(bellcore_fault_factor(&n, &e, &faulty_q, &(&m + 1)).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Franklin-Reiter related messages
+// ---------------------------------------------------------------------------
+
+#[test]
+fn franklin_reiter_various_exponents_deltas_and_negatives() {
+    let p = bi("1000003");
+    let q = bi("1500007");
+    let n = &p * &q;
+    for es in [3u32, 5, 7] {
+        let e = BigInt::from(es);
+        for (ms, ds) in [("12345", "7"), ("999999", "1"), ("424242", "-3")] {
+            let m = bi(ms);
+            let delta = bi(ds);
+            let c1 = m.modpow(&e, &n);
+            let c2 = (&m + &delta).modpow(&e, &n);
+            match franklin_reiter_related(&n, es, &c1, &c2, &delta) {
+                Some(RelatedMessageResult::Message(got)) => assert_eq!(got, m),
+                Some(RelatedMessageResult::Factor(a, b)) => {
+                    assert_eq!(&a * &b, n);
+                }
+                None => panic!("expected recovery for e={es}, m={ms}, delta={ds}"),
+            }
+        }
+    }
+
+    // Negative: unrelated ciphertexts must not return the original message.
+    let e = 3u32;
+    let e_big = BigInt::from(e);
+    let m = bi("12345");
+    let c1 = m.modpow(&e_big, &n);
+    let c2 = bi("54321").modpow(&e_big, &n);
+    let res = franklin_reiter_related(&n, e, &c1, &c2, &bi("7"));
+    assert!(
+        !matches!(res, Some(RelatedMessageResult::Message(got)) if got == m),
+        "unrelated ciphertexts falsely produced m"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Stereotyped / short-pad Coppersmith recovery
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stereotyped_message_recovery_multiple_and_negative() {
+    // e=3, ~60-bit modulus, 8 unknown low bits.
+    let p = bi("1000000007");
+    let q = bi("1000000009");
+    let n = &p * &q;
+    let e = bi("3");
+    for (prefix, bits, msg) in [
+        ("0x123400", 8usize, "0x123456"),
+        ("0xabcdef00", 8, "0xabcdef42"),
+        ("0x100000", 4, "0x10000a"),
+    ] {
+        let mut key = RsaKeyTarget::public(n.clone(), e.clone());
+        key.c = Some(bi(msg).modpow(&e, &n));
+        key.message_prefix = Some(bi(prefix));
+        key.message_prefix_shift = Some(bits);
+        let rep = audit(ConcreteTarget::RsaKey(key));
+        let w = rep
+            .witnesses
+            .iter()
+            .find(|w| w.attack_id == "BRK-RSA-STEREOTYPED")
+            .unwrap_or_else(|| panic!("checks={:?}", rep.targets[0].checks));
+        assert!(w.recovered_secret.as_deref().unwrap().contains(&bi(msg).to_str_radix(16)));
+    }
+
+    // e=5 on a larger modulus with a small unknown suffix.
+    let p5 = bi("1000003");
+    let q5 = bi("1500007");
+    let n5 = &p5 * &q5;
+    let e5 = bi("5");
+    let msg5 = bi("0x1234");
+    let mut key5 = RsaKeyTarget::public(n5.clone(), e5.clone());
+    key5.c = Some(msg5.modpow(&e5, &n5));
+    key5.message_prefix = Some(bi("0x1230"));
+    key5.message_prefix_shift = Some(4);
+    let rep = audit(ConcreteTarget::RsaKey(key5));
+    assert!(
+        rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-STEREOTYPED"),
+        "checks={:?}",
+        rep.targets[0].checks
+    );
+
+    // Negative: too many unknown bits with an actually large unknown root
+    // (no small root within the Coppersmith bound) must emit no witness.
+    let mut neg = RsaKeyTarget::public(n.clone(), e.clone());
+    let large_root = (BigInt::from(1) << 39usize) + BigInt::from(0xabcdefu32);
+    let large_msg = bi("0x123400") + &large_root;
+    neg.c = Some(large_msg.modpow(&e, &n));
+    neg.message_prefix = Some(bi("0x123400"));
+    neg.message_prefix_shift = Some(40);
+    let rep = audit(ConcreteTarget::RsaKey(neg));
+    assert!(
+        !rep.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-STEREOTYPED"),
+        "unexpected stereotyped witness={:?}",
+        rep.witnesses
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Partial dp/dq Coppersmith (small e)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn partial_dp_dq_msb_lsb_four_modes_and_negative() {
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let e = bi("5");
+    let key = rsa_target(&p, &q, &e);
+    let p_bits = p.bits() as usize;
+    let q_bits = q.bits() as usize;
+    assert_eq!(p_bits, q_bits);
+    let known_bits = p_bits - 2;
+
+    for (is_dq, is_lsb) in [(false, false), (false, true), (true, false), (true, true)] {
+        let exponent = if is_dq {
+            key.dq.clone().unwrap()
+        } else {
+            key.dp.clone().unwrap()
+        };
+        let hint = if is_lsb {
+            let mask = (BigInt::from(1) << known_bits) - 1;
+            PartialPrimeHint {
+                bits: known_bits,
+                value: &exponent & &mask,
+                p_bits: Some(if is_dq { q_bits } else { p_bits }),
+            }
+        } else {
+            PartialPrimeHint {
+                bits: known_bits,
+                value: &exponent >> 2usize,
+                p_bits: Some(if is_dq { q_bits } else { p_bits }),
+            }
+        };
+        let mut target = RsaKeyTarget::public(n.clone(), e.clone());
+        match (is_dq, is_lsb) {
+            (false, false) => target.partial_dp_msb = Some(hint),
+            (false, true) => target.partial_dp_lsb = Some(hint),
+            (true, false) => target.partial_dq_msb = Some(hint),
+            (true, true) => target.partial_dq_lsb = Some(hint),
+        }
+        let rep = audit(ConcreteTarget::RsaKey(target));
+        assert!(
+            rep.witnesses
+                .iter()
+                .any(|w| w.attack_id == "BRK-RSA-CRT-EXPONENT-LEAK"),
+            "is_dq={is_dq} is_lsb={is_lsb} checks={:?}",
+            rep.targets[0].checks
+        );
+    }
+
+    // Negative: deliberately wrong partial bits must not produce a factor witness.
+    let bad_hint = PartialPrimeHint {
+        bits: known_bits,
+        value: (&key.dp.clone().unwrap() >> 2usize) ^ BigInt::from(1),
+        p_bits: Some(p_bits),
+    };
+    let mut bad = RsaKeyTarget::public(n, e);
+    bad.partial_dp_msb = Some(bad_hint);
+    let rep = audit(ConcreteTarget::RsaKey(bad));
+    assert!(
+        !rep.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-CRT-EXPONENT-LEAK"),
+        "unexpected CRT-exponent witness={:?}",
+        rep.witnesses
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ROCA heuristic fingerprint
+// ---------------------------------------------------------------------------
+
+#[test]
+fn roca_fingerprint_positive_and_negative_residues() {
+    let primes = [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
+    let mut m = BigInt::from(1);
+    for p in primes {
+        m *= BigInt::from(p);
+    }
+    // n mod M = 65537 = 65537^1.
+    let positive = &m * BigInt::from(3) + BigInt::from(65537u64);
+    assert!(roca_fingerprint(&positive));
+    // n mod M = 1 = 65537^0.
+    let exponent_zero = &m * BigInt::from(3) + BigInt::from(1);
+    assert!(roca_fingerprint(&exponent_zero));
+    // Multiplicative power: n mod M = 65537^2 mod M.
+    let sq = BigInt::from(65537u64).modpow(&BigInt::from(2u32), &m);
+    let positive_sq = &m * BigInt::from(3) + &sq;
+    assert!(roca_fingerprint(&positive_sq));
+    // Negative: even modulus returns false immediately; residue 3 is not in the subgroup.
+    assert!(!roca_fingerprint(&(&m * BigInt::from(3) + BigInt::from(2))));
+    assert!(!roca_fingerprint(&(&m * BigInt::from(3) + BigInt::from(3))));
+    assert!(!roca_fingerprint(&BigInt::from(0)));
+}
+
+// ---------------------------------------------------------------------------
+// Key-file decoding (all formats + negative inputs)
+// ---------------------------------------------------------------------------
+
+fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut v = vec![tag];
+    if content.len() < 128 {
+        v.push(content.len() as u8);
+    } else if content.len() < 256 {
+        v.extend([0x81, content.len() as u8]);
+    } else {
+        v.extend([0x82, (content.len() >> 8) as u8, content.len() as u8]);
+    }
+    v.extend_from_slice(content);
+    v
+}
+
+fn der_int(x: &BigInt) -> Vec<u8> {
+    let bytes = x.to_bytes_be().1;
+    let mut content = Vec::new();
+    if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+        content.push(0);
+    }
+    content.extend(bytes);
+    tlv(0x02, &content)
+}
+
+fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut content = Vec::new();
+    for p in parts {
+        content.extend_from_slice(p);
+    }
+    tlv(0x30, &content)
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(T[(b[0] >> 2) as usize] as char);
+        out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn rsa_oid() -> Vec<u8> {
+    tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+    )
+}
+
+fn test_key_material() -> (
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    BigInt,
+    Vec<u8>,
+) {
+    let p = bi("1000003");
+    let q = bi("1000007");
+    let n = &p * &q;
+    let e = bi("65537");
+    let d = mod_inv(&e, &((&p - 1) * (&q - 1))).unwrap();
+    let dp = mod_inv(&e, &(&p - 1)).unwrap();
+    let dq = mod_inv(&e, &(&q - 1)).unwrap();
+    let qinv = mod_inv(&q, &p).unwrap();
+    let pub_seq = der_seq(&[der_int(&n), der_int(&e)]);
+    (p, q, n, e, d, dp, dq, qinv, bi("0"), pub_seq)
+}
+
+#[test]
+fn keyfile_all_formats_roundtrip_and_negative_inputs() {
+    let (_p, _q, n, e, d, dp, dq, qinv, version, pub_seq) = test_key_material();
+
+    // PKCS#1 private key sequence.
+    let priv_seq = der_seq(&[
+        der_int(&version),
+        der_int(&n),
+        der_int(&e),
+        der_int(&d),
+        der_int(&bi("1000003")),
+        der_int(&bi("1000007")),
+        der_int(&dp),
+        der_int(&dq),
+        der_int(&qinv),
+    ]);
+
+    // SPKI PUBLIC KEY.
+    let spki = der_seq(&[
+        der_seq(&[rsa_oid(), tlv(0x05, &[])]),
+        tlv(0x03, &{
+            let mut b = vec![0];
+            b.extend(&pub_seq);
+            b
+        }),
+    ]);
+    let spki_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64(&spki)
+    );
+    let parsed = parse_rsa_key_text(&spki_pem).unwrap();
+    assert_eq!((parsed.n.clone(), parsed.e.clone()), (n.clone(), e.clone()));
+
+    // PKCS#1 RSA PUBLIC KEY.
+    let pkcs1_pub_pem = format!(
+        "-----BEGIN RSA PUBLIC KEY-----\n{}\n-----END RSA PUBLIC KEY-----\n",
+        b64(&pub_seq)
+    );
+    let parsed = parse_rsa_key_text(&pkcs1_pub_pem).unwrap();
+    assert_eq!(parsed.n, n);
+
+    // PKCS#1 RSA PRIVATE KEY.
+    let pkcs1_priv_pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        b64(&priv_seq)
+    );
+    let parsed = parse_rsa_key_text(&pkcs1_priv_pem).unwrap();
+    assert_eq!(parsed.d, Some(d.clone()));
+    assert_eq!(parsed.dp, Some(dp.clone()));
+    assert_eq!(parsed.dq, Some(dq.clone()));
+    assert_eq!(parsed.qinv, Some(qinv.clone()));
+
+    // PKCS#8 PRIVATE KEY.
+    let pkcs8 = der_seq(&[
+        der_int(&version),
+        der_seq(&[rsa_oid(), tlv(0x05, &[])]),
+        tlv(0x04, &priv_seq),
+    ]);
+    let pkcs8_pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        b64(&pkcs8)
+    );
+    let parsed = parse_rsa_key_text(&pkcs8_pem).unwrap();
+    assert_eq!(parsed.d, Some(d.clone()));
+
+    // Raw DER for public and PKCS#8 private.
+    let raw_pub = write_temp("raw_pub.der", &pub_seq);
+    let doc = load_rsa_key_file(&raw_pub, &BTreeMap::new()).unwrap();
+    assert_eq!(doc.targets.len(), 1);
+    let raw_priv = write_temp("raw_priv.der", &pkcs8);
+    let doc = load_rsa_key_file(&raw_priv, &BTreeMap::new()).unwrap();
+    let ConcreteTarget::RsaKey(key) = &doc.targets[0] else {
+        panic!("expected RSA target");
+    };
+    assert_eq!(key.d, Some(d.clone()));
+
+    // OpenSSH ssh-rsa public key.
+    let mut blob = Vec::new();
+    let push_str = |blob: &mut Vec<u8>, s: &[u8]| {
+        blob.extend((s.len() as u32).to_be_bytes());
+        blob.extend_from_slice(s);
+    };
+    push_str(&mut blob, b"ssh-rsa");
+    push_str(&mut blob, &e.to_bytes_be().1);
+    let mut nbytes = n.to_bytes_be().1;
+    if nbytes.first().is_some_and(|b| b & 0x80 != 0) {
+        nbytes.insert(0, 0);
+    }
+    push_str(&mut blob, &nbytes);
+    let ssh = format!("ssh-rsa {} comment@host", b64(&blob));
+    assert_eq!(parse_rsa_key_text(&ssh).unwrap().n, n);
+
+    // Negative inputs: encrypted key, non-RSA OID, malformed base64, truncated DER, non-RSA SSH.
+    let encrypted = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    assert!(parse_rsa_key_text(encrypted).is_err());
+    let ec_oid = tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
+    let ec_spki = der_seq(&[der_seq(&[ec_oid, tlv(0x05, &[])]), tlv(0x03, &[0])]);
+    let ec_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64(&ec_spki)
+    );
+    assert!(parse_rsa_key_text(&ec_pem).is_err());
+    let bad_b64 = "-----BEGIN RSA PUBLIC KEY-----\n!!!!\n-----END RSA PUBLIC KEY-----\n";
+    assert!(parse_rsa_key_text(bad_b64).is_err());
+    let truncated = write_temp("truncated.der", &[0x30, 0x82, 0x01]);
+    assert!(load_rsa_key_file(&truncated, &BTreeMap::new()).is_err());
+    let ed_ssh = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    assert!(parse_rsa_key_text(ed_ssh).is_err());
+
+    // Param overrides are applied through load_rsa_key_file.
+    let pem_path = write_temp("key.pem", pkcs1_pub_pem.as_bytes());
+    let mut params = BTreeMap::new();
+    params.insert("e".to_string(), "17".to_string());
+    let doc = load_rsa_key_file(&pem_path, &params).unwrap();
+    let ConcreteTarget::RsaKey(key) = &doc.targets[0] else {
+        panic!("expected RSA target");
+    };
+    assert_eq!(key.e, bi("17"));
+}
+
+// ---------------------------------------------------------------------------
+// Audit-level integration, horizons and no false positives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_detects_supplied_d_dp_dq_bellcore_and_honest_horizon() {
+    let p = bi("10007");
+    let q = bi("10009");
+    let n = &p * &q;
+    let e = bi("65537");
+
+    // Full private key material: both d and dp/dq attacks should be reported.
+    let key = rsa_target(&p, &q, &e);
+    let rep = audit(ConcreteTarget::RsaKey(key));
+    for id in [
+        "BRK-RSA-D-LEAK",
+        "BRK-RSA-CRT-EXPONENT-LEAK",
+    ] {
+        assert!(
+            rep.witnesses.iter().any(|w| w.attack_id == id && w.reexecuted_verified),
+            "missing {id}; witnesses={:?}",
+            rep.witnesses
+        );
+    }
+    let horizon = &rep.targets[0].horizon;
+    assert!(horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("private exponent d")));
+    assert!(horizon
+        .searched_attacks
+        .iter()
+        .any(|s| s.contains("dp")));
+
+    // Public-only target with irrelevant CSR fields produces no false witnesses.
+    let mut clean = RsaKeyTarget::public(n, e);
+    clean.c = Some(bi("42"));
+    let rep = audit(ConcreteTarget::RsaKey(clean));
+    assert!(!rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-BELLCORE"));
+    assert!(!rep.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-FRANKLIN-REITER"));
+}
+
+#[test]
+fn exhausted_budget_skips_new_attacks_without_false_witnesses() {
+    let p = bi("1000003");
+    let q = bi("1500007");
+    let n = &p * &q;
+    let mut key = RsaKeyTarget::public(n, bi("65537"));
+    key.c = Some(bi("12345"));
+    key.related_c = Some(bi("123456"));
+    key.related_delta = Some(bi("1"));
+    let mut budget = AttackBudget {
+        max_ops: 1,
+        used_ops: 0,
+        max_lattice_dim: 48,
+    };
+    let rep = audit_targets(
+        &[ConcreteTarget::RsaKey(key)],
+        &AuditPolicy::default(),
+        &mut budget,
+    );
+    assert!(rep.witnesses.is_empty(), "witnesses={:?}", rep.witnesses);
+    let bounds = &rep.targets[0].horizon.horizon_bounds;
+    assert!(
+        bounds.contains("budget") || bounds.contains("exhausted"),
+        "bounds={bounds}"
+    );
+    let mut b = AttackBudget {
+        max_ops: 1,
+        used_ops: 0,
+        max_lattice_dim: 48,
+    };
+    let rep2 = audit_targets(
+        &[ConcreteTarget::RsaKey(RsaKeyTarget::public(
+            bi("1000000007"),
+            bi("65537"),
+        ))],
+        &AuditPolicy::default(),
+        &mut b,
+    );
+    assert!(rep2.witnesses.is_empty());
+    let horizon = &rep2.targets[0].horizon;
+    assert!(
+        horizon.horizon_bounds.to_lowercase().contains("budget")
+            || horizon
+                .horizon_bounds
+                .to_lowercase()
+                .contains("skipped"),
+        "bounds={}",
+        horizon.horizon_bounds
+    );
+}

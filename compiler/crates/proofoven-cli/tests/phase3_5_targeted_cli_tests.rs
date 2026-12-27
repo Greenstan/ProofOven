@@ -430,3 +430,91 @@ fn attack_key_file_pem_and_openssh_targets() {
     let json = parse_json(&out, "ssh key");
     assert_eq!(json["concrete_audit"]["targets"][0]["target_kind"], "rsa_key");
 }
+
+#[test]
+fn attack_franklin_reiter_bellcore_and_param_overrides_end_to_end() {
+    let dir = temp_dir("rsa_new_attacks");
+
+    let fr = serde_json::json!({
+        "kind": "rsa_key",
+        "label": "fr_related",
+        "n": "0x15d3fa711f5",
+        "e": "0x3",
+        "c": "0x58ca7f5174",
+        "related_c": "0x59895cee0b",
+        "related_delta": "0x7"
+    });
+    let fr_path = write_file(&dir, "fr.json", &fr.to_string());
+    let out = run_oven(&["attack", fr_path.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "franklin-reiter");
+    let witnesses = json["concrete_audit"]["witnesses"].as_array().unwrap();
+    assert!(witnesses.iter().any(|w| {
+        w["attack_id"] == "BRK-RSA-FRANKLIN-REITER" && w["reexecuted_verified"] == true
+    }));
+
+    // Same target with related ciphertext supplied through --param.
+    let fr_base = serde_json::json!({
+        "kind": "rsa_key",
+        "label": "fr_params",
+        "n": "0x15d3fa711f5",
+        "e": "0x3",
+        "c": "0x58ca7f5174"
+    });
+    let fr_params_path = write_file(&dir, "fr_params.json", &fr_base.to_string());
+    let out = run_oven(&[
+        "attack",
+        fr_params_path.to_str().unwrap(),
+        "--param",
+        "related_c=0x59895cee0b",
+        "--param",
+        "related_delta=0x7",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let sarif = parse_json(&out, "fr param sarif");
+    assert!(sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["ruleId"] == "BRK-RSA-FRANKLIN-REITER"));
+
+    let bellcore = serde_json::json!({
+        "kind": "rsa_key",
+        "label": "bellcore_fault",
+        "n": "0x5f8523f",
+        "e": "0x10001",
+        "message": "0x12d687",
+        "faulty_signature": "0x370d881"
+    });
+    let bell_path = write_file(&dir, "bellcore.json", &bellcore.to_string());
+    let out = run_oven(&["attack", bell_path.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "bellcore");
+    assert!(json["concrete_audit"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["attack_id"] == "BRK-RSA-BELLCORE" && w["reexecuted_verified"] == true));
+
+    // Negative: a large random modulus with unrelated relation fields must stay exit 0.
+    let n = (num_bigint::BigInt::from(1u8) << 2047usize)
+        + num_bigint::BigInt::from(12345u32);
+    let clean = serde_json::json!({
+        "kind": "rsa_key",
+        "label": "clean_noise",
+        "n": format!("0x{:x}", n | num_bigint::BigInt::from(1u32)),
+        "e": "0x10001",
+        "c": "0x12345",
+        "related_c": "0x6789a",
+        "related_delta": "0x1"
+    });
+    let clean_path = write_file(&dir, "clean.json", &clean.to_string());
+    let out = run_oven(&["attack", clean_path.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(0), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "clean");
+    let witnesses = json["concrete_audit"]["witnesses"].as_array().unwrap();
+    assert!(witnesses.is_empty(), "witnesses={witnesses:?}");
+    assert_eq!(json["concrete_audit"]["horizon"]["verdict_label"], "NO ATTACK FOUND WITHIN MODEL");
+}
