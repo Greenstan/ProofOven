@@ -18,6 +18,7 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 | **AC4** (`arXiv:2403.15676`, 2024–2025) & **CryptoLine** | Degree-stratified linear-first elimination (~70% linear ZK templates) + hybrid CAS/SMT | Pillar 6.4: Sparse $\mathbb{F}_p$ Gaussian elimination ahead of `qf_ff.rs` Buchberger + simultaneous under- and over-constrained checking |
 | **CLAASP** (TII) | Broad symmetric trail suite (impossible diff, boomerang MILP, division property, rotational-XOR) | Pillar 6.4: Native Rust + bundled `CaDiCaL`/`HiGHS` + `wgpu` implementation at 50×–200× CLAASP speed with Lean-checked LRAT optimality bounds |
 | **`libcrux` Audits** (2025–2026) | Bugs survive at verification seams (wrappers, SIMD fallbacks, deserialization) | Pillar 6.3: Zero-seam differential parity tests across VM ↔ `cook --to rust` ↔ `pulp` SIMD ↔ `wgpu` GPU + strict trust-badge honesty |
+| **Symmetric / Hash / SNARK Proof Theory** (Patarin H-Coeff, Maurer–Renner–Holenstein, Fuchsbauer–Kiltz–Loss AGM) | Transcript-ratio bounds for modes/ciphers, indifferentiability for sponges/hashes, and algebraic-adversary extraction for pairing SNARKs | Pillar 6.5: First-class `by h_coeff` (H-Coefficient / Chi-Squared), `claim: C indiff Ideal using Sim` (Indifferentiability), and `in AGM(G)` / `in GGM(G)` proof models with Lean 4 soundness theorems |
 
 ---
 
@@ -63,6 +64,17 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
    - Extend `symmetric_trails` with **impossible-differential**, **boomerang/BCT MILP**, **rotational-XOR**, and **division-property** encodings backed by bundled `CaDiCaL`/`HiGHS` and `wgpu` Tier-B sweeps.
    - **Performance Target:** **50×–200× faster** than Python/SageMath CLAASP while producing Lean-verified LRAT optimality certificates.
 
+### Pillar 6.5 — Complete Cryptographic Proof Paradigms (`H-Coefficient`, `Indifferentiability`, `AGM`/`GGM`)
+1. **H-Coefficient Technique (`by h_coeff`) & Chi-Squared Method (`lean/ProofOven/Kernel/HCoeff.lean`):**
+   - Add first-class transcript-partitioning syntax (`bad_transcripts`, `good_ratio_bound`) implementing Patarin's H-Coefficient lemma ($\text{Adv} \le \Pr[T_{\text{ideal}} \in \mathcal{T}_{\text{bad}}] + \varepsilon_1$ where $\Pr[T_{\text{real}} = \tau] / \Pr[T_{\text{ideal}} = \tau] \ge 1 - \varepsilon_1$ on good transcripts) and the Chi-Squared divergence bound for modes of operation (`AES-GCM`, `CBC-MAC`, `OCB`, `Even–Mansour`, `Feistel`, `Sponge`).
+   - Mechanize the core H-Coefficient and Chi-Squared inequalities in pure-`Init` `ProofOven.Kernel.HCoeff` with `0` `sorry` and `0` custom axioms.
+2. **Indifferentiability Framework (`claim: Construction indiff IdealPrimitive using Sim`):**
+   - Support Maurer–Renner–Holenstein indifferentiability proofs where the distinguisher queries **both** the construction `C^P` and the underlying ideal primitive `P` (random permutation / ideal cipher / compression function), while the simulator `Sim` simulates `P` consistently with the ideal functionality `F` (e.g., `Sponge`/Keccak, Merkle–Damgård + chop, 6+ round Feistel).
+   - Add dedicated Adequacy Gate checks verifying `Sim` only queries `F` (never secret distinguisher state) and mechanize the indifferentiability composition theorem in Lean 4.
+3. **Idealized Algebraic & Generic Group Models (`in AGM(G)`, `in GGM(G)`):**
+   - Add `in AGM(G)` (Fuchsbauer–Kiltz–Loss) and `in GGM(G)` (Shoup) threat/oracle modifiers so adversary group outputs automatically carry algebraic linear-combination representations (`X = sum_i a_i * G_i`) usable in reductions and Schwartz–Zippel polynomial-identity checks.
+   - Enables direct L3 proofs of modern pairing-based SNARKs (`Groth16`, `Plonk`, `KZG` polynomial commitments), `BLS` multi-signatures, and tight blind signatures without manual Lean escape hatches.
+
 ---
 
 ## 3. Correctness, Completeness & Performance Benchmarks
@@ -75,6 +87,7 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 | **ZK Circuit Verification** | AC4 / Picus / `zkbugs` | **≥95% solved rate**, `< 1 s` median on linear-dominant R1CS/PLONKish circuits | Dual-witness re-execution for under-constrained; UNSAT cert for over-constrained |
 | **Symmetric Trail Search** | CLAASP (Python/SageMath) | **50×–200× faster** across differential, linear, boomerang, impossible-diff & division trails | Concrete trail re-execution + Lean-verified LRAT lower bounds |
 | **Constant-Time & Execution** | Native Rust / `dudect` / LLVM asm | `0` secret `div`/`jcc`/table-loads; `dudect` `|t| < 4.5`; zero-seam VM=Rust=SIMD=GPU parity | Automated `./scripts/check_binary_ct.sh` + cross-backend differential fuzz suite |
+| **Symmetric / Hash / SNARK Paradigms** | Even–Mansour, Sponge, Groth16/KZG | End-to-end L3 proofs via `by h_coeff`, `indiff`, and `in AGM(G)` | `0` `sorry` in `HCoeff.lean` / `Indiff.lean` / `Agm.lean`; paired broken mutants rejected |
 
 ---
 
@@ -83,3 +96,4 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 1. **Zero-TCB Kernel Gate:** Deep-embedded `CryptoExpr` replay in `HopProof.lean` accepts 100% of valid traces and rejects tampered rule applications; `OTP`, `ElGamal/DDH`, `EtM IND-CCA`, `Schnorr/FS`, and `PSI-CA` compile directly from `.oven` game bodies into Lean `StatePkg`/`PRHL` theorems with `0` `sorry` and `< 2.0 s` warm check.
 2. **Relational & Equivalence Gate:** `egglog` reaches 150+ Lean-verified rules in `< 25 ms`; clean-room Rust trace-equivalence engine matches Tamarin/DeepSec verdicts at ≥5× speedup; `AC4` linear-first ZK verifier passes the `zkbugs` + Circom/Halo2 benchmark suite at ≥95% solved rate.
 3. **Zero-Seam CT & Performance Gate:** Full assembly-level CT inspection (`div`/`jcc`/secret loads) + `dudect` (`|t| < 4.5`) pass on all core EC/PQC/symmetric primitives; `cook --to rust --certify` passes translation validation; reproducible benchmark suite confirms ProofOven matches or outperforms peer tools on both speed and LOC/ergonomics.
+4. **Expanded Proof Paradigms Gate:** At least one canonical L3 theorem passes cleanly with paired broken-mutant rejection for each of `by h_coeff` (Even–Mansour / GCM mode), `indiff` (Sponge / Keccak), and `in AGM(G)` (KZG / BLS).

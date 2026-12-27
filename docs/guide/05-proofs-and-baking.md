@@ -1,6 +1,6 @@
-# 05 — Security Proofs & Baking (`oven bake`)
+# 05. Security Proofs & Baking (`oven bake`)
 
-ProofOven is designed so you can start with a fast whiteboard sketch and refine it all the way to a **Lean 4 kernel-certified, concrete bit-security proof** — without rewriting your protocol or silently introducing modeling gaps.
+ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file to a **Lean 4 kernel-certified, concrete bit-security proof (`L3`)**. You do not rewrite the protocol into a separate prover language, and the compiler blocks common modeling shortcuts before certification runs.
 
 ---
 
@@ -17,42 +17,184 @@ Declare a file's rigor level with `level L0`..`level L3` (or override on the com
 
 ---
 
-## 2. Writing Paper-Scale Proofs: `lemma`, `game ... with:`, Multi-Case `proof`, `~>` Chains & `refine`
+## 2. Proof Building Blocks: `lemma`, `game ... with:`, `~>` Chains & `refine`
 
-To keep multi-hop interactive proofs concise and readable, `.oven` provides five dedicated proof structuring tools:
+Five constructs structure multi-hop proofs inside `.oven`:
 
-1. **Reusable `lemma` declarations** — Factor out birthday bounds, single-round DDH re-randomization, or statistical TVD lemmas once and reuse them across hops.
-2. **Incremental game-diff patching (`game H2 = H1 with:`)** — Express each hybrid game as a 2–5 line diff (`replace ... by ...` or `on recv(...)`) instead of copy-pasting the entire protocol.
-3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`)** — Cover completeness and every corruption scenario cleanly inside one theorem.
-4. **Inline `~>` hop chains with `| loss:`** — Chain games visually with explicit proof strategies and explicit per-hop advantage loss.
-5. **Automatic `check_bound` & concrete `refine`** — Verify the combined bound algebra against the theorem's `bound:` claim, then instantiate concrete parameters and security estimators.
+1. **Reusable `lemma` declarations:** Factor out birthday bounds, single-round DDH re-randomization, or statistical TVD steps once and reuse them across theorems.
+2. **Incremental game diffs (`game H2 = H1 with:`):** Express each hybrid game as a short diff (`replace ... by ...` or `on recv(...)`) instead of duplicating the protocol.
+3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`):** Cover completeness and every corruption pattern in one theorem.
+4. **Inline `~>` hop chains with `| loss:`:** Chain adjacent games with an explicit proof strategy and an explicit advantage loss per hop.
+5. **Bound ledger & concrete `refine`:** `check_bound` verifies the summed hop losses against the theorem's `bound:` claim, then `refine` instantiates concrete groups/lattices and checks provable bit-security against `target:`.
 
-### Proof Strategies (`by <tactic>`) & Arguments
+### Proof Strategies (`by <tactic>`)
 
 | Strategy | Syntax & Arguments | When to Use |
 | :--- | :--- | :--- |
 | **`egg`** | `by egg (rule1, rule2, ...)` | Algebraic / structural equivalence discharged by `proofoven-rewrite` equality saturation (e.g., `group_exp_comm`, `bijective_reparam`, `rw_ro_lazy_eager`) |
-| **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Computational game hop reduced to a declared assumption via reduction wrapper `RedName` |
-| **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Multi-round or multi-instance hybrid argument lifting a single-step lemma across `N` iterations |
+| **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Computational game hop reduced to a declared assumption via reduction `RedName` |
+| **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
 | **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Identical-until-bad coupling (`prhl_identical_until_bad`); charges `Pr[flag]` via `bound_lemma` |
-| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Statistical indistinguishability (birthday bounds, leftover hash lemma, lattice Rényi divergence) |
+| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Statistical indistinguishability (perfect secrecy, birthday bounds, leftover hash lemma, lattice Rényi divergence) |
 | **`qrom_o2h`** | `by qrom_o2h (punctured_set) \| loss: 2 * q_H * sqrt(p)` | Quantum Random Oracle One-Way-to-Hiding reprogramming bound under `QPT` |
-| **`forking`** / **`tree_forking`** | `by forking (q_H)` / `by tree_forking (k)` | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols and Bulletproofs |
-| **`induct`** | `by induct r in 1..=delta` | Inductive invariant across stateful reactive rounds |
+| **`forking`** / **`tree_forking`** | `by forking (Assump)` / `by tree_forking (k)` | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs |
+| **`induct`** | `by induct r in 1..=delta` | Inductive invariant across stateful reactive rounds or recursive IVC folding |
 | **`sim_synth`** | `by sim_synth` | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
-| **`admit`** | `by admit("TODO: reason")` | Temporary L2 proof placeholder (produces `◐ PAR-BAKED`; forbidden at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
-| **`lean`** | `by lean("ProofOven.MyCustomTheorem")` | Escape hatch referencing a hand-proved Lean 4 theorem checked by `oven audit-axioms` |
+| **`admit`** | `by admit("TODO: reason")` | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
+| **`lean`** | `by lean("ProofOven.MyCustomTheorem")` | Escape hatch pointing to a hand-proved Lean 4 theorem audited by `oven audit-axioms` |
 
 ### `refine` Block Parameters
 
 | Field | Accepted Values | Purpose |
 | :--- | :--- | :--- |
-| **`profile:`** | Workload parameters (`delta = 1024, q_H = 2^40`) + `metric = br-fixed \| mw-workfactor` | Sets adversary query/round budget and concrete security accounting metric |
+| **`profile:`** | Workload parameters (`delta = 1024, q_H = 2^40, U = 2^30`) + `metric = br-fixed \| mw-workfactor` | Sets adversary query/round/user budget and concrete security accounting metric |
 | **`target:`** | `classical <N> bits` and/or `quantum <N> bits` | Minimum provable bit-security (`lambda_prov < target` triggers `⚠ BURNT (WEAK)`) |
-| **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `MLKEM = 768`) | Instantiates symbolic `secparam` / `algebra` parameters |
+| **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
 | **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
 
-### Complete Multi-Case Proof Example
+---
+
+## 3. Cryptographic Proof Methods in Depth
+
+ProofOven supports seven core cryptographic proof paradigms today, with four more scheduled for Phase 6. Choose the paradigm that matches your security definition rather than forcing a stateful protocol into a stateless game (which Adequacy Gate 1 rejects).
+
+| Proof Method | Claim / Entry Point | Typical Targets |
+| :--- | :--- | :--- |
+| **3.1 Game-Based (IND / Hybrid / Identical-Until-Bad)** | `claim: Real ~= Ideal` + `game H2 = H1 with:` | IND-CPA, IND-CCA, PRF/PRP, multi-user encryption, key indistinguishability |
+| **3.2 Proof by Reduction & Rewinding** | `by reduce Assump using Red`, `by forking`, `by tree_forking` | ElGamal (`DDH`), Schnorr/Fiat-Shamir (`DLOG`), FROST, Bulletproofs |
+| **3.3 Simulation-Based & UC (`realizes`)** | `functionality F`, `simulator Sim`, `claim: Pi realizes F` | ZK, MPC, PSI/PSI-CA, Path ORAM, stateful reactive protocols |
+| **3.4 Information-Theoretic, Statistical & DP** | `bound: 0`, `by stat_tvd`, `by renyi`, `ProofOven.Measure` | OTP, Shamir secret sharing, birthday/LHL bounds, lattice noise flooding, DP |
+| **3.5 Post-Quantum & QROM** | `--quantum`, `QROM`, `by qrom_o2h`, `DDH \| MLWE` | ML-KEM (Fujisaki-Okamoto), hybrid KEMs, BB84 QKD |
+| **3.6 Symbolic / Dolev-Yao (Horn & MSR)** | `oven attack --pillar proto` / `symbolic_msr` | Secrecy, authentication, injective agreement, replay in unbounded sessions |
+| **3.7 Symmetric Provable Resistance** | `oven attack --pillar sym --certify-lrat` | Active S-box lower bounds, DDT/LAT/BCT, Lean-checked LRAT certificates |
+
+---
+
+### 3.1 Game-Based Proofs (IND-CPA, Hybrid & Identical-Until-Bad)
+
+Use game-based proofs (`claim: G0 ~= G1`) for non-reactive security experiments such as IND-CPA, IND-CCA, PRF/PRP indistinguishability, and unforgeability (`Forger ~= Bot`). Each hop links adjacent games with `~>`, and `oven bake` sums all `| loss:` terms via the triangle inequality.
+
+#### Example A: PRF-Based IND-CPA Encryption
+
+```oven
+level L3
+import std.assump.PRF
+
+module PRF_IND_CPA(secparam lambda = 128):
+
+  theorem prf_ind_cpa_security
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_PRF_CPA ~= Ideal_Random_CT
+    bound:   Adv(PRF)
+  proof:
+    Real_PRF_CPA
+      ~> H_random_fn     by reduce PRF using Red_PRF_CPA | loss: Adv(PRF)
+      ~> Ideal_Random_CT by egg (otp_perfect)            | loss: 0
+
+  refine prf_ind_cpa_security:
+    profile: lambda = 128, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-128
+```
+
+#### Example B: Multi-User Hybrid Argument & Concrete Tightness Audit
+
+When lifting a single-user IND game across `U` users (or `delta` rounds), use `by hybrid`. ProofOven tracks the `U * Adv(...)` factor automatically inside `refine`:
+
+```oven
+level L2
+import std.assump.DDH
+
+module MultiUser_PKE(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  lemma single_user_ddh
+    assuming DDH(G)
+    claim:   H0 ~= H1
+    bound:   Adv(DDH(G))
+  proof:
+    H0 ~> H1 by reduce DDH(G) using Red_SingleUser | loss: Adv(DDH(G))
+
+  theorem multiuser_pke_hybrid
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser_PKE ~= Ideal_MultiUser_PKE
+    bound:   U * Adv(DDH(G))
+  proof:
+    Real_MultiUser_PKE
+      ~> Ideal_MultiUser_PKE by hybrid u in 1..=U using single_user_ddh | loss: U * Adv(DDH(G))
+
+  refine multiuser_pke_hybrid:
+    profile: U = 2^30, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256   // 128 b - 30 b = 98 b -> flags BURNT (WEAK)! Use Curve.P384 to pass.
+```
+
+Running `oven bake` on `Curve.P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`** (`E_COMPLEX_TIGHTNESS_COLLAPSE`) because the 30-bit hybrid loss drops provable security from 128 bits to 98 bits. Switching `params: G = Curve.P384` (192 bits - 30 bits = 162 bits >= 128 bits) turns the verdict to **`✓ BAKED`**.
+
+#### Identical-Until-Bad (`by bad_event`)
+
+For games that behave identically unless a failure event fires (such as a Random Oracle collision or invalid extraction), patch the game with `game H2 = H1 with:` to set a boolean flag, then apply `by bad_event(flag) using bound_lemma | loss: eps`. In Lean 4, this corresponds to `prhl_identical_until_bad` and emits a typed `BadEventEvidence` record.
+
+---
+
+### 3.2 Proof by Reduction & Rewinding (`reduce`, `forking`, `tree_forking`)
+
+A reduction step (`by reduce Assump using RedName | loss: ...`) shows that any adversary distinguishing two games can be wrapped by `RedName` to break a declared hardness assumption (`DDH`, `DLOG`, `PRF`, `MLWE`, `ZKP.KnowledgeSoundness`).
+
+#### Direct Reduction + Fiat-Shamir Rewinding Example
+
+```oven
+level L3
+import std.assump.{DDH, DLOG}
+
+module ElGamal_And_Schnorr(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  // 1. Direct reduction: ElGamal IND-CPA -> DDH(G)
+  lemma elgamal_ind_cpa
+    assuming DDH(G)
+    claim: Real_ElGamal_CPA ~= Ideal_Random_CT
+    bound: Adv(DDH(G))
+  proof:
+    Real_ElGamal_CPA
+      ~> H_dh_blind      by egg (group_exp_comm)
+      ~> Ideal_Random_CT by reduce DDH(G) using Red_ElGamalDDH | loss: Adv(DDH(G))
+
+  // 2. Rewinding / Forking Lemma reduction: Fiat-Shamir Schnorr -> DLOG(G)
+  theorem schnorr_forking
+    assuming DLOG(G)
+    threat   malicious static (PPT) in ROM(H_fs)
+    claim:   Forger_Schnorr ~= Bot
+    bound:   q_H * sqrt(Adv(DLOG(G)))
+  proof:
+    Forger_Schnorr
+      ~> Bot by forking(DLOG(G))
+
+  refine schnorr_forking:
+    profile: q_H = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P521   // Required to survive sqrt(Adv(DLOG)) + q_H = 2^40 tightness loss
+```
+
+**Built-in checks on reductions:**
+- **Declaration & cone hygiene (Gate 4):** Every assumption referenced in `by reduce` or `by forking` must appear in the theorem's `assuming ...` or `requires ...` header (`E_ADEQ_UNDECLARED_ASSUMPTION`).
+- **ROM requirement for forking:** `by forking` / `by tree_forking` requires a declared `ROM` (`E_PROVER_FORKING_REQUIRES_ROM`) and is backed by `ProofOven.Kernel.TreeForking` (AFK21 / BN06).
+- **Automated `ReductionFalsifier`:** Before certifying, `oven bake` checks for broken guessing reductions (such as claiming `Adv(B) = (1/4) * Adv(A)` when wrong-guess branches do not cancel) and halts with **`🔥 BURNT`** (`E_REDUCTION_FALSIFIED`). See [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md).
+
+---
+
+### 3.3 Simulation-Based & Universal Composability Proofs (`realizes`, `AsyncUC`)
+
+For interactive multi-party protocols (MPC, ZK, PSI-CA, Path ORAM, threshold signatures), indistinguishability of individual messages is not enough because privacy, correctness, and input independence must hold jointly across adaptive rounds.
+
+In ProofOven, simulation proofs follow three steps:
+1. Declare an ideal **`functionality F`** describing the trusted-party behavior and explicit `leakage:`.
+2. Write the theorem claim as **`claim: MyProtocol realizes F`** with a `case honest(...)` completeness branch and one `case corrupt(P) using Sim_P:` branch per corruption pattern.
+3. Prove `Real(MyProtocol) ~> ... ~> Ideal(Sim_P)` for every corruption case, then verify the combined bound with `check_bound`.
+
+#### Complete Multi-Case Simulation Proof Example (Multi-Round PSI-CA)
 
 ```oven
 lemma ro_collision_bound(q_H: Nat, delta: Nat, lambda: Nat)
@@ -121,11 +263,147 @@ refine psica_malicious_security:
     DLOG(G) = PollardRho
 ```
 
+#### Automated CEGIS Simulator Synthesis (`--synthesize-sim`)
+
+When you have `protocol Pi` and `functionality F` but have not written a `simulator` block yet, run:
+
+```bash
+oven bake protocol.oven --synthesize-sim
+```
+
+The CEGIS loop proposes simulator skeletons matching the adversary's message interface and oracle views, checks Gate 4 simulator isolation (ensuring `Sim` never reads honest private inputs or keys), and outputs a ready-to-audit `.oven` `simulator` block.
+
+#### Universal Composability (`ProofOven.Kernel.AsyncUC`)
+
+For protocols composed inside larger systems or run concurrently across `m` sessions, ProofOven's pure-`Init` Lean module [`lean/ProofOven/Kernel/AsyncUC.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/AsyncUC.lean) mechanizes session-multiplexed asynchronous reactive machines with **24 theorems**, `0` `sorry`, and `0` custom axioms:
+- Reflexivity (`async_uc_refl`) and transitivity (`async_uc_trans`)
+- **Canetti's dummy-adversary equivalence (`async_uc_dummy_adversary`)**
+- **Universal Composition (`async_uc_composition_theorem`, `eps1 + eps2`)**
+- **Multi-session concurrent hybrid composition (`async_uc_multi_session_hybrid`, `m * eps`)**
+
 ---
 
-## 3. Model Adequacy Gates 1–6 (Anti-Shortcut Engine)
+### 3.4 Information-Theoretic, Statistical & Differential Privacy Proofs
 
-Before any proof search or Lean 4 certification runs, `oven bake` enforces **six mandatory Model Adequacy Gates** so proofs cannot cheat by proving the wrong theorem (see [Diagnostics Reference](../reference/diagnostics.md) and [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md)):
+Unconditional and statistical security proofs hold even against computationally unbounded adversaries (`threat unbounded passive (...)`).
+
+- **Perfect secrecy (`bound: 0`):** Use `by stat_tvd (shannon_otp_uniform)` or `by stat_tvd (vandermonde_uniform_poly)` with `loss: 0`. `oven bake` certifies IT protocols as **`✓ BAKED`** without requiring a computational assumption or `refine` parameter sweep.
+- **Statistical distance (`by stat_tvd`):** Covers birthday collision bounds, Leftover Hash Lemma, Schwartz-Zippel, Lagrange interpolation, and noise smearing. Emits a typed `StatisticalEvidence` payload checked in `HopProof.lean`.
+- **Rényi divergence (`by renyi (alpha = 2)`):** Used in lattice/FHE proofs (such as Falcon or noise-flooding) where Rényi divergence gives tighter concrete parameters than raw TVD.
+- **Differential Privacy (`ProofOven.Measure`):** Isolated Tier-B measure library supporting basic/advanced DP composition and CKKS approximate-arithmetic noise bounds (see `tests/phase05/ex22_ppml_fhe_mpc_dp.oven`).
+
+#### Example: Unconditional OTP + Shamir (3, 5) Simulation Proof
+
+```oven
+level L3
+
+module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
+
+  lemma otp_perfect_secrecy
+    claim: Real_OTP_Ciphertext ~= Ideal_Uniform_Ciphertext
+    bound: 0
+  proof:
+    Real_OTP_Ciphertext
+      ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_uniform)
+
+  theorem otp_shamir_it_security
+    threat unbounded passive (t_corr < threshold)
+    claim: OTPShamirIT realizes F_IT_ThresholdStore
+    bound: 0
+  proof:
+    case honest(Dealer, S1, S2, S3, Reconstructor):
+      by egg (otp_perfect, shamir_perfect)
+
+    case corrupt(S1, S2) using Sim_IT:
+      Real(OTPShamirIT)
+        ~> H1            by egg (otp_perfect)                      | loss: 0
+        ~> H2            by egg (shamir_perfect)                   | loss: 0
+        ~> Ideal(Sim_IT) by stat_tvd (vandermonde_uniform_poly)    | loss: 0
+
+    check_bound max(case corrupt(S1, S2)) <= claimed_bound
+```
+
+---
+
+### 3.5 Post-Quantum & QROM Proofs (`--quantum`, `qrom_o2h`, Hybrid Combiners)
+
+Pass `--quantum` (or declare `threat ... (QPT) in QROM(H)`) to enable post-quantum proof rules:
+
+1. **Quantum-broken assumption rejection (Gate 4):** Standalone `DDH`, `DLOG`, `RSA`, or `Factoring` under `--quantum` fails immediately with **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`**. Migrate to lattice/hash assumptions (`MLWE`, `MSIS`, `LWE`, `CRHF`) or combine classical + PQ assumptions with the **`|`** disjunction combiner (`assuming DDH(G) | MLWE(3, 256, 3329, 2)`).
+2. **QROM oracle hygiene (Gate 3):** Classical `ROM` under `QPT` fails with `E_ADEQ_QUANTUM_RO_MISMATCH`, and inspecting `RO.query_list` in `QROM` fails with `E_ADEQ_QROM_CLASSICAL_INSPECT` (since quantum superposition queries cannot be classically recorded).
+3. **One-Way-to-Hiding (`by qrom_o2h`):** Supports standard O2H, Semi-Classical O2H, Double-Sided O2H, and Measure-and-Reprogram (`QromO2hEvidence`), discharged axiom-free in Layer-2 `ProofOven.DensitySem`.
+4. **Linear quantum no-cloning:** `Qubit` and `QReg` variables are linearly typed; cloning or double-measuring a quantum register is rejected at compile time with `E_TYPE_LINEAR_USE_AFTER_MOVE`.
+
+#### Example: NIST FIPS 203 ML-KEM-768 in QROM
+
+```oven
+level L3
+import std.assump.MLWE
+
+module MLKEM768_FO_QROM(secparam lambda = 128):
+
+  theorem mlkem768_fo_ind_cca_qrom
+    assuming MLWE(768)
+    threat   malicious static (QPT) in QROM(H_fo)
+    claim:   MLKEM768_FO realizes F_PQ_KEM
+    bound:   Adv(MLWE(768))
+  proof:
+    case honest(Initiator, Responder):
+      by egg (bijective_reparam)
+
+    case corrupt(Initiator) using Sim_PQ:
+      Real(MLKEM768_FO)
+        ~> Ideal(Sim_PQ) by reduce MLWE(768) using Red_MLKEM768_FO_QROM | loss: Adv(MLWE(768))
+
+    check_bound max(case corrupt(Initiator)) <= claimed_bound
+
+  refine mlkem768_fo_ind_cca_qrom:
+    profile: lambda = 128, metric = br-fixed
+    target:  quantum 128 bits
+    params:  n = 256, k = 3, q = 3329, eta = 2
+```
+
+Run with `oven bake mlkem768_fo.oven --level L3 --quantum --target-bits 128` to check both QROM hygiene and Core-SVP quantum bit-security.
+
+---
+
+### 3.6 Symbolic / Dolev-Yao Protocol Proofs (Horn Clauses & Multiset Rewriting)
+
+For unbounded-session secrecy, authentication, injective agreement, and replay properties in the Dolev-Yao model (similar to ProVerif and Tamarin, but running natively in pure Rust with zero Haskell/OCaml/Maude dependencies), ProofOven automatically lowers `.oven` `protocol` blocks into its clean-room **Horn-Clause + Stateful Multiset Rewriting (MSR)** engine (`proofoven-cryptanalysis::symbolic_msr`):
+
+- **Equational theories:** Diffie-Hellman commutativity, XOR cancellation, symmetric/asymmetric encryption and signing, and bilinear pairings.
+- **Properties checked:** Term secrecy (attacker cannot derive a secret key or session key), injective agreement (every responder accept matches a unique initiator session), replay/reflection resistance, and stateful linear-fact consumption (e.g., one-time nonces and key ratchets).
+- **How to run:** `oven attack protocol.oven --pillar proto` (and automatically executed inside `oven bake` as Stage 2 falsification). Any discovered attack trace is re-executed and reported as **`🔥 BURNT`**.
+
+---
+
+### 3.7 Symmetric Provable Resistance (Active S-Box Bounds & LRAT Certificates)
+
+For block ciphers, permutations, and sponge primitives, security proofs rely on bounding differential and linear trail probabilities rather than algebraic group reductions:
+
+- **S-box & permutation tables:** `oven attack cipher.oven --target MySBox --pillar sym` computes exact DDT, LAT, and BCT tables and flags weak differential uniformity (`W_SYM_WEAK_SBOX`).
+- **Certified active S-box lower bounds:** `oven attack cipher.oven --pillar sym --certify-lrat` uses bundled `HiGHS` (MILP) and `CaDiCaL` (SAT) to prove a minimum number of active S-boxes across `R` rounds and emits an **LRAT UNSAT proof** independently checked by `ProofOven.Kernel.Lrat` (`CERT-LRAT`).
+
+See [06. Cryptanalysis & Benchmarking](06-cryptanalysis-and-bench.md) for runnable symmetric trail commands.
+
+---
+
+### 3.8 Planned Phase 6 Proof Paradigms
+
+Four additional proof paradigms are scheduled for **Phase 6** (see `specs/09-phase6-foundational-depth-and-performance/plan.md`):
+
+| Planned Paradigm | Target Syntax (Phase 6) | Use Cases | Workaround Today |
+| :--- | :--- | :--- | :--- |
+| **H-Coefficient & Chi-Squared** | `by h_coeff (bad_transcripts)` | Symmetric modes (`GCM`, `CBC-MAC`, `OCB`), Even-Mansour, Feistel, Sponge | Combine `by bad_event` + `by stat_tvd`, or discharge in `by lean(...)` |
+| **Indifferentiability (MRH)** | `claim: C indiff Ideal using Sim` | Hash & XOF constructions (`Keccak`/Sponge, Merkle-Damgård + chop) where the adversary queries both `C` and the underlying permutation | Model as `realizes` with an explicit permutation oracle, or `by lean(...)` |
+| **Algebraic / Generic Group Models** | `in AGM(G)`, `in GGM(G)` | Pairing SNARKs (`Groth16`, `Plonk`, `KZG`), BLS multi-signatures, tight blind signatures | Declare algebraic assumptions explicitly or verify extraction via `by lean(...)` |
+| **Symbolic Observational Equivalence** | `diff[left, right]` trace-equiv mode | Unlinkability, anonymity, vote privacy, strong secrecy across unbounded sessions | Prove computational indistinguishability via `claim: Real ~= Ideal` |
+
+---
+
+## 4. Model Adequacy Gates 1–6 (Anti-Shortcut Engine)
+
+Before proof search or Lean 4 certification runs, `oven bake` enforces **six mandatory Model Adequacy Gates** so proofs cannot prove the wrong theorem (see [Diagnostics Reference](../reference/diagnostics.md) and [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md)):
 
 | Gate | Name | What It Prevents | Diagnostic Code |
 | :---: | :--- | :--- | :--- |
@@ -138,9 +416,9 @@ Before any proof search or Lean 4 certification runs, `oven bake` enforces **six
 
 ---
 
-## 4. `oven bake` Verdicts & Exit Codes
+## 5. `oven bake` Verdicts & Exit Codes
 
-Every `oven bake` invocation terminates in one of seven deterministic, formal verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
+Every `oven bake` invocation terminates in one of seven deterministic verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
 
 | Verdict | Badge | Formal Meaning | Exit Code |
 | :--- | :--- | :--- | :---: |
@@ -152,57 +430,44 @@ Every `oven bake` invocation terminates in one of seven deterministic, formal ve
 | **`BURNT`** | `🔥 BURNT` | **Broken Protocol or Falsified Reduction:** Independently re-executed concrete `AttackWitness`, `ReductionFalsifier` counterexample (e.g., invalid `1/4` guessing reduction), failing reduction hop, or Lean kernel rejection | `5` |
 | **`RAW`** | `✗ RAW` | **Compilation / Static Typing Error:** Syntax error, type mismatch, linear qubit cloning, constant-time violation, or `E_PROOF_IMPURE_IO` | `1` |
 
-When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a full **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete cryptographic repair recipe.
+When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete repair recipe.
 
 ---
 
-## 5. `Owl`-Style Info-Flow Pre-Pass, CEGIS Simulator Synthesis & Lean 4 Certifying Core
+## 6. `Owl`-Style Info-Flow Pre-Pass & Lean 4 Certifying Core
 
-### 5.1 Fast `Owl`-Style Information-Flow Pre-Pass (`E_INFOFLOW_SECRET_LEAK`)
+### 6.1 Fast `Owl`-Style Information-Flow Pre-Pass (`E_INFOFLOW_SECRET_LEAK`)
 
-Before invoking heavy game-hop rewrites or Lean 4 certification, `oven bake` runs a fast static security-label / taint pre-pass modeled on `Owl` (tracking `Secret`, `Public`, and `Declassified` labels across protocol state, transcripts, and `send`/`output` channels). Any un-blinded or un-declassified secret flowing to a public channel or adversary-observable output is rejected immediately with **`E_INFOFLOW_SECRET_LEAK`** along with the taint path and a `declassify(...)` or blinding repair hint.
+Before invoking heavy game-hop rewrites or Lean 4 certification, `oven bake` runs a fast static security-label pre-pass modeled on `Owl` (tracking `Secret`, `Public`, and `Declassified` labels across protocol state, transcripts, and `send`/`output` channels). Any un-blinded or un-declassified secret flowing to a public channel or adversary-observable output is rejected immediately with **`E_INFOFLOW_SECRET_LEAK`**, along with the taint path and a `declassify(...)` or blinding hint.
 
-### 5.2 Automated CEGIS Simulator Synthesis (`oven bake --synthesize-sim`)
-
-For simulation-based theorems (`claim: Pi realizes F`) where an explicit `simulator` block has not yet been written, pass **`--synthesize-sim`** to invoke ProofOven's Counterexample-Guided Inductive Synthesis (CEGIS) loop:
-
-```bash
-oven bake protocol.oven --synthesize-sim
-```
-
-The synthesizer generates candidate simulator skeletons matching the adversary's interface and oracle views, checks simulator isolation (Gate 4) and transcript indistinguishability against counterexample traces, and emits a ready-to-audit `.oven` `simulator` block.
-
-### 5.3 Lean 4 Kernel, 120-Rule Rewrite Soundness, Isolated `ProofOven.Quantum` & Pure-Rust Solvers
+### 6.2 Lean 4 Kernel, 120-Rule Rewrite Soundness & Ecosystem Bridges
 
 ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency and is audited by `oven audit-axioms`:
 
-- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): Verified **120/120 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas), **230 theorems**, **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with **~15 ms** E-graph equality saturation.
+- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): **120/120 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas), **230 theorems**, **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with **~15 ms** E-graph equality saturation.
 - **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
 - **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 120-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
-  - **`BadEventEvidence`** — records `badFlag`, `identicalOutside`, and exact `prBadBound ≤ hopLoss` for identical-until-bad couplings.
-  - **`StatisticalEvidence`** — records a machine-checkable `StatMethod` (`totalVariation`, `leftoverHashLemma`, `schwartzZippel`, `birthdayBound`, `lagrangeInterp`, `smearing`, or `custom`), `detail`, and `distanceMax ≤ hopLoss`.
-  - **`ReductionEvidence`** — records `assumptionName`, `adversaryName`, positive `advantageFactor`, and `reductionLossTerm ≤ hopLoss`.
-  - **`QromO2hEvidence`** — records `O2hVariant` (`standardO2h`, `semiClassicalO2h`, `doubleSidedO2h`, `measureAndReprogram`), `queryCount > 0`, `detail`, and `extractBound ≤ hopLoss`.
-- **`ProofOven.Kernel.AsyncUC` (Tier-A Re-Entrant Asynchronous UC)** ([`lean/ProofOven/Kernel/AsyncUC.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/AsyncUC.lean)): Pure-`Init` Tier-A kernel module with **24 theorems**, **0 `sorry`**, and **0 custom axioms**. Formalizes session-multiplexed asynchronous reactive machines (`SessionId`, `PartyId`, `ActivationToken`, `CoinTape`, `Sched`, `AsyncMachine`, `AsyncEnv`, `AsyncUC_Realizes`) with mechanized proofs of reflexivity (`async_uc_refl`), transitivity (`async_uc_trans`), **Canetti's dummy-adversary equivalence (`async_uc_dummy_adversary`)**, the **Universal Composition theorem (`async_uc_composition_theorem`, `ε₁ + ε₂`)**, and **multi-session concurrent hybrid composition (`async_uc_multi_session_hybrid`, `m * ε`)**.
+  - **`BadEventEvidence`:** records `badFlag`, `identicalOutside`, and exact `prBadBound <= hopLoss` for identical-until-bad couplings.
+  - **`StatisticalEvidence`:** records a machine-checkable `StatMethod` (`totalVariation`, `leftoverHashLemma`, `schwartzZippel`, `birthdayBound`, `lagrangeInterp`, `smearing`, or `custom`), `detail`, and `distanceMax <= hopLoss`.
+  - **`ReductionEvidence`:** records `assumptionName`, `adversaryName`, positive `advantageFactor`, and `reductionLossTerm <= hopLoss`.
+  - **`QromO2hEvidence`:** records `O2hVariant` (`standardO2h`, `semiClassicalO2h`, `doubleSidedO2h`, `measureAndReprogram`), `queryCount > 0`, `detail`, and `extractBound <= hopLoss`.
+- **`ProofOven.Kernel.AsyncUC` (Tier-A Re-Entrant Asynchronous UC)** ([`lean/ProofOven/Kernel/AsyncUC.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/AsyncUC.lean)): Pure-`Init` Tier-A kernel module with **24 theorems**, **0 `sorry`**, and **0 custom axioms** proving reflexivity, transitivity, Canetti's dummy-adversary equivalence, Universal Composition (`eps1 + eps2`), and `m`-session concurrent hybrid composition (`m * eps`).
 - **`ProofOven.Kernel.TreeForking`** ([`lean/ProofOven/Kernel/TreeForking.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/TreeForking.lean)): General forking and multi-way tree-forking extraction lemmas (AFK21 / BN06) for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs.
-- **`ProofOven.DensitySem` (Layer-2 Finite-Dimensional Density-Operator Semantics, Isolated Tier-B)** ([`lean/ProofOven/DensitySem.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/DensitySem.lean)): Strictly isolated from `ProofOven.Kernel` (zero Mathlib imports), proving **97 theorems** with **0 `sorry`** and **0 custom axioms** (standard Lean 4 axioms only). Formalizes exact signed/non-negative rational density states (`DensityState d`), square matrices (`SqMatrix d`), trace-preserving `KrausChannel d` superoperators, exact $L_1$ trace distance (`traceDist`) metric laws and post-processing contractivity (`cq_post_processing_non_expansive`), and pure-state/cq Gentle-Measurement lemmas — completely discharging **Semi-Classical O2H (`sc_o2h_density_sound`)**, **Unruh O2H (`unruh_o2h_density_sound`)**, Fujisaki–Okamoto KEM IND-CCA (`fo_kem_cca_density_discharge`), and the finite-key **BB84 composable trace-distance bound (`bb84_composable_trace_dist_bound`)**.
-- **`ProofOven.Quantum` (Isolated Tier-B)** ([`lean/ProofOven/Quantum.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Quantum.lean)): Strictly isolated from `ProofOven.Kernel` (never imported by the classical kernel; zero Mathlib imports, zero `sorry`). Models discrete `QReg n` linear registers and projective measurement probability conservation, Layer-1 QROM One-Way-to-Hiding interfaces (`qrom_semiclassical_o2h_axiom`, `qrom_unruh_o2h_axiom`, discharged axiom-free in Layer-2 `ProofOven.DensitySem`) with certified Fujisaki–Okamoto (FO) implicit-rejection KEM IND-CCA bounds (`fo_qrom_ind_cca_bound`, `mlkem_fo_qrom_depth_monotone`), and well-founded induction for Nova / IVC recursive folding soundness (`ivc_folding_inductive_sound`, `ivc_check_bound_sound`) with **0 `sorry`** and **0 custom axioms**.
-- **Static Linear Quantum No-Cloning Check (`E_TYPE_LINEAR_USE_AFTER_MOVE`):** Before proof search or evaluation, `proofoven-ir` enforces linear ownership on `Qubit`, `QReg`, and linear `Note` variables — rejecting any attempt to clone, double-measure, `copy(reg)`, pass `(q, q)` / `CNOT(q, q)`, or send the same quantum state to multiple parties with **`E_TYPE_LINEAR_USE_AFTER_MOVE`** (`✗ RAW`).
-- **`ProofOven.Measure` (Isolated Tier-B)** ([`lean/ProofOven/Measure.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Measure.lean)): Strictly isolated Tier-B measure-theoretic library (never imported by `ProofOven.Kernel`) supporting Differential Privacy (DP) composition and CKKS approximate-arithmetic noise bounds.
-- **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Interop/EcosystemBridges.lean)): Typed zero-`sorry` interop interfaces connecting ProofOven certificates to the broader Lean 4 cryptographic verification ecosystem:
-  - **`VCVio`** ([`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio), `OracleCompBridge` / `VCVioOracleSpec`) — Projects `Interface` + `GradedComp` into oracle-query-bounded VCVio specs.
-  - **`SampCert`** ([`leanprover/SampCert`](https://github.com/leanprover/SampCert), `DiscreteGaussBound`) — Composable discrete Gaussian sampling and additive TVD bounds.
-  - **`CompPoly`** (`PolyEvalBridge`) — Univariate polynomial evaluation over `Z / pZ`.
-  - **`ArkLib`** ([`Verified-zkEVM/ArkLib`](https://github.com/Verified-zkEVM/ArkLib), `R1csSoundnessBridge`) — Typed R1CS / arithmetization soundness bridge for ZK circuits.
-- **Pure-Rust `proofoven-solver` & Bundled Backends:** Built-in Tier-0 solver theories covering **`QF_BV`** (bitvectors), **`QF_LRA`** (linear real arithmetic), **`QF_UFLIA`** (uninterpreted functions + linear integer arithmetic), and **`QF_FF`** (finite fields), alongside bundled permissive **`CaDiCaL`** (SAT/LRAT) and **`HiGHS`** (MILP/LP) engines.
+- **`ProofOven.DensitySem` (Layer-2 Finite-Dimensional Density-Operator Semantics, Isolated Tier-B)** ([`lean/ProofOven/DensitySem.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/DensitySem.lean)): Strictly isolated from `ProofOven.Kernel` (zero Mathlib imports), proving **97 theorems** with **0 `sorry`** and **0 custom axioms**. Discharges **Semi-Classical O2H (`sc_o2h_density_sound`)**, **Unruh O2H (`unruh_o2h_density_sound`)**, Fujisaki-Okamoto KEM IND-CCA (`fo_kem_cca_density_discharge`), and the finite-key **BB84 composable trace-distance bound (`bb84_composable_trace_dist_bound`)**.
+- **`ProofOven.Quantum` (Isolated Tier-B)** ([`lean/ProofOven/Quantum.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Quantum.lean)): Discrete `QReg n` linear registers, Layer-1 QROM O2H interfaces, FO implicit-rejection KEM bounds, and well-founded induction for Nova / IVC recursive folding soundness (`ivc_folding_inductive_sound`), with **0 `sorry`** and **0 custom axioms**.
+- **`ProofOven.Measure` (Isolated Tier-B)** ([`lean/ProofOven/Measure.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Measure.lean)): Strictly isolated measure-theoretic library supporting Differential Privacy composition and CKKS approximate-arithmetic noise bounds.
+- **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Interop/EcosystemBridges.lean)): Zero-`sorry` bridges to **`VCVio`** (`OracleCompBridge`), **`SampCert`** (`DiscreteGaussBound`), **`CompPoly`** (`PolyEvalBridge`), and **`ArkLib`** (`R1csSoundnessBridge`).
+- **Pure-Rust `proofoven-solver` & Bundled Backends:** Built-in Tier-0 theories covering **`QF_BV`**, **`QF_LRA`**, **`QF_UFLIA`**, and **`QF_FF`**, paired with bundled permissive **`CaDiCaL`** (SAT/LRAT) and **`HiGHS`** (MILP/LP).
 
 ## Further Reading
 
-- [Victor Shoup — Sequences of Games: A Tool for Taming Complexity in Security Proofs (ePrint 2004/332)](https://eprint.iacr.org/2004/332)
-- [Bellare & Rogaway — Code-Based Game-Playing Proofs and the Security of Triple Encryption (ePrint 2004/331)](https://eprint.iacr.org/2004/331)
-- [Brzuska et al. — State Separation for Code-Based Game-Playing Proofs (ASIACRYPT 2018 / ePrint 2018/306)](https://eprint.iacr.org/2018/306)
-- [Willsey et al. — egg: Fast and Extensible Equality Saturation (POPL 2021)](https://egraphs-good.github.io/)
-- [Gancher et al. — Owl: Compositional Verification of Security Protocols via an Information-Flow Type System (IEEE S&P 2023)](https://github.com/secure-foundations/owl)
+- [Victor Shoup: Sequences of Games — A Tool for Taming Complexity in Security Proofs (ePrint 2004/332)](https://eprint.iacr.org/2004/332)
+- [Bellare & Rogaway: Code-Based Game-Playing Proofs and the Security of Triple Encryption (ePrint 2004/331)](https://eprint.iacr.org/2004/331)
+- [Yehuda Lindell: How To Simulate It — A Tutorial on the Simulation Proof Technique (ePrint 2016/046)](https://eprint.iacr.org/2016/046)
+- [Ran Canetti: Universally Composable Security (ePrint 2000/067)](https://eprint.iacr.org/2000/067)
+- [Brzuska et al.: State Separation for Code-Based Game-Playing Proofs (ASIACRYPT 2018 / ePrint 2018/306)](https://eprint.iacr.org/2018/306)
+- [Willsey et al.: egg — Fast and Extensible Equality Saturation (POPL 2021)](https://egraphs-good.github.io/)
+- [Gancher et al.: Owl — Compositional Verification of Security Protocols via an Information-Flow Type System (IEEE S&P 2023)](https://github.com/secure-foundations/owl)
 - [Lean 4 Theorem Prover](https://lean-lang.org/)
 
-Next: [06 — Cryptanalysis & Benchmarking](06-cryptanalysis-and-bench.md).
+Next: [06. Cryptanalysis & Benchmarking](06-cryptanalysis-and-bench.md).
