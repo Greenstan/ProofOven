@@ -273,7 +273,7 @@ To bridge design-time verification with concrete parameter and transcript auditi
   3. inline `--param <k=v>` overrides or a schema-validated `target.json` bundle (plus optional inline `.oven` `attack_target` blocks).
 - **Dispatch & Zero-False-Positive Re-Verification:** Routes each `ConcreteTarget` to the existing pure-Rust `proofoven-lattice`, `proofoven-solver`, and `symmetric_trails` engines, requiring independent mathematical re-verification (`reexecuted_verified: true`) before emitting `BRK-RSA-WIENER`, `BRK-RSA-HASTAD`, `BRK-RSA-COPPERSMITH`, `BRK-RSA-GCD`, `BRK-DLP-SMALL`, `BRK-ECDSA-HNP`, `BRK-LWE-LATTICE`, `W_SYM_WEAK_SBOX`, or `CERT-LRAT`. Unbroken targets return exit `0` with dynamically populated `EpistemicHorizonReceipt` bounds reflecting the exact searched parameters.
 
-### 6.4 Planned Post-Phase-3.5 Concrete Cryptanalysis Backlog (No Syntax Expansion)
+### 6.4 Late-Horizon Concrete Cryptanalysis Backlog (Post-Phase-5 / Deferred; No Syntax Expansion)
 
 These larger scopes are explicitly planned as pure-Rust library/engine extensions over the existing `ConcreteTarget`, witness, and horizon contracts; none requires new `.oven` grammar or additional mandatory build dependencies:
 
@@ -296,7 +296,7 @@ These larger scopes are explicitly planned as pure-Rust library/engine extension
    - Add pure-Rust SIQS (self-initializing quadratic sieve) alongside shipped CFRAC/SQUFOF/ECM/Pollard-rho under deterministic operation and factor-base caps, with `BRK-RSA-SIQS` witness verification.
    - **GNFS is not planned as an internal core module:** it is a large, slow, hard-to-verify subsystem; keep it an explicit `unmodeled_attack_classes` entry or an optional isolated external-tool plugin/pack if future demand justifies it.
 
-### 6.5 Verification Contract for Planned Scopes
+### 6.5 Verification Contract for Late-Horizon Scopes
 
 - **Soundness:** every emitted attack witness is independently re-executed (`reexecuted_verified: true`), and every certified trail bound is checked by direct trail evaluation and/or Lean 4 LRAT verification.
 - **Completeness/confidence:** failure to find a break reports deterministic searched/skipped bounds and unmodeled classes; no general completeness claim is made for lattice/Coppersmith/heuristic search.
@@ -321,15 +321,17 @@ These larger scopes are explicitly planned as pure-Rust library/engine extension
 ### Phase 3.5 — Targeted Concrete Instance & Trace Auditing + Docs/Website Sync (V1.6)
 - Ship `proofoven-cryptanalysis::targeted` (`ConcreteTarget` extraction from `--target <symbol>`, `--from-trace <run.oventrace.jsonl>`, `--param <k=v>`, and `target.json`), independent witness re-verification (`reexecuted_verified: true`), dynamic `EpistemicHorizonReceipt` searched-bound reporting, new `BRK-*` diagnostic codes, and synced `docs/` + `website/` documentation.
 
-### Phase 4 — Solver Theory Expansion, Planned Cryptanalysis Backlog & Cross-Tool Benchmarks (V2.0)
+### Phase 4 — Solver Theory Expansion & Cross-Tool Benchmarks (V2.0)
 - Extend pure-Rust **`proofoven-solver`** to `QF_UFLIA` / `QF_LRA` / `QF_FF`.
-- Begin the planned §6.4 tracks: generic multivariate Coppersmith engine, bounded protocol symbolic checker, generic symmetric cipher front-end, and pure-Rust SIQS with explicit GNFS boundary.
 - Run reproducible Nix+Docker cross-tool benchmarks (using `Tamarin` and `ProVerif` **strictly in dev/CI** as differential benchmarks).
 
 ### Phase 5 — Tier 0 Clean-Room Horn/MSR Engine & Optional Heavy Packs (V3.0+)
-- Complete the planned §6.4 multivariate Coppersmith and generic cipher front-end work, and promote the bounded protocol checker into the full unbounded Horn/MSR roadmap below as verification matures.
 - Implement **Tier 0 clean-room Rust Horn-Clause + stateful MSR symbolic engine** (Horn-clause first, then stateful MSR; zero user-facing Tamarin/ProVerif runtime IPC).
 - Enable optional Tier-2 IPC packs **`@pack/groebner`** (`msolve` CICO FreeLunch) and **`@pack/sieving`** (`G6K`, $\beta > 60$), plus `Autoguess`/`Zero` outer key-recovery & invariant screening.
+
+### Phase 6 — Late-Horizon Concrete Cryptanalysis Extensions (Post-Phase-5 / Deferred, No Syntax Expansion)
+- Implement the §6.4 late-horizon tracks after Phases 4–5: generic multivariate Coppersmith engine for full Ernst/Blomer–May partial-key-exposure and higher-degree broadcast families; bounded protocol symbolic checker (as a bounded precursor that can later feed the unbounded Phase-5 Horn/MSR engine); generic SPN/Feistel/ARX/Sponge cipher front-end over existing IR/stdlib paths; and pure-Rust SIQS with GNFS left as an explicit unmodeled/external boundary.
+- Preserve the §6.5 verification contract and all core invariants (`#![forbid(unsafe_code)]`, `wasm32`, deterministic budgets, witness re-verification, no syntax/build bloat).
 
 ### End-to-End Validation Benchmark Suite
 Every pillar is gated by automated regression tests against known cryptographic benchmarks:

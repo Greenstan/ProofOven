@@ -341,7 +341,7 @@ Each exotic protocol in `tests/exotic/` is automatically scored on five 0–4 ax
 | **4. Cryptanalysis / Falsification** | No attack check | Manual script only | Detects trivial misconfiguration | Automated falsifier catches non-trivial protocol mutant | Verified concrete `AttackWitness` on realistic exotic pitfall (e.g., adaptive erasure leak, concurrent Wagner attack) |
 | **5. Formal Proof & Complexity** | No proof/bound | Unchecked sketch | Proof DAG generated + complexity estimate | Lean 4 certified proof (with documented frontier assumptions) + concrete bit-security | Full Lean 4 certificate, clean `#print axioms`, tight concrete classical/quantum curves |
 
-### 4.1.1 Verification Gates for Planned Cryptanalysis Tracks *(Post-3.5)*
+### 4.1.1 Verification Gates for Late-Horizon Planned Cryptanalysis Tracks *(Post-Phase-5 / Deferred)*
 
 - **Generic multivariate Coppersmith / partial key exposure:** constructed-key positive matrices (full/partial `d`, `dp`, `dq`, partial primes, affine broadcast), stronger-parameter negatives, exact equation re-check of every candidate root, deterministic budget/skip horizons.
 - **Bounded protocol symbolic checker:** replay each emitted counterexample through `proofoven-eval`/trace semantics; exhaustive small-session fixtures; dev/CI-only differential checks against Tamarin/ProVerif; bounded horizon explicit and no unbounded security claims.
