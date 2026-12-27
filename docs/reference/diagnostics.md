@@ -46,7 +46,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_LEAN_KERNEL_REJECT`** | Error (`🔥 BURNT`) | Lean 4 kernel rejected a generated proof term or certificate | Inspect Burnt Forensics trace; verify rewrite preconditions and coupling invariants |
 | **`E_LEAN_AXIOM_AUDIT_FAIL`** | Error | Generated Lean proof depends on `sorryAx` or an unapproved axiom (`oven audit-axioms`) | Eliminate `sorry`/unapproved axioms; only `propext`, `Classical.choice`, `Quot.sound` are allowed |
 | **`E_LEAN_LRAT_INVALID`** | Error | SAT UNSAT/S-box lower-bound LRAT proof failed independent verification | Re-run `--certify-lrat` or inspect solver output |
-| **`E_LEAN_TOOLCHAIN_MISSING`** / **`E_LEAN_BUILD_FAILED`** / **`E_LEAN_ROOT_INVALID`** / **`E_LEAN_SPAWN_FAILED`** / **`E_LEAN_BRIDGE_ERROR`** | Error | Local Lean 4 runtime or `.olean` cache misconfigured | Run `oven doctor` and `oven pantry install @pack/lean` |
+| **`E_LEAN_TOOLCHAIN_MISSING`** / **`E_LEAN_BUILD_FAILED`** / **`E_LEAN_ROOT_INVALID`** / **`E_LEAN_SPAWN_FAILED`** / **`E_LEAN_BRIDGE_ERROR`** | Error (Warning in `oven bake`) | Local Lean 4 runtime or `.olean` cache misconfigured. In `oven bake` this leaves the run uncertified (`◌ PROOFED`, exit `2` under `--strict`) rather than `🔥 BURNT`, since it says nothing about the protocol | Run `oven doctor` and `oven pantry install @pack/lean` |
 
 ---
 

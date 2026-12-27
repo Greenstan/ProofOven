@@ -143,3 +143,42 @@ fn estimate_reports_meets_target_not_baked() {
     assert!(text.contains("✓ MEETS TARGET"), "stdout: {text}");
     assert!(!text.contains("BAKED"), "estimate must not say BAKED:\n{text}");
 }
+
+/// A missing Lean 4 toolchain is an environment problem, not evidence that the
+/// protocol is broken: the bake must stay uncertified (`Proofed`), not `Burnt`.
+#[test]
+fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let empty_home = std::env::temp_dir().join(format!(
+        "oven_no_lean_home_{}_{}",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&empty_home).unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["bake", "tests/phase01/algorithms/psi_ca.oven", "--format", "json"];
+        args.extend_from_slice(extra);
+        Command::new(env!("CARGO_BIN_EXE_oven"))
+            .args(&args)
+            .current_dir(&repo_root)
+            .env("PATH", "")
+            .env("HOME", &empty_home)
+            .output()
+            .expect("failed to run oven")
+    };
+
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(0), "stdout: {}", plain(&out));
+    let j = json(&out);
+    assert_eq!(j["level"], "L3");
+    assert_eq!(j["verdict"], "Proofed");
+    let diags = j["diagnostics"].as_array().expect("diagnostics");
+    let bridge = diags
+        .iter()
+        .find(|d| d["code"] == "E_LEAN_BRIDGE_ERROR")
+        .expect("missing-toolchain diagnostic must still be reported");
+    assert_eq!(bridge["severity"], "Warning");
+
+    // CI that requires certification still fails, but not as BURNT (5).
+    assert_eq!(run(&["--strict"]).status.code(), Some(2));
+}

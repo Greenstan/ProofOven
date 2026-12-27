@@ -515,15 +515,23 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                         }
                         lean_cert = Some(res);
                     }
+                    // The bridge only returns `Err` when the Lean 4 runtime could not be
+                    // run at all (toolchain missing, bad `lean/` root, spawn/IO failure).
+                    // That says nothing about the protocol, so it must not burn it: the
+                    // run is simply left uncertified (`◌ PROOFED`, exit 2 under
+                    // `--strict`). Kernel rejections arrive as `Ok` and still burn above.
                     Err(err) => {
-                        all_diags.push(DiagnosticEnvelope::error(
+                        all_diags.push(DiagnosticEnvelope::warning(
                             "E_LEAN_BRIDGE_ERROR",
-                            OvenVerdict::Burnt,
                             Span::default(),
-                            format!("Lean 4 verification error: {err}"),
+                            format!(
+                                "Lean 4 kernel could not be run, so this bake is not certified: {err} \
+                                 (run `oven doctor` and `oven pantry install @pack/lean`)"
+                            ),
                         ));
-                        final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
-                        lean_stage_note = format!("Live Lean 4 invocation error: {err}");
+                        lean_stage_note = format!(
+                            "Lean 4 kernel unavailable ({err}); certificate not checked"
+                        );
                     }
                 }
             } else {
