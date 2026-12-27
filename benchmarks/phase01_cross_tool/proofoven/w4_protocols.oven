@@ -1,0 +1,60 @@
+// ProofOven W4: Manual 3-Round Schnorr + Reactive Multi-Round I-PSI-CA-E
+import std.ec.Ristretto255
+import std.pk.ElGamal
+import std.zk.SigmaBullets
+import std.oracle.ROM
+import std.assump.{DDH, DLOG}
+
+const delta = 2
+
+protocol SchnorrID(G: PrimeOrderGroup(128)):
+  round 1:
+    P: r <-$ Z_q;  A = G.g^r
+    P -> V: A
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify G.g^z == A * pk^c else abort("bad_response")
+       output true
+
+functionality F_I_PSI_CA:
+  parties: S, L
+  state:   gamma = empty_set, round_idx = 0
+  on input(S, InitSet(Y)):
+    gamma = Y
+  on input(L, RoundUpdate(X_r)):
+    round_idx = round_idx + 1
+    deliver(L, RoundCard(round_idx, |X_r inter gamma|))
+
+protocol I_PSI_CA_E(ZKP: SigmaBullets)
+  realizes F_I_PSI_CA
+  requires ZKP.KnowledgeSoundness, ZKP.HVZK
+  assuming DDH(Ristretto255), DLOG(Ristretto255)
+  threat   malicious static (1-of-2, PPT)
+  oracles  H: ROM("ipsica/w")
+:
+  enc = ElGamal.ThresholdExp(Ristretto255, 2-of-2)
+  state: last_round = 0, acc = enc.zero()
+  round r in 1..=delta:
+    L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+       pi_L       <-$ ZKP.prove("ipsica/l", (r, C_r), wit)
+    L -> S: (r, C_r, pi_L)
+    S: verify r == last_round + 1                    else abort("replay")
+       verify ZKP.verify("ipsica/l", (r, C_r), pi_L) else abort("bad_zkp_l")
+       acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, H(r, C_r)))
+       last_round = r
+       (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+    S -> L: (r, d_r, pi_S)
+    L: verify ZKP.verify("ipsica/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+       output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, 64))
+
+sk = 0x123456
+pk = Ristretto255.G * sk
+for _ in 0..10:
+  res = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+  assert(res.V.output == true)
+res_psi = I_PSI_CA_E(ZKP = SigmaBullets.Default)(S.InitSet = {1, 2, 3}, L.RoundUpdate = [{2, 9}, {1, 3}])
+assert(|res_psi.L.output| == 2)

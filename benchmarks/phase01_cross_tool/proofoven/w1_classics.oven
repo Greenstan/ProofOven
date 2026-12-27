@@ -1,0 +1,42 @@
+// ProofOven W1: Caesar + Vigenere + 4-Round Feistel (from scratch)
+import std.text.Alpha26
+import std.crypto.SHA256
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c + k) % 26 | c in pt ]
+
+fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  m = |key|
+  [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+fn vigenere_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  m = |key|
+  [ (ct[i] + 26 - (key[i % m] % 26)) % 26 | i in 0..|ct| ]
+
+fn feistel_enc(l: Bits(64), r: Bits(64), keys: Bits(64)[*], f) -> (Bits(64), Bits(64)):
+  for k in keys:
+    (l, r) = (r, l xor f(r, k))
+  return (l, r)
+
+fn feistel_dec(l: Bits(64), r: Bits(64), keys: Bits(64)[*], f) -> (Bits(64), Bits(64)):
+  for idx in 0..|keys|:
+    k = keys[|keys| - 1 - idx]
+    (l, r) = (r xor f(l, k), l)
+  return (l, r)
+
+f_round = (x, k) => SHA256(x || k)[0..64]
+pt = Alpha26("ATTACKATDAWNPROOFOVENBENCHMARK")
+k_vig = Alpha26("LEMON")
+ks = [0x0102030405060708:64, 0x1112131415161718:64, 0x2122232425262728:64, 0x3132333435363738:64]
+
+for iter in 0..50:
+  c1 = caesar_enc(pt, 3)
+  assert(caesar_dec(c1, 3) == pt)
+  c2 = vigenere_enc(pt, k_vig)
+  assert(vigenere_dec(c2, k_vig) == pt)
+  (cl, cr) = feistel_enc(0x0123456789ABCDEF:64, 0xFEDCBA9876543210:64, ks, f_round)
+  (dl, dr) = feistel_dec(cl, cr, ks, f_round)
+  assert(dl == 0x0123456789ABCDEF:64 and dr == 0xFEDCBA9876543210:64)

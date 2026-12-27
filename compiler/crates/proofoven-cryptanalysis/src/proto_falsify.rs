@@ -108,7 +108,8 @@ fn detect_replay(
         }
     }
 
-    let is_multi_round = has_loop_round || manual_rounds >= 2;
+    let has_persistent_state = body.iter().any(|s| matches!(s.node, ProtoStmt::State(_)));
+    let is_multi_round = has_loop_round || (manual_rounds >= 2 && has_persistent_state);
     if !is_multi_round || !has_send_arrow || has_replay_guard {
         return;
     }
@@ -1068,32 +1069,10 @@ fn detect_nonce_reuse_in_proto(
                 }
             }
             ProtoStmt::ManualRound { body, .. } => {
-                // Nonce sampled in an earlier round and referenced inside a later round without resampling.
-                let mut used = BTreeSet::new();
-                let mut resampled = BTreeSet::new();
-                collect_proto_idents_and_samples(body, &mut used, &mut resampled);
-                for (n, sp) in &outer_nonces {
-                    if used.contains(n) && !resampled.contains(n) && reported.insert(n.clone()) {
-                        let summary = format!(
-                            "Nonce `{n}` in protocol `{proto_name}` is sampled at line {} outside this round and reused.",
-                            sp.line
-                        );
-                        emit_nonce_reuse(
-                            proto_name,
-                            if item.span.line > 0 { item.span } else { fallback_span },
-                            summary,
-                            format!("`{n}` sampled in outer scope and reused in subsequent round"),
-                            out,
-                        );
-                    }
-                }
-                for sub in body {
-                    if let ProtoStmt::PartyBlock { body: pb, .. } = &sub.node {
-                        for s in pb {
-                            record_sampled_nonce(&s.node, s.span, &mut outer_nonces);
-                        }
-                    }
-                }
+                // Only flag nonces hoisted outside ALL rounds (protocol-level `outer_nonces`) if reused
+                // across a nested loop inside a manual round; a single-session Sigma protocol sampling `r`
+                // in Round 1 and opening it once in Round 3 is valid, not nonce reuse.
+                detect_nonce_reuse_in_proto(proto_name, body, fallback_span, out);
             }
             ProtoStmt::Phase { body, .. } => {
                 detect_nonce_reuse_in_proto(proto_name, body, fallback_span, out);

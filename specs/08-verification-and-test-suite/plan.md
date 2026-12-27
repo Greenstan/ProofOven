@@ -192,6 +192,10 @@ Four multi-hundred-line `.oven` suites simultaneously stress-test **correctness*
 | **`LC-03` Multi-Party & `zk_tx` Showcase** | ~350 LOC: Manual 3-round Schnorr, Shamir $(t,n)$, toy 2PC OT + Garbled Circuit, `zk_tx ShieldedTransfer`, direct calls & full `PartyView` logging | 100% KAT + view-transcript consistency + `print`/`log` proof-stripping invariant | Cold compile `< 40 ms`; `oven eval` cold startup + exec `< 100 ms` | Unified idiom across symmetric, PK, 2PC & ZKP with zero syntactic mode-switching |
 | **`LC-04` Synthetic 1,500-LOC Incremental Stress** | ~1,500 LOC across 50 modules, protocols, closures, comprehensions, lemmas & scenarios | 100% deterministic `TypedIR` BLAKE3 digest + lossless CST format round-trip | Cold parse/typecheck `< 150 ms`; 1-line incremental `salsa` edit re-check `< 10 ms`; RSS `< 256 MiB` | Zero parser/LSP lag; accurate `miette` diagnostics under injected errors at top, middle & bottom of file |
 
+#### D. Recorded Phase 0–1 Cross-Tool Benchmark Baseline (`benchmarks/phase01_cross_tool/`)
+
+A reproducible 5-workload cross-tool benchmark suite (`W1` classical ciphers, `W2` from-scratch FIPS 197 AES-128, `W3` CRT/P-256/Shamir, `W4` Schnorr + reactive `I-PSI-CA-E`, `W5` 500× stdlib AES/SHA-256/CRT) measures ProofOven head-to-head against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Character Count**, **Wall-Clock Time (median & p95)**, **CPU Time / CPU %**, and **Peak RSS (MiB)**. See the live recorded baseline in [`../../benchmarks/phase01_cross_tool/RESULTS.md`](../../benchmarks/phase01_cross_tool/RESULTS.md) and machine-readable [`results.json`](../../benchmarks/phase01_cross_tool/results.json) (reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+
 ---
 
 ## 2. Pillar 2 — Tri-Spectrum Primitive & Protocol Validation Suite (Broken vs. Weak vs. Strong)

@@ -1,0 +1,358 @@
+{
+  "host": {
+    "os": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+    "cpu": "AMD EPYC 7282 16-Core Processor",
+    "vcpus": 6,
+    "python": "3.12.3",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "trials": 5
+  },
+  "workloads": [
+    {
+      "name": "W1: Classical Ciphers (Caesar + Vigenere + 4r Feistel, 50x)",
+      "entries": [
+        {
+          "tool": "ProofOven (.oven)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w1_classics.oven",
+          "code": {
+            "raw_loc": 42,
+            "norm_loc": 33,
+            "raw_chars": 1436,
+            "norm_chars": 1313
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 158.82,
+            "wall_p95_ms": 176.47,
+            "cpu_median_ms": 150.0,
+            "cpu_pct": 94.4,
+            "peak_rss_mib": 7.88
+          }
+        },
+        {
+          "tool": "Python 3 (pure + hashlib)",
+          "file": "benchmarks/phase01_cross_tool/python/w1_classics.py",
+          "code": {
+            "raw_loc": 53,
+            "norm_loc": 41,
+            "raw_chars": 1761,
+            "norm_chars": 1581
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 42.99,
+            "wall_p95_ms": 43.6,
+            "cpu_median_ms": 40.0,
+            "cpu_pct": 93.0,
+            "peak_rss_mib": 14.0
+          }
+        },
+        {
+          "tool": "Rust (native release)",
+          "file": "benchmarks/phase01_cross_tool/rust/src/bin/w1_classics.rs",
+          "code": {
+            "raw_loc": 84,
+            "norm_loc": 73,
+            "raw_chars": 2338,
+            "norm_chars": 1968
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 3.32,
+            "wall_p95_ms": 3.35,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 1.88
+          }
+        }
+      ]
+    },
+    {
+      "name": "W2: From-Scratch AES-128 (Full FIPS 197, 5x)",
+      "entries": [
+        {
+          "tool": "ProofOven (.oven)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven",
+          "code": {
+            "raw_loc": 79,
+            "norm_loc": 67,
+            "raw_chars": 2371,
+            "norm_chars": 2132
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 563.33,
+            "wall_p95_ms": 573.66,
+            "cpu_median_ms": 550.0,
+            "cpu_pct": 97.6,
+            "peak_rss_mib": 6.5
+          }
+        },
+        {
+          "tool": "Python 3 (pure)",
+          "file": "benchmarks/phase01_cross_tool/python/w2_aes128_scratch.py",
+          "code": {
+            "raw_loc": 75,
+            "norm_loc": 64,
+            "raw_chars": 2610,
+            "norm_chars": 2224
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 79.62,
+            "wall_p95_ms": 80.52,
+            "cpu_median_ms": 60.0,
+            "cpu_pct": 75.4,
+            "peak_rss_mib": 10.5
+          }
+        },
+        {
+          "tool": "Rust (native release)",
+          "file": "benchmarks/phase01_cross_tool/rust/src/bin/w2_aes128_scratch.rs",
+          "code": {
+            "raw_loc": 135,
+            "norm_loc": 125,
+            "raw_chars": 3378,
+            "norm_chars": 2594
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 3.55,
+            "wall_p95_ms": 3.56,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 1.88
+          }
+        },
+        {
+          "tool": "Cryptol (spec ref)",
+          "file": "benchmarks/phase01_cross_tool/cryptol/w2_aes128.cry",
+          "code": {
+            "raw_loc": 71,
+            "norm_loc": 57,
+            "raw_chars": 2236,
+            "norm_chars": 2011
+          },
+          "perf": null
+        }
+      ]
+    },
+    {
+      "name": "W3: Math (CRT/egcd/inv/prime) + P-256 ECC + Shamir (20x)",
+      "entries": [
+        {
+          "tool": "ProofOven (.oven)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w3_math_ec_shamir.oven",
+          "code": {
+            "raw_loc": 18,
+            "norm_loc": 16,
+            "raw_chars": 677,
+            "norm_chars": 569
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 24.14,
+            "wall_p95_ms": 24.26,
+            "cpu_median_ms": 20.0,
+            "cpu_pct": 82.9,
+            "peak_rss_mib": 6.12
+          }
+        },
+        {
+          "tool": "Python 3 (pure)",
+          "file": "benchmarks/phase01_cross_tool/python/w3_math_ec_shamir.py",
+          "code": {
+            "raw_loc": 118,
+            "norm_loc": 107,
+            "raw_chars": 3521,
+            "norm_chars": 2838
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 177.97,
+            "wall_p95_ms": 177.97,
+            "cpu_median_ms": 170.0,
+            "cpu_pct": 95.5,
+            "peak_rss_mib": 15.12
+          }
+        },
+        {
+          "tool": "Rust (num-bigint release)",
+          "file": "benchmarks/phase01_cross_tool/rust/src/bin/w3_math_ec_shamir.rs",
+          "code": {
+            "raw_loc": 147,
+            "norm_loc": 136,
+            "raw_chars": 5555,
+            "norm_chars": 4757
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 115.92,
+            "wall_p95_ms": 116.79,
+            "cpu_median_ms": 110.0,
+            "cpu_pct": 94.9,
+            "peak_rss_mib": 2.5
+          }
+        }
+      ]
+    },
+    {
+      "name": "W4: Protocols (Schnorr 3-Round 10x + Reactive I-PSI-CA-E)",
+      "entries": [
+        {
+          "tool": "ProofOven (.oven roast)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+          "code": {
+            "raw_loc": 60,
+            "norm_loc": 54,
+            "raw_chars": 1967,
+            "norm_chars": 1744
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 103.72,
+            "wall_p95_ms": 104.15,
+            "cpu_median_ms": 90.0,
+            "cpu_pct": 86.8,
+            "peak_rss_mib": 7.0
+          }
+        },
+        {
+          "tool": "ProofOven (.oven bake L1)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+          "code": {
+            "raw_loc": 60,
+            "norm_loc": 54,
+            "raw_chars": 1967,
+            "norm_chars": 1744
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 8.34,
+            "wall_p95_ms": 8.37,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 5.97
+          }
+        },
+        {
+          "tool": "Python 3 (sim)",
+          "file": "benchmarks/phase01_cross_tool/python/w4_protocols.py",
+          "code": {
+            "raw_loc": 44,
+            "norm_loc": 39,
+            "raw_chars": 1797,
+            "norm_chars": 1544
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 58.63,
+            "wall_p95_ms": 58.76,
+            "cpu_median_ms": 50.0,
+            "cpu_pct": 85.3,
+            "peak_rss_mib": 15.25
+          }
+        },
+        {
+          "tool": "Rust (sim release)",
+          "file": "benchmarks/phase01_cross_tool/rust/src/bin/w4_protocols.rs",
+          "code": {
+            "raw_loc": 54,
+            "norm_loc": 49,
+            "raw_chars": 2119,
+            "norm_chars": 1847
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 4.52,
+            "wall_p95_ms": 4.53,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 2.5
+          }
+        },
+        {
+          "tool": "EasyCrypt (spec ref)",
+          "file": "benchmarks/phase01_cross_tool/easycrypt/w4_protocols.ec",
+          "code": {
+            "raw_loc": 88,
+            "norm_loc": 78,
+            "raw_chars": 2386,
+            "norm_chars": 2073
+          },
+          "perf": null
+        },
+        {
+          "tool": "ProVerif (spec ref)",
+          "file": "benchmarks/phase01_cross_tool/proverif/w4_protocols.pv",
+          "code": {
+            "raw_loc": 66,
+            "norm_loc": 57,
+            "raw_chars": 2066,
+            "norm_chars": 1885
+          },
+          "perf": null
+        }
+      ]
+    },
+    {
+      "name": "W5: Stdlib Batch (500x AES-128 + 500x SHA-256 + 500x CRT)",
+      "entries": [
+        {
+          "tool": "ProofOven (.oven stdlib)",
+          "file": "benchmarks/phase01_cross_tool/proofoven/w5_stdlib_batch.oven",
+          "code": {
+            "raw_loc": 16,
+            "norm_loc": 13,
+            "raw_chars": 473,
+            "norm_chars": 373
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 11.23,
+            "wall_p95_ms": 11.24,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 6.25
+          }
+        },
+        {
+          "tool": "Python 3 (PyCA cryptography)",
+          "file": "benchmarks/phase01_cross_tool/python/w5_stdlib_batch.py",
+          "code": {
+            "raw_loc": 34,
+            "norm_loc": 29,
+            "raw_chars": 1091,
+            "norm_chars": 898
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 190.08,
+            "wall_p95_ms": 193.74,
+            "cpu_median_ms": 170.0,
+            "cpu_pct": 89.4,
+            "peak_rss_mib": 23.62
+          }
+        },
+        {
+          "tool": "Rust (RustCrypto aes+sha2)",
+          "file": "benchmarks/phase01_cross_tool/rust/src/bin/w5_stdlib_batch.rs",
+          "code": {
+            "raw_loc": 43,
+            "norm_loc": 39,
+            "raw_chars": 1547,
+            "norm_chars": 1306
+          },
+          "perf": {
+            "trials": 5,
+            "wall_median_ms": 3.59,
+            "wall_p95_ms": 3.6,
+            "cpu_median_ms": 0.0,
+            "cpu_pct": 0.0,
+            "peak_rss_mib": 2.0
+          }
+        }
+      ]
+    }
+  ]
+}

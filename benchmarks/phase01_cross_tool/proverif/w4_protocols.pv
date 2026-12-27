@@ -1,0 +1,66 @@
+(* ProVerif Reference W4: Schnorr 3-Round + Multi-Round I-PSI-CA-E Spec (LOC & Char Reference) *)
+free c : channel.
+
+type group.
+type scalar.
+type elem.
+type ct.
+type proof.
+
+const g : group.
+fun exp(group, scalar) : group.
+fun mul(group, group) : group.
+fun add_s(scalar, scalar) : scalar.
+fun mul_s(scalar, scalar) : scalar.
+fun H(nat, ct) : scalar.
+fun enc_batch(group, elem, scalar) : ct.
+fun hom_add(ct, ct) : ct.
+fun rerand_mul(group, ct, scalar) : ct.
+fun zkp_prove(bitstring, nat, ct, scalar) : proof.
+reduc forall tag: bitstring, r: nat, cr: ct, w: scalar;
+  zkp_verify(tag, r, cr, zkp_prove(tag, r, cr, w)) = true.
+fun partial_dec(scalar, ct) : ct.
+fun combine_dlog(scalar, ct) : nat.
+
+event SchnorrAccept(group).
+event PsiRoundOut(nat, nat).
+query pk: group; event(SchnorrAccept(pk)).
+
+let SchnorrP(sk: scalar) =
+  new r: scalar;
+  let A = exp(g, r) in
+  out(c, A);
+  in(c, ch: scalar);
+  let z = add_s(r, mul_s(ch, sk)) in
+  out(c, z).
+
+let SchnorrV(pk: group) =
+  in(c, A: group);
+  new ch: scalar;
+  out(c, ch);
+  in(c, z: scalar);
+  if exp(g, z) = mul(A, exp(pk, ch)) then
+    event SchnorrAccept(pk).
+
+let PsiLeader(pk: group, sk_l: scalar, x_r: elem, r: nat) =
+  new wit: scalar;
+  let C_r = enc_batch(pk, x_r, wit) in
+  let pi_l = zkp_prove("ipsica/l", r, C_r, wit) in
+  out(c, (r, C_r, pi_l));
+  in(c, (r2: nat, d_r: ct, pi_s: proof));
+  if r2 = r && zkp_verify("ipsica/s", r2, d_r, pi_s) = true then
+    event PsiRoundOut(r2, combine_dlog(sk_l, d_r)).
+
+let PsiServer(pk: group, sk_s: scalar, acc0: ct, expected_r: nat) =
+  in(c, (r: nat, C_r: ct, pi_l: proof));
+  if r = expected_r && zkp_verify("ipsica/l", r, C_r, pi_l) = true then
+    let w = H(r, C_r) in
+    let acc1 = hom_add(acc0, rerand_mul(pk, C_r, w)) in
+    let d_r = partial_dec(sk_s, acc1) in
+    let pi_s = zkp_prove("ipsica/s", r, d_r, sk_s) in
+    out(c, (r, d_r, pi_s)).
+
+process
+  new sk: scalar; new sk_s: scalar; new sk_l: scalar; new acc0: ct; new x1: elem;
+  let pk = exp(g, sk) in
+  (SchnorrP(sk) | SchnorrV(pk) | PsiLeader(pk, sk_l, x1, 1) | PsiServer(pk, sk_s, acc0, 1))

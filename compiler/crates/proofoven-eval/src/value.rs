@@ -76,7 +76,7 @@ impl Default for EvalOptions {
     fn default() -> Self {
         Self {
             seed: 0x5052_4F4F_4630_3031,
-            max_steps: 2_000_000,
+            max_steps: 20_000_000,
             device: "cpu".to_string(),
             using_overrides: BTreeMap::new(),
             allow_io: true,

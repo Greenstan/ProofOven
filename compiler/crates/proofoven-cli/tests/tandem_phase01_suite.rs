@@ -207,3 +207,35 @@ fn tandem_cook_latex_bib_drift_check_and_direct_eval() {
     assert!(e3.status.success());
     assert!(String::from_utf8_lossy(&e3.stdout).contains("true"));
 }
+
+#[test]
+fn tandem_cross_tool_benchmark_oven_workloads_roast_and_bake() {
+    for rel in [
+        "benchmarks/phase01_cross_tool/proofoven/w1_classics.oven",
+        "benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven",
+        "benchmarks/phase01_cross_tool/proofoven/w3_math_ec_shamir.oven",
+        "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+        "benchmarks/phase01_cross_tool/proofoven/w5_stdlib_batch.oven",
+    ] {
+        let out = run_oven(&["roast", rel, "--format", "plain"]);
+        assert!(
+            out.status.success(),
+            "oven roast failed on {rel}:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let bake_w4 = run_oven(&[
+        "bake",
+        "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+        "--format",
+        "plain",
+    ]);
+    assert_eq!(
+        bake_w4.status.code(),
+        Some(0),
+        "expected W4 protocols to bake cleanly (exit 0):\n{}",
+        String::from_utf8_lossy(&bake_w4.stdout)
+    );
+}

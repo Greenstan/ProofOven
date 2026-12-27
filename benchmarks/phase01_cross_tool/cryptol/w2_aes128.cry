@@ -1,0 +1,71 @@
+// Cryptol Reference W2: AES-128 Specification (LOC & Character Reference)
+module AES128Ref where
+
+type Byte  = [8]
+type Word  = [4]Byte
+type State = [4]Word
+
+gfMul : Byte -> Byte -> Byte
+gfMul a b = pmod (pmult a b) <| x^^8 + x^^4 + x^^3 + x + 1 |>
+
+gfInv : Byte -> Byte
+gfInv a = if a == 0 then 0 else go a 254 1
+  where
+    go : Byte -> [8] -> Byte -> Byte
+    go base e acc =
+      if e == 0 then acc
+      else go (gfMul base base) (e >> 1) (if (e && 1) != 0 then gfMul acc base else acc)
+
+sbox : Byte -> Byte
+sbox x = b ^ (b <<< 1) ^ (b <<< 2) ^ (b <<< 3) ^ (b <<< 4) ^ 0x63
+  where b = gfInv x
+
+subBytes : State -> State
+subBytes st = [ [ sbox b | b <- col ] | col <- st ]
+
+shiftRows : State -> State
+shiftRows st = transpose [ row <<< i | row <- transpose st | i <- [0 .. 3] ]
+
+mixCol : Word -> Word
+mixCol [a0, a1, a2, a3] =
+  [ gfMul 2 a0 ^ gfMul 3 a1 ^ a2 ^ a3
+  , a0 ^ gfMul 2 a1 ^ gfMul 3 a2 ^ a3
+  , a0 ^ a1 ^ gfMul 2 a2 ^ gfMul 3 a3
+  , gfMul 3 a0 ^ a1 ^ a2 ^ gfMul 2 a3
+  ]
+
+mixColumns : State -> State
+mixColumns st = [ mixCol col | col <- st ]
+
+addRoundKey : State -> State -> State
+addRoundKey st rk = st ^ rk
+
+rcon : [10]Byte
+rcon = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]
+
+expandKey : [16]Byte -> [11]State
+expandKey key = groupBy`{4} ws
+  where
+    initW : [4]Word
+    initW = groupBy`{4} key
+    ws : [44]Word
+    ws = initW # [ nextWord i (ws @ (i - 1)) (ws @ (i - 4)) | i <- [4 .. 43] ]
+    nextWord : [8] -> Word -> Word -> Word
+    nextWord i prev prev4 = prev4 ^ t
+      where
+        t = if i % 4 == 0
+            then [ sbox (prev @ 1) ^ rcon @ (i / 4 - 1), sbox (prev @ 2), sbox (prev @ 3), sbox (prev @ 0) ]
+            else prev
+
+aes128Encrypt : [16]Byte -> [16]Byte -> [16]Byte
+aes128Encrypt pt key = join finalSt
+  where
+    rks = expandKey key
+    st0 = addRoundKey (groupBy`{4} pt) (rks @ 0)
+    rounds = [st0] # [ addRoundKey (mixColumns (shiftRows (subBytes st))) rk | st <- rounds | rk <- take`{9} (drop`{1} rks) ]
+    finalSt = addRoundKey (shiftRows (subBytes (rounds @ 9))) (rks @ 10)
+
+property fips197_c1 =
+  aes128Encrypt (split 0x00112233445566778899aabbccddeeff)
+                (split 0x000102030405060708090a0b0c0d0e0f)
+  == split 0x69c4e0d86a7b0430d8cdb78070b4c55a

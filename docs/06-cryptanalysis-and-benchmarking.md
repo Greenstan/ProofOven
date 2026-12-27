@@ -131,4 +131,10 @@ oven bench ipsica_e.oven --device gpu
 - **Zero Proof Impact:** `@device(gpu)` is purely an execution placement hint and is a complete no-op during `oven bake` / Lean 4 lowering.
 - **Bit-Exact CPU Fallback (`W_GPU_FALLBACK_CPU`):** If no compatible GPU adapter is available or a routine is inherently sequential/stateful, ProofOven falls back cleanly to multi-threaded CPU (`rayon` + `pulp` SIMD) and emits warning `W_GPU_FALLBACK_CPU`.
 
+---
+
+## 6. Recorded Phase 0–1 Cross-Tool Benchmarks
+
+Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](../benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](../benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+
 Next: [07 — CLI & Cooking Deliverables](07-cli-and-cooking.md).
