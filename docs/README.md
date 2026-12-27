@@ -58,6 +58,53 @@ Every primitive in `stdlib/` carries a standardized **Security & Industry Profil
 
 ---
 
+## Installation & Setup
+
+### Option 1 — Try in Your Browser (Zero Install)
+
+Open the interactive [Playground](/playground) to run `check`, `roast`, `attack`, `bake` (L0–L2), `estimate`, and `cook --to latex` directly in your browser via WebAssembly.
+
+### Option 2 — Install `oven` from Source (Rust)
+
+**Prerequisites:** Rust toolchain (`rustup` / `cargo`, latest stable) and `git`.
+
+```bash
+git clone https://github.com/Greenstan/ProofOven.git
+cd ProofOven
+cargo install --path compiler/crates/proofoven-cli --locked
+```
+
+This installs both the `oven` and `proofoven` binaries into `~/.cargo/bin`. Verify your installation:
+
+```bash
+oven --help
+oven doctor
+```
+
+> **Alternative (without installing globally):** Build in place with `cargo build --release --manifest-path compiler/Cargo.toml` and invoke `./compiler/target/release/oven`.
+
+### Optional Toolchains
+
+The core Rust runtime, VM, prover (L0–L2), SAT/LLL cryptanalysis engines, security estimators, and LaTeX exporter work out of the box with zero external dependencies. Install these only when you need them:
+
+| Tool | Purpose | Setup |
+| :--- | :--- | :--- |
+| **Lean 4 (`v4.16.0`)** | Live **L3** kernel certificate verification (`oven bake --level L3`) | Install [`elan`](https://github.com/leanprover/elan), then run `cd lean && lake build` (`lean/lean-toolchain` pins `leanprover/lean4:v4.16.0`) |
+| **Z3 / cvc5** | Optional external SMT checks (`QF_FF` / replay) | Install via your OS package manager (`z3`, `cvc5`) or `oven pantry install @pack/smt` |
+| **Tectonic / TeX Live** | Local PDF compilation of `oven cook --to latex` output | Install `tectonic` or TeX Live with the `cryptocode` package |
+
+### Editor Setup (VS Code)
+
+Link the bundled `.oven` / `.kitchen` syntax highlighting and icon extension:
+
+```bash
+ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/greenstan.proofoven-0.1.0
+```
+
+Restart VS Code. See [Editors, Highlighting & LSP](cli/editors-and-lsp.md) for Neovim, `bat`/`git-delta`, and `oven lsp` setup.
+
+---
+
 ## 5-Minute Quickstart
 
 ### 1. Write & Attack a Classical Cipher (Caesar)

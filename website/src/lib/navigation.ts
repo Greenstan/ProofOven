@@ -26,7 +26,7 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
     title: 'Getting Started',
     track: 'quickstart',
     items: [
-      { title: '5-Minute Quickstart', route: '/quickstart' },
+      { title: 'Install & Quickstart', route: '/quickstart' },
     ],
   },
   {
