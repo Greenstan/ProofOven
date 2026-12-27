@@ -236,7 +236,7 @@ fn round_div_nearest(num: &BigInt, den: &BigInt) -> Option<BigInt> {
     } else {
         (num.clone(), den.clone())
     };
-    let half = &d / 2;
+    let half: BigInt = &d / BigInt::from(2);
     if n.is_negative() {
         Some(-((-n + half) / d))
     } else {

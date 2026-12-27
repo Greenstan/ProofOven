@@ -3676,7 +3676,8 @@ fn poseidon2_parse_state(args: &[Value]) -> Result<[u64; POSEIDON2_T], String> {
 fn sample_prime<R: RngCore>(rng: &mut R, bits: usize, blum: bool) -> BigInt {
     let byte_len = (bits + 7) / 8;
     let top_bit_in_first_byte = (bits - 1) % 8;
-    let first_byte_mask = (1u8 << (top_bit_in_first_byte + 1)).wrapping_sub(1);
+    // Keep bits 0..=top_bit; `1u8 << 8` would overflow when `bits % 8 == 0`.
+    let first_byte_mask = 0xFFu8 >> (7 - top_bit_in_first_byte);
     let mut buf = vec![0u8; byte_len];
     loop {
         rng.fill_bytes(&mut buf);
