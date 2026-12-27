@@ -36,6 +36,9 @@ const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem('po-theme'
 export const Route = createRootRoute({
   head: () => {
     const base = import.meta.env.BASE_URL || '/'
+    const siteOrigin =
+      base === '/' ? 'https://greenstan.github.io/ProofOven/' : `https://greenstan.github.io${base}`
+    const ogImageUrl = `${siteOrigin}og-image.png`
     return {
       meta: [
         { charSet: 'utf-8' },
@@ -46,6 +49,33 @@ export const Route = createRootRoute({
           content:
             'Keyboard-first cryptographic programming language (.oven), multi-party simulator, automated cryptanalysis workbench, and Lean 4-certified security prover.',
         },
+        { property: 'og:type', content: 'website' },
+        { property: 'og:site_name', content: 'ProofOven' },
+        {
+          property: 'og:title',
+          content: 'ProofOven — Cryptographic Language, Simulator & Lean 4 Prover',
+        },
+        {
+          property: 'og:description',
+          content:
+            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math — simulate in Rust, attack automatically, certify in Lean 4, and export LaTeX.',
+        },
+        { property: 'og:image', content: ogImageUrl },
+        { property: 'og:image:type', content: 'image/png' },
+        { property: 'og:image:width', content: '1200' },
+        { property: 'og:image:height', content: '630' },
+        { property: 'og:image:alt', content: 'ProofOven — Cryptographic specs, proofs, and attacks in one language.' },
+        { name: 'twitter:card', content: 'summary_large_image' },
+        {
+          name: 'twitter:title',
+          content: 'ProofOven — Cryptographic Language, Simulator & Lean 4 Prover',
+        },
+        {
+          name: 'twitter:description',
+          content:
+            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math — simulate in Rust, attack automatically, certify in Lean 4, and export LaTeX.',
+        },
+        { name: 'twitter:image', content: ogImageUrl },
       ],
       links: [
         { rel: 'stylesheet', href: appCss },
