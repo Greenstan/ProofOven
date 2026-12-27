@@ -15,7 +15,7 @@ Module 1 defines the **ProofOven Surface Language (`.oven`)** and its **Stratifi
 
 ### Core Design Pillars
 
-1. **Abstract, Keyboard-First Math Syntax**: `.oven` reads like clean IACR textbook / `cryptocode` notation fused with Cryptol's bitvector ergonomics—no low-level Rust boilerplate (`let`/`let mut`/`let lin`/`;` optional, effects & costs inferred, dot notation, inline `L -> S:` arrows, comprehensions). **Plain keyboard ASCII is the canonical on-disk syntax** (`xor`, `<-$`, `->`, `<<<`, `>>>`, `inter`, `in`, `lambda`, `delta`, `Z_p`, `F_q`), while `oven lsp` can visually render them as `⊕`, `←$`, `→`, `λ`, `δ` in the editor without changing the file on disk, and `oven latex` always emits textbook LaTeX.
+1. **Abstract, Keyboard-First, Turing-Complete Math Syntax**: `.oven` reads like clean IACR textbook / `cryptocode` notation fused with Cryptol's bitvector ergonomics—no low-level Rust boilerplate (indentation-based blocks with optional `{}`, `let`/`mut`/`lin`/`;` optional, effects & costs inferred, dot notation, inline `L -> S:` arrows, comprehensions, **manual `round 1:` and loop-driven `round r in 1..=delta:`** multi-round execution, and full **Turing completeness** via unrestricted `while`/`loop`/general recursion lowered soundly to Lean 4 via `SPMF` fuel-limits). **Plain keyboard ASCII is the canonical on-disk syntax** (`xor`, `<-$`, `->`, `<<<`, `>>>`, `inter`, `in`, `lambda`, `delta`, `Z_p`, `F_q`), while `oven lsp` can visually render them as `⊕`, `←$`, `→`, `λ`, `δ` in the editor without changing the file on disk, and `oven latex` always emits textbook LaTeX. See [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md) for the complete v2 EBNF.
 2. **Decidable Dependent-Lite Type System**: Length-indexed bitvectors (`Bits<n>`), dimension-indexed matrices/lattices (`Matrix<R, m, n>`), modulus-parameterized rings (`PolyRing<Zq<q>, X^n + 1>`), and symbolic security parameter expressions (`secparam λ`) are type-checked automatically in Rust via a Presburger/NIA arithmetic constraint solver, emitting explicit proof obligations to Lean 4 when non-linear algebraic identities are required.
 3. **Graded Algebraic Effect, Linearity, and Cost System**: Every expression carries a static **effect row** (probabilistic sampling, stateful oracles, ROM/QROM, quantum CPTP operations, reactive network I/O, explicit aborts, side-channel leakage) and a **resource cost grade** (time, sequential depth vs. parallel width, oracle query counts, communication bits, qubit count, gate depth). Quantum registers obey a strict **linear/affine ownership discipline** enforcing no-cloning at compile time.
 4. **Stratified 3-Layer Unified Typed IR**:
@@ -749,85 +749,51 @@ Every IR layer compiles cleanly into Lean 4 (`ProofOven.Core`):
 Demonstrates Layer 1 ergonomics: length-indexed `Bits<n>`, binary extension field `GF2<8, 0x11B>`, first-class `SBox`, nested component composition (`SubBytes` → `ShiftRows` → `MixColumns` → `AESRound` → `AES128`), constant-time `secret` typing, and cryptanalysis directives.
 
 ```oven
-module AES128 {
-    type Byte  = Bits<8>;
-    type State = Array<Array<Byte, 4>, 4>; // 4x4 column-major byte state
-    type Key   = Bits<128>;
-    type Block = Bits<128>;
+module AES128:
+  type State = Byte[4][4]   // 4x4 column-major byte state
+  type Block = Bits(128)
+  algebra F256 = GF(2^8, X^8 + X^4 + X^3 + X + 1)
 
-    // Binary extension field F_2[X] / (X^8 + X^4 + X^3 + X + 1)
-    type F256 = GF2<8, 0x11B>;
+  // Algebraic S-box definition; compiler synthesizes LUT + DDT/LAT/MILP models
+  sbox AesSBox(x: Byte) -> Byte  [constant_time, ddt, lat, milp_sbox = "convex_hull"]
+    inv = if x == 0 then 0 else (x : F256)^-1
+    inv xor (inv <<< 1) xor (inv <<< 2) xor (inv <<< 3) xor (inv <<< 4) xor 0x63
 
-    // Algebraic S-box definition; compiler synthesizes LUT + DDT/LAT/MILP models
-    @cryptanalysis(ddt, lat, milp_sbox = "convex_hull")
-    @constant_time
-    table AesSBox : SBox<8, 8> = synthesize(x: Byte) {
-        let inv: Byte = if x == 0x00 { 0x00 } else { gf_cast(F256::inv(gf_cast(x))) };
-        inv ⊕ (inv <<< 1) ⊕ (inv <<< 2) ⊕ (inv <<< 3) ⊕ (inv <<< 4) ⊕ 0x63
-    };
+  fn sub_bytes(s: secret(State)) -> secret(State):
+    [[ AesSBox(s[c][r]) | r in 0..4 ] | c in 0..4]
 
-    fn sub_bytes(s: secret<State>) -> secret<State> ! Pure {
-        for c in 0..4 {
-            for r in 0..4 {
-                s[c][r] = AesSBox[s[c][r]];
-            }
-        };
-        s
-    }
+  fn shift_rows(s: secret(State)) -> secret(State):
+    [[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]
 
-    fn shift_rows(s: secret<State>) -> secret<State> ! Pure {
-        let mut out = s;
-        for r in 0..4 {
-            for c in 0..4 {
-                out[c][r] = s[(c + r) % 4][r];
-            }
-        };
-        out
-    }
+  fn mix_column(col: secret(Byte[4])) -> secret(Byte[4]):
+    a = col : F256[4]
+    [
+      2 * a[0] + 3 * a[1] + a[2] + a[3],
+      a[0] + 2 * a[1] + 3 * a[2] + a[3],
+      a[0] + a[1] + 2 * a[2] + 3 * a[3],
+      3 * a[0] + a[1] + a[2] + 2 * a[3],
+    ]
 
-    fn mix_column(col: secret<Array<Byte, 4>>) -> secret<Array<Byte, 4>> ! Pure {
-        let a: Array<F256, 4> = map(col, gf_cast);
-        let x2: F256 = gf_cast(0x02);
-        let x3: F256 = gf_cast(0x03);
-        [
-            gf_cast(x2 * a[0] + x3 * a[1] + a[2] + a[3]),
-            gf_cast(a[0] + x2 * a[1] + x3 * a[2] + a[3]),
-            gf_cast(a[0] + a[1] + x2 * a[2] + x3 * a[3]),
-            gf_cast(x3 * a[0] + a[1] + a[2] + x2 * a[3]),
-        ]
-    }
+  fn mix_columns(s: secret(State)) -> secret(State):
+    [ mix_column(s[c]) | c in 0..4 ]
 
-    fn mix_columns(s: secret<State>) -> secret<State> ! Pure {
-        [mix_column(s[0]), mix_column(s[1]), mix_column(s[2]), mix_column(s[3])]
-    }
+  fn add_round_key(s: secret(State), rk: secret(State)) -> secret(State):
+    [[ s[c][r] xor rk[c][r] | r in 0..4 ] | c in 0..4]
 
-    fn add_round_key(s: secret<State>, rk: secret<State>) -> secret<State> ! Pure {
-        zip_with_2d(s, rk, |a, b| a ⊕ b)
-    }
+  fn aes_round(s: secret(State), rk: secret(State), is_final: public(Bool)) -> secret(State):
+    s1 = shift_rows(sub_bytes(s))
+    s2 = if is_final then s1 else mix_columns(s1)
+    add_round_key(s2, rk)
 
-    // Nested round component reusable in reduced-round cryptanalysis (e.g., 4-round Boomerang)
-    fn aes_round(s: secret<State>, rk: secret<State>, is_final: public<Bool>) -> secret<State> ! Pure {
-        let s1 = shift_rows(sub_bytes(s));
-        let s2 = if is_final { s1 } else { mix_columns(s1) };
-        add_round_key(s2, rk)
-    }
+  fn encrypt_rounds(Nr, pt: secret(Block), rks: secret(State[Nr + 1])) -> secret(Block):
+    st = add_round_key(split_2d(pt, 4, 4), rks[0])
+    for r in 1..=Nr:
+      st = aes_round(st, rks[r], r == Nr)
+    join_2d(st)
 
-    fn encrypt_rounds<Nr: Nat>(pt: secret<Block>, rks: secret<Array<State, Nr + 1>>)
-        -> secret<Block> ! Pure
-    {
-        let mut st: secret<State> = split_2d::<4, 4, 8>(pt);
-        st = add_round_key(st, rks[0]);
-        for r in 1..=Nr {
-            st = aes_round(st, rks[r], r == Nr);
-        };
-        join_2d(st)
-    }
-
-    // Native cryptanalysis property checked by Rust MILP/SAT engine & certified in Lean 4
-    theorem four_round_active_sboxes {
-        min_differential_active_sboxes(encrypt_rounds::<4>, AesSBox) >= 25
-    }
-}
+  // Native cryptanalysis property checked by HiGHS/CaDiCaL & certified in Lean 4 LRAT
+  theorem four_round_active_sboxes
+    claim: min_differential_active_sboxes(encrypt_rounds(4), AesSBox) >= 25
 ```
 
 ---
