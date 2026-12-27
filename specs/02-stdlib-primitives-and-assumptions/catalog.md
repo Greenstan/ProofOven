@@ -66,7 +66,8 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | ProofOven ID | Name | Refs / Std | Parameters & Notes | Primary Assumptions / Model | 4-Rep | Prio |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
 | `sym.cipher.des` | DES & 3DES | FIPS 46-3 / K–L §7.2.2 | 64-bit block, 56-bit key (`DES` marked `Broken` for security; `P0` reduced-round diff/lin benchmark) | `Broken` (brute force + DC/LC) | E, S (MILP/SAT/CP), R, L | P0 |
-| `sym.cipher.aes` | AES-128 / 192 / 256 | FIPS 197 / K–L §7.2.4 | 128-bit block, 10/12/14 rounds; modes: `CTR`, `CBC`, `GCM`, `SIV` | `assump.prp` (`AES`) / `PQ` (Grover halves key bits) | E, S (MILP/SAT), R, L | P1 |
+| `sym.cipher.aes` | AES-128 / 192 / 256 | FIPS 197 / K–L §7.2.4 | 128-bit block, 10/12/14 rounds; modes: `ECB` (broken), `CBC` (PKCS#7 padding/error-propagation), `CFB`, `OFB`, `CTR`, `GCM`, `SIV` (+ CTR/OFB/CFB/CBC comparison suite) | `assump.prp` (`AES`) / `PQ` (Grover halves key bits) | E, S (MILP/SAT), R, L | P1 |
+| `sym.mode.cfb` | CFB / OFB / CTR Mode Suite | NIST SP 800-38A | Explicit `CFB` mode alongside `OFB`, `CTR`, and `CBC` for block-chaining, padding, and bit-error-propagation comparison demos | `assump.prp` / `assump.prf` (nonce/IV uniqueness required) | E, L | P2 |
 | `sym.cipher.chacha20` | ChaCha20 (+ XChaCha20) | RFC 8439 / Bernstein 2008 | 512-bit ARX state, 20 rounds (reduced-round `4/6/7/8` trail benchmark) | `assump.prf` (`ChaCha20`) / `PQ` | E, S (SAT/MILP/SMT), R, L | P0 |
 | `sym.cipher.speck` | SPECK-32/64, 64/128, 128/256 | Beaulieu et al. 2013 | NSA lightweight ARX family; primary differential trail benchmark | `assump.prp` (`SPECK`) | E, S (SAT/MILP/SMT), R, L | P0 |
 | `sym.hash.sha2` | SHA-256 / SHA-512 / SHA-384 | FIPS 180-4 / K–L §6.3 | Merkle–Damgård + Davies–Meyer; length-extension flag explicit | `assump.crhf` / `ROM` | E, S (SAT/MILP), R, L | P1 |
@@ -74,7 +75,9 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `sym.hash.poseidon` | Poseidon / Poseidon2 | Grassi et al. 2021 / 2023 | SNARK/STARK-friendly algebraic sponge over BN254/BLS12-381/Goldilocks/M31 | `assump.crhf` (algebraic/GB) / `ROM` | E, S (R1CS/SMT/GB), R, L | P1 |
 | `sym.hash.blake3` | BLAKE3 / BLAKE2b | RFC 7693 / O'Connor et al. | Tree-hash XOF / ARX compression | `assump.crhf` / `ROM` | E, S, R, L | P2 |
 | `sym.mac.poly1305` | Poly1305 | RFC 8439 / Bernstein 2005 | One-time polynomial authenticator mod `2^{130} - 5` (`IT` `ε = ⌈L/16⌉ / 2^{106}`) | `IT` (given one-time key) | E, S, R, L | P1 |
-| `sym.mac.hmac` | HMAC / CMAC / GMAC | RFC 2104 / SP 800-38B/D | PRF-based & polynomial-based MACs | `assump.prf` / `assump.crhf` | E, S, R, L | P1 |
+| `sym.mac.hmac` | HMAC / GMAC | RFC 2104 / SP 800-38D | Hash-based & polynomial-based MACs | `assump.prf` / `assump.crhf` | E, S, R, L | P1 |
+| `sym.mac.cmac` | CMAC (AES-CMAC / OMAC1) | NIST SP 800-38B | Dedicated 3-key/subkey-padded CBC-MAC construction safe for arbitrary-length messages | `assump.prp` (`AES`) | E, S, R, L | P2 |
+| `sym.mac.cbc_mac` | Raw CBC-MAC *(Fixed vs. Variable Length)* | K–L §4.4 / B–S §6.3 | Fixed-length secure; **variable-length emits `W_CBCMAC_VARLEN`** with runnable length-extension forgery demo (`t_m`, `t_m'`, `m \|\| (m' xor t_m)`) | `assump.prp` (fixed-length only) / `Broken` (variable-length) | E, S, R, L | P2 |
 | `sym.aead.aes_gcm` | AES-GCM | SP 800-38D | `CTR` + `GHASH` (`GF(2^{128})`); nonce-reuse catastrophic lint! | `assump.prp` (`AES`) + `IT` (`GHASH`) | E, S, R, L | P1 |
 | `sym.aead.chacha20_poly1305` | ChaCha20-Poly1305 | RFC 8439 | `ChaCha20` + `Poly1305` AEAD | `assump.prf` (`ChaCha20`) + `IT` | E, S, R, L | P1 |
 | `sym.aead.ascon` | Ascon-AEAD128 | NIST SP 800-232 | Lightweight sponge-based AEAD | `assump.perm` (`Ascon-p`) | E, S, R, L | P2 |
@@ -254,6 +257,12 @@ ProofOven ships historical textbook ciphers and deprecated legacy primitives exp
 | `std.classical.substitution` | Monoalphabetic Substitution (`S_26`) | K–L §1.3 | `Broken` (frequency / digram attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
 | `std.classical.playfair` | Playfair Digram Cipher | Textbook Classical | `Broken` (digram frequency attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
 | `std.classical.hill` | Hill Matrix Cipher (`GL_d(Z_26)`) | Textbook Classical | `Broken` (known-plaintext linear algebra attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P1 |
+| `std.classical.rail_fence` | Rail Fence & Columnar Transposition | Textbook Classical | `Broken` (permutation/anagram attack; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P2 |
+| `std.classical.jefferson_wheel` | Jefferson Wheel Cipher *(optional)* | Textbook Classical | `Broken` (historical polyalphabetic cylinder; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P3 |
+
+### 8.1b Additional Textbook Math Helpers (`std.math.*`)
+- `std.math.totient(n)` — Euler's totient $\phi(n)$ helper alongside `egcd`/`crt`/`mod_inv`/`is_prime`.
+- `std.math.is_primitive_root(g, p)` / `std.math.find_generator(p)` — Primitive-root / multiplicative-group generator helper for DH/ElGamal/DLP textbook examples.
 
 ### 8.2 Legacy & Deprecated Primitives (`std.legacy.*`)
 
@@ -263,6 +272,7 @@ ProofOven ships historical textbook ciphers and deprecated legacy primitives exp
 | `std.legacy.sha1` | SHA-1 Hash (160-bit) | FIPS 180-1 | `Broken` (SHAttered / chosen-prefix collisions; emits **`W_BROKEN_PRIMITIVE`**) | `std.hash.SHA256` / `SHA3_256` | E, S, L | P1 |
 | `std.legacy.des` | Single DES (56-bit) | FIPS 46-3 | `Broken` (56-bit key + DC/LC; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` / `ChaCha20_Poly1305` | E, S (MILP/SAT), R, L | P0 |
 | `std.legacy.3des` | Triple-DES / TDEA (112-bit eff., 64-bit block) | NIST SP 800-67 (disallowed 2024) | `Legacy` (Sweet32 $2^{32}$-block birthday limit; emits **`W_LEGACY_PRIMITIVE`**) | `std.sym.AES_GCM` | E, S, R, L | P1 |
+| `std.legacy.2des` | Double-DES (`2-DES`, 112-bit nominal / ~57-bit MitM) | Textbook Course Demo | `Broken` (Meet-in-the-Middle attack reduces $2^{112}$ to $\approx 2^{57}$; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.AES_GCM` | E, L | P2 |
 | `std.legacy.rc4` | RC4 Stream Cipher | RFC 7465 (prohibited) | `Broken` (FMS/Mantin/Royal Holloway biases; emits **`W_BROKEN_PRIMITIVE`**) | `std.sym.ChaCha20_Poly1305` | E, S, L | P1 |
 | `std.legacy.textbook_rsa` | Unpadded Textbook RSA | K–L §12.5 (counterexample) | `Broken` (deterministic, malleable, Håstad/Bleichenbacher; emits **`W_BROKEN_PRIMITIVE`**) | `std.pk.RSA_OAEP` / `RSA_PSS` / `ML_KEM` | E, S, R, L | P0 |
 | `std.legacy.ecb_mode` | Electronic Codebook (ECB) Mode | NIST SP 800-38A | `Broken` (not IND-CPA; identical blocks leak; emits **`W_BROKEN_PRIMITIVE`**) | `AES_GCM` / `AES_CTR` + `HMAC` (`EtM`) | E, S, R, L | P0 |
@@ -289,6 +299,15 @@ pub struct PrimitiveMeta {
 2. **`W_LEGACY_PRIMITIVE`:** Emitted automatically whenever code imports or invokes a deprecated/marginal primitive with `status = Legacy` (e.g., `std.legacy.3des`, legacy SHA-1 HMAC, or small-block modes).
 3. **Explicit Opt-In (`@allow(legacy_primitive)`):** Researchers, educators, and cryptanalysis test cases suppress the compile/lint warning cleanly by annotating the enclosing function, module, `test`, or `scenario` with **`@allow(legacy_primitive)`** (or project-wide in `ProofOven.kitchen` for dedicated cryptanalysis repos).
 4. **Prover Unbypassability:** `@allow(legacy_primitive)` silences static *lint* noise for execution/cryptanalysis, **never** security certification — `oven bake` still consults `PrimitiveMeta` and automatically refuses `✓ BAKED` (`🔥 BURNT` for `Broken` primitives, `⚠ BURNT (WEAK)` for sub-threshold `Legacy` primitives) while surfacing every legacy dependency in the Fine-Print Threat-Model Receipt.
+
+### 8.4 PKI, Trust Models, Classic TLS/Auth & Abadi–Needham Lints *(Phase 4–5)*
+
+| ProofOven ID | Name | Focus / Course Coverage | Notes & Scope | Prio |
+| :--- | :--- | :--- | :--- | :---: |
+| `pki.x509` | **X.509 Certificate Chains & CRLs** | Chain verification, validity periods, CA constraints, CRL revocation checks | Pure-`.oven` stdlib + runnable chain/revocation example (no external ASN.1/network CA stack required) | P2 |
+| `pki.openpgp` | **OpenPGP / Web of Trust** | Key rings, signature verification, transitive/partial trust graph evaluation | Pure-`.oven` trust-graph model alongside hierarchical `pki.x509` | P2 |
+| `proto.tls_classic` | **Classic TLS / SSLv3 Handshake Models** | TLS 1.2 vs. SSLv3 downgrade, `ChangeCipherSpec`, Anonymous-DH MITM | Complements `BM-07` TLS 1.3 handshake model with classic downgrade/MITM counterexamples | P2 |
+| `proto.auth_classic` | **Symmetric Auth & Abadi–Needham Models** | Needham–Schroeder (1978), **Denning–Sacco stale-key replay** + timestamp fix, parallel-session TTP attack | Paired with **Abadi–Needham Principles 1–6 static protocol lints** (`W_AN_ENC_WITHOUT_MAC`, `W_AN_MISSING_IDENTITY`, `W_AN_FRESHNESS`, etc.) in `oven lint` / `proofoven-ir`. *(Note: OAuth2, SAML, RADIUS, LDAP are out of scope as application/identity standards rather than core cryptography.)* | P2 |
 
 ---
 
