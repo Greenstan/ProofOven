@@ -1128,3 +1128,237 @@ fn normal_fn(table, s: Secret(Byte)):
         res_non_ct.diagnostics
     );
 }
+
+// ---------------------------------------------------------------------------
+// 8. Dynamic Cohorts, Mobile Corruption & OnHeal Hooks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cohort_mobile_and_on_heal_ir_lowering() {
+    use proofoven_ir::{parse_corruption_mode, CorruptionMode};
+
+    assert_eq!(parse_corruption_mode("SemiHonest"), CorruptionMode::SemiHonest);
+    assert_eq!(
+        parse_corruption_mode("semi-honest (PPT)"),
+        CorruptionMode::SemiHonest
+    );
+    assert_eq!(
+        parse_corruption_mode("malicious static (1-of-2, PPT)"),
+        CorruptionMode::Malicious
+    );
+    assert_eq!(parse_corruption_mode("Covert(eps)"), CorruptionMode::Covert);
+    assert_eq!(parse_corruption_mode("Adaptive(t)"), CorruptionMode::Adaptive);
+    assert_eq!(
+        parse_corruption_mode("Mobile"),
+        CorruptionMode::Mobile {
+            threshold: None,
+            threshold_const: None,
+        }
+    );
+    assert_eq!(
+        parse_corruption_mode("Mobile(t)"),
+        CorruptionMode::Mobile {
+            threshold: Some("t".to_string()),
+            threshold_const: None,
+        }
+    );
+    assert_eq!(
+        parse_corruption_mode("Mobile(threshold: 2)"),
+        CorruptionMode::Mobile {
+            threshold: Some("2".to_string()),
+            threshold_const: Some(2),
+        }
+    );
+    assert_eq!(
+        parse_corruption_mode("Byzantine"),
+        CorruptionMode::Custom("Byzantine".to_string())
+    );
+
+    let src = r#"
+protocol ProactiveSS
+  threat: Mobile(threshold: 2)
+:
+  cohort Validators(7, threshold: 2)
+  cohort Observers[n]
+  on_heal(v):
+    sk[v] <-$ Z_q
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse ProactiveSS");
+    let res = lower_and_check(ast);
+    let proto = res
+        .ir
+        .protocol("ProactiveSS")
+        .expect("ProactiveSS lowered into ProtocolIr");
+
+    assert_eq!(
+        proto.corruption_mode,
+        Some(CorruptionMode::Mobile {
+            threshold: Some("2".to_string()),
+            threshold_const: Some(2),
+        })
+    );
+    assert_eq!(proto.cohorts.len(), 2);
+    assert_eq!(proto.cohorts[0].name, "Validators");
+    assert_eq!(proto.cohorts[0].size_expr, "7");
+    assert_eq!(proto.cohorts[0].size_const, Some(7));
+    assert_eq!(proto.cohorts[0].threshold_expr.as_deref(), Some("2"));
+    assert_eq!(proto.cohorts[0].threshold_const, Some(2));
+
+    assert_eq!(proto.cohorts[1].name, "Observers");
+    assert_eq!(proto.cohorts[1].size_expr, "n");
+    assert_eq!(proto.cohorts[1].size_const, None);
+    assert_eq!(proto.cohorts[1].threshold_expr, None);
+    assert_eq!(proto.cohorts[1].threshold_const, None);
+
+    assert_eq!(proto.on_heal_hooks.len(), 1);
+    assert_eq!(proto.on_heal_hooks[0].args, vec!["v".to_string()]);
+    assert!(proto.on_heal_hooks[0].refreshes_state);
+}
+
+#[test]
+fn mobile_missing_on_heal_triggers_error() {
+    let src = r#"
+protocol NoHealMobile
+  threat: Mobile(threshold: 2)
+:
+  cohort Validators(7, threshold: 2)
+  round 1:
+    Validators: share <-$ Z_q
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse NoHealMobile");
+    let res = lower_and_check(ast);
+    let diag = res
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E_ADEQ_MOBILE_MISSING_ON_HEAL")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected E_ADEQ_MOBILE_MISSING_ON_HEAL, got: {:?}",
+                res.diagnostics
+            )
+        });
+    assert_eq!(diag.verdict_impact, OvenVerdict::Underbaked);
+    assert!(
+        !diag.repair_recipe.is_empty(),
+        "expected repair hint for E_ADEQ_MOBILE_MISSING_ON_HEAL"
+    );
+}
+
+#[test]
+fn mobile_on_heal_no_refresh_triggers_warning() {
+    let src = r#"
+protocol NoopHealMobile
+  threat: Mobile(threshold: 2)
+:
+  cohort Validators(7, threshold: 2)
+  on_heal(v):
+    log(v)
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse NoopHealMobile");
+    let res = lower_and_check(ast);
+    let diag_codes = codes(&res.diagnostics);
+    assert!(
+        diag_codes.contains(&"W_MOBILE_ON_HEAL_NO_REFRESH"),
+        "expected W_MOBILE_ON_HEAL_NO_REFRESH, got: {:?}",
+        res.diagnostics
+    );
+    assert!(
+        !diag_codes.contains(&"E_ADEQ_MOBILE_MISSING_ON_HEAL"),
+        "should not emit E_ADEQ_MOBILE_MISSING_ON_HEAL when on_heal exists"
+    );
+
+    // Empty braced body and self-assignment no-op also warn
+    let empty_src = r#"
+protocol EmptyHealMobile threat: Mobile(2) {
+  cohort Validators(7, threshold: 2);
+  on_heal(v) {}
+}
+"#;
+    let empty_ast = proofoven_syntax::parse(empty_src).expect("parse EmptyHealMobile");
+    let empty_res = lower_and_check(empty_ast);
+    assert!(
+        codes(&empty_res.diagnostics).contains(&"W_MOBILE_ON_HEAL_NO_REFRESH"),
+        "expected W_MOBILE_ON_HEAL_NO_REFRESH on empty on_heal, got: {:?}",
+        empty_res.diagnostics
+    );
+}
+
+#[test]
+fn cohort_threshold_exceeds_size_and_zero_threshold() {
+    let bad_src = r#"
+protocol BadCohorts:
+  cohort Equal(4, threshold: 4)
+  cohort Exceeds(3, threshold: 5)
+  cohort ZeroThresh(5, threshold: 0)
+  cohort Symbolic(n, threshold: t)
+
+functionality F_BadCohort:
+  cohort FuncBad(2, threshold: 3)
+"#;
+    let ast = proofoven_syntax::parse(bad_src).expect("parse BadCohorts");
+    let res = lower_and_check(ast);
+
+    let exceeds_diags: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_COHORT_THRESHOLD_EXCEEDS_SIZE")
+        .collect();
+    assert_eq!(
+        exceeds_diags.len(),
+        3,
+        "expected 3 E_COHORT_THRESHOLD_EXCEEDS_SIZE (Equal, Exceeds, FuncBad), got: {:?}",
+        res.diagnostics
+    );
+
+    let zero_diags: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_COHORT_ZERO_THRESHOLD")
+        .collect();
+    assert_eq!(
+        zero_diags.len(),
+        1,
+        "expected 1 W_COHORT_ZERO_THRESHOLD (ZeroThresh), got: {:?}",
+        res.diagnostics
+    );
+}
+
+#[test]
+fn clean_proactive_secret_sharing_mobile_protocol_passes_cleanly() {
+    let minimal_src = r#"
+protocol ProactiveSS
+  threat: Mobile(threshold: 2)
+:
+  cohort Validators(7, threshold: 2)
+  on_heal(v):
+    sk[v] <-$ Z_q
+"#;
+    let ast1 = proofoven_syntax::parse(minimal_src).expect("parse minimal ProactiveSS");
+    let res1 = lower_and_check(ast1);
+    assert!(
+        res1.diagnostics.is_empty(),
+        "clean Mobile protocol with valid cohort and on_heal refresh must pass with 0 errors and 0 warnings, got: {:?}",
+        res1.diagnostics
+    );
+
+    let full_src = r#"
+protocol ProactiveReshare:
+  threat: Mobile(threshold: 2)
+  cohort Validators(7, threshold: 2)
+  state: epoch = 0
+  round r in 1..=delta:
+    Validators:
+      msg <-$ Z_q
+      output msg
+  on_heal(v):
+    delta_share <-$ Z_q
+    sk[v] = sk[v] + delta_share
+"#;
+    let ast2 = proofoven_syntax::parse(full_src).expect("parse ProactiveReshare");
+    let res2 = lower_and_check(ast2);
+    assert!(
+        res2.diagnostics.is_empty(),
+        "complete proactive secret-sharing protocol must pass with 0 errors and 0 warnings, got: {:?}",
+        res2.diagnostics
+    );
+}

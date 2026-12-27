@@ -5,14 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["parallel"]
+default = ["parallel", "bundled-solvers"]
 parallel = ["dep:rayon", "proofoven-eval/parallel"]
+bundled-solvers = ["proofoven-solver/bundled-cadical", "proofoven-solver/bundled-highs"]
 
 [dependencies]
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
 proofoven-eval = { path = "../proofoven-eval", default-features = false }
-proofoven-solver = { path = "../proofoven-solver" }
+proofoven-solver = { path = "../proofoven-solver", default-features = false }
 num-bigint.workspace = true
 num-integer.workspace = true
 num-traits.workspace = true

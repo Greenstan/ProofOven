@@ -1,12 +1,86 @@
 /-
   ProofOven.Metatheory.AxiomAudit
   Compile-time Lean 4 axiom hygiene audit verifying every theorem in
-  `ProofOven.Metatheory.RewriteSoundness` uses only Lean's standard classical axioms
+  `ProofOven.Metatheory.RewriteSoundness`, `ProofOven.Kernel.TreeForking`,
+  and `ProofOven.Measure` uses only Lean's standard classical axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — zero `sorryAx`, zero custom axioms.
 -/
 
 import Lean
 import ProofOven.Metatheory.RewriteSoundness
+import ProofOven.Kernel.TreeForking
+import ProofOven.Measure
+
+namespace ProofOven.Metatheory.AxiomAudit
+
+/-!
+## Tier-B `ProofOven.Measure` Axiom Audit Witnesses
+These thin re-export witnesses keep `ProofOven.Kernel` strictly isolated from Tier-B
+`ProofOven.Measure`, while ensuring `oven audit-axioms` also exercises live `#print axioms`
+verification on every core `ProofOven.Measure` theorem.
+-/
+
+theorem measure_dp_post_processing_audit
+    {D α β : Type} (E : ProofOven.Measure.ExpEnvelope) (Adj : D → D → Prop)
+    (M : D → ProofOven.Measure.SMeasure α) (f : α → β) (g : ProofOven.Measure.DPGuarantee)
+    (hM : ProofOven.Measure.SatisfiesDP E Adj M g) :
+    ProofOven.Measure.SatisfiesDP E Adj (fun d => (M d).pushforward f) g :=
+  ProofOven.Measure.dp_post_processing E Adj M f g hM
+
+theorem measure_dp_basic_composition_audit
+    {D α β : Type} (E : ProofOven.Measure.ExpEnvelope) (Adj : D → D → Prop)
+    (M₁ : D → ProofOven.Measure.SMeasure α) (M₂ : D → ProofOven.Measure.SMeasure β)
+    (g₁ g₂ : ProofOven.Measure.DPGuarantee)
+    (h₁ : ProofOven.Measure.SatisfiesDP E Adj M₁ g₁)
+    (h₂ : ProofOven.Measure.SatisfiesDP E Adj M₂ g₂) :
+    ProofOven.Measure.SatisfiesRectDP E Adj M₁ M₂ (ProofOven.Measure.DPGuarantee.seqAdd g₁ g₂) :=
+  ProofOven.Measure.dp_basic_composition E Adj M₁ M₂ g₁ g₂ h₁ h₂
+
+theorem measure_dp_parallel_composition_audit
+    {D₁ D₂ α β : Type} (E : ProofOven.Measure.ExpEnvelope)
+    (Adj₁ : D₁ → D₁ → Prop) (Adj₂ : D₂ → D₂ → Prop)
+    (M₁ : D₁ → ProofOven.Measure.SMeasure α) (M₂ : D₂ → ProofOven.Measure.SMeasure β)
+    (g₁ g₂ : ProofOven.Measure.DPGuarantee)
+    (h₁ : ProofOven.Measure.SatisfiesDP E Adj₁ M₁ g₁)
+    (h₂ : ProofOven.Measure.SatisfiesDP E Adj₂ M₂ g₂) :
+    ProofOven.Measure.SatisfiesRectDP E (ProofOven.Measure.PartitionAdj Adj₁ Adj₂)
+      (fun d => M₁ d.1) (fun d => M₂ d.2) (ProofOven.Measure.DPGuarantee.parMax g₁ g₂) :=
+  ProofOven.Measure.dp_parallel_composition E Adj₁ Adj₂ M₁ M₂ g₁ g₂ h₁ h₂
+
+theorem measure_laplace_scale_sufficient_audit
+    (Δ ε b : ProofOven.Kernel.NonNegRat) (hε : 0 < ε.num)
+    (hb : ProofOven.Measure.ratDivPos Δ ε hε ≤ b) :
+    Δ ≤ b.mul ε :=
+  ProofOven.Measure.laplace_scale_sufficient Δ ε b hε hb
+
+theorem measure_laplace_mech_budget_sound_audit
+    (m : ProofOven.Measure.LaplaceMech) (ε : ProofOven.Kernel.NonNegRat) (hε : 0 < ε.num)
+    (hb : ProofOven.Measure.ratDivPos m.sensitivity ε hε ≤ m.scale) :
+    m.privacyLoss ≤ ε :=
+  ProofOven.Measure.laplace_mech_budget_sound m ε hε hb
+
+theorem measure_gaussian_sigma_sufficient_audit
+    (m : ProofOven.Measure.GaussianMech) (ε : ProofOven.Kernel.NonNegRat) (hε : 0 < ε.num)
+    (hσ : ProofOven.Measure.ratDivPos
+            (m.logBound.mul (m.l2Sensitivity.mul m.l2Sensitivity)) (ε.mul ε)
+            (Nat.mul_pos hε hε) ≤ m.sigma.mul m.sigma) :
+    m.logBound.mul (m.l2Sensitivity.mul m.l2Sensitivity) ≤
+      (m.sigma.mul m.sigma).mul (ε.mul ε) :=
+  ProofOven.Measure.gaussian_sigma_sufficient m ε hε hσ
+
+theorem measure_ckks_depth_noise_sound_audit
+    (b : ProofOven.Measure.CkksNoiseBudget) (h : b.checkBudget = true) :
+    ∀ ℓ, ℓ ≤ b.depth → b.noiseAtLevel ℓ ≤ b.decryptionThreshold :=
+  ProofOven.Measure.ckks_depth_noise_sound b h
+
+theorem measure_ckks_depth_noise_closed_form_sound_audit
+    (b : ProofOven.Measure.CkksNoiseBudget)
+    (hα : ProofOven.Kernel.NonNegRat.one ≤ b.levelFactor)
+    (hclosed : b.closedFormNoise b.depth ≤ b.decryptionThreshold) :
+    ∀ ℓ, ℓ ≤ b.depth → b.noiseAtLevel ℓ ≤ b.decryptionThreshold :=
+  ProofOven.Measure.ckks_depth_noise_closed_form_sound b hα hclosed
+
+end ProofOven.Metatheory.AxiomAudit
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
@@ -49,7 +123,28 @@ open Lean Elab Command in
     `ProofOven.Metatheory.RewriteSoundness.rw_ssp_comp_assoc_sound,
     `ProofOven.Metatheory.RewriteSoundness.rw_ssp_comp_id_left_sound,
     `ProofOven.Metatheory.RewriteSoundness.rw_ssp_comp_id_right_sound,
-    `ProofOven.Metatheory.RewriteSoundness.rw_ssp_par_comm_sound
+    `ProofOven.Metatheory.RewriteSoundness.rw_ssp_par_comm_sound,
+    -- Phase 3b: ProofOven.Kernel.TreeForking
+    `ProofOven.Kernel.TreeForking.sum_sq_ge_sq_sum_div,
+    `ProofOven.Kernel.TreeForking.sumDistinctPairs_add_sumNat,
+    `ProofOven.Kernel.TreeForking.bellare_neven_pairs_bound,
+    `ProofOven.Kernel.TreeForking.bellare_neven_forking_core,
+    `ProofOven.Kernel.TreeForking.schnorr_rewinding_extraction_sound,
+    `ProofOven.Kernel.TreeForking.bellare_neven_forking_rat,
+    `ProofOven.Kernel.TreeForking.witnessTree_leafCount_eq_prod,
+    `ProofOven.Kernel.TreeForking.tree_forking_depth_bound,
+    `ProofOven.Kernel.TreeForking.checkTreeForkingClaim_sound,
+    -- Phase 3b: ProofOven.Measure (isolated Tier-B)
+    `ProofOven.Measure.dp_post_processing,
+    `ProofOven.Measure.dp_basic_composition,
+    `ProofOven.Measure.dp_parallel_composition,
+    `ProofOven.Measure.laplace_scale_sufficient,
+    `ProofOven.Measure.laplace_mech_budget_sound,
+    `ProofOven.Measure.gaussian_sigma_sufficient,
+    `ProofOven.Measure.CkksNoiseBudget.noiseAtLevel_mono,
+    `ProofOven.Measure.CkksNoiseBudget.noiseAtLevel_le_closedForm,
+    `ProofOven.Measure.ckks_depth_noise_sound,
+    `ProofOven.Measure.ckks_depth_noise_closed_form_sound
   ]
   for thm in thms do
     if !env.contains thm then

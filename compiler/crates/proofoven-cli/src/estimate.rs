@@ -9,12 +9,26 @@ use proofoven_estimators::{
     SchemeEstimate, SecurityMetric as EstMetric,
 };
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
+use proofoven_latex::{render_plot_pgfplots, render_plot_svg, PlotSeries, PlotSpec};
 use proofoven_prover::{
     estimate_gnfs, estimate_ir, estimate_pollard_rho, estimate_symmetric, ComplexityEstimate,
     ProverConfig, SecurityMetric, SecurityRegime,
 };
 use proofoven_syntax::Span;
+use std::fs;
 use std::path::Path;
+
+pub struct EstimatePlotOptions<'a> {
+    pub plot: bool,
+    pub export_svg: Option<&'a Path>,
+    pub export_pgfplots: Option<&'a Path>,
+}
+
+impl EstimatePlotOptions<'_> {
+    pub fn wants_plot_data(&self) -> bool {
+        self.plot || self.export_svg.is_some() || self.export_pgfplots.is_some()
+    }
+}
 
 fn format_bits(v: f64) -> String {
     if v.is_infinite() {
@@ -242,26 +256,279 @@ fn render_param_recommendation(rec: &ParamRecommendation, cfg: &RenderConfig) ->
     ]
 }
 
-fn build_plot_for_family(family: &str, scheme_hint: Option<&str>, target_bits: f64, quantum: bool) -> String {
-    let mut pts = security_curve_for_family(family, quantum);
-    let mut label = family.to_string();
-    if pts.is_empty()
+fn family_x_label(family_key: &str) -> &'static str {
+    let norm = family_key
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    match norm.as_str() {
+        "lwe" | "mlwe" | "rlwe" | "ml-kem" | "kyber" | "lattice" | "ml-dsa" | "dilithium"
+        | "sis" => "Lattice Dimension n",
+        "slh-dsa" | "sphincs" | "hash" => "NIST Security Parameter",
+        "sd" | "mceliece" | "code" | "isd" => "Code Length n",
+        "mq" | "multivariate" => "Variables n",
+        "lpn" => "Secret Dimension k",
+        _ => "Parameter",
+    }
+}
+
+fn build_plot_bundle(
+    family: &str,
+    scheme_hint: Option<&str>,
+    target_bits: f64,
+    quantum: bool,
+    allow_mlwe_fallback: bool,
+) -> Option<(String, Vec<(f64, f64)>, PlotSpec)> {
+    let mut key = family.to_string();
+    let mut classical_pts = security_curve_for_family(family, false);
+    let mut quantum_pts = security_curve_for_family(family, true);
+
+    if classical_pts.is_empty()
         && let Some(sh) = scheme_hint
     {
-        pts = security_curve_for_family(sh, quantum);
-        if !pts.is_empty() {
-            label = sh.to_string();
+        classical_pts = security_curve_for_family(sh, false);
+        quantum_pts = security_curve_for_family(sh, true);
+        if !classical_pts.is_empty() {
+            key = sh.to_string();
         }
     }
-    if pts.is_empty() {
-        pts = security_curve_for_family("mlwe", quantum);
-        label = "MLWE".to_string();
+    if classical_pts.is_empty() {
+        if !allow_mlwe_fallback {
+            return None;
+        }
+        classical_pts = security_curve_for_family("mlwe", false);
+        quantum_pts = security_curve_for_family("mlwe", true);
+        key = "MLWE".to_string();
     }
+
+    let primary_pts = if quantum {
+        quantum_pts.clone()
+    } else {
+        classical_pts.clone()
+    };
+
+    let display_label = key.to_ascii_uppercase();
     let title = format!(
-        "{label} {} Bit-Security Curve",
+        "{display_label} {} Bit-Security Curve",
         if quantum { "Quantum" } else { "Classical" }
     );
-    render_braille_curve(&title, &pts, 48, 10, Some(target_bits))
+
+    let mut series = Vec::new();
+    if !classical_pts.is_empty() {
+        series.push(PlotSeries {
+            label: format!("{display_label} Classical"),
+            points: classical_pts.clone(),
+            color_hex: Some("#2563eb".to_string()),
+        });
+    }
+    if !quantum_pts.is_empty() {
+        series.push(PlotSeries {
+            label: format!("{display_label} Quantum"),
+            points: quantum_pts,
+            color_hex: Some("#dc2626".to_string()),
+        });
+    }
+    if let (Some(&(x0, _)), Some(&(x1, _))) = (primary_pts.first(), primary_pts.last()) {
+        series.push(PlotSeries {
+            label: format!("Target ({target_bits:.0} b)"),
+            points: vec![(x0, target_bits), (x1, target_bits)],
+            color_hex: Some("#059669".to_string()),
+        });
+    }
+
+    let spec = PlotSpec {
+        title: title.clone(),
+        x_label: family_x_label(&key).to_string(),
+        y_label: "Bit Security (bits)".to_string(),
+        series,
+    };
+
+    Some((title, primary_pts, spec))
+}
+
+fn export_plot_files(
+    spec: &PlotSpec,
+    plot_opts: &EstimatePlotOptions<'_>,
+    cfg: &RenderConfig,
+) -> Result<Vec<String>, i32> {
+    let mut confirmations = Vec::new();
+    if let Some(svg_path) = plot_opts.export_svg {
+        if let Some(parent) = svg_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            emit_io_error(&svg_path.display().to_string(), &e.to_string(), cfg);
+            return Err(1);
+        }
+        let svg_content = render_plot_svg(spec);
+        if let Err(e) = fs::write(svg_path, svg_content) {
+            emit_io_error(&svg_path.display().to_string(), &e.to_string(), cfg);
+            return Err(1);
+        }
+        confirmations.push(format!("Exported SVG plot → {}", svg_path.display()));
+    }
+    if let Some(tex_path) = plot_opts.export_pgfplots {
+        if let Some(parent) = tex_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            emit_io_error(&tex_path.display().to_string(), &e.to_string(), cfg);
+            return Err(1);
+        }
+        let tex_content = render_plot_pgfplots(spec);
+        if let Err(e) = fs::write(tex_path, tex_content) {
+            emit_io_error(&tex_path.display().to_string(), &e.to_string(), cfg);
+            return Err(1);
+        }
+        confirmations.push(format!("Exported PGFPlots LaTeX → {}", tex_path.display()));
+    }
+    Ok(confirmations)
+}
+
+pub fn cmd_estimate_family(
+    family: &str,
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+    synthesize_params: bool,
+    plot_opts: &EstimatePlotOptions<'_>,
+    cfg: &RenderConfig,
+) -> i32 {
+    let (title, primary_pts, spec) =
+        match build_plot_bundle(family, None, target_bits, quantum, false) {
+            Some(bundle) => bundle,
+            None => {
+                emit_io_error(
+                    family,
+                    &format!(
+                        "unknown family `{family}` (try ml-kem|ml-dsa|slh-dsa|mceliece|sd|mq|lpn|mlwe|lwe)"
+                    ),
+                    cfg,
+                );
+                return 1;
+            }
+        };
+
+    let export_notes = match export_plot_files(&spec, plot_opts, cfg) {
+        Ok(notes) => notes,
+        Err(code) => return code,
+    };
+
+    let braille_plot = if plot_opts.plot {
+        Some(render_braille_curve(
+            &title,
+            &primary_pts,
+            48,
+            10,
+            Some(target_bits),
+        ))
+    } else {
+        None
+    };
+
+    let param_rec = if synthesize_params {
+        Some(synthesize_mlwe_params(target_bits, quantum))
+    } else {
+        None
+    };
+
+    let classical_pts = security_curve_for_family(family, false);
+    let quantum_pts = security_curve_for_family(family, true);
+    let any_meets = primary_pts.iter().any(|&(_, bits)| bits + 1e-6 >= target_bits);
+    let verdict = if any_meets {
+        OvenVerdict::Baked
+    } else {
+        OvenVerdict::BurntWeak
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": true,
+            "verdict": verdict,
+            "exit_code": 0,
+            "family": family,
+            "target_bits": target_bits,
+            "metric": metric_label(metric),
+            "quantum": quantum,
+            "points": primary_pts,
+            "plot_spec": spec,
+            "synthesized_params": param_rec,
+            "plot": braille_plot,
+            "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
+            "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
+        }));
+        return 0;
+    }
+
+    let min_bits = primary_pts
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::INFINITY, f64::min);
+    let max_bits = primary_pts
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let mut sections = vec![vec![
+        format!(
+            "Family     {}  ({} curve points)",
+            cfg.bold(&family.to_ascii_uppercase()),
+            primary_pts.len()
+        ),
+        format!(
+            "Range      {:.1} b .. {:.1} b {}  ·  Target: {:.1} b ({})",
+            min_bits,
+            max_bits,
+            if quantum { "quantum" } else { "classical" },
+            target_bits,
+            metric_label(metric)
+        ),
+    ]];
+
+    let mut tbl = make_table(
+        &[spec.x_label.as_str(), "Classical Bits", "Quantum Bits", "Target"],
+        cfg,
+    );
+    for (idx, &(x, c_bits)) in classical_pts.iter().enumerate() {
+        let q_bits = quantum_pts.get(idx).map(|(_, q)| *q).unwrap_or(c_bits);
+        let eff = if quantum { q_bits } else { c_bits };
+        let ok = eff + 1e-6 >= target_bits;
+        tbl.add_row(vec![
+            Cell::new(format!("{x:.0}")),
+            Cell::new(format!("{c_bits:.1} b")),
+            Cell::new(format!("{q_bits:.1} b")),
+            Cell::new(if ok { "✓ OK" } else { "⚠ BELOW" }),
+        ]);
+    }
+    sections.push(tbl.to_string().lines().map(|l| l.to_string()).collect());
+
+    if let Some(ref rec) = param_rec {
+        sections.push(render_param_recommendation(rec, cfg));
+    }
+
+    if let Some(ref p) = braille_plot {
+        sections.push(p.lines().map(|l| l.to_string()).collect());
+    }
+
+    if !export_notes.is_empty() {
+        let mut esec = vec![cfg.emerald("Plot Exports")];
+        for note in export_notes {
+            esec.push(format!("  ✓ {note}"));
+        }
+        sections.push(esec);
+    }
+
+    print!(
+        "{}",
+        render_card(
+            "ProofOven Family Security Curve Estimator",
+            &cfg.verdict_badge(verdict),
+            &sections,
+            cfg,
+            Some(cfg.verdict_border_rgb(verdict)),
+        )
+    );
+    0
 }
 
 pub fn cmd_estimate_scheme(
@@ -270,7 +537,7 @@ pub fn cmd_estimate_scheme(
     metric: SecurityMetric,
     quantum: bool,
     synthesize_params: bool,
-    plot: bool,
+    plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
     let est_metric = to_est_metric(metric);
@@ -295,10 +562,23 @@ pub fn cmd_estimate_scheme(
     } else {
         None
     };
-    let braille_plot = if plot {
-        Some(build_plot_for_family(&est.family, Some(scheme), target_bits, quantum))
+
+    let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
+        let (title, pts, spec) =
+            build_plot_bundle(&est.family, Some(scheme), target_bits, quantum, true)
+                .expect("mlwe fallback always yields points");
+        let notes = match export_plot_files(&spec, plot_opts, cfg) {
+            Ok(n) => n,
+            Err(code) => return code,
+        };
+        let braille = if plot_opts.plot {
+            Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
+        } else {
+            None
+        };
+        (braille, notes)
     } else {
-        None
+        (None, Vec::new())
     };
 
     let verdict = if est.meets_target {
@@ -325,6 +605,8 @@ pub fn cmd_estimate_scheme(
             "estimate": est,
             "synthesized_params": param_rec,
             "plot": braille_plot,
+            "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
+            "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
         }));
         return exit_code;
     }
@@ -379,6 +661,14 @@ pub fn cmd_estimate_scheme(
         sections.push(p.lines().map(|l| l.to_string()).collect());
     }
 
+    if !export_notes.is_empty() {
+        let mut esec = vec![cfg.emerald("Plot Exports")];
+        for note in export_notes {
+            esec.push(format!("  ✓ {note}"));
+        }
+        sections.push(esec);
+    }
+
     print!(
         "{}",
         render_card(
@@ -398,7 +688,7 @@ pub fn cmd_estimate(
     metric: SecurityMetric,
     quantum: bool,
     synthesize_params: bool,
-    plot: bool,
+    plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
     let loaded = match parse_and_lower_file(file, cfg) {
@@ -418,10 +708,23 @@ pub fn cmd_estimate(
     } else {
         None
     };
-    let braille_plot = if plot {
-        Some(build_plot_for_family("mlwe", None, target_bits, quantum))
+
+    let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
+        let (title, pts, spec) =
+            build_plot_bundle("mlwe", None, target_bits, quantum, true)
+                .expect("mlwe fallback always yields points");
+        let notes = match export_plot_files(&spec, plot_opts, cfg) {
+            Ok(n) => n,
+            Err(code) => return code,
+        };
+        let braille = if plot_opts.plot {
+            Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
+        } else {
+            None
+        };
+        (braille, notes)
     } else {
-        None
+        (None, Vec::new())
     };
 
     let any_weak = estimates
@@ -480,6 +783,8 @@ pub fn cmd_estimate(
             "estimates": estimates,
             "synthesized_params": param_rec,
             "plot": braille_plot,
+            "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
+            "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
         }));
         return exit_code;
     }
@@ -511,6 +816,14 @@ pub fn cmd_estimate(
 
     if let Some(ref p) = braille_plot {
         sections.push(p.lines().map(|l| l.to_string()).collect());
+    }
+
+    if !export_notes.is_empty() {
+        let mut esec = vec![cfg.emerald("Plot Exports")];
+        for note in export_notes {
+            esec.push(format!("  ✓ {note}"));
+        }
+        sections.push(esec);
     }
 
     print!(

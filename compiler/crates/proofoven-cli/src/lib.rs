@@ -19,6 +19,7 @@ pub mod roast;
 pub mod rust_codegen;
 pub mod sarif;
 pub mod tui;
+pub mod tui_attack;
 pub mod workers;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -288,6 +289,9 @@ enum Commands {
         /// Estimate a named PQC or classical scheme directly (e.g. ml-kem-768, ml-dsa-65, rsa-2048, p256)
         #[arg(long)]
         scheme: Option<String>,
+        /// Estimate and plot a cryptographic family security curve directly (e.g. ml-kem, ml-dsa, slh-dsa, mceliece, mq, lpn)
+        #[arg(long)]
+        family: Option<String>,
         /// Target bit-security level (defaults to `security.target_bits` or 128)
         #[arg(long)]
         target_bits: Option<f64>,
@@ -303,6 +307,12 @@ enum Commands {
         /// Render a terminal Unicode Braille bit-security curve plot
         #[arg(long)]
         plot: bool,
+        /// Export the security curve plot as a self-contained SVG file
+        #[arg(long = "export-svg")]
+        export_svg: Option<PathBuf>,
+        /// Export the security curve plot as a publication-ready LaTeX PGFPlots `.tex` file
+        #[arg(long = "export-pgfplots")]
+        export_pgfplots: Option<PathBuf>,
     },
     /// Run the L1 cryptanalysis & falsifier engine directly
     #[command(alias = "burn")]
@@ -318,6 +328,9 @@ enum Commands {
         /// Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof
         #[arg(long = "certify-lrat")]
         certify_lrat: bool,
+        /// Launch interactive Ratatui attack heatmap & witness explorer
+        #[arg(long)]
+        tui: bool,
     },
     /// Run mandatory soundness mutation operators and verify kill rate
     Mutate {
@@ -666,11 +679,14 @@ where
         Commands::Estimate {
             file,
             scheme,
+            family,
             target_bits,
             metric,
             quantum,
             synthesize_params,
             plot,
+            export_svg,
+            export_pgfplots,
         } => {
             let eff_metric_raw = metric
                 .as_deref()
@@ -685,14 +701,29 @@ where
             };
             let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
             let eff_quantum = quantum || resolved.quantum;
-            if let Some(ref scheme_name) = scheme {
+            let plot_opts = estimate::EstimatePlotOptions {
+                plot,
+                export_svg: export_svg.as_deref(),
+                export_pgfplots: export_pgfplots.as_deref(),
+            };
+            if let Some(ref fam_name) = family {
+                estimate::cmd_estimate_family(
+                    fam_name,
+                    eff_target_bits,
+                    eff_metric,
+                    eff_quantum,
+                    synthesize_params,
+                    &plot_opts,
+                    &cfg,
+                )
+            } else if let Some(ref scheme_name) = scheme {
                 estimate::cmd_estimate_scheme(
                     scheme_name,
                     eff_target_bits,
                     eff_metric,
                     eff_quantum,
                     synthesize_params,
-                    plot,
+                    &plot_opts,
                     &cfg,
                 )
             } else {
@@ -707,7 +738,7 @@ where
                     eff_metric,
                     eff_quantum,
                     synthesize_params,
-                    plot,
+                    &plot_opts,
                     &cfg,
                 )
             }
@@ -717,6 +748,7 @@ where
             pillar,
             plugin,
             certify_lrat,
+            tui,
         } => {
             let standalone_ok = certify_lrat
                 || pillar.as_deref().is_some_and(|p| {
@@ -738,6 +770,7 @@ where
                 pillar.as_deref(),
                 plugin.as_deref(),
                 certify_lrat,
+                tui,
                 &cfg,
             )
         }

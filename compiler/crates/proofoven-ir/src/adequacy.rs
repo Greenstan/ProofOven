@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
     callee_base_name, collect_all_top_decls, collect_expr_idents, format_expr, is_quantum_text,
-    root_ident,
+    lower_protocol_irs, root_ident,
 };
-use crate::types::{ProtoItem, TypedIr};
+use crate::types::{CorruptionMode, ProtoItem, TypedIr};
 
 /// Run Model Adequacy Gates 1–5 on `TypedIr`.
 pub fn check_adequacy(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
@@ -80,6 +80,9 @@ pub fn check_adequacy(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
 
     // Gate 5: Vacuous protocol check
     gate5_vacuous_protocols(&all_decls, &mut diags);
+
+    // Gate 6: Mobile corruption & proactive on_heal refresh adequacy
+    gate6_mobile_corruption(ir, &mut diags);
 
     diags
 }
@@ -1091,7 +1094,10 @@ fn analyze_proto_flow(stmts: &[Spanned<ProtoStmt>]) -> FlowStatus {
                     status.abort_span = sub.abort_span.or(Some(item.span));
                 }
             }
-            ProtoStmt::OnHandler { body, .. } => {
+            ProtoStmt::OnHandler { trigger, body, .. } => {
+                if trigger == "cohort" {
+                    continue;
+                }
                 handler_count += 1;
                 let sub = analyze_stmt_flow(body);
                 if sub.produced_output {
@@ -1204,5 +1210,50 @@ fn expr_head_name(expr: &Expr) -> Option<&str> {
         Expr::Call { callee, .. } => callee_base_name(&callee.node),
         Expr::Field { field, .. } => Some(field.as_str()),
         _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 6: E_ADEQ_MOBILE_MISSING_ON_HEAL, W_MOBILE_ON_HEAL_NO_REFRESH
+// ---------------------------------------------------------------------------
+
+fn gate6_mobile_corruption(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    for proto in lower_protocol_irs(&ir.ast) {
+        let is_mobile = matches!(proto.corruption_mode, Some(CorruptionMode::Mobile { .. }));
+        if is_mobile && proto.on_heal_hooks.is_empty() {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_ADEQ_MOBILE_MISSING_ON_HEAL",
+                    OvenVerdict::Underbaked,
+                    proto.span,
+                    format!(
+                        "protocol '{}' declares a Mobile corruption threat model without an 'on_heal(...):' epoch-refresh / proactive key-resharing hook",
+                        proto.name
+                    ),
+                )
+                .with_cause(BurnCause::AdequacyCollapse)
+                .with_repair(
+                    "Add an 'on_heal(party):' hook that samples fresh randomness and refreshes or reshares secret state (e.g., 'sk[party] <-$ Z_q').",
+                ),
+            );
+        }
+
+        for hook in &proto.on_heal_hooks {
+            if !hook.refreshes_state {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_MOBILE_ON_HEAL_NO_REFRESH",
+                        hook.span,
+                        format!(
+                            "on_heal hook in protocol '{}' does not sample fresh randomness ('<-$') or perform a state update/resharing",
+                            proto.name
+                        ),
+                    )
+                    .with_repair(
+                        "Refresh secret material inside 'on_heal' using fresh randomness ('<-$') or key resharing so a previously corrupted party cannot retain stale state.",
+                    ),
+                );
+            }
+        }
     }
 }

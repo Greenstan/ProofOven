@@ -173,7 +173,8 @@ fn normalize_source(source: &str) -> String {
             if trimmed_end.is_empty() {
                 String::new()
             } else {
-                normalize_leading_tabs(trimmed_end)
+                let detabbed = normalize_leading_tabs(trimmed_end);
+                canonicalize_proto_line(&detabbed)
             }
         };
 
@@ -229,4 +230,58 @@ fn normalize_leading_tabs(line: &str) -> String {
     }
     s.push_str(&line[idx..]);
     s
+}
+
+/// Canonicalize `on heal(...)` -> `on_heal(...)` and collapse extra spaces after
+/// `cohort` in cohort declarations, without modifying comments or string literals.
+fn canonicalize_proto_line(line: &str) -> String {
+    let indent_len = line.bytes().take_while(|b| *b == b' ').count();
+    let indent = &line[..indent_len];
+    let body = &line[indent_len..];
+
+    if body.starts_with("//") {
+        return line.to_string();
+    }
+
+    // Canonicalize `on <spaces>heal(...)` / `on <spaces>heal:` / `on <spaces>heal if/when ...` -> `on_heal...`
+    if let Some(after_on) = body.strip_prefix("on") {
+        let ws_len = after_on.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+        if ws_len > 0 {
+            let after_ws = &after_on[ws_len..];
+            if let Some(after_heal) = after_ws.strip_prefix("heal") {
+                let trimmed_after = after_heal.trim_start_matches([' ', '\t']);
+                let valid_suffix = after_heal.starts_with('(')
+                    || after_heal.starts_with(':')
+                    || after_heal.starts_with('{')
+                    || ((after_heal.starts_with(' ') || after_heal.starts_with('\t'))
+                        && (trimmed_after.starts_with("if ")
+                            || trimmed_after.starts_with("when ")
+                            || trimmed_after.starts_with(':')
+                            || trimmed_after.starts_with('{')));
+                if valid_suffix {
+                    return format!("{indent}on_heal{after_heal}");
+                }
+            }
+        }
+    }
+
+    // Canonicalize `cohort  Name(...)` / `cohort  Name[...]` -> `cohort Name...`
+    if let Some(after_cohort) = body.strip_prefix("cohort") {
+        let ws_len = after_cohort
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        if ws_len > 1 {
+            let rest = &after_cohort[ws_len..];
+            if rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            {
+                return format!("{indent}cohort {rest}");
+            }
+        }
+    }
+
+    line.to_string()
 }

@@ -3,7 +3,8 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 use crate::types::{
-    AlgLatQItem, BitWordItem, Effect, ProtoItem, TheoremItem, TypedIr, ZkTxItem,
+    AlgLatQItem, BitWordItem, CohortIr, CorruptionMode, Effect, OnHealHookIr, ProtoItem,
+    ProtocolIr, TheoremItem, TypedIr, ZkTxItem,
 };
 
 /// Lower a `SourceFile` AST into a stratified, dual-BLAKE3-digested `TypedIr`.
@@ -900,12 +901,18 @@ impl LowerCtx {
                     self.add_effect(EffectKey::Network);
                     self.scan_expr(&msg.node);
                 }
-                ProtoStmt::OnHandler { guard, body, .. } => {
-                    self.add_effect(EffectKey::State);
-                    if let Some(g) = guard {
-                        self.scan_expr(&g.node);
+                ProtoStmt::OnHandler { trigger, args, guard, body } => {
+                    if trigger == "cohort" {
+                        for a in args.iter().skip(1) {
+                            self.scan_expr(&a.node);
+                        }
+                    } else {
+                        self.add_effect(EffectKey::State);
+                        if let Some(g) = guard {
+                            self.scan_expr(&g.node);
+                        }
+                        self.scan_stmts(body);
                     }
-                    self.scan_stmts(body);
                 }
                 ProtoStmt::Stmt(s) => self.scan_stmt(s),
             }
@@ -1164,7 +1171,247 @@ impl LowerCtx {
     }
 }
 
-fn lower_proto_item(
+/// Parse a protocol/theorem `threat` string into a structured [`CorruptionMode`].
+pub fn parse_corruption_mode(threat: &str) -> CorruptionMode {
+    let trimmed = threat.trim();
+    let lower = trimmed.to_lowercase();
+
+    if let Some(idx) = find_word_ci(&lower, "mobile") {
+        let rest = trimmed[idx + "mobile".len()..].trim_start();
+        let (threshold, threshold_const) = extract_mobile_threshold(rest);
+        return CorruptionMode::Mobile {
+            threshold,
+            threshold_const,
+        };
+    }
+    if find_word_ci(&lower, "covert").is_some() {
+        return CorruptionMode::Covert;
+    }
+    if lower.contains("semi-honest")
+        || lower.contains("semi_honest")
+        || lower.contains("semihonest")
+        || lower.contains("honest-but-curious")
+    {
+        return CorruptionMode::SemiHonest;
+    }
+    if find_word_ci(&lower, "adaptive").is_some() {
+        return CorruptionMode::Adaptive;
+    }
+    if find_word_ci(&lower, "malicious").is_some() {
+        return CorruptionMode::Malicious;
+    }
+    CorruptionMode::Custom(trimmed.to_string())
+}
+
+fn find_word_ci(lower: &str, word: &str) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let wbytes = word.as_bytes();
+    if bytes.len() < wbytes.len() {
+        return None;
+    }
+    for i in 0..=(bytes.len() - wbytes.len()) {
+        if &bytes[i..i + wbytes.len()] == wbytes {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let right_ok =
+                i + wbytes.len() == bytes.len() || !bytes[i + wbytes.len()].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn extract_mobile_threshold(rest: &str) -> (Option<String>, Option<u64>) {
+    if !rest.starts_with('(') {
+        return (None, None);
+    }
+    // Find matching closing ')'.
+    let mut depth = 0usize;
+    let mut close_idx = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_idx = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = match close_idx {
+        Some(end) => rest[1..end].trim(),
+        None => rest[1..].trim(),
+    };
+    if inner.is_empty() {
+        return (None, None);
+    }
+
+    // Split top-level comma-separated arguments.
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut pdepth = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => pdepth += 1,
+            ')' | ']' | '}' => pdepth = pdepth.saturating_sub(1),
+            ',' if pdepth == 0 => {
+                parts.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+
+    // Look for explicit `threshold: <expr>` / `threshold = <expr>` / `t: <expr>` first.
+    for part in &parts {
+        let plower = part.to_lowercase();
+        for prefix in ["threshold:", "threshold=", "t:", "t="] {
+            if plower.starts_with(prefix) {
+                let val = part[prefix.len()..].trim();
+                if !val.is_empty() {
+                    return (Some(val.to_string()), parse_const_u64_str(val));
+                }
+            }
+        }
+        // Also support `threshold : <expr>` with whitespace before `:` or `=`.
+        if let Some(sep) = part.find([':', '=']) {
+            let key = part[..sep].trim().to_lowercase();
+            if key == "threshold" || key == "t" {
+                let val = part[sep + 1..].trim();
+                if !val.is_empty() {
+                    return (Some(val.to_string()), parse_const_u64_str(val));
+                }
+            }
+        }
+    }
+
+    // Otherwise treat first positional argument (if not a runtime class like PPT/QPT) as threshold.
+    if let Some(first) = parts.first() {
+        let fl = first.to_lowercase();
+        if !first.is_empty() && !matches!(fl.as_str(), "ppt" | "qpt" | "unbounded") {
+            return (Some((*first).to_string()), parse_const_u64_str(first));
+        }
+    }
+    (None, None)
+}
+
+fn parse_const_u64_str(s: &str) -> Option<u64> {
+    let clean: String = s.trim().chars().filter(|c| *c != '_').collect();
+    if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+        u64::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = clean.strip_prefix("0o").or_else(|| clean.strip_prefix("0O")) {
+        u64::from_str_radix(oct, 8).ok()
+    } else {
+        clean.parse::<u64>().ok()
+    }
+}
+
+/// Evaluate a constant non-negative integer expression if statically known.
+pub fn eval_const_u64(expr: &Expr) -> Option<u64> {
+    match expr {
+        Expr::Int(n) if *n >= 0 => u64::try_from(*n).ok(),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_u64(&lhs.node)?;
+            let r = eval_const_u64(&rhs.node)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div => (r != 0).then(|| l / r),
+                BinOp::Mod => (r != 0).then(|| l % r),
+                BinOp::Pow => u32::try_from(r).ok().and_then(|e| l.checked_pow(e)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extract all `CohortIr` declarations from a sequence of `ProtoStmt`s (protocol or functionality).
+pub fn extract_cohorts(stmts: &[Spanned<ProtoStmt>]) -> Vec<CohortIr> {
+    let mut out = Vec::new();
+    collect_cohorts_rec(stmts, &mut out);
+    out
+}
+
+fn collect_cohorts_rec(stmts: &[Spanned<ProtoStmt>], out: &mut Vec<CohortIr>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::OnHandler { trigger, args, .. } if trigger == "cohort" => {
+                if let Some(cohort) = lower_cohort_args(args, item.span) {
+                    out.push(cohort);
+                }
+            }
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                collect_cohorts_rec(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lower_cohort_args(args: &[Spanned<Expr>], span: Span) -> Option<CohortIr> {
+    let name = match &args.first()?.node {
+        Expr::Ident(s) => s.clone(),
+        other => format_expr(other),
+    };
+    let size_node = &args.get(1)?.node;
+    let size_expr = format_expr(size_node);
+    let size_const = eval_const_u64(size_node);
+
+    let (threshold_expr, threshold_const) = match args.get(2) {
+        Some(t) => (Some(format_expr(&t.node)), eval_const_u64(&t.node)),
+        None => (None, None),
+    };
+
+    Some(CohortIr {
+        name,
+        size_expr,
+        size_const,
+        threshold_expr,
+        threshold_const,
+        span,
+    })
+}
+
+/// Lower every `TopDecl::Protocol` (including nested inside modules) into [`ProtocolIr`].
+pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
+    let mut out = Vec::new();
+    for decl in collect_all_top_decls(&ast.items) {
+        if let TopDecl::Protocol {
+            name,
+            realizes,
+            requires,
+            assuming,
+            threat,
+            body,
+            ..
+        } = &decl.node
+        {
+            out.push(lower_protocol_ir(
+                name,
+                realizes.as_ref().map(|e| &e.node),
+                requires,
+                assuming,
+                threat.as_deref(),
+                body,
+                decl.span,
+            ));
+        }
+    }
+    out
+}
+
+fn lower_protocol_ir(
     name: &str,
     realizes: Option<&Expr>,
     requires: &[Spanned<Expr>],
@@ -1172,7 +1419,7 @@ fn lower_proto_item(
     threat: Option<&str>,
     body: &[Spanned<ProtoStmt>],
     span: Span,
-) -> ProtoItem {
+) -> ProtocolIr {
     let mut parties = Vec::new();
     let mut manual_rounds = 0usize;
     let mut loop_rounds = Vec::new();
@@ -1182,6 +1429,8 @@ fn lower_proto_item(
     let mut has_send_arrow = false;
     let mut has_verify = false;
     let mut has_replay_guard = false;
+    let mut cohorts = Vec::new();
+    let mut on_heal_hooks = Vec::new();
 
     collect_proto_info(
         body,
@@ -1194,6 +1443,8 @@ fn lower_proto_item(
         &mut has_send_arrow,
         &mut has_verify,
         &mut has_replay_guard,
+        &mut cohorts,
+        &mut on_heal_hooks,
     );
 
     let rounds_expr = if !loop_rounds.is_empty() {
@@ -1214,8 +1465,9 @@ fn lower_proto_item(
     };
 
     let stateful = has_state || has_on || !loop_rounds.is_empty() || manual_rounds > 1 || has_loop;
+    let corruption_mode = threat.map(parse_corruption_mode);
 
-    ProtoItem {
+    ProtocolIr {
         name: name.to_string(),
         realizes: realizes.map(format_expr),
         parties,
@@ -1224,9 +1476,37 @@ fn lower_proto_item(
         requires: requires.iter().map(|e| format_expr(&e.node)).collect(),
         assuming: assuming.iter().map(|e| format_expr(&e.node)).collect(),
         threat: threat.map(|s| s.to_string()),
+        corruption_mode,
+        cohorts,
+        on_heal_hooks,
         has_verify,
         has_replay_guard,
         span,
+    }
+}
+
+fn lower_proto_item(
+    name: &str,
+    realizes: Option<&Expr>,
+    requires: &[Spanned<Expr>],
+    assuming: &[Spanned<Expr>],
+    threat: Option<&str>,
+    body: &[Spanned<ProtoStmt>],
+    span: Span,
+) -> ProtoItem {
+    let p = lower_protocol_ir(name, realizes, requires, assuming, threat, body, span);
+    ProtoItem {
+        name: p.name,
+        realizes: p.realizes,
+        parties: p.parties,
+        rounds_expr: p.rounds_expr,
+        stateful: p.stateful,
+        requires: p.requires,
+        assuming: p.assuming,
+        threat: p.threat,
+        has_verify: p.has_verify,
+        has_replay_guard: p.has_replay_guard,
+        span: p.span,
     }
 }
 
@@ -1242,6 +1522,8 @@ fn collect_proto_info(
     has_send_arrow: &mut bool,
     has_verify: &mut bool,
     has_replay_guard: &mut bool,
+    cohorts: &mut Vec<CohortIr>,
+    on_heal_hooks: &mut Vec<OnHealHookIr>,
 ) {
     for item in stmts {
         match &item.node {
@@ -1259,6 +1541,8 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
+                    cohorts,
+                    on_heal_hooks,
                 );
             }
             ProtoStmt::LoopRound { range, body, .. } => {
@@ -1274,6 +1558,8 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
+                    cohorts,
+                    on_heal_hooks,
                 );
             }
             ProtoStmt::Phase { body, .. } => {
@@ -1288,6 +1574,8 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
+                    cohorts,
+                    on_heal_hooks,
                 );
             }
             ProtoStmt::PartyBlock { party, body } => {
@@ -1300,20 +1588,117 @@ fn collect_proto_info(
                 push_unique(parties, to);
             }
             ProtoStmt::OnHandler { trigger, args, body, .. } => {
-                *has_on = true;
-                if matches!(trigger.as_str(), "input" | "recv" | "corrupt" | "heal") {
-                    if let Some(first) = args.first() {
-                        if let Expr::Ident(p) = &first.node {
-                            push_unique(parties, p);
+                if trigger == "cohort" {
+                    if let Some(c) = lower_cohort_args(args, item.span) {
+                        push_unique(parties, &c.name);
+                        cohorts.push(c);
+                    }
+                } else {
+                    *has_on = true;
+                    if trigger == "heal" {
+                        on_heal_hooks.push(OnHealHookIr {
+                            args: args.iter().map(|a| format_expr(&a.node)).collect(),
+                            refreshes_state: stmts_refresh_state(body),
+                            span: item.span,
+                        });
+                    }
+                    if matches!(trigger.as_str(), "input" | "recv" | "corrupt" | "heal") {
+                        if let Some(first) = args.first() {
+                            if let Expr::Ident(p) = &first.node {
+                                push_unique(parties, p);
+                            }
                         }
                     }
+                    collect_stmt_proto_info(body, parties, has_loop, has_verify, has_replay_guard);
                 }
-                collect_stmt_proto_info(body, parties, has_loop, has_verify, has_replay_guard);
             }
             ProtoStmt::Stmt(s) => {
                 collect_single_stmt_proto_info(s, parties, has_loop, has_verify, has_replay_guard);
             }
         }
+    }
+}
+
+/// Returns `true` if a sequence of statements (e.g., an `on_heal` hook body)
+/// samples fresh randomness (`<-$`) or performs a non-trivial state update / resharing.
+pub fn stmts_refresh_state(stmts: &[Spanned<Stmt>]) -> bool {
+    stmts.iter().any(|s| stmt_refreshes_state(&s.node))
+}
+
+fn stmt_refreshes_state(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Sample { .. } => true,
+        Stmt::Assign { pattern, value, .. } => {
+            if expr_has_fresh_randomness_or_refresh(&value.node) {
+                return true;
+            }
+            match pattern {
+                Pattern::Wildcard => false,
+                Pattern::Ident(lhs) => {
+                    // Self-assignment `x = x` is a no-op; any other assignment updates state.
+                    !matches!(&value.node, Expr::Ident(rhs) if rhs == lhs)
+                }
+                _ => true,
+            }
+        }
+        Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
+            expr_has_fresh_randomness_or_refresh(&e.node)
+        }
+        Stmt::Return(Some(e)) => expr_has_fresh_randomness_or_refresh(&e.node),
+        Stmt::Send { msg, .. } | Stmt::Deliver { msg, .. } => {
+            expr_has_fresh_randomness_or_refresh(&msg.node)
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            stmts_refresh_state(body)
+        }
+        Stmt::If { then_branch, else_branch, .. } => {
+            stmts_refresh_state(then_branch)
+                || else_branch.as_deref().is_some_and(stmts_refresh_state)
+        }
+        Stmt::Match { arms, .. } => arms.iter().any(|(_, b)| stmts_refresh_state(b)),
+        _ => false,
+    }
+}
+
+fn expr_has_fresh_randomness_or_refresh(expr: &Expr) -> bool {
+    match expr {
+        Expr::InlineSample(_) => true,
+        Expr::Call { callee, args, .. } => {
+            if let Some(name) = callee_base_name(&callee.node) {
+                let low = name.to_lowercase();
+                if low.contains("reshar")
+                    || low.contains("refresh")
+                    || low.contains("rekey")
+                    || low.contains("rotate")
+                    || low.contains("rerand")
+                    || low.contains("renew")
+                    || low.contains("update_key")
+                    || low.contains("update_share")
+                {
+                    return true;
+                }
+            }
+            args.iter()
+                .any(|a| expr_has_fresh_randomness_or_refresh(&a.value.node))
+        }
+        Expr::Unary { expr, .. } => expr_has_fresh_randomness_or_refresh(&expr.node),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_fresh_randomness_or_refresh(&lhs.node)
+                || expr_has_fresh_randomness_or_refresh(&rhs.node)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|x| expr_has_fresh_randomness_or_refresh(&x.node))
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_has_fresh_randomness_or_refresh(&cond.node)
+                || expr_has_fresh_randomness_or_refresh(&then_expr.node)
+                || expr_has_fresh_randomness_or_refresh(&else_expr.node)
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            expr_has_fresh_randomness_or_refresh(&e.node)
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => stmts_refresh_state(stmts),
+        _ => false,
     }
 }
 

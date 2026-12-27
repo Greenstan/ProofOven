@@ -5,7 +5,7 @@ use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
     callee_base_name, callee_base_name_of_call, collect_all_top_decls, collect_expr_idents,
     collect_pattern_idents, collect_stmt_idents, collect_stmts_idents, expr_contains_verify_call,
-    extract_device_hint, format_expr, has_attr, is_bit_level_type, is_io_expr,
+    extract_cohorts, extract_device_hint, format_expr, has_attr, is_bit_level_type, is_io_expr,
 };
 use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
 use crate::types::TypedIr;
@@ -145,6 +145,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
 
     // 7. W_BROKEN_PRIMITIVE / W_LEGACY_PRIMITIVE
     check_legacy_primitive_guardrails(ir, &mut diags);
+
+    // 8. E_COHORT_THRESHOLD_EXCEEDS_SIZE / W_COHORT_ZERO_THRESHOLD
+    check_cohort_declarations(&all_decls, &mut diags);
 
     diags
 }
@@ -2127,5 +2130,74 @@ fn walk_zkp_stmt(
             }
         }
         _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. E_COHORT_THRESHOLD_EXCEEDS_SIZE / W_COHORT_ZERO_THRESHOLD
+// ---------------------------------------------------------------------------
+
+fn check_cohort_declarations(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for decl in decls {
+        let (owner_kind, owner_name, body) = match &decl.node {
+            TopDecl::Protocol { name, body, .. } => ("protocol", name.as_str(), body.as_slice()),
+            TopDecl::Functionality { name, body, .. } => {
+                ("functionality", name.as_str(), body.as_slice())
+            }
+            _ => continue,
+        };
+
+        for cohort in extract_cohorts(body) {
+            if let (Some(size), Some(threshold)) = (cohort.size_const, cohort.threshold_const) {
+                if threshold >= size {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_COHORT_THRESHOLD_EXCEEDS_SIZE",
+                            OvenVerdict::Underbaked,
+                            cohort.span,
+                            format!(
+                                "cohort '{}' in {owner_kind} '{owner_name}' has threshold {threshold} >= size {size}",
+                                cohort.name
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Set threshold strictly smaller than cohort size (e.g., 0 < threshold < {size})."
+                        )),
+                    );
+                } else if threshold == 0 {
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_COHORT_ZERO_THRESHOLD",
+                            cohort.span,
+                            format!(
+                                "cohort '{}' in {owner_kind} '{owner_name}' declares threshold 0",
+                                cohort.name
+                            ),
+                        )
+                        .with_repair(
+                            "Specify a positive corruption threshold (1 <= threshold < size) or omit 'threshold:'.",
+                        ),
+                    );
+                }
+            } else if cohort.threshold_const == Some(0) {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_COHORT_ZERO_THRESHOLD",
+                        cohort.span,
+                        format!(
+                            "cohort '{}' in {owner_kind} '{owner_name}' declares threshold 0",
+                            cohort.name
+                        ),
+                    )
+                    .with_repair(
+                        "Specify a positive corruption threshold or omit 'threshold:'.",
+                    ),
+                );
+            }
+        }
     }
 }

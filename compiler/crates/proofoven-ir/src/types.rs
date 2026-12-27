@@ -42,6 +42,54 @@ pub struct AlgLatQItem {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CohortIr {
+    pub name: String,
+    pub size_expr: String,
+    pub size_const: Option<u64>,
+    pub threshold_expr: Option<String>,
+    pub threshold_const: Option<u64>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnHealHookIr {
+    pub args: Vec<String>,
+    pub refreshes_state: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CorruptionMode {
+    SemiHonest,
+    Malicious,
+    Covert,
+    Mobile {
+        threshold: Option<String>,
+        threshold_const: Option<u64>,
+    },
+    Adaptive,
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProtocolIr {
+    pub name: String,
+    pub realizes: Option<String>,
+    pub parties: Vec<String>,
+    pub rounds_expr: String,
+    pub stateful: bool,
+    pub requires: Vec<String>,
+    pub assuming: Vec<String>,
+    pub threat: Option<String>,
+    pub corruption_mode: Option<CorruptionMode>,
+    pub cohorts: Vec<CohortIr>,
+    pub on_heal_hooks: Vec<OnHealHookIr>,
+    pub has_verify: bool,
+    pub has_replay_guard: bool,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProtoItem {
     pub name: String,
@@ -93,4 +141,17 @@ pub struct TypedIr {
     pub bigo_estimates: Vec<BigOEstimate>,
     pub stripped_non_semantic_count: usize,
     pub ast: SourceFile,
+}
+
+impl TypedIr {
+    /// Lower all protocol declarations into full `ProtocolIr` records including
+    /// dynamic `cohorts`, `on_heal_hooks`, and structured `corruption_mode`.
+    pub fn protocols(&self) -> Vec<ProtocolIr> {
+        crate::lower::lower_protocol_irs(&self.ast)
+    }
+
+    /// Look up a lowered `ProtocolIr` by name.
+    pub fn protocol(&self, name: &str) -> Option<ProtocolIr> {
+        self.protocols().into_iter().find(|p| p.name == name)
+    }
 }

@@ -5,6 +5,7 @@ use crate::common::{
 use crate::estimate::render_complexity_section;
 use crate::render::{render_card, render_diagnostics, render_source_snippet, RenderConfig};
 use crate::sarif::build_sarif;
+use crate::tui_attack::{run_attack_tui, AttackTuiApp};
 use num_bigint::BigInt;
 use proofoven_cryptanalysis::plugin_registry::{
     DetectorRegistry, PluginAuditReport, PluginFinding,
@@ -1086,6 +1087,7 @@ pub fn cmd_attack(
     pillar: Option<&str>,
     plugin: Option<&str>,
     certify_lrat: bool,
+    tui: bool,
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
@@ -1216,6 +1218,35 @@ pub fn cmd_attack(
     } else {
         0
     };
+
+    if tui && !cfg.is_json() && !cfg.is_sarif() {
+        let target_label = loaded
+            .as_ref()
+            .map(|l| l.path.as_str())
+            .unwrap_or("<standalone-audit>");
+        let sym_ref = sym_result.as_ref().map(|(sbox, cert, _)| (sbox, cert));
+        let mut app = AttackTuiApp::from_attack_outputs(
+            target_label,
+            &pillar_norm,
+            report.as_ref(),
+            plugin_report.as_ref(),
+            sym_ref,
+        );
+        match run_attack_tui(&mut app) {
+            Ok(true) => return exit_code,
+            Ok(false) => {
+                if !cfg.quiet {
+                    eprintln!(
+                        "note: `--tui` requested without an interactive TTY; falling back to standard attack report."
+                    );
+                }
+            }
+            Err(e) => {
+                emit_io_error(target_label, &format!("Attack TUI error: {e}"), cfg);
+                return 1;
+            }
+        }
+    }
 
     if cfg.is_sarif() {
         if let (Some(l), Some(r)) = (&loaded, &report) {

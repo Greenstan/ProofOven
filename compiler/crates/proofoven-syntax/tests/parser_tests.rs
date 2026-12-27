@@ -1230,4 +1230,373 @@ fn aes_round(st, rk):
     let _ = must_parse(&f1);
 }
 
+#[test]
+fn test_cohort_declarations_and_idempotent_formatting() {
+    let src = r#"
+protocol ProactiveCommittee
+  threat: Mobile(threshold: 2)
+:
+  cohort   Validators(n, threshold: t)
+  cohort Committee(size: 7, threshold: 2)
+  cohort Reversed(threshold: 1, size: 4)
+  cohort Quorum[5]
+  cohort Dynamic[n]
+
+functionality F_Committee:
+  cohort Signers(3, threshold: 1)
+  cohort Observers[m]
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 2);
+
+    match &sf.items[0].node {
+        TopDecl::Protocol {
+            name, threat, body, ..
+        } => {
+            assert_eq!(name, "ProactiveCommittee");
+            assert_eq!(threat.as_deref(), Some("Mobile(threshold: 2)"));
+            assert_eq!(body.len(), 5);
+
+            // 1. cohort Validators(n, threshold: t)
+            match &body[0].node {
+                ProtoStmt::OnHandler {
+                    trigger,
+                    args,
+                    guard,
+                    body: hbody,
+                } => {
+                    assert_eq!(trigger, "cohort");
+                    assert!(guard.is_none());
+                    assert!(hbody.is_empty());
+                    assert_eq!(args.len(), 3);
+                    assert_eq!(args[0].node, Expr::Ident("Validators".to_string()));
+                    assert_eq!(args[1].node, Expr::Ident("n".to_string()));
+                    assert_eq!(args[2].node, Expr::Ident("t".to_string()));
+                }
+                other => panic!("expected cohort OnHandler, got {other:?}"),
+            }
+
+            // 2. cohort Committee(size: 7, threshold: 2)
+            match &body[1].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args.len(), 3);
+                    assert_eq!(args[0].node, Expr::Ident("Committee".to_string()));
+                    assert_eq!(args[1].node, Expr::Int(7));
+                    assert_eq!(args[2].node, Expr::Int(2));
+                }
+                other => panic!("expected cohort OnHandler, got {other:?}"),
+            }
+
+            // 3. cohort Reversed(threshold: 1, size: 4)
+            match &body[2].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args.len(), 3);
+                    assert_eq!(args[0].node, Expr::Ident("Reversed".to_string()));
+                    assert_eq!(args[1].node, Expr::Int(4));
+                    assert_eq!(args[2].node, Expr::Int(1));
+                }
+                other => panic!("expected cohort OnHandler, got {other:?}"),
+            }
+
+            // 4. cohort Quorum[5]
+            match &body[3].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args.len(), 2);
+                    assert_eq!(args[0].node, Expr::Ident("Quorum".to_string()));
+                    assert_eq!(args[1].node, Expr::Int(5));
+                }
+                other => panic!("expected cohort OnHandler, got {other:?}"),
+            }
+
+            // 5. cohort Dynamic[n]
+            match &body[4].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args.len(), 2);
+                    assert_eq!(args[0].node, Expr::Ident("Dynamic".to_string()));
+                    assert_eq!(args[1].node, Expr::Ident("n".to_string()));
+                }
+                other => panic!("expected cohort OnHandler, got {other:?}"),
+            }
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+
+    match &sf.items[1].node {
+        TopDecl::Functionality { name, body, .. } => {
+            assert_eq!(name, "F_Committee");
+            assert_eq!(body.len(), 2);
+            match &body[0].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args[0].node, Expr::Ident("Signers".to_string()));
+                    assert_eq!(args[1].node, Expr::Int(3));
+                    assert_eq!(args[2].node, Expr::Int(1));
+                }
+                other => panic!("expected functionality cohort, got {other:?}"),
+            }
+            match &body[1].node {
+                ProtoStmt::OnHandler { trigger, args, .. } => {
+                    assert_eq!(trigger, "cohort");
+                    assert_eq!(args[0].node, Expr::Ident("Observers".to_string()));
+                    assert_eq!(args[1].node, Expr::Ident("m".to_string()));
+                }
+                other => panic!("expected functionality cohort, got {other:?}"),
+            }
+        }
+        other => panic!("expected Functionality, got {other:?}"),
+    }
+
+    // Canonical & idempotent formatting
+    let f1 = format_source(src).expect("format cohort src should succeed");
+    assert!(
+        f1.contains("cohort Validators(n, threshold: t)"),
+        "expected normalized cohort spacing in:\n{f1}"
+    );
+    assert!(f1.contains("cohort Quorum[5]"));
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_mobile_threat_and_on_heal_hooks() {
+    let src = r#"
+protocol ProactiveSS:
+  threat: Mobile(threshold: 2)
+  cohort Validators(7, threshold: 2)
+  on_heal(v):
+    sk[v] <-$ Z_q
+  on heal(v, epoch) if epoch > 0:
+    delta <-$ Z_q
+    sk[v] = sk[v] + delta
+
+protocol SimpleMobile
+  threat: Mobile(t)
+:
+  on_heal(p) when p in Validators:
+    sk[p] <-$ Z_q
+
+functionality F_Proactive:
+  on_heal(v):
+    sk[v] <-$ Z_q
+
+game H1 = Real(ProactiveSS) with:
+  on_heal(v):
+    sk[v] <-$ Z_q
+
+game H2:
+  on_heal(v) if ready:
+    sk[v] <-$ Z_q
+
+lemma mobile_epoch
+  threat: Mobile
+  claim: ProactiveSS realizes F_Proactive
+proof:
+  by sim_synth
+
+theorem mobile_security
+  threat: Mobile(threshold: t)
+  claim: ProactiveSS realizes F_Proactive
+proof:
+  by sim_synth
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 7);
+
+    // 1. Inline threat + both on_heal and `on heal` with `if` guard
+    match &sf.items[0].node {
+        TopDecl::Protocol { threat, body, .. } => {
+            assert_eq!(threat.as_deref(), Some("Mobile(threshold: 2)"));
+            assert_eq!(body.len(), 3);
+            match &body[1].node {
+                ProtoStmt::OnHandler {
+                    trigger,
+                    args,
+                    guard,
+                    body: hbody,
+                } => {
+                    assert_eq!(trigger, "heal");
+                    assert_eq!(args.len(), 1);
+                    assert_eq!(args[0].node, Expr::Ident("v".to_string()));
+                    assert!(guard.is_none());
+                    assert_eq!(hbody.len(), 1);
+                    assert!(matches!(hbody[0].node, Stmt::Sample { .. }));
+                }
+                other => panic!("expected heal handler, got {other:?}"),
+            }
+            match &body[2].node {
+                ProtoStmt::OnHandler {
+                    trigger,
+                    args,
+                    guard,
+                    body: hbody,
+                } => {
+                    assert_eq!(trigger, "heal");
+                    assert_eq!(args.len(), 2);
+                    assert!(guard.is_some());
+                    assert_eq!(hbody.len(), 2);
+                }
+                other => panic!("expected `on heal` handler, got {other:?}"),
+            }
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+
+    // 2. SimpleMobile with `threat: Mobile(t)` and `when` guard
+    match &sf.items[1].node {
+        TopDecl::Protocol { threat, body, .. } => {
+            assert_eq!(threat.as_deref(), Some("Mobile(t)"));
+            assert!(matches!(
+                &body[0].node,
+                ProtoStmt::OnHandler { trigger, guard: Some(_), .. } if trigger == "heal"
+            ));
+        }
+        other => panic!("expected Protocol SimpleMobile, got {other:?}"),
+    }
+
+    // 3. Functionality with on_heal
+    match &sf.items[2].node {
+        TopDecl::Functionality { body, .. } => {
+            assert!(matches!(
+                &body[0].node,
+                ProtoStmt::OnHandler { trigger, .. } if trigger == "heal"
+            ));
+        }
+        other => panic!("expected Functionality, got {other:?}"),
+    }
+
+    // 4 & 5. Games with on_heal (both patched and direct)
+    match &sf.items[3].node {
+        TopDecl::Game { patches, .. } => {
+            assert!(matches!(
+                &patches[0].node,
+                GamePatch::OnHandler { trigger, .. } if trigger == "heal"
+            ));
+        }
+        other => panic!("expected Game H1, got {other:?}"),
+    }
+    match &sf.items[4].node {
+        TopDecl::Game { patches, .. } => {
+            assert!(matches!(
+                &patches[0].node,
+                GamePatch::OnHandler { trigger, guard: Some(_), .. } if trigger == "heal"
+            ));
+        }
+        other => panic!("expected Game H2, got {other:?}"),
+    }
+
+    // 6 & 7. Lemma & Theorem `threat: Mobile` and `threat: Mobile(threshold: t)`
+    match &sf.items[5].node {
+        TopDecl::Lemma { headers, .. } => {
+            assert_eq!(headers.threat.as_deref(), Some("Mobile"));
+        }
+        other => panic!("expected Lemma, got {other:?}"),
+    }
+    match &sf.items[6].node {
+        TopDecl::Theorem { headers, .. } => {
+            assert_eq!(headers.threat.as_deref(), Some("Mobile(threshold: t)"));
+        }
+        other => panic!("expected Theorem, got {other:?}"),
+    }
+
+    // Canonical formatting turns `on heal(...)` into `on_heal(...)` idempotently
+    // without touching strings or comments.
+    let fmt_input = r#"
+protocol FmtTest
+  threat: Mobile(threshold: 2)
+:
+  // on heal(v): stays untouched in comment
+  cohort Validators(7, threshold: 2)
+  on heal(v):
+    msg = "on heal(v): stays untouched in string"
+    sk[v] <-$ Z_q
+"#;
+    let f1 = format_source(fmt_input).expect("format should succeed");
+    assert!(
+        f1.contains("  on_heal(v):\n"),
+        "expected `on heal(v):` to canonicalize to `on_heal(v):`, got:\n{f1}"
+    );
+    assert!(f1.contains("// on heal(v): stays untouched in comment"));
+    assert!(f1.contains("msg = \"on heal(v): stays untouched in string\""));
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_cohort_mobile_on_heal_contextual_keywords() {
+    let src = r#"
+cohort = 7
+mobile = 2
+on_heal = 1
+threshold = 3
+
+fn helper(cohort, mobile, on_heal, threshold):
+  x = cohort + mobile + on_heal + threshold
+  y = cohort[0]
+  return x + y
+
+protocol NormalVars:
+  cohort = 4
+  mobile = 1
+  threshold = 2
+  on_heal = helper(cohort, mobile, 0, threshold)
+  on_heal(cohort)
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 6);
+
+    // Top-level assignments use contextual keywords as ordinary variable names
+    for (idx, expected) in [(0, "cohort"), (1, "mobile"), (2, "on_heal"), (3, "threshold")] {
+        match &sf.items[idx].node {
+            TopDecl::Stmt(Stmt::Assign {
+                pattern: Pattern::Ident(name),
+                ..
+            }) => assert_eq!(name, expected),
+            other => panic!("expected Assign to {expected}, got {other:?}"),
+        }
+    }
+
+    // Function parameters
+    match &sf.items[4].node {
+        TopDecl::Fn { params, .. } => {
+            let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, vec!["cohort", "mobile", "on_heal", "threshold"]);
+        }
+        other => panic!("expected Fn helper, got {other:?}"),
+    }
+
+    // Inside protocol: assignments and plain `on_heal(cohort)` call must NOT parse as cohort/handler
+    match &sf.items[5].node {
+        TopDecl::Protocol { body, .. } => {
+            assert_eq!(body.len(), 5);
+            assert!(matches!(
+                &body[0].node,
+                ProtoStmt::Stmt(Stmt::Assign { pattern: Pattern::Ident(n), .. }) if n == "cohort"
+            ));
+            assert!(matches!(
+                &body[1].node,
+                ProtoStmt::Stmt(Stmt::Assign { pattern: Pattern::Ident(n), .. }) if n == "mobile"
+            ));
+            assert!(matches!(
+                &body[2].node,
+                ProtoStmt::Stmt(Stmt::Assign { pattern: Pattern::Ident(n), .. }) if n == "threshold"
+            ));
+            assert!(matches!(
+                &body[3].node,
+                ProtoStmt::Stmt(Stmt::Assign { pattern: Pattern::Ident(n), .. }) if n == "on_heal"
+            ));
+            assert!(matches!(
+                &body[4].node,
+                ProtoStmt::Stmt(Stmt::Expr(Spanned { node: Expr::Call { .. }, .. }))
+            ));
+        }
+        other => panic!("expected Protocol NormalVars, got {other:?}"),
+    }
+}
+
 

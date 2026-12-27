@@ -1,15 +1,19 @@
 name = "ProofOven"
 version = "0.1.0"
-defaultTargets = ["ProofOven", "ProofOvenMetatheory", "ProofOvenInterop"]
+defaultTargets = ["ProofOven", "ProofOvenMeasure", "ProofOvenMetatheory", "ProofOvenInterop"]
 
 # Phase-0 sliced certifying kernel workspace (aligned with specs/04-security-prover-and-complexity/lean-kernel-plan.md).
 # ProofOven.Kernel imports only core Lean 4 Init leaf modules to keep elaboration sub-second.
-# Optional Mathlib4 / VCVio layers attach in isolated libraries in later phases.
+# ProofOven.Measure is an isolated Tier-B library (never imported by ProofOven.Kernel).
 
 [[lean_lib]]
 name = "ProofOven"
 roots = ["ProofOven.Kernel"]
 globs = ["ProofOven.Kernel.*"]
+
+[[lean_lib]]
+name = "ProofOvenMeasure"
+roots = ["ProofOven.Measure"]
 
 [[lean_lib]]
 name = "ProofOvenMetatheory"

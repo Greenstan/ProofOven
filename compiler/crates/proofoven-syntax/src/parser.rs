@@ -1348,7 +1348,8 @@ impl<'a> Parser<'a> {
                     }
                 },
                 "threat" => {
-                    threat = Some(self.consume_line_text());
+                    self.eat(&TokenKind::Colon);
+                    threat = Some(self.consume_threat_text());
                 }
                 "oracles" => loop {
                     if let Some(oname) = self.expect_ident("oracle name") {
@@ -1374,7 +1375,7 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Dedent);
         }
 
-        let body = self.parse_proto_block();
+        let body = self.parse_protocol_body(&mut threat);
         Some(Spanned::new(
             TopDecl::Protocol {
                 attrs,
@@ -1400,6 +1401,90 @@ impl<'a> Parser<'a> {
                     "realizes" | "requires" | "assuming" | "threat" | "oracles" | "channels"
                 )
         )
+    }
+
+    fn parse_protocol_body(&mut self, threat: &mut Option<String>) -> Vec<Spanned<ProtoStmt>> {
+        let mut items = Vec::new();
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let before = self.pos;
+                if threat.is_none() && self.try_parse_inline_threat(threat) {
+                    while self.eat(&TokenKind::Semicolon).is_some() {}
+                    continue;
+                }
+                if let Some(ps) = self.parse_proto_stmt() {
+                    items.push(ps);
+                }
+                while self.eat(&TokenKind::Semicolon).is_some() {}
+                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return items;
+        }
+
+        if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
+            return items;
+        }
+        if self.eat(&TokenKind::Newline).is_some() {
+            if self.eat(&TokenKind::Indent).is_some() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                    let before = self.pos;
+                    if threat.is_none() && self.try_parse_inline_threat(threat) {
+                        self.eat_stmt_end();
+                        continue;
+                    }
+                    if let Some(ps) = self.parse_proto_stmt() {
+                        items.push(ps);
+                    }
+                    self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                        self.advance();
+                    }
+                }
+                self.eat(&TokenKind::Dedent);
+            }
+        } else {
+            while !self.at_line_end() {
+                let before = self.pos;
+                if threat.is_none() && self.try_parse_inline_threat(threat) {
+                    if self.eat(&TokenKind::Semicolon).is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(ps) = self.parse_proto_stmt() {
+                    items.push(ps);
+                }
+                if self.eat(&TokenKind::Semicolon).is_none() {
+                    break;
+                }
+                if self.pos == before {
+                    break;
+                }
+            }
+        }
+        items
+    }
+
+    fn try_parse_inline_threat(&mut self, threat: &mut Option<String>) -> bool {
+        if self.check_kw("threat")
+            && matches!(self.peek_at(1).kind, TokenKind::Colon)
+            && !matches!(
+                self.peek_at(2).kind,
+                TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
+            )
+        {
+            self.advance(); // 'threat'
+            self.advance(); // ':'
+            *threat = Some(self.consume_threat_text());
+            return true;
+        }
+        false
     }
 
     fn parse_proto_block(&mut self) -> Vec<Spanned<ProtoStmt>> {
@@ -1513,6 +1598,24 @@ impl<'a> Parser<'a> {
                 ProtoStmt::PartyBlock { party, body },
                 start.merge(self.prev_span()),
             ));
+        }
+        if self.check_kw("cohort") {
+            if let Some(cohort_stmt) = self.try_parse_cohort_decl(start) {
+                return Some(cohort_stmt);
+            }
+        }
+        if self.check_kw("on_heal") {
+            if let Some((args, guard, body)) = self.try_parse_on_heal_handler() {
+                return Some(Spanned::new(
+                    ProtoStmt::OnHandler {
+                        trigger: "heal".to_string(),
+                        args,
+                        guard,
+                        body,
+                    },
+                    start.merge(self.prev_span()),
+                ));
+            }
         }
         if self.check_kw("on") {
             if let Some((trigger, args, guard, body)) = self.try_parse_on_handler() {
@@ -1668,13 +1771,165 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RParen, "')'");
             }
         }
-        let guard = if self.eat_kw("when").is_some() {
+        let guard = if self.eat_kw("when").is_some() || self.eat(&TokenKind::If).is_some() {
             Some(self.parse_expr())
         } else {
             None
         };
         let body = self.parse_stmt_block();
         Some((trigger, args, guard, body))
+    }
+
+    /// Contextually parses `cohort <Name>(<size> [, threshold: <thresh>])`
+    /// or `cohort <Name>(size: <size>, threshold: <thresh>)` or `cohort <Name>[<size>]`
+    /// into `ProtoStmt::OnHandler { trigger: "cohort", args: [Ident(name), size, threshold?], .. }`.
+    /// Leaves `cohort` usable as a normal variable/parameter identifier everywhere else.
+    fn try_parse_cohort_decl(&mut self, start: Span) -> Option<Spanned<ProtoStmt>> {
+        if !self.check_kw("cohort")
+            || !self.is_ident_at(1)
+            || !matches!(self.peek_at(2).kind, TokenKind::LParen | TokenKind::LBracket)
+        {
+            return None;
+        }
+        self.advance(); // 'cohort'
+        let name_tok = self.expect_ident("cohort name")?;
+        let name_expr = Spanned::new(Expr::Ident(name_tok.node), name_tok.span);
+
+        let is_bracket = self.eat(&TokenKind::LBracket).is_some();
+        if !is_bracket {
+            self.expect(TokenKind::LParen, "'('");
+        }
+        let close_tok = if is_bracket {
+            TokenKind::RBracket
+        } else {
+            TokenKind::RParen
+        };
+        let close_desc = if is_bracket { "']'" } else { "')'" };
+
+        let mut size_expr: Option<Spanned<Expr>> = None;
+        let mut threshold_expr: Option<Spanned<Expr>> = None;
+
+        while !self.check(&close_tok) && !self.is_eof() {
+            if self.is_ident_at(0) && matches!(self.peek_at(1).kind, TokenKind::Colon) {
+                let label = match self.advance().kind {
+                    TokenKind::Ident(s) => s,
+                    _ => unreachable!(),
+                };
+                self.advance(); // ':'
+                let val = self.parse_expr();
+                match label.as_str() {
+                    "size" | "n" => size_expr = Some(val),
+                    "threshold" | "t" => threshold_expr = Some(val),
+                    other => {
+                        self.error_at(
+                            val.span,
+                            format!("unknown cohort parameter '{other}'"),
+                            Some("expected 'size:' or 'threshold:'".to_string()),
+                        );
+                    }
+                }
+            } else {
+                let val = self.parse_expr();
+                if size_expr.is_none() {
+                    size_expr = Some(val);
+                } else if threshold_expr.is_none() {
+                    threshold_expr = Some(val);
+                } else {
+                    self.error_at(
+                        val.span,
+                        "unexpected extra argument in cohort declaration".to_string(),
+                        Some("cohort takes size and optional threshold".to_string()),
+                    );
+                }
+            }
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(close_tok, close_desc);
+
+        let size = match size_expr {
+            Some(s) => s,
+            None => {
+                let sp = self.prev_span();
+                self.error_at(
+                    sp,
+                    "cohort declaration requires a size expression".to_string(),
+                    Some("e.g., cohort Validators(n, threshold: t) or cohort Committee[5]".to_string()),
+                );
+                Spanned::new(Expr::Int(0), sp)
+            }
+        };
+
+        let mut args = vec![name_expr, size];
+        if let Some(t) = threshold_expr {
+            args.push(t);
+        }
+
+        Some(Spanned::new(
+            ProtoStmt::OnHandler {
+                trigger: "cohort".to_string(),
+                args,
+                guard: None,
+                body: Vec::new(),
+            },
+            start.merge(self.prev_span()),
+        ))
+    }
+
+    /// Contextually parses `on_heal(<party_args>) [if <guard> | when <guard>]: <body>`
+    /// (and parameterless `on_heal [if <guard>]: <body>`), leaving `on_heal` usable
+    /// as a normal variable, parameter, or call identifier everywhere else.
+    fn try_parse_on_heal_handler(
+        &mut self,
+    ) -> Option<(Vec<Spanned<Expr>>, Option<Spanned<Expr>>, Vec<Spanned<Stmt>>)> {
+        if !self.check_kw("on_heal") {
+            return None;
+        }
+        // Look ahead past optional `(...)` to verify this is a handler header (`:`, `{`, `if`, `when`),
+        // NOT a normal function call `on_heal(x)` or assignment `on_heal = ...`.
+        let after_args = if matches!(self.peek_at(1).kind, TokenKind::LParen) {
+            let mut offset = 2usize;
+            let mut depth = 1usize;
+            while depth > 0 {
+                match self.peek_at(offset).kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => depth -= 1,
+                    TokenKind::Eof => return None,
+                    _ => {}
+                }
+                offset += 1;
+            }
+            offset
+        } else {
+            1
+        };
+        let is_handler_suffix = matches!(
+            &self.peek_at(after_args).kind,
+            TokenKind::Colon | TokenKind::LBrace | TokenKind::If
+        ) || matches!(&self.peek_at(after_args).kind, TokenKind::Ident(s) if s == "when");
+        if !is_handler_suffix {
+            return None;
+        }
+
+        self.advance(); // 'on_heal'
+        let mut args = Vec::new();
+        if self.eat(&TokenKind::LParen).is_some() {
+            while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                args.push(self.parse_expr());
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen, "')'");
+        }
+        let guard = if self.eat_kw("when").is_some() || self.eat(&TokenKind::If).is_some() {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
+        let body = self.parse_stmt_block();
+        Some((args, guard, body))
     }
 
     fn check_ident_or_lparen_on_trigger(&self) -> bool {
@@ -1832,7 +2087,7 @@ impl<'a> Parser<'a> {
                 patches = self.parse_game_patch_block();
             }
         } else {
-            body = self.parse_stmt_block();
+            self.parse_game_body(&mut patches, &mut body);
         }
         Some(Spanned::new(
             TopDecl::Game {
@@ -1845,6 +2100,92 @@ impl<'a> Parser<'a> {
             },
             start.merge(self.prev_span()),
         ))
+    }
+
+    fn parse_game_body(
+        &mut self,
+        patches: &mut Vec<Spanned<GamePatch>>,
+        body: &mut Vec<Spanned<Stmt>>,
+    ) {
+        let parse_one = |p: &mut Parser<'_>,
+                         patches: &mut Vec<Spanned<GamePatch>>,
+                         body: &mut Vec<Spanned<Stmt>>| {
+            let start = p.peek().span;
+            if p.check_kw("on_heal") {
+                if let Some((args, guard, hbody)) = p.try_parse_on_heal_handler() {
+                    patches.push(Spanned::new(
+                        GamePatch::OnHandler {
+                            trigger: "heal".to_string(),
+                            args,
+                            guard,
+                            body: hbody,
+                        },
+                        start.merge(p.prev_span()),
+                    ));
+                    return;
+                }
+            }
+            if p.check_kw("on") {
+                if let Some((trigger, args, guard, hbody)) = p.try_parse_on_handler() {
+                    patches.push(Spanned::new(
+                        GamePatch::OnHandler {
+                            trigger,
+                            args,
+                            guard,
+                            body: hbody,
+                        },
+                        start.merge(p.prev_span()),
+                    ));
+                    return;
+                }
+            }
+            if let Some(s) = p.parse_stmt() {
+                body.push(s);
+            }
+        };
+
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let before = self.pos;
+                parse_one(self, patches, body);
+                while self.eat(&TokenKind::Semicolon).is_some() {}
+                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return;
+        }
+        if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
+            return;
+        }
+        if self.eat(&TokenKind::Newline).is_some() {
+            if self.eat(&TokenKind::Indent).is_some() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                    let before = self.pos;
+                    parse_one(self, patches, body);
+                    self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                        self.advance();
+                    }
+                }
+                self.eat(&TokenKind::Dedent);
+            }
+        } else {
+            while !self.at_line_end() {
+                let before = self.pos;
+                parse_one(self, patches, body);
+                if self.eat(&TokenKind::Semicolon).is_none() {
+                    break;
+                }
+                if self.pos == before {
+                    break;
+                }
+            }
+        }
     }
 
     fn parse_game_base_expr(&mut self) -> Spanned<Expr> {
@@ -1915,6 +2256,19 @@ impl<'a> Parser<'a> {
                 },
                 start.merge(self.prev_span()),
             ));
+        }
+        if self.check_kw("on_heal") {
+            if let Some((args, guard, body)) = self.try_parse_on_heal_handler() {
+                return Some(Spanned::new(
+                    GamePatch::OnHandler {
+                        trigger: "heal".to_string(),
+                        args,
+                        guard,
+                        body,
+                    },
+                    start.merge(self.prev_span()),
+                ));
+            }
         }
         if self.check_kw("on") {
             if let Some((trigger, args, guard, body)) = self.try_parse_on_handler() {
@@ -2656,7 +3010,8 @@ impl<'a> Parser<'a> {
                     }
                 },
                 "threat" => {
-                    h.threat = Some(self.consume_line_text());
+                    self.eat(&TokenKind::Colon);
+                    h.threat = Some(self.consume_threat_text());
                 }
                 "claim" => {
                     self.eat(&TokenKind::Colon);
@@ -3111,6 +3466,40 @@ impl<'a> Parser<'a> {
         let start_byte = self.peek().span.start;
         let mut end_byte = start_byte;
         while !self.at_line_end() {
+            let tok = self.advance();
+            end_byte = tok.span.end;
+        }
+        self.slice_tokens_text(start_byte, end_byte)
+    }
+
+    /// Consumes a threat specification line (e.g., `Mobile(threshold: t)` or
+    /// `malicious static (1-of-2, PPT) in ROM(H)`), stopping before a top-level `{`
+    /// or a trailing block-introducing `:` at line end.
+    fn consume_threat_text(&mut self) -> String {
+        let start_byte = self.peek().span.start;
+        let mut end_byte = start_byte;
+        let mut paren_depth: usize = 0;
+        while !self.at_line_end() {
+            if paren_depth == 0 {
+                if self.check(&TokenKind::LBrace) {
+                    break;
+                }
+                if self.check(&TokenKind::Colon)
+                    && matches!(
+                        self.peek_at(1).kind,
+                        TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent
+                    )
+                {
+                    break;
+                }
+            }
+            match self.peek().kind {
+                TokenKind::LParen | TokenKind::LBracket => paren_depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
             let tok = self.advance();
             end_byte = tok.span.end;
         }
