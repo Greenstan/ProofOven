@@ -147,11 +147,20 @@ The synthesizer generates candidate simulator skeletons matching the adversary's
 
 ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with two core verification layers that require zero Mathlib build dependency:
 
-- **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](../../lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
-- **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](../../lean/ProofOven/Interop/EcosystemBridges.lean)): Typed zero-`sorry` interop interfaces connecting ProofOven certificates to the broader Lean 4 cryptographic verification ecosystem:
-  - **`VCVio`** (`OracleCompBridge` / `VCVioOracleSpec`) — Projects `Interface` + `GradedComp` into oracle-query-bounded VCVio specs.
-  - **`SampCert`** (`DiscreteGaussBound`) — Composable discrete Gaussian sampling and additive TVD bounds.
+- **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`).
+- **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Interop/EcosystemBridges.lean)): Typed zero-`sorry` interop interfaces connecting ProofOven certificates to the broader Lean 4 cryptographic verification ecosystem:
+  - **`VCVio`** ([`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio), `OracleCompBridge` / `VCVioOracleSpec`) — Projects `Interface` + `GradedComp` into oracle-query-bounded VCVio specs.
+  - **`SampCert`** ([`leanprover/SampCert`](https://github.com/leanprover/SampCert), `DiscreteGaussBound`) — Composable discrete Gaussian sampling and additive TVD bounds.
   - **`CompPoly`** (`PolyEvalBridge`) — Univariate polynomial evaluation over `Z / pZ`.
-  - **`ArkLib`** (`R1csSoundnessBridge`) — Typed R1CS / arithmetization soundness bridge for ZK circuits.
+  - **`ArkLib`** ([`Verified-zkEVM/ArkLib`](https://github.com/Verified-zkEVM/ArkLib), `R1csSoundnessBridge`) — Typed R1CS / arithmetization soundness bridge for ZK circuits.
+
+## Further Reading
+
+- [Victor Shoup — Sequences of Games: A Tool for Taming Complexity in Security Proofs (ePrint 2004/332)](https://eprint.iacr.org/2004/332)
+- [Bellare & Rogaway — Code-Based Game-Playing Proofs and the Security of Triple Encryption (ePrint 2004/331)](https://eprint.iacr.org/2004/331)
+- [Brzuska et al. — State Separation for Code-Based Game-Playing Proofs (ASIACRYPT 2018 / ePrint 2018/306)](https://eprint.iacr.org/2018/306)
+- [Willsey et al. — egg: Fast and Extensible Equality Saturation (POPL 2021)](https://egraphs-good.github.io/)
+- [Gancher et al. — Owl: Compositional Verification of Security Protocols via an Information-Flow Type System (IEEE S&P 2023)](https://github.com/secure-foundations/owl)
+- [Lean 4 Theorem Prover](https://lean-lang.org/)
 
 Next: [06 — Cryptanalysis & Benchmarking](06-cryptanalysis-and-bench.md).

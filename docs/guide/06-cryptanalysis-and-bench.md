@@ -149,6 +149,14 @@ oven bench psi_ca.oven --device gpu
 
 ## 6. Recorded Phase 0–1 Cross-Tool Benchmarks
 
-Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](../../benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](../../benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+Reproducible head-to-head benchmarks comparing ProofOven against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+
+## Further Reading
+
+- [Benhamouda, Lepoint, Loss, Orrù & Raykova — On the (In)security of ROS (EUROCRYPT 2021 / ePrint 2020/945)](https://eprint.iacr.org/2020/945)
+- [Cruz-Filipe, Heule, Hunt, Kaufmann & Schneider-Kamp — Efficient Certified RAT Verification (LRAT, CADE 2017)](https://link.springer.com/chapter/10.1007/978-3-319-63046-5_14)
+- [Sun et al. — Automatic Security Evaluation and (Related-key) Differential Characteristic Search (MILP, ASIACRYPT 2014 / ePrint 2013/676)](https://eprint.iacr.org/2013/676)
+- [Albrecht et al. — Lattice Estimator](https://github.com/malb/lattice-estimator)
+- [CLAASP — Cryptographic Library for Automated Analysis of Symmetric Primitives](https://github.com/Crypto-TII/claasp)
 
 Next: explore the [Standard Library](../stdlib/README.md) or the [CLI Commands Reference](../cli/commands.md).

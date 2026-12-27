@@ -149,4 +149,9 @@ oven> :bigo feistel_encrypt
 oven> :bake
 ```
 
+## Further Reading
+
+- [Cryptol Specifications Repository — Idiomatic Functional Crypto Specs](https://github.com/GaloisInc/cryptol-specs)
+- [NIST FIPS 197 — AES Block Cipher Specification](https://csrc.nist.gov/pubs/fips/197/final)
+
 Next: [03 — Protocols & Scenarios](03-protocols-and-scenarios.md). See also the [Standard Library](../stdlib/README.md).

@@ -181,4 +181,10 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 - `--threads <N>` / `--timeout <secs>` — Hard thread and wall-clock caps
 - `--device auto|cpu|gpu` — Execution backend selection (`roast`/`sweep`/`bench`/`attack`/`cook`)
 
+## Further Reading
+
+- [CTAN `cryptocode` Package — LaTeX Pseudocode & Game-Based Proofs](https://ctan.org/pkg/cryptocode)
+- [OASIS SARIF 2.1.0 — Static Analysis Results Interchange Format](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+- [NO_COLOR — Informal Standard for Disabling ANSI Colors](https://no-color.org/)
+
 Next: [Pantry & Kitchen Manifests](pantry-and-kitchen.md).

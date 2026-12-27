@@ -17,3 +17,11 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Website (TanStack Start + Bun)
+website/node_modules/
+website/dist/
+website/.output/
+website/.vinxi/
+website/.tanstack/
+website/src/routeTree.gen.ts

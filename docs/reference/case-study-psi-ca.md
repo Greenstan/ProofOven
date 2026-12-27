@@ -71,3 +71,10 @@ oven cook psi_ca.oven --to latex --strict-camera-ready --out tex/
 ```
 
 See [03 — Protocols & Scenarios](../guide/03-protocols-and-scenarios.md) and [05 — Security Proofs & Baking](../guide/05-proofs-and-baking.md) for the complete `.oven` specification and theorem proof.
+
+## Further Reading
+
+- [De Cristofaro, Gasti & Tsudik — Fast and Private Computation of Cardinality of Set Intersection and Union (ePrint 2012/210)](https://eprint.iacr.org/2012/210)
+- [Canetti — Universally Composable Security (Reactive Functionalities, ePrint 2000/067)](https://eprint.iacr.org/2000/067)
+- [Lindell — How To Simulate It: A Tutorial on the Simulation Proof Technique (ePrint 2016/046)](https://eprint.iacr.org/2016/046)
+- [Bünz et al. — Bulletproofs (ePrint 2017/1066)](https://eprint.iacr.org/2017/1066)

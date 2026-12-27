@@ -45,6 +45,11 @@ test "CBD(2) and uniform statistical sanity":
   assert(min_entropy(u1) > 3.5)
 ```
 
+#### Further Reading
+
+- [AWS SampCert — Formally Verified Discrete Gaussian & Laplace Sampling in Lean 4](https://github.com/leanprover/SampCert)
+- [NIST SP 800-90B — Recommendation for the Entropy Sources Used for Random Bit Generation](https://csrc.nist.gov/pubs/sp/800/90/b/final)
+
 ---
 
 ## 2. CSPRNG Architecture (`ChaCha20Rng` & `--seed os` / `OsRng`)
@@ -79,3 +84,9 @@ fn sample_key_and_nonce() -> (Bits(128), Bits(96)):
 // Run deterministically:   oven eval rng.oven 'sample_key_and_nonce()' --seed 0xC0FFEE
 // Run with live OS RNG:    oven eval rng.oven 'sample_key_and_nonce()' --seed os
 ```
+
+#### Further Reading
+
+- [NIST SP 800-90A Rev. 1 — Recommendation for Random Number Generation Using Deterministic Random Bit Generators](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final)
+- [IETF RFC 8439 — ChaCha20 Stream Cipher](https://datatracker.ietf.org/doc/html/rfc8439)
+- [Rust `rand_chacha` & `getrandom` Crate Documentation](https://docs.rs/rand_chacha/)

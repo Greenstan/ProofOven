@@ -38,6 +38,12 @@ test "P-256 ECDH key agreement":
   assert((B * a) == (A * b))
 ```
 
+#### Further Reading
+
+- [NIST FIPS 186-5 — Digital Signature Standard (DSS)](https://csrc.nist.gov/pubs/fips/186-5/final)
+- [SEC 2 — Recommended Elliptic Curve Domain Parameters (secp256r1)](https://www.secg.org/sec2-v2.pdf)
+- [SafeCurves — Choosing Safe Curves for Elliptic-Curve Cryptography](https://safecurves.cr.yp.to/)
+
 ---
 
 ## 2. `Ristretto255`
@@ -68,6 +74,12 @@ test "Ristretto255 prime-order DH":
   b <-$ Ristretto255.Scalar
   assert((Ristretto255.G * a) * b == (Ristretto255.G * b) * a)
 ```
+
+#### Further Reading
+
+- [IETF RFC 9496 — The ristretto255 and decaf448 Groups](https://datatracker.ietf.org/doc/html/rfc9496)
+- [Mike Hamburg — Decaf: Eliminating Cofactors through Point Compression (CRYPTO 2015 / ePrint 2015/673)](https://eprint.iacr.org/2015/673)
+- [curve25519-dalek — Rust Reference Implementation](https://github.com/dalek-cryptography/curve25519-dalek)
 
 ---
 
@@ -102,6 +114,12 @@ test "BLS12-381 bilinearity check":
   assert(BLS12_381.pair(sig, BLS12_381.G2_gen) == BLS12_381.pair(H_m, pk))
 ```
 
+#### Further Reading
+
+- [IETF RFC 9380 — Hashing to Elliptic Curves](https://datatracker.ietf.org/doc/html/rfc9380)
+- [IETF CFRG — Pairing-Friendly Curves Draft (BLS12-381)](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-pairing-friendly-curves)
+- [Boneh, Drijvers & Neven — Compact Multi-Signatures for Smaller Blockchains (Rogue-Key Defenses, ePrint 2018/483)](https://eprint.iacr.org/2018/483)
+
 ---
 
 ## 4. `batch_ec_mul`
@@ -131,6 +149,11 @@ test "Batch EC scalar multiplication":
   assert(pts[1] == P256.G * 7)
   assert(pts[2] == P256.G * 42)
 ```
+
+#### Further Reading
+
+- [N. Pippenger — On the Evaluation of Powers and Monomials (SIAM J. Comput., 1980)](https://epubs.siam.org/doi/10.1137/0209022)
+- [arkworks — Multi-Scalar Multiplication (MSM) Design](https://github.com/arkworks-rs/algebra)
 
 ---
 
@@ -164,6 +187,12 @@ test "ElGamal encrypt and decrypt round-trip":
   ct = ElGamal.encrypt(pk, 42)
   assert(ElGamal.decrypt(sk, ct) == 42)
 ```
+
+#### Further Reading
+
+- [Taher ElGamal — A Public Key Cryptosystem and a Signature Scheme Based on Discrete Logarithms (IEEE TIT, 1985)](https://ieeexplore.ieee.org/document/1057074)
+- [Boneh & Shoup — Ch. 11: Public Key Encryption (ElGamal & DDH)](https://toc.cryptobook.us/)
+- [Chaum & Pedersen — Wallet Databases with Observers (DLEQ Proofs, CRYPTO 1992)](https://link.springer.com/chapter/10.1007/3-540-48071-4_7)
 
 ---
 
@@ -200,3 +229,8 @@ test "RSA modular trapdoor core (toy educational modulus)":
   c = mod_pow(m, e, n)
   assert(mod_pow(c, d, n) == m)
 ```
+
+#### Further Reading
+
+- [IETF RFC 8017 — PKCS #1: RSA Cryptography Specifications Version 2.2 (OAEP & PSS)](https://datatracker.ietf.org/doc/html/rfc8017)
+- [Dan Boneh — Twenty Years of Attacks on the RSA Cryptosystem (AMS Notices, 1999)](https://crypto.stanford.edu/~dabo/papers/RSA-survey.pdf)

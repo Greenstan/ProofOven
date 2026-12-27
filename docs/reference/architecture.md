@@ -53,7 +53,7 @@ ProofOven strictly separates **fast concrete execution** (`proofoven-eval`, `ove
 1. **100% Safe Rust Core (`#![forbid(unsafe_code)]`):** The parser, IR, AST evaluator, Bytecode VM, stdlib, rewriter, prover, solver, and generated `cook --to rust` output forbid `unsafe` code.
 2. **Structurally Acyclic Values (Zero Reference-Cycle Leaks):** Runtime values carry no interior mutability (`RefCell`/`Mutex`), and copy-on-write (`Arc`) collection sharing cannot form reference cycles — guaranteeing deterministic deallocation with zero memory leaks.
 3. **Bounded Resource & Fuel Budgets:** Execution enforces hard limits on call depth, loop steps, heap allocations, and optional lookup/code caches so untrusted or runaway scripts terminate cleanly with diagnostics.
-4. **Isolated Optional Acceleration:** Hardware/GPU kernels (`wgpu`) and any optional Tier-2 solver packs (`@pack/*`) are isolated behind strict safety or subprocess/IPC boundaries, never touch Lean proof terms directly, and are differentially verified bit-for-bit against the safe reference evaluator. *(See [`specs/06-rust-runtime-and-integrations/plan.md`](../../specs/06-rust-runtime-and-integrations/plan.md#25-safety-first-vm-native-codegen--optional-jit-optimization-plan) for the staged optimization & verification plan.)*
+4. **Isolated Optional Acceleration:** Hardware/GPU kernels (`wgpu`) and any optional Tier-2 solver packs (`@pack/*`) are isolated behind strict safety or subprocess/IPC boundaries, never touch Lean proof terms directly, and are differentially verified bit-for-bit against the safe reference evaluator. *(See [`specs/06-rust-runtime-and-integrations/plan.md`](https://github.com/Greenstan/ProofOven/blob/main/specs/06-rust-runtime-and-integrations/plan.md#25-safety-first-vm-native-codegen--optional-jit-optimization-plan) for the staged optimization & verification plan.)*
 
 ## Core Benchmark Proofs
 
@@ -63,3 +63,10 @@ ProofOven strictly separates **fast concrete execution** (`proofoven-eval`, `ove
 4. **Multi-Round PSI-CA** (stateful reactive simulation with malicious Client and malicious Server, catching single-round modeling gaps and invalid guessing reductions — see [Case Study: Multi-Round PSI-CA](case-study-psi-ca.md))
 5. **One-Time Pad / Shamir Secret Sharing** (perfect IT security, `eps = 0`, unbounded adversary)
 6. **Reduced-round AES / DES / ChaCha / SPECK** (`BitWordIR` + MILP/SAT/`QF_BV` differential trail search + LRAT bounds)
+
+## Further Reading
+
+- [Lean 4 — The Lean Theorem Prover & Programming Language](https://lean-lang.org/)
+- [Brzuska et al. — State-Separating Proofs (ePrint 2018/306)](https://eprint.iacr.org/2018/306)
+- [Willsey et al. — egg: Fast and Extensible Equality Saturation (POPL 2021)](https://egraphs-good.github.io/)
+- [wgpu — Cross-Platform Safe Rust GPU API](https://wgpu.rs/)

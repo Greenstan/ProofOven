@@ -31,6 +31,11 @@ test "FIPS 180-4 SHA-256 vector":
   assert(Hex.encode(digest) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 ```
 
+#### Further Reading
+
+- [NIST FIPS 180-4 — Secure Hash Standard (SHS)](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)
+- [Boneh & Shoup — Ch. 8: Collision Resistant Hashing](https://toc.cryptobook.us/)
+
 ---
 
 ## 2. `SHA3_256`
@@ -59,6 +64,11 @@ test "FIPS 202 SHA3-256 vector":
   digest = SHA3_256("abc")
   assert(Hex.encode(digest) == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
 ```
+
+#### Further Reading
+
+- [NIST FIPS 202 — SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions](https://csrc.nist.gov/pubs/fips/202/final)
+- [Bertoni, Daemen, Peeters & Van Assche — The Keccak Sponge Function Family](https://keccak.team/keccak.html)
 
 ---
 
@@ -90,6 +100,11 @@ test "BLAKE3 digest length and determinism":
   assert(d1 == d2)
 ```
 
+#### Further Reading
+
+- [O'Connor, Aumasson, Neves & Wilcox-O'Hearn — BLAKE3 Cryptographic Specification](https://github.com/BLAKE3-team/BLAKE3-specs)
+- [BLAKE3 Reference Implementation (Rust & C)](https://github.com/BLAKE3-team/BLAKE3)
+
 ---
 
 ## 4. `HMAC_SHA256`
@@ -118,6 +133,12 @@ test "RFC 4231 Test Case 2":
   tag = HMAC_SHA256("Jefe", "what do ya want for nothing?")
   assert(Hex.encode(tag) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
 ```
+
+#### Further Reading
+
+- [IETF RFC 2104 — HMAC: Keyed-Hashing for Message Authentication](https://datatracker.ietf.org/doc/html/rfc2104)
+- [IETF RFC 4231 — Identifiers and Test Vectors for HMAC-SHA-224/256/384/512](https://datatracker.ietf.org/doc/html/rfc4231)
+- [Bellare — New Proofs for NMAC and HMAC (ePrint 2006/043)](https://eprint.iacr.org/2006/043)
 
 ---
 
@@ -149,6 +170,11 @@ test "Parallel BLAKE3 Merkle root":
   assert(r1 != r2)
 ```
 
+#### Further Reading
+
+- [R. C. Merkle — A Digital Signature Based on a Conventional Encryption Function (CRYPTO 1987)](https://link.springer.com/chapter/10.1007/3-540-48184-2_32)
+- [IETF RFC 6962 — Certificate Transparency (Domain-Separated Merkle Tree Hashing)](https://datatracker.ietf.org/doc/html/rfc6962)
+
 ---
 
 ## 6. `ROM` (`RandomOracle`)
@@ -176,6 +202,12 @@ stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 fn derive_tag(x: Str) -> Byte[32]:
   H_ideal(x)
 ```
+
+#### Further Reading
+
+- [Bellare & Rogaway — Random Oracles Are Practical: A Paradigm for Designing Efficient Protocols (CCS 1993)](https://cseweb.ucsd.edu/~mihir/papers/ro.html)
+- [Boneh et al. — Random Oracles in a Quantum World (ASIACRYPT 2011 / ePrint 2010/428)](https://eprint.iacr.org/2010/428)
+- [Ambainis, Hamburg & Unruh — Quantum Security Proofs Using Semi-Classical Oracles (O2H, ePrint 2018/904)](https://eprint.iacr.org/2018/904)
 
 ---
 
@@ -206,3 +238,8 @@ fn note_commitment(val: Int, nonce: Int) -> Int:
 test "Poseidon2 deterministic commitment":
   assert(note_commitment(100, 7) == note_commitment(100, 7))
 ```
+
+#### Further Reading
+
+- [Grassi, Khovratovich & Schofnegger — Poseidon2: A Faster Version of the Poseidon Hash Function (ePrint 2023/323)](https://eprint.iacr.org/2023/323)
+- [Plonky3 — Reference Poseidon2 Implementation](https://github.com/Plonky3/Plonky3)

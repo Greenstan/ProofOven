@@ -46,6 +46,11 @@ test "Caesar educational round-trip (broken by BRK-19)":
   assert(Alpha26.decode(caesar_dec(ct, 3)) == "HELLO")
 ```
 
+#### Further Reading
+
+- [Katz & Lindell — Ch. 1: Classical Cryptography and Their Cryptanalysis](https://www.cs.umd.edu/~jkatz/imc.html)
+- [Wikipedia — Frequency Analysis & Shift Ciphers](https://en.wikipedia.org/wiki/Frequency_analysis)
+
 ### 1.2 `Vigenere`, `Affine`, `Substitution`, `Hill` & `OTP` (`std.classical.*`)
 
 | Attribute | Details |
@@ -79,6 +84,11 @@ test "Vigenere educational vector (broken by BRK-20)":
   assert(Alpha26.decode(ct) == "KXRYGI")
 ```
 
+#### Further Reading
+
+- [Wikipedia — Kasiski Examination & Index of Coincidence](https://en.wikipedia.org/wiki/Kasiski_examination)
+- [Katz & Lindell — Ch. 1.3: Cryptanalysis of Vigenère and Substitution Ciphers](https://www.cs.umd.edu/~jkatz/imc.html)
+
 ---
 
 ## 2. Broken Historical Primitives (`std.legacy.*`)
@@ -111,6 +121,12 @@ test "Feistel involution sanity":
   assert(l0 == 0x1234 and r0 == 0x5678)
 ```
 
+#### Further Reading
+
+- [Biham & Shamir — Differential Cryptanalysis of DES-like Cryptosystems (CRYPTO 1990)](https://link.springer.com/chapter/10.1007/3-540-38424-3_1)
+- [Mitsuru Matsui — Linear Cryptanalysis Method for DES Cipher (EUROCRYPT 1993)](https://link.springer.com/chapter/10.1007/3-540-48285-7_33)
+- [NIST SP 800-131A Rev. 2 — Transitioning the Use of Cryptographic Algorithms and Key Lengths](https://csrc.nist.gov/pubs/sp/800/131/a/r2/final)
+
 ### 2.2 `MD5`, `SHA1` & `CRC32`
 
 | Attribute | Details |
@@ -136,6 +152,13 @@ attack_model NoBrokenHash:
   forbid = ["MD5", "SHA1"]
   repair_hint = "Replace MD5/SHA1 with SHA256, SHA3_256, or BLAKE3."
 ```
+
+#### Further Reading
+
+- [SHAttered — The First Practical SHA-1 Collision (Stevens et al., CRYPTO 2017)](https://shattered.io/)
+- [Leurent & Peyrin — SHA-1 is a Shambles: First Chosen-Prefix Collision on SHA-1 (ePrint 2020/014)](https://eprint.iacr.org/2020/014)
+- [IETF RFC 6151 — Updated Security Considerations for MD5](https://datatracker.ietf.org/doc/html/rfc6151)
+- [IETF RFC 9155 — Deprecating MD5 and SHA-1 Signature Hashes in TLS](https://datatracker.ietf.org/doc/html/rfc9155)
 
 ### 2.3 `ECB` Mode, `RC4` & `TextbookRSA`
 
@@ -170,6 +193,12 @@ test "ECB leaks equal plaintext blocks":
   (c1, c2) = ecb_encrypt_two_blocks(k, b, b)
   assert(c1 == c2)
 ```
+
+#### Further Reading
+
+- [IETF RFC 7465 — Prohibiting RC4 Cipher Suites](https://datatracker.ietf.org/doc/html/rfc7465)
+- [NIST SP 800-38A — Recommendation for Block Cipher Modes of Operation](https://csrc.nist.gov/pubs/sp/800/38/a/final)
+- [Dan Boneh — Twenty Years of Attacks on the RSA Cryptosystem (Textbook RSA & Håstad)](https://crypto.stanford.edu/~dabo/papers/RSA-survey.pdf)
 
 ---
 
@@ -207,3 +236,10 @@ test "Safe Encrypt-then-MAC verifies before decrypt":
   (ct, tag) = safe_encrypt_then_mac(ek, mk, n, "authenticated")
   assert(HMAC_SHA256(mk, ct) == tag)
 ```
+
+#### Further Reading
+
+- [Sweet32 — Birthday Attacks on 64-Bit Block Ciphers in TLS and OpenVPN (Bhargavan & Leurent, CCS 2016)](https://sweet32.info/)
+- [Serge Vaudenay — Security Flaws Induced by CBC Padding (EUROCRYPT 2002)](https://link.springer.com/chapter/10.1007/3-540-46035-7_35)
+- [Daniel Bleichenbacher — Chosen Ciphertext Attacks Against Protocols Based on RSA PKCS #1 (CRYPTO 1998)](https://link.springer.com/chapter/10.1007/BFb0055716)
+- [NIST SP 800-131A Rev. 2 — Deprecation of 3DES and Legacy Modes](https://csrc.nist.gov/pubs/sp/800/131/a/r2/final)

@@ -116,4 +116,10 @@ oven pantry install @pack/smt
 oven doctor                  # Verify all installed Tier-0 & Tier-2 engines
 ```
 
+## Further Reading
+
+- [TOML Specification v1.0.0](https://toml.io/en/)
+- [Aeneas — Rust-to-Lean Functional Verification Bridge](https://github.com/AeneasVerif/aeneas)
+- [Z3 Theorem Prover](https://github.com/Z3Prover/z3) · [cvc5 SMT Solver](https://cvc5.github.io/) · [msolve Gröbner Basis Solver](https://msolve.lip6.fr/) · [flatter Lattice Reduction](https://github.com/keeganryan/flatter)
+
 Next: [Editors & LSP](editors-and-lsp.md).

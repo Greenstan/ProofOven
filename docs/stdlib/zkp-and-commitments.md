@@ -34,6 +34,11 @@ test "Domain-separated ZKP prove and verify":
   assert(ZKP.verify("demo/sigma_bullets", stmt, pi))
 ```
 
+#### Further Reading
+
+- [Bünz et al. — Bulletproofs: Short Proofs for Confidential Transactions and More (IEEE S&P 2018 / ePrint 2017/1066)](https://eprint.iacr.org/2017/1066)
+- [Ivan Damgård — On Sigma-Protocols (Lecture Notes)](https://www.cs.au.dk/~ivan/Sigma.pdf)
+
 ---
 
 ## 2. Pedersen Commitments
@@ -66,6 +71,11 @@ test "Pedersen additive homomorphism":
   c2 = pedersen_commit(H_gen, 25, 4)
   assert((c1 + c2) == pedersen_commit(H_gen, 35, 7))
 ```
+
+#### Further Reading
+
+- [Torben P. Pedersen — Non-Interactive and Information-Theoretic Secure Verifiable Secret Sharing (CRYPTO 1991)](https://link.springer.com/chapter/10.1007/3-540-46766-1_9)
+- [Boneh & Shoup — Ch. 19–20: Commitments & Zero-Knowledge](https://toc.cryptobook.us/)
 
 ---
 
@@ -100,6 +110,12 @@ test "Canonical Fiat-Shamir challenge binding":
   assert(c1 != c2)
 ```
 
+#### Further Reading
+
+- [Fiat & Shamir — How To Prove Yourself: Practical Solutions to Identification and Signature Problems (CRYPTO 1986)](https://link.springer.com/chapter/10.1007/3-540-47721-7_12)
+- [Pointcheval & Stern — Security Arguments for Digital Signatures and Blind Signatures (J. Cryptology, 2000)](https://link.springer.com/article/10.1007/s001450010003)
+- [Trail of Bits — Coordinated Disclosure of Frozen Heart Vulnerabilities (Bulletproofs & PLONK)](https://blog.trailofbits.com/2022/04/13/part-1-coordinated-disclosure-of-vulnerabilities-affecting-girault-bulletproofs-and-plonk/)
+
 ---
 
 ## 4. Shielded Contracts & Circuits (`zk_tx` / `@circuit`)
@@ -129,3 +145,9 @@ zk_tx SafeBalanceTransfer(old_comm: Field, new_comm: Field, recipient: Field)
     amount >= 0 and amount <= balance
     balance >= 0 and balance < 1000000
 ```
+
+#### Further Reading
+
+- [Gabizon, Williamson & Ciobotaru — PLONK: Permutations over Lagrange-bases for Oecumenical Noninteractive Arguments of Knowledge (ePrint 2019/953)](https://eprint.iacr.org/2019/953)
+- [Picus — Automated Verification of Determinism / Under-Constrained ZK Circuits (PLDI 2023)](https://github.com/Veridise/Picus)
+- [zksecurity/zkbugs — Catalog of Real-World Zero-Knowledge Circuit Vulnerabilities](https://github.com/zksecurity/zkbugs)

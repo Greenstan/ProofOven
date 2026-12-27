@@ -27,7 +27,7 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 
 ## Documentation & Guides
 
-ProofOven's documentation is organized into **four modular tracks**:
+ProofOven's documentation is organized into **four modular tracks** and powers a Pinia-style static site in [`website/`](website/) (built with **TanStack Start, TanStack Router, TanStack Table, Bun & Shiki** — run `cd website && bun install && bun run dev` locally, or auto-deploy via GitHub Pages):
 
 - **[`docs/README.md`](docs/README.md)** — Documentation landing page & 5-minute quickstart (Caesar, Crypto Math, Standard PSI-CA & Schnorr)
 - **Track 1 — Language & Proof Guide (`docs/guide/`):**

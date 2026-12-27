@@ -276,4 +276,11 @@ oven sweep psi_ca.oven --runs 10000 --seed 0xC0FFEE
 oven trace psi_ca.oven --scenario psica_replay_and_generator --tui
 ```
 
+## Further Reading
+
+- [Ran Canetti — Universally Composable Security: A New Paradigm for Cryptographic Protocols (ePrint 2000/067)](https://eprint.iacr.org/2000/067)
+- [Claus-Peter Schnorr — Efficient Signature Generation by Smart Cards (J. Cryptology, 1991)](https://link.springer.com/article/10.1007/BF00196725)
+- [De Cristofaro, Gasti & Tsudik — Fast and Private Computation of Cardinality of Set Intersection (ePrint 2012/210)](https://eprint.iacr.org/2012/210)
+- [Evans, Kolesnikov & Rosulek — A Pragmatic Introduction to Secure Multi-Party Computation](https://securecomputation.org/)
+
 Next: [04 — Zero-Knowledge Proofs & Contracts](04-zkp-and-contracts.md).

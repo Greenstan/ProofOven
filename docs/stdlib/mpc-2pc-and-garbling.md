@@ -33,6 +33,11 @@ test "Shamir (3-of-5) threshold secret sharing":
   assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == 42)
 ```
 
+#### Further Reading
+
+- [Adi Shamir — How to Share a Secret (Communications of the ACM, 1979)](https://dl.acm.org/doi/10.1145/359168.359176)
+- [Feldman — A Practical Scheme for Non-interactive Verifiable Secret Sharing (FOCS 1987)](https://ieeexplore.ieee.org/document/4568297)
+
 ---
 
 ## 2. 1-out-of-2 Oblivious Transfer (`OT` / `F_OT`)
@@ -61,6 +66,12 @@ functionality F_OT:
     on input(R, Choice(b)):
       deliver(R, if b then m1 else m0)
 ```
+
+#### Further Reading
+
+- [Chou & Orlandi — The Simplest Protocol for Oblivious Transfer (LATINCRYPT 2015 / ePrint 2015/267)](https://eprint.iacr.org/2015/267)
+- [Ishai, Kilian, Nissim & Petrank — Extending Oblivious Transfers Efficiently (IKNP, CRYPTO 2003)](https://link.springer.com/chapter/10.1007/978-3-540-45146-4_9)
+- [Evans, Kolesnikov & Rosulek — A Pragmatic Introduction to Secure Multi-Party Computation](https://securecomputation.org/)
 
 ---
 
@@ -96,6 +107,12 @@ functionality F_PSI_SUM:
       leak(sizes = (|keys(Y_map)|, |X|))
       deliver(C, (|common|, total))
 ```
+
+#### Further Reading
+
+- [De Cristofaro, Gasti & Tsudik — Fast and Private Computation of Cardinality of Set Intersection and Union (CANS 2012 / ePrint 2012/210)](https://eprint.iacr.org/2012/210)
+- [Ion et al. — On Deploying Secure Computing: Private Intersection-Sum-with-Cardinality (EuroS&P 2020 / ePrint 2019/723)](https://eprint.iacr.org/2019/723)
+- [Rindal & Schoppmann — VOLE-PSI: Fast OPRF and Circuit-PSI from Vector-OLE (EUROCRYPT 2021 / ePrint 2021/266)](https://eprint.iacr.org/2021/266)
 
 ---
 
@@ -136,3 +153,9 @@ test "Free-XOR linearity sanity":
   b1 = b0 xor delta
   assert(free_xor_gate(a1, b1) == free_xor_gate(a0, b0))
 ```
+
+#### Further Reading
+
+- [Zahur, Rosulek & Evans — Two Halves Make a Whole: Reducing Data Transfer in Garbled Circuits Using Half Gates (EUROCRYPT 2015 / ePrint 2014/756)](https://eprint.iacr.org/2014/756)
+- [Bellare, Hoang & Rogaway — Foundations of Garbled Circuits (CCS 2012 / ePrint 2012/265)](https://eprint.iacr.org/2012/265)
+- [Wang, Ranellucci & Katz — Authenticated Garbling and Efficient Maliciously Secure Two-Party Computation (CCS 2017 / ePrint 2017/030)](https://eprint.iacr.org/2017/030)

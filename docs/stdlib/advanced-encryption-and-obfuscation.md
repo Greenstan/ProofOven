@@ -40,6 +40,12 @@ test "PLBE tracing jump threshold":
   assert(not plbe_probe_delta(0.51, 0.50, 0.50, 4))
 ```
 
+#### Further Reading
+
+- [Boneh, Sahai & Waters — Fully Collusion Resistant Traitor Tracing with Short Ciphertexts and Private Keys (EUROCRYPT 2006 / ePrint 2006/045)](https://eprint.iacr.org/2006/045)
+- [Boneh & Zhandry — Multiparty Key Exchange, Efficient Traitor Tracing, and More from Indistinguishability Obfuscation (CRYPTO 2014 / ePrint 2013/595)](https://eprint.iacr.org/2013/595)
+- [Goyal, Koppula & Waters — Collusion Resistant Traitor Tracing from Learning with Errors (STOC 2018 / ePrint 2018/143)](https://eprint.iacr.org/2018/143)
+
 ---
 
 ## 2. Broadcast Encryption (`BroadcastEnc`)
@@ -70,6 +76,12 @@ functionality F_BroadcastEnc:
   on input(Sender, Broadcast(S, msg)):
     deliver(Users, (S, msg))
 ```
+
+#### Further Reading
+
+- [Boneh, Gentry & Waters — Collusion Resistant Broadcast Encryption with Short Ciphertexts and Private Keys (CRYPTO 2005 / ePrint 2005/018)](https://eprint.iacr.org/2005/018)
+- [Naor, Naor & Lotspiech — Revocation and Tracing Schemes for Stateless Receivers (CRYPTO 2001)](https://link.springer.com/chapter/10.1007/3-540-44647-8_3)
+- [IETF RFC 9420 — The Messaging Layer Security (MLS) Protocol](https://datatracker.ietf.org/doc/html/rfc9420)
 
 ---
 
@@ -103,6 +115,12 @@ test "CP-ABE attribute policy subset check":
   req   = { "role:auditor", "dept:crypto" }
   assert(satisfies_policy(alice, req))
 ```
+
+#### Further Reading
+
+- [Goyal, Pandey, Sahai & Waters — Attribute-Based Encryption for Fine-Grained Access Control of Encrypted Data (CCS 2006 / ePrint 2006/309)](https://eprint.iacr.org/2006/309)
+- [Bethencourt, Sahai & Waters — Ciphertext-Policy Attribute-Based Encryption (IEEE S&P 2007)](https://ieeexplore.ieee.org/document/4223236)
+- [Boneh et al. — Fully Key-Homomorphic Encryption, Arithmetic Circuit ABE and Compact Garbled Circuits (EUROCRYPT 2014 / ePrint 2014/356)](https://eprint.iacr.org/2014/356)
 
 ---
 
@@ -138,6 +156,11 @@ test "IPFE functional evaluation":
   assert(inner_prod([2, 3, 5], [10, 20, 30]) == 230)
 ```
 
+#### Further Reading
+
+- [Boneh, Sahai & Waters — Functional Encryption: Definitions and Challenges (TCC 2011 / ePrint 2010/543)](https://eprint.iacr.org/2010/543)
+- [Abdalla, Bourse, De Caro & Pointcheval — Simple Functional Encryption Schemes for Inner Products (PKC 2015 / ePrint 2015/017)](https://eprint.iacr.org/2015/017)
+
 ---
 
 ## 5. Indistinguishability Obfuscation (`iO`)
@@ -170,3 +193,9 @@ test "Functionally equivalent circuits (iO precondition sanity)":
   for x in 0..16:
     assert(circ_a(x) == circ_b(x))
 ```
+
+#### Further Reading
+
+- [Jain, Lin & Sahai — Indistinguishability Obfuscation from Well-Founded Assumptions (STOC 2021 / ePrint 2020/394)](https://eprint.iacr.org/2020/394)
+- [Garg et al. — Candidate Indistinguishability Obfuscation and Functional Encryption for All Circuits (FOCS 2013 / ePrint 2013/451)](https://eprint.iacr.org/2013/451)
+- [Barak et al. — On the (Im)possibility of Obfuscating Programs (CRYPTO 2001 / JACM 2012)](https://dl.acm.org/doi/10.1145/2160158.2160159)

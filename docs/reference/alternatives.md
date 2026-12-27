@@ -32,3 +32,10 @@ None of the existing tools unify all four layers under one roof:
 2. **Automatic model-adequacy & info-flow checking** (forcing multi-round simulation for stateful reactive functionalities and catching un-blinded leaks immediately).
 3. **Deterministic game-hopping, CEGIS & falsification** (E-graphs, CEGIS simulator synthesis, bounded SMT/ZK/ROS attack finding, without requiring LLMs).
 4. **Certifying mathematical core** (Lean 4 verifying perfect IT, statistical IT, concrete computational bounds, and LRAT bounds — with optional certified Rust codegen and Aeneas verification).
+
+## Further Reading & Official Tool Links
+
+- **Lean 4 & Crypto Libraries:** [Lean 4](https://lean-lang.org/) · [Mathlib4](https://github.com/leanprover-community/mathlib4) · [VCVio](https://github.com/Verified-zkEVM/VCVio) · [ArkLib](https://github.com/Verified-zkEVM/ArkLib) · [SampCert](https://github.com/leanprover/SampCert)
+- **Game-Based & UC Proof Assistants:** [EasyCrypt](https://github.com/EasyCrypt/easycrypt) · [EasyUC](https://github.com/easyuc/EasyUC) · [SSProve](https://github.com/SSProve/ssprove) · [IPDL](https://github.com/ipdl/ipdl) · [CryptHOL](https://www.isa-afp.org/entries/CryptHOL.html) · [ProofFrog](https://github.com/ProofFrog/ProofFrog)
+- **Protocol & Info-Flow Verifiers:** [Owl](https://github.com/secure-foundations/owl) · [Squirrel](https://github.com/squirrel-prover/squirrel-prover) · [CryptoVerif](https://bblanche.gitlabpages.inria.fr/CryptoVerif/) · [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) · [Tamarin](https://tamarin-prover.com/)
+- **Spec DSLs & Verified Codegen:** [Cryptol](https://cryptol.net/) · [SAW](https://saw.galois.com/) · [hax](https://github.com/cryspen/hax) · [Aeneas](https://github.com/AeneasVerif/aeneas) · [Jasmin](https://github.com/jasmin-lang/jasmin) · [HACL\*](https://github.com/hacl-star/hacl-star) · [Fiat-Crypto](https://github.com/mit-plv/fiat-crypto)

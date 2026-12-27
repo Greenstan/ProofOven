@@ -1,6 +1,6 @@
 # Editors, Syntax Highlighting & LSP (`oven lsp`)
 
-ProofOven ships first-class editor and diff tooling in [`editors/`](../../editors/README.md) alongside a built-in Language Server (`oven lsp`) powered by `tower-lsp` and `salsa` incremental compilation.
+ProofOven ships first-class editor and diff tooling in [`editors/`](https://github.com/Greenstan/ProofOven/blob/main/editors/README.md) alongside a built-in Language Server (`oven lsp`) powered by `tower-lsp` and `salsa` incremental compilation.
 
 ---
 
@@ -71,3 +71,9 @@ oven lsp --stdio
 | **DAP Time-Travel Debugging** | Pair with `oven trace <file.oven> --dap-stdio` for IDE breakpoint and reverse-stepping debugging |
 
 See also [CLI Commands Reference](commands.md) and [Diagnostics Reference](../reference/diagnostics.md).
+
+## Further Reading
+
+- [Language Server Protocol (LSP) Specification](https://microsoft.github.io/language-server-protocol/)
+- [Debug Adapter Protocol (DAP) Specification](https://microsoft.github.io/debug-adapter-protocol/)
+- [`tower-lsp` — Async Rust LSP Framework](https://github.com/ebkalderon/tower-lsp) · [`salsa` — Incremental Recomputation in Rust](https://github.com/salsa-rs/salsa)

@@ -251,4 +251,10 @@ fn split_block(b: Bits(128)) -> (Bits(64), Bits(64)):
 // Range forms: exclusive `0..4` => [0, 1, 2, 3], inclusive `1..=4` => [1, 2, 3, 4]
 ```
 
+## Further Reading
+
+- [Cryptol — Language Reference (Bitvectors, Sequences & Finite Fields)](https://cryptol.net/)
+- [Boneh & Shoup — A Graduate Course in Applied Cryptography (Free Textbook)](https://toc.cryptobook.us/)
+- [Katz & Lindell — Introduction to Modern Cryptography](https://www.cs.umd.edu/~jkatz/imc.html)
+
 Next: [02 — Functions & Pipelines](02-functions-and-pipelines.md).

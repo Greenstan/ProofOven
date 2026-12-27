@@ -47,6 +47,11 @@ test "Bytes, shapes, rotations, and transcript framing":
   assert(t1 == t2)
 ```
 
+#### Further Reading
+
+- [Merlin — Composable Proof Transcripts (STARK/Bulletproofs Domain-Separated Framing)](https://merlin.cool/)
+- [IETF RFC 5652 — PKCS#7 / CMS Padding](https://datatracker.ietf.org/doc/html/rfc5652)
+
 ---
 
 ## 2. Classical & Binary Text Codecs (`std.text`)
@@ -77,6 +82,11 @@ test "std.text round-trips":
   assert(Hex.encode(Hex("deadbeef")) == "deadbeef")
   assert(Utf8.decode(Utf8("hello crypto")) == "hello crypto")
 ```
+
+#### Further Reading
+
+- [IETF RFC 4648 — The Base16, Base32, and Base64 Data Encodings](https://datatracker.ietf.org/doc/html/rfc4648)
+- [IETF RFC 3629 — UTF-8 Transformation Format](https://datatracker.ietf.org/doc/html/rfc3629)
 
 ---
 
@@ -109,3 +119,8 @@ test "Load workspace JSON vector":
   cfg = io.read_text("ProofOven.kitchen")
   assert(len(cfg) > 0)
 ```
+
+#### Further Reading
+
+- [NIST ACVP — Automated Cryptographic Validation Protocol Test Vectors](https://pages.nist.gov/ACVP/)
+- [Project Wycheproof — Cryptographic Edge-Case Test Vectors](https://github.com/C2SP/wycheproof)

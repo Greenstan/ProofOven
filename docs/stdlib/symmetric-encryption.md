@@ -34,6 +34,12 @@ test "NIST FIPS 197 AES-128 Appendix B":
   assert(AES128.decrypt(key, ct) == pt)
 ```
 
+#### Further Reading
+
+- [NIST FIPS 197 — Advanced Encryption Standard (AES)](https://csrc.nist.gov/pubs/fips/197/final)
+- [Boneh & Shoup — Ch. 4: Block Ciphers (A Graduate Course in Applied Cryptography)](https://toc.cryptobook.us/)
+- [Bogdanov, Khovratovich & Rechberger — Biclique Cryptanalysis of the Full AES (ASIACRYPT 2011 / ePrint 2011/449)](https://eprint.iacr.org/2011/449)
+
 ---
 
 ## 2. `ChaCha20` (RFC 8439 Stream Cipher)
@@ -65,6 +71,11 @@ test "ChaCha20 round-trip":
   pt = ChaCha20.decrypt(key, nonce, 1, ct)
   assert(len(pt) == len(ct))
 ```
+
+#### Further Reading
+
+- [IETF RFC 8439 — ChaCha20 and Poly1305 for IETF Protocols](https://datatracker.ietf.org/doc/html/rfc8439)
+- [D. J. Bernstein — ChaCha, a Variant of Salsa20 (2008)](https://cr.yp.to/chacha.html)
 
 ---
 
@@ -101,6 +112,12 @@ test "One-Time Pad round-trip":
   assert(otp_dec(otp_enc(pt, key), key) == pt)
 ```
 
+#### Further Reading
+
+- [C. E. Shannon — Communication Theory of Secrecy Systems (Bell System Technical Journal, 1949)](https://ieeexplore.ieee.org/document/6769090)
+- [Boneh & Shoup — Ch. 2: Encryption & Shannon's Theorem](https://toc.cryptobook.us/)
+- [Katz & Lindell — Introduction to Modern Cryptography (Perfectly Secret Encryption)](https://www.cs.umd.edu/~jkatz/imc.html)
+
 ---
 
 ## 4. Planned Symmetric Primitives (`AES-GCM`, `SPECK`, `Ascon`)
@@ -133,6 +150,11 @@ fn etm_seal(enc_key: Byte[32], mac_key: Byte[32], nonce: Byte[12], pt: Str) -> (
   return (ct, tag)
 ```
 
+#### Further Reading
+
+- [NIST SP 800-38D — Recommendation for Galois/Counter Mode (GCM) and GMAC](https://csrc.nist.gov/pubs/sp/800/38/d/final)
+- [Antoine Joux — Authentication Failures in NIST Version of GCM (Forbidden Attack)](https://csrc.nist.gov/csrc/media/projects/block-cipher-techniques/documents/bcm/comments/800-38-series-drafts/gcm/joux_comments.pdf)
+
 ### 4.2 `SPECK` *(Planned)*
 
 | Attribute | Details |
@@ -160,6 +182,11 @@ fn speck64_round(x: Int, y: Int, k: Int) -> (Int, Int):
   return (x2, y1)
 ```
 
+#### Further Reading
+
+- [Beaulieu et al. — The SIMON and SPECK Families of Lightweight Block Ciphers (ePrint 2013/404)](https://eprint.iacr.org/2013/404)
+- [Lipmaa & Moriai — Efficient Algorithms for Computing Differential Properties of Addition (FSE 2001)](https://link.springer.com/chapter/10.1007/3-540-45473-X_28)
+
 ### 4.3 `Ascon-AEAD128` *(Planned)*
 
 | Attribute | Details |
@@ -183,3 +210,8 @@ fn speck64_round(x: Int, y: Int, k: Int) -> (Int, Int):
 fn ascon_sbox_bit(x0: Int, x1: Int, x2: Int, x3: Int, x4: Int) -> Int:
   (x0 xor x4) xor ((x1 xor 1) & x2)
 ```
+
+#### Further Reading
+
+- [NIST SP 800-232 — Ascon-Based Lightweight Cryptography Standards for Constrained Devices](https://csrc.nist.gov/pubs/sp/800/232/final)
+- [Dobraunig, Eichlseder, Mendel & Schläffer — Ascon v1.2 Specification](https://ascon.iaik.tugraz.at/)

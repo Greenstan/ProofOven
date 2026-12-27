@@ -39,6 +39,12 @@ test "FIPS 203 ML-KEM-768 encaps/decaps & implicit rejection":
   assert(ss1 == ss2)
 ```
 
+#### Further Reading
+
+- [NIST FIPS 203 — Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)
+- [Bos et al. — CRYSTALS-Kyber: A CCA-Secure Module-Lattice-Based KEM (ePrint 2017/634)](https://eprint.iacr.org/2017/634)
+- [Hofheinz, Hövelmanns & Kiltz — A Modular Analysis of the Fujisaki-Okamoto Transformation (ePrint 2017/604)](https://eprint.iacr.org/2017/604)
+
 ---
 
 ## 2. `LWE` / `MLWE` Building Blocks (`std.poly.ntt`, `std.dist.cbd`, `std.assump.LWE`/`MLWE`)
@@ -83,6 +89,12 @@ test "LWE sample and NTT ring arithmetic":
   assert(len(sample[0]) == 8)
 ```
 
+#### Further Reading
+
+- [Oded Regev — On Lattices, Learning with Errors, Random Linear Codes, and Cryptography (STOC 2005 / JACM 2009)](https://cims.nyu.edu/~regev/papers/qcrypto.pdf)
+- [Langlois & Stehlé — Worst-Case to Average-Case Reductions for Module Lattices (ePrint 2012/090)](https://eprint.iacr.org/2012/090)
+- [Albrecht et al. — Lattice Estimator (Concrete LWE/MLWE Security Calculator)](https://github.com/malb/lattice-estimator)
+
 ---
 
 ## 3. Planned Standardized PQC Signatures (`ML-DSA` & `SLH-DSA`)
@@ -112,6 +124,12 @@ test "LWE sample and NTT ring arithmetic":
 fn mldsa_placeholder_check(norm_z: Int, gamma1: Int, beta: Int) -> Bool:
   norm_z < (gamma1 - beta)
 ```
+
+#### Further Reading
+
+- [NIST FIPS 204 — Module-Lattice-Based Digital Signature Standard (ML-DSA)](https://csrc.nist.gov/pubs/fips/204/final)
+- [Ducas et al. — CRYSTALS-Dilithium: A Lattice-Based Digital Signature Scheme (ePrint 2017/633)](https://eprint.iacr.org/2017/633)
+- [Lyubashevsky — Fiat-Shamir with Aborts (ASIACRYPT 2009)](https://link.springer.com/chapter/10.1007/978-3-642-10366-7_35)
 
 ### 3.2 `SLH-DSA` (NIST FIPS 205 / SPHINCS+) *(Planned)*
 
@@ -145,3 +163,9 @@ test "Hash chain determinism":
   seed = SHA3_256("slh-dsa-leaf")
   assert(hash_chain(seed, 4) == hash_chain(seed, 4))
 ```
+
+#### Further Reading
+
+- [NIST FIPS 205 — Stateless Hash-Based Digital Signature Standard (SLH-DSA)](https://csrc.nist.gov/pubs/fips/205/final)
+- [Bernstein et al. — The SPHINCS+ Signature Framework (CCS 2019 / ePrint 2019/1086)](https://eprint.iacr.org/2019/1086)
+- [NIST Post-Quantum Cryptography Standardization Project](https://csrc.nist.gov/projects/post-quantum-cryptography)

@@ -43,6 +43,11 @@ test "std.math basics":
   assert(rsa_crt_demo())
 ```
 
+#### Further Reading
+
+- [Victor Shoup — A Computational Introduction to Number Theory and Algebra (Free Book)](https://shoup.net/ntb/)
+- [NIST FIPS 186-5 — Appendix B: Primality Testing](https://csrc.nist.gov/pubs/fips/186-5/final)
+
 ---
 
 ## 2. Binary Extension Fields `GF(2^n)` & Modular Rings `Z(n)`
@@ -79,6 +84,11 @@ test "GF(2^8) and Z(n) arithmetic":
   assert(x * x^-1 == Zp(1))
   assert(x^65536 == Zp(1))
 ```
+
+#### Further Reading
+
+- [NIST FIPS 197 — Section 4: Mathematical Preliminaries for GF(2⁸)](https://csrc.nist.gov/pubs/fips/197/final)
+- [Lidl & Niederreiter — Introduction to Finite Fields and Their Applications](https://www.cambridge.org/core/books/introduction-to-finite-fields-and-their-applications/0A0E4C3E01B5B9A5D9E11F21C491F2B7)
 
 ---
 
@@ -120,6 +130,10 @@ test "AES MixColumns MDS matrix":
   assert((inv_mds * out) == col)
 ```
 
+#### Further Reading
+
+- [Daemen & Rijmen — The Design of Rijndael (AES MDS Diffusion Layer)](https://link.springer.com/book/10.1007/978-3-662-60769-5)
+
 ---
 
 ## 4. Polynomials & NTT (`std.poly`)
@@ -151,6 +165,11 @@ test "NTT round-trip over Z_3329":
   v_hat = ntt(v)
   assert(intt(v_hat) == v)
 ```
+
+#### Further Reading
+
+- [NIST FIPS 203 — Section 4.3: The Number-Theoretic Transform (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)
+- [Satriawan et al. — A Complete Beginner Guide to the Number Theoretic Transform (ePrint 2024/585)](https://eprint.iacr.org/2024/585)
 
 ---
 
@@ -190,3 +209,7 @@ test "Native set algebra":
   assert((A inter B) <= A)
   assert(|A inter B| == 2)
 ```
+
+#### Further Reading
+
+- [Lean 4 Documentation — Finite Sets and Algebraic Structures](https://lean-lang.org/documentation/)

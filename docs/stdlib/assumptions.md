@@ -34,6 +34,12 @@ proof:
   ElGamal_CPA ~> Ideal_RandCt by reduce DDH(G) using Red_ElGamal
 ```
 
+#### Further Reading
+
+- [Dan Boneh — The Decision Diffie-Hellman Problem (ANTS 1998)](https://crypto.stanford.edu/~dabo/papers/DDH.pdf)
+- [Peter W. Shor — Polynomial-Time Algorithms for Prime Factorization and Discrete Logarithms on a Quantum Computer (SIAM J. Comput., 1997)](https://arxiv.org/abs/quant-ph/9508027)
+- [Boneh & Shoup — Ch. 10: Discrete Logarithms and Diffie-Hellman](https://toc.cryptobook.us/)
+
 ---
 
 ## 2. Cryptographic Property Interfaces (`IND_CPA`, `ZK`, `KS`)
@@ -64,6 +70,12 @@ protocol VerifiedReveal(ZKP: SigmaBullets)
     P -> V: pi
     V: verify ZKP.verify("reveal/v1", stmt, pi) else abort("invalid_proof")
 ```
+
+#### Further Reading
+
+- [Goldwasser & Micali — Probabilistic Encryption (JCSS 1984 — IND-CPA Foundations)](https://www.sciencedirect.com/science/article/pii/0022000084900709)
+- [Bellare & Goldreich — On Defining Proofs of Knowledge (CRYPTO 1992)](https://link.springer.com/chapter/10.1007/3-540-48071-4_28)
+- [Boneh & Shoup — Ch. 5 & Ch. 19: Chosen-Plaintext Security & Zero-Knowledge](https://toc.cryptobook.us/)
 
 ---
 
@@ -98,6 +110,12 @@ test "ML-KEM-768 dimension check":
   assert(mlwe_param_sanity(3, 256, 3329))
 ```
 
+#### Further Reading
+
+- [Oded Regev — On Lattices, Learning with Errors, Random Linear Codes, and Cryptography (JACM 2009)](https://cims.nyu.edu/~regev/papers/qcrypto.pdf)
+- [Miklós Ajtai — Generating Hard Instances of Lattice Problems (STOC 1996 — SIS)](https://dl.acm.org/doi/10.1145/237814.237838)
+- [Chris Peikert — A Decade of Lattice Cryptography (ePrint 2015/939)](https://eprint.iacr.org/2015/939)
+
 ---
 
 ## 4. Frontier Assumption (`iO` — Indistinguishability Obfuscation)
@@ -129,3 +147,8 @@ theorem io_equiv_demo
 proof:
   Obf(C0) ~> Obf(C1) by reduce iO using Red_CircuitEquiv
 ```
+
+#### Further Reading
+
+- [Jain, Lin & Sahai — Indistinguishability Obfuscation from Well-Founded Assumptions (STOC 2021 / ePrint 2020/394)](https://eprint.iacr.org/2020/394)
+- [Sahai & Waters — How to Use Indistinguishability Obfuscation: Deniable Encryption, and More (STOC 2014 / ePrint 2013/454)](https://eprint.iacr.org/2013/454)

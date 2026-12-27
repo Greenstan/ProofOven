@@ -141,4 +141,11 @@ c = H(A)
 
 `oven attack` / `oven bake` detects the omitted public term, synthesizes a forged transcript `(A*, c*, z*)` for a target public key without `sk`, re-executes it against `ZKP.verify` to confirm acceptance, and reports **`🔥 BURNT`** (`E_FS_WEAK_TRANSCRIPT`) with the exact repair recipe.
 
+## Further Reading
+
+- [Trail of Bits — Coordinated Disclosure of Frozen Heart Vulnerabilities (Weak Fiat-Shamir)](https://blog.trailofbits.com/2022/04/13/part-1-coordinated-disclosure-of-vulnerabilities-affecting-girault-bulletproofs-and-plonk/)
+- [Picus — Automated Verification of Under-Constrained ZK Circuits (PLDI 2023)](https://github.com/Veridise/Picus)
+- [zksecurity/zkbugs — Real-World Zero-Knowledge Circuit Exploits](https://github.com/zksecurity/zkbugs)
+- [Gabizon, Williamson & Ciobotaru — PLONK (ePrint 2019/953)](https://eprint.iacr.org/2019/953)
+
 Next: [05 — Security Proofs & Baking](05-proofs-and-baking.md).

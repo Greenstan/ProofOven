@@ -86,3 +86,10 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_ADMIT_HOP`** | Warning | Proof contains an open `by admit(...)` hop (results in `◐ PAR-BAKED` at L2) | Complete the hop proof before targeting `L3` |
 | **`W_DRAFT_SKETCH`** | Warning | File contains `L0` `sketch` opaque placeholders | Replace `sketch` items with concrete definitions before `L1`–`L3` |
 | **`W_UNUSED_ASSUMPTION`** | Warning | Assumption declared in `assuming ...` is never referenced by any proof hop | Remove unused assumption to tighten the theorem statement |
+
+## Further Reading
+
+- [NIST SP 800-131A Rev. 2 — Cryptographic Algorithm Transitions & Deprecations](https://csrc.nist.gov/pubs/sp/800/131/a/r2/final)
+- [Benhamouda et al. — On the (In)security of ROS (ePrint 2020/945)](https://eprint.iacr.org/2020/945)
+- [Trail of Bits — Frozen Heart (Weak Fiat-Shamir Vulnerabilities)](https://blog.trailofbits.com/2022/04/13/part-1-coordinated-disclosure-of-vulnerabilities-affecting-girault-bulletproofs-and-plonk/)
+- [Picus — Under-Constrained ZK Circuit Verification](https://github.com/Veridise/Picus)
