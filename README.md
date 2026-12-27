@@ -8,6 +8,8 @@
 
 **ProofOven** is an all-inclusive cryptographic specification language, multi-party simulator, automated proof-of-security checker, cryptanalysis engine, and visual studio built with a high-performance **Rust compiler & solver workspace** backed by a **Lean 4 + Mathlib** certifying core so it can do nerdy stuff _blazingly_ fast.
 
+note: In baking _proofing_ is the process of letting the dough rise a bit before putting it in the oven. It therefore has a double meaning. 
+
 ## Master Specification & Module Plans
 
 Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the prioritized long-vision execution plan **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Core Loop Essentials vs. Phase 2 vs. Nice-to-Haves).
