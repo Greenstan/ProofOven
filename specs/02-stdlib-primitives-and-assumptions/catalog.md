@@ -91,6 +91,8 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `pk.abs.kem` | Key Encapsulation Mechanism (KEM) | K–L §12.3 / B–S §11.2 | `IND_CPA`, `IND_CCA2`, `KEM-DEM` hybrid theorem, `KEM-Combiner` (`OR` assumptions) | E, S, R, L | P1 |
 | `pk.abs.sig` | Digital Signature | K–L §13.1 / B–S §13.1 | `EUF_CMA`, `sUF_CMA`, `BatchVerify`, `Aggregatable`, `ThresholdSig` | E, S, R, L | P0 |
 | `pk.abs.commit` | Commitment Scheme | K–L §6.6 / B–S §19.5 | `PerfectlyHiding`/`CompHiding`, `PerfectlyBinding`/`CompBinding`, `Extractable`, `Equivocal` | E, S, R, L | P0 |
+| `pk.abs.tdp` | **Trapdoor Permutation / One-Way Permutation (`TDP` / `OWP`)** | K–L §8.4, §12.5 / B–S §10.2 | `KeyGen() → (pk, td)`, `Eval(pk, x) → y`, `Invert(td, y) → x`; `OneWay`, `Bijective`, `HardCorePredicate` (incl. **Goldreich–Levin** `⟨x, r⟩ mod 2` generic transform & `TDP → PKE / FDH-Sig`) | E, S, R, L | P1 |
+| `pk.abs.tcf` | **Trapdoor Claw-Free Function (`TCF`)** | GMR 1988 / Brakerski et al. 2018 | `Eval(pk, b, x) → y` (2-to-1 collision-resistant with trapdoor inversion + optional **Adaptive Hardcore Bit** for Mahadev CVQC `EX-08`) | E, S, R, L | P2 |
 | `pk.transform.fo` | Fujisaki–Okamoto (FO) Transform | B–S §12.5 / HHK 2017 | `OW_CPA / IND_CPA → IND_CCA2` KEM (explicit/implicit rejection, `ROM` & `QROM` variants) | E, S, R, L | P1 |
 
 ### 2.2 L2 Concrete Classical Schemes & Structures
@@ -100,6 +102,9 @@ This catalog enumerates ProofOven's built-in **subcomponents (L0)**, **abstract 
 | `pk.enc.elgamal` | ElGamal Encryption | K–L §12.4 / B–S §11.4 | Multiplicative homomorphic PKE over prime-order `G`; `IND_CPA` (malleable!) | `DDH[G]`, `Std`, `Q-Broken` | E, S, R, L | P0 |
 | `pk.enc.thresh_exp_elgamal` | Threshold Exp-ElGamal | Pedersen 1991 / PSI-CA & PSI-SUM | `t`-of-`n` threshold keygen + additive-in-exponent (`g^m`), partial decryption + DLEQ proof; **primary PSI-CA / PSI-SUM benchmark primitive** | `DDH[G]`, `Std` (+ `ROM` for DLEQ), `Q-Broken` | E, S, R, L | P0 |
 | `pk.enc.paillier` | Paillier Encryption | K–L §13.9 / B–S §11.9 | Additive homomorphic PKE over `ℤ_{N²}*`; `IND_CPA` | `DCR[N]`, `Std`, `Q-Broken` | E, S, R, L | P1 |
+| `pk.enc.goldwasser_micali` | Goldwasser–Micali (GM) PKE | K–L §13.7 / B–S §11.7 | Bit-by-bit XOR-homomorphic PKE via Jacobi symbol / quadratic residuosity mod `N = pq` | `QR[N]`, `Std`, `Q-Broken` | E, S, R, L | P2 |
+| `pk.tdp.rabin` | Rabin Trapdoor Function / PKE | K–L §13.8 / B–S §10.2 | `f(x) = x² mod N` (Blum integer `p ≡ q ≡ 3 (mod 4)` gives bijection on `QR_N`); equivalent to `Factoring`; CCA warning without padding | `Factoring[N]` (`assump.tdp`), `Std`, `Q-Broken` | E, S, R, L | P2 |
+| `pk.tdp.rsa` | RSA Trapdoor Permutation | K–L §9.2.4, §12.5 / B–S §10.2 | `f(x) = x^e mod N`, `f⁻¹(y) = y^d mod N` instantiating `pk.abs.tdp` (used by `RSA-OAEP`, `RSA-PSS`, `RSA-FDH`; unpadded encryption linted as insecure) | `RSA[N]` (`assump.tdp`), `Std`, `Q-Broken` | E, S, R, L | P1 |
 | `pk.enc.rsa_oaep` | RSA-OAEP | K–L §12.5 / B–S §12.4 / PKCS#1 v2.2 | `IND_CCA2` (note: textbook RSA included only with `Insecure` lint!) | `RSA[N]` (+ partial-domain OW), `ROM`, `Q-Broken` | E, S, R, L | P1 |
 | `pk.enc.cramer_shoup` | Cramer–Shoup | K–L §12.7 / B–S §12.3 | `IND_CCA2` without `ROM` | `DDH[G]` + `TCR` (`CRHF`), `Std`, `Q-Broken` | E, S, R, L | P2 |
 | `pk.kex.dh_ecdh` | DH / ECDH (X25519, P-256, secp256k1, Ristretto255) | K–L §11.3 / B–S §10.4 / RFC 7748 | Passive `CDH`/`DDH` key agreement; small-subgroup / cofactor check lint | `DDH[G]` / `CDH[G]` (+ `ROM` KDF), `Q-Broken` | E, S (SMT), R, L | P0 |
@@ -294,6 +299,9 @@ pub struct PrimitiveMeta {
 | Assumption ID | Full Name | Family | Class | Falsifiable? | Quantum Status | Textbook / Primary Ref | Typical `Adv(t, q)` / Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `assump.owf` | One-Way Function (`OWF`) | Symmetric / Gen. | Search | `EffFals` | `PQ` (Grover) | K–L §8.1 / B–S §3.1 | `t / 2^λ` (classical), `t² / 2^λ` (Grover) |
+| `assump.owp` | One-Way Permutation (`OWP`) | Generic / Algebra | Search | `EffFals` | `PQ` (Grover) | K–L §8.1 / B–S §3.1 | Bijective `OWF`; supports **Goldreich–Levin** hardcore bit `⟨x, r⟩ mod 2` |
+| `assump.tdp` | Trapdoor Permutation (`TDP`) | Generic / PK | Search | `EffFals` | Dep. on instantiation (`RSA`/`Rabin`: `Q-Broken`) | K–L §8.4, §12.5 / B–S §10.2 | One-way permutation family with trapdoor `Invert(td, y)`; base for `OAEP`, `PSS`, `FDH` |
+| `assump.tcf` | Trapdoor Claw-Free Function (`TCF`) | Lattice / Hidden-Order | Search | `EffFals` | `PQ` (LWE-based) / `Q-Broken` (Factoring-based) | GMR 1988 / BCMVV 2018 | 2-to-1 claw-free family + optional adaptive hardcore bit (`EX-08` Mahadev CVQC) |
 | `assump.prg_nc0` | Boolean PRG in `NC⁰` (stretch `n^{1+τ}`) | Circuit / Sym. | Decisional | `EffFals` | `PQ` (conject.) | Applebaum / **JLS21** | Sub-exp required for JLS21 `iO` |
 | `assump.crhf` | Collision-Resistant Hash (`CRHF`) | Hash | Search | `EffFals` | `PQ` (BHT/CNS) | K–L §6.1 / B–S §8.1 | `t² / 2^n` (classical birthday) |
 | `assump.dlog` | Discrete Logarithm (`DLOG`) | Group | Search | `EffFals` | **`Q-Broken`** (Shor) | K–L §9.3 / B–S §10.1 | `O(t² / |G|)` (Pollard-ρ in GGM) |
