@@ -1,0 +1,34 @@
+// Phase 3a Corpus: Post-Quantum ML-KEM (FIPS 203) 512 / 768 / 1024 Demo
+// Exercises keygen, encaps, decaps round-trips and tampered-ciphertext implicit rejection.
+
+level L1
+import std.crypto.MLKEM
+
+fn check_mlkem_level(level_bits: Nat, exp_pk: Nat, exp_sk: Nat, exp_ct: Nat) -> Bool:
+  kp = MLKEM.keygen(level_bits)
+  pk = kp[0]
+  sk = kp[1]
+  assert(len(pk) == exp_pk, "ML-KEM public key length mismatch")
+  assert(len(sk) == exp_sk, "ML-KEM secret key length mismatch")
+
+  enc = MLKEM.encaps(pk)
+  ct = enc[0]
+  ss_enc = enc[1]
+  assert(len(ct) == exp_ct, "ML-KEM ciphertext length mismatch")
+  assert(len(ss_enc) == 32, "ML-KEM shared secret must be 32 bytes")
+
+  ss_dec = MLKEM.decaps(sk, ct)
+  assert(ss_enc == ss_dec, "ML-KEM encaps/decaps shared secret mismatch")
+
+  // Implicit rejection check: flip 1 bit in ciphertext byte 0
+  tampered = ct
+  tampered[0] = tampered[0] xor 0x01
+  ss_bad = MLKEM.decaps(sk, tampered)
+  assert(len(ss_bad) == 32, "ML-KEM implicit-rejection secret must be 32 bytes")
+  assert(ss_bad != ss_enc, "ML-KEM tampered ciphertext must not yield original shared secret")
+  return true
+
+assert(check_mlkem_level(512, 800, 1632, 768), "ML-KEM-512 check failed")
+assert(check_mlkem_level(768, 1184, 2400, 1088), "ML-KEM-768 check failed")
+assert(check_mlkem_level(1024, 1568, 3168, 1568), "ML-KEM-1024 check failed")
+print("ML-KEM 512/768/1024 round-trip and implicit-rejection checks passed")

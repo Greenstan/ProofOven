@@ -152,7 +152,21 @@ pub fn build_eval_options(
     using: &[String],
 ) -> Result<EvalOptions, String> {
     let mut opts = EvalOptions::default();
-    opts.seed = parse_seed(seed)?;
+    if let Some(raw) = seed {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
+            opts = opts.with_os_entropy();
+            if let Some(bytes) = opts.seed_bytes {
+                let mut head = [0u8; 8];
+                head.copy_from_slice(&bytes[..8]);
+                opts.seed = u64::from_le_bytes(head);
+            }
+        } else {
+            opts.seed = parse_seed(Some(trimmed))?;
+        }
+    } else {
+        opts.seed = parse_seed(None)?;
+    }
     opts.device = normalize_device(device)?;
     opts.using_overrides = parse_using_overrides(using)?;
     Ok(opts)

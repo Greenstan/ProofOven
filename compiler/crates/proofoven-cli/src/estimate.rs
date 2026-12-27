@@ -1,9 +1,18 @@
-use crate::common::{metric_label, parse_and_lower_file, short_digest};
+use crate::common::{emit_io_error, metric_label, parse_and_lower_file, short_digest};
 use crate::render::{make_table, render_card, RenderConfig};
 use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
+use proofoven_estimators::braille::render_braille_curve;
+use proofoven_estimators::lwe::synthesize_mlwe_params;
+use proofoven_estimators::{
+    estimate_by_name, security_curve_for_family, AttackEstimate, ParamRecommendation,
+    SchemeEstimate, SecurityMetric as EstMetric,
+};
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
-use proofoven_prover::{estimate_ir, ComplexityEstimate, ProverConfig, SecurityMetric, SecurityRegime};
+use proofoven_prover::{
+    estimate_gnfs, estimate_ir, estimate_pollard_rho, estimate_symmetric, ComplexityEstimate,
+    ProverConfig, SecurityMetric, SecurityRegime,
+};
 use proofoven_syntax::Span;
 use std::path::Path;
 
@@ -99,11 +108,297 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
     lines
 }
 
+fn to_est_metric(m: SecurityMetric) -> EstMetric {
+    match m {
+        SecurityMetric::BrFixed => EstMetric::BrFixed,
+        SecurityMetric::MwWorkfactor => EstMetric::MwWorkfactor,
+    }
+}
+
+fn estimate_classical_fallback(
+    scheme: &str,
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> Option<SchemeEstimate> {
+    let norm = scheme.trim().to_ascii_lowercase().replace('_', "-");
+    let est_metric = to_est_metric(metric);
+
+    if let Some(bits_str) = norm.strip_prefix("rsa-")
+        && let Ok(mod_bits) = bits_str.parse::<f64>()
+    {
+        let (classical, q_bits) = estimate_gnfs(mod_bits);
+        let eff = if quantum { q_bits } else { classical };
+        return Some(SchemeEstimate {
+            scheme: scheme.to_string(),
+            family: "RSA/GNFS".to_string(),
+            classical_bits: classical,
+            quantum_bits: q_bits,
+            bottleneck: if quantum {
+                "Shor's algorithm".to_string()
+            } else {
+                "GNFS".to_string()
+            },
+            attacks: vec![AttackEstimate {
+                attack: "GNFS / Shor".to_string(),
+                classical_bits: classical,
+                quantum_bits: q_bits,
+                block_size_beta: None,
+                notes: format!("RSA-{mod_bits:.0} modulus"),
+            }],
+            metric: est_metric,
+            target_bits,
+            meets_target: eff + 1e-6 >= target_bits,
+        });
+    }
+
+    if matches!(
+        norm.as_str(),
+        "ristretto255"
+            | "curve25519"
+            | "ed25519"
+            | "p256"
+            | "p-256"
+            | "secp256r1"
+            | "secp256k1"
+            | "p384"
+            | "p-384"
+            | "p521"
+            | "p-521"
+            | "bls12-381"
+            | "bn254"
+    ) {
+        let (classical, q_bits, label) = estimate_pollard_rho(&norm);
+        let eff = if quantum { q_bits } else { classical };
+        return Some(SchemeEstimate {
+            scheme: scheme.to_string(),
+            family: "EllipticCurve/DLog".to_string(),
+            classical_bits: classical,
+            quantum_bits: q_bits,
+            bottleneck: if quantum {
+                "Shor's ECDLP".to_string()
+            } else {
+                label.to_string()
+            },
+            attacks: vec![AttackEstimate {
+                attack: label.to_string(),
+                classical_bits: classical,
+                quantum_bits: q_bits,
+                block_size_beta: None,
+                notes: format!("Generic group / Pollard rho on {scheme}"),
+            }],
+            metric: est_metric,
+            target_bits,
+            meets_target: eff + 1e-6 >= target_bits,
+        });
+    }
+
+    if norm.starts_with("aes")
+        || norm.starts_with("sha")
+        || norm.starts_with("chacha")
+        || norm.starts_with("ascon")
+        || norm.starts_with("present")
+    {
+        let (classical, q_bits, label) = estimate_symmetric(&norm, None);
+        let eff = if quantum { q_bits } else { classical };
+        return Some(SchemeEstimate {
+            scheme: scheme.to_string(),
+            family: "Symmetric".to_string(),
+            classical_bits: classical,
+            quantum_bits: q_bits,
+            bottleneck: if quantum {
+                "Grover's search".to_string()
+            } else {
+                label.to_string()
+            },
+            attacks: vec![AttackEstimate {
+                attack: label.to_string(),
+                classical_bits: classical,
+                quantum_bits: q_bits,
+                block_size_beta: None,
+                notes: format!("Symmetric primitive {scheme}"),
+            }],
+            metric: est_metric,
+            target_bits,
+            meets_target: eff + 1e-6 >= target_bits,
+        });
+    }
+
+    None
+}
+
+fn render_param_recommendation(rec: &ParamRecommendation, cfg: &RenderConfig) -> Vec<String> {
+    vec![
+        cfg.bold("Synthesized MLWE Parameter Recommendation"),
+        format!("  Scheme   : {}", cfg.cyan(&rec.scheme)),
+        format!("  Params   : {}", cfg.bold(&rec.suggested_params)),
+        format!(
+            "  Achieved : {:.1} b classical / {:.1} b quantum (target: {:.1} b{})",
+            rec.achieved_classical_bits,
+            rec.achieved_quantum_bits,
+            rec.target_bits,
+            if rec.quantum { " quantum" } else { "" }
+        ),
+    ]
+}
+
+fn build_plot_for_family(family: &str, scheme_hint: Option<&str>, target_bits: f64, quantum: bool) -> String {
+    let mut pts = security_curve_for_family(family, quantum);
+    let mut label = family.to_string();
+    if pts.is_empty()
+        && let Some(sh) = scheme_hint
+    {
+        pts = security_curve_for_family(sh, quantum);
+        if !pts.is_empty() {
+            label = sh.to_string();
+        }
+    }
+    if pts.is_empty() {
+        pts = security_curve_for_family("mlwe", quantum);
+        label = "MLWE".to_string();
+    }
+    let title = format!(
+        "{label} {} Bit-Security Curve",
+        if quantum { "Quantum" } else { "Classical" }
+    );
+    render_braille_curve(&title, &pts, 48, 10, Some(target_bits))
+}
+
+pub fn cmd_estimate_scheme(
+    scheme: &str,
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+    synthesize_params: bool,
+    plot: bool,
+    cfg: &RenderConfig,
+) -> i32 {
+    let est_metric = to_est_metric(metric);
+    let est = match estimate_by_name(scheme, target_bits, est_metric, quantum)
+        .or_else(|| estimate_classical_fallback(scheme, target_bits, metric, quantum))
+    {
+        Some(e) => e,
+        None => {
+            emit_io_error(
+                scheme,
+                &format!(
+                    "unknown scheme `{scheme}` (try ml-kem-512|ml-kem-768|ml-kem-1024|ml-dsa-44|ml-dsa-65|ml-dsa-87|slh-dsa-128|mceliece-348864|mq-128|lpn-128|lwe-toy|rsa-2048|ristretto255|p256|aes-128)"
+                ),
+                cfg,
+            );
+            return 1;
+        }
+    };
+
+    let param_rec = if synthesize_params {
+        Some(synthesize_mlwe_params(target_bits, quantum))
+    } else {
+        None
+    };
+    let braille_plot = if plot {
+        Some(build_plot_for_family(&est.family, Some(scheme), target_bits, quantum))
+    } else {
+        None
+    };
+
+    let verdict = if est.meets_target {
+        OvenVerdict::Baked
+    } else {
+        OvenVerdict::BurntWeak
+    };
+    let exit_code = if est.meets_target {
+        0
+    } else {
+        OvenVerdict::BurntWeak.exit_code(false)
+    };
+
+    if cfg.is_json() {
+        cfg.print_json(&serde_json::json!({
+            "ok": est.meets_target,
+            "verdict": verdict,
+            "exit_code": exit_code,
+            "scheme": est.scheme,
+            "family": est.family,
+            "target_bits": target_bits,
+            "metric": metric_label(metric),
+            "quantum": quantum,
+            "estimate": est,
+            "synthesized_params": param_rec,
+            "plot": braille_plot,
+        }));
+        return exit_code;
+    }
+
+    let mut sections = vec![vec![
+        format!(
+            "Scheme     {}  (family: {})",
+            cfg.bold(&est.scheme),
+            cfg.cyan(&est.family)
+        ),
+        format!(
+            "Security   {:.1} b classical / {:.1} b quantum  ·  Target: {:.1} b ({})",
+            est.classical_bits,
+            est.quantum_bits,
+            est.target_bits,
+            metric_label(metric)
+        ),
+        format!(
+            "Bottleneck {}  ·  Status: {}",
+            cfg.bold(&est.bottleneck),
+            if est.meets_target {
+                cfg.emerald("✓ MEETS TARGET")
+            } else {
+                cfg.orange("⚠ BELOW TARGET")
+            }
+        ),
+    ]];
+
+    if !est.attacks.is_empty() {
+        let mut tbl = make_table(&["Attack", "Classical Bits", "Quantum Bits", "Beta", "Notes"], cfg);
+        for atk in &est.attacks {
+            tbl.add_row(vec![
+                Cell::new(&atk.attack),
+                Cell::new(format!("{:.1} b", atk.classical_bits)),
+                Cell::new(format!("{:.1} b", atk.quantum_bits)),
+                Cell::new(
+                    atk.block_size_beta
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+                Cell::new(&atk.notes),
+            ]);
+        }
+        sections.push(tbl.to_string().lines().map(|l| l.to_string()).collect());
+    }
+
+    if let Some(ref rec) = param_rec {
+        sections.push(render_param_recommendation(rec, cfg));
+    }
+
+    if let Some(ref p) = braille_plot {
+        sections.push(p.lines().map(|l| l.to_string()).collect());
+    }
+
+    print!(
+        "{}",
+        render_card(
+            "ProofOven PQC & Classical Security Estimator",
+            &cfg.verdict_badge(verdict),
+            &sections,
+            cfg,
+            Some(cfg.verdict_border_rgb(verdict)),
+        )
+    );
+    exit_code
+}
+
 pub fn cmd_estimate(
     file: &Path,
     target_bits: f64,
     metric: SecurityMetric,
     quantum: bool,
+    synthesize_params: bool,
+    plot: bool,
     cfg: &RenderConfig,
 ) -> i32 {
     let loaded = match parse_and_lower_file(file, cfg) {
@@ -118,6 +413,16 @@ pub fn cmd_estimate(
         strict_l3: false,
     };
     let estimates = estimate_ir(&loaded.ir, &prover_cfg);
+    let param_rec = if synthesize_params {
+        Some(synthesize_mlwe_params(target_bits, quantum))
+    } else {
+        None
+    };
+    let braille_plot = if plot {
+        Some(build_plot_for_family("mlwe", None, target_bits, quantum))
+    } else {
+        None
+    };
 
     let any_weak = estimates
         .iter()
@@ -173,6 +478,8 @@ pub fn cmd_estimate(
             "metric": metric_label(metric),
             "quantum": quantum,
             "estimates": estimates,
+            "synthesized_params": param_rec,
+            "plot": braille_plot,
         }));
         return exit_code;
     }
@@ -196,6 +503,14 @@ pub fn cmd_estimate(
         for est in &estimates {
             sections.push(render_complexity_section(est, cfg));
         }
+    }
+
+    if let Some(ref rec) = param_rec {
+        sections.push(render_param_recommendation(rec, cfg));
+    }
+
+    if let Some(ref p) = braille_plot {
+        sections.push(p.lines().map(|l| l.to_string()).collect());
     }
 
     print!(

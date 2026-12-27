@@ -78,6 +78,7 @@ pub fn cmd_roast(
         return 1;
     }
     let used_seed = opts.seed;
+    let used_os_entropy = opts.seed_bytes.is_some();
     let used_device = opts.device.clone();
 
     let report = match roast_file(&ast, opts) {
@@ -101,6 +102,7 @@ pub fn cmd_roast(
             "ok": true,
             "file": display,
             "seed": format!("0x{used_seed:016x}"),
+            "seed_source": if used_os_entropy { "os" } else { "deterministic" },
             "device": used_device,
             "elapsed_ms": elapsed_ms,
             "op_count": report.op_count,
@@ -115,9 +117,14 @@ pub fn cmd_roast(
         return 0;
     }
 
+    let seed_label = if used_os_entropy {
+        format!("os-entropy 256-bit (0x{used_seed:016x})")
+    } else {
+        format!("0x{used_seed:016x}")
+    };
     let mut sections = vec![vec![
         format!(
-            "File    {}  (seed: 0x{used_seed:016x}, device: {used_device})",
+            "File    {}  (seed: {seed_label}, device: {used_device})",
             cfg.bold(&display)
         ),
         format!(
@@ -373,6 +380,104 @@ pub fn cmd_sweep(
     if report.failed == 0 { 0 } else { 1 }
 }
 
+#[derive(Debug, Clone)]
+enum TraceBreakpoint {
+    Abort,
+    Oracle(String),
+    NonceReuse,
+    Round(u64),
+}
+
+fn parse_break_on(spec: &str) -> Result<TraceBreakpoint, String> {
+    let trimmed = spec.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "abort" {
+        return Ok(TraceBreakpoint::Abort);
+    }
+    if lower == "nonce_reuse" || lower == "nonce-reuse" {
+        return Ok(TraceBreakpoint::NonceReuse);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("oracle:")
+        .or_else(|| trimmed.strip_prefix("ORACLE:"))
+    {
+        return Ok(TraceBreakpoint::Oracle(rest.trim().to_string()));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("round:")
+        .or_else(|| trimmed.strip_prefix("ROUND:"))
+    {
+        let r = rest
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| format!("invalid round number in `--break-on {spec}`: {e}"))?;
+        return Ok(TraceBreakpoint::Round(r));
+    }
+    Err(format!(
+        "invalid --break-on `{spec}` (expected abort | oracle:<name> | nonce_reuse | round:<r>)"
+    ))
+}
+
+fn collect_breakpoint_hits(trace: &[TraceEvent], bp: &TraceBreakpoint) -> Vec<TraceEvent> {
+    match bp {
+        TraceBreakpoint::Abort => trace
+            .iter()
+            .filter(|ev| {
+                ev.kind.eq_ignore_ascii_case("abort")
+                    || ev.detail.to_ascii_lowercase().contains("abort")
+            })
+            .cloned()
+            .collect(),
+        TraceBreakpoint::Oracle(name) => {
+            let name_lower = name.to_ascii_lowercase();
+            trace
+                .iter()
+                .filter(|ev| {
+                    let k = ev.kind.to_ascii_lowercase();
+                    let is_oracle = k.contains("oracle") || k == "ro" || k.starts_with("ro_");
+                    if !is_oracle {
+                        return false;
+                    }
+                    if name_lower.is_empty() || name_lower == "*" {
+                        true
+                    } else {
+                        ev.detail.to_ascii_lowercase().contains(&name_lower)
+                    }
+                })
+                .cloned()
+                .collect()
+        }
+        TraceBreakpoint::NonceReuse => {
+            let mut seen_nonces = std::collections::HashSet::new();
+            let mut hits = Vec::new();
+            for ev in trace {
+                let k = ev.kind.to_ascii_lowercase();
+                let d_lower = ev.detail.to_ascii_lowercase();
+                if d_lower.contains("nonce_reuse") {
+                    hits.push(ev.clone());
+                    continue;
+                }
+                if k == "sample" || k == "coin" || d_lower.contains("nonce") {
+                    let val_key = ev
+                        .detail
+                        .split_once('=')
+                        .map(|(_, rhs)| rhs.trim().to_string())
+                        .unwrap_or_else(|| ev.detail.clone());
+                    if !seen_nonces.insert(val_key) {
+                        hits.push(ev.clone());
+                    }
+                }
+            }
+            hits
+        }
+        TraceBreakpoint::Round(r) => trace
+            .iter()
+            .filter(|ev| ev.round == *r)
+            .cloned()
+            .collect(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_trace(
     file: &Path,
@@ -381,10 +486,22 @@ pub fn cmd_trace(
     seed: Option<&str>,
     save_trace: Option<&Path>,
     tui: bool,
+    break_on: Option<&str>,
     resolved: &ResolvedConfig,
     manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
+    let parsed_bp = match break_on {
+        Some(spec) => match parse_break_on(spec) {
+            Ok(bp) => Some(bp),
+            Err(e) => {
+                emit_io_error("trace", &e, cfg);
+                return 1;
+            }
+        },
+        None => None,
+    };
+
     let (display, _source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
@@ -425,6 +542,11 @@ pub fn cmd_trace(
         return 1;
     }
 
+    let breakpoint_hits = parsed_bp
+        .as_ref()
+        .map(|bp| collect_breakpoint_hits(&report.trace, bp))
+        .unwrap_or_default();
+
     if tui && !cfg.is_json() {
         let mut app = TraceTuiApp::new(&display, report.trace, &report.party_views);
         return match run_trace_tui(&mut app) {
@@ -440,6 +562,9 @@ pub fn cmd_trace(
         cfg.print_json(&serde_json::json!({
             "ok": true,
             "file": display,
+            "break_on": break_on,
+            "breakpoint_hit_count": breakpoint_hits.len(),
+            "breakpoint_hits": breakpoint_hits,
             "trace": report.trace,
             "party_views": report.party_views,
             "trace_saved_to": save_trace.map(|p| p.display().to_string()),
@@ -447,12 +572,37 @@ pub fn cmd_trace(
         return 0;
     }
 
-    let mut sections = vec![vec![format!(
+    let mut header = vec![format!(
         "File  {}  ·  {} trace event(s) · {} party view(s)",
         cfg.bold(&display),
         report.trace.len(),
         report.party_views.len()
-    )]];
+    )];
+    if let Some(spec) = break_on {
+        header.push(format!(
+            "Break {}  ·  {} hit(s)",
+            cfg.amber(spec),
+            cfg.bold(&breakpoint_hits.len().to_string())
+        ));
+    }
+    let mut sections = vec![header];
+
+    if let Some(spec) = break_on {
+        let mut bsec = vec![cfg.bold(&format!(
+            "Breakpoint Hits (`{spec}`: {} matched)",
+            breakpoint_hits.len()
+        ))];
+        if breakpoint_hits.is_empty() {
+            bsec.push("  (no trace events matched breakpoint)".to_string());
+        } else {
+            bsec.extend(
+                render_trace_table(&breakpoint_hits, cfg)
+                    .lines()
+                    .map(|l| l.to_string()),
+            );
+        }
+        sections.push(bsec);
+    }
 
     if report.trace.is_empty() {
         sections.push(vec!["(no trace events recorded)".to_string()]);
@@ -475,11 +625,16 @@ pub fn cmd_trace(
         sections.push(psec);
     }
 
+    let badge = if break_on.is_some() {
+        format!("{} events ({} hits)", report.trace.len(), breakpoint_hits.len())
+    } else {
+        format!("{} events", report.trace.len())
+    };
     print!(
         "{}",
         render_card(
             "ProofOven Trace",
-            &format!("{} events", report.trace.len()),
+            &badge,
             &sections,
             cfg,
             Some((125, 211, 252))

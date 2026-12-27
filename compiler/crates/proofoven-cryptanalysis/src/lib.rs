@@ -1,7 +1,10 @@
+#![forbid(unsafe_code)]
+
 pub mod classical;
 pub mod proto_falsify;
 pub mod reduction_falsify;
 pub mod smt_z3;
+pub mod symmetric_trails;
 pub mod witness;
 
 pub use proofoven_eval;

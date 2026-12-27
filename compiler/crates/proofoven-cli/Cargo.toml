@@ -20,12 +20,15 @@ proofoven-rewrite = { path = "../proofoven-rewrite" }
 proofoven-prover = { path = "../proofoven-prover" }
 proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
 proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis" }
+proofoven-estimators = { path = "../proofoven-estimators" }
+proofoven-lattice = { path = "../proofoven-lattice" }
 proofoven-latex = { path = "../proofoven-latex" }
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+num-bigint.workspace = true
 owo-colors.workspace = true
 comfy-table.workspace = true
 toml.workspace = true

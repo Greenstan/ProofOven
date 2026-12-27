@@ -486,11 +486,15 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
 
     // Crypto primitives & namespaces
     env.insert("SHA256".to_string(), make_builtin_fn("SHA256"));
+    env.insert("SHA3_256".to_string(), make_builtin_fn("SHA3_256"));
+    env.insert("HMAC_SHA256".to_string(), make_builtin_fn("HMAC_SHA256"));
     env.insert("BLAKE3".to_string(), make_builtin_fn("BLAKE3"));
     env.insert("Poseidon2".to_string(), make_builtin_fn("Poseidon2"));
     env.insert("RandomOracle".to_string(), make_builtin_fn("RandomOracle"));
     env.insert("ROM".to_string(), make_builtin_fn("RandomOracle"));
     env.insert("AES128".to_string(), crypto::aes128_namespace());
+    env.insert("ChaCha20".to_string(), crypto::chacha20_namespace());
+    env.insert("MLKEM".to_string(), crypto::mlkem_namespace());
     env.insert("P256".to_string(), crypto::p256_namespace());
     env.insert("Ristretto255".to_string(), crypto::ristretto255_namespace());
     env.insert("BLS12_381".to_string(), crypto::bls12_381_namespace());
@@ -645,9 +649,13 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     "std.crypto",
                     vec![
                         ("SHA256", make_builtin_fn("SHA256")),
+                        ("SHA3_256", make_builtin_fn("SHA3_256")),
+                        ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
                         ("Poseidon2", make_builtin_fn("Poseidon2")),
                         ("AES128", crypto::aes128_namespace()),
+                        ("ChaCha20", crypto::chacha20_namespace()),
+                        ("MLKEM", crypto::mlkem_namespace()),
                         ("Shamir", crypto::shamir_namespace()),
                         ("ElGamal", crypto::elgamal_namespace()),
                         ("ZKP", crypto::zkp_namespace()),
@@ -672,6 +680,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     "std.hash",
                     vec![
                         ("SHA256", make_builtin_fn("SHA256")),
+                        ("SHA3_256", make_builtin_fn("SHA3_256")),
+                        ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
                         ("Poseidon2", make_builtin_fn("Poseidon2")),
                     ],

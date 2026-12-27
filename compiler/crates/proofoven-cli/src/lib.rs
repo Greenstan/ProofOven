@@ -6,6 +6,7 @@ pub mod bigo;
 pub mod common;
 pub mod compile;
 pub mod cook;
+pub mod diff;
 pub mod doctor;
 pub mod estimate;
 pub mod kitchen;
@@ -84,7 +85,7 @@ struct Cli {
     #[arg(short, long, global = true)]
     verbose: bool,
 
-    /// Deterministic RNG seed (decimal u64 or 0x-prefixed hex)
+    /// RNG seed (decimal u64, 0x-prefixed hex, or `os`/`random` for 256-bit OS entropy)
     #[arg(long, global = true)]
     seed: Option<String>,
 
@@ -226,6 +227,13 @@ enum Commands {
         #[arg(long)]
         random_inputs: bool,
     },
+    /// Compute semantic cryptographic diff between two `.oven` specifications
+    Diff {
+        /// Baseline `.oven` file (v1)
+        v1: PathBuf,
+        /// Updated `.oven` file (v2)
+        v2: PathBuf,
+    },
     /// Execute a `.oven` file and display the chronological trace and PartyViews
     Trace {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
@@ -239,6 +247,9 @@ enum Commands {
         /// Launch interactive ratatui Time-Travel Trace Debugger
         #[arg(long)]
         tui: bool,
+        /// Highlight/filter trace events matching breakpoint (abort | oracle:<name> | nonce_reuse | round:<r>)
+        #[arg(long = "break-on")]
+        break_on: Option<String>,
     },
     /// Run the flagship 5-stage security prover, falsifier & Lean 4 certifier pipeline
     Bake {
@@ -270,6 +281,9 @@ enum Commands {
     Estimate {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
+        /// Estimate a named PQC or classical scheme directly (e.g. ml-kem-768, ml-dsa-65, rsa-2048, p256)
+        #[arg(long)]
+        scheme: Option<String>,
         /// Target bit-security level (defaults to `security.target_bits` or 128)
         #[arg(long)]
         target_bits: Option<f64>,
@@ -279,12 +293,24 @@ enum Commands {
         /// Evaluate quantum / post-quantum bit security
         #[arg(long)]
         quantum: bool,
+        /// Synthesize recommended MLWE parameters for the target bit-security level
+        #[arg(long = "synthesize-params")]
+        synthesize_params: bool,
+        /// Render a terminal Unicode Braille bit-security curve plot
+        #[arg(long)]
+        plot: bool,
     },
     /// Run the L1 cryptanalysis & falsifier engine directly
     #[command(alias = "burn")]
     Attack {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
+        /// Cryptanalysis pillar (all|sym|nt|proto|reduction)
+        #[arg(long)]
+        pillar: Option<String>,
+        /// Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof
+        #[arg(long = "certify-lrat")]
+        certify_lrat: bool,
     },
     /// Run mandatory soundness mutation operators and verify kill rate
     Mutate {
@@ -553,11 +579,13 @@ where
             };
             roast::cmd_sweep(&path, expr.as_deref(), runs, seed, device, &ov, &cfg)
         }
+        Commands::Diff { v1, v2 } => diff::cmd_diff(&v1, &v2, &cfg),
         Commands::Trace {
             file,
             using_overrides,
             save_trace,
             tui,
+            break_on,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -570,6 +598,7 @@ where
                 seed,
                 save_trace.as_deref(),
                 tui,
+                break_on.as_deref(),
                 resolved,
                 manifest_dir,
                 &cfg,
@@ -621,14 +650,13 @@ where
         }
         Commands::Estimate {
             file,
+            scheme,
             target_bits,
             metric,
             quantum,
+            synthesize_params,
+            plot,
         } => {
-            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
-                Ok(p) => p,
-                Err(code) => return code,
-            };
             let eff_metric_raw = metric
                 .as_deref()
                 .or(resolved.metric.as_deref())
@@ -641,20 +669,55 @@ where
                 }
             };
             let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
-            estimate::cmd_estimate(
-                &path,
-                eff_target_bits,
-                eff_metric,
-                quantum || resolved.quantum,
-                &cfg,
-            )
+            let eff_quantum = quantum || resolved.quantum;
+            if let Some(ref scheme_name) = scheme {
+                estimate::cmd_estimate_scheme(
+                    scheme_name,
+                    eff_target_bits,
+                    eff_metric,
+                    eff_quantum,
+                    synthesize_params,
+                    plot,
+                    &cfg,
+                )
+            } else {
+                let path =
+                    match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                        Ok(p) => p,
+                        Err(code) => return code,
+                    };
+                estimate::cmd_estimate(
+                    &path,
+                    eff_target_bits,
+                    eff_metric,
+                    eff_quantum,
+                    synthesize_params,
+                    plot,
+                    &cfg,
+                )
+            }
         }
-        Commands::Attack { file } => {
-            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
-                Ok(p) => p,
-                Err(code) => return code,
+        Commands::Attack {
+            file,
+            pillar,
+            certify_lrat,
+        } => {
+            let standalone_ok = certify_lrat
+                || pillar.as_deref().is_some_and(|p| {
+                    matches!(
+                        p.trim().to_ascii_lowercase().as_str(),
+                        "sym" | "symmetric" | "nt" | "number-theory"
+                    )
+                });
+            let resolved_path = match kitchen::resolve_entry_file(file.as_deref(), loaded_kitchen.as_ref()) {
+                Ok(p) => Some(p),
+                Err(_) if standalone_ok && file.is_none() => None,
+                Err(msg) => {
+                    common::emit_io_error("manifest", &msg, &cfg);
+                    return 1;
+                }
             };
-            bake::cmd_attack(&path, &cfg)
+            bake::cmd_attack(resolved_path.as_deref(), pillar.as_deref(), certify_lrat, &cfg)
         }
         Commands::Mutate {
             suite,

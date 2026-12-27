@@ -1,0 +1,32 @@
+// Phase 3a Corpus: Schnorr Identification Protocol v1 (for `oven diff`)
+// Baseline semi-honest 3-round interactive Schnorr protocol under DLOG.
+
+level L1
+import std.ec.Ristretto255
+
+protocol SchnorrID(G: PrimeOrderGroup(lambda))
+  assuming DLOG
+  threat semi-honest
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+       log("P.commit", A)
+    P -> V: A
+
+  round 2:
+    V: c <-$ Z_q
+       log("V.challenge", c)
+    V -> P: c
+
+  round 3:
+    P: z = r + c * sk
+       log("P.response", z)
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_schnorr_response")
+       output true
+
+sk = 424242
+pk = Ristretto255.G * sk
+res = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+assert(res.V.output == true, "Schnorr v1 honest verification failed")

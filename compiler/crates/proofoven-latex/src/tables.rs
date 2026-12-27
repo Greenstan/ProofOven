@@ -62,13 +62,20 @@ pub fn render_bigo_table(ir: &TypedIr) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RefKey {
     AesFips197,
+    Bls12381,
     BonehShoup,
+    Bulletproofs,
+    ChaCha20,
     Ddh,
     ElGamal,
     IPsiCa,
     KatzLindell,
+    MlDsaFips204,
     MlKemFips203,
+    P256,
+    Ristretto255,
     Schnorr,
+    Sha3Fips202,
     Shamir,
 }
 
@@ -97,6 +104,18 @@ fn scan_text_for_refs(text: &str, found: &mut BTreeSet<RefKey>) {
     {
         found.insert(RefKey::MlKemFips203);
     }
+    if compact.contains("mldsa")
+        || compact.contains("fips204")
+        || has_word("dilithium")
+    {
+        found.insert(RefKey::MlDsaFips204);
+    }
+    if compact.contains("sha3") || compact.contains("fips202") || has_word("keccak") {
+        found.insert(RefKey::Sha3Fips202);
+    }
+    if compact.contains("chacha20") || compact.contains("rfc8439") {
+        found.insert(RefKey::ChaCha20);
+    }
     if compact.contains("ipsica") {
         found.insert(RefKey::IPsiCa);
     }
@@ -108,6 +127,18 @@ fn scan_text_for_refs(text: &str, found: &mut BTreeSet<RefKey>) {
     }
     if has_word("elgamal") || compact.contains("elgamal") {
         found.insert(RefKey::ElGamal);
+    }
+    if compact.contains("bulletproof") || compact.contains("sigmabullet") {
+        found.insert(RefKey::Bulletproofs);
+    }
+    if compact.contains("ristretto255") || compact.contains("curve25519") {
+        found.insert(RefKey::Ristretto255);
+    }
+    if has_word("p256") || compact.contains("secp256r1") || compact.contains("nistp256") {
+        found.insert(RefKey::P256);
+    }
+    if compact.contains("bls12381") {
+        found.insert(RefKey::Bls12381);
     }
     if compact.contains("katzlindell") || has_word("katz") || has_word("lindell") {
         found.insert(RefKey::KatzLindell);
@@ -328,6 +359,66 @@ fn bibtex_entry(key: RefKey) -> &'static str {
             "  year        = {2024}\n",
             "}\n",
         ),
+        RefKey::MlDsaFips204 => concat!(
+            "@misc{nist2024fips204,\n",
+            "  author       = {{National Institute of Standards and Technology}},\n",
+            "  title        = {Module-Lattice-Based Digital Signature Standard ({ML-DSA})},\n",
+            "  howpublished = {FIPS PUB 204, U.S. Department of Commerce},\n",
+            "  year         = {2024}\n",
+            "}\n",
+        ),
+        RefKey::Sha3Fips202 => concat!(
+            "@misc{nist2015fips202,\n",
+            "  author       = {{National Institute of Standards and Technology}},\n",
+            "  title        = {{SHA-3} Standard: Permutation-Based Hash and Extendable-Output Functions},\n",
+            "  howpublished = {FIPS PUB 202, U.S. Department of Commerce},\n",
+            "  year         = {2015}\n",
+            "}\n",
+        ),
+        RefKey::ChaCha20 => concat!(
+            "@misc{nir2018rfc8439,\n",
+            "  author       = {Yoav Nir and Adam Langley},\n",
+            "  title        = {{ChaCha20} and {Poly1305} for {IETF} Protocols},\n",
+            "  howpublished = {IETF RFC 8439},\n",
+            "  year         = {2018}\n",
+            "}\n",
+        ),
+        RefKey::Bulletproofs => concat!(
+            "@inproceedings{bunz2018bulletproofs,\n",
+            "  author    = {Benedikt B{\\\"u}nz and Jonathan Bootle and Dan Boneh and Andrew Poelstra and Pieter Wuille and Greg Maxwell},\n",
+            "  title     = {Bulletproofs: Short Proofs for Confidential Transactions and More},\n",
+            "  booktitle = {IEEE Symposium on Security and Privacy (S\\&P)},\n",
+            "  pages     = {315--334},\n",
+            "  publisher = {IEEE},\n",
+            "  year      = {2018}\n",
+            "}\n",
+        ),
+        RefKey::Ristretto255 => concat!(
+            "@misc{devalence2023ristretto255,\n",
+            "  author       = {Henry de Valence and Jack Grigg and Mike Hamburg and Isis Lovecruft and George Tankersley and Filippo Valsorda},\n",
+            "  title        = {The ristretto255 and decaf448 Groups},\n",
+            "  howpublished = {IETF RFC 9496},\n",
+            "  year         = {2023}\n",
+            "}\n",
+        ),
+        RefKey::P256 => concat!(
+            "@misc{nist2023sp800186,\n",
+            "  author       = {Lily Chen and Dustin Moody and Karen Randall and Andrew Regenscheid and Angela Robinson},\n",
+            "  title        = {Recommendations for Discrete Logarithm-based Cryptography: Elliptic Curve Domain Parameters ({P-256})},\n",
+            "  howpublished = {NIST Special Publication 800-186},\n",
+            "  year         = {2023}\n",
+            "}\n",
+        ),
+        RefKey::Bls12381 => concat!(
+            "@article{barreto2002constructing,\n",
+            "  author  = {Paulo S. L. M. Barreto and Ben Lynn and Michael Scott},\n",
+            "  title   = {Constructing Elliptic Curves with Prescribed Embedding Degrees ({BLS12-381} Family)},\n",
+            "  journal = {Security in Communication Networks (SCN)},\n",
+            "  volume  = {2576},\n",
+            "  pages   = {257--267},\n",
+            "  year    = {2002}\n",
+            "}\n",
+        ),
         RefKey::IPsiCa => concat!(
             "@misc{ipsica_protocol,\n",
             "  title        = {Iterative Private Set Intersection Cardinality ({I-PSI-CA})},\n",
@@ -389,6 +480,29 @@ fn bibtex_entry(key: RefKey) -> &'static str {
     }
 }
 
+fn format_bibtex_set(found: BTreeSet<RefKey>) -> String {
+    let mut out = String::from("% Auto-generated oven_refs.bib by ProofOven — DO NOT EDIT MANUALLY\n");
+    if found.is_empty() {
+        out.push_str("% No standard cryptographic references detected.\n");
+        return out;
+    }
+
+    out.push('\n');
+    for key in found {
+        out.push_str(bibtex_entry(key));
+        out.push('\n');
+    }
+    out
+}
+
+/// Generate deterministic `oven_refs.bib` BibTeX entries directly from a parsed `SourceFile` AST.
+pub fn generate_bibtex_from_ast(ast: &proofoven_syntax::ast::SourceFile) -> String {
+    let mut found = BTreeSet::new();
+    scan_text_for_refs(&ast.source, &mut found);
+    scan_decls_for_refs(&ast.items, &mut found);
+    format_bibtex_set(found)
+}
+
 /// Generate deterministic `oven_refs.bib` BibTeX entries for primitives and assumptions
 /// referenced anywhere in `TypedIr`.
 pub fn render_bibtex(ir: &TypedIr) -> String {
@@ -436,16 +550,5 @@ pub fn render_bibtex(ir: &TypedIr) -> String {
         scan_text_for_refs(&est.target, &mut found);
     }
 
-    let mut out = String::from("% Auto-generated oven_refs.bib by ProofOven — DO NOT EDIT MANUALLY\n");
-    if found.is_empty() {
-        out.push_str("% No standard cryptographic references detected in this TypedIr.\n");
-        return out;
-    }
-
-    out.push('\n');
-    for key in found {
-        out.push_str(bibtex_entry(key));
-        out.push('\n');
-    }
-    out
+    format_bibtex_set(found)
 }

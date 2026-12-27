@@ -6,7 +6,13 @@ pub use proofoven_ir;
 pub use proofoven_syntax;
 
 use proofoven_ir::TypedIr;
-use proofoven_syntax::ast::Level;
+use proofoven_syntax::ast::{Level, SourceFile};
+
+/// Generate BibTeX entries (`oven_refs.bib`) by scanning declarations, imports, and identifiers
+/// in `ast` for known cryptographic primitives and schemes.
+pub fn generate_bibtex(ast: &SourceFile) -> String {
+    tables::generate_bibtex_from_ast(ast)
+}
 
 /// Target LaTeX rendering style for protocol and game boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

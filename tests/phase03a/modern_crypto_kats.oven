@@ -1,0 +1,42 @@
+// Phase 3a Corpus: Modern Symmetric, Hash & MAC Known-Answer Tests (KATs)
+// Verifies RFC 8439 Section 2.4.2 ChaCha20, NIST FIPS 202 SHA3-256,
+// RFC 4231 HMAC-SHA256, and standard BLAKE3 test vectors using hex"..." literals.
+
+level L1
+import std.crypto.{ChaCha20, SHA3_256, BLAKE3, HMAC_SHA256}
+import std.text.Utf8
+
+// 1. RFC 8439 Section 2.4.2 ChaCha20 Encryption & Decryption KAT
+cc_key = hex"000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f"
+cc_nonce = hex"00000000 0000004a 00000000"
+cc_pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+cc_expected = hex"6e2e359a2568f98041ba0728dd0d6981 e97e7aec1d4360c20a27afccfd9fae0b f91b65c5524733ab8f593dabcd62b357 1639d624e65152ab8f530c359f0861d8 07ca0dbf500d6a6156a38e088a22b65e 52bc514d16ccf806818ce91ab7793736 5af90bbf74a35be6b40b8eedf2785e42 874d"
+
+cc_ct = ChaCha20.encrypt(cc_key, cc_nonce, 1, cc_pt)
+assert(cc_ct == cc_expected, "RFC 8439 ChaCha20 ciphertext mismatch")
+cc_dec = ChaCha20.decrypt(cc_key, cc_nonce, 1, cc_ct)
+assert(cc_dec == Utf8.encode(cc_pt), "RFC 8439 ChaCha20 decryption round-trip mismatch")
+
+// 2. NIST FIPS 202 SHA3-256 KATs
+sha3_empty = SHA3_256("")
+assert(sha3_empty == hex"a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", "FIPS 202 SHA3-256 empty mismatch")
+
+sha3_abc = SHA3_256("abc")
+assert(sha3_abc == hex"3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "FIPS 202 SHA3-256 abc mismatch")
+
+// 3. RFC 4231 HMAC-SHA256 KATs (Test Cases 1 & 2)
+hmac_k1 = hex"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+hmac_t1 = HMAC_SHA256(hmac_k1, "Hi There")
+assert(hmac_t1 == hex"b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "RFC 4231 Case 1 mismatch")
+
+hmac_t2 = HMAC_SHA256("Jefe", "what do ya want for nothing?")
+assert(hmac_t2 == hex"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "RFC 4231 Case 2 mismatch")
+
+// 4. BLAKE3 Standard KATs
+b3_empty = BLAKE3("")
+assert(b3_empty == hex"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262", "BLAKE3 empty mismatch")
+
+b3_abc = BLAKE3("abc")
+assert(b3_abc == hex"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85", "BLAKE3 abc mismatch")
+
+print("All Phase 3a modern crypto KATs (ChaCha20, SHA3-256, HMAC-SHA256, BLAKE3) passed")

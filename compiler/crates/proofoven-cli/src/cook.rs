@@ -158,10 +158,14 @@ fn main() {{
         }}
     }};
 
-    let mut opts = EvalOptions::default();
-    if let Some(s) = seed_arg {{
-        opts.seed = s;
-    }}
+    let opts = match seed_arg {{
+        Some(s) => {{
+            let mut o = EvalOptions::default();
+            o.seed = s;
+            o
+        }}
+        None => EvalOptions::default().with_os_entropy(),
+    }};
 
     let stdin_data = if use_stdin {{
         let mut buf = String::new();
@@ -629,6 +633,7 @@ pub fn cmd_cook(
             let effective_out = out_dir.or(kitchen_out_dir);
             let explicit_out = out_dir.is_some();
             let mut written = Vec::new();
+            let mut bib_path_str: Option<String> = None;
             if let Some(dir) = effective_out {
                 if let Err(e) = fs::create_dir_all(dir) {
                     emit_io_error(
@@ -654,11 +659,18 @@ pub fn cmd_cook(
                 }
                 if bib {
                     let bib_path = dir.join("oven_refs.bib");
-                    if let Err(e) = fs::write(&bib_path, &bundle.bibtex) {
+                    let bib_content = if bundle.bibtex.contains('@') {
+                        bundle.bibtex.clone()
+                    } else {
+                        proofoven_latex::generate_bibtex(&loaded.ast)
+                    };
+                    if let Err(e) = fs::write(&bib_path, &bib_content) {
                         emit_io_error(&bib_path.display().to_string(), &e.to_string(), cfg);
                         return 1;
                     }
-                    written.push(bib_path.display().to_string());
+                    let bp = bib_path.display().to_string();
+                    written.push(bp.clone());
+                    bib_path_str = Some(bp);
                 }
                 if explicit_out {
                     if cfg.is_json() {
@@ -667,6 +679,7 @@ pub fn cmd_cook(
                             "to": "latex",
                             "style": style,
                             "blake3_digest": loaded.ir.blake3_digest,
+                            "bib_path": bib_path_str,
                             "written": written,
                         }));
                     } else {
@@ -703,6 +716,7 @@ pub fn cmd_cook(
                     "tikz": bundle.tikz,
                     "bigo_table": bundle.bigo_table,
                     "bibtex": if bib { Some(bundle.bibtex) } else { None },
+                    "bib_path": bib_path_str,
                     "written": written,
                 }));
             } else {

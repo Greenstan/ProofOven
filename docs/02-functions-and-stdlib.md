@@ -275,4 +275,48 @@ For loading NIST/RFC JSON/CSV test vectors or writing experiment results during 
 - Restricted to the workspace directory (path traversal outside the project root is blocked).
 - **Soundness Boundary (`E_PROOF_IMPURE_IO`):** Calling `std.io.*` inside a `protocol`, `functionality`, `game`, or `fn` that is targeted by `oven bake` is rejected statically with diagnostic `E_PROOF_IMPURE_IO`. External I/O is strictly confined to execution/test harnesses, keeping Lean 4 proof terms pure and deterministic.
 
+### 3.8 `std.crypto` — Symmetric, Hashing, Secret Sharing & Post-Quantum KEM
+
+Built-in, self-contained cryptographic primitives ready for direct execution in `.oven` scripts, KATs, and protocols (no external FFI required):
+
+| Primitive | API & Standard |
+| :--- | :--- |
+| **`AES128`** | `AES128.encrypt(key, block)` / `AES128.decrypt(key, block)` — NIST FIPS 197 128-bit block cipher |
+| **`ChaCha20`** | `ChaCha20.encrypt(key, nonce, counter, pt)` / `ChaCha20.decrypt(key, nonce, counter, ct)` — RFC 8439 stream cipher (32-byte key, 12-byte nonce, 32-bit counter) |
+| **`SHA256`** | `SHA256(msg)` — FIPS 180-4 256-bit cryptographic hash returning 32 `Byte`s |
+| **`SHA3_256`** | `SHA3_256(msg)` — NIST FIPS 202 Keccak-sponge 256-bit hash returning 32 `Byte`s |
+| **`BLAKE3`** | `BLAKE3(msg)` — Fast tree-mode 256-bit cryptographic hash returning 32 `Byte`s |
+| **`HMAC_SHA256`** | `HMAC_SHA256(key, msg)` — RFC 2104 / RFC 4231 keyed-hash MAC returning 32 `Byte`s |
+| **`Shamir`** | `Shamir.split(secret, threshold, n)` / `Shamir.reconstruct(shares)` — $(t, n)$-threshold Shamir Secret Sharing over a prime field |
+| **`MLKEM`** | `MLKEM.keygen(512 \| 768 \| 1024)` -> `(pk, sk)`, `MLKEM.encaps(pk)` -> `(ct, ss)`, `MLKEM.decaps(sk, ct)` -> `ss` — NIST FIPS 203 Module-Lattice-Based KEM with implicit rejection on tampered ciphertexts |
+
+```oven
+import std.crypto.{AES128, ChaCha20, SHA256, SHA3_256, BLAKE3, HMAC_SHA256, Shamir, MLKEM}
+
+// 1. Symmetric encryption & modern hashing / MACs
+key = hex"000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f"
+nonce = hex"00000000 0000004a 00000000"
+ct = ChaCha20.encrypt(key, nonce, 1, "ProofOven Phase 3a")
+pt = ChaCha20.decrypt(key, nonce, 1, ct)
+
+h_sha256 = SHA256("abc")
+h_sha3   = SHA3_256("abc")
+h_blake3 = BLAKE3("abc")
+mac_tag  = HMAC_SHA256("Jefe", "what do ya want for nothing?")
+
+// 2. Threshold secret sharing
+shares = Shamir.split(42, 3, 5)
+assert(Shamir.reconstruct(shares[0..3]) == 42)
+
+// 3. Post-Quantum ML-KEM (FIPS 203) at 512 / 768 / 1024-bit parameter sets
+kp = MLKEM.keygen(768)
+pk = kp[0]
+sk = kp[1]
+enc = MLKEM.encaps(pk)
+ct_kem = enc[0]
+ss_enc = enc[1]
+ss_dec = MLKEM.decaps(sk, ct_kem)
+assert(ss_enc == ss_dec)
+```
+
 Next: [03 — Protocols & Scenarios](03-protocols-and-scenarios.md).

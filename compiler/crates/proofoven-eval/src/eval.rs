@@ -162,7 +162,10 @@ pub struct EvalSession {
 
 impl EvalSession {
     pub fn new(opts: EvalOptions) -> Self {
-        let rng = ChaCha20Rng::seed_from_u64(opts.seed);
+        let rng = match opts.seed_bytes {
+            Some(bytes) => ChaCha20Rng::from_seed(bytes),
+            None => ChaCha20Rng::seed_from_u64(opts.seed),
+        };
         Self {
             opts,
             scopes: vec![BTreeMap::new()],

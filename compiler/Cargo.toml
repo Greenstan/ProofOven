@@ -8,6 +8,8 @@ members = [
     "crates/proofoven-prover",
     "crates/proofoven-lean-bridge",
     "crates/proofoven-cryptanalysis",
+    "crates/proofoven-estimators",
+    "crates/proofoven-lattice",
     "crates/proofoven-latex",
     "crates/proofoven-cli",
 ]

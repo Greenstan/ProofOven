@@ -67,6 +67,7 @@ pub struct BenchOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvalOptions {
     pub seed: u64,
+    pub seed_bytes: Option<[u8; 32]>,
     pub max_steps: usize,
     pub device: String,
     pub using_overrides: BTreeMap<String, String>,
@@ -81,10 +82,22 @@ pub struct EvalOptions {
     pub redact_secrets: bool,
 }
 
+impl EvalOptions {
+    /// Seed the evaluator's ChaCha20 CSPRNG with 256 bits of OS entropy via `rand::rngs::OsRng`.
+    pub fn with_os_entropy(mut self) -> Self {
+        use rand::RngCore;
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        self.seed_bytes = Some(bytes);
+        self
+    }
+}
+
 impl Default for EvalOptions {
     fn default() -> Self {
         Self {
             seed: 0x5052_4F4F_4630_3031,
+            seed_bytes: None,
             max_steps: 20_000_000,
             device: "cpu".to_string(),
             using_overrides: BTreeMap::new(),

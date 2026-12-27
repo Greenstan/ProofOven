@@ -1595,6 +1595,27 @@ pub fn aes128_namespace() -> Value {
     )
 }
 
+pub fn chacha20_namespace() -> Value {
+    make_namespace(
+        "ChaCha20",
+        vec![
+            ("encrypt", make_builtin_fn("ChaCha20.encrypt")),
+            ("decrypt", make_builtin_fn("ChaCha20.decrypt")),
+        ],
+    )
+}
+
+pub fn mlkem_namespace() -> Value {
+    make_namespace(
+        "MLKEM",
+        vec![
+            ("keygen", make_builtin_fn("MLKEM.keygen")),
+            ("encaps", make_builtin_fn("MLKEM.encaps")),
+            ("decaps", make_builtin_fn("MLKEM.decaps")),
+        ],
+    )
+}
+
 pub fn p256_namespace() -> Value {
     let g = curve_generator("P256");
     let order = p256_order();
@@ -1718,6 +1739,705 @@ fn sha256_bytes(data: &[u8]) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hasher.finalize().to_vec()
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust ChaCha20 (RFC 8439 §2.4.2)
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+fn chacha_quarter_round(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] ^= s[a];
+    s[d] = s[d].rotate_left(16);
+
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] ^= s[c];
+    s[b] = s[b].rotate_left(12);
+
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] ^= s[a];
+    s[d] = s[d].rotate_left(8);
+
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] ^= s[c];
+    s[b] = s[b].rotate_left(7);
+}
+
+fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+    let mut state = [0u32; 16];
+    state[0] = 0x6170_7865;
+    state[1] = 0x3320_646e;
+    state[2] = 0x7962_2d32;
+    state[3] = 0x6b20_6574;
+    for i in 0..8 {
+        state[4 + i] = u32::from_le_bytes([
+            key[4 * i],
+            key[4 * i + 1],
+            key[4 * i + 2],
+            key[4 * i + 3],
+        ]);
+    }
+    state[12] = counter;
+    for i in 0..3 {
+        state[13 + i] = u32::from_le_bytes([
+            nonce[4 * i],
+            nonce[4 * i + 1],
+            nonce[4 * i + 2],
+            nonce[4 * i + 3],
+        ]);
+    }
+
+    let mut working = state;
+    for _ in 0..10 {
+        // Column rounds
+        chacha_quarter_round(&mut working, 0, 4, 8, 12);
+        chacha_quarter_round(&mut working, 1, 5, 9, 13);
+        chacha_quarter_round(&mut working, 2, 6, 10, 14);
+        chacha_quarter_round(&mut working, 3, 7, 11, 15);
+        // Diagonal rounds
+        chacha_quarter_round(&mut working, 0, 5, 10, 15);
+        chacha_quarter_round(&mut working, 1, 6, 11, 12);
+        chacha_quarter_round(&mut working, 2, 7, 8, 13);
+        chacha_quarter_round(&mut working, 3, 4, 9, 14);
+    }
+
+    let mut out = [0u8; 64];
+    for i in 0..16 {
+        let word = working[i].wrapping_add(state[i]).to_le_bytes();
+        out[4 * i..4 * i + 4].copy_from_slice(&word);
+    }
+    out
+}
+
+pub fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], counter: u32, input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut blk_counter = counter;
+    for chunk in input.chunks(64) {
+        let ks = chacha20_block(key, blk_counter, nonce);
+        for (b, k) in chunk.iter().zip(ks.iter()) {
+            out.push(b ^ k);
+        }
+        blk_counter = blk_counter.wrapping_add(1);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust HMAC-SHA256 (RFC 2104 / RFC 4231)
+// ---------------------------------------------------------------------------
+
+pub fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let mut h = Sha256::new();
+        h.update(key);
+        k_block[..32].copy_from_slice(&h.finalize());
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let out_digest = outer.finalize();
+
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&out_digest);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust SHA3-256 (NIST FIPS 202, Keccak-f[1600], rate 136, domain 0x06)
+// ---------------------------------------------------------------------------
+
+const KECCAK_RC: [u64; 24] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808a,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b,
+    0x8000_0000_0000_008b,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800a,
+    0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+const KECCAK_RHO: [u32; 25] = [
+    0, 1, 62, 28, 27,
+    36, 44, 6, 55, 20,
+    3, 10, 43, 25, 39,
+    41, 45, 15, 21, 8,
+    18, 2, 61, 56, 14,
+];
+
+fn keccak_f1600(a: &mut [u64; 25]) {
+    for &rc in &KECCAK_RC {
+        // Theta
+        let mut c = [0u64; 5];
+        for x in 0..5 {
+            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
+        }
+        let mut d = [0u64; 5];
+        for x in 0..5 {
+            d[x] = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
+        }
+        for y in 0..5 {
+            for x in 0..5 {
+                a[x + 5 * y] ^= d[x];
+            }
+        }
+
+        // Rho & Pi
+        let mut b = [0u64; 25];
+        for y in 0..5 {
+            for x in 0..5 {
+                let idx = x + 5 * y;
+                let dst = y + 5 * ((2 * x + 3 * y) % 5);
+                b[dst] = a[idx].rotate_left(KECCAK_RHO[idx]);
+            }
+        }
+
+        // Chi
+        for y in 0..5 {
+            for x in 0..5 {
+                let row = 5 * y;
+                a[x + row] = b[x + row] ^ ((!b[(x + 1) % 5 + row]) & b[(x + 2) % 5 + row]);
+            }
+        }
+
+        // Iota
+        a[0] ^= rc;
+    }
+}
+
+pub fn sha3_256_bytes(input: &[u8]) -> [u8; 32] {
+    const RATE: usize = 136;
+    let mut state = [0u64; 25];
+
+    let mut offset = 0usize;
+    while offset + RATE <= input.len() {
+        let block = &input[offset..offset + RATE];
+        for i in 0..(RATE / 8) {
+            let lane = u64::from_le_bytes([
+                block[8 * i],
+                block[8 * i + 1],
+                block[8 * i + 2],
+                block[8 * i + 3],
+                block[8 * i + 4],
+                block[8 * i + 5],
+                block[8 * i + 6],
+                block[8 * i + 7],
+            ]);
+            state[i] ^= lane;
+        }
+        keccak_f1600(&mut state);
+        offset += RATE;
+    }
+
+    let mut last = [0u8; RATE];
+    let rem = input.len() - offset;
+    last[..rem].copy_from_slice(&input[offset..]);
+    last[rem] ^= 0x06;
+    last[RATE - 1] ^= 0x80;
+    for i in 0..(RATE / 8) {
+        let lane = u64::from_le_bytes([
+            last[8 * i],
+            last[8 * i + 1],
+            last[8 * i + 2],
+            last[8 * i + 3],
+            last[8 * i + 4],
+            last[8 * i + 5],
+            last[8 * i + 6],
+            last[8 * i + 7],
+        ]);
+        state[i] ^= lane;
+    }
+    keccak_f1600(&mut state);
+
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        out[8 * i..8 * i + 8].copy_from_slice(&state[i].to_le_bytes());
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust ML-KEM (NIST FIPS 203 Module-LWE KEM over Z_3329[X]/(X^256 + 1))
+// ---------------------------------------------------------------------------
+
+const MLKEM_Q: u32 = 3329;
+const MLKEM_N: usize = 256;
+
+#[derive(Clone, Copy)]
+struct MlKemParams {
+    k: usize,
+    eta1: usize,
+    eta2: usize,
+    du: usize,
+    dv: usize,
+}
+
+impl MlKemParams {
+    fn from_level(level: i128) -> Result<Self, String> {
+        match level {
+            512 => Ok(Self { k: 2, eta1: 3, eta2: 2, du: 10, dv: 4 }),
+            768 => Ok(Self { k: 3, eta1: 2, eta2: 2, du: 10, dv: 4 }),
+            1024 => Ok(Self { k: 4, eta1: 2, eta2: 2, du: 11, dv: 5 }),
+            other => Err(format!(
+                "MLKEM.keygen expects security level 512, 768, or 1024, got {other}"
+            )),
+        }
+    }
+
+    fn from_pk_len(len: usize) -> Result<Self, String> {
+        match len {
+            800 => Self::from_level(512),
+            1184 => Self::from_level(768),
+            1568 => Self::from_level(1024),
+            other => Err(format!(
+                "MLKEM invalid public key length {other} (expected 800, 1184, or 1568)"
+            )),
+        }
+    }
+
+    fn from_sk_len(len: usize) -> Result<Self, String> {
+        match len {
+            1632 => Self::from_level(512),
+            2400 => Self::from_level(768),
+            3168 => Self::from_level(1024),
+            other => Err(format!(
+                "MLKEM invalid secret key length {other} (expected 1632, 2400, or 3168)"
+            )),
+        }
+    }
+
+    fn pk_len(self) -> usize {
+        384 * self.k + 32
+    }
+
+    fn ct_len(self) -> usize {
+        32 * (self.du * self.k + self.dv)
+    }
+}
+
+type MlKemPoly = [u16; MLKEM_N];
+
+#[inline]
+fn mlkem_add_q(a: u16, b: u16) -> u16 {
+    let s = (a as u32) + (b as u32);
+    if s >= MLKEM_Q {
+        (s - MLKEM_Q) as u16
+    } else {
+        s as u16
+    }
+}
+
+#[inline]
+fn mlkem_sub_q(a: u16, b: u16) -> u16 {
+    if a >= b {
+        a - b
+    } else {
+        ((a as u32) + MLKEM_Q - (b as u32)) as u16
+    }
+}
+
+fn mlkem_poly_add(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
+    let mut out = [0u16; MLKEM_N];
+    for i in 0..MLKEM_N {
+        out[i] = mlkem_add_q(a[i], b[i]);
+    }
+    out
+}
+
+fn mlkem_poly_sub(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
+    let mut out = [0u16; MLKEM_N];
+    for i in 0..MLKEM_N {
+        out[i] = mlkem_sub_q(a[i], b[i]);
+    }
+    out
+}
+
+/// Negacyclic polynomial multiplication in Z_3329[X] / (X^256 + 1).
+fn mlkem_poly_mul(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
+    let mut acc = [0i64; MLKEM_N];
+    for i in 0..MLKEM_N {
+        let ai = a[i] as i64;
+        if ai == 0 {
+            continue;
+        }
+        for j in 0..MLKEM_N {
+            let bj = b[j] as i64;
+            if i + j < MLKEM_N {
+                acc[i + j] += ai * bj;
+            } else {
+                acc[i + j - MLKEM_N] -= ai * bj;
+            }
+        }
+    }
+    let mut out = [0u16; MLKEM_N];
+    let q = MLKEM_Q as i64;
+    for i in 0..MLKEM_N {
+        out[i] = acc[i].rem_euclid(q) as u16;
+    }
+    out
+}
+
+#[inline]
+fn mlkem_compress(x: u16, d: usize) -> u16 {
+    let mask = (1u32 << d) - 1;
+    (((((x as u32) << d) + (MLKEM_Q / 2)) / MLKEM_Q) & mask) as u16
+}
+
+#[inline]
+fn mlkem_decompress(y: u16, d: usize) -> u16 {
+    (((y as u32) * MLKEM_Q + (1u32 << (d - 1))) >> d) as u16
+}
+
+fn mlkem_byte_encode(poly: &MlKemPoly, d: usize) -> Vec<u8> {
+    let mut out = vec![0u8; 32 * d];
+    let mut bit_pos = 0usize;
+    for &coeff in poly.iter() {
+        let val = coeff as u32;
+        for b in 0..d {
+            if ((val >> b) & 1) != 0 {
+                out[bit_pos >> 3] |= 1u8 << (bit_pos & 7);
+            }
+            bit_pos += 1;
+        }
+    }
+    out
+}
+
+fn mlkem_byte_decode(bytes: &[u8], d: usize) -> MlKemPoly {
+    let mut poly = [0u16; MLKEM_N];
+    let mut bit_pos = 0usize;
+    for coeff in poly.iter_mut() {
+        let mut val = 0u32;
+        for b in 0..d {
+            let bit = (bytes[bit_pos >> 3] >> (bit_pos & 7)) & 1;
+            val |= (bit as u32) << b;
+            bit_pos += 1;
+        }
+        *coeff = if d == 12 {
+            (val % MLKEM_Q) as u16
+        } else {
+            val as u16
+        };
+    }
+    poly
+}
+
+fn mlkem_sample_cbd(seed: &[u8; 32], nonce: u8, eta: usize) -> MlKemPoly {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ProofOven::MLKEM::PRF::");
+    hasher.update(seed);
+    hasher.update(&[nonce]);
+    let mut xof = hasher.finalize_xof();
+    let mut buf = vec![0u8; 64 * eta];
+    xof.fill(&mut buf);
+
+    let mut poly = [0u16; MLKEM_N];
+    for i in 0..MLKEM_N {
+        let mut a = 0u32;
+        let mut b = 0u32;
+        for j in 0..eta {
+            let bit_a = 2 * i * eta + j;
+            let bit_b = 2 * i * eta + eta + j;
+            a += ((buf[bit_a >> 3] >> (bit_a & 7)) & 1) as u32;
+            b += ((buf[bit_b >> 3] >> (bit_b & 7)) & 1) as u32;
+        }
+        poly[i] = if a >= b {
+            (a - b) as u16
+        } else {
+            (MLKEM_Q + a - b) as u16
+        };
+    }
+    poly
+}
+
+fn mlkem_sample_matrix_entry(rho: &[u8; 32], i: u8, j: u8) -> MlKemPoly {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ProofOven::MLKEM::XOF::");
+    hasher.update(rho);
+    hasher.update(&[j, i]);
+    let mut xof = hasher.finalize_xof();
+    let mut buf = [0u8; 840];
+    xof.fill(&mut buf);
+
+    let mut poly = [0u16; MLKEM_N];
+    let mut count = 0usize;
+    let mut idx = 0usize;
+    while count < MLKEM_N {
+        if idx + 3 > buf.len() {
+            xof.fill(&mut buf);
+            idx = 0;
+        }
+        let d1 = (buf[idx] as u16) | (((buf[idx + 1] as u16) & 0x0f) << 8);
+        let d2 = ((buf[idx + 1] as u16) >> 4) | ((buf[idx + 2] as u16) << 4);
+        idx += 3;
+        if (d1 as u32) < MLKEM_Q {
+            poly[count] = d1;
+            count += 1;
+        }
+        if count < MLKEM_N && (d2 as u32) < MLKEM_Q {
+            poly[count] = d2;
+            count += 1;
+        }
+    }
+    poly
+}
+
+fn mlkem_g(input: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let mut buf0 = Vec::with_capacity(input.len() + 1);
+    buf0.push(0x00);
+    buf0.extend_from_slice(input);
+    let mut buf1 = Vec::with_capacity(input.len() + 1);
+    buf1.push(0x01);
+    buf1.extend_from_slice(input);
+    (sha3_256_bytes(&buf0), sha3_256_bytes(&buf1))
+}
+
+fn mlkem_j(z: &[u8; 32], ct: &[u8]) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(7 + 32 + ct.len());
+    buf.extend_from_slice(b"MLKEM-J");
+    buf.extend_from_slice(z);
+    buf.extend_from_slice(ct);
+    sha3_256_bytes(&buf)
+}
+
+fn mlkem_pke_encrypt(params: MlKemParams, pk: &[u8], m: &[u8; 32], r: &[u8; 32]) -> Vec<u8> {
+    let k = params.k;
+    let mut t = Vec::with_capacity(k);
+    for i in 0..k {
+        t.push(mlkem_byte_decode(&pk[384 * i..384 * (i + 1)], 12));
+    }
+    let mut rho = [0u8; 32];
+    rho.copy_from_slice(&pk[384 * k..384 * k + 32]);
+
+    let mut n_ctr = 0u8;
+    let mut y = Vec::with_capacity(k);
+    for _ in 0..k {
+        y.push(mlkem_sample_cbd(r, n_ctr, params.eta1));
+        n_ctr += 1;
+    }
+    let mut e1 = Vec::with_capacity(k);
+    for _ in 0..k {
+        e1.push(mlkem_sample_cbd(r, n_ctr, params.eta2));
+        n_ctr += 1;
+    }
+    let e2 = mlkem_sample_cbd(r, n_ctr, params.eta2);
+
+    // u = A^T * y + e1
+    let mut u = vec![[0u16; MLKEM_N]; k];
+    for i in 0..k {
+        let mut acc = e1[i];
+        for j in 0..k {
+            let a_ji = mlkem_sample_matrix_entry(&rho, j as u8, i as u8);
+            let prod = mlkem_poly_mul(&a_ji, &y[j]);
+            acc = mlkem_poly_add(&acc, &prod);
+        }
+        u[i] = acc;
+    }
+
+    // mu = Decompress_1(ByteDecode_1(m))
+    let m_poly = mlkem_byte_decode(m, 1);
+    let mut mu = [0u16; MLKEM_N];
+    for idx in 0..MLKEM_N {
+        mu[idx] = mlkem_decompress(m_poly[idx], 1);
+    }
+
+    // v = t^T * y + e2 + mu
+    let mut v = mlkem_poly_add(&e2, &mu);
+    for i in 0..k {
+        let prod = mlkem_poly_mul(&t[i], &y[i]);
+        v = mlkem_poly_add(&v, &prod);
+    }
+
+    let mut ct = Vec::with_capacity(params.ct_len());
+    for i in 0..k {
+        let mut u_comp = [0u16; MLKEM_N];
+        for idx in 0..MLKEM_N {
+            u_comp[idx] = mlkem_compress(u[i][idx], params.du);
+        }
+        ct.extend_from_slice(&mlkem_byte_encode(&u_comp, params.du));
+    }
+    let mut v_comp = [0u16; MLKEM_N];
+    for idx in 0..MLKEM_N {
+        v_comp[idx] = mlkem_compress(v[idx], params.dv);
+    }
+    ct.extend_from_slice(&mlkem_byte_encode(&v_comp, params.dv));
+    ct
+}
+
+pub fn mlkem_keygen(level: i128, rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let params = MlKemParams::from_level(level)?;
+    let k = params.k;
+
+    let mut d = [0u8; 32];
+    let mut z = [0u8; 32];
+    rng.fill_bytes(&mut d);
+    rng.fill_bytes(&mut z);
+
+    let mut g_in = [0u8; 33];
+    g_in[..32].copy_from_slice(&d);
+    g_in[32] = k as u8;
+    let (rho, sigma) = mlkem_g(&g_in);
+
+    let mut n_ctr = 0u8;
+    let mut s = Vec::with_capacity(k);
+    for _ in 0..k {
+        s.push(mlkem_sample_cbd(&sigma, n_ctr, params.eta1));
+        n_ctr += 1;
+    }
+    let mut e = Vec::with_capacity(k);
+    for _ in 0..k {
+        e.push(mlkem_sample_cbd(&sigma, n_ctr, params.eta1));
+        n_ctr += 1;
+    }
+
+    // t = A * s + e
+    let mut pk = Vec::with_capacity(params.pk_len());
+    for i in 0..k {
+        let mut acc = e[i];
+        for j in 0..k {
+            let a_ij = mlkem_sample_matrix_entry(&rho, i as u8, j as u8);
+            let prod = mlkem_poly_mul(&a_ij, &s[j]);
+            acc = mlkem_poly_add(&acc, &prod);
+        }
+        pk.extend_from_slice(&mlkem_byte_encode(&acc, 12));
+    }
+    pk.extend_from_slice(&rho);
+
+    let h_pk = sha3_256_bytes(&pk);
+    let mut sk = Vec::with_capacity(384 * k + pk.len() + 64);
+    for i in 0..k {
+        sk.extend_from_slice(&mlkem_byte_encode(&s[i], 12));
+    }
+    sk.extend_from_slice(&pk);
+    sk.extend_from_slice(&h_pk);
+    sk.extend_from_slice(&z);
+
+    Ok((pk, sk))
+}
+
+pub fn mlkem_encaps(pk: &[u8], rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let params = MlKemParams::from_pk_len(pk.len())?;
+    let mut m = [0u8; 32];
+    rng.fill_bytes(&mut m);
+
+    let h_pk = sha3_256_bytes(pk);
+    let mut g_in = [0u8; 64];
+    g_in[..32].copy_from_slice(&m);
+    g_in[32..].copy_from_slice(&h_pk);
+    let (k_shared, r) = mlkem_g(&g_in);
+
+    let ct = mlkem_pke_encrypt(params, pk, &m, &r);
+    Ok((ct, k_shared.to_vec()))
+}
+
+pub fn mlkem_decaps(sk: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
+    let params = MlKemParams::from_sk_len(sk.len())?;
+    if ct.len() != params.ct_len() {
+        return Err(format!(
+            "MLKEM invalid ciphertext length {} (expected {})",
+            ct.len(),
+            params.ct_len()
+        ));
+    }
+    let k = params.k;
+    let s_bytes_len = 384 * k;
+    let pk_len = params.pk_len();
+
+    let mut s = Vec::with_capacity(k);
+    for i in 0..k {
+        s.push(mlkem_byte_decode(&sk[384 * i..384 * (i + 1)], 12));
+    }
+    let pk = &sk[s_bytes_len..s_bytes_len + pk_len];
+    let h_pk = &sk[s_bytes_len + pk_len..s_bytes_len + pk_len + 32];
+    let mut z = [0u8; 32];
+    z.copy_from_slice(&sk[s_bytes_len + pk_len + 32..s_bytes_len + pk_len + 64]);
+
+    // Decompress ciphertext (u', v')
+    let u_chunk = 32 * params.du;
+    let mut u_prime = Vec::with_capacity(k);
+    for i in 0..k {
+        let raw = mlkem_byte_decode(&ct[i * u_chunk..(i + 1) * u_chunk], params.du);
+        let mut poly = [0u16; MLKEM_N];
+        for idx in 0..MLKEM_N {
+            poly[idx] = mlkem_decompress(raw[idx], params.du);
+        }
+        u_prime.push(poly);
+    }
+    let v_raw = mlkem_byte_decode(&ct[k * u_chunk..], params.dv);
+    let mut v_prime = [0u16; MLKEM_N];
+    for idx in 0..MLKEM_N {
+        v_prime[idx] = mlkem_decompress(v_raw[idx], params.dv);
+    }
+
+    // w = v' - s^T * u'
+    let mut s_dot_u = [0u16; MLKEM_N];
+    for i in 0..k {
+        let prod = mlkem_poly_mul(&s[i], &u_prime[i]);
+        s_dot_u = mlkem_poly_add(&s_dot_u, &prod);
+    }
+    let w = mlkem_poly_sub(&v_prime, &s_dot_u);
+    let mut m_bits = [0u16; MLKEM_N];
+    for idx in 0..MLKEM_N {
+        m_bits[idx] = mlkem_compress(w[idx], 1);
+    }
+    let m_prime_vec = mlkem_byte_encode(&m_bits, 1);
+    let mut m_prime = [0u8; 32];
+    m_prime.copy_from_slice(&m_prime_vec);
+
+    // FO transform: re-encrypt and constant-time implicit rejection
+    let mut g_in = [0u8; 64];
+    g_in[..32].copy_from_slice(&m_prime);
+    g_in[32..].copy_from_slice(h_pk);
+    let (k_prime, r_prime) = mlkem_g(&g_in);
+    let ct_prime = mlkem_pke_encrypt(params, pk, &m_prime, &r_prime);
+    let k_bar = mlkem_j(&z, ct);
+
+    let mut diff = 0u8;
+    for (&a, &b) in ct.iter().zip(ct_prime.iter()) {
+        diff |= a ^ b;
+    }
+    // Constant-time select: mask = 0x00 if diff == 0 else 0xFF
+    let mask = ((diff as u16).wrapping_sub(1) >> 8) as u8;
+    // Note: if diff == 0, wrapping_sub(1) == 0xFFFF -> >> 8 == 0xFF.
+    // If diff != 0, wrapping_sub(1) in 0..254 -> >> 8 == 0x00.
+    let mut ss = vec![0u8; 32];
+    for i in 0..32 {
+        ss[i] = (k_prime[i] & mask) | (k_bar[i] & !mask);
+    }
+    Ok(ss)
 }
 
 fn encode_hash_inputs(args: &[Value]) -> Result<Vec<u8>, String> {
@@ -1863,9 +2583,66 @@ pub fn call(
             let data = encode_hash_inputs(pos_args)?;
             Ok(Value::Bytes(sha256_bytes(&data)))
         })(),
+        "SHA3_256" => (|| {
+            let data = encode_hash_inputs(pos_args)?;
+            Ok(Value::Bytes(sha3_256_bytes(&data).to_vec()))
+        })(),
+        "HMAC_SHA256" => (|| {
+            if pos_args.len() != 2 {
+                return Err("HMAC_SHA256(key, msg) expects 2 arguments".to_string());
+            }
+            let key = pos_args[0].as_bytes()?;
+            let msg = pos_args[1].as_bytes()?;
+            Ok(Value::Bytes(hmac_sha256_bytes(&key, &msg).to_vec()))
+        })(),
         "BLAKE3" => (|| {
             let data = encode_hash_inputs(pos_args)?;
             Ok(Value::Bytes(blake3::hash(&data).as_bytes().to_vec()))
+        })(),
+        "ChaCha20.encrypt" | "ChaCha20.decrypt" => (|| {
+            if pos_args.len() != 4 {
+                return Err(format!(
+                    "{name}(key_32, nonce_12, counter_u32, data) expects 4 arguments"
+                ));
+            }
+            let key_vec = pos_args[0].as_bytes()?;
+            let nonce_vec = pos_args[1].as_bytes()?;
+            let counter_i = pos_args[2].as_i128()?;
+            let data = pos_args[3].as_bytes()?;
+            let key: [u8; 32] = key_vec
+                .try_into()
+                .map_err(|_| format!("{name} requires a 32-byte key"))?;
+            let nonce: [u8; 12] = nonce_vec
+                .try_into()
+                .map_err(|_| format!("{name} requires a 12-byte nonce"))?;
+            let counter = u32::try_from(counter_i)
+                .map_err(|_| format!("{name} counter must fit in u32"))?;
+            Ok(Value::Bytes(chacha20_xor(&key, &nonce, counter, &data)))
+        })(),
+        "MLKEM.keygen" => (|| {
+            let level = match pos_args.first() {
+                Some(v) => v.as_i128()?,
+                None => 768,
+            };
+            let (pk, sk) = mlkem_keygen(level, &mut session.rng)?;
+            Ok(Value::Tuple(vec![Value::Bytes(pk), Value::Bytes(sk)]))
+        })(),
+        "MLKEM.encaps" => (|| {
+            if pos_args.len() != 1 {
+                return Err("MLKEM.encaps(pk) expects 1 argument".to_string());
+            }
+            let pk = pos_args[0].as_bytes()?;
+            let (ct, ss) = mlkem_encaps(&pk, &mut session.rng)?;
+            Ok(Value::Tuple(vec![Value::Bytes(ct), Value::Bytes(ss)]))
+        })(),
+        "MLKEM.decaps" => (|| {
+            if pos_args.len() != 2 {
+                return Err("MLKEM.decaps(sk, ct) expects 2 arguments".to_string());
+            }
+            let sk = pos_args[0].as_bytes()?;
+            let ct = pos_args[1].as_bytes()?;
+            let ss = mlkem_decaps(&sk, &ct)?;
+            Ok(Value::Bytes(ss))
         })(),
         "Poseidon2" => (|| {
             let data = encode_hash_inputs(pos_args)?;

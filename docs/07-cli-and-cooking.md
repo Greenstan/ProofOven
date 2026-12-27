@@ -26,18 +26,18 @@ oven roast <file.oven> \
   [--using <name=impl>] \
   [--inputs <file.json>] \
   [--random-inputs] \
-  [--seed <hex>] \
+  [--seed <hex|os>] \
   [--device auto|cpu|gpu] \
   [--redact-secrets] \
   [--save-trace <path>]
 ```
-Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics).
+Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics). Pass `--seed os` to seed the ChaCha20 CSPRNG with 256 bits of live OS entropy (`OsRng`) instead of the default fixed deterministic seed.
 
 ### `oven eval` — Direct One-Liner Evaluation
 ```bash
-oven eval <file.oven> '<expr>' [--using <name=impl>] [--seed <hex>] [--format rich|plain|json]
+oven eval <file.oven> '<expr>' [--using <name=impl>] [--seed <hex|os>] [--format rich|plain|json]
 ```
-Evaluates any function, arrow closure, cipher, `zk_tx`, or protocol directly without a `scenario` block.
+Evaluates any function, arrow closure, cipher, `zk_tx`, or protocol directly without a `scenario` block. Supports `--seed os` for live 256-bit `OsRng` entropy.
 
 ### `oven repl` — Interactive Cryptographic Playground
 ```bash
@@ -49,10 +49,10 @@ Interactive session supporting bindings, arrow functions (`=>`), random draws (`
 ```bash
 oven sweep <file.oven> --runs <N> \
   [--grid <param=a..b>] [--input <Party.port=val>] [--gen <fn>] \
-  [--random-inputs] [--seed <hex>] [--threads <N>] [--device auto|cpu|gpu] \
+  [--random-inputs] [--seed <hex|os>] [--threads <N>] [--device auto|cpu|gpu] \
   [--out <file.parquet>]
 ```
-Runs multi-threaded `rayon` + `pulp` SIMD (or optional GPU) sweeps with live progress bars, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and sparklines.
+Runs multi-threaded `rayon` + `pulp` SIMD (or optional GPU) sweeps with live progress bars, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and sparklines. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
 
 ### `oven trace` — Time-Travel Subcomponent Debugger
 ```bash
@@ -61,7 +61,7 @@ oven trace <file.oven | trace.oventrace.jsonl> \
   [--breakpoint <spec>] \
   [--break-on abort|oracle:<H>|nonce_reuse|round:<r>]
 ```
-Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes.
+Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. `--break-on` halts automatically on protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or specific protocol rounds (`round:<r>`).
 
 ---
 
@@ -91,7 +91,7 @@ oven estimate <file.oven> \
   [--target-bits 128|192|256] [--metric br-fixed|mw-workfactor] \
   [--quantum] [--synthesize-params] [--plot]
 ```
-Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders Braille plots, and synthesizes minimum parameters.
+Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`.
 
 ### `oven bigo` (alias `oven complexity`) — Multi-Axis Big-$O$ Analyzer
 ```bash
@@ -116,8 +116,8 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 
 | Target | Deliverable Produced | Key Flags |
 | :--- | :--- | :--- |
-| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (generates `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
-| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). *Planned (Phase 3a): default to 256-bit `OsRng` OS entropy when `--seed` is omitted (fixed deterministic seed remains default for `roast`/`test`/`sweep`, with `--seed os` opt-in).* | `--entry <name>`, `--out <binary>`, `--release` |
+| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits a companion BibTeX `oven_refs.bib` for referenced standards/assumptions), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
+| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted (fixed deterministic seed remains default for `roast`/`eval`/`test`/`sweep`, with `--seed os` opt-in). | `--entry <name>`, `--out <binary>`, `--release` |
 | **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>` |
 | **`--to rust`** | **Tier 0:** `--certify` emits safe Rust (`no_std`, zero `unsafe`) with direct Rust + Lean 4 translation validation for ProofOven-generated code. **Tier 2 (`@pack/verify-rust`):** `--verify-aeneas` audits external/hand-written Rust crates via `Charon` → `Aeneas` → Lean 4. | `--certify` (Tier 0), `--verify-aeneas` (Tier 2 `@pack/verify-rust`), `--release` |
 
@@ -129,7 +129,7 @@ oven cook <file.oven> --to <latex|bin|lean|rust> \
 | :--- | :--- | :--- |
 | **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
 | **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible Nix/Docker benchmark workloads |
-| **`oven diff`** | `oven diff <v1.oven> <v2.oven> [--format rich\|json]` | Semantic cryptographic diff highlighting changed assumptions, bit-security deltas, Big-$O$ shifts, and modified game-hop bounds |
+| **`oven diff`** | `oven diff <v1.oven> <v2.oven> [--format rich\|json]` | Semantic cryptographic diff comparing two `.oven` specs (e.g., `oven diff tests/phase03a/protocol_v1.oven tests/phase03a/protocol_v2.oven`), highlighting changed threat models, assumptions, oracles, bit-security deltas, Big-$O$ shifts, and modified game-hop bounds |
 | **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` (`.kitchen` TOML-syntax manifest) project |
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
