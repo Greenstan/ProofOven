@@ -342,6 +342,21 @@ protocol AdaptiveQueryProto(delta, max_err)
     S -> L: updated_state
 ```
 
+### 5.1 Direct Function & Protocol Invocation (`oven eval` / `oven repl`)
+
+Both `fn` and `protocol` definitions are **directly callable as first-class expressions**—inside `.oven` code, in one-liner CLI calls (`oven eval`), or interactively in `oven repl`—without needing to wrap them in a `scenario` block:
+
+```oven
+// Call a cipher function directly on concrete or sampled keys:
+ct = Caesar.enc(Alpha26("HELLO"), 3)               // => [10, 7, 14, 14, 17] ("KHOOR")
+ct2 = AES128.encrypt(pt, <-$ uniform(Bits(128)))   // random key draw inline
+
+// Call a multi-party protocol just like a function (named per-party inputs):
+res = I_PSI_CA_E(S.InitSet = {0x01, 0x02, 0x03}, L.RoundUpdate = [{0x02, 0x99}])
+res.L.output                                       // => [RoundCard(1, 1)]
+res.views.S                                        // => full PartyView (messages, coins, RO queries, state)
+```
+
 ---
 
 ## 6. Canonical Paper-Scale Flagship Example: Full Malicious `I-PSI-CA-E` (100% Keyboard ASCII)
