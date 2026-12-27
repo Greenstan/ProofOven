@@ -425,3 +425,17 @@ kbd {
 .dark .po-tool-accent-text {
   color: color-mix(in srgb, var(--tool-accent) 62%, #ffffff);
 }
+
+/* Interactive clickable keyword chips inside documentation prose */
+.po-prose code.po-kw-link {
+  cursor: pointer;
+  border-bottom: 1px dashed color-mix(in srgb, var(--po-brand-1) 50%, transparent);
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.po-prose code.po-kw-link:hover,
+.po-prose code.po-kw-link:focus-visible {
+  background-color: var(--po-brand-soft-hover);
+  border-bottom-color: var(--po-brand-1);
+  outline: none;
+}
