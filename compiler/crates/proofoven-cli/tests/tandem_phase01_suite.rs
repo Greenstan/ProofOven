@@ -145,7 +145,7 @@ fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
         assert_eq!(
             out.status.code(),
             Some(0),
-            "expected BAKED (exit 0) on {clean}:\n{stdout}"
+            "expected a clean bake (exit 0) on {clean}:\n{stdout}"
         );
         assert!(stdout.contains("NO ATTACK FOUND WITHIN MODEL"));
     }

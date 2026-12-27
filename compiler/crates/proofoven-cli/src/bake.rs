@@ -75,11 +75,12 @@ fn render_burnt_card(
 fn verdict_priority(v: OvenVerdict) -> u8 {
     match v {
         OvenVerdict::Baked => 0,
-        OvenVerdict::ParBaked => 1,
-        OvenVerdict::BurntWeak => 2,
-        OvenVerdict::Underbaked => 3,
-        OvenVerdict::Burnt => 4,
-        OvenVerdict::Raw => 5,
+        OvenVerdict::Proofed => 1,
+        OvenVerdict::ParBaked => 2,
+        OvenVerdict::BurntWeak => 3,
+        OvenVerdict::Underbaked => 4,
+        OvenVerdict::Burnt => 5,
+        OvenVerdict::Raw => 6,
     }
 }
 
@@ -88,6 +89,45 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
         b
     } else {
         a
+    }
+}
+
+/// Final certification gate for `oven bake`.
+///
+/// Earlier stages use `Baked` to mean "no obstruction found". A user-facing
+/// `✓ BAKED` additionally requires an L3 run whose Lean 4 certificate verified
+/// with a clean `#print axioms` audit; otherwise the verdict becomes
+/// `◌ PROOFED` and the reason is returned. Non-`Baked` verdicts pass through.
+fn certify_verdict(
+    verdict: OvenVerdict,
+    level: Level,
+    lean: Option<&LeanCertResult>,
+) -> (OvenVerdict, Option<String>) {
+    if verdict != OvenVerdict::Baked {
+        return (verdict, None);
+    }
+    let reason = if level != Level::L3 {
+        format!(
+            "{} run; certification requires L3 and a verified Lean 4 certificate",
+            level_name(level)
+        )
+    } else {
+        match lean {
+            Some(c) if c.verified && c.axiom_audit_clean => return (OvenVerdict::Baked, None),
+            Some(_) => "Lean 4 certificate did not verify cleanly".to_string(),
+            None => "no Lean 4 certificate was verified in this run".to_string(),
+        }
+    };
+    (OvenVerdict::Proofed, Some(reason))
+}
+
+/// Label for an intermediate stage verdict shown inside the bake card. A stage
+/// result of `Baked` is shown as `◌ PROOFED` unless the whole run certified.
+fn stage_verdict_label(verdict: OvenVerdict, certified: bool) -> &'static str {
+    if verdict == OvenVerdict::Baked && !certified {
+        OvenVerdict::Proofed.label()
+    } else {
+        verdict.label()
     }
 }
 
@@ -516,6 +556,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .filter_map(|t| t.complexity.clone())
         .collect();
 
+    // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
+    let (gated_verdict, uncertified_reason) =
+        certify_verdict(final_verdict, eff_level, lean_cert.as_ref());
+    let final_verdict = gated_verdict;
+
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let exit_code = final_verdict.exit_code(opts.strict);
 
@@ -535,6 +580,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "ok": exit_code == 0,
             "stage": stage,
             "verdict": final_verdict,
+            "uncertified_reason": uncertified_reason,
             "exit_code": exit_code,
             "strict": opts.strict,
             "file": loaded.path,
@@ -588,7 +634,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         format!(
             "  • Stage 3 (Game-Hop Prover): {} theorem(s)/lemma(s) → {}",
             prover_report.theorems.len(),
-            prover_report.verdict.label()
+            stage_verdict_label(prover_report.verdict, final_verdict == OvenVerdict::Baked)
         ),
         format!("  • Stage 4 (Lean 4 Kernel): {lean_stage_note}"),
         if complexities.is_empty() {
@@ -603,13 +649,16 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         },
         "  • Scope: Bounded falsification does NOT claim unconditional security.".to_string(),
     ];
+    if let Some(reason) = &uncertified_reason {
+        fine_print.push(format!("  • Certification: not certified ({reason})"));
+    }
 
     if !prover_report.theorems.is_empty() {
         fine_print.push(cfg.bold("Proof & Bound Chain"));
         for thm in &prover_report.theorems {
             fine_print.push(format!(
                 "  [{}] {}  claimed=`{}`  summed=`{}`  ({})",
-                thm.verdict.label(),
+                stage_verdict_label(thm.verdict, final_verdict == OvenVerdict::Baked),
                 cfg.bold(&thm.theorem_name),
                 thm.claimed_bound,
                 thm.summed_hop_bound,

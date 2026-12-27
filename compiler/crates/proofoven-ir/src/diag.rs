@@ -10,7 +10,14 @@ pub enum Severity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OvenVerdict {
+    /// Certified secure. Only `oven bake` may award this to a user, and only for
+    /// an L3 run whose Lean 4 certificate verified with a clean axiom audit. Inside
+    /// the analysis crates it means "no obstruction found at this stage"; the CLI
+    /// bake gate downgrades it to `Proofed` when certification did not happen.
     Baked,
+    /// Ran cleanly with no attack or broken hop found, but not certified
+    /// (L0–L2 run, or L3 without a verified Lean 4 certificate).
+    Proofed,
     ParBaked,
     Underbaked,
     BurntWeak,
@@ -22,7 +29,7 @@ impl OvenVerdict {
     pub fn exit_code(self, strict: bool) -> i32 {
         match self {
             OvenVerdict::Baked => 0,
-            OvenVerdict::ParBaked => if strict { 2 } else { 0 },
+            OvenVerdict::Proofed | OvenVerdict::ParBaked => if strict { 2 } else { 0 },
             OvenVerdict::Raw => 1,
             OvenVerdict::Underbaked => 3,
             OvenVerdict::BurntWeak => 4,
@@ -33,6 +40,7 @@ impl OvenVerdict {
     pub fn label(self) -> &'static str {
         match self {
             OvenVerdict::Baked => "✓ BAKED",
+            OvenVerdict::Proofed => "◌ PROOFED",
             OvenVerdict::ParBaked => "◐ PAR-BAKED",
             OvenVerdict::Underbaked => "◔ UNDERBAKED",
             OvenVerdict::BurntWeak => "⚠ BURNT (WEAK)",

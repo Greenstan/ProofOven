@@ -132,6 +132,7 @@ impl RenderConfig {
         let label = verdict.label();
         match verdict {
             OvenVerdict::Baked => self.emerald(label),
+            OvenVerdict::Proofed => self.bold_rgb(label, 214, 196, 160),
             OvenVerdict::ParBaked => self.amber(label),
             OvenVerdict::Underbaked => self.bold_rgb(label, 56, 189, 248),
             OvenVerdict::BurntWeak => self.orange(label),
@@ -143,6 +144,7 @@ impl RenderConfig {
     pub fn verdict_border_rgb(&self, verdict: OvenVerdict) -> (u8, u8, u8) {
         match verdict {
             OvenVerdict::Baked => (52, 211, 153),
+            OvenVerdict::Proofed => (214, 196, 160),
             OvenVerdict::ParBaked => (245, 194, 66),
             OvenVerdict::Underbaked => (56, 189, 248),
             OvenVerdict::BurntWeak => (249, 115, 22),

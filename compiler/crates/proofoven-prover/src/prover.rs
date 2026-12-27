@@ -2990,16 +2990,17 @@ fn proof_contains_forking(items: &[Spanned<ProofItem>]) -> bool {
     false
 }
 
-/// Verdict precedence: Burnt > Underbaked > BurntWeak > ParBaked > Baked.
+/// Verdict precedence: Burnt > Underbaked > BurntWeak > ParBaked > Proofed > Baked.
 fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     fn rank(v: OvenVerdict) -> u8 {
         match v {
             OvenVerdict::Baked => 0,
-            OvenVerdict::ParBaked => 1,
-            OvenVerdict::BurntWeak => 2,
-            OvenVerdict::Underbaked => 3,
-            OvenVerdict::Burnt => 4,
-            OvenVerdict::Raw => 5,
+            OvenVerdict::Proofed => 1,
+            OvenVerdict::ParBaked => 2,
+            OvenVerdict::BurntWeak => 3,
+            OvenVerdict::Underbaked => 4,
+            OvenVerdict::Burnt => 5,
+            OvenVerdict::Raw => 6,
         }
     }
     if rank(b) > rank(a) {

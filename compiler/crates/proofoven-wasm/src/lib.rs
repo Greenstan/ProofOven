@@ -281,7 +281,12 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     all_diags.extend(env_diags_to_wasm(source, &report.diagnostics));
 
     let lean_code = Some(emit_lean_certificate(&compiled.ir, &report));
-    let verdict = format!("{:?}", report.verdict);
+    // The browser build never runs the Lean 4 kernel, so it can never certify:
+    // a clean prover result is reported as `Proofed`, not `Baked`.
+    let verdict = match report.verdict {
+        proofoven_ir::OvenVerdict::Baked => format!("{:?}", proofoven_ir::OvenVerdict::Proofed),
+        other => format!("{other:?}"),
+    };
     let ok = !matches!(
         report.verdict,
         proofoven_ir::OvenVerdict::Raw | proofoven_ir::OvenVerdict::Burnt
