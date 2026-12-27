@@ -15,7 +15,7 @@ Module 1 defines the **ProofOven Surface Language (`.oven`)** and its **Stratifi
 
 ### Core Design Pillars
 
-1. **Prover-Style, Math-First Surface Syntax**: `.oven` reads like modern IACR literature fused with ML/Rust algebraic data types and Cryptol's length-indexed bitvector ergonomics. Unicode math operators (`←$`, `⊗`, `𝔽`, `ℤ`, `†`) and canonical ASCII equivalents (`<-$`, `*`, `GF`, `Z`, `adjoint`) are bijectively supported.
+1. **Abstract, Keyboard-First Math Syntax**: `.oven` reads like clean IACR textbook / `cryptocode` notation fused with Cryptol's bitvector ergonomics—no low-level Rust boilerplate (`let`/`let mut`/`let lin`/`;` optional, effects & costs inferred, dot notation, inline `L -> S:` arrows, comprehensions). **Plain keyboard ASCII is the canonical on-disk syntax** (`xor`, `<-$`, `->`, `<<<`, `>>>`, `inter`, `in`, `lambda`, `delta`, `Z_p`, `F_q`), while `oven lsp` can visually render them as `⊕`, `←$`, `→`, `λ`, `δ` in the editor without changing the file on disk, and `oven latex` always emits textbook LaTeX.
 2. **Decidable Dependent-Lite Type System**: Length-indexed bitvectors (`Bits<n>`), dimension-indexed matrices/lattices (`Matrix<R, m, n>`), modulus-parameterized rings (`PolyRing<Zq<q>, X^n + 1>`), and symbolic security parameter expressions (`secparam λ`) are type-checked automatically in Rust via a Presburger/NIA arithmetic constraint solver, emitting explicit proof obligations to Lean 4 when non-linear algebraic identities are required.
 3. **Graded Algebraic Effect, Linearity, and Cost System**: Every expression carries a static **effect row** (probabilistic sampling, stateful oracles, ROM/QROM, quantum CPTP operations, reactive network I/O, explicit aborts, side-channel leakage) and a **resource cost grade** (time, sequential depth vs. parallel width, oracle query counts, communication bits, qubit count, gate depth). Quantum registers obey a strict **linear/affine ownership discipline** enforcing no-cloning at compile time.
 4. **Stratified 3-Layer Unified Typed IR**:
@@ -55,7 +55,7 @@ ProofOven supports dual math/ASCII notation so files can be authored in any IDE 
 | Bitvector Concatenation | `a \|\| b` | `a ‖ b` | Concatenates `Bits<m>` and `Bits<n>` into `Bits<m+n>` |
 | Bitwise XOR / Direct Sum | `a xor b` / `a ^^ b` | `a ⊕ b` | XOR on `Bits<n>` / `Word<w>` *(note: `^` is strictly exponentiation `g^a`, `2^λ`, `X^n` — see [`grammar-and-proof-dsl.md`](grammar-and-proof-dsl.md#23-resolving-the-classic-crypto--ambiguity-precedence-table))* |
 | Rotate Left / Right | `x <<< k`, `x >>> k` | `x ⋘ k`, `x ⋙ k` | Cyclic bit rotation |
-| Tensor Product | `a ** b` | `a ⊗ b` | Quantum state/unitary or vector tensor product |
+| Tensor Product | `a tensor b` | `a ⊗ b` | Quantum state/unitary or vector tensor product |
 | Adjoint / Dagger | `adjoint(U)` | `U†` | Conjugate transpose of a unitary |
 | Universal / Existential | `forall`, `exists` | `∀`, `∃` | Logical quantifiers in specs & theorems |
 | Security Parameter | `secparam lambda` | `secparam λ` | Asymptotic/concrete security parameter |

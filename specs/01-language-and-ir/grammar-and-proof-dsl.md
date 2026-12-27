@@ -11,9 +11,9 @@
 This specification closes the gap between Module 01's high-level language sketch and an implementable **lossless CST parser (`proofoven-syntax`)**, **progressive L0–L3 elaborator (`proofoven-ir`)**, **proof/scenario DSL**, and **machine-checkable Diagnostic Code Registry** shared with `oven bake` and Module 08's mutation suite.
 
 Every grammar rule is designed around six hard requirements:
-1. **Elegance, Minimality & Orthogonality First:** `.oven` should read like clean, publication-grade mathematics—never verbose boilerplate. Every feature reuses a tiny orthogonal core (e.g., `=` for concrete values vs. `<-$` / `←$` for random sampling everywhere—inside protocols, games, *and* scenario inputs; one `CostExpr` across Rust & Lean; one `verify ... else abort`; one `declassify ... by ...`).
+1. **Elegance, Minimality & Abstract Crypto-First Ergonomics:** `.oven` should read like clean, publication-grade mathematics—never low-level Rust/systems boilerplate. Bindings (`r <-$ Z_p^*`, `y = g^r`) require no `let`/`let mut`/`let lin`/`;`; effects and cost grades are **inferred automatically** (annotated only when constraining or asserting a bound); quantum linearity is inferred from `Qubit`/`QReg` types; dot notation (`ElGamal.ThresholdExp`, `ZKP.verify`) and bidirectional literal inference replace `::<>` turbofish and casts; comprehensions (`{H(x)^alpha | x in X}`) replace manual index loops; inline party arrows (`L -> S: ...`) replace verbose channel plumbing; and one-line `threat` headers replace boilerplate structs. Braces `{}` and semicolons `;` remain optional for single-line/braced blocks, desugaring 1-to-1 into the exact same canonical `TypedIR`.
 2. **Unambiguous, Context-Free Parsing (`LL(k)` + Pratt Expressions):** Every construct parses deterministically into a lossless `rowan` CST with zero type-directed parse hacks and full comment/whitespace preservation (guaranteeing `.oven` ↔ CST ↔ Visual Composer ↔ LaTeX lossless round-tripping).
-3. **Textbook-Fidelity Math + ASCII Bijection:** Cryptographers can write Unicode math (`←$`, `⊕`, `⊗`, `∘`, `‖`, `†`, `∀`, `∃`, `λ`, `δ`, `⟨a, b⟩`) or plain ASCII (`<-$`, `xor`, `tensor`, `@>`, `||`, `adjoint`, `forall`, `exists`, `lambda`, `delta`, `<a, b>`) interchangeably—and `oven fmt --style unicode|ascii` converts losslessly between them.
+3. **Keyboard-First ASCII Canonical Source + LSP Visual Math Prettification:** **Plain keyboard ASCII is ALWAYS the canonical on-disk syntax** (`xor`, `<-$`, `->`, `<<<`, `>>>`, `inter`, `union`, `in`, `after`/`@>`, `||`, `tensor`, `<=`, `>=`, `!=`, `forall`, `exists`, `lambda`, `delta`, `Z_p`, `F_q`). Obscure non-keyboard symbols like `⊕` (`U+2295`) are **never required** to type. Optional Unicode math aliases remain accepted, `oven fmt --style ascii|unicode` converts losslessly, `oven lsp` supports **non-destructive visual math prettification** (rendering `xor` as `⊕`, `<-$` as `←$`, `->` as `→`, `lambda` as `λ` on screen while keeping files on disk 100% plain ASCII), and `oven latex` always emits textbook LaTeX (`\oplus`, `\sample`, `\lll`, `\lambda`, `\mathbb{Z}_p`).
 4. **Zero Escape Hatches Across All Crypto Frontiers:** Symmetric bit-level ciphers & masking, finite fields & pairings, PQC module lattices & Rényi smudging, linear quantum registers & QROM, ZKP/SNARK/IOP/folding, reactive multi-round UC/MPC/PSI, adaptive erasures & mobile healing, hybrid classical+PQ combiners (`A | B`), sequential-depth VDFs/TLPs, reified circuits for iO/FE/WE, FHE noise tracking, and graded differential privacy (`DP<ε, δ>`) all share one cohesive syntax.
 5. **First-Class Progressive Formalization (L0 → L3):** The same `.oven` file evolves cleanly from an L0 whiteboard sketch (`sketch_op`, `negl(λ)`) → L1 runnable & falsifiable spec (`scenario` with exact or random `inputs`) → L2 proof outline (`hybrid_chain`, `admit_hop`) → L3 Lean-certified concrete theorem (`refine`).
 6. **Single Canonical Diagnostic Contract:** Every compile, adequacy, reduction, cryptanalysis, complexity, and Lean kernel failure carries a stable code (`E_*` / `W_*`), deterministic `OvenVerdict` mapping, and structured repair payload.
@@ -45,27 +45,27 @@ Every grammar rule is designed around six hard requirements:
 
 In cryptographic notation, `g^a` (exponentiation, binds tighter than `*`) and `a ^ b` (C-style XOR, binds looser than `+`) conflict if mapped to the same token. ProofOven resolves this cleanly at the lexical level so the parser is **100% context-free**:
 
-- **`^` is ALWAYS Exponentiation** (right-associative, highest binary precedence): `g^a`, `2^λ`, `X^256 + 1`, `a * g^x` parses unambiguously as `a * (g^x)`.
-- **`⊕` / `xor` / `^^` is ALWAYS Bitwise XOR / Direct Sum** (bitwise precedence): `a ⊕ b` or `a xor b` or `a ^^ b`.
-- **`‖` / `||` is Concatenation (`Bits`) or Parallel Composition (`Package`)**, cleanly separated from logical OR (`or` / `∨` in expressions, `|` in assumption disjunction `uses assumption DDH | MLWE`).
+- **`^` is ALWAYS Exponentiation** (right-associative, highest binary precedence): `g^a`, `2^lambda`, `X^256 + 1`, `a * g^x` parses unambiguously as `a * (g^x)`.
+- **`xor` (canonical ASCII) / `^^` / optional `⊕` is ALWAYS Bitwise XOR / Direct Sum** (bitwise precedence): `a xor b` (visually rendered as `a ⊕ b` by `oven lsp` when prettification is enabled, and exported as `\oplus` by `oven latex`).
+- **`||` / optional `‖` is Concatenation (`Bits`) or Parallel Composition (`Package`)**, cleanly separated from logical OR (`or` / optional `∨` in expressions, `|` in assumption disjunction `assuming DDH | MLWE`).
 
-| Prec | Operator(s) (Unicode / ASCII) | Assoc | Meaning |
+| Prec | Canonical ASCII (Optional Unicode / LSP Display) | Assoc | Meaning |
 | :---: | :--- | :---: | :--- |
-| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `T::item`, `U†` | Left | Call, index, bit-slice, projection, path, unitary dagger |
+| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `T.item`, `adjoint(U)` (`U†`) | Left | Call, index, bit-slice, projection, path, unitary dagger |
 | **13** | `-x`, `~x`, `!x`, `adjoint(U)` | Prefix | Negation, bitwise NOT, logical NOT, unitary adjoint |
-| **12** | `^` | Right | Exponentiation (`g^a`, `x^-1`, `2^λ`, `X^n`) |
-| **11** | `⊗` / `tensor`, `∘` / `@>` | Left | Quantum/vector tensor product; package sequential composition |
+| **12** | `^` | Right | Exponentiation (`g^a`, `x^-1`, `2^lambda`, `X^n`) |
+| **11** | `tensor` (`⊗`), `after` / `@>` (`∘`) | Left | Quantum/vector tensor product; package sequential composition |
 | **10** | `*`, `/`, `%`, `clmul` | Left | Multiplication, division, modulo, carry-less mul |
 | **9** | `+`, `-` | Left | Addition, subtraction (field, ring, modular word, `SymNat`) |
-| **8** | `<<<` / `⋘`, `>>>` / `⋙`, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
-| **7** | `‖` / `\|\|` | Left | Bitvector concat (`Bits<m+n>`); package parallel comp (`P₁ ‖ P₂`) |
+| **8** | `<<<` (`⋘`), `>>>` (`⋙`), `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
+| **7** | `\|\|` (`‖`), `inter` (`∩`), `union` (`∪`) | Left | Bitvector concat; package parallel comp; set ops |
 | **6** | `&` | Left | Bitwise AND |
-| **5** | `⊕` / `xor` / `^^` | Left | Bitwise XOR / direct sum |
-| **4** | `\|` | Left | Bitwise OR (in bit expressions) / Assumption disjunction (in `uses assumption`) |
-| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `∈` / `in`, `≈` / `~=` | None | Comparisons, set membership, indistinguishability relation |
-| **2** | `&&` / `∧` / `and` | Left | Logical AND |
-| **1** | `∨` / `or` | Left | Logical OR (distinct from `\|\|` concat!) |
-| **0** | `=>` / `⇒`, `<=>` / `⇔` | Right | Logical implication / equivalence (in specs & theorems) |
+| **5** | `xor` / `^^` (`⊕`) | Left | Bitwise XOR / direct sum |
+| **4** | `\|` | Left | Bitwise OR (in bit expressions) / Assumption disjunction (`assuming DDH \| MLWE`) |
+| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` (`∈`), `~=` (`≈`) | None | Comparisons, set membership, indistinguishability relation |
+| **2** | `and` / `&&` (`∧`) | Left | Logical AND |
+| **1** | `or` (`∨`) | Left | Logical OR (distinct from `\|\|` concat!) |
+| **0** | `=>` (`⇒`), `<=>` (`⇔`) | Right | Logical implication / equivalence (in specs & theorems) |
 
 *(Inner product uses explicit brackets `⟨a, b⟩` or `inner(a, b)` so `<` and `>` never clash with comparisons or generic type arguments `<T>`.)*
 
