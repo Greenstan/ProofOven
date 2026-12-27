@@ -80,12 +80,12 @@ interface ComponentModel {
 type DiagramModel = SequenceModel | ComponentModel;
 
 const PARTY_COLORS = [
-  { stroke: "#f59e0b", fill: "#2a2112", text: "#fbbf24" },
-  { stroke: "#3b82f6", fill: "#142138", text: "#60a5fa" },
-  { stroke: "#22c55e", fill: "#12291c", text: "#4ade80" },
-  { stroke: "#a855f7", fill: "#221633", text: "#c084fc" },
-  { stroke: "#06b6d4", fill: "#102630", text: "#22d3ee" },
-  { stroke: "#f43f5e", fill: "#2d141e", text: "#fb7185" },
+  { stroke: "#b8845a", fill: "#231d18", text: "#e4c9b0" },
+  { stroke: "#6f8ca8", fill: "#1a2026", text: "#c7d6e6" },
+  { stroke: "#75947a", fill: "#1a221c", text: "#c7dac9" },
+  { stroke: "#967aa1", fill: "#211c24", text: "#d9c8e0" },
+  { stroke: "#a3957a", fill: "#22201b", text: "#e0d7c5" },
+  { stroke: "#a8767c", fill: "#241b1d", text: "#e2c4c8" },
 ];
 
 const NON_PARTY_KEYWORDS = new Set([
@@ -622,13 +622,13 @@ function parseComponentModel(lines: string[], fileName: string): ComponentModel 
 function badgeColor(kind: SecurityBadgeKind): { bg: string; stroke: string; text: string } {
   switch (kind) {
     case "aead":
-      return { bg: "#123020", stroke: "#22c55e", text: "#4ade80" };
+      return { bg: "#1b261e", stroke: "#6f9275", text: "#b8d4bc" };
     case "zkp":
-      return { bg: "#28173d", stroke: "#a855f7", text: "#d8b4fe" };
+      return { bg: "#231d29", stroke: "#8f759c", text: "#d2c0dc" };
     case "sample":
-      return { bg: "#102c36", stroke: "#06b6d4", text: "#67e8f9" };
+      return { bg: "#1b232a", stroke: "#6b8aa3", text: "#bcd1e2" };
     case "unauth":
-      return { bg: "#332510", stroke: "#f59e0b", text: "#fcd34d" };
+      return { bg: "#292117", stroke: "#b8845a", text: "#e2be9e" };
   }
 }
 
@@ -863,13 +863,13 @@ function SequenceSvg({
       </defs>
 
       {/* Canvas background */}
-      <rect x="0" y="0" width={width} height={height} rx="8" fill="#0f1117" />
+      <rect x="0" y="0" width={width} height={height} rx="8" fill="#161514" />
 
       {/* Title Header */}
       <text
         x="16"
         y="22"
-        fill="#e6eaf2"
+        fill="#ebe7e0"
         fontSize="12"
         fontWeight="700"
         fontFamily="Inter, sans-serif"
@@ -880,7 +880,7 @@ function SequenceSvg({
         x={width - 16}
         y="22"
         textAnchor="end"
-        fill="#6c768d"
+        fill="#8a857e"
         fontSize="10"
         fontFamily="JetBrains Mono, monospace"
       >
@@ -950,16 +950,16 @@ function SequenceSvg({
         if (ev.kind === "divider") {
           const stroke =
             ev.dividerType === "round"
-              ? "#f59e0b"
+              ? "#9c7c5c"
               : ev.dividerType === "phase"
-                ? "#3b82f6"
-                : "#22c55e";
+                ? "#6f8ca8"
+                : "#75947a";
           const fill =
             ev.dividerType === "round"
-              ? "#2a2112"
+              ? "#221e1a"
               : ev.dividerType === "phase"
-                ? "#142138"
-                : "#12291c";
+                ? "#1b2026"
+                : "#1b221d";
           return (
             <g
               key={`div-${ev.line}-${idx}`}
@@ -967,12 +967,12 @@ function SequenceSvg({
               onClick={() => onSelectLine(ev.line)}
             >
               <line
-                x1={14}
+                x1={16}
                 y1={y + 12}
-                x2={width - 14}
+                x2={width - 16}
                 y2={y + 12}
                 stroke={stroke}
-                strokeOpacity="0.45"
+                strokeOpacity="0.4"
                 strokeWidth="1"
               />
               <rect
@@ -981,15 +981,15 @@ function SequenceSvg({
                 width={192}
                 height={24}
                 rx="12"
-                fill={isSelected ? "#162d3c" : fill}
-                stroke={isSelected ? "#38bdf8" : stroke}
+                fill={isSelected ? "#2a2622" : fill}
+                stroke={isSelected ? "#d4a373" : stroke}
                 strokeWidth={isSelected ? "1.6" : "1"}
               />
               <text
                 x={width / 2}
                 y={y + 15.5}
                 textAnchor="middle"
-                fill="#e6eaf2"
+                fill="#e8e4dc"
                 fontSize="10.5"
                 fontWeight="600"
                 fontFamily="JetBrains Mono, monospace"
@@ -1004,12 +1004,16 @@ function SequenceSvg({
           const x1 = partyX(ev.from);
           const x2 = partyX(ev.to);
           const dir = x2 >= x1 ? 1 : -1;
-          const startX = x1 + dir * 6;
-          const endX = x2 - dir * 8;
+          const headLen = 9;
+          const shaftEndX = x2 - dir * headLen;
           const midX = (x1 + x2) / 2;
           const labelText = truncate(ev.payload, 38);
           const pillW = Math.min(Math.abs(x2 - x1) + 40, Math.max(88, labelText.length * 6.5 + 22));
           const arrowY = y + 26;
+          const arrowColor = isSelected ? "#d4a373" : "#b8b2a6";
+          const shownBadges = ev.badges.slice(0, 3);
+          const totalBadgesW =
+            shownBadges.length > 0 ? shownBadges.length * 50 + (shownBadges.length - 1) * 6 : 0;
 
           return (
             <g
@@ -1033,39 +1037,45 @@ function SequenceSvg({
                 width={pillW}
                 height={20}
                 rx="5"
-                fill={isSelected ? "#1d2b44" : "#1b202e"}
-                stroke={isSelected ? "#38bdf8" : "#343d54"}
+                fill={isSelected ? "#2a2520" : "#1f1e1c"}
+                stroke={isSelected ? "#d4a373" : "#3a3733"}
                 strokeWidth={isSelected ? "1.5" : "1"}
               />
               <text
                 x={midX}
                 y={y + 14.5}
                 textAnchor="middle"
-                fill="#e6eaf2"
+                fill="#e8e4dc"
                 fontSize="10.5"
                 fontFamily="JetBrains Mono, monospace"
               >
                 {labelText}
               </text>
 
-              {/* Directional Arrow */}
+              {/* Origin anchor dot flush on sender lifeline */}
+              <circle cx={x1} cy={arrowY} r={3} fill={arrowColor} />
+
+              {/* Exact directional shaft + polygon arrowhead touching receiver lifeline */}
               <line
-                x1={startX}
+                x1={x1}
                 y1={arrowY}
-                x2={endX}
+                x2={shaftEndX}
                 y2={arrowY}
-                stroke={isSelected ? "#38bdf8" : "#f59e0b"}
-                strokeWidth={isSelected ? "2.4" : "1.8"}
-                markerEnd={isSelected ? "url(#oven-arrow-selected)" : "url(#oven-arrow-right)"}
+                stroke={arrowColor}
+                strokeWidth={isSelected ? "2.2" : "1.6"}
+              />
+              <polygon
+                points={`${x2},${arrowY} ${x2 - dir * headLen},${arrowY - 4.5} ${x2 - dir * headLen},${arrowY + 4.5}`}
+                fill={arrowColor}
               />
 
-              {/* Security Badges below arrow */}
-              {ev.badges.length > 0 && (
-                <g transform={`translate(${midX - (ev.badges.length * 52) / 2}, ${arrowY + 5})`}>
-                  {ev.badges.slice(0, 3).map((b, bIdx) => {
+              {/* Security Badges centered below arrow */}
+              {shownBadges.length > 0 && (
+                <g transform={`translate(${midX - totalBadgesW / 2}, ${arrowY + 6})`}>
+                  {shownBadges.map((b, bIdx) => {
                     const colors = badgeColor(b.kind);
                     return (
-                      <g key={`${b.kind}-${bIdx}`} transform={`translate(${bIdx * 54}, 0)`}>
+                      <g key={`${b.kind}-${bIdx}`} transform={`translate(${bIdx * 56}, 0)`}>
                         <title>{b.tooltip}</title>
                         <rect
                           x={0}
@@ -1103,20 +1113,20 @@ function SequenceSvg({
         const boxW = Math.min(184, Math.max(96, display.length * 6.2 + 34));
         const actionStroke =
           ev.actionType === "verify"
-            ? "#22c55e"
+            ? "#6f9275"
             : ev.actionType === "sample"
-              ? "#06b6d4"
+              ? "#6b8aa3"
               : ev.actionType === "output"
-                ? "#a855f7"
-                : "#475569";
+                ? "#8f759c"
+                : "#4a4742";
         const actionBg =
           ev.actionType === "verify"
-            ? "#12261c"
+            ? "#1a231c"
             : ev.actionType === "sample"
-              ? "#10242e"
+              ? "#1a2026"
               : ev.actionType === "output"
-                ? "#201630"
-                : "#161b26";
+                ? "#211c24"
+                : "#1e1d1b";
         const tag =
           ev.actionType === "verify"
             ? "CHK"
