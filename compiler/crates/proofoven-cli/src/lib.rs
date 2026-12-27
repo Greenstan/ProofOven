@@ -252,6 +252,9 @@ enum Commands {
         /// Highlight/filter trace events matching breakpoint (abort | oracle:<name> | nonce_reuse | round:<r>)
         #[arg(long = "break-on")]
         break_on: Option<String>,
+        /// Emit step-by-step subcomponent traces for built-in SHA256 and AES128 calls
+        #[arg(long = "into-primitives")]
+        into_primitives: bool,
     },
     /// Run the flagship 5-stage security prover, falsifier & Lean 4 certifier pipeline
     Bake {
@@ -624,6 +627,7 @@ where
             save_trace,
             tui,
             break_on,
+            into_primitives,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -637,6 +641,7 @@ where
                 save_trace.as_deref(),
                 tui,
                 break_on.as_deref(),
+                into_primitives,
                 resolved,
                 manifest_dir,
                 &cfg,

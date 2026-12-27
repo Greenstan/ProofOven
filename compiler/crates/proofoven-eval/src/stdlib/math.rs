@@ -143,6 +143,151 @@ pub fn is_prime_big(n: &BigInt) -> bool {
     true
 }
 
+fn pollard_rho_step(n: &BigInt) -> Option<BigInt> {
+    if n.is_even() {
+        return Some(BigInt::from(2));
+    }
+    for c_u64 in 1u64..=32 {
+        let c = BigInt::from(c_u64);
+        let mut x = BigInt::from(2u64);
+        let mut y = BigInt::from(2u64);
+        let mut d = BigInt::one();
+        let mut iters = 0usize;
+        while d.is_one() && iters < 200_000 {
+            x = (&x * &x + &c) % n;
+            y = (&y * &y + &c) % n;
+            y = (&y * &y + &c) % n;
+            let diff = (&x - &y).abs();
+            d = diff.gcd(n);
+            iters += 1;
+        }
+        if d > BigInt::one() && &d < n {
+            return Some(d);
+        }
+    }
+    None
+}
+
+pub fn factor_distinct_primes_big(n: &BigInt) -> Result<Vec<BigInt>, String> {
+    if *n <= BigInt::one() {
+        return Ok(Vec::new());
+    }
+    let mut rem = n.clone();
+    let mut primes = Vec::new();
+    let mut d: u64 = 2;
+    while d * d <= 1_000_000_000 && BigInt::from(d) * BigInt::from(d) <= rem {
+        let bd = BigInt::from(d);
+        if (&rem % &bd).is_zero() {
+            primes.push(bd.clone());
+            while (&rem % &bd).is_zero() {
+                rem /= &bd;
+            }
+        }
+        d += if d == 2 { 1 } else { 2 };
+        if d > 100_000 {
+            break;
+        }
+    }
+    if rem > BigInt::one() {
+        let mut stack = vec![rem];
+        while let Some(cur) = stack.pop() {
+            if cur <= BigInt::one() {
+                continue;
+            }
+            if is_prime_big(&cur) {
+                if !primes.contains(&cur) {
+                    primes.push(cur);
+                }
+                continue;
+            }
+            let factor = pollard_rho_step(&cur).ok_or_else(|| {
+                format!("factorization did not converge for composite integer {cur}")
+            })?;
+            stack.push(cur / &factor);
+            stack.push(factor);
+        }
+    }
+    primes.sort();
+    primes.dedup();
+    Ok(primes)
+}
+
+pub fn totient_big(n: &BigInt) -> Result<BigInt, String> {
+    if *n <= BigInt::zero() {
+        return Err("totient(n) requires n >= 1".to_string());
+    }
+    if n.is_one() {
+        return Ok(BigInt::one());
+    }
+    let primes = factor_distinct_primes_big(n)?;
+    let mut res = n.clone();
+    for p in primes {
+        res = (res / &p) * (&p - BigInt::one());
+    }
+    Ok(res)
+}
+
+pub fn is_primitive_root_big(g: &BigInt, p: &BigInt) -> Result<bool, String> {
+    let two = BigInt::from(2);
+    if p < &two {
+        return Err("is_primitive_root(g, p) requires modulus p >= 2".to_string());
+    }
+    let g_norm = mod_norm(g, p);
+    if g_norm.is_zero() {
+        return Ok(false);
+    }
+    if p == &two {
+        return Ok(g_norm.is_one());
+    }
+    if !g_norm.gcd(p).is_one() {
+        return Ok(false);
+    }
+    let phi = if is_prime_big(p) {
+        p - BigInt::one()
+    } else {
+        totient_big(p)?
+    };
+    if !mod_pow_big(&g_norm, &phi, p)?.is_one() {
+        return Ok(false);
+    }
+    let factors = factor_distinct_primes_big(&phi)?;
+    for q in factors {
+        let exp = &phi / &q;
+        if mod_pow_big(&g_norm, &exp, p)?.is_one() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn find_generator_big(p: &BigInt) -> Result<BigInt, String> {
+    let two = BigInt::from(2);
+    if p < &two || !is_prime_big(p) {
+        return Err("find_generator(p) requires a prime p >= 2".to_string());
+    }
+    if p == &two {
+        return Ok(BigInt::one());
+    }
+    let phi = p - BigInt::one();
+    let factors = factor_distinct_primes_big(&phi)?;
+    let mut g = BigInt::from(2);
+    while &g < p {
+        let mut is_gen = true;
+        for q in &factors {
+            let exp = &phi / q;
+            if mod_pow_big(&g, &exp, p)?.is_one() {
+                is_gen = false;
+                break;
+            }
+        }
+        if is_gen {
+            return Ok(g);
+        }
+        g += BigInt::one();
+    }
+    Err(format!("no generator found for prime {p}"))
+}
+
 pub fn gf_mul_u8(mut a: u8, mut b: u8) -> u8 {
     let mut p = 0u8;
     for _ in 0..8 {
@@ -985,6 +1130,28 @@ pub fn call(
             } else {
                 Ok(bigint_to_value(a.lcm(&b)))
             }
+        })(),
+        "totient" => (|| {
+            if pos_args.len() != 1 {
+                return Err("totient(n) expects 1 argument".to_string());
+            }
+            let n = value_to_bigint(&pos_args[0])?;
+            Ok(bigint_to_value(totient_big(&n)?))
+        })(),
+        "is_primitive_root" => (|| {
+            if pos_args.len() != 2 {
+                return Err("is_primitive_root(g, p) expects 2 arguments".to_string());
+            }
+            let g = value_to_bigint(&pos_args[0])?;
+            let p = value_to_bigint(&pos_args[1])?;
+            Ok(Value::Bool(is_primitive_root_big(&g, &p)?))
+        })(),
+        "find_generator" => (|| {
+            if pos_args.len() != 1 {
+                return Err("find_generator(p) expects 1 argument".to_string());
+            }
+            let p = value_to_bigint(&pos_args[0])?;
+            Ok(bigint_to_value(find_generator_big(&p)?))
         })(),
         "sum" => (|| {
             let xs = match pos_args.first() {

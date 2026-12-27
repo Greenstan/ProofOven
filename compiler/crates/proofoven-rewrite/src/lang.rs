@@ -8,6 +8,7 @@ define_language! {
         "xor"    = Xor([Id; 2]),
         "and"    = And([Id; 2]),
         "or"     = Or([Id; 2]),
+        "bnot"   = BNot(Id),
         "rotl"   = RotL([Id; 2]),
         "rotr"   = RotR([Id; 2]),
         "concat" = Concat([Id; 2]),
@@ -22,13 +23,21 @@ define_language! {
         "1"      = One,
         Const(i64),
 
-        // Stratum 1: Group / ElGamal
-        "g"    = Gen,
-        "gexp" = GExp([Id; 2]),
-        "gmul" = GMul([Id; 2]),
-        "ginv" = GInv(Id),
-        "gid"  = GId,
-        "pair" = Pair([Id; 2]),
+        // Stratum 1: Group / Pairing / TDP / NTT / Homomorphic
+        "g"           = Gen,
+        "gexp"        = GExp([Id; 2]),
+        "gmul"        = GMul([Id; 2]),
+        "ginv"        = GInv(Id),
+        "gid"         = GId,
+        "pairing"     = Pairing([Id; 2]),
+        "tdp_eval"    = TdpEval([Id; 2]),
+        "tdp_inv"     = TdpInv([Id; 2]),
+        "ntt"         = Ntt(Id),
+        "intt"        = Intt(Id),
+        "paillier_dec" = PaillierDec([Id; 2]),
+        "gm_dec"      = GmDec([Id; 2]),
+        "elgamal_dec" = ElGamalDec([Id; 2]),
+        "pair"        = Pair([Id; 2]),
 
         // Stratum 2: Probabilistic / Binder-Safe Distributions
         "sample"      = Sample([Id; 3]), // (sample var dist body)
@@ -43,13 +52,20 @@ define_language! {
         "eager_ro"  = EagerRO([Id; 2]),   // (eager_ro tag x)
         "presample" = Presample([Id; 2]), // (presample tag x)
         "indep_ro"  = IndepRO([Id; 2]),   // (indep_ro t1 t2)
+        "ro_repeat" = RoRepeat([Id; 2]),  // (ro_repeat tag x)
 
-        // Stratum 4: SSP Packages
-        "comp"   = Comp([Id; 2]),
-        "par"    = Par([Id; 2]),
-        "id_pkg" = IdPkg,
-        "hybrid" = Hybrid([Id; 2]),
-        "inline" = Inline([Id; 2]),
+        // Stratum 4: SSP Packages / AEAD / KEM
+        "comp"       = Comp([Id; 2]),
+        "pkg_seq"    = PkgSeq([Id; 2]),
+        "par"        = Par([Id; 2]),
+        "id_pkg"     = IdPkg,
+        "hybrid"     = Hybrid([Id; 2]),
+        "inline"     = Inline([Id; 2]),
+        "aead_enc"   = AeadEnc([Id; 4]),
+        "aead_dec"   = AeadDec([Id; 4]),
+        "kem_encaps" = KemEncaps([Id; 2]),
+        "kem_decaps" = KemDecaps([Id; 2]),
+        "kem_ss"     = KemSs([Id; 2]),
 
         // Variables & domain tags (kept last so keywords match first)
         Symbol(Symbol),
@@ -200,6 +216,14 @@ impl CryptoAnalysis {
             | CryptoLang::And([a, b])
             | CryptoLang::Or([a, b])
             | CryptoLang::Concat([a, b]) => Sort::BitVec.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::BNot(a) => Sort::BitVec.join(child_sort(a)),
+            CryptoLang::GmDec([_, c]) => {
+                if Sort::Group.join(child_sort(c)) == Sort::Group {
+                    Sort::BitVec
+                } else {
+                    Sort::Conflict
+                }
+            }
             CryptoLang::RotL([v, shift]) | CryptoLang::RotR([v, shift]) => {
                 let s_val = Sort::BitVec.join(child_sort(v));
                 let s_shift = child_sort(shift);
@@ -217,12 +241,25 @@ impl CryptoAnalysis {
             | CryptoLang::Mul([a, b])
             | CryptoLang::Pow([a, b])
             | CryptoLang::Mod([a, b]) => Sort::ZMod.join(child_sort(a)).join(child_sort(b)),
-            CryptoLang::Neg(a) | CryptoLang::Inv(a) => Sort::ZMod.join(child_sort(a)),
+            CryptoLang::Neg(a)
+            | CryptoLang::Inv(a)
+            | CryptoLang::Ntt(a)
+            | CryptoLang::Intt(a) => Sort::ZMod.join(child_sort(a)),
+            CryptoLang::PaillierDec([_, c]) => {
+                if Sort::Group.join(child_sort(c)) == Sort::Group {
+                    Sort::ZMod
+                } else {
+                    Sort::Conflict
+                }
+            }
 
-            // Group operators
+            // Group & Pairing operators
             CryptoLang::Gen | CryptoLang::GId => Sort::Group,
             CryptoLang::GInv(a) => Sort::Group.join(child_sort(a)),
-            CryptoLang::GMul([a, b]) => Sort::Group.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::GMul([a, b]) | CryptoLang::Pairing([a, b]) => {
+                Sort::Group.join(child_sort(a)).join(child_sort(b))
+            }
+            CryptoLang::ElGamalDec([_, c]) => Sort::Group.join(child_sort(c)),
             CryptoLang::GExp([base, exp]) => {
                 let base_s = Sort::Group.join(child_sort(base));
                 let exp_s = Sort::ZMod.join(child_sort(exp));
@@ -246,17 +283,26 @@ impl CryptoAnalysis {
             | CryptoLang::LazyRO(_)
             | CryptoLang::EagerRO(_)
             | CryptoLang::Presample(_)
-            | CryptoLang::IndepRO(_) => Sort::Pkg,
+            | CryptoLang::IndepRO(_)
+            | CryptoLang::RoRepeat(_) => Sort::Pkg,
             CryptoLang::Comp([a, b])
+            | CryptoLang::PkgSeq([a, b])
             | CryptoLang::Par([a, b])
             | CryptoLang::Hybrid([a, b])
             | CryptoLang::Inline([a, b]) => Sort::Pkg.join(child_sort(a)).join(child_sort(b)),
 
-            // Polymorphic literals, pairs, and bare variables
+            // Polymorphic literals, pairs, TDP, AEAD, KEM, and bare variables
             CryptoLang::Zero
             | CryptoLang::One
             | CryptoLang::Const(_)
             | CryptoLang::Pair(_)
+            | CryptoLang::TdpEval(_)
+            | CryptoLang::TdpInv(_)
+            | CryptoLang::AeadEnc(_)
+            | CryptoLang::AeadDec(_)
+            | CryptoLang::KemEncaps(_)
+            | CryptoLang::KemDecaps(_)
+            | CryptoLang::KemSs(_)
             | CryptoLang::Symbol(_) => Sort::Unknown,
         }
     }
@@ -267,7 +313,16 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
 
     fn make(egraph: &EGraph<CryptoLang, Self>, enode: &CryptoLang) -> Self::Data {
         let d = |id: &Id| &egraph[*id].data;
-        let sort = Self::infer_node_sort(enode, |id| d(id).sort);
+        let sort = Self::infer_node_sort(enode, |id| {
+            let cd = d(id);
+            // Polymorphic numeric literals (0, 1, Const) may legitimately inhabit both
+            // BitVec and ZMod e-classes in a shared multi-stratum e-graph.
+            if cd.constant.is_some() && !cd.const_conflict && cd.sort == Sort::Conflict {
+                Sort::Unknown
+            } else {
+                cd.sort
+            }
+        });
 
         match enode {
             CryptoLang::Zero => CryptoData {
@@ -346,7 +401,8 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             CryptoLang::RO([tag, x])
             | CryptoLang::LazyRO([tag, x])
             | CryptoLang::EagerRO([tag, x])
-            | CryptoLang::Presample([tag, x]) => {
+            | CryptoLang::Presample([tag, x])
+            | CryptoLang::RoRepeat([tag, x]) => {
                 let td = d(tag);
                 let xd = d(x);
                 let mut domain_tags = Self::union_sets(&td.domain_tags, &xd.domain_tags);

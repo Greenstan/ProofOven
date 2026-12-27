@@ -149,6 +149,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 8. E_COHORT_THRESHOLD_EXCEEDS_SIZE / W_COHORT_ZERO_THRESHOLD
     check_cohort_declarations(&all_decls, &mut diags);
 
+    // 9. Abadi-Needham Principles 1-6 static protocol lints & W_CBCMAC_VARLEN
+    check_abadi_needham_and_cbcmac(ir, &mut diags);
+
     diags
 }
 
@@ -2199,5 +2202,1049 @@ fn check_cohort_declarations(
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Abadi-Needham Principles 1-6 Static Protocol Lints & W_CBCMAC_VARLEN
+//    (W_AN_ENC_WITHOUT_MAC, W_AN_MISSING_IDENTITY, W_AN_MISSING_FRESHNESS,
+//     W_CBCMAC_VARLEN)
+// ---------------------------------------------------------------------------
+
+fn check_abadi_needham_and_cbcmac(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    let file_allowed = file_allows_abadi_needham(&ir.ast.source);
+    walk_an_top_decls(&ir.ast.items, file_allowed, diags);
+}
+
+fn has_allow_abadi_needham_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(attr_allows_abadi_needham)
+}
+
+fn attr_allows_abadi_needham(attr: &Attr) -> bool {
+    if attr.name == "allow" {
+        return attr.args.iter().any(|a| is_an_allow_arg(&a.value.node));
+    }
+    if attr.name.is_empty() {
+        for arg in &attr.args {
+            if let Expr::Call { callee, args, .. } = &arg.value.node {
+                if matches!(&callee.node, Expr::Ident(s) if s == "allow")
+                    && args.iter().any(|a| is_an_allow_arg(&a.value.node))
+                {
+                    return true;
+                }
+            }
+            if is_an_allow_arg(&arg.value.node) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_an_allow_arg(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(s) | Expr::Str(s) => matches!(
+            s.as_str(),
+            "abadi_needham"
+                | "W_AN_ENC_WITHOUT_MAC"
+                | "W_AN_MISSING_IDENTITY"
+                | "W_AN_MISSING_FRESHNESS"
+                | "W_CBCMAC_VARLEN"
+                | "cbcmac_varlen"
+        ),
+        _ => false,
+    }
+}
+
+fn file_allows_abadi_needham(source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.contains("#![allow(abadi_needham") {
+            return true;
+        }
+        let is_allow_line = trimmed == "@allow(abadi_needham)"
+            || trimmed == "[allow(abadi_needham)]";
+        if is_allow_line {
+            for next_raw in &lines[idx + 1..] {
+                let next = next_raw.trim();
+                if next.is_empty() || next.starts_with("//") {
+                    continue;
+                }
+                if next.starts_with("level ")
+                    || next.starts_with("import ")
+                    || next.starts_with("@allow(")
+                    || next.starts_with("[allow(")
+                {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn walk_an_top_decls(
+    decls: &[Spanned<TopDecl>],
+    inherited_allow: bool,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in decls {
+        match &item.node {
+            TopDecl::Module { attrs, body, .. }
+            | TopDecl::Algebra { attrs, body, .. }
+            | TopDecl::Scheme { attrs, body, .. }
+            | TopDecl::Impl { attrs, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                walk_an_top_decls(body, allow, diags);
+            }
+            TopDecl::Protocol { attrs, name, params, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                if !allow {
+                    lint_protocol_abadi_needham(name, body, diags);
+                    check_cbcmac_in_proto(name, params, body, diags);
+                }
+            }
+            TopDecl::Functionality { attrs, name, params, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                if !allow {
+                    check_cbcmac_in_proto(name, params, body, diags);
+                }
+            }
+            TopDecl::Fn { attrs, name, params, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                if !allow {
+                    check_cbcmac_in_fn(name, params, body, diags);
+                }
+            }
+            TopDecl::Game { attrs, name, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                if !allow {
+                    check_cbcmac_in_fn(name, &[], body, diags);
+                }
+            }
+            TopDecl::Stmt(s) => {
+                if !inherited_allow {
+                    let mut calls = Vec::new();
+                    collect_cbcmac_calls_stmt(s, item.span, &mut calls);
+                    if !calls.is_empty() && !stmt_has_fixed_len_check(s) {
+                        for span in calls {
+                            emit_cbcmac_varlen("top-level script", span, diags);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract `(owner, method)` from a callee expression like `AES_CTR.encrypt`,
+/// `std.sym.AES_CTR.encrypt`, or `Enc`.
+fn split_callee_owner_method(callee: &Expr) -> (Option<&str>, &str) {
+    match callee {
+        Expr::Ident(name) => (None, name.as_str()),
+        Expr::Field { base, field } => {
+            let owner = match &base.node {
+                Expr::Ident(o) => Some(o.as_str()),
+                Expr::Field { field: o, .. } => Some(o.as_str()),
+                _ => None,
+            };
+            (owner, field.as_str())
+        }
+        _ => (None, ""),
+    }
+}
+
+fn is_unauthenticated_sym_enc(callee: &Expr) -> bool {
+    let (owner, method) = split_callee_owner_method(callee);
+    match (owner, method) {
+        (
+            Some("AES_CBC" | "AES_CBC_NoMAC" | "AES_CTR" | "AES_CFB" | "AES_OFB"),
+            "encrypt" | "enc" | "encrypt_block" | "seal",
+        ) => true,
+        (Some("AES128" | "AES256" | "ChaCha20"), "encrypt" | "enc") => true,
+        (None, "AES_CBC" | "AES_CBC_NoMAC" | "AES_CTR" | "AES_CFB" | "AES_OFB") => true,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthCallKind {
+    Encrypt,
+    Sign,
+}
+
+fn classify_auth_enc_or_sign_call(callee: &Expr) -> Option<AuthCallKind> {
+    let (owner, method) = split_callee_owner_method(callee);
+    match (owner, method) {
+        (
+            Some(
+                "AES_GCM"
+                | "ChaCha20_Poly1305"
+                | "ChaCha20Poly1305"
+                | "AES_GCM_SIV"
+                | "XChaCha20Poly1305"
+                | "AEAD"
+                | "AES_CBC"
+                | "AES_CBC_NoMAC"
+                | "AES_CTR"
+                | "AES_CFB"
+                | "AES_OFB"
+                | "AES128"
+                | "AES256"
+                | "ChaCha20"
+                | "RSA_OAEP"
+                | "ElGamal"
+                | "PKE"
+                | "SymEnc"
+                | "Enc",
+            ),
+            "encrypt" | "enc" | "seal",
+        ) => Some(AuthCallKind::Encrypt),
+        (
+            None,
+            "Enc"
+            | "Encrypt"
+            | "SymEnc"
+            | "AEAD_Enc"
+            | "AES_GCM"
+            | "ChaCha20_Poly1305"
+            | "ChaCha20Poly1305"
+            | "AES_CTR"
+            | "AES_CBC"
+            | "AES_CBC_NoMAC"
+            | "AES_CFB"
+            | "AES_OFB",
+        ) => Some(AuthCallKind::Encrypt),
+        (
+            Some("Ed25519" | "MLDSA" | "RSA_PSS" | "ECDSA" | "Schnorr" | "Sig" | "DS" | "Sign"),
+            "sign",
+        ) => Some(AuthCallKind::Sign),
+        (None, "Sign" | "Sig") => Some(AuthCallKind::Sign),
+        _ => None,
+    }
+}
+
+fn is_integrity_primitive_name(name: &str) -> bool {
+    matches!(
+        name,
+        "AES_GCM"
+            | "ChaCha20_Poly1305"
+            | "ChaCha20Poly1305"
+            | "AES_GCM_SIV"
+            | "XChaCha20Poly1305"
+            | "AEAD"
+            | "HMAC_SHA256"
+            | "HMAC_SHA512"
+            | "HMAC"
+            | "AES_CMAC"
+            | "CMAC"
+            | "Poly1305"
+            | "KMAC"
+            | "MAC"
+            | "Ed25519"
+            | "MLDSA"
+            | "RSA_PSS"
+            | "ECDSA"
+            | "Schnorr"
+            | "Sign"
+            | "Verify"
+            | "VerifyExp"
+            | "ZKP"
+    )
+}
+
+fn is_session_key_ident(name: &str) -> bool {
+    let low = name.to_lowercase();
+    matches!(
+        low.as_str(),
+        "k_ab"
+            | "k_ba"
+            | "session_key"
+            | "sk_sess"
+            | "sess_key"
+            | "k_sess"
+            | "k_session"
+            | "shared_key"
+            | "key_ab"
+            | "k_share"
+    ) || low.starts_with("session_key")
+        || low.starts_with("sk_sess")
+        || low.starts_with("k_sess")
+        || low.ends_with("_session_key")
+        || low.ends_with("_sess_key")
+}
+
+fn is_auth_nonce_ident(name: &str) -> bool {
+    let low = name.to_lowercase();
+    matches!(
+        low.as_str(),
+        "nonce" | "n_a" | "n_b" | "na" | "nb" | "n_s" | "n_c" | "chal" | "challenge" | "fresh"
+    ) || low.starts_with("nonce_")
+        || low.starts_with("chal_")
+        || low.ends_with("_nonce")
+}
+
+fn is_timestamp_ident(name: &str) -> bool {
+    let low = name.to_lowercase();
+    matches!(
+        low.as_str(),
+        "ts" | "timestamp" | "epoch" | "time" | "t_now" | "t_exp" | "expiry" | "seq" | "seq_no"
+    ) || low.starts_with("ts_")
+        || low.starts_with("timestamp_")
+        || low.starts_with("epoch_")
+        || low.ends_with("_ts")
+        || low.ends_with("_timestamp")
+        || low.ends_with("_epoch")
+}
+
+fn is_freshness_ident(name: &str, sampled_vars: &BTreeSet<String>) -> bool {
+    if is_session_key_ident(name) {
+        return false;
+    }
+    if is_timestamp_ident(name) || is_auth_nonce_ident(name) {
+        return true;
+    }
+    if sampled_vars.contains(name) {
+        let low = name.to_lowercase();
+        let looks_like_key = low == "k"
+            || low == "sk"
+            || low.starts_with("k_")
+            || low.starts_with("sk_")
+            || low.ends_with("_key");
+        return !looks_like_key;
+    }
+    false
+}
+
+fn is_party_identity_ident(name: &str, parties: &BTreeSet<String>) -> bool {
+    if parties.contains(name) {
+        return true;
+    }
+    let low = name.to_lowercase();
+    matches!(
+        low.as_str(),
+        "alice"
+            | "bob"
+            | "charlie"
+            | "server"
+            | "client"
+            | "initiator"
+            | "responder"
+            | "sender"
+            | "receiver"
+            | "verifier"
+            | "prover"
+            | "kdc"
+            | "ca"
+            | "ttp"
+            | "id"
+            | "identity"
+            | "party"
+            | "peer"
+            | "pid"
+            | "sid"
+    ) || low.starts_with("id_")
+        || low.starts_with("pk_")
+        || low.starts_with("vk_")
+        || low.starts_with("cert_")
+        || low.starts_with("party_")
+        || low.starts_with("peer_")
+        || low.ends_with("_id")
+        || low.ends_with("_pk")
+        || low.ends_with("_vk")
+        || low.ends_with("_cert")
+}
+
+#[derive(Default)]
+struct AnProtoFacts {
+    parties: BTreeSet<String>,
+    round_count: usize,
+    has_loop_round: bool,
+    send_count: usize,
+    sampled_vars: BTreeSet<String>,
+    var_defs: BTreeMap<String, Vec<Spanned<Expr>>>,
+    sent_exprs: Vec<Spanned<Expr>>,
+    has_integrity_protection: bool,
+}
+
+impl AnProtoFacts {
+    fn is_multi_round(&self) -> bool {
+        self.round_count >= 2 || self.has_loop_round || self.send_count >= 2
+    }
+
+    fn collect_proto(&mut self, stmts: &[Spanned<ProtoStmt>]) {
+        for item in stmts {
+            match &item.node {
+                ProtoStmt::State(fields) => {
+                    for (name, e) in fields {
+                        self.var_defs.entry(name.clone()).or_default().push(e.clone());
+                        self.scan_expr_for_integrity(&e.node);
+                    }
+                }
+                ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                    self.round_count += 1;
+                    self.collect_proto(body);
+                }
+                ProtoStmt::LoopRound { body, .. } => {
+                    self.has_loop_round = true;
+                    self.collect_proto(body);
+                }
+                ProtoStmt::PartyBlock { party, body } => {
+                    self.parties.insert(party.clone());
+                    self.collect_stmts(body);
+                }
+                ProtoStmt::OnHandler { body, .. } => {
+                    self.collect_stmts(body);
+                }
+                ProtoStmt::SendArrow { from, to, msg } => {
+                    self.parties.insert(from.clone());
+                    self.parties.insert(to.clone());
+                    self.send_count += 1;
+                    self.sent_exprs.push(msg.clone());
+                    self.scan_expr_for_integrity(&msg.node);
+                }
+                ProtoStmt::Stmt(s) => self.collect_stmt(s),
+            }
+        }
+    }
+
+    fn collect_stmts(&mut self, stmts: &[Spanned<Stmt>]) {
+        for s in stmts {
+            self.collect_stmt(&s.node);
+        }
+    }
+
+    fn collect_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { pattern, value, .. } => {
+                if let Pattern::Ident(name) = pattern {
+                    if matches!(&value.node, Expr::InlineSample(_)) {
+                        self.sampled_vars.insert(name.clone());
+                    }
+                    self.var_defs.entry(name.clone()).or_default().push(value.clone());
+                }
+                self.scan_expr_for_integrity(&value.node);
+            }
+            Stmt::Sample { pattern, dist } => {
+                let mut names = Vec::new();
+                collect_pattern_idents(pattern, &mut names);
+                for n in names {
+                    self.sampled_vars.insert(n);
+                }
+                self.scan_expr_for_integrity(&dist.node);
+            }
+            Stmt::Send { to: party, msg } | Stmt::Deliver { party, msg } => {
+                self.parties.insert(party.clone());
+                self.send_count += 1;
+                self.sent_exprs.push(msg.clone());
+                self.scan_expr_for_integrity(&msg.node);
+            }
+            Stmt::Verify { cond, .. } => {
+                if expr_contains_verify_call(&cond.node) {
+                    self.has_integrity_protection = true;
+                }
+                self.scan_expr_for_integrity(&cond.node);
+            }
+            Stmt::Assert { cond, .. } => self.scan_expr_for_integrity(&cond.node),
+            Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+                self.scan_expr_for_integrity(&e.node);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                self.scan_expr_for_integrity(&e.node);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.scan_expr_for_integrity(&iter.node);
+                self.collect_stmts(body);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.scan_expr_for_integrity(&cond.node);
+                self.collect_stmts(body);
+            }
+            Stmt::Loop { body } => self.collect_stmts(body),
+            Stmt::If { cond, then_branch, else_branch } => {
+                self.scan_expr_for_integrity(&cond.node);
+                self.collect_stmts(then_branch);
+                if let Some(eb) = else_branch {
+                    self.collect_stmts(eb);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                self.scan_expr_for_integrity(&scrutinee.node);
+                for (_, body) in arms {
+                    self.collect_stmts(body);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_expr_for_integrity(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Ident(name) => {
+                if is_integrity_primitive_name(name) {
+                    self.has_integrity_protection = true;
+                }
+            }
+            Expr::Field { base, field } => {
+                if is_integrity_primitive_name(field)
+                    || matches!(field.as_str(), "keyed_hash" | "mac" | "tag" | "verify" | "VerifyExp")
+                {
+                    self.has_integrity_protection = true;
+                }
+                self.scan_expr_for_integrity(&base.node);
+            }
+            Expr::Call { callee, using, args } => {
+                self.scan_expr_for_integrity(&callee.node);
+                for (_, e) in using {
+                    self.scan_expr_for_integrity(&e.node);
+                }
+                for a in args {
+                    self.scan_expr_for_integrity(&a.value.node);
+                }
+            }
+            Expr::Unary { expr, .. }
+            | Expr::InlineSample(expr)
+            | Expr::Card(expr)
+            | Expr::Prob(expr) => self.scan_expr_for_integrity(&expr.node),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.scan_expr_for_integrity(&lhs.node);
+                self.scan_expr_for_integrity(&rhs.node);
+            }
+            Expr::Index { base, index } => {
+                self.scan_expr_for_integrity(&base.node);
+                self.scan_expr_for_integrity(&index.node);
+            }
+            Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+                for x in xs {
+                    self.scan_expr_for_integrity(&x.node);
+                }
+            }
+            Expr::IfExpr { cond, then_expr, else_expr } => {
+                self.scan_expr_for_integrity(&cond.node);
+                self.scan_expr_for_integrity(&then_expr.node);
+                self.scan_expr_for_integrity(&else_expr.node);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lint_protocol_abadi_needham(
+    proto_name: &str,
+    body: &[Spanned<ProtoStmt>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut facts = AnProtoFacts::default();
+    facts.collect_proto(body);
+
+    let mut emitted: BTreeSet<(usize, usize, &'static str)> = BTreeSet::new();
+    for sent in &facts.sent_exprs {
+        let mut visited_vars = BTreeSet::new();
+        inspect_sent_expr(
+            proto_name,
+            &sent.node,
+            sent.span,
+            &facts,
+            &mut visited_vars,
+            &mut emitted,
+            diags,
+        );
+    }
+}
+
+fn inspect_sent_expr(
+    proto_name: &str,
+    expr: &Expr,
+    span: Span,
+    facts: &AnProtoFacts,
+    visited_vars: &mut BTreeSet<String>,
+    emitted: &mut BTreeSet<(usize, usize, &'static str)>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            if visited_vars.insert(name.clone()) {
+                if let Some(defs) = facts.var_defs.get(name) {
+                    for def in defs {
+                        inspect_sent_expr(
+                            proto_name,
+                            &def.node,
+                            def.span,
+                            facts,
+                            visited_vars,
+                            emitted,
+                            diags,
+                        );
+                    }
+                }
+                visited_vars.remove(name);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            // Principle 5: Encryption is not integrity (W_AN_ENC_WITHOUT_MAC)
+            if is_unauthenticated_sym_enc(&callee.node) && !facts.has_integrity_protection {
+                if emitted.insert((span.start, span.end, "W_AN_ENC_WITHOUT_MAC")) {
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_AN_ENC_WITHOUT_MAC",
+                            span,
+                            format!(
+                                "protocol '{proto_name}' sends a message encrypted with unauthenticated cipher '{}' without a companion MAC, AEAD, or signature verification (Abadi-Needham Principle 5)",
+                                format_expr(&callee.node)
+                            ),
+                        )
+                        .with_repair(
+                            "Use an AEAD (`AES_GCM` or `ChaCha20_Poly1305`) or Encrypt-then-MAC (`HMAC_SHA256` / `AES_CMAC`).",
+                        ),
+                    );
+                }
+            }
+
+            if let Some(kind) = classify_auth_enc_or_sign_call(&callee.node) {
+                if args.len() >= 2 {
+                    let payload_args = &args[1..];
+                    let summary = summarize_payload(payload_args, facts);
+
+                    // Principle 1 & 3: Explicit sender/responder identity (W_AN_MISSING_IDENTITY)
+                    let is_auth_or_kex_tuple = summary.has_session_key
+                        || (summary.is_structured_tuple && summary.has_auth_nonce);
+                    if is_auth_or_kex_tuple && !summary.has_party_identity {
+                        if emitted.insert((span.start, span.end, "W_AN_MISSING_IDENTITY")) {
+                            diags.push(
+                                DiagnosticEnvelope::warning(
+                                    "W_AN_MISSING_IDENTITY",
+                                    span,
+                                    format!(
+                                        "protocol '{proto_name}' authenticates/encrypts a key-exchange or nonce tuple via '{}' without binding any explicit party identity (Abadi-Needham Principle 1/3)",
+                                        format_expr(&callee.node)
+                                    ),
+                                )
+                                .with_repair(
+                                    "Include explicit sender and responder identities inside encrypted/signed authentication messages (Abadi–Needham Principle 1/3).",
+                                ),
+                            );
+                        }
+                    }
+
+                    // Principle 4: Freshness for session key distribution (W_AN_MISSING_FRESHNESS)
+                    if kind == AuthCallKind::Encrypt
+                        && facts.is_multi_round()
+                        && summary.has_session_key
+                        && !summary.has_freshness
+                    {
+                        if emitted.insert((span.start, span.end, "W_AN_MISSING_FRESHNESS")) {
+                            diags.push(
+                                DiagnosticEnvelope::warning(
+                                    "W_AN_MISSING_FRESHNESS",
+                                    span,
+                                    format!(
+                                        "protocol '{proto_name}' distributes a session key via '{}' without binding a fresh nonce or timestamp in the same encrypted message (Denning-Sacco stale-key replay hazard, Abadi-Needham Principle 4)",
+                                        format_expr(&callee.node)
+                                    ),
+                                )
+                                .with_repair(
+                                    "Bind a fresh nonce or verified timestamp with the session key to prevent Denning–Sacco stale-key replay.",
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Recurse into arguments so nested encrypted tickets (e.g. ticket_b inside m2) are also checked.
+            for a in args {
+                inspect_sent_expr(
+                    proto_name,
+                    &a.value.node,
+                    a.value.span,
+                    facts,
+                    visited_vars,
+                    emitted,
+                    diags,
+                );
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                inspect_sent_expr(proto_name, &x.node, x.span, facts, visited_vars, emitted, diags);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            inspect_sent_expr(proto_name, &lhs.node, lhs.span, facts, visited_vars, emitted, diags);
+            inspect_sent_expr(proto_name, &rhs.node, rhs.span, facts, visited_vars, emitted, diags);
+        }
+        Expr::Unary { expr, .. } => {
+            inspect_sent_expr(proto_name, &expr.node, expr.span, facts, visited_vars, emitted, diags);
+        }
+        Expr::IfExpr { then_expr, else_expr, .. } => {
+            inspect_sent_expr(
+                proto_name,
+                &then_expr.node,
+                then_expr.span,
+                facts,
+                visited_vars,
+                emitted,
+                diags,
+            );
+            inspect_sent_expr(
+                proto_name,
+                &else_expr.node,
+                else_expr.span,
+                facts,
+                visited_vars,
+                emitted,
+                diags,
+            );
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct PayloadSummary {
+    is_structured_tuple: bool,
+    has_session_key: bool,
+    has_auth_nonce: bool,
+    has_freshness: bool,
+    has_party_identity: bool,
+}
+
+fn summarize_payload(args: &[CallArg], facts: &AnProtoFacts) -> PayloadSummary {
+    let mut summary = PayloadSummary::default();
+    let mut visited = BTreeSet::new();
+    for arg in args {
+        collect_payload_facts(&arg.value.node, facts, &mut visited, &mut summary);
+    }
+    summary
+}
+
+fn collect_payload_facts(
+    expr: &Expr,
+    facts: &AnProtoFacts,
+    visited: &mut BTreeSet<String>,
+    summary: &mut PayloadSummary,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            if is_session_key_ident(name) {
+                summary.has_session_key = true;
+            }
+            if is_auth_nonce_ident(name) {
+                summary.has_auth_nonce = true;
+            }
+            if is_freshness_ident(name, &facts.sampled_vars) {
+                summary.has_freshness = true;
+            }
+            if is_party_identity_ident(name, &facts.parties) {
+                summary.has_party_identity = true;
+            }
+            // Expand non-Enc/non-Sign local variable definitions (e.g. `pt = (nonce, k_ab)`),
+            // but do NOT flatten a nested encrypted ticket into the outer message's payload.
+            if visited.insert(name.clone()) {
+                if let Some(defs) = facts.var_defs.get(name) {
+                    for def in defs {
+                        let is_nested_enc = matches!(
+                            &def.node,
+                            Expr::Call { callee, .. } if classify_auth_enc_or_sign_call(&callee.node).is_some()
+                        );
+                        if !is_nested_enc {
+                            collect_payload_facts(&def.node, facts, visited, summary);
+                        }
+                    }
+                }
+                visited.remove(name);
+            }
+        }
+        Expr::Str(s) => {
+            if is_party_identity_ident(s, &facts.parties) {
+                summary.has_party_identity = true;
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) => {
+            if xs.len() >= 2 {
+                summary.is_structured_tuple = true;
+            }
+            for x in xs {
+                collect_payload_facts(&x.node, facts, visited, summary);
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            if matches!(op, BinOp::Concat) {
+                summary.is_structured_tuple = true;
+            }
+            collect_payload_facts(&lhs.node, facts, visited, summary);
+            collect_payload_facts(&rhs.node, facts, visited, summary);
+        }
+        Expr::Field { base, field } => {
+            if is_party_identity_ident(field, &facts.parties) {
+                summary.has_party_identity = true;
+            }
+            if is_session_key_ident(field) {
+                summary.has_session_key = true;
+            }
+            if is_freshness_ident(field, &facts.sampled_vars) {
+                summary.has_freshness = true;
+            }
+            collect_payload_facts(&base.node, facts, visited, summary);
+        }
+        Expr::Call { callee, args, .. } => {
+            // Do not merge a nested Enc/Sign call's inner payload into the outer payload.
+            if classify_auth_enc_or_sign_call(&callee.node).is_none() {
+                for a in args {
+                    collect_payload_facts(&a.value.node, facts, visited, summary);
+                }
+            }
+        }
+        Expr::Unary { expr, .. } => collect_payload_facts(&expr.node, facts, visited, summary),
+        _ => {}
+    }
+}
+
+// --- W_CBCMAC_VARLEN ---
+
+fn is_cbcmac_call(callee: &Expr) -> bool {
+    let (owner, method) = split_callee_owner_method(callee);
+    match (owner, method) {
+        (Some("CBC_MAC" | "CBC-MAC"), m) if m != "keygen" => true,
+        (None, "CBC_MAC" | "CBC-MAC") => true,
+        _ => false,
+    }
+}
+
+fn params_have_fixed_width(params: &[Param]) -> bool {
+    params.iter().any(|p| match &p.ty {
+        Some(TypeExpr::Bits(Some(_))) => true,
+        Some(TypeExpr::Named { path, .. }) => path.last().is_some_and(|n| {
+            matches!(n.as_str(), "Block" | "Block128" | "Bytes16" | "Bytes32")
+        }),
+        _ => false,
+    })
+}
+
+fn check_cbcmac_in_fn(
+    name: &str,
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut calls = Vec::new();
+    for s in body {
+        collect_cbcmac_calls_stmt(&s.node, s.span, &mut calls);
+    }
+    if calls.is_empty() {
+        return;
+    }
+    if params_have_fixed_width(params) || body.iter().any(|s| stmt_has_fixed_len_check(&s.node)) {
+        return;
+    }
+    for span in calls {
+        emit_cbcmac_varlen(&format!("fn '{name}'"), span, diags);
+    }
+}
+
+fn check_cbcmac_in_proto(
+    name: &str,
+    params: &[Param],
+    body: &[Spanned<ProtoStmt>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut calls = Vec::new();
+    collect_cbcmac_calls_proto(body, &mut calls);
+    if calls.is_empty() {
+        return;
+    }
+    if params_have_fixed_width(params) || proto_has_fixed_len_check(body) {
+        return;
+    }
+    for span in calls {
+        emit_cbcmac_varlen(&format!("protocol '{name}'"), span, diags);
+    }
+}
+
+fn emit_cbcmac_varlen(ctx: &str, span: Span, diags: &mut Vec<DiagnosticEnvelope>) {
+    diags.push(
+        DiagnosticEnvelope::warning(
+            "W_CBCMAC_VARLEN",
+            span,
+            format!(
+                "CBC_MAC called in {ctx} without a fixed-length domain check; raw CBC-MAC is forgeable on variable-length messages"
+            ),
+        )
+        .with_repair(
+            "Use `AES_CMAC` or `HMAC_SHA256` for variable-length messages, or enforce a fixed message length check (e.g., `verify len(msg) == 16 else abort(\"bad_len\")`) before calling `CBC_MAC`.",
+        ),
+    );
+}
+
+fn collect_cbcmac_calls_proto(stmts: &[Spanned<ProtoStmt>], out: &mut Vec<Span>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(fields) => {
+                for (_, e) in fields {
+                    collect_cbcmac_calls_expr(&e.node, e.span, out);
+                }
+            }
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_cbcmac_calls_proto(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    collect_cbcmac_calls_stmt(&s.node, s.span, out);
+                }
+            }
+            ProtoStmt::SendArrow { msg, .. } => collect_cbcmac_calls_expr(&msg.node, msg.span, out),
+            ProtoStmt::Stmt(s) => collect_cbcmac_calls_stmt(s, item.span, out),
+        }
+    }
+}
+
+fn collect_cbcmac_calls_stmt(stmt: &Stmt, _span: Span, out: &mut Vec<Span>) {
+    match stmt {
+        Stmt::Assign { value, .. } => collect_cbcmac_calls_expr(&value.node, value.span, out),
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            collect_cbcmac_calls_expr(&cond.node, cond.span, out);
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            collect_cbcmac_calls_expr(&e.node, e.span, out);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            collect_cbcmac_calls_expr(&msg.node, msg.span, out);
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            collect_cbcmac_calls_expr(&e.node, e.span, out);
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_cbcmac_calls_expr(&iter.node, iter.span, out);
+            for s in body {
+                collect_cbcmac_calls_stmt(&s.node, s.span, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_cbcmac_calls_expr(&cond.node, cond.span, out);
+            for s in body {
+                collect_cbcmac_calls_stmt(&s.node, s.span, out);
+            }
+        }
+        Stmt::Loop { body } => {
+            for s in body {
+                collect_cbcmac_calls_stmt(&s.node, s.span, out);
+            }
+        }
+        Stmt::If { cond, then_branch, else_branch } => {
+            collect_cbcmac_calls_expr(&cond.node, cond.span, out);
+            for s in then_branch {
+                collect_cbcmac_calls_stmt(&s.node, s.span, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_cbcmac_calls_stmt(&s.node, s.span, out);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            collect_cbcmac_calls_expr(&scrutinee.node, scrutinee.span, out);
+            for (_, body) in arms {
+                for s in body {
+                    collect_cbcmac_calls_stmt(&s.node, s.span, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_cbcmac_calls_expr(expr: &Expr, span: Span, out: &mut Vec<Span>) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            if is_cbcmac_call(&callee.node) {
+                out.push(span);
+            }
+            collect_cbcmac_calls_expr(&callee.node, callee.span, out);
+            for a in args {
+                collect_cbcmac_calls_expr(&a.value.node, a.value.span, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_cbcmac_calls_expr(&lhs.node, lhs.span, out);
+            collect_cbcmac_calls_expr(&rhs.node, rhs.span, out);
+        }
+        Expr::Unary { expr, .. } | Expr::Card(expr) => {
+            collect_cbcmac_calls_expr(&expr.node, expr.span, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_cbcmac_calls_expr(&x.node, x.span, out);
+            }
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            collect_cbcmac_calls_expr(&cond.node, cond.span, out);
+            collect_cbcmac_calls_expr(&then_expr.node, then_expr.span, out);
+            collect_cbcmac_calls_expr(&else_expr.node, else_expr.span, out);
+        }
+        _ => {}
+    }
+}
+
+fn proto_has_fixed_len_check(stmts: &[Spanned<ProtoStmt>]) -> bool {
+    stmts.iter().any(|item| match &item.node {
+        ProtoStmt::ManualRound { body, .. }
+        | ProtoStmt::LoopRound { body, .. }
+        | ProtoStmt::Phase { body, .. } => proto_has_fixed_len_check(body),
+        ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+            body.iter().any(|s| stmt_has_fixed_len_check(&s.node))
+        }
+        ProtoStmt::Stmt(s) => stmt_has_fixed_len_check(s),
+        _ => false,
+    })
+}
+
+fn stmt_has_fixed_len_check(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => expr_is_fixed_len_check(&cond.node),
+        Stmt::If { cond, then_branch, else_branch } => {
+            expr_is_fixed_len_check(&cond.node)
+                || then_branch.iter().any(|s| stmt_has_fixed_len_check(&s.node))
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|eb| eb.iter().any(|s| stmt_has_fixed_len_check(&s.node)))
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            body.iter().any(|s| stmt_has_fixed_len_check(&s.node))
+        }
+        _ => false,
+    }
+}
+
+fn expr_is_fixed_len_check(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary { op: BinOp::Eq | BinOp::Ne, lhs, rhs } => {
+            expr_mentions_len(&lhs.node) || expr_mentions_len(&rhs.node)
+        }
+        Expr::Binary { op: BinOp::And | BinOp::Or, lhs, rhs } => {
+            expr_is_fixed_len_check(&lhs.node) || expr_is_fixed_len_check(&rhs.node)
+        }
+        Expr::Call { callee, .. } => matches!(
+            callee_base_name(&callee.node),
+            Some("fixed_len" | "check_len" | "assert_fixed_len")
+        ),
+        _ => false,
+    }
+}
+
+fn expr_mentions_len(expr: &Expr) -> bool {
+    match expr {
+        Expr::Card(_) => true,
+        Expr::Call { callee, .. } => matches!(
+            callee_base_name(&callee.node),
+            Some("len" | "length" | "byte_len" | "bit_len" | "size")
+        ),
+        Expr::Field { field, .. } => matches!(field.as_str(), "len" | "length" | "size"),
+        _ => false,
     }
 }

@@ -84,6 +84,8 @@ pub struct EvalOptions {
     pub gen_override: Option<String>,
     pub random_inputs: bool,
     pub redact_secrets: bool,
+    #[serde(default)]
+    pub trace_into_primitives: bool,
 }
 
 impl EvalOptions {
@@ -114,6 +116,7 @@ impl Default for EvalOptions {
             gen_override: None,
             random_inputs: false,
             redact_secrets: false,
+            trace_into_primitives: false,
         }
     }
 }

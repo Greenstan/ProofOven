@@ -1,0 +1,115 @@
+// Phase 4 Course Benchmark: Classic TLS 1.2 / SSLv3 Downgrade & ADH MITM vs. TLS 1.3
+// Pure-Oven executable specification (100% keyboard ASCII) runnable via `oven roast`,
+// `oven test`, and `oven check`.
+
+level L1
+import std.crypto.HMAC_SHA256
+import std.hash.SHA256
+
+fn modpow(base: Int, exp: Int, modulus: Int) -> Int:
+  result = 1
+  b = base % modulus
+  e = exp
+  while e > 0:
+    if (e % 2) == 1:
+      result = (result * b) % modulus
+    b = (b * b) % modulus
+    e = e / 2
+  return result
+
+// Classic TLS 1.2 / SSLv3 downgrade check (no sentinel vs. RFC 8446 sentinel)
+fn negotiate_classic_tls(client_max_ver: Int, server_ver: Int) -> Int:
+  // Classic negotiation blindly trusts wire version without downgrade sentinel
+  if server_ver <= client_max_ver:
+    return server_ver
+  return 0
+
+fn negotiate_tls13_with_sentinel(client_max_ver: Int, server_ver: Int, server_random_tail: String) -> Int:
+  // RFC 8446 Section 4.1.3 downgrade protection: TLS 1.3 client rejects TLS 1.2/1.1
+  // ServerHello carrying the "DOWNGRD1" sentinel.
+  if client_max_ver >= 13 and server_ver < 13 and server_random_tail == "DOWNGRD1":
+    return 0
+  if server_ver <= client_max_ver:
+    return server_ver
+  return 0
+
+// TLS 1.3 transcript-bound handshake authentication
+fn tls13_transcript(client_hello: String, server_hello: String, server_share: String) -> Bytes:
+  SHA256(client_hello + "|" + server_hello + "|" + server_share)
+
+fn tls13_cert_verify(server_sk: String, th: Bytes) -> Bytes:
+  HMAC_SHA256(server_sk, th)
+
+fn tls13_finished(dh_secret_tag: String, th: Bytes) -> Bytes:
+  hs_key = HMAC_SHA256(dh_secret_tag, th)
+  HMAC_SHA256(hs_key, th)
+
+fn tls13_client_verify(
+  client_hello: String,
+  server_hello: String,
+  observed_share: String,
+  dh_secret_tag: String,
+  server_sk_oracle: String,
+  received_cert_verify: Bytes,
+  received_finished: Bytes
+) -> Bool:
+  th = tls13_transcript(client_hello, server_hello, observed_share)
+  expected_cv = tls13_cert_verify(server_sk_oracle, th)
+  expected_fin = tls13_finished(dh_secret_tag, th)
+  return (received_cert_verify == expected_cv) and (received_finished == expected_fin)
+
+// Top-level executable verification for `oven roast`
+p = 2089
+g = 2
+a = 17
+b = 29
+m = 43
+
+A_pub = modpow(g, a, p)
+B_pub = modpow(g, b, p)
+M_pub = modpow(g, m, p)
+
+// 1. Anonymous-DH (ADH) MITM succeeds without authentication:
+k_alice_mitm = modpow(M_pub, a, p)
+k_mallory_alice = modpow(A_pub, m, p)
+k_bob_mitm = modpow(M_pub, b, p)
+k_mallory_bob = modpow(B_pub, m, p)
+assert(k_alice_mitm == k_mallory_alice, "ADH MITM: Mallory shares key with Alice")
+assert(k_bob_mitm == k_mallory_bob, "ADH MITM: Mallory shares key with Bob")
+assert(k_alice_mitm != k_bob_mitm, "ADH MITM: Alice and Bob hold distinct split keys")
+
+// 2. Classic SSLv3 downgrade succeeds without sentinel, blocked by TLS 1.3 sentinel:
+assert(negotiate_classic_tls(12, 3) == 3, "classic TLS allows SSLv3 downgrade")
+assert(negotiate_tls13_with_sentinel(13, 12, "DOWNGRD1") == 0, "TLS 1.3 sentinel blocks downgrade")
+
+// 3. Honest TLS 1.3 handshake verifies; MITM share substitution fails:
+server_sk = "tls13-server-longterm-sk"
+ch = "CH:TLS1.3:nonceA=0x1122"
+sh = "SH:TLS1.3:nonceB=0x3344"
+honest_th = tls13_transcript(ch, sh, "shareB=honest")
+honest_cv = tls13_cert_verify(server_sk, honest_th)
+honest_fin = tls13_finished("dh-shared-honest", honest_th)
+
+assert(tls13_client_verify(ch, sh, "shareB=honest", "dh-shared-honest", server_sk, honest_cv, honest_fin), "honest TLS 1.3 passes")
+assert(not tls13_client_verify(ch, sh, "shareB=mallory", "dh-shared-mitm", server_sk, honest_cv, honest_fin), "TLS 1.3 rejects MITM share")
+
+print("Classic TLS downgrade/ADH MITM vs TLS 1.3 transcript verification passed")
+
+test "Classic Anonymous-DH permits undetected MITM key splitting":
+  ka = modpow(M_pub, a, p)
+  kma = modpow(A_pub, m, p)
+  kb = modpow(M_pub, b, p)
+  kmb = modpow(B_pub, m, p)
+  assert(ka == kma, "Mallory matches Alice")
+  assert(kb == kmb, "Mallory matches Bob")
+  assert(ka != kb, "split session keys")
+
+test "Classic TLS 1.2 allows SSLv3 downgrade while TLS 1.3 sentinel rejects it":
+  assert(negotiate_classic_tls(12, 3) == 3, "classic downgrade succeeds")
+  assert(negotiate_tls13_with_sentinel(13, 13, "NORMAL00") == 13, "normal TLS 1.3 succeeds")
+  assert(negotiate_tls13_with_sentinel(13, 12, "DOWNGRD1") == 0, "downgraded TLS 1.2 rejected")
+
+test "TLS 1.3 transcript-bound CertificateVerify and Finished defeat MITM":
+  assert(tls13_client_verify(ch, sh, "shareB=honest", "dh-shared-honest", server_sk, honest_cv, honest_fin), "honest handshake succeeds")
+  assert(not tls13_client_verify(ch, sh, "shareB=mallory", "dh-shared-honest", server_sk, honest_cv, honest_fin), "tampered share breaks transcript")
+  assert(not tls13_client_verify(ch, "SH:TLS1.2:downgrade", "shareB=honest", "dh-shared-honest", server_sk, honest_cv, honest_fin), "tampered ServerHello breaks transcript")

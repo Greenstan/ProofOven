@@ -1,0 +1,97 @@
+// Phase 4 Course Benchmark: Needham-Schroeder (1978) Symmetric Protocol &
+// Denning-Sacco (1981) Stale-Key Replay Attack + Timestamp-Fixed Verification.
+// Pure-Oven executable specification (100% keyboard ASCII) runnable via `oven roast`,
+// `oven test`, and `oven check`.
+
+level L1
+import std.crypto.HMAC_SHA256
+
+struct Ns78Ticket:
+  session_key: String
+  alice_id: String
+  mac: Bytes
+
+struct Ds81Ticket:
+  session_key: String
+  alice_id: String
+  timestamp: Int
+  mac: Bytes
+
+// Needham-Schroeder (1978) symmetric ticket: KDC binds (K_AB, Alice) under K_BS
+// with NO timestamp or freshness check.
+fn ns78_issue_ticket(k_bs: String, k_ab: String, alice_id: String) -> Ns78Ticket:
+  tag = HMAC_SHA256(k_bs, "ns78|" + k_ab + "|" + alice_id)
+  return Ns78Ticket { session_key: k_ab, alice_id: alice_id, mac: tag }
+
+fn ns78_bob_verify_ticket(k_bs: String, ticket: Ns78Ticket) -> Bool:
+  expected = HMAC_SHA256(k_bs, "ns78|" + ticket.session_key + "|" + ticket.alice_id)
+  return ticket.mac == expected
+
+fn ns_challenge_response(k_ab: String, nonce_tag: String) -> Bytes:
+  HMAC_SHA256(k_ab, "ns-resp|" + nonce_tag)
+
+// Denning-Sacco (1981) timestamp-fixed ticket: KDC binds (K_AB, Alice, T) under K_BS
+fn ds81_issue_ticket(k_bs: String, k_ab: String, alice_id: String, ts: Int, ts_tag: String) -> Ds81Ticket:
+  tag = HMAC_SHA256(k_bs, "ds81|" + k_ab + "|" + alice_id + "|" + ts_tag)
+  return Ds81Ticket { session_key: k_ab, alice_id: alice_id, timestamp: ts, mac: tag }
+
+fn ds81_bob_verify_ticket(k_bs: String, ticket: Ds81Ticket, ts_tag: String, now: Int, max_skew: Int) -> Bool:
+  expected = HMAC_SHA256(k_bs, "ds81|" + ticket.session_key + "|" + ticket.alice_id + "|" + ts_tag)
+  if ticket.mac != expected:
+    return false
+  age = now - ticket.timestamp
+  if age < 0:
+    return false
+  if age > max_skew:
+    return false
+  return true
+
+// Top-level executable verification for `oven roast`
+k_bs = "kdc-bob-longterm-key"
+k_ab_old = "session-key-epoch-1-compromised"
+k_ab_fresh = "session-key-epoch-2-fresh"
+
+// 1. Honest NS-78 run
+t_ns78 = ns78_issue_ticket(k_bs, k_ab_old, "Alice")
+assert(ns78_bob_verify_ticket(k_bs, t_ns78), "honest NS-78 ticket verifies")
+resp_honest = ns_challenge_response(k_ab_old, "nb=777-1")
+assert(resp_honest == ns_challenge_response(t_ns78.session_key, "nb=777-1"), "honest NS-78 challenge succeeds")
+
+// 2. Denning-Sacco stale-key replay against NS-78:
+// Attacker replays old ticket t_ns78 at t=5000 using compromised k_ab_old.
+// Because NS-78 lacks timestamps, Bob accepts the replayed ticket and attacker answers Bob's new challenge!
+bob_accepts_replay = ns78_bob_verify_ticket(k_bs, t_ns78)
+attacker_resp = ns_challenge_response(k_ab_old, "nb=999-1")
+bob_expects_resp = ns_challenge_response(t_ns78.session_key, "nb=999-1")
+assert(bob_accepts_replay and (attacker_resp == bob_expects_resp), "NS-78 is vulnerable to Denning-Sacco replay")
+
+// 3. Denning-Sacco (1981) timestamp-fixed protocol defeats the replay:
+t_ds81_old = ds81_issue_ticket(k_bs, k_ab_old, "Alice", 1000, "1000")
+t_ds81_fresh = ds81_issue_ticket(k_bs, k_ab_fresh, "Alice", 4980, "4980")
+
+assert(ds81_bob_verify_ticket(k_bs, t_ds81_fresh, "4980", 5000, 60), "fresh DS-81 ticket accepted within skew")
+assert(not ds81_bob_verify_ticket(k_bs, t_ds81_old, "1000", 5000, 60), "stale DS-81 replayed ticket rejected")
+assert(not ds81_bob_verify_ticket(k_bs, t_ds81_old, "4980", 5000, 60), "forged timestamp tag rejected by MAC")
+
+print("Needham-Schroeder (1978) and Denning-Sacco (1981) protocol checks passed")
+
+test "Needham-Schroeder (1978) honest handshake succeeds":
+  t = ns78_issue_ticket(k_bs, k_ab_fresh, "Alice")
+  assert(ns78_bob_verify_ticket(k_bs, t), "ticket valid")
+  r1 = ns_challenge_response(k_ab_fresh, "nb=42-1")
+  r2 = ns_challenge_response(t.session_key, "nb=42-1")
+  assert(r1 == r2, "nonce-1 response matches")
+
+test "Denning-Sacco stale-key replay succeeds on classic NS-78":
+  stale_ticket = ns78_issue_ticket(k_bs, k_ab_old, "Alice")
+  assert(ns78_bob_verify_ticket(k_bs, stale_ticket), "Bob accepts stale ticket without timestamp")
+  replay_resp = ns_challenge_response(k_ab_old, "nb=888-1")
+  assert(replay_resp == ns_challenge_response(stale_ticket.session_key, "nb=888-1"), "attacker impersonates Alice")
+
+test "Denning-Sacco (1981) timestamp-fixed ticket defeats stale replay and tampering":
+  fresh = ds81_issue_ticket(k_bs, k_ab_fresh, "Alice", 4950, "4950")
+  stale = ds81_issue_ticket(k_bs, k_ab_old, "Alice", 1000, "1000")
+  assert(ds81_bob_verify_ticket(k_bs, fresh, "4950", 5000, 60), "fresh ticket passes")
+  assert(not ds81_bob_verify_ticket(k_bs, stale, "1000", 5000, 60), "stale ticket rejected")
+  assert(not ds81_bob_verify_ticket(k_bs, stale, "4990", 5000, 60), "tampered timestamp rejected")
+  assert(not ds81_bob_verify_ticket(k_bs, fresh, "4950", 4900, 60), "future-dated ticket rejected")

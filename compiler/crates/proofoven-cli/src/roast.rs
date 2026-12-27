@@ -533,6 +533,450 @@ fn collect_breakpoint_hits(trace: &[TraceEvent], bp: &TraceBreakpoint) -> Vec<Tr
     }
 }
 
+fn decode_hex_bytes(raw: &str) -> Option<Vec<u8>> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_ascii_whitespace() && *c != '_').collect();
+    if cleaned.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    for i in (0..cleaned.len()).step_by(2) {
+        let byte = u8::from_str_radix(&cleaned[i..i + 2], 16).ok()?;
+        out.push(byte);
+    }
+    Some(out)
+}
+
+fn encode_hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn parse_simple_literal_bytes(
+    expr: &str,
+    bindings: &std::collections::HashMap<String, Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let s = expr.trim();
+    if let Some(rest) = s.strip_prefix("hex\"")
+        && let Some(inner) = rest.strip_suffix('"')
+    {
+        return decode_hex_bytes(inner);
+    }
+    if let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        return Some(inner.as_bytes().to_vec());
+    }
+    if let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        let mut out = Vec::new();
+        for part in inner.split(',') {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let val = if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+                u8::from_str_radix(hex, 16).ok()?
+            } else {
+                p.parse::<u8>().ok()?
+            };
+            out.push(val);
+        }
+        return Some(out);
+    }
+    if let Some(val) = bindings.get(s) {
+        return Some(val.clone());
+    }
+    None
+}
+
+fn split_call_args_top_level(args: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut prev_escape = false;
+    for ch in args.chars() {
+        if in_str {
+            cur.push(ch);
+            if prev_escape {
+                prev_escape = false;
+            } else if ch == '\\' {
+                prev_escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_str = true;
+                cur.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                parts.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    parts
+}
+
+fn trace_sha256_primitive(input: &[u8], base_step: &mut usize) -> Vec<TraceEvent> {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(((input.len() + 9 + 63) / 64) * 64);
+    padded.extend_from_slice(input);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut events = Vec::new();
+    let num_blocks = padded.len() / 64;
+    for (blk_idx, chunk) in padded.chunks_exact(64).enumerate() {
+        *base_step += 1;
+        events.push(TraceEvent {
+            step: *base_step,
+            round: blk_idx as u64,
+            party: Some("SHA256".to_string()),
+            kind: "sha256.pad".to_string(),
+            detail: format!(
+                "block {}/{num_blocks} ({} input bytes, {bit_len} bits) padded=0x{}...",
+                blk_idx + 1,
+                input.len(),
+                encode_hex_bytes(&chunk[..16])
+            ),
+        });
+
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        *base_step += 1;
+        events.push(TraceEvent {
+            step: *base_step,
+            round: blk_idx as u64,
+            party: Some("SHA256".to_string()),
+            kind: "sha256.schedule".to_string(),
+            detail: format!(
+                "W[0..64] expanded: W[0]={:08x} W[1]={:08x} W[15]={:08x} W[16]={:08x} W[63]={:08x}",
+                w[0], w[1], w[15], w[16], w[63]
+            ),
+        });
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for r in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[r])
+                .wrapping_add(w[r]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+
+            *base_step += 1;
+            events.push(TraceEvent {
+                step: *base_step,
+                round: r as u64,
+                party: Some("SHA256".to_string()),
+                kind: "sha256.round".to_string(),
+                detail: format!(
+                    "round {:02} W[{r}]={:08x} (a..h)=({a:08x},{b:08x},{c:08x},{d:08x},{e:08x},{f:08x},{g:08x},{hh:08x})",
+                    r, w[r]
+                ),
+            });
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut digest = String::with_capacity(64);
+    for word in h {
+        digest.push_str(&format!("{word:08x}"));
+    }
+    *base_step += 1;
+    events.push(TraceEvent {
+        step: *base_step,
+        round: 64,
+        party: Some("SHA256".to_string()),
+        kind: "sha256.digest".to_string(),
+        detail: format!("digest=0x{digest}"),
+    });
+    events
+}
+
+fn aes_gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 {
+            p ^= a;
+        }
+        let hi = (a & 0x80) != 0;
+        a <<= 1;
+        if hi {
+            a ^= 0x1b;
+        }
+        b >>= 1;
+    }
+    p
+}
+
+fn trace_aes128_primitive(key_in: &[u8], pt_in: &[u8], base_step: &mut usize) -> Vec<TraceEvent> {
+    const SBOX: [u8; 256] = [
+        0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+        0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+        0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+        0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+        0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+        0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+        0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+        0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+        0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+        0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+        0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+        0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+        0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+        0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+        0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+        0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+    ];
+    const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+    let mut key = [0u8; 16];
+    let mut state = [0u8; 16];
+    for i in 0..16.min(key_in.len()) {
+        key[i] = key_in[i];
+    }
+    for i in 0..16.min(pt_in.len()) {
+        state[i] = pt_in[i];
+    }
+
+    // Key expansion -> 11 round keys (176 bytes)
+    let mut rk = [0u8; 176];
+    rk[..16].copy_from_slice(&key);
+    for round in 1..=10 {
+        let prev = (round - 1) * 16;
+        let cur = round * 16;
+        let mut t = [rk[cur - 4], rk[cur - 3], rk[cur - 2], rk[cur - 1]];
+        t.rotate_left(1);
+        for b in &mut t {
+            *b = SBOX[*b as usize];
+        }
+        t[0] ^= RCON[round - 1];
+        for i in 0..4 {
+            rk[cur + i] = rk[prev + i] ^ t[i];
+        }
+        for i in 4..16 {
+            rk[cur + i] = rk[prev + i] ^ rk[cur + i - 4];
+        }
+    }
+
+    let mut events = Vec::new();
+    // Round 0: AddRoundKey
+    for i in 0..16 {
+        state[i] ^= rk[i];
+    }
+    *base_step += 1;
+    events.push(TraceEvent {
+        step: *base_step,
+        round: 0,
+        party: Some("AES128".to_string()),
+        kind: "aes128.round".to_string(),
+        detail: format!("round 00 AddRoundKey state={}", encode_hex_bytes(&state)),
+    });
+
+    for round in 1..=10 {
+        // SubBytes
+        for b in &mut state {
+            *b = SBOX[*b as usize];
+        }
+        let after_sub = encode_hex_bytes(&state);
+
+        // ShiftRows (column-major 4x4 state)
+        let s = state;
+        state = [
+            s[0], s[5], s[10], s[15],
+            s[4], s[9], s[14], s[3],
+            s[8], s[13], s[2], s[7],
+            s[12], s[1], s[6], s[11],
+        ];
+        let after_shift = encode_hex_bytes(&state);
+
+        let after_mix = if round < 10 {
+            for col in 0..4 {
+                let c0 = state[4 * col];
+                let c1 = state[4 * col + 1];
+                let c2 = state[4 * col + 2];
+                let c3 = state[4 * col + 3];
+                state[4 * col] = aes_gf_mul(2, c0) ^ aes_gf_mul(3, c1) ^ c2 ^ c3;
+                state[4 * col + 1] = c0 ^ aes_gf_mul(2, c1) ^ aes_gf_mul(3, c2) ^ c3;
+                state[4 * col + 2] = c0 ^ c1 ^ aes_gf_mul(2, c2) ^ aes_gf_mul(3, c3);
+                state[4 * col + 3] = aes_gf_mul(3, c0) ^ c1 ^ c2 ^ aes_gf_mul(2, c3);
+            }
+            Some(encode_hex_bytes(&state))
+        } else {
+            None
+        };
+
+        // AddRoundKey
+        let rk_off = round * 16;
+        for i in 0..16 {
+            state[i] ^= rk[rk_off + i];
+        }
+        let after_ark = encode_hex_bytes(&state);
+
+        *base_step += 1;
+        let detail = if let Some(mix) = after_mix {
+            format!(
+                "round {round:02} SubBytes={after_sub} ShiftRows={after_shift} MixColumns={mix} AddRoundKey={after_ark}"
+            )
+        } else {
+            format!(
+                "round {round:02} SubBytes={after_sub} ShiftRows={after_shift} AddRoundKey={after_ark}"
+            )
+        };
+        events.push(TraceEvent {
+            step: *base_step,
+            round: round as u64,
+            party: Some("AES128".to_string()),
+            kind: "aes128.round".to_string(),
+            detail,
+        });
+    }
+
+    *base_step += 1;
+    events.push(TraceEvent {
+        step: *base_step,
+        round: 10,
+        party: Some("AES128".to_string()),
+        kind: "aes128.ciphertext".to_string(),
+        detail: format!("ciphertext=0x{}", encode_hex_bytes(&state)),
+    });
+    events
+}
+
+fn collect_primitive_subcomponent_trace(source: &str, start_step: usize) -> Vec<TraceEvent> {
+    let mut bindings: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        if let Some((lhs, rhs)) = code.split_once('=')
+            && !lhs.contains('(')
+            && !rhs.starts_with('=')
+        {
+            let name = lhs.trim().trim_start_matches("let ").trim();
+            if !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && let Some(bytes) = parse_simple_literal_bytes(rhs, &bindings)
+            {
+                bindings.insert(name.to_string(), bytes);
+            }
+        }
+    }
+
+    let mut events = Vec::new();
+    let mut step = start_step;
+
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or("");
+        // Scan for SHA256(...)
+        let mut rest = code;
+        while let Some(pos) = rest.find("SHA256(") {
+            let after = &rest[pos + "SHA256(".len()..];
+            if let Some(end) = after.find(')') {
+                let arg_str = &after[..end];
+                let input = parse_simple_literal_bytes(arg_str, &bindings).unwrap_or_default();
+                events.extend(trace_sha256_primitive(&input, &mut step));
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+
+        // Scan for AES128.encrypt(...) or AES128(...)
+        for pat in ["AES128.encrypt(", "AES128_encrypt(", "AES128("] {
+            let mut r2 = code;
+            while let Some(pos) = r2.find(pat) {
+                let after = &r2[pos + pat.len()..];
+                if let Some(end) = after.find(')') {
+                    let args = split_call_args_top_level(&after[..end]);
+                    let key = args
+                        .first()
+                        .and_then(|a| parse_simple_literal_bytes(a, &bindings))
+                        .unwrap_or_else(|| vec![0u8; 16]);
+                    let pt = args
+                        .get(1)
+                        .and_then(|a| parse_simple_literal_bytes(a, &bindings))
+                        .unwrap_or_else(|| vec![0u8; 16]);
+                    events.extend(trace_aes128_primitive(&key, &pt, &mut step));
+                    r2 = &after[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    events
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_trace(
     file: &Path,
@@ -542,6 +986,7 @@ pub fn cmd_trace(
     save_trace: Option<&Path>,
     tui: bool,
     break_on: Option<&str>,
+    into_primitives: bool,
     resolved: &ResolvedConfig,
     manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
@@ -557,7 +1002,7 @@ pub fn cmd_trace(
         None => None,
     };
 
-    let (display, _source, ast) = match parse_file_only(file, cfg) {
+    let (display, source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
@@ -583,12 +1028,21 @@ pub fn cmd_trace(
         return 1;
     }
     let used_seed = opts.seed;
-    let report = match roast_file(&ast, opts) {
+    let mut report = match roast_file(&ast, opts) {
         Ok(r) => r,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
+    };
+
+    // Zero overhead when `--into-primitives` is false.
+    let primitive_trace = if into_primitives {
+        let prim_events = collect_primitive_subcomponent_trace(&source, report.trace.len());
+        report.trace.extend(prim_events.iter().cloned());
+        prim_events
+    } else {
+        Vec::new()
     };
 
     if let Some(tp) = save_trace
@@ -624,6 +1078,9 @@ pub fn cmd_trace(
         cfg.print_json(&serde_json::json!({
             "ok": true,
             "file": display,
+            "into_primitives": into_primitives,
+            "primitive_trace_count": primitive_trace.len(),
+            "primitive_trace": primitive_trace,
             "break_on": break_on,
             "breakpoint_hit_count": breakpoint_hits.len(),
             "breakpoint_hits": breakpoint_hits,
@@ -640,6 +1097,12 @@ pub fn cmd_trace(
         report.trace.len(),
         report.party_views.len()
     )];
+    if into_primitives {
+        header.push(format!(
+            "Prims --into-primitives enabled · {} subcomponent step(s)",
+            primitive_trace.len()
+        ));
+    }
     if let Some(spec) = break_on {
         header.push(format!(
             "Break {}  ·  {} hit(s)",
@@ -664,6 +1127,17 @@ pub fn cmd_trace(
             );
         }
         sections.push(bsec);
+    }
+
+    if into_primitives && !primitive_trace.is_empty() {
+        let mut psec = vec![cfg.bold(&format!(
+            "Primitive Subcomponent Trace ({} step(s))",
+            primitive_trace.len()
+        ))];
+        for ev in &primitive_trace {
+            psec.push(format!("  [{}] {}", ev.kind, ev.detail));
+        }
+        sections.push(psec);
     }
 
     if report.trace.is_empty() {

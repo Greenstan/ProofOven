@@ -411,7 +411,7 @@ fn expr_to_sexp_translates_syntax_ast() {
 #[test]
 fn rule_manifest_covers_all_4_strata_and_bijects_lean_1_to_1() {
     let manifest = rule_manifest();
-    assert!(manifest.len() >= 24, "expected >= 24 rules, got {}", manifest.len());
+    assert_eq!(manifest.len(), 65, "expected exact 65 rules across 4 strata, got {}", manifest.len());
 
     // All 4 strata represented
     let strata: BTreeSet<RewriteStratum> = manifest.iter().map(|r| r.stratum).collect();
@@ -690,5 +690,151 @@ fn sort_inference_and_sort_conflict_block_cross_sort_rewrites() {
     assert!(
         replay_trace(&forged_cross_sort).is_err(),
         "forged cross-sort rw_xor_self on Group operands must fail replay_trace"
+    );
+}
+
+// ── 9. Phase 4A: 65-Rule Batch Scaling & Memory-Ceiling Stress Tests ────────
+
+#[test]
+fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
+    let strict_budget = EggBudget {
+        node_limit: 4_000,
+        iter_limit: 30,
+        time_limit_ms: 250,
+    };
+
+    // Representative batch covering all 4 new Phase 4A rule families:
+    //  1) BitVec / ARX / masking
+    //  2) Modular arithmetic, Group & Bilinear Pairing
+    //  3) TDP, NTT, Homomorphic Encryption & General Unused Sampling
+    //  4) Stateful RO repeat, AEAD, KEM & Sequential Package Composition
+    let cases: &[(&str, &str)] = &[
+        // Family 1: BitVec / ARX
+        (
+            "(xor (or (and (bnot (bnot (rotr (rotl bv_x 7) 7))) (bnot (bnot (rotr (rotl bv_x 7) 7)))) 0) (and bv_y 0))",
+            "bv_x",
+        ),
+        ("(xor bv_y (xor bv_y (or bv_z bv_z)))", "bv_z"),
+        ("(xor (xor (bnot (bnot bv_a)) bv_b) bv_b)", "bv_a"),
+        // Family 2: Modular Arithmetic, Group & Pairing
+        (
+            "(sub (add (mul 1 (add 0 (neg (neg zm_a)))) zm_b) zm_b)",
+            "zm_a",
+        ),
+        ("(add (mul zm_a 0) (sub zm_c zm_c))", "0"),
+        (
+            "(gmul (ginv (ginv (gexp g 1))) (gmul (ginv h) h))",
+            "g",
+        ),
+        (
+            "(pairing (gexp g1 zm_a) (gexp g2 zm_b))",
+            "(gexp (pairing g1 g2) (mul zm_a zm_b))",
+        ),
+        // Family 3: TDP, NTT, Homomorphic & General Unused Sample
+        (
+            "(tdp_eval pk (tdp_inv td (tdp_inv td (tdp_eval pk tdp_m))))",
+            "tdp_m",
+        ),
+        ("(ntt (intt (intt (ntt poly1))))", "poly1"),
+        (
+            "(paillier_dec sk_p (gmul c1 c2))",
+            "(add (paillier_dec sk_p c2) (paillier_dec sk_p c1))",
+        ),
+        (
+            "(gm_dec sk_gm (gmul c3 c4))",
+            "(xor (gm_dec sk_gm c4) (gm_dec sk_gm c3))",
+        ),
+        (
+            "(elgamal_dec sk_eg (gmul c5 c6))",
+            "(gmul (elgamal_dec sk_eg c6) (elgamal_dec sk_eg c5))",
+        ),
+        ("(sample r_unused custom_dist (intt (ntt poly2)))", "poly2"),
+        // Family 4: Stateful RO repeat, AEAD, KEM & PkgSeq
+        (
+            "(ro_repeat tag ro_in)",
+            "(pair (presample tag ro_in) (eager_ro tag ro_in))",
+        ),
+        (
+            "(aead_dec aead_k nonce ad (aead_enc aead_k nonce ad (xor (xor msg pad) pad)))",
+            "msg",
+        ),
+        (
+            "(kem_decaps kem_sk (kem_encaps kem_pk kem_r))",
+            "(kem_ss kem_pk kem_r)",
+        ),
+        (
+            "(pkg_seq (pkg_seq pkg_p pkg_q) pkg_r)",
+            "(pkg_seq pkg_p (pkg_seq pkg_q pkg_r))",
+        ),
+    ];
+
+    let batch_start = Instant::now();
+    for &(lhs, rhs) in cases {
+        let outcome = prove_equiv(lhs, rhs, strict_budget);
+        match outcome {
+            EquivOutcome::Proved(trace) => {
+                assert!(
+                    trace.replayed_valid,
+                    "trace must be replayed_valid for {lhs} == {rhs}"
+                );
+                replay_trace(&trace).unwrap_or_else(|e| {
+                    panic!("independent replay_trace failed for {lhs} == {rhs}: {e}")
+                });
+            }
+            other => panic!("expected Proved({lhs} == {rhs}) under strict budget, got {other:?}"),
+        }
+    }
+    let elapsed_ms = batch_start.elapsed().as_millis();
+
+    // Memory-ceiling stress check: saturate all 17 complex LHS+RHS terms together in one shared
+    // e-graph with all 65 rules under strict node_limit=4_000 and time_limit=250ms.
+    let shared_start = Instant::now();
+    let mut shared_eg: EGraph<CryptoLang, CryptoAnalysis> = EGraph::default();
+    let mut pairs = Vec::with_capacity(cases.len());
+    for &(lhs, rhs) in cases {
+        let l = shared_eg.add_expr(&parse_expr(lhs).unwrap());
+        let r = shared_eg.add_expr(&parse_expr(rhs).unwrap());
+        pairs.push((l, r, lhs, rhs));
+    }
+    shared_eg.rebuild();
+
+    let runner = Runner::default()
+        .with_egraph(shared_eg)
+        .with_node_limit(4_000)
+        .with_iter_limit(15)
+        .with_time_limit(std::time::Duration::from_millis(250))
+        .run(&all_rules());
+    let shared_ms = shared_start.elapsed().as_millis();
+
+    assert!(
+        runner.egraph.total_size() <= 4_500,
+        "shared 65-rule e-graph blew up: {} nodes",
+        runner.egraph.total_size()
+    );
+    for (l, r, lhs, rhs) in pairs {
+        assert_eq!(
+            runner.egraph.find(l),
+            runner.egraph.find(r),
+            "shared 65-rule saturation missed equivalence: {lhs} == {rhs}"
+        );
+    }
+
+    // In release mode, both batch and shared saturation must complete well under 250 ms.
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed_ms < 250,
+            "65-rule batch scaling took {elapsed_ms} ms (must be < 250 ms in release)"
+        );
+        assert!(
+            shared_ms < 250,
+            "65-rule shared saturation took {shared_ms} ms (must be < 250 ms in release)"
+        );
+    }
+    eprintln!(
+        "[65-rule scaling] batch={}ms, shared={}ms, shared_nodes={}, shared_iters={}",
+        elapsed_ms,
+        shared_ms,
+        runner.egraph.total_size(),
+        runner.iterations.len()
     );
 }

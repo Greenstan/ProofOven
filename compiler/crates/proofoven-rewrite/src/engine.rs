@@ -350,7 +350,10 @@ fn try_expand_dead_sample(
     after_idx: usize,
     egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
 ) -> Option<(Vec<RewriteStep>, usize)> {
-    if rule_id != "rw_dead_sample_elim" && rule_id != "rw_dead_sample_elim_zq" {
+    if rule_id != "rw_dead_sample_elim"
+        && rule_id != "rw_dead_sample_elim_zq"
+        && rule_id != "rw_sample_unused_elim"
+    {
         return None;
     }
     if dir_str != "forward" {
@@ -812,6 +815,14 @@ fn check_rule_side_condition(
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
             !subtree_free_vars(expr, body_id).contains(&k_sym)
         }
+        "rw_sample_unused_elim" => {
+            let Some(k_id) = get_var_id(active_env, "?k") else { return false };
+            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
+            let Some(body_id) = get_var_id(active_env, "?body") else { return false };
+            let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
+            !matches!(expr[d_id], CryptoLang::Uniform | CryptoLang::UniformZq)
+                && !subtree_free_vars(expr, body_id).contains(&k_sym)
+        }
         "rw_sample_commute" => {
             let (Some(a_id), Some(b_id), Some(da_id), Some(db_id)) = (
                 get_var_id(env, "?a"),
@@ -842,10 +853,28 @@ fn check_rule_side_condition(
         | "rw_xor_zero_right"
         | "rw_xor_zero_left"
         | "rw_xor_self"
-        | "rw_xor_cancel_right" => {
+        | "rw_xor_cancel_right"
+        | "rw_bv_and_idemp"
+        | "rw_bv_or_idemp"
+        | "rw_bv_and_zero"
+        | "rw_bv_or_zero"
+        | "rw_bv_xor_cancel_right"
+        | "rw_bv_xor_cancel_left"
+        | "rw_bv_not_inv" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec))
+        }
+        "rw_bv_rotl_rotr_inv" => {
+            let x_ok = get_var_id(active_env, "?x")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec));
+            let k_ok = get_var_id(active_env, "?k").is_some_and(|id| {
+                matches!(
+                    infer_subtree_sort(expr, id),
+                    Sort::Unknown | Sort::ZMod | Sort::BitVec
+                )
+            });
+            x_ok && k_ok
         }
         "rw_add_comm"
         | "rw_add_assoc"
@@ -853,7 +882,15 @@ fn check_rule_side_condition(
         | "rw_sub_self"
         | "rw_mul_comm"
         | "rw_mul_assoc"
-        | "rw_mul_one_right" => {
+        | "rw_mul_one_right"
+        | "rw_mod_add_zero"
+        | "rw_mod_mul_one"
+        | "rw_mod_mul_zero"
+        | "rw_mod_neg_inv"
+        | "rw_mod_sub_self"
+        | "rw_mod_sub_cancel"
+        | "rw_ntt_intt_inv"
+        | "rw_intt_ntt_inv" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
@@ -862,7 +899,11 @@ fn check_rule_side_condition(
         | "rw_gmul_assoc"
         | "rw_gmul_id_right"
         | "rw_gmul_inv_right"
-        | "rw_gexp_zero" => {
+        | "rw_gexp_zero"
+        | "rw_grp_inv_inv"
+        | "rw_grp_mul_inv_self"
+        | "rw_grp_exp_zero"
+        | "rw_grp_exp_one" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
@@ -876,10 +917,36 @@ fn check_rule_side_condition(
                 .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
             g_ok && a_ok && b_ok
         }
+        "rw_pairing_bilin_left" => {
+            let g1_ok = get_var_id(active_env, "?g1")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let g2_ok = get_var_id(active_env, "?g2")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let a_ok = get_var_id(active_env, "?a")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            g1_ok && g2_ok && a_ok
+        }
+        "rw_pairing_bilin_right" => {
+            let g1_ok = get_var_id(active_env, "?g1")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let g2_ok = get_var_id(active_env, "?g2")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let b_ok = get_var_id(active_env, "?b")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            g1_ok && g2_ok && b_ok
+        }
+        "rw_paillier_add_hom" | "rw_gm_xor_hom" | "rw_elgamal_mul_hom" => {
+            let c1_ok = get_var_id(active_env, "?c1")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let c2_ok = get_var_id(active_env, "?c2")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            c1_ok && c2_ok
+        }
         "rw_ssp_comp_assoc"
         | "rw_ssp_comp_id_left"
         | "rw_ssp_comp_id_right"
-        | "rw_ssp_par_comm" => {
+        | "rw_ssp_par_comm"
+        | "rw_pkg_seq_assoc" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Pkg))

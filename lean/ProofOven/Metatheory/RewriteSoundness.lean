@@ -989,4 +989,270 @@ theorem rw_ssp_par_comm_sound {I₁ I₂ E₁ E₂ : ProofOven.Kernel.Interface}
          CompTree.swapSum_map, CompTree.map_comp, CompTree.swapSum_liftQueryRight]
      rfl⟩
 
+-- ════════════════════════════════════════════════════════════════════════════
+-- PHASE 4A EXPANSION: 32 New Verified Rewrite Rules (33 -> 65)
+-- ════════════════════════════════════════════════════════════════════════════
+
+/-- Group with identity exponentiation law `g^1 = g`. -/
+structure ExpOneGroup (G : Type) (q : Nat) extends CommCryptoGroup G q where
+  gexp_one : ∀ g : G, gexp g (ZModN.one q hq) = g
+
+/-- Bilinear pairing `e : G₁ × G₂ → GT` over groups of order `q`. -/
+structure BilinearPairing (G₁ G₂ GT : Type) (q : Nat) where
+  grp1        : CommCryptoGroup G₁ q
+  grp2        : CommCryptoGroup G₂ q
+  grpT        : CommCryptoGroup GT q
+  pair        : G₁ → G₂ → GT
+  bilin_left  : ∀ (g₁ : G₁) (g₂ : G₂) (a : ZModN q),
+    pair (grp1.gexp g₁ a) g₂ = grpT.gexp (pair g₁ g₂) a
+  bilin_right : ∀ (g₁ : G₁) (g₂ : G₂) (b : ZModN q),
+    pair g₁ (grp2.gexp g₂ b) = grpT.gexp (pair g₁ g₂) b
+
+/-- Trapdoor permutation family `(eval, invert)` with key-pair relation. -/
+structure TrapdoorPerm (PK TD X : Type) where
+  keyPair     : PK → TD → Prop
+  eval        : PK → X → X
+  invert      : TD → X → X
+  eval_invert : ∀ pk td x, keyPair pk td → invert td (eval pk x) = x
+  invert_eval : ∀ pk td y, keyPair pk td → eval pk (invert td y) = y
+
+/-- Invertible Number-Theoretic Transform pair `(ntt, intt)` on ring `R`. -/
+structure NttTransform (R : Type) where
+  ntt      : R → R
+  intt     : R → R
+  intt_ntt : ∀ x, intt (ntt x) = x
+  ntt_intt : ∀ x, ntt (intt x) = x
+
+/-- Additively homomorphic Paillier cryptosystem over `Z_N`. -/
+structure PaillierScheme (SK CT : Type) (N : Nat) where
+  ctMul   : CT → CT → CT
+  dec     : SK → CT → ZModN N
+  add_hom : ∀ sk c₁ c₂, dec sk (ctMul c₁ c₂) = ZModN.add (dec sk c₁) (dec sk c₂)
+
+/-- XOR-homomorphic Goldwasser-Micali cryptosystem over `BitVec n`. -/
+structure GoldwasserMicaliScheme (SK CT : Type) (n : Nat) where
+  ctMul   : CT → CT → CT
+  dec     : SK → CT → BitVec n
+  xor_hom : ∀ sk c₁ c₂, dec sk (ctMul c₁ c₂) = dec sk c₁ ^^^ dec sk c₂
+
+/-- Multiplicatively homomorphic ElGamal cryptosystem over group `M`. -/
+structure ElGamalScheme (SK CT M : Type) (q : Nat) where
+  grpM    : CommCryptoGroup M q
+  ctMul   : CT → CT → CT
+  dec     : SK → CT → M
+  mul_hom : ∀ sk c₁ c₂, dec sk (ctMul c₁ c₂) = grpM.mul (dec sk c₁) (dec sk c₂)
+
+/-- Authenticated Encryption with Associated Data (AEAD) correctness interface. -/
+structure AeadScheme (K N AD M CT : Type) where
+  enc       : K → N → AD → M → CT
+  dec       : K → N → AD → CT → Option M
+  roundtrip : ∀ k n ad m, dec k n ad (enc k n ad m) = some m
+
+/-- Key Encapsulation Mechanism (KEM) correctness interface. -/
+structure KemScheme (PK SK R CT SS : Type) where
+  keyPair   : PK → SK → Prop
+  encaps    : PK → R → CT × SS
+  decaps    : SK → CT → Option SS
+  roundtrip : ∀ pk sk r, keyPair pk sk → decaps sk (encaps pk r).1 = some (encaps pk r).2
+
+-- ── Phase 4A Stratum 1: BitVec / XOR / Masking / ARX (8 theorems) ──────────
+
+theorem rw_bv_and_idemp_sound {n : Nat} (x : BitVec n) :
+    x &&& x = x :=
+  BitVec.and_self
+
+theorem rw_bv_or_idemp_sound {n : Nat} (x : BitVec n) :
+    x ||| x = x :=
+  BitVec.or_self
+
+theorem rw_bv_and_zero_sound {n : Nat} (x : BitVec n) :
+    x &&& (0#n) = 0#n :=
+  BitVec.and_zero
+
+theorem rw_bv_or_zero_sound {n : Nat} (x : BitVec n) :
+    x ||| (0#n) = x :=
+  BitVec.or_zero
+
+theorem rw_bv_xor_cancel_right_sound {n : Nat} (x y : BitVec n) :
+    (x ^^^ y) ^^^ y = x := by
+  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+
+theorem rw_bv_xor_cancel_left_sound {n : Nat} (y x : BitVec n) :
+    y ^^^ (y ^^^ x) = x := by
+  rw [← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor]
+
+theorem rw_bv_rotl_rotr_inv_sound {n : Nat} (x : BitVec n) (k : Nat) :
+    (x.rotateLeft k).rotateRight k = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hn : 0 < n := Nat.lt_of_le_of_lt (Nat.zero_le i) hi
+  have hk : k % n < n := Nat.mod_lt k hn
+  rw [BitVec.getLsbD_rotateRight]
+  by_cases h1 : i < n - k % n
+  · simp only [h1, decide_true, cond_true, BitVec.getLsbD_rotateLeft]
+    have h2 : ¬ (k % n + i < k % n) := by omega
+    have h3 : k % n + i < n := by omega
+    have h4 : k % n + i - k % n = i := by omega
+    simp [h2, h3, h4]
+  · simp only [h1, decide_false, cond_false, hi, decide_true, Bool.true_and,
+      BitVec.getLsbD_rotateLeft]
+    have h2 : i - (n - k % n) < k % n := by omega
+    have h3 : n - k % n + (i - (n - k % n)) = i := by omega
+    simp [h2, h3]
+
+theorem rw_bv_not_inv_sound {n : Nat} (x : BitVec n) :
+    ~~~(~~~x) = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [hi]
+
+-- ── Phase 4A Stratum 2: Modular Arithmetic, Group & Pairing (12 theorems) ──
+
+theorem rw_mod_add_zero_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.add (ZModN.zero q hq) a = a := by
+  rw [ZModN.add_comm]
+  exact ZModN.add_zero_right hq a
+
+theorem rw_mod_mul_one_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.mul (ZModN.one q hq) a = a := by
+  rw [ZModN.mul_comm]
+  exact ZModN.mul_one_right hq a
+
+theorem rw_mod_mul_zero_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.mul a (ZModN.zero q hq) = ZModN.zero q hq := by
+  apply Fin.ext
+  simp [ZModN.mul, ZModN.zero]
+
+theorem rw_mod_neg_inv_sound {q : Nat} (a : ZModN q) :
+    ZModN.neg (ZModN.neg a) = a := by
+  apply Fin.ext
+  simp only [ZModN.neg]
+  by_cases ha : a.val = 0
+  · simp [ha]
+  · have hpos : 0 < a.val := Nat.pos_of_ne_zero ha
+    have hlt1 : q - a.val < q := Nat.sub_lt (Nat.lt_trans hpos a.isLt) hpos
+    rw [Nat.mod_eq_of_lt hlt1]
+    have hsub : q - (q - a.val) = a.val := Nat.sub_sub_self (Nat.le_of_lt a.isLt)
+    rw [hsub, Nat.mod_eq_of_lt a.isLt]
+
+theorem rw_mod_sub_self_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.sub a a = ZModN.zero q hq :=
+  ZModN.sub_self hq a
+
+theorem rw_mod_sub_cancel_sound {q : Nat} (a b : ZModN q) :
+    ZModN.sub (ZModN.add a b) b = a := by
+  apply Fin.ext
+  simp only [ZModN.sub, ZModN.add]
+  rw [Nat.mod_add_mod, Nat.add_assoc, Nat.add_sub_of_le (Nat.le_of_lt b.isLt),
+      Nat.add_mod_right, Nat.mod_eq_of_lt a.isLt]
+
+theorem rw_grp_inv_inv_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.inv (grp.inv a) = a := by
+  calc grp.inv (grp.inv a)
+      = grp.mul (grp.inv (grp.inv a)) grp.id := (grp.mul_id _).symm
+    _ = grp.mul (grp.inv (grp.inv a)) (grp.mul (grp.inv a) a) := by
+        rw [grp.mul_comm (grp.inv a) a, grp.mul_inv]
+    _ = grp.mul (grp.mul (grp.inv (grp.inv a)) (grp.inv a)) a := (grp.mul_assoc _ _ _).symm
+    _ = grp.mul (grp.mul (grp.inv a) (grp.inv (grp.inv a))) a := by
+        rw [grp.mul_comm (grp.inv (grp.inv a)) (grp.inv a)]
+    _ = grp.mul grp.id a := by rw [grp.mul_inv]
+    _ = grp.mul a grp.id := grp.mul_comm _ _
+    _ = a := grp.mul_id a
+
+theorem rw_grp_mul_inv_self_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.mul (grp.inv a) a = grp.id := by
+  rw [grp.mul_comm, grp.mul_inv]
+
+theorem rw_grp_exp_zero_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (g : G) :
+    grp.gexp g (ZModN.zero q grp.hq) = grp.id :=
+  grp.gexp_zero g
+
+theorem rw_grp_exp_one_sound {G : Type} {q : Nat} (grp : ExpOneGroup G q) (g : G) :
+    grp.gexp g (ZModN.one q grp.hq) = g :=
+  grp.gexp_one g
+
+theorem rw_pairing_bilin_left_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairing G₁ G₂ GT q) (g₁ : G₁) (g₂ : G₂) (a : ZModN q) :
+    bp.pair (bp.grp1.gexp g₁ a) g₂ = bp.grpT.gexp (bp.pair g₁ g₂) a :=
+  bp.bilin_left g₁ g₂ a
+
+theorem rw_pairing_bilin_right_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairing G₁ G₂ GT q) (g₁ : G₁) (g₂ : G₂) (b : ZModN q) :
+    bp.pair g₁ (bp.grp2.gexp g₂ b) = bp.grpT.gexp (bp.pair g₁ g₂) b :=
+  bp.bilin_right g₁ g₂ b
+
+-- ── Phase 4A Stratum 3: TDP, NTT, Homomorphic & General Sampling (8 theorems) ──
+
+theorem rw_tdp_eval_invert_sound {PK TD X : Type}
+    (tdp : TrapdoorPerm PK TD X) (pk : PK) (td : TD) (x : X)
+    (hkp : tdp.keyPair pk td) :
+    tdp.invert td (tdp.eval pk x) = x :=
+  tdp.eval_invert pk td x hkp
+
+theorem rw_tdp_invert_eval_sound {PK TD X : Type}
+    (tdp : TrapdoorPerm PK TD X) (pk : PK) (td : TD) (y : X)
+    (hkp : tdp.keyPair pk td) :
+    tdp.eval pk (tdp.invert td y) = y :=
+  tdp.invert_eval pk td y hkp
+
+theorem rw_ntt_intt_inv_sound {R : Type} (nt : NttTransform R) (x : R) :
+    nt.intt (nt.ntt x) = x :=
+  nt.intt_ntt x
+
+theorem rw_intt_ntt_inv_sound {R : Type} (nt : NttTransform R) (x : R) :
+    nt.ntt (nt.intt x) = x :=
+  nt.ntt_intt x
+
+theorem rw_paillier_add_hom_sound {SK CT : Type} {N : Nat}
+    (P : PaillierScheme SK CT N) (sk : SK) (c₁ c₂ : CT) :
+    P.dec sk (P.ctMul c₁ c₂) = ZModN.add (P.dec sk c₁) (P.dec sk c₂) :=
+  P.add_hom sk c₁ c₂
+
+theorem rw_gm_xor_hom_sound {SK CT : Type} {n : Nat}
+    (GM : GoldwasserMicaliScheme SK CT n) (sk : SK) (c₁ c₂ : CT) :
+    GM.dec sk (GM.ctMul c₁ c₂) = GM.dec sk c₁ ^^^ GM.dec sk c₂ :=
+  GM.xor_hom sk c₁ c₂
+
+theorem rw_elgamal_mul_hom_sound {SK CT M : Type} {q : Nat}
+    (EG : ElGamalScheme SK CT M q) (sk : SK) (c₁ c₂ : CT) :
+    EG.dec sk (EG.ctMul c₁ c₂) = EG.grpM.mul (EG.dec sk c₁) (EG.dec sk c₂) :=
+  EG.mul_hom sk c₁ c₂
+
+theorem rw_sample_unused_elim_sound {α β : Type} [DecidableEq β]
+    (xs : List α) (body : β) :
+    ∀ y : β, uniformWeight xs (fun _ => body) y = pointWeight xs.length body y := by
+  intro y
+  unfold uniformWeight pointWeight
+  by_cases h : body = y
+  · simp [h, List.countP_eq_length]
+  · simp [h]
+
+-- ── Phase 4A Stratum 4: Stateful RO / AEAD / KEM / Package Seq (4 theorems) ──
+
+theorem rw_ro_consistent_repeat_sound {Tag Dom Cod : Type} [DecidableEq Tag] [DecidableEq Dom]
+    (table : Tag → Dom → Cod) (q : TaggedQuery Tag Dom) (rest : List (TaggedQuery Tag Dom)) :
+    evalLazyRO table (q :: q :: rest) = table q.tag q.arg :: evalLazyRO table (q :: rest) := by
+  rw [← rw_ro_lazy_eager_sound, ← rw_ro_lazy_eager_sound]
+  rfl
+
+theorem rw_aead_enc_dec_roundtrip_sound {K N AD M CT : Type}
+    (A : AeadScheme K N AD M CT) (k : K) (n : N) (ad : AD) (m : M) :
+    A.dec k n ad (A.enc k n ad m) = some m :=
+  A.roundtrip k n ad m
+
+theorem rw_kem_encaps_decaps_roundtrip_sound {PK SK R CT SS : Type}
+    (K : KemScheme PK SK R CT SS) (pk : PK) (sk : SK) (r : R)
+    (hkp : K.keyPair pk sk) :
+    K.decaps sk (K.encaps pk r).1 = some (K.encaps pk r).2 :=
+  K.roundtrip pk sk r hkp
+
+theorem rw_pkg_seq_assoc_sound {I M₁ M₂ E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg M₂ E)
+    (Q : ProofOven.Kernel.StatePkg M₁ M₂)
+    (R : ProofOven.Kernel.StatePkg I M₁) :
+    Nonempty (PkgEquiv
+      (ProofOven.Kernel.StatePkg.comp (ProofOven.Kernel.StatePkg.comp P Q) R)
+      (ProofOven.Kernel.StatePkg.comp P (ProofOven.Kernel.StatePkg.comp Q R))) :=
+  rw_ssp_comp_assoc_sound P Q R
+
 end ProofOven.Metatheory.RewriteSoundness

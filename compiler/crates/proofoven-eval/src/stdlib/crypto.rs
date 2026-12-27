@@ -1,5 +1,7 @@
 use crate::eval::EvalSession;
-use crate::stdlib::math::{lagrange_interp_at, mod_norm, poly_eval_mod};
+use crate::stdlib::math::{
+    crt_big, is_prime_big, lagrange_interp_at, mod_inv_big, mod_norm, mod_pow_big, poly_eval_mod,
+};
 use crate::stdlib::text_bytes::hex_encode;
 use crate::stdlib::{
     bigint_to_be_bytes_fixed, bigint_to_value, default_field_prime, make_builtin_fn, make_domain,
@@ -1670,6 +1672,114 @@ pub fn aes128_namespace() -> Value {
     )
 }
 
+pub fn aes_gcm_namespace() -> Value {
+    make_namespace(
+        "AES_GCM",
+        vec![
+            ("encrypt", make_builtin_fn("AES_GCM.encrypt")),
+            ("decrypt", make_builtin_fn("AES_GCM.decrypt")),
+        ],
+    )
+}
+
+pub fn chacha20_poly1305_namespace() -> Value {
+    make_namespace(
+        "ChaCha20_Poly1305",
+        vec![
+            ("encrypt", make_builtin_fn("ChaCha20_Poly1305.encrypt")),
+            ("decrypt", make_builtin_fn("ChaCha20_Poly1305.decrypt")),
+        ],
+    )
+}
+
+pub fn aes_cmac_namespace() -> Value {
+    make_namespace(
+        "AES_CMAC",
+        vec![
+            ("mac", make_builtin_fn("AES_CMAC.mac")),
+            ("verify", make_builtin_fn("AES_CMAC.verify")),
+        ],
+    )
+}
+
+pub fn aes_cfb_namespace() -> Value {
+    make_namespace(
+        "AES_CFB",
+        vec![
+            ("encrypt", make_builtin_fn("AES_CFB.encrypt")),
+            ("decrypt", make_builtin_fn("AES_CFB.decrypt")),
+        ],
+    )
+}
+
+pub fn aes_ofb_namespace() -> Value {
+    make_namespace(
+        "AES_OFB",
+        vec![
+            ("encrypt", make_builtin_fn("AES_OFB.encrypt")),
+            ("decrypt", make_builtin_fn("AES_OFB.decrypt")),
+        ],
+    )
+}
+
+pub fn aes_ctr_namespace() -> Value {
+    make_namespace(
+        "AES_CTR",
+        vec![
+            ("encrypt", make_builtin_fn("AES_CTR.encrypt")),
+            ("decrypt", make_builtin_fn("AES_CTR.decrypt")),
+        ],
+    )
+}
+
+pub fn poseidon2_namespace() -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Namespace".to_string()));
+    m.insert("__name".to_string(), Value::Str("Poseidon2".to_string()));
+    m.insert("__call".to_string(), Value::Str("Poseidon2".to_string()));
+    m.insert("hash".to_string(), make_builtin_fn("Poseidon2.hash"));
+    m.insert("permute".to_string(), make_builtin_fn("Poseidon2.permute"));
+    m.insert(
+        "permute_inv".to_string(),
+        make_builtin_fn("Poseidon2.permute_inv"),
+    );
+    m.insert("prime".to_string(), Value::Int(POSEIDON2_GOLDILOCKS_P as i128));
+    Value::Map(m)
+}
+
+pub fn rabin_namespace() -> Value {
+    make_namespace(
+        "Rabin",
+        vec![
+            ("keygen", make_builtin_fn("Rabin.keygen")),
+            ("eval", make_builtin_fn("Rabin.eval")),
+            ("invert", make_builtin_fn("Rabin.invert")),
+        ],
+    )
+}
+
+pub fn goldwasser_micali_namespace() -> Value {
+    make_namespace(
+        "GoldwasserMicali",
+        vec![
+            ("keygen", make_builtin_fn("GoldwasserMicali.keygen")),
+            ("encrypt", make_builtin_fn("GoldwasserMicali.encrypt")),
+            ("decrypt", make_builtin_fn("GoldwasserMicali.decrypt")),
+        ],
+    )
+}
+
+pub fn paillier_namespace() -> Value {
+    make_namespace(
+        "Paillier",
+        vec![
+            ("keygen", make_builtin_fn("Paillier.keygen")),
+            ("encrypt", make_builtin_fn("Paillier.encrypt")),
+            ("decrypt", make_builtin_fn("Paillier.decrypt")),
+        ],
+    )
+}
+
 pub fn chacha20_namespace() -> Value {
     make_namespace(
         "ChaCha20",
@@ -2896,6 +3006,754 @@ fn hash_set_elem(v: &Value) -> String {
     hex_encode(&blake3::hash(&bs).as_bytes()[..16])
 }
 
+// ---------------------------------------------------------------------------
+// Production Symmetric Primitives: AES-128-GCM, ChaCha20-Poly1305, AES-CMAC,
+// AES-CFB / AES-OFB / AES-CTR (NIST SP 800-38A / 38B / 38D, RFC 8439)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn aes128_encrypt_block_raw(cipher: &Aes128, block: [u8; 16]) -> [u8; 16] {
+    let mut ga = GenericArray::from(block);
+    cipher.encrypt_block(&mut ga);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&ga);
+    out
+}
+
+/// Branchless constant-time multiplication in GF(2^128) mod x^128 + x^7 + x^2 + x + 1
+/// using NIST SP 800-38D Algorithm 1 bit-reflected representation.
+fn ghash_mul(x: u128, y: u128) -> u128 {
+    const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000u128;
+    let mut z = 0u128;
+    let mut v = y;
+    for i in 0..128 {
+        let bit = (x >> (127 - i)) & 1;
+        let mask = 0u128.wrapping_sub(bit);
+        z ^= v & mask;
+        let lsb = v & 1;
+        let red_mask = 0u128.wrapping_sub(lsb);
+        v = (v >> 1) ^ (R & red_mask);
+    }
+    z
+}
+
+fn ghash_update(h: u128, acc: &mut u128, data: &[u8]) {
+    for chunk in data.chunks(16) {
+        let mut blk = [0u8; 16];
+        blk[..chunk.len()].copy_from_slice(chunk);
+        *acc = ghash_mul(*acc ^ u128::from_be_bytes(blk), h);
+    }
+}
+
+fn gcm_inc32(blk: &mut [u8; 16]) {
+    let ctr = u32::from_be_bytes([blk[12], blk[13], blk[14], blk[15]]).wrapping_add(1);
+    blk[12..16].copy_from_slice(&ctr.to_be_bytes());
+}
+
+fn gcm_gctr(cipher: &Aes128, icb: [u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut cb = icb;
+    for chunk in data.chunks(16) {
+        let ks = aes128_encrypt_block_raw(cipher, cb);
+        for (b, k) in chunk.iter().zip(ks.iter()) {
+            out.push(b ^ k);
+        }
+        gcm_inc32(&mut cb);
+    }
+    out
+}
+
+fn gcm_j0(h: u128, nonce: &[u8]) -> Result<[u8; 16], String> {
+    if nonce.is_empty() {
+        return Err("AES_GCM requires a non-empty nonce".to_string());
+    }
+    if nonce.len() == 12 {
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(nonce);
+        j0[15] = 1;
+        Ok(j0)
+    } else {
+        let mut acc = 0u128;
+        ghash_update(h, &mut acc, nonce);
+        let mut len_blk = [0u8; 16];
+        let bit_len = (nonce.len() as u64).wrapping_mul(8);
+        len_blk[8..16].copy_from_slice(&bit_len.to_be_bytes());
+        acc = ghash_mul(acc ^ u128::from_be_bytes(len_blk), h);
+        Ok(acc.to_be_bytes())
+    }
+}
+
+fn gcm_compute_tag(cipher: &Aes128, h: u128, j0: [u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
+    let mut s = 0u128;
+    ghash_update(h, &mut s, aad);
+    ghash_update(h, &mut s, ct);
+    let mut len_blk = [0u8; 16];
+    len_blk[0..8].copy_from_slice(&((aad.len() as u64).wrapping_mul(8)).to_be_bytes());
+    len_blk[8..16].copy_from_slice(&((ct.len() as u64).wrapping_mul(8)).to_be_bytes());
+    s = ghash_mul(s ^ u128::from_be_bytes(len_blk), h);
+    let e_j0 = aes128_encrypt_block_raw(cipher, j0);
+    let s_bytes = s.to_be_bytes();
+    let mut tag = [0u8; 16];
+    for i in 0..16 {
+        tag[i] = e_j0[i] ^ s_bytes[i];
+    }
+    tag
+}
+
+fn aes128_gcm_encrypt(
+    key: &[u8; 16],
+    nonce: &[u8],
+    aad: &[u8],
+    pt: &[u8],
+) -> Result<(Vec<u8>, [u8; 16]), String> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let h = u128::from_be_bytes(aes128_encrypt_block_raw(&cipher, [0u8; 16]));
+    let j0 = gcm_j0(h, nonce)?;
+    let mut icb = j0;
+    gcm_inc32(&mut icb);
+    let ct = gcm_gctr(&cipher, icb, pt);
+    let tag = gcm_compute_tag(&cipher, h, j0, aad, &ct);
+    Ok((ct, tag))
+}
+
+fn aes128_gcm_decrypt(
+    key: &[u8; 16],
+    nonce: &[u8],
+    aad: &[u8],
+    ct: &[u8],
+    tag: &[u8; 16],
+) -> Result<Vec<u8>, String> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let h = u128::from_be_bytes(aes128_encrypt_block_raw(&cipher, [0u8; 16]));
+    let j0 = gcm_j0(h, nonce)?;
+    let expected_tag = gcm_compute_tag(&cipher, h, j0, aad, ct);
+    if ct_eq_bytes(&expected_tag, tag) != 0xFF {
+        return Err("AES_GCM.decrypt: authentication tag mismatch".to_string());
+    }
+    let mut icb = j0;
+    gcm_inc32(&mut icb);
+    Ok(gcm_gctr(&cipher, icb, ct))
+}
+
+fn poly1305_mac(otk: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+    let mut r_bytes = [0u8; 16];
+    r_bytes.copy_from_slice(&otk[0..16]);
+    // RFC 8439 §2.5 clamping
+    r_bytes[3] &= 15;
+    r_bytes[7] &= 15;
+    r_bytes[11] &= 15;
+    r_bytes[15] &= 15;
+    r_bytes[4] &= 252;
+    r_bytes[8] &= 252;
+    r_bytes[12] &= 252;
+
+    let r = BigInt::from_bytes_le(Sign::Plus, &r_bytes);
+    let s = BigInt::from_bytes_le(Sign::Plus, &otk[16..32]);
+    let p = (BigInt::one() << 130) - BigInt::from(5);
+
+    let mut acc = BigInt::zero();
+    for chunk in msg.chunks(16) {
+        let mut buf = [0u8; 17];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        buf[chunk.len()] = 0x01;
+        let n = BigInt::from_bytes_le(Sign::Plus, &buf[..chunk.len() + 1]);
+        acc = ((acc + n) * &r) % &p;
+    }
+    acc += s;
+    let le = crate::stdlib::bigint_to_le_bytes_fixed(&acc, 16);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&le);
+    tag
+}
+
+fn chacha20_poly1305_tag(otk: &[u8; 32], aad: &[u8], ct: &[u8]) -> [u8; 16] {
+    let aad_pad = (16 - (aad.len() % 16)) % 16;
+    let ct_pad = (16 - (ct.len() % 16)) % 16;
+    let mut mac_data = Vec::with_capacity(aad.len() + aad_pad + ct.len() + ct_pad + 16);
+    mac_data.extend_from_slice(aad);
+    mac_data.resize(mac_data.len() + aad_pad, 0u8);
+    mac_data.extend_from_slice(ct);
+    mac_data.resize(mac_data.len() + ct_pad, 0u8);
+    mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
+    mac_data.extend_from_slice(&(ct.len() as u64).to_le_bytes());
+    poly1305_mac(otk, &mac_data)
+}
+
+fn chacha20_poly1305_encrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    pt: &[u8],
+) -> (Vec<u8>, [u8; 16]) {
+    let blk0 = chacha20_block(key, 0, nonce);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&blk0[..32]);
+    let ct = chacha20_xor(key, nonce, 1, pt);
+    let tag = chacha20_poly1305_tag(&otk, aad, &ct);
+    (ct, tag)
+}
+
+fn chacha20_poly1305_decrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ct: &[u8],
+    tag: &[u8; 16],
+) -> Result<Vec<u8>, String> {
+    let blk0 = chacha20_block(key, 0, nonce);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&blk0[..32]);
+    let expected = chacha20_poly1305_tag(&otk, aad, ct);
+    if ct_eq_bytes(&expected, tag) != 0xFF {
+        return Err("ChaCha20_Poly1305.decrypt: authentication tag mismatch".to_string());
+    }
+    Ok(chacha20_xor(key, nonce, 1, ct))
+}
+
+fn cmac_dbl(b: [u8; 16]) -> [u8; 16] {
+    let msb = b[0] >> 7;
+    let mut out = [0u8; 16];
+    for i in 0..15 {
+        out[i] = (b[i] << 1) | (b[i + 1] >> 7);
+    }
+    out[15] = (b[15] << 1) ^ (0x87 & 0u8.wrapping_sub(msb));
+    out
+}
+
+fn aes128_cmac(key: &[u8; 16], msg: &[u8]) -> [u8; 16] {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let l = aes128_encrypt_block_raw(&cipher, [0u8; 16]);
+    let k1 = cmac_dbl(l);
+    let k2 = cmac_dbl(k1);
+
+    let (n_blocks, complete) = if msg.is_empty() {
+        (1usize, false)
+    } else {
+        ((msg.len() + 15) / 16, msg.len() % 16 == 0)
+    };
+
+    let mut m_last = [0u8; 16];
+    let last_off = (n_blocks - 1) * 16;
+    if complete {
+        for i in 0..16 {
+            m_last[i] = msg[last_off + i] ^ k1[i];
+        }
+    } else {
+        let rem = &msg[last_off..];
+        m_last[..rem.len()].copy_from_slice(rem);
+        m_last[rem.len()] = 0x80;
+        for i in 0..16 {
+            m_last[i] ^= k2[i];
+        }
+    }
+
+    let mut x = [0u8; 16];
+    for b_idx in 0..(n_blocks - 1) {
+        let off = b_idx * 16;
+        let mut y = [0u8; 16];
+        for i in 0..16 {
+            y[i] = x[i] ^ msg[off + i];
+        }
+        x = aes128_encrypt_block_raw(&cipher, y);
+    }
+    let mut y = [0u8; 16];
+    for i in 0..16 {
+        y[i] = x[i] ^ m_last[i];
+    }
+    aes128_encrypt_block_raw(&cipher, y)
+}
+
+fn aes128_cfb128(data: &[u8], key: &[u8; 16], iv: &[u8; 16], decrypt: bool) -> Vec<u8> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut feedback = *iv;
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let ks = aes128_encrypt_block_raw(&cipher, feedback);
+        let mut next_fb = [0u8; 16];
+        for (i, &b) in chunk.iter().enumerate() {
+            let y = b ^ ks[i];
+            out.push(y);
+            next_fb[i] = if decrypt { b } else { y };
+        }
+        if chunk.len() == 16 {
+            feedback = next_fb;
+        }
+    }
+    out
+}
+
+fn aes128_ofb128(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut state = *iv;
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        state = aes128_encrypt_block_raw(&cipher, state);
+        for (i, &b) in chunk.iter().enumerate() {
+            out.push(b ^ state[i]);
+        }
+    }
+    out
+}
+
+fn aes128_ctr128(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut counter = u128::from_be_bytes(*iv);
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let ks = aes128_encrypt_block_raw(&cipher, counter.to_be_bytes());
+        for (i, &b) in chunk.iter().enumerate() {
+            out.push(b ^ ks[i]);
+        }
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Concrete Algebraic Poseidon2 over Goldilocks Field (p = 2^64 - 2^32 + 1)
+// Width t = 8, S-box d = 7, R_F = 8 full external rounds, R_P = 22 partial rounds
+// ---------------------------------------------------------------------------
+
+const POSEIDON2_GOLDILOCKS_P: u64 = 0xffff_ffff_0000_0001u64;
+const POSEIDON2_T: usize = 8;
+const POSEIDON2_RF_HALF: usize = 4;
+const POSEIDON2_RP: usize = 22;
+const POSEIDON2_D_INV: u64 = 10_540_996_611_094_048_183u64; // 7^-1 mod (p - 1)
+const POSEIDON2_DIAG: [u64; POSEIDON2_T] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+#[inline(always)]
+fn gl_add(a: u64, b: u64) -> u64 {
+    let s = (a as u128) + (b as u128);
+    (s % (POSEIDON2_GOLDILOCKS_P as u128)) as u64
+}
+
+#[inline(always)]
+fn gl_sub(a: u64, b: u64) -> u64 {
+    if a >= b {
+        a - b
+    } else {
+        POSEIDON2_GOLDILOCKS_P - (b - a)
+    }
+}
+
+#[inline(always)]
+fn gl_mul(a: u64, b: u64) -> u64 {
+    (((a as u128) * (b as u128)) % (POSEIDON2_GOLDILOCKS_P as u128)) as u64
+}
+
+fn gl_pow(mut base: u64, mut exp: u64) -> u64 {
+    let mut acc = 1u64;
+    while exp > 0 {
+        if (exp & 1) == 1 {
+            acc = gl_mul(acc, base);
+        }
+        base = gl_mul(base, base);
+        exp >>= 1;
+    }
+    acc
+}
+
+#[inline(always)]
+fn gl_pow7(x: u64) -> u64 {
+    let x2 = gl_mul(x, x);
+    let x4 = gl_mul(x2, x2);
+    let x6 = gl_mul(x4, x2);
+    gl_mul(x6, x)
+}
+
+#[inline(always)]
+fn gl_inv(x: u64) -> u64 {
+    gl_pow(x, POSEIDON2_GOLDILOCKS_P - 2)
+}
+
+struct Poseidon2RoundConstants {
+    ext_pre: [[u64; POSEIDON2_T]; POSEIDON2_RF_HALF],
+    internal: [u64; POSEIDON2_RP],
+    ext_post: [[u64; POSEIDON2_T]; POSEIDON2_RF_HALF],
+    inv_3: u64,
+    inv_35: u64,
+    diag_inv: [u64; POSEIDON2_T],
+    sm_alpha: u64,
+}
+
+fn poseidon2_rc() -> &'static Poseidon2RoundConstants {
+    static RC: OnceLock<Poseidon2RoundConstants> = OnceLock::new();
+    RC.get_or_init(|| {
+        let mut idx = 0u32;
+        let mut next_rc = || -> u64 {
+            let mut h = blake3::Hasher::new();
+            h.update(b"ProofOven::Poseidon2::Goldilocks::t8::RC::");
+            h.update(&idx.to_le_bytes());
+            idx += 1;
+            let out = h.finalize();
+            let raw = u64::from_le_bytes(out.as_bytes()[0..8].try_into().unwrap());
+            raw % POSEIDON2_GOLDILOCKS_P
+        };
+        let mut ext_pre = [[0u64; POSEIDON2_T]; POSEIDON2_RF_HALF];
+        for r in 0..POSEIDON2_RF_HALF {
+            for j in 0..POSEIDON2_T {
+                ext_pre[r][j] = next_rc();
+            }
+        }
+        let mut internal = [0u64; POSEIDON2_RP];
+        for r in 0..POSEIDON2_RP {
+            internal[r] = next_rc();
+        }
+        let mut ext_post = [[0u64; POSEIDON2_T]; POSEIDON2_RF_HALF];
+        for r in 0..POSEIDON2_RF_HALF {
+            for j in 0..POSEIDON2_T {
+                ext_post[r][j] = next_rc();
+            }
+        }
+        let mut diag_inv = [0u64; POSEIDON2_T];
+        let mut sum_inv = 1u64;
+        for i in 0..POSEIDON2_T {
+            diag_inv[i] = gl_inv(POSEIDON2_DIAG[i]);
+            sum_inv = gl_add(sum_inv, diag_inv[i]);
+        }
+        Poseidon2RoundConstants {
+            ext_pre,
+            internal,
+            ext_post,
+            inv_3: gl_inv(3),
+            inv_35: gl_inv(35),
+            diag_inv,
+            sm_alpha: gl_inv(sum_inv),
+        }
+    })
+}
+
+/// 4x4 circulant MDS matrix M_4 = circ(2, 3, 1, 1) over Goldilocks field.
+#[inline]
+fn poseidon2_m4(x: &mut [u64]) {
+    let [a, b, c, d] = [x[0], x[1], x[2], x[3]];
+    let s = gl_add(gl_add(a, b), gl_add(c, d));
+    // Row 0: 2a + 3b + c + d = s + a + 2b
+    x[0] = gl_add(gl_add(s, a), gl_add(b, b));
+    // Row 1: a + 2b + 3c + d = s + b + 2c
+    x[1] = gl_add(gl_add(s, b), gl_add(c, c));
+    // Row 2: a + b + 2c + 3d = s + c + 2d
+    x[2] = gl_add(gl_add(s, c), gl_add(d, d));
+    // Row 3: 3a + b + c + 2d = s + d + 2a
+    x[3] = gl_add(gl_add(s, d), gl_add(a, a));
+}
+
+/// Exact inverse of M_4 = circ(2, 3, 1, 1): 35^-1 * circ(-4, 3, -11, 17).
+#[inline]
+fn poseidon2_m4_inv(x: &mut [u64], inv_35: u64) {
+    let p = POSEIDON2_GOLDILOCKS_P;
+    let c0 = p - 4;
+    let c1 = 3u64;
+    let c2 = p - 11;
+    let c3 = 17u64;
+    let [a, b, c, d] = [x[0], x[1], x[2], x[3]];
+    let dot = |v0: u64, v1: u64, v2: u64, v3: u64| -> u64 {
+        let t = gl_add(
+            gl_add(gl_mul(c0, v0), gl_mul(c1, v1)),
+            gl_add(gl_mul(c2, v2), gl_mul(c3, v3)),
+        );
+        gl_mul(t, inv_35)
+    };
+    x[0] = dot(a, b, c, d);
+    x[1] = dot(b, c, d, a);
+    x[2] = dot(c, d, a, b);
+    x[3] = dot(d, a, b, c);
+}
+
+/// External linear layer M_E = circ(2*M_4, M_4) for t = 8.
+fn poseidon2_external_linear(s: &mut [u64; POSEIDON2_T]) {
+    poseidon2_m4(&mut s[0..4]);
+    poseidon2_m4(&mut s[4..8]);
+    for i in 0..4 {
+        let sum = gl_add(s[i], s[i + 4]);
+        s[i] = gl_add(s[i], sum);
+        s[i + 4] = gl_add(s[i + 4], sum);
+    }
+}
+
+fn poseidon2_external_linear_inv(s: &mut [u64; POSEIDON2_T], rc: &Poseidon2RoundConstants) {
+    for i in 0..4 {
+        let a = s[i];
+        let b = s[i + 4];
+        // Inverse of [[2, 1], [1, 2]] is (1/3) * [[2, -1], [-1, 2]]
+        s[i] = gl_mul(gl_sub(gl_add(a, a), b), rc.inv_3);
+        s[i + 4] = gl_mul(gl_sub(gl_add(b, b), a), rc.inv_3);
+    }
+    poseidon2_m4_inv(&mut s[0..4], rc.inv_35);
+    poseidon2_m4_inv(&mut s[4..8], rc.inv_35);
+}
+
+/// Internal linear layer M_I = diag(mu) + J: y_i = mu_i * x_i + sum(x).
+fn poseidon2_internal_linear(s: &mut [u64; POSEIDON2_T]) {
+    let mut sum = 0u64;
+    for &x in s.iter() {
+        sum = gl_add(sum, x);
+    }
+    for i in 0..POSEIDON2_T {
+        s[i] = gl_add(gl_mul(POSEIDON2_DIAG[i], s[i]), sum);
+    }
+}
+
+/// Exact inverse of M_I = diag(mu) + 1*1^T via Sherman-Morrison.
+fn poseidon2_internal_linear_inv(s: &mut [u64; POSEIDON2_T], rc: &Poseidon2RoundConstants) {
+    let mut w = [0u64; POSEIDON2_T];
+    let mut sum_w = 0u64;
+    for i in 0..POSEIDON2_T {
+        w[i] = gl_mul(rc.diag_inv[i], s[i]);
+        sum_w = gl_add(sum_w, w[i]);
+    }
+    let scale = gl_mul(rc.sm_alpha, sum_w);
+    for i in 0..POSEIDON2_T {
+        s[i] = gl_sub(w[i], gl_mul(rc.diag_inv[i], scale));
+    }
+}
+
+pub fn poseidon2_permute(state: &mut [u64; POSEIDON2_T]) {
+    let rc = poseidon2_rc();
+    for x in state.iter_mut() {
+        *x %= POSEIDON2_GOLDILOCKS_P;
+    }
+    poseidon2_external_linear(state);
+    for r in 0..POSEIDON2_RF_HALF {
+        for j in 0..POSEIDON2_T {
+            state[j] = gl_pow7(gl_add(state[j], rc.ext_pre[r][j]));
+        }
+        poseidon2_external_linear(state);
+    }
+    for r in 0..POSEIDON2_RP {
+        state[0] = gl_pow7(gl_add(state[0], rc.internal[r]));
+        poseidon2_internal_linear(state);
+    }
+    for r in 0..POSEIDON2_RF_HALF {
+        for j in 0..POSEIDON2_T {
+            state[j] = gl_pow7(gl_add(state[j], rc.ext_post[r][j]));
+        }
+        poseidon2_external_linear(state);
+    }
+}
+
+pub fn poseidon2_permute_inv(state: &mut [u64; POSEIDON2_T]) {
+    let rc = poseidon2_rc();
+    for x in state.iter_mut() {
+        *x %= POSEIDON2_GOLDILOCKS_P;
+    }
+    for r in (0..POSEIDON2_RF_HALF).rev() {
+        poseidon2_external_linear_inv(state, rc);
+        for j in 0..POSEIDON2_T {
+            state[j] = gl_sub(gl_pow(state[j], POSEIDON2_D_INV), rc.ext_post[r][j]);
+        }
+    }
+    for r in (0..POSEIDON2_RP).rev() {
+        poseidon2_internal_linear_inv(state, rc);
+        state[0] = gl_sub(gl_pow(state[0], POSEIDON2_D_INV), rc.internal[r]);
+    }
+    for r in (0..POSEIDON2_RF_HALF).rev() {
+        poseidon2_external_linear_inv(state, rc);
+        for j in 0..POSEIDON2_T {
+            state[j] = gl_sub(gl_pow(state[j], POSEIDON2_D_INV), rc.ext_pre[r][j]);
+        }
+    }
+    poseidon2_external_linear_inv(state, rc);
+}
+
+fn poseidon2_sponge_hash(inputs: &[u64]) -> u64 {
+    const RATE: usize = 4;
+    let mut state = [0u64; POSEIDON2_T];
+    // Capacity domain separator encodes input length
+    state[RATE] = (inputs.len() as u64) % POSEIDON2_GOLDILOCKS_P;
+
+    let mut padded = Vec::with_capacity(inputs.len() + RATE);
+    for &x in inputs {
+        padded.push(x % POSEIDON2_GOLDILOCKS_P);
+    }
+    padded.push(1u64);
+    while padded.len() % RATE != 0 {
+        padded.push(0u64);
+    }
+    for chunk in padded.chunks_exact(RATE) {
+        for i in 0..RATE {
+            state[i] = gl_add(state[i], chunk[i]);
+        }
+        poseidon2_permute(&mut state);
+    }
+    state[0]
+}
+
+fn value_to_goldilocks_elems(v: &Value, out: &mut Vec<u64>) -> Result<(), String> {
+    let p_big = BigInt::from(POSEIDON2_GOLDILOCKS_P);
+    match v {
+        Value::List(xs) | Value::Tuple(xs) => {
+            for x in xs {
+                value_to_goldilocks_elems(x, out)?;
+            }
+            Ok(())
+        }
+        Value::Int(n) => {
+            let m = mod_norm(&BigInt::from(*n), &p_big);
+            out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
+            Ok(())
+        }
+        Value::Byte(b) => {
+            out.push(*b as u64);
+            Ok(())
+        }
+        Value::BigInt(b) | Value::ModInt { val: b, .. } => {
+            let m = mod_norm(b, &p_big);
+            out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
+            Ok(())
+        }
+        Value::Bytes(bs) => {
+            for chunk in bs.chunks(7) {
+                let mut acc = 0u64;
+                for &b in chunk {
+                    acc = (acc << 8) | (b as u64);
+                }
+                out.push(acc % POSEIDON2_GOLDILOCKS_P);
+            }
+            Ok(())
+        }
+        Value::Str(s) => {
+            for chunk in s.as_bytes().chunks(7) {
+                let mut acc = 0u64;
+                for &b in chunk {
+                    acc = (acc << 8) | (b as u64);
+                }
+                out.push(acc % POSEIDON2_GOLDILOCKS_P);
+            }
+            Ok(())
+        }
+        other => {
+            let bs = value_to_bytes_compact(other)?;
+            let m = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &bs), &p_big);
+            out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
+            Ok(())
+        }
+    }
+}
+
+fn poseidon2_parse_inputs(args: &[Value]) -> Result<Vec<u64>, String> {
+    let mut elems = Vec::new();
+    for a in args {
+        value_to_goldilocks_elems(a, &mut elems)?;
+    }
+    Ok(elems)
+}
+
+fn poseidon2_parse_state(args: &[Value]) -> Result<[u64; POSEIDON2_T], String> {
+    if args.len() != 1 {
+        return Err(format!(
+            "Poseidon2.permute expects 1 list of {POSEIDON2_T} field elements"
+        ));
+    }
+    let items = match &args[0] {
+        Value::List(xs) | Value::Tuple(xs) => xs,
+        other => {
+            return Err(format!(
+                "Poseidon2.permute expects a list of {POSEIDON2_T} integers, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    if items.len() != POSEIDON2_T {
+        return Err(format!(
+            "Poseidon2 state width must be {POSEIDON2_T}, got {}",
+            items.len()
+        ));
+    }
+    let p_big = BigInt::from(POSEIDON2_GOLDILOCKS_P);
+    let mut st = [0u64; POSEIDON2_T];
+    for (i, item) in items.iter().enumerate() {
+        let bi = mod_norm(&value_to_bigint(item)?, &p_big);
+        st[i] = bi.magnitude().iter_u64_digits().next().unwrap_or(0);
+    }
+    Ok(st)
+}
+
+// ---------------------------------------------------------------------------
+// Prime Sampling & Goldreich-Levin Hard-Core Predicate Helpers
+// ---------------------------------------------------------------------------
+
+fn sample_prime<R: RngCore>(rng: &mut R, bits: usize, blum: bool) -> BigInt {
+    let byte_len = (bits + 7) / 8;
+    let top_bit_in_first_byte = (bits - 1) % 8;
+    let first_byte_mask = (1u8 << (top_bit_in_first_byte + 1)).wrapping_sub(1);
+    let mut buf = vec![0u8; byte_len];
+    loop {
+        rng.fill_bytes(&mut buf);
+        buf[0] &= first_byte_mask;
+        buf[0] |= 1u8 << top_bit_in_first_byte;
+        let last = buf.len() - 1;
+        buf[last] |= 1u8;
+        if blum {
+            buf[last] |= 0x03;
+        }
+        let mut candidate = BigInt::from_bytes_be(Sign::Plus, &buf);
+        let step = BigInt::from(if blum { 4 } else { 2 });
+        for _ in 0..256 {
+            if is_prime_big(&candidate) {
+                return candidate;
+            }
+            candidate += &step;
+        }
+    }
+}
+
+fn sample_coprime<R: RngCore>(rng: &mut R, n: &BigInt) -> BigInt {
+    let byte_len = ((n.bits() as usize) + 7) / 8;
+    let mut buf = vec![0u8; byte_len.max(1)];
+    loop {
+        rng.fill_bytes(&mut buf);
+        let r = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), n);
+        if r > BigInt::one() && r.gcd(n).is_one() {
+            return r;
+        }
+    }
+}
+
+fn goldreich_levin_bit_eval(x: &Value, r: &Value) -> Result<i128, String> {
+    match (x, r) {
+        (Value::Bytes(xb), Value::Bytes(rb)) => {
+            if xb.len() != rb.len() {
+                return Err(format!(
+                    "goldreich_levin_bit requires equal-length byte strings, got {} and {}",
+                    xb.len(),
+                    rb.len()
+                ));
+            }
+            let mut parity = 0u32;
+            for (&a, &b) in xb.iter().zip(rb.iter()) {
+                parity ^= (a & b).count_ones();
+            }
+            Ok((parity & 1) as i128)
+        }
+        (Value::List(xl) | Value::Tuple(xl), Value::List(rl) | Value::Tuple(rl)) => {
+            if xl.len() != rl.len() {
+                return Err(format!(
+                    "goldreich_levin_bit requires equal-length bit vectors, got {} and {}",
+                    xl.len(),
+                    rl.len()
+                ));
+            }
+            let mut parity = 0i128;
+            for (a, b) in xl.iter().zip(rl.iter()) {
+                parity ^= (a.as_i128()? & 1) & (b.as_i128()? & 1);
+            }
+            Ok(parity & 1)
+        }
+        _ => {
+            let xi = value_to_bigint(x)?;
+            let ri = value_to_bigint(r)?;
+            let (_, xb) = xi.to_bytes_le();
+            let (_, rb) = ri.to_bytes_le();
+            let mut parity = 0u32;
+            for (&a, &b) in xb.iter().zip(rb.iter()) {
+                parity ^= (a & b).count_ones();
+            }
+            Ok((parity & 1) as i128)
+        }
+    }
+}
+
 pub fn call(
     name: &str,
     pos_args: &[Value],
@@ -2922,6 +3780,11 @@ pub fn call(
     let res = match name {
         "SHA256" => (|| {
             let data = encode_hash_inputs(pos_args)?;
+            if session.opts.trace_into_primitives {
+                return Ok(Value::Bytes(
+                    crate::stdlib::trace_primitives::trace_sha256_to_session(&data, session),
+                ));
+            }
             Ok(Value::Bytes(sha256_bytes(&data)))
         })(),
         "SHA3_256" => (|| {
@@ -2985,15 +3848,23 @@ pub fn call(
             let ss = mlkem_decaps(&sk, &ct)?;
             Ok(Value::Bytes(ss))
         })(),
-        "Poseidon2" => (|| {
-            let data = encode_hash_inputs(pos_args)?;
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(b"ProofOven::Poseidon2::");
-            hasher.update(&data);
-            let out = hasher.finalize();
-            let p = default_field_prime();
-            let val = mod_norm(&BigInt::from_bytes_be(Sign::Plus, out.as_bytes()), &p);
-            Ok(bigint_to_value(val))
+        "Poseidon2" | "Poseidon2.hash" => (|| {
+            let elems = poseidon2_parse_inputs(pos_args)?;
+            Ok(Value::Int(poseidon2_sponge_hash(&elems) as i128))
+        })(),
+        "Poseidon2.permute" => (|| {
+            let mut st = poseidon2_parse_state(pos_args)?;
+            poseidon2_permute(&mut st);
+            Ok(Value::List(
+                st.into_iter().map(|x| Value::Int(x as i128)).collect(),
+            ))
+        })(),
+        "Poseidon2.permute_inv" => (|| {
+            let mut st = poseidon2_parse_state(pos_args)?;
+            poseidon2_permute_inv(&mut st);
+            Ok(Value::List(
+                st.into_iter().map(|x| Value::Int(x as i128)).collect(),
+            ))
         })(),
         "RandomOracle" => {
             let tag = pos_args
@@ -3013,6 +3884,14 @@ pub fn call(
             let key = pos_args[1].as_bytes()?;
             if pt.len() != 16 || key.len() != 16 {
                 return Err("AES128.encrypt requires 16-byte pt and 16-byte key".to_string());
+            }
+            if session.opts.trace_into_primitives {
+                let pt_arr: [u8; 16] = pt.try_into().unwrap();
+                let key_arr: [u8; 16] = key.try_into().unwrap();
+                let ct = crate::stdlib::trace_primitives::trace_aes128_to_session(
+                    &pt_arr, &key_arr, session,
+                );
+                return Ok(Value::Bytes(ct.to_vec()));
             }
             let cipher = Aes128::new(GenericArray::from_slice(&key));
             let mut block = GenericArray::clone_from_slice(&pt);
@@ -3328,6 +4207,378 @@ pub fn call(
             Ok(Value::Bool(verify_zkp_proof(&tag, &stmt, &proof)?))
         })(),
         "ZKP.extract" => Ok(pos_args.first().cloned().unwrap_or(Value::Unit)),
+        "AES_GCM.encrypt" => (|| {
+            if pos_args.len() != 4 {
+                return Err(
+                    "AES_GCM.encrypt(key_16, nonce, aad, pt) expects 4 arguments".to_string(),
+                );
+            }
+            let key: [u8; 16] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "AES_GCM.encrypt requires a 16-byte AES-128 key".to_string())?;
+            let nonce = pos_args[1].as_bytes()?;
+            let aad = pos_args[2].as_bytes()?;
+            let pt = pos_args[3].as_bytes()?;
+            let (ct, tag) = aes128_gcm_encrypt(&key, &nonce, &aad, &pt)?;
+            Ok(Value::Tuple(vec![
+                Value::Bytes(ct),
+                Value::Bytes(tag.to_vec()),
+            ]))
+        })(),
+        "AES_GCM.decrypt" => (|| {
+            if pos_args.len() != 5 {
+                return Err(
+                    "AES_GCM.decrypt(key_16, nonce, aad, ct, tag_16) expects 5 arguments"
+                        .to_string(),
+                );
+            }
+            let key: [u8; 16] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "AES_GCM.decrypt requires a 16-byte AES-128 key".to_string())?;
+            let nonce = pos_args[1].as_bytes()?;
+            let aad = pos_args[2].as_bytes()?;
+            let ct = pos_args[3].as_bytes()?;
+            let tag: [u8; 16] = pos_args[4]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "AES_GCM.decrypt requires a 16-byte authentication tag".to_string())?;
+            let pt = aes128_gcm_decrypt(&key, &nonce, &aad, &ct, &tag)?;
+            Ok(Value::Bytes(pt))
+        })(),
+        "ChaCha20_Poly1305.encrypt" => (|| {
+            if pos_args.len() != 4 {
+                return Err(
+                    "ChaCha20_Poly1305.encrypt(key_32, nonce_12, aad, pt) expects 4 arguments"
+                        .to_string(),
+                );
+            }
+            let key: [u8; 32] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "ChaCha20_Poly1305.encrypt requires a 32-byte key".to_string())?;
+            let nonce: [u8; 12] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "ChaCha20_Poly1305.encrypt requires a 12-byte nonce".to_string())?;
+            let aad = pos_args[2].as_bytes()?;
+            let pt = pos_args[3].as_bytes()?;
+            let (ct, tag) = chacha20_poly1305_encrypt(&key, &nonce, &aad, &pt);
+            Ok(Value::Tuple(vec![
+                Value::Bytes(ct),
+                Value::Bytes(tag.to_vec()),
+            ]))
+        })(),
+        "ChaCha20_Poly1305.decrypt" => (|| {
+            if pos_args.len() != 5 {
+                return Err(
+                    "ChaCha20_Poly1305.decrypt(key_32, nonce_12, aad, ct, tag_16) expects 5 arguments"
+                        .to_string(),
+                );
+            }
+            let key: [u8; 32] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 32-byte key".to_string())?;
+            let nonce: [u8; 12] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 12-byte nonce".to_string())?;
+            let aad = pos_args[2].as_bytes()?;
+            let ct = pos_args[3].as_bytes()?;
+            let tag: [u8; 16] = pos_args[4]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "ChaCha20_Poly1305.decrypt requires a 16-byte tag".to_string())?;
+            let pt = chacha20_poly1305_decrypt(&key, &nonce, &aad, &ct, &tag)?;
+            Ok(Value::Bytes(pt))
+        })(),
+        "AES_CMAC.mac" => (|| {
+            if pos_args.len() != 2 {
+                return Err("AES_CMAC.mac(key_16, msg) expects 2 arguments".to_string());
+            }
+            let key: [u8; 16] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "AES_CMAC.mac requires a 16-byte AES-128 key".to_string())?;
+            let msg = pos_args[1].as_bytes()?;
+            Ok(Value::Bytes(aes128_cmac(&key, &msg).to_vec()))
+        })(),
+        "AES_CMAC.verify" => (|| {
+            if pos_args.len() != 3 {
+                return Err("AES_CMAC.verify(key_16, msg, tag_16) expects 3 arguments".to_string());
+            }
+            let key: [u8; 16] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "AES_CMAC.verify requires a 16-byte AES-128 key".to_string())?;
+            let msg = pos_args[1].as_bytes()?;
+            let tag = pos_args[2].as_bytes()?;
+            let expected = aes128_cmac(&key, &msg);
+            Ok(Value::Bool(ct_eq_bytes(&expected, &tag) == 0xFF))
+        })(),
+        "AES_CFB.encrypt" | "AES_CFB.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+            }
+            let data = pos_args[0].as_bytes()?;
+            let key: [u8; 16] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte key"))?;
+            let iv: [u8; 16] = pos_args[2]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte IV"))?;
+            let decrypt = name.ends_with(".decrypt");
+            Ok(Value::Bytes(aes128_cfb128(&data, &key, &iv, decrypt)))
+        })(),
+        "AES_OFB.encrypt" | "AES_OFB.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+            }
+            let data = pos_args[0].as_bytes()?;
+            let key: [u8; 16] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte key"))?;
+            let iv: [u8; 16] = pos_args[2]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte IV"))?;
+            Ok(Value::Bytes(aes128_ofb128(&data, &key, &iv)))
+        })(),
+        "AES_CTR.encrypt" | "AES_CTR.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+            }
+            let data = pos_args[0].as_bytes()?;
+            let key: [u8; 16] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte key"))?;
+            let iv: [u8; 16] = pos_args[2]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires a 16-byte IV/counter block"))?;
+            Ok(Value::Bytes(aes128_ctr128(&data, &key, &iv)))
+        })(),
+        "Rabin.keygen" => (|| {
+            let bits = match pos_args.first() {
+                Some(v) => usize::try_from(v.as_i128()?)
+                    .map_err(|_| "Rabin.keygen(bits?) expects positive bit length".to_string())?,
+                None => 64,
+            };
+            if bits < 16 || bits > 512 {
+                return Err("Rabin.keygen bit length must be in 16..=512".to_string());
+            }
+            let half = bits / 2;
+            let p = sample_prime(&mut session.rng, half, true);
+            let mut q = sample_prime(&mut session.rng, bits - half, true);
+            while q == p {
+                q = sample_prime(&mut session.rng, bits - half, true);
+            }
+            let n = &p * &q;
+            Ok(Value::Tuple(vec![
+                bigint_to_value(n),
+                Value::Tuple(vec![bigint_to_value(p), bigint_to_value(q)]),
+            ]))
+        })(),
+        "Rabin.eval" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Rabin.eval(n, x) expects 2 arguments".to_string());
+            }
+            let n = value_to_bigint(&pos_args[0])?;
+            let x = value_to_bigint(&pos_args[1])?;
+            if n <= BigInt::one() {
+                return Err("Rabin.eval modulus n must be > 1".to_string());
+            }
+            Ok(bigint_to_value(mod_pow_big(&x, &BigInt::from(2), &n)?))
+        })(),
+        "Rabin.invert" => (|| {
+            let (p, q, y) = if pos_args.len() == 3 {
+                (
+                    value_to_bigint(&pos_args[0])?,
+                    value_to_bigint(&pos_args[1])?,
+                    value_to_bigint(&pos_args[2])?,
+                )
+            } else if pos_args.len() == 2 {
+                match &pos_args[0] {
+                    Value::Tuple(t) | Value::List(t) if t.len() == 2 => (
+                        value_to_bigint(&t[0])?,
+                        value_to_bigint(&t[1])?,
+                        value_to_bigint(&pos_args[1])?,
+                    ),
+                    _ => {
+                        return Err(
+                            "Rabin.invert(p, q, y) or Rabin.invert((p, q), y) expects primes p, q and y"
+                                .to_string(),
+                        );
+                    }
+                }
+            } else {
+                return Err("Rabin.invert(p, q, y) expects 3 arguments (or ((p, q), y))".to_string());
+            };
+            let four = BigInt::from(4);
+            let three = BigInt::from(3);
+            if mod_norm(&p, &four) != three || mod_norm(&q, &four) != three {
+                return Err("Rabin.invert requires Blum primes p == q == 3 (mod 4)".to_string());
+            }
+            let exp_p = (&p + BigInt::one()) >> 2;
+            let exp_q = (&q + BigInt::one()) >> 2;
+            let rp = mod_pow_big(&y, &exp_p, &p)?;
+            let rq = mod_pow_big(&y, &exp_q, &q)?;
+            let root = crt_big(&[(rp, p), (rq, q)])?;
+            Ok(bigint_to_value(root))
+        })(),
+        "GoldwasserMicali.keygen" => (|| {
+            let bits = match pos_args.first() {
+                Some(v) => usize::try_from(v.as_i128()?)
+                    .map_err(|_| "GoldwasserMicali.keygen(bits?) expects positive bit length".to_string())?,
+                None => 64,
+            };
+            if bits < 16 || bits > 512 {
+                return Err("GoldwasserMicali.keygen bit length must be in 16..=512".to_string());
+            }
+            let half = bits / 2;
+            let p = sample_prime(&mut session.rng, half, false);
+            let mut q = sample_prime(&mut session.rng, bits - half, false);
+            while q == p {
+                q = sample_prime(&mut session.rng, bits - half, false);
+            }
+            let n = &p * &q;
+            let ep = (&p - BigInt::one()) >> 1;
+            let eq = (&q - BigInt::one()) >> 1;
+            let p_minus_1 = &p - BigInt::one();
+            let q_minus_1 = &q - BigInt::one();
+            let x = loop {
+                let candidate = sample_coprime(&mut session.rng, &n);
+                let lp = mod_pow_big(&candidate, &ep, &p)?;
+                let lq = mod_pow_big(&candidate, &eq, &q)?;
+                if lp == p_minus_1 && lq == q_minus_1 {
+                    break candidate;
+                }
+            };
+            let pk = Value::Tuple(vec![bigint_to_value(n), bigint_to_value(x)]);
+            let sk = Value::Tuple(vec![bigint_to_value(p), bigint_to_value(q)]);
+            Ok(Value::Tuple(vec![pk, sk]))
+        })(),
+        "GoldwasserMicali.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("GoldwasserMicali.encrypt(pk, bit) expects 2 arguments".to_string());
+            }
+            let (n, x) = match &pos_args[0] {
+                Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                    (value_to_bigint(&t[0])?, value_to_bigint(&t[1])?)
+                }
+                _ => return Err("GoldwasserMicali.encrypt pk must be (n, x)".to_string()),
+            };
+            let bit = match &pos_args[1] {
+                Value::Bool(b) => if *b { 1u8 } else { 0u8 },
+                other => {
+                    let v = other.as_i128()?;
+                    if v != 0 && v != 1 {
+                        return Err("GoldwasserMicali.encrypt bit must be 0, 1, or Bool".to_string());
+                    }
+                    v as u8
+                }
+            };
+            let r = sample_coprime(&mut session.rng, &n);
+            let r2 = (&r * &r) % &n;
+            let ct = if bit == 1 { mod_norm(&(r2 * x), &n) } else { r2 };
+            Ok(bigint_to_value(ct))
+        })(),
+        "GoldwasserMicali.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("GoldwasserMicali.decrypt(sk, ct) expects 2 arguments".to_string());
+            }
+            let p = match &pos_args[0] {
+                Value::Tuple(t) | Value::List(t) if t.len() == 2 => value_to_bigint(&t[0])?,
+                _ => return Err("GoldwasserMicali.decrypt sk must be (p, q)".to_string()),
+            };
+            let ct = value_to_bigint(&pos_args[1])?;
+            let ep = (&p - BigInt::one()) >> 1;
+            let legendre = mod_pow_big(&ct, &ep, &p)?;
+            Ok(Value::Int(if legendre.is_one() { 0 } else { 1 }))
+        })(),
+        "Paillier.keygen" => (|| {
+            let bits = match pos_args.first() {
+                Some(v) => usize::try_from(v.as_i128()?)
+                    .map_err(|_| "Paillier.keygen(bits?) expects positive bit length".to_string())?,
+                None => 64,
+            };
+            if bits < 16 || bits > 512 {
+                return Err("Paillier.keygen bit length must be in 16..=512".to_string());
+            }
+            let half = bits / 2;
+            let (n, lambda, mu) = loop {
+                let p = sample_prime(&mut session.rng, half, false);
+                let mut q = sample_prime(&mut session.rng, bits - half, false);
+                while q == p {
+                    q = sample_prime(&mut session.rng, bits - half, false);
+                }
+                let n = &p * &q;
+                let pm1 = &p - BigInt::one();
+                let qm1 = &q - BigInt::one();
+                let lambda = pm1.lcm(&qm1);
+                if n.gcd(&lambda).is_one() {
+                    let mu = mod_inv_big(&lambda, &n)?;
+                    break (n, lambda, mu);
+                }
+            };
+            let g = &n + BigInt::one();
+            let pk = Value::Tuple(vec![bigint_to_value(n.clone()), bigint_to_value(g)]);
+            let sk = Value::Tuple(vec![
+                bigint_to_value(n),
+                bigint_to_value(lambda),
+                bigint_to_value(mu),
+            ]);
+            Ok(Value::Tuple(vec![pk, sk]))
+        })(),
+        "Paillier.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Paillier.encrypt(pk, m) expects 2 arguments".to_string());
+            }
+            let (n, g) = match &pos_args[0] {
+                Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                    (value_to_bigint(&t[0])?, value_to_bigint(&t[1])?)
+                }
+                _ => return Err("Paillier.encrypt pk must be (n, g)".to_string()),
+            };
+            let m = mod_norm(&value_to_bigint(&pos_args[1])?, &n);
+            let n2 = &n * &n;
+            let r = sample_coprime(&mut session.rng, &n);
+            let gm = mod_pow_big(&g, &m, &n2)?;
+            let rn = mod_pow_big(&r, &n, &n2)?;
+            let ct = (gm * rn) % &n2;
+            Ok(bigint_to_value(ct))
+        })(),
+        "Paillier.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Paillier.decrypt(sk, ct) expects 2 arguments".to_string());
+            }
+            let (n, lambda, mu) = match &pos_args[0] {
+                Value::Tuple(t) | Value::List(t) if t.len() == 3 => (
+                    value_to_bigint(&t[0])?,
+                    value_to_bigint(&t[1])?,
+                    value_to_bigint(&t[2])?,
+                ),
+                _ => return Err("Paillier.decrypt sk must be (n, lambda, mu)".to_string()),
+            };
+            let ct = value_to_bigint(&pos_args[1])?;
+            let n2 = &n * &n;
+            let u = mod_pow_big(&ct, &lambda, &n2)?;
+            let l = (u - BigInt::one()) / &n;
+            let m = mod_norm(&(l * mu), &n);
+            Ok(bigint_to_value(m))
+        })(),
+        "goldreich_levin_bit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("goldreich_levin_bit(x, r) expects 2 arguments".to_string());
+            }
+            Ok(Value::Int(goldreich_levin_bit_eval(&pos_args[0], &pos_args[1])?))
+        })(),
         _ => return None,
     };
     Some(res)

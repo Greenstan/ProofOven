@@ -295,7 +295,7 @@ fn mutate_soundness_achieves_100_percent_kill_rate_across_14_mutants() {
 }
 
 #[test]
-fn audit_axioms_verifies_33_rule_bijection_and_zero_sorry_live() {
+fn audit_axioms_verifies_65_rule_bijection_and_zero_sorry_live() {
     let out = run_oven(&["audit-axioms", "--format", "json"]);
     assert_eq!(
         out.status.code(),
@@ -306,8 +306,8 @@ fn audit_axioms_verifies_33_rule_bijection_and_zero_sorry_live() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
-    assert_eq!(json["total_rewrite_rules"], 33);
-    assert_eq!(json["matched_rewrite_rules"], 33);
+    assert_eq!(json["total_rewrite_rules"], 65);
+    assert_eq!(json["matched_rewrite_rules"], 65);
     assert_eq!(json["report"]["bijection_ok"], true);
     assert_eq!(json["report"]["passed"], true);
     assert_eq!(json["report"]["forbidden_axioms"].as_array().unwrap().len(), 0);

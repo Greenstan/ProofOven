@@ -83,6 +83,22 @@ pub fn classical_namespace() -> Value {
                     ],
                 ),
             ),
+            (
+                "RailFence",
+                make_namespace(
+                    "std.classical.RailFence",
+                    vec![
+                        (
+                            "encrypt",
+                            make_builtin_fn("std.classical.RailFence.encrypt"),
+                        ),
+                        (
+                            "decrypt",
+                            make_builtin_fn("std.classical.RailFence.decrypt"),
+                        ),
+                    ],
+                ),
+            ),
         ],
     )
 }
@@ -108,6 +124,16 @@ pub fn legacy_namespace() -> Value {
                     vec![
                         ("encrypt", make_builtin_fn("std.legacy.TripleDES.encrypt")),
                         ("decrypt", make_builtin_fn("std.legacy.TripleDES.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "DoubleDES",
+                make_namespace(
+                    "std.legacy.DoubleDES",
+                    vec![
+                        ("encrypt", make_builtin_fn("std.legacy.DoubleDES.encrypt")),
+                        ("decrypt", make_builtin_fn("std.legacy.DoubleDES.decrypt")),
                     ],
                 ),
             ),
@@ -158,6 +184,13 @@ pub fn legacy_namespace() -> Value {
                         ("encrypt", make_builtin_fn("std.legacy.TextbookRSA.encrypt")),
                         ("decrypt", make_builtin_fn("std.legacy.TextbookRSA.decrypt")),
                     ],
+                ),
+            ),
+            (
+                "CBC_MAC",
+                make_namespace(
+                    "std.legacy.CBC_MAC",
+                    vec![("mac", make_builtin_fn("std.legacy.CBC_MAC.mac"))],
                 ),
             ),
         ],
@@ -1021,6 +1054,131 @@ fn aes128_cbc_nomac_decrypt(ct: &[u8], key: &[u8], iv: &[u8]) -> Result<Vec<u8>,
     Ok(padded)
 }
 
+fn rail_fence_indices(len: usize, rails: usize) -> Vec<usize> {
+    if rails <= 1 || len == 0 {
+        return vec![0; len];
+    }
+    let mut pattern = Vec::with_capacity(len);
+    let mut rail: usize = 0;
+    let mut down = true;
+    for _ in 0..len {
+        pattern.push(rail);
+        if rail == 0 {
+            down = true;
+        } else if rail == rails - 1 {
+            down = false;
+        }
+        if down {
+            rail += 1;
+        } else {
+            rail -= 1;
+        }
+    }
+    pattern
+}
+
+fn rail_fence_transform(input: &Value, rails: usize, decrypt: bool) -> Result<Value, String> {
+    if rails == 0 {
+        return Err("RailFence requires rails >= 1".to_string());
+    }
+    match input {
+        Value::Str(s) => {
+            let chars: Vec<char> = s.chars().collect();
+            let n = chars.len();
+            if rails == 1 || n <= 1 {
+                return Ok(Value::Str(s.clone()));
+            }
+            let pat = rail_fence_indices(n, rails);
+            if !decrypt {
+                let mut rows: Vec<Vec<char>> = vec![Vec::new(); rails];
+                for (&ch, &r) in chars.iter().zip(pat.iter()) {
+                    rows[r].push(ch);
+                }
+                let out: String = rows.into_iter().flatten().collect();
+                Ok(Value::Str(out))
+            } else {
+                let mut counts = vec![0usize; rails];
+                for &r in &pat {
+                    counts[r] += 1;
+                }
+                let mut rows: Vec<&[char]> = Vec::with_capacity(rails);
+                let mut off = 0usize;
+                for &c in &counts {
+                    rows.push(&chars[off..off + c]);
+                    off += c;
+                }
+                let mut cursors = vec![0usize; rails];
+                let mut out = String::with_capacity(s.len());
+                for &r in &pat {
+                    out.push(rows[r][cursors[r]]);
+                    cursors[r] += 1;
+                }
+                Ok(Value::Str(out))
+            }
+        }
+        Value::Bytes(bs) => {
+            let n = bs.len();
+            if rails == 1 || n <= 1 {
+                return Ok(Value::Bytes(bs.clone()));
+            }
+            let pat = rail_fence_indices(n, rails);
+            if !decrypt {
+                let mut rows: Vec<Vec<u8>> = vec![Vec::new(); rails];
+                for (&b, &r) in bs.iter().zip(pat.iter()) {
+                    rows[r].push(b);
+                }
+                let out: Vec<u8> = rows.into_iter().flatten().collect();
+                Ok(Value::Bytes(out))
+            } else {
+                let mut counts = vec![0usize; rails];
+                for &r in &pat {
+                    counts[r] += 1;
+                }
+                let mut rows: Vec<&[u8]> = Vec::with_capacity(rails);
+                let mut off = 0usize;
+                for &c in &counts {
+                    rows.push(&bs[off..off + c]);
+                    off += c;
+                }
+                let mut cursors = vec![0usize; rails];
+                let mut out = Vec::with_capacity(n);
+                for &r in &pat {
+                    out.push(rows[r][cursors[r]]);
+                    cursors[r] += 1;
+                }
+                Ok(Value::Bytes(out))
+            }
+        }
+        other => Err(format!(
+            "RailFence expects Str or Bytes, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn cbc_mac_aes128(key: &[u8], msg: &[u8]) -> Result<[u8; 16], String> {
+    let key_arr: [u8; 16] = key
+        .try_into()
+        .map_err(|_| "CBC_MAC.mac requires a 16-byte AES-128 key".to_string())?;
+    if msg.is_empty() || msg.len() % 16 != 0 {
+        return Err(format!(
+            "CBC_MAC.mac requires non-empty message with length a multiple of 16 bytes, got {} bytes",
+            msg.len()
+        ));
+    }
+    let cipher = Aes128::new(GenericArray::from_slice(&key_arr));
+    let mut state = [0u8; 16];
+    for chunk in msg.chunks_exact(16) {
+        let mut blk = GenericArray::from([0u8; 16]);
+        for i in 0..16 {
+            blk[i] = state[i] ^ chunk[i];
+        }
+        cipher.encrypt_block(&mut blk);
+        state.copy_from_slice(&blk);
+    }
+    Ok(state)
+}
+
 fn encode_legacy_hash_inputs(args: &[Value]) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     for a in args {
@@ -1115,6 +1273,22 @@ pub fn call(
             let key = pos_args[1].as_bytes()?;
             Ok(Value::Bytes(otp_xor(&data, &key)?))
         })(),
+        "std.classical.RailFence.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("RailFence.encrypt(pt, rails) expects 2 arguments".to_string());
+            }
+            let rails = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "RailFence rails must be a positive integer".to_string())?;
+            rail_fence_transform(&pos_args[0], rails, false)
+        })(),
+        "std.classical.RailFence.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("RailFence.decrypt(ct, rails) expects 2 arguments".to_string());
+            }
+            let rails = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "RailFence rails must be a positive integer".to_string())?;
+            rail_fence_transform(&pos_args[0], rails, true)
+        })(),
 
         // ---- std.legacy.* ----
         "std.legacy.DES.encrypt" | "std.legacy.DES.decrypt" => (|| {
@@ -1147,6 +1321,39 @@ pub fn call(
             Ok(Value::Bytes(
                 triple_des_block(blk, &key_v, decrypt)?.to_vec(),
             ))
+        })(),
+        "std.legacy.DoubleDES.encrypt" | "std.legacy.DoubleDES.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(format!(
+                    "{name}(block_8, k1_8, k2_8) expects 3 arguments"
+                ));
+            }
+            let blk: [u8; 8] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires an 8-byte block"))?;
+            let k1: [u8; 8] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires an 8-byte key k1"))?;
+            let k2: [u8; 8] = pos_args[2]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| format!("{name} requires an 8-byte key k2"))?;
+            let out = if name.ends_with(".decrypt") {
+                des_block(des_block(blk, k2, true), k1, true)
+            } else {
+                des_block(des_block(blk, k1, false), k2, false)
+            };
+            Ok(Value::Bytes(out.to_vec()))
+        })(),
+        "std.legacy.CBC_MAC.mac" => (|| {
+            if pos_args.len() != 2 {
+                return Err("CBC_MAC.mac(key_16, msg) expects 2 arguments".to_string());
+            }
+            let key = pos_args[0].as_bytes()?;
+            let msg = pos_args[1].as_bytes()?;
+            Ok(Value::Bytes(cbc_mac_aes128(&key, &msg)?.to_vec()))
         })(),
         "std.legacy.RC4.encrypt" | "std.legacy.RC4.decrypt" => (|| {
             if pos_args.len() != 2 {

@@ -1,0 +1,181 @@
+// Phase 4 Course Benchmark: X.509 PKI Certificate Chain & OpenPGP Web of Trust
+// Pure-Oven executable specification (100% keyboard ASCII) runnable via `oven roast`,
+// `oven test`, and `oven check`.
+
+level L1
+import std.crypto.HMAC_SHA256
+
+struct X509Cert:
+  serial: Int
+  subject: String
+  issuer: String
+  not_before: Int
+  not_after: Int
+  is_ca: Bool
+  pubkey: String
+  sig: Bytes
+
+fn cert_tbs(serial_tag: String, subject: String, issuer: String, pubkey: String, ca_tag: String) -> String:
+  "x509-v3|" + serial_tag + "|" + subject + "|" + issuer + "|" + pubkey + "|" + ca_tag
+
+fn sign_cert(issuer_sk: String, serial_tag: String, subject: String, issuer: String, pubkey: String, ca_tag: String) -> Bytes:
+  HMAC_SHA256(issuer_sk, cert_tbs(serial_tag, subject, issuer, pubkey, ca_tag))
+
+fn is_revoked(serial: Int, crl: Int[*]) -> Bool:
+  found = false
+  for r in crl:
+    if r == serial:
+      found = true
+  return found
+
+fn verify_cert(cert: X509Cert, serial_tag: String, issuer_sk: String, expected_issuer: String, now: Int, crl: Int[*]) -> Bool:
+  if cert.issuer != expected_issuer:
+    return false
+  if now < cert.not_before:
+    return false
+  if now > cert.not_after:
+    return false
+  if is_revoked(cert.serial, crl):
+    return false
+  ca_tag = if cert.is_ca then "CA:TRUE" else "CA:FALSE"
+  expected_sig = sign_cert(issuer_sk, serial_tag, cert.subject, cert.issuer, cert.pubkey, ca_tag)
+  return cert.sig == expected_sig
+
+fn verify_x509_chain(
+  root: X509Cert,
+  inter: X509Cert,
+  leaf: X509Cert,
+  root_sk: String,
+  inter_sk: String,
+  now: Int,
+  crl: Int[*]
+) -> Bool:
+  if not root.is_ca:
+    return false
+  if not inter.is_ca:
+    return false
+  if leaf.is_ca:
+    return false
+  ok_root = verify_cert(root, "1001", root_sk, root.subject, now, crl)
+  ok_inter = verify_cert(inter, "2001", root_sk, root.subject, now, crl)
+  ok_leaf = verify_cert(leaf, "3001", inter_sk, inter.subject, now, crl)
+  return ok_root and ok_inter and ok_leaf
+
+// OpenPGP Web of Trust (RFC 4880 / GnuPG trust model)
+// Trust levels: 0 = untrusted, 1 = marginal (partial), 2 = full, 3 = ultimate
+fn wot_key_valid(direct_trust: Int, full_sigs: Int, marginal_sigs: Int) -> Bool:
+  if direct_trust >= 2:
+    return true
+  if full_sigs >= 1:
+    return true
+  if marginal_sigs >= 3:
+    return true
+  return false
+
+fn wot_introducer_weight(key_valid: Bool, owner_trust: Int) -> Int:
+  if not key_valid:
+    return 0
+  if owner_trust >= 2:
+    return 2
+  if owner_trust == 1:
+    return 1
+  return 0
+
+// Top-level executable verification for `oven roast`
+root_sk = "ca-root-secret-key-2026"
+inter_sk = "ca-intermediate-secret-key-2026"
+
+root_cert = X509Cert {
+  serial: 1001,
+  subject: "CN=ProofOven Root CA",
+  issuer: "CN=ProofOven Root CA",
+  not_before: 1000,
+  not_after: 5000,
+  is_ca: true,
+  pubkey: "pk-root-01",
+  sig: sign_cert(root_sk, "1001", "CN=ProofOven Root CA", "CN=ProofOven Root CA", "pk-root-01", "CA:TRUE")
+}
+
+inter_cert = X509Cert {
+  serial: 2001,
+  subject: "CN=ProofOven Issuing CA",
+  issuer: "CN=ProofOven Root CA",
+  not_before: 1100,
+  not_after: 4000,
+  is_ca: true,
+  pubkey: "pk-inter-01",
+  sig: sign_cert(root_sk, "2001", "CN=ProofOven Issuing CA", "CN=ProofOven Root CA", "pk-inter-01", "CA:TRUE")
+}
+
+leaf_cert = X509Cert {
+  serial: 3001,
+  subject: "CN=api.proofoven.dev",
+  issuer: "CN=ProofOven Issuing CA",
+  not_before: 1200,
+  not_after: 2500,
+  is_ca: false,
+  pubkey: "pk-leaf-01",
+  sig: sign_cert(inter_sk, "3001", "CN=api.proofoven.dev", "CN=ProofOven Issuing CA", "pk-leaf-01", "CA:FALSE")
+}
+
+empty_crl = [9999]
+revoked_crl = [9999, 3001]
+
+assert(verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1500, empty_crl), "valid X.509 chain must pass")
+assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 2600, empty_crl), "expired leaf must fail")
+assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1500, revoked_crl), "revoked leaf in CRL must fail")
+assert(wot_key_valid(0, 1, 0), "1 full introducer validates key")
+assert(wot_key_valid(0, 0, 3), "3 marginal introducers validate key")
+assert(not wot_key_valid(0, 0, 2), "2 marginal introducers must not validate key")
+
+print("X.509 PKI chain and OpenPGP Web of Trust checks passed")
+
+test "X.509 valid Root -> Intermediate -> Leaf chain passes":
+  assert(verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1500, empty_crl), "valid chain")
+
+test "X.509 validity window rejects not-yet-valid and expired certificates":
+  assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1150, empty_crl), "before not_before")
+  assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 2501, empty_crl), "after not_after")
+
+test "X.509 CRL revocation rejects revoked leaf or intermediate":
+  assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1500, [3001]), "revoked leaf")
+  assert(not verify_x509_chain(root_cert, inter_cert, leaf_cert, root_sk, inter_sk, 1500, [2001]), "revoked intermediate")
+
+test "X.509 tampered signature is rejected":
+  forged_leaf = X509Cert {
+    serial: 3001,
+    subject: "CN=api.proofoven.dev",
+    issuer: "CN=ProofOven Issuing CA",
+    not_before: 1200,
+    not_after: 2500,
+    is_ca: false,
+    pubkey: "pk-attacker-99",
+    sig: leaf_cert.sig
+  }
+  assert(not verify_x509_chain(root_cert, inter_cert, forged_leaf, root_sk, inter_sk, 1500, empty_crl), "forged pubkey rejected")
+
+test "OpenPGP Web of Trust transitive and partial trust evaluation":
+  // Alice (ultimate) signs Bob (full) and Carol/Dave/Erin (marginal)
+  bob_valid = wot_key_valid(3, 0, 0)
+  carol_valid = wot_key_valid(0, 1, 0)
+  dave_valid = wot_key_valid(0, 1, 0)
+  erin_valid = wot_key_valid(0, 1, 0)
+  mallory_valid = wot_key_valid(0, 0, 1)
+
+  assert(bob_valid and carol_valid and dave_valid and erin_valid, "introducers valid")
+  assert(not mallory_valid, "mallory not valid")
+
+  // Transitive trust: Bob (full) validates Frank
+  bob_w = wot_introducer_weight(bob_valid, 2)
+  assert(bob_w == 2, "full introducer weight")
+  assert(wot_key_valid(0, 1, 0), "Frank validated by 1 full introducer")
+
+  // Partial trust: Carol + Dave + Erin (3 marginals) validate Grace, but 2 do not
+  m_w = wot_introducer_weight(carol_valid, 1) + wot_introducer_weight(dave_valid, 1)
+  assert(m_w == 2, "two marginal weights")
+  assert(not wot_key_valid(0, 0, m_w), "2 marginals insufficient")
+  m_w3 = m_w + wot_introducer_weight(erin_valid, 1)
+  assert(wot_key_valid(0, 0, m_w3), "3 marginals validate Grace")
+
+  // Invalid introducer contributes 0 weight even if marked trusted
+  assert(wot_introducer_weight(mallory_valid, 2) == 0, "invalid key cannot introduce")

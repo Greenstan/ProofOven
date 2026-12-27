@@ -4,6 +4,7 @@ pub mod legacy;
 pub mod math;
 pub mod meta;
 pub mod text_bytes;
+pub mod trace_primitives;
 
 use crate::eval::EvalSession;
 use crate::value::Value;
@@ -484,6 +485,9 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "is_prime",
         "gcd",
         "lcm",
+        "totient",
+        "is_primitive_root",
+        "find_generator",
         "sum",
         "prod",
         "zip",
@@ -556,10 +560,26 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("SHA3_256".to_string(), make_builtin_fn("SHA3_256"));
     env.insert("HMAC_SHA256".to_string(), make_builtin_fn("HMAC_SHA256"));
     env.insert("BLAKE3".to_string(), make_builtin_fn("BLAKE3"));
-    env.insert("Poseidon2".to_string(), make_builtin_fn("Poseidon2"));
+    env.insert("Poseidon2".to_string(), crypto::poseidon2_namespace());
     env.insert("RandomOracle".to_string(), make_builtin_fn("RandomOracle"));
     env.insert("ROM".to_string(), make_builtin_fn("RandomOracle"));
+    env.insert("SHA256_trace".to_string(), make_builtin_fn("SHA256_trace"));
+    env.insert("AES128_trace".to_string(), make_builtin_fn("AES128_trace"));
+    env.insert(
+        "ChaCha20_trace".to_string(),
+        make_builtin_fn("ChaCha20_trace"),
+    );
+    env.insert("NTT_trace".to_string(), make_builtin_fn("NTT_trace"));
     env.insert("AES128".to_string(), crypto::aes128_namespace());
+    env.insert("AES_GCM".to_string(), crypto::aes_gcm_namespace());
+    env.insert(
+        "ChaCha20_Poly1305".to_string(),
+        crypto::chacha20_poly1305_namespace(),
+    );
+    env.insert("AES_CMAC".to_string(), crypto::aes_cmac_namespace());
+    env.insert("AES_CFB".to_string(), crypto::aes_cfb_namespace());
+    env.insert("AES_OFB".to_string(), crypto::aes_ofb_namespace());
+    env.insert("AES_CTR".to_string(), crypto::aes_ctr_namespace());
     env.insert("ChaCha20".to_string(), crypto::chacha20_namespace());
     env.insert("MLKEM".to_string(), crypto::mlkem_namespace());
     env.insert("P256".to_string(), crypto::p256_namespace());
@@ -568,6 +588,16 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("PrimeOrderGroup".to_string(), crypto::p256_namespace());
     env.insert("Shamir".to_string(), crypto::shamir_namespace());
     env.insert("ElGamal".to_string(), crypto::elgamal_namespace());
+    env.insert("Rabin".to_string(), crypto::rabin_namespace());
+    env.insert(
+        "GoldwasserMicali".to_string(),
+        crypto::goldwasser_micali_namespace(),
+    );
+    env.insert("Paillier".to_string(), crypto::paillier_namespace());
+    env.insert(
+        "goldreich_levin_bit".to_string(),
+        make_builtin_fn("goldreich_levin_bit"),
+    );
     env.insert("ZKP".to_string(), crypto::zkp_namespace());
     env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
@@ -650,6 +680,9 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("is_prime", make_builtin_fn("is_prime")),
                         ("gcd", make_builtin_fn("gcd")),
                         ("lcm", make_builtin_fn("lcm")),
+                        ("totient", make_builtin_fn("totient")),
+                        ("is_primitive_root", make_builtin_fn("is_primitive_root")),
+                        ("find_generator", make_builtin_fn("find_generator")),
                         ("sum", make_builtin_fn("sum")),
                         ("prod", make_builtin_fn("prod")),
                         ("zip", make_builtin_fn("zip")),
@@ -695,6 +728,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("lagrange_interp", make_builtin_fn("lagrange_interp")),
                         ("ntt", make_builtin_fn("ntt")),
                         ("intt", make_builtin_fn("intt")),
+                        ("NTT_trace", make_builtin_fn("NTT_trace")),
                     ],
                 ),
             ),
@@ -726,12 +760,26 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("SHA3_256", make_builtin_fn("SHA3_256")),
                         ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
-                        ("Poseidon2", make_builtin_fn("Poseidon2")),
+                        ("Poseidon2", crypto::poseidon2_namespace()),
+                        ("SHA256_trace", make_builtin_fn("SHA256_trace")),
+                        ("AES128_trace", make_builtin_fn("AES128_trace")),
+                        ("ChaCha20_trace", make_builtin_fn("ChaCha20_trace")),
+                        ("NTT_trace", make_builtin_fn("NTT_trace")),
                         ("AES128", crypto::aes128_namespace()),
+                        ("AES_GCM", crypto::aes_gcm_namespace()),
+                        ("ChaCha20_Poly1305", crypto::chacha20_poly1305_namespace()),
+                        ("AES_CMAC", crypto::aes_cmac_namespace()),
+                        ("AES_CFB", crypto::aes_cfb_namespace()),
+                        ("AES_OFB", crypto::aes_ofb_namespace()),
+                        ("AES_CTR", crypto::aes_ctr_namespace()),
                         ("ChaCha20", crypto::chacha20_namespace()),
                         ("MLKEM", crypto::mlkem_namespace()),
                         ("Shamir", crypto::shamir_namespace()),
                         ("ElGamal", crypto::elgamal_namespace()),
+                        ("Rabin", crypto::rabin_namespace()),
+                        ("GoldwasserMicali", crypto::goldwasser_micali_namespace()),
+                        ("Paillier", crypto::paillier_namespace()),
+                        ("goldreich_levin_bit", make_builtin_fn("goldreich_levin_bit")),
                         ("ZKP", crypto::zkp_namespace()),
                         ("RandomOracle", make_builtin_fn("RandomOracle")),
                         ("merkle_root", make_builtin_fn("merkle_root")),
@@ -759,7 +807,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("SHA3_256", make_builtin_fn("SHA3_256")),
                         ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
-                        ("Poseidon2", make_builtin_fn("Poseidon2")),
+                        ("Poseidon2", crypto::poseidon2_namespace()),
                     ],
                 ),
             ),
@@ -815,6 +863,9 @@ pub fn call_builtin(
         return res;
     }
     if let Some(res) = crypto::call(name, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = trace_primitives::call(name, pos_args, named_args, session) {
         return res;
     }
     if let Some(res) = legacy::call(name, pos_args, named_args, session) {

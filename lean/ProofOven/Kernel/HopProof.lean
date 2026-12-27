@@ -212,10 +212,10 @@ theorem le_trans {a b c : RatBound} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c :=
 end RatBound
 
 /-!
-## 3. Deep-Embedded `CryptoStep` Rewrite Trace Verifier (33-Rule Manifest)
+## 3. Deep-Embedded `CryptoStep` Rewrite Trace Verifier (65-Rule Manifest)
 -/
 
-/-- Canonical 33-rule manifest matching `proofoven-rewrite::rule_manifest()` and
+/-- Canonical 65-rule manifest matching `proofoven-rewrite::rule_manifest()` and
     `ProofOven.Metatheory.RewriteSoundness` 1-to-1. -/
 def canonicalRewriteRules : List String := [
   -- Stratum 1: Algebraic / Bitwise / Group (20)
@@ -225,16 +225,29 @@ def canonicalRewriteRules : List String := [
   "rw_mul_comm", "rw_mul_assoc", "rw_mul_one_right",
   "rw_gmul_comm", "rw_gmul_assoc", "rw_gmul_id_right", "rw_gmul_inv_right",
   "rw_gexp_add", "rw_gexp_mul", "rw_gexp_zero",
-  -- Stratum 2: Guarded Distributional / IT Masking (6)
+  -- Phase 4A: BitVec / XOR / Masking / ARX (+8)
+  "rw_bv_and_idemp", "rw_bv_or_idemp", "rw_bv_and_zero", "rw_bv_or_zero",
+  "rw_bv_xor_cancel_right", "rw_bv_xor_cancel_left", "rw_bv_rotl_rotr_inv", "rw_bv_not_inv",
+  -- Phase 4A: Modular Arithmetic, Group & Pairing (+12)
+  "rw_mod_add_zero", "rw_mod_mul_one", "rw_mod_mul_zero", "rw_mod_neg_inv",
+  "rw_mod_sub_self", "rw_mod_sub_cancel", "rw_grp_inv_inv", "rw_grp_mul_inv_self",
+  "rw_grp_exp_zero", "rw_grp_exp_one", "rw_pairing_bilin_left", "rw_pairing_bilin_right",
+  -- Phase 4A: TDP, NTT & Homomorphic Algebra (+7)
+  "rw_tdp_eval_invert", "rw_tdp_invert_eval", "rw_ntt_intt_inv", "rw_intt_ntt_inv",
+  "rw_paillier_add_hom", "rw_gm_xor_hom", "rw_elgamal_mul_hom",
+  -- Stratum 2: Guarded Distributional / IT Masking (7)
   "rw_otp_mask_elim", "rw_add_mask_elim", "rw_gexp_blind",
   "rw_dead_sample_elim", "rw_dead_sample_elim_zq", "rw_sample_commute",
-  -- Stratum 3: Guarded Oracle / ROM (3)
+  "rw_sample_unused_elim",
+  -- Stratum 3: Guarded Oracle / ROM (4)
   "rw_ro_lazy_eager", "rw_ro_presample", "rw_ro_domain_split",
-  -- Stratum 4: SSP Package Composition (4)
-  "rw_ssp_comp_assoc", "rw_ssp_comp_id_left", "rw_ssp_comp_id_right", "rw_ssp_par_comm"
+  "rw_ro_consistent_repeat",
+  -- Stratum 4: SSP Package / AEAD / KEM Composition (7)
+  "rw_ssp_comp_assoc", "rw_ssp_comp_id_left", "rw_ssp_comp_id_right", "rw_ssp_par_comm",
+  "rw_aead_enc_dec_roundtrip", "rw_kem_encaps_decaps_roundtrip", "rw_pkg_seq_assoc"
 ]
 
-/-- Returns `true` iff `ruleId` is registered in the 33-rule Lean-verified manifest. -/
+/-- Returns `true` iff `ruleId` is registered in the 65-rule Lean-verified manifest. -/
 def isRegisteredRewriteRule (ruleId : String) : Bool :=
   canonicalRewriteRules.contains ruleId
 
