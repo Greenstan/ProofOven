@@ -9,6 +9,7 @@ pub mod cook;
 pub mod diff;
 pub mod doctor;
 pub mod estimate;
+pub mod kernel;
 pub mod kitchen;
 pub mod lsp;
 pub mod mutate;
@@ -18,6 +19,7 @@ pub mod repl;
 pub mod roast;
 pub mod rust_codegen;
 pub mod sarif;
+pub mod studio;
 pub mod tui;
 pub mod tui_attack;
 pub mod workers;
@@ -465,6 +467,34 @@ enum Commands {
         /// Communicate over stdio (default)
         #[arg(long, default_value_t = true)]
         stdio: bool,
+    },
+    /// Run a literate `.oven.md` notebook, install a Jupyter kernelspec, or serve stdio JSON-RPC
+    Kernel {
+        /// Path to literate `.oven.md` notebook
+        notebook: Option<PathBuf>,
+        /// Write executed Markdown with rendered cell outputs to this path
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Install ProofOven Jupyter kernelspec (`kernel.json`)
+        #[arg(long = "install-jupyter")]
+        install_jupyter: bool,
+        /// Target directory for `--install-jupyter` (defaults to `~/.local/share/jupyter/kernels/proofoven`)
+        #[arg(long = "kernelspec-dir")]
+        kernelspec_dir: Option<PathBuf>,
+        /// Run line-delimited JSON-RPC Jupyter-bridge over stdio
+        #[arg(long)]
+        stdio: bool,
+    },
+    /// Launch or inspect the ProofOven Tauri 2 Studio desktop workbench
+    Studio {
+        /// Optional `.oven` file to open in Studio
+        file: Option<PathBuf>,
+        /// Probe Studio workspace, oven binary, bun/npm, and Lean 4 readiness
+        #[arg(long)]
+        check: bool,
+        /// Dev server port when launching Studio
+        #[arg(long, default_value_t = 4173)]
+        port: u16,
     },
 }
 
@@ -933,6 +963,25 @@ where
             0
         }
         Commands::Lsp { stdio } => lsp::cmd_lsp(stdio),
+        Commands::Kernel {
+            notebook,
+            out,
+            install_jupyter,
+            kernelspec_dir,
+            stdio,
+        } => kernel::cmd_kernel(
+            notebook.as_deref(),
+            out.as_deref(),
+            install_jupyter,
+            kernelspec_dir.as_deref(),
+            stdio,
+            seed,
+            device,
+            &cfg,
+        ),
+        Commands::Studio { file, check, port } => {
+            studio::cmd_studio(file.as_deref(), check, port, &cfg)
+        }
     }
 }
 

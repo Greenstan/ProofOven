@@ -40,9 +40,14 @@ fn positive_otp_and_modq_and_elgamal_blinding() {
     let t1 = assert_proved("(sample k U (xor k m))", "(sample k U k)");
     assert!(t1.used_rules.contains(&"rw_otp_mask_elim".to_string()));
 
-    // Commuted OTP: `(sample k U (xor m k))` needs S1 `rw_xor_comm` + S2 `rw_otp_mask_elim`
+    // Commuted OTP: `(sample k U (xor m k))` proved via `rw_xor_mask_left_elim` or `rw_xor_comm` + `rw_otp_mask_elim`
     let t2 = assert_proved("(sample k U (xor m k))", "(sample k U k)");
-    assert!(t2.used_rules.contains(&"rw_otp_mask_elim".to_string()));
+    assert!(
+        t2.used_rules.contains(&"rw_otp_mask_elim".to_string())
+            || t2.used_rules.contains(&"rw_xor_mask_left_elim".to_string()),
+        "expected rw_otp_mask_elim or rw_xor_mask_left_elim, got {:?}",
+        t2.used_rules
+    );
 
     // Vigenère / modular OTP / Shamir blinding
     let t3 = assert_proved("(sample k Zq (add k m))", "(sample k Zq k)");
@@ -411,7 +416,7 @@ fn expr_to_sexp_translates_syntax_ast() {
 #[test]
 fn rule_manifest_covers_all_4_strata_and_bijects_lean_1_to_1() {
     let manifest = rule_manifest();
-    assert_eq!(manifest.len(), 65, "expected exact 65 rules across 4 strata, got {}", manifest.len());
+    assert_eq!(manifest.len(), 120, "expected exact 120 rules across 4 strata, got {}", manifest.len());
 
     // All 4 strata represented
     let strata: BTreeSet<RewriteStratum> = manifest.iter().map(|r| r.stratum).collect();
@@ -832,6 +837,163 @@ fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
     }
     eprintln!(
         "[65-rule scaling] batch={}ms, shared={}ms, shared_nodes={}, shared_iters={}",
+        elapsed_ms,
+        shared_ms,
+        runner.egraph.total_size(),
+        runner.iterations.len()
+    );
+}
+
+// ── 10. Phase 4B: 120-Rule Batch Scaling & Memory-Ceiling Stress Test ───────
+
+#[test]
+fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
+    let strict_budget = EggBudget {
+        node_limit: 5_000,
+        iter_limit: 30,
+        time_limit_ms: 300,
+    };
+
+    // Representative multi-stratum batch exercising all 4 Phase 4B rule families:
+    //  1) BitVec / Masking / Shift / DeMorgan / ARX
+    //  2) Modular Ring / Field / Group / Pairing
+    //  3) Commitments / NTT / LWE / Left-Masking / Rerand / Goldreich-Levin
+    //  4) Stateful Package / Oracle / AEAD / KEM / FO / PRF-PRG / Hybrid
+    let cases: &[(&str, &str)] = &[
+        // Family 1: BitVec / Shift / DeMorgan / ARX
+        (
+            "(and (and (or bv_a (and bv_a bv_b)) (rotl (rotr (shl (shr bv_a 0) 0) 0) 0)) bv_m)",
+            "(and bv_a bv_m)",
+        ),
+        ("(bnot (and bv_a bv_b))", "(or (bnot bv_b) (bnot bv_a))"),
+        ("(bnot (or bv_a bv_b))", "(and (bnot bv_b) (bnot bv_a))"),
+        ("(xor (bnot bv_a) (bnot bv_b))", "(xor bv_a bv_b)"),
+        ("(and (and bv_x bv_m) bv_m)", "(and bv_x bv_m)"),
+        ("(xor (bsub bv_x bv_x) (and bv_a (or bv_a bv_b)))", "bv_a"),
+        // Family 2: Modular Ring / Group / Pairing
+        (
+            "(sub (add (mul 0 zm_z) (add (neg 0) (add (neg zm_k) zm_k))) 0)",
+            "0",
+        ),
+        (
+            "(mul zm_a (add zm_b zm_c))",
+            "(add (mul zm_a zm_b) (mul zm_a zm_c))",
+        ),
+        (
+            "(mul (add zm_a zm_b) zm_c)",
+            "(add (mul zm_a zm_c) (mul zm_b zm_c))",
+        ),
+        (
+            "(gmul (ginv gid) (gmul gid (gexp (gmul g h) zm_a)))",
+            "(gmul (gexp g zm_a) (gexp h zm_a))",
+        ),
+        ("(gexp g (neg zm_a))", "(ginv (gexp g zm_a))"),
+        (
+            "(gmul (pairing (ginv g1) g2) (pairing g1 g2))",
+            "gid",
+        ),
+        (
+            "(gmul (pairing gid g2) (pairing g1 gid))",
+            "gid",
+        ),
+        (
+            "(pairing (gmul g1 g2) h)",
+            "(gmul (pairing g1 h) (pairing g2 h))",
+        ),
+        // Family 3: Commitments / NTT / LWE / Left-Masking / Rerand / Goldreich-Levin
+        (
+            "(gmul (pedersen_commit zm_m1 zm_r1) (pedersen_commit zm_m2 zm_r2))",
+            "(pedersen_commit (add zm_m1 zm_m2) (add zm_r1 zm_r2))",
+        ),
+        ("(gmul (pedersen_commit 0 0) g)", "g"),
+        ("(ntt (add zm_p1 zm_p2))", "(add (ntt zm_p1) (ntt zm_p2))"),
+        ("(add (ntt 0) (intt 0))", "0"),
+        ("(add (lwe_sample lwe_a lwe_s lwe_e) 0)", "(lwe_sample lwe_a lwe_s lwe_e)"),
+        ("(sample k U (xor msg k))", "(sample k U k)"),
+        ("(sample k Zq (add msg k))", "(sample k Zq k)"),
+        ("(sample k ZqStar (mul unit_m k))", "(sample k ZqStar k)"),
+        ("(paillier_dec sk_p (paillier_rerand pk_p c_p r_p))", "(paillier_dec sk_p c_p)"),
+        ("(elgamal_dec sk_eg (elgamal_rerand pk_eg c_eg r_eg))", "(elgamal_dec sk_eg c_eg)"),
+        ("(gm_dec sk_gm (gm_rerand pk_gm c_gm r_gm))", "(gm_dec sk_gm c_gm)"),
+        ("(xor (gl_bit bv_x 0) bv_y)", "bv_y"),
+        // Family 4: Stateful Package / Oracle / AEAD / KEM / FO / PRF-PRG / Hybrid
+        ("(pkg_seq id_pkg (pkg_seq pkg_p id_pkg))", "pkg_p"),
+        ("(aead_dec k_aead n_aead ad_bad (aead_enc k_aead n_aead ad_good pt))", "bot"),
+        ("(sample s_rej U (kem_implicit_reject s_rej ct_bad))", "(sample s_rej U s_rej)"),
+        ("(ro_dom_sep tag_a tag_b ro_x)", "(ro_dom_sep tag_b tag_a ro_x)"),
+        ("(fo_enc pk_fo m_fo (ro tag_fo m_fo))", "(fo_derand_enc pk_fo tag_fo m_fo)"),
+        ("(prf_stretch k_prf x_in)", "(prg_stretch k_prf x_in)"),
+        ("(hybrid pkg_h pkg_h)", "pkg_h"),
+    ];
+
+    let batch_start = Instant::now();
+    for &(lhs, rhs) in cases {
+        let outcome = prove_equiv(lhs, rhs, strict_budget);
+        match outcome {
+            EquivOutcome::Proved(trace) => {
+                assert!(
+                    trace.replayed_valid,
+                    "trace must be replayed_valid for {lhs} == {rhs}"
+                );
+                replay_trace(&trace).unwrap_or_else(|e| {
+                    panic!("independent replay_trace failed for {lhs} == {rhs}: {e}")
+                });
+            }
+            other => panic!("expected Proved({lhs} == {rhs}) under strict 120-rule budget, got {other:?}"),
+        }
+    }
+    let elapsed_ms = batch_start.elapsed().as_millis();
+
+    // Verify AAD-mismatch guard rejects identical AAD tags (anti-false-positive check).
+    assert_not_proved("(aead_dec k n ad1 (aead_enc k n ad1 pt))", "bot");
+    // Verify domain-sep comm guard rejects colliding tags.
+    assert_not_proved("(ro_dom_sep t1 t1 x)", "(ro_dom_sep t1 t2 x)");
+
+    // Memory-ceiling stress check: saturate all 33 complex Phase 4B LHS+RHS terms together
+    // in one shared e-graph with all 120 rules under strict node_limit=5_000 and time_limit=300ms.
+    let shared_start = Instant::now();
+    let mut shared_eg: EGraph<CryptoLang, CryptoAnalysis> = EGraph::default();
+    let mut pairs = Vec::with_capacity(cases.len());
+    for &(lhs, rhs) in cases {
+        let l = shared_eg.add_expr(&parse_expr(lhs).unwrap());
+        let r = shared_eg.add_expr(&parse_expr(rhs).unwrap());
+        pairs.push((l, r, lhs, rhs));
+    }
+    shared_eg.rebuild();
+
+    let runner = Runner::default()
+        .with_egraph(shared_eg)
+        .with_node_limit(5_000)
+        .with_iter_limit(15)
+        .with_time_limit(std::time::Duration::from_millis(300))
+        .run(&all_rules());
+    let shared_ms = shared_start.elapsed().as_millis();
+
+    assert!(
+        runner.egraph.total_size() <= 6_500,
+        "shared 120-rule e-graph blew up: {} nodes",
+        runner.egraph.total_size()
+    );
+    for (l, r, lhs, rhs) in pairs {
+        assert_eq!(
+            runner.egraph.find(l),
+            runner.egraph.find(r),
+            "shared 120-rule saturation missed equivalence: {lhs} == {rhs}"
+        );
+    }
+
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed_ms < 300,
+            "120-rule batch scaling took {elapsed_ms} ms (must be < 300 ms in release)"
+        );
+        assert!(
+            shared_ms < 300,
+            "120-rule shared saturation took {shared_ms} ms (must be < 300 ms in release)"
+        );
+    }
+    eprintln!(
+        "[120-rule scaling] batch={}ms, shared={}ms, shared_nodes={}, shared_iters={}",
         elapsed_ms,
         shared_ms,
         runner.egraph.total_size(),

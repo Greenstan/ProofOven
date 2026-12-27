@@ -212,10 +212,10 @@ theorem le_trans {a b c : RatBound} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c :=
 end RatBound
 
 /-!
-## 3. Deep-Embedded `CryptoStep` Rewrite Trace Verifier (65-Rule Manifest)
+## 3. Deep-Embedded `CryptoStep` Rewrite Trace Verifier (120-Rule Manifest)
 -/
 
-/-- Canonical 65-rule manifest matching `proofoven-rewrite::rule_manifest()` and
+/-- Canonical 120-rule manifest matching `proofoven-rewrite::rule_manifest()` and
     `ProofOven.Metatheory.RewriteSoundness` 1-to-1. -/
 def canonicalRewriteRules : List String := [
   -- Stratum 1: Algebraic / Bitwise / Group (20)
@@ -235,19 +235,38 @@ def canonicalRewriteRules : List String := [
   -- Phase 4A: TDP, NTT & Homomorphic Algebra (+7)
   "rw_tdp_eval_invert", "rw_tdp_invert_eval", "rw_ntt_intt_inv", "rw_intt_ntt_inv",
   "rw_paillier_add_hom", "rw_gm_xor_hom", "rw_elgamal_mul_hom",
-  -- Stratum 2: Guarded Distributional / IT Masking (7)
+  -- Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (+16)
+  "rw_bv_and_comm", "rw_bv_or_comm", "rw_bv_and_assoc", "rw_bv_or_assoc",
+  "rw_bv_and_absorb_or", "rw_bv_or_absorb_and", "rw_bv_demorgan_and", "rw_bv_demorgan_or",
+  "rw_bv_xor_not_left", "rw_bv_xor_not_right", "rw_bv_rotl_zero", "rw_bv_rotr_zero",
+  "rw_bv_shl_zero", "rw_bv_shr_zero", "rw_bv_and_mask_idemp", "rw_bv_sub_self",
+  -- Phase 4B: Modular Ring / Field / Group / Pairing (+18)
+  "rw_mod_add_zero_left", "rw_mod_mul_one_left", "rw_mod_mul_zero_left", "rw_mod_sub_zero",
+  "rw_mod_neg_zero", "rw_mod_add_neg_left", "rw_mod_dist_left", "rw_mod_dist_right",
+  "rw_grp_mul_id_left", "rw_grp_inv_id", "rw_grp_mul_inv_left", "rw_grp_exp_mul_dist",
+  "rw_grp_exp_neg", "rw_pairing_inv_left", "rw_pairing_inv_right", "rw_pairing_id_left",
+  "rw_pairing_id_right", "rw_pairing_mul_left",
+  -- Phase 4B: Commitments / NTT / LWE / Rerandomization / Goldreich-Levin (+10)
+  "rw_commit_pedersen_hom", "rw_commit_pedersen_zero", "rw_ntt_add_hom", "rw_ntt_zero",
+  "rw_intt_zero", "rw_lwe_sample_add_zero", "rw_paillier_rerand_dec", "rw_elgamal_rerand_dec",
+  "rw_gm_rerand_dec", "rw_gl_bit_zero",
+  -- Stratum 2: Guarded Distributional / IT Masking (10)
   "rw_otp_mask_elim", "rw_add_mask_elim", "rw_gexp_blind",
   "rw_dead_sample_elim", "rw_dead_sample_elim_zq", "rw_sample_commute",
   "rw_sample_unused_elim",
-  -- Stratum 3: Guarded Oracle / ROM (4)
+  "rw_xor_mask_left_elim", "rw_add_mask_left_elim", "rw_mul_mask_left_elim",
+  -- Stratum 3: Guarded Oracle / ROM (5)
   "rw_ro_lazy_eager", "rw_ro_presample", "rw_ro_domain_split",
-  "rw_ro_consistent_repeat",
-  -- Stratum 4: SSP Package / AEAD / KEM Composition (7)
+  "rw_ro_consistent_repeat", "rw_ro_domain_sep_comm",
+  -- Stratum 4: SSP Package / AEAD / KEM / FO / QROM Composition (14)
   "rw_ssp_comp_assoc", "rw_ssp_comp_id_left", "rw_ssp_comp_id_right", "rw_ssp_par_comm",
-  "rw_aead_enc_dec_roundtrip", "rw_kem_encaps_decaps_roundtrip", "rw_pkg_seq_assoc"
+  "rw_aead_enc_dec_roundtrip", "rw_kem_encaps_decaps_roundtrip", "rw_pkg_seq_assoc",
+  "rw_pkg_seq_id_left", "rw_pkg_seq_id_right", "rw_aead_aad_mismatch_reject",
+  "rw_kem_implicit_reject_uniform", "rw_fo_derand_enc_equiv", "rw_prf_prg_stretch_equiv",
+  "rw_hybrid_step_id"
 ]
 
-/-- Returns `true` iff `ruleId` is registered in the 65-rule Lean-verified manifest. -/
+/-- Returns `true` iff `ruleId` is registered in the 120-rule Lean-verified manifest. -/
 def isRegisteredRewriteRule (ruleId : String) : Bool :=
   canonicalRewriteRules.contains ruleId
 

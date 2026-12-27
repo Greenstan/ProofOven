@@ -1255,4 +1255,534 @@ theorem rw_pkg_seq_assoc_sound {I M₁ M₂ E : ProofOven.Kernel.Interface}
       (ProofOven.Kernel.StatePkg.comp P (ProofOven.Kernel.StatePkg.comp Q R))) :=
   rw_ssp_comp_assoc_sound P Q R
 
+-- ════════════════════════════════════════════════════════════════════════════
+-- PHASE 4B EXPANSION: 55 New Verified Rewrite Rules (65 -> 120)
+-- ════════════════════════════════════════════════════════════════════════════
+
+/-- Abelian group where exponentiation distributes over group multiplication `(g · h)^a = g^a · h^a`. -/
+structure ExpDistGroup (G : Type) (q : Nat) extends CommCryptoGroup G q where
+  gexp_mul_dist : ∀ (g h : G) (a : ZModN q), gexp (mul g h) a = mul (gexp g a) (gexp h a)
+
+/-- Full bilinear pairing `e : G₁ × G₂ → GT` with multiplicativity in both arguments. -/
+structure BilinearPairingFull (G₁ G₂ GT : Type) (q : Nat) extends BilinearPairing G₁ G₂ GT q where
+  mul_left  : ∀ (g₁ g₂ : G₁) (h : G₂), pair (grp1.mul g₁ g₂) h = grpT.mul (pair g₁ h) (pair g₂ h)
+  mul_right : ∀ (g : G₁) (h₁ h₂ : G₂), pair g (grp2.mul h₁ h₂) = grpT.mul (pair g h₁) (pair g h₂)
+
+/-- Pedersen commitment scheme `Com(m, r) = g^m · h^r` over `CommCryptoGroup G q`. -/
+structure PedersenScheme (G : Type) (q : Nat) where
+  grp : CommCryptoGroup G q
+  g   : G
+  h   : G
+
+def PedersenScheme.commit {G : Type} {q : Nat} (pc : PedersenScheme G q)
+    (m r : ZModN q) : G :=
+  pc.grp.mul (pc.grp.gexp pc.g m) (pc.grp.gexp pc.h r)
+
+/-- Additive (linear) NTT transform over `ZModN q`. -/
+structure LinearNttTransform (q : Nat) extends NttTransform (ZModN q) where
+  hq      : 0 < q
+  add_hom : ∀ a b : ZModN q, ntt (ZModN.add a b) = ZModN.add (ntt a) (ntt b)
+
+/-- Re-randomizable Paillier cryptosystem preserving decryption under fresh randomness. -/
+structure RerandPaillierScheme (PK SK CT R : Type) (N : Nat) extends PaillierScheme SK CT N where
+  keyPair    : PK → SK → Prop
+  rerand     : PK → CT → R → CT
+  rerand_dec : ∀ pk sk c r, keyPair pk sk → dec sk (rerand pk c r) = dec sk c
+
+/-- Re-randomizable ElGamal cryptosystem preserving decryption under fresh randomness. -/
+structure RerandElGamalScheme (PK SK CT M R : Type) (q : Nat) extends ElGamalScheme SK CT M q where
+  keyPair    : PK → SK → Prop
+  rerand     : PK → CT → R → CT
+  rerand_dec : ∀ pk sk c r, keyPair pk sk → dec sk (rerand pk c r) = dec sk c
+
+/-- Re-randomizable Goldwasser-Micali cryptosystem preserving decryption under fresh randomness. -/
+structure RerandGmScheme (PK SK CT R : Type) (n : Nat) extends GoldwasserMicaliScheme SK CT n where
+  keyPair    : PK → SK → Prop
+  rerand     : PK → CT → R → CT
+  rerand_dec : ∀ pk sk c r, keyPair pk sk → dec sk (rerand pk c r) = dec sk c
+
+/-- Concrete Goldreich-Levin hardcore inner product bit `<x, r> mod 2` on `BitVec n`. -/
+def glInnerProdAux {n : Nat} (x r : BitVec n) : Nat → Bool
+  | 0     => false
+  | k + 1 => xor (glInnerProdAux x r k) (x.getLsbD k && r.getLsbD k)
+
+def glInnerProd {n : Nat} (x r : BitVec n) : Bool :=
+  glInnerProdAux x r n
+
+/-- AEAD scheme with strict associated-data authentication (AAD mismatch rejects with `none`). -/
+structure StrictAeadScheme (K N AD M CT : Type) extends AeadScheme K N AD M CT where
+  aad_mismatch : ∀ k n ad₁ ad₂ m, ad₁ ≠ ad₂ → dec k n ad₂ (enc k n ad₁ m) = none
+
+/-- FO-KEM implicit rejection oracle whose output is bijective in the uniform rejection key `s`. -/
+structure ImplicitRejectKem (CT : Type) (n : Nat) where
+  rejectFn  : BitVec n → CT → BitVec n
+  rejectInv : BitVec n → CT → BitVec n
+  left_inv  : ∀ s ct, rejectInv (rejectFn s ct) ct = s
+  right_inv : ∀ y ct, rejectFn (rejectInv y ct) ct = y
+
+/-- Fujisaki-Okamoto derandomized encryption wrapper `Enc(pk, m; H(tag, m))`. -/
+structure FoTransform (PK Tag M R CT : Type) where
+  pkeEnc : PK → M → R → CT
+  roH    : Tag → M → R
+
+def FoTransform.derandEnc {PK Tag M R CT : Type} (fo : FoTransform PK Tag M R CT)
+    (pk : PK) (tag : Tag) (m : M) : CT :=
+  fo.pkeEnc pk m (fo.roH tag m)
+
+/-- PRF-to-PRG stretch equivalence interface (e.g., counter-mode PRF stretch = PRG stretch). -/
+structure PrfPrgStretch (K X Y : Type) where
+  prfStretch : K → X → Y
+  prgStretch : K → X → Y
+  stretch_eq : ∀ k x, prfStretch k x = prgStretch k x
+
+-- ── Phase 4B Stratum 1: BitVec / Masking / Shift / DeMorgan / ARX (16 theorems) ──
+
+theorem rw_bv_and_comm_sound {n : Nat} (a b : BitVec n) :
+    a &&& b = b &&& a :=
+  BitVec.and_comm a b
+
+theorem rw_bv_or_comm_sound {n : Nat} (a b : BitVec n) :
+    a ||| b = b ||| a :=
+  BitVec.or_comm a b
+
+theorem rw_bv_and_assoc_sound {n : Nat} (a b c : BitVec n) :
+    (a &&& b) &&& c = a &&& (b &&& c) :=
+  BitVec.and_assoc a b c
+
+theorem rw_bv_or_assoc_sound {n : Nat} (a b c : BitVec n) :
+    (a ||| b) ||| c = a ||| (b ||| c) :=
+  BitVec.or_assoc a b c
+
+theorem rw_bv_and_absorb_or_sound {n : Nat} (a b : BitVec n) :
+    a &&& (a ||| b) = a := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  cases a.getLsbD i <;> simp
+
+theorem rw_bv_or_absorb_and_sound {n : Nat} (a b : BitVec n) :
+    a ||| (a &&& b) = a := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_and]
+  cases a.getLsbD i <;> simp
+
+theorem rw_bv_demorgan_and_sound {n : Nat} (a b : BitVec n) :
+    ~~~(a &&& b) = ~~~a ||| ~~~b := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_not, BitVec.getLsbD_and, BitVec.getLsbD_or, hi, decide_true, Bool.true_and]
+  cases a.getLsbD i <;> cases b.getLsbD i <;> rfl
+
+theorem rw_bv_demorgan_or_sound {n : Nat} (a b : BitVec n) :
+    ~~~(a ||| b) = ~~~a &&& ~~~b := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_not, BitVec.getLsbD_and, BitVec.getLsbD_or, hi, decide_true, Bool.true_and]
+  cases a.getLsbD i <;> cases b.getLsbD i <;> rfl
+
+theorem rw_bv_xor_not_left_sound {n : Nat} (a b : BitVec n) :
+    (~~~a) ^^^ b = ~~~(a ^^^ b) := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_xor, BitVec.getLsbD_not, hi, decide_true, Bool.true_and]
+  cases a.getLsbD i <;> cases b.getLsbD i <;> rfl
+
+theorem rw_bv_xor_not_right_sound {n : Nat} (a b : BitVec n) :
+    a ^^^ (~~~b) = ~~~(a ^^^ b) := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_xor, BitVec.getLsbD_not, hi, decide_true, Bool.true_and]
+  cases a.getLsbD i <;> cases b.getLsbD i <;> rfl
+
+theorem rw_bv_rotl_zero_sound {n : Nat} (x : BitVec n) :
+    x.rotateLeft 0 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [BitVec.getLsbD_rotateLeft, hi]
+
+theorem rw_bv_rotr_zero_sound {n : Nat} (x : BitVec n) :
+    x.rotateRight 0 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [BitVec.getLsbD_rotateRight, hi]
+
+theorem rw_bv_shl_zero_sound {n : Nat} (x : BitVec n) :
+    x <<< 0 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp
+
+theorem rw_bv_shr_zero_sound {n : Nat} (x : BitVec n) :
+    x >>> 0 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp
+
+theorem rw_bv_and_mask_idemp_sound {n : Nat} (x m : BitVec n) :
+    (x &&& m) &&& m = x &&& m := by
+  rw [BitVec.and_assoc, BitVec.and_self]
+
+theorem rw_bv_sub_self_sound {n : Nat} (x : BitVec n) :
+    x - x = 0#n :=
+  BitVec.sub_self x
+
+-- ── Phase 4B Stratum 2: Modular Ring / Field / Group / Pairing (18 theorems) ──
+
+theorem rw_mod_add_zero_left_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.add (ZModN.zero q hq) a = a := by
+  rw [ZModN.add_comm]
+  exact ZModN.add_zero_right hq a
+
+theorem rw_mod_mul_one_left_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.mul (ZModN.one q hq) a = a := by
+  rw [ZModN.mul_comm]
+  exact ZModN.mul_one_right hq a
+
+theorem rw_mod_mul_zero_left_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.mul (ZModN.zero q hq) a = ZModN.zero q hq := by
+  apply Fin.ext
+  simp [ZModN.mul, ZModN.zero]
+
+theorem rw_mod_sub_zero_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.sub a (ZModN.zero q hq) = a := by
+  apply Fin.ext
+  simp [ZModN.sub, ZModN.zero, Nat.add_mod_right, Nat.mod_eq_of_lt a.isLt]
+
+theorem rw_mod_neg_zero_sound {q : Nat} (hq : 0 < q) :
+    ZModN.neg (ZModN.zero q hq) = ZModN.zero q hq := by
+  apply Fin.ext
+  simp [ZModN.neg, ZModN.zero]
+
+theorem rw_mod_add_neg_left_sound {q : Nat} (hq : 0 < q) (a : ZModN q) :
+    ZModN.add (ZModN.neg a) a = ZModN.zero q hq :=
+  ZModN.neg_add_left hq a
+
+theorem rw_mod_dist_left_sound {q : Nat} (a b c : ZModN q) :
+    ZModN.mul a (ZModN.add b c) = ZModN.add (ZModN.mul a b) (ZModN.mul a c) := by
+  apply Fin.ext
+  simp only [ZModN.mul, ZModN.add]
+  rw [Nat.mul_mod a.val ((b.val + c.val) % q) q, Nat.mod_mod, ← Nat.mul_mod,
+      Nat.mul_add, Nat.add_mod]
+
+theorem rw_mod_dist_right_sound {q : Nat} (a b c : ZModN q) :
+    ZModN.mul (ZModN.add a b) c = ZModN.add (ZModN.mul a c) (ZModN.mul b c) := by
+  rw [ZModN.mul_comm, rw_mod_dist_left_sound, ZModN.mul_comm c a, ZModN.mul_comm c b]
+
+theorem rw_grp_mul_id_left_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.mul grp.id a = a := by
+  rw [grp.mul_comm]
+  exact grp.mul_id a
+
+theorem rw_grp_inv_id_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) :
+    grp.inv grp.id = grp.id := by
+  calc grp.inv grp.id
+      = grp.mul grp.id (grp.inv grp.id) := (rw_grp_mul_id_left_sound grp _).symm
+    _ = grp.id := grp.mul_inv grp.id
+
+theorem rw_grp_mul_inv_left_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q) (a : G) :
+    grp.mul (grp.inv a) a = grp.id := by
+  rw [grp.mul_comm, grp.mul_inv]
+
+theorem rw_grp_exp_mul_dist_sound {G : Type} {q : Nat} (grp : ExpDistGroup G q)
+    (g h : G) (a : ZModN q) :
+    grp.gexp (grp.mul g h) a = grp.mul (grp.gexp g a) (grp.gexp h a) :=
+  grp.gexp_mul_dist g h a
+
+theorem rw_grp_exp_neg_sound {G : Type} {q : Nat} (grp : CommCryptoGroup G q)
+    (g : G) (a : ZModN q) :
+    grp.gexp g (ZModN.neg a) = grp.inv (grp.gexp g a) := by
+  calc grp.gexp g (ZModN.neg a)
+      = grp.mul (grp.gexp g (ZModN.neg a)) grp.id := (grp.mul_id _).symm
+    _ = grp.mul (grp.gexp g (ZModN.neg a)) (grp.mul (grp.gexp g a) (grp.inv (grp.gexp g a))) := by
+          rw [grp.mul_inv]
+    _ = grp.mul (grp.mul (grp.gexp g (ZModN.neg a)) (grp.gexp g a)) (grp.inv (grp.gexp g a)) :=
+          (grp.mul_assoc _ _ _).symm
+    _ = grp.mul (grp.gexp g (ZModN.add (ZModN.neg a) a)) (grp.inv (grp.gexp g a)) := by
+          rw [grp.gexp_add]
+    _ = grp.mul (grp.gexp g (ZModN.zero q grp.hq)) (grp.inv (grp.gexp g a)) := by
+          rw [ZModN.neg_add_left grp.hq a]
+    _ = grp.mul grp.id (grp.inv (grp.gexp g a)) := by rw [grp.gexp_zero]
+    _ = grp.inv (grp.gexp g a) := rw_grp_mul_id_left_sound grp _
+
+theorem rw_pairing_id_left_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairingFull G₁ G₂ GT q) (g₂ : G₂) :
+    bp.pair bp.grp1.id g₂ = bp.grpT.id := by
+  have hsq : bp.pair bp.grp1.id g₂ =
+      bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.pair bp.grp1.id g₂) := by
+    calc bp.pair bp.grp1.id g₂
+        = bp.pair (bp.grp1.mul bp.grp1.id bp.grp1.id) g₂ := by rw [bp.grp1.mul_id]
+      _ = bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.pair bp.grp1.id g₂) := bp.mul_left _ _ _
+  calc bp.pair bp.grp1.id g₂
+      = bp.grpT.mul (bp.pair bp.grp1.id g₂) bp.grpT.id := (bp.grpT.mul_id _).symm
+    _ = bp.grpT.mul (bp.pair bp.grp1.id g₂)
+          (bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.grpT.inv (bp.pair bp.grp1.id g₂))) := by
+          rw [bp.grpT.mul_inv]
+    _ = bp.grpT.mul (bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.pair bp.grp1.id g₂))
+          (bp.grpT.inv (bp.pair bp.grp1.id g₂)) := (bp.grpT.mul_assoc _ _ _).symm
+    _ = bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.grpT.inv (bp.pair bp.grp1.id g₂)) := by
+          rw [← hsq]
+    _ = bp.grpT.id := bp.grpT.mul_inv _
+
+theorem rw_pairing_id_right_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairingFull G₁ G₂ GT q) (g₁ : G₁) :
+    bp.pair g₁ bp.grp2.id = bp.grpT.id := by
+  have hsq : bp.pair g₁ bp.grp2.id =
+      bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.pair g₁ bp.grp2.id) := by
+    calc bp.pair g₁ bp.grp2.id
+        = bp.pair g₁ (bp.grp2.mul bp.grp2.id bp.grp2.id) := by rw [bp.grp2.mul_id]
+      _ = bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.pair g₁ bp.grp2.id) := bp.mul_right _ _ _
+  calc bp.pair g₁ bp.grp2.id
+      = bp.grpT.mul (bp.pair g₁ bp.grp2.id) bp.grpT.id := (bp.grpT.mul_id _).symm
+    _ = bp.grpT.mul (bp.pair g₁ bp.grp2.id)
+          (bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.grpT.inv (bp.pair g₁ bp.grp2.id))) := by
+          rw [bp.grpT.mul_inv]
+    _ = bp.grpT.mul (bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.pair g₁ bp.grp2.id))
+          (bp.grpT.inv (bp.pair g₁ bp.grp2.id)) := (bp.grpT.mul_assoc _ _ _).symm
+    _ = bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.grpT.inv (bp.pair g₁ bp.grp2.id)) := by
+          rw [← hsq]
+    _ = bp.grpT.id := bp.grpT.mul_inv _
+
+theorem rw_pairing_inv_left_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairingFull G₁ G₂ GT q) (g₁ : G₁) (g₂ : G₂) :
+    bp.pair (bp.grp1.inv g₁) g₂ = bp.grpT.inv (bp.pair g₁ g₂) := by
+  calc bp.pair (bp.grp1.inv g₁) g₂
+      = bp.grpT.mul (bp.pair (bp.grp1.inv g₁) g₂) bp.grpT.id := (bp.grpT.mul_id _).symm
+    _ = bp.grpT.mul (bp.pair (bp.grp1.inv g₁) g₂)
+          (bp.grpT.mul (bp.pair g₁ g₂) (bp.grpT.inv (bp.pair g₁ g₂))) := by
+          rw [bp.grpT.mul_inv]
+    _ = bp.grpT.mul (bp.grpT.mul (bp.pair (bp.grp1.inv g₁) g₂) (bp.pair g₁ g₂))
+          (bp.grpT.inv (bp.pair g₁ g₂)) := (bp.grpT.mul_assoc _ _ _).symm
+    _ = bp.grpT.mul (bp.pair (bp.grp1.mul (bp.grp1.inv g₁) g₁) g₂)
+          (bp.grpT.inv (bp.pair g₁ g₂)) := by rw [bp.mul_left]
+    _ = bp.grpT.mul (bp.pair bp.grp1.id g₂) (bp.grpT.inv (bp.pair g₁ g₂)) := by
+          rw [rw_grp_mul_inv_left_sound]
+    _ = bp.grpT.mul bp.grpT.id (bp.grpT.inv (bp.pair g₁ g₂)) := by
+          rw [rw_pairing_id_left_sound]
+    _ = bp.grpT.inv (bp.pair g₁ g₂) := rw_grp_mul_id_left_sound bp.grpT _
+
+theorem rw_pairing_inv_right_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairingFull G₁ G₂ GT q) (g₁ : G₁) (g₂ : G₂) :
+    bp.pair g₁ (bp.grp2.inv g₂) = bp.grpT.inv (bp.pair g₁ g₂) := by
+  calc bp.pair g₁ (bp.grp2.inv g₂)
+      = bp.grpT.mul (bp.pair g₁ (bp.grp2.inv g₂)) bp.grpT.id := (bp.grpT.mul_id _).symm
+    _ = bp.grpT.mul (bp.pair g₁ (bp.grp2.inv g₂))
+          (bp.grpT.mul (bp.pair g₁ g₂) (bp.grpT.inv (bp.pair g₁ g₂))) := by
+          rw [bp.grpT.mul_inv]
+    _ = bp.grpT.mul (bp.grpT.mul (bp.pair g₁ (bp.grp2.inv g₂)) (bp.pair g₁ g₂))
+          (bp.grpT.inv (bp.pair g₁ g₂)) := (bp.grpT.mul_assoc _ _ _).symm
+    _ = bp.grpT.mul (bp.pair g₁ (bp.grp2.mul (bp.grp2.inv g₂) g₂))
+          (bp.grpT.inv (bp.pair g₁ g₂)) := by rw [bp.mul_right]
+    _ = bp.grpT.mul (bp.pair g₁ bp.grp2.id) (bp.grpT.inv (bp.pair g₁ g₂)) := by
+          rw [rw_grp_mul_inv_left_sound]
+    _ = bp.grpT.mul bp.grpT.id (bp.grpT.inv (bp.pair g₁ g₂)) := by
+          rw [rw_pairing_id_right_sound]
+    _ = bp.grpT.inv (bp.pair g₁ g₂) := rw_grp_mul_id_left_sound bp.grpT _
+
+theorem rw_pairing_mul_left_sound {G₁ G₂ GT : Type} {q : Nat}
+    (bp : BilinearPairingFull G₁ G₂ GT q) (g₁ g₂ : G₁) (h : G₂) :
+    bp.pair (bp.grp1.mul g₁ g₂) h = bp.grpT.mul (bp.pair g₁ h) (bp.pair g₂ h) :=
+  bp.mul_left g₁ g₂ h
+
+-- ── Phase 4B Stratum 3: Commitments / NTT / LWE / Masking / Rerand / GL (13 theorems) ──
+
+theorem rw_commit_pedersen_hom_sound {G : Type} {q : Nat} (pc : PedersenScheme G q)
+    (m₁ r₁ m₂ r₂ : ZModN q) :
+    pc.grp.mul (pc.commit m₁ r₁) (pc.commit m₂ r₂) =
+      pc.commit (ZModN.add m₁ m₂) (ZModN.add r₁ r₂) := by
+  unfold PedersenScheme.commit
+  calc pc.grp.mul (pc.grp.mul (pc.grp.gexp pc.g m₁) (pc.grp.gexp pc.h r₁))
+                  (pc.grp.mul (pc.grp.gexp pc.g m₂) (pc.grp.gexp pc.h r₂))
+      = pc.grp.mul (pc.grp.gexp pc.g m₁)
+          (pc.grp.mul (pc.grp.gexp pc.h r₁)
+            (pc.grp.mul (pc.grp.gexp pc.g m₂) (pc.grp.gexp pc.h r₂))) :=
+          pc.grp.mul_assoc _ _ _
+    _ = pc.grp.mul (pc.grp.gexp pc.g m₁)
+          (pc.grp.mul (pc.grp.mul (pc.grp.gexp pc.h r₁) (pc.grp.gexp pc.g m₂))
+            (pc.grp.gexp pc.h r₂)) := by rw [pc.grp.mul_assoc]
+    _ = pc.grp.mul (pc.grp.gexp pc.g m₁)
+          (pc.grp.mul (pc.grp.mul (pc.grp.gexp pc.g m₂) (pc.grp.gexp pc.h r₁))
+            (pc.grp.gexp pc.h r₂)) := by rw [pc.grp.mul_comm (pc.grp.gexp pc.h r₁)]
+    _ = pc.grp.mul (pc.grp.gexp pc.g m₁)
+          (pc.grp.mul (pc.grp.gexp pc.g m₂)
+            (pc.grp.mul (pc.grp.gexp pc.h r₁) (pc.grp.gexp pc.h r₂))) := by
+          rw [pc.grp.mul_assoc]
+    _ = pc.grp.mul (pc.grp.mul (pc.grp.gexp pc.g m₁) (pc.grp.gexp pc.g m₂))
+          (pc.grp.mul (pc.grp.gexp pc.h r₁) (pc.grp.gexp pc.h r₂)) :=
+          (pc.grp.mul_assoc _ _ _).symm
+    _ = pc.grp.mul (pc.grp.gexp pc.g (ZModN.add m₁ m₂))
+          (pc.grp.gexp pc.h (ZModN.add r₁ r₂)) := by
+          rw [pc.grp.gexp_add, pc.grp.gexp_add]
+
+theorem rw_commit_pedersen_zero_sound {G : Type} {q : Nat} (pc : PedersenScheme G q) :
+    pc.commit (ZModN.zero q pc.grp.hq) (ZModN.zero q pc.grp.hq) = pc.grp.id := by
+  unfold PedersenScheme.commit
+  rw [pc.grp.gexp_zero, pc.grp.gexp_zero, pc.grp.mul_id]
+
+theorem rw_ntt_add_hom_sound {q : Nat} (nt : LinearNttTransform q) (a b : ZModN q) :
+    nt.ntt (ZModN.add a b) = ZModN.add (nt.ntt a) (nt.ntt b) :=
+  nt.add_hom a b
+
+theorem rw_ntt_zero_sound {q : Nat} (nt : LinearNttTransform q) :
+    nt.ntt (ZModN.zero q nt.hq) = ZModN.zero q nt.hq := by
+  have hdup : nt.ntt (ZModN.zero q nt.hq) =
+      ZModN.add (nt.ntt (ZModN.zero q nt.hq)) (nt.ntt (ZModN.zero q nt.hq)) := by
+    calc nt.ntt (ZModN.zero q nt.hq)
+        = nt.ntt (ZModN.add (ZModN.zero q nt.hq) (ZModN.zero q nt.hq)) := by
+            rw [ZModN.add_zero_right]
+      _ = ZModN.add (nt.ntt (ZModN.zero q nt.hq)) (nt.ntt (ZModN.zero q nt.hq)) :=
+            nt.add_hom _ _
+  calc nt.ntt (ZModN.zero q nt.hq)
+      = ZModN.add (nt.ntt (ZModN.zero q nt.hq)) (ZModN.zero q nt.hq) :=
+          (ZModN.add_zero_right nt.hq _).symm
+    _ = ZModN.add (nt.ntt (ZModN.zero q nt.hq))
+          (ZModN.add (nt.ntt (ZModN.zero q nt.hq)) (ZModN.neg (nt.ntt (ZModN.zero q nt.hq)))) := by
+          rw [ZModN.add_neg_right nt.hq]
+    _ = ZModN.add (ZModN.add (nt.ntt (ZModN.zero q nt.hq)) (nt.ntt (ZModN.zero q nt.hq)))
+          (ZModN.neg (nt.ntt (ZModN.zero q nt.hq))) := (ZModN.add_assoc _ _ _).symm
+    _ = ZModN.add (nt.ntt (ZModN.zero q nt.hq))
+          (ZModN.neg (nt.ntt (ZModN.zero q nt.hq))) := by rw [← hdup]
+    _ = ZModN.zero q nt.hq := ZModN.add_neg_right nt.hq _
+
+theorem rw_intt_zero_sound {q : Nat} (nt : LinearNttTransform q) :
+    nt.intt (ZModN.zero q nt.hq) = ZModN.zero q nt.hq := by
+  calc nt.intt (ZModN.zero q nt.hq)
+      = nt.intt (nt.ntt (ZModN.zero q nt.hq)) := by rw [rw_ntt_zero_sound nt]
+    _ = ZModN.zero q nt.hq := nt.intt_ntt _
+
+theorem rw_lwe_sample_add_zero_sound {q : Nat} (hq : 0 < q) (a s e : ZModN q) :
+    ZModN.add (ZModN.add (ZModN.mul a s) e) (ZModN.zero q hq) = ZModN.add (ZModN.mul a s) e :=
+  ZModN.add_zero_right hq _
+
+theorem rw_xor_mask_left_elim_sound {n : Nat} (m : BitVec n) :
+    SameUniformDist (allBitVecs n) (fun k => m ^^^ k) id := by
+  refine uniform_bijection_preserves_dist (allBitVecs n) (fun k => m ^^^ k) (fun k => m ^^^ k)
+    ?_ ?_ ?_ ?_ (allBitVecs_nodup n)
+  · intro x; exact rw_bv_xor_cancel_left_sound m x
+  · intro x; exact rw_bv_xor_cancel_left_sound m x
+  · intro x _; exact mem_allBitVecs (m ^^^ x)
+  · intro x _; exact mem_allBitVecs (m ^^^ x)
+
+theorem rw_add_mask_left_elim_sound {q : Nat} (hq : 0 < q) (m : ZModN q) :
+    SameUniformDist (allZMod q) (fun k => ZModN.add m k) id := by
+  refine uniform_bijection_preserves_dist
+    (allZMod q)
+    (fun k => ZModN.add m k)
+    (fun k => ZModN.add (ZModN.neg m) k)
+    ?_ ?_ ?_ ?_ (allZMod_nodup q)
+  · intro x
+    dsimp only
+    rw [← ZModN.add_assoc, ZModN.add_neg_right hq m, rw_mod_add_zero_left_sound hq x]
+  · intro x
+    dsimp only
+    rw [← ZModN.add_assoc, ZModN.neg_add_left hq m, rw_mod_add_zero_left_sound hq x]
+  · intro x _; exact mem_allZMod _
+  · intro x _; exact mem_allZMod _
+
+theorem rw_mul_mask_left_elim_sound {q : Nat} (hq : 0 < q) (m minv : ZModN q)
+    (hm_left : ZModN.mul minv m = ZModN.one q hq)
+    (hm_right : ZModN.mul m minv = ZModN.one q hq) :
+    SameUniformDist (allZMod q) (fun k => ZModN.mul m k) id := by
+  refine uniform_bijection_preserves_dist
+    (allZMod q)
+    (fun k => ZModN.mul m k)
+    (fun k => ZModN.mul minv k)
+    ?_ ?_ ?_ ?_ (allZMod_nodup q)
+  · intro x
+    dsimp only
+    rw [← ZModN.mul_assoc, hm_right, rw_mod_mul_one_left_sound hq x]
+  · intro x
+    dsimp only
+    rw [← ZModN.mul_assoc, hm_left, rw_mod_mul_one_left_sound hq x]
+  · intro x _; exact mem_allZMod _
+  · intro x _; exact mem_allZMod _
+
+theorem rw_paillier_rerand_dec_sound {PK SK CT R : Type} {N : Nat}
+    (P : RerandPaillierScheme PK SK CT R N) (pk : PK) (sk : SK) (c : CT) (r : R)
+    (hkp : P.keyPair pk sk) :
+    P.dec sk (P.rerand pk c r) = P.dec sk c :=
+  P.rerand_dec pk sk c r hkp
+
+theorem rw_elgamal_rerand_dec_sound {PK SK CT M R : Type} {q : Nat}
+    (EG : RerandElGamalScheme PK SK CT M R q) (pk : PK) (sk : SK) (c : CT) (r : R)
+    (hkp : EG.keyPair pk sk) :
+    EG.dec sk (EG.rerand pk c r) = EG.dec sk c :=
+  EG.rerand_dec pk sk c r hkp
+
+theorem rw_gm_rerand_dec_sound {PK SK CT R : Type} {n : Nat}
+    (GM : RerandGmScheme PK SK CT R n) (pk : PK) (sk : SK) (c : CT) (r : R)
+    (hkp : GM.keyPair pk sk) :
+    GM.dec sk (GM.rerand pk c r) = GM.dec sk c :=
+  GM.rerand_dec pk sk c r hkp
+
+private theorem glInnerProdAux_zero {n : Nat} (x : BitVec n) (k : Nat) :
+    glInnerProdAux x (0#n) k = false := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    simp [glInnerProdAux, ih]
+
+theorem rw_gl_bit_zero_sound {n : Nat} (x : BitVec n) :
+    glInnerProd x (0#n) = false :=
+  glInnerProdAux_zero x n
+
+-- ── Phase 4B Stratum 4: Stateful Package / Oracle / AEAD / KEM / FO / QROM (8 theorems) ──
+
+theorem rw_pkg_seq_id_left_sound {I E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I E) :
+    Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp (idPkg E) P) P) :=
+  rw_ssp_comp_id_left_sound P
+
+theorem rw_pkg_seq_id_right_sound {I E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I E) :
+    Nonempty (PkgEquiv (ProofOven.Kernel.StatePkg.comp P (idPkg I)) P) :=
+  rw_ssp_comp_id_right_sound P
+
+theorem rw_aead_aad_mismatch_reject_sound {K N AD M CT : Type}
+    (A : StrictAeadScheme K N AD M CT) (k : K) (n : N) (ad₁ ad₂ : AD) (m : M)
+    (hne : ad₁ ≠ ad₂) :
+    A.dec k n ad₂ (A.enc k n ad₁ m) = none :=
+  A.aad_mismatch k n ad₁ ad₂ m hne
+
+theorem rw_kem_implicit_reject_uniform_sound {CT : Type} {n : Nat}
+    (K : ImplicitRejectKem CT n) (ct : CT) :
+    SameUniformDist (allBitVecs n) (fun s => K.rejectFn s ct) id := by
+  refine uniform_bijection_preserves_dist
+    (allBitVecs n)
+    (fun s => K.rejectFn s ct)
+    (fun y => K.rejectInv y ct)
+    ?_ ?_ ?_ ?_ (allBitVecs_nodup n)
+  · intro y; exact K.right_inv y ct
+  · intro s; exact K.left_inv s ct
+  · intro s _; exact mem_allBitVecs _
+  · intro y _; exact mem_allBitVecs _
+
+theorem rw_ro_domain_sep_comm_sound {Tag Dom Cod : Type} [DecidableEq Tag]
+    (f : Tag → Dom → Cod) (t₁ t₂ : Tag) (_hdist : t₁ ≠ t₂) (x : Dom) :
+    (splitOraclePair f t₁ t₂).1 x = (splitOraclePair f t₂ t₁).2 x ∧
+    (splitOraclePair f t₁ t₂).2 x = (splitOraclePair f t₂ t₁).1 x :=
+  ⟨rfl, rfl⟩
+
+theorem rw_fo_derand_enc_equiv_sound {PK Tag M R CT : Type}
+    (fo : FoTransform PK Tag M R CT) (pk : PK) (tag : Tag) (m : M) :
+    fo.pkeEnc pk m (fo.roH tag m) = fo.derandEnc pk tag m :=
+  rfl
+
+theorem rw_prf_prg_stretch_equiv_sound {K X Y : Type}
+    (S : PrfPrgStretch K X Y) (k : K) (x : X) :
+    S.prfStretch k x = S.prgStretch k x :=
+  S.stretch_eq k x
+
+theorem rw_hybrid_step_id_sound {I E : ProofOven.Kernel.Interface}
+    (P : ProofOven.Kernel.StatePkg I E) :
+    Nonempty (PkgEquiv P P) :=
+  ⟨{
+    toState     := fun s => s
+    invState    := fun s => s
+    leftInv     := fun _ => rfl
+    rightInv    := fun _ => rfl
+    initEq      := rfl
+    handlerComm := fun op x s => CompTree.map_id (runState (P.handler op x) s)
+  }⟩
+
 end ProofOven.Metatheory.RewriteSoundness

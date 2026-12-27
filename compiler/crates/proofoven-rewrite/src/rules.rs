@@ -39,12 +39,12 @@ fn meta(
     }
 }
 
-/// Canonical manifest of all 65 registered, Lean-sound rewrite rules across all 4 strata.
+/// Canonical manifest of all 120 registered, Lean-sound rewrite rules across all 4 strata.
 /// Every `id` matches `theorem <id>_sound` in `lean/ProofOven/Metatheory/RewriteSoundness.lean` 1-to-1.
 pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
     use RewriteStratum::*;
     vec![
-        // ── Stratum 1: Algebraic / Bitwise / Group / Pairing / TDP / NTT / Homomorphic (47 rules) ─
+        // ── Stratum 1: Algebraic / Bitwise / Group / Pairing / TDP / NTT / Homomorphic (91 rules) ─
         meta("rw_xor_comm", Algebraic, "(xor ?a ?b)", "(xor ?b ?a)", "none"),
         meta("rw_xor_assoc", Algebraic, "(xor (xor ?a ?b) ?c)", "(xor ?a (xor ?b ?c))", "none"),
         meta("rw_xor_zero_right", Algebraic, "(xor ?a 0)", "?a", "none"),
@@ -95,8 +95,55 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
         meta("rw_paillier_add_hom", Algebraic, "(paillier_dec ?sk (gmul ?c1 ?c2))", "(add (paillier_dec ?sk ?c1) (paillier_dec ?sk ?c2))", "none"),
         meta("rw_gm_xor_hom", Algebraic, "(gm_dec ?sk (gmul ?c1 ?c2))", "(xor (gm_dec ?sk ?c1) (gm_dec ?sk ?c2))", "none"),
         meta("rw_elgamal_mul_hom", Algebraic, "(elgamal_dec ?sk (gmul ?c1 ?c2))", "(gmul (elgamal_dec ?sk ?c1) (elgamal_dec ?sk ?c2))", "none"),
+        // Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (+16)
+        meta("rw_bv_and_comm", Algebraic, "(and ?a ?b)", "(and ?b ?a)", "none"),
+        meta("rw_bv_or_comm", Algebraic, "(or ?a ?b)", "(or ?b ?a)", "none"),
+        meta("rw_bv_and_assoc", Algebraic, "(and (and ?a ?b) ?c)", "(and ?a (and ?b ?c))", "none"),
+        meta("rw_bv_or_assoc", Algebraic, "(or (or ?a ?b) ?c)", "(or ?a (or ?b ?c))", "none"),
+        meta("rw_bv_and_absorb_or", Algebraic, "(and ?a (or ?a ?b))", "?a", "none"),
+        meta("rw_bv_or_absorb_and", Algebraic, "(or ?a (and ?a ?b))", "?a", "none"),
+        meta("rw_bv_demorgan_and", Algebraic, "(bnot (and ?a ?b))", "(or (bnot ?a) (bnot ?b))", "none"),
+        meta("rw_bv_demorgan_or", Algebraic, "(bnot (or ?a ?b))", "(and (bnot ?a) (bnot ?b))", "none"),
+        meta("rw_bv_xor_not_left", Algebraic, "(xor (bnot ?a) ?b)", "(bnot (xor ?a ?b))", "none"),
+        meta("rw_bv_xor_not_right", Algebraic, "(xor ?a (bnot ?b))", "(bnot (xor ?a ?b))", "none"),
+        meta("rw_bv_rotl_zero", Algebraic, "(rotl ?x 0)", "?x", "none"),
+        meta("rw_bv_rotr_zero", Algebraic, "(rotr ?x 0)", "?x", "none"),
+        meta("rw_bv_shl_zero", Algebraic, "(shl ?x 0)", "?x", "none"),
+        meta("rw_bv_shr_zero", Algebraic, "(shr ?x 0)", "?x", "none"),
+        meta("rw_bv_and_mask_idemp", Algebraic, "(and (and ?x ?m) ?m)", "(and ?x ?m)", "none"),
+        meta("rw_bv_sub_self", Algebraic, "(bsub ?x ?x)", "0", "none"),
+        // Phase 4B: Modular Ring / Field / Group / Pairing (+18)
+        meta("rw_mod_add_zero_left", Algebraic, "(add 0 ?a)", "?a", "none"),
+        meta("rw_mod_mul_one_left", Algebraic, "(mul 1 ?a)", "?a", "none"),
+        meta("rw_mod_mul_zero_left", Algebraic, "(mul 0 ?a)", "0", "none"),
+        meta("rw_mod_sub_zero", Algebraic, "(sub ?a 0)", "?a", "none"),
+        meta("rw_mod_neg_zero", Algebraic, "(neg 0)", "0", "none"),
+        meta("rw_mod_add_neg_left", Algebraic, "(add (neg ?a) ?a)", "0", "none"),
+        meta("rw_mod_dist_left", Algebraic, "(mul ?a (add ?b ?c))", "(add (mul ?a ?b) (mul ?a ?c))", "none"),
+        meta("rw_mod_dist_right", Algebraic, "(mul (add ?a ?b) ?c)", "(add (mul ?a ?c) (mul ?b ?c))", "none"),
+        meta("rw_grp_mul_id_left", Algebraic, "(gmul gid ?a)", "?a", "none"),
+        meta("rw_grp_inv_id", Algebraic, "(ginv gid)", "gid", "none"),
+        meta("rw_grp_mul_inv_left", Algebraic, "(gmul (ginv ?a) ?a)", "gid", "none"),
+        meta("rw_grp_exp_mul_dist", Algebraic, "(gexp (gmul ?g ?h) ?a)", "(gmul (gexp ?g ?a) (gexp ?h ?a))", "none"),
+        meta("rw_grp_exp_neg", Algebraic, "(gexp ?g (neg ?a))", "(ginv (gexp ?g ?a))", "none"),
+        meta("rw_pairing_inv_left", Algebraic, "(pairing (ginv ?g1) ?g2)", "(ginv (pairing ?g1 ?g2))", "none"),
+        meta("rw_pairing_inv_right", Algebraic, "(pairing ?g1 (ginv ?g2))", "(ginv (pairing ?g1 ?g2))", "none"),
+        meta("rw_pairing_id_left", Algebraic, "(pairing gid ?g2)", "gid", "none"),
+        meta("rw_pairing_id_right", Algebraic, "(pairing ?g1 gid)", "gid", "none"),
+        meta("rw_pairing_mul_left", Algebraic, "(pairing (gmul ?g1 ?g2) ?h)", "(gmul (pairing ?g1 ?h) (pairing ?g2 ?h))", "none"),
+        // Phase 4B: Commitments / NTT / LWE / Rerandomization / Goldreich-Levin (+10)
+        meta("rw_commit_pedersen_hom", Algebraic, "(gmul (pedersen_commit ?m1 ?r1) (pedersen_commit ?m2 ?r2))", "(pedersen_commit (add ?m1 ?m2) (add ?r1 ?r2))", "none"),
+        meta("rw_commit_pedersen_zero", Algebraic, "(pedersen_commit 0 0)", "gid", "none"),
+        meta("rw_ntt_add_hom", Algebraic, "(ntt (add ?a ?b))", "(add (ntt ?a) (ntt ?b))", "none"),
+        meta("rw_ntt_zero", Algebraic, "(ntt 0)", "0", "none"),
+        meta("rw_intt_zero", Algebraic, "(intt 0)", "0", "none"),
+        meta("rw_lwe_sample_add_zero", Algebraic, "(add (lwe_sample ?a ?s ?e) 0)", "(lwe_sample ?a ?s ?e)", "none"),
+        meta("rw_paillier_rerand_dec", Algebraic, "(paillier_dec ?sk (paillier_rerand ?pk ?c ?r))", "(paillier_dec ?sk ?c)", "none"),
+        meta("rw_elgamal_rerand_dec", Algebraic, "(elgamal_dec ?sk (elgamal_rerand ?pk ?c ?r))", "(elgamal_dec ?sk ?c)", "none"),
+        meta("rw_gm_rerand_dec", Algebraic, "(gm_dec ?sk (gm_rerand ?pk ?c ?r))", "(gm_dec ?sk ?c)", "none"),
+        meta("rw_gl_bit_zero", Algebraic, "(gl_bit ?x 0)", "0", "none"),
 
-        // ── Stratum 2: Guarded Distributional / IT Masking (7 rules) ──────────────
+        // ── Stratum 2: Guarded Distributional / IT Masking (10 rules) ─────────────
         meta(
             "rw_otp_mask_elim",
             Distributional,
@@ -146,8 +193,30 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "?body",
             "is_sym(?k) && !is_uniform(?d) && !free_in(?k, ?body)",
         ),
+        // Phase 4B: Left-masked uniform elimination (+3)
+        meta(
+            "rw_xor_mask_left_elim",
+            Distributional,
+            "(sample ?k U (xor ?m ?k))",
+            "(sample ?k U ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+        ),
+        meta(
+            "rw_add_mask_left_elim",
+            Distributional,
+            "(sample ?k Zq (add ?m ?k))",
+            "(sample ?k Zq ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+        ),
+        meta(
+            "rw_mul_mask_left_elim",
+            Distributional,
+            "(sample ?k ZqStar (mul ?m ?k))",
+            "(sample ?k ZqStar ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+        ),
 
-        // ── Stratum 3: Guarded Oracle / ROM (4 rules) ─────────────────────────────
+        // ── Stratum 3: Guarded Oracle / ROM (5 rules) ─────────────────────────────
         meta("rw_ro_lazy_eager", OracleRom, "(eager_ro ?tag ?x)", "(lazy_ro ?tag ?x)", "none"),
         meta("rw_ro_presample", OracleRom, "(lazy_ro ?tag ?x)", "(presample ?tag ?x)", "none"),
         meta(
@@ -164,8 +233,15 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "(pair (lazy_ro ?tag ?x) (lazy_ro ?tag ?x))",
             "none",
         ),
+        meta(
+            "rw_ro_domain_sep_comm",
+            OracleRom,
+            "(ro_dom_sep ?t1 ?t2 ?x)",
+            "(ro_dom_sep ?t2 ?t1 ?x)",
+            "is_sym(?t1) && is_sym(?t2) && ?t1 != ?t2",
+        ),
 
-        // ── Stratum 4: SSP Package / AEAD / KEM Composition (7 rules) ─────────────
+        // ── Stratum 4: SSP Package / AEAD / KEM / FO / QROM Composition (14 rules) ──
         meta(
             "rw_ssp_comp_assoc",
             PackageHop,
@@ -197,6 +273,38 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "(pkg_seq ?p (pkg_seq ?q ?r))",
             "none",
         ),
+        // Phase 4B: Stateful Package / AEAD / KEM / FO / QROM-Safe (+7)
+        meta("rw_pkg_seq_id_left", PackageHop, "(pkg_seq id_pkg ?p)", "?p", "none"),
+        meta("rw_pkg_seq_id_right", PackageHop, "(pkg_seq ?p id_pkg)", "?p", "none"),
+        meta(
+            "rw_aead_aad_mismatch_reject",
+            PackageHop,
+            "(aead_dec ?k ?n ?ad2 (aead_enc ?k ?n ?ad1 ?m))",
+            "bot",
+            "is_sym(?ad1) && is_sym(?ad2) && ?ad1 != ?ad2",
+        ),
+        meta(
+            "rw_kem_implicit_reject_uniform",
+            PackageHop,
+            "(sample ?s U (kem_implicit_reject ?s ?ct))",
+            "(sample ?s U ?s)",
+            "is_sym(?s) && !free_in(?s, ?ct) && count(?s, body) == 1",
+        ),
+        meta(
+            "rw_fo_derand_enc_equiv",
+            PackageHop,
+            "(fo_enc ?pk ?m (ro ?tag ?m))",
+            "(fo_derand_enc ?pk ?tag ?m)",
+            "none",
+        ),
+        meta(
+            "rw_prf_prg_stretch_equiv",
+            PackageHop,
+            "(prf_stretch ?k ?x)",
+            "(prg_stretch ?k ?x)",
+            "none",
+        ),
+        meta("rw_hybrid_step_id", PackageHop, "(hybrid ?p ?p)", "?p", "none"),
     ]
 }
 
@@ -601,6 +709,86 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(elgamal_dec ?sk (gmul ?c1 ?c2))",
                 SortGuard::mixed(Sort::Group, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
             ),
+
+            // Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (+16)
+            mk_cond_rw("rw_bv_and_comm", "(and ?a ?b)", "(and ?b ?a)", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_or_comm", "(or ?a ?b)", "(or ?b ?a)", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_and_assoc", "(and (and ?a ?b) ?c)", "(and ?a (and ?b ?c))", SortGuard::uniform(Sort::BitVec, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_bv_or_assoc", "(or (or ?a ?b) ?c)", "(or ?a (or ?b ?c))", SortGuard::uniform(Sort::BitVec, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_bv_and_absorb_or", "(and ?a (or ?a ?b))", "?a", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_or_absorb_and", "(or ?a (and ?a ?b))", "?a", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_demorgan_and", "(bnot (and ?a ?b))", "(or (bnot ?a) (bnot ?b))", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_demorgan_or", "(bnot (or ?a ?b))", "(and (bnot ?a) (bnot ?b))", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_xor_not_left", "(xor (bnot ?a) ?b)", "(bnot (xor ?a ?b))", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_xor_not_right", "(xor ?a (bnot ?b))", "(bnot (xor ?a ?b))", SortGuard::uniform(Sort::BitVec, &["?a", "?b"])),
+            mk_cond_rw("rw_bv_rotl_zero", "(rotl ?x 0)", "?x", SortGuard::uniform(Sort::BitVec, &["?x"])),
+            mk_cond_rw("rw_bv_rotr_zero", "(rotr ?x 0)", "?x", SortGuard::uniform(Sort::BitVec, &["?x"])),
+            mk_cond_rw("rw_bv_shl_zero", "(shl ?x 0)", "?x", SortGuard::uniform(Sort::BitVec, &["?x"])),
+            mk_cond_rw("rw_bv_shr_zero", "(shr ?x 0)", "?x", SortGuard::uniform(Sort::BitVec, &["?x"])),
+            mk_cond_rw("rw_bv_and_mask_idemp", "(and (and ?x ?m) ?m)", "(and ?x ?m)", SortGuard::uniform(Sort::BitVec, &["?x", "?m"])),
+            mk_cond_rw("rw_bv_sub_self", "(bsub ?x ?x)", "0", SortGuard::uniform(Sort::BitVec, &["?x"])),
+
+            // Phase 4B: Modular Ring / Field / Group / Pairing (+18)
+            mk_cond_rw("rw_mod_add_zero_left", "(add 0 ?a)", "?a", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mod_mul_one_left", "(mul 1 ?a)", "?a", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mod_mul_zero_left", "(mul 0 ?a)", "0", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mod_sub_zero", "(sub ?a 0)", "?a", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mod_neg_zero", "(neg 0)", "0", SortGuard::uniform(Sort::ZMod, &[])),
+            mk_cond_rw("rw_mod_add_neg_left", "(add (neg ?a) ?a)", "0", SortGuard::uniform(Sort::ZMod, &["?a"])),
+            mk_cond_rw("rw_mod_dist_left", "(mul ?a (add ?b ?c))", "(add (mul ?a ?b) (mul ?a ?c))", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_mod_dist_right", "(mul (add ?a ?b) ?c)", "(add (mul ?a ?c) (mul ?b ?c))", SortGuard::uniform(Sort::ZMod, &["?a", "?b", "?c"])),
+            mk_cond_rw("rw_grp_mul_id_left", "(gmul gid ?a)", "?a", SortGuard::uniform(Sort::Group, &["?a"])),
+            mk_cond_rw("rw_grp_inv_id", "(ginv gid)", "gid", SortGuard::uniform(Sort::Group, &[])),
+            mk_cond_rw("rw_grp_mul_inv_left", "(gmul (ginv ?a) ?a)", "gid", SortGuard::uniform(Sort::Group, &["?a"])),
+            mk_cond_rw(
+                "rw_grp_exp_mul_dist",
+                "(gexp (gmul ?g ?h) ?a)",
+                "(gmul (gexp ?g ?a) (gexp ?h ?a))",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?h", Sort::Group), ("?a", Sort::ZMod)]),
+            ),
+            mk_cond_rw(
+                "rw_grp_exp_neg",
+                "(gexp ?g (neg ?a))",
+                "(ginv (gexp ?g ?a))",
+                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod)]),
+            ),
+            mk_cond_rw("rw_pairing_inv_left", "(pairing (ginv ?g1) ?g2)", "(ginv (pairing ?g1 ?g2))", SortGuard::uniform(Sort::Group, &["?g1", "?g2"])),
+            mk_cond_rw("rw_pairing_inv_right", "(pairing ?g1 (ginv ?g2))", "(ginv (pairing ?g1 ?g2))", SortGuard::uniform(Sort::Group, &["?g1", "?g2"])),
+            mk_cond_rw("rw_pairing_id_left", "(pairing gid ?g2)", "gid", SortGuard::uniform(Sort::Group, &["?g2"])),
+            mk_cond_rw("rw_pairing_id_right", "(pairing ?g1 gid)", "gid", SortGuard::uniform(Sort::Group, &["?g1"])),
+            mk_cond_rw("rw_pairing_mul_left", "(pairing (gmul ?g1 ?g2) ?h)", "(gmul (pairing ?g1 ?h) (pairing ?g2 ?h))", SortGuard::uniform(Sort::Group, &["?g1", "?g2", "?h"])),
+
+            // Phase 4B: Commitments / NTT / LWE / Rerandomization / Goldreich-Levin (+10)
+            mk_cond_rw(
+                "rw_commit_pedersen_hom",
+                "(gmul (pedersen_commit ?m1 ?r1) (pedersen_commit ?m2 ?r2))",
+                "(pedersen_commit (add ?m1 ?m2) (add ?r1 ?r2))",
+                SortGuard::mixed(Sort::Group, &[("?m1", Sort::ZMod), ("?r1", Sort::ZMod), ("?m2", Sort::ZMod), ("?r2", Sort::ZMod)]),
+            ),
+            mk_cond_rw("rw_commit_pedersen_zero", "(pedersen_commit 0 0)", "gid", SortGuard::uniform(Sort::Group, &[])),
+            mk_cond_rw("rw_ntt_add_hom", "(ntt (add ?a ?b))", "(add (ntt ?a) (ntt ?b))", SortGuard::uniform(Sort::ZMod, &["?a", "?b"])),
+            mk_cond_rw("rw_ntt_zero", "(ntt 0)", "0", SortGuard::uniform(Sort::ZMod, &[])),
+            mk_cond_rw("rw_intt_zero", "(intt 0)", "0", SortGuard::uniform(Sort::ZMod, &[])),
+            mk_cond_rw("rw_lwe_sample_add_zero", "(add (lwe_sample ?a ?s ?e) 0)", "(lwe_sample ?a ?s ?e)", SortGuard::uniform(Sort::ZMod, &["?a", "?s", "?e"])),
+            mk_cond_rw(
+                "rw_paillier_rerand_dec",
+                "(paillier_dec ?sk (paillier_rerand ?pk ?c ?r))",
+                "(paillier_dec ?sk ?c)",
+                SortGuard::mixed(Sort::ZMod, &[("?c", Sort::Group)]),
+            ),
+            mk_cond_rw(
+                "rw_elgamal_rerand_dec",
+                "(elgamal_dec ?sk (elgamal_rerand ?pk ?c ?r))",
+                "(elgamal_dec ?sk ?c)",
+                SortGuard::mixed(Sort::Group, &[("?c", Sort::Group)]),
+            ),
+            mk_cond_rw(
+                "rw_gm_rerand_dec",
+                "(gm_dec ?sk (gm_rerand ?pk ?c ?r))",
+                "(gm_dec ?sk ?c)",
+                SortGuard::mixed(Sort::BitVec, &[("?c", Sort::Group)]),
+            ),
+            mk_cond_rw("rw_gl_bit_zero", "(gl_bit ?x 0)", "0", SortGuard::uniform(Sort::BitVec, &["?x"])),
         ],
         Distributional => vec![
             mk_cond_rw(
@@ -670,6 +858,34 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                     body: var("?body"),
                 },
             ),
+            // Phase 4B: Left-masked uniform elimination (+3)
+            mk_cond_rw(
+                "rw_xor_mask_left_elim",
+                "(sample ?k U (xor ?m ?k))",
+                "(sample ?k U ?k)",
+                MaskElimGuard {
+                    key: var("?k"),
+                    msg: var("?m"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_add_mask_left_elim",
+                "(sample ?k Zq (add ?m ?k))",
+                "(sample ?k Zq ?k)",
+                MaskElimGuard {
+                    key: var("?k"),
+                    msg: var("?m"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_mul_mask_left_elim",
+                "(sample ?k ZqStar (mul ?m ?k))",
+                "(sample ?k ZqStar ?k)",
+                MaskElimGuard {
+                    key: var("?k"),
+                    msg: var("?m"),
+                },
+            ),
         ],
         OracleRom => vec![
             mk_rw("rw_ro_lazy_eager", "(eager_ro ?tag ?x)", "(lazy_ro ?tag ?x)"),
@@ -702,6 +918,15 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 &format!("rw_ro_consistent_repeat{REV_SUFFIX}"),
                 "(pair (lazy_ro ?tag ?x) (lazy_ro ?tag ?x))",
                 "(ro_repeat ?tag ?x)",
+            ),
+            mk_cond_rw(
+                "rw_ro_domain_sep_comm",
+                "(ro_dom_sep ?t1 ?t2 ?x)",
+                "(ro_dom_sep ?t2 ?t1 ?x)",
+                DistinctTagsGuard {
+                    t1: var("?t1"),
+                    t2: var("?t2"),
+                },
             ),
         ],
         PackageHop => vec![
@@ -756,6 +981,53 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(pkg_seq ?p (pkg_seq ?q ?r))",
                 "(pkg_seq (pkg_seq ?p ?q) ?r)",
                 SortGuard::uniform(Sort::Pkg, &["?p", "?q", "?r"]),
+            ),
+            // Phase 4B: Stateful Package / AEAD / KEM / FO / QROM-Safe (+7)
+            mk_cond_rw(
+                "rw_pkg_seq_id_left",
+                "(pkg_seq id_pkg ?p)",
+                "?p",
+                SortGuard::uniform(Sort::Pkg, &["?p"]),
+            ),
+            mk_cond_rw(
+                "rw_pkg_seq_id_right",
+                "(pkg_seq ?p id_pkg)",
+                "?p",
+                SortGuard::uniform(Sort::Pkg, &["?p"]),
+            ),
+            mk_cond_rw(
+                "rw_aead_aad_mismatch_reject",
+                "(aead_dec ?k ?n ?ad2 (aead_enc ?k ?n ?ad1 ?m))",
+                "bot",
+                DistinctTagsGuard {
+                    t1: var("?ad1"),
+                    t2: var("?ad2"),
+                },
+            ),
+            mk_cond_rw(
+                "rw_kem_implicit_reject_uniform",
+                "(sample ?s U (kem_implicit_reject ?s ?ct))",
+                "(sample ?s U ?s)",
+                MaskElimGuard {
+                    key: var("?s"),
+                    msg: var("?ct"),
+                },
+            ),
+            mk_rw(
+                "rw_fo_derand_enc_equiv",
+                "(fo_enc ?pk ?m (ro ?tag ?m))",
+                "(fo_derand_enc ?pk ?tag ?m)",
+            ),
+            mk_rw(
+                "rw_prf_prg_stretch_equiv",
+                "(prf_stretch ?k ?x)",
+                "(prg_stretch ?k ?x)",
+            ),
+            mk_cond_rw(
+                "rw_hybrid_step_id",
+                "(hybrid ?p ?p)",
+                "?p",
+                SortGuard::uniform(Sort::Pkg, &["?p"]),
             ),
         ],
     }

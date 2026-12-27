@@ -385,8 +385,7 @@ fn test7_phase4_stdlib_primitive_metadata_sync() {
         );
     }
 
-    // Poseidon2 updated to concrete Goldilocks algebraic Poseidon2;
-    // BLS12_381 and SigmaBullets stay honestly labeled (Idealized / Symbolic Mock).
+    // Poseidon2, BLS12_381, and SigmaBullets are all concrete implementations (no longer mock).
     let pos2 = lookup_primitive("Poseidon2").expect("Poseidon2 registered");
     assert!(
         pos2.category.contains("Goldilocks") && !pos2.category.contains("Idealized"),
@@ -394,9 +393,9 @@ fn test7_phase4_stdlib_primitive_metadata_sync() {
         pos2.category
     );
     let bls = lookup_primitive("BLS12_381").expect("BLS12_381 registered");
-    assert!(bls.category.contains("Idealized / Symbolic Mock"));
+    assert!(!bls.category.contains("Idealized") && !bls.category.contains("Mock"));
     let sb = lookup_primitive("SigmaBullets").expect("SigmaBullets registered");
-    assert!(sb.category.contains("Idealized / Symbolic Mock"));
+    assert!(!sb.category.contains("Idealized") && !sb.category.contains("Mock"));
 
     // DoubleDES and RailFence emit W_BROKEN_PRIMITIVE in protocols/functions
     let broken_src = r#"

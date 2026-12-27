@@ -811,6 +811,16 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     ],
                 ),
             ),
+            (
+                "zk",
+                make_namespace(
+                    "std.zk",
+                    vec![
+                        ("SigmaBullets", crypto::sigma_bullets_namespace()),
+                        ("ZKP", crypto::zkp_namespace()),
+                    ],
+                ),
+            ),
             ("classical", legacy::classical_namespace()),
             ("legacy", legacy::legacy_namespace()),
             ("io", text_bytes::io_namespace()),

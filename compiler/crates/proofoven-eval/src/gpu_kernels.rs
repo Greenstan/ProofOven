@@ -319,6 +319,107 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// Tier-B WGSL compute shader for algebraic GF(2^8) NIST FIPS 197 AES S-box sweep
+/// across packed 4-byte `u32` words (`@compute @workgroup_size(64)`).
+pub const AES_SBOX_SWEEP_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> packed_in: array<u32>;
+@group(0) @binding(1) var<storage, read_write> packed_out: array<u32>;
+
+fn gf256_mul(a_in: u32, b_in: u32) -> u32 {
+    var a: u32 = a_in & 0xFFu;
+    var b: u32 = b_in & 0xFFu;
+    var p: u32 = 0u;
+    for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+        if ((b & 1u) != 0u) {
+            p = p ^ a;
+        }
+        let hi = a & 0x80u;
+        a = (a << 1u) & 0xFFu;
+        if (hi != 0u) {
+            a = a ^ 0x1Bu;
+        }
+        b = b >> 1u;
+    }
+    return p;
+}
+
+fn gf256_inv(x: u32) -> u32 {
+    let x2 = gf256_mul(x, x);
+    let x3 = gf256_mul(x2, x);
+    let x6 = gf256_mul(x3, x3);
+    let x12 = gf256_mul(x6, x6);
+    let x15 = gf256_mul(x12, x3);
+    let x30 = gf256_mul(x15, x15);
+    let x60 = gf256_mul(x30, x30);
+    let x120 = gf256_mul(x60, x60);
+    let x126 = gf256_mul(x120, x6);
+    let x127 = gf256_mul(x126, x);
+    return gf256_mul(x127, x127);
+}
+
+fn rotl8(x: u32, n: u32) -> u32 {
+    return ((x << n) | (x >> (8u - n))) & 0xFFu;
+}
+
+fn aes_sbox_byte(x: u32) -> u32 {
+    let inv = gf256_inv(x);
+    return (inv ^ rotl8(inv, 1u) ^ rotl8(inv, 2u) ^ rotl8(inv, 3u) ^ rotl8(inv, 4u) ^ 0x63u) & 0xFFu;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    if (idx >= arrayLength(&packed_out)) {
+        return;
+    }
+    let w = packed_in[idx];
+    let b0 = aes_sbox_byte(w & 0xFFu);
+    let b1 = aes_sbox_byte((w >> 8u) & 0xFFu);
+    let b2 = aes_sbox_byte((w >> 16u) & 0xFFu);
+    let b3 = aes_sbox_byte((w >> 24u) & 0xFFu);
+    packed_out[idx] = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+}
+"#;
+
+/// Tier-B WGSL compute shader for parallel ChaCha20 ARX quarter-round sweep
+/// across 4-word `[u32; 4]` states (`@compute @workgroup_size(64)`).
+pub const ARX_CHACHA_QR_SWEEP_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> states_in: array<u32>;
+@group(0) @binding(1) var<storage, read_write> states_out: array<u32>;
+
+fn rotl32(x: u32, n: u32) -> u32 {
+    return (x << n) | (x >> (32u - n));
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    let num_states = arrayLength(&states_out) / 4u;
+    if (idx >= num_states) {
+        return;
+    }
+    let base = idx * 4u;
+    var a: u32 = states_in[base + 0u];
+    var b: u32 = states_in[base + 1u];
+    var c: u32 = states_in[base + 2u];
+    var d: u32 = states_in[base + 3u];
+
+    a = a + b;
+    d = rotl32(d ^ a, 16u);
+    c = c + d;
+    b = rotl32(b ^ c, 12u);
+    a = a + b;
+    d = rotl32(d ^ a, 8u);
+    c = c + d;
+    b = rotl32(b ^ c, 7u);
+
+    states_out[base + 0u] = a;
+    states_out[base + 1u] = b;
+    states_out[base + 2u] = c;
+    states_out[base + 3u] = d;
+}
+"#;
+
 // ============================================================================
 // Safe `pulp` SIMD Kernels (Always Enabled, `#![forbid(unsafe_code)]`)
 // ============================================================================
@@ -828,6 +929,116 @@ pub fn simd_walsh_hadamard_u32(data: &mut [i64]) {
     Arch::new().dispatch(SimdWalshHadamard { data });
 }
 
+struct SimdArxChachaQr<'a> {
+    a: &'a mut [u32],
+    b: &'a mut [u32],
+    c: &'a mut [u32],
+    d: &'a mut [u32],
+}
+
+impl WithSimd for SimdArxChachaQr<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) {
+        let (a_h, a_t) = S::as_mut_simd_u32s(self.a);
+        let (b_h, b_t) = S::as_mut_simd_u32s(self.b);
+        let (c_h, c_t) = S::as_mut_simd_u32s(self.c);
+        let (d_h, d_t) = S::as_mut_simd_u32s(self.d);
+
+        let sh16 = simd.splat_u32s(16);
+        let sh12 = simd.splat_u32s(12);
+        let sh20 = simd.splat_u32s(20);
+        let sh8 = simd.splat_u32s(8);
+        let sh24 = simd.splat_u32s(24);
+        let sh7 = simd.splat_u32s(7);
+        let sh25 = simd.splat_u32s(25);
+
+        for i in 0..a_h.len() {
+            let mut a = a_h[i];
+            let mut b = b_h[i];
+            let mut c = c_h[i];
+            let mut d = d_h[i];
+
+            a = simd.add_u32s(a, b);
+            let t = simd.xor_u32s(d, a);
+            d = simd.or_u32s(
+                simd.wrapping_dyn_shl_u32s(t, sh16),
+                simd.wrapping_dyn_shr_u32s(t, sh16),
+            );
+            c = simd.add_u32s(c, d);
+            let t = simd.xor_u32s(b, c);
+            b = simd.or_u32s(
+                simd.wrapping_dyn_shl_u32s(t, sh12),
+                simd.wrapping_dyn_shr_u32s(t, sh20),
+            );
+            a = simd.add_u32s(a, b);
+            let t = simd.xor_u32s(d, a);
+            d = simd.or_u32s(
+                simd.wrapping_dyn_shl_u32s(t, sh8),
+                simd.wrapping_dyn_shr_u32s(t, sh24),
+            );
+            c = simd.add_u32s(c, d);
+            let t = simd.xor_u32s(b, c);
+            b = simd.or_u32s(
+                simd.wrapping_dyn_shl_u32s(t, sh7),
+                simd.wrapping_dyn_shr_u32s(t, sh25),
+            );
+
+            a_h[i] = a;
+            b_h[i] = b;
+            c_h[i] = c;
+            d_h[i] = d;
+        }
+
+        for i in 0..a_t.len() {
+            let mut a = a_t[i];
+            let mut b = b_t[i];
+            let mut c = c_t[i];
+            let mut d = d_t[i];
+
+            a = a.wrapping_add(b);
+            d = (d ^ a).rotate_left(16);
+            c = c.wrapping_add(d);
+            b = (b ^ c).rotate_left(12);
+            a = a.wrapping_add(b);
+            d = (d ^ a).rotate_left(8);
+            c = c.wrapping_add(d);
+            b = (b ^ c).rotate_left(7);
+
+            a_t[i] = a;
+            b_t[i] = b;
+            c_t[i] = c;
+            d_t[i] = d;
+        }
+    }
+}
+
+/// Safe `pulp` SIMD-accelerated parallel ChaCha20 ARX quarter-round sweep across 4-word states.
+pub fn simd_arx_chacha_qr_sweep(states: &[[u32; 4]]) -> Vec<[u32; 4]> {
+    if states.is_empty() {
+        return Vec::new();
+    }
+    let n = states.len();
+    let mut a = Vec::with_capacity(n);
+    let mut b = Vec::with_capacity(n);
+    let mut c = Vec::with_capacity(n);
+    let mut d = Vec::with_capacity(n);
+    for s in states {
+        a.push(s[0]);
+        b.push(s[1]);
+        c.push(s[2]);
+        d.push(s[3]);
+    }
+    Arch::new().dispatch(SimdArxChachaQr {
+        a: &mut a,
+        b: &mut b,
+        c: &mut c,
+        d: &mut d,
+    });
+    (0..n).map(|i| [a[i], b[i], c[i], d[i]]).collect()
+}
+
 // ============================================================================
 // Real `wgpu` Tier-A GPU Compute Backend (`#[cfg(feature = "gpu-wgpu")]`)
 // ============================================================================
@@ -890,6 +1101,8 @@ mod wgpu_backend {
         batch_xor_pipeline: wgpu::ComputePipeline,
         batch_add_mod3329_pipeline: wgpu::ComputePipeline,
         ntt_stage_pipeline: wgpu::ComputePipeline,
+        aes_sbox_sweep_pipeline: wgpu::ComputePipeline,
+        arx_qr_sweep_pipeline: wgpu::ComputePipeline,
     }
 
     /// Type alias for `WgpuDeviceContext`.
@@ -999,6 +1212,34 @@ mod wgpu_backend {
                     cache: None,
                 });
 
+            let aes_sbox_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("proofoven_aes_sbox_sweep"),
+                source: wgpu::ShaderSource::Wgsl(AES_SBOX_SWEEP_WGSL.into()),
+            });
+            let aes_sbox_sweep_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("proofoven_aes_sbox_sweep_pipeline"),
+                    layout: None,
+                    module: &aes_sbox_shader,
+                    entry_point: Some("main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+
+            let arx_qr_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("proofoven_arx_chacha_qr_sweep"),
+                source: wgpu::ShaderSource::Wgsl(ARX_CHACHA_QR_SWEEP_WGSL.into()),
+            });
+            let arx_qr_sweep_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("proofoven_arx_chacha_qr_sweep_pipeline"),
+                    layout: None,
+                    module: &arx_qr_shader,
+                    entry_point: Some("main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+
             Ok(Self {
                 device,
                 queue,
@@ -1007,6 +1248,8 @@ mod wgpu_backend {
                 batch_xor_pipeline,
                 batch_add_mod3329_pipeline,
                 ntt_stage_pipeline,
+                aes_sbox_sweep_pipeline,
+                arx_qr_sweep_pipeline,
             })
         }
 
@@ -1350,6 +1593,142 @@ mod wgpu_backend {
             }
             Ok(out)
         }
+
+        /// Dispatch Tier-B `AES_SBOX_SWEEP_WGSL` on GPU storage buffers and read back exact S-box bytes.
+        pub fn dispatch_aes_sbox_sweep(&self, inputs: &[u8]) -> Result<Vec<u8>, WgpuError> {
+            if inputs.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let word_len = inputs.len().div_ceil(4);
+            let mut in_words = vec![0u32; word_len];
+            for (dst, chunk) in in_words.iter_mut().zip(inputs.chunks(4)) {
+                let mut buf = [0u8; 4];
+                buf[..chunk.len()].copy_from_slice(chunk);
+                *dst = u32::from_le_bytes(buf);
+            }
+
+            let byte_len = (word_len * core::mem::size_of::<u32>()) as u64;
+            let in_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("aes_sbox_in"),
+                    contents: bytemuck::cast_slice(&in_words),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+            let out_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("aes_sbox_out"),
+                size: byte_len,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+
+            let bgl = self.aes_sbox_sweep_pipeline.get_bind_group_layout(0);
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("aes_sbox_bg"),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: in_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("aes_sbox_encoder"),
+                });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("aes_sbox_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.aes_sbox_sweep_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups((word_len as u32).div_ceil(64), 1, 1);
+            }
+
+            let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);
+            let words = self.finish_and_read_u32s(encoder, &staging)?;
+
+            let mut out = Vec::with_capacity(inputs.len());
+            for &w in &words {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
+            out.truncate(inputs.len());
+            Ok(out)
+        }
+
+        /// Dispatch Tier-B `ARX_CHACHA_QR_SWEEP_WGSL` on GPU storage buffers across 4-word states.
+        pub fn dispatch_arx_qr_sweep(
+            &self,
+            states: &[[u32; 4]],
+        ) -> Result<Vec<[u32; 4]>, WgpuError> {
+            if states.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let flat_in: Vec<u32> = states.iter().flat_map(|s| s.iter().copied()).collect();
+            let byte_len = (flat_in.len() * core::mem::size_of::<u32>()) as u64;
+
+            let in_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("arx_qr_in"),
+                    contents: bytemuck::cast_slice(&flat_in),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+            let out_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("arx_qr_out"),
+                size: byte_len,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+
+            let bgl = self.arx_qr_sweep_pipeline.get_bind_group_layout(0);
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("arx_qr_bg"),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: in_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("arx_qr_encoder"),
+                });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("arx_qr_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.arx_qr_sweep_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups((states.len() as u32).div_ceil(64), 1, 1);
+            }
+
+            let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);
+            let words = self.finish_and_read_u32s(encoder, &staging)?;
+            Ok(words
+                .chunks_exact(4)
+                .map(|c| [c[0], c[1], c[2], c[3]])
+                .collect())
+        }
     }
 
     pub(super) fn global_wgpu_context() -> Result<&'static WgpuDeviceContext, &'static WgpuError> {
@@ -1497,6 +1876,65 @@ pub fn intt_mod3329(
         backend: ExecutionBackend::CpuRayon,
         warning,
     })
+}
+
+/// Device-aware Tier-B AES S-box batch sweep using `wgpu` (`AES_SBOX_SWEEP_WGSL`) when
+/// available (`gpu-wgpu`) or constant-time `pulp` SIMD Boyar-Peralta CPU fallback.
+pub fn batch_aes_sbox_sweep(inputs: &[u8], config: KernelConfig) -> KernelOutcome<Vec<u8>> {
+    #[cfg(feature = "gpu-wgpu")]
+    if matches!(config.device, DeviceMode::Gpu | DeviceMode::Auto) {
+        if let Ok(ctx) = wgpu_backend::global_wgpu_context() {
+            if let Ok(value) = ctx.dispatch_aes_sbox_sweep(inputs) {
+                return KernelOutcome {
+                    value,
+                    backend: ExecutionBackend::WgpuGpu,
+                    warning: None,
+                };
+            }
+        }
+    }
+
+    let warning = if config.device == DeviceMode::Gpu {
+        Some(GPU_FALLBACK_WARNING.to_string())
+    } else {
+        None
+    };
+    KernelOutcome {
+        value: simd_bitslice_aes_sbox_batch(inputs),
+        backend: ExecutionBackend::CpuSimd,
+        warning,
+    }
+}
+
+/// Device-aware Tier-B ChaCha20 ARX quarter-round sweep using `wgpu` (`ARX_CHACHA_QR_SWEEP_WGSL`)
+/// when available (`gpu-wgpu`) or safe `pulp` SIMD CPU fallback.
+pub fn batch_arx_qr_sweep(
+    states: &[[u32; 4]],
+    config: KernelConfig,
+) -> KernelOutcome<Vec<[u32; 4]>> {
+    #[cfg(feature = "gpu-wgpu")]
+    if matches!(config.device, DeviceMode::Gpu | DeviceMode::Auto) {
+        if let Ok(ctx) = wgpu_backend::global_wgpu_context() {
+            if let Ok(value) = ctx.dispatch_arx_qr_sweep(states) {
+                return KernelOutcome {
+                    value,
+                    backend: ExecutionBackend::WgpuGpu,
+                    warning: None,
+                };
+            }
+        }
+    }
+
+    let warning = if config.device == DeviceMode::Gpu {
+        Some(GPU_FALLBACK_WARNING.to_string())
+    } else {
+        None
+    };
+    KernelOutcome {
+        value: simd_arx_chacha_qr_sweep(states),
+        backend: ExecutionBackend::CpuSimd,
+        warning,
+    }
 }
 
 // ============================================================================

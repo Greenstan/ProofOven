@@ -152,6 +152,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 9. Abadi-Needham Principles 1-6 static protocol lints & W_CBCMAC_VARLEN
     check_abadi_needham_and_cbcmac(ir, &mut diags);
 
+    // 10. Linear Qubit / QReg / Note no-cloning static check: E_TYPE_LINEAR_USE_AFTER_MOVE
+    check_linear_quantum_decls(&all_decls, &mut diags);
+
     diags
 }
 
@@ -3246,5 +3249,702 @@ fn expr_mentions_len(expr: &Expr) -> bool {
         ),
         Expr::Field { field, .. } => matches!(field.as_str(), "len" | "length" | "size"),
         _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Linear Qubit / QReg / Note No-Cloning Static Check
+//     (E_TYPE_LINEAR_USE_AFTER_MOVE)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum LinearStatus {
+    Live,
+    Consumed(Span),
+}
+
+#[derive(Clone, Default, Debug)]
+struct LinearEnv {
+    vars: BTreeMap<String, LinearStatus>,
+}
+
+impl LinearEnv {
+    fn declare_live(&mut self, name: String) {
+        self.vars.insert(name, LinearStatus::Live);
+    }
+
+    fn declare_classical(&mut self, name: &str) {
+        self.vars.remove(name);
+    }
+
+    fn mark_consumed(&mut self, name: &str, span: Span) {
+        if self.vars.contains_key(name) {
+            self.vars.insert(name.to_string(), LinearStatus::Consumed(span));
+        }
+    }
+
+    fn merge_consumed_from(&mut self, other: &LinearEnv) {
+        let keys: Vec<String> = self.vars.keys().cloned().collect();
+        for k in keys {
+            if let Some(LinearStatus::Consumed(sp)) = other.vars.get(&k) {
+                self.vars.insert(k, LinearStatus::Consumed(*sp));
+            }
+        }
+    }
+
+    fn merge_branches(&mut self, then_env: &LinearEnv, else_env: &LinearEnv) {
+        let keys: Vec<String> = self.vars.keys().cloned().collect();
+        for k in keys {
+            let consumed_then = matches!(then_env.vars.get(&k), Some(LinearStatus::Consumed(_)));
+            let consumed_else = matches!(else_env.vars.get(&k), Some(LinearStatus::Consumed(_)));
+            if consumed_then {
+                if let Some(LinearStatus::Consumed(sp)) = then_env.vars.get(&k) {
+                    self.vars.insert(k, LinearStatus::Consumed(*sp));
+                }
+            } else if consumed_else {
+                if let Some(LinearStatus::Consumed(sp)) = else_env.vars.get(&k) {
+                    self.vars.insert(k, LinearStatus::Consumed(*sp));
+                }
+            }
+        }
+    }
+}
+
+fn is_linear_type(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            if path.iter().any(|seg| {
+                matches!(
+                    seg.as_str(),
+                    "Qubit" | "QReg" | "QNote" | "QuantumNote" | "Linear" | "linear" | "QState" | "EPR" | "BellPair"
+                )
+            }) {
+                return true;
+            }
+            args.iter().any(|arg| match arg {
+                TypeArg::Type(inner) => is_linear_type(inner),
+                _ => false,
+            })
+        }
+        TypeExpr::Tuple(elems) => elems.iter().any(is_linear_type),
+        TypeExpr::Array { elem, .. } => is_linear_type(elem),
+        _ => false,
+    }
+}
+
+fn is_linear_producer_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } => match &callee.node {
+            Expr::Ident(name) => matches!(
+                name.as_str(),
+                "qalloc"
+                    | "q_alloc"
+                    | "bell_pair"
+                    | "epr_pair"
+                    | "q_init"
+                    | "qinit"
+                    | "prepare_qubit"
+                    | "prepare_bb84"
+                    | "Qubit"
+                    | "QReg"
+                    | "ket0"
+                    | "ket1"
+                    | "ket_plus"
+                    | "ket_minus"
+                    | "linear"
+            ),
+            Expr::Field { base, field } => {
+                let base_is_quantum = matches!(
+                    callee_base_name(&base.node),
+                    Some("QReg" | "Qubit" | "Quantum" | "QNote" | "QuantumNote")
+                );
+                let field_is_alloc = matches!(
+                    field.as_str(),
+                    "alloc"
+                        | "new"
+                        | "zero"
+                        | "one"
+                        | "plus"
+                        | "minus"
+                        | "bell_pair"
+                        | "epr_pair"
+                        | "from_bit"
+                        | "prepare"
+                        | "mint"
+                        | "create"
+                );
+                base_is_quantum && field_is_alloc
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_linear_clone_call(callee: &Expr) -> bool {
+    matches!(callee_base_name(callee), Some("copy" | "clone" | "dup"))
+}
+
+fn is_linear_consuming_call(callee: &Expr) -> bool {
+    matches!(
+        callee_base_name(callee),
+        Some(
+            "measure"
+                | "q_measure"
+                | "qmeasure"
+                | "measure_basis"
+                | "measure_all"
+                | "q_discard"
+                | "qdiscard"
+                | "discard"
+                | "drop"
+                | "consume"
+                | "spend"
+                | "nullify"
+                | "burn"
+                | "send"
+                | "q_send"
+                | "transfer"
+                | "copy"
+                | "clone"
+                | "dup"
+        )
+    )
+}
+
+fn is_linear_readonly_query_call(callee: &Expr) -> bool {
+    matches!(callee_base_name(callee), Some("len" | "width" | "size" | "dim"))
+}
+
+fn emit_linear_use_after_move(
+    var: &str,
+    span: Span,
+    reason: &str,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    diags.push(
+        DiagnosticEnvelope::error(
+            "E_TYPE_LINEAR_USE_AFTER_MOVE",
+            OvenVerdict::Raw,
+            span,
+            format!(
+                "linear quantum/resource variable '{var}' cannot be reused or cloned ({reason})"
+            ),
+        )
+        .with_cause(BurnCause::SyntaxOrTypeError)
+        .with_repair(format!(
+            "Quantum No-Cloning Theorem forbids duplicating linear state '{var}': consume '{var}' at most once (measure, send, or discard), allocate a fresh qubit/register via `qalloc(...)` / `QReg.alloc(...)`, or measure into a classical variable before reusing."
+        )),
+    );
+}
+
+fn check_linear_quantum_decls(decls: &[&Spanned<TopDecl>], diags: &mut Vec<DiagnosticEnvelope>) {
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Fn { params, body, .. } => {
+                let mut env = LinearEnv::default();
+                for p in params {
+                    if p.ty.as_ref().is_some_and(is_linear_type) {
+                        env.declare_live(p.name.clone());
+                    }
+                }
+                check_linear_stmts(body, &mut env, diags);
+            }
+            TopDecl::Protocol { params, body, .. }
+            | TopDecl::Functionality { params, body, .. } => {
+                let mut shared_env = LinearEnv::default();
+                for p in params {
+                    if p.ty.as_ref().is_some_and(is_linear_type) {
+                        shared_env.declare_live(p.name.clone());
+                    }
+                }
+                let mut party_envs: BTreeMap<String, LinearEnv> = BTreeMap::new();
+                check_linear_proto(body, &mut shared_env, &mut party_envs, diags);
+            }
+            TopDecl::Game { params, patches, body, .. } => {
+                let mut env = LinearEnv::default();
+                for p in params {
+                    if p.ty.as_ref().is_some_and(is_linear_type) {
+                        env.declare_live(p.name.clone());
+                    }
+                }
+                for p in patches {
+                    if let GamePatch::OnHandler { body: hb, .. } = &p.node {
+                        let mut henv = env.clone();
+                        check_linear_stmts(hb, &mut henv, diags);
+                    } else if let GamePatch::Stmt(s) = &p.node {
+                        check_linear_stmt(s, p.span, &mut env, diags);
+                    }
+                }
+                check_linear_stmts(body, &mut env, diags);
+            }
+            TopDecl::Simulator { body, .. }
+            | TopDecl::Oracle { body, .. }
+            | TopDecl::Stub { body, .. }
+            | TopDecl::Test { body, .. }
+            | TopDecl::Property { body, .. }
+            | TopDecl::Bench { body, .. } => {
+                let mut env = LinearEnv::default();
+                check_linear_stmts(body, &mut env, diags);
+            }
+            TopDecl::Scenario { attacks, steps, .. } => {
+                for atk in attacks {
+                    let mut env = LinearEnv::default();
+                    check_linear_stmts(&atk.node.body, &mut env, diags);
+                }
+                let mut env = LinearEnv::default();
+                check_linear_stmts(steps, &mut env, diags);
+            }
+            TopDecl::Stmt(s) => {
+                let mut env = LinearEnv::default();
+                check_linear_stmt(s, decl.span, &mut env, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_linear_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    shared_env: &mut LinearEnv,
+    party_envs: &mut BTreeMap<String, LinearEnv>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(fields) => {
+                for (name, e) in fields {
+                    let mut used = Vec::new();
+                    let mut seen = BTreeSet::new();
+                    check_linear_expr(&e.node, e.span, shared_env, &mut seen, &mut used, true, diags);
+                    for (v, sp) in &used {
+                        shared_env.mark_consumed(v, *sp);
+                    }
+                    if is_linear_producer_expr(&e.node) || !used.is_empty() {
+                        shared_env.declare_live(name.clone());
+                    }
+                }
+            }
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                check_linear_proto(body, shared_env, party_envs, diags);
+            }
+            ProtoStmt::PartyBlock { party, body } => {
+                let env = party_envs
+                    .entry(party.clone())
+                    .or_insert_with(|| shared_env.clone());
+                check_linear_stmts(body, env, diags);
+            }
+            ProtoStmt::SendArrow { from, to, msg } => {
+                let from_env = party_envs
+                    .entry(from.clone())
+                    .or_insert_with(|| shared_env.clone());
+                let mut seen = BTreeSet::new();
+                let mut used = Vec::new();
+                check_linear_expr(&msg.node, msg.span, from_env, &mut seen, &mut used, true, diags);
+                for (v, sp) in &used {
+                    from_env.mark_consumed(v, *sp);
+                }
+                // Linear quantum resources transferred over `from -> to` become live at receiver `to`.
+                if !used.is_empty() {
+                    let to_env = party_envs
+                        .entry(to.clone())
+                        .or_insert_with(|| shared_env.clone());
+                    for (v, _) in &used {
+                        to_env.declare_live(v.clone());
+                    }
+                }
+            }
+            ProtoStmt::OnHandler { body, .. } => {
+                let mut env = shared_env.clone();
+                check_linear_stmts(body, &mut env, diags);
+            }
+            ProtoStmt::Stmt(s) => {
+                check_linear_stmt(s, item.span, shared_env, diags);
+            }
+        }
+    }
+}
+
+fn check_linear_stmts(
+    stmts: &[Spanned<Stmt>],
+    env: &mut LinearEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        check_linear_stmt(&s.node, s.span, env, diags);
+    }
+}
+
+fn check_linear_stmt(
+    stmt: &Stmt,
+    _span: Span,
+    env: &mut LinearEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match stmt {
+        Stmt::Assign { pattern, ty, value } => {
+            let is_consuming = matches!(&value.node, Expr::Call { callee, .. } if is_linear_consuming_call(&callee.node));
+            let is_readonly = matches!(&value.node, Expr::Call { callee, .. } if is_linear_readonly_query_call(&callee.node));
+            let is_producer = is_linear_producer_expr(&value.node);
+            let ty_is_linear = ty.as_ref().is_some_and(is_linear_type);
+
+            let consume_rhs = !is_readonly;
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(
+                &value.node,
+                value.span,
+                env,
+                &mut seen,
+                &mut used,
+                consume_rhs,
+                diags,
+            );
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+
+            let mut bound = Vec::new();
+            collect_pattern_idents(pattern, &mut bound);
+            let result_is_linear = ty_is_linear || is_producer || (!is_consuming && !is_readonly && !used.is_empty());
+            for name in bound {
+                if result_is_linear {
+                    env.declare_live(name);
+                } else {
+                    env.declare_classical(&name);
+                }
+            }
+        }
+        Stmt::Sample { pattern, dist } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&dist.node, dist.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+            let mut bound = Vec::new();
+            collect_pattern_idents(pattern, &mut bound);
+            if is_linear_producer_expr(&dist.node) {
+                for name in bound {
+                    env.declare_live(name);
+                }
+            } else {
+                for name in bound {
+                    env.declare_classical(&name);
+                }
+            }
+        }
+        Stmt::Send { msg, .. }
+        | Stmt::Deliver { msg, .. }
+        | Stmt::Output(msg)
+        | Stmt::Yield(msg) => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&msg.node, msg.span, env, &mut seen, &mut used, true, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&e.node, e.span, env, &mut seen, &mut used, true, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+        }
+        Stmt::Expr(e) => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&e.node, e.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&cond.node, cond.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+        }
+        Stmt::If { cond, then_branch, else_branch } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&cond.node, cond.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+            let mut then_env = env.clone();
+            check_linear_stmts(then_branch, &mut then_env, diags);
+            let mut else_env = env.clone();
+            if let Some(eb) = else_branch {
+                check_linear_stmts(eb, &mut else_env, diags);
+            }
+            env.merge_branches(&then_env, &else_env);
+        }
+        Stmt::Match { scrutinee, arms } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(
+                &scrutinee.node,
+                scrutinee.span,
+                env,
+                &mut seen,
+                &mut used,
+                false,
+                diags,
+            );
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+            let mut merged = env.clone();
+            for (_, body) in arms {
+                let mut arm_env = env.clone();
+                check_linear_stmts(body, &mut arm_env, diags);
+                merged.merge_branches(&arm_env, env);
+            }
+            *env = merged;
+        }
+        Stmt::For { iter, body, .. } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&iter.node, iter.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+            let mut body_env = env.clone();
+            check_linear_stmts(body, &mut body_env, diags);
+            env.merge_consumed_from(&body_env);
+        }
+        Stmt::While { cond, body, .. } => {
+            let mut seen = BTreeSet::new();
+            let mut used = Vec::new();
+            check_linear_expr(&cond.node, cond.span, env, &mut seen, &mut used, false, diags);
+            for (v, sp) in &used {
+                env.mark_consumed(v, *sp);
+            }
+            let mut body_env = env.clone();
+            check_linear_stmts(body, &mut body_env, diags);
+            env.merge_consumed_from(&body_env);
+        }
+        Stmt::Loop { body } => {
+            let mut body_env = env.clone();
+            check_linear_stmts(body, &mut body_env, diags);
+            env.merge_consumed_from(&body_env);
+        }
+        _ => {}
+    }
+}
+
+fn check_linear_expr(
+    expr: &Expr,
+    span: Span,
+    env: &LinearEnv,
+    seen_in_expr: &mut BTreeSet<String>,
+    to_consume: &mut Vec<(String, Span)>,
+    consume_here: bool,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Ident(name) => match env.vars.get(name) {
+            Some(LinearStatus::Consumed(_)) => {
+                emit_linear_use_after_move(
+                    name,
+                    span,
+                    "variable was already moved or consumed by an earlier operation",
+                    diags,
+                );
+            }
+            Some(LinearStatus::Live) => {
+                if !seen_in_expr.insert(name.clone()) {
+                    emit_linear_use_after_move(
+                        name,
+                        span,
+                        "duplicate use in the same expression violates linear no-cloning",
+                        diags,
+                    );
+                }
+                if consume_here {
+                    to_consume.push((name.clone(), span));
+                }
+            }
+            None => {}
+        },
+        Expr::Call { callee, using, args } => {
+            if is_linear_clone_call(&callee.node) {
+                for a in args {
+                    let mut idents = BTreeSet::new();
+                    collect_expr_idents(&a.value.node, &mut idents);
+                    for id in idents {
+                        if env.vars.contains_key(&id) {
+                            emit_linear_use_after_move(
+                                &id,
+                                a.value.span,
+                                "explicit copy/clone of a linear quantum register is forbidden",
+                                diags,
+                            );
+                            to_consume.push((id, a.value.span));
+                        }
+                    }
+                }
+                return;
+            }
+            let child_consume = consume_here || is_linear_consuming_call(&callee.node);
+            check_linear_expr(
+                &callee.node,
+                callee.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                false,
+                diags,
+            );
+            for (_, e) in using {
+                check_linear_expr(&e.node, e.span, env, seen_in_expr, to_consume, false, diags);
+            }
+            for a in args {
+                check_linear_expr(
+                    &a.value.node,
+                    a.value.span,
+                    env,
+                    seen_in_expr,
+                    to_consume,
+                    child_consume,
+                    diags,
+                );
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_linear_expr(
+                    &x.node,
+                    x.span,
+                    env,
+                    seen_in_expr,
+                    to_consume,
+                    consume_here,
+                    diags,
+                );
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_linear_expr(
+                &lhs.node,
+                lhs.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                consume_here,
+                diags,
+            );
+            check_linear_expr(
+                &rhs.node,
+                rhs.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                consume_here,
+                diags,
+            );
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            check_linear_expr(
+                &inner.node,
+                inner.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                consume_here,
+                diags,
+            );
+        }
+        Expr::Field { base, .. } => {
+            check_linear_expr(
+                &base.node,
+                base.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                consume_here,
+                diags,
+            );
+        }
+        Expr::Index { base, index } => {
+            check_linear_expr(
+                &base.node,
+                base.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                consume_here,
+                diags,
+            );
+            check_linear_expr(
+                &index.node,
+                index.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                false,
+                diags,
+            );
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            check_linear_expr(
+                &cond.node,
+                cond.span,
+                env,
+                seen_in_expr,
+                to_consume,
+                false,
+                diags,
+            );
+            let mut seen_then = seen_in_expr.clone();
+            let mut seen_else = seen_in_expr.clone();
+            check_linear_expr(
+                &then_expr.node,
+                then_expr.span,
+                env,
+                &mut seen_then,
+                to_consume,
+                consume_here,
+                diags,
+            );
+            check_linear_expr(
+                &else_expr.node,
+                else_expr.span,
+                env,
+                &mut seen_else,
+                to_consume,
+                consume_here,
+                diags,
+            );
+        }
+        Expr::Lambda { params, body } => {
+            let mut local = env.clone();
+            for p in params {
+                if p.ty.as_ref().is_some_and(is_linear_type) {
+                    local.declare_live(p.name.clone());
+                } else {
+                    local.declare_classical(&p.name);
+                }
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    let mut lseen = BTreeSet::new();
+                    let mut lused = Vec::new();
+                    check_linear_expr(&e.node, e.span, &local, &mut lseen, &mut lused, true, diags);
+                }
+                LambdaBody::Block(stmts) => check_linear_stmts(stmts, &mut local, diags),
+            }
+        }
+        _ => {}
     }
 }

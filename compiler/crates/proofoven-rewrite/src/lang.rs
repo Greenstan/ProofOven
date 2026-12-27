@@ -11,6 +11,9 @@ define_language! {
         "bnot"   = BNot(Id),
         "rotl"   = RotL([Id; 2]),
         "rotr"   = RotR([Id; 2]),
+        "shl"    = Shl([Id; 2]),
+        "shr"    = Shr([Id; 2]),
+        "bsub"   = BSub([Id; 2]),
         "concat" = Concat([Id; 2]),
         "add"    = Add([Id; 2]),
         "sub"    = Sub([Id; 2]),
@@ -34,38 +37,52 @@ define_language! {
         "tdp_inv"     = TdpInv([Id; 2]),
         "ntt"         = Ntt(Id),
         "intt"        = Intt(Id),
-        "paillier_dec" = PaillierDec([Id; 2]),
-        "gm_dec"      = GmDec([Id; 2]),
-        "elgamal_dec" = ElGamalDec([Id; 2]),
-        "pair"        = Pair([Id; 2]),
+        "paillier_dec"    = PaillierDec([Id; 2]),
+        "paillier_rerand" = PaillierRerand([Id; 3]),
+        "gm_dec"          = GmDec([Id; 2]),
+        "gm_rerand"       = GmRerand([Id; 3]),
+        "elgamal_dec"     = ElGamalDec([Id; 2]),
+        "elgamal_rerand"  = ElGamalRerand([Id; 3]),
+        "pedersen_commit" = PedersenCommit([Id; 2]),
+        "lwe_sample"      = LweSample([Id; 3]),
+        "gl_bit"          = GlBit([Id; 2]),
+        "pair"            = Pair([Id; 2]),
 
         // Stratum 2: Probabilistic / Binder-Safe Distributions
         "sample"      = Sample([Id; 3]), // (sample var dist body)
         "U"           = Uniform,
         "Zq"          = UniformZq,
+        "ZqStar"      = UniformZqStar,
         "dead_sample" = DeadSample(Id),
         "seq"         = Seq([Id; 2]),
 
         // Stratum 3: Oracles / ROM
-        "ro"        = RO([Id; 2]),        // (ro tag x)
-        "lazy_ro"   = LazyRO([Id; 2]),    // (lazy_ro tag x)
-        "eager_ro"  = EagerRO([Id; 2]),   // (eager_ro tag x)
-        "presample" = Presample([Id; 2]), // (presample tag x)
-        "indep_ro"  = IndepRO([Id; 2]),   // (indep_ro t1 t2)
-        "ro_repeat" = RoRepeat([Id; 2]),  // (ro_repeat tag x)
+        "ro"         = RO([Id; 2]),        // (ro tag x)
+        "lazy_ro"    = LazyRO([Id; 2]),    // (lazy_ro tag x)
+        "eager_ro"   = EagerRO([Id; 2]),   // (eager_ro tag x)
+        "presample"  = Presample([Id; 2]), // (presample tag x)
+        "indep_ro"   = IndepRO([Id; 2]),   // (indep_ro t1 t2)
+        "ro_repeat"  = RoRepeat([Id; 2]),  // (ro_repeat tag x)
+        "ro_dom_sep" = RoDomSep([Id; 3]),  // (ro_dom_sep t1 t2 x)
 
-        // Stratum 4: SSP Packages / AEAD / KEM
-        "comp"       = Comp([Id; 2]),
-        "pkg_seq"    = PkgSeq([Id; 2]),
-        "par"        = Par([Id; 2]),
-        "id_pkg"     = IdPkg,
-        "hybrid"     = Hybrid([Id; 2]),
-        "inline"     = Inline([Id; 2]),
-        "aead_enc"   = AeadEnc([Id; 4]),
-        "aead_dec"   = AeadDec([Id; 4]),
-        "kem_encaps" = KemEncaps([Id; 2]),
-        "kem_decaps" = KemDecaps([Id; 2]),
-        "kem_ss"     = KemSs([Id; 2]),
+        // Stratum 4: SSP Packages / AEAD / KEM / FO / PRF-PRG
+        "comp"                = Comp([Id; 2]),
+        "pkg_seq"             = PkgSeq([Id; 2]),
+        "par"                 = Par([Id; 2]),
+        "id_pkg"              = IdPkg,
+        "hybrid"              = Hybrid([Id; 2]),
+        "inline"              = Inline([Id; 2]),
+        "aead_enc"            = AeadEnc([Id; 4]),
+        "aead_dec"            = AeadDec([Id; 4]),
+        "bot"                 = Bot,
+        "kem_encaps"          = KemEncaps([Id; 2]),
+        "kem_decaps"          = KemDecaps([Id; 2]),
+        "kem_ss"              = KemSs([Id; 2]),
+        "kem_implicit_reject" = KemImplicitReject([Id; 2]),
+        "fo_enc"              = FoEnc([Id; 3]),
+        "fo_derand_enc"       = FoDerandEnc([Id; 3]),
+        "prf_stretch"         = PrfStretch([Id; 2]),
+        "prg_stretch"         = PrgStretch([Id; 2]),
 
         // Variables & domain tags (kept last so keywords match first)
         Symbol(Symbol),
@@ -215,6 +232,8 @@ impl CryptoAnalysis {
             CryptoLang::Xor([a, b])
             | CryptoLang::And([a, b])
             | CryptoLang::Or([a, b])
+            | CryptoLang::BSub([a, b])
+            | CryptoLang::GlBit([a, b])
             | CryptoLang::Concat([a, b]) => Sort::BitVec.join(child_sort(a)).join(child_sort(b)),
             CryptoLang::BNot(a) => Sort::BitVec.join(child_sort(a)),
             CryptoLang::GmDec([_, c]) => {
@@ -224,7 +243,10 @@ impl CryptoAnalysis {
                     Sort::Conflict
                 }
             }
-            CryptoLang::RotL([v, shift]) | CryptoLang::RotR([v, shift]) => {
+            CryptoLang::RotL([v, shift])
+            | CryptoLang::RotR([v, shift])
+            | CryptoLang::Shl([v, shift])
+            | CryptoLang::Shr([v, shift]) => {
                 let s_val = Sort::BitVec.join(child_sort(v));
                 let s_shift = child_sort(shift);
                 let shift_ok = matches!(s_shift, Sort::Unknown | Sort::ZMod | Sort::BitVec);
@@ -241,6 +263,9 @@ impl CryptoAnalysis {
             | CryptoLang::Mul([a, b])
             | CryptoLang::Pow([a, b])
             | CryptoLang::Mod([a, b]) => Sort::ZMod.join(child_sort(a)).join(child_sort(b)),
+            CryptoLang::LweSample([a, s, e]) => {
+                Sort::ZMod.join(child_sort(a)).join(child_sort(s)).join(child_sort(e))
+            }
             CryptoLang::Neg(a)
             | CryptoLang::Inv(a)
             | CryptoLang::Ntt(a)
@@ -259,7 +284,19 @@ impl CryptoAnalysis {
             CryptoLang::GMul([a, b]) | CryptoLang::Pairing([a, b]) => {
                 Sort::Group.join(child_sort(a)).join(child_sort(b))
             }
-            CryptoLang::ElGamalDec([_, c]) => Sort::Group.join(child_sort(c)),
+            CryptoLang::ElGamalDec([_, c])
+            | CryptoLang::PaillierRerand([_, c, _])
+            | CryptoLang::ElGamalRerand([_, c, _])
+            | CryptoLang::GmRerand([_, c, _]) => Sort::Group.join(child_sort(c)),
+            CryptoLang::PedersenCommit([m, r]) => {
+                let sm = Sort::ZMod.join(child_sort(m));
+                let sr = Sort::ZMod.join(child_sort(r));
+                if sm == Sort::ZMod && sr == Sort::ZMod {
+                    Sort::Group
+                } else {
+                    Sort::Conflict
+                }
+            }
             CryptoLang::GExp([base, exp]) => {
                 let base_s = Sort::Group.join(child_sort(base));
                 let exp_s = Sort::ZMod.join(child_sort(exp));
@@ -274,6 +311,7 @@ impl CryptoAnalysis {
             CryptoLang::Sample(_)
             | CryptoLang::Uniform
             | CryptoLang::UniformZq
+            | CryptoLang::UniformZqStar
             | CryptoLang::DeadSample(_)
             | CryptoLang::Seq(_) => Sort::Dist,
 
@@ -284,14 +322,15 @@ impl CryptoAnalysis {
             | CryptoLang::EagerRO(_)
             | CryptoLang::Presample(_)
             | CryptoLang::IndepRO(_)
-            | CryptoLang::RoRepeat(_) => Sort::Pkg,
+            | CryptoLang::RoRepeat(_)
+            | CryptoLang::RoDomSep(_) => Sort::Pkg,
             CryptoLang::Comp([a, b])
             | CryptoLang::PkgSeq([a, b])
             | CryptoLang::Par([a, b])
             | CryptoLang::Hybrid([a, b])
             | CryptoLang::Inline([a, b]) => Sort::Pkg.join(child_sort(a)).join(child_sort(b)),
 
-            // Polymorphic literals, pairs, TDP, AEAD, KEM, and bare variables
+            // Polymorphic literals, pairs, TDP, AEAD, KEM, FO, PRF/PRG, and bare variables
             CryptoLang::Zero
             | CryptoLang::One
             | CryptoLang::Const(_)
@@ -300,9 +339,15 @@ impl CryptoAnalysis {
             | CryptoLang::TdpInv(_)
             | CryptoLang::AeadEnc(_)
             | CryptoLang::AeadDec(_)
+            | CryptoLang::Bot
             | CryptoLang::KemEncaps(_)
             | CryptoLang::KemDecaps(_)
             | CryptoLang::KemSs(_)
+            | CryptoLang::KemImplicitReject(_)
+            | CryptoLang::FoEnc(_)
+            | CryptoLang::FoDerandEnc(_)
+            | CryptoLang::PrfStretch(_)
+            | CryptoLang::PrgStretch(_)
             | CryptoLang::Symbol(_) => Sort::Unknown,
         }
     }
@@ -344,7 +389,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                 sort,
                 ..CryptoData::default()
             },
-            CryptoLang::Uniform | CryptoLang::UniformZq => CryptoData {
+            CryptoLang::Uniform | CryptoLang::UniformZq | CryptoLang::UniformZqStar => CryptoData {
                 is_uniform: true,
                 sort,
                 ..CryptoData::default()

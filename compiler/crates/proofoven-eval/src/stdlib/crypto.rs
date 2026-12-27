@@ -4,12 +4,18 @@ use crate::stdlib::math::{
 };
 use crate::stdlib::text_bytes::hex_encode;
 use crate::stdlib::{
-    bigint_to_be_bytes_fixed, bigint_to_value, default_field_prime, make_builtin_fn, make_domain,
-    make_namespace, parse_raw_bigint, value_to_bigint, value_to_bytes_compact,
+    bigint_to_be_bytes_fixed, bigint_to_le_bytes_fixed, bigint_to_value, default_field_prime,
+    make_builtin_fn, make_domain, make_namespace, parse_raw_bigint, value_to_bigint,
+    value_to_bytes_compact,
 };
 use crate::value::Value;
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
+use ark_bls12_381::{Bls12_381, Fq12, Fr as BlsFr, G1Affine, G1Projective, G2Affine, G2Projective};
+use ark_ec::pairing::{Pairing, PairingOutput};
+use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
+use ark_ff::{Field as ArkField, PrimeField as ArkPrimeField};
+use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
 use num_traits::{One, Zero};
@@ -1355,17 +1361,167 @@ pub fn make_ristretto_point(x: BigInt, y: BigInt) -> Value {
     Value::Map(m)
 }
 
-pub fn make_bls_point(group: &str, exp: BigInt) -> Value {
+// ---------------------------------------------------------------------------
+// Concrete BLS12-381 Type-3 Pairing Helpers (`ark-bls12-381`, prime-order subgroups)
+// ---------------------------------------------------------------------------
+
+fn bigint_to_bls_fr(s: &BigInt) -> BlsFr {
     let r = bls_order();
-    let e = mod_norm(&exp, &r);
-    let digest = blake3::hash(format!("{group}:{e}").as_bytes());
+    let reduced = mod_norm(s, &r);
+    let le = bigint_to_le_bytes_fixed(&reduced, 32);
+    BlsFr::from_le_bytes_mod_order(&le)
+}
+
+fn serialize_bls_g1(p: G1Projective) -> Vec<u8> {
+    let affine: G1Affine = p.into_affine();
+    let mut out = Vec::with_capacity(48);
+    affine
+        .serialize_compressed(&mut out)
+        .expect("G1Affine compressed serialization");
+    out
+}
+
+fn serialize_bls_g2(q: G2Projective) -> Vec<u8> {
+    let affine: G2Affine = q.into_affine();
+    let mut out = Vec::with_capacity(96);
+    affine
+        .serialize_compressed(&mut out)
+        .expect("G2Affine compressed serialization");
+    out
+}
+
+fn serialize_bls_gt(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(576);
+    gt.0.serialize_compressed(&mut out)
+        .expect("Fq12 compressed serialization");
+    out
+}
+
+pub fn make_bls_g1_point(p: G1Projective) -> Value {
+    let bytes = serialize_bls_g1(p);
+    let is_inf = p.into_affine().is_zero();
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
-    m.insert("curve".to_string(), Value::Str(group.to_string()));
-    m.insert("inf".to_string(), Value::Bool(e.is_zero()));
-    m.insert("exp".to_string(), bigint_to_value(e));
-    m.insert("tag".to_string(), Value::Bytes(digest.as_bytes().to_vec()));
+    m.insert("curve".to_string(), Value::Str("BLS12_381_G1".to_string()));
+    m.insert("inf".to_string(), Value::Bool(is_inf));
+    m.insert("bytes".to_string(), Value::Bytes(bytes));
     Value::Map(m)
+}
+
+pub fn make_bls_g2_point(q: G2Projective) -> Value {
+    let bytes = serialize_bls_g2(q);
+    let is_inf = q.into_affine().is_zero();
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
+    m.insert("curve".to_string(), Value::Str("BLS12_381_G2".to_string()));
+    m.insert("inf".to_string(), Value::Bool(is_inf));
+    m.insert("bytes".to_string(), Value::Bytes(bytes));
+    Value::Map(m)
+}
+
+pub fn make_bls_gt_point(gt: PairingOutput<Bls12_381>) -> Value {
+    let bytes = serialize_bls_gt(gt);
+    let is_id = gt.0 == Fq12::ONE;
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
+    m.insert("curve".to_string(), Value::Str("BLS12_381_GT".to_string()));
+    m.insert("inf".to_string(), Value::Bool(is_id));
+    m.insert("bytes".to_string(), Value::Bytes(bytes));
+    Value::Map(m)
+}
+
+fn value_to_bls_g1(v: &Value) -> Result<G1Projective, String> {
+    let bytes = match v {
+        Value::Map(m) => {
+            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G1") {
+                return Err("expected BLS12_381_G1 point".to_string());
+            }
+            m.get("bytes")
+                .ok_or("missing BLS12_381_G1 bytes")?
+                .as_bytes()?
+        }
+        Value::Bytes(bs) => bs.clone(),
+        _ => return Err("expected BLS12_381_G1 point or compressed bytes".to_string()),
+    };
+    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+    let affine = G1Affine::deserialize_compressed(bytes.as_slice())
+        .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))?;
+    Ok(affine.into_group())
+}
+
+fn value_to_bls_g2(v: &Value) -> Result<G2Projective, String> {
+    let bytes = match v {
+        Value::Map(m) => {
+            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_G2") {
+                return Err("expected BLS12_381_G2 point".to_string());
+            }
+            m.get("bytes")
+                .ok_or("missing BLS12_381_G2 bytes")?
+                .as_bytes()?
+        }
+        Value::Bytes(bs) => bs.clone(),
+        _ => return Err("expected BLS12_381_G2 point or compressed bytes".to_string()),
+    };
+    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+    let affine = G2Affine::deserialize_compressed(bytes.as_slice())
+        .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))?;
+    Ok(affine.into_group())
+}
+
+fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
+    let bytes = match v {
+        Value::Map(m) => {
+            if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "BLS12_381_GT") {
+                return Err("expected BLS12_381_GT element".to_string());
+            }
+            m.get("bytes")
+                .ok_or("missing BLS12_381_GT bytes")?
+                .as_bytes()?
+        }
+        Value::Bytes(bs) => bs.clone(),
+        _ => return Err("expected BLS12_381_GT element or compressed bytes".to_string()),
+    };
+    let fq12 = Fq12::deserialize_compressed(bytes.as_slice())
+        .map_err(|e| format!("invalid BLS12_381 GT element: {e}"))?;
+    // Verify prime-order-r subgroup membership in Fq12*.
+    if fq12.pow(BlsFr::MODULUS) != Fq12::ONE {
+        return Err("invalid BLS12_381 GT element (failed order-r subgroup check)".to_string());
+    }
+    Ok(PairingOutput(fq12))
+}
+
+/// Deterministic hash-to-G1 with cofactor clearing into the prime-order-r subgroup of BLS12-381 G1.
+pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
+    for ctr in 0u32..=u32::MAX {
+        let mut h0 = Sha256::new();
+        h0.update(b"ProofOven::BLS12_381::H2G1::0::");
+        h0.update(ctr.to_le_bytes());
+        h0.update(msg);
+        let d0 = h0.finalize();
+
+        let mut h1 = Sha256::new();
+        h1.update(b"ProofOven::BLS12_381::H2G1::1::");
+        h1.update(ctr.to_le_bytes());
+        h1.update(msg);
+        let d1 = h1.finalize();
+
+        let mut buf = [0u8; 64];
+        buf[..32].copy_from_slice(&d0);
+        buf[32..].copy_from_slice(&d1);
+
+        if let Some(pt) = G1Affine::from_random_bytes(&buf) {
+            let cleared = pt.clear_cofactor();
+            if !cleared.is_zero() {
+                return cleared.into_group();
+            }
+        }
+    }
+    unreachable!("SHA-256 hash-to-G1 always finds a valid point within a few iterations")
+}
+
+pub fn bls_gt_generator() -> PairingOutput<Bls12_381> {
+    static GT_GEN: OnceLock<PairingOutput<Bls12_381>> = OnceLock::new();
+    *GT_GEN.get_or_init(|| Bls12_381::pairing(G1Affine::generator(), G2Affine::generator()))
 }
 
 pub fn ec_curve_name(v: &Value) -> Option<&str> {
@@ -1397,8 +1553,8 @@ pub fn ec_points_equal(a: &Value, b: &Value) -> bool {
     }
     match ca {
         Some("BLS12_381_G1") | Some("BLS12_381_G2") | Some("BLS12_381_GT") => {
-            ma.get("exp").and_then(|v| value_to_bigint(v).ok())
-                == mb.get("exp").and_then(|v| value_to_bigint(v).ok())
+            ma.get("bytes").and_then(|v| v.as_bytes().ok())
+                == mb.get("bytes").and_then(|v| v.as_bytes().ok())
         }
         _ => {
             let ia = ma.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false);
@@ -1424,8 +1580,7 @@ pub fn ec_point_to_bytes(v: &Value) -> Result<Vec<u8>, String> {
     let curve = m.get("curve").and_then(|v| v.as_str().ok()).unwrap_or("");
     match curve {
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
-            let tag = m.get("tag").ok_or("missing BLS tag")?.as_bytes()?;
-            Ok(tag)
+            m.get("bytes").ok_or("missing BLS12_381 bytes")?.as_bytes()
         }
         "P256" => {
             if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
@@ -1489,7 +1644,9 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             let l_p = EdExt::from_affine(x, y).mul_scalar(&ED25519_L);
             Ok(l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO)
         }
-        "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => Ok(true),
+        "BLS12_381_G1" => Ok(value_to_bls_g1(v).is_ok()),
+        "BLS12_381_G2" => Ok(value_to_bls_g2(v).is_ok()),
+        "BLS12_381_GT" => Ok(value_to_bls_gt(v).is_ok()),
         _ => Ok(false),
     }
 }
@@ -1513,10 +1670,9 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
             let y = value_to_bigint(m.get("y").unwrap())?;
             Ok(make_ristretto_point(x.neg().to_bigint(), y))
         }
-        "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
-            let e = value_to_bigint(m.get("exp").unwrap())?;
-            Ok(make_bls_point(curve, -e))
-        }
+        "BLS12_381_G1" => Ok(make_bls_g1_point(-value_to_bls_g1(v)?)),
+        "BLS12_381_G2" => Ok(make_bls_g2_point(-value_to_bls_g2(v)?)),
+        "BLS12_381_GT" => Ok(make_bls_gt_point(-value_to_bls_gt(v)?)),
         _ => Err(format!("unknown curve {curve}")),
     }
 }
@@ -1566,11 +1722,9 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
             let (x, y) = pa.add(pb).to_affine();
             Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
         }
-        "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
-            let ea = value_to_bigint(ma.get("exp").unwrap())?;
-            let eb = value_to_bigint(mb.get("exp").unwrap())?;
-            Ok(make_bls_point(ca, ea + eb))
-        }
+        "BLS12_381_G1" => Ok(make_bls_g1_point(value_to_bls_g1(a)? + value_to_bls_g1(b)?)),
+        "BLS12_381_G2" => Ok(make_bls_g2_point(value_to_bls_g2(a)? + value_to_bls_g2(b)?)),
+        "BLS12_381_GT" => Ok(make_bls_gt_point(value_to_bls_gt(a)? + value_to_bls_gt(b)?)),
         _ => Err(format!("unknown curve {ca}")),
     }
 }
@@ -1612,9 +1766,17 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
             let (x, y) = res.to_affine();
             Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
         }
-        "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => {
-            let e = value_to_bigint(m.get("exp").unwrap())?;
-            Ok(make_bls_point(curve, e * scalar))
+        "BLS12_381_G1" => {
+            let fr = bigint_to_bls_fr(scalar);
+            Ok(make_bls_g1_point(value_to_bls_g1(pt)? * fr))
+        }
+        "BLS12_381_G2" => {
+            let fr = bigint_to_bls_fr(scalar);
+            Ok(make_bls_g2_point(value_to_bls_g2(pt)? * fr))
+        }
+        "BLS12_381_GT" => {
+            let fr = bigint_to_bls_fr(scalar);
+            Ok(make_bls_gt_point(value_to_bls_gt(pt)? * fr))
         }
         _ => Err(format!("unknown curve {curve}")),
     }
@@ -1626,8 +1788,9 @@ pub fn curve_generator(curve: &str) -> Value {
             let params = ed25519_params();
             make_ristretto_point(params.bx.clone(), params.by.clone())
         }
-        "BLS12_381_G1" => make_bls_point("BLS12_381_G1", BigInt::one()),
-        "BLS12_381_G2" => make_bls_point("BLS12_381_G2", BigInt::one()),
+        "BLS12_381_G1" => make_bls_g1_point(G1Projective::generator()),
+        "BLS12_381_G2" => make_bls_g2_point(G2Projective::generator()),
+        "BLS12_381_GT" => make_bls_gt_point(bls_gt_generator()),
         _ => {
             let params = p256_params();
             make_p256_point(params.gx.clone(), params.gy.clone(), false)
@@ -1638,8 +1801,9 @@ pub fn curve_generator(curve: &str) -> Value {
 pub fn curve_identity(curve: &str) -> Value {
     match curve {
         "Ristretto255" => make_ristretto_point(BigInt::zero(), BigInt::one()),
-        "BLS12_381_G1" => make_bls_point("BLS12_381_G1", BigInt::zero()),
-        "BLS12_381_G2" => make_bls_point("BLS12_381_G2", BigInt::zero()),
+        "BLS12_381_G1" => make_bls_g1_point(G1Projective::from(G1Affine::identity())),
+        "BLS12_381_G2" => make_bls_g2_point(G2Projective::from(G2Affine::identity())),
+        "BLS12_381_GT" => make_bls_gt_point(PairingOutput(Fq12::ONE)),
         _ => make_p256_point(BigInt::zero(), BigInt::zero(), true),
     }
 }
@@ -1844,10 +2008,29 @@ pub fn bls12_381_namespace() -> Value {
         vec![
             ("G1", curve_generator("BLS12_381_G1")),
             ("G2", curve_generator("BLS12_381_G2")),
-            ("GT", make_bls_point("BLS12_381_GT", BigInt::one())),
+            ("GT", curve_generator("BLS12_381_GT")),
             ("Scalar", make_domain("BLS12_381.Scalar", Some(order))),
+            ("g1", make_builtin_fn("BLS12_381.g1")),
+            ("generator_g1", make_builtin_fn("BLS12_381.generator_g1")),
+            ("g2", make_builtin_fn("BLS12_381.g2")),
+            ("generator_g2", make_builtin_fn("BLS12_381.generator_g2")),
+            ("identity_g1", make_builtin_fn("BLS12_381.identity_g1")),
+            ("identity_g2", make_builtin_fn("BLS12_381.identity_g2")),
+            ("gt_identity", make_builtin_fn("BLS12_381.gt_identity")),
+            ("is_gt_identity", make_builtin_fn("BLS12_381.is_gt_identity")),
+            ("scalar_mul_g1", make_builtin_fn("BLS12_381.scalar_mul_g1")),
+            ("scalar_mul_g2", make_builtin_fn("BLS12_381.scalar_mul_g2")),
+            ("add_g1", make_builtin_fn("BLS12_381.add_g1")),
+            ("add_g2", make_builtin_fn("BLS12_381.add_g2")),
+            ("pair", make_builtin_fn("BLS12_381.pair")),
             ("pairing", make_builtin_fn("BLS12_381.pairing")),
             ("pairing_check", make_builtin_fn("BLS12_381.pairing_check")),
+            ("gt_pow", make_builtin_fn("BLS12_381.gt_pow")),
+            ("gt_mul", make_builtin_fn("BLS12_381.gt_mul")),
+            ("hash_to_g1", make_builtin_fn("BLS12_381.hash_to_g1")),
+            ("sign", make_builtin_fn("BLS12_381.sign")),
+            ("verify", make_builtin_fn("BLS12_381.verify")),
+            ("is_on_curve", make_builtin_fn("BLS12_381.is_on_curve")),
             ("order", make_builtin_fn("BLS12_381.order")),
         ],
     )
@@ -1883,13 +2066,26 @@ pub fn zkp_namespace() -> Value {
             ("verify", make_builtin_fn("ZKP.verify")),
             ("extract", make_builtin_fn("ZKP.extract")),
             ("sim_prove", make_builtin_fn("ZKP.sim_prove")),
+            ("pedersen_commit", make_builtin_fn("SigmaBullets.pedersen_commit")),
+            ("prove_ipa", make_builtin_fn("SigmaBullets.prove_ipa")),
+            ("verify_ipa", make_builtin_fn("SigmaBullets.verify_ipa")),
         ],
     )
 }
 
 pub fn sigma_bullets_namespace() -> Value {
     let zkp = zkp_namespace();
-    make_namespace("SigmaBullets", vec![("Default", zkp)])
+    make_namespace(
+        "SigmaBullets",
+        vec![
+            ("Default", zkp),
+            ("prove", make_builtin_fn("SigmaBullets.prove")),
+            ("verify", make_builtin_fn("SigmaBullets.verify")),
+            ("pedersen_commit", make_builtin_fn("SigmaBullets.pedersen_commit")),
+            ("prove_ipa", make_builtin_fn("SigmaBullets.prove_ipa")),
+            ("verify_ipa", make_builtin_fn("SigmaBullets.verify_ipa")),
+        ],
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2899,45 +3095,273 @@ fn encode_hash_inputs(args: &[Value]) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+// ---------------------------------------------------------------------------
+// Concrete Ristretto255 SigmaBullets: Schnorr Sigma Proofs + Bulletproofs IPA
+// ---------------------------------------------------------------------------
+
+/// `sqrt(-1) = 2^((p-1)/4) mod (2^255 - 19)` in `Fp25519`.
+fn fp25519_sqrt_m1() -> Fp25519 {
+    static SQRT_M1: OnceLock<Fp25519> = OnceLock::new();
+    *SQRT_M1.get_or_init(|| {
+        Fp25519::from_u64x4([
+            0xc4ee_1b27_4a0e_a0b0,
+            0x2f43_1806_ad2f_e478,
+            0x2b4d_0099_3dfb_d7a7,
+            0x2b83_2480_4fc1_df0b,
+        ])
+    })
+}
+
+/// Compute `z^((p - 5) / 8) = z^(2^252 - 3) mod (2^255 - 19)`.
+fn fp25519_pow_p_minus_5_div_8(z: Fp25519) -> Fp25519 {
+    // (p - 5) / 8 = 2^252 - 3
+    const EXP: [u64; 4] = [
+        0xffff_ffff_ffff_fffd,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0x0fff_ffff_ffff_ffff,
+    ];
+    let mut acc = Fp25519::ONE;
+    let mut base = z;
+    for limb in EXP {
+        for bit in 0..64 {
+            if ((limb >> bit) & 1) == 1 {
+                acc = acc.mul(base);
+            }
+            base = base.sqr();
+        }
+    }
+    acc
+}
+
+/// RFC 8032 §5.1.3 square root of `u / v mod (2^255 - 19)`.
+fn fp25519_sqrt_ratio_i(u: Fp25519, v: Fp25519) -> (bool, Fp25519) {
+    let v3 = v.sqr().mul(v);
+    let v7 = v3.sqr().mul(v);
+    let uv3 = u.mul(v3);
+    let uv7 = u.mul(v7);
+    let mut x = uv3.mul(fp25519_pow_p_minus_5_div_8(uv7));
+    let vx2 = v.mul(x.sqr());
+    if vx2 == u {
+        (true, x)
+    } else if vx2 == u.neg() {
+        x = x.mul(fp25519_sqrt_m1());
+        (true, x)
+    } else {
+        (false, Fp25519::ZERO)
+    }
+}
+
+/// Canonical 32-byte RFC 8032 compressed point encoding for `EdExt`.
+fn ed_encode_point(p: EdExt) -> [u8; 32] {
+    let (x, y) = p.to_affine();
+    let y_limbs = y.to_canonical_u64x4();
+    let x_limbs = x.to_canonical_u64x4();
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&y_limbs[i].to_le_bytes());
+    }
+    out[31] |= ((x_limbs[0] & 1) as u8) << 7;
+    out
+}
+
+/// Decode a 32-byte compressed point and strictly verify on-curve AND prime-order-`l` subgroup membership.
+fn ed_decode_point_subgroup(bytes: &[u8]) -> Result<EdExt, String> {
+    if bytes.len() != 32 {
+        return Err(format!("expected 32-byte Ristretto255 point, got {}", bytes.len()));
+    }
+    let sign = (bytes[31] >> 7) & 1;
+    let mut y_bytes = [0u8; 32];
+    y_bytes.copy_from_slice(bytes);
+    y_bytes[31] &= 0x7f;
+
+    let mut y_limbs = [0u64; 4];
+    for i in 0..4 {
+        y_limbs[i] = u64::from_le_bytes(y_bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+    }
+    // Check y < p = 2^255 - 19
+    let mut ge_p = true;
+    for i in (0..4).rev() {
+        if y_limbs[i] < ED25519_P[i] {
+            ge_p = false;
+            break;
+        } else if y_limbs[i] > ED25519_P[i] {
+            break;
+        }
+    }
+    if ge_p {
+        return Err("non-canonical y coordinate >= p".to_string());
+    }
+
+    let y = Fp25519::from_u64x4(y_limbs);
+    let y2 = y.sqr();
+    let u = y2.sub(Fp25519::ONE);
+    let v = Fp25519::D.mul(y2).add(Fp25519::ONE);
+    let (ok, mut x) = fp25519_sqrt_ratio_i(u, v);
+    if !ok {
+        return Err("point is not on Ed25519/Ristretto255 curve".to_string());
+    }
+    let x_canon = x.to_canonical_u64x4();
+    if x_canon == [0, 0, 0, 0] && sign == 1 {
+        return Err("non-canonical sign bit for x == 0".to_string());
+    }
+    if ((x_canon[0] & 1) as u8) != sign {
+        x = x.neg();
+    }
+
+    let pt = EdExt::from_affine(x, y);
+    // Strict prime-order-l subgroup check: l * P == identity
+    let l_p = pt.mul_scalar(&ED25519_L);
+    if !(l_p.x == Fp25519::ZERO && l_p.y == l_p.z && l_p.z != Fp25519::ZERO) {
+        return Err("point failed prime-order-l subgroup membership check".to_string());
+    }
+    Ok(pt)
+}
+
+/// Nothing-up-my-sleeve SHA-256 hash-to-curve into the prime-order-`l` Ristretto255 subgroup.
+fn hash_to_ristretto_point(domain: &[u8]) -> EdExt {
+    for ctr in 0u32..=u32::MAX {
+        let mut h = Sha256::new();
+        h.update(domain);
+        h.update(ctr.to_le_bytes());
+        let mut y_bytes: [u8; 32] = h.finalize().into();
+        y_bytes[31] &= 0x7f;
+
+        let mut y_limbs = [0u64; 4];
+        for i in 0..4 {
+            y_limbs[i] = u64::from_le_bytes(y_bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+        }
+        let y = Fp25519::from_u64x4(y_limbs);
+        let y2 = y.sqr();
+        let u = y2.sub(Fp25519::ONE);
+        let v = Fp25519::D.mul(y2).add(Fp25519::ONE);
+        let (ok, x) = fp25519_sqrt_ratio_i(u, v);
+        if ok {
+            // Multiply by cofactor 8 to project strictly into the prime-order-l subgroup.
+            let cleared = EdExt::from_affine(x, y).double().double().double();
+            let (cx, cy) = cleared.to_affine();
+            if !(cx == Fp25519::ZERO && cy == Fp25519::ONE) {
+                return cleared;
+            }
+        }
+    }
+    unreachable!("SHA-256 hash-to-Ristretto255 always succeeds")
+}
+
+fn hash_to_ristretto_scalar(domain: &[u8], parts: &[&[u8]]) -> BigInt {
+    let mut h = Sha256::new();
+    h.update(domain);
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p);
+    }
+    let digest = h.finalize();
+    mod_norm(&BigInt::from_bytes_le(Sign::Plus, &digest), &ristretto_order())
+}
+
+fn ed_mul_bigint(pt: EdExt, s: &BigInt) -> EdExt {
+    let k = bigint_to_u64x4_mod(s, &ed25519_params().l, &ED25519_L);
+    pt.mul_scalar(&k)
+}
+
+fn ed_mul_base_bigint(s: &BigInt) -> EdExt {
+    let k = bigint_to_u64x4_mod(s, &ed25519_params().l, &ED25519_L);
+    ed_mul_base(&k)
+}
+
+fn sigma_pedersen_h() -> EdExt {
+    static H_GEN: OnceLock<EdExt> = OnceLock::new();
+    *H_GEN.get_or_init(|| hash_to_ristretto_point(b"ProofOven::SigmaBullets::Pedersen::H"))
+}
+
+fn sigma_ipa_u() -> EdExt {
+    static U_GEN: OnceLock<EdExt> = OnceLock::new();
+    *U_GEN.get_or_init(|| hash_to_ristretto_point(b"ProofOven::SigmaBullets::IPA::U"))
+}
+
+fn sigma_ipa_generators(n: usize) -> (Vec<EdExt>, Vec<EdExt>) {
+    let mut gs = Vec::with_capacity(n);
+    let mut hs = Vec::with_capacity(n);
+    for i in 0..n {
+        gs.push(hash_to_ristretto_point(
+            format!("ProofOven::SigmaBullets::IPA::G::{i}").as_bytes(),
+        ));
+        hs.push(hash_to_ristretto_point(
+            format!("ProofOven::SigmaBullets::IPA::H::{i}").as_bytes(),
+        ));
+    }
+    (gs, hs)
+}
+
+/// Concrete Ristretto255 Pedersen scalar commitment `C = v * G + r * H`.
+pub fn sigma_pedersen_commit(v: &BigInt, r: &BigInt) -> Value {
+    let pt = ed_mul_base_bigint(v).add(ed_mul_bigint(sigma_pedersen_h(), r));
+    let (x, y) = pt.to_affine();
+    make_ristretto_point(x.to_bigint(), y.to_bigint())
+}
+
+/// Concrete Ristretto255 Schnorr Sigma Proof of Knowledge (Fiat-Shamir via SHA-256).
+///
+/// Proves knowledge of witness scalar `w` such that `Y = w * G` bound to `(tag, stmt)`:
+/// - `R = k * G`
+/// - `c = H("ProofOven::SigmaBullets::Schnorr::chal" || tag || stmt || Y || R) mod l`
+/// - `z = k + c * w mod l`
 fn build_zkp_proof(tag: &str, stmt: &Value, wit: &Value) -> Result<Value, String> {
     let stmt_bytes = value_to_bytes_compact(stmt)?;
     let wit_bytes = value_to_bytes_compact(wit)?;
-    // Deterministic Fiat-Shamir sigma-style commitment + challenge + response
-    let commit = blake3::hash(&[b"ZKP.commit:", tag.as_bytes(), b":", &wit_bytes].concat());
-    let challenge = sha256_bytes(
-        &[
-            b"ZKP.chal:",
-            tag.as_bytes(),
-            b":",
-            &stmt_bytes,
-            b":",
-            commit.as_bytes(),
-        ]
-        .concat(),
+    let l = ristretto_order();
+
+    let mut w = hash_to_ristretto_scalar(
+        b"ProofOven::SigmaBullets::Schnorr::wit",
+        &[tag.as_bytes(), &stmt_bytes, &wit_bytes],
     );
-    let resp = blake3::hash(
-        &[
-            b"ZKP.resp:",
-            tag.as_bytes(),
-            b":",
-            &challenge,
-            b":",
-            commit.as_bytes(),
-            b":",
-            &stmt_bytes,
-        ]
-        .concat(),
+    if w.is_zero() {
+        w = BigInt::one();
+    }
+    let y_pt = ed_mul_base_bigint(&w);
+    let y_bytes = ed_encode_point(y_pt);
+
+    let mut k = hash_to_ristretto_scalar(
+        b"ProofOven::SigmaBullets::Schnorr::nonce",
+        &[tag.as_bytes(), &stmt_bytes, &wit_bytes, &y_bytes],
     );
+    if k.is_zero() {
+        k = BigInt::one();
+    }
+    let r_pt = ed_mul_base_bigint(&k);
+    let r_bytes = ed_encode_point(r_pt);
+
+    let c = hash_to_ristretto_scalar(
+        b"ProofOven::SigmaBullets::Schnorr::chal",
+        &[tag.as_bytes(), &stmt_bytes, &y_bytes, &r_bytes],
+    );
+    let z = mod_norm(&(k + &c * &w), &l);
+
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ZKProof".to_string()));
+    m.insert(
+        "scheme".to_string(),
+        Value::Str("SigmaBullets-Ristretto255-Schnorr".to_string()),
+    );
     m.insert("tag".to_string(), Value::Str(tag.to_string()));
-    m.insert("commit".to_string(), Value::Bytes(commit.as_bytes().to_vec()));
-    m.insert("challenge".to_string(), Value::Bytes(challenge));
-    m.insert("response".to_string(), Value::Bytes(resp.as_bytes().to_vec()));
+    m.insert("public_key".to_string(), Value::Bytes(y_bytes.to_vec()));
+    m.insert("commit".to_string(), Value::Bytes(r_bytes.to_vec()));
+    m.insert(
+        "challenge".to_string(),
+        Value::Bytes(bigint_to_le_bytes_fixed(&c, 32)),
+    );
+    m.insert(
+        "response".to_string(),
+        Value::Bytes(bigint_to_le_bytes_fixed(&z, 32)),
+    );
     m.insert("stmt_hash".to_string(), Value::Bytes(sha256_bytes(&stmt_bytes)));
     Ok(Value::Map(m))
 }
 
+/// Verify a concrete Ristretto255 Schnorr Sigma Proof:
+/// 1. Validates prime-order subgroup membership of `Y` and `R`.
+/// 2. Recomputes SHA-256 Fiat-Shamir challenge `c`.
+/// 3. Checks the exact Ristretto255 group equation `z * G == R + c * Y`.
 fn verify_zkp_proof(tag: &str, stmt: &Value, proof: &Value) -> Result<bool, String> {
     let Value::Map(m) = proof else {
         return Ok(false);
@@ -2958,26 +3382,269 @@ fn verify_zkp_proof(tag: &str, stmt: &Value, proof: &Value) -> Result<bool, Stri
     {
         return Ok(false);
     }
-    let commit = m.get("commit").ok_or("missing commit")?.as_bytes()?;
-    let challenge = m.get("challenge").ok_or("missing challenge")?.as_bytes()?;
-    let response = m.get("response").ok_or("missing response")?.as_bytes()?;
-    let expected_chal = sha256_bytes(
-        &[b"ZKP.chal:", tag.as_bytes(), b":", &stmt_bytes, b":", &commit].concat(),
+
+    let Ok(y_bytes) = m.get("public_key").ok_or(()).and_then(|v| v.as_bytes().map_err(|_| ())) else {
+        return Ok(false);
+    };
+    let Ok(r_bytes) = m.get("commit").ok_or(()).and_then(|v| v.as_bytes().map_err(|_| ())) else {
+        return Ok(false);
+    };
+    let Ok(c_bytes) = m.get("challenge").ok_or(()).and_then(|v| v.as_bytes().map_err(|_| ())) else {
+        return Ok(false);
+    };
+    let Ok(z_bytes) = m.get("response").ok_or(()).and_then(|v| v.as_bytes().map_err(|_| ())) else {
+        return Ok(false);
+    };
+    if c_bytes.len() != 32 || z_bytes.len() != 32 {
+        return Ok(false);
+    }
+
+    let Ok(y_pt) = ed_decode_point_subgroup(&y_bytes) else {
+        return Ok(false);
+    };
+    let Ok(r_pt) = ed_decode_point_subgroup(&r_bytes) else {
+        return Ok(false);
+    };
+
+    let c_expected = hash_to_ristretto_scalar(
+        b"ProofOven::SigmaBullets::Schnorr::chal",
+        &[tag.as_bytes(), &stmt_bytes, &y_bytes, &r_bytes],
     );
-    let expected_resp = blake3::hash(
-        &[
-            b"ZKP.resp:",
-            tag.as_bytes(),
-            b":",
-            &expected_chal,
-            b":",
-            &commit,
-            b":",
-            &stmt_bytes,
-        ]
-        .concat(),
+    if bigint_to_le_bytes_fixed(&c_expected, 32) != c_bytes {
+        return Ok(false);
+    }
+
+    let l = ristretto_order();
+    let z = BigInt::from_bytes_le(Sign::Plus, &z_bytes);
+    if z >= l {
+        return Ok(false);
+    }
+
+    // Real Ristretto255 Schnorr verification: z * G == R + c * Y
+    let lhs = ed_encode_point(ed_mul_base_bigint(&z));
+    let rhs = ed_encode_point(r_pt.add(ed_mul_bigint(y_pt, &c_expected)));
+    Ok(lhs == rhs)
+}
+
+fn ed_msm(scalars: &[BigInt], points: &[EdExt]) -> EdExt {
+    let mut acc = EdExt::ID;
+    for (s, &p) in scalars.iter().zip(points.iter()) {
+        acc = acc.add(ed_mul_bigint(p, s));
+    }
+    acc
+}
+
+fn inner_product_mod(a: &[BigInt], b: &[BigInt], l: &BigInt) -> BigInt {
+    let mut acc = BigInt::zero();
+    for (ai, bi) in a.iter().zip(b.iter()) {
+        acc = mod_norm(&(acc + ai * bi), l);
+    }
+    acc
+}
+
+/// Concrete Bulletproofs-style logarithmic-round Inner-Product Argument (IPA) over Ristretto255.
+///
+/// Commits `P = <a, G_vec> + <b, H_vec> + <a, b> * U` with nothing-up-my-sleeve SHA-256
+/// hash-to-curve generators, then folds `log2(n)` rounds producing `(L_i, R_i)` with
+/// SHA-256 Fiat-Shamir challenges `u_i` down to `(a_final, b_final)`.
+pub fn sigma_prove_ipa(a_in: &[BigInt], b_in: &[BigInt]) -> Result<Value, String> {
+    let n = a_in.len();
+    if n == 0 || n != b_in.len() || !n.is_power_of_two() {
+        return Err(format!(
+            "SigmaBullets.prove_ipa requires equal non-empty power-of-two vectors (got {} and {})",
+            a_in.len(),
+            b_in.len()
+        ));
+    }
+    let l = ristretto_order();
+    let mut a: Vec<BigInt> = a_in.iter().map(|x| mod_norm(x, &l)).collect();
+    let mut b: Vec<BigInt> = b_in.iter().map(|x| mod_norm(x, &l)).collect();
+    let (mut g_vec, mut h_vec) = sigma_ipa_generators(n);
+    let u_gen = sigma_ipa_u();
+
+    let ip = inner_product_mod(&a, &b, &l);
+    let mut p_cur = ed_msm(&a, &g_vec)
+        .add(ed_msm(&b, &h_vec))
+        .add(ed_mul_bigint(u_gen, &ip));
+    let commit_bytes = ed_encode_point(p_cur);
+
+    let mut l_commits = Vec::new();
+    let mut r_commits = Vec::new();
+    let mut round = 0u32;
+
+    while a.len() > 1 {
+        let half = a.len() / 2;
+        let (a_l, a_r) = a.split_at(half);
+        let (b_l, b_r) = b.split_at(half);
+        let (g_l, g_r) = g_vec.split_at(half);
+        let (h_l, h_r) = h_vec.split_at(half);
+
+        let c_l = inner_product_mod(a_l, b_r, &l);
+        let c_r = inner_product_mod(a_r, b_l, &l);
+
+        let l_pt = ed_msm(a_l, g_r)
+            .add(ed_msm(b_r, h_l))
+            .add(ed_mul_bigint(u_gen, &c_l));
+        let r_pt = ed_msm(a_r, g_l)
+            .add(ed_msm(b_l, h_r))
+            .add(ed_mul_bigint(u_gen, &c_r));
+
+        let p_bytes = ed_encode_point(p_cur);
+        let l_bytes = ed_encode_point(l_pt);
+        let r_bytes = ed_encode_point(r_pt);
+
+        let mut u = hash_to_ristretto_scalar(
+            b"ProofOven::SigmaBullets::IPA::round",
+            &[&round.to_le_bytes(), &p_bytes, &l_bytes, &r_bytes],
+        );
+        if u.is_zero() {
+            u = BigInt::one();
+        }
+        let u_inv = mod_inv_big(&u, &l)?;
+        let u2 = mod_norm(&(&u * &u), &l);
+        let u_inv2 = mod_norm(&(&u_inv * &u_inv), &l);
+
+        let mut a_next = Vec::with_capacity(half);
+        let mut b_next = Vec::with_capacity(half);
+        let mut g_next = Vec::with_capacity(half);
+        let mut h_next = Vec::with_capacity(half);
+        for i in 0..half {
+            a_next.push(mod_norm(&(&u * &a_l[i] + &u_inv * &a_r[i]), &l));
+            b_next.push(mod_norm(&(&u_inv * &b_l[i] + &u * &b_r[i]), &l));
+            g_next.push(ed_mul_bigint(g_l[i], &u_inv).add(ed_mul_bigint(g_r[i], &u)));
+            h_next.push(ed_mul_bigint(h_l[i], &u).add(ed_mul_bigint(h_r[i], &u_inv)));
+        }
+
+        p_cur = ed_mul_bigint(l_pt, &u2)
+            .add(p_cur)
+            .add(ed_mul_bigint(r_pt, &u_inv2));
+
+        l_commits.push(Value::Bytes(l_bytes.to_vec()));
+        r_commits.push(Value::Bytes(r_bytes.to_vec()));
+
+        a = a_next;
+        b = b_next;
+        g_vec = g_next;
+        h_vec = h_next;
+        round += 1;
+    }
+
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("IPAProof".to_string()));
+    m.insert(
+        "scheme".to_string(),
+        Value::Str("SigmaBullets-Ristretto255-IPA".to_string()),
     );
-    Ok(challenge == expected_chal && response == expected_resp.as_bytes().to_vec())
+    m.insert("n".to_string(), Value::Int(n as i128));
+    m.insert("commitment".to_string(), Value::Bytes(commit_bytes.to_vec()));
+    m.insert("inner_product".to_string(), bigint_to_value(ip));
+    m.insert("L".to_string(), Value::List(l_commits));
+    m.insert("R".to_string(), Value::List(r_commits));
+    m.insert("a_final".to_string(), bigint_to_value(a[0].clone()));
+    m.insert("b_final".to_string(), bigint_to_value(b[0].clone()));
+    Ok(Value::Map(m))
+}
+
+/// Verify a concrete Ristretto255 Bulletproofs-style Inner-Product Argument (IPA).
+pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result<bool, String> {
+    let Value::Map(m) = proof else {
+        return Ok(false);
+    };
+    if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "IPAProof") {
+        return Ok(false);
+    }
+    let Ok(n_i128) = m.get("n").ok_or(()).and_then(|v| v.as_i128().map_err(|_| ())) else {
+        return Ok(false);
+    };
+    if n_i128 <= 0 || !(n_i128 as usize).is_power_of_two() || n_i128 > 4096 {
+        return Ok(false);
+    }
+    let n = n_i128 as usize;
+    let rounds = n.trailing_zeros() as usize;
+
+    let Ok(commit_bytes) = m
+        .get("commitment")
+        .ok_or(())
+        .and_then(|v| v.as_bytes().map_err(|_| ()))
+    else {
+        return Ok(false);
+    };
+    if let Some(exp) = expected_commit {
+        if commit_bytes.as_slice() != exp {
+            return Ok(false);
+        }
+    }
+    let Ok(mut p_cur) = ed_decode_point_subgroup(&commit_bytes) else {
+        return Ok(false);
+    };
+
+    let (Some(Value::List(l_list)), Some(Value::List(r_list))) = (m.get("L"), m.get("R")) else {
+        return Ok(false);
+    };
+    if l_list.len() != rounds || r_list.len() != rounds {
+        return Ok(false);
+    }
+
+    let Ok(a_final) = m.get("a_final").ok_or(()).and_then(|v| value_to_bigint(v).map_err(|_| ())) else {
+        return Ok(false);
+    };
+    let Ok(b_final) = m.get("b_final").ok_or(()).and_then(|v| value_to_bigint(v).map_err(|_| ())) else {
+        return Ok(false);
+    };
+
+    let l = ristretto_order();
+    let (mut g_vec, mut h_vec) = sigma_ipa_generators(n);
+    let u_gen = sigma_ipa_u();
+
+    for round in 0..rounds {
+        let Ok(l_bytes) = l_list[round].as_bytes() else {
+            return Ok(false);
+        };
+        let Ok(r_bytes) = r_list[round].as_bytes() else {
+            return Ok(false);
+        };
+        let Ok(l_pt) = ed_decode_point_subgroup(&l_bytes) else {
+            return Ok(false);
+        };
+        let Ok(r_pt) = ed_decode_point_subgroup(&r_bytes) else {
+            return Ok(false);
+        };
+
+        let p_bytes = ed_encode_point(p_cur);
+        let mut u = hash_to_ristretto_scalar(
+            b"ProofOven::SigmaBullets::IPA::round",
+            &[&(round as u32).to_le_bytes(), &p_bytes, &l_bytes, &r_bytes],
+        );
+        if u.is_zero() {
+            u = BigInt::one();
+        }
+        let u_inv = mod_inv_big(&u, &l)?;
+        let u2 = mod_norm(&(&u * &u), &l);
+        let u_inv2 = mod_norm(&(&u_inv * &u_inv), &l);
+
+        let half = g_vec.len() / 2;
+        let (g_l, g_r) = g_vec.split_at(half);
+        let (h_l, h_r) = h_vec.split_at(half);
+        let mut g_next = Vec::with_capacity(half);
+        let mut h_next = Vec::with_capacity(half);
+        for i in 0..half {
+            g_next.push(ed_mul_bigint(g_l[i], &u_inv).add(ed_mul_bigint(g_r[i], &u)));
+            h_next.push(ed_mul_bigint(h_l[i], &u).add(ed_mul_bigint(h_r[i], &u_inv)));
+        }
+        g_vec = g_next;
+        h_vec = h_next;
+
+        p_cur = ed_mul_bigint(l_pt, &u2)
+            .add(p_cur)
+            .add(ed_mul_bigint(r_pt, &u_inv2));
+    }
+
+    let ab = mod_norm(&(&a_final * &b_final), &l);
+    let rhs = ed_mul_bigint(g_vec[0], &a_final)
+        .add(ed_mul_bigint(h_vec[0], &b_final))
+        .add(ed_mul_bigint(u_gen, &ab));
+
+    Ok(ed_encode_point(p_cur) == ed_encode_point(rhs))
 }
 
 fn make_threshold_exp_instance(curve: &str) -> Value {
@@ -3930,37 +4597,126 @@ pub fn call(
         })
         .map(Value::Bool),
         "BLS12_381.order" => Ok(bigint_to_value(bls_order())),
-        "BLS12_381.pairing" => (|| {
+        "BLS12_381.g1" | "BLS12_381.generator_g1" => Ok(curve_generator("BLS12_381_G1")),
+        "BLS12_381.g2" | "BLS12_381.generator_g2" => Ok(curve_generator("BLS12_381_G2")),
+        "BLS12_381.identity_g1" => Ok(curve_identity("BLS12_381_G1")),
+        "BLS12_381.identity_g2" => Ok(curve_identity("BLS12_381_G2")),
+        "BLS12_381.gt_identity" => Ok(curve_identity("BLS12_381_GT")),
+        "BLS12_381.is_gt_identity" => (|| {
+            let gt = value_to_bls_gt(
+                pos_args
+                    .first()
+                    .ok_or("BLS12_381.is_gt_identity expects 1 GT element")?,
+            )?;
+            Ok(Value::Bool(gt.0 == Fq12::ONE))
+        })(),
+        "BLS12_381.is_on_curve" => ec_is_on_curve(match pos_args.first() {
+            Some(v) => v,
+            None => return Some(Err("BLS12_381.is_on_curve expects a point".to_string())),
+        })
+        .map(Value::Bool),
+        "BLS12_381.scalar_mul_g1" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.scalar_mul_g1(P, s) expects 2 args".to_string());
+            }
+            let p = value_to_bls_g1(&pos_args[0])?;
+            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
+            Ok(make_bls_g1_point(p * fr))
+        })(),
+        "BLS12_381.scalar_mul_g2" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.scalar_mul_g2(Q, s) expects 2 args".to_string());
+            }
+            let q = value_to_bls_g2(&pos_args[0])?;
+            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
+            Ok(make_bls_g2_point(q * fr))
+        })(),
+        "BLS12_381.add_g1" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.add_g1(P1, P2) expects 2 args".to_string());
+            }
+            let p1 = value_to_bls_g1(&pos_args[0])?;
+            let p2 = value_to_bls_g1(&pos_args[1])?;
+            Ok(make_bls_g1_point(p1 + p2))
+        })(),
+        "BLS12_381.add_g2" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.add_g2(Q1, Q2) expects 2 args".to_string());
+            }
+            let q1 = value_to_bls_g2(&pos_args[0])?;
+            let q2 = value_to_bls_g2(&pos_args[1])?;
+            Ok(make_bls_g2_point(q1 + q2))
+        })(),
+        "BLS12_381.pair" | "BLS12_381.pairing" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.pairing(P, Q) expects 2 points".to_string());
             }
-            let (Value::Map(mp), Value::Map(mq)) = (&pos_args[0], &pos_args[1]) else {
-                return Err("pairing expects BLS12_381 G1 and G2 points".to_string());
-            };
-            let ep = value_to_bigint(mp.get("exp").ok_or("not a BLS point")?)?;
-            let eq = value_to_bigint(mq.get("exp").ok_or("not a BLS point")?)?;
-            Ok(make_bls_point("BLS12_381_GT", ep * eq))
+            let p = value_to_bls_g1(&pos_args[0])?;
+            let q = value_to_bls_g2(&pos_args[1])?;
+            Ok(make_bls_gt_point(Bls12_381::pairing(p, q)))
+        })(),
+        "BLS12_381.gt_pow" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.gt_pow(gt, s) expects 2 args".to_string());
+            }
+            let gt = value_to_bls_gt(&pos_args[0])?;
+            let fr = bigint_to_bls_fr(&value_to_bigint(&pos_args[1])?);
+            Ok(make_bls_gt_point(gt * fr))
+        })(),
+        "BLS12_381.gt_mul" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.gt_mul(gt1, gt2) expects 2 args".to_string());
+            }
+            let gt1 = value_to_bls_gt(&pos_args[0])?;
+            let gt2 = value_to_bls_gt(&pos_args[1])?;
+            Ok(make_bls_gt_point(gt1 + gt2))
         })(),
         "BLS12_381.pairing_check" => (|| {
             if pos_args.len() != 4 {
                 return Err("pairing_check(P1, Q1, P2, Q2) expects 4 points".to_string());
             }
-            let (Value::Map(p1), Value::Map(q1), Value::Map(p2), Value::Map(q2)) =
-                (&pos_args[0], &pos_args[1], &pos_args[2], &pos_args[3])
-            else {
-                return Err("pairing_check expects BLS12_381 points".to_string());
+            let p1 = value_to_bls_g1(&pos_args[0])?;
+            let q1 = value_to_bls_g2(&pos_args[1])?;
+            let p2 = value_to_bls_g1(&pos_args[2])?;
+            let q2 = value_to_bls_g2(&pos_args[3])?;
+            Ok(Value::Bool(
+                Bls12_381::pairing(p1, q1) == Bls12_381::pairing(p2, q2),
+            ))
+        })(),
+        "BLS12_381.hash_to_g1" => (|| {
+            let msg = value_to_bytes_compact(
+                pos_args
+                    .first()
+                    .ok_or("BLS12_381.hash_to_g1(msg) expects 1 argument")?,
+            )?;
+            Ok(make_bls_g1_point(bls_hash_to_g1(&msg)))
+        })(),
+        "BLS12_381.sign" => (|| {
+            if pos_args.len() != 2 {
+                return Err("BLS12_381.sign(sk, msg) expects 2 args".to_string());
+            }
+            let sk = bigint_to_bls_fr(&value_to_bigint(&pos_args[0])?);
+            let msg = value_to_bytes_compact(&pos_args[1])?;
+            let h_m = bls_hash_to_g1(&msg);
+            Ok(make_bls_g1_point(h_m * sk))
+        })(),
+        "BLS12_381.verify" => (|| {
+            if pos_args.len() != 3 {
+                return Err("BLS12_381.verify(pk_g2, msg, sig_g1) expects 3 args".to_string());
+            }
+            let Ok(pk) = value_to_bls_g2(&pos_args[0]) else {
+                return Ok(Value::Bool(false));
             };
-            let r = bls_order();
-            let lhs = mod_norm(
-                &(value_to_bigint(p1.get("exp").ok_or("bad P1")?)?
-                    * value_to_bigint(q1.get("exp").ok_or("bad Q1")?)?),
-                &r,
-            );
-            let rhs = mod_norm(
-                &(value_to_bigint(p2.get("exp").ok_or("bad P2")?)?
-                    * value_to_bigint(q2.get("exp").ok_or("bad Q2")?)?),
-                &r,
-            );
+            if pk.into_affine().is_zero() {
+                return Ok(Value::Bool(false));
+            }
+            let msg = value_to_bytes_compact(&pos_args[1])?;
+            let Ok(sig) = value_to_bls_g1(&pos_args[2]) else {
+                return Ok(Value::Bool(false));
+            };
+            let h_m = bls_hash_to_g1(&msg);
+            let lhs = Bls12_381::pairing(sig, G2Affine::generator());
+            let rhs = Bls12_381::pairing(h_m, pk);
             Ok(Value::Bool(lhs == rhs))
         })(),
         "Shamir.split" => (|| {
@@ -4183,31 +4939,75 @@ pub fn call(
             };
             Ok(Value::Int(card))
         })(),
-        "ZKP.prove" | "ZKP.sim_prove" => (|| {
-            let tag = pos_args
-                .first()
-                .map(|v| match v {
-                    Value::Str(s) => s.clone(),
-                    other => other.to_display_string(),
-                })
-                .unwrap_or_default();
-            let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-            let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-            build_zkp_proof(&tag, &stmt, &wit)
+        "ZKP.prove" | "ZKP.sim_prove" | "SigmaBullets.prove" => (|| {
+            if pos_args.len() == 2 {
+                build_zkp_proof("sigma", &pos_args[0], &pos_args[1])
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                build_zkp_proof(&tag, &stmt, &wit)
+            }
         })(),
-        "ZKP.verify" => (|| {
-            let tag = pos_args
-                .first()
-                .map(|v| match v {
-                    Value::Str(s) => s.clone(),
-                    other => other.to_display_string(),
-                })
-                .unwrap_or_default();
-            let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-            let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-            Ok(Value::Bool(verify_zkp_proof(&tag, &stmt, &proof)?))
+        "ZKP.verify" | "SigmaBullets.verify" => (|| {
+            if pos_args.len() == 2 {
+                Ok(Value::Bool(verify_zkp_proof(
+                    "sigma",
+                    &pos_args[0],
+                    &pos_args[1],
+                )?))
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                Ok(Value::Bool(verify_zkp_proof(&tag, &stmt, &proof)?))
+            }
         })(),
         "ZKP.extract" => Ok(pos_args.first().cloned().unwrap_or(Value::Unit)),
+        "SigmaBullets.pedersen_commit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.pedersen_commit(v, r) expects 2 scalars".to_string());
+            }
+            let v = value_to_bigint(&pos_args[0])?;
+            let r = value_to_bigint(&pos_args[1])?;
+            Ok(sigma_pedersen_commit(&v, &r))
+        })(),
+        "SigmaBullets.prove_ipa" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.prove_ipa(a_vec, b_vec) expects 2 lists".to_string());
+            }
+            let (Value::List(a_vals), Value::List(b_vals)) = (&pos_args[0], &pos_args[1]) else {
+                return Err("SigmaBullets.prove_ipa expects list arguments".to_string());
+            };
+            let a_vec: Result<Vec<BigInt>, String> = a_vals.iter().map(value_to_bigint).collect();
+            let b_vec: Result<Vec<BigInt>, String> = b_vals.iter().map(value_to_bigint).collect();
+            sigma_prove_ipa(&a_vec?, &b_vec?)
+        })(),
+        "SigmaBullets.verify_ipa" => (|| {
+            if pos_args.len() == 1 {
+                Ok(Value::Bool(sigma_verify_ipa(&pos_args[0], None)?))
+            } else if pos_args.len() == 2 {
+                let commit_bytes = pos_args[0].as_bytes()?;
+                Ok(Value::Bool(sigma_verify_ipa(
+                    &pos_args[1],
+                    Some(&commit_bytes),
+                )?))
+            } else {
+                Err("SigmaBullets.verify_ipa(proof) expects 1 or 2 args".to_string())
+            }
+        })(),
         "AES_GCM.encrypt" => (|| {
             if pos_args.len() != 4 {
                 return Err(

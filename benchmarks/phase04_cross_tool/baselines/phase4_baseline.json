@@ -1,0 +1,312 @@
+{
+  "schema_version": "phase4-baseline-v1",
+  "generated_at_utc": "2026-12-27T14:11:08.299428+00:00",
+  "host": {
+    "os": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+    "cpu": "AMD EPYC 7282 16-Core Processor",
+    "vcpus": 6,
+    "python": "3.12.3",
+    "oven": "oven 0.1.0",
+    "trials": 5
+  },
+  "metrics_legend": {
+    "M1": "Normalized LOC (non-empty, non-comment lines)",
+    "M2": "Raw LOC & Normalized Characters",
+    "M3": "Wall-Clock Median (ms)",
+    "M4": "Wall-Clock p95 (ms)",
+    "M5": "CPU Time Median (user+sys ms)",
+    "M6": "Peak RSS (MiB)",
+    "M7": "Throughput (runs/sec)",
+    "M8": "Lean 4 Kernel Cert / Axiom Audit Time (ms)"
+  },
+  "entries": [
+    {
+      "workload": "W1",
+      "label": "Classics (Caesar+Vigenere+Feistel) \u00b7 roast",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w1_classics.oven",
+      "code": {
+        "norm_loc": 31,
+        "raw_loc": 40,
+        "norm_chars": 1302,
+        "raw_chars": 1421
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 31.68,
+        "wall_p95_ms": 31.87,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 11.75,
+        "throughput_runs_per_s": 31.56
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W1",
+      "label": "Classics (Caesar+Vigenere+Feistel) \u00b7 bake L1 (falsifier)",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w1_classics.oven",
+      "code": {
+        "norm_loc": 31,
+        "raw_loc": 40,
+        "norm_chars": 1302,
+        "raw_chars": 1421
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 22.41,
+        "wall_p95_ms": 24.15,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 11.75,
+        "throughput_runs_per_s": 44.62
+      },
+      "lean_cert_ms": null,
+      "extra": {
+        "verdict": "Burnt"
+      }
+    },
+    {
+      "workload": "W2",
+      "label": "From-Scratch AES-128 (FIPS 197) \u00b7 roast",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven",
+      "code": {
+        "norm_loc": 32,
+        "raw_loc": 40,
+        "norm_chars": 1139,
+        "raw_chars": 1270
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 28.06,
+        "wall_p95_ms": 28.39,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.0,
+        "throughput_runs_per_s": 35.63
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W2",
+      "label": "From-Scratch AES-128 \u00b7 trace --into-primitives",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven",
+      "code": {
+        "norm_loc": 32,
+        "raw_loc": 40,
+        "norm_chars": 1139,
+        "raw_chars": 1270
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 27.82,
+        "wall_p95_ms": 28.18,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.38,
+        "throughput_runs_per_s": 35.94
+      },
+      "lean_cert_ms": null,
+      "extra": {
+        "primitive_trace_count": 0
+      }
+    },
+    {
+      "workload": "W3",
+      "label": "Constant-Time P-256 + Math + Shamir \u00b7 roast",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w3_math_ec_shamir.oven",
+      "code": {
+        "norm_loc": 16,
+        "raw_loc": 18,
+        "norm_chars": 559,
+        "raw_chars": 667
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 37.03,
+        "wall_p95_ms": 37.73,
+        "cpu_median_ms": 10.0,
+        "peak_rss_mib": 11.75,
+        "throughput_runs_per_s": 27.01
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W4",
+      "label": "Reactive Protocols (Schnorr + PSI-CA) \u00b7 roast",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+      "code": {
+        "norm_loc": 54,
+        "raw_loc": 60,
+        "norm_chars": 1721,
+        "raw_chars": 1940
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 19.52,
+        "wall_p95_ms": 23.89,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.62,
+        "throughput_runs_per_s": 51.23
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W4",
+      "label": "Reactive Protocols (Schnorr + PSI-CA) \u00b7 bake L1",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven",
+      "code": {
+        "norm_loc": 54,
+        "raw_loc": 60,
+        "norm_chars": 1721,
+        "raw_chars": 1940
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 26.0,
+        "wall_p95_ms": 26.42,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 11.98,
+        "throughput_runs_per_s": 38.46
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W5",
+      "label": "Stdlib Batch (500x AES+SHA256+CRT) \u00b7 roast",
+      "file": "benchmarks/phase01_cross_tool/proofoven/w5_stdlib_batch.oven",
+      "code": {
+        "norm_loc": 12,
+        "raw_loc": 15,
+        "norm_chars": 356,
+        "raw_chars": 456
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 30.0,
+        "wall_p95_ms": 32.94,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 11.62,
+        "throughput_runs_per_s": 33.34
+      },
+      "lean_cert_ms": null,
+      "extra": {}
+    },
+    {
+      "workload": "W6",
+      "label": "Phase 4 Course: X.509 & OpenPGP \u00b7 bake L1",
+      "file": "tests/phase04/pki_x509_and_openpgp.oven",
+      "code": {
+        "norm_loc": 146,
+        "raw_loc": 181,
+        "norm_chars": 5756,
+        "raw_chars": 6716
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 30.34,
+        "wall_p95_ms": 31.7,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.75,
+        "throughput_runs_per_s": 32.96
+      },
+      "lean_cert_ms": null,
+      "extra": {
+        "verdict": "Baked"
+      }
+    },
+    {
+      "workload": "W6",
+      "label": "Phase 4 Course: TLS 1.2 vs TLS 1.3 \u00b7 bake L1",
+      "file": "tests/phase04/tls_classic_vs_tls13.oven",
+      "code": {
+        "norm_loc": 85,
+        "raw_loc": 115,
+        "norm_chars": 3941,
+        "raw_chars": 4896
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 25.56,
+        "wall_p95_ms": 26.18,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.25,
+        "throughput_runs_per_s": 39.12
+      },
+      "lean_cert_ms": null,
+      "extra": {
+        "verdict": "Baked"
+      }
+    },
+    {
+      "workload": "W6",
+      "label": "Phase 4 Course: Needham-Schroeder / Denning-Sacco \u00b7 bake L1",
+      "file": "tests/phase04/needham_schroeder_denning_sacco.oven",
+      "code": {
+        "norm_loc": 67,
+        "raw_loc": 97,
+        "norm_chars": 3872,
+        "raw_chars": 4842
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 26.39,
+        "wall_p95_ms": 26.91,
+        "cpu_median_ms": 0.0,
+        "peak_rss_mib": 12.12,
+        "throughput_runs_per_s": 37.89
+      },
+      "lean_cert_ms": null,
+      "extra": {
+        "verdict": "Baked"
+      }
+    },
+    {
+      "workload": "W7",
+      "label": "L3 Live Lean 4 Bake (psi_ca.oven)",
+      "file": "benchmarks/psi/psi_ca.oven",
+      "code": {
+        "norm_loc": 113,
+        "raw_loc": 141,
+        "norm_chars": 4338,
+        "raw_chars": 5457
+      },
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 3128.21,
+        "wall_p95_ms": 3165.07,
+        "cpu_median_ms": 2500.0,
+        "peak_rss_mib": 692.54,
+        "throughput_runs_per_s": 0.32
+      },
+      "lean_cert_ms": 2756.0,
+      "extra": {
+        "verdict": "Baked",
+        "axiom_audit_clean": true,
+        "axioms_used": [
+          "propext"
+        ]
+      }
+    },
+    {
+      "workload": "W7",
+      "label": "Live Lean 4 Axiom Hygiene (`oven audit-axioms`)",
+      "file": null,
+      "code": null,
+      "perf": {
+        "trials": 5,
+        "wall_median_ms": 4852.62,
+        "wall_p95_ms": 5094.34,
+        "cpu_median_ms": 3970.0,
+        "peak_rss_mib": 668.39,
+        "throughput_runs_per_s": 0.21
+      },
+      "lean_cert_ms": 4787.03,
+      "extra": {
+        "matched_rewrite_rules": 65,
+        "bijection_ok": true,
+        "checked_theorems_count": 175
+      }
+    }
+  ]
+}

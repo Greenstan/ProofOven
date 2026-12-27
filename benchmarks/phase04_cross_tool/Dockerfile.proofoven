@@ -1,0 +1,47 @@
+# Reproducible Phase 4 Cross-Tool Benchmark Image for ProofOven
+# Build from repository root:
+#   docker build -f benchmarks/phase04_cross_tool/Dockerfile.proofoven -t proofoven-bench:phase4 .
+# Run:
+#   docker run --rm proofoven-bench:phase4 --trials 5
+
+FROM rust:1.85-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY compiler/ ./compiler/
+COPY ProofOven.kitchen ./ProofOven.kitchen
+
+RUN cd compiler && cargo build --release --bin oven
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    time \
+    ca-certificates \
+    curl \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Optional: install Lean 4 via elan for live W7 L3 kernel certification
+ARG INSTALL_LEAN=0
+RUN if [ "$INSTALL_LEAN" = "1" ]; then \
+      curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+        | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0; \
+    fi
+ENV PATH="/root/.elan/bin:${PATH}"
+
+WORKDIR /workspace
+COPY --from=builder /src/compiler/target/release/oven /workspace/compiler/target/release/oven
+COPY ProofOven.kitchen /workspace/ProofOven.kitchen
+COPY benchmarks/ /workspace/benchmarks/
+COPY tests/phase04/ /workspace/tests/phase04/
+COPY lean/ /workspace/lean/
+
+ENTRYPOINT ["python3", "benchmarks/phase04_cross_tool/run_phase4_benchmarks.py"]
+CMD ["--trials", "5"]

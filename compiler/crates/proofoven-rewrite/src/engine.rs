@@ -789,13 +789,25 @@ fn check_rule_side_condition(
         (after, after_env)
     };
     match rule_id {
-        "rw_otp_mask_elim" | "rw_add_mask_elim" => {
+        "rw_otp_mask_elim"
+        | "rw_add_mask_elim"
+        | "rw_xor_mask_left_elim"
+        | "rw_add_mask_left_elim"
+        | "rw_mul_mask_left_elim" => {
             let Some(k_id) = get_var_id(active_env, "?k") else { return false };
             let Some(m_id) = get_var_id(active_env, "?m") else { return false };
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
             let fv = subtree_free_vars(expr, m_id);
             let counts = subtree_var_counts(expr, m_id);
             !fv.contains(&k_sym) && counts.get(&k_sym).copied().unwrap_or(0) == 0
+        }
+        "rw_kem_implicit_reject_uniform" => {
+            let Some(s_id) = get_var_id(active_env, "?s") else { return false };
+            let Some(ct_id) = get_var_id(active_env, "?ct") else { return false };
+            let Some(s_sym) = get_bare_sym(expr, s_id) else { return false };
+            let fv = subtree_free_vars(expr, ct_id);
+            let counts = subtree_var_counts(expr, ct_id);
+            !fv.contains(&s_sym) && counts.get(&s_sym).copied().unwrap_or(0) == 0
         }
         "rw_gexp_blind" => {
             let Some(r_id) = get_var_id(active_env, "?r") else { return false };
@@ -820,8 +832,10 @@ fn check_rule_side_condition(
             let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(body_id) = get_var_id(active_env, "?body") else { return false };
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
-            !matches!(expr[d_id], CryptoLang::Uniform | CryptoLang::UniformZq)
-                && !subtree_free_vars(expr, body_id).contains(&k_sym)
+            !matches!(
+                expr[d_id],
+                CryptoLang::Uniform | CryptoLang::UniformZq | CryptoLang::UniformZqStar
+            ) && !subtree_free_vars(expr, body_id).contains(&k_sym)
         }
         "rw_sample_commute" => {
             let (Some(a_id), Some(b_id), Some(da_id), Some(db_id)) = (
@@ -839,11 +853,24 @@ fn check_rule_side_condition(
                 && !subtree_free_vars(before, db_id).contains(&sa)
                 && !subtree_free_vars(before, da_id).contains(&sb)
         }
-        "rw_ro_domain_split" => {
+        "rw_ro_domain_split" | "rw_ro_domain_sep_comm" => {
             let (Some(t1_id), Some(t2_id)) = (get_var_id(env, "?t1"), get_var_id(env, "?t2")) else {
                 return false;
             };
             let (Some(s1), Some(s2)) = (get_bare_sym(before, t1_id), get_bare_sym(before, t2_id)) else {
+                return false;
+            };
+            s1 != s2
+        }
+        "rw_aead_aad_mismatch_reject" => {
+            let (Some(ad1_id), Some(ad2_id)) =
+                (get_var_id(active_env, "?ad1"), get_var_id(active_env, "?ad2"))
+            else {
+                return false;
+            };
+            let (Some(s1), Some(s2)) =
+                (get_bare_sym(expr, ad1_id), get_bare_sym(expr, ad2_id))
+            else {
                 return false;
             };
             s1 != s2
@@ -860,7 +887,24 @@ fn check_rule_side_condition(
         | "rw_bv_or_zero"
         | "rw_bv_xor_cancel_right"
         | "rw_bv_xor_cancel_left"
-        | "rw_bv_not_inv" => {
+        | "rw_bv_not_inv"
+        | "rw_bv_and_comm"
+        | "rw_bv_or_comm"
+        | "rw_bv_and_assoc"
+        | "rw_bv_or_assoc"
+        | "rw_bv_and_absorb_or"
+        | "rw_bv_or_absorb_and"
+        | "rw_bv_demorgan_and"
+        | "rw_bv_demorgan_or"
+        | "rw_bv_xor_not_left"
+        | "rw_bv_xor_not_right"
+        | "rw_bv_rotl_zero"
+        | "rw_bv_rotr_zero"
+        | "rw_bv_shl_zero"
+        | "rw_bv_shr_zero"
+        | "rw_bv_and_mask_idemp"
+        | "rw_bv_sub_self"
+        | "rw_gl_bit_zero" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::BitVec))
@@ -890,7 +934,19 @@ fn check_rule_side_condition(
         | "rw_mod_sub_self"
         | "rw_mod_sub_cancel"
         | "rw_ntt_intt_inv"
-        | "rw_intt_ntt_inv" => {
+        | "rw_intt_ntt_inv"
+        | "rw_mod_add_zero_left"
+        | "rw_mod_mul_one_left"
+        | "rw_mod_mul_zero_left"
+        | "rw_mod_sub_zero"
+        | "rw_mod_neg_zero"
+        | "rw_mod_add_neg_left"
+        | "rw_mod_dist_left"
+        | "rw_mod_dist_right"
+        | "rw_ntt_add_hom"
+        | "rw_ntt_zero"
+        | "rw_intt_zero"
+        | "rw_lwe_sample_add_zero" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
@@ -903,7 +959,16 @@ fn check_rule_side_condition(
         | "rw_grp_inv_inv"
         | "rw_grp_mul_inv_self"
         | "rw_grp_exp_zero"
-        | "rw_grp_exp_one" => {
+        | "rw_grp_exp_one"
+        | "rw_grp_mul_id_left"
+        | "rw_grp_inv_id"
+        | "rw_grp_mul_inv_left"
+        | "rw_pairing_inv_left"
+        | "rw_pairing_inv_right"
+        | "rw_pairing_id_left"
+        | "rw_pairing_id_right"
+        | "rw_pairing_mul_left"
+        | "rw_commit_pedersen_zero" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
@@ -916,6 +981,32 @@ fn check_rule_side_condition(
             let b_ok = get_var_id(active_env, "?b")
                 .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
             g_ok && a_ok && b_ok
+        }
+        "rw_grp_exp_mul_dist" => {
+            let g_ok = get_var_id(active_env, "?g")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let h_ok = get_var_id(active_env, "?h")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let a_ok = get_var_id(active_env, "?a")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            g_ok && h_ok && a_ok
+        }
+        "rw_grp_exp_neg" => {
+            let g_ok = get_var_id(active_env, "?g")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+            let a_ok = get_var_id(active_env, "?a")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
+            g_ok && a_ok
+        }
+        "rw_commit_pedersen_hom" => {
+            ["?m1", "?r1", "?m2", "?r2"].iter().all(|v| {
+                get_var_id(active_env, v)
+                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
+            })
+        }
+        "rw_paillier_rerand_dec" | "rw_elgamal_rerand_dec" | "rw_gm_rerand_dec" => {
+            get_var_id(active_env, "?c")
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
         }
         "rw_pairing_bilin_left" => {
             let g1_ok = get_var_id(active_env, "?g1")
@@ -946,7 +1037,10 @@ fn check_rule_side_condition(
         | "rw_ssp_comp_id_left"
         | "rw_ssp_comp_id_right"
         | "rw_ssp_par_comm"
-        | "rw_pkg_seq_assoc" => {
+        | "rw_pkg_seq_assoc"
+        | "rw_pkg_seq_id_left"
+        | "rw_pkg_seq_id_right"
+        | "rw_hybrid_step_id" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Pkg))

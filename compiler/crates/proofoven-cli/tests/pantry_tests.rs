@@ -366,10 +366,14 @@ fn pantry_manifest_flag_and_audit_hygiene_checks() {
 
     // Also test disallowed license hygiene
     let mut raw = fs::read_to_string(&manifest_path).unwrap();
-    raw = raw.replace(
-        "edition = \"2026\"",
-        "edition = \"2026\"\nlicense = \"Proprietary\"",
-    );
+    if raw.contains("license = \"MIT\"") {
+        raw = raw.replace("license = \"MIT\"", "license = \"Proprietary\"");
+    } else {
+        raw = raw.replace(
+            "edition = \"2026\"",
+            "edition = \"2026\"\nlicense = \"Proprietary\"",
+        );
+    }
     fs::write(&manifest_path, raw).unwrap();
 
     let audit_lic = run_oven_in(

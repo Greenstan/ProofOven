@@ -257,12 +257,12 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
     },
     PrimitiveInfo {
         name: "BLS12_381",
-        category: "Pairing-Friendly Elliptic Curve (Idealized / Symbolic Mock)",
+        category: "Pairing-Friendly Elliptic Curve (Optimal Ate Pairing over Fp12)",
         status: PrimitiveStatus::Recommended,
-        classical_bits: "~126–128 bits (TNFS / Pollard-rho; symbolic mock in proofoven-eval)",
+        classical_bits: "~126–128 bits (TNFS / Pollard-rho; concrete BLS12-381 pairing)",
         quantum_bits: "0 bits (broken by Shor's algorithm)",
-        known_attacks: "Shor's quantum algorithm; rogue-key attacks on BLS aggregation without PoP; note ProofOven runtime models BLS12_381 as an Idealized / Symbolic Mock (exponent-tag stand-in, not production pairings)",
-        replacement: "None for pairing-based specs (use audited blst/arkworks for production pairings; MLDSA / lattice proofs for post-quantum)",
+        known_attacks: "Shor's quantum algorithm; rogue-key attacks on BLS aggregation without Proof-of-Possession (PoP)",
+        replacement: "None for pairing-based protocols (use MLDSA / lattice proofs for post-quantum)",
         broken_assumption: "",
     },
     PrimitiveInfo {
@@ -337,12 +337,12 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
     },
     PrimitiveInfo {
         name: "SigmaBullets",
-        category: "Zero-Knowledge Proof System — Sigma + Bulletproofs (Idealized / Symbolic Mock)",
+        category: "Zero-Knowledge Proof System — Concrete Sigma + Bulletproofs IPA",
         status: PrimitiveStatus::Recommended,
-        classical_bits: "Per group G (128b+; symbolic mock in proofoven-eval)",
+        classical_bits: "Per group G (128b+ concrete Ristretto255 Pedersen + Inner-Product Argument)",
         quantum_bits: "0 bits (discrete-log based)",
-        known_attacks: "Requires strong Fiat-Shamir transcript binding and ZKP.KnowledgeSoundness for extraction; note ProofOven runtime models SigmaBullets as an Idealized / Symbolic Mock (not production Bulletproofs)",
-        replacement: "None for classical transparent ZK specs (use audited Bulletproofs/Halo2 in production, or STARK/lattice ZK for PQ)",
+        known_attacks: "Requires strong Fiat-Shamir transcript binding and ZKP.KnowledgeSoundness for extraction",
+        replacement: "None for classical transparent ZK protocols (use STARK / lattice ZK for post-quantum)",
         broken_assumption: "",
     },
     PrimitiveInfo {
