@@ -12,6 +12,7 @@ pub mod mutate;
 pub mod render;
 pub mod repl;
 pub mod roast;
+pub mod rust_codegen;
 pub mod sarif;
 pub mod tui;
 
@@ -299,7 +300,7 @@ enum Commands {
     Cook {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
-        /// Export target (latex|lean|ir|bin)
+        /// Export target (latex|lean|ir|rust|bin)
         #[arg(long)]
         to: String,
         /// Entry function or protocol for `--to bin`

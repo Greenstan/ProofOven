@@ -1,9 +1,10 @@
 use crate::common::{emit_io_error, find_lean_root, parse_and_lower_file, short_digest};
 use crate::render::{render_card, RenderConfig};
+use crate::rust_codegen::try_transpile_to_safe_rust;
 use proofoven_latex::{check_drift, export_latex, LatexStyle};
 use proofoven_lean_bridge::{emit_lean_certificate, verify_with_lean};
 use proofoven_prover::{prove_ir, ProverConfig};
-use proofoven_syntax::Level;
+use proofoven_syntax::{Level, SourceFile};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -261,23 +262,13 @@ impl Drop for TempDirGuard {
 fn compile_to_native_bin(
     source_path: &str,
     source_text: &str,
+    ast: &SourceFile,
     stem: &str,
     entry: Option<&str>,
     out_opt: Option<&Path>,
     kitchen_bin_out_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let crates_dir = match manifest_dir.parent() {
-        Some(p) => p,
-        None => {
-            emit_io_error("cook", "could not determine compiler crates directory", cfg);
-            return 1;
-        }
-    };
-    let syntax_dir = crates_dir.join("proofoven-syntax");
-    let eval_dir = crates_dir.join("proofoven-eval");
-
     let out_path = resolve_bin_output_path(stem, out_opt, kitchen_bin_out_dir);
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -304,6 +295,98 @@ fn compile_to_native_bin(
             .collect::<String>()
     ));
     let _guard = TempDirGuard(build_dir.clone());
+
+    // Stage B fast path: pure typed programs compile directly via `rustc --edition=2021 -O`
+    // to a zero-dependency `#![forbid(unsafe_code)]` standalone native binary.
+    if entry.is_none()
+        && let Ok(rust_src) = try_transpile_to_safe_rust(ast, source_path)
+    {
+        if let Err(e) = fs::create_dir_all(&build_dir) {
+            emit_io_error(
+                &build_dir.display().to_string(),
+                &format!("failed to create temporary build directory: {e}"),
+                cfg,
+            );
+            return 1;
+        }
+        let rs_path = build_dir.join("main.rs");
+        if let Err(e) = fs::write(&rs_path, &rust_src) {
+            emit_io_error("cook", &format!("failed writing main.rs: {e}"), cfg);
+            return 1;
+        }
+        let rustc_out = match Command::new("rustc")
+            .args(["--edition=2021", "-O", "-o"])
+            .arg(&out_path)
+            .arg(&rs_path)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                emit_io_error("cook", &format!("failed to spawn rustc: {e}"), cfg);
+                return 1;
+            }
+        };
+        if !rustc_out.status.success() {
+            let stderr = String::from_utf8_lossy(&rustc_out.stderr);
+            emit_io_error(
+                source_path,
+                &format!("native rustc build failed:\n{stderr}"),
+                cfg,
+            );
+            return 1;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&out_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&out_path, perms);
+            }
+        }
+        let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": true,
+                "to": "bin",
+                "backend": "native-rust",
+                "file": source_path,
+                "entry": entry,
+                "output": out_path.display().to_string(),
+                "size_bytes": size_bytes,
+            }));
+        } else {
+            let sec = vec![
+                format!("Source   {}", cfg.bold(source_path)),
+                format!("Backend  {}", cfg.emerald("native-rust (#![forbid(unsafe_code)])")),
+                format!("Entry    {}", "(standalone fn main)"),
+                format!("Binary   {} ({size_bytes} bytes)", cfg.cyan(&out_path.display().to_string())),
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Cook (Native Binary)",
+                    &cfg.emerald("✓ BUILT"),
+                    &[sec],
+                    cfg,
+                    Some((52, 211, 153))
+                )
+            );
+        }
+        return 0;
+    }
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = match manifest_dir.parent() {
+        Some(p) => p,
+        None => {
+            emit_io_error("cook", "could not determine compiler crates directory", cfg);
+            return 1;
+        }
+    };
+    let syntax_dir = crates_dir.join("proofoven-syntax");
+    let eval_dir = crates_dir.join("proofoven-eval");
+
     let src_dir = build_dir.join("src");
     if let Err(e) = fs::create_dir_all(&src_dir) {
         emit_io_error(
@@ -406,6 +489,7 @@ serde_json = "1.0"
         cfg.print_json(&serde_json::json!({
             "ok": true,
             "to": "bin",
+            "backend": "embedded-vm",
             "file": source_path,
             "entry": entry,
             "output": out_path.display().to_string(),
@@ -413,9 +497,10 @@ serde_json = "1.0"
         }));
     } else {
         let sec = vec![
-            format!("Source  {}", cfg.bold(source_path)),
-            format!("Entry   {}", entry.unwrap_or("(default roast / --eval)")),
-            format!("Binary  {} ({size_bytes} bytes)", cfg.cyan(&out_path.display().to_string())),
+            format!("Source   {}", cfg.bold(source_path)),
+            format!("Backend  embedded-vm"),
+            format!("Entry    {}", entry.unwrap_or("(default roast / --eval)")),
+            format!("Binary   {} ({size_bytes} bytes)", cfg.cyan(&out_path.display().to_string())),
         ];
         print!(
             "{}",
@@ -738,9 +823,76 @@ pub fn cmd_cook(
             }
             0
         }
+        "rust" | "rs" => {
+            let rust_src = match try_transpile_to_safe_rust(&loaded.ast, &loaded.path) {
+                Ok(s) => s,
+                Err(reason) => {
+                    emit_io_error(
+                        &loaded.path,
+                        &format!("cannot transpile to standalone safe Rust: {reason}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+            };
+            if let Some(out) = out_dir {
+                let as_str = out.to_string_lossy();
+                let rs_path = if out.is_dir() || as_str.ends_with('/') || as_str.ends_with('\\') {
+                    if let Err(e) = fs::create_dir_all(out) {
+                        emit_io_error(
+                            &out.display().to_string(),
+                            &format!("failed to create output dir: {e}"),
+                            cfg,
+                        );
+                        return 1;
+                    }
+                    out.join(format!("{stem}.rs"))
+                } else {
+                    if let Some(parent) = out.parent()
+                        && !parent.as_os_str().is_empty()
+                        && let Err(e) = fs::create_dir_all(parent)
+                    {
+                        emit_io_error(
+                            &parent.display().to_string(),
+                            &format!("failed to create output dir: {e}"),
+                            cfg,
+                        );
+                        return 1;
+                    }
+                    out.to_path_buf()
+                };
+                if let Err(e) = fs::write(&rs_path, &rust_src) {
+                    emit_io_error(&rs_path.display().to_string(), &e.to_string(), cfg);
+                    return 1;
+                }
+                if cfg.is_json() {
+                    cfg.print_json(&serde_json::json!({
+                        "ok": true,
+                        "to": "rust",
+                        "backend": "native-rust",
+                        "file": loaded.path,
+                        "written": [rs_path.display().to_string()],
+                    }));
+                } else {
+                    println!("→ {}", rs_path.display());
+                }
+            } else if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": true,
+                    "to": "rust",
+                    "backend": "native-rust",
+                    "file": loaded.path,
+                    "rust": rust_src,
+                }));
+            } else {
+                print!("{rust_src}");
+            }
+            0
+        }
         "bin" => compile_to_native_bin(
             &loaded.path,
             &loaded.source,
+            &loaded.ast,
             stem,
             entry,
             out_dir,
@@ -750,7 +902,7 @@ pub fn cmd_cook(
         other => {
             emit_io_error(
                 other,
-                "invalid --to target (expected latex|lean|ir|bin)",
+                "invalid --to target (expected latex|lean|ir|rust|bin)",
                 cfg,
             );
             1
