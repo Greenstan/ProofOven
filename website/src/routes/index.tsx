@@ -5,6 +5,7 @@ import { docsBundle } from 'virtual:proofoven-docs'
 import { AnimatedOvenLogo } from '~/components/AnimatedOvenLogo'
 import { CodeBlock } from '~/components/CodeBlock'
 import { GitHubIcon, Navbar } from '~/components/Navbar'
+import { ToolsShowcase } from '~/components/ToolsShowcase'
 import { GITHUB_REPO_URL } from '~/lib/navigation'
 import { useThemeAndSearch } from './__root'
 
@@ -143,6 +144,9 @@ function HomePage() {
           ))}
         </div>
       </section>
+
+      {/* Bun-style Tools Showcase with chunky matching icons */}
+      <ToolsShowcase />
 
       {/* Code Preview Strip */}
       <section className="mx-auto max-w-5xl px-6 pb-20">
