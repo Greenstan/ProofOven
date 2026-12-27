@@ -33,12 +33,12 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
     title: 'Language & Proofs',
     track: 'guide',
     items: [
-      { title: '01 — Syntax & Basics', route: '/guide/01-syntax-and-basics' },
-      { title: '02 — Functions & Pipelines', route: '/guide/02-functions-and-pipelines' },
-      { title: '03 — Protocols & Scenarios', route: '/guide/03-protocols-and-scenarios' },
-      { title: '04 — Zero-Knowledge Proofs', route: '/guide/04-zkp-and-contracts' },
-      { title: '05 — Security Proofs & Baking', route: '/guide/05-proofs-and-baking' },
-      { title: '06 — Cryptanalysis & Bench', route: '/guide/06-cryptanalysis-and-bench' },
+      { title: '01. Syntax & Basics', route: '/guide/01-syntax-and-basics' },
+      { title: '02. Functions & Pipelines', route: '/guide/02-functions-and-pipelines' },
+      { title: '03. Protocols & Scenarios', route: '/guide/03-protocols-and-scenarios' },
+      { title: '04. Zero-Knowledge Proofs', route: '/guide/04-zkp-and-contracts' },
+      { title: '05. Security Proofs & Baking', route: '/guide/05-proofs-and-baking' },
+      { title: '06. Cryptanalysis & Bench', route: '/guide/06-cryptanalysis-and-bench' },
     ],
   },
   {

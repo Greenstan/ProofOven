@@ -9,7 +9,7 @@ The `oven` binary (installed alongside identical alias `proofoven`) is the unifi
 | Verb | Command | Purpose |
 | :--- | :--- | :--- |
 | **Roast** | `oven roast` / `eval` / `repl` | **Execute & inspect:** run ciphers, scripts, and multi-party protocols on exact, random, or generated inputs and inspect `PartyView` logs |
-| **Bake** | `oven bake` | **Prove security:** run `Owl` info-flow, Adequacy Gates 1–5, bounded falsification, E-graph/hybrid/CEGIS proof search, Lean 4 certification, and concrete bit-security estimation |
+| **Bake** | `oven bake` | **Prove security:** run `Owl` info-flow, Adequacy Gates 1–6, bounded falsification, E-graph/hybrid/CEGIS proof search, Lean 4 certification, and concrete bit-security estimation |
 | **Cook** | `oven cook --to ...` | **Export deliverables:** produce Overleaf-ready LaTeX (`--to latex`), standalone native CLI binaries (`--to bin`), Lean 4 modules (`--to lean`), or certified Rust (`--to rust`) |
 | **Burn** | `oven attack` / `oven burn` | **Break & falsify:** run cryptanalysis pillars (NT/algebraic, MILP/SAT/`QF_BV` trails, protocol/ZK/ROS falsifiers, custom plugins) and emit re-executed witnesses or Epistemic Horizon Receipts |
 
@@ -115,7 +115,7 @@ oven bake <file.oven> \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
 
-Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–5, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0` — L3 with a verified Lean 4 certificate only, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
+Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0` — L3 with a verified Lean 4 certificate only, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
@@ -279,6 +279,7 @@ oven verify-artifact paper_artifact/ --strict --out-badge paper_artifact/badge.s
 | **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex\|os>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
 | **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible benchmark workloads |
 | **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` project |
+| **`oven lock`** | `oven lock [--out <path>] [--manifest <path>] [--profile <name>]` | Generates a deterministic `proofoven.lock` file with BLAKE3 workspace and `.oven` source digests (defaults to `<manifest_dir>/proofoven.lock`) |
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |

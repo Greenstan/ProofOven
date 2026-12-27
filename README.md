@@ -12,7 +12,7 @@ note: In baking _proofing_ is the process of letting the dough rise a bit before
 
 ## Master Specification & Module Plans
 
-Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the prioritized long-vision execution plan **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Core Loop Essentials vs. Phase 2 vs. Nice-to-Haves).
+Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the execution roadmap **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Phases 0–8).
 
 | Module | Directory & Plans |
 | :--- | :--- |
@@ -24,33 +24,43 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 | **06. Rust Runtime, Rich CLI/TUI & Tooling** | [`specs/06-rust-runtime-and-integrations/plan.md`](specs/06-rust-runtime-and-integrations/plan.md) · [`cli-plan.md`](specs/06-rust-runtime-and-integrations/cli-plan.md) · [`web-tooling-report.md`](specs/06-rust-runtime-and-integrations/web-tooling-report.md) |
 | **07. Visual Studio / GUI Workbench** | [`specs/07-gui-and-visual-studio/plan.md`](specs/07-gui-and-visual-studio/plan.md) |
 | **08. Verification, Benchmarks & Exotic Test Suite** | [`specs/08-verification-and-test-suite/plan.md`](specs/08-verification-and-test-suite/plan.md) · [`benchmark-and-exotic-matrix.md`](specs/08-verification-and-test-suite/benchmark-and-exotic-matrix.md) |
+| **09. Phase 6: Foundational Depth & Performance** | [`specs/09-phase6-foundational-depth-and-performance/plan.md`](specs/09-phase6-foundational-depth-and-performance/plan.md) |
+| **10. Phase 8: Self-Hosted Certified Stdlib** | [`specs/10-phase8-self-hosted-verified-stdlib/plan.md`](specs/10-phase8-self-hosted-verified-stdlib/plan.md) |
 
 ## Documentation & Guides
 
-ProofOven's documentation is organized into **four modular tracks** and powers a Pinia-style static site in [`website/`](website/) (built with **TanStack Start, TanStack Router, TanStack Table, Bun & Shiki** — run `cd website && bun install && bun run dev` locally, or auto-deploy via GitHub Pages):
+ProofOven's documentation is split into **four tracks** and powers the static site and WASM playground in [`website/`](website/) (built with TanStack Start, TanStack Router, TanStack Table, Bun, and Shiki; run `cd website && bun install && bun run dev` locally):
 
-- **[`docs/README.md`](docs/README.md)** — Documentation landing page & 5-minute quickstart (Caesar, Crypto Math, Standard PSI-CA & Schnorr)
-- **Track 1 — Language & Proof Guide (`docs/guide/`):**
+- **[`docs/README.md`](docs/README.md)**: Documentation landing page and 5-minute quickstart (Caesar, Crypto Math, PSI-CA, and Schnorr).
+- **Track 1: Language & Proof Guide (`docs/guide/`)**
   - [`01-syntax-and-basics.md`](docs/guide/01-syntax-and-basics.md) · [`02-functions-and-pipelines.md`](docs/guide/02-functions-and-pipelines.md) · [`03-protocols-and-scenarios.md`](docs/guide/03-protocols-and-scenarios.md) · [`04-zkp-and-contracts.md`](docs/guide/04-zkp-and-contracts.md) · [`05-proofs-and-baking.md`](docs/guide/05-proofs-and-baking.md) · [`06-cryptanalysis-and-bench.md`](docs/guide/06-cryptanalysis-and-bench.md)
-- **Track 2 — Standard Library & Security Profiles (`docs/stdlib/`):**
-  - [`docs/stdlib/README.md`](docs/stdlib/README.md) — **Master Security Matrix**, import map, and standardized Security & Industry Profile Cards for every primitive (math, bytes, RNG, hashing, symmetric, EC/PK, PQC, MPC/PSI, ZKP, advanced encryption/iO, classical/legacy, assumptions)
-- **Track 3 — CLI, Pantry & Editors (`docs/cli/`):**
+- **Track 2: Standard Library & Security Profiles (`docs/stdlib/`)**
+  - [`docs/stdlib/README.md`](docs/stdlib/README.md): **Master Security Matrix**, import map, and Security & Industry Profile Cards for every primitive (math, bytes, RNG, hashing, symmetric, EC/PK, PQC, MPC/PSI, ZKP, `std.adv.*` frontier crypto, classical/legacy, and assumptions).
+- **Track 3: CLI, Pantry & Editors (`docs/cli/`)**
   - [`commands.md`](docs/cli/commands.md) · [`pantry-and-kitchen.md`](docs/cli/pantry-and-kitchen.md) · [`editors-and-lsp.md`](docs/cli/editors-and-lsp.md)
-- **Track 4 — Architecture, Diagnostics & Case Studies (`docs/reference/`):**
-  - [`architecture.md`](docs/reference/architecture.md) · [`alternatives.md`](docs/reference/alternatives.md) · [`diagnostics.md`](docs/reference/diagnostics.md) · [`case-study-psi-ca.md`](docs/reference/case-study-psi-ca.md)
-- **[`benchmarks/phase01_cross_tool/RESULTS.md`](benchmarks/phase01_cross_tool/RESULTS.md)** — Cross-tool LOC, runtime, CPU, and RSS benchmarks (ProofOven vs. Python, Rust, Cryptol, EasyCrypt, ProVerif)
+- **Track 4: Architecture, Diagnostics & Case Studies (`docs/reference/`)**
+  - [`architecture.md`](docs/reference/architecture.md) · [`alternatives.md`](docs/reference/alternatives.md) · [`diagnostics.md`](docs/reference/diagnostics.md) · [`case-study-psi-ca.md`](docs/reference/case-study-psi-ca.md) · [`acknowledgments.md`](docs/reference/acknowledgments.md)
+
+## Benchmarks & Verifier Correctness
+
+- **[`benchmarks/v2/RESULTS.md`](benchmarks/v2/RESULTS.md)**: Benchmarks v2 scaling sweeps (`B1`–`B10`) comparing ProofOven VM/AOT against Python, Rust, C, Bun, Lean 4, and Z3 across classical ciphers, from-scratch AES-128, AEAD/hash, P-256/Shamir, PSI-CA, ML-KEM-768, BLS12-381/FROST, Traitor Tracing/IPFE, VDF/Path ORAM, and formal verification.
+- **[`benchmarks/v2/correctness_suite/CORRECTNESS_REPORT.md`](benchmarks/v2/correctness_suite/CORRECTNESS_REPORT.md)**: Formal verifier and assumption-perturbation audit covering **50 `.oven` specs** (82 CLI checks: proven strong, broken/rejected, weak/tightness collapse, exotic/mutants, and assumption perturbations) plus **12 symbolic MSR** protocol checks.
+- **[`benchmarks/phase01_cross_tool/RESULTS.md`](benchmarks/phase01_cross_tool/RESULTS.md)**: Earlier Phase 0/1 cross-tool baseline (ProofOven vs. Python, Rust, Cryptol, EasyCrypt, ProVerif).
 
 ## Repository Layout
 
-- `assets/` — Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`)
-- `compiler/` — 12-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + `egg` rules, `solver` CDCL/LRAT/`QF_BV`, `estimators`, `lattice`, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`)
-- `lean/` — Lean 4.16.0 certifying core (`ProofOven.Kernel`, `ProofOven.Metatheory`, `ProofOven.Interop` with zero-`sorry` `RewriteSoundness`, `PRHL`, `EcosystemBridges`, and compile-time `AxiomAudit`)
-- `docs/` — 4-track modular documentation (`guide/`, `stdlib/`, `cli/`, `reference/`)
-- `specs/` — Master specification (`SPEC.md`), prioritized timeline (`ROADMAP.md`), and 8 modular engineering plans + safety-first optimization & benchmark matrices
-- `editors/` — Syntax highlighting & icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub)
-- `tests/` — Phase 0–3 language, protocol, algorithm, ergonomics, ZK/ROS, and cryptanalysis test corpus
-- `benchmarks/` — Target validation benchmarks (`psi/`, `symmetric/`, `phase01_cross_tool/`)
-- `ProofOven.kitchen` — Project manifest (`.kitchen` TOML-syntax config)
+- `assets/`: Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`).
+- `compiler/`: 13-crate Rust workspace (`syntax`, `ir`, `eval` + Bytecode VM, `rewrite` + `egg` rules, `solver` CDCL/LRAT/`QF_BV`, `estimators`, `lattice`, `prover`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` `oven`, and `proofoven-wasm`).
+- `lean/`: Lean 4.16.0 certifying core across 6 libraries (`ProofOven.Kernel` with `AsyncUC`, `ProofOven.Metatheory`, `ProofOven.Interop`, `ProofOven.Measure`, `ProofOven.Quantum`, and `ProofOven.DensitySem`), with zero-`sorry` `RewriteSoundness`, `PRHL`, `EcosystemBridges`, and compile-time `AxiomAudit`.
+- `studio/`: Tauri 2 desktop workbench (`oven studio`) with interactive protocol flow diagrams, 2-way CST-synced composer, and AES S-box heatmap.
+- `website/`: Static documentation site and client-side WASM playground built with TanStack Start, TanStack Router, TanStack Table, Bun, and Shiki.
+- `docs/`: 4-track modular documentation (`guide/`, `stdlib/`, `cli/`, `reference/`).
+- `specs/`: Master specification (`SPEC.md`), prioritized roadmap (`ROADMAP.md`), and 10 modular engineering plans (Phases 0–8).
+- `research/`: Curated reference papers on e-graphs, Lean 4 game-hopping, ZK circuit verification, Jasmin/HACL\*, and symbolic protocol analysis.
+- `editors/`: Syntax highlighting and icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub).
+- `tests/`: Phases 0–5 test corpus covering language, protocols, algorithms, ergonomics, ZK/ROS, cryptanalysis, and the 24-protocol Exotic Completeness Suite (`EX-01`..`EX-24`).
+- `benchmarks/`: Benchmarks v2 (`v2/` with `B1`–`B10` sweeps and 50-case correctness suite), plus `psi/`, `symmetric/`, `phase01_cross_tool/`, and `phase04_cross_tool/`.
+- `ProofOven.kitchen`: Project manifest (`.kitchen` TOML-syntax config).
 
 ## License
 

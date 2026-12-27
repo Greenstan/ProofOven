@@ -69,7 +69,7 @@ const TOOLS: ToolSpec[] = [
     ],
     docsRoute: '/cli/commands',
     docsLabel: 'Execution guide',
-    panelTitle: 'Conciseness — Math, P-256 ECC & Shamir',
+    panelTitle: 'Conciseness: Math, P-256 ECC & Shamir',
     panelSubtitle: 'Lines of code for the same P-256 ECDH + Shamir secret-sharing workflow',
     panelKind: 'bars',
     bars: [
@@ -89,7 +89,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#0D9488',
     Icon: BakeIcon,
     description:
-      'Verify security games progressively from high-level sketches (L0) to zero-sorry Lean 4 certificates (L3) — backed by 120/120 Lean-verified rewrite rules, Layer-2 DensitySem (SC-O2H & Unruh O2H), AsyncUC, Adequacy Gates 1–6, Owl info-flow, and concrete bit-security bounds.',
+      'Check security games from L0 sketches up to L3 zero-sorry Lean 4 certificates. Backed by 120/120 Lean-verified rewrite rules, Layer-2 DensitySem (SC-O2H and Unruh O2H), AsyncUC, Adequacy Gates 1–6, Owl info-flow checks, and concrete bit-security bounds.',
     commands: [
       'oven bake psi_ca.oven --level L2 --synthesize-sim',
       'oven bake hybrid_kem.oven --level L3 --quantum',
@@ -118,7 +118,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#EA580C',
     Icon: AttackIcon,
     description:
-      'Run built-in cryptanalysis pillars, the Tier-0 clean-room Rust Horn-Clause + Stateful Multiset Rewriting (MSR) symbolic protocol engine, or Mode B concrete target audits (keys, moduli, signatures, traces, S-boxes). Every reported break is independently re-executed — zero false positives.',
+      'Run built-in cryptanalysis pillars, the Tier-0 clean-room Rust Horn-Clause + Stateful Multiset Rewriting (MSR) symbolic engine, or Mode B concrete target audits (keys, moduli, signatures, traces, S-boxes). Every reported break is independently re-executed to prevent false positives.',
     commands: [
       'oven attack caesar.oven --pillar sym',
       'oven attack protocol.oven --pillar proto',
@@ -129,7 +129,7 @@ const TOOLS: ToolSpec[] = [
     docsRoute: '/guide/06-cryptanalysis-and-bench',
     docsLabel: 'Cryptanalysis',
     panelTitle: 'Attack pillars, Tier-0 Horn/MSR & Mode B targets',
-    panelSubtitle: 'Reports the exact search horizon when no attack is found — never claims "Secure"',
+    panelSubtitle: 'Reports the exact search horizon when no attack is found; never claims "Secure".',
     panelKind: 'list',
     listItems: [
       { tag: '--pillar proto', text: 'Tier-0 Horn-Clause + Stateful MSR symbolic engine (unbounded-session secrecy, injective agreement & replay)' },
@@ -151,7 +151,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#CA8A04',
     Icon: CookIcon,
     description:
-      'Export Overleaf-ready LaTeX, standalone native executables, Lean 4 proof modules, or safe #![forbid(unsafe_code)] Rust — with Tier-0 Lean 4 translation-validation certificates (--to rust --certify) and optional Tier-2 Charon/Aeneas auditing (--verify-aeneas).',
+      'Export Overleaf-ready LaTeX, standalone native executables, Lean 4 proof modules, or safe #![forbid(unsafe_code)] Rust. Supports Tier-0 Lean 4 translation-validation certificates (--to rust --certify) and optional Tier-2 Charon/Aeneas auditing (--verify-aeneas).',
     commands: [
       'oven cook psi_ca.oven --to latex --out tex/',
       'oven cook psi_ca.oven --to bin --out ./psi-ca',
@@ -181,7 +181,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#7C3AED',
     Icon: BigOIcon,
     description:
-      'Infer static Big-O / Theta bounds across time, depth, communication bits, rounds, oracle queries, space, and qubits — then cross-check against empirical parameter sweeps.',
+      'Infer static Big-O / Theta bounds across time, depth, communication bits, rounds, oracle queries, space, and qubits, then cross-check them against empirical parameter sweeps.',
     commands: [
       'oven bigo psi_ca.oven --axes all --empirical',
       'oven bigo psi_ca.oven --sweep n=16..256 --latex',
@@ -217,7 +217,7 @@ const TOOLS: ToolSpec[] = [
     docsRoute: '/cli/commands',
     docsLabel: 'Estimator reference',
     panelTitle: 'Supported hardness families',
-    panelSubtitle: 'Built-in pure-Rust estimators — no SageMath or external scripts required',
+    panelSubtitle: 'Built-in pure-Rust estimators with no SageMath or external scripts required.',
     panelKind: 'list',
     listItems: [
       { tag: 'ml-kem / mlwe', text: 'Primal & dual BKZ core-SVP and sieving bounds (FIPS 203)' },
@@ -243,7 +243,7 @@ const TOOLS: ToolSpec[] = [
     ],
     docsRoute: '/guide/06-cryptanalysis-and-bench',
     docsLabel: 'Testing guide',
-    panelTitle: 'Measured runtime & memory — Stdlib Crypto Batch',
+    panelTitle: 'Measured runtime & memory: Stdlib Crypto Batch',
     panelSubtitle: '500× AES-128 + 500× SHA-256 + 500× CRT (lower is faster)',
     panelKind: 'bars',
     bars: [
@@ -291,7 +291,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#4F46E5',
     Icon: StudioIcon,
     description:
-      'Launch the standalone Tauri 2 desktop workbench wired to the local oven CLI — featuring a live Visual Protocol Flow Diagram, 2-way CST-synced ProtocolNodeComposer, clickable AES 4×4 Active S-Box Heatmap, and 41-primitive searchable stdlib picker.',
+      'Launch the standalone Tauri 2 desktop workbench wired to the local oven CLI. Includes a live Protocol Flow Diagram, 2-way CST-synced ProtocolNodeComposer, clickable AES 4×4 Active S-Box Heatmap, and a 41-primitive searchable stdlib picker.',
     commands: [
       'oven studio protocol.oven',
       'oven studio --check',
@@ -319,7 +319,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#D97706',
     Icon: ArtifactIcon,
     description:
-      'Audit a paper artifact directory end-to-end (checks, Adequacy Gates, tests, falsifiers, mutation kill-rate & Lean 4 axioms) to mint BLAKE3-stamped ArtifactBadgeV1 SVG conference badges — and score the 24/24 Exotic Completeness Matrix (EX-01..EX-24).',
+      'Audit a paper artifact directory end-to-end (checks, Adequacy Gates, tests, falsifiers, mutation kill-rate, and Lean 4 axioms) to mint BLAKE3-stamped ArtifactBadgeV1 SVG conference badges and score the 24/24 Exotic Completeness Matrix (EX-01..EX-24).',
     commands: [
       'oven verify-artifact paper_artifact/ --strict --out-badge badge.svg',
       'oven exotic-scorecard --format rich',
@@ -402,16 +402,16 @@ export function ToolsShowcase() {
               The oven CLI
             </p>
             <h2 className="mt-2 mb-0 text-3xl leading-tight font-extrabold tracking-tight text-[var(--po-text-1)] sm:text-4xl">
-              From first sketch to Lean 4 certificate.
+              Spec, simulate, attack, and prove from one file.
             </h2>
           </div>
           <p className="m-0 max-w-md text-sm leading-relaxed text-[var(--po-text-2)]">
-            Every stage of the cryptographic workflow runs against the same{' '}
+            Every CLI command reads the same{' '}
             <code className="rounded bg-[var(--po-code-inline-bg)] px-1.5 py-0.5 text-[0.88em] text-[var(--po-code-inline-text)]">
               .oven
             </code>{' '}
-            source — no glue scripts between simulator, solver, prover, and
-            paper.
+            source, with no glue scripts between the simulator, solver, prover,
+            and LaTeX output.
           </p>
         </div>
       </div>

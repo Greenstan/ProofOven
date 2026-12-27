@@ -6,7 +6,7 @@ import { SecurityMatrixTable } from '~/components/SecurityMatrixTable'
 
 export const Route = createFileRoute('/stdlib/')({
   head: () => ({
-    meta: [{ title: 'Standard Library & Master Security Matrix — ProofOven Docs' }],
+    meta: [{ title: 'Standard Library & Master Security Matrix | ProofOven Docs' }],
   }),
   component: StdlibIndexPage,
 })
@@ -27,10 +27,10 @@ function StdlibIndexPage() {
     <DocsLayout doc={doc} wide>
       <p className="mb-2 text-[0.98rem] text-[var(--po-text-2)]">
         Every primitive, utility, and protocol in ProofOven&apos;s standard library
-        carries a standardized <strong>Security &amp; Industry Profile Card</strong>{' '}
-        (security status, hardness assumptions, classical &amp; quantum bit-security,
-        industry standards, known attacks, ProofOven diagnostics, and replacements) plus
-        verified <strong>Further Reading</strong> links.
+        carries a <strong>Security &amp; Industry Profile Card</strong>{' '}
+        (status, hardness assumptions, classical and quantum bit-security,
+        industry standards, known attacks, ProofOven diagnostics, and replacements) plus{' '}
+        <strong>Further Reading</strong> links.
       </p>
 
       <SecurityMatrixTable rows={docsBundle.securityMatrix} />

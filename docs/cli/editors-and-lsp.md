@@ -63,7 +63,7 @@ oven lsp --stdio
 
 | Feature | Description |
 | :--- | :--- |
-| **Incremental Diagnostics (`< 50 ms`)** | Powered by `salsa` — surfaces syntax, type, `E_SYN_AMBIGUOUS_XOR`, Adequacy Gates 1–5, `E_INFOFLOW_SECRET_LEAK`, `W_BROKEN_PRIMITIVE`, and `W_LEGACY_PRIMITIVE` diagnostics live as you type |
+| **Incremental Diagnostics (`< 50 ms`)** | Powered by `salsa` — surfaces syntax, type, `E_SYN_AMBIGUOUS_XOR`, Adequacy Gates 1–6, `E_INFOFLOW_SECRET_LEAK`, `W_BROKEN_PRIMITIVE`, and `W_LEGACY_PRIMITIVE` diagnostics live as you type |
 | **Opt-In Visual Math Prettification** | Renders canonical ASCII operators (`xor`, `<-$`, `->`, `\|>`, `inter`, `union`, `lambda`, `delta`) as textbook math symbols on screen without mutating the ASCII bytes on disk |
 | **Hover Documentation & Types** | Shows inferred bit-widths, algebraic structures (`GF(2^8, 0x11B)`, `Z(n)`), primitive Security Profile summaries, and doc comments (`///`) |
 | **CodeLens Actions** | One-click `Roast Scenario`, `Run Test`, `Attack`, and `Bake Theorem` actions inline above `test`, `scenario`, `protocol`, and `theorem` blocks |

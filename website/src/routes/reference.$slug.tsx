@@ -17,8 +17,8 @@ export const Route = createFileRoute('/reference/$slug')({
     meta: [
       {
         title: loaderData
-          ? `${loaderData.title} — ProofOven Reference`
-          : 'Reference — ProofOven Docs',
+          ? `${loaderData.title} | ProofOven Reference`
+          : 'Reference | ProofOven Docs',
       },
     ],
   }),

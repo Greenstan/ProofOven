@@ -33,11 +33,11 @@ import { useThemeAndSearch } from './__root'
 export const Route = createFileRoute('/playground')({
   head: () => ({
     meta: [
-      { title: 'Playground — ProofOven Docs' },
+      { title: 'Playground | ProofOven Docs' },
       {
         name: 'description',
         content:
-          'Run ProofOven (.oven) directly in your browser via WebAssembly — roast, test, attack, bake (L0–L2), estimate security bits, and export LaTeX.',
+          'Run ProofOven (.oven) in your browser via WebAssembly: roast, test, attack, bake (L0–L2), estimate security bits, and export LaTeX.',
       },
     ],
   }),
@@ -619,8 +619,8 @@ function PlaygroundPage() {
                   ProofOven&apos;s Rust engine directly in your browser via WebAssembly.
                 </p>
                 <p className="mt-2 text-xs">
-                  Runs inside an isolated Web Worker — press <strong>Stop</strong> anytime to
-                  terminate infinite loops.
+                  Runs inside an isolated Web Worker. Press <strong>Stop</strong> anytime to
+                  terminate long-running code.
                 </p>
               </div>
             ) : outputTab === 'terminal' ? (
@@ -853,7 +853,7 @@ function StructuredOutput({ runState }: { runState: RunState }) {
                     <span className="font-semibold text-[var(--po-text-1)]">{t.name}</span>
                     {t.error && (
                       <span className="font-mono text-red-600 dark:text-red-400">
-                        — {t.error}
+                        : {t.error}
                       </span>
                     )}
                   </div>

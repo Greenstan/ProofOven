@@ -248,10 +248,52 @@ To verify that LLVM release optimizations neither emit secret-dependent variable
 
 ---
 
-## 7. Recorded Cross-Tool & Phase 4 Reproducible Benchmarks
+## 7. Benchmarks v2 (`B1`–`B10`), Verifier Correctness Suite & Historical Reports
 
-- **Phase 4 Reproducible Benchmarks (W1–W7):** Wall-clock latency (median & p95), CPU time, Peak RSS, throughput, and live L3 Lean 4 certification / axiom-audit timings (metrics `M1`–`M8`) across classics, from-scratch AES-128 (`--into-primitives`), constant-time P-256/Shamir, reactive protocols, batch stdlib workloads, Phase 4 course specs (X.509/OpenPGP, TLS 1.2 vs 1.3, Needham-Schroeder/Denning-Sacco), and live Lean 4 `psi_ca.oven` baking are recorded in [`benchmarks/phase04_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase04_cross_tool/RESULTS.md) (reproducible via `python3 benchmarks/phase04_cross_tool/run_phase4_benchmarks.py --trials 5`).
-- **Phase 0–1 Cross-Tool Benchmarks:** Head-to-head comparisons against **Python 3 (pure + PyCA `cryptography`)**, **Rust (pure + `RustCrypto`)**, **Cryptol**, **EasyCrypt**, and **ProVerif** across **Normalized LOC**, **Characters**, **Wall-Clock Time**, **CPU Time**, and **Peak RSS** are recorded in [`benchmarks/phase01_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/RESULTS.md) (machine-readable [`results.json`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/results.json), reproducible via `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
+### 7.1 Benchmarks v2 Cross-Tool Scaling Suite (`benchmarks/v2/RESULTS.md`)
+
+[`benchmarks/v2/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/v2/RESULTS.md) records 10 scaling sweeps (`B1`–`B10`) comparing **ProofOven VM (`roast`)** and **ProofOven AOT (`cook --to bin`)** against **Python 3** (pure + PyCA `cryptography`), **Rust** (`release`), **C** (`gcc -O3`), **Bun**, **Live Lean 4.16.0** (`lake env lean`), and **Live Z3 5.5.0**, alongside normalized LOC/character counts for canonical **Cryptol**, **EasyCrypt**, **ProVerif**, **Tamarin**, and **ProofFrog** reference specs. All runs were measured sequentially (1 warmup + 3 measured runs per sweep point on AMD EPYC 7282 / Linux x86_64):
+
+| ID | Workload | Max Sweep | ProofOven LOC (Chars) | ProofOven Wall (ms) | Python Wall (ms) | Rust Wall (ms) | vs Python |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **B1** | Classical Ciphers (Caesar + Vigenere + 4r Feistel) | `N=5000` | 51 (1757) | 6.92 *(AOT)* | 188.50 | 5.07 | 27.2x faster |
+| **B2** | From-Scratch AES-128 (Full FIPS 197) | `N=500` | 98 (2309) | 3.53 *(AOT)* | 3163.30 | 28.27 | 896.1x faster |
+| **B3** | Modern AEAD + Hash (AES-128-GCM + ChaCha20-Poly1305 + SHA-256) | `N=5000` | 20 (1032) | 133.27 | 604.08 | 55.04 | 4.5x faster |
+| **B4** | Math (CRT/egcd/inv/prime) + P-256 ECC + Shamir (3,5) SS | `N=500` | 17 (546) | 200.43 | 2588.11 | 2369.95 | 12.9x faster |
+| **B5** | Multi-Round Reactive PSI-CA (ECDH / Ristretto255) | `\|X\|=128, delta=4` | 104 (3995) | 215.57 | 270.60 | 151.67 | 1.3x faster |
+| **B6** | NIST FIPS 203 ML-KEM-768 (KeyGen + Encaps + Decaps) | `N=250` | 8 (185) | 184.95 | 4274.01 | 148.68 | 23.1x faster |
+| **B7** | BLS12-381 Type-3 Pairings + FROST (t, N) Threshold Schnorr | `signers=20` | 37 (1154) | 113.65 | 9340.49 | 165.50 | 82.2x faster |
+| **B8** | Traitor Tracing (PLBE) + BroadcastEnc (NNL01) + IPFE (ABDP15) | `users=64` | 46 (1871) | 135.60 | 878.24 | 98.43 | 6.5x faster |
+| **B9** | Wesolowski VDF + RSW TLP + Stefanov Path ORAM | `T=4096` | 24 (857) | 20.66 | 59.60 | 14.36 | 2.9x faster |
+| **B10** | Live Formal Suite (3 L3 Lean 4 Bakes / 24 Exotic / 12 Symbolic MSR) | `Live Suite` | 130 (4397) | 1986.15 *(L3)* | — | — | 243.17 ms Exotic · 291.71 ms MSR |
+
+On `B10`, direct `lake env lean` ran in `1485.61 ms` (162 LOC) and Z3 SMT-LIB2 bounded NSPK/NSL/TLS ran in `34.99 ms` (63 LOC).
+
+### 7.2 50-Case Formal Verifier Correctness & Assumption-Perturbation Suite
+
+[`benchmarks/v2/correctness_suite/CORRECTNESS_REPORT.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/v2/correctness_suite/CORRECTNESS_REPORT.md) audits the live verifier (`oven 0.1.0` + Lean 4.16.0 + Z3 5.5.0) across **50 `.oven` specifications** (**82/82** CLI verification checks passing, total wall time `65.52 s`) plus **12/12** live Symbolic MSR protocol tests (`20.08 s`):
+
+| Category | Cases Passed | CLI Sub-Checks | Avg Wall Time (ms) | Scope |
+| :--- | :---: | :---: | ---: | :--- |
+| **A: Proven Strong** | 14/14 | 29/29 | 1763.5 | Perfect IT (OTP, Shamir, 2-server PIR), Feistel, ElGamal, Schnorr FS, PSI-CA, ML-KEM-768 QROM, FROST, PLBE/NNL01, Signal, MLS TreeKEM |
+| **B: Broken & Rejected** | 14/14 | 19/19 | 12.1 | Classical breaks (`BRK-19`..`21`), broken primitives (`E_BROKEN_PRIMITIVE`), Frozen Heart, nonce reuse, under-constrained ZK, ROS, stateful collapse, falsified 1/4 bound |
+| **C: Weak & Tightness Collapse** | 4/4 | 4/4 | 9.3 | RSA-1024 (`80.0 b`), P-192 (`96.0 b`), Schnorr forking collapse (`56.0 b`), multi-user hybrid collapse (`98.0 b`) |
+| **D: Exotic & Mutants** | 6/6 | 10/10 | 1035.3 | BB84 valid vs linear `QReg` clone (`E_TYPE_LINEAR_USE_AFTER_MOVE`), Signal valid vs missing `on_heal` (`E_ADEQ_MOBILE_MISSING_ON_HEAL`), Wesolowski VDF, Sahai-Waters `iO` -> PKE |
+| **E: Assumption Perturbations** | 12/12 | 20/20 | 1193.1 | Controlled A/B deltas: drop `DDH`, weaken `KnowledgeSoundness`, swap `AES-GCM -> ECB` / `SHA256 -> MD5`, classical vs `--quantum` (ElGamal `0.0 b` vs ML-KEM `164.0 b` vs OTP `inf`), `admit` under `--strict`, false `bound: 0`, missing replay guard, Abadi-Needham Principle 5 |
+| **E+: Symbolic MSR Suite** | 12/12 | 12/12 | 1673.0 | `symbolic_msr_tests`: NSPK MITM, NSL, Denning-Sacco, DH MITM, TLS 1.3 FS, Signal PCS, MLS blanking, Horn resolution, IR lowering, static RSA FS |
+
+```bash
+# Re-run Benchmarks v2 scaling sweeps (B1-B10)
+python3 benchmarks/v2/run_benchmarks_v2.py --trials 3
+
+# Re-run the 50-case verifier correctness & assumption-perturbation suite (+ 12 Symbolic MSR)
+python3 benchmarks/v2/correctness_suite/run_correctness_suite.py
+```
+
+### 7.3 Historical Phase 0–1 & Phase 4 Reports
+
+- **Phase 4 Benchmarks (W1–W7):** Wall-clock latency, CPU time, Peak RSS, and live Lean 4 certification timings are archived in [`benchmarks/phase04_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase04_cross_tool/RESULTS.md) (`python3 benchmarks/phase04_cross_tool/run_phase4_benchmarks.py --trials 5`).
+- **Phase 0–1 Cross-Tool Benchmarks:** Earlier head-to-head runs against Python 3, Rust, Cryptol, EasyCrypt, and ProVerif are archived in [`benchmarks/phase01_cross_tool/RESULTS.md`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/RESULTS.md) ([`results.json`](https://github.com/Greenstan/ProofOven/blob/main/benchmarks/phase01_cross_tool/results.json), `python3 benchmarks/phase01_cross_tool/run_benchmarks.py`).
 
 ## Further Reading
 

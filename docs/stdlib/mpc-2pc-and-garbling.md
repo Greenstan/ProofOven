@@ -99,7 +99,7 @@ functionality F_OT:
 | **Concrete Security** | 126–128 b classical (`Ristretto255`/`P256`/`P384`) · **0 b quantum** (Shor) |
 | **Standards & Industry Use** | Meadows (1986), De Cristofaro et al. (2012), Ion et al. (Google Private Join and Compute / PSI-SUM), Rindal-Schoppmann (VOLE-PSI) |
 | **Known Attacks & Pitfalls** | Omitting `shuffle(...)` on blinded server tags leaks element ordering (breaking PSI-CA into full PSI!); collapsing stateful multi-round PSI-CA into a single-round IND game misses cross-round replay and adaptive state manipulation; plain `Soundness` fails malicious extraction |
-| **ProofOven Detection** | Adequacy Gates 1–5 (`E_ADEQ_STATEFUL_COLLAPSE`, `E_ADEQ_PROTOCOL_IDENTITY_MISMATCH`, `E_ADEQ_WEAK_PRIMITIVE`); `oven attack --pillar proto` catches replay (`E_PROTO_REPLAY_FOUND`) and missing `zkpVfy` (`W_MISSING_ZKP_VFY`) |
+| **ProofOven Detection** | Adequacy Gates 1–6 (`E_ADEQ_STATEFUL_COLLAPSE`, `E_ADEQ_PROTOCOL_IDENTITY_MISMATCH`, `E_ADEQ_WEAK_PRIMITIVE`); `oven attack --pillar proto` catches replay (`E_PROTO_REPLAY_FOUND`) and missing `zkpVfy` (`W_MISSING_ZKP_VFY`) |
 | **Recommended Replacement** | Use `ECDH-PSI` / `DH-PSI-CA` / `PSI-SUM` over `Ristretto255` for classical settings; use VOLE-PSI (`LPN`) for large sets and PQ security |
 
 #### API & Signatures

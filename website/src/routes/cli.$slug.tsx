@@ -13,8 +13,8 @@ export const Route = createFileRoute('/cli/$slug')({
     meta: [
       {
         title: loaderData
-          ? `${loaderData.title} — ProofOven CLI`
-          : 'CLI — ProofOven Docs',
+          ? `${loaderData.title} | ProofOven CLI`
+          : 'CLI | ProofOven Docs',
       },
     ],
   }),

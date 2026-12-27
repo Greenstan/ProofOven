@@ -43,7 +43,7 @@ export const Route = createRootRoute({
       meta: [
         { charSet: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { title: 'ProofOven — Cryptographic Language, Simulator & Lean 4 Prover' },
+        { title: 'ProofOven | Cryptographic Language, Simulator & Lean 4 Prover' },
         {
           name: 'description',
           content:
@@ -53,27 +53,27 @@ export const Route = createRootRoute({
         { property: 'og:site_name', content: 'ProofOven' },
         {
           property: 'og:title',
-          content: 'ProofOven — Cryptographic Language, Simulator & Lean 4 Prover',
+          content: 'ProofOven | Cryptographic Language, Simulator & Lean 4 Prover',
         },
         {
           property: 'og:description',
           content:
-            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math — simulate in Rust, attack automatically, certify in Lean 4, and export LaTeX.',
+            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math. Simulate in Rust, run automated attacks, certify in Lean 4, and export LaTeX.',
         },
         { property: 'og:image', content: ogImageUrl },
         { property: 'og:image:type', content: 'image/png' },
         { property: 'og:image:width', content: '1200' },
         { property: 'og:image:height', content: '630' },
-        { property: 'og:image:alt', content: 'ProofOven — Cryptographic specs, proofs, and attacks in one language.' },
+        { property: 'og:image:alt', content: 'ProofOven: Cryptographic specs, proofs, and attacks in one language.' },
         { name: 'twitter:card', content: 'summary_large_image' },
         {
           name: 'twitter:title',
-          content: 'ProofOven — Cryptographic Language, Simulator & Lean 4 Prover',
+          content: 'ProofOven | Cryptographic Language, Simulator & Lean 4 Prover',
         },
         {
           name: 'twitter:description',
           content:
-            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math — simulate in Rust, attack automatically, certify in Lean 4, and export LaTeX.',
+            'Write ciphers, ZKP circuits, and multi-round protocols once in ASCII math. Simulate in Rust, run automated attacks, certify in Lean 4, and export LaTeX.',
         },
         { name: 'twitter:image', content: ogImageUrl },
       ],

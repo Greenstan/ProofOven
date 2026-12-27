@@ -682,7 +682,7 @@ export function TerminalOutputView(props: TerminalOutputViewProps) {
           </div>
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[#8b949e]">
             <Terminal className="h-3 w-3 text-[#f5b441]" />
-            oven — terminal preview
+            oven terminal preview
           </span>
         </div>
 

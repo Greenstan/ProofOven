@@ -1,6 +1,6 @@
 # Case Study: Multi-Round PSI-CA Proof Audit
 
-This case study demonstrates why ProofOven enforces its **Model Adequacy Checker (Gates 1–5)**, **Bound Algebra**, and **Lean 4 Certifying Core** on stateful multi-party cryptographic protocols — using **Multi-Round Private Set Intersection Cardinality (PSI-CA)** as a concrete example.
+This case study demonstrates why ProofOven enforces its **Model Adequacy Checker (Gates 1–6)**, **Bound Algebra**, and **Lean 4 Certifying Core** on stateful multi-party cryptographic protocols — using **Multi-Round Private Set Intersection Cardinality (PSI-CA)** as a concrete example.
 
 ---
 

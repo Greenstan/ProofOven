@@ -26,22 +26,22 @@ const FEATURES = [
   },
   {
     title: 'Security Profile Guardrails & Frontier Stdlib',
-    body: 'Concrete #![forbid(unsafe_code)] primitives — from ML-KEM, RSA-OAEP/PSS, SPECK & Ascon to std.adv.* frontier crypto (FROST, ABE, IPFE, TraitorTracing, VDF, PathORAM) — each with bit-security profiles and compiler warnings.',
+    body: 'Safe #![forbid(unsafe_code)] primitives including ML-KEM, RSA-OAEP/PSS, SPECK, Ascon, and std.adv.* schemes (FROST, ABE, IPFE, TraitorTracing, VDF, PathORAM). Each ships with bit-security metadata and compiler warnings for broken or legacy calls.',
     link: '/stdlib',
   },
   {
     title: 'Automated Cryptanalysis & Symbolic MSR',
-    body: 'Combine Tier-0 Horn-Clause + Stateful MSR symbolic protocol verification with re-executed witnesses for replay, nonce reuse, Frozen Heart, concurrent ROS, under-constrained ZK, and broken ciphers.',
+    body: 'Tier-0 Horn-Clause and Stateful MSR protocol analysis alongside re-executed witnesses for replay, nonce reuse, Frozen Heart, concurrent ROS, under-constrained ZK, and broken ciphers.',
     link: '/guide/06-cryptanalysis-and-bench',
   },
   {
     title: 'Lean 4 Certified Proofs',
-    body: 'Move from L0 sketches to L3 zero-sorry Lean 4 proofs enforced by Adequacy Gates 1–6 (incl. Mobile/Cohort), 120/120 verified egg rewrite rules, DensitySem/AsyncUC, and Owl info-flow checks.',
+    body: 'Scale from L0 sketches to L3 zero-sorry Lean 4 certificates checked by Adequacy Gates 1–6 (including Mobile/Cohort), 120/120 verified egg rewrite rules, DensitySem/AsyncUC, and Owl info-flow analysis.',
     link: '/guide/05-proofs-and-baking',
   },
   {
     title: 'Single-Source Deliverables',
-    body: 'Cook camera-ready cryptocode LaTeX, Rust, Lean 4 certificates, or standalone native CLI binaries directly from one .oven file.',
+    body: 'Export cryptocode LaTeX, safe Rust, Lean 4 certificates, or standalone native CLI binaries from one .oven file.',
     link: '/cli/commands',
   },
 ]
@@ -81,9 +81,9 @@ function HomePage() {
             </p>
 
             <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-[var(--po-text-2)] sm:text-lg lg:mx-0">
-              Write a cipher, ZKP circuit, or multi-round protocol once in
-              keyboard-first ASCII math — simulate fast in Rust, attack
-              automatically, certify in Lean 4, and export LaTeX or native
+              Write a cipher, ZKP circuit, or multi-round protocol once in plain
+              ASCII math. Run it on the Rust VM, test it against built-in
+              attacks, verify proofs in Lean 4, and export LaTeX or native
               binaries.
             </p>
 

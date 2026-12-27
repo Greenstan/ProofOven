@@ -4,17 +4,22 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 
 ---
 
-## 1. Syntax, Type & Purity Errors (`E_SYN_*`, `E_TYPE_*`, `E_PROOF_*`)
+## 1. Syntax, Type & Purity Errors (`E_SYN_*`, `E_TYPE_*`, `E_PROOF_*`, `E_PACK_*`)
 
 | Code | Severity | Meaning & Typical Trigger | Recommended Fix |
 | :--- | :---: | :--- | :--- |
 | **`E_SYN_AMBIGUOUS_XOR`** | Error | C-style `^` used on bitvectors/bytes/words where bitwise XOR was intended (`^` is strictly exponentiation) | Replace `^` with `xor` (or `^^`) |
-| **`E_TYPE_SECRET_BRANCH`** | Error | Secret-tainted value controls a conditional branch or secret-dependent array index in constant-time mode | Replace with constant-time selection (`ct_select`) or move outside secret scope |
+| **`E_SYN_UNEXPECTED_TOKEN`** | Error (`✗ RAW`) | Lexer or parser encountered an unexpected token, malformed literal, unterminated block comment, or inconsistent indentation | Fix syntax at the reported span, close unterminated comments or literals, or align block indentation |
+| **`E_SYN_PARSE`** | Error (`✗ RAW`) | Browser WASM playground parse-error envelope emitted when `.oven` source fails syntax parsing | Fix the syntax error at the reported line and column |
+| **`E_TYPE_SECRET_BRANCH`** | Error (`✗ RAW`) | Secret-tainted value controls a conditional branch inside a `[constant_time]` function | Replace with constant-time selection (`ct_select`) or move outside secret scope |
+| **`E_TYPE_SECRET_INDEX`** | Error (`✗ RAW`) | Secret-tainted value used as an array or slice index inside a `[constant_time]` function (cache-timing risk) | Replace secret-indexed lookups with constant-time selection (`ct_select`) or linear scans, or wrap non-secret indices with `declassify(...)` |
+| **`E_TYPE_SECRET_VARTIME_OP`** | Error (`✗ RAW`) | Secret-tainted operand passed to variable-time division (`/`) or remainder (`%`) inside a `[constant_time]` function | Replace `/` or `%` on secret operands with Barrett/Montgomery reduction or constant-time bit shifts, or wrap with `declassify(...)` |
 | **`E_TYPE_LINEAR_USE_AFTER_MOVE`** | Error (`✗ RAW`) | Linear quantum or resource variable (`Qubit`, `QReg`, `Note`) reused, cloned, or moved more than once (e.g., `(q, q)`, `CNOT(q, q)`, double `measure(q)`, `copy(reg)`, or multi-party `send` of the same qubit), violating the Quantum No-Cloning Theorem | Consume linear state at most once (`measure`, `send`, or discard), allocate a fresh qubit/register via `qalloc(...)` / `QReg.alloc(...)`, or measure into a classical variable before reusing |
 | **`E_PROOF_IMPURE_IO`** | Error | `std.io.*` file I/O called inside a `protocol`, `functionality`, `game`, or proof-targeted `fn` | Move external I/O to a `test`, `property`, `bench`, `scenario`, or top-level driver script |
 | **`E_L3_ADMIT_FORBIDDEN`** | Error | `by admit(...)` encountered while baking at rigor level `L3` (or with `--strict`) | Replace every `admit` with a verified proof tactic (`egg`, `reduce`, `hybrid`, `stat_tvd`, `lean`) |
-| **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** | Error | A `cohort` declaration specifies a corruption `threshold` strictly greater than the cohort's `size` | Lower `threshold` so `threshold <= size` (or increase the cohort size) |
+| **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** | Error (`◔ UNDERBAKED`) | A `cohort` declaration specifies a corruption `threshold` greater than or equal to the cohort's `size` | Lower `threshold` so `threshold < size` (or increase the cohort size) |
 | **`E_PANTRY_SHA256_MISMATCH`** | Error | Offline/mirror `@pack/*` archive failed SHA-256 verification against the mirror manifest; staging files were atomically rolled back without modifying `ProofOven.kitchen` or `proofoven.lock` | Re-download or regenerate the mirror archive and verify its SHA-256 entry in `manifest.json` |
+| **`E_PACK_VERIFY_RUST_MISSING`** | Error | `oven cook --to rust --verify-aeneas` invoked without the optional `@pack/verify-rust` binaries (`charon` and `aeneas`) installed | Run `oven pantry install @pack/verify-rust`, or omit `--verify-aeneas` to use Tier-0 `--certify` |
 | **`E_IO_OR_CLI`** | Error | Invalid CLI flags, missing input file, or disallowed workspace path | Check path and CLI arguments via `oven <cmd> --help` |
 
 ---
@@ -38,14 +43,34 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 
 ---
 
-## 3. Security Prover, Bound Algebra & Lean 4 Kernel (`E_LEAN_*`, `E_REDUCTION_*`, `E_COMPLEX_*`)
+## 3. Security Prover, Rewrite Engine, Bound Algebra & Lean 4 Kernel (`E_PROVER_*`, `E_REWRITE_*`, `E_LEAN_*`, `E_REDUCTION_*`, `E_COMPLEX_*`)
 
 | Code | Severity | Meaning & Typical Trigger | Recommended Fix |
 | :--- | :---: | :--- | :--- |
 | **`E_REDUCTION_FALSIFIED`** | Error (`🔥 BURNT`) | `ReductionFalsifier` found a concrete counterexample disproving a reduction step (e.g., invalid `1/4` guessing reduction where wrong-guess bias fails to cancel) | Abort/output uniform random bit on bad guesses or prove an exact conditional reduction |
+| **`E_PROVER_UNSAT_OBLIGATION`** | Error (`🔥 BURNT`) | A reduction hop or bound term references an assumption not declared in the theorem's `assuming` or `requires` header | Add the assumption to `assuming` or `requires`, or remove the ungrounded hop |
+| **`E_PROVER_UNKNOWN_GAME`** | Error (`🔥 BURNT`) | A rewrite hop references an undefined game endpoint (`from_game ~> to_game`) | Define intermediate games with `game H = ...` or use canonical `Real`, `Ideal`, `H*`, or `G*` anchors |
+| **`E_PROVER_UNKNOWN_STRATEGY`** | Error (`🔥 BURNT`) | A proof hop invokes an unrecognized `by <strategy>` tactic | Use a supported tactic (`egg`, `reduce`, `hybrid`, `bad_event`, `stat_tvd`, `renyi`, `qrom_o2h`, `forking`, `tree_forking`, `induct`, `sim_synth`, `admit`, `lean`) |
+| **`E_PROVER_UNKNOWN_REWRITE`** | Error (`🔥 BURNT`) | An `egg`/rewrite hop has no rewrite rule or S-expression obligation, or names an unregistered rewrite hint | Pass registered rule IDs from the 120-rule `proofoven-rewrite` manifest or explicit S-expression obligations |
+| **`E_PROVER_REWRITE_FAIL`** | Error (`🔥 BURNT`) | E-graph equality saturation could not establish equivalence between the source and target game expressions or rewrite obligation | Verify algebraic preconditions, split the step into intermediate games, or supply the needed rewrite hints |
+| **`E_PROVER_REWRITE_BUDGET`** | Error (`🔥 BURNT`) | E-graph equality saturation exhausted its node or iteration budget before proving equivalence | Break the rewrite into smaller hops or pass targeted rule hints to narrow search |
+| **`E_PROVER_REWRITE_REPLAY`** | Error (`🔥 BURNT`) | Independent trace replay of an extracted e-graph rewrite proof failed verification | Simplify the rewrite obligation and verify rule side conditions on intermediate terms |
+| **`E_PROVER_REWRITE_NONZERO_LOSS`** | Error (`🔥 BURNT`) | An exact equivalence (`egg`/rewrite) hop declared a non-zero `loss:` term | Remove the non-zero `loss:` (exact rewrites have zero loss) or switch to `reduce`, `bad_event`, or `stat_tvd` |
+| **`E_PROVER_REDUCE_INVALID_LOSS`** | Error (`🔥 BURNT`) | A `reduce` hop claims zero or negative loss, or omits `Adv(<TargetAssump>)` matching the reduced assumption | Specify a strictly positive loss referencing `Adv(<Assump>)` for the target assumption |
+| **`E_PROVER_BAD_EVENT_INVALID_LOSS`** | Error (`🔥 BURNT`) | A `bad_event` hop or its bound lemma specifies a zero or negative statistical/collision loss | Provide a strictly positive upper bound for `Pr[bad_event]` |
+| **`E_PROVER_STAT_TVD_INVALID_LOSS`** | Error (`🔥 BURNT`) | A `stat_tvd` hop specifies a negative statistical distance loss | Replace the loss with a non-negative statistical bound (e.g., `0`, birthday bound, or `negl(lambda)`) |
+| **`E_PROVER_STAT_TVD_COMPUTATIONAL`** | Error (`🔥 BURNT`) | A `stat_tvd` hop or argument references a computational assumption (`Adv(...)`); statistical TVD hops cannot rely on computational hardness | Change the hop to `by reduce <Assump> using ...` or use a purely statistical bound |
+| **`E_PROVER_FORKING_REQUIRES_ROM`** | Error (`🔥 BURNT`) | A `forking` or `tree_forking` hop was invoked without a `ROM` oracle or `FiatShamir` transform in scope | Declare `in ROM(H)` on the theorem `threat` header or add a `ROM`/`FiatShamir` oracle in scope |
+| **`E_PROVER_FORKING_INVALID_LOSS`** | Error (`🔥 BURNT`) | A `forking` hop declared zero or negative loss | Provide a non-zero forking-lemma loss term (such as `sqrt(q_H * Adv(...))`) |
+| **`E_PROVER_SECRET_ESCAPE`** | Error (`🔥 BURNT`) | A secret variable escapes unmasked in a reduction context, or a simulator accesses honest secret state directly | Restrict reductions and simulators to public views, corrupted state, and oracle interfaces |
+| **`E_REWRITE_KEY_REUSE`** | Error (`🔥 BURNT`) | `rw_otp_mask_elim` rejected OTP mask elimination because the sampled key is reused multiple times in the body (Two-Time Pad violation) | Sample a fresh independent key (`<-$`) per message or use a nonce-based authenticated cipher |
+| **`E_REWRITE_SELF_DEP`** | Error (`🔥 BURNT`) | `rw_otp_mask_elim` rejected OTP mask elimination because the key variable is self-dependent in the sample body | Ensure the masked expression does not depend on the uniform mask variable itself |
+| **`E_REWRITE_DEPENDENT_SAMPLE`** | Error (`🔥 BURNT`) | `rw_sample_commute` rejected commuting two random draws (`<-$`) because they are mutually dependent or shadowed | Remove the dependency or variable shadowing before reordering the sampling statements |
+| **`E_LEAN_UNKNOWN_ASSUMP`** | Error (`🔥 BURNT`) | Lean 4 theorem obligation or soundness mutant check references an assumption absent from the theorem header | Declare the required assumption in the theorem's `assuming` or `requires` clause |
 | **`E_LEAN_BOUND_MISMATCH`** | Error | Claimed theorem `bound:` omits or under-counts an advantage term present in the `~>` hop chain | Include all hop losses in the theorem `bound:` clause |
 | **`E_LEAN_COST_MISMATCH`** | Error | Reduction runtime or oracle query count exceeds the declared adversary resource budget | Adjust reduction cost annotations or bound parameters |
 | **`E_COMPLEX_BELOW_TARGET`** | Error (`⚠ BURNT (WEAK)`) | Valid proof, but concrete classical or quantum bit-security falls below `--target-bits` | Increase group/modulus/lattice parameters (`oven estimate --synthesize-params`) or tighten reduction |
+| **`E_COMPLEX_TIGHTNESS_COLLAPSE`** | Error (`⚠ BURNT (WEAK)`) | Valid proof whose concrete bit-security collapses below `--target-bits` due to a non-tight reduction multiplier (`q_H`, `delta`, or forking loss) | Raise parameter sizes (`oven estimate --synthesize-params`), lower query/round budgets, or tighten the reduction |
 | **`E_LEAN_TERMINATION_UNPROVED`** | Error | Unbounded `while`/`loop` lacks a `decreases` measure or proven Las Vegas termination bound at `L3` | Supply `decreases` measure or `@ expected_iters(...)` bound |
 | **`E_LEAN_KERNEL_REJECT`** | Error (`🔥 BURNT`) | Lean 4 kernel rejected a generated proof term or certificate | Inspect Burnt Forensics trace; verify rewrite preconditions and coupling invariants |
 | **`E_LEAN_AXIOM_AUDIT_FAIL`** | Error | Generated Lean proof depends on `sorryAx` or an unapproved axiom (`oven audit-axioms`) | Eliminate `sorry`/unapproved axioms; only `propext`, `Classical.choice`, `Quot.sound` are allowed |
@@ -54,10 +79,12 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 
 ---
 
-## 4. Cryptanalysis, Protocol, ZK & ROS Findings (`E_PROTO_*`, `E_ZK_*`, `E_FS_*`, `E_NONCE_*`, `E_CA_*`, `BRK-*`)
+## 4. Cryptanalysis, Protocol, ZK & ROS Findings (`E_BROKEN_*`, `E_LEGACY_*`, `E_PROTO_*`, `E_ZK_*`, `E_FS_*`, `E_NONCE_*`, `E_CA_*`, `BRK-*`)
 
 | Code | Pillar | Meaning & Typical Trigger | Recommended Fix |
 | :--- | :---: | :--- | :--- |
+| **`E_BROKEN_PRIMITIVE`** | `bake` / `sym` | `oven bake` escalated a `Broken` primitive (`AES_ECB`, `MD5`, `SHA1`, `DES`, `RC4`, `TextbookRSA`, or classical ciphers) to `🔥 BURNT` (exit `5`) | Replace with a `SECURE` or `STANDARDIZED PQC` primitive from the [Stdlib Master Security Matrix](../stdlib/README.md) |
+| **`E_LEGACY_PRIMITIVE_WEAK`** | `bake` / `sym` | `oven bake` escalated a deprecated `Legacy` primitive (`3DES`, `CBC_PKCS7`, `RSA_PKCS1v15`, `DSA_1024`) to `⚠ BURNT (WEAK)` (exit `4`) | Migrate to `AES-GCM`/`ChaCha20-Poly1305`, `SHA256`/`BLAKE3`, `Ed25519`/`ML-DSA`, or `MLKEM` |
 | **`E_PROTO_REPLAY_FOUND`** | `proto` | Replaying a prior round's message is accepted by a receiver | Add monotonic round counter / session-ID binding and `verify r == last_round + 1` |
 | **`E_PROTO_CONCURRENT_ROS`** | `ros` | `ConcurrentRosDetector` flagged a 3-move linear Schnorr-like protocol run with high concurrency (`@max_concurrency(> 1)`), vulnerable to Wagner/Benhamouda ROS forgery | Bind session transcript with Fiat-Shamir or use MuSig2-style multi-nonce commitments |
 | **`E_FS_WEAK_TRANSCRIPT`** | `proto` / `zk` | Frozen Heart: Fiat-Shamir challenge hash omits public key, statement, CRS, or first-round commitment | Include domain tag + full public statement + all prover commitments via `transcript_encode(...)` |
@@ -65,6 +92,12 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_PROOF_SIM_FAIL`** | `proto` | Simulator output distribution diverges from real execution transcript | Fix simulator programming / extraction logic |
 | **`E_ZK_UNCONSTRAINED_WITNESS`** | `zk` | `private:` witness wire never appears in any `require`/`verify`/`assert` constraint (dual-witness counterexample `w1 != w2`) | Constrain every private witness wire or remove unused witnesses |
 | **`E_ZK_UNDERDETERMINED_SYSTEM`** | `zk` | Fewer independent constraint equations than private witness variables (`dof > 0`) | Add missing binding equations so witness is uniquely determined |
+| **`E_ZK_OVERCONSTRAINED_INCONSISTENT`** | `zk` | Tier 1 sparse Gauss-Jordan RREF over `F_p` derived a contradiction (`0 == rhs mod p`), leaving no valid witness (completeness DoS bug) | Reconcile or remove conflicting `require` equations so honest witnesses satisfy all constraints |
+| **`E_ZK_INPUT_RANK_DROP`** | `zk` | Tier 2 analysis found a public input assignment that zeros a private witness's multiplicative coefficient (e.g., `out * (inp - 5) == 0`), verified with concrete mod-`p` dual witnesses | Guard against zero-multiplier branches or constrain the witness unconditionally across all public inputs |
+| **`E_ZK_QUADRATIC_MULTIROOT`** | `zk` | Tier 2 analysis found a quadratic constraint (`x * x == y`) admitting both `x` and `p - x` mod `p` without pinning a unique root, verified via dual witnesses | Add a sign, parity, or range constraint (`x < p / 2`) to pin a single canonical root |
+| **`E_ZK_MISSING_RANGE_CHECK`** | `zk` | Baseline ZK soundness audit check (`oven attack --tui`) for unbounded amount/value arithmetic vulnerable to prime-field wrap-around (static detector emits `W_ZK_MISSING_RANGE_CHECK`) | Add explicit lower and upper range bounds on amount and balance witness wires |
+| **`E_ZK_WEAK_NULLIFIER`** | `zk` | Baseline ZK soundness audit check (`oven attack --tui`) verifying that nullifiers bind both secret key material and note commitment with domain separation | Derive nullifiers via a domain-separated hash of the secret key and commitment |
+| **`E_ZK_MERKLE_UNCHECKED`** | `zk` | Baseline ZK soundness audit check (`oven attack --tui`) verifying Merkle path membership against the public root | Constrain `merkle_verify(root, leaf, path)` inside `require:` before accepting the witness |
 | **`E_CA_ATTACK_VERIFIED`** | `sym` / `nt` | Generic verified cryptanalysis attack re-executed successfully against `proofoven-eval` | See witness report and migrate to a `SECURE` or `STANDARDIZED PQC` primitive |
 | **`E_DET_*` / `E_ATK_*` / `E_POLICY_*`** | Custom plugin | User-defined `detector` or `attack_model` rule fired (`--plugin <id>`) | Follow the plugin's declared `repair_hint` |
 | **`BRK-19`** | `sym` (classical) | Verified Caesar cipher break (26-key exhaustive & frequency recovery) | Educational only; replace with `AES128`/`ChaCha20` (AEAD) |

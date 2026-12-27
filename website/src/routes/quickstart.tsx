@@ -5,7 +5,7 @@ import { DocsLayout } from '~/components/DocsLayout'
 
 export const Route = createFileRoute('/quickstart')({
   head: () => ({
-    meta: [{ title: '5-Minute Quickstart — ProofOven Docs' }],
+    meta: [{ title: '5-Minute Quickstart | ProofOven Docs' }],
   }),
   component: QuickstartPage,
 })

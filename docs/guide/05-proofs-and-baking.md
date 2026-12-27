@@ -12,7 +12,7 @@ Declare a file's rigor level with `level L0`..`level L3` (or override on the com
 | :---: | :--- | :--- | :--- |
 | **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`) |
 | **L1** | **Runnable** | Concrete algebras/params, `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
-| **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)`, `by lean(...)` | Adequacy Gates 1–5, structural proof & bound ledger -> **`◐ PAR-BAKED`** if any `admit` remains, **`🔥 BURNT`** on broken hops |
+| **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)`, `by lean(...)` | Adequacy Gates 1–6, structural proof & bound ledger -> **`◐ PAR-BAKED`** if any `admit` remains, **`🔥 BURNT`** on broken hops |
 | **L3** | **Certified** | Zero `sketch`, zero `admit`, zero `sorry`, concrete `refine` bounds, proven termination | Full Lean 4 kernel certificate + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** or **`⚠ BURNT (WEAK)`** |
 
 ---
@@ -123,9 +123,9 @@ refine psica_malicious_security:
 
 ---
 
-## 3. Model Adequacy Gates 1–5 (Anti-Shortcut Engine)
+## 3. Model Adequacy Gates 1–6 (Anti-Shortcut Engine)
 
-Before any proof search or Lean 4 certification runs, `oven bake` enforces **five mandatory Model Adequacy Gates** so proofs cannot cheat by proving the wrong theorem (see [Diagnostics Reference](../reference/diagnostics.md) and [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md)):
+Before any proof search or Lean 4 certification runs, `oven bake` enforces **six mandatory Model Adequacy Gates** so proofs cannot cheat by proving the wrong theorem (see [Diagnostics Reference](../reference/diagnostics.md) and [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md)):
 
 | Gate | Name | What It Prevents | Diagnostic Code |
 | :---: | :--- | :--- | :--- |
@@ -134,6 +134,7 @@ Before any proof search or Lean 4 certification runs, `oven bake` enforces **fiv
 | **Gate 3** | **Primitive Capability & Oracle Hygiene** | Using `Soundness` when `Sim` calls `Extract` (`KnowledgeSoundness`), using classical `ROM` under `QPT`, inspecting `RO.query_list` in `QROM`, or colliding domain tags | `E_ADEQ_WEAK_PRIMITIVE`, `E_ADEQ_QUANTUM_RO_MISMATCH`, `E_ADEQ_QROM_CLASSICAL_INSPECT`, `E_ADEQ_DOMAIN_SEP_COLLISION` |
 | **Gate 4** | **Simulator Isolation & Assumption Cone** | Simulator reading honest private inputs/randomness, undeclared transitive assumptions, or quantum-broken assumptions (`DDH`/`RSA`) under PQ threat without a hybrid `\|` combiner | `E_ADEQ_SIM_ISOLATION_VIOLATION`, `E_ADEQ_UNDECLARED_ASSUMPTION`, `E_ADEQ_QUANTUM_BROKEN_ASSUMP` |
 | **Gate 5** | **Non-Vacuity & Completeness** | Trivially secure protocols that always abort (`abort`) or never deliver valid `F` outputs in honest execution; also checks termination of Las Vegas loops at L3 | `E_ADEQ_VACUOUS_PROTOCOL`, `E_LEAN_TERMINATION_UNPROVED` |
+| **Gate 6** | **Cohort Thresholds & Mobile Corruption** | Declaring a `cohort` corruption `threshold >= size`, or declaring a `Mobile(...)` adversary threat without a proactive `on_heal(...):` epoch-refresh hook (and warns when `on_heal` performs no fresh randomness or resharing) | `E_COHORT_THRESHOLD_EXCEEDS_SIZE`, `E_ADEQ_MOBILE_MISSING_ON_HEAL`, `W_MOBILE_ON_HEAL_NO_REFRESH` |
 
 ---
 
@@ -145,8 +146,8 @@ Every `oven bake` invocation terminates in one of seven deterministic, formal ve
 | :--- | :--- | :--- | :---: |
 | **`BAKED`** | `✓ BAKED` | **L3 Certified Secure:** zero `admit`, Lean 4 kernel verified, `#print axioms` clean, Gate 5 non-vacuity passed, and either IT (`eps = 0` / stat `>= target`) or Computational with `lambda_prov >= target` (classical & quantum when `--quantum`) | `0` |
 | **`PROOFED`** | `◌ PROOFED` | **Runs Clean, Not Certified:** no attack, broken hop, or adequacy failure found, but the run is not an L3 bake with a verified Lean 4 certificate (L0–L2 file, `--no-lean`, or no Lean workspace). The JSON `uncertified_reason` field says why | `0` (`2` with `--strict`) |
-| **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–5 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
-| **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–5, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
+| **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–6 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
+| **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–6, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
 | **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |
 | **`BURNT`** | `🔥 BURNT` | **Broken Protocol or Falsified Reduction:** Independently re-executed concrete `AttackWitness`, `ReductionFalsifier` counterexample (e.g., invalid `1/4` guessing reduction), failing reduction hop, or Lean kernel rejection | `5` |
 | **`RAW`** | `✗ RAW` | **Compilation / Static Typing Error:** Syntax error, type mismatch, linear qubit cloning, constant-time violation, or `E_PROOF_IMPURE_IO` | `1` |

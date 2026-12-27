@@ -13,8 +13,8 @@ export const Route = createFileRoute('/stdlib/$slug')({
     meta: [
       {
         title: loaderData
-          ? `${loaderData.title} — ProofOven Stdlib`
-          : 'Standard Library — ProofOven Docs',
+          ? `${loaderData.title} | ProofOven Stdlib`
+          : 'Standard Library | ProofOven Docs',
       },
     ],
   }),
