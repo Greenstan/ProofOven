@@ -1,0 +1,75 @@
+{
+  "name": "proofoven",
+  "displayName": "ProofOven",
+  "description": "Syntax highlighting, file icons, and LSP support for ProofOven (.oven & .kitchen).",
+  "version": "0.1.0",
+  "publisher": "greenstan",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Other"
+  ],
+  "icon": "icons/oven.svg",
+  "contributes": {
+    "languages": [
+      {
+        "id": "oven",
+        "aliases": ["ProofOven", "oven"],
+        "extensions": [".oven", ".scenario.oven", ".pohint"],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/oven.svg",
+          "dark": "./icons/oven.svg"
+        }
+      },
+      {
+        "id": "kitchen",
+        "aliases": ["ProofOven Kitchen", "kitchen"],
+        "extensions": [".kitchen"],
+        "filenames": ["ProofOven.kitchen"],
+        "icon": {
+          "light": "./icons/kitchen.svg",
+          "dark": "./icons/kitchen.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "oven",
+        "scopeName": "source.oven",
+        "path": "./syntaxes/oven.tmLanguage.json"
+      },
+      {
+        "language": "kitchen",
+        "scopeName": "source.kitchen",
+        "path": "./syntaxes/kitchen.tmLanguage.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "proofoven-icons",
+        "label": "ProofOven File Icons",
+        "path": "./icons/proofoven-icon-theme.json"
+      }
+    ],
+    "configuration": {
+      "title": "ProofOven",
+      "properties": {
+        "proofoven.lsp.path": {
+          "type": "string",
+          "default": "oven",
+          "description": "Path to the `oven` CLI binary used for `oven lsp --stdio`."
+        },
+        "proofoven.lsp.inlayMath": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show non-destructive math prettification inlay hints (e.g. xor -> ⊕, <-$ -> ←$)."
+        }
+      }
+    }
+  }
+}

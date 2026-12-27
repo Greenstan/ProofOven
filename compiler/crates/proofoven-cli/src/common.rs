@@ -1,3 +1,4 @@
+use crate::kitchen::{resolve_dir_against_manifest, ResolvedConfig};
 use crate::render::{render_parse_errors, RenderConfig};
 use proofoven_eval::EvalOptions;
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
@@ -72,6 +73,23 @@ pub fn parse_using_overrides(items: &[String]) -> Result<BTreeMap<String, String
     Ok(map)
 }
 
+pub fn parse_input_overrides(items: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for item in items {
+        let (k, v) = item.split_once('=').ok_or_else(|| {
+            format!("invalid --input override `{item}` (expected Party.port=VALUE)")
+        })?;
+        let key = k.trim();
+        if key.is_empty() {
+            return Err(format!(
+                "invalid --input override `{item}` (empty key before `=`)"
+            ));
+        }
+        map.insert(key.to_string(), v.trim().to_string());
+    }
+    Ok(map)
+}
+
 pub fn build_eval_options(
     seed: Option<&str>,
     device: &str,
@@ -82,6 +100,43 @@ pub fn build_eval_options(
     opts.device = normalize_device(device)?;
     opts.using_overrides = parse_using_overrides(using)?;
     Ok(opts)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_eval_overrides(
+    opts: &mut EvalOptions,
+    file: Option<&Path>,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+    scenario_filter: Option<&str>,
+    input_overrides: &[String],
+    gen_override: Option<&str>,
+    random_inputs: bool,
+    redact_secrets: bool,
+) -> Result<(), String> {
+    opts.max_steps = resolved.max_steps;
+    opts.base_dir = file.map(|p| {
+        p.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_else(|| ".".to_string())
+    });
+    opts.search_dirs = resolved
+        .src_dirs
+        .iter()
+        .map(|d| resolve_dir_against_manifest(d, manifest_dir).display().to_string())
+        .collect();
+    opts.allow_io_dirs = resolved
+        .allow_io_dirs
+        .iter()
+        .map(|d| resolve_dir_against_manifest(d, manifest_dir).display().to_string())
+        .collect();
+    opts.scenario_filter = scenario_filter.map(str::to_string);
+    opts.input_overrides = parse_input_overrides(input_overrides)?;
+    opts.gen_override = gen_override.map(str::to_string);
+    opts.random_inputs = random_inputs;
+    opts.redact_secrets = redact_secrets;
+    Ok(())
 }
 
 pub fn read_source_file(path: &Path) -> Result<(String, String), String> {

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ProofOven",
+  "scopeName": "source.oven",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#attributes" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#operators" },
+    { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.oven", "match": "//.*$" },
+        { "name": "comment.block.oven", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.oven",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.oven", "match": "\\\\." }
+      ]
+    },
+    "attributes": {
+      "name": "meta.attribute.oven",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*"
+    },
+    "declarations": {
+      "match": "\\b(level|module|secparam|const|type|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\\b",
+      "name": "keyword.declaration.oven"
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.oven",
+          "match": "\\b(import|fn|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\\b"
+        },
+        {
+          "name": "keyword.operator.word.oven",
+          "match": "\\b(and|or|not|xor|inter|union|tensor|after|clmul|forall|exists)\\b"
+        },
+        {
+          "name": "constant.language.boolean.oven",
+          "match": "\\b(true|false|empty_set)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.sample.oven", "match": "<-\\$|←\\$" },
+        { "name": "keyword.operator.arrow.oven", "match": "<==>|==>|~>|~=|->|=>|<-|→" },
+        { "name": "keyword.operator.bit.oven", "match": "<<<|>>>|<<|>>|\\^\\^|\\|\\||&&|<=|>=|==|!=|\\.\\.=|\\.\\.|\\^|\\||&|~|⊕" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.oven", "match": "\\b0x[0-9A-Fa-f_]+(:[0-9]+)?\\b" },
+        { "name": "constant.numeric.binary.oven", "match": "\\b0b[01_]+(:[0-9]+)?\\b" },
+        { "name": "constant.numeric.float.oven", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b" },
+        { "name": "constant.numeric.integer.oven", "match": "\\b[0-9][0-9_]*(:[0-9]+)?\\b" }
+      ]
+    },
+    "types": {
+      "match": "\\b(Bits|Byte|Word|Nat|Int|Bool|Str|Real|Complex|Float|FixedPoint|Field|Qubit|QReg|Share|Circuit|Z_[0-9a-zA-Z]+|F_[0-9a-zA-Z]+|GF|PrimeOrderGroup|PartyView|RandomOracle|L0|L1|L2|L3)\\b",
+      "name": "support.type.oven"
+    },
+    "functions": {
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+      "name": "entity.name.function.oven"
+    }
+  }
+}

@@ -7,17 +7,20 @@ use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
 use proofoven_syntax::{
-    BinOp, CallArg, Expr, InputBindKind, LambdaBody, Param, Pattern, ProtoStmt, SourceFile,
-    Spanned, Stmt, TopDecl, UnaryOp,
+    BinOp, CallArg, Expr, ImportItem, InputBindKind, LambdaBody, Param, Pattern, ProtoStmt,
+    SourceFile, Spanned, Stmt, TopDecl, UnaryOp,
 };
-use rand::SeedableRng;
+use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct FnDef {
     pub params: Vec<Param>,
     pub body: Vec<Spanned<Stmt>>,
+    pub env: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +28,7 @@ pub struct SBoxDef {
     pub param: Param,
     pub table: Option<Vec<i128>>,
     pub body: Vec<Spanned<Stmt>>,
+    pub env: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +37,7 @@ pub struct ProtocolDef {
     pub params: Vec<Param>,
     pub oracles: Vec<(String, Spanned<Expr>)>,
     pub body: Vec<Spanned<ProtoStmt>>,
+    pub env: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +47,19 @@ pub struct ZkTxDef {
     pub private_params: Vec<Param>,
     pub state: Vec<(String, Spanned<Expr>)>,
     pub requires: Vec<Spanned<Stmt>>,
+    pub env: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportedDefs {
+    pub fns: BTreeMap<String, FnDef>,
+    pub sboxes: BTreeMap<String, SBoxDef>,
+    pub protocols: BTreeMap<String, ProtocolDef>,
+    pub zk_txs: BTreeMap<String, ZkTxDef>,
+    pub enums: BTreeMap<String, Vec<String>>,
+    pub structs: BTreeMap<String, Vec<String>>,
+    pub stubs: BTreeMap<String, String>,
+    pub stub_output_bytes: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +143,10 @@ pub struct EvalSession {
     pub sample_log: Option<Vec<Value>>,
     pub sample_replay: Option<std::collections::VecDeque<Value>>,
     pub suppress_logs: bool,
+    pub active_imports: BTreeSet<PathBuf>,
+    pub loaded_imports: BTreeMap<PathBuf, BTreeMap<String, Value>>,
+    import_stack: Vec<PathBuf>,
+    import_defs: BTreeMap<PathBuf, ImportedDefs>,
 }
 
 impl EvalSession {
@@ -166,6 +188,10 @@ impl EvalSession {
             sample_log: None,
             sample_replay: None,
             suppress_logs: false,
+            active_imports: BTreeSet::new(),
+            loaded_imports: BTreeMap::new(),
+            import_stack: Vec::new(),
+            import_defs: BTreeMap::new(),
         }
     }
 
@@ -187,6 +213,10 @@ impl EvalSession {
         cloned.modules = self.modules.clone();
         cloned.stubs = self.stubs.clone();
         cloned.stub_output_bytes = self.stub_output_bytes.clone();
+        cloned.active_imports = self.active_imports.clone();
+        cloned.loaded_imports = self.loaded_imports.clone();
+        cloned.import_stack = self.import_stack.clone();
+        cloned.import_defs = self.import_defs.clone();
         cloned
     }
 
@@ -377,6 +407,7 @@ impl EvalSession {
                         FnDef {
                             params: params.clone(),
                             body: body.clone(),
+                            env: None,
                         },
                     );
                     self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
@@ -400,6 +431,7 @@ impl EvalSession {
                             param: param.clone(),
                             table: parsed_table,
                             body: body.clone(),
+                            env: None,
                         },
                     );
                     self.define_local(name.clone(), Value::BuiltinFn(format!("sbox:{name}")));
@@ -445,6 +477,7 @@ impl EvalSession {
                             params: params.clone(),
                             oracles: oracles.clone(),
                             body: body.clone(),
+                            env: None,
                         },
                     );
                     self.define_local(name.clone(), Value::ProtocolRef(name.clone()));
@@ -501,6 +534,7 @@ impl EvalSession {
                             private_params: private_params.clone(),
                             state: state.clone(),
                             requires: requires.clone(),
+                            env: None,
                         },
                     );
                     self.define_local(name.clone(), Value::BuiltinFn(format!("zktx:{name}")));
@@ -551,6 +585,12 @@ impl EvalSession {
 
     fn eval_top_decl(&mut self, decl: &TopDecl) -> Result<Value, ControlFlow> {
         match decl {
+            TopDecl::Import(items) => {
+                for item in items {
+                    self.eval_import_item(item).map_err(ControlFlow::Error)?;
+                }
+                Ok(Value::Unit)
+            }
             TopDecl::SecParam { name, default } => {
                 let v = if let Some(d) = default {
                     self.eval_expr_cf(d)?
@@ -697,8 +737,196 @@ impl EvalSession {
             .map_err(|e| e.into_error_string())
     }
 
+    fn resolve_import_path(&self, item: &ImportItem) -> Result<PathBuf, String> {
+        let mut search_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(base) = &self.opts.base_dir {
+            search_dirs.push(PathBuf::from(base));
+        }
+        for d in &self.opts.search_dirs {
+            search_dirs.push(PathBuf::from(d));
+        }
+        if search_dirs.is_empty() {
+            if let Ok(cwd) = std::env::current_dir() {
+                search_dirs.push(cwd);
+            } else {
+                search_dirs.push(PathBuf::from("."));
+            }
+        }
+        let mut tried = Vec::new();
+        for dir in &search_dirs {
+            let mut p1 = dir.clone();
+            for seg in &item.path[..item.path.len().saturating_sub(1)] {
+                p1.push(seg);
+            }
+            if let Some(last) = item.path.last() {
+                p1.push(format!("{last}.oven"));
+            }
+            if p1.is_file() {
+                return Ok(p1);
+            }
+            tried.push(p1.display().to_string());
+
+            let mut p2 = dir.clone();
+            for seg in &item.path {
+                p2.push(seg);
+            }
+            p2.push("mod.oven");
+            if p2.is_file() {
+                return Ok(p2);
+            }
+            tried.push(p2.display().to_string());
+        }
+        Err(format!(
+            "cannot resolve import '{}': tried [{}]",
+            item.path.join("."),
+            tried.join(", ")
+        ))
+    }
+
+    fn merge_imported_defs(&mut self, defs: &ImportedDefs) {
+        for (k, v) in &defs.fns {
+            self.fns.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.sboxes {
+            self.sboxes.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.protocols {
+            self.protocols.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.zk_txs {
+            self.zk_txs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.enums {
+            self.enums.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.structs {
+            self.structs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.stubs {
+            self.stubs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.stub_output_bytes {
+            self.stub_output_bytes.entry(k.clone()).or_insert(*v);
+        }
+    }
+
+    fn eval_import_item(&mut self, item: &ImportItem) -> Result<(), String> {
+        if item.path.is_empty() {
+            return Ok(());
+        }
+        if item.path.first().map(|s| s.as_str()) == Some("std") {
+            return Ok(());
+        }
+
+        let resolved = self.resolve_import_path(item)?;
+        let canon = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+
+        if self.active_imports.contains(&canon) {
+            let mut chain: Vec<String> = self
+                .import_stack
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            chain.push(canon.display().to_string());
+            return Err(format!("circular import detected: {}", chain.join(" -> ")));
+        }
+
+        let exports = if let Some(cached) = self.loaded_imports.get(&canon).cloned() {
+            if let Some(cached_defs) = self.import_defs.get(&canon).cloned() {
+                self.merge_imported_defs(&cached_defs);
+            }
+            cached
+        } else {
+            let source = fs::read_to_string(&canon)
+                .map_err(|e| format!("failed to read import '{}': {e}", canon.display()))?;
+            let ast = proofoven_syntax::parse(&source).map_err(|errs| {
+                format!(
+                    "parse error in imported file '{}': {errs:?}",
+                    canon.display()
+                )
+            })?;
+
+            let mut child_opts = self.opts.clone();
+            child_opts.base_dir = canon
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned());
+            child_opts.scenario_filter = None;
+            child_opts.input_overrides.clear();
+            child_opts.gen_override = None;
+            child_opts.random_inputs = false;
+
+            let mut child = EvalSession::new(child_opts);
+            let stdlib_snapshot = child.scopes[0].clone();
+            child.active_imports = self.active_imports.clone();
+            child.active_imports.insert(canon.clone());
+            child.import_stack = self.import_stack.clone();
+            child.import_stack.push(canon.clone());
+            child.loaded_imports = self.loaded_imports.clone();
+            child.import_defs = self.import_defs.clone();
+
+            child.load_file(&ast)?;
+
+            let mut raw_exports: BTreeMap<String, Value> = BTreeMap::new();
+            for (k, v) in &child.scopes[0] {
+                if k.starts_with("__") {
+                    continue;
+                }
+                match stdlib_snapshot.get(k) {
+                    Some(orig) if orig == v => {}
+                    _ => {
+                        raw_exports.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+
+            let prefix = format!("__m{}_", fnv1a_hex(&canon.to_string_lossy()));
+            let defs = prefix_module_defs(&child, &prefix, &mut raw_exports);
+
+            self.op_count += child.op_count;
+            self.prints.extend(child.prints);
+            self.logs.extend(child.logs);
+            self.warnings.extend(child.warnings);
+            for (p, ex) in child.loaded_imports {
+                self.loaded_imports.entry(p).or_insert(ex);
+            }
+            for (p, df) in child.import_defs {
+                self.import_defs.entry(p).or_insert(df);
+            }
+            self.loaded_imports.insert(canon.clone(), raw_exports.clone());
+            self.import_defs.insert(canon.clone(), defs.clone());
+            self.merge_imported_defs(&defs);
+            raw_exports
+        };
+
+        let mod_name = item.path.join(".");
+        if !item.group.is_empty() {
+            for sym in &item.group {
+                let val = exports.get(sym).cloned().ok_or_else(|| {
+                    format!("import error: symbol '{sym}' not found in module '{mod_name}'")
+                })?;
+                self.define_local(sym.clone(), val);
+            }
+        } else {
+            let ns_name = item
+                .alias
+                .clone()
+                .or_else(|| item.path.last().cloned())
+                .unwrap_or_default();
+            let mut mmap = BTreeMap::new();
+            mmap.insert("__type".to_string(), Value::Str("Module".to_string()));
+            mmap.insert("__name".to_string(), Value::Str(ns_name.clone()));
+            for (k, v) in &exports {
+                mmap.insert(k.clone(), v.clone());
+            }
+            self.modules.insert(ns_name.clone(), mmap.clone());
+            self.define_local(ns_name, Value::Map(mmap));
+        }
+
+        Ok(())
+    }
+
     pub fn to_report(&self, last_value: Value) -> EvalReport {
-        EvalReport {
+        let mut report = EvalReport {
             last_value,
             prints: self.prints.clone(),
             logs: self.logs.clone(),
@@ -708,7 +936,11 @@ impl EvalSession {
             bench_outcomes: self.bench_outcomes.clone(),
             op_count: self.op_count,
             warnings: self.warnings.clone(),
+        };
+        if self.opts.redact_secrets {
+            redact_report(&mut report);
         }
+        report
     }
 
     pub fn eval_block_cf(&mut self, stmts: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
@@ -1983,6 +2215,11 @@ impl EvalSession {
             self.active_yields = Some(Vec::new());
         }
         self.push_frame();
+        if let Some(env) = &def.env {
+            for (k, v) in env {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
         self.bind_params(&def.params, pos_args, named_args)?;
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
@@ -2018,6 +2255,11 @@ impl EvalSession {
             return Ok(Value::Int(val));
         }
         self.push_frame();
+        if let Some(env) = &def.env {
+            for (k, v) in env {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
         self.define_local(def.param.name.clone(), x.clone());
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
@@ -2074,6 +2316,11 @@ impl EvalSession {
             .cloned()
             .ok_or_else(|| format!("undefined zk_tx: {name}"))?;
         self.push_frame();
+        if let Some(env) = &def.env {
+            for (k, v) in env {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
         let all_params: Vec<Param> = def
             .public_params
             .iter()
@@ -2122,6 +2369,44 @@ impl EvalSession {
             .cloned()
             .ok_or_else(|| ControlFlow::Error(format!("undefined protocol: {name}")))?;
 
+        let mut named_args = named_args;
+        if !self.opts.input_overrides.is_empty() || self.opts.gen_override.is_some() {
+            let saved_overrides = std::mem::take(&mut self.opts.input_overrides);
+            let saved_gen = self.opts.gen_override.take();
+            let mut override_vals = BTreeMap::new();
+            for (k, expr_src) in &saved_overrides {
+                let v = self
+                    .eval_override_expr(k, expr_src)
+                    .map_err(ControlFlow::Error)?;
+                override_vals.insert(k.clone(), v);
+            }
+            if let Some(ref gen_name) = saved_gen {
+                let gen_callee = self.lookup_var(gen_name).ok_or_else(|| {
+                    ControlFlow::Error(format!("gen_override function '{gen_name}' not found"))
+                })?;
+                let mut r_idx: i128 = 1;
+                for (k, v) in named_args.iter_mut() {
+                    if k.contains('.') && !override_vals.contains_key(k) {
+                        let gv = self
+                            .invoke_value(&gen_callee, vec![Value::Int(r_idx)], Vec::new(), Vec::new())
+                            .map_err(ControlFlow::Error)?;
+                        *v = gv;
+                        r_idx += 1;
+                    }
+                }
+            }
+            for (k, v) in named_args.iter_mut() {
+                if let Some(ov) = override_vals.remove(k) {
+                    *v = ov;
+                }
+            }
+            for (k, ov) in override_vals {
+                named_args.push((k, ov));
+            }
+            self.opts.input_overrides = saved_overrides;
+            self.opts.gen_override = saved_gen;
+        }
+
         let prev_round = self.current_round;
         let prev_party = self.current_party.take();
         let prev_views = std::mem::take(&mut self.party_views);
@@ -2139,6 +2424,11 @@ impl EvalSession {
         }
         self.using_stack.push(umap);
         self.push_frame();
+        if let Some(env) = &def.env {
+            for (k, v) in env {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
 
         // Bind protocol parameters
         for (k, v) in bound_params {
@@ -2356,47 +2646,214 @@ impl EvalSession {
         Ok(())
     }
 
-    pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
-        let seed = sc.seed.unwrap_or(self.opts.seed);
-        let mut s = self.fork_with_seed(seed);
-        // Bind exact / random / generator inputs
-        let mut party_inputs = Vec::new();
-        for bind in &sc.inputs {
-            let key = bind.node.target.join(".");
-            let val = match &bind.node.kind {
-                InputBindKind::Exact(e) => s.eval_expr(e)?,
-                InputBindKind::Random { dist: d, constraint } => {
-                    let mut attempts = 0usize;
-                    loop {
-                        attempts += 1;
-                        if attempts > 10_000 {
-                            return Err(format!("scenario '{}': rejection sampling timed out for {key}", sc.name));
-                        }
-                        let cand = s.eval_sample(d).map_err(|e| e.into_error_string())?;
-                        let ok = match constraint {
-                            Some(c) => {
-                                s.push_scope();
-                                s.define_local(
-                                    bind.node.target.last().cloned().unwrap_or_default(),
-                                    cand.clone(),
-                                );
-                                let r = s.eval_expr(c).and_then(|v| v.as_bool()).unwrap_or(false);
-                                s.pop_scope();
-                                r
-                            }
-                            None => true,
-                        };
-                        if ok {
-                            break cand;
-                        }
+    fn eval_override_expr(&mut self, key: &str, expr_src: &str) -> Result<Value, String> {
+        let expr = proofoven_syntax::parse_expr(expr_src).map_err(|errs| {
+            format!("invalid input override expression for '{key}': '{expr_src}': {errs:?}")
+        })?;
+        self.eval_expr(&expr)
+    }
+
+    fn eval_generator_for_bind(
+        &mut self,
+        index: Option<&Spanned<Expr>>,
+        gen_expr: &Spanned<Expr>,
+    ) -> Result<Value, String> {
+        if let Some(idx) = index {
+            if let Expr::Range { .. } = &idx.node {
+                let items = self
+                    .eval_iterable(idx)
+                    .map_err(|e| e.into_error_string())?;
+                let mut out = Vec::with_capacity(items.len());
+                for r in items {
+                    self.push_scope();
+                    self.define_local("r".to_string(), r);
+                    let res = self.eval_expr(gen_expr);
+                    self.pop_scope();
+                    out.push(res?);
+                }
+                return Ok(Value::List(out));
+            }
+            let r = self.eval_expr(idx)?;
+            self.push_scope();
+            self.define_local("r".to_string(), r);
+            let res = self.eval_expr(gen_expr);
+            self.pop_scope();
+            return res;
+        }
+        self.eval_expr(gen_expr)
+    }
+
+    fn eval_gen_override_for_bind(
+        &mut self,
+        gen_callee: &Value,
+        index: Option<&Spanned<Expr>>,
+        fallback_r: i128,
+    ) -> Result<Value, String> {
+        if let Some(idx) = index {
+            if let Expr::Range { .. } = &idx.node {
+                let items = self
+                    .eval_iterable(idx)
+                    .map_err(|e| e.into_error_string())?;
+                let mut out = Vec::with_capacity(items.len());
+                for r in items {
+                    out.push(self.invoke_value(gen_callee, vec![r], Vec::new(), Vec::new())?);
+                }
+                return Ok(Value::List(out));
+            }
+            let r = self.eval_expr(idx)?;
+            return self.invoke_value(gen_callee, vec![r], Vec::new(), Vec::new());
+        }
+        self.invoke_value(gen_callee, vec![Value::Int(fallback_r)], Vec::new(), Vec::new())
+    }
+
+    fn randomize_like(&mut self, val: &Value) -> Value {
+        if crypto::is_ec_point(val) {
+            let k: i128 = self.rng.gen_range(1..10000);
+            return crypto::ec_scalar_mul(val, &BigInt::from(k)).unwrap_or_else(|_| val.clone());
+        }
+        match val {
+            Value::Int(_) => Value::Int(self.rng.gen_range(1..10000)),
+            Value::BigInt(_) => Value::BigInt(BigInt::from(self.rng.gen_range(1i128..10000))),
+            Value::Bool(_) => Value::Bool(self.rng.gen_bool(0.5)),
+            Value::Bytes(bs) => {
+                let mut out = vec![0u8; bs.len()];
+                self.rng.fill_bytes(&mut out);
+                Value::Bytes(out)
+            }
+            Value::Set(xs) => {
+                let target_len = xs.len();
+                if target_len == 0 {
+                    return Value::Set(Vec::new());
+                }
+                let mut out = Vec::with_capacity(target_len);
+                let hi = (10000i128).max((target_len as i128) * 16);
+                let mut attempts = 0usize;
+                while out.len() < target_len && attempts < target_len * 64 + 64 {
+                    attempts += 1;
+                    let cand = match &xs[0] {
+                        Value::Int(_) => Value::Int(self.rng.gen_range(1..hi)),
+                        Value::BigInt(_) => Value::BigInt(BigInt::from(self.rng.gen_range(1i128..hi))),
+                        other => self.randomize_like(other),
+                    };
+                    if !out.iter().any(|existing| values_equal(existing, &cand)) {
+                        out.push(cand);
                     }
                 }
-                InputBindKind::Generator(g) => s.eval_expr(g)?,
-                InputBindKind::Coins { value, .. } => s.eval_expr(value)?,
+                Value::Set(out)
+            }
+            Value::List(xs) => {
+                let out = xs.iter().map(|x| self.randomize_like(x)).collect();
+                Value::List(out)
+            }
+            Value::Tuple(xs) => {
+                let out = xs.iter().map(|x| self.randomize_like(x)).collect();
+                Value::Tuple(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
+        let seed = if self.opts.random_inputs {
+            match sc.seed {
+                Some(sc_s) => sc_s ^ self.opts.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                None => self.opts.seed,
+            }
+        } else {
+            sc.seed.unwrap_or(self.opts.seed)
+        };
+        let mut s = self.fork_with_seed(seed);
+        let raw_overrides = std::mem::take(&mut s.opts.input_overrides);
+        let gen_override = s.opts.gen_override.take();
+        let random_inputs = s.opts.random_inputs;
+
+        let mut override_vals = BTreeMap::new();
+        for (k, expr_src) in &raw_overrides {
+            let v = s.eval_override_expr(k, expr_src)?;
+            override_vals.insert(k.clone(), v);
+        }
+
+        let gen_callee = match gen_override {
+            Some(ref gen_name) => Some(
+                s.lookup_var(gen_name)
+                    .ok_or_else(|| format!("gen_override function '{gen_name}' not found"))?,
+            ),
+            None => None,
+        };
+
+        // Bind exact / random / generator inputs with CLI overrides applied
+        let mut party_inputs = Vec::new();
+        for (bind_idx, bind) in sc.inputs.iter().enumerate() {
+            let key = bind.node.target.join(".");
+            let val = if let Some(ov) = override_vals.remove(&key) {
+                ov
+            } else if let Some(ref gfn) = gen_callee {
+                s.eval_gen_override_for_bind(gfn, bind.node.index.as_ref(), bind_idx as i128 + 1)?
+            } else {
+                match &bind.node.kind {
+                    InputBindKind::Exact(e) => {
+                        let exact_val = s.eval_expr(e)?;
+                        if random_inputs {
+                            s.randomize_like(&exact_val)
+                        } else {
+                            exact_val
+                        }
+                    }
+                    InputBindKind::Random { dist: d, constraint } => {
+                        let mut attempts = 0usize;
+                        loop {
+                            attempts += 1;
+                            if attempts > 10_000 {
+                                return Err(format!(
+                                    "scenario '{}': rejection sampling timed out for {key}",
+                                    sc.name
+                                ));
+                            }
+                            let cand = s.eval_sample(d).map_err(|e| e.into_error_string())?;
+                            let ok = match constraint {
+                                Some(c) => {
+                                    s.push_scope();
+                                    s.define_local(
+                                        bind.node.target.last().cloned().unwrap_or_default(),
+                                        cand.clone(),
+                                    );
+                                    let r = s.eval_expr(c).and_then(|v| v.as_bool()).unwrap_or(false);
+                                    s.pop_scope();
+                                    r
+                                }
+                                None => true,
+                            };
+                            if ok {
+                                break cand;
+                            }
+                        }
+                    }
+                    InputBindKind::Generator(g) => {
+                        s.eval_generator_for_bind(bind.node.index.as_ref(), g)?
+                    }
+                    InputBindKind::Coins { value, .. } => s.eval_expr(value)?,
+                }
             };
             party_inputs.push((key, val));
         }
-        let target_val = s.eval_expr(&sc.target)?;
+        for (k, ov) in override_vals {
+            party_inputs.push((k, ov));
+        }
+        let target_val = match &sc.target.node {
+            Expr::Call { callee, using, args } if args.is_empty() => {
+                let cv = s.eval_expr(callee)?;
+                if let Value::ProtocolRef(pname) = cv {
+                    let mut bound_using = BTreeMap::new();
+                    for (k, vexpr) in using {
+                        bound_using.insert(k.clone(), s.eval_expr(vexpr)?);
+                    }
+                    make_bound_protocol(&pname, BTreeMap::new(), bound_using)
+                } else {
+                    s.eval_expr(&sc.target)?
+                }
+            }
+            _ => s.eval_expr(&sc.target)?,
+        };
         let res = s.invoke_value(&target_val, Vec::new(), party_inputs, Vec::new())?;
         for exp in &sc.expects {
             if let Expr::Ident(name) = &exp.node {
@@ -2414,6 +2871,315 @@ impl EvalSession {
         self.trace.extend(s.trace);
         Ok(res)
     }
+}
+
+fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn prefix_module_defs(
+    child: &EvalSession,
+    prefix: &str,
+    raw_exports: &mut BTreeMap<String, Value>,
+) -> ImportedDefs {
+    let mut fn_map = BTreeMap::new();
+    let mut sbox_map = BTreeMap::new();
+    let mut proto_map = BTreeMap::new();
+    let mut zktx_map = BTreeMap::new();
+    let mut struct_map = BTreeMap::new();
+
+    for k in child.fns.keys() {
+        if !k.starts_with("__m") {
+            fn_map.insert(k.clone(), format!("{prefix}{k}"));
+        }
+    }
+    for k in child.sboxes.keys() {
+        if !k.starts_with("__m") {
+            sbox_map.insert(k.clone(), format!("{prefix}{k}"));
+        }
+    }
+    for k in child.protocols.keys() {
+        if !k.starts_with("__m") {
+            proto_map.insert(k.clone(), format!("{prefix}{k}"));
+        }
+    }
+    for k in child.zk_txs.keys() {
+        if !k.starts_with("__m") {
+            zktx_map.insert(k.clone(), format!("{prefix}{k}"));
+        }
+    }
+    for k in child.structs.keys() {
+        if !k.starts_with("__m") {
+            struct_map.insert(k.clone(), format!("{prefix}{k}"));
+        }
+    }
+
+    // Snapshot module-level bindings so imported functions can see sibling consts/fns/imports.
+    let mut child_env = raw_exports.clone();
+    for v in child_env.values_mut() {
+        rewrite_def_refs(v, &fn_map, &sbox_map, &proto_map, &zktx_map, &struct_map);
+    }
+    for v in raw_exports.values_mut() {
+        rewrite_def_refs(v, &fn_map, &sbox_map, &proto_map, &zktx_map, &struct_map);
+    }
+
+    let mut defs = ImportedDefs::default();
+    for (k, v) in &child.fns {
+        if let Some(new_k) = fn_map.get(k) {
+            let mut d = v.clone();
+            d.env = Some(child_env.clone());
+            defs.fns.insert(new_k.clone(), d);
+        } else {
+            defs.fns.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.sboxes {
+        if let Some(new_k) = sbox_map.get(k) {
+            let mut d = v.clone();
+            d.env = Some(child_env.clone());
+            defs.sboxes.insert(new_k.clone(), d);
+        } else {
+            defs.sboxes.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.protocols {
+        if let Some(new_k) = proto_map.get(k) {
+            let mut d = v.clone();
+            d.name = new_k.clone();
+            d.env = Some(child_env.clone());
+            defs.protocols.insert(new_k.clone(), d);
+        } else {
+            defs.protocols.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.zk_txs {
+        if let Some(new_k) = zktx_map.get(k) {
+            let mut d = v.clone();
+            d.name = new_k.clone();
+            d.env = Some(child_env.clone());
+            defs.zk_txs.insert(new_k.clone(), d);
+        } else {
+            defs.zk_txs.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.enums {
+        defs.enums.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &child.structs {
+        if let Some(new_k) = struct_map.get(k) {
+            defs.structs.insert(new_k.clone(), v.clone());
+        } else {
+            defs.structs.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.stubs {
+        defs.stubs.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &child.stub_output_bytes {
+        defs.stub_output_bytes.insert(k.clone(), *v);
+    }
+    defs
+}
+
+fn rewrite_def_refs(
+    val: &mut Value,
+    fn_map: &BTreeMap<String, String>,
+    sbox_map: &BTreeMap<String, String>,
+    proto_map: &BTreeMap<String, String>,
+    zktx_map: &BTreeMap<String, String>,
+    struct_map: &BTreeMap<String, String>,
+) {
+    match val {
+        Value::BuiltinFn(tag) => {
+            if let Some(n) = tag.strip_prefix("fn:") {
+                if let Some(new_n) = fn_map.get(n) {
+                    *tag = format!("fn:{new_n}");
+                }
+            } else if let Some(n) = tag.strip_prefix("sbox:") {
+                if let Some(new_n) = sbox_map.get(n) {
+                    *tag = format!("sbox:{new_n}");
+                }
+            } else if let Some(n) = tag.strip_prefix("zktx:") {
+                if let Some(new_n) = zktx_map.get(n) {
+                    *tag = format!("zktx:{new_n}");
+                }
+            } else if let Some(n) = tag.strip_prefix("struct:") {
+                if let Some(new_n) = struct_map.get(n) {
+                    *tag = format!("struct:{new_n}");
+                }
+            }
+        }
+        Value::ProtocolRef(name) => {
+            if let Some(new_n) = proto_map.get(name.as_str()) {
+                *name = new_n.clone();
+            }
+        }
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
+            for x in xs {
+                rewrite_def_refs(x, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+            }
+        }
+        Value::Map(m) => {
+            for v in m.values_mut() {
+                rewrite_def_refs(v, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+            }
+        }
+        Value::Closure { captured, .. } => {
+            for v in captured.values_mut() {
+                rewrite_def_refs(v, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+    if matches!(
+        leaf,
+        "pk" | "pubkey" | "pub_key" | "public" | "public_key"
+    ) || leaf.starts_with("pk_")
+        || leaf.starts_with("pub_")
+        || leaf.starts_with("public")
+    {
+        return false;
+    }
+    matches!(
+        leaf,
+        "sk" | "key" | "secret" | "nonce" | "k" | "r" | "wit" | "witness" | "seed" | "coins"
+    ) || leaf.starts_with("priv")
+        || leaf.contains("sk")
+        || leaf.contains("secret")
+        || leaf.contains("nonce")
+        || leaf.contains("key")
+}
+
+fn redact_party_view(pv: &mut PartyView) {
+    for (k, v) in pv.inputs.iter_mut() {
+        if is_secret_key(k) {
+            *v = "<REDACTED>".to_string();
+        }
+    }
+    for (_label, v) in pv.coins.iter_mut() {
+        *v = "<REDACTED>".to_string();
+    }
+    for (_round, snap) in pv.state_snapshots.iter_mut() {
+        for (k, v) in snap.iter_mut() {
+            if is_secret_key(k) {
+                *v = "<REDACTED>".to_string();
+            }
+        }
+    }
+}
+
+fn redact_value(val: &mut Value) {
+    match val {
+        Value::PartyViewVal(pv) => redact_party_view(pv),
+        Value::Map(m) => {
+            for v in m.values_mut() {
+                redact_value(v);
+            }
+        }
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
+            for x in xs {
+                redact_value(x);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_detail_string(detail: &str) -> String {
+    let bytes = detail.as_bytes();
+    let mut out = String::with_capacity(detail.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = detail[i..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch.len_utf8();
+            while i < bytes.len() {
+                let c = detail[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let ident = &detail[start..i];
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'=' || bytes[j] == b':') && is_secret_key(ident) {
+                // Avoid rewriting '==' comparisons
+                if bytes[j] == b'=' && j + 1 < bytes.len() && bytes[j + 1] == b'=' {
+                    out.push_str(ident);
+                    continue;
+                }
+                let sep = bytes[j] as char;
+                out.push_str(ident);
+                out.push_str(&detail[i..j]);
+                out.push(sep);
+                j += 1;
+                let ws_start = j;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                out.push_str(&detail[ws_start..j]);
+                // Skip value until delimiter (respecting quotes)
+                if j < bytes.len() && bytes[j] == b'"' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j] != b'"' {
+                        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                            j += 2;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    if j < bytes.len() {
+                        j += 1;
+                    }
+                } else {
+                    while j < bytes.len() {
+                        let c = detail[j..].chars().next().unwrap();
+                        if matches!(c, ',' | ')' | '}' | ']' | ';') || c.is_whitespace() {
+                            break;
+                        }
+                        j += c.len_utf8();
+                    }
+                }
+                out.push_str("<REDACTED>");
+                i = j;
+                continue;
+            }
+            out.push_str(ident);
+        } else {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn redact_report(report: &mut EvalReport) {
+    for pv in report.party_views.values_mut() {
+        redact_party_view(pv);
+    }
+    for ev in report.trace.iter_mut() {
+        if matches!(ev.kind.as_str(), "coin" | "coins") {
+            ev.detail = "<REDACTED>".to_string();
+        } else {
+            ev.detail = redact_detail_string(&ev.detail);
+        }
+    }
+    redact_value(&mut report.last_value);
 }
 
 fn make_enum_variant(enum_name: &str, variant_name: &str, args: Vec<Value>) -> Value {

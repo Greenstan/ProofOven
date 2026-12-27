@@ -435,6 +435,28 @@ pub fn execute_sweep(
 ) -> Result<SweepReport, String> {
     let mut template = EvalSession::new(opts.clone());
     template.load_file(ast)?;
+    let selected_scenario = if expr.is_none() {
+        if let Some(target_name) = opts.scenario_filter.as_deref() {
+            let sc = template
+                .scenarios
+                .iter()
+                .find(|s| s.name == target_name)
+                .cloned()
+                .ok_or_else(|| {
+                    let available: Vec<&str> =
+                        template.scenarios.iter().map(|s| s.name.as_str()).collect();
+                    format!(
+                        "scenario '{target_name}' not found (available: [{}])",
+                        available.join(", ")
+                    )
+                })?;
+            Some(sc)
+        } else {
+            template.scenarios.first().cloned()
+        }
+    } else {
+        None
+    };
     let t0 = Instant::now();
     let results: Vec<(bool, u64)> = (0..runs)
         .into_par_iter()
@@ -448,8 +470,8 @@ pub fn execute_sweep(
                 let before = s.op_count;
                 let ok = if let Some(e) = expr {
                     s.eval_expr(e).is_ok()
-                } else if let Some(sc) = s.scenarios.first().cloned() {
-                    s.run_scenario(&sc).is_ok()
+                } else if let Some(ref sc) = selected_scenario {
+                    s.run_scenario(sc).is_ok()
                 } else {
                     true
                 };

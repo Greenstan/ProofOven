@@ -1,14 +1,28 @@
-use crate::common::{build_eval_options, emit_io_error, parse_file_only};
+use crate::common::{
+    apply_eval_overrides, build_eval_options, emit_io_error, parse_file_only,
+};
+use crate::kitchen::ResolvedConfig;
 use crate::render::{
     render_bench_table, render_card, render_party_views, render_test_table, render_trace_table,
     RenderConfig,
 };
+use crate::tui::{run_trace_tui, TraceTuiApp};
 use proofoven_eval::{
     eval_expr, roast_file, run_benches, run_sweep, run_tests, TraceEvent, Value,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+pub struct EvalOverrides<'a> {
+    pub scenario: Option<&'a str>,
+    pub inputs: &'a [String],
+    pub gen_override: Option<&'a str>,
+    pub random_inputs: bool,
+    pub redact_secrets: bool,
+    pub resolved: &'a ResolvedConfig,
+    pub manifest_dir: Option<&'a Path>,
+}
 
 fn write_trace_jsonl(path: &Path, trace: &[TraceEvent]) -> Result<(), String> {
     if let Some(parent) = path.parent()
@@ -27,12 +41,14 @@ fn write_trace_jsonl(path: &Path, trace: &[TraceEvent]) -> Result<(), String> {
     fs::write(path, buf).map_err(|e| format!("failed to write trace `{}`: {e}", path.display()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_roast(
     file: &Path,
     using: &[String],
     device: &str,
     seed: Option<&str>,
     save_trace: Option<&Path>,
+    overrides: &EvalOverrides<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
@@ -40,13 +56,27 @@ pub fn cmd_roast(
         Ok(x) => x,
         Err(code) => return code,
     };
-    let opts = match build_eval_options(seed, device, using) {
+    let mut opts = match build_eval_options(seed, device, using) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
     };
+    if let Err(e) = apply_eval_overrides(
+        &mut opts,
+        Some(file),
+        overrides.resolved,
+        overrides.manifest_dir,
+        overrides.scenario,
+        overrides.inputs,
+        overrides.gen_override,
+        overrides.random_inputs,
+        overrides.redact_secrets,
+    ) {
+        emit_io_error(&display, &e, cfg);
+        return 1;
+    }
     let used_seed = opts.seed;
     let used_device = opts.device.clone();
 
@@ -238,12 +268,14 @@ pub fn cmd_eval(
     0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_sweep(
     file: &Path,
     expr_str: Option<&str>,
     runs: usize,
     seed: Option<&str>,
     device: &str,
+    overrides: &EvalOverrides<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
     let (display, _source, ast) = match parse_file_only(file, cfg) {
@@ -260,13 +292,27 @@ pub fn cmd_sweep(
         },
         None => None,
     };
-    let opts = match build_eval_options(seed, device, &[]) {
+    let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
     };
+    if let Err(e) = apply_eval_overrides(
+        &mut opts,
+        Some(file),
+        overrides.resolved,
+        overrides.manifest_dir,
+        overrides.scenario,
+        overrides.inputs,
+        overrides.gen_override,
+        overrides.random_inputs,
+        overrides.redact_secrets,
+    ) {
+        emit_io_error(&display, &e, cfg);
+        return 1;
+    }
     let used_seed = opts.seed;
 
     let report = match run_sweep(&ast, parsed_expr.as_ref(), runs, opts) {
@@ -327,25 +373,43 @@ pub fn cmd_sweep(
     if report.failed == 0 { 0 } else { 1 }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_trace(
     file: &Path,
     using: &[String],
     device: &str,
     seed: Option<&str>,
     save_trace: Option<&Path>,
+    tui: bool,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
     let (display, _source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
-    let opts = match build_eval_options(seed, device, using) {
+    let mut opts = match build_eval_options(seed, device, using) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
     };
+    if let Err(e) = apply_eval_overrides(
+        &mut opts,
+        Some(file),
+        resolved,
+        manifest_dir,
+        None,
+        &[],
+        None,
+        false,
+        false,
+    ) {
+        emit_io_error(&display, &e, cfg);
+        return 1;
+    }
     let report = match roast_file(&ast, opts) {
         Ok(r) => r,
         Err(e) => {
@@ -359,6 +423,17 @@ pub fn cmd_trace(
     {
         emit_io_error(&tp.display().to_string(), &e, cfg);
         return 1;
+    }
+
+    if tui && !cfg.is_json() {
+        let mut app = TraceTuiApp::new(&display, report.trace, &report.party_views);
+        return match run_trace_tui(&mut app) {
+            Ok(()) => 0,
+            Err(e) => {
+                emit_io_error(&display, &format!("TUI error: {e}"), cfg);
+                1
+            }
+        };
     }
 
     if cfg.is_json() {
@@ -413,18 +488,39 @@ pub fn cmd_trace(
     0
 }
 
-pub fn cmd_bench(file: &Path, device: &str, seed: Option<&str>, cfg: &RenderConfig) -> i32 {
+pub fn cmd_bench(
+    file: &Path,
+    device: &str,
+    seed: Option<&str>,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
     let (display, _source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
-    let opts = match build_eval_options(seed, device, &[]) {
+    let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
     };
+    if let Err(e) = apply_eval_overrides(
+        &mut opts,
+        Some(file),
+        resolved,
+        manifest_dir,
+        None,
+        &[],
+        None,
+        false,
+        false,
+    ) {
+        emit_io_error(&display, &e, cfg);
+        return 1;
+    }
     let outcomes = match run_benches(&ast, opts) {
         Ok(o) => o,
         Err(e) => {
@@ -470,12 +566,19 @@ pub fn cmd_bench(file: &Path, device: &str, seed: Option<&str>, cfg: &RenderConf
     0
 }
 
-pub fn cmd_test(files: &[PathBuf], seed: Option<&str>, device: &str, cfg: &RenderConfig) -> i32 {
+pub fn cmd_test(
+    files: &[PathBuf],
+    seed: Option<&str>,
+    device: &str,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
     if files.is_empty() {
         emit_io_error("test", "no `.oven` files specified", cfg);
         return 1;
     }
-    let opts = match build_eval_options(seed, device, &[]) {
+    let base_opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error("test", &e, cfg);
@@ -497,7 +600,23 @@ pub fn cmd_test(files: &[PathBuf], seed: Option<&str>, device: &str, cfg: &Rende
                 continue;
             }
         };
-        match run_tests(&ast, opts.clone()) {
+        let mut opts = base_opts.clone();
+        if let Err(e) = apply_eval_overrides(
+            &mut opts,
+            Some(path),
+            resolved,
+            manifest_dir,
+            None,
+            &[],
+            None,
+            false,
+            false,
+        ) {
+            file_errors.push(format!("{display}: {e}"));
+            failed += 1;
+            continue;
+        }
+        match run_tests(&ast, opts) {
             Ok(outcomes) => {
                 for o in outcomes {
                     if o.passed {

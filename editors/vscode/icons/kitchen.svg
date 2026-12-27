@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 280" width="260" height="280" role="img" aria-label="ProofOven icon">
+  <defs>
+    <linearGradient id="po-i-dome" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFBF2"/>
+      <stop offset="65%" stop-color="#F7E5C5"/>
+      <stop offset="100%" stop-color="#EAC28C"/>
+    </linearGradient>
+    <linearGradient id="po-i-crust" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EA9F53"/>
+      <stop offset="100%" stop-color="#C8722E"/>
+    </linearGradient>
+    <linearGradient id="po-i-hearth" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#241813"/>
+      <stop offset="58%" stop-color="#3E1E12"/>
+      <stop offset="100%" stop-color="#6B2B11"/>
+    </linearGradient>
+    <radialGradient id="po-i-fire-halo" cx="50%" cy="72%" r="52%">
+      <stop offset="0%" stop-color="#FF9D2E" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#FF9D2E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="po-i-flame-outer" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFB933"/>
+      <stop offset="55%" stop-color="#FF781F"/>
+      <stop offset="100%" stop-color="#E84A14"/>
+    </linearGradient>
+    <linearGradient id="po-i-flame-inner" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF6B8"/>
+      <stop offset="100%" stop-color="#FFCC38"/>
+    </linearGradient>
+    <linearGradient id="po-i-smoke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7B808A"/>
+      <stop offset="55%" stop-color="#555A64"/>
+      <stop offset="100%" stop-color="#3A3E46"/>
+    </linearGradient>
+    <linearGradient id="po-i-smoke-puff" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#696E78"/>
+      <stop offset="100%" stop-color="#42464F"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(18, 56)">
+    <circle cx="132" cy="18" r="7.5" fill="url(#po-i-smoke-puff)" stroke="#261C17" stroke-width="5.5"/>
+    <g transform="translate(114, -44) rotate(-8)">
+      <path fill-rule="evenodd" d="M12 10
+               C16 2, 28 1, 35 7
+               C42 7, 47 13, 46 20
+               C52 17, 60 17, 65 20
+               C71 17, 80 17, 86 20
+               C93 20, 98 25, 97 31
+               C96 36, 91 38, 86 38
+               L85 43 C85 48, 81 51, 77 51 C73 51, 70 48, 70 44 L70 38
+               L65 38 L65 47 C65 52, 61 55, 57 55 C53 55, 50 52, 50 47 L50 38
+               C46 39, 43 39, 41 38
+               C38 47, 29 53, 20 52
+               C10 51, 3 44, 3 35
+               C-2 29, -1 19, 6 14
+               C8 12, 10 11, 12 10 Z
+               M32.5 29 A9.5 9.5 0 1 0 13.5 29 A9.5 9.5 0 1 0 32.5 29 Z"
+            fill="url(#po-i-smoke)" stroke="#261C17" stroke-width="6.5" stroke-linejoin="round"/>
+      <path d="M16 12 C21 9, 28 9, 32 12" fill="none" stroke="#A3A9B5" stroke-width="3.8" stroke-linecap="round" opacity="0.7"/>
+      <path d="M53 24 C58 22, 64 22, 68 24" fill="none" stroke="#A3A9B5" stroke-width="3.2" stroke-linecap="round" opacity="0.55"/>
+      <path d="M75 24 C80 23, 85 23, 88 25" fill="none" stroke="#A3A9B5" stroke-width="3.2" stroke-linecap="round" opacity="0.55"/>
+    </g>
+    <circle cx="222" cy="-24" r="5" fill="#5E636E" stroke="#261C17" stroke-width="4"/>
+
+    <rect x="116" y="42" width="32" height="36" rx="9" fill="url(#po-i-crust)" stroke="#261C17" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="110" y="34" width="44" height="16" rx="8" fill="#F8E7C8" stroke="#261C17" stroke-width="8" stroke-linejoin="round"/>
+
+    <path d="M22 178 C16 108, 48 56, 102 56 C156 56, 188 108, 182 178 C180 194, 168 202, 150 202 L54 202 C36 202, 24 194, 22 178 Z" fill="url(#po-i-dome)" stroke="#261C17" stroke-width="9" stroke-linejoin="round"/>
+    <rect x="10" y="186" width="184" height="24" rx="12" fill="url(#po-i-crust)" stroke="#261C17" stroke-width="8" stroke-linejoin="round"/>
+
+    <path d="M52 108 C58 88, 72 76, 92 72" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" opacity="0.95"/>
+    <circle cx="45" cy="125" r="5.5" fill="#FFFFFF" opacity="0.95"/>
+
+    <path d="M56 186 L56 144 C56 114, 76 94, 102 94 C128 94, 148 114, 148 144 L148 186 Z" fill="url(#po-i-crust)" stroke="#261C17" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M68 186 L68 146 C68 123, 83 107, 102 107 C121 107, 136 123, 136 146 L136 186 Z" fill="url(#po-i-hearth)" stroke="#261C17" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M68 186 L68 146 C68 123, 83 107, 102 107 C121 107, 136 123, 136 146 L136 186 Z" fill="url(#po-i-fire-halo)"/>
+
+    <path d="M102 183 C84 183, 76 171, 78 156 C79.5 145, 86 139, 88 134 C89 140, 92 142, 93.5 140 C94 130, 100 120, 106 115 C106.5 124, 112 130, 115 138 C117 135, 119 133, 120.5 131 C124 139, 127 148, 126 159 C125 173, 116 183, 102 183 Z" fill="url(#po-i-flame-outer)" stroke="#261C17" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M102 182 C92 182, 88 174, 89.5 164 C91 156, 97 149, 103 141 C106 149, 112 155, 114 164 C115.5 174, 111 182, 102 182 Z" fill="url(#po-i-flame-inner)"/>
+  </g>
+</svg>

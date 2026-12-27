@@ -14,20 +14,70 @@ pub fn cmd_init(name: &str, template: &str, cfg: &RenderConfig) -> i32 {
         return 1;
     }
 
-    let safe_ident: String = name
+    let proj_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    let safe_ident: String = proj_name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     let toml_content = format!(
-        r#"[package]
-name = "{name}"
+        r#"# ProofOven Kitchen Manifest (.kitchen — TOML syntax)
+
+[project]
+name = "{proj_name}"
 version = "0.1.0"
 edition = "2026"
 level = "L1"
+entry = "{proj_name}.oven"
+src_dirs = ["."]
+test_dirs = ["."]
 
-[bake]
+[security]
 target_bits = 128
+metric = "br-fixed"
+quantum = false
 strict = false
+falsify_budget_secs = 15
+
+[exec]
+seed = "0x50524F4F46303031"
+device = "auto"
+threads = 0
+max_steps = 20_000_000
+property_trials = 1_000
+allow_io_dirs = ["."]
+
+[cook.latex]
+out_dir = "target/oven/latex"
+style = "cryptocode"
+bib = true
+strict_camera_ready = false
+
+[cook.lean]
+out_dir = "target/oven/lean"
+kernel_version = "0.1.0"
+
+[lint]
+deny_warnings = false
+ascii_only = true
+require_domain_sep = true
+warn_bigo_mismatch = true
+
+[solvers]
+timeout_secs = 30
+max_memory_mib = 4096
+cache = true
+tier2_packs = []
+
+[profile.camera-ready]
+level = "L3"
+strict = true
+deny_warnings = true
+strict_camera_ready = true
+falsify_budget_secs = 120
 "#
     );
 
@@ -80,7 +130,7 @@ test "{name} sanity":
     };
 
     let gitignore_content = "target/\n.proofoven/\n*.oventrace.jsonl\n";
-    let main_oven = dir.join(format!("{name}.oven"));
+    let main_oven = dir.join(format!("{proj_name}.oven"));
     let toml_path = dir.join("ProofOven.kitchen");
     let gi_path = dir.join(".gitignore");
 
@@ -461,6 +511,41 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
         )
     );
     exit_code
+}
+
+pub fn cmd_check_watch(file: &Path, watch_cycles: Option<usize>, cfg: &RenderConfig) -> i32 {
+    let mut cycle = 1usize;
+    let mut last_mtime = fs::metadata(file).and_then(|m| m.modified()).ok();
+    let mut last_code = cmd_check(file, cfg);
+    if !cfg.is_json() && !cfg.quiet {
+        eprintln!(
+            "{} [watch cycle {cycle}] watching `{}` (poll 200ms)",
+            cfg.cyan("watch:"),
+            file.display()
+        );
+    }
+
+    loop {
+        if let Some(limit) = watch_cycles
+            && cycle >= limit
+        {
+            return last_code;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cycle += 1;
+        let cur_mtime = fs::metadata(file).and_then(|m| m.modified()).ok();
+        if cur_mtime != last_mtime {
+            last_mtime = cur_mtime;
+            last_code = cmd_check(file, cfg);
+            if !cfg.is_json() && !cfg.quiet {
+                eprintln!(
+                    "{} [watch cycle {cycle}] change detected in `{}` (exit {last_code})",
+                    cfg.cyan("watch:"),
+                    file.display()
+                );
+            }
+        }
+    }
 }
 
 pub fn cmd_fmt(file: &Path, check: bool, write: bool, cfg: &RenderConfig) -> i32 {

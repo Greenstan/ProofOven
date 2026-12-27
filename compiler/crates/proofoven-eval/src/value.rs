@@ -70,6 +70,14 @@ pub struct EvalOptions {
     pub device: String,
     pub using_overrides: BTreeMap<String, String>,
     pub allow_io: bool,
+    pub base_dir: Option<String>,
+    pub search_dirs: Vec<String>,
+    pub allow_io_dirs: Vec<String>,
+    pub scenario_filter: Option<String>,
+    pub input_overrides: BTreeMap<String, String>,
+    pub gen_override: Option<String>,
+    pub random_inputs: bool,
+    pub redact_secrets: bool,
 }
 
 impl Default for EvalOptions {
@@ -80,6 +88,14 @@ impl Default for EvalOptions {
             device: "cpu".to_string(),
             using_overrides: BTreeMap::new(),
             allow_io: true,
+            base_dir: None,
+            search_dirs: Vec::new(),
+            allow_io_dirs: Vec::new(),
+            scenario_filter: None,
+            input_overrides: BTreeMap::new(),
+            gen_override: None,
+            random_inputs: false,
+            redact_secrets: false,
         }
     }
 }

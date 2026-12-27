@@ -4,10 +4,12 @@ pub mod common;
 pub mod compile;
 pub mod cook;
 pub mod doctor;
+pub mod kitchen;
 pub mod lsp;
 pub mod render;
 pub mod repl;
 pub mod roast;
+pub mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use render::{ColorMode, OutputFormat, RenderConfig};
@@ -76,8 +78,16 @@ struct Cli {
     seed: Option<String>,
 
     /// Execution backend hint (auto|cpu|gpu)
-    #[arg(long, default_value = "auto", global = true)]
-    device: String,
+    #[arg(long, global = true)]
+    device: Option<String>,
+
+    /// Override path to `ProofOven.kitchen` manifest
+    #[arg(long, global = true)]
+    manifest: Option<PathBuf>,
+
+    /// Apply `[profile.<name>]` overrides from `ProofOven.kitchen`
+    #[arg(long, global = true)]
+    profile: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -93,10 +103,16 @@ enum Commands {
         #[arg(long, default_value = "protocol")]
         template: String,
     },
+    /// Generate deterministic `proofoven.lock` with BLAKE3 workspace digests
+    Lock {
+        /// Override lockfile output path (defaults to `<manifest_dir>/proofoven.lock`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Parse, lower, typecheck, and summarize a `.oven` file's TypedIR
     Compile {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Optional artifact emission (ir|lean|all)
         #[arg(long)]
         emit: Option<String>,
@@ -106,8 +122,14 @@ enum Commands {
     },
     /// Fast static syntax, type/effect, and Model Adequacy Gate check
     Check {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
+        /// Watch file for modifications and re-check automatically
+        #[arg(long)]
+        watch: bool,
+        /// Stop watching cleanly after N poll cycles
+        #[arg(long)]
+        watch_cycles: Option<usize>,
     },
     /// Losslessly format a `.oven` source file
     Fmt {
@@ -122,22 +144,37 @@ enum Commands {
     },
     /// Run static type, adequacy, and Big-O lints
     Lint {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Treat warnings as errors
         #[arg(long)]
         deny_warnings: bool,
     },
     /// Execute a `.oven` file and display prints, logs, and PartyViews
     Roast {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Override concrete/stub binding (`NAME=IMPL`)
         #[arg(long = "using")]
         using_overrides: Vec<String>,
         /// Save execution trace as JSONL
         #[arg(long)]
         save_trace: Option<PathBuf>,
+        /// Filter execution to a named scenario
+        #[arg(long)]
+        scenario: Option<String>,
+        /// Override a party input (`Party.port=val`, repeatable)
+        #[arg(long = "input")]
+        input_overrides: Vec<String>,
+        /// Override input generator function
+        #[arg(long = "gen")]
+        gen_override: Option<String>,
+        /// Randomize protocol inputs using seed
+        #[arg(long)]
+        random_inputs: bool,
+        /// Redact secret values in displayed output/traces
+        #[arg(long)]
+        redact_secrets: bool,
     },
     /// Evaluate a single `.oven` expression (with optional loaded `.oven` file)
     Eval {
@@ -155,30 +192,42 @@ enum Commands {
     },
     /// Run a parallel Rayon Monte Carlo sweep
     Sweep {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Optional expression to evaluate on each trial
         #[arg(long)]
         expr: Option<String>,
         /// Number of seeded trials
         #[arg(long, default_value_t = 100)]
         runs: usize,
+        /// Override a party input (`Party.port=val`, repeatable)
+        #[arg(long = "input")]
+        input_overrides: Vec<String>,
+        /// Override input generator function
+        #[arg(long = "gen")]
+        gen_override: Option<String>,
+        /// Randomize protocol inputs using seed
+        #[arg(long)]
+        random_inputs: bool,
     },
     /// Execute a `.oven` file and display the chronological trace and PartyViews
     Trace {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Override concrete/stub binding (`NAME=IMPL`)
         #[arg(long = "using")]
         using_overrides: Vec<String>,
         /// Save execution trace as JSONL
         #[arg(long)]
         save_trace: Option<PathBuf>,
+        /// Launch interactive ratatui Time-Travel Trace Debugger
+        #[arg(long)]
+        tui: bool,
     },
     /// Run the flagship multi-stage security prover & falsifier pipeline
     Bake {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Target rigor level override (L0|L1|L2|L3)
         #[arg(long)]
         level: Option<String>,
@@ -189,19 +238,19 @@ enum Commands {
     /// Run the L1 cryptanalysis & falsifier engine directly
     #[command(alias = "burn")]
     Attack {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
     },
     /// Export synchronized publication artifacts (LaTeX, Lean, IR)
     Cook {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Export target (latex|lean|ir)
         #[arg(long)]
         to: String,
         /// LaTeX style (cryptocode|algorithm2e|tikz)
-        #[arg(long, default_value = "cryptocode")]
-        style: String,
+        #[arg(long)]
+        style: Option<String>,
         /// Include BibTeX references (`oven_refs.bib`)
         #[arg(long)]
         bib: bool,
@@ -217,11 +266,11 @@ enum Commands {
     },
     /// Shortcut for `oven cook <file> --to latex`
     Latex {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// LaTeX style (cryptocode|algorithm2e|tikz)
-        #[arg(long, default_value = "cryptocode")]
-        style: String,
+        #[arg(long)]
+        style: Option<String>,
         /// Include BibTeX references (`oven_refs.bib`)
         #[arg(long)]
         bib: bool,
@@ -238,16 +287,16 @@ enum Commands {
     /// Analyze static (and optional empirical) asymptotic Big-O complexity
     #[command(alias = "complexity")]
     Bigo {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
         /// Also execute declared `bench` blocks for empirical data
         #[arg(long)]
         empirical: bool,
     },
     /// Run declared inline `bench` blocks
     Bench {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
+        file: Option<PathBuf>,
     },
     /// Run inline `test` and `property` blocks across `.oven` files
     Test {
@@ -265,6 +314,20 @@ enum Commands {
     },
 }
 
+fn resolve_file_or_err(
+    explicit: Option<&std::path::Path>,
+    loaded_kitchen: Option<&kitchen::LoadedKitchen>,
+    cfg: &RenderConfig,
+) -> Result<PathBuf, i32> {
+    match kitchen::resolve_entry_file(explicit, loaded_kitchen) {
+        Ok(p) => Ok(p),
+        Err(msg) => {
+            common::emit_io_error("manifest", &msg, cfg);
+            Err(1)
+        }
+    }
+}
+
 pub fn execute_cli<I, T>(args: I) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -272,58 +335,181 @@ where
 {
     let cli = Cli::parse_from(args);
     let cfg = RenderConfig::new(cli.format.into(), cli.color.into(), cli.quiet, cli.verbose);
-    let seed = cli.seed.as_deref();
-    let device = cli.device.as_str();
+
+    let skip_manifest = matches!(cli.command, Commands::Init { .. })
+        && cli.manifest.is_none()
+        && cli.profile.is_none();
+    let loaded_kitchen = if skip_manifest {
+        None
+    } else {
+        match kitchen::discover_kitchen(cli.manifest.as_deref(), cli.profile.as_deref()) {
+            Ok(k) => k,
+            Err(msg) => {
+                common::emit_io_error("manifest", &msg, &cfg);
+                return 1;
+            }
+        }
+    };
+
+    let default_resolved = kitchen::ResolvedConfig::default();
+    let resolved = loaded_kitchen
+        .as_ref()
+        .map(|k| &k.resolved)
+        .unwrap_or(&default_resolved);
+    let manifest_dir = loaded_kitchen.as_ref().map(|k| k.dir.as_path());
+
+    // Precedence: CLI flags > --profile > ProofOven.kitchen > built-in defaults
+    let seed = cli.seed.as_deref().or(resolved.seed.as_deref());
+    let device = cli
+        .device
+        .as_deref()
+        .or(resolved.device.as_deref())
+        .unwrap_or("auto");
+    let kitchen_latex_out = resolved
+        .latex_out_dir
+        .as_deref()
+        .map(|d| kitchen::resolve_dir_against_manifest(d, manifest_dir));
 
     match cli.command {
         Commands::Init { name, template } => compile::cmd_init(&name, &template, &cfg),
-        Commands::Compile { file, emit, out } => {
-            compile::cmd_compile(&file, emit.as_deref(), out.as_deref(), &cfg)
+        Commands::Lock { out } => {
+            kitchen::cmd_lock(loaded_kitchen.as_ref(), out.as_deref(), &cfg)
         }
-        Commands::Check { file } => compile::cmd_check(&file, &cfg),
+        Commands::Compile { file, emit, out } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            compile::cmd_compile(&path, emit.as_deref(), out.as_deref(), &cfg)
+        }
+        Commands::Check {
+            file,
+            watch,
+            watch_cycles,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            if watch {
+                compile::cmd_check_watch(&path, watch_cycles, &cfg)
+            } else {
+                compile::cmd_check(&path, &cfg)
+            }
+        }
         Commands::Fmt { file, check, write } => compile::cmd_fmt(&file, check, write, &cfg),
         Commands::Lint {
             file,
             deny_warnings,
-        } => compile::cmd_lint(&file, deny_warnings, &cfg),
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            compile::cmd_lint(&path, deny_warnings || resolved.deny_warnings, &cfg)
+        }
         Commands::Roast {
             file,
             using_overrides,
             save_trace,
-        } => roast::cmd_roast(
-            &file,
-            &using_overrides,
-            device,
-            seed,
-            save_trace.as_deref(),
-            &cfg,
-        ),
+            scenario,
+            input_overrides,
+            gen_override,
+            random_inputs,
+            redact_secrets,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let ov = roast::EvalOverrides {
+                scenario: scenario.as_deref(),
+                inputs: &input_overrides,
+                gen_override: gen_override.as_deref(),
+                random_inputs,
+                redact_secrets,
+                resolved,
+                manifest_dir,
+            };
+            roast::cmd_roast(
+                &path,
+                &using_overrides,
+                device,
+                seed,
+                save_trace.as_deref(),
+                &ov,
+                &cfg,
+            )
+        }
         Commands::Eval {
             args,
             using_overrides,
         } => roast::cmd_eval(&args, &using_overrides, seed, device, &cfg),
         Commands::Repl { files } => repl::cmd_repl(&files, seed, device, &cfg),
-        Commands::Sweep { file, expr, runs } => {
-            roast::cmd_sweep(&file, expr.as_deref(), runs, seed, device, &cfg)
+        Commands::Sweep {
+            file,
+            expr,
+            runs,
+            input_overrides,
+            gen_override,
+            random_inputs,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let ov = roast::EvalOverrides {
+                scenario: None,
+                inputs: &input_overrides,
+                gen_override: gen_override.as_deref(),
+                random_inputs,
+                redact_secrets: false,
+                resolved,
+                manifest_dir,
+            };
+            roast::cmd_sweep(&path, expr.as_deref(), runs, seed, device, &ov, &cfg)
         }
         Commands::Trace {
             file,
             using_overrides,
             save_trace,
-        } => roast::cmd_trace(
-            &file,
-            &using_overrides,
-            device,
-            seed,
-            save_trace.as_deref(),
-            &cfg,
-        ),
+            tui,
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            roast::cmd_trace(
+                &path,
+                &using_overrides,
+                device,
+                seed,
+                save_trace.as_deref(),
+                tui,
+                resolved,
+                manifest_dir,
+                &cfg,
+            )
+        }
         Commands::Bake {
             file,
             level,
             strict,
-        } => bake::cmd_bake(&file, level.as_deref(), strict, &cfg),
-        Commands::Attack { file } => bake::cmd_attack(&file, &cfg),
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let eff_level = level.as_deref().or(resolved.level.as_deref());
+            bake::cmd_bake(&path, eff_level, strict || resolved.strict, &cfg)
+        }
+        Commands::Attack { file } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            bake::cmd_attack(&path, &cfg)
+        }
         Commands::Cook {
             file,
             to,
@@ -332,16 +518,27 @@ where
             out,
             check,
             strict_camera_ready,
-        } => cook::cmd_cook(
-            &file,
-            &to,
-            &style,
-            bib,
-            out.as_deref(),
-            check,
-            strict_camera_ready,
-            &cfg,
-        ),
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let eff_style = style
+                .as_deref()
+                .or(resolved.latex_style.as_deref())
+                .unwrap_or("cryptocode");
+            cook::cmd_cook(
+                &path,
+                &to,
+                eff_style,
+                bib || resolved.latex_bib,
+                out.as_deref(),
+                kitchen_latex_out.as_deref(),
+                check,
+                strict_camera_ready || resolved.latex_strict_camera_ready,
+                &cfg,
+            )
+        }
         Commands::Latex {
             file,
             style,
@@ -349,19 +546,42 @@ where
             out,
             check,
             strict_camera_ready,
-        } => cook::cmd_cook(
-            &file,
-            "latex",
-            &style,
-            bib,
-            out.as_deref(),
-            check,
-            strict_camera_ready,
-            &cfg,
-        ),
-        Commands::Bigo { file, empirical } => bigo::cmd_bigo(&file, empirical, device, seed, &cfg),
-        Commands::Bench { file } => roast::cmd_bench(&file, device, seed, &cfg),
-        Commands::Test { files } => roast::cmd_test(&files, seed, device, &cfg),
+        } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let eff_style = style
+                .as_deref()
+                .or(resolved.latex_style.as_deref())
+                .unwrap_or("cryptocode");
+            cook::cmd_cook(
+                &path,
+                "latex",
+                eff_style,
+                bib || resolved.latex_bib,
+                out.as_deref(),
+                kitchen_latex_out.as_deref(),
+                check,
+                strict_camera_ready || resolved.latex_strict_camera_ready,
+                &cfg,
+            )
+        }
+        Commands::Bigo { file, empirical } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            bigo::cmd_bigo(&path, empirical, device, seed, resolved, manifest_dir, &cfg)
+        }
+        Commands::Bench { file } => {
+            let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            roast::cmd_bench(&path, device, seed, resolved, manifest_dir, &cfg)
+        }
+        Commands::Test { files } => roast::cmd_test(&files, seed, device, resolved, manifest_dir, &cfg),
         Commands::Doctor => doctor::cmd_doctor(&cfg),
         Commands::Lsp { stdio } => lsp::cmd_lsp(stdio),
     }

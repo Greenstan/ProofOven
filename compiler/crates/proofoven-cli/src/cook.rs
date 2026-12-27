@@ -5,12 +5,14 @@ use proofoven_latex::{check_drift, export_latex, LatexStyle};
 use std::fs;
 use std::path::Path;
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_cook(
     file: &Path,
     to: &str,
     style: &str,
     bib: bool,
     out_dir: Option<&Path>,
+    kitchen_out_dir: Option<&Path>,
     check: bool,
     strict_camera_ready: bool,
     cfg: &RenderConfig,
@@ -43,7 +45,16 @@ pub fn cmd_cook(
             if check {
                 let tex_path = match out_dir {
                     Some(dir) => dir.join(format!("{stem}.tex")),
-                    None => file.with_extension("tex"),
+                    None => {
+                        let adjacent = file.with_extension("tex");
+                        if adjacent.exists() {
+                            adjacent
+                        } else if let Some(kdir) = kitchen_out_dir {
+                            kdir.join(format!("{stem}.tex"))
+                        } else {
+                            adjacent
+                        }
+                    }
                 };
                 let existing = match fs::read_to_string(&tex_path) {
                     Ok(s) => s,
@@ -101,7 +112,10 @@ pub fn cmd_cook(
                 }
             };
 
-            if let Some(dir) = out_dir {
+            let effective_out = out_dir.or(kitchen_out_dir);
+            let explicit_out = out_dir.is_some();
+            let mut written = Vec::new();
+            if let Some(dir) = effective_out {
                 if let Err(e) = fs::create_dir_all(dir) {
                     emit_io_error(
                         &dir.display().to_string(),
@@ -113,7 +127,6 @@ pub fn cmd_cook(
                 let tex_path = dir.join(format!("{stem}.tex"));
                 let tikz_path = dir.join(format!("{stem}.tikz.tex"));
                 let bigo_path = dir.join(format!("{stem}_bigo.tex"));
-                let mut written = Vec::new();
                 for (p, content) in [
                     (&tex_path, bundle.tex.as_str()),
                     (&tikz_path, bundle.tikz.as_str()),
@@ -133,34 +146,36 @@ pub fn cmd_cook(
                     }
                     written.push(bib_path.display().to_string());
                 }
-                if cfg.is_json() {
-                    cfg.print_json(&serde_json::json!({
-                        "ok": true,
-                        "to": "latex",
-                        "style": style,
-                        "blake3_digest": loaded.ir.blake3_digest,
-                        "written": written,
-                    }));
-                } else {
-                    let mut sec = vec![
-                        format!("Source  {}  (style: {style})", cfg.bold(&loaded.path)),
-                        format!("Digest  {}", cfg.cyan(short_digest(&loaded.ir.blake3_digest))),
-                    ];
-                    for p in &written {
-                        sec.push(format!("  → {p}"));
+                if explicit_out {
+                    if cfg.is_json() {
+                        cfg.print_json(&serde_json::json!({
+                            "ok": true,
+                            "to": "latex",
+                            "style": style,
+                            "blake3_digest": loaded.ir.blake3_digest,
+                            "written": written,
+                        }));
+                    } else {
+                        let mut sec = vec![
+                            format!("Source  {}  (style: {style})", cfg.bold(&loaded.path)),
+                            format!("Digest  {}", cfg.cyan(short_digest(&loaded.ir.blake3_digest))),
+                        ];
+                        for p in &written {
+                            sec.push(format!("  → {p}"));
+                        }
+                        print!(
+                            "{}",
+                            render_card(
+                                "ProofOven Cook (LaTeX)",
+                                &cfg.emerald("✓ EXPORTED"),
+                                &[sec],
+                                cfg,
+                                Some((52, 211, 153))
+                            )
+                        );
                     }
-                    print!(
-                        "{}",
-                        render_card(
-                            "ProofOven Cook (LaTeX)",
-                            &cfg.emerald("✓ EXPORTED"),
-                            &[sec],
-                            cfg,
-                            Some((52, 211, 153))
-                        )
-                    );
+                    return 0;
                 }
-                return 0;
             }
 
             if cfg.is_json() {
@@ -174,6 +189,7 @@ pub fn cmd_cook(
                     "tikz": bundle.tikz,
                     "bigo_table": bundle.bigo_table,
                     "bibtex": if bib { Some(bundle.bibtex) } else { None },
+                    "written": written,
                 }));
             } else {
                 print!("{}", bundle.tex);

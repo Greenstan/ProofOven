@@ -1,7 +1,23 @@
-use proofoven_ir::{check_adequacy, lower_and_check, Severity};
+use crate::common::{effect_label, short_digest};
+use proofoven_ir::{check_adequacy, lower_and_check, Severity, TypedIr};
 use proofoven_syntax::Span;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
+
+struct CachedDoc {
+    blake3_hex: String,
+    text: String,
+    ir: Option<TypedIr>,
+    diagnostics: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct LspState {
+    cache: BTreeMap<String, CachedDoc>,
+    pub cache_hits: usize,
+    pub shutdown_requested: bool,
+}
 
 fn read_lsp_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut content_length: Option<usize> = None;
@@ -61,11 +77,11 @@ fn span_to_lsp_range(source: &str, span: Span) -> Value {
     })
 }
 
-fn analyze_for_lsp(text: &str) -> Vec<Value> {
+fn analyze_for_lsp(text: &str) -> (Option<TypedIr>, Vec<Value>) {
     let ast = match proofoven_syntax::parse(text) {
         Ok(a) => a,
         Err(errs) => {
-            return errs
+            let diags = errs
                 .into_iter()
                 .map(|e| {
                     json!({
@@ -77,6 +93,7 @@ fn analyze_for_lsp(text: &str) -> Vec<Value> {
                     })
                 })
                 .collect();
+            return (None, diags);
         }
     };
 
@@ -85,7 +102,7 @@ fn analyze_for_lsp(text: &str) -> Vec<Value> {
     diags.extend(check_adequacy(&compiled.ir));
     let diags = crate::common::dedup_diagnostics(diags);
 
-    diags
+    let json_diags = diags
         .into_iter()
         .map(|d| {
             let sev = match d.severity {
@@ -101,26 +118,291 @@ fn analyze_for_lsp(text: &str) -> Vec<Value> {
                 "message": d.message,
             })
         })
-        .collect()
+        .collect();
+    (Some(compiled.ir), json_diags)
 }
 
-pub fn cmd_lsp(_stdio: bool) -> i32 {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut reader = io::BufReader::new(stdin.lock());
-    let mut writer = io::BufWriter::new(stdout.lock());
-    let mut shutdown_requested = false;
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
 
-    loop {
-        let msg = match read_lsp_message(&mut reader) {
-            Ok(Some(m)) => m,
-            Ok(None) => return if shutdown_requested { 0 } else { 1 },
-            Err(e) => {
-                eprintln!("oven-lsp read error: {e}");
-                return 1;
+fn ident_at_position(text: &str, line: usize, character: usize) -> Option<String> {
+    let target_line = text.lines().nth(line)?;
+    let bytes = target_line.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut idx = character.min(bytes.len().saturating_sub(1));
+    if !is_ident_byte(bytes[idx]) {
+        if character > 0 && character <= bytes.len() && is_ident_byte(bytes[character - 1]) {
+            idx = character - 1;
+        } else {
+            return None;
+        }
+    }
+    let mut start = idx;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < bytes.len() && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    Some(target_line[start..end].to_string())
+}
+
+fn format_effects(ir: &TypedIr) -> String {
+    if ir.effects.is_empty() {
+        "Pure".to_string()
+    } else {
+        ir.effects
+            .iter()
+            .map(effect_label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> {
+    let bigo = ir.bigo_estimates.iter().find(|b| b.target == ident);
+    let mut lines: Vec<String> = Vec::new();
+    let mut found = false;
+
+    if let Some(item) = ir.alglatq_items.iter().find(|i| i.name == ident) {
+        found = true;
+        lines.push(format!("### `{}` (*{} · AlgLatQIR*)", item.name, item.kind));
+        if !item.params.is_empty() {
+            lines.push(format!("- **Params**: `{}`", item.params.join(", ")));
+        }
+        if let Some(ref dev) = item.device_hint {
+            lines.push(format!("- **Device Hint**: `{dev}`"));
+        }
+    } else if let Some(item) = ir.bitword_items.iter().find(|i| i.name == ident) {
+        found = true;
+        lines.push(format!("### `{}` (*{} · BitWordIR*)", item.name, item.kind));
+        lines.push(format!(
+            "- **Constant-Time**: `{}`",
+            if item.constant_time { "yes" } else { "no" }
+        ));
+    } else if let Some(item) = ir.proto_items.iter().find(|i| i.name == ident) {
+        found = true;
+        lines.push(format!("### `{}` (*Protocol · ProtoIR*)", item.name));
+        if let Some(ref real) = item.realizes {
+            lines.push(format!("- **Realizes**: `{real}`"));
+        }
+        lines.push(format!(
+            "- **Parties**: `{}` · **Rounds**: `{}` · **Stateful**: `{}`",
+            item.parties.join(", "),
+            item.rounds_expr,
+            item.stateful
+        ));
+        lines.push(format!(
+            "- **Guards**: verify=`{}`, replay_guard=`{}`",
+            item.has_verify, item.has_replay_guard
+        ));
+        if let Some(ref threat) = item.threat {
+            lines.push(format!("- **Threat**: `{threat}`"));
+        }
+        if !item.assuming.is_empty() {
+            lines.push(format!("- **Assumptions**: {}", item.assuming.join(", ")));
+        }
+        if !item.requires.is_empty() {
+            lines.push(format!("- **Requires**: {}", item.requires.join(", ")));
+        }
+    } else if let Some(item) = ir.zktx_items.iter().find(|i| i.name == ident) {
+        found = true;
+        lines.push(format!("### `{}` (*zk_tx*)", item.name));
+        lines.push(format!(
+            "- **Public Inputs**: `{}`",
+            if item.public_inputs.is_empty() {
+                "none".to_string()
+            } else {
+                item.public_inputs.join(", ")
             }
-        };
+        ));
+        lines.push(format!(
+            "- **Private Witnesses**: `{}`",
+            if item.private_witnesses.is_empty() {
+                "none".to_string()
+            } else {
+                item.private_witnesses.join(", ")
+            }
+        ));
+        lines.push(format!("- **Constraints**: `{}`", item.constraint_count));
+    } else if let Some(item) = ir.theorem_items.iter().find(|i| i.name == ident) {
+        found = true;
+        lines.push(format!("### `{}` (*Theorem*)", item.name));
+        if let Some(ref claim) = item.claim {
+            lines.push(format!("- **Claim**: `{claim}`"));
+        }
+        if let Some(ref bound) = item.bound {
+            lines.push(format!("- **Bound**: `{bound}`"));
+        }
+        lines.push(format!(
+            "- **Hops**: `{}` · **Open Admits**: `{}`",
+            item.hop_count, item.admit_count
+        ));
+        if let Some(ref threat) = item.threat {
+            lines.push(format!("- **Threat**: `{threat}`"));
+        }
+        if !item.assuming.is_empty() {
+            lines.push(format!("- **Assumptions**: {}", item.assuming.join(", ")));
+        }
+        if !item.requires.is_empty() {
+            lines.push(format!("- **Requires**: {}", item.requires.join(", ")));
+        }
+    } else if let Some(est) = bigo {
+        found = true;
+        lines.push(format!("### `{}` (*Symbol*)", est.target));
+    }
 
+    if !found {
+        return None;
+    }
+
+    if let Some(est) = bigo {
+        let mut bigo_line = format!(
+            "- **Big-O**: Time `{}`, Rounds `{}`, Queries `{}`, Space `{}`",
+            est.time, est.rounds, est.queries, est.space
+        );
+        if let Some(ref decl) = est.declared_cost {
+            let status = if est.matches_declared { "match" } else { "mismatch" };
+            bigo_line.push_str(&format!(" (declared `{decl}`: {status})"));
+        }
+        lines.push(bigo_line);
+    }
+
+    lines.push(format!("- **Effects**: `{}`", format_effects(ir)));
+    lines.push(format!(
+        "- **IR Digest**: `{}`",
+        short_digest(&ir.blake3_digest)
+    ));
+    Some(lines.join("\n"))
+}
+
+fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize) -> Vec<Value> {
+    const SYMBOLS: &[(&str, &str, &str)] = &[
+        ("==>", "⇒", "implication (==>)"),
+        ("<-$", "←$", "uniform random sample (<-$)"),
+        ("->", "→", "send / maps-to (->)"),
+        ("<=", "≤", "less than or equal (<=)"),
+        (">=", "≥", "greater than or equal (>=)"),
+    ];
+    const WORDS: &[(&str, &str, &str)] = &[
+        ("xor", "⊕", "bitwise XOR (xor)"),
+        ("delta", "δ", "delta parameter (δ)"),
+        ("lambda", "λ", "security parameter (λ)"),
+    ];
+
+    let mut hints = Vec::new();
+    for (line_idx, line) in text.lines().enumerate() {
+        if line_idx < start_line || line_idx > end_line {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut in_str = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break; // skip rest of line comment
+            }
+
+            let rest = &line[i..];
+            let mut matched = false;
+            for (pat, label, tooltip) in SYMBOLS {
+                if rest.starts_with(pat) {
+                    let end_col = i + pat.len();
+                    hints.push(json!({
+                        "position": { "line": line_idx, "character": end_col },
+                        "label": label,
+                        "kind": 2,
+                        "tooltip": tooltip,
+                        "paddingLeft": false,
+                        "paddingRight": true,
+                    }));
+                    i = end_col;
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                continue;
+            }
+
+            let prev_is_ident = i > 0 && is_ident_byte(bytes[i - 1]);
+            if !prev_is_ident {
+                for (word, label, tooltip) in WORDS {
+                    if rest.starts_with(word) {
+                        let end_col = i + word.len();
+                        let next_is_ident = end_col < bytes.len() && is_ident_byte(bytes[end_col]);
+                        if !next_is_ident {
+                            hints.push(json!({
+                                "position": { "line": line_idx, "character": end_col },
+                                "label": label,
+                                "kind": 2,
+                                "tooltip": tooltip,
+                                "paddingLeft": false,
+                                "paddingRight": true,
+                            }));
+                            i = end_col;
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !matched {
+                i += 1;
+            }
+        }
+    }
+    hints
+}
+
+impl LspState {
+    pub fn update_document(&mut self, uri: &str, text: &str) -> (bool, Vec<Value>) {
+        let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+        if let Some(existing) = self.cache.get(uri)
+            && existing.blake3_hex == digest
+        {
+            self.cache_hits += 1;
+            return (true, existing.diagnostics.clone());
+        }
+        let (ir, diagnostics) = analyze_for_lsp(text);
+        self.cache.insert(
+            uri.to_string(),
+            CachedDoc {
+                blake3_hex: digest,
+                text: text.to_string(),
+                ir,
+                diagnostics: diagnostics.clone(),
+            },
+        );
+        (false, diagnostics)
+    }
+
+    pub fn cached_digest(&self, uri: &str) -> Option<&str> {
+        self.cache.get(uri).map(|d| d.blake3_hex.as_str())
+    }
+
+    pub fn handle_message(&mut self, msg: &Value) -> (Vec<Value>, Option<i32>) {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
 
@@ -132,6 +414,8 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                     "result": {
                         "capabilities": {
                             "textDocumentSync": 1,
+                            "hoverProvider": true,
+                            "inlayHintProvider": true,
                         },
                         "serverInfo": {
                             "name": "oven-lsp",
@@ -139,16 +423,14 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                         }
                     }
                 });
-                if write_lsp_message(&mut writer, &resp).is_err() {
-                    return 1;
-                }
+                (vec![resp], None)
             }
-            "initialized" => {}
+            "initialized" => (Vec::new(), None),
             "textDocument/didOpen" => {
                 if let Some(doc) = msg.pointer("/params/textDocument") {
                     let uri = doc.get("uri").and_then(Value::as_str).unwrap_or("");
                     let text = doc.get("text").and_then(Value::as_str).unwrap_or("");
-                    let diagnostics = analyze_for_lsp(text);
+                    let (_hit, diagnostics) = self.update_document(uri, text);
                     let notif = json!({
                         "jsonrpc": "2.0",
                         "method": "textDocument/publishDiagnostics",
@@ -157,9 +439,9 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                             "diagnostics": diagnostics,
                         }
                     });
-                    if write_lsp_message(&mut writer, &notif).is_err() {
-                        return 1;
-                    }
+                    (vec![notif], None)
+                } else {
+                    (Vec::new(), None)
                 }
             }
             "textDocument/didChange" => {
@@ -171,7 +453,7 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                     .pointer("/params/contentChanges/0/text")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let diagnostics = analyze_for_lsp(text);
+                let (_hit, diagnostics) = self.update_document(uri, text);
                 let notif = json!({
                     "jsonrpc": "2.0",
                     "method": "textDocument/publishDiagnostics",
@@ -180,15 +462,14 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                         "diagnostics": diagnostics,
                     }
                 });
-                if write_lsp_message(&mut writer, &notif).is_err() {
-                    return 1;
-                }
+                (vec![notif], None)
             }
             "textDocument/didClose" => {
                 let uri = msg
                     .pointer("/params/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                self.cache.remove(uri);
                 let notif = json!({
                     "jsonrpc": "2.0",
                     "method": "textDocument/publishDiagnostics",
@@ -197,24 +478,82 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                         "diagnostics": [],
                     }
                 });
-                if write_lsp_message(&mut writer, &notif).is_err() {
-                    return 1;
-                }
+                (vec![notif], None)
+            }
+            "textDocument/hover" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let line = msg
+                    .pointer("/params/position/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let character = msg
+                    .pointer("/params/position/character")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+
+                let result = self
+                    .cache
+                    .get(uri)
+                    .and_then(|doc| {
+                        let ir = doc.ir.as_ref()?;
+                        let ident = ident_at_position(&doc.text, line, character)?;
+                        let md = build_hover_markdown(ir, &ident)?;
+                        Some(json!({
+                            "contents": {
+                                "kind": "markdown",
+                                "value": md,
+                            }
+                        }))
+                    })
+                    .unwrap_or(Value::Null);
+
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": result,
+                });
+                (vec![resp], None)
+            }
+            "textDocument/inlayHint" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let start_line = msg
+                    .pointer("/params/range/start/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let end_line = msg
+                    .pointer("/params/range/end/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::MAX) as usize;
+
+                let hints = self
+                    .cache
+                    .get(uri)
+                    .map(|doc| collect_inlay_hints(&doc.text, start_line, end_line))
+                    .unwrap_or_default();
+
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": hints,
+                });
+                (vec![resp], None)
             }
             "shutdown" => {
-                shutdown_requested = true;
+                self.shutdown_requested = true;
                 let resp = json!({
                     "jsonrpc": "2.0",
                     "id": id.unwrap_or(Value::Null),
                     "result": Value::Null,
                 });
-                if write_lsp_message(&mut writer, &resp).is_err() {
-                    return 1;
-                }
+                (vec![resp], None)
             }
-            "exit" => {
-                return if shutdown_requested { 0 } else { 1 };
-            }
+            "exit" => (Vec::new(), Some(if self.shutdown_requested { 0 } else { 1 })),
             _ => {
                 if let Some(req_id) = id {
                     let resp = json!({
@@ -225,11 +564,40 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
                             "message": format!("method not found: {method}"),
                         }
                     });
-                    if write_lsp_message(&mut writer, &resp).is_err() {
-                        return 1;
-                    }
+                    (vec![resp], None)
+                } else {
+                    (Vec::new(), None)
                 }
             }
+        }
+    }
+}
+
+pub fn cmd_lsp(_stdio: bool) -> i32 {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut writer = io::BufWriter::new(stdout.lock());
+    let mut state = LspState::default();
+
+    loop {
+        let msg = match read_lsp_message(&mut reader) {
+            Ok(Some(m)) => m,
+            Ok(None) => return if state.shutdown_requested { 0 } else { 1 },
+            Err(e) => {
+                eprintln!("oven-lsp read error: {e}");
+                return 1;
+            }
+        };
+
+        let (outbound, exit_code) = state.handle_message(&msg);
+        for payload in outbound {
+            if write_lsp_message(&mut writer, &payload).is_err() {
+                return 1;
+            }
+        }
+        if let Some(code) = exit_code {
+            return code;
         }
     }
 }

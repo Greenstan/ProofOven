@@ -3,10 +3,103 @@ use crate::stdlib::{
     bigint_to_be_bytes_fixed, bigint_to_le_bytes_fixed, bigint_to_value, make_builtin_fn,
     make_namespace, value_to_bigint, value_to_bytes_compact,
 };
-use crate::value::Value;
+use crate::value::{EvalOptions, Value};
 use num_bigint::{BigInt, Sign};
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_path_for_sandbox(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return canon;
+    }
+    let norm = normalize_lexical(&abs);
+    let mut existing = norm.as_path();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        if let Some(name) = existing.file_name() {
+            tail.push(name.to_os_string());
+        } else {
+            break;
+        }
+        match existing.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => existing = parent,
+            _ => break,
+        }
+    }
+    let mut base = if existing.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf())
+    };
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    normalize_lexical(&base)
+}
+
+fn resolve_and_check_io_path(
+    op_name: &str,
+    raw_path: &str,
+    opts: &EvalOptions,
+) -> Result<PathBuf, String> {
+    if !opts.allow_io {
+        return Err(format!("{op_name} denied: allow_io is false"));
+    }
+    let p = Path::new(raw_path);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Some(base) = &opts.base_dir {
+        Path::new(base).join(p)
+    } else {
+        p.to_path_buf()
+    };
+    if !opts.allow_io_dirs.is_empty() {
+        let resolved_candidate = resolve_path_for_sandbox(&candidate);
+        let allowed = opts.allow_io_dirs.iter().any(|dir_str| {
+            let d = Path::new(dir_str);
+            let dir_path = if d.is_absolute() {
+                d.to_path_buf()
+            } else if let Some(base) = &opts.base_dir {
+                Path::new(base).join(d)
+            } else {
+                d.to_path_buf()
+            };
+            let resolved_dir = resolve_path_for_sandbox(&dir_path);
+            resolved_candidate.starts_with(&resolved_dir)
+        });
+        if !allowed {
+            return Err(format!(
+                "sandbox error: path '{raw_path}' is outside allow_io_dirs"
+            ));
+        }
+        return Ok(resolved_candidate);
+    }
+    Ok(candidate)
+}
 
 pub fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -313,21 +406,19 @@ pub fn call(
             Ok(Value::Bytes(xor_bytes_slice(&a, &b)))
         })(),
         "io.read_json" => (|| {
-            if !session.opts.allow_io {
-                return Err("io.read_json denied: allow_io is false".to_string());
-            }
             let path = pos_args.first().ok_or("io.read_json expects path")?.as_str()?;
-            let text = fs::read_to_string(path).map_err(|e| format!("io.read_json({path}): {e}"))?;
+            let resolved = resolve_and_check_io_path("io.read_json", path, &session.opts)?;
+            let text =
+                fs::read_to_string(&resolved).map_err(|e| format!("io.read_json({path}): {e}"))?;
             let j: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| format!("io.read_json parse error: {e}"))?;
             Ok(json_to_value(j))
         })(),
         "io.read_csv" => (|| {
-            if !session.opts.allow_io {
-                return Err("io.read_csv denied: allow_io is false".to_string());
-            }
             let path = pos_args.first().ok_or("io.read_csv expects path")?.as_str()?;
-            let text = fs::read_to_string(path).map_err(|e| format!("io.read_csv({path}): {e}"))?;
+            let resolved = resolve_and_check_io_path("io.read_csv", path, &session.opts)?;
+            let text =
+                fs::read_to_string(&resolved).map_err(|e| format!("io.read_csv({path}): {e}"))?;
             let rows = text
                 .lines()
                 .filter(|l| !l.trim().is_empty())
@@ -342,12 +433,10 @@ pub fn call(
             Ok(Value::List(rows))
         })(),
         "io.read_hex_lines" => (|| {
-            if !session.opts.allow_io {
-                return Err("io.read_hex_lines denied: allow_io is false".to_string());
-            }
             let path = pos_args.first().ok_or("io.read_hex_lines expects path")?.as_str()?;
-            let text =
-                fs::read_to_string(path).map_err(|e| format!("io.read_hex_lines({path}): {e}"))?;
+            let resolved = resolve_and_check_io_path("io.read_hex_lines", path, &session.opts)?;
+            let text = fs::read_to_string(&resolved)
+                .map_err(|e| format!("io.read_hex_lines({path}): {e}"))?;
             let mut rows = Vec::new();
             for line in text.lines() {
                 let t = line.trim();

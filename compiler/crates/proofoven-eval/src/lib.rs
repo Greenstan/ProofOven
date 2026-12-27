@@ -14,9 +14,32 @@ use proofoven_syntax::{Expr, SourceFile, Spanned};
 /// Execute a parsed `.oven` source file (top-level statements, scenarios, etc.).
 pub fn roast_file(ast: &SourceFile, opts: EvalOptions) -> Result<EvalReport, String> {
     let mut session = EvalSession::new(opts);
-    let last = session.load_file(ast)?;
-    // Execute declared scenarios during roast_file only? No: top-level statements + keep scenarios available.
-    // Wait: if the file has top-level `scenario`s and no explicit statements, run tests/scenarios? Better: run top-level file as-is so tests/benches are called via `run_tests`/`run_benches` cleanly.
+    let mut last = session.load_file(ast)?;
+    if let Some(target_name) = session.opts.scenario_filter.clone() {
+        let sc = session
+            .scenarios
+            .iter()
+            .find(|s| s.name == target_name)
+            .cloned()
+            .ok_or_else(|| {
+                let available: Vec<&str> =
+                    session.scenarios.iter().map(|s| s.name.as_str()).collect();
+                format!(
+                    "scenario '{target_name}' not found (available: [{}])",
+                    available.join(", ")
+                )
+            })?;
+        last = session.run_scenario(&sc)?;
+    } else if (!session.opts.input_overrides.is_empty()
+        || session.opts.random_inputs
+        || session.opts.gen_override.is_some())
+        && !session.scenarios.is_empty()
+    {
+        let scenarios = session.scenarios.clone();
+        for sc in &scenarios {
+            last = session.run_scenario(sc)?;
+        }
+    }
     Ok(session.to_report(last))
 }
 

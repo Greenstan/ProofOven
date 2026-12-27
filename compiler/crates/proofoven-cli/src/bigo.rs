@@ -1,14 +1,20 @@
-use crate::common::{build_eval_options, emit_io_error, parse_and_lower_file, short_digest};
+use crate::common::{
+    apply_eval_overrides, build_eval_options, emit_io_error, parse_and_lower_file, short_digest,
+};
+use crate::kitchen::ResolvedConfig;
 use crate::render::{render_bench_table, render_bigo_table, render_card, RenderConfig};
 use proofoven_eval::run_benches;
 use proofoven_ir::{analyze_bigo, Severity};
 use std::path::Path;
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_bigo(
     file: &Path,
     empirical: bool,
     device: &str,
     seed: Option<&str>,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
     let loaded = match parse_and_lower_file(file, cfg) {
@@ -24,13 +30,27 @@ pub fn cmd_bigo(
         .collect();
 
     let empirical_outcomes = if empirical {
-        let opts = match build_eval_options(seed, device, &[]) {
+        let mut opts = match build_eval_options(seed, device, &[]) {
             Ok(o) => o,
             Err(e) => {
                 emit_io_error(&loaded.path, &e, cfg);
                 return 1;
             }
         };
+        if let Err(e) = apply_eval_overrides(
+            &mut opts,
+            Some(file),
+            resolved,
+            manifest_dir,
+            None,
+            &[],
+            None,
+            false,
+            false,
+        ) {
+            emit_io_error(&loaded.path, &e, cfg);
+            return 1;
+        }
         match run_benches(&loaded.ast, opts) {
             Ok(b) => Some(b),
             Err(e) => {

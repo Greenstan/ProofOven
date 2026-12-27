@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ProofOven Kitchen",
+  "scopeName": "source.kitchen",
+  "patterns": [
+    { "name": "comment.line.number-sign.kitchen", "match": "#.*$" },
+    { "name": "entity.name.section.kitchen", "match": "^\\s*\\[\\[?[^\\]]+\\]\\]?" },
+    { "name": "variable.other.key.kitchen", "match": "^\\s*[A-Za-z0-9_.-]+(?=\\s*=)" },
+    { "name": "string.quoted.double.kitchen", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.kitchen", "match": "\\\\." }] },
+    { "name": "constant.language.boolean.kitchen", "match": "\\b(true|false)\\b" },
+    { "name": "constant.numeric.kitchen", "match": "\\b[0-9][0-9_]*(\\.[0-9_]+)?\\b" }
+  ]
+}

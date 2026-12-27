@@ -1,0 +1,22 @@
+{
+  "iconDefinitions": {
+    "oven-file": {
+      "iconPath": "./oven.svg"
+    },
+    "kitchen-file": {
+      "iconPath": "./kitchen.svg"
+    }
+  },
+  "fileExtensions": {
+    "oven": "oven-file",
+    "pohint": "oven-file",
+    "kitchen": "kitchen-file"
+  },
+  "fileNames": {
+    "ProofOven.kitchen": "kitchen-file"
+  },
+  "languageIds": {
+    "oven": "oven-file",
+    "kitchen": "kitchen-file"
+  }
+}
