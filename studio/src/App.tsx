@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ProtocolFlowDiagram from "./components/ProtocolFlowDiagram";
+import StdlibPicker, { type StdlibPrimitive } from "./components/StdlibPicker";
 
 type RigorLevel = "L0" | "L1" | "L2" | "L3";
 type OvenAction = "roast" | "bake" | "trace" | "estimate" | "cook_latex" | "doctor";
-type InspectorTab = "proof_dag" | "bit_security" | "console";
+type InspectorTab = "protocol_diagram" | "proof_dag" | "bit_security" | "console";
+type SidebarTab = "files" | "stdlib";
 
 interface LibraryEntry {
   id: string;
@@ -84,18 +87,36 @@ const LIBRARY_FILES: LibraryEntry[] = [
     group: "Protocols",
     name: "psi_ca.oven",
     path: "benchmarks/psi/psi_ca.oven",
-    description: "DDH-based Private Set Intersection Cardinality (L3 Lean 4 certifiable)",
-    source: `// DDH-based Private Set Intersection Cardinality (PSI-CA)
-// Try: Bake (L3) to verify game hops + emit a live Lean 4 certificate.
-protocol PSI_CA {
-  parties: [Client, Server];
-  assumptions: [DDH(P384), DLOG(P384), RO(SHA384)];
-}
+    description: "Multi-Round Reactive PSI-CA (L3 Lean 4 certifiable)",
+    source: `// DDH-based Multi-Round Private Set Intersection Cardinality (PSI-CA)
+// Click any diagram node on the right to jump directly to its line!
+level L3
+import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.hash.SHA256
+import std.assump.{DDH, DLOG}
 
-theorem ro_collision_bound : PerfectIT {
-  bound: 1/2 * (delta + q_H)^2 / 2^lambda;
-  hop Start -> Goal by stat_tvd loss 0;
-}
+protocol PSI_CA(ZKP: SigmaBullets)
+  assuming DDH(G), DLOG(G)
+  threat malicious static (1-of-2, PPT)
+  oracles H: ROM("psi_ca/w")
+:
+  parties: [Client, Server]
+  state: last_round = 0, acc = enc.zero()
+
+  round r in 1..=delta:
+    Client: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+            pi_C       <-$ ZKP.prove("psi_ca/c", (r, C_r), wit)
+    Client -> Server: (r, C_r, pi_C)
+
+    Server: verify r == last_round + 1                    else abort("replay")
+            verify ZKP.verify("psi_ca/c", (r, C_r), pi_C) else abort("bad_zkp_c")
+            w = H(r, C_r)
+            acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
+            (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+    Server -> Client: (r, d_r, pi_S)
+
+    Client: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+            output RoundCard(r, enc.combine_dlog_small(sk_c, d_r, m_max))
 
 theorem psi_ca_client_privacy : Computational {
   bound: Adv_DDH(P384) + (delta + q_H)^2 / 2^lambda;
@@ -105,17 +126,76 @@ theorem psi_ca_client_privacy : Computational {
 `,
   },
   {
+    id: "schnorr-id",
+    group: "Protocols",
+    name: "schnorr_id.oven",
+    path: "tests/phase03a/protocol_v2.oven",
+    description: "3-Round Schnorr Identification Protocol over Ristretto255",
+    source: `// 3-Round Schnorr Identification Protocol (Malicious-Secure under DLOG + ROM)
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+
+protocol SchnorrID(G: PrimeOrderGroup(lambda))
+  assuming DDH, DLOG
+  threat malicious
+  oracles H: ROM("schnorr/v2")
+:
+  parties: [Prover, Verifier]
+
+  round 1:
+    Prover: r <-$ Z_q
+            A = g^r
+    Prover -> Verifier: A
+
+  round 2:
+    Verifier: c <-$ Z_q
+    Verifier -> Prover: c
+
+  round 3:
+    Prover: z = r + c * sk
+    Prover -> Verifier: z
+    Verifier: verify g^z == A * pk^c else abort("bad_schnorr_response")
+              output true
+`,
+  },
+  {
     id: "tls13",
     group: "Course Specs (Phase 4)",
     name: "tls_classic_vs_tls13.oven",
     path: "tests/phase04/tls_classic_vs_tls13.oven",
-    description: "TLS 1.2 RSA Key Transport vs. TLS 1.3 Ephemeral ECDHE + HKDF",
-    source: `// TLS 1.2 (static RSA) vs TLS 1.3 (ephemeral ECDHE + HKDF key schedule)
-// Run Roast or Bake to compare forward-secrecy guarantees.
-let psk = SHA256("tls13-early-secret");
-let dhe = P256.dh_ephemeral();
-let hs_secret = HKDF_Extract(psk, dhe);
-print("TLS 1.3 Handshake Secret derived with Forward Secrecy:", hs_secret);
+    description: "TLS 1.3 Ephemeral ECDHE + Transcript-Bound CertVerify & AES-GCM",
+    source: `// TLS 1.3 Ephemeral ECDHE Handshake with Transcript Authentication & AES-GCM
+level L2
+import std.ec.P256
+import std.hash.SHA256
+import std.crypto.{AES_GCM, HMAC_SHA256}
+
+protocol TLS13_Handshake
+  assuming DDH(P256), PRF(HMAC_SHA256)
+  threat active_mitm
+:
+  parties: [Client, Server]
+
+  phase Handshake:
+    Client: x <-$ Z_q
+            share_c = P256.G * x
+            nc <-$ rand_bytes(32)
+    Client -> Server: (ClientHello, nc, share_c)
+
+    Server: y <-$ Z_q
+            share_s = P256.G * y
+            ns <-$ rand_bytes(32)
+            th = SHA256(ClientHello, ServerHello, share_c, share_s)
+            cert_verify = Ed25519.sign(server_sk, th)
+            finished = HMAC_SHA256(hs_key, th)
+    Server -> Client: (ServerHello, ns, share_s, cert_verify, finished)
+
+  phase ApplicationData:
+    Client: verify Ed25519.verify(server_pk, th, cert_verify) else abort("bad_cert")
+            verify finished == HMAC_SHA256(hs_key, th)        else abort("mitm_detected")
+            ct = AES_GCM.encrypt(app_key, iv, th, "GET / HTTP/2")
+    Client -> Server: AES_GCM(ct, tag)
 `,
   },
   {
@@ -123,25 +203,54 @@ print("TLS 1.3 Handshake Secret derived with Forward Secrecy:", hs_secret);
     group: "Course Specs (Phase 4)",
     name: "needham_schroeder_denning_sacco.oven",
     path: "tests/phase04/needham_schroeder_denning_sacco.oven",
-    description: "Needham–Schroeder Lowe Fix & Denning–Sacco Replay Counterexample",
-    source: `// Needham-Schroeder Public Key (Lowe's MitM Fix) & Denning-Sacco
-// Inspect party views and message transcripts via Trace.
-let na = rand_bytes(16);
-let nb = rand_bytes(16);
-let msg2 = enc_pk("Alice", concat(na, nb, "Bob"));
-print("NSL Msg2 includes responder identity Bob:", msg2);
+    description: "Needham-Schroeder-Lowe (NSL) Mutual Auth Protocol",
+    source: `// Needham-Schroeder Public Key with Lowe's Responder Identity Fix (NSL)
+level L1
+import std.crypto.AES_GCM
+
+protocol NeedhamSchroederLowe
+  assuming IND_CCA2
+  threat active_mitm
+:
+  parties: [Alice, Bob]
+
+  round 1:
+    Alice: na <-$ rand_bytes(16)
+    Alice -> Bob: enc_pk(pk_B, (na, "Alice"))
+
+  round 2:
+    Bob: nb <-$ rand_bytes(16)
+    Bob -> Alice: enc_pk(pk_A, (na, nb, "Bob"))
+
+  round 3:
+    Alice: verify recv_id == "Bob" else abort("lowe_mitm_detected")
+    Alice -> Bob: enc_pk(pk_B, nb)
+    Bob: verify recv_nb == nb else abort("bad_nonce")
+         output session_key(na, nb)
 `,
   },
   {
-    id: "pki",
-    group: "Course Specs (Phase 4)",
-    name: "pki_x509_and_openpgp.oven",
-    path: "tests/phase04/pki_x509_and_openpgp.oven",
-    description: "Hierarchical X.509 CA Chain vs. OpenPGP Web-of-Trust",
-    source: `// Hierarchical X.509 Certificate Chain vs. OpenPGP Web-of-Trust
-let root_sig = Ed25519.sign("root_sk", "intermediate_pk");
-let leaf_sig = Ed25519.sign("inter_sk", "leaf_pk");
-print("X.509 chain verified:", Ed25519.verify("root_pk", "intermediate_pk", root_sig));
+    id: "zk-withdraw",
+    group: "Primitives & Ciphers",
+    name: "zk_withdraw.oven",
+    path: "tests/phase03b/zk_underconstrained.oven",
+    description: "Poseidon2 Private Withdraw zk_tx Circuit (Component Flow view)",
+    source: `// Properly Constrained Private Withdraw zk_tx Circuit (Component Flow Mode)
+level L1
+import std.hash.Poseidon2
+
+zk_tx SafeWithdraw(root: Field, nullifier: Field, new_commit: Field, recipient: Field)
+  private: (sk: Field, amount: Field, balance: Field, path: MerklePath)
+  require:
+    merkle_verify(root, commit(sk, balance), path)
+    nullifier == Poseidon2(sk, amount)
+    new_commit == commit(balance - amount, recipient)
+    amount >= 0 and amount <= balance
+
+test "Poseidon2 nullifier is deterministic":
+  n1 = Poseidon2(42, 100)
+  n2 = Poseidon2(42, 100)
+  assert(n1 == n2, "Poseidon2 determinism")
 `,
   },
   {
@@ -151,10 +260,20 @@ print("X.509 chain verified:", Ed25519.verify("root_pk", "intermediate_pk", root
     path: "benchmarks/phase01_cross_tool/proofoven/w2_aes128_scratch.oven",
     description: "Full FIPS 197 AES-128 from scratch — try Trace --into-primitives",
     source: `// FIPS 197 AES-128 Benchmark & Subcomponent Primitive Trace
-let key = 0x2b7e151628aed2a6abf7158809cf4f3c;
-let pt  = 0x3243f6a8885a308d313198a2e0370734;
-let ct  = AES128.encrypt(key, pt);
-print("AES-128 FIPS 197 test vector:", ct);
+level L1
+import std.crypto.AES128
+
+fn encrypt_block(key: Bytes, pt: Bytes) -> Bytes:
+  return AES128.encrypt(key, pt)
+
+key = hex"2b7e151628aed2a6abf7158809cf4f3c"
+pt  = hex"3243f6a8885a308d313198a2e0370734"
+ct  = encrypt_block(key, pt)
+print("AES-128 FIPS 197 test vector:", ct)
+
+test "FIPS 197 Appendix B test vector":
+  expected = hex"3925841d02dc09fbdc118597196a0b32"
+  assert(ct == expected, "AES-128 ciphertext mismatch")
 `,
   },
 ];
@@ -411,9 +530,12 @@ export default function App() {
   const [buffers, setBuffers] = useState<Record<string, string>>(() =>
     Object.fromEntries(LIBRARY_FILES.map((f) => [f.id, f.source]))
   );
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("files");
   const [level, setLevel] = useState<RigorLevel>("L3");
   const [quantum, setQuantum] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<InspectorTab>("proof_dag");
+  const [activeTab, setActiveTab] = useState<InspectorTab>("protocol_diagram");
+  const [activeLine, setActiveLine] = useState<number>(1);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<OvenAction | null>(null);
   const [lastResult, setLastResult] = useState<OvenResponse | null>(() =>
     buildBrowserMockResponse("bake", {
@@ -424,6 +546,29 @@ export default function App() {
     })
   );
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
   const currentFile = useMemo(
     () => LIBRARY_FILES.find((f) => f.id === selectedId) ?? LIBRARY_FILES[0],
     [selectedId]
@@ -431,6 +576,136 @@ export default function App() {
   const currentSource = buffers[currentFile.id] ?? currentFile.source;
   const lineCount = useMemo(() => currentSource.split("\n").length, [currentSource]);
   const inTauri = isTauriRuntime();
+
+  const updateActiveLineFromCursor = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    const pos = el.selectionStart ?? 0;
+    const line = el.value.slice(0, pos).split("\n").length;
+    setActiveLine(line);
+  }, []);
+
+  const handleSelectLine = useCallback(
+    (lineNumber: number) => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const lines = currentSource.split("\n");
+      const clamped = Math.max(1, Math.min(lines.length, lineNumber));
+      let startOffset = 0;
+      for (let i = 0; i < clamped - 1; i++) {
+        startOffset += lines[i].length + 1;
+      }
+      const endOffset = startOffset + (lines[clamped - 1]?.length ?? 0);
+      ta.focus();
+      ta.setSelectionRange(startOffset, endOffset);
+      const lineHeightPx = 19.375;
+      const targetScrollTop = Math.max(
+        0,
+        (clamped - 1) * lineHeightPx - ta.clientHeight * 0.35
+      );
+      ta.scrollTop = targetScrollTop;
+      if (gutterRef.current) {
+        gutterRef.current.scrollTop = targetScrollTop;
+      }
+      setActiveLine(clamped);
+    },
+    [currentSource]
+  );
+
+  const handleInsertPrimitive = useCallback(
+    (primitive: StdlibPrimitive, mode: "full" | "import_only") => {
+      const src = currentSource;
+      const importLine = `import ${primitive.modulePath}`;
+      const escapedMod = primitive.modulePath.replace(/\./g, "\\.");
+      const parts = primitive.modulePath.split(".");
+      const base = parts.slice(0, -1).join("\\.");
+      const sym = parts[parts.length - 1];
+      const alreadyImported =
+        new RegExp(`^\\s*import\\b.*\\b${escapedMod}\\b`, "m").test(src) ||
+        new RegExp(
+          `^\\s*import\\b.*\\b${base}\\.\\{[^}]*\\b${sym}\\b[^}]*\\}`,
+          "m"
+        ).test(src);
+
+      let nextSource = src;
+      let importDelta = 0;
+
+      if (!alreadyImported) {
+        const lines = src.split("\n");
+        let insertAfterIdx = -1;
+        let lastImportIdx = -1;
+        let levelIdx = -1;
+        let leadingCommentEnd = -1;
+
+        for (let i = 0; i < lines.length; i++) {
+          const t = lines[i].trim();
+          if (i === leadingCommentEnd + 1 && (t.startsWith("//") || t === "")) {
+            leadingCommentEnd = i;
+          }
+          if (/^level\s+L[0-3]\b/.test(t) && levelIdx === -1) {
+            levelIdx = i;
+          }
+          if (/^import\s+/.test(t)) {
+            lastImportIdx = i;
+          }
+        }
+
+        if (lastImportIdx >= 0) insertAfterIdx = lastImportIdx;
+        else if (levelIdx >= 0) insertAfterIdx = levelIdx;
+        else if (leadingCommentEnd >= 0) insertAfterIdx = leadingCommentEnd;
+
+        lines.splice(insertAfterIdx + 1, 0, importLine);
+        nextSource = lines.join("\n");
+        importDelta = importLine.length + 1;
+      }
+
+      let cursorAfterInsert: number | null = null;
+      if (mode === "full") {
+        const ta = textareaRef.current;
+        const isFocused = document.activeElement === ta;
+        const rawPos =
+          ta && isFocused && typeof ta.selectionStart === "number"
+            ? ta.selectionStart + importDelta
+            : nextSource.length;
+        const insertPos = Math.max(0, Math.min(nextSource.length, rawPos));
+        const before = nextSource.slice(0, insertPos);
+        const after = nextSource.slice(insertPos);
+        const prefix =
+          before.length === 0
+            ? ""
+            : before.endsWith("\n\n")
+              ? ""
+              : before.endsWith("\n")
+                ? "\n"
+                : "\n\n";
+        const suffix = after.startsWith("\n") || after.length === 0 ? "\n" : "\n\n";
+        const block = `${prefix}${primitive.snippet}${suffix}`;
+        nextSource = `${before}${block}${after}`;
+        cursorAfterInsert = before.length + block.length;
+      }
+
+      setBuffers((prev) => ({ ...prev, [currentFile.id]: nextSource }));
+
+      if (mode === "full") {
+        showToast(`Inserted ${primitive.name}`);
+      } else if (alreadyImported) {
+        showToast(`${primitive.name} already imported`);
+      } else {
+        showToast(`Imported ${primitive.name}`);
+      }
+
+      if (cursorAfterInsert !== null) {
+        const finalCursor = cursorAfterInsert;
+        window.requestAnimationFrame(() => {
+          const ta = textareaRef.current;
+          if (!ta) return;
+          ta.focus();
+          ta.setSelectionRange(finalCursor, finalCursor);
+          updateActiveLineFromCursor(ta);
+        });
+      }
+    },
+    [currentFile.id, currentSource, showToast, updateActiveLineFromCursor]
+  );
 
   const handleAction = async (action: OvenAction) => {
     setBusyAction(action);
@@ -546,64 +821,117 @@ export default function App() {
       </header>
 
       <div className="studio-body">
-        {/* Left Sidebar: File & Library Browser */}
+        {/* Left Sidebar: Files | Stdlib Picker */}
         <aside className="sidebar">
-          <div className="panel-header">
-            <span>Library &amp; Specs</span>
-            <span>{LIBRARY_FILES.length} files</span>
+          <div className="sidebar-tabs" role="tablist" aria-label="Sidebar view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === "files"}
+              className={`sidebar-tab-btn ${sidebarTab === "files" ? "active" : ""}`}
+              onClick={() => setSidebarTab("files")}
+            >
+              Files ({LIBRARY_FILES.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === "stdlib"}
+              className={`sidebar-tab-btn ${sidebarTab === "stdlib" ? "active" : ""}`}
+              onClick={() => setSidebarTab("stdlib")}
+            >
+              Stdlib
+            </button>
           </div>
-          <div className="file-list">
-            {groups.map((group) => (
-              <div key={group}>
-                <div className="file-group-label">{group}</div>
-                {LIBRARY_FILES.filter((f) => f.group === group).map((entry) => (
-                  <button
-                    key={entry.id}
-                    className={`file-item ${entry.id === currentFile.id ? "active" : ""}`}
-                    onClick={() => setSelectedId(entry.id)}
-                  >
-                    <span className="file-item-name">{entry.name}</span>
-                    <span className="file-item-desc">{entry.description}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
+
+          {sidebarTab === "files" ? (
+            <div className="file-list">
+              {groups.map((group) => (
+                <div key={group}>
+                  <div className="file-group-label">{group}</div>
+                  {LIBRARY_FILES.filter((f) => f.group === group).map((entry) => (
+                    <button
+                      key={entry.id}
+                      className={`file-item ${entry.id === currentFile.id ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedId(entry.id);
+                        setActiveLine(1);
+                      }}
+                    >
+                      <span className="file-item-name">{entry.name}</span>
+                      <span className="file-item-desc">{entry.description}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <StdlibPicker
+              source={currentSource}
+              onInsertPrimitive={handleInsertPrimitive}
+            />
+          )}
         </aside>
 
         {/* Center Pane: .oven Code Editor */}
         <main className="editor-pane">
           <div className="editor-meta">
             <span>{currentFile.path}</span>
-            <span>
-              {lineCount} lines · UTF-8 · <code>.oven</code>
+            <span className="editor-meta-right">
+              {toastMessage && <span className="editor-toast">{toastMessage}</span>}
+              <span>
+                Ln {activeLine} · {lineCount} lines · <code>.oven</code>
+              </span>
             </span>
           </div>
           <div className="editor-container">
-            <div className="editor-gutter" aria-hidden="true">
-              {Array.from({ length: lineCount }, (_, idx) => (
-                <div key={idx}>{idx + 1}</div>
-              ))}
+            <div className="editor-gutter" ref={gutterRef} aria-hidden="true">
+              {Array.from({ length: lineCount }, (_, idx) => {
+                const ln = idx + 1;
+                return (
+                  <div
+                    key={idx}
+                    className={ln === activeLine ? "gutter-active" : undefined}
+                  >
+                    {ln}
+                  </div>
+                );
+              })}
             </div>
             <textarea
+              ref={textareaRef}
               className="editor-textarea"
               spellCheck={false}
               value={currentSource}
-              onChange={(e) =>
-                setBuffers((prev) => ({ ...prev, [currentFile.id]: e.target.value }))
-              }
+              onChange={(e) => {
+                setBuffers((prev) => ({ ...prev, [currentFile.id]: e.target.value }));
+                updateActiveLineFromCursor(e.target);
+              }}
+              onClick={(e) => updateActiveLineFromCursor(e.currentTarget)}
+              onKeyUp={(e) => updateActiveLineFromCursor(e.currentTarget)}
+              onScroll={(e) => {
+                if (gutterRef.current) {
+                  gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                }
+              }}
             />
           </div>
         </main>
 
-        {/* Right Inspector: Proof DAG, Bit-Security, and Console */}
+        {/* Right Inspector: Protocol Diagram, Proof DAG, Bit-Security, and Console */}
         <section className="inspector-pane">
           <div className="inspector-tabs">
+            <button
+              className={`tab-btn ${activeTab === "protocol_diagram" ? "active" : ""}`}
+              onClick={() => setActiveTab("protocol_diagram")}
+            >
+              Protocol Diagram
+            </button>
             <button
               className={`tab-btn ${activeTab === "proof_dag" ? "active" : ""}`}
               onClick={() => setActiveTab("proof_dag")}
             >
-              Proof DAG &amp; Hops
+              Proof DAG
             </button>
             <button
               className={`tab-btn ${activeTab === "bit_security" ? "active" : ""}`}
@@ -619,7 +947,19 @@ export default function App() {
             </button>
           </div>
 
-          <div className="inspector-content">
+          <div
+            className={`inspector-content ${
+              activeTab === "protocol_diagram" ? "diagram-mode" : ""
+            }`}
+          >
+            {activeTab === "protocol_diagram" && (
+              <ProtocolFlowDiagram
+                source={currentSource}
+                fileName={currentFile.name}
+                activeLine={activeLine}
+                onSelectLine={handleSelectLine}
+              />
+            )}
             {activeTab === "proof_dag" && (
               <>
                 <div className="card">
