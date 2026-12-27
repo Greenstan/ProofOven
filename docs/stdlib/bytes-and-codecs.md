@@ -123,8 +123,6 @@ test "std.text round-trips":
 
 - `io.read_json(path: Str) -> Value`
 - `io.read_csv(path: Str) -> Value[*]`
-- `io.read_text(path: Str) -> Str`
-- `io.write_json(path: Str, val: Value) -> Unit`
 
 #### Runnable Example
 
@@ -133,8 +131,8 @@ import std.io
 
 test "Load workspace JSON vector":
   // Allowed inside test/scenario/bench; rejected in proofs with E_PROOF_IMPURE_IO
-  cfg = io.read_text("ProofOven.kitchen")
-  assert(len(cfg) > 0)
+  data = io.read_json("benchmarks/v2/results.json")
+  assert(len(keys(data)) > 0)
 ```
 
 #### Further Reading
