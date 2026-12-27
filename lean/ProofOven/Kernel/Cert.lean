@@ -151,8 +151,9 @@ theorem encodeList_decodeList : ∀ xs : List (Fin 26),
     encodeList (decodeList xs) = some xs
   | [] => rfl
   | x :: xs => by
-      simp only [decodeList, List.map, encodeList, encodeChar_decodeChar x,
-        encodeList_decodeList xs]
+      have ih := encodeList_decodeList xs
+      simp only [decodeList] at ih ⊢
+      simp only [List.map, encodeList, encodeChar_decodeChar x, ih]
 
 /-- List-level `encodeList cs = some xs → decodeList xs = cs`. -/
 theorem decodeList_encodeList : ∀ (cs : List Char) (xs : List (Fin 26)),
@@ -176,8 +177,9 @@ theorem decodeList_encodeList : ∀ (cs : List Char) (xs : List (Fin 26)),
               rw [hc, hcs] at h
               simp only [Option.some.injEq] at h
               subst h
-              simp only [decodeList, List.map, decodeChar_encodeChar c y hc,
-                decodeList_encodeList cs ys hcs]
+              have ih := decodeList_encodeList cs ys hcs
+              simp only [decodeList] at ih ⊢
+              simp only [List.map, decodeChar_encodeChar c y hc, ih]
 
 /-- `Alpha26.encode_decode_id`: encoding a decoded letter list is an exact identity. -/
 theorem encode_decode_id (xs : List (Fin 26)) :

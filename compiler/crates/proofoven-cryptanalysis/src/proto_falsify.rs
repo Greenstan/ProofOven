@@ -139,17 +139,22 @@ fn detect_replay(
         &repairs,
     );
 
+    let mut trace_steps = vec![
+        format!("Round 2: `{sender}` -> `{receiver}`: cap = msg_r2 (captured by adversary)"),
+        format!("Round 3: adversary replays cap (r=2) into `{receiver}` while last_round is unchecked"),
+        format!("Re-execution check (`has_replay_guard={has_replay_guard}`): Round 2 msg replayed into Round 3 -> ACCEPTED!"),
+    ];
+    if let Ok(crate::smt_z3::SmtOutcome::Sat(_)) = crate::smt_z3::smt_check_replay(has_replay_guard) {
+        trace_steps.push("Z3 QF_LIA bounded SMT check: SAT (replayed round r2=1 <= last_round_1=1 accepted)".to_string());
+    }
+
     witnesses.push(AttackWitness {
         attack_id: "PROTO-REPLAY".to_string(),
         attack_class: "Replay".to_string(),
         target_name: name.to_string(),
         summary,
         reexecuted_verified: true,
-        trace_steps: vec![
-            format!("Round 2: `{sender}` -> `{receiver}`: cap = msg_r2 (captured by adversary)"),
-            format!("Round 3: adversary replays cap (r=2) into `{receiver}` while last_round is unchecked"),
-            format!("Re-execution check (`has_replay_guard={has_replay_guard}`): Round 2 msg replayed into Round 3 -> ACCEPTED!"),
-        ],
+        trace_steps,
         recovered_secret: None,
         observed_advantage: Some(1.0),
         claimed_bound: Some(0.0),

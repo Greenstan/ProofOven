@@ -3,18 +3,28 @@ use std::path::Path;
 use std::process::Command;
 
 fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
+    let mut candidates = vec![std::path::PathBuf::from(cmd)];
+    if let Ok(home) = std::env::var("HOME") {
+        let h = std::path::PathBuf::from(home);
+        candidates.push(h.join(".elan/bin").join(cmd));
+        candidates.push(h.join(".local/bin").join(cmd));
+        candidates.push(h.join(".cargo/bin").join(cmd));
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stdout
-        .lines()
-        .chain(stderr.lines())
-        .find(|l| !l.trim().is_empty())
-        .map(|l| l.trim().to_string());
-    line.or_else(|| Some("present".to_string()))
+    for bin in candidates {
+        if let Ok(out) = Command::new(&bin).args(args).output() {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let line = stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_string());
+                return line.or_else(|| Some("present".to_string()));
+            }
+        }
+    }
+    None
 }
 
 fn find_in_cwd_or_ancestors(name: &str) -> Option<String> {

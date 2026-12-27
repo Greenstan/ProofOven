@@ -9,4 +9,4 @@ defaultTargets = ["ProofOven"]
 [[lean_lib]]
 name = "ProofOven"
 roots = ["ProofOven.Kernel"]
-globs = ["ProofOven.Kernel.+"]
+globs = ["ProofOven.Kernel.*"]

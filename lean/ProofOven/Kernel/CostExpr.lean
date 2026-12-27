@@ -29,6 +29,20 @@ def zero : CostExpr Var := .const 0
 /-- Multiplicative identity cost expression (`1`). -/
 def one : CostExpr Var := .const 1
 
+/-- Pure integer square root (`floor(√n)`) with zero Mathlib dependencies. -/
+def isqrtAux (n fuel lo hi : Nat) : Nat :=
+  match fuel with
+  | 0 => lo
+  | fuel' + 1 =>
+      if hi ≤ lo + 1 then lo
+      else
+        let mid := (lo + hi) / 2
+        if mid * mid ≤ n then isqrtAux n fuel' mid hi
+        else isqrtAux n fuel' lo mid
+
+def isqrt (n : Nat) : Nat :=
+  if n ≤ 1 then n else isqrtAux n (n + 1) 1 (n + 1)
+
 /-- Evaluate a symbolic cost expression under a concrete parameter assignment. -/
 def eval (env : Var → Nat) : CostExpr Var → Nat
   | .const n    => n
@@ -37,7 +51,7 @@ def eval (env : Var → Nat) : CostExpr Var → Nat
   | .mul e₁ e₂  => eval env e₁ * eval env e₂
   | .pow e₁ e₂  => Nat.pow (eval env e₁) (eval env e₂)
   | .log2 e     => Nat.log2 (eval env e)
-  | .sqrt e     => Nat.sqrt (eval env e)
+  | .sqrt e     => isqrt (eval env e)
   | .max e₁ e₂  => Nat.max (eval env e₁) (eval env e₂)
 
 /-- Semantic (extensional) equality of symbolic cost expressions. -/
@@ -74,23 +88,19 @@ theorem add_assoc (e₁ e₂ e₃ : CostExpr Var) :
 theorem max_zero_left (e : CostExpr Var) : SemEq (.max zero e) e := by
   intro env
   simp [eval, zero]
-  omega
 
 theorem max_zero_right (e : CostExpr Var) : SemEq (.max e zero) e := by
   intro env
   simp [eval, zero]
-  omega
 
 theorem max_comm (e₁ e₂ : CostExpr Var) : SemEq (.max e₁ e₂) (.max e₂ e₁) := by
   intro env
-  simp [eval]
-  omega
+  simp [eval, Nat.max_comm]
 
 theorem max_assoc (e₁ e₂ e₃ : CostExpr Var) :
     SemEq (.max (.max e₁ e₂) e₃) (.max e₁ (.max e₂ e₃)) := by
   intro env
-  simp [eval]
-  omega
+  simp [eval, Nat.max_assoc]
 
 end CostExpr
 

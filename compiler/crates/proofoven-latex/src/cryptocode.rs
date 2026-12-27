@@ -348,7 +348,10 @@ pub fn render_expr(expr: &Expr) -> String {
             let l = render_expr(&lhs.node);
             let r = render_expr(&rhs.node);
             match op {
-                BinOp::Pow => format!("{l}^{{{r}}}"),
+                BinOp::Pow => match lhs.node {
+                    Expr::Binary { .. } | Expr::Unary { .. } => format!("({l})^{{{r}}}"),
+                    _ => format!("{l}^{{{r}}}"),
+                },
                 BinOp::Mul => format!(r"{l} \cdot {r}"),
                 BinOp::Div => format!(r"\frac{{{l}}}{{{r}}}"),
                 BinOp::Mod => format!(r"{l} \bmod {r}"),
