@@ -458,7 +458,8 @@ Run(run_id=0, seed=0xdeadbeef)                          [seq 0]
 ```
 
 Additional supported subcomponent examples include:
-- **Symmetric primitives:** DES/AES SubBytes (S-box lookups with input/output byte values), ShiftRows, MixColumns, Feistel rounds, key schedule expansion rounds.
+- **Symmetric primitives:** DES/AES SubBytes (S-box lookups with input/output byte values), ShiftRows, MixColumns, Feistel rounds, key schedule expansion rounds, ChaCha20 quarter-rounds.
+- **Hash & sponge primitives (opt-in `--into-primitives` / `SHA256_trace`):** SHA-256 (padded 512-bit message blocks, message schedule `W[0..64]`, and per-round `(a..h)` compression state transitions), SHA-3 / Keccak-f[1600] sponge rounds (`theta`, `rho`, `pi`, `chi`, `iota`), and BLAKE3 compression chunks. Disabled by default so normal `roast`/`sweep`/`bench` runs keep zero-overhead fast paths.
 - **Lattice / HE primitives:** NTT/INTT butterfly stages, modulus switching, relinearization, noise-budget tracking per ciphertext.
 - **Zero-Knowledge primitives:** Prover commit/blind generation, Fiat–Shamir challenge derivation, response computation, verifier equation checks.
 

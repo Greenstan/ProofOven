@@ -73,6 +73,8 @@ oven trace <file.oven | trace.oventrace.jsonl> \
 
 Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. `--break-on` halts automatically on protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or specific protocol rounds (`round:<r>`).
 
+> **Planned (Phase 4 — Opt-In Primitive Internals):** `--into-primitives` (and `SHA256_trace`) will record step-by-step internal states for built-in stdlib primitives—such as SHA-256 padded blocks, message schedule `W[0..64]`, and per-round `(a..h)` compression state, plus AES SubBytes/ShiftRows/MixColumns, ChaCha20 quarter-rounds, SHA-3 sponge rounds, and NTT butterflies—while keeping normal `roast`/`sweep`/`bench` runs on the fast uninstrumented path.
+
 ---
 
 ## 3. Security Proving, Cryptanalysis & Complexity Commands
