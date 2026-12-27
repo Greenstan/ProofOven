@@ -148,6 +148,51 @@ Using `proptest` (randomized valid inputs + edge-case generators) and `cargo-fuz
 
 ---
 
+### 1.4 Phase 0–1 Multi-Scenario Algorithm, Individual Syntax-Feature & Large-File Stress Suite (`tests/phase01/`)
+
+To ensure the `.oven` language and Phase 0–1 runtime are rock-solid, fast, and genuinely pleasant to write before Phase 2 proof automation builds on top, `tests/phase01/` enforces three dedicated test batteries covering **correctness**, **performance**, and **elegance/readability**.
+
+#### A. Multi-Scenario Algorithm Test Matrix (`tests/phase01/algorithms/`)
+
+Every Phase 0–1 cipher and protocol is tested across **7 distinct scenario families** (not just single happy-path vectors):
+
+| Target Algorithm / Protocol | S1: Exact KAT & Edge Cases | S2: Seeded Random Sweeps (`<-$`) | S3: Algorithmic Input Generators (`<- gen`) | S4: Concrete vs. `stub` (`using`) | S5: Adversarial / `oven bake` | S6: Multi-Round Logs & Trace | S7: `eval`/`repl` & `bench` (`time`/`bigo`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Caesar Cipher** (`BRK-19`) | `"HELLO"` +3 → `"KHOOR"`, shift `0`/`25`, empty & 1-char, wraparound | 10k random `(pt, k)` round-trip `dec(enc(pt, k), k) == pt` | Length-sweep generator `len = 1..4096` + skewed English-freq generator | Direct `Z_26` vs. abstract `Group` shift | `🔥 BURNT`: exhaustive 26-key & chi-squared freq recovery witness | `print`/`assert` step log | `oven eval` one-liner + `bench` (`O(n)` + ns/op) |
+| **Vigenère (Repeating & One-Time)** (`BRK-20` / `STR-27`) | Classical KATs, key len `1`, `m < n`, `m == n`, `m > n` | 10k random `(pt, k)` across key ratios `m/n` | Generator varying `m` vs. `n` (`m=4`, `m=n`) | Concrete `Z_26` vs. `stub` pad | `🔥 BURNT` for repeating (`m < n`: Kasiski/IC); passes L1 when `m >= n` | Round-index key-byte trace | `oven eval` + `bench` (`O(n)` scaling) |
+| **Feistel Network (1r–4r)** (`BRK-21` / `STR-28`) | Exact 1r/2r/3r/4r round-trip KATs, asymmetric halves, zero-key | 10k sweeps testing invertibility for arbitrary non-invertible `F` | Generator of structured `L_0 == R_0` & chosen-plaintext pairs | Arrow closure `F = (r, k) => ...` vs. `stub IdealPRF` vs. concrete `SHA256` | `🔥 BURNT`: 1r/2r CPA distinguisher witnesses; 3r/4r unburnt | Per-round `(L_i, R_i)` `log` & `oven trace` | Direct `Feistel(4, F)(pt, ks)` + `bench` (`O(r)`) |
+| **AES-128 (From Scratch)** | **NIST FIPS 197** Appendix C.1 & B intermediate states (`SubBytes`/`ShiftRows`/`MixColumns`/`AddRoundKey`), all-0 & all-1 | 10k random `(pt, k)` differential check vs. `RustCrypto` `aes` crate | Avalanche/Hamming-weight generator (1-bit input flips across rounds) | Exact `GF(2^8)` S-box vs. lookup-table `sbox` | Round-reduced 1r–3r integral/distinguisher sanity checks | `oven trace` S-box & round state zoom | `oven eval` + `bench` (local ns/op & MB/s) |
+| **OTP & Shamir $(t,n)$ SS** | Exact bitvectors, boundary thresholds `(t=1, t=n)`, subset reconstruction | 10k random subsets of size `t` (reconstruct) & `t-1` (independent) | Generator sweeping `(t, n)` from `(2,3)` to `(16,32)` | Concrete `F_p` vs. `GF(2^8)` shares | Share-leakage / `t-1` drop mutant check | Share distribution & reconstruction log | `bench` `bigo` (`O(t^2)` Lagrange + `W_BIGO_MISMATCH` test) |
+| **ElGamal & Manual 3-Round Schnorr** | Exact group KATs, homomorphic add, valid/tampered `z` response | 10k random `(sk, m, r)` & proof/verify sweeps | Nonce-collision generator & bad-challenge generator | Concrete `Ristretto255` vs. `stub PrimeOrderGroup` | `🔥 BURNT` on Frozen Heart (weak FS) & nonce reuse | Full 3-round `(P, V)` `PartyView` logs | Direct `SchnorrID(P.sk=..., V.pk=...)` + `bench` |
+| **Toy 2PC OT & Garbled Circuit** | Exact 1-of-2 OT (`b=0,1`), NAND/XOR/AND garbled truth-table KATs | 5k random wire inputs & label keys | Circuit-depth generator (adders/comparators) | Concrete hash-based garbling vs. `stub IdealOT` | Malicious receiver / leaked-wire mutant check | Receiver/Sender views showing obliviousness | Direct callable `OT(...)` & `Garble.eval(...)` |
+| **Multi-Round `I-PSI-CA-E`** | Exact multi-round cardinality (`empty`, `disjoint`, `subset`, `equal`) | 5k random multi-round sets + constrained `where \|X inter Y\| == k` | Algorithmic generator `gen_sets(r)` growing `\|X_r\|` across `delta` rounds | `using H = SHA256` vs. `using H = H_ideal` (`RandomOracle`) | `🔥 BURNT` on replay mutant, missing `zkpVfy`, & Appendix A `1/4` bug | Full `delta`-round `res.views.S` & `res.views.L` logs | Direct `I_PSI_CA_E(...)` + `bench` `bigo` (`O(delta * \|X\|)`) |
+
+#### B. Individual Syntax-Feature Unit Tests (`tests/phase01/syntax/`)
+
+Every `.oven` language feature has isolated positive tests, negative diagnostic tests (asserting exact `E_*`/`W_*` codes & `miette` span snapshots on TTY and `NO_COLOR`), and lossless CST round-trip checks (`fmt(parse(src)) == src`):
+
+1. **Block & Lexical Hygiene:** Significant-indentation blocks (`:`) vs. `{}` braces & mixed nesting; all 26 hard keywords vs. contextual keywords freely used as identifiers (`round`, `key`, `state`, `proof`, `nonce`, `party`, `tag`, `share`, `bound`, `cost`).
+2. **Keyboard-First ASCII & Precedence:** Right-associative `^` exponentiation (`g^a^b`, `a * g^x`), `xor` bitwise, `||` concat vs. logical `or`, `<-$`, `->`, `=>`, `==>`, `<==>`, rejection of C-style `^` on `Bits` (`E_SYN_AMBIGUOUS_XOR`), and `oven lsp` visual prettification non-destructive round-trip.
+3. **Turing-Complete Control Flow:** `if`/`then`/`else`, `match` exhaustiveness, `for` ranges (`0..4`, `1..=delta`), `while`, `loop` with `break`/`continue`, general & mutual recursion, and rejection-sampling `while @ expected_iters(...)`.
+4. **First-Class Arrow Functions & Closures:** Single & multi-arg `(k, m) => ...`, curried `(k) => (m) => ...`, block-bodied closures, lexical capture, and passing closures into higher-order functions/ciphers.
+5. **Comprehensions, Slicing & Codecs:** 1D & nested 2D matrix comprehensions (`[[ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4]`), filtered set comprehensions, bit/byte slicing (`x[lo..hi]`), bidirectional numeric/field/bitvector literal inference, and `Alpha26`/`Utf8`/`Hex` codecs.
+6. **Multi-Round Protocols & Direct Calls:** Manual `round 1:` / `round 2:`, looped `round r in 1..=delta:`, reactive `on` triggers, inline `L -> S:` arrows, and calling both `fn` and `protocol` directly (`res.L.output`, `res.views.S`).
+7. **Tracing, Assertions, Generators & Stubs:** `print`/`log`/`assert` with live party-view inspection + automated verification that Lean IR lowering strips `print`/`log`/`bench` with zero semantic change; exact (`=`), random (`<-$`), constrained (`where`), algorithmic generator (`<- gen(r)` / `yield`), and pinned `coins(...)` inputs; `stub` declarations & `using` swaps.
+8. **Contracts, Benchmarks & Large-Theorem Syntax:** `bench` blocks (`time(...)`, `bigo(...)`, deliberate `W_BIGO_MISMATCH`), `zk_tx` / `contract` parsing & typing, and large-proof syntax (`lemma`, `game H2 = H1 with:`, multi-case `proof`, inline `~>` hop chains with `| loss:`, `check_bound`, `refine`).
+
+#### C. Large Complex Stress, Performance & Elegance Cases (`tests/phase01/large_cases/`)
+
+Four multi-hundred-line `.oven` suites simultaneously stress-test **correctness**, **compiler/runtime performance**, and **language elegance/readability**:
+
+| Stress Case | Scope & Size | Correctness Gate | Performance Gate | Elegance & Readability Gate |
+| :--- | :--- | :--- | :--- | :--- |
+| **`LC-01` Cipher Lab** | ~450 LOC: Caesar, Vigenère (repeating + OTP), parameterized 1r–4r Feistel (closure plug-ins), full from-scratch AES-128, 20+ scenarios, generators, `bench` | 100% KAT & `RustCrypto` differential match; 100% CST round-trip; `🔥 BURNT` on Caesar/Vigenère/1r–2r Feistel | Cold compile `< 40 ms`; 10k-trial Rayon sweep ≥ 10k ops/s | Zero mandatory `let`/`mut`/`;`/turbofish; ≤ 0.6× LOC of equivalent Rust/Cryptol; 100% plain QWERTY ASCII |
+| **`LC-02` Full `I-PSI-CA-E` Paper Suite** | ~400 LOC: `F_I_PSI_CA`, `I_PSI_CA_E`, concrete vs. `stub` RO, 8 scenarios (honest, replay, missing `zkpVfy`, constrained random, generator, pinned coins, Appendix A `1/4`), 3-case theorem, `oven cook --to latex` | All 8 scenarios & exact `🔥 BURNT` witnesses verified; generated Overleaf LaTeX compiles cleanly under `tectonic` | Cold compile `< 45 ms`; L1 falsifier catches replay & `1/4` bug in `< 2 s` | Reads like paper Fig. 2 + Fig. 4; `game H2 = H1 with:` diffs keep proof ≤ 70 LOC; zero LaTeX drift |
+| **`LC-03` Multi-Party & `zk_tx` Showcase** | ~350 LOC: Manual 3-round Schnorr, Shamir $(t,n)$, toy 2PC OT + Garbled Circuit, `zk_tx ShieldedTransfer`, direct calls & full `PartyView` logging | 100% KAT + view-transcript consistency + `print`/`log` proof-stripping invariant | Cold compile `< 40 ms`; `oven eval` cold startup + exec `< 100 ms` | Unified idiom across symmetric, PK, 2PC & ZKP with zero syntactic mode-switching |
+| **`LC-04` Synthetic 1,500-LOC Incremental Stress** | ~1,500 LOC across 50 modules, protocols, closures, comprehensions, lemmas & scenarios | 100% deterministic `TypedIR` BLAKE3 digest + lossless CST format round-trip | Cold parse/typecheck `< 150 ms`; 1-line incremental `salsa` edit re-check `< 10 ms`; RSS `< 256 MiB` | Zero parser/LSP lag; accurate `miette` diagnostics under injected errors at top, middle & bottom of file |
+
+---
+
 ## 2. Pillar 2 — Tri-Spectrum Primitive & Protocol Validation Suite (Broken vs. Weak vs. Strong)
 
 ProofOven must behave accurately across the **entire cryptographic strength spectrum**—never Rubber-Stamping broken schemes, never over-claiming security for marginal parameters, and cleanly certifying modern and information-theoretic designs.
