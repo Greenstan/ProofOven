@@ -124,11 +124,13 @@ pub fn cmd_roast(
     };
     let mut sections = vec![vec![
         format!(
-            "File    {}  (seed: {seed_label}, device: {used_device})",
+            "{}    {}  (seed: {seed_label}, device: {used_device})",
+            cfg.dim("File"),
             cfg.bold(&display)
         ),
         format!(
-            "Stats   {} ops · {:.2}ms · {} trace event(s)",
+            "{}   {} ops · {:.2}ms · {} trace event(s)",
+            cfg.dim("Stats"),
             report.op_count,
             elapsed_ms,
             report.trace.len()
@@ -166,14 +168,16 @@ pub fn cmd_roast(
 
     if report.last_value != Value::Unit {
         sections.push(vec![format!(
-            "Result  {}",
+            "{}  {}",
+            cfg.dim("Result"),
             cfg.emerald(&report.last_value.to_display_string())
         )]);
     }
 
     if let Some(tp) = save_trace {
         sections.push(vec![format!(
-            "Trace   saved {} event(s) → {}",
+            "{}   saved {} event(s) → {}",
+            cfg.dim("Trace"),
             report.trace.len(),
             tp.display()
         )]);

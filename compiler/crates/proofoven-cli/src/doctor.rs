@@ -100,10 +100,16 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
     };
 
     let s1 = vec![
-        format!("ProofOven CLI  v{version} ({}/{})", std::env::consts::OS, std::env::consts::ARCH),
-        format!("rustc          {rustc}"),
-        format!("cargo          {cargo}"),
-        format!("CPU threads    {threads}"),
+        format!(
+            "{}  {} ({}/{})",
+            cfg.dim("ProofOven CLI"),
+            cfg.bold(&format!("v{version}")),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        format!("{}          {rustc}", cfg.dim("rustc")),
+        format!("{}          {cargo}", cfg.dim("cargo")),
+        format!("{}    {}", cfg.dim("CPU threads"), cfg.cyan(&threads.to_string())),
     ];
     let s2 = vec![
         check(

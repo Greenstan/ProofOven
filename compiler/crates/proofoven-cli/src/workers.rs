@@ -218,6 +218,12 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
             } else {
                 Cell::new("available")
             }
+        } else if cfg.use_color {
+            Cell::new("missing").fg(Color::Rgb {
+                r: 148,
+                g: 163,
+                b: 184,
+            })
         } else {
             Cell::new("missing")
         };
@@ -243,6 +249,12 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
             } else {
                 Cell::new("available")
             }
+        } else if cfg.use_color {
+            Cell::new("unavailable").fg(Color::Rgb {
+                r: 148,
+                g: 163,
+                b: 184,
+            })
         } else {
             Cell::new("unavailable")
         };

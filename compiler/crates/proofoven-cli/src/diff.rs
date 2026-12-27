@@ -1,6 +1,6 @@
 use crate::common::{level_name, parse_and_lower_file, short_digest};
 use crate::render::{make_table, render_card, RenderConfig};
-use comfy_table::Cell;
+use comfy_table::{Cell, Color};
 use proofoven_ir::analyze_bigo;
 use proofoven_prover::{estimate_ir, ProverConfig, SecurityMetric};
 use proofoven_syntax::ast::{Expr, Spanned, TopDecl};
@@ -406,19 +406,22 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
 
     let mut sections = vec![vec![
         format!(
-            "Baseline  {}  (level: {}, digest: {})",
+            "{}  {}  (level: {}, digest: {})",
+            cfg.dim("Baseline"),
             cfg.bold(&loaded1.path),
             level_v1,
             cfg.cyan(short_digest(&loaded1.ir.blake3_digest))
         ),
         format!(
-            "Updated   {}  (level: {}, digest: {})",
+            "{}   {}  (level: {}, digest: {})",
+            cfg.dim("Updated"),
             cfg.bold(&loaded2.path),
             level_v2,
             cfg.cyan(short_digest(&loaded2.ir.blake3_digest))
         ),
         format!(
-            "Level     {}",
+            "{}     {}",
+            cfg.dim("Level"),
             if level_changed {
                 cfg.amber(&format!("{level_v1} -> {level_v2}"))
             } else {
@@ -515,12 +518,29 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
                 .delta_bits
                 .map(|v| format!("{v:+.1} b"))
                 .unwrap_or_else(|| "n/a".to_string());
+            let delta_cell = if cfg.use_color {
+                match d.delta_bits {
+                    Some(v) if v > 1e-6 => Cell::new(delta_s).fg(Color::Rgb {
+                        r: 52,
+                        g: 211,
+                        b: 153,
+                    }),
+                    Some(v) if v < -1e-6 => Cell::new(delta_s).fg(Color::Rgb {
+                        r: 239,
+                        g: 68,
+                        b: 68,
+                    }),
+                    _ => Cell::new(delta_s),
+                }
+            } else {
+                Cell::new(delta_s)
+            };
             tbl.add_row(vec![
                 Cell::new(&d.metric),
                 Cell::new(&d.target),
                 Cell::new(v1_s),
                 Cell::new(v2_s),
-                Cell::new(delta_s),
+                delta_cell,
             ]);
         }
         ssec.extend(tbl.to_string().lines().map(|l| l.to_string()));

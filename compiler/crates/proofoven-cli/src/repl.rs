@@ -1,6 +1,8 @@
 use crate::common::{build_eval_options, emit_io_error, read_source_file};
-use crate::render::{render_bigo_table, render_party_views, RenderConfig};
-use proofoven_cryptanalysis::{attack_summary, run_l1_falsifier};
+use crate::render::{
+    render_attack_report_card, render_bigo_table, render_card, render_party_views, RenderConfig,
+};
+use proofoven_cryptanalysis::run_l1_falsifier;
 use proofoven_eval::{Session, Value};
 use proofoven_ir::{analyze_bigo, lower_and_check};
 use proofoven_syntax::SourceFile;
@@ -154,21 +156,33 @@ pub fn cmd_repl(
             match name {
                 "q" | "quit" | "exit" => break,
                 "help" | "h" => {
-                    println!(
-                        "Meta commands:\n  \
-                         :help            Show this help\n  \
-                         :load <file>     Load an .oven file into session\n  \
-                         :bigo [<fn>]     Show static Big-O estimates\n  \
-                         :time <expr>     Measure wall-clock time for <expr>\n  \
-                         :bake            Run L1 falsifier over loaded definitions\n  \
-                         :views           Show accumulated PartyView table\n  \
-                         :reset           Reset session state\n  \
-                         :quit | :q       Exit REPL"
+                    let cmds = vec![
+                        format!("  {}  Show this help card", cfg.cyan(":help | :h      ")),
+                        format!("  {}  Load an .oven file into session", cfg.cyan(":load <file>    ")),
+                        format!("  {}  Show static Big-O estimates", cfg.cyan(":bigo [<fn>]    ")),
+                        format!("  {}  Measure wall-clock time for <expr>", cfg.cyan(":time <expr>    ")),
+                        format!(
+                            "  {}  Run L1 falsifier & cryptanalysis audit",
+                            cfg.cyan(":attack | :bake ")
+                        ),
+                        format!("  {}  Show accumulated PartyView table", cfg.cyan(":views          ")),
+                        format!("  {}  Reset session state", cfg.cyan(":reset          ")),
+                        format!("  {}  Exit REPL", cfg.cyan(":quit | :q      ")),
+                    ];
+                    print!(
+                        "{}",
+                        render_card(
+                            "ProofOven REPL Help",
+                            &cfg.cyan("META COMMANDS"),
+                            &[cmds],
+                            cfg,
+                            Some((125, 211, 252)),
+                        )
                     );
                 }
                 "load" => {
                     if arg.is_empty() {
-                        eprintln!("usage: :load <file.oven>");
+                        eprintln!("{} :load <file.oven>", cfg.amber("usage:"));
                     } else if let Err(e) =
                         load_into_session(Path::new(arg), &mut session, &mut history, cfg)
                     {
@@ -183,8 +197,13 @@ pub fn cmd_repl(
                             ests.retain(|e| e.target == arg);
                         }
                         if ests.is_empty() {
-                            println!("(no matching Big-O targets)");
+                            println!("{}", cfg.dim("(no matching Big-O targets)"));
                         } else {
+                            println!(
+                                "{} {}",
+                                cfg.emerald("✓"),
+                                cfg.dim(&format!("Big-O estimates ({} target(s)):", ests.len()))
+                            );
                             println!("{}", render_bigo_table(&ests, cfg));
                         }
                     }
@@ -192,7 +211,7 @@ pub fn cmd_repl(
                 },
                 "time" => {
                     if arg.is_empty() {
-                        eprintln!("usage: :time <expr>");
+                        eprintln!("{} :time <expr>", cfg.amber("usage:"));
                     } else {
                         match proofoven_syntax::parse_expr(arg) {
                             Ok(expr) => {
@@ -201,9 +220,10 @@ pub fn cmd_repl(
                                 let dt = t0.elapsed();
                                 match res {
                                     Ok(v) => println!(
-                                        "{} ({:.3} ms)",
+                                        "{} {} {}",
+                                        cfg.emerald("✓"),
                                         v.to_display_string(),
-                                        dt.as_secs_f64() * 1000.0
+                                        cfg.dim(&format!("({:.3} ms)", dt.as_secs_f64() * 1000.0))
                                     ),
                                     Err(e) => eprintln!("{} {e}", cfg.bright_red("error:")),
                                 }
@@ -214,18 +234,39 @@ pub fn cmd_repl(
                         }
                     }
                 }
-                "bake" => match build_repl_ast(&history) {
+                "bake" | "attack" => match build_repl_ast(&history) {
                     Ok(ast) => {
+                        let t0 = Instant::now();
                         let compiled = lower_and_check(ast);
                         let report = run_l1_falsifier(&compiled.ir);
-                        print!("{}", attack_summary(&report));
+                        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        let src = combined_source(&history);
+                        print!(
+                            "{}",
+                            render_attack_report_card(
+                                "ProofOven REPL Audit",
+                                "<repl>",
+                                &src,
+                                &report,
+                                elapsed_ms,
+                                cfg,
+                            )
+                        );
                     }
                     Err(e) => eprintln!("{} {e}", cfg.bright_red("error:")),
                 },
                 "views" => {
                     if session.party_views.is_empty() {
-                        println!("(no party views recorded yet)");
+                        println!("{}", cfg.dim("(no party views recorded yet)"));
                     } else {
+                        println!(
+                            "{} {}",
+                            cfg.cyan("◆"),
+                            cfg.dim(&format!(
+                                "Party views ({} party/parties):",
+                                session.party_views.len()
+                            ))
+                        );
                         println!("{}", render_party_views(&session.party_views, cfg));
                     }
                 }
@@ -235,7 +276,11 @@ pub fn cmd_repl(
                     println!("{} session reset", cfg.emerald("✓"));
                 }
                 other => {
-                    eprintln!("unknown command `:{other}` (try `:help`)");
+                    eprintln!(
+                        "{} unknown command `:{other}` {}",
+                        cfg.amber("repl:"),
+                        cfg.dim("(try `:help`)")
+                    );
                 }
             }
             continue;

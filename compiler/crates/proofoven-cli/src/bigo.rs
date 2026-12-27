@@ -75,9 +75,12 @@ pub fn cmd_bigo(
     }
 
     let mut sections = vec![vec![format!(
-        "File    {}  (BLAKE3: {})",
+        "{}    {}  {} {}{}",
+        cfg.dim("File"),
         cfg.bold(&loaded.path),
-        cfg.cyan(short_digest(&loaded.ir.blake3_digest))
+        cfg.dim("(BLAKE3:"),
+        cfg.cyan(short_digest(&loaded.ir.blake3_digest)),
+        cfg.dim(")")
     )]];
 
     if estimates.is_empty() {

@@ -6,10 +6,11 @@ import {
   CheckCircle2,
   Copy,
   Download,
-  ExternalLink,
   FileCode2,
+  FileText,
   Flame,
   Gauge,
+  Loader2,
   Play,
   Share2,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react'
+import { AttackReportCards } from '~/components/AttackReportCards'
 import { Navbar } from '~/components/Navbar'
 import { OvenEditor } from '~/components/OvenEditor'
 import { tokenizeLatex, tokenizeLean } from '~/lib/artifact-highlight'
@@ -88,6 +90,9 @@ function PlaygroundPage() {
   const [outputTab, setOutputTab] = useState<'main' | 'lean_tex' | 'raw'>('main')
   const [sharedCopied, setSharedCopied] = useState(false)
   const [artifactCopied, setArtifactCopied] = useState(false)
+  const [pdfMode, setPdfMode] = useState<'source' | 'pdf'>('source')
+  const [pdfLoading, setPdfLoading] = useState(false)
+  const pdfFormRef = useRef<HTMLFormElement | null>(null)
 
   const workerRef = useRef<Worker | null>(null)
   const reqIdRef = useRef<number>(1)
@@ -178,6 +183,9 @@ function PlaygroundPage() {
       setActiveCmd(cmd)
       setRunning(true)
       setOutputTab(cmd === 'cook_latex' ? 'lean_tex' : 'main')
+      if (cmd !== 'cook_latex') {
+        setPdfMode('source')
+      }
       try {
         const resp = await callWorker({
           cmd,
@@ -271,26 +279,19 @@ function PlaygroundPage() {
       : tokenizeLatex(generatedArtifact.content)
   }, [generatedArtifact])
 
-  const handleOpenOverleaf = () => {
+  const standaloneLatex = useMemo(() => {
+    if (!generatedArtifact || generatedArtifact.kind !== 'latex') return ''
+    return wrapStandaloneLatex(generatedArtifact.content, latexStyle)
+  }, [generatedArtifact, latexStyle])
+
+  const handleCompileInlinePdf = () => {
     if (!generatedArtifact || generatedArtifact.kind !== 'latex') return
-    const form = document.createElement('form')
-    form.method = 'POST'
-    form.action = 'https://www.overleaf.com/docs'
-    form.target = '_blank'
-    form.rel = 'noopener noreferrer'
-    const snip = document.createElement('textarea')
-    snip.name = 'snip'
-    snip.value = generatedArtifact.content
-    snip.style.display = 'none'
-    form.appendChild(snip)
-    const name = document.createElement('input')
-    name.type = 'hidden'
-    name.name = 'snip_name'
-    name.value = generatedArtifact.filename
-    form.appendChild(name)
-    document.body.appendChild(form)
-    form.submit()
-    form.remove()
+    setPdfMode('pdf')
+    setPdfLoading(true)
+    // Wait for the iframe to mount before submitting the multipart form into it
+    requestAnimationFrame(() => {
+      pdfFormRef.current?.submit()
+    })
   }
 
   const handleDownloadArtifact = () => {
@@ -613,19 +614,35 @@ function PlaygroundPage() {
             ) : outputTab === 'lean_tex' ? (
               generatedArtifact ? (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[var(--po-text-2)]">
-                      {generatedArtifact.label}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-[var(--po-text-2)]">
+                        {generatedArtifact.label}
+                      </span>
+                      {generatedArtifact.kind === 'latex' && pdfMode === 'pdf' && (
+                        <button
+                          type="button"
+                          onClick={() => setPdfMode('source')}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--po-border)] bg-[var(--po-bg-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--po-text-2)] hover:text-[var(--po-text-1)]"
+                        >
+                          <FileCode2 className="h-3 w-3" /> Source
+                        </button>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       {generatedArtifact.kind === 'latex' && (
                         <button
                           type="button"
-                          onClick={handleOpenOverleaf}
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                          title="Compile & preview PDF in Overleaf (opens in new tab)"
+                          onClick={handleCompileInlinePdf}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--po-brand-1)]/45 bg-[var(--po-brand-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--po-brand-1)] hover:bg-[var(--po-brand-soft-hover)]"
+                          title="Compile LaTeX to PDF inline via TeX Live (texlive.net)"
                         >
-                          <ExternalLink className="h-3.5 w-3.5" /> Open in Overleaf
+                          {pdfLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5" />
+                          )}
+                          {pdfMode === 'pdf' ? 'Recompile PDF' : 'Compile PDF'}
                         </button>
                       )}
                       <button
@@ -652,19 +669,54 @@ function PlaygroundPage() {
                       </button>
                     </div>
                   </div>
-                  <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-4 font-mono text-xs leading-relaxed">
-                    {artifactTokens.map((tok, i) =>
-                      tok.kind === 'plain' ? (
-                        <span key={i} className="text-[var(--po-text-1)]">
-                          {tok.text}
-                        </span>
-                      ) : (
-                        <span key={i} className={`po-tok-${tok.kind}`}>
-                          {tok.text}
-                        </span>
-                      ),
-                    )}
-                  </pre>
+
+                  {/* Hidden multipart form targeting the inline PDF preview iframe (zero CORS) */}
+                  {generatedArtifact.kind === 'latex' && (
+                    <form
+                      ref={pdfFormRef}
+                      method="POST"
+                      action="https://texlive.net/cgi-bin/latexcgi"
+                      encType="multipart/form-data"
+                      target="po-pdf-preview"
+                      className="hidden"
+                    >
+                      <input type="hidden" name="engine" value="pdflatex" />
+                      <input type="hidden" name="return" value="pdf" />
+                      <input type="hidden" name="filename[]" value="document.tex" />
+                      <textarea name="filecontents[]" readOnly value={standaloneLatex} />
+                    </form>
+                  )}
+
+                  {generatedArtifact.kind === 'latex' && pdfMode === 'pdf' ? (
+                    <div className="relative overflow-hidden rounded-xl border border-[var(--po-border)] bg-white">
+                      {pdfLoading && (
+                        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--po-bg)]/90 text-xs text-[var(--po-text-2)]">
+                          <Loader2 className="h-5 w-5 animate-spin text-[var(--po-brand-1)]" />
+                          <span>Compiling LaTeX via TeX Live (pdflatex)…</span>
+                        </div>
+                      )}
+                      <iframe
+                        name="po-pdf-preview"
+                        title="Compiled LaTeX PDF preview"
+                        onLoad={() => setPdfLoading(false)}
+                        className="h-[520px] w-full border-0 bg-white"
+                      />
+                    </div>
+                  ) : (
+                    <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-4 font-mono text-xs leading-relaxed">
+                      {artifactTokens.map((tok, i) =>
+                        tok.kind === 'plain' ? (
+                          <span key={i} className="text-[var(--po-text-1)]">
+                            {tok.text}
+                          </span>
+                        ) : (
+                          <span key={i} className={`po-tok-${tok.kind}`}>
+                            {tok.text}
+                          </span>
+                        ),
+                      )}
+                    </pre>
+                  )}
                 </div>
               ) : (
                 <p className="text-sm text-[var(--po-text-3)]">
@@ -790,16 +842,17 @@ function StructuredOutput({ runState }: { runState: RunState }) {
         </div>
       )}
 
-      {/* Attack Summary & Witnesses */}
-      {res.summary && (
-        <div>
-          <div className="mb-1.5 text-[11px] font-bold tracking-wider text-[var(--po-text-3)] uppercase">
-            Cryptanalysis Report
-          </div>
-          <pre className="m-0 overflow-x-auto rounded-xl border border-[var(--po-border)] bg-[var(--po-code-bg)] p-3.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--po-text-1)]">
-            {res.summary}
-          </pre>
-        </div>
+      {/* Attack Summary, Structured Witnesses & Epistemic Horizon */}
+      {(runState.cmd === 'attack' ||
+        Array.isArray(res.witnesses) ||
+        Boolean(res.horizon) ||
+        Boolean(res.summary)) && (
+        <AttackReportCards
+          witnesses={Array.isArray(res.witnesses) ? res.witnesses : undefined}
+          horizon={res.horizon ?? null}
+          summary={typeof res.summary === 'string' ? res.summary : null}
+          verdict={typeof res.verdict === 'string' ? res.verdict : null}
+        />
       )}
 
       {/* Party Views */}
@@ -962,4 +1015,31 @@ function TabBtn({
       {label}
     </button>
   )
+}
+
+function wrapStandaloneLatex(snippet: string, style: string): string {
+  if (/\\documentclass\b/.test(snippet)) {
+    return snippet
+  }
+  const reqMatch = snippet.match(/^%\s*Required:\s*(.+)$/m)
+  const requiredPkg =
+    reqMatch?.[1]?.trim() ||
+    (style === 'algorithm2e'
+      ? '\\usepackage[ruled,vlined,linesnumbered]{algorithm2e}'
+      : style === 'tikz'
+        ? '\\usepackage{tikz}'
+        : '\\usepackage[advantage,operators,keys,sets,adversary,primitives,events,lambda,ff,mm,probability,notions,logic,complexity,asymptotics]{cryptocode}')
+
+  return [
+    '\\documentclass[11pt]{article}',
+    '\\usepackage[margin=0.8in]{geometry}',
+    '\\usepackage{amsmath,amssymb}',
+    requiredPkg,
+    '\\pagestyle{empty}',
+    '\\setlength{\\parskip}{1em}',
+    '\\begin{document}',
+    snippet,
+    '\\end{document}',
+    '',
+  ].join('\n')
 }

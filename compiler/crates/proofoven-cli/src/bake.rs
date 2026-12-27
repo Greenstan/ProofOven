@@ -3,7 +3,10 @@ use crate::common::{
     short_digest, worst_diagnostic_verdict,
 };
 use crate::estimate::render_complexity_section;
-use crate::render::{render_card, render_diagnostics, render_source_snippet, RenderConfig};
+use crate::render::{
+    render_attack_report_card, render_card, render_diagnostics, render_horizon_section,
+    RenderConfig,
+};
 use crate::sarif::build_sarif;
 use crate::tui_attack::{run_attack_tui, AttackTuiApp};
 use num_bigint::BigInt;
@@ -43,86 +46,8 @@ pub struct BakeOptions<'a> {
     pub synthesize_sim: bool,
 }
 
-fn format_witness_lines(
-    filename: &str,
-    source: &str,
-    idx: usize,
-    w: &AttackWitness,
-    cfg: &RenderConfig,
-) -> Vec<String> {
-    let accent = cfg.verdict_border_rgb(w.diagnostic.verdict_impact);
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "{} {} target=`{}` ({})",
-        cfg.crimson(&format!("Defect #{}: [{}]", idx + 1, w.attack_id)),
-        cfg.bold(&w.attack_class),
-        cfg.cyan(&w.target_name),
-        if w.reexecuted_verified {
-            cfg.emerald("VERIFIED re-executed")
-        } else {
-            cfg.amber("unverified")
-        }
-    ));
-    lines.push(format!("  Code    : {}", w.diagnostic.code));
-    lines.push(format!("  Summary : {}", w.summary));
-    if let Some(hop) = &w.diagnostic.failing_hop {
-        lines.push(format!("  Hop     : {hop}"));
-    }
-    if let Some(cause) = &w.diagnostic.burn_cause {
-        lines.push(format!("  Cause   : {cause:?}"));
-    }
-    if let Some(sec) = &w.recovered_secret {
-        lines.push(format!("  Secret  : {}", cfg.orange(sec)));
-    }
-    if let Some(adv) = w.observed_advantage {
-        if let Some(bound) = w.claimed_bound {
-            lines.push(format!(
-                "  Adv     : {:.4} (claimed bound: {:.4})",
-                adv, bound
-            ));
-        } else {
-            lines.push(format!("  Adv     : {:.4}", adv));
-        }
-    }
-    if w.diagnostic.primary_span.line > 0
-        || w.diagnostic.primary_span.end > w.diagnostic.primary_span.start
-    {
-        lines.extend(render_source_snippet(
-            filename,
-            source,
-            w.diagnostic.primary_span,
-            &w.attack_id,
-            cfg,
-            accent,
-        ));
-    }
-    if !w.trace_steps.is_empty() {
-        lines.push(format!("  {}", cfg.bold("Re-Executed Witness Trace:")));
-        for step in &w.trace_steps {
-            lines.push(format!("    → {step}"));
-        }
-    }
-    if !w.repair_recipe.is_empty() {
-        lines.push(format!("  {}", cfg.gold("Repair Recipe:")));
-        for (i, tip) in w.repair_recipe.iter().enumerate() {
-            lines.push(format!("    {}. {tip}", i + 1));
-        }
-    }
-    lines
-}
-
 fn format_horizon_lines(horizon: &EpistemicHorizonReceipt, cfg: &RenderConfig) -> Vec<String> {
-    let mut lines = vec![
-        cfg.bold("Epistemic Horizon Receipt"),
-        format!("  Status  : {}", horizon.verdict_label),
-        format!("  Bounds  : {}", horizon.horizon_bounds),
-        format!("  Checked : {} attack class(es)", horizon.searched_attacks.len()),
-        format!("  {}", cfg.dim("Unmodeled classes (NOT ruled out):")),
-    ];
-    for cls in &horizon.unmodeled_classes {
-        lines.push(format!("    - {cls}"));
-    }
-    lines
+    render_horizon_section(horizon, cfg)
 }
 
 fn render_burnt_card(
@@ -133,47 +58,7 @@ fn render_burnt_card(
     elapsed_ms: f64,
     cfg: &RenderConfig,
 ) -> String {
-    let verdict = report.verdict;
-    let header = vec![
-        format!("Target   {}", cfg.bold(filename)),
-        format!(
-            "Verdict  {}  ({} verified witness(es), {:.1}ms)",
-            cfg.verdict_badge(verdict),
-            report.witnesses.len(),
-            elapsed_ms
-        ),
-    ];
-    let mut sections = vec![header];
-
-    for (i, w) in report.witnesses.iter().enumerate() {
-        sections.push(format_witness_lines(filename, source, i, w, cfg));
-    }
-
-    let extra_diags: Vec<&DiagnosticEnvelope> = report
-        .diagnostics
-        .iter()
-        .filter(|d| {
-            !report
-                .witnesses
-                .iter()
-                .any(|w| w.diagnostic.code == d.code && w.diagnostic.message == d.message)
-        })
-        .collect();
-    if !extra_diags.is_empty() {
-        let owned: Vec<DiagnosticEnvelope> = extra_diags.into_iter().cloned().collect();
-        let mut dsec = vec![cfg.bold("Additional Findings")];
-        dsec.extend(render_diagnostics(filename, source, &owned, cfg));
-        sections.push(dsec);
-    }
-
-    sections.push(format_horizon_lines(&report.horizon, cfg));
-    render_card(
-        title,
-        &format!("{} [{:.0}ms]", cfg.verdict_badge(verdict), elapsed_ms),
-        &sections,
-        cfg,
-        Some(cfg.verdict_border_rgb(verdict)),
-    )
+    render_attack_report_card(title, filename, source, report, elapsed_ms, cfg)
 }
 
 fn verdict_priority(v: OvenVerdict) -> u8 {
@@ -1279,8 +1164,15 @@ pub fn cmd_attack(
         return exit_code;
     }
 
+    let has_non_l1_plugin_findings = plugin_report.as_ref().is_some_and(|pr| {
+        pr.findings
+            .iter()
+            .any(|f| f.strategy_id != "protocol_falsifier")
+    });
+
     if has_l1_burnt
-        && !has_plugin_findings
+        && !has_non_l1_plugin_findings
+        && !certify_lrat
         && let (Some(l), Some(r)) = (&loaded, &report)
     {
         print!(

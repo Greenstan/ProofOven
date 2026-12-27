@@ -1,6 +1,7 @@
 use comfy_table::presets::{ASCII_HORIZONTAL_ONLY, UTF8_FULL_CONDENSED};
 use comfy_table::{Cell, Color, ContentArrangement, Table};
 use owo_colors::OwoColorize;
+use proofoven_cryptanalysis::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
 use proofoven_eval::{BenchOutcome, PartyView, TestOutcome, TraceEvent};
 use proofoven_ir::{BigOEstimate, DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_syntax::{ParseError, Span};
@@ -790,4 +791,450 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
         let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{prefix}…")
     }
+}
+
+/// A deduplicated presentation entry for an `AttackWitness`, optionally absorbing
+/// trivial zero-key inverse helper witnesses into `also_affected`.
+#[derive(Debug, Clone)]
+pub struct DeduplicatedWitness<'a> {
+    pub primary: &'a AttackWitness,
+    pub also_affected: Vec<String>,
+    pub has_grouped_repair: bool,
+}
+
+/// Presentation-layer deduplicated view over a slice of `AttackWitness` findings.
+#[derive(Debug, Clone)]
+pub struct DeduplicatedAttackView<'a> {
+    pub items: Vec<DeduplicatedWitness<'a>>,
+    pub folded_count: usize,
+    /// Shared repair recipes appearing across 2+ primary witnesses:
+    /// `(attack_ids_or_targets, repair_tips)`.
+    pub grouped_repairs: Vec<(Vec<String>, Vec<String>)>,
+}
+
+fn is_trivial_zero_secret(secret: Option<&str>) -> bool {
+    let Some(raw) = secret else {
+        return false;
+    };
+    let norm = raw.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "k=0" | "shift=0" | "key=0" | "0")
+}
+
+fn has_nontrivial_secret(w: &AttackWitness) -> bool {
+    w.recovered_secret
+        .as_deref()
+        .is_some_and(|s| !is_trivial_zero_secret(Some(s)))
+}
+
+fn is_inverse_helper_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.ends_with("_dec")
+        || low.ends_with("_decrypt")
+        || low.starts_with("decrypt")
+        || low.starts_with("inv_")
+        || low.ends_with("_inv")
+        || low.ends_with("_sub")
+}
+
+fn inverse_helper_stem(name: &str) -> Option<String> {
+    let low = name.to_ascii_lowercase();
+    for suffix in ["_decrypt", "_dec", "_inv", "_sub"] {
+        if let Some(stem) = low.strip_suffix(suffix)
+            && !stem.is_empty()
+        {
+            return Some(stem.to_string());
+        }
+    }
+    for prefix in ["decrypt_", "inv_"] {
+        if let Some(stem) = low.strip_prefix(prefix)
+            && !stem.is_empty()
+        {
+            return Some(stem.to_string());
+        }
+    }
+    None
+}
+
+/// Deduplicate presentation witnesses:
+/// 1. Within the same `attack_id`, if at least one witness recovered a non-trivial secret,
+///    fold trivial zero-key (`k=0` / `shift=0`) inverse helpers (`*_dec`, `decrypt*`, `inv_*`, `*_sub`)
+///    into `also_affected` on the matching primary witness.
+/// 2. Deduplicate identical `repair_recipe` blocks shared by 2+ primary witnesses into
+///    `grouped_repairs` so shared repair tips are rendered once.
+pub fn deduplicate_witnesses(witnesses: &[AttackWitness]) -> DeduplicatedAttackView<'_> {
+    let mut group_has_nontrivial: BTreeMap<&str, bool> = BTreeMap::new();
+    for w in witnesses {
+        let entry = group_has_nontrivial
+            .entry(w.attack_id.as_str())
+            .or_insert(false);
+        if has_nontrivial_secret(w) {
+            *entry = true;
+        }
+    }
+
+    let mut items: Vec<DeduplicatedWitness<'_>> = Vec::new();
+    let mut deferred_folds: Vec<&AttackWitness> = Vec::new();
+
+    for w in witnesses {
+        let group_nontrivial = group_has_nontrivial
+            .get(w.attack_id.as_str())
+            .copied()
+            .unwrap_or(false);
+        if group_nontrivial
+            && is_inverse_helper_name(&w.target_name)
+            && is_trivial_zero_secret(w.recovered_secret.as_deref())
+        {
+            deferred_folds.push(w);
+        } else {
+            items.push(DeduplicatedWitness {
+                primary: w,
+                also_affected: Vec::new(),
+                has_grouped_repair: false,
+            });
+        }
+    }
+
+    let mut folded_count = 0usize;
+    for folded in deferred_folds {
+        let stem = inverse_helper_stem(&folded.target_name);
+        let target_idx = stem
+            .as_deref()
+            .and_then(|st| {
+                items.iter().position(|it| {
+                    it.primary.attack_id == folded.attack_id
+                        && has_nontrivial_secret(it.primary)
+                        && it.primary.target_name.to_ascii_lowercase().starts_with(st)
+                })
+            })
+            .or_else(|| {
+                items.iter().position(|it| {
+                    it.primary.attack_id == folded.attack_id && has_nontrivial_secret(it.primary)
+                })
+            })
+            .or_else(|| {
+                items
+                    .iter()
+                    .position(|it| it.primary.attack_id == folded.attack_id)
+            });
+
+        if let Some(idx) = target_idx {
+            if !items[idx].also_affected.contains(&folded.target_name) {
+                items[idx].also_affected.push(folded.target_name.clone());
+            }
+            folded_count += 1;
+        } else {
+            items.push(DeduplicatedWitness {
+                primary: folded,
+                also_affected: Vec::new(),
+                has_grouped_repair: false,
+            });
+        }
+    }
+
+    // Group identical non-empty repair recipes shared by 2+ primary witnesses.
+    let mut recipe_buckets: Vec<(Vec<String>, Vec<usize>)> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if item.primary.repair_recipe.is_empty() {
+            continue;
+        }
+        if let Some((_, bucket)) = recipe_buckets
+            .iter_mut()
+            .find(|(tips, _)| *tips == item.primary.repair_recipe)
+        {
+            bucket.push(idx);
+        } else {
+            recipe_buckets.push((item.primary.repair_recipe.clone(), vec![idx]));
+        }
+    }
+
+    let mut grouped_repairs = Vec::new();
+    for (tips, idxs) in recipe_buckets {
+        if idxs.len() >= 2 {
+            let mut labels = Vec::with_capacity(idxs.len());
+            for idx in idxs {
+                items[idx].has_grouped_repair = true;
+                let w = items[idx].primary;
+                labels.push(format!("{} (`{}`)", w.attack_id, w.target_name));
+            }
+            grouped_repairs.push((labels, tips));
+        }
+    }
+
+    DeduplicatedAttackView {
+        items,
+        folded_count,
+        grouped_repairs,
+    }
+}
+
+fn wrap_labeled_text(
+    first_prefix: &str,
+    plain_prefix_width: usize,
+    text: &str,
+    max_width: usize,
+) -> Vec<String> {
+    let body_max = max_width.saturating_sub(plain_prefix_width).max(24);
+    let wrapped = wrap_plain_line(text, body_max);
+    let cont_indent = " ".repeat(plain_prefix_width);
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                format!("{first_prefix}{part}")
+            } else {
+                format!("{cont_indent}{part}")
+            }
+        })
+        .collect()
+}
+
+/// Render a compact Epistemic Horizon Receipt section suitable for embedding inside a card.
+pub fn render_horizon_section(
+    horizon: &EpistemicHorizonReceipt,
+    cfg: &RenderConfig,
+) -> Vec<String> {
+    let mut lines = vec![
+        cfg.bold("Epistemic Horizon Receipt"),
+        format!("  {} {}", cfg.dim("Status :"), horizon.verdict_label),
+    ];
+    lines.extend(wrap_labeled_text(
+        &format!("  {} ", cfg.dim("Bounds :")),
+        11,
+        &horizon.horizon_bounds,
+        106,
+    ));
+    lines.push(format!(
+        "  {} {} attack class(es)",
+        cfg.dim("Checked:"),
+        horizon.searched_attacks.len()
+    ));
+    lines.push(format!("  {}", cfg.dim("Unmodeled classes (NOT ruled out):")));
+    for cls in &horizon.unmodeled_classes {
+        lines.push(format!("    {}", cfg.dim(&format!("· {cls}"))));
+    }
+    lines
+}
+
+/// Render a rich (or plain/NO_COLOR-safe) attack forensics & horizon report card
+/// with witness deduplication and grouped repair recipes.
+pub fn render_attack_report_card(
+    title: &str,
+    filename: &str,
+    source: &str,
+    report: &AnalysisReport,
+    elapsed_ms: f64,
+    cfg: &RenderConfig,
+) -> String {
+    let dedup = deduplicate_witnesses(&report.witnesses);
+    let is_clean = report.witnesses.is_empty() && report.verdict == OvenVerdict::Baked;
+    let (status_pill, border_rgb) = if is_clean {
+        (cfg.emerald("✓ CLEAN"), (52, 211, 153))
+    } else {
+        (
+            cfg.verdict_badge(report.verdict),
+            cfg.verdict_border_rgb(report.verdict),
+        )
+    };
+
+    let verified_count = report
+        .witnesses
+        .iter()
+        .filter(|w| w.reexecuted_verified)
+        .count();
+    let heuristic_count = report.witnesses.len().saturating_sub(verified_count);
+
+    let verdict_detail = if is_clean {
+        format!("{} · {:.1}ms", report.horizon.verdict_label, elapsed_ms)
+    } else {
+        let mut parts = vec![format!("{} verified witness(es)", verified_count)];
+        if heuristic_count > 0 {
+            parts.push(format!("{} heuristic", heuristic_count));
+        }
+        if dedup.folded_count > 0 {
+            parts.push(format!("{} folded", dedup.folded_count));
+        }
+        parts.push(format!("{:.1}ms", elapsed_ms));
+        parts.join(" · ")
+    };
+
+    let header = vec![
+        format!("{}  {}", cfg.dim("Target "), cfg.bold(filename)),
+        format!(
+            "{}  {}  {}",
+            cfg.dim("Verdict"),
+            status_pill,
+            cfg.dim(&format!("({verdict_detail})"))
+        ),
+    ];
+
+    let mut sections = vec![header];
+
+    for (idx, item) in dedup.items.iter().enumerate() {
+        let w = item.primary;
+        let accent = cfg.verdict_border_rgb(w.diagnostic.verdict_impact);
+        let verify_badge = if w.reexecuted_verified {
+            cfg.emerald("✓ VERIFIED")
+        } else {
+            cfg.amber("⚠ HEURISTIC")
+        };
+
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "{} {} · {} `{}` · {}",
+            cfg.crimson(&format!("Defect #{} · [{}]", idx + 1, w.attack_id)),
+            cfg.bold(&w.attack_class),
+            cfg.dim("target"),
+            cfg.cyan(&w.target_name),
+            verify_badge,
+        ));
+
+        lines.extend(wrap_labeled_text(
+            &format!("  {} ", cfg.dim("Summary:")),
+            11,
+            &w.summary,
+            106,
+        ));
+
+        let mut facts = vec![format!(
+            "{} {}",
+            cfg.dim("Code:"),
+            cfg.cyan(&w.diagnostic.code)
+        )];
+        if let Some(sec) = &w.recovered_secret {
+            facts.push(format!("{} {}", cfg.dim("Secret:"), cfg.orange(sec)));
+        }
+        if let Some(adv) = w.observed_advantage {
+            if let Some(bound) = w.claimed_bound {
+                facts.push(format!(
+                    "{} {:.4} {}",
+                    cfg.dim("Advantage:"),
+                    adv,
+                    cfg.dim(&format!("(bound: {bound:.4})"))
+                ));
+            } else {
+                facts.push(format!("{} {:.4}", cfg.dim("Advantage:"), adv));
+            }
+        }
+        lines.push(format!("  {}", facts.join(&format!(" {} ", cfg.dim("·")))));
+
+        let mut meta_facts = Vec::new();
+        if let Some(hop) = &w.diagnostic.failing_hop {
+            meta_facts.push(format!("{} {hop}", cfg.dim("Hop:")));
+        }
+        if let Some(cause) = &w.diagnostic.burn_cause {
+            meta_facts.push(format!("{} {cause:?}", cfg.dim("Cause:")));
+        }
+        if !meta_facts.is_empty() {
+            lines.push(format!(
+                "  {}",
+                meta_facts.join(&format!(" {} ", cfg.dim("·")))
+            ));
+        }
+
+        if !item.also_affected.is_empty() {
+            let names: Vec<String> = item
+                .also_affected
+                .iter()
+                .map(|n| cfg.cyan(n))
+                .collect();
+            lines.push(format!(
+                "  {} {} {}",
+                cfg.dim("Also affected:"),
+                names.join(", "),
+                cfg.dim("(folded inverse helper)")
+            ));
+        }
+
+        if !source.is_empty()
+            && (w.diagnostic.primary_span.line > 0
+                || w.diagnostic.primary_span.end > w.diagnostic.primary_span.start)
+        {
+            lines.extend(render_source_snippet(
+                filename,
+                source,
+                w.diagnostic.primary_span,
+                &w.attack_id,
+                cfg,
+                accent,
+            ));
+        }
+
+        if !w.trace_steps.is_empty() {
+            lines.push(format!("  {}", cfg.dim("Trace:")));
+            for (si, step) in w.trace_steps.iter().enumerate() {
+                let num = format!("{}.", si + 1);
+                lines.extend(wrap_labeled_text(
+                    &format!("    {} ", cfg.dim(&num)),
+                    4 + num.len() + 1,
+                    step,
+                    106,
+                ));
+            }
+        }
+
+        if !item.has_grouped_repair && !w.repair_recipe.is_empty() {
+            lines.push(format!("  {}", cfg.gold("Repair Recipe:")));
+            for (ri, tip) in w.repair_recipe.iter().enumerate() {
+                let num = format!("{}.", ri + 1);
+                lines.extend(wrap_labeled_text(
+                    &format!("    {} ", cfg.dim(&num)),
+                    4 + num.len() + 1,
+                    tip,
+                    106,
+                ));
+            }
+        }
+
+        sections.push(lines);
+    }
+
+    if !dedup.grouped_repairs.is_empty() {
+        let mut rsec = vec![cfg.gold("Grouped Repair Recipe")];
+        for (targets, tips) in &dedup.grouped_repairs {
+            rsec.extend(wrap_labeled_text(
+                &format!("  {} ", cfg.dim("Applies to:")),
+                14,
+                &targets.join(", "),
+                106,
+            ));
+            for (ri, tip) in tips.iter().enumerate() {
+                let num = format!("{}.", ri + 1);
+                rsec.extend(wrap_labeled_text(
+                    &format!("    {} ", cfg.dim(&num)),
+                    4 + num.len() + 1,
+                    tip,
+                    106,
+                ));
+            }
+        }
+        sections.push(rsec);
+    }
+
+    let extra_diags: Vec<DiagnosticEnvelope> = report
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            !report
+                .witnesses
+                .iter()
+                .any(|w| w.diagnostic.code == d.code && w.diagnostic.message == d.message)
+        })
+        .cloned()
+        .collect();
+    if !extra_diags.is_empty() {
+        let mut dsec = vec![cfg.bold("Additional Findings")];
+        dsec.extend(render_diagnostics(filename, source, &extra_diags, cfg));
+        sections.push(dsec);
+    }
+
+    sections.push(render_horizon_section(&report.horizon, cfg));
+
+    render_card(
+        title,
+        &format!("{status_pill} [{elapsed_ms:.0}ms]"),
+        &sections,
+        cfg,
+        Some(border_rgb),
+    )
 }
