@@ -8,6 +8,7 @@ on:
       - "website/**"
       - "assets/**"
       - "editors/vscode/syntaxes/**"
+      - "compiler/crates/**"
       - ".github/workflows/deploy-docs.yml"
   workflow_dispatch:
 
@@ -27,6 +28,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compiler
+
+      - name: Install wasm-pack
+        run: |
+          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" wasm-pack-v0.13.1-x86_64-unknown-linux-musl/wasm-pack
+
+      - name: Build ProofOven Playground WASM
+        working-directory: compiler/crates/proofoven-wasm
+        run: wasm-pack build --target web --out-dir ../../../website/public/wasm --no-pack --release
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -37,11 +57,11 @@ jobs:
           mkdir -p website/public
           cp assets/icon.svg assets/logo.svg assets/logo-dark.svg website/public/
 
-      - name: Install dependencies
+      - name: Install website dependencies
         working-directory: website
         run: bun install --frozen-lockfile || bun install
 
-      - name: Build & Prerender Static Docs
+      - name: Build & Prerender Static Docs + Playground
         working-directory: website
         env:
           DOCS_BASE_PATH: /ProofOven/

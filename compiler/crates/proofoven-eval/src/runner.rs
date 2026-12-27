@@ -2,9 +2,10 @@ use crate::eval::{BenchDef, EvalSession, TestDef};
 use crate::stdlib::dist;
 use crate::value::{BenchOutcome, EvalOptions, SweepReport, TestOutcome, Value};
 use proofoven_syntax::{CallArg, Expr, SourceFile, Spanned, Stmt};
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::collections::VecDeque;
-use std::time::Instant;
+use web_time::Instant;
 
 pub fn execute_tests(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<TestOutcome>, String> {
     let mut base = EvalSession::new(opts.clone());
@@ -465,6 +466,7 @@ pub fn execute_sweep(
         None
     };
     let t0 = Instant::now();
+    #[cfg(feature = "parallel")]
     let results: Vec<(bool, u64)> = (0..runs)
         .into_par_iter()
         .map_init(
@@ -486,6 +488,27 @@ pub fn execute_sweep(
             },
         )
         .collect();
+    #[cfg(not(feature = "parallel"))]
+    let results: Vec<(bool, u64)> = {
+        let mut s = template.fork_with_seed(opts.seed);
+        (0..runs)
+            .map(|i| {
+                let seed = opts
+                    .seed
+                    .wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                s.reset_for_trial(seed);
+                let before = s.op_count;
+                let ok = if let Some(e) = expr {
+                    s.eval_expr(e).is_ok()
+                } else if let Some(ref sc) = selected_scenario {
+                    s.run_scenario(sc).is_ok()
+                } else {
+                    true
+                };
+                (ok, s.op_count - before)
+            })
+            .collect()
+    };
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let passed = results.iter().filter(|(ok, _)| *ok).count();
     let failed = runs - passed;

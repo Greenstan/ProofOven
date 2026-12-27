@@ -13,11 +13,12 @@ export interface SidebarGroup {
   items: NavItem[]
 }
 
-export const TOP_NAV: Array<{ label: string; route: string; track: TrackId }> = [
+export const TOP_NAV: Array<{ label: string; route: string; track: TrackId | 'playground' }> = [
   { label: 'Guide', route: '/guide/01-syntax-and-basics', track: 'guide' },
   { label: 'Stdlib', route: '/stdlib', track: 'stdlib' },
   { label: 'CLI', route: '/cli/commands', track: 'cli' },
   { label: 'Reference', route: '/reference/architecture', track: 'reference' },
+  { label: 'Playground', route: '/playground', track: 'playground' },
 ]
 
 export const SIDEBAR_GROUPS: SidebarGroup[] = [

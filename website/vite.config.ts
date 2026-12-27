@@ -17,7 +17,7 @@ const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 const routerBasepath = basePath === '/' ? '/' : basePath.replace(/\/$/, '')
 
 function discoverAllDocRoutes(dir: string, root: string): string[] {
-  const routes = new Set<string>(['/', '/quickstart', '/stdlib'])
+  const routes = new Set<string>(['/', '/quickstart', '/stdlib', '/playground'])
   const walk = (d: string) => {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue

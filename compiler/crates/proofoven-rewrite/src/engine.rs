@@ -11,7 +11,8 @@ use egg::{
 };
 use proofoven_syntax::{BinOp, Expr, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// Attempt to prove equivalence of two cryptographic s-expressions using the 4-stratum `egg` e-graph.
 pub fn prove_equiv(lhs: &str, rhs: &str, budget: EggBudget) -> EquivOutcome {

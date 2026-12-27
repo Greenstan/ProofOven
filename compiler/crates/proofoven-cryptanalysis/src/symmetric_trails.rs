@@ -2,6 +2,7 @@
 //! Wide Trail Strategy active S-box lower-bound certification with LRAT UNSAT proofs,
 //! and terminal heatmap rendering.
 
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -73,8 +74,11 @@ pub struct ActiveSBoxBoundCert {
 pub fn compute_ddt(sbox: &[u8]) -> Vec<Vec<u32>> {
     let n = sbox.len();
     assert!(n.is_power_of_two(), "S-box size must be a power of 2");
-    (0..n)
-        .into_par_iter()
+    #[cfg(feature = "parallel")]
+    let dx_iter = (0..n).into_par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let dx_iter = 0..n;
+    dx_iter
         .map(|dx| {
             let mut row = vec![0u32; n];
             for x in 0..n {
@@ -95,9 +99,12 @@ pub fn compute_lat(sbox: &[u8]) -> Vec<Vec<i32>> {
     let n = sbox.len();
     assert!(n.is_power_of_two(), "S-box size must be a power of 2");
 
-    // Compute columns (indexed by output mask beta) in parallel via FWHT, then transpose.
-    let cols: Vec<Vec<i32>> = (0..n)
-        .into_par_iter()
+    // Compute columns (indexed by output mask beta) via FWHT, then transpose.
+    #[cfg(feature = "parallel")]
+    let beta_iter = (0..n).into_par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let beta_iter = 0..n;
+    let cols: Vec<Vec<i32>> = beta_iter
         .map(|beta| {
             let mut f = vec![0i32; n];
             for x in 0..n {
@@ -150,8 +157,11 @@ pub fn compute_bct(sbox: &[u8]) -> Vec<Vec<u32>> {
         inv[yi] = x;
     }
 
-    (0..n)
-        .into_par_iter()
+    #[cfg(feature = "parallel")]
+    let di_iter = (0..n).into_par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let di_iter = 0..n;
+    di_iter
         .map(|di| {
             let mut row = vec![0u32; n];
             for do_ in 0..n {

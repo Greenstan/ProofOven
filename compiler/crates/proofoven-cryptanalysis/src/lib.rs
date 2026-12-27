@@ -4,6 +4,7 @@ pub mod classical;
 pub mod plugin_registry;
 pub mod proto_falsify;
 pub mod reduction_falsify;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod smt_z3;
 pub mod symmetric_trails;
 pub mod witness;

@@ -12,6 +12,7 @@
 use crate::stdlib::crypto::{curve_generator, ec_scalar_mul};
 use crate::value::Value;
 use num_bigint::BigInt;
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 /// ML-KEM / Kyber NTT prime modulus q = 3329 (q - 1 = 256 * 13).
@@ -90,7 +91,11 @@ fn ntt_core_3329(input: &[i64], root: i64) -> Vec<i64> {
             w = (w * wlen) % NTT_Q;
         }
 
-        a.par_chunks_mut(len).for_each(|chunk| {
+        #[cfg(feature = "parallel")]
+        let iter = a.par_chunks_mut(len);
+        #[cfg(not(feature = "parallel"))]
+        let iter = a.chunks_mut(len);
+        iter.for_each(|chunk| {
             for j in 0..half {
                 let u = chunk[j];
                 let v = (chunk[j + half] * twiddles[j]) % NTT_Q;
@@ -124,7 +129,11 @@ pub fn intt_3329(evals: &[i64]) -> Result<Vec<i64>, String> {
     let omega_inv = mod_pow_3329(omega, (n - 1) as u64);
     let mut out = ntt_core_3329(evals, omega_inv);
     let n_inv = mod_pow_3329(n as i64, (NTT_Q - 2) as u64);
-    out.par_iter_mut().for_each(|x| {
+    #[cfg(feature = "parallel")]
+    let out_iter = out.par_iter_mut();
+    #[cfg(not(feature = "parallel"))]
+    let out_iter = out.iter_mut();
+    out_iter.for_each(|x| {
         *x = (*x * n_inv) % NTT_Q;
     });
     Ok(out)
@@ -160,8 +169,11 @@ pub fn merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
         return blake3::hash(b"").as_bytes().to_vec();
     }
 
-    let mut level: Vec<[u8; 32]> = leaves
-        .par_iter()
+    #[cfg(feature = "parallel")]
+    let leaf_iter = leaves.par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let leaf_iter = leaves.iter();
+    let mut level: Vec<[u8; 32]> = leaf_iter
         .map(|leaf| {
             let mut h = blake3::Hasher::new();
             h.update(&[0x00]);
@@ -175,8 +187,11 @@ pub fn merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
             let last = *level.last().expect("non-empty Merkle level");
             level.push(last);
         }
-        level = level
-            .par_chunks_exact(2)
+        #[cfg(feature = "parallel")]
+        let pair_iter = level.par_chunks_exact(2);
+        #[cfg(not(feature = "parallel"))]
+        let pair_iter = level.chunks_exact(2);
+        level = pair_iter
             .map(|pair| {
                 let mut h = blake3::Hasher::new();
                 h.update(&[0x01]);
@@ -202,8 +217,11 @@ pub fn merkle_root_blake3_with_device(
 /// Parallel fixed-base P-256 batch scalar multiplication `[k_i * P256.G]` using `rayon`.
 pub fn batch_ec_mul_p256(scalars: &[BigInt]) -> Vec<Value> {
     let g = curve_generator("P256");
-    scalars
-        .par_iter()
+    #[cfg(feature = "parallel")]
+    let sc_iter = scalars.par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let sc_iter = scalars.iter();
+    sc_iter
         .map(|s| ec_scalar_mul(&g, s).expect("P256 generator scalar mul must succeed"))
         .collect()
 }
@@ -220,8 +238,11 @@ pub fn batch_ec_mul_p256_with_device(
 /// Parallel fixed-base Ristretto255 batch scalar multiplication `[k_i * Ristretto255.G]` using `rayon`.
 pub fn batch_ec_mul_ristretto(scalars: &[BigInt]) -> Vec<Value> {
     let g = curve_generator("Ristretto255");
-    scalars
-        .par_iter()
+    #[cfg(feature = "parallel")]
+    let sc_iter = scalars.par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let sc_iter = scalars.iter();
+    sc_iter
         .map(|s| ec_scalar_mul(&g, s).expect("Ristretto255 generator scalar mul must succeed"))
         .collect()
 }

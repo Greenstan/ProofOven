@@ -13,6 +13,7 @@ members = [
     "crates/proofoven-solver",
     "crates/proofoven-latex",
     "crates/proofoven-cli",
+    "crates/proofoven-wasm",
 ]
 
 [workspace.package]
@@ -40,3 +41,5 @@ ratatui = "0.29"
 crossterm = "0.29"
 egg = "0.9"
 clap_complete = "4.5"
+web-time = "1"
+wasm-bindgen = "0.2"

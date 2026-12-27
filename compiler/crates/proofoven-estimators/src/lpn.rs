@@ -182,7 +182,7 @@ pub fn lpn_128() -> LpnParams {
     LpnParams {
         k: 640,
         tau: 0.125,
-        n_samples: 1usize << 32,
+        n_samples: usize::try_from(1u64 << 32).unwrap_or(usize::MAX),
         name: "LPN-128".to_string(),
     }
 }
@@ -192,7 +192,7 @@ pub fn lpn_192() -> LpnParams {
     LpnParams {
         k: 960,
         tau: 0.125,
-        n_samples: 1usize << 32,
+        n_samples: usize::try_from(1u64 << 32).unwrap_or(usize::MAX),
         name: "LPN-192".to_string(),
     }
 }

@@ -1,5 +1,6 @@
 # Rust
 target/
+target-wasm/
 Cargo.lock
 
 # Lean 4 / Lake
@@ -18,10 +19,11 @@ __pycache__/
 .vscode/
 .idea/
 
-# Website (TanStack Start + Bun)
+# Website (TanStack Start + Bun + WASM Playground)
 website/node_modules/
 website/dist/
 website/.output/
 website/.vinxi/
 website/.tanstack/
 website/src/routeTree.gen.ts
+website/public/wasm/

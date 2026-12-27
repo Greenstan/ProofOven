@@ -4,15 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon", "proofoven-eval/parallel"]
+
 [dependencies]
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
-proofoven-eval = { path = "../proofoven-eval" }
+proofoven-eval = { path = "../proofoven-eval", default-features = false }
 proofoven-solver = { path = "../proofoven-solver" }
 num-bigint.workspace = true
 num-integer.workspace = true
 num-traits.workspace = true
-rayon.workspace = true
+rayon = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

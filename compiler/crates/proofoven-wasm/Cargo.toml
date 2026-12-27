@@ -1,0 +1,26 @@
+[package]
+name = "proofoven-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+proofoven-eval = { path = "../proofoven-eval", default-features = false }
+proofoven-rewrite = { path = "../proofoven-rewrite" }
+proofoven-prover = { path = "../proofoven-prover" }
+proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
+proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis", default-features = false }
+proofoven-estimators = { path = "../proofoven-estimators" }
+proofoven-latex = { path = "../proofoven-latex" }
+wasm-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+instant = { version = "0.1", features = ["wasm-bindgen"] }

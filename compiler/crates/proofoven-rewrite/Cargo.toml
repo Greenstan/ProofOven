@@ -9,3 +9,4 @@ proofoven-syntax = { path = "../proofoven-syntax" }
 egg.workspace = true
 serde.workspace = true
 blake3.workspace = true
+web-time.workspace = true

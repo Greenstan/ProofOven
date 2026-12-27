@@ -133,11 +133,13 @@ fn detect_replay(
         &repairs,
     );
 
+    #[allow(unused_mut)]
     let mut trace_steps = vec![
         format!("Round 2: `{sender}` -> `{receiver}`: cap = msg_r2 (captured by adversary)"),
         format!("Round 3: adversary replays cap (r=2) into `{receiver}` while last_round is unchecked"),
         format!("Static AST heuristic (`has_replay_guard={has_replay_guard}`): no replay freshness guard found in protocol AST (not concretely re-executed on proofoven-eval)."),
     ];
+    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(crate::smt_z3::SmtOutcome::Sat(_)) = crate::smt_z3::smt_check_replay(has_replay_guard) {
         trace_steps.push("Z3 QF_LIA bounded SMT check: SAT (replayed round r2=1 <= last_round_1=1 accepted in abstract transition model)".to_string());
     }

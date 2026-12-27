@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "build": "vite build",
+    "build:wasm": "cd ../compiler/crates/proofoven-wasm && wasm-pack build --target web --out-dir ../../../website/public/wasm --no-pack --release",
     "preview": "vite preview --port 4173",
     "typecheck": "tsc --noEmit"
   },
