@@ -65,20 +65,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
         }
     }
 
-    // 3. E_TYPE_SECRET_BRANCH
-    for decl in &all_decls {
-        if let TopDecl::Fn { attrs, name, params, body, .. } = &decl.node {
-            if has_attr(attrs, "constant_time") || has_attr(attrs, "ct") {
-                let mut tainted = BTreeSet::new();
-                for p in params {
-                    if is_secret_ident(&p.name) {
-                        tainted.insert(p.name.clone());
-                    }
-                }
-                check_secret_branch_stmts(name, body, &mut tainted, &mut diags);
-            }
-        }
-    }
+    // 3. Constant-time static analysis:
+    //    E_TYPE_SECRET_BRANCH, E_TYPE_SECRET_INDEX, E_TYPE_SECRET_VARTIME_OP
+    check_constant_time_decls(&all_decls, &mut diags);
 
     // 4. Rigor-level checks: E_L3_ADMIT_FORBIDDEN, W_DRAFT_SKETCH, W_ADMIT_HOP
     for decl in &all_decls {
@@ -766,12 +755,111 @@ fn check_impure_io_expr(expr: &Expr, span: Span, diags: &mut Vec<DiagnosticEnvel
 }
 
 // ---------------------------------------------------------------------------
-// 3. E_TYPE_SECRET_BRANCH
+// 3. Constant-Time Static Analysis
+//    (E_TYPE_SECRET_BRANCH, E_TYPE_SECRET_INDEX, E_TYPE_SECRET_VARTIME_OP)
 // ---------------------------------------------------------------------------
+
+struct FnDeclRef<'a> {
+    attrs: &'a [Attr],
+    params: &'a [Param],
+    ret: &'a Option<TypeExpr>,
+    body: &'a [Spanned<Stmt>],
+}
+
+#[derive(Default, Clone)]
+struct FnSecretSummary {
+    always_returns_secret: bool,
+    propagates_params: BTreeSet<usize>,
+}
+
+#[derive(Clone, Default)]
+struct SecretState {
+    tainted: BTreeSet<String>,
+    declassified: BTreeSet<String>,
+}
+
+impl SecretState {
+    fn mark_secret(&mut self, name: String) {
+        self.declassified.remove(&name);
+        self.tainted.insert(name);
+    }
+
+    fn mark_public(&mut self, name: &str) {
+        self.tainted.remove(name);
+        self.declassified.insert(name.to_string());
+    }
+
+    fn is_ident_secret(&self, name: &str) -> bool {
+        if self.tainted.contains(name) {
+            return true;
+        }
+        if self.declassified.contains(name) {
+            return false;
+        }
+        is_secret_ident(name)
+    }
+
+    fn union_from(&mut self, other: SecretState) {
+        for t in other.tainted {
+            self.declassified.remove(&t);
+            self.tainted.insert(t);
+        }
+    }
+}
+
+fn has_ct_attr(attrs: &[Attr]) -> bool {
+    has_attr(attrs, "constant_time")
+        || has_attr(attrs, "ct")
+        || attrs.iter().any(|a| {
+            a.args.iter().any(|arg| {
+                matches!(arg.name.as_deref(), Some("constant_time" | "ct"))
+                    || matches!(
+                        &arg.value.node,
+                        Expr::Ident(id) if id == "constant_time" || id == "ct"
+                    )
+            })
+        })
+}
+
+fn has_secret_attr(attrs: &[Attr]) -> bool {
+    has_attr(attrs, "secret")
+        || attrs.iter().any(|a| {
+            a.args.iter().any(|arg| {
+                arg.name.as_deref() == Some("secret")
+                    || matches!(&arg.value.node, Expr::Ident(id) if id == "secret")
+            })
+        })
+}
+
+fn is_secret_type(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            let head = path.last().map(|s| s.as_str()).unwrap_or("");
+            if head == "Secret" || head.starts_with("Secret<") {
+                return true;
+            }
+            args.iter().any(|a| match a {
+                TypeArg::Type(t) => is_secret_type(t),
+                _ => false,
+            })
+        }
+        TypeExpr::Array { elem, .. } => is_secret_type(elem),
+        TypeExpr::Tuple(xs) => xs.iter().any(is_secret_type),
+        TypeExpr::Share { .. } => true,
+        _ => false,
+    }
+}
+
+fn is_secret_param(p: &Param) -> bool {
+    is_secret_ident(&p.name) || p.ty.as_ref().is_some_and(is_secret_type)
+}
 
 fn is_secret_ident(name: &str) -> bool {
     let low = name.to_lowercase();
-    if matches!(low.as_str(), "pk" | "vk" | "pubkey" | "public_key" | "key_len" | "key_size") {
+    if matches!(
+        low.as_str(),
+        "pk" | "vk" | "pubkey" | "public_key" | "key_len" | "key_size"
+    ) {
         return false;
     }
     if matches!(low.as_str(), "secret" | "sk" | "key") {
@@ -784,65 +872,598 @@ fn is_secret_ident(name: &str) -> bool {
         && !low.ends_with("_size")
 }
 
-fn expr_uses_secret(expr: &Expr, tainted: &BTreeSet<String>) -> Option<String> {
+fn build_fn_secret_summaries(
+    fn_map: &BTreeMap<String, FnDeclRef<'_>>,
+) -> BTreeMap<String, FnSecretSummary> {
+    let mut summaries: BTreeMap<String, FnSecretSummary> = BTreeMap::new();
+    for (name, f) in fn_map {
+        let mut s = FnSecretSummary::default();
+        if has_secret_attr(f.attrs) || f.ret.as_ref().is_some_and(is_secret_type) {
+            s.always_returns_secret = true;
+        }
+        summaries.insert(name.clone(), s);
+    }
+
+    // Fixed-point propagation across interprocedural calls (converges quickly for DAGs/cycles).
+    for _ in 0..8 {
+        let mut changed = false;
+        let prev = summaries.clone();
+        for (name, f) in fn_map {
+            let entry = summaries.get_mut(name).unwrap();
+            // 1. Check whether body returns secret even with no extra tainted arguments
+            if !entry.always_returns_secret {
+                let mut st = SecretState::default();
+                for p in f.params {
+                    if is_secret_param(p) {
+                        st.mark_secret(p.name.clone());
+                    }
+                }
+                if stmts_return_secret(f.body, &mut st, &prev) {
+                    entry.always_returns_secret = true;
+                    changed = true;
+                }
+            }
+            // 2. Check parameter-to-return taint propagation for each parameter index
+            for (idx, param) in f.params.iter().enumerate() {
+                if entry.propagates_params.contains(&idx) {
+                    continue;
+                }
+                let mut st = SecretState::default();
+                for p in f.params {
+                    if is_secret_param(p) {
+                        st.mark_secret(p.name.clone());
+                    }
+                }
+                st.mark_secret(param.name.clone());
+                if stmts_return_secret(f.body, &mut st, &prev) {
+                    entry.propagates_params.insert(idx);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summaries
+}
+
+fn stmts_return_secret(
+    stmts: &[Spanned<Stmt>],
+    state: &mut SecretState,
+    summaries: &BTreeMap<String, FnSecretSummary>,
+) -> bool {
+    let mut returns_secret = false;
+    for (idx, item) in stmts.iter().enumerate() {
+        let is_last = idx + 1 == stmts.len();
+        match &item.node {
+            Stmt::Assign { pattern, ty, value } => {
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                let is_declassified = callee_base_name_of_call(&value.node) == Some("declassify")
+                    && !ty.as_ref().is_some_and(is_secret_type);
+                if is_declassified {
+                    for b in &bound {
+                        state.mark_public(b);
+                    }
+                } else if ty.as_ref().is_some_and(is_secret_type)
+                    || expr_uses_secret(&value.node, state, summaries).is_some()
+                {
+                    for b in bound {
+                        state.mark_secret(b);
+                    }
+                } else {
+                    for b in &bound {
+                        state.mark_public(b);
+                    }
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) => {
+                if expr_uses_secret(&e.node, state, summaries).is_some() {
+                    returns_secret = true;
+                }
+            }
+            Stmt::Expr(e) if is_last => {
+                if expr_uses_secret(&e.node, state, summaries).is_some() {
+                    returns_secret = true;
+                }
+            }
+            Stmt::If { then_branch, else_branch, .. } => {
+                let mut then_st = state.clone();
+                if stmts_return_secret(then_branch, &mut then_st, summaries) {
+                    returns_secret = true;
+                }
+                if let Some(eb) = else_branch {
+                    let mut else_st = state.clone();
+                    if stmts_return_secret(eb, &mut else_st, summaries) {
+                        returns_secret = true;
+                    }
+                    state.union_from(then_st);
+                    state.union_from(else_st);
+                } else {
+                    state.union_from(then_st);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Loop { body } => {
+                if stmts_return_secret(body, state, summaries) {
+                    returns_secret = true;
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    let mut arm_st = state.clone();
+                    if stmts_return_secret(body, &mut arm_st, summaries) {
+                        returns_secret = true;
+                    }
+                    state.union_from(arm_st);
+                }
+            }
+            _ => {}
+        }
+    }
+    returns_secret
+}
+
+fn check_constant_time_decls(decls: &[&Spanned<TopDecl>], diags: &mut Vec<DiagnosticEnvelope>) {
+    let mut fn_map: BTreeMap<String, FnDeclRef<'_>> = BTreeMap::new();
+    for decl in decls {
+        if let TopDecl::Fn { attrs, name, params, ret, body, .. } = &decl.node {
+            fn_map.insert(
+                name.clone(),
+                FnDeclRef {
+                    attrs,
+                    params,
+                    ret,
+                    body,
+                },
+            );
+        }
+    }
+    let summaries = build_fn_secret_summaries(&fn_map);
+    let mut checked_calls: BTreeSet<(String, Vec<bool>)> = BTreeSet::new();
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Fn { attrs, name, params, body, .. } if has_ct_attr(attrs) => {
+                let mut state = SecretState::default();
+                for p in params {
+                    if is_secret_param(p) {
+                        state.mark_secret(p.name.clone());
+                    }
+                }
+                check_secret_branch_stmts(
+                    name,
+                    body,
+                    &mut state,
+                    &fn_map,
+                    &summaries,
+                    &mut checked_calls,
+                    diags,
+                );
+            }
+            TopDecl::SBox { attrs, name, param, body, .. }
+                if has_ct_attr(attrs) && !body.is_empty() =>
+            {
+                let mut state = SecretState::default();
+                if is_secret_param(param) {
+                    state.mark_secret(param.name.clone());
+                }
+                check_secret_branch_stmts(
+                    name,
+                    body,
+                    &mut state,
+                    &fn_map,
+                    &summaries,
+                    &mut checked_calls,
+                    diags,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_uses_secret(
+    expr: &Expr,
+    state: &SecretState,
+    summaries: &BTreeMap<String, FnSecretSummary>,
+) -> Option<String> {
     match expr {
         Expr::Call { callee, args, .. } => {
-            if matches!(callee_base_name(&callee.node), Some("declassify")) {
+            let cname = callee_base_name(&callee.node);
+            if matches!(cname, Some("declassify")) {
                 return None;
             }
+            if matches!(cname, Some("Secret")) {
+                return Some("Secret(...)".to_string());
+            }
+            if let Some(fn_name) = cname {
+                if let Some(summary) = summaries.get(fn_name) {
+                    if summary.always_returns_secret {
+                        return Some(format!("{fn_name}(...)"));
+                    }
+                    for (idx, a) in args.iter().enumerate() {
+                        if summary.propagates_params.contains(&idx) {
+                            if let Some(s) = expr_uses_secret(&a.value.node, state, summaries) {
+                                return Some(s);
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
             for a in args {
-                if let Some(s) = expr_uses_secret(&a.value.node, tainted) {
+                if let Some(s) = expr_uses_secret(&a.value.node, state, summaries) {
                     return Some(s);
                 }
             }
             None
         }
         Expr::Ident(name) => {
-            if tainted.contains(name) || is_secret_ident(name) {
+            if state.is_ident_secret(name) {
                 Some(name.clone())
             } else {
                 None
             }
         }
-        Expr::Unary { expr, .. } | Expr::Card(expr) | Expr::InlineSample(expr) | Expr::Prob(expr) => {
-            expr_uses_secret(&expr.node, tainted)
+        Expr::Unary { expr, .. }
+        | Expr::Card(expr)
+        | Expr::InlineSample(expr)
+        | Expr::Prob(expr) => expr_uses_secret(&expr.node, state, summaries),
+        Expr::Binary { lhs, rhs, .. } => expr_uses_secret(&lhs.node, state, summaries)
+            .or_else(|| expr_uses_secret(&rhs.node, state, summaries)),
+        Expr::Field { base, .. } => expr_uses_secret(&base.node, state, summaries),
+        Expr::Index { base, index } => expr_uses_secret(&base.node, state, summaries)
+            .or_else(|| expr_uses_secret(&index.node, state, summaries)),
+        Expr::Slice { base, start, end } => expr_uses_secret(&base.node, state, summaries)
+            .or_else(|| {
+                start
+                    .as_deref()
+                    .and_then(|s| expr_uses_secret(&s.node, state, summaries))
+            })
+            .or_else(|| {
+                end.as_deref()
+                    .and_then(|e| expr_uses_secret(&e.node, state, summaries))
+            }),
+        Expr::Range { start, end, .. } => expr_uses_secret(&start.node, state, summaries)
+            .or_else(|| expr_uses_secret(&end.node, state, summaries)),
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .find_map(|x| expr_uses_secret(&x.node, state, summaries)),
+        Expr::Map(pairs) => pairs.iter().find_map(|(k, v)| {
+            expr_uses_secret(&k.node, state, summaries)
+                .or_else(|| expr_uses_secret(&v.node, state, summaries))
+        }),
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_uses_secret(&cond.node, state, summaries)
+                .or_else(|| expr_uses_secret(&then_expr.node, state, summaries))
+                .or_else(|| expr_uses_secret(&else_expr.node, state, summaries))
         }
-        Expr::Binary { lhs, rhs, .. } => expr_uses_secret(&lhs.node, tainted)
-            .or_else(|| expr_uses_secret(&rhs.node, tainted)),
-        Expr::Field { base, .. } => expr_uses_secret(&base.node, tainted),
-        Expr::Index { base, index } => expr_uses_secret(&base.node, tainted)
-            .or_else(|| expr_uses_secret(&index.node, tainted)),
-        Expr::IfExpr { cond, then_expr, else_expr } => expr_uses_secret(&cond.node, tainted)
-            .or_else(|| expr_uses_secret(&then_expr.node, tainted))
-            .or_else(|| expr_uses_secret(&else_expr.node, tainted)),
+        Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
+            expr_uses_secret(&elem.node, state, summaries)
+                .or_else(|| expr_uses_secret(&iter.node, state, summaries))
+                .or_else(|| {
+                    filter
+                        .as_deref()
+                        .and_then(|f| expr_uses_secret(&f.node, state, summaries))
+                })
+        }
         _ => None,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_ct_expr(
+    fn_name: &str,
+    expr: &Expr,
+    span: Span,
+    state: &SecretState,
+    fn_map: &BTreeMap<String, FnDeclRef<'_>>,
+    summaries: &BTreeMap<String, FnSecretSummary>,
+    checked_calls: &mut BTreeSet<(String, Vec<bool>)>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            if let Some(sec) = expr_uses_secret(&cond.node, state, summaries) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_SECRET_BRANCH",
+                        OvenVerdict::Raw,
+                        cond.span,
+                        format!(
+                            "secret value '{sec}' used in inline if-expression condition inside [constant_time] fn '{fn_name}' without declassify"
+                        ),
+                    )
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair("Replace the conditional expression with a constant-time select/mux, or explicitly wrap the condition with declassify(...)."),
+                );
+            }
+            check_ct_expr(fn_name, &cond.node, cond.span, state, fn_map, summaries, checked_calls, diags);
+            check_ct_expr(fn_name, &then_expr.node, then_expr.span, state, fn_map, summaries, checked_calls, diags);
+            check_ct_expr(fn_name, &else_expr.node, else_expr.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Index { base, index } => {
+            if let Some(sec) = expr_uses_secret(&index.node, state, summaries) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_SECRET_INDEX",
+                        OvenVerdict::Raw,
+                        index.span,
+                        format!(
+                            "secret value '{sec}' used as array/table index inside [constant_time] fn '{fn_name}' without declassify"
+                        ),
+                    )
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair("Replace secret-indexed lookup with a constant-time linear scan using ct_select, or explicitly wrap the index with declassify(...)."),
+                );
+            }
+            check_ct_expr(fn_name, &base.node, base.span, state, fn_map, summaries, checked_calls, diags);
+            check_ct_expr(fn_name, &index.node, index.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Slice { base, start, end } => {
+            if let Some(s) = start {
+                if let Some(sec) = expr_uses_secret(&s.node, state, summaries) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_SECRET_INDEX",
+                            OvenVerdict::Raw,
+                            s.span,
+                            format!(
+                                "secret value '{sec}' used as slice start index inside [constant_time] fn '{fn_name}' without declassify"
+                            ),
+                        )
+                        .with_cause(BurnCause::SecretEscape)
+                        .with_repair("Use public slice bounds or explicitly wrap the index with declassify(...)."),
+                    );
+                }
+                check_ct_expr(fn_name, &s.node, s.span, state, fn_map, summaries, checked_calls, diags);
+            }
+            if let Some(e) = end {
+                if let Some(sec) = expr_uses_secret(&e.node, state, summaries) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_SECRET_INDEX",
+                            OvenVerdict::Raw,
+                            e.span,
+                            format!(
+                                "secret value '{sec}' used as slice end index inside [constant_time] fn '{fn_name}' without declassify"
+                            ),
+                        )
+                        .with_cause(BurnCause::SecretEscape)
+                        .with_repair("Use public slice bounds or explicitly wrap the index with declassify(...)."),
+                    );
+                }
+                check_ct_expr(fn_name, &e.node, e.span, state, fn_map, summaries, checked_calls, diags);
+            }
+            check_ct_expr(fn_name, &base.node, base.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            if matches!(op, BinOp::Div | BinOp::Mod) {
+                if let Some(sec) = expr_uses_secret(&lhs.node, state, summaries)
+                    .or_else(|| expr_uses_secret(&rhs.node, state, summaries))
+                {
+                    let op_sym = if *op == BinOp::Div { "/" } else { "%" };
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_SECRET_VARTIME_OP",
+                            OvenVerdict::Raw,
+                            span,
+                            format!(
+                                "secret value '{sec}' used in variable-time operator '{op_sym}' inside [constant_time] fn '{fn_name}' without declassify"
+                            ),
+                        )
+                        .with_cause(BurnCause::SecretEscape)
+                        .with_repair("Replace hardware '/' or '%' on secret operands with Barrett/Montgomery reduction or constant-time shifts, or explicitly wrap with declassify(...)."),
+                    );
+                }
+            }
+            check_ct_expr(fn_name, &lhs.node, lhs.span, state, fn_map, summaries, checked_calls, diags);
+            check_ct_expr(fn_name, &rhs.node, rhs.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Call { callee, using, args } => {
+            check_ct_expr(fn_name, &callee.node, callee.span, state, fn_map, summaries, checked_calls, diags);
+            for (_, u) in using {
+                check_ct_expr(fn_name, &u.node, u.span, state, fn_map, summaries, checked_calls, diags);
+            }
+            for a in args {
+                check_ct_expr(fn_name, &a.value.node, a.value.span, state, fn_map, summaries, checked_calls, diags);
+            }
+            // Interprocedural propagation: if a @constant_time fn invokes a helper with secret args,
+            // verify the helper body under those tainted parameters as well.
+            if let Some(callee_name) = callee_base_name(&callee.node) {
+                if callee_name != "declassify" {
+                    if let Some(callee_fn) = fn_map.get(callee_name) {
+                        let arg_taints: Vec<bool> = callee_fn
+                            .params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                is_secret_param(p)
+                                    || args.get(i).is_some_and(|a| {
+                                        expr_uses_secret(&a.value.node, state, summaries).is_some()
+                                    })
+                            })
+                            .collect();
+                        if arg_taints.iter().any(|&t| t)
+                            && checked_calls.insert((callee_name.to_string(), arg_taints.clone()))
+                        {
+                            let mut callee_state = SecretState::default();
+                            for (p, &is_t) in callee_fn.params.iter().zip(arg_taints.iter()) {
+                                if is_t {
+                                    callee_state.mark_secret(p.name.clone());
+                                }
+                            }
+                            check_secret_branch_stmts(
+                                callee_name,
+                                callee_fn.body,
+                                &mut callee_state,
+                                fn_map,
+                                summaries,
+                                checked_calls,
+                                diags,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::Card(expr)
+        | Expr::InlineSample(expr)
+        | Expr::Prob(expr) => {
+            check_ct_expr(fn_name, &expr.node, expr.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Field { base, .. } => {
+            check_ct_expr(fn_name, &base.node, base.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Range { start, end, .. } => {
+            check_ct_expr(fn_name, &start.node, start.span, state, fn_map, summaries, checked_calls, diags);
+            check_ct_expr(fn_name, &end.node, end.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_ct_expr(fn_name, &x.node, x.span, state, fn_map, summaries, checked_calls, diags);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                check_ct_expr(fn_name, &k.node, k.span, state, fn_map, summaries, checked_calls, diags);
+                check_ct_expr(fn_name, &v.node, v.span, state, fn_map, summaries, checked_calls, diags);
+            }
+        }
+        Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
+            check_ct_expr(fn_name, &iter.node, iter.span, state, fn_map, summaries, checked_calls, diags);
+            if let Some(f) = filter {
+                if let Some(sec) = expr_uses_secret(&f.node, state, summaries) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_SECRET_BRANCH",
+                            OvenVerdict::Raw,
+                            f.span,
+                            format!(
+                                "secret value '{sec}' used in comprehension filter inside [constant_time] fn '{fn_name}' without declassify"
+                            ),
+                        )
+                        .with_cause(BurnCause::SecretEscape)
+                        .with_repair("Avoid secret-dependent comprehension filters or wrap with declassify(...)."),
+                    );
+                }
+                check_ct_expr(fn_name, &f.node, f.span, state, fn_map, summaries, checked_calls, diags);
+            }
+            check_ct_expr(fn_name, &elem.node, elem.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Expr::Lambda { params, body } => {
+            let mut lam_state = state.clone();
+            for p in params {
+                if is_secret_param(p) {
+                    lam_state.mark_secret(p.name.clone());
+                }
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    check_ct_expr(fn_name, &e.node, e.span, &lam_state, fn_map, summaries, checked_calls, diags);
+                }
+                LambdaBody::Block(stmts) => {
+                    check_secret_branch_stmts(
+                        fn_name,
+                        stmts,
+                        &mut lam_state,
+                        fn_map,
+                        summaries,
+                        checked_calls,
+                        diags,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_ct_pattern(
+    fn_name: &str,
+    pattern: &Pattern,
+    state: &SecretState,
+    fn_map: &BTreeMap<String, FnDeclRef<'_>>,
+    summaries: &BTreeMap<String, FnSecretSummary>,
+    checked_calls: &mut BTreeSet<(String, Vec<bool>)>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match pattern {
+        Pattern::Index { index, .. } => {
+            if let Some(sec) = expr_uses_secret(&index.node, state, summaries) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_SECRET_INDEX",
+                        OvenVerdict::Raw,
+                        index.span,
+                        format!(
+                            "secret value '{sec}' used as array/table write index inside [constant_time] fn '{fn_name}' without declassify"
+                        ),
+                    )
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair("Replace secret-indexed write with a constant-time linear update using ct_select, or explicitly wrap the index with declassify(...)."),
+                );
+            }
+            check_ct_expr(fn_name, &index.node, index.span, state, fn_map, summaries, checked_calls, diags);
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                check_ct_pattern(fn_name, p, state, fn_map, summaries, checked_calls, diags);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_secret_branch_stmts(
     fn_name: &str,
     stmts: &[Spanned<Stmt>],
-    tainted: &mut BTreeSet<String>,
+    state: &mut SecretState,
+    fn_map: &BTreeMap<String, FnDeclRef<'_>>,
+    summaries: &BTreeMap<String, FnSecretSummary>,
+    checked_calls: &mut BTreeSet<(String, Vec<bool>)>,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     for item in stmts {
         match &item.node {
-            Stmt::Assign { pattern, value, .. } => {
+            Stmt::Assign { pattern, ty, value } => {
+                check_ct_pattern(fn_name, pattern, state, fn_map, summaries, checked_calls, diags);
+                check_ct_expr(
+                    fn_name,
+                    &value.node,
+                    value.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
-                let is_declassified = callee_base_name_of_call(&value.node) == Some("declassify");
+                let is_declassified = callee_base_name_of_call(&value.node) == Some("declassify")
+                    && !ty.as_ref().is_some_and(is_secret_type);
                 if is_declassified {
-                    for b in bound {
-                        tainted.remove(&b);
+                    for b in &bound {
+                        state.mark_public(b);
                     }
-                } else if expr_uses_secret(&value.node, tainted).is_some() {
+                } else if ty.as_ref().is_some_and(is_secret_type)
+                    || expr_uses_secret(&value.node, state, summaries).is_some()
+                {
                     for b in bound {
-                        tainted.insert(b);
+                        state.mark_secret(b);
+                    }
+                } else {
+                    for b in &bound {
+                        state.mark_public(b);
                     }
                 }
             }
             Stmt::If { cond, then_branch, else_branch } => {
-                if let Some(sec) = expr_uses_secret(&cond.node, tainted) {
+                if let Some(sec) = expr_uses_secret(&cond.node, state, summaries) {
                     diags.push(
                         DiagnosticEnvelope::error(
                             "E_TYPE_SECRET_BRANCH",
@@ -856,19 +1477,45 @@ fn check_secret_branch_stmts(
                         .with_repair("Replace the branch with a constant-time select/mux, or explicitly wrap the condition with declassify(...)."),
                     );
                 }
-                let mut then_t = tainted.clone();
-                check_secret_branch_stmts(fn_name, then_branch, &mut then_t, diags);
+                check_ct_expr(
+                    fn_name,
+                    &cond.node,
+                    cond.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+                let mut then_t = state.clone();
+                check_secret_branch_stmts(
+                    fn_name,
+                    then_branch,
+                    &mut then_t,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
                 if let Some(eb) = else_branch {
-                    let mut else_t = tainted.clone();
-                    check_secret_branch_stmts(fn_name, eb, &mut else_t, diags);
-                    tainted.extend(then_t);
-                    tainted.extend(else_t);
+                    let mut else_t = state.clone();
+                    check_secret_branch_stmts(
+                        fn_name,
+                        eb,
+                        &mut else_t,
+                        fn_map,
+                        summaries,
+                        checked_calls,
+                        diags,
+                    );
+                    state.union_from(then_t);
+                    state.union_from(else_t);
                 } else {
-                    tainted.extend(then_t);
+                    state.union_from(then_t);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                if let Some(sec) = expr_uses_secret(&cond.node, tainted) {
+                if let Some(sec) = expr_uses_secret(&cond.node, state, summaries) {
                     diags.push(
                         DiagnosticEnvelope::error(
                             "E_TYPE_SECRET_BRANCH",
@@ -882,13 +1529,74 @@ fn check_secret_branch_stmts(
                         .with_repair("Use a fixed public loop bound or explicitly wrap with declassify(...)."),
                     );
                 }
-                check_secret_branch_stmts(fn_name, body, tainted, diags);
+                check_ct_expr(
+                    fn_name,
+                    &cond.node,
+                    cond.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+                check_secret_branch_stmts(
+                    fn_name,
+                    body,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
             }
-            Stmt::For { body, .. } | Stmt::Loop { body } => {
-                check_secret_branch_stmts(fn_name, body, tainted, diags);
+            Stmt::For { iter, body, .. } => {
+                if let Some(sec) = expr_uses_secret(&iter.node, state, summaries) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_SECRET_BRANCH",
+                            OvenVerdict::Raw,
+                            iter.span,
+                            format!(
+                                "secret value '{sec}' used in for-loop bound inside [constant_time] fn '{fn_name}' without declassify"
+                            ),
+                        )
+                        .with_cause(BurnCause::SecretEscape)
+                        .with_repair("Use a fixed public loop bound or explicitly wrap with declassify(...)."),
+                    );
+                }
+                check_ct_expr(
+                    fn_name,
+                    &iter.node,
+                    iter.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+                check_secret_branch_stmts(
+                    fn_name,
+                    body,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Loop { body } => {
+                check_secret_branch_stmts(
+                    fn_name,
+                    body,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
             }
             Stmt::Match { scrutinee, arms } => {
-                if let Some(sec) = expr_uses_secret(&scrutinee.node, tainted) {
+                if let Some(sec) = expr_uses_secret(&scrutinee.node, state, summaries) {
                     diags.push(
                         DiagnosticEnvelope::error(
                             "E_TYPE_SECRET_BRANCH",
@@ -902,8 +1610,106 @@ fn check_secret_branch_stmts(
                         .with_repair("Avoid secret-dependent match arms or wrap with declassify(...)."),
                     );
                 }
+                check_ct_expr(
+                    fn_name,
+                    &scrutinee.node,
+                    scrutinee.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
                 for (_, body) in arms {
-                    check_secret_branch_stmts(fn_name, body, tainted, diags);
+                    let mut arm_state = state.clone();
+                    check_secret_branch_stmts(
+                        fn_name,
+                        body,
+                        &mut arm_state,
+                        fn_map,
+                        summaries,
+                        checked_calls,
+                        diags,
+                    );
+                    state.union_from(arm_state);
+                }
+            }
+            Stmt::Return(Some(e))
+            | Stmt::Output(e)
+            | Stmt::Yield(e)
+            | Stmt::Expr(e)
+            | Stmt::Break(Some(e)) => {
+                check_ct_expr(
+                    fn_name,
+                    &e.node,
+                    e.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                check_ct_expr(
+                    fn_name,
+                    &cond.node,
+                    cond.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Sample { dist, .. } => {
+                check_ct_expr(
+                    fn_name,
+                    &dist.node,
+                    dist.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Recv { source, .. } => {
+                check_ct_expr(
+                    fn_name,
+                    &source.node,
+                    source.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                check_ct_expr(
+                    fn_name,
+                    &msg.node,
+                    msg.span,
+                    state,
+                    fn_map,
+                    summaries,
+                    checked_calls,
+                    diags,
+                );
+            }
+            Stmt::Print(xs) | Stmt::Log(xs) => {
+                for x in xs {
+                    check_ct_expr(
+                        fn_name,
+                        &x.node,
+                        x.span,
+                        state,
+                        fn_map,
+                        summaries,
+                        checked_calls,
+                        diags,
+                    );
                 }
             }
             _ => {}

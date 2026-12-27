@@ -972,3 +972,159 @@ fn demo(k, m):
         res_file.diagnostics
     );
 }
+
+// ---------------------------------------------------------------------------
+// 5. Full Constant-Time Static Analysis (Secret(T), Branch, Index, Vartime Op)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn constant_time_secret_type_branch_ifexpr_index_and_vartime_ops() {
+    // 1. Arbitrary non-keyword name `s: Secret(Byte)` triggers E_TYPE_SECRET_BRANCH
+    //    on both `if s == 0:` and inline `if s == 0 then 1 else 2` (IfExpr).
+    let branch_src = r#"
+@constant_time
+fn ct_branches(s: Secret(Byte)):
+  let a = if s == 0 then 1 else 2
+  if s == 0:
+    return a
+  return 0
+"#;
+    let ast_branch = proofoven_syntax::parse(branch_src).expect("parse branch_src");
+    let res_branch = lower_and_check(ast_branch);
+    let branch_diags: Vec<_> = res_branch
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_BRANCH")
+        .collect();
+    assert_eq!(
+        branch_diags.len(),
+        2,
+        "expected 2 E_TYPE_SECRET_BRANCH diagnostics (IfExpr + If) for s: Secret(Byte), got: {:?}",
+        res_branch.diagnostics
+    );
+
+    // 2. Secret-indexed lookup `table[s]` and slice `table[s..]` trigger E_TYPE_SECRET_INDEX,
+    //    including through local propagation (`idx = s + 1`).
+    let index_src = r#"
+[constant_time]
+fn ct_lookup(table, s: Secret(Byte)):
+  let idx = s + 1
+  let v1 = table[s]
+  let v2 = table[idx]
+  let sl = table[s..4]
+  return v1 + v2
+"#;
+    let ast_index = proofoven_syntax::parse(index_src).expect("parse index_src");
+    let res_index = lower_and_check(ast_index);
+    let index_diags: Vec<_> = res_index
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_INDEX")
+        .collect();
+    assert_eq!(
+        index_diags.len(),
+        3,
+        "expected 3 E_TYPE_SECRET_INDEX diagnostics (table[s], table[idx], table[s..4]), got: {:?}",
+        res_index.diagnostics
+    );
+
+    // 3. Variable-time hardware `/` and `%` on secret operands trigger E_TYPE_SECRET_VARTIME_OP.
+    let vartime_src = r#"
+@constant_time
+fn ct_div_mod(s: Secret(Byte)):
+  let q = s / 3
+  let r = s % 5
+  return q + r
+"#;
+    let ast_vt = proofoven_syntax::parse(vartime_src).expect("parse vartime_src");
+    let res_vt = lower_and_check(ast_vt);
+    let vt_diags: Vec<_> = res_vt
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_VARTIME_OP")
+        .collect();
+    assert_eq!(
+        vt_diags.len(),
+        2,
+        "expected 2 E_TYPE_SECRET_VARTIME_OP diagnostics (s / 3 and s % 5), got: {:?}",
+        res_vt.diagnostics
+    );
+
+    // 4. Interprocedural secret propagation: secret-returning helper + helper called with secret arg.
+    let interproc_src = r#"
+@secret
+fn load_token():
+  return 7
+
+fn helper_div(x):
+  return x / 3
+
+@constant_time
+fn ct_caller(table):
+  let t = load_token()
+  let a = table[t]
+  let b = helper_div(t)
+  return a + b
+"#;
+    let ast_ip = proofoven_syntax::parse(interproc_src).expect("parse interproc_src");
+    let res_ip = lower_and_check(ast_ip);
+    let ip_codes = codes(&res_ip.diagnostics);
+    assert!(
+        ip_codes.contains(&"E_TYPE_SECRET_INDEX"),
+        "expected interprocedural secret return to trigger E_TYPE_SECRET_INDEX, got: {:?}",
+        res_ip.diagnostics
+    );
+    assert!(
+        ip_codes.contains(&"E_TYPE_SECRET_VARTIME_OP"),
+        "expected interprocedural call with secret arg to trigger E_TYPE_SECRET_VARTIME_OP, got: {:?}",
+        res_ip.diagnostics
+    );
+
+    // 5. `declassify(s)` cleanly suppresses all three checks (branch, IfExpr, index, slice, `/`, `%`).
+    let declass_src = r#"
+@constant_time
+fn ct_declassified(table, s: Secret(Byte)):
+  let a = if declassify(s) == 0 then 1 else 2
+  if declassify(s) == 0:
+    return a
+  let v = table[declassify(s)]
+  let sl = table[declassify(s)..4]
+  let q = declassify(s) / 3
+  let r = declassify(s) % 5
+  let pub_s = declassify(s)
+  let v2 = table[pub_s]
+  let q2 = pub_s / 3
+  return v + q + r + v2 + q2
+"#;
+    let ast_dec = proofoven_syntax::parse(declass_src).expect("parse declass_src");
+    let res_dec = lower_and_check(ast_dec);
+    assert!(
+        !res_dec.diagnostics.iter().any(|d| matches!(
+            d.code.as_str(),
+            "E_TYPE_SECRET_BRANCH" | "E_TYPE_SECRET_INDEX" | "E_TYPE_SECRET_VARTIME_OP"
+        )),
+        "declassify(s) must suppress all 3 constant-time errors, got: {:?}",
+        res_dec.diagnostics
+    );
+
+    // 6. Non-@constant_time functions remain completely unaffected.
+    let non_ct_src = r#"
+fn normal_fn(table, s: Secret(Byte)):
+  let a = if s == 0 then 1 else 2
+  if s == 0:
+    return table[s]
+  let q = s / 3
+  let r = s % 5
+  return a + q + r
+"#;
+    let ast_non_ct = proofoven_syntax::parse(non_ct_src).expect("parse non_ct_src");
+    let res_non_ct = lower_and_check(ast_non_ct);
+    assert!(
+        !res_non_ct.diagnostics.iter().any(|d| matches!(
+            d.code.as_str(),
+            "E_TYPE_SECRET_BRANCH" | "E_TYPE_SECRET_INDEX" | "E_TYPE_SECRET_VARTIME_OP"
+        )),
+        "non-@constant_time functions must remain unaffected, got: {:?}",
+        res_non_ct.diagnostics
+    );
+}

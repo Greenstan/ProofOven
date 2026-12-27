@@ -5,7 +5,7 @@ use proofoven_cryptanalysis::witness::{
     ATTACK_FOUND_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
 };
 use proofoven_cryptanalysis::zk_detectors::{
-    ConcurrentRosDetector, UnderConstrainedCircuitDetector,
+    ConcurrentRosDetector, UnderConstrainedCircuitDetector, DEFAULT_ZK_PRIME,
 };
 use proofoven_ir::{lower_and_check, TypedIr};
 use proofoven_syntax::{parse, SourceFile};
@@ -328,4 +328,225 @@ zk_tx CleanTx(pub_hash: Field)
         .searched_attacks
         .iter()
         .any(|s| s.contains("custom_clean_check")));
+}
+
+// ---------------------------------------------------------------------------
+// 4. Sprint R2 AC4 3-Tier F_p + SAT Dual-Witness ZK Verifier tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tier1_linearly_dependent_equations_caught_with_verified_dual_witnesses() {
+    let src = r#"
+zk_tx LinearDependentCircuit()
+  private: (x: Field, y: Field)
+  require:
+    x + y == 1
+    2 * x + 2 * y == 2
+"#;
+    let (ast, ir) = parse_and_lower(src);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+
+    let underdet = findings
+        .iter()
+        .find(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM")
+        .expect("Tier 1 RREF must catch linearly dependent equations `x + y == 1; 2*x + 2*y == 2`");
+    assert_eq!(underdet.severity, "error");
+    assert_eq!(underdet.target, "LinearDependentCircuit");
+    assert!(
+        underdet.message.contains("rank = 1") && underdet.message.contains("dof = 1"),
+        "expected exact rank=1, dof=1 in message, got: {}",
+        underdet.message
+    );
+
+    let ce = underdet
+        .counterexample
+        .as_deref()
+        .expect("must synthesize concretely verified dual witnesses");
+    assert!(
+        ce.contains("w1 = (x = 1, y = 0)") && ce.contains("w2 = (x = 0, y = 1)"),
+        "expected verified w1=(1,0) != w2=(0,1) satisfying both eqs mod {}, got: {ce}",
+        DEFAULT_ZK_PRIME
+    );
+    // Independently check the reported dual witnesses satisfy both equations mod p
+    let p = DEFAULT_ZK_PRIME;
+    assert_ne!((1u64, 0u64), (0u64, 1u64));
+    assert_eq!((1 + 0) % p, 1);
+    assert_eq!((2 * 1 + 2 * 0) % p, 2);
+    assert_eq!((0 + 1) % p, 1);
+    assert_eq!((2 * 0 + 2 * 1) % p, 2);
+}
+
+#[test]
+fn tier1_overconstrained_inconsistent_circuit_caught() {
+    let src = r#"
+zk_tx InconsistentCircuit()
+  private: (x: Field, y: Field)
+  require:
+    x + y == 1
+    x + y == 2
+"#;
+    let (ast, ir) = parse_and_lower(src);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+
+    let inconsistent = findings
+        .iter()
+        .find(|f| f.code == "E_ZK_OVERCONSTRAINED_INCONSISTENT")
+        .expect("Tier 1 RREF must catch inconsistent circuit `x + y == 1; x + y == 2`");
+    assert_eq!(inconsistent.severity, "error");
+    assert_eq!(inconsistent.target, "InconsistentCircuit");
+    assert!(
+        inconsistent.message.contains("inconsistent") || inconsistent.message.contains("contradiction"),
+        "expected inconsistency diagnostic, got: {}",
+        inconsistent.message
+    );
+    assert!(
+        !findings.iter().any(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM"),
+        "inconsistent circuit must not also emit under-determined witness malleability: {findings:?}"
+    );
+}
+
+#[test]
+fn tier2_input_triggered_rank_drop_caught_with_verified_witnesses() {
+    let src = r#"
+zk_tx ConditionalRankDrop(inp: Field)
+  private: (out: Field)
+  require:
+    out * (inp - 5) == 0
+"#;
+    let (ast, ir) = parse_and_lower(src);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+
+    let rank_drop = findings
+        .iter()
+        .find(|f| f.code == "E_ZK_INPUT_RANK_DROP" && f.witness_var == "out")
+        .expect("Tier 2 must catch input-triggered rank drop `out * (inp - 5) == 0`");
+    assert_eq!(rank_drop.severity, "error");
+    assert_eq!(rank_drop.target, "ConditionalRankDrop");
+    let ce = rank_drop
+        .counterexample
+        .as_deref()
+        .expect("must include verified dual witnesses for inp = 5");
+    assert!(
+        ce.contains("inp = 5") && ce.contains("out = 0") && ce.contains("out = 1"),
+        "expected verified (inp=5, out=0) vs (inp=5, out=1), got: {ce}"
+    );
+}
+
+#[test]
+fn tier2_quadratic_multiroot_caught_with_verified_plus_minus_roots() {
+    let src = r#"
+zk_tx QuadraticRootCircuit(y: Field)
+  private: (x: Field)
+  require:
+    x * x == y
+"#;
+    let (ast, ir) = parse_and_lower(src);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+
+    let quad = findings
+        .iter()
+        .find(|f| f.code == "E_ZK_QUADRATIC_MULTIROOT" && f.witness_var == "x")
+        .expect("Tier 2 must catch quadratic multi-root `x * x == y`");
+    assert_eq!(quad.severity, "error");
+    assert_eq!(quad.target, "QuadraticRootCircuit");
+    let ce = quad
+        .counterexample
+        .as_deref()
+        .expect("must synthesize verified quadratic dual witnesses");
+    let p = DEFAULT_ZK_PRIME;
+    let p_minus_2 = p - 2;
+    assert!(
+        ce.contains("y = 4")
+            && ce.contains("x = 2")
+            && ce.contains(&format!("x = {p_minus_2}")),
+        "expected verified y=4 with x1=2 and x2=p-2 ({p_minus_2}), got: {ce}"
+    );
+    assert_eq!((2u128 * 2u128) % (p as u128), 4);
+    assert_eq!(((p_minus_2 as u128) * (p_minus_2 as u128)) % (p as u128), 4);
+}
+
+#[test]
+fn tier1_full_rank_unique_linear_system_passes_with_zero_errors() {
+    let src = r#"
+zk_tx FullRankLinearCircuit()
+  private: (x: Field, y: Field)
+  require:
+    x + y == 5
+    x - y == 1
+"#;
+    let (ast, ir) = parse_and_lower(src);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+
+    let errors: Vec<_> = findings.iter().filter(|f| f.severity == "error").collect();
+    assert!(
+        errors.is_empty(),
+        "full-rank unique linear system (`x + y == 5; x - y == 1`) must have 0 errors, got: {errors:?}"
+    );
+}
+
+#[test]
+fn tier3_boolean_gadget_sat_dual_witness_vs_lrat_certified_unique() {
+    // Part A: Unconstrained boolean XOR pair -> SAT dual witnesses via `proofoven-solver`
+    let under_src = r#"
+zk_tx UnconstrainedBoolXor(pub: Field)
+  private: (a: Field, b: Field)
+  require:
+    a * (a - 1) == 0
+    b * (b - 1) == 0
+    a xor b == pub
+"#;
+    let (under_ast, under_ir) = parse_and_lower(under_src);
+    let (under_findings, under_certs) =
+        UnderConstrainedCircuitDetector::new().analyze_with_certificates(&under_ast, &under_ir);
+
+    let underdet = under_findings
+        .iter()
+        .find(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM")
+        .expect("Tier 3 SAT must catch unconstrained boolean pair `a xor b == pub`");
+    assert_eq!(underdet.severity, "error");
+    assert_eq!(underdet.target, "UnconstrainedBoolXor");
+    let ce = underdet
+        .counterexample
+        .as_deref()
+        .expect("must report concretely verified SAT boolean dual witnesses");
+    assert!(
+        ce.contains("SAT/QF_BV") && ce.contains("w1 = (") && ce.contains("w2 = ("),
+        "expected verified SAT/QF_BV dual witness counterexample, got: {ce}"
+    );
+    assert!(
+        under_certs.is_empty(),
+        "under-constrained boolean gadget must not receive an UNSAT uniqueness certificate"
+    );
+
+    // Part B: Unique boolean constraint -> UNSAT with independently verified LRAT proof
+    let unique_src = r#"
+zk_tx UniqueBoolPin(pub: Field)
+  private: (a: Field)
+  require:
+    a * (a - 1) == 0
+    a == pub
+"#;
+    let (unique_ast, unique_ir) = parse_and_lower(unique_src);
+    let (unique_findings, unique_certs) =
+        UnderConstrainedCircuitDetector::new().analyze_with_certificates(&unique_ast, &unique_ir);
+
+    let errors: Vec<_> = unique_findings
+        .iter()
+        .filter(|f| f.severity == "error")
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "unique boolean circuit (`a*(a-1)==0; a==pub`) must have 0 errors, got: {errors:?}"
+    );
+    assert_eq!(
+        unique_certs.len(),
+        1,
+        "unique boolean circuit must emit an LRAT-certified uniqueness record"
+    );
+    assert_eq!(unique_certs[0].target, "UniqueBoolPin");
+    assert!(unique_certs[0].lrat_verified);
+    assert!(
+        unique_certs[0].lrat_steps > 0,
+        "LRAT certificate must record positive proof steps"
+    );
 }

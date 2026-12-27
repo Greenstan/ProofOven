@@ -105,14 +105,54 @@ const fn mac(a: u64, b: u64, c: u64, carry: u64) -> (u64, u64) {
     (res as u64, (res >> 64) as u64)
 }
 
+// ---------------------------------------------------------------------------
+// Branchless Constant-Time Primitives (Zero `if`, `#![forbid(unsafe_code)]`)
+// ---------------------------------------------------------------------------
+
+/// Constant-time equality on `u64`: returns `u64::MAX` if `a == b`, else `0`.
+#[inline(always)]
+fn ct_eq_u64(a: u64, b: u64) -> u64 {
+    let x = a ^ b;
+    let neq = (x | x.wrapping_neg()) >> 63;
+    neq.wrapping_sub(1)
+}
+
+/// Constant-time select on `u64`: returns `a` when `mask == u64::MAX`, `b` when `mask == 0`.
+#[inline(always)]
+fn ct_select_u64(mask: u64, a: u64, b: u64) -> u64 {
+    (a & mask) | (b & !mask)
+}
+
+/// Constant-time select on `u8`: returns `a` when `mask == 0xFF`, `b` when `mask == 0x00`.
+#[inline(always)]
+fn ct_select_u8(mask: u8, a: u8, b: u8) -> u8 {
+    (a & mask) | (b & !mask)
+}
+
+/// Constant-time byte-slice equality: returns `0xFF` iff `a.len() == b.len()` and all bytes match,
+/// otherwise `0x00`. Does not short-circuit on differing bytes.
 #[inline]
-fn u64x4_lt(a: &[u64; 4], b: &[u64; 4]) -> bool {
-    for i in (0..4).rev() {
-        if a[i] != b[i] {
-            return a[i] < b[i];
-        }
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> u8 {
+    if a.len() != b.len() {
+        return 0x00;
     }
-    false
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    // If diff == 0: wrapping_sub(1) == 0xFFFF => >> 8 == 0xFF.
+    // If diff != 0: wrapping_sub(1) in 0..=254 => >> 8 == 0x00.
+    ((diff as u16).wrapping_sub(1) >> 8) as u8
+}
+
+/// Constant-time `a < b` comparison on 256-bit little-endian limbs via full borrow propagation.
+#[inline(always)]
+fn u64x4_lt_ct(a: &[u64; 4], b: &[u64; 4]) -> bool {
+    let (_, b0) = sbb(a[0], b[0], 0);
+    let (_, b1) = sbb(a[1], b[1], b0);
+    let (_, b2) = sbb(a[2], b[2], b1);
+    let (_, b3) = sbb(a[3], b[3], b2);
+    b3 != 0
 }
 
 /// Convert `n` modulo `m` to little-endian `[u64; 4]` with zero heap allocation
@@ -127,7 +167,7 @@ fn bigint_to_u64x4_mod(n: &BigInt, m_big: &BigInt, m_limbs: &[u64; 4]) -> [u64; 
         let d3 = iter.next().unwrap_or(0);
         if iter.next().is_none() {
             let limbs = [d0, d1, d2, d3];
-            if u64x4_lt(&limbs, m_limbs) {
+            if u64x4_lt_ct(&limbs, m_limbs) {
                 return limbs;
             }
         }
@@ -222,16 +262,17 @@ impl Fp256 {
     const ZERO: Self = Self([0, 0, 0, 0]);
     const ONE: Self = Self(P256_R);
     const B: Self = Self(P256_B_MONT);
+    const B3: Self = Self::B.double().add(Self::B);
     const GX: Self = Self(P256_GX_MONT);
     const GY: Self = Self(P256_GY_MONT);
 
     #[inline(always)]
     fn is_zero(self) -> bool {
-        self.0 == [0, 0, 0, 0]
+        ct_eq_u64(self.0[0] | self.0[1] | self.0[2] | self.0[3], 0) != 0
     }
 
     #[inline(always)]
-    fn sub_if_ge_p(r: [u64; 4], carry: u64) -> Self {
+    const fn sub_if_ge_p(r: [u64; 4], carry: u64) -> Self {
         let (d0, b0) = sbb(r[0], P256_P[0], 0);
         let (d1, b1) = sbb(r[1], P256_P[1], b0);
         let (d2, b2) = sbb(r[2], P256_P[2], b1);
@@ -247,7 +288,7 @@ impl Fp256 {
     }
 
     #[inline]
-    fn add(self, rhs: Self) -> Self {
+    const fn add(self, rhs: Self) -> Self {
         let (r0, c0) = adc(self.0[0], rhs.0[0], 0);
         let (r1, c1) = adc(self.0[1], rhs.0[1], c0);
         let (r2, c2) = adc(self.0[2], rhs.0[2], c1);
@@ -256,7 +297,7 @@ impl Fp256 {
     }
 
     #[inline]
-    fn double(self) -> Self {
+    const fn double(self) -> Self {
         let r0 = self.0[0] << 1;
         let r1 = (self.0[1] << 1) | (self.0[0] >> 63);
         let r2 = (self.0[2] << 1) | (self.0[1] >> 63);
@@ -435,23 +476,41 @@ impl Fp256 {
 }
 
 // ---------------------------------------------------------------------------
-// Stack-Allocated P-256 Jacobian Arithmetic (a = -3) + 4-bit Windowed Mul
+// Constant-Time Complete P-256 Homogeneous Projective Arithmetic (a = -3)
+// Renes–Costello–Batina 2015 (ePrint 2015/1060), Algorithm 7 + CT 16-entry scan
 // ---------------------------------------------------------------------------
 
+#[inline(always)]
+fn ct_select_fp256(mask: u64, a: Fp256, b: Fp256) -> Fp256 {
+    Fp256([
+        ct_select_u64(mask, a.0[0], b.0[0]),
+        ct_select_u64(mask, a.0[1], b.0[1]),
+        ct_select_u64(mask, a.0[2], b.0[2]),
+        ct_select_u64(mask, a.0[3], b.0[3]),
+    ])
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct P256Jac {
+struct P256Proj {
     x: Fp256,
     y: Fp256,
     z: Fp256,
-    inf: bool,
 }
 
-impl P256Jac {
+#[inline(always)]
+fn ct_select_p256_proj(mask: u64, a: P256Proj, b: P256Proj) -> P256Proj {
+    P256Proj {
+        x: ct_select_fp256(mask, a.x, b.x),
+        y: ct_select_fp256(mask, a.y, b.y),
+        z: ct_select_fp256(mask, a.z, b.z),
+    }
+}
+
+impl P256Proj {
     const INF: Self = Self {
         x: Fp256::ZERO,
         y: Fp256::ONE,
         z: Fp256::ZERO,
-        inf: true,
     };
 
     #[inline]
@@ -460,115 +519,88 @@ impl P256Jac {
             x,
             y,
             z: Fp256::ONE,
-            inf: false,
         }
     }
 
     fn to_affine(self) -> Option<(Fp256, Fp256)> {
-        if self.inf || self.z.is_zero() {
+        if self.z.is_zero() {
             return None;
         }
         let zinv = self.z.inv();
-        let zinv2 = zinv.sqr();
-        let zinv3 = zinv2.mul(zinv);
-        Some((self.x.mul(zinv2), self.y.mul(zinv3)))
+        Some((self.x.mul(zinv), self.y.mul(zinv)))
     }
 
-    #[inline]
-    fn double(self) -> Self {
-        if self.inf || self.y.is_zero() {
-            return Self::INF;
-        }
-        let y2 = self.y.sqr();
-        let s = self.x.mul(y2).double().double();
-        let z2 = self.z.sqr();
-        let m_base = self.x.sub(z2).mul(self.x.add(z2));
-        let m = m_base.double().add(m_base);
-        let x3 = m.sqr().sub(s.double());
-        let y4 = y2.sqr();
-        let y4_8 = y4.double().double().double();
-        let y3 = m.mul(s.sub(x3)).sub(y4_8);
-        let z3 = self.y.mul(self.z).double();
-        Self {
-            x: x3,
-            y: y3,
-            z: z3,
-            inf: false,
-        }
-    }
-
+    /// Complete branchless projective point addition on P-256 (`a = -3`, `b = P256_B`).
+    /// Implements Renes–Costello–Batina 2015, Algorithm 7 in homogeneous `(X, Y, Z)`:
+    /// handles `P + Q`, `P + P`, `P + (-P) = O`, `O + P = P`, `P + O = P`, `O + O = O`
+    /// identically with zero secret branches.
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        if self.inf {
-            return rhs;
-        }
-        if rhs.inf {
-            return self;
-        }
-        let z1_2 = self.z.sqr();
-        let z2_2 = rhs.z.sqr();
-        let u1 = self.x.mul(z2_2);
-        let u2 = rhs.x.mul(z1_2);
-        let s1 = self.y.mul(z2_2).mul(rhs.z);
-        let s2 = rhs.y.mul(z1_2).mul(self.z);
-        if u1 == u2 {
-            if s1 != s2 {
-                return Self::INF;
-            }
-            return self.double();
-        }
-        let h = u2.sub(u1);
-        let r = s2.sub(s1);
-        let h2 = h.sqr();
-        let h3 = h2.mul(h);
-        let u1h2 = u1.mul(h2);
-        let x3 = r.sqr().sub(h3).sub(u1h2.double());
-        let y3 = r.mul(u1h2.sub(x3)).sub(s1.mul(h3));
-        let z3 = h.mul(self.z).mul(rhs.z);
+        let t0 = self.x.mul(rhs.x);
+        let t1 = self.y.mul(rhs.y);
+        let t2 = self.z.mul(rhs.z);
+        let a = self.x.add(self.y).mul(rhs.x.add(rhs.y)).sub(t0.add(t1));
+        let b = self.y.add(self.z).mul(rhs.y.add(rhs.z)).sub(t1.add(t2));
+        let c = self.x.add(self.z).mul(rhs.x.add(rhs.z)).sub(t0.add(t2));
+
+        let b3_t2 = Fp256::B3.mul(t2);
+        let c3 = c.double().add(c);
+        let d = b3_t2.sub(c3);
+        let n = t1.add(d);
+        let m = t1.sub(d);
+
+        let u3 = t0.double().add(t0);
+        let w3 = t2.double().add(t2);
+        let l = u3.sub(w3);
+        let w9 = w3.double().add(w3);
+        let k = Fp256::B3.mul(c).sub(u3).sub(w9);
+
+        let x3 = a.mul(m).sub(b.mul(k));
+        let y3 = l.mul(k).add(n.mul(m));
+        let z3 = b.mul(n).add(a.mul(l));
         Self {
             x: x3,
             y: y3,
             z: z3,
-            inf: false,
         }
     }
 
-    /// Mixed Jacobian + Affine addition (rhs has Z = 1): 8M + 3S.
+    /// Complete branchless projective point doubling on P-256 (`a = -3`, `b = P256_B`).
+    /// Exception-free for all points including the point at infinity `(0, Y, 0)`.
     #[inline]
-    fn add_affine(self, rx: Fp256, ry: Fp256) -> Self {
-        if self.inf {
-            return Self::from_affine(rx, ry);
-        }
-        let z1_2 = self.z.sqr();
-        let u2 = rx.mul(z1_2);
-        let s2 = ry.mul(z1_2).mul(self.z);
-        if self.x == u2 {
-            if self.y != s2 {
-                return Self::INF;
-            }
-            return self.double();
-        }
-        let h = u2.sub(self.x);
-        let r = s2.sub(self.y);
-        let h2 = h.sqr();
-        let h3 = h2.mul(h);
-        let u1h2 = self.x.mul(h2);
-        let x3 = r.sqr().sub(h3).sub(u1h2.double());
-        let y3 = r.mul(u1h2.sub(x3)).sub(self.y.mul(h3));
-        let z3 = h.mul(self.z);
+    fn double(self) -> Self {
+        let t0 = self.x.sqr();
+        let t1 = self.y.sqr();
+        let t2 = self.z.sqr();
+        let a = self.x.mul(self.y).double();
+        let b = self.y.mul(self.z).double();
+        let c = self.x.mul(self.z).double();
+
+        let b3_t2 = Fp256::B3.mul(t2);
+        let c3 = c.double().add(c);
+        let d = b3_t2.sub(c3);
+        let n = t1.add(d);
+        let m = t1.sub(d);
+
+        let u3 = t0.double().add(t0);
+        let w3 = t2.double().add(t2);
+        let l = u3.sub(w3);
+        let w9 = w3.double().add(w3);
+        let k = Fp256::B3.mul(c).sub(u3).sub(w9);
+
+        let x3 = a.mul(m).sub(b.mul(k));
+        let y3 = l.mul(k).add(n.mul(m));
+        let z3 = b.mul(t1).double().double();
         Self {
             x: x3,
             y: y3,
             z: z3,
-            inf: false,
         }
     }
 
-    /// 4-bit windowed scalar multiplication completely on the stack (zero heap allocations).
+    /// Constant-time 4-bit windowed scalar multiplication with 16-entry linear table scan.
+    /// Zero secret branches and zero secret-dependent memory indexing.
     fn mul_scalar(self, k: &[u64; 4]) -> Self {
-        if self.inf || *k == [0, 0, 0, 0] {
-            return Self::INF;
-        }
         let mut table = [Self::INF; 16];
         table[1] = self;
         table[2] = self.double();
@@ -581,22 +613,17 @@ impl P256Jac {
         }
 
         let mut acc = Self::INF;
-        let mut started = false;
         for limb_idx in (0..4).rev() {
             let w = k[limb_idx];
             for shift in (0..64).step_by(4).rev() {
-                if started {
-                    acc = acc.double().double().double().double();
+                acc = acc.double().double().double().double();
+                let nib = (w >> shift) & 0xf;
+                let mut selected = Self::INF;
+                for (j, &entry) in table.iter().enumerate() {
+                    let mask = ct_eq_u64(nib, j as u64);
+                    selected = ct_select_p256_proj(mask, entry, selected);
                 }
-                let nib = ((w >> shift) & 0xf) as usize;
-                if nib != 0 {
-                    if started {
-                        acc = acc.add(table[nib]);
-                    } else {
-                        acc = table[nib];
-                        started = true;
-                    }
-                }
+                acc = acc.add(selected);
             }
         }
         acc
@@ -604,20 +631,20 @@ impl P256Jac {
 }
 
 /// Precomputed radix-16 fixed-base table for P-256 generator G:
-/// `table[i][j - 1] = (j * 16^i) * G` in affine coordinates for `i in 0..64`, `j in 1..=15`.
+/// `table[i][0] = O`, `table[i][j] = (j * 16^i) * G` (normalized with `Z = 1`) for `i in 0..64`, `j in 1..=15`.
 /// Built once via Montgomery batch inversion (1 field inverse total).
-fn p256_base_table() -> &'static [[(Fp256, Fp256); 15]] {
-    static TABLE: OnceLock<Vec<[(Fp256, Fp256); 15]>> = OnceLock::new();
+fn p256_base_table() -> &'static [[P256Proj; 16]] {
+    static TABLE: OnceLock<Vec<[P256Proj; 16]>> = OnceLock::new();
     TABLE.get_or_init(|| {
         const TOTAL: usize = 64 * 15;
-        let mut jacs = Vec::with_capacity(TOTAL);
-        let mut base = P256Jac::from_affine(Fp256::GX, Fp256::GY);
+        let mut projs = Vec::with_capacity(TOTAL);
+        let mut base = P256Proj::from_affine(Fp256::GX, Fp256::GY);
         for _ in 0..64 {
             let mut cur = base;
-            jacs.push(cur);
+            projs.push(cur);
             for _ in 1..15 {
                 cur = cur.add(base);
-                jacs.push(cur);
+                projs.push(cur);
             }
             base = cur.add(base); // 16 * base
         }
@@ -625,44 +652,42 @@ fn p256_base_table() -> &'static [[(Fp256, Fp256); 15]] {
         // Montgomery batch inversion of all 960 Z coordinates with a single inv().
         let mut prods = Vec::with_capacity(TOTAL);
         let mut acc = Fp256::ONE;
-        for p in &jacs {
+        for p in &projs {
             acc = acc.mul(p.z);
             prods.push(acc);
         }
         let mut inv = acc.inv();
-        let mut out = vec![[(Fp256::ZERO, Fp256::ZERO); 15]; 64];
+        let mut out = vec![[P256Proj::INF; 16]; 64];
         for idx in (0..TOTAL).rev() {
             let zinv = if idx == 0 {
                 inv
             } else {
                 let zi = inv.mul(prods[idx - 1]);
-                inv = inv.mul(jacs[idx].z);
+                inv = inv.mul(projs[idx].z);
                 zi
             };
-            let zinv2 = zinv.sqr();
-            let zinv3 = zinv2.mul(zinv);
-            let p = jacs[idx];
-            out[idx / 15][idx % 15] = (p.x.mul(zinv2), p.y.mul(zinv3));
+            let p = projs[idx];
+            out[idx / 15][(idx % 15) + 1] = P256Proj::from_affine(p.x.mul(zinv), p.y.mul(zinv));
         }
         out
     })
 }
 
-/// Fast zero-doubling, zero-alloc scalar multiplication `k * G` using the radix-16 base table.
-fn p256_mul_base(k: &[u64; 4]) -> P256Jac {
-    if *k == [0, 0, 0, 0] {
-        return P256Jac::INF;
-    }
+/// Constant-time zero-doubling scalar multiplication `k * G` using 16-entry linear table scans.
+fn p256_mul_base(k: &[u64; 4]) -> P256Proj {
     let table = p256_base_table();
-    let mut acc = P256Jac::INF;
+    let mut acc = P256Proj::INF;
     for (limb_idx, &w) in k.iter().enumerate() {
         let base_win = limb_idx * 16;
         for nib_idx in 0..16 {
-            let nib = ((w >> (nib_idx * 4)) & 0xf) as usize;
-            if nib != 0 {
-                let (rx, ry) = table[base_win + nib_idx][nib - 1];
-                acc = acc.add_affine(rx, ry);
+            let nib = (w >> (nib_idx * 4)) & 0xf;
+            let row = &table[base_win + nib_idx];
+            let mut selected = P256Proj::INF;
+            for (j, &entry) in row.iter().enumerate() {
+                let mask = ct_eq_u64(nib, j as u64);
+                selected = ct_select_p256_proj(mask, entry, selected);
             }
+            acc = acc.add(selected);
         }
     }
     acc
@@ -1007,6 +1032,17 @@ impl Fp25519 {
 // Stack-Allocated Ed25519 Extended Coordinates (a = -1, complete law)
 // ---------------------------------------------------------------------------
 
+#[inline(always)]
+fn ct_select_fp25519(mask: u64, a: Fp25519, b: Fp25519) -> Fp25519 {
+    Fp25519([
+        ct_select_u64(mask, a.0[0], b.0[0]),
+        ct_select_u64(mask, a.0[1], b.0[1]),
+        ct_select_u64(mask, a.0[2], b.0[2]),
+        ct_select_u64(mask, a.0[3], b.0[3]),
+        ct_select_u64(mask, a.0[4], b.0[4]),
+    ])
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EdExt {
     x: Fp25519,
@@ -1015,11 +1051,34 @@ struct EdExt {
     t: Fp25519,
 }
 
+#[inline(always)]
+fn ct_select_edext(mask: u64, a: EdExt, b: EdExt) -> EdExt {
+    EdExt {
+        x: ct_select_fp25519(mask, a.x, b.x),
+        y: ct_select_fp25519(mask, a.y, b.y),
+        z: ct_select_fp25519(mask, a.z, b.z),
+        t: ct_select_fp25519(mask, a.t, b.t),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EdAffineCached {
     y_minus_x: Fp25519,
     y_plus_x: Fp25519,
     xy2d: Fp25519,
+}
+
+#[inline(always)]
+fn ct_select_ed_affine_cached(
+    mask: u64,
+    a: EdAffineCached,
+    b: EdAffineCached,
+) -> EdAffineCached {
+    EdAffineCached {
+        y_minus_x: ct_select_fp25519(mask, a.y_minus_x, b.y_minus_x),
+        y_plus_x: ct_select_fp25519(mask, a.y_plus_x, b.y_plus_x),
+        xy2d: ct_select_fp25519(mask, a.xy2d, b.xy2d),
+    }
 }
 
 impl EdAffineCached {
@@ -1045,6 +1104,16 @@ struct EdCached {
     y_plus_x: Fp25519,
     z2: Fp25519,
     t2d: Fp25519,
+}
+
+#[inline(always)]
+fn ct_select_ed_cached(mask: u64, a: EdCached, b: EdCached) -> EdCached {
+    EdCached {
+        y_minus_x: ct_select_fp25519(mask, a.y_minus_x, b.y_minus_x),
+        y_plus_x: ct_select_fp25519(mask, a.y_plus_x, b.y_plus_x),
+        z2: ct_select_fp25519(mask, a.z2, b.z2),
+        t2d: ct_select_fp25519(mask, a.t2d, b.t2d),
+    }
 }
 
 impl EdCached {
@@ -1160,11 +1229,9 @@ impl EdExt {
         self.add_cached(EdCached::from_ext(rhs))
     }
 
-    /// 4-bit windowed scalar multiplication completely on the stack (zero heap allocations).
+    /// Constant-time 4-bit windowed scalar multiplication with 16-entry linear table scan.
+    /// Zero secret branches and zero secret-dependent memory indexing.
     fn mul_scalar(self, k: &[u64; 4]) -> Self {
-        if *k == [0, 0, 0, 0] {
-            return Self::ID;
-        }
         let id_cached = EdCached::from_ext(Self::ID);
         let mut table = [id_cached; 16];
         let p1 = EdCached::from_ext(self);
@@ -1176,18 +1243,17 @@ impl EdExt {
         }
 
         let mut acc = Self::ID;
-        let mut started = false;
         for limb_idx in (0..4).rev() {
             let w = k[limb_idx];
             for shift in (0..64).step_by(4).rev() {
-                if started {
-                    acc = acc.double_no_t().double_no_t().double_no_t().double();
+                acc = acc.double_no_t().double_no_t().double_no_t().double();
+                let nib = (w >> shift) & 0xf;
+                let mut selected = table[0];
+                for (j, &entry) in table.iter().enumerate() {
+                    let mask = ct_eq_u64(nib, j as u64);
+                    selected = ct_select_ed_cached(mask, entry, selected);
                 }
-                let nib = ((w >> shift) & 0xf) as usize;
-                if nib != 0 {
-                    acc = acc.add_cached(table[nib]);
-                    started = true;
-                }
+                acc = acc.add_cached(selected);
             }
         }
         acc
@@ -1195,10 +1261,10 @@ impl EdExt {
 }
 
 /// Precomputed radix-16 fixed-base table for Ed25519 basepoint B:
-/// `table[i][j - 1] = (j * 16^i) * B` in affine cached form for `i in 0..64`, `j in 1..=15`.
+/// `table[i][0] = ID`, `table[i][j] = (j * 16^i) * B` in affine cached form for `i in 0..64`, `j in 1..=15`.
 /// Built once via Montgomery batch inversion (1 field inverse total).
-fn ed_base_table() -> &'static [[EdAffineCached; 15]] {
-    static TABLE: OnceLock<Vec<[EdAffineCached; 15]>> = OnceLock::new();
+fn ed_base_table() -> &'static [[EdAffineCached; 16]] {
+    static TABLE: OnceLock<Vec<[EdAffineCached; 16]>> = OnceLock::new();
     TABLE.get_or_init(|| {
         const TOTAL: usize = 64 * 15;
         let mut exts = Vec::with_capacity(TOTAL);
@@ -1221,7 +1287,7 @@ fn ed_base_table() -> &'static [[EdAffineCached; 15]] {
             prods.push(acc);
         }
         let mut inv = acc.inv();
-        let mut out = vec![[EdAffineCached::ID; 15]; 64];
+        let mut out = vec![[EdAffineCached::ID; 16]; 64];
         for idx in (0..TOTAL).rev() {
             let zinv = if idx == 0 {
                 inv
@@ -1231,26 +1297,29 @@ fn ed_base_table() -> &'static [[EdAffineCached; 15]] {
                 zi
             };
             let p = exts[idx];
-            out[idx / 15][idx % 15] = EdAffineCached::from_affine(p.x.mul(zinv), p.y.mul(zinv));
+            out[idx / 15][(idx % 15) + 1] =
+                EdAffineCached::from_affine(p.x.mul(zinv), p.y.mul(zinv));
         }
         out
     })
 }
 
-/// Fast zero-doubling, zero-alloc scalar multiplication `k * B` using the radix-16 base table.
+/// Constant-time zero-doubling scalar multiplication `k * B` using 16-entry linear table scans.
 fn ed_mul_base(k: &[u64; 4]) -> EdExt {
-    if *k == [0, 0, 0, 0] {
-        return EdExt::ID;
-    }
     let table = ed_base_table();
     let mut acc = EdExt::ID;
     for (limb_idx, &w) in k.iter().enumerate() {
         let base_win = limb_idx * 16;
         for nib_idx in 0..16 {
-            let nib = ((w >> (nib_idx * 4)) & 0xf) as usize;
-            if nib != 0 {
-                acc = acc.add_affine_cached(table[base_win + nib_idx][nib - 1]);
+            let nib = (w >> (nib_idx * 4)) & 0xf;
+            let row = &table[base_win + nib_idx];
+            let mut selected = EdAffineCached::ID;
+            for (j, &entry) in row.iter().enumerate() {
+                let mask = ct_eq_u64(nib, j as u64);
+                selected = ct_select_ed_affine_cached(mask, entry, selected);
             }
+            let added = acc.add_affine_cached(selected);
+            acc = ct_select_edext(ct_eq_u64(nib, 0), acc, added);
         }
     }
     acc
@@ -1462,17 +1531,17 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
     match ca {
         "P256" => {
             let pa = if ma.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
-                P256Jac::INF
+                P256Proj::INF
             } else {
-                P256Jac::from_affine(
+                P256Proj::from_affine(
                     Fp256::from_bigint(&value_to_bigint(ma.get("x").unwrap())?),
                     Fp256::from_bigint(&value_to_bigint(ma.get("y").unwrap())?),
                 )
             };
             let pb = if mb.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
-                P256Jac::INF
+                P256Proj::INF
             } else {
-                P256Jac::from_affine(
+                P256Proj::from_affine(
                     Fp256::from_bigint(&value_to_bigint(mb.get("x").unwrap())?),
                     Fp256::from_bigint(&value_to_bigint(mb.get("y").unwrap())?),
                 )
@@ -1521,7 +1590,7 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
             let res = if bx == Fp256::GX && by == Fp256::GY {
                 p256_mul_base(&k)
             } else {
-                P256Jac::from_affine(bx, by).mul_scalar(&k)
+                P256Proj::from_affine(bx, by).mul_scalar(&k)
             };
             match res.to_affine() {
                 Some((x, y)) => Ok(make_p256_point(x.to_bigint(), y.to_bigint(), false)),
@@ -1944,14 +2013,15 @@ fn keccak_f1600(a: &mut [u64; 25]) {
     }
 }
 
-pub fn sha3_256_bytes(input: &[u8]) -> [u8; 32] {
-    const RATE: usize = 136;
+/// Generic Keccak-f[1600] sponge for NIST FIPS 202 (SHA3-256, SHA3-512, SHAKE128, SHAKE256).
+fn keccak_sponge(input: &[u8], rate: usize, domain: u8, out_len: usize) -> Vec<u8> {
     let mut state = [0u64; 25];
+    let lanes = rate / 8;
 
     let mut offset = 0usize;
-    while offset + RATE <= input.len() {
-        let block = &input[offset..offset + RATE];
-        for i in 0..(RATE / 8) {
+    while offset + rate <= input.len() {
+        let block = &input[offset..offset + rate];
+        for i in 0..lanes {
             let lane = u64::from_le_bytes([
                 block[8 * i],
                 block[8 * i + 1],
@@ -1965,15 +2035,15 @@ pub fn sha3_256_bytes(input: &[u8]) -> [u8; 32] {
             state[i] ^= lane;
         }
         keccak_f1600(&mut state);
-        offset += RATE;
+        offset += rate;
     }
 
-    let mut last = [0u8; RATE];
+    let mut last = [0u8; 200];
     let rem = input.len() - offset;
     last[..rem].copy_from_slice(&input[offset..]);
-    last[rem] ^= 0x06;
-    last[RATE - 1] ^= 0x80;
-    for i in 0..(RATE / 8) {
+    last[rem] ^= domain;
+    last[rate - 1] ^= 0x80;
+    for i in 0..lanes {
         let lane = u64::from_le_bytes([
             last[8 * i],
             last[8 * i + 1],
@@ -1988,19 +2058,175 @@ pub fn sha3_256_bytes(input: &[u8]) -> [u8; 32] {
     }
     keccak_f1600(&mut state);
 
-    let mut out = [0u8; 32];
-    for i in 0..4 {
-        out[8 * i..8 * i + 8].copy_from_slice(&state[i].to_le_bytes());
+    let mut out = Vec::with_capacity(out_len);
+    let mut block_buf = [0u8; 200];
+    while out.len() < out_len {
+        for i in 0..lanes {
+            block_buf[8 * i..8 * i + 8].copy_from_slice(&state[i].to_le_bytes());
+        }
+        let take = (out_len - out.len()).min(rate);
+        out.extend_from_slice(&block_buf[..take]);
+        if out.len() < out_len {
+            keccak_f1600(&mut state);
+        }
     }
     out
 }
 
+pub fn sha3_256_bytes(input: &[u8]) -> [u8; 32] {
+    let raw = keccak_sponge(input, 136, 0x06, 32);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw);
+    out
+}
+
+pub fn sha3_512_bytes(data: &[u8]) -> [u8; 64] {
+    let raw = keccak_sponge(data, 72, 0x06, 64);
+    let mut out = [0u8; 64];
+    out.copy_from_slice(&raw);
+    out
+}
+
+pub fn shake128_xof(input: &[u8], out_len: usize) -> Vec<u8> {
+    keccak_sponge(input, 168, 0x1F, out_len)
+}
+
+pub fn shake256_xof(input: &[u8], out_len: usize) -> Vec<u8> {
+    keccak_sponge(input, 136, 0x1F, out_len)
+}
+
+/// Incremental SHAKE128 squeeze state for FIPS 203 `SampleNTT` (rate 168 = 56 * 3 bytes).
+struct Shake128Stream {
+    state: [u64; 25],
+    buf: [u8; 168],
+    pos: usize,
+}
+
+impl Shake128Stream {
+    fn new(input: &[u8]) -> Self {
+        const RATE: usize = 168;
+        const LANES: usize = RATE / 8;
+        let mut state = [0u64; 25];
+        let mut offset = 0usize;
+        while offset + RATE <= input.len() {
+            let block = &input[offset..offset + RATE];
+            for i in 0..LANES {
+                let lane = u64::from_le_bytes([
+                    block[8 * i],
+                    block[8 * i + 1],
+                    block[8 * i + 2],
+                    block[8 * i + 3],
+                    block[8 * i + 4],
+                    block[8 * i + 5],
+                    block[8 * i + 6],
+                    block[8 * i + 7],
+                ]);
+                state[i] ^= lane;
+            }
+            keccak_f1600(&mut state);
+            offset += RATE;
+        }
+        let mut last = [0u8; RATE];
+        let rem = input.len() - offset;
+        last[..rem].copy_from_slice(&input[offset..]);
+        last[rem] ^= 0x1F;
+        last[RATE - 1] ^= 0x80;
+        for i in 0..LANES {
+            let lane = u64::from_le_bytes([
+                last[8 * i],
+                last[8 * i + 1],
+                last[8 * i + 2],
+                last[8 * i + 3],
+                last[8 * i + 4],
+                last[8 * i + 5],
+                last[8 * i + 6],
+                last[8 * i + 7],
+            ]);
+            state[i] ^= lane;
+        }
+        keccak_f1600(&mut state);
+
+        let mut buf = [0u8; RATE];
+        for i in 0..LANES {
+            buf[8 * i..8 * i + 8].copy_from_slice(&state[i].to_le_bytes());
+        }
+        Self { state, buf, pos: 0 }
+    }
+
+    #[inline]
+    fn next_3_bytes(&mut self) -> [u8; 3] {
+        if self.pos >= 168 {
+            keccak_f1600(&mut self.state);
+            for i in 0..21 {
+                self.buf[8 * i..8 * i + 8].copy_from_slice(&self.state[i].to_le_bytes());
+            }
+            self.pos = 0;
+        }
+        let out = [self.buf[self.pos], self.buf[self.pos + 1], self.buf[self.pos + 2]];
+        self.pos += 3;
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Pure-Rust ML-KEM (NIST FIPS 203 Module-LWE KEM over Z_3329[X]/(X^256 + 1))
+// Genuine NIST FIPS 203 ML-KEM over Z_3329[X]/(X^256 + 1)
+// Constant-Time Cooley-Tukey NTT, Gentleman-Sande INTT, BaseCaseMultiply,
+// Barrett Reduction (zero `/` or `%` on secret coeffs), FIPS 202 G/H/J/PRF/XOF
 // ---------------------------------------------------------------------------
 
 const MLKEM_Q: u32 = 3329;
 const MLKEM_N: usize = 256;
+
+const fn mlkem_bitrev7(x: usize) -> u32 {
+    let mut v = x as u32;
+    let mut r = 0u32;
+    let mut i = 0;
+    while i < 7 {
+        r = (r << 1) | (v & 1);
+        v >>= 1;
+        i += 1;
+    }
+    r
+}
+
+/// Compile-time modular exponentiation `base^exp mod 3329` for generating FIPS 203 zeta tables.
+const fn mlkem_const_pow_q(mut base: u32, mut exp: u32) -> u16 {
+    let mut acc = 1u32;
+    while exp > 0 {
+        if (exp & 1) != 0 {
+            acc = (acc * base) % MLKEM_Q;
+        }
+        base = (base * base) % MLKEM_Q;
+        exp >>= 1;
+    }
+    acc as u16
+}
+
+const fn build_mlkem_zetas() -> [u16; 128] {
+    let mut t = [0u16; 128];
+    let mut i = 0;
+    while i < 128 {
+        t[i] = mlkem_const_pow_q(17, mlkem_bitrev7(i));
+        i += 1;
+    }
+    t
+}
+
+const fn build_mlkem_basecase_gammas() -> [u16; 128] {
+    let mut t = [0u16; 128];
+    let mut i = 0;
+    while i < 128 {
+        t[i] = mlkem_const_pow_q(17, 2 * mlkem_bitrev7(i) + 1);
+        i += 1;
+    }
+    t
+}
+
+/// Exact NIST FIPS 203 `zetas[k] = 17^{BitRev_7(k)} mod 3329` for `k in 0..128`.
+const MLKEM_ZETAS: [u16; 128] = build_mlkem_zetas();
+
+/// Exact NIST FIPS 203 `BaseCaseMultiply` twiddles `17^{2 * BitRev_7(i) + 1} mod 3329`.
+const MLKEM_BASECASE_GAMMAS: [u16; 128] = build_mlkem_basecase_gammas();
 
 #[derive(Clone, Copy)]
 struct MlKemParams {
@@ -2056,23 +2282,37 @@ impl MlKemParams {
 
 type MlKemPoly = [u16; MLKEM_N];
 
-#[inline]
-fn mlkem_add_q(a: u16, b: u16) -> u16 {
-    let s = (a as u32) + (b as u32);
-    if s >= MLKEM_Q {
-        (s - MLKEM_Q) as u16
-    } else {
-        s as u16
-    }
+/// Branchless conditional subtraction of `MLKEM_Q` for `r < 2 * MLKEM_Q`.
+#[inline(always)]
+fn mlkem_cond_sub_q(r: u32) -> u16 {
+    let d = r.wrapping_sub(MLKEM_Q);
+    let mask = 0u32.wrapping_sub(d >> 31);
+    ((r & mask) | (d & !mask)) as u16
 }
 
-#[inline]
+/// Branchless constant-time Barrett reduction `a mod 3329` for any `a: u32`.
+/// Uses zero hardware `/` or `%` instructions and zero secret branches.
+#[inline(always)]
+fn mlkem_barrett_reduce(a: u32) -> u16 {
+    const BARRETT_M: u64 = 1_290_167; // floor(2^32 / 3329)
+    let q_hat = (((a as u64) * BARRETT_M) >> 32) as u32;
+    let r = a - q_hat * MLKEM_Q;
+    mlkem_cond_sub_q(r)
+}
+
+#[inline(always)]
+fn mlkem_add_q(a: u16, b: u16) -> u16 {
+    mlkem_cond_sub_q((a as u32) + (b as u32))
+}
+
+#[inline(always)]
 fn mlkem_sub_q(a: u16, b: u16) -> u16 {
-    if a >= b {
-        a - b
-    } else {
-        ((a as u32) + MLKEM_Q - (b as u32)) as u16
-    }
+    mlkem_cond_sub_q((a as u32) + MLKEM_Q - (b as u32))
+}
+
+#[inline(always)]
+fn mlkem_mul_q(a: u16, b: u16) -> u16 {
+    mlkem_barrett_reduce((a as u32) * (b as u32))
 }
 
 fn mlkem_poly_add(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
@@ -2091,38 +2331,94 @@ fn mlkem_poly_sub(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
     out
 }
 
-/// Negacyclic polynomial multiplication in Z_3329[X] / (X^256 + 1).
-fn mlkem_poly_mul(a: &MlKemPoly, b: &MlKemPoly) -> MlKemPoly {
-    let mut acc = [0i64; MLKEM_N];
-    for i in 0..MLKEM_N {
-        let ai = a[i] as i64;
-        if ai == 0 {
-            continue;
-        }
-        for j in 0..MLKEM_N {
-            let bj = b[j] as i64;
-            if i + j < MLKEM_N {
-                acc[i + j] += ai * bj;
-            } else {
-                acc[i + j - MLKEM_N] -= ai * bj;
+/// Constant-time NIST FIPS 203 Algorithm 9: Cooley–Tukey forward NTT over Z_3329[X]/(X^256 + 1).
+pub fn mlkem_ntt(f: &MlKemPoly) -> MlKemPoly {
+    let mut a = *f;
+    let mut i = 1usize;
+    let mut len = 128usize;
+    while len >= 2 {
+        let mut start = 0usize;
+        while start < MLKEM_N {
+            let zeta = MLKEM_ZETAS[i];
+            i += 1;
+            for j in start..(start + len) {
+                let t = mlkem_mul_q(zeta, a[j + len]);
+                a[j + len] = mlkem_sub_q(a[j], t);
+                a[j] = mlkem_add_q(a[j], t);
             }
+            start += 2 * len;
         }
+        len >>= 1;
     }
-    let mut out = [0u16; MLKEM_N];
-    let q = MLKEM_Q as i64;
-    for i in 0..MLKEM_N {
-        out[i] = acc[i].rem_euclid(q) as u16;
-    }
-    out
+    a
 }
 
-#[inline]
+/// Constant-time NIST FIPS 203 Algorithm 10: Gentleman–Sande inverse NTT over Z_3329[X]/(X^256 + 1).
+pub fn mlkem_intt(f_hat: &MlKemPoly) -> MlKemPoly {
+    let mut a = *f_hat;
+    let mut i = 127usize;
+    let mut len = 2usize;
+    while len <= 128 {
+        let mut start = 0usize;
+        while start < MLKEM_N {
+            let zeta = MLKEM_ZETAS[i];
+            i = i.wrapping_sub(1);
+            for j in start..(start + len) {
+                let t = a[j];
+                a[j] = mlkem_add_q(t, a[j + len]);
+                a[j + len] = mlkem_mul_q(zeta, mlkem_sub_q(a[j + len], t));
+            }
+            start += 2 * len;
+        }
+        len <<= 1;
+    }
+    const INV_128: u16 = 3303; // 128^{-1} mod 3329
+    for c in a.iter_mut() {
+        *c = mlkem_mul_q(*c, INV_128);
+    }
+    a
+}
+
+/// Constant-time NIST FIPS 203 Algorithm 12: BaseCaseMultiply in Z_3329[X]/(X^2 - gamma).
+#[inline(always)]
+fn mlkem_base_case_mul(a0: u16, a1: u16, b0: u16, b1: u16, gamma: u16) -> (u16, u16) {
+    let c0 = mlkem_add_q(
+        mlkem_mul_q(a0, b0),
+        mlkem_mul_q(mlkem_mul_q(a1, b1), gamma),
+    );
+    let c1 = mlkem_add_q(mlkem_mul_q(a0, b1), mlkem_mul_q(a1, b0));
+    (c0, c1)
+}
+
+/// Constant-time NIST FIPS 203 Algorithm 11: MultiplyNTTs.
+pub fn mlkem_ntt_mul(f_hat: &MlKemPoly, g_hat: &MlKemPoly) -> MlKemPoly {
+    let mut h_hat = [0u16; MLKEM_N];
+    for i in 0..128 {
+        let (c0, c1) = mlkem_base_case_mul(
+            f_hat[2 * i],
+            f_hat[2 * i + 1],
+            g_hat[2 * i],
+            g_hat[2 * i + 1],
+            MLKEM_BASECASE_GAMMAS[i],
+        );
+        h_hat[2 * i] = c0;
+        h_hat[2 * i + 1] = c1;
+    }
+    h_hat
+}
+
+/// Constant-time FIPS 203 `Compress_d(x) = round((2^d / 3329) * x) mod 2^d` for `d in 1..=11`.
+/// Uses exact Barrett multiplication (`ceil(2^35 / 3329) = 10_321_340`) — zero hardware `/`.
+#[inline(always)]
 fn mlkem_compress(x: u16, d: usize) -> u16 {
-    let mask = (1u32 << d) - 1;
-    (((((x as u32) << d) + (MLKEM_Q / 2)) / MLKEM_Q) & mask) as u16
+    const COMPRESS_M: u64 = 10_321_340; // ceil(2^35 / 3329), exact for all x < 3329, d <= 11
+    let num = ((x as u64) << d) + 1664;
+    let q = (num * COMPRESS_M) >> 35;
+    let mask = (1u64 << d) - 1;
+    (q & mask) as u16
 }
 
-#[inline]
+#[inline(always)]
 fn mlkem_decompress(y: u16, d: usize) -> u16 {
     (((y as u32) * MLKEM_Q + (1u32 << (d - 1))) >> d) as u16
 }
@@ -2133,15 +2429,14 @@ fn mlkem_byte_encode(poly: &MlKemPoly, d: usize) -> Vec<u8> {
     for &coeff in poly.iter() {
         let val = coeff as u32;
         for b in 0..d {
-            if ((val >> b) & 1) != 0 {
-                out[bit_pos >> 3] |= 1u8 << (bit_pos & 7);
-            }
+            out[bit_pos >> 3] |= (((val >> b) & 1) as u8) << (bit_pos & 7);
             bit_pos += 1;
         }
     }
     out
 }
 
+/// FIPS 203 `ByteDecode_d` for `d < 12` (output coefficients strictly `< 2^d < 3329`).
 fn mlkem_byte_decode(bytes: &[u8], d: usize) -> MlKemPoly {
     let mut poly = [0u16; MLKEM_N];
     let mut bit_pos = 0usize;
@@ -2152,63 +2447,74 @@ fn mlkem_byte_decode(bytes: &[u8], d: usize) -> MlKemPoly {
             val |= (bit as u32) << b;
             bit_pos += 1;
         }
-        *coeff = if d == 12 {
-            (val % MLKEM_Q) as u16
-        } else {
-            val as u16
-        };
+        *coeff = val as u16;
     }
     poly
 }
 
+/// FIPS 203 `ByteDecode_12` with mandatory modulus validation (`0 <= coeff < 3329`).
+/// Returns `Err` if any decoded 12-bit coefficient is `>= 3329` (FIPS 203 §7.2 encapsulation-key check).
+fn mlkem_byte_decode_12_checked(bytes: &[u8]) -> Result<MlKemPoly, String> {
+    if bytes.len() != 384 {
+        return Err(format!(
+            "MLKEM invalid 12-bit polynomial byte length {} (expected 384)",
+            bytes.len()
+        ));
+    }
+    let mut poly = [0u16; MLKEM_N];
+    for i in 0..128 {
+        let b0 = bytes[3 * i] as u16;
+        let b1 = bytes[3 * i + 1] as u16;
+        let b2 = bytes[3 * i + 2] as u16;
+        let d0 = b0 | ((b1 & 0x0f) << 8);
+        let d1 = (b1 >> 4) | (b2 << 4);
+        if (d0 as u32) >= MLKEM_Q || (d1 as u32) >= MLKEM_Q {
+            return Err(format!(
+                "MLKEM malformed key: 12-bit coefficient >= {MLKEM_Q} (modulus validation failed)"
+            ));
+        }
+        poly[2 * i] = d0;
+        poly[2 * i + 1] = d1;
+    }
+    Ok(poly)
+}
+
+/// FIPS 203 Algorithm 8: `SamplePolyCBD_eta(PRF_eta(seed, nonce))` using SHAKE256.
 fn mlkem_sample_cbd(seed: &[u8; 32], nonce: u8, eta: usize) -> MlKemPoly {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ProofOven::MLKEM::PRF::");
-    hasher.update(seed);
-    hasher.update(&[nonce]);
-    let mut xof = hasher.finalize_xof();
-    let mut buf = vec![0u8; 64 * eta];
-    xof.fill(&mut buf);
+    let mut prf_in = [0u8; 33];
+    prf_in[..32].copy_from_slice(seed);
+    prf_in[32] = nonce;
+    let buf = shake256_xof(&prf_in, 64 * eta);
 
     let mut poly = [0u16; MLKEM_N];
     for i in 0..MLKEM_N {
-        let mut a = 0u32;
-        let mut b = 0u32;
+        let mut a = 0u16;
+        let mut b = 0u16;
         for j in 0..eta {
             let bit_a = 2 * i * eta + j;
             let bit_b = 2 * i * eta + eta + j;
-            a += ((buf[bit_a >> 3] >> (bit_a & 7)) & 1) as u32;
-            b += ((buf[bit_b >> 3] >> (bit_b & 7)) & 1) as u32;
+            a += ((buf[bit_a >> 3] >> (bit_a & 7)) & 1) as u16;
+            b += ((buf[bit_b >> 3] >> (bit_b & 7)) & 1) as u16;
         }
-        poly[i] = if a >= b {
-            (a - b) as u16
-        } else {
-            (MLKEM_Q + a - b) as u16
-        };
+        poly[i] = mlkem_sub_q(a, b);
     }
     poly
 }
 
-fn mlkem_sample_matrix_entry(rho: &[u8; 32], i: u8, j: u8) -> MlKemPoly {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ProofOven::MLKEM::XOF::");
-    hasher.update(rho);
-    hasher.update(&[j, i]);
-    let mut xof = hasher.finalize_xof();
-    let mut buf = [0u8; 840];
-    xof.fill(&mut buf);
+/// FIPS 203 Algorithm 7: `SampleNTT(XOF(rho, j, i))` using SHAKE128 rejection sampling (`d1, d2 < 3329`).
+fn mlkem_sample_ntt(rho: &[u8; 32], i: u8, j: u8) -> MlKemPoly {
+    let mut xof_in = [0u8; 34];
+    xof_in[..32].copy_from_slice(rho);
+    xof_in[32] = j;
+    xof_in[33] = i;
+    let mut stream = Shake128Stream::new(&xof_in);
 
     let mut poly = [0u16; MLKEM_N];
     let mut count = 0usize;
-    let mut idx = 0usize;
     while count < MLKEM_N {
-        if idx + 3 > buf.len() {
-            xof.fill(&mut buf);
-            idx = 0;
-        }
-        let d1 = (buf[idx] as u16) | (((buf[idx + 1] as u16) & 0x0f) << 8);
-        let d2 = ((buf[idx + 1] as u16) >> 4) | ((buf[idx + 2] as u16) << 4);
-        idx += 3;
+        let b = stream.next_3_bytes();
+        let d1 = (b[0] as u16) | (((b[1] as u16) & 0x0f) << 8);
+        let d2 = ((b[1] as u16) >> 4) | ((b[2] as u16) << 4);
         if (d1 as u32) < MLKEM_Q {
             poly[count] = d1;
             count += 1;
@@ -2221,37 +2527,47 @@ fn mlkem_sample_matrix_entry(rho: &[u8; 32], i: u8, j: u8) -> MlKemPoly {
     poly
 }
 
+/// FIPS 203 `G(c) = SHA3-512(c) -> (32 bytes, 32 bytes)`.
 fn mlkem_g(input: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let mut buf0 = Vec::with_capacity(input.len() + 1);
-    buf0.push(0x00);
-    buf0.extend_from_slice(input);
-    let mut buf1 = Vec::with_capacity(input.len() + 1);
-    buf1.push(0x01);
-    buf1.extend_from_slice(input);
-    (sha3_256_bytes(&buf0), sha3_256_bytes(&buf1))
+    let digest = sha3_512_bytes(input);
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    a.copy_from_slice(&digest[..32]);
+    b.copy_from_slice(&digest[32..]);
+    (a, b)
 }
 
+/// FIPS 203 `J(z || c) = SHAKE256(z || c, 32)`.
 fn mlkem_j(z: &[u8; 32], ct: &[u8]) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(7 + 32 + ct.len());
-    buf.extend_from_slice(b"MLKEM-J");
+    let mut buf = Vec::with_capacity(32 + ct.len());
     buf.extend_from_slice(z);
     buf.extend_from_slice(ct);
-    sha3_256_bytes(&buf)
+    let raw = shake256_xof(&buf, 32);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw);
+    out
 }
 
-fn mlkem_pke_encrypt(params: MlKemParams, pk: &[u8], m: &[u8; 32], r: &[u8; 32]) -> Vec<u8> {
+/// FIPS 203 Algorithm 14: `K-PKE.Encrypt(ek_PKE, m, r)` with mandatory `ek` modulus validation.
+fn mlkem_pke_encrypt(
+    params: MlKemParams,
+    pk: &[u8],
+    m: &[u8; 32],
+    r: &[u8; 32],
+) -> Result<Vec<u8>, String> {
     let k = params.k;
-    let mut t = Vec::with_capacity(k);
+    let mut t_hat = Vec::with_capacity(k);
     for i in 0..k {
-        t.push(mlkem_byte_decode(&pk[384 * i..384 * (i + 1)], 12));
+        t_hat.push(mlkem_byte_decode_12_checked(&pk[384 * i..384 * (i + 1)])?);
     }
     let mut rho = [0u8; 32];
     rho.copy_from_slice(&pk[384 * k..384 * k + 32]);
 
     let mut n_ctr = 0u8;
-    let mut y = Vec::with_capacity(k);
+    let mut y_hat = Vec::with_capacity(k);
     for _ in 0..k {
-        y.push(mlkem_sample_cbd(r, n_ctr, params.eta1));
+        let yi = mlkem_sample_cbd(r, n_ctr, params.eta1);
+        y_hat.push(mlkem_ntt(&yi));
         n_ctr += 1;
     }
     let mut e1 = Vec::with_capacity(k);
@@ -2261,16 +2577,17 @@ fn mlkem_pke_encrypt(params: MlKemParams, pk: &[u8], m: &[u8; 32], r: &[u8; 32])
     }
     let e2 = mlkem_sample_cbd(r, n_ctr, params.eta2);
 
-    // u = A^T * y + e1
+    // u = NTT^{-1}(A_hat^T o y_hat) + e1
     let mut u = vec![[0u16; MLKEM_N]; k];
     for i in 0..k {
-        let mut acc = e1[i];
+        let mut acc_hat = [0u16; MLKEM_N];
         for j in 0..k {
-            let a_ji = mlkem_sample_matrix_entry(&rho, j as u8, i as u8);
-            let prod = mlkem_poly_mul(&a_ji, &y[j]);
-            acc = mlkem_poly_add(&acc, &prod);
+            let a_ji = mlkem_sample_ntt(&rho, j as u8, i as u8);
+            let prod = mlkem_ntt_mul(&a_ji, &y_hat[j]);
+            acc_hat = mlkem_poly_add(&acc_hat, &prod);
         }
-        u[i] = acc;
+        let u_i = mlkem_intt(&acc_hat);
+        u[i] = mlkem_poly_add(&u_i, &e1[i]);
     }
 
     // mu = Decompress_1(ByteDecode_1(m))
@@ -2280,12 +2597,13 @@ fn mlkem_pke_encrypt(params: MlKemParams, pk: &[u8], m: &[u8; 32], r: &[u8; 32])
         mu[idx] = mlkem_decompress(m_poly[idx], 1);
     }
 
-    // v = t^T * y + e2 + mu
-    let mut v = mlkem_poly_add(&e2, &mu);
+    // v = NTT^{-1}(t_hat^T o y_hat) + e2 + mu
+    let mut ty_hat = [0u16; MLKEM_N];
     for i in 0..k {
-        let prod = mlkem_poly_mul(&t[i], &y[i]);
-        v = mlkem_poly_add(&v, &prod);
+        let prod = mlkem_ntt_mul(&t_hat[i], &y_hat[i]);
+        ty_hat = mlkem_poly_add(&ty_hat, &prod);
     }
+    let v = mlkem_poly_add(&mlkem_poly_add(&mlkem_intt(&ty_hat), &e2), &mu);
 
     let mut ct = Vec::with_capacity(params.ct_len());
     for i in 0..k {
@@ -2300,42 +2618,44 @@ fn mlkem_pke_encrypt(params: MlKemParams, pk: &[u8], m: &[u8; 32], r: &[u8; 32])
         v_comp[idx] = mlkem_compress(v[idx], params.dv);
     }
     ct.extend_from_slice(&mlkem_byte_encode(&v_comp, params.dv));
-    ct
+    Ok(ct)
 }
 
-pub fn mlkem_keygen(level: i128, rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+/// Deterministic NIST FIPS 203 `ML-KEM.KeyGen_internal(d, z)`.
+pub fn mlkem_keygen_deterministic(
+    level: i128,
+    d: &[u8; 32],
+    z: &[u8; 32],
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     let params = MlKemParams::from_level(level)?;
     let k = params.k;
 
-    let mut d = [0u8; 32];
-    let mut z = [0u8; 32];
-    rng.fill_bytes(&mut d);
-    rng.fill_bytes(&mut z);
-
     let mut g_in = [0u8; 33];
-    g_in[..32].copy_from_slice(&d);
+    g_in[..32].copy_from_slice(d);
     g_in[32] = k as u8;
     let (rho, sigma) = mlkem_g(&g_in);
 
     let mut n_ctr = 0u8;
-    let mut s = Vec::with_capacity(k);
+    let mut s_hat = Vec::with_capacity(k);
     for _ in 0..k {
-        s.push(mlkem_sample_cbd(&sigma, n_ctr, params.eta1));
+        let si = mlkem_sample_cbd(&sigma, n_ctr, params.eta1);
+        s_hat.push(mlkem_ntt(&si));
         n_ctr += 1;
     }
-    let mut e = Vec::with_capacity(k);
+    let mut e_hat = Vec::with_capacity(k);
     for _ in 0..k {
-        e.push(mlkem_sample_cbd(&sigma, n_ctr, params.eta1));
+        let ei = mlkem_sample_cbd(&sigma, n_ctr, params.eta1);
+        e_hat.push(mlkem_ntt(&ei));
         n_ctr += 1;
     }
 
-    // t = A * s + e
+    // t_hat = A_hat o s_hat + e_hat
     let mut pk = Vec::with_capacity(params.pk_len());
     for i in 0..k {
-        let mut acc = e[i];
+        let mut acc = e_hat[i];
         for j in 0..k {
-            let a_ij = mlkem_sample_matrix_entry(&rho, i as u8, j as u8);
-            let prod = mlkem_poly_mul(&a_ij, &s[j]);
+            let a_ij = mlkem_sample_ntt(&rho, i as u8, j as u8);
+            let prod = mlkem_ntt_mul(&a_ij, &s_hat[j]);
             acc = mlkem_poly_add(&acc, &prod);
         }
         pk.extend_from_slice(&mlkem_byte_encode(&acc, 12));
@@ -2345,28 +2665,46 @@ pub fn mlkem_keygen(level: i128, rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec
     let h_pk = sha3_256_bytes(&pk);
     let mut sk = Vec::with_capacity(384 * k + pk.len() + 64);
     for i in 0..k {
-        sk.extend_from_slice(&mlkem_byte_encode(&s[i], 12));
+        sk.extend_from_slice(&mlkem_byte_encode(&s_hat[i], 12));
     }
     sk.extend_from_slice(&pk);
     sk.extend_from_slice(&h_pk);
-    sk.extend_from_slice(&z);
+    sk.extend_from_slice(z);
 
     Ok((pk, sk))
 }
 
-pub fn mlkem_encaps(pk: &[u8], rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub fn mlkem_keygen(level: i128, rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut d = [0u8; 32];
+    let mut z = [0u8; 32];
+    rng.fill_bytes(&mut d);
+    rng.fill_bytes(&mut z);
+    mlkem_keygen_deterministic(level, &d, &z)
+}
+
+/// Deterministic NIST FIPS 203 `ML-KEM.Encaps_internal(ek, m)` with mandatory `ek` modulus check.
+pub fn mlkem_encaps_deterministic(pk: &[u8], m: &[u8; 32]) -> Result<(Vec<u8>, Vec<u8>), String> {
     let params = MlKemParams::from_pk_len(pk.len())?;
-    let mut m = [0u8; 32];
-    rng.fill_bytes(&mut m);
+
+    // Mandatory FIPS 203 §7.2 encapsulation-key modulus check before hashing/encrypting.
+    for i in 0..params.k {
+        let _ = mlkem_byte_decode_12_checked(&pk[384 * i..384 * (i + 1)])?;
+    }
 
     let h_pk = sha3_256_bytes(pk);
     let mut g_in = [0u8; 64];
-    g_in[..32].copy_from_slice(&m);
+    g_in[..32].copy_from_slice(m);
     g_in[32..].copy_from_slice(&h_pk);
     let (k_shared, r) = mlkem_g(&g_in);
 
-    let ct = mlkem_pke_encrypt(params, pk, &m, &r);
+    let ct = mlkem_pke_encrypt(params, pk, m, &r)?;
     Ok((ct, k_shared.to_vec()))
+}
+
+pub fn mlkem_encaps(pk: &[u8], rng: &mut impl RngCore) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut m = [0u8; 32];
+    rng.fill_bytes(&mut m);
+    mlkem_encaps_deterministic(pk, &m)
 }
 
 pub fn mlkem_decaps(sk: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
@@ -2382,12 +2720,15 @@ pub fn mlkem_decaps(sk: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
     let s_bytes_len = 384 * k;
     let pk_len = params.pk_len();
 
-    let mut s = Vec::with_capacity(k);
+    let mut s_hat = Vec::with_capacity(k);
     for i in 0..k {
-        s.push(mlkem_byte_decode(&sk[384 * i..384 * (i + 1)], 12));
+        s_hat.push(mlkem_byte_decode_12_checked(&sk[384 * i..384 * (i + 1)])?);
     }
     let pk = &sk[s_bytes_len..s_bytes_len + pk_len];
     let h_pk = &sk[s_bytes_len + pk_len..s_bytes_len + pk_len + 32];
+    if ct_eq_bytes(&sha3_256_bytes(pk), h_pk) == 0 {
+        return Err("MLKEM malformed decapsulation key: H(ek) mismatch".to_string());
+    }
     let mut z = [0u8; 32];
     z.copy_from_slice(&sk[s_bytes_len + pk_len + 32..s_bytes_len + pk_len + 64]);
 
@@ -2408,13 +2749,14 @@ pub fn mlkem_decaps(sk: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
         v_prime[idx] = mlkem_decompress(v_raw[idx], params.dv);
     }
 
-    // w = v' - s^T * u'
-    let mut s_dot_u = [0u16; MLKEM_N];
+    // w = v' - NTT^{-1}(s_hat^T o NTT(u'))
+    let mut s_dot_u_hat = [0u16; MLKEM_N];
     for i in 0..k {
-        let prod = mlkem_poly_mul(&s[i], &u_prime[i]);
-        s_dot_u = mlkem_poly_add(&s_dot_u, &prod);
+        let u_hat_i = mlkem_ntt(&u_prime[i]);
+        let prod = mlkem_ntt_mul(&s_hat[i], &u_hat_i);
+        s_dot_u_hat = mlkem_poly_add(&s_dot_u_hat, &prod);
     }
-    let w = mlkem_poly_sub(&v_prime, &s_dot_u);
+    let w = mlkem_poly_sub(&v_prime, &mlkem_intt(&s_dot_u_hat));
     let mut m_bits = [0u16; MLKEM_N];
     for idx in 0..MLKEM_N {
         m_bits[idx] = mlkem_compress(w[idx], 1);
@@ -2423,25 +2765,18 @@ pub fn mlkem_decaps(sk: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
     let mut m_prime = [0u8; 32];
     m_prime.copy_from_slice(&m_prime_vec);
 
-    // FO transform: re-encrypt and constant-time implicit rejection
+    // FO transform: re-encrypt and constant-time implicit rejection (zero branch on c == c')
     let mut g_in = [0u8; 64];
     g_in[..32].copy_from_slice(&m_prime);
     g_in[32..].copy_from_slice(h_pk);
     let (k_prime, r_prime) = mlkem_g(&g_in);
-    let ct_prime = mlkem_pke_encrypt(params, pk, &m_prime, &r_prime);
+    let ct_prime = mlkem_pke_encrypt(params, pk, &m_prime, &r_prime)?;
     let k_bar = mlkem_j(&z, ct);
 
-    let mut diff = 0u8;
-    for (&a, &b) in ct.iter().zip(ct_prime.iter()) {
-        diff |= a ^ b;
-    }
-    // Constant-time select: mask = 0x00 if diff == 0 else 0xFF
-    let mask = ((diff as u16).wrapping_sub(1) >> 8) as u8;
-    // Note: if diff == 0, wrapping_sub(1) == 0xFFFF -> >> 8 == 0xFF.
-    // If diff != 0, wrapping_sub(1) in 0..254 -> >> 8 == 0x00.
+    let eq_mask = ct_eq_bytes(ct, &ct_prime);
     let mut ss = vec![0u8; 32];
     for i in 0..32 {
-        ss[i] = (k_prime[i] & mask) | (k_bar[i] & !mask);
+        ss[i] = ct_select_u8(eq_mask, k_prime[i], k_bar[i]);
     }
     Ok(ss)
 }
@@ -3095,7 +3430,7 @@ mod ec_fast_tests {
     #[test]
     fn test_fixed_base_tables_match_windowed_mul() {
         let mut rng = 0xfeed_face_dead_c0deu64;
-        let p256_g = P256Jac::from_affine(Fp256::GX, Fp256::GY);
+        let p256_g = P256Proj::from_affine(Fp256::GX, Fp256::GY);
         let ed_b = EdExt::from_affine(Fp25519::BX, Fp25519::BY);
 
         let edge_scalars = [
@@ -3378,5 +3713,89 @@ mod ec_fast_tests {
             false,
             "mixed-order point B + T2 must be rejected by prime-order subgroup check"
         );
+    }
+
+    #[test]
+    fn test_ct_primitives_and_complete_p256_ed25519_edge_cases() {
+        // 1. Constant-time primitives
+        assert_eq!(ct_eq_u64(0, 0), u64::MAX);
+        assert_eq!(ct_eq_u64(42, 42), u64::MAX);
+        assert_eq!(ct_eq_u64(u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(ct_eq_u64(0, 1), 0);
+        assert_eq!(ct_eq_u64(1, 0), 0);
+        assert_eq!(ct_eq_u64(0, 1u64 << 63), 0);
+        assert_eq!(ct_eq_u64(u64::MAX, u64::MAX - 1), 0);
+        assert_eq!(ct_select_u64(u64::MAX, 0xaaaa, 0xbbbb), 0xaaaa);
+        assert_eq!(ct_select_u64(0, 0xaaaa, 0xbbbb), 0xbbbb);
+        assert_eq!(ct_eq_bytes(b"hello", b"hello"), 0xFF);
+        assert_eq!(ct_eq_bytes(b"hello", b"hellx"), 0x00);
+        assert_eq!(ct_eq_bytes(b"hello", b"hell"), 0x00);
+        assert_eq!(ct_select_u8(0xFF, 0x12, 0x34), 0x12);
+        assert_eq!(ct_select_u8(0x00, 0x12, 0x34), 0x34);
+
+        assert!(u64x4_lt_ct(&[0, 0, 0, 0], &[1, 0, 0, 0]));
+        assert!(!u64x4_lt_ct(&[1, 0, 0, 0], &[1, 0, 0, 0]));
+        assert!(!u64x4_lt_ct(&[2, 0, 0, 0], &[1, 0, 0, 0]));
+        assert!(u64x4_lt_ct(&[u64::MAX, 0, 0, 0], &[0, 1, 0, 0]));
+        assert!(!u64x4_lt_ct(&[0, 1, 0, 0], &[u64::MAX, 0, 0, 0]));
+        assert!(u64x4_lt_ct(&[0, 0, 0, 0], &P256_P));
+        assert!(!u64x4_lt_ct(&P256_P, &P256_P));
+
+        // 2. Complete branchless P-256 projective addition edge cases
+        let g = P256Proj::from_affine(Fp256::GX, Fp256::GY);
+        let neg_g = P256Proj::from_affine(Fp256::GX, Fp256::GY.neg());
+        let o = P256Proj::INF;
+
+        // P + P == 2P (both via complete add and via dedicated complete double)
+        assert_eq!(g.add(g).to_affine(), g.double().to_affine());
+        let p7 = g.mul_scalar(&[7, 0, 0, 0]);
+        assert_eq!(p7.add(p7).to_affine(), p7.double().to_affine());
+        assert_eq!(p7.add(p7).to_affine(), g.mul_scalar(&[14, 0, 0, 0]).to_affine());
+
+        // P + (-P) == O (with nonzero Y so subsequent ops on result remain valid!)
+        let sum_inv = g.add(neg_g);
+        assert_eq!(sum_inv.to_affine(), None);
+        assert_eq!(sum_inv.add(g).to_affine(), g.to_affine());
+        assert_eq!(g.add(sum_inv).to_affine(), g.to_affine());
+        assert_eq!(sum_inv.double().to_affine(), None);
+        assert_eq!(sum_inv.add(sum_inv).to_affine(), None);
+
+        // O + P == P, P + O == P, O + O == O, 2*O == O
+        assert_eq!(o.add(g).to_affine(), g.to_affine());
+        assert_eq!(g.add(o).to_affine(), g.to_affine());
+        assert_eq!(o.add(o).to_affine(), None);
+        assert_eq!(o.double().to_affine(), None);
+
+        // 0 * G == O, n * G == O, k * O == O
+        assert_eq!(g.mul_scalar(&[0, 0, 0, 0]).to_affine(), None);
+        assert_eq!(p256_mul_base(&[0, 0, 0, 0]).to_affine(), None);
+        assert_eq!(g.mul_scalar(&P256_N).to_affine(), None);
+        assert_eq!(p256_mul_base(&P256_N).to_affine(), None);
+        assert_eq!(o.mul_scalar(&[12345, 0, 0, 0]).to_affine(), None);
+
+        // 3. Constant-time Ed25519 edge cases
+        let b = EdExt::from_affine(Fp25519::BX, Fp25519::BY);
+        let neg_b = EdExt::from_affine(Fp25519::BX.neg(), Fp25519::BY);
+        let id = EdExt::ID;
+
+        assert_eq!(b.add(b).to_affine(), b.double().to_affine());
+        assert_eq!(b.add(neg_b).to_affine(), id.to_affine());
+        assert_eq!(id.add(b).to_affine(), b.to_affine());
+        assert_eq!(b.add(id).to_affine(), b.to_affine());
+        assert_eq!(id.add(id).to_affine(), id.to_affine());
+        assert_eq!(b.mul_scalar(&[0, 0, 0, 0]).to_affine(), id.to_affine());
+        assert_eq!(ed_mul_base(&[0, 0, 0, 0]).to_affine(), id.to_affine());
+        assert_eq!(b.mul_scalar(&ED25519_L).to_affine(), id.to_affine());
+        assert_eq!(ed_mul_base(&ED25519_L).to_affine(), id.to_affine());
+        assert_eq!(id.mul_scalar(&[98765, 0, 0, 0]).to_affine(), id.to_affine());
+
+        // 4. Exhaustive check of branchless Barrett ML-KEM compression vs exact integer division
+        for d in [1usize, 4, 5, 10, 11] {
+            let mask = (1u32 << d) - 1;
+            for x in 0u16..(MLKEM_Q as u16) {
+                let expected = (((((x as u32) << d) + 1664) / MLKEM_Q) & mask) as u16;
+                assert_eq!(mlkem_compress(x, d), expected, "compress mismatch at x={x}, d={d}");
+            }
+        }
     }
 }
