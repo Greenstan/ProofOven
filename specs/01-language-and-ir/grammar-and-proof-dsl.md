@@ -31,7 +31,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 `import`, `module`, `fn`, `if`, `then`, `else`, `match`, `for`, `while`, `loop`, `break`, `continue`, `in`, `return`, `verify`, `abort`, `send`, `recv`, `and`, `or`, `not`, `xor`, `true`, `false`, `forall`, `exists`.
 
 **Contextual Declaration & Clause Keywords** *(recognized only at declaration heads or specific clauses; freely usable as identifiers everywhere else)*:
-`level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `bench`, `time`, `bigo`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
+`level`, `secparam`, `const`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
 
 ### 2.2 Literals & Bidirectional Type Inference
 
@@ -97,7 +97,7 @@ TopDecl         ::= LevelDecl | ImportDecl | ModuleDecl | SecParamDecl
                   | OracleDecl | OracleModelDecl | AssumptionDecl
                   | FunctionalityDecl | ProtocolDecl | ZkTxDecl | GameDecl
                   | SimulatorDecl | ScenarioDecl | DetectorDecl
-                  | AttackModelDecl | BenchDecl | FnDecl | SketchDecl
+                  | AttackModelDecl | TestDecl | PropertyDecl | BenchDecl | FnDecl | SketchDecl
                   | LemmaDecl | TheoremDecl | RefineDecl
 
 LevelDecl       ::= 'level' ('L0' | 'L1' | 'L2' | 'L3') NL
@@ -131,7 +131,9 @@ ZkTxDecl        ::= Attr* ('zk_tx' | 'contract') Ident ParamDeclList?
                     ('private' ':' ParamDeclList NL?)?
                     ('state' ':' FieldInitList NL?)?
                     'require' Block                                      (* high-level ZKP contract/tx sugar *)
-BenchDecl       ::= Attr* 'bench' StringLit? Block                       (* local device `time(...)` + `bigo(...)` *)
+TestDecl        ::= Attr* 'test' StringLit Block                         (* inline unit test; stripped in Lean proofs *)
+PropertyDecl    ::= Attr* 'property' StringLit ('(' KeyValList ')')? Block (* property test w/ shrinking; stripped in proofs *)
+BenchDecl       ::= Attr* 'bench' StringLit? Block                       (* local device `time(...)`, `bigo(...)`, `plot(...)` *)
 
 (* ====================================================================== *)
 (* 3. ORACLES & FIRST-CLASS HARDNESS ASSUMPTIONS                          *)
@@ -276,6 +278,7 @@ Stmt            ::= ('let' 'mut'?)? Pattern (':' Type)? '=' Expr NL
                   | 'yield' Expr NL                                      (* algorithmic input generator yield *)
                   | 'time' '(' Expr (',' KeyValList)? ')' NL             (* local device wall-clock benchmark inside `bench` *)
                   | 'bigo' '(' Expr (',' KeyValList)? ')' NL             (* static + empirical Big-O check inside `bench` *)
+                  | 'plot' '(' ArgList ')' NL                            (* terminal Braille + PGFPlots/SVG curve inside `bench` *)
                   | 'leak' '(' ArgList ')' NL
                   | 'deliver' '(' Ident ',' Expr ')' NL
                   | 'for' Ident 'in' RangeExpr Block
@@ -415,6 +418,16 @@ bench "Caesar & PSI-CA":
   time(enc3(Alpha26("HELLO")), iters = 10_000)             // local device ns/op, p50/p95, MB/s
   time(batch_exp(big_set, a), device = gpu)                // GPU-accelerated timing (auto-falls back to CPU)
   bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))      // static + empirical O(delta * n)
+  plot(xs = [16, 32, 64, 128], ys = sweep_times)           // Braille terminal + PGFPlots/SVG export
+
+// 6. Inline unit & property tests (w/ automatic shrinking) + executable distributions
+test "AES-128 NIST FIPS 197":
+  vecs = io.read_json("vectors/fips197.json")              // sandboxed I/O (allowed in test/roast, forbidden in proofs)
+  for v in vecs: assert(AES128.encrypt(Hex(v.pt), Hex(v.k)) == Hex(v.ct))
+
+property "Shamir reconstructs any t shares" (trials = 5_000):
+  s <-$ F_p; shares = Shamir.split(s, t = 3, n = 5)
+  assert(Shamir.reconstruct(choose(shares, 3)) == s)
 ```
 
 ---
@@ -595,6 +608,7 @@ pub struct DiagnosticEnvelope {
 | **`E_TYPE_LINEAR_IMPLICIT_DROP`** | Linear Quantum | `✗ RAW` (`1`) | Linear qubit dropped without `measure` or explicit `discard(q)` |
 | **`E_TYPE_SECRET_BRANCH`** | Side-Channel | `✗ RAW` (`1`) | `secret` value used in branch condition or table index inside `constant_time` without `declassify` |
 | **`E_TYPE_EFFECT_MISMATCH`** | Effect Checker | `✗ RAW` (`1`) | Undeclared effect (`Prob`, `Quantum`, `Oracle`, `Abort`, `DP`) escapes constrained signature |
+| **`E_PROOF_IMPURE_IO`** | Effect / Proof Gate | `✗ RAW` (`1`) | Sandboxed external I/O (`std.io.*`) invoked inside a `protocol`/`fn` target of `oven bake` (only permitted in `roast`/`test`/`bench`/`scenario`) |
 | **`E_ADEQ_STATEFUL_COLLAPSE`** | Adequacy Gate 1 | `◔ UNDERBAKED` (`3`) | Single-round stateless game attempted on stateful multi-round `Π`/`F` (**`MUT-ROUND-COLLAPSE`**) |
 | **`E_ADEQ_PROTOCOL_IDENTITY_MISMATCH`** | Adequacy Gate 2 | `◔ UNDERBAKED` (`3`) | Security experiment uses hand-copied `Π_toy` whose BLAKE3 digest ≠ `H(Π)` (**`MUT-TOY-DRIFT`**) |
 | **`E_ADEQ_WEAK_PRIMITIVE`** | Adequacy Gate 3 | `◔ UNDERBAKED` (`3`) | Primitive lacks required capability (e.g., `Soundness` instead of `KnowledgeSoundness`/`Extract`) (**`MUT-WEAKEN-PRIM`**) |
