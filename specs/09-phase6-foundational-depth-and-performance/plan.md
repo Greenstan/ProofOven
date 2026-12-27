@@ -99,6 +99,8 @@ Phase 6 directly closes the highest-leverage soundness, completeness, and scalab
 
 ## 3. Correctness, Completeness & Performance Benchmarks
 
+> **Detailed Verification Plan:** See [`test-plan.md`](test-plan.md) for the full pillar-by-pillar correctness, soundness-mutant, fuzzing/robustness, and performance test suite covering Pillars 6.1–6.6 (`tests/phase06/`).
+
 | Dimension | Benchmark / Baseline | Phase 6 Target | Verification Gate |
 | :--- | :--- | :--- | :--- |
 | **L3 TCB & Rewrite Soundness** | `proofoven-rewrite` vs. Lean `HopProof` | `proofoven-rewrite` fully outside TCB; 150+ rules checked by Lean AST replay | `oven mutate --suite soundness` (20/20 KILLED); `0` `sorry`, `0` custom axioms |
