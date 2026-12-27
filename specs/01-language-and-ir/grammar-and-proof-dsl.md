@@ -406,9 +406,14 @@ zk_tx ShieldedTransfer(root: Field, nullifier: Field, new_commit: Field)
     nullifier == Poseidon2(sk || note.nonce)
     new_commit == commit(note.value, note.recipient)
 
-// 5. In-code local wall-clock & Big-O benchmarking
+// 5. In-code local wall-clock & Big-O benchmarking (+ optional GPU placement hint)
+@device(gpu)                                               // optional Phase 3-5 subroutine/protocol GPU hint (no-op in proofs)
+fn batch_exp(xs: Elem[*], a: Z_q) -> G[*]:
+  [ H(x)^a | x in xs ]
+
 bench "Caesar & PSI-CA":
   time(enc3(Alpha26("HELLO")), iters = 10_000)             // local device ns/op, p50/p95, MB/s
+  time(batch_exp(big_set, a), device = gpu)                // GPU-accelerated timing (auto-falls back to CPU)
   bigo(I_PSI_CA_E, vary = (delta: 1..32, n: 16..256))      // static + empirical O(delta * n)
 ```
 
@@ -628,6 +633,7 @@ pub struct DiagnosticEnvelope {
 | **`W_UNUSED_ASSUMPTION`** | Assumption Cone | *(Warning)* | Declared assumption never consumed by any reduction hop |
 | **`W_EVOLVING_ASSUMPTION`** | Assumption Cone | *(Warning)* | Theorem depends on an `Evolving` or `Heuristic` assumption status |
 | **`W_BIGO_MISMATCH`** | Big-$O$ Analyzer | *(Warning)* | Declared `@ Cost { time: O(...) }` disagrees with static recurrence inference or empirical `oven bigo --empirical` scaling |
+| **`W_GPU_FALLBACK_CPU`** | Execution (`proofoven-eval`) | *(Warning)* | Explicit `@device(gpu)` or `--device gpu` requested on unavailable hardware or non-offloadable sequential/stateful code; fell back cleanly to CPU `rayon` + `pulp` |
 
 ---
 

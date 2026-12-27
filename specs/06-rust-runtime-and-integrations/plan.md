@@ -180,6 +180,24 @@ SourceFile (input)
   - Makes CI re-runs and team collaboration near-instant (optional read-only shared cache).
 - **Determinism discipline:** Queries that hit non-deterministic solvers or randomized Monte Carlo runs MUST include the explicit PRNG seed and engine version in their cache key, and record full provenance metadata (`engine`, `version`, `flags`, `seed`, `exit_status`, `stdout_digest`).
 
+### 2.4 Optional GPU Execution Backend (`proofoven-eval` — Phase 3–5, Feature-Gated)
+
+For massively data-parallel cryptographic workloads (10×–100× faster on GPU than CPU), `proofoven-eval` supports optional GPU acceleration scoped either to the **entire program** (`--device auto|cpu|gpu` on `oven run`, `sweep`, `eval`, `bench`, `attack`, `cook --to bin`) or to **individual subroutines / protocols / benchmarks** inside `.oven` via a zero-semantic placement hint (`@device(gpu)` on any `fn`/`protocol`/`module`, or `time(..., device = gpu)` in `bench`).
+
+To capture ~95% of real-world GPU crypto speedups without bloating the core compiler with a general Turing-complete `.oven`-to-GPU compiler, GPU support is split into two clean, opt-in tiers:
+
+1. **Tier A — GPU-Accelerated Stdlib Kernels (Phase 3–4 · Zero Language Changes):**
+   - Optional GPU implementations behind `proofoven-eval`'s existing primitive traits for high-parallelism bottlenecks: **MSM** (Groth16/PLONK/Bulletproofs), **NTT/FFT** polynomial transforms (PQC/FHE/STARKs), **batch group exponentiation** (large-set `I-PSI-CA`), **Poseidon2/BLAKE3 Merkle hashing**, **Pollard-$\rho$/BSGS DLOG search**, and **FHE/TFHE** batched bootstrapping.
+   - **Portable Default:** Rust-native **`wgpu`** (`MIT OR Apache-2.0`, targeting Apple Metal, Vulkan, and DX12).
+   - **Optional High-Throughput NVIDIA Backend:** Feature-gated **`cudarc` / `icicle`** CUDA backend (or isolated Tier-2 worker where license-appropriate).
+2. **Tier B — Pure `BitWordIR` & Parallel Comprehension Offload (Phase 4–5 · `wgpu` / WGSL):**
+   - Compiles *only* pure, fixed-width, branch-free SSA **`BitWordIR`** functions (AES-CTR, ChaCha20, DES, SPECK, PRESENT, S-boxes, ARX) and pure parallel comprehensions (`[f(x) | x in xs]`) to portable **WGSL compute shaders** via `wgpu`.
+   - Supercharges massive Monte Carlo distinguishers (`oven sweep --runs 10_000_000 --device gpu`) and bitsliced cryptanalysis without attempting to compile stateful `while` loops or dynamic `Map`/`Set` protocols onto GPU.
+
+**Safety, Fallback & Zero-Soundness-Risk Contract:**
+- **Graceful CPU Fallback:** Inherently sequential or dynamic code (VDF squaring, CBC, stateful `while` loops) and machines without a supported GPU transparently execute on CPU `rayon` + `pulp` SIMD (emitting `W_GPU_FALLBACK_CPU` only when `@device(gpu)` or `--device gpu` was explicitly requested).
+- **Zero Proof-Soundness Impact:** `@device(...)` is stripped during Lean 4 lowering; formal proofs always run over canonical `TypedIR` → Lean 4, and every GPU kernel is differentially tested bit-for-bit against CPU `proofoven-eval` in Module 08 CI.
+
 ---
 
 ## 3. Clean FFI / IPC Isolation for External Engines
@@ -266,7 +284,7 @@ To guarantee high success rates through Charon → Aeneas → Lean 4, ProofOven'
 | :--- | :--- | :--- | :--- |
 | **Crypto DSL, Parser & Typed IR** | **Build** | `proofoven-syntax`, `proofoven-ir` (domain-native syntax for games, adversaries, advantages, cost models) | `logos`, `rowan`/`chumsky`, `salsa`, `blake3` |
 | **Incremental IDE/CLI Reactivity** | **Reuse** | Query graph schema & cache keys | `salsa`, `tower-lsp`, `tokio` |
-| **Concrete Evaluation & Parameter Sweeps** | **Hybrid** | `proofoven-eval` sweep scheduler, SoA kernels, `rtrb` zero-copy trace buffer | `rayon`, `pulp`, `arkworks`, `curve25519-dalek`, `plonky3`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint` |
+| **Concrete Evaluation & Parameter Sweeps** | **Hybrid** | `proofoven-eval` sweep scheduler, SoA kernels, `rtrb` zero-copy trace buffer, pure `BitWordIR` → WGSL shader emitter (Phase 4–5) | `rayon`, `pulp`, `wgpu` *(opt. GPU: Metal/Vulkan/DX12)*, `cudarc`/`icicle` *(opt. CUDA)*, `arkworks`, `curve25519-dalek`, `plonky3`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint` |
 | **Algebraic & Game-Hop Rewriting** | **Reuse + Extend** | Crypto domain rewrite rules, cost functions, justification logger | **`egg`**, **`egglog`** |
 | **Game-Based Proof Logic & Reduction Engine** | **Build** | `proofoven-prover` (hybrid planner, advantage ledger, interactive UX) | **`Lean 4` + `Mathlib4` + `VCVio`** as certified kernel |
 | **SMT / SAT / MILP Solving** | **Reuse / Wrap** | Crypto-specific encoders (ARX, S-box, active S-box, division property, trail extraction) | **`rustsat`**, **`CaDiCaL`**, **`Kissat`**, **`Bitwuzla`**, **`Z3`**, **`cvc5`**, **`good_lp` + `HiGHS`** *(opt: SCIP/Gurobi)* |
@@ -286,7 +304,7 @@ ProofOven's core workspace is dual-licensed **`MIT OR Apache-2.0`** (standard id
 
 | Tier | Licenses | Allowed Linking / Distribution | Engines in This Tier |
 | :--- | :--- | :--- | :--- |
-| **Green (Permissive Core)** | `MIT`, `Apache-2.0`, `BSD-3-Clause`, `BSD-2-Clause`, `ISC`, `Unicode-3.0`, `Zlib` | Static linking, direct Cargo dependencies, freely redistributed with attribution (`NOTICE` / `LICENSE`). | All 10 ProofOven crates, `clap`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `owo-colors`, `comfy-table`, `Lean 4`, `Mathlib4`, `VCVio`, `Aeneas`/`Charon`, `hax`, `arkworks`, `halo2`, `plonky3`, `curve25519-dalek`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint`, `egg`, `egglog`, `rustsat`, `Z3`, `Bitwuzla`, `cvc5` *(built without GPL optional deps)*, `CaDiCaL`, `Kissat`, `HiGHS`, `good_lp`, `rayon`, `pulp`, `rtrb`, `salsa`, `SCIP` (v8.0.3+), `CryptoVerif` (CeCILL-B — BSD-like; verify notices). |
+| **Green (Permissive Core)** | `MIT`, `Apache-2.0`, `BSD-3-Clause`, `BSD-2-Clause`, `ISC`, `Unicode-3.0`, `Zlib` | Static linking, direct Cargo dependencies, freely redistributed with attribution (`NOTICE` / `LICENSE`). | All 10 ProofOven crates, `clap`, `ratatui`, `crossterm`, `miette`, `ariadne`, `indicatif`, `owo-colors`, `comfy-table`, `Lean 4`, `Mathlib4`, `VCVio`, `Aeneas`/`Charon`, `hax`, `arkworks`, `halo2`, `plonky3`, `curve25519-dalek`, `ml-kem`, `libcrux`, `crypto-bigint`, `num-bigint`, `egg`, `egglog`, `rustsat`, `Z3`, `Bitwuzla`, `cvc5` *(built without GPL optional deps)*, `CaDiCaL`, `Kissat`, `HiGHS`, `good_lp`, `rayon`, `pulp`, `rtrb`, `salsa`, `wgpu` *(opt. GPU feature)*, `SCIP` (v8.0.3+), `CryptoVerif` (CeCILL-B — BSD-like; verify notices). |
 | **Yellow (Source-Available / Patent Nuance)** | `BSD-3-Clause-Clear` | **Do not enable in default builds.** Gate behind an explicit non-default Cargo feature (`--features fhe-tfhe`) with clear documentation warning. | `tfhe-rs` (patent license consideration for commercial deployment). |
 | **Orange (Weak Copyleft — LGPL)** | `LGPL-2.1+`, `LGPL-3.0`, `LGPL-3.0-only`, `LGPL-3.0+` | **Never statically link into default core binaries.** Communicate exclusively over **separate executable subprocess / IPC** (JSON-RPC, stdio, temp files). Users install via external package manager or optional clearly separated plugin pack. | `lattice-estimator`, `flatter`, `fplll`, `FLINT`, `CADO-NFS`, `MP-SPDZ`, `rug` (GMP/MPFR/MPC), `malachite` (skipped). |
 | **Red (Strong Copyleft — GPL)** | `GPL-2.0+`, `GPL-3.0`, `GPL-3.0+` | **Strict process & distribution separation.** ProofOven core NEVER links, vendors, or imports GPL source. Invoked strictly as an **externally installed user binary** over IPC/CLI (like an editor invoking `gcc` or `git`). | `CLAASP`, `msolve`, `SageMath`, `ProVerif`, `Tamarin`, `Verifpal` (skipped). |

@@ -137,6 +137,7 @@ Using `proptest` (randomized valid inputs + edge-case generators) and `cargo-fuz
 2. **`proofoven-eval` (`BitWordIR`) vs. `Cryptol`:** Batch differential evaluation on bit-level SPN/Feistel/ARX round functions (AES, DES, PRESENT, SPECK, ChaCha, Keccak, Ascon) verifying bit-for-bit identical round traces.
 3. **`proofoven-eval` (`AlgLatQIR`) vs. `SageMath`:** Out-of-process worker differential check for polynomial rings $\mathbb{Z}_q[X]/(X^n+1)$, NTTs, finite-field extensions, pairings, and lattice arithmetic.
 4. **`proofoven-eval` vs. Executable Lean Reference Semantics (`BitWordSem`/`AlgLatQSem`/`ProtoSem` `#eval`):** Closes the dual-lowering TCB gap by differentially verifying identical outputs and `PartyView` transcripts on small KAT and `proptest` instances in Tier-1 PR CI.
+5. **`proofoven-eval` GPU (`wgpu`/WGSL & opt. CUDA) vs. CPU (`rayon`/`pulp`) Differential Check *(Phase 3–5)*:** Verifies bit-exact output parity between GPU-accelerated Tier-A stdlib kernels (MSM/NTT/batch-exp/Merkle/FHE) and Tier-B WGSL-compiled `BitWordIR` ciphers/sweeps against the CPU reference backend, plus graceful `W_GPU_FALLBACK_CPU` on sequential/stateful code.
 
 #### Lossless Round-Trip Invariants (`tests/roundtrip/`)
 1. **`.oven` ↔ CST (`proofoven-syntax`):** `format(parse_cst(src)) == src` (exact byte preservation including comments/whitespace) and `lower(parse_cst(pretty(parse_cst(src)))) == lower(parse_cst(src))`.
