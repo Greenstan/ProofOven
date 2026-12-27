@@ -1,0 +1,97 @@
+// Hybrid Post-Quantum + Threshold Shielded Settlement Protocol
+// 4 parties: Client, Gateway, Committee (3-of-5 dynamic cohort), Verifier
+// Combines ML-KEM-768, Ristretto255, AES-GCM, Shamir SS, SigmaBullets ZKP,
+// and Mobile proactive share resharing (on_heal).
+
+import std.text.Utf8
+import std.crypto.{AES_GCM, MLKEM, SHA256, Shamir}
+import std.ec.Ristretto255
+import std.zk.SigmaBullets
+
+protocol HybridThresholdSettlement(delta: Nat)
+  requires delta >= 1
+  assuming MLWE(768), DDH(Ristretto255), PRF(SHA256), KnowledgeSoundness(SigmaBullets)
+  threat   Mobile(threshold: 2)
+:
+  cohort Committee(5, threshold: 3)
+
+  round 0:
+    Committee:
+      (pk_kem, sk_kem) = MLKEM.keygen(768)
+      sk_c <-$ Z_q
+      vk = sk_c * G
+    Committee -> Client: (pk_kem, vk, Committee)
+    Committee -> Verifier: (vk, Committee)
+
+  round 1:
+    Client:
+      (ct_kem, ss_c) = MLKEM.encaps(pk_kem)
+      r_c <-$ Z_q
+      R_c = r_c * G
+    Client -> Gateway: (ct_kem, R_c, Client)
+    Gateway:
+      verify len(ct_kem) > 0 else abort("empty_kem_ct")
+    Gateway -> Committee: (ct_kem, R_c, Client, Gateway)
+    Committee:
+      ss_s = MLKEM.decaps(sk_kem, ct_kem)
+      k_sess = SHA256(ss_s || R_c || Client || Gateway)
+      ack_tag = SHA256(k_sess || Committee || Client)
+    Committee -> Gateway: (ack_tag, Committee)
+    Gateway -> Client: (ack_tag, Gateway)
+
+  round 2:
+    Client:
+      k_sess = SHA256(ss_c || R_c || Client || Gateway)
+      nonce <-$ Bits(96)
+      pi_tx = SigmaBullets.prove(tx_stmt, tx_wit)
+      (ct_tx, tag_tx) = AES_GCM.encrypt(k_sess, nonce, Client, payload)
+    Client -> Gateway: (ct_tx, tag_tx, nonce, pi_tx, Client)
+    Gateway:
+      verify SigmaBullets.verify(tx_stmt, pi_tx) else abort("invalid_tx_zkp")
+      pt_tx = AES_GCM.decrypt(k_sess, nonce, Client, ct_tx, tag_tx)
+    Gateway -> Committee: (pt_tx, pi_tx, Client, Gateway)
+    Committee:
+      verify SigmaBullets.verify(tx_stmt, pi_tx) else abort("committee_zkp_fail")
+      sig_share = SHA256(sk_c || pt_tx || Committee)
+    Committee -> Verifier: (sig_share, pt_tx, pi_tx, Committee)
+
+  round 3:
+    Verifier:
+      verify SigmaBullets.verify(tx_stmt, pi_tx) else abort("verifier_zkp_fail")
+      verify len(sig_share) == 32 else abort("bad_threshold_share")
+      receipt = SHA256(sig_share || pt_tx || Verifier || Client)
+    Verifier -> Client: (receipt, Verifier)
+    Verifier -> Gateway: (receipt, Verifier)
+
+  on_heal(member):
+    delta_share <-$ Z_q
+    epoch_key = SHA256(delta_share || member)
+
+test "hybrid_threshold_settlement_end_to_end":
+  // 1) ML-KEM-768 hybrid key establishment
+  (ek, dk) = MLKEM.keygen(768)
+  (ct_kem, ss_client) = MLKEM.encaps(ek)
+  ss_comm = MLKEM.decaps(dk, ct_kem)
+  assert(ss_client == ss_comm)
+
+  // 2) Ristretto255 ephemeral commitment + Shamir 3-of-5 threshold share recovery
+  G = Ristretto255.generator()
+  r_c = 424242
+  R_c = r_c * G
+  assert(Ristretto255.is_on_curve(R_c))
+  shares = Shamir.split(987654321, 3, 5)
+  assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == 987654321)
+
+  // 3) Real SigmaBullets Ristretto255 ZKP + AES-GCM authenticated settlement payload
+  proof = SigmaBullets.prove("settlement:tx#1", 1337)
+  assert(SigmaBullets.verify("settlement:tx#1", proof))
+  assert(not SigmaBullets.verify("settlement:tampered", proof))
+
+  k_aes = SHA256(ss_client)[0..16]
+  nonce = hex"000102030405060708090a0b"
+  aad = "Client->Gateway:tx#1"
+  pt = Utf8("transfer:250:verified")
+  (ct, tag) = AES_GCM.encrypt(k_aes, nonce, aad, pt)
+  dec = AES_GCM.decrypt(k_aes, nonce, aad, ct, tag)
+  assert(dec == pt)
+  print("HybridThresholdSettlement end-to-end checks passed")

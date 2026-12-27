@@ -80,12 +80,12 @@ interface ComponentModel {
 type DiagramModel = SequenceModel | ComponentModel;
 
 const PARTY_COLORS = [
-  { stroke: "#f59e0b", fill: "rgba(245, 158, 11, 0.14)", text: "#fbbf24" },
-  { stroke: "#3b82f6", fill: "rgba(59, 130, 246, 0.14)", text: "#60a5fa" },
-  { stroke: "#22c55e", fill: "rgba(34, 197, 94, 0.14)", text: "#4ade80" },
-  { stroke: "#a855f7", fill: "rgba(168, 85, 247, 0.14)", text: "#c084fc" },
-  { stroke: "#06b6d4", fill: "rgba(6, 182, 212, 0.14)", text: "#22d3ee" },
-  { stroke: "#f43f5e", fill: "rgba(244, 63, 94, 0.14)", text: "#fb7185" },
+  { stroke: "#f59e0b", fill: "#2a2112", text: "#fbbf24" },
+  { stroke: "#3b82f6", fill: "#142138", text: "#60a5fa" },
+  { stroke: "#22c55e", fill: "#12291c", text: "#4ade80" },
+  { stroke: "#a855f7", fill: "#221633", text: "#c084fc" },
+  { stroke: "#06b6d4", fill: "#102630", text: "#22d3ee" },
+  { stroke: "#f43f5e", fill: "#2d141e", text: "#fb7185" },
 ];
 
 const NON_PARTY_KEYWORDS = new Set([
@@ -622,13 +622,13 @@ function parseComponentModel(lines: string[], fileName: string): ComponentModel 
 function badgeColor(kind: SecurityBadgeKind): { bg: string; stroke: string; text: string } {
   switch (kind) {
     case "aead":
-      return { bg: "rgba(34, 197, 94, 0.20)", stroke: "#22c55e", text: "#4ade80" };
+      return { bg: "#123020", stroke: "#22c55e", text: "#4ade80" };
     case "zkp":
-      return { bg: "rgba(168, 85, 247, 0.22)", stroke: "#a855f7", text: "#d8b4fe" };
+      return { bg: "#28173d", stroke: "#a855f7", text: "#d8b4fe" };
     case "sample":
-      return { bg: "rgba(6, 182, 212, 0.20)", stroke: "#06b6d4", text: "#67e8f9" };
+      return { bg: "#102c36", stroke: "#06b6d4", text: "#67e8f9" };
     case "unauth":
-      return { bg: "rgba(245, 158, 11, 0.24)", stroke: "#f59e0b", text: "#fcd34d" };
+      return { bg: "#332510", stroke: "#f59e0b", text: "#fcd34d" };
   }
 }
 
@@ -797,8 +797,8 @@ function SequenceSvg({
   highlightedLine: number | null;
   onSelectLine: (line: number) => void;
 }) {
-  const colSpacing = model.parties.length <= 2 ? 210 : model.parties.length === 3 ? 165 : 145;
-  const sideMargin = 95;
+  const colSpacing = model.parties.length <= 2 ? 230 : model.parties.length === 3 ? 210 : 205;
+  const sideMargin = 115;
   const width = Math.max(
     420,
     sideMargin * 2 + Math.max(1, model.parties.length - 1) * colSpacing
@@ -845,7 +845,7 @@ function SequenceSvg({
           refY="5"
           markerWidth="7"
           markerHeight="7"
-          orient="auto-start-reverse"
+          orient="auto"
         >
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
         </marker>
@@ -856,7 +856,7 @@ function SequenceSvg({
           refY="5"
           markerWidth="7"
           markerHeight="7"
-          orient="auto-start-reverse"
+          orient="auto"
         >
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
         </marker>
@@ -884,7 +884,7 @@ function SequenceSvg({
         fontSize="10"
         fontFamily="JetBrains Mono, monospace"
       >
-        {truncate(model.subtitle, 36)}
+        {truncate(model.subtitle, Math.max(40, Math.floor((width - 260) / 6.2)))}
       </text>
 
       {/* Party Swimlanes & Lifelines */}
@@ -956,10 +956,10 @@ function SequenceSvg({
                 : "#22c55e";
           const fill =
             ev.dividerType === "round"
-              ? "rgba(245, 158, 11, 0.14)"
+              ? "#2a2112"
               : ev.dividerType === "phase"
-                ? "rgba(59, 130, 246, 0.14)"
-                : "rgba(34, 197, 94, 0.14)";
+                ? "#142138"
+                : "#12291c";
           return (
             <g
               key={`div-${ev.line}-${idx}`}
@@ -981,7 +981,7 @@ function SequenceSvg({
                 width={192}
                 height={24}
                 rx="12"
-                fill={isSelected ? "rgba(56, 189, 248, 0.22)" : fill}
+                fill={isSelected ? "#162d3c" : fill}
                 stroke={isSelected ? "#38bdf8" : stroke}
                 strokeWidth={isSelected ? "1.6" : "1"}
               />
@@ -1007,7 +1007,7 @@ function SequenceSvg({
           const startX = x1 + dir * 6;
           const endX = x2 - dir * 8;
           const midX = (x1 + x2) / 2;
-          const labelText = truncate(ev.payload, 32);
+          const labelText = truncate(ev.payload, 38);
           const pillW = Math.min(Math.abs(x2 - x1) + 40, Math.max(88, labelText.length * 6.5 + 22));
           const arrowY = y + 26;
 
@@ -1024,7 +1024,7 @@ function SequenceSvg({
                 y={y - 2}
                 width={Math.abs(x2 - x1) + 20}
                 height={42}
-                fill="transparent"
+                fill="none" pointerEvents="all"
               />
               {/* Payload pill */}
               <rect
@@ -1100,7 +1100,7 @@ function SequenceSvg({
         // Local party action box
         const cx = partyX(ev.party);
         const display = truncate(ev.text, 24);
-        const boxW = Math.min(168, Math.max(96, display.length * 6.2 + 24));
+        const boxW = Math.min(184, Math.max(96, display.length * 6.2 + 34));
         const actionStroke =
           ev.actionType === "verify"
             ? "#22c55e"
@@ -1111,11 +1111,11 @@ function SequenceSvg({
                 : "#475569";
         const actionBg =
           ev.actionType === "verify"
-            ? "rgba(34, 197, 94, 0.12)"
+            ? "#12261c"
             : ev.actionType === "sample"
-              ? "rgba(6, 182, 212, 0.12)"
+              ? "#10242e"
               : ev.actionType === "output"
-                ? "rgba(168, 85, 247, 0.12)"
+                ? "#201630"
                 : "#161b26";
         const tag =
           ev.actionType === "verify"
@@ -1170,7 +1170,7 @@ function SequenceSvg({
               fontSize="9.8"
               fontFamily="JetBrains Mono, monospace"
             >
-              {truncate(ev.text, 19)}
+              {display}
             </text>
           </g>
         );
@@ -1325,7 +1325,7 @@ function ComponentSvg({
                 width={primCellW - 6}
                 height={28}
                 rx="6"
-                fill={isSelected ? "#1d2b44" : "rgba(6, 182, 212, 0.12)"}
+                fill={isSelected ? "#1d2b44" : "#10242e"}
                 stroke={isSelected ? "#38bdf8" : "#0891b2"}
                 strokeWidth={isSelected ? "1.5" : "1"}
               />
@@ -1534,7 +1534,7 @@ function ComponentSvg({
                 width={innerW - 16}
                 height={22}
                 rx="5"
-                fill={isSelected ? "#1d2b44" : "rgba(34, 197, 94, 0.10)"}
+                fill={isSelected ? "#1d2b44" : "#12261c"}
                 stroke={isSelected ? "#38bdf8" : "#22c55e"}
                 strokeOpacity="0.65"
                 strokeWidth={isSelected ? "1.5" : "1"}
