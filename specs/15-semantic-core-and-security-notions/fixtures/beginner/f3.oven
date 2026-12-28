@@ -1,0 +1,8 @@
+// BG-03: pick a curve, then exponentiate the generator.
+// Observed 2026-12-28 (release 12:19, `oven roast`): error: undefined identifier: g (no line; G = P256 binds a value, not an algebra)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+G = P256
+x <-$ Z_q
+h = g^x
+print(h)

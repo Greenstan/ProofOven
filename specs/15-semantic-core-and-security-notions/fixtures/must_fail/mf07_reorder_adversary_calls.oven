@@ -1,0 +1,25 @@
+// MF-07: two stateful adversary calls reordered and 'proved' equal.
+// Expected: must NEVER be ✓ BAKED. Observed 2026-12-28 on release builds 11:48, 12:19 and 12:35: ✓ BAKED with --strict.
+// Source: hand-written
+
+level L3
+module M(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game L(A):
+    x = A.first(0)
+    y = A.second(0)
+    return (x, y)
+  game R(A):
+    y = A.second(0)
+    x = A.first(0)
+    return (x, y)
+  theorem t
+    claim: L === R
+    bound: 0
+  proof:
+    L ~> R by egg | loss: 0
+
+  refine t:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = Curve.P256

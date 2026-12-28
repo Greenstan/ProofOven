@@ -152,6 +152,20 @@ flowchart LR
   - **Pillar 2 — Replayable Kernel-Checked Hop Rules (`HopProofV2.lean` / `hop_v2.rs`):** `ProgramEquiv` (8 pRHL steps: `AlphaRename`, `DeadAssignElim`, `SwapIndependent`, `BijectiveSample`, `ExprRewriteAt`, `InlineCall`, `LoopUnroll`, `BranchCollapse`), `BadEventV2` (kernel-computed syntactic identical-until-bad + exact `PrBadProof`, eliminating `identical_outside: bool`), `ReductionV2` (explicit reduction context `R : GameIr` + canonical `(L_A, R_A)` + private-state isolation + two `ProgramEquiv` traces), `StatisticalV2` (7 structured exact `NonNegRat` rules), `HybridLiftV2` (indexed template `H(i)` + `H(0)`/`H(N)` witnesses + exact `N * eps` scaling), structured `QromO2hV2`/`HCoeffV2`/`IndiffV2` (AST-checked simulator isolation)/`AgmV2`/`TreeForkingV2`/`LratUnsatV2`, and live-audited `LeanWitnessV2`.
   - **Pillar 3 — Prover, Bridge, CLI & Aeneas TCB Harness:** `CanonGame -> GameIr` lowering, `emit_certcheck_v2` / `emit_lean_from_cert_v2` differential oracle, `--cert-v2` on `oven bake` + auto-detect V1/V2 in `oven verify-cert`, Lean 4 metatheory (`GameIrSoundness.lean`, registered in `AxiomAudit.lean`), and reproducible Charon+Aeneas contract/harness (`AeneasCertCheck.lean` + `scripts/verify_certcheck_aeneas.sh`).
 * **Go/No-Go Gate (6 Gates):** 12 EasyCrypt-class `.oven` L3 V2 proofs certified with `--cert-v2 --certify-both`; 35+ adversarial V2 soundness mutants rejected by BOTH Rust & Lean 4; 10,000+ randomized Rust <-> Lean 4 differential fuzz tests (100% agreement, 0 panics); Lean 4 metatheory audited with 0 `sorry` and `[propext, Classical.choice, Quot.sound]` only; `< 2 ms` Rust V2 check and `< 5 s` Lean 4 check.
+* **Status (2026-12-28 review):** the soundness goal is **not yet met**.
+  - No theorem links the V2 hop checks to `evalGame`.
+  - The semantics truncates every domain to ≤16 values and gives the adversary the whole game state.
+  - Nine false programs bake `✓ BAKED`, one of them through live Lean. See [`specs/15-semantic-core-and-security-notions/plan.md`](15-semantic-core-and-security-notions/plan.md) §0.
+
+### Semantic Core & Security Notions → Phase 11 → Phase 12 *(Planned; unified order in spec 15 §8 and spec 14 §J.6)*
+* **[Spec 15](15-semantic-core-and-security-notions/plan.md), runs first:**
+  - One Core for schemes, games, adversaries, reductions, functionalities and simulators.
+  - Security notions (IND-CPA, EUF-CMA, …) and assumptions as library games.
+  - `BAKED` only for a Lean theorem whose statement is the security claim about the user's own compiled programs.
+  - A fail-closed step first (no unchecked step yields `BAKED`), then four end-to-end slices: ElGamal IND-CPA, PRF-MAC EUF-CMA, simulation, KEM-DEM.
+  - Go/no-go after slice 1. The feasibility spike (`spike/ElGamalSpike.lean`, a checked proof against arbitrary stateful randomized adversaries) passed.
+* **[Phase 11, spec 13](13-phase11-first-class-schemes/plan.md):** first-class `scheme … is Kind`, generated correctness properties, `f^-1`.
+* **[Phase 12, spec 14](14-language-audit-remediation/plan.md):** language-audit remediation (~250 findings) and the docs/website/tests/benchmarks sync sweeps.
 
 
 ---

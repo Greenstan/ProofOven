@@ -1,0 +1,11 @@
+// BG-02: one-time pad over a UTF-8 string.
+// Observed 2026-12-28 (release 12:19, `oven roast`): error: expected integer/bytes, got Map (no line; Utf8(...) does not return bytes)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+fn otp(m: Bytes, k: Bytes) -> Bytes:
+  return m xor k
+m = Utf8("attack at dawn!!")
+k <-$ Bits(128)
+c = otp(m, k)
+assert(otp(c, k) == m)
+print(c)

@@ -2,6 +2,7 @@
 
 > **Status:** Planned (not started). Written as a hand-off for an implementing agent.
 > **Amended 2026-12-28** to integrate with the language audit (`specs/14-language-audit-remediation/plan.md`, §J). **Read §0 first.** Phase 11 now runs as Waves 3–9 of the unified execution order (spec 14 §J.6), and several steps have prerequisites from the audit.
+> **Amended again 2026-12-28 for spec 15** (`specs/15-semantic-core-and-security-notions/plan.md`). Spec 15 runs **ahead of** Steps 2+ and defines what an L3 certificate means. See the "Spec 15" block in §0.
 > **Working tree note:** at the time of writing, `main` carries large uncommitted Phase 10 changes (`specs/12-phase10-proof-certificate-v2/`, `proofoven-certcheck` V2, Lean `GameIr`). Do **not** revert or reformat them. Work on a branch, and rebase once Phase 10 lands.
 
 ---
@@ -37,10 +38,18 @@ The language audit (spec 14) changes the syntax and semantics that Phase 11 buil
 | 3 | `oven test` lowers and typechecks; strict call binding (no `Unit` for missing args); strict equality; `assert` must not re-evaluate operands; sampler contract; `Z_n` coercion; trial-count validation; wiring of the kitchen `property_trials` key |
 | 5 | Fix the `inv(M, 0)` panic; distinct keys for inverse values; sbox table and arity fixes |
 | 6 | div/mod pairing; explicit bit/byte slicing; width-bounded shift/rotate; lazy ranges; `chunks` validation; `GF` validation; a new `reversed` builtin; typed `Z(n)`/`Word(w)` arithmetic |
-| 7 | The prover soundness fixes: unproved theorems and lemmas must not bake, no fabricated V2 evidence, no offline `LeanWitnessV2`, exact bound arithmetic |
+| 7 | The prover soundness fixes: unproved theorems and lemmas must not bake, no fabricated V2 evidence, no offline `LeanWitnessV2`, exact bound arithmetic; **spec 15 G-S1** (V3 certificates) |
 | 8b | Step 8 |
 
-**New diagnostics added to Phase 11:** `E_SCHEME_UNKNOWN_KIND`, `E_SCHEME_INVALID_MEMBER`, `W_IMPL_IGNORED`, `E_MODULE_INSTANTIATION_UNSUPPORTED` (modules get the same treatment as schemes), `E_UNIMPLEMENTED_ATTR` (reserved attributes), `E_CALL_NON_CALLABLE`, and `W_DEPRECATED_ARG_ORDER` (Step 8b).
+**Spec 15 (semantic core) changes for Phase 11:**
+- **Order:** Steps 0–1 → spec 15 slice 1 (gate G-S1) → Steps 2–3, together with the `std.notions`/`std.assump` library → spec 15 slices 2–4 → Steps 4–9. Spec 15's fail-closed step (F1–F6) lands before Step 0.
+- **Kinds name their notions** (spec 15 §3.3). PKE maps to IND-CPA/IND-CCA2/OW-CPA, KEM to KEM-IND-CPA/CCA, SymEnc to IND-CPA, MAC/Sig to EUF-CMA/sUF-CMA, and Hash to CR. Codec has no security notion. The contract table in §4.1 gains a "notions" column. Role inference (§6.2) supplies the notion's arguments.
+- **`is` in claims (spec 15 D12):** `claim: MyElGamal is IND_CPA` is the second valid position for `is`. The keyword table (spec 14 J.7-6) records two position rules: after a scheme head, and between a scheme expression and a notion name inside `claim:`. `is` stays an identifier everywhere else.
+- **Scheme instantiation is brought forward for scheme-typed parameters.** Spec 15 slice 4 needs `scheme HybridPKE(K: KEM, D: SymEnc) is PKE` and `HybridPKE(MLKEM, AES_GCM)`. `E_SCHEME_INSTANTIATION_UNSUPPORTED` (§3.1, Step 0.5) stays until slice 4 lands, then applies only to value parameters.
+- **Step 7 emits V3 Core steps** (uniform translation / bijection lemmas with Lean soundness proofs), not V2 `BijectiveSample` chains. Step 7 is gated on spec 15 G-S1 as well as on the PRF items.
+- **Step 8b:** same-typed reordered parameters (`AES128.encrypt(pt, key)`, both `Byte[16]`) can't be shimmed at runtime. See Step 8b.
+
+**New diagnostics added to Phase 11:** `E_SCHEME_UNKNOWN_KIND`, `E_SCHEME_INVALID_MEMBER`, `W_IMPL_IGNORED`, `E_MODULE_INSTANTIATION_UNSUPPORTED` (modules get the same treatment as schemes), `E_UNIMPLEMENTED_ATTR` (reserved attributes), `E_CALL_NON_CALLABLE`, and `W_DEPRECATED_ARG_ORDER` and `E_AMBIGUOUS_ARG_ORDER` (Step 8b).
 
 ---
 
@@ -147,11 +156,11 @@ SchemeMember ::= FnDecl                                   // fn encrypt(...) -> 
 - **Both method styles are allowed** (user decision): `fn encrypt(...)` and the shorthand `encrypt(...) -> T:`. Inside a scheme body, `Ident (` followed by a parameter list and then `->`, `:` or `{` is always a method head. Top-level call statements have no meaning there, so this is unambiguous.
 - **Braces and indentation both work**, as elsewhere: `encrypt(x, y) -> T { ... }`.
 - **`Ident = Expr`** defines a member from an expression. It's mainly used for `decrypt = encrypt^-1`, but also `encrypt = aes128_encrypt` to wrap an existing free function.
-- **The kind is normally omitted** and inferred (§4). When stated, `is` is the **only** keyword: `scheme MyShift is SymEnc:`. It declares a contract: the compiler enforces that kind's requirements (§4.1) as errors, whereas omitting it gives inferred mode with warnings only. `is` is a new contextual keyword, recognised only right after the scheme name or its parameter list, and must stay usable as an identifier everywhere else (see `docs/guide/01-syntax-and-basics.md` §2). No other keyword (`of`, `from`, …) is accepted for the kind.
+- **The kind is normally omitted** and inferred (§4). When stated, `is` is the **only** keyword: `scheme MyShift is SymEnc:`. It declares a contract: the compiler enforces that kind's requirements (§4.1) as errors, whereas omitting it gives inferred mode with warnings only. `is` is a new contextual keyword, recognised only right after the scheme name or its parameter list, and must stay usable as an identifier everywhere else (see `docs/guide/01-syntax-and-basics.md` §2). No other keyword (`of`, `from`, …) is accepted for the kind. **[Spec 15, D12]** `is` has one more valid position: `claim: <Scheme> is <Notion>` in a theorem.
 - **Legacy `: Bound`**: the parser still accepts `scheme X: SymEnc:` because the existing grammar reads it, and treats it the same as `is`. It still holds only strings (`ast.rs` `bounds`). `oven fmt` rewrites it to `is Bound`. Don't document it as the way to write a kind. **[Audit]** No in-repo code uses the legacy form; the `scheme Relation` guide mention is prose only. An unknown kind name, whether in `is Foo` or `: Foo` (e.g. `: PrimeOrderGroup(lambda)`), is `E_SCHEME_UNKNOWN_KIND` with did-you-mean suggestions. It is never silently kept as a contract-less kind.
 - **[Audit] Strict member grammar**: a scheme body never falls back to statement parsing. Anything that isn't a §3.1 member is `E_SCHEME_INVALID_MEMBER`. The LHS of `Ident = Expr` must be a bare identifier. A newline terminates a member, so two members on one line is an error. A misspelled member name (`encrpyt`) gets did-you-mean suggestions from the synonym table.
 - **[Audit] `^-1` is a postfix operator** (D7): the token sequence `^ - 1` (with no further digit) binds at postfix precedence, so `encrypt^-1(ct, k)` = `(encrypt^-1)(ct, k)` and `x^-1 * y` = `(x^-1) * y`. Ordinary `x ^ -2` keeps Pow semantics.
-- **Scheme parameters** (`scheme Shift(n: Nat = 26):`) are already parsed. Their defaults must be bound as constants in every method's scope (§5.1). Instantiating with non-default arguments (`Shift(13).encrypt`) is **deferred**: parse it, but emit `E_SCHEME_INSTANTIATION_UNSUPPORTED` until a later phase.
+- **Scheme parameters** (`scheme Shift(n: Nat = 26):`) are already parsed. Their defaults must be bound as constants in every method's scope (§5.1). Instantiating with non-default arguments (`Shift(13).encrypt`) is **deferred**: parse it, but emit `E_SCHEME_INSTANTIATION_UNSUPPORTED` until a later phase. **[Spec 15]** Scheme-typed parameters (`HybridPKE(K: KEM, D: SymEnc)`) are instantiated in spec 15 slice 4. Value parameters stay deferred.
 
 ### 3.2 Calls
 
@@ -347,6 +356,8 @@ Each step should land as its own reviewable change, with tests and docs.
 ### Step 7 — L3 certificates, tier D (§7.4)
 
 > **[Audit] Gate:** Step 7 may not start until spec 14 PRF-01, PRF-16, PRF-17, PRF-18, PRF-19 and PRF-22 are closed. Today an unproved L3 theorem with declared games bakes `✓ BAKED summed=0`, and unproved lemmas are trusted as zero-loss. The V2 bridge fabricates games, evidence and bounds. `LeanWitnessV2 { live_verified: true }` is accepted offline. Bound algebra uses `f64`. Under those conditions an "unproved → `E_L3_ADMIT_FORBIDDEN`" rule would not hold. The `BijectiveSample` evidence for derived inverses must come **only from the deriver's output**, never from V2-bridge synthesis.
+>
+> **[Spec 15] Second gate:** Step 7 also waits for spec 15 G-S1. Closing the PRF items doesn't make a certificate *mean* anything: "a game returning 1 ≈ₛ a game returning 0" passes live Lean today (spec 15 `mf01`). The deriver's per-step inverse lemmas are therefore emitted as Core steps (uniform translation / bijection) that carry Lean soundness lemmas, inside the V3 certificate. The `CryptoExpr` step-chain format below is replaced by that.
 
 - **At `level L3`**, every scheme with a known kind must have its correctness property **proved**, not just tested:
   - For hand-written `decrypt`: emit a `lemma <Scheme>_correct` obligation into the Lean certificate (`proofoven-lean-bridge/src/emit.rs::emit_lean_certificate`). Leaving it unproved is `E_L3_ADMIT_FORBIDDEN`, consistent with existing rigor gates.
@@ -364,6 +375,8 @@ Each step should land as its own reviewable change, with tests and docs.
 ### Step 8b — Stdlib API normalization (new, from the audit; D2)
 
 - **Argument order**: key first for every secret-key API (spec 14 STD-25). That changes `AES128.encrypt(pt, key)`, `AES_CTR/CFB/OFB.encrypt(data, key, iv)` and `SPECK`/`AES_CMAC` as needed, so all match `AES_GCM.encrypt(key, nonce, aad, pt)`. Old orders are accepted for one release behind `W_DEPRECATED_ARG_ORDER` shims.
+  - **[Spec 15 review] That shim only works when the reordered parameters have different types.** `AES128.encrypt(pt, key)` takes two `Byte[16]` values, so no runtime check can tell which order a caller meant. The repo already has both: `parser_tests.rs:518` calls it pt-first, and `phase4a_cli_tests.rs:350` calls it key-first, which today silently computes the wrong thing.
+  - For same-typed APIs (AES128/256, SPECK, AES_CMAC, CTR/CFB/OFB), the deprecation release makes **positional calls an error** (`E_AMBIGUOUS_ARG_ORDER`, with a fix-it to `key=`/`pt=` named arguments). The `arg-order-8b` codemod rewrites every in-repo call site to named arguments, based on its *current* meaning. Key-first positional calls become legal one release later. `W_DEPRECATED_ARG_ORDER` remains for APIs whose parameter types differ (spec 14 STD-25).
 - **`keygen -> (pk, sk)`** for every PKE/KEM/Sig scheme (STD-26). Migrate `scheme ElGamal` here, together with the unknown-curve fix (STD-15).
 - **Alias deprecations** (STD-28): each removed alias warns for one release first.
 - **Parity**: update `phase8_self_hosted_parity_tests.rs` baselines intentionally, and list every changed signature in the commit message and in `docs/stdlib/README.md`.
@@ -372,7 +385,7 @@ Each step should land as its own reviewable change, with tests and docs.
 ### Step 9 — Docs, roadmap, website
 
 - **`docs/guide/02-functions-and-pipelines.md`**: new section "Schemes", covering declaration, method styles, inferred vs `is` contract kinds and their requirements table, body-level warnings, auto-tests and `^-1`.
-- **`docs/guide/01-syntax-and-basics.md` §2**: add `is` to the contextual keyword list (recognised only in scheme heads).
+- **`docs/guide/01-syntax-and-basics.md` §2**: add `is` to the contextual keyword list (recognised only in scheme heads and, per spec 15 D12, in `claim: S is N`).
 - **`docs/reference/diagnostics.md`**: all new codes. **[Audit]** It is generated from the diagnostic registry, not hand-written.
 - **[Audit] Precedence (D3)**: correct the precedence tables in guide 01 and `specs/01-language-and-ir/grammar-and-proof-dsl.md` to match the parser, including the postfix `^-1` row.
 - **`docs/stdlib/README.md`**: note that stdlib schemes are ordinary `scheme` declarations.

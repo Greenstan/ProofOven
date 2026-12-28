@@ -5,6 +5,7 @@
 **Criteria:** (1) Strictness · (2) Redundancy · (3) Clarity · (4) Robustness · (5) Implementedness · (6) Practicality.
 **Sync sweeps:** §K covers the docs, website, test-suite and benchmark sweep (inventory, tooling, per-file checklists, wave placement).
 **Related:** Phase 11 (`specs/13-phase11-first-class-schemes/plan.md`) is integrated with this plan. See **§J** for decisions, overlaps, prerequisites, Phase 11 gaps, the syntax-compatibility check, and the **unified execution order (§J.6)**. Spec 13 carries the matching amendments in its §0.
+**Runs after spec 15:** `specs/15-semantic-core-and-security-notions/plan.md` defines what a verdict means: one semantic Core, security notions as library games, and `BAKED` only for Lean theorems about the user's own programs. It runs **ahead of** this plan's PRF items and reshapes Wave 1. Spec 15 §8 lists the items it supersedes or absorbs, and **§J.6 below has been amended to match**. Where the two disagree, spec 15 §8 wins.
 
 ## Legend
 
@@ -42,7 +43,7 @@ STD-01, STD-02, STD-03, STD-04, STD-05, STD-06, STD-07, STD-08, STD-09, STD-13, 
 CHK-01..06, DCL-01, DCL-02, DCL-03, DCL-04, DCL-05, DCL-16, DCL-17, DCL-18, DCL-28, SYN-01, SYN-02, SYN-03, SYN-04, SYN-23, PRO-02, PRO-03, PRO-04.
 
 ### P1 — Evaluator safety & parity
-EVL-01, EVL-02, EVL-03, EVL-04, EVL-07, EVL-12, EVL-13, EVL-14, EVL-15, EVL-18, EVL-19, PRO-07, PRO-08, PRO-10, PRO-11, TOOL-05, TOOL-17.
+EVL-01, EVL-02, EVL-03, EVL-04, EVL-07, EVL-12, EVL-13, EVL-14, EVL-15, EVL-18, EVL-19, EVL-28, EVL-29, PRO-07, PRO-08, PRO-10, PRO-11, TOOL-05, TOOL-17.
 
 ### P2 — Implement-or-reject half-built features
 DCL-06..15, DCL-19..21, DCL-23, DCL-25, PRO-09, PRO-13..18, PRO-21, SYN-05..07, SYN-10, SYN-18, EVL-08, EVL-16, EVL-22, TOOL-14, TOOL-15, TOOL-16, TOOL-23, STD-10..12, STD-14..19, STD-24.
@@ -101,6 +102,7 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 
   Every bogus proof tried (badevent, stat_tvd, indiff with a fake sim, an opaque reduction, egg plus a rule) passed `--cert-v2`. V2 `--source` checks only the digest, rigor and theorem name (`bake.rs:3586-3631`), and a cert with an inflated `claimed_bound` was still `✓ ACCEPTED`. *Fix:* derive `GameIr` strictly from the source, never synthesize games or evidence or mutate bounds, and bind the claim, assumptions, bound and proof digest.
 - [ ] **PRF-18** `MED` — **The "Lean-verified" impression is stronger than reality.** The bridge does run `lake env lean --stdin` (`lean-bridge/src/runner.rs:90`) and `#print axioms`. But the emitted V1 Lean only validates `HopEvidence.isValidFor` booleans and labels (`HopProof.lean:476-513, 744`). The pure-Rust `LeanWitnessEvidence` check only requires a non-empty name and allowed axioms (`hop.rs:650-660`). `LeanWitnessV2 { live_verified: true }` is accepted offline, with no live check (`hop_v2.rs:1536-1551`). *Fix:* fail closed unless a live Lean audit artifact is attached.
+  - **[Spec 15] That fix is necessary but not sufficient.** "A game returning 1 ≈ₛ a game returning 0" passes `--certify-lean` *live*, and `verify-artifact` labels it "L3 Certified" (spec 15 `fixtures/must_fail/mf01`). Running Lean proves nothing when the emitted theorem is about labels and loss sums. The real fix is spec 15's V3 certificate, whose Lean *statement* is the security claim about the compiled programs. Until then, a live Lean run must not raise a verdict (spec 15 F1).
 - [ ] **PRF-19** `HIGH` — **Bound algebra uses `f64` with a 1e-12 epsilon** (`bound_algebra.rs:70-170, 310-400, 453-461`). That can treat tiny real losses as zero, and it diverges from certcheck's exact `RatBound`. *Fix:* exact rational or symbolic algebra, shared with certcheck.
 - [ ] **PRF-20** `MED` — **Evidence variants are classified by substring**, with `contains("bad"|"stat"|"fork"|"lean"|"reduce"|"ddh")` in two divergent copies: `certcheck_bridge.rs:658-900` and `lean-bridge/src/emit.rs:1433-1540`. For example, `forking` becomes `treeForking` in `emit.rs:1469` but `Statistical`/`Custom("tree_forking")` in `certcheck_bridge.rs:818`. *Fix:* one structured mapping from strategy enum to evidence.
 - [ ] **PRF-21** `MED` — **The four indistinguishability operators have only partial semantics.**
@@ -332,6 +334,13 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 - [ ] **EVL-25** `MED` — **`tensor` and `after` both evaluate to a 2-tuple at runtime** (`eval.rs:2032`; the VM maps `After` to `Op::Tensor`, `vm.rs:1548`). *Fix:* make them proof-only.
 - [ ] **EVL-26** `MED` — **All four `~=` operators are runtime equality** (`eval.rs:2029-2031`, `vm.rs:1545-1546`). *Fix:* make them proof-only (see PRF-21).
 - [ ] **EVL-27** `LOW` — **`verify`, `assert` and `abort` fail through different channels**: `verify` and `abort` produce `ControlFlow::Abort`, `assert` produces `ControlFlow::Error`, and outside protocols they become errors with different prefixes. *Fix:* document the roles (`assert` for tests and checks, `verify` for protocol guards).
+- [ ] **EVL-28** `HIGH` ✅ — **`Z_q` and `Z_p` are fixed global domains, not "integers mod the variable `q`/`p`".**
+  - `stdlib/mod.rs:696-697` binds `Z_q` to the Ristretto255 order (~2^252) and `Z_p` to the default field prime. A curve scope rebinds `Z_q` to that curve's order (`eval.rs:2796-2797`).
+  - So `q = 11; e <-$ Z_q` samples a 76-digit number, and `p = 23; a <-$ Z_p` samples a 75-digit one. In textbook Diffie-Hellman the next line, `g^a mod p`, then fails with `exponent too large for non-modular pow` (spec 15 `fixtures/beginner/f4.oven`).
+  - `x = 5; f <-$ Z_x` is `undefined identifier: Z_x` at runtime, while `check` reports 0 errors.
+
+  *Fix:* `Z_<ident>` resolves `<ident>` in scope, so `Z_q` ≡ `Z(q)`. The global defaults become named constants (`Ristretto.Z_q`). A use of the default next to a user binding of `q` or `p` is an error with a fix-it. Do this together with G03/CHK-03.
+- [ ] **EVL-29** `HIGH` ✅ — **`x <-$ Z(n)` doesn't sample.** `b <-$ Z(23)` binds the descriptor `{__type: "ModRing", modulus: 23}`; only `uniform(Z(p))` samples (`20 (mod 23)`). *Fix:* part of the EVL-07 sampler contract: a ring or type used as a distribution means uniform over it, in every sampling position.
 
 ## G. Standard library (STD)
 
@@ -364,7 +373,9 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 - [ ] **STD-22** `MED` — **Documented namespaces are missing**: `std.sym.OTP` (`field 'sym' not found`), `std.oracle.ROM`, `std.pq.LWE`, `std.mpc.*`, `std.assump.*`, `std.pk.ElGamal`, `std.pk.Rabin` (README:68 and the import map at :139). See also STD-34.
 - [ ] **STD-23** `MED` — **More docs/signature drift.** `classical-and-legacy.md:313` mentions CBC-PKCS7 and RSA-PKCS1v15, but only `AES_CBC_NoMAC`/`TextbookRSA` exist. The Rabin/GM/Paillier `keygen()` default is 64-bit, and the security matrix should say so.
 - [ ] **STD-24** `LOW` — **`ElGamal.ThresholdExp(curve, threshold)` ignores the threshold**: `(Curve.P256, "2-of-2")` gives the same result as `(Curve.P256, 2, 2)`.
-- [ ] **STD-25** `HIGH` — **Argument order differs across symmetric APIs** (`symmetric-encryption.md:298` even calls this out). *Fix:* one convention, with key first. **Decision (2026-12-28): this lands in the new Phase 11 Step 8b**, *after* the bit-exact Step 8 migration. Step 8b changes the order behind deprecated compatibility shims (`W_DEPRECATED_ARG_ORDER` for one release) and updates the parity baseline intentionally, with each changed signature listed in the commit. Phase 11 role inference (§6.2) still handles user schemes in any order.
+- [ ] **STD-25** `HIGH` — **Argument order differs across symmetric APIs** (`symmetric-encryption.md:298` even calls this out). *Fix:* one convention, with key first. **Decision (2026-12-28): this lands in the new Phase 11 Step 8b**, *after* the bit-exact Step 8 migration. Step 8b changes the order behind deprecated compatibility shims (`W_DEPRECATED_ARG_ORDER` for one release) and updates the parity baseline intentionally, with each changed signature listed in the commit.
+  - **[Spec 15 review] A runtime shim can't detect the old order** when the swapped parameters have the same type. `AES128.encrypt(pt, key)` takes two `Byte[16]` values, so `(pt, key)` and `(key, pt)` look identical. The repo already has both: `parser_tests.rs:518` calls `AES128.encrypt(Hex(v.pt), Hex(v.k))`, and `phase4a_cli_tests.rs:350` calls `AES128.encrypt(k, pt)`, which today silently computes the wrong thing. Flipping the order in place would silently flip every existing caller.
+  - **Required instead:** for every API whose reordered parameters share a type (AES128/256, SPECK, AES_CMAC, the CTR/CFB/OFB `data`/`key`/`iv` triple), the deprecation release makes **positional** calls an error (`E_AMBIGUOUS_ARG_ORDER`, with a fix-it to named arguments `key=`, `pt=`). The codemod rewrites each in-repo call site to named arguments, based on its *current* meaning. Key-first positional calls are allowed only in the release after that. `W_DEPRECATED_ARG_ORDER` remains only for APIs whose parameter types differ. Phase 11 role inference (§6.2) still handles user schemes in any order.
 
   | API | Argument order | Location |
   |---|---|---|
@@ -571,7 +582,7 @@ Phase 11 changes the surface syntax (`scheme … is Kind`, shorthand methods, `I
 | **Step 4** analyzers | — (coordinate fixtures with PRO-07 party isolation, which changes info-flow facts) | — |
 | **Step 5** inverses A+B | STD-07 (`inv(M,0)` panic; fix in the same change), EVL-04 (inverse values need distinct keys), SYN-23, DCL-12/DCL-13 (sbox tables and arity) | Tier B tabulates sbox tables, which currently drop entries silently |
 | **Step 6** Tier C | EVL-09 div/mod, EVL-10 explicit bit/byte slicing, EVL-15 width-bounded shift/rotate, EVL-16 lazy ranges, STD-10 `chunks`, STD-11 `GF`, a `reversed` builtin (G08), CHK-03 typed `Z(n)`/`Word(w)` arithmetic | The inversion rules assume well-defined word, ring and slice semantics |
-| **Step 7** L3 certificates | PRF-01, PRF-16, PRF-17, PRF-18, PRF-19, PRF-22 closed | Today an unproved lemma or theorem is trusted, the V2 bridge fabricates evidence, and `LeanWitnessV2` is accepted offline, so Step 7 would certify nothing |
+| **Step 7** L3 certificates | PRF-01, PRF-16, PRF-17, PRF-18, PRF-19, PRF-22 closed (interim fail-closed, Wave 1'), **and spec 15 G-S1** (V3 certificate, Core uniform-translation/bijection lemmas) | Today an unproved lemma or theorem is trusted, the V2 bridge fabricates evidence, and `LeanWitnessV2` is accepted offline, so Step 7 would certify nothing |
 | **Step 8** stdlib migration | STD-29, the parity harness | Bit-exact refactor; no behaviour change |
 | **Step 8b** (new) | Step 8 | D2 |
 | **Step 9** docs | J.7-5 and J.7-6 generators, TOOL-13 clap-generated CLI docs, SYN-08 (D3) | Docs are generated, not hand-maintained |
@@ -629,6 +640,16 @@ Phase 11 changes the surface syntax (`scheme … is Kind`, shorthand methods, `I
 
 Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 
+> **Amended for spec 15 (2026-12-28).** Spec 15 §8 inserts its fail-closed step (F1–F6) as **Wave 1'** and its proof slices as gated steps. The changes here:
+> - **Dependency fixes**, found while reviewing this order:
+>   - PRF-05, PRF-06 and PRO-05 need CHK-04 name resolution, so they move to Wave 2.
+>   - The real fixes for PRF-14 and PRO-12 need PRO-07, PRO-13 and PRO-15, which were on Track B. They move into spec 15 slice 3, and those three PRO items move onto the critical path ahead of it.
+>   - PRF-18's fix is insufficient (see its note).
+> - **Superseded by spec 15:**
+>   - PRF-01, -02, -14, -16, -17, -18, -21 and -22 are replaced by the V3 semantic certificate and linkage. Their regression fixtures stay.
+>   - PRF-11a–k become tactic ports (spec 15 §5).
+>   - PRO-12 and PRO-14 are absorbed into slice 3. PRO-07, PRO-13 and PRO-15 move off Track B as slice 3 prerequisites.
+
 **Wave 0 — Foundations (no user-visible syntax change)**
 - [ ] J.7-5 diagnostic registry, plus the generated `docs/reference/diagnostics.md` (TOOL-21)
 - [ ] J.7-4 attribute registry and attribute grammar (DCL-02, DCL-03, SYN-04), with the Phase 11 attributes reserved (G11)
@@ -638,40 +659,54 @@ Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 - [ ] Rebuild the binaries, and copy the `/tmp/opencode/audit-*` and `/tmp/opencode/verify` repros into `tests/audit/` as fixtures (TOOL-24)
 - [ ] **§K sweep tooling** (K.3): corpus harness and committed baseline, snippet tags, `@expect` manifests, codemod framework, `ci.yml`, and inline Rust programs moved into fixtures
 
-**Wave 1 — P0 soundness and stdlib security** (independent of syntax; may overlap Waves 0 and 2)
-- [ ] PRF-01–06, PRF-11a–k, PRF-12–19, PRF-22, PRO-01, PRO-05, PRO-12, DCL-22, TOOL-02, TOOL-03
+**Wave 1' — Fail closed (spec 15 §6), P0 items that need no name resolution, stdlib security** (independent of syntax; may overlap Waves 0 and 2)
+- [ ] Spec 15 F1–F6:
+  - F1: `BAKED` is reserved for V3 certificates; the interim best L3 verdict is PROOFED.
+  - F2: adversary and oracle calls are effects in `game_lower`.
+  - F3: tactics and claims without a checked precondition are `admit`. This covers PRF-11a–k, and PRF-14/PRO-12 for now.
+  - F4: the linkage label.
+  - F5: corruption coverage is derived from `threat`.
+  - F6: `--level` applies the full rule set.
+- [ ] PRF-03, PRF-04, PRF-12, PRF-13, PRF-15, PRF-19, PRO-01 + PRF-09 (the structured threat grammar, needed by F5 and F6), DCL-22, TOOL-02, TOOL-03
+- [ ] Interim fail-closed for PRF-01, PRF-02, PRF-16, PRF-17, PRF-18 and PRF-22: no zero-hop or synthesized certificates, no fabricated V2 evidence, no offline `LeanWitnessV2`, and an unproved lemma makes its theorem Underbaked. Their full fix is spec 15 V3.
 - [ ] Rust-core stdlib items: STD-01, -02, -03, -04, -05, -06, -07, -13, -20, -21. *Layer-1 `.oven` behaviour fixes wait until after Step 8.*
-- [ ] **§K:** verdict re-baseline after each PRF fix (K.4-1); correctness-suite Category F green; threat-v2 grammar designed from the corpus and codemodded (K.2)
+- [ ] **§K:** a verdict re-baseline after F1–F6 (K.4-1; every BAKED → PROOFED change gets a reason), correctness-suite Category F green, the threat-v2 grammar designed from the corpus and codemodded (K.2), and `specs/15-…/tools/run_must_fail.sh` in CI.
 
 **Wave 2 — Static-check core**
 - [ ] J.7-3 signature table and TypeExpr canonicalizer: CHK-01 core, CHK-03 (including `Z_n` coercion, G03), DCL-25, DCL-28, G12
 - [ ] CHK-02 strict binding · CHK-04 name and import resolution (static part of DCL-16) · DCL-04 duplicates · DCL-17 `level`
 - [ ] SYN-01/02/03 (terminators, declaration heads, assignment targets, literals)
 - [ ] CHK-06 `oven test`/`roast` lower and typecheck (G01)
-- [ ] EVL-04 canonical set keys · EVL-05 strict `==` / J.7-7 · EVL-01 · EVL-02 · EVL-03 · EVL-17
+- [ ] EVL-04 canonical set keys · EVL-05 strict `==` / J.7-7 · EVL-01 · EVL-02 · EVL-03 · EVL-17 · EVL-28, EVL-29 (`Z_q`, `<-$ Z(n)`)
+- [ ] **After CHK-04:** PRF-05 (name-resolve and typecheck proof-body statements), PRF-06 (resolve assumptions, including parameters), PRO-05 (the `realizes` target must be a declared functionality)
 - [ ] **§K:** the `std.assump`/`std.pk`/`std.oracle` namespaces *before* CHK-04; the strictness checkpoint sweep across all corpora (K.6)
+
+**Spec 15 slice 1** (after Wave 2 and Phase 11 Steps 0–1, gated by G-S1): Core IR, lowering and executor; fixed Lean semantics; ElGamal IND-CPA end to end. This is the go/no-go point for L3 certification (spec 15 §4.1, D13).
 
 **Wave 3 — Phase 11 Steps 0 and 1**
 - [ ] Step 0, plus DCL-07/08/09 for modules, D1 (`impl`), and Step 0.6 against the unified registry
 - [ ] Step 1, plus SYN-23 postfix `^-1`, `E_SCHEME_INVALID_MEMBER`, `E_SCHEME_UNKNOWN_KIND` (parse side), the token-based fmt rewrite, and LSP `documentSymbol`
 
 **Wave 4 — Phase 11 Steps 2 and 3**
-- [ ] Step 2 on the Wave 2 signature table, plus LSP `codeAction` and J.7-8
+- [ ] Step 2 on the Wave 2 signature table, plus LSP `codeAction` and J.7-8. Each kind also lists its applicable notions (spec 15 §3.3).
 - [ ] Step 3 with the amended property shape (G04, G05), the trials precedence (TOOL-01), and the EVL-07 sampler contract
+- [ ] Spec 15: the `std.notions`/`std.assump` v1 library, and `claim: S is N` (D12, extending the `is` position rule)
+
+**Spec 15 slices 2 → 3 → 4** (after Wave 4), with the tactic ports in spec 15 §5. **PRO-07** (party isolation), **PRO-13** (executable functionalities) and **PRO-15** (`send`/`recv` semantics) move off Track B and must land before slice 3. Slice 4 brings forward generic scheme instantiation (`HybridPKE(K: KEM, D: SymEnc)`), which ends `E_SCHEME_INSTANTIATION_UNSUPPORTED` for scheme-typed parameters.
 
 **Wave 5 — Phase 11 Steps 4 and 5**
 - [ ] Step 4
-- [ ] Step 5, plus STD-07 (`inv` modulus 0) and DCL-12/13 (sbox)
+- [ ] Step 5, plus DCL-12/13 (sbox).
 
 **Wave 6 — Tier C prerequisites, then Step 6**
 - [ ] EVL-09, EVL-10, EVL-15, EVL-16, STD-10, STD-11, the `reversed` builtin (G08)
 - [ ] Step 6
 
-**Wave 7 — Phase 11 Step 7** (gated on Wave 1's PRF items, G15)
+**Wave 7 — Phase 11 Step 7** (gated on Wave 1' PRF items, G15, **and on spec 15 G-S1**). Step 7's inverse lemmas are emitted as Core steps with Lean soundness lemmas (uniform translation / bijection) in the V3 certificate, not as V2 `BijectiveSample` chains.
 
 **Wave 8 — Stdlib**
 - [ ] Step 8 (bit-exact, no behaviour change)
-- [ ] Layer-1 behaviour fixes on the single implementation: STD-08, -09, -10, -13, -15, -18, -19, -24
+- [ ] Layer-1 behaviour fixes on the single implementation: STD-08, -09, -15, -18, -19, -24
 - [ ] Step 8b (D2): STD-25, STD-26, ElGamal migration, alias deprecations, plus the **8b codemods over every corpus** (K.6)
 
 **Wave 9 — Docs and pruning**
@@ -679,7 +714,7 @@ Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 - [ ] **§K final content sweep:** the K.5 docs and website checklists to 100%; all generated artifacts on; published results regenerated
 - [ ] The rest of P3: RED-*, REM-*, DEM-*, SYN-09/11/13–15/19–22, STD-22/23/30–34, TOOL-06–13/18/22
 
-**Track B — independent of Phase 11** (parallel from Wave 2): the protocol/scenario/ZK DSL (PRO-02–04, PRO-06–11, PRO-13–26), tooling (TOOL-01/04/05/14–17/19/23), proof-DSL P2/P3 items (PRF-07–10, -20, -21, -23–27), the remaining evaluator items (EVL-06, -08, -11–14, -18–27), and declarations (DCL-05, -06, -14–16, -18–21, -23, -24, -26, -27).
+**Track B — independent of Phase 11** (parallel from Wave 2): the protocol/scenario/ZK DSL (PRO-02–04, PRO-06, PRO-08–11, PRO-16–26), tooling (TOOL-04/05/14–17/19/23), proof-DSL P2/P3 items (PRF-07, -08, -10, -20, -23–27), the remaining evaluator items (EVL-06, -08, -11–14, -18–27), and declarations (DCL-05, -06, -14–16, -18–21, -23, -24, -26, -27).
 
 ### J.7 Shared infrastructure (built once, used by both plans)
 
@@ -805,7 +840,7 @@ The counts below are regex-based approximations from the audit scan. "n/f" means
 
 ### K.4 Test-suite and benchmark sweep
 
-1. **Verdict re-baseline after each Wave 1 prover fix.** Many fixtures that expect `BAKED` rely on label-only tactics (K.2). This includes the whole `correctness_suite` Category A ("test PASS + bake BAKED"). For **each** fixture whose verdict changes, record one of three classifications in `CORRECTNESS_REPORT.md`:
+1. **Verdict re-baseline after each Wave 1' prover fix**, and once more when spec 15 F1 turns every remaining BAKED into PROOFED until V3 lands. Many fixtures that expect `BAKED` rely on label-only tactics (K.2). This includes the whole `correctness_suite` Category A ("test PASS + bake BAKED"). For **each** fixture whose verdict changes, record one of three classifications in `CORRECTNESS_REPORT.md`:
    - **(a)** The proof is sound but under-specified: add the game bodies, reduction or lemma proofs so it bakes again.
    - **(b)** The fixture asserted something the tool can't justify: change the expectation (`UNDERBAKED`/`BURNT`) and explain why.
    - **(c)** The new check has a bug: fix the compiler.
@@ -889,12 +924,13 @@ The counts below are regex-based approximations from the audit scan. "n/f" means
 | Wave | Sweep work |
 |---|---|
 | 0 | Build K.3 (harness, tags, manifests, codemod framework, `ci.yml`). Commit the K.1 baseline. Tag all existing snippets. Move the large inline Rust programs into fixtures. Copy the audit repros into `tests/audit/` and Category F |
-| 1 | After each PRF fix: verdict re-baseline (K.4-1). Category F goes green. Design the threat-v2 grammar from the 61-string inventory and run its codemod over all corpora. Regenerate results |
+| 1' | After spec 15 F1–F6 and each PRF fix: verdict re-baseline (K.4-1); `specs/15-…/tools/run_must_fail.sh` in CI. Category F goes green. Design the threat-v2 grammar from the 61-string inventory and run its codemod over all corpora. Regenerate results |
 | 2 | Implement the `std.assump` / `std.pk` / `std.oracle` namespaces **before** CHK-04. **Strictness checkpoint sweep:** fix or tag every new `check` failure across all corpora (expect a large jump). Run the `field→const`, `comp-if` and `on-heal` codemods. Fix the width-suffix offenders |
 | 3–4 | Phase 11 syntax: `scheme-is` codemod; the Schemes docs section; a scheme preset; the `is` keyword added to the generated keyword and highlight data; fixtures for every new diagnostic (spec 13 §8) |
 | 5–6 | Inverse and Tier C docs examples tagged and doctested; the acceptance corpus as fixtures |
 | 7 | Step 7 fixtures. Re-baseline the L3 verdicts of every scheme fixture |
 | 8 | Step 8 parity fixtures. Layer-1 behaviour-fix re-baseline (K.4-4). **Step 8b codemods** (`arg-order-8b`, `elgamal-keygen-8b`, `alias-8b`, `gf_mul-3arg`) over all corpora, including Rust inline sources, docs and website. Regenerate results |
+| Spec 15 slices | Each slice adds its must-pass program and must-fail mutants as fixtures. Re-baseline the L3 files whose tactics were just ported (spec 15 §5) from PROOFED back to BAKED, with reasons |
 | 9 | **Final content sweep:** the K.5 checklists to 100%; all generated artifacts switched on; zero hand-written verdict output on the website; regenerate all published results; `ROADMAP.md` updated |
 
 **Exit criteria for the sweeps:**
@@ -909,7 +945,7 @@ The counts below are regex-based approximations from the audit scan. "n/f" means
 ## Exit criteria for Phase 12
 
 1. Every P0 item is closed, each with a regression fixture under `tests/` or `benchmarks/v2/correctness_suite/cases/` that previously reproduced the bug.
-2. A "soundness red-team" suite, built from every BAKED-but-false fixture in section A, runs in CI and expects no `BAKED` verdicts.
+2. A "soundness red-team" suite, built from every BAKED-but-false fixture in section A **plus spec 15 `fixtures/must_fail/`**, runs in CI and expects no `BAKED` verdicts. A 100% `oven mutate` kill rate on the built-in suites does not count toward this; today it is 100% while all nine spec 15 fixtures bake.
 3. `oven check` rejects every program listed in CHK-01, DCL-01/04/05/28, SYN-01/02/03 and PRO-02/03.
 4. These parity tests are in CI: docs↔clap flags, docs↔diagnostic registry, highlighters↔lexer/parser keywords, stdlib docs↔registry, AST walker↔VM differential tests (EVL-19).
 5. No parsed field is left without a consumer: write a lint or test that walks the AST types and asserts every field is read downstream, or annotate the field as intentionally metadata-only.

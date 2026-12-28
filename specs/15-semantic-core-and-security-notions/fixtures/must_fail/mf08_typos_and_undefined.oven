@@ -1,0 +1,27 @@
+// MF-08: misspelled threat, undefined function, undefined functionality and assumption, wrong party labels.
+// Expected: must NEVER be ✓ BAKED. Observed 2026-12-28 on release builds 11:48, 12:19 and 12:35: check: 0 errors at L1/L2/L3; bake L3: ✓ BAKED.
+// Source: hand-written
+
+level L3
+module M(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+  fn f(x: Int) -> Bytes:
+    return undefined_name + x
+  functionality F:
+    parties: A, B
+    on input(Zed, Go(m)):
+      deliver(Quux, Out(m))
+  protocol P
+    realizes F_Missing
+    assuming NOPE(G)
+    threat malicous stattic (1-of-2, PTT)
+  :
+    round 1:
+      A:
+        c = undefined_fn(m)
+      A -> B: c
+      B:
+        output c
+  theorem t
+    claim: P realizes F_Missing
+    bound: Adv(DDH(G))

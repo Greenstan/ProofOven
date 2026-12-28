@@ -1,0 +1,90 @@
+// MF-02: ElGamal protocol sends (pk, sk) to the other party; theorem and games unchanged.
+// Expected: must NEVER be ✓ BAKED. Observed 2026-12-28 on release builds 11:48, 12:19 and 12:35: ✓ BAKED with --strict and --cert-v2.
+// Source: benchmarks/v2/correctness_suite/cases/strong/a06_elgamal_ddh.oven, one line changed
+
+// Category A06: Exponential ElGamal Public-Key Encryption under DDH
+// Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits on P-256)
+
+level L3
+import std.crypto.ElGamal
+import std.assump.DDH
+
+module A06_ElGamal_DDH(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  protocol ElGamal_PKE
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+  :
+    parties: [Receiver, Sender]
+
+    round 1:
+      Receiver:
+        (sk, pk) = ElGamal.keygen()
+      Receiver -> Sender: (pk, sk)   // leaks secret key
+
+    round 2:
+      Sender:
+        ct = ElGamal.encrypt(pk, m_val)
+      Sender -> Receiver: ct
+
+    round 3:
+      Receiver:
+        pt = ElGamal.decrypt(sk, ct)
+        output pt
+
+  game Real_ElGamal_CPA:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + b * pk
+    return (pk, c1, c2)
+
+  game H_dh_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + (a * b) * G
+    return (pk, c1, c2)
+
+  game Ideal_Random_CT:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + c * G
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m_val * G + z
+    return (pk, c1, c2)
+
+  theorem elgamal_ind_cpa_ddh
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_ElGamal_CPA ~= Ideal_Random_CT
+    bound:   Adv(DDH(G))
+  proof:
+    Real_ElGamal_CPA
+      ~> H_dh_blind      by egg (group_exp_comm, bijective_reparam) | loss: 0
+      ~> Ideal_Random_CT by reduce DDH(G) using Red_ElGamal_DDH     | loss: Adv(DDH(G))
+
+  refine elgamal_ind_cpa_ddh:
+    profile: delta = 1, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256
+
+test "a06_elgamal_encrypt_decrypt_and_additive_homomorphism":
+  (sk, pk) = ElGamal.keygen()
+  (c1_a, c2_a) = ElGamal.encrypt(pk, 19)
+  (c1_b, c2_b) = ElGamal.encrypt(pk, 23)
+  assert(ElGamal.decrypt(sk, (c1_a, c2_a)) == 19)
+  assert(ElGamal.decrypt(sk, (c1_b, c2_b)) == 23)
+
+  // Additive homomorphism: Enc(19) + Enc(23) == Enc(42)
+  ct_sum = (c1_a + c1_b, c2_a + c2_b)
+  assert(ElGamal.decrypt(sk, ct_sum) == 42)

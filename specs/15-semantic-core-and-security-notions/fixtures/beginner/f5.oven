@@ -1,0 +1,23 @@
+// BG-05: two-party DH protocol with a scenario.
+// Observed 2026-12-28 (release 12:19, `oven roast`): parse failure, 6 errors starting at the scenario head (located)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+protocol DH:
+  parties: Alice, Bob
+  round 1:
+    Alice:
+      a <-$ Z_q
+      A = g^a
+    Alice -> Bob: A
+  round 2:
+    Bob:
+      b <-$ Z_q
+      B = g^b
+      K = A^b
+    Bob -> Alice: B
+    Alice:
+      K2 = B^a
+      output K2
+scenario run for DH:
+  seed: 1
+  expect: K == K2

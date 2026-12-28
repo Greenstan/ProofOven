@@ -1,0 +1,9 @@
+// BG-04: textbook Diffie-Hellman over Z_23.
+// Observed 2026-12-28 (release 12:19, `oven roast`): error: exponent too large for non-modular pow (no line; Z_p with p = 23 samples a 256-bit value, then g^a is computed before mod)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+p = 23
+g = 5
+a <-$ Z_p
+A = g^a mod p
+print(A)

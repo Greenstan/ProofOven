@@ -1,0 +1,8 @@
+// BG-01: first symmetric-encryption attempt with an invented helper and a string plaintext.
+// Observed 2026-12-28 (release 12:19, `oven roast`): error: undefined identifier: random_bytes (no line, no did-you-mean)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+key = random_bytes(16)
+msg = "hello"
+ct = AES128.encrypt(key, msg)
+print(ct)

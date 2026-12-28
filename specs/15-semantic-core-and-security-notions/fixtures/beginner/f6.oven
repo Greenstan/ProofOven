@@ -1,0 +1,10 @@
+// BG-06: Python-style else without a colon.
+// Observed 2026-12-28 (release 12:19, `oven roast`): parse error 'expected : or {, found newline' at line 5 (located; acceptable)
+// Expected: runs, or one actionable error with file:line (and a fix-it where one exists).
+
+fn enc(pt, k):
+  return [ (c + k) % 26 | c in pt ]
+if enc([1,2],3) == [4,5]:
+  print("ok")
+else
+  print("bad")
