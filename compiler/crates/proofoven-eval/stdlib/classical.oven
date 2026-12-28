@@ -1,0 +1,530 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Classical Ciphers (`std.classical.*`)
+// Educational / historical ciphers (Caesar, Vigenere, Affine, Substitution, Hill, RailFence)
+// plus information-theoretically secure One-Time Pad (OTP).
+// Built over Layer-0 Rust kernels: xor_bytes, gcd, mod_inv, and __l0_* string/list/matrix helpers.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// Shared Z_26 Arithmetic & Buffer Helpers
+// ===========================================================================
+
+fn mod26(x: Int) -> Int:
+  r = x % 26
+  if r < 0:
+    return r + 26
+  return r
+
+fn shift_ascii_byte(b: Int, shift: Int) -> Int:
+  if b >= 65 and b <= 90:
+    return 65 + mod26((b - 65) + shift)
+  if b >= 97 and b <= 122:
+    return 97 + mod26((b - 97) + shift)
+  return b
+
+fn make_zero_list(n: Int) -> List:
+  out = []
+  i = 0
+  while i < n @ expected_iters(n):
+    out = push(out, 0)
+    i = i + 1
+  return out
+
+// ===========================================================================
+// 1. Shift Cipher (`std.classical.Caesar`)
+// ===========================================================================
+
+fn shift_cipher_transform(input, shift: Int):
+  sh = mod26(shift)
+  if __l0_is_str(input):
+    bs = __l0_str_to_bytes(input)
+    n = len(bs)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      b = int(bs[i])
+      if b >= 65 and b <= 90:
+        y = (b - 65) + sh
+        if y >= 26:
+          y = y - 26
+        out = push(out, 65 + y)
+      else:
+        if b >= 97 and b <= 122:
+          y = (b - 97) + sh
+          if y >= 26:
+            y = y - 26
+          out = push(out, 97 + y)
+        else:
+          out = push(out, b)
+      i = i + 1
+    return __l0_bytes_to_str(out)
+  if __l0_is_list(input):
+    n = len(input)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      out = push(out, mod26(input[i] + sh))
+      i = i + 1
+    return out
+  __l0_fail("Caesar expects Str or List of Z_26 integers")
+  return []
+
+fn shift_cipher_encrypt(input, shift: Int):
+  return shift_cipher_transform(input, shift)
+
+fn shift_cipher_decrypt(input, shift: Int):
+  return shift_cipher_transform(input, 0 - shift)
+
+// ===========================================================================
+// 2. Polyalphabetic Shift Cipher (`std.classical.Vigenere`)
+// ===========================================================================
+
+fn parse_poly_key(key) -> List:
+  if __l0_is_str(key):
+    bs = __l0_str_to_bytes(key)
+    n = len(bs)
+    ks = []
+    i = 0
+    while i < n @ expected_iters(n):
+      b = int(bs[i])
+      if b >= 65 and b <= 90:
+        ks = push(ks, b - 65)
+      else:
+        if b >= 97 and b <= 122:
+          ks = push(ks, b - 97)
+      i = i + 1
+    if len(ks) == 0:
+      __l0_fail("Vigenere key must contain at least one ASCII letter")
+    return ks
+  if __l0_is_list(key):
+    n = len(key)
+    if n == 0:
+      __l0_fail("Vigenere key list must be non-empty")
+    ks = []
+    i = 0
+    while i < n @ expected_iters(n):
+      ks = push(ks, mod26(key[i]))
+      i = i + 1
+    return ks
+  __l0_fail("Vigenere key must be Str or List of Z_26 integers")
+  return []
+
+fn poly_shift_transform(input, key, decrypt: Bool):
+  ks = parse_poly_key(key)
+  klen = len(ks)
+  if __l0_is_str(input):
+    bs = __l0_str_to_bytes(input)
+    n = len(bs)
+    out = []
+    ki = 0
+    i = 0
+    while i < n @ expected_iters(n):
+      b = int(bs[i])
+      if b >= 65 and b <= 90:
+        sh = ks[ki % klen]
+        if decrypt and sh > 0:
+          sh = 26 - sh
+        y = (b - 65) + sh
+        if y >= 26:
+          y = y - 26
+        out = push(out, 65 + y)
+        ki = ki + 1
+      else:
+        if b >= 97 and b <= 122:
+          sh = ks[ki % klen]
+          if decrypt and sh > 0:
+            sh = 26 - sh
+          y = (b - 97) + sh
+          if y >= 26:
+            y = y - 26
+          out = push(out, 97 + y)
+          ki = ki + 1
+        else:
+          out = push(out, b)
+      i = i + 1
+    return __l0_bytes_to_str(out)
+  if __l0_is_list(input):
+    n = len(input)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      sh = ks[i % klen]
+      if decrypt and sh > 0:
+        sh = 26 - sh
+      out = push(out, mod26(input[i] + sh))
+      i = i + 1
+    return out
+  __l0_fail("Vigenere expects Str or List of Z_26 integers")
+  return []
+
+fn poly_shift_encrypt(input, key):
+  return poly_shift_transform(input, key, false)
+
+fn poly_shift_decrypt(input, key):
+  return poly_shift_transform(input, key, true)
+
+// ===========================================================================
+// 3. Affine Cipher (`std.classical.Affine`)
+// ===========================================================================
+
+fn affine_map_z26(x: Int, a_mod: Int, a_inv: Int, b_mod: Int, decrypt: Bool) -> Int:
+  if decrypt:
+    return mod26(a_inv * (x - b_mod))
+  return mod26(a_mod * x + b_mod)
+
+fn affine_transform(input, a: Int, b: Int, decrypt: Bool):
+  a_mod = mod26(a)
+  if gcd(a_mod, 26) != 1:
+    __l0_fail("Affine cipher requires gcd(a, 26) == 1")
+  a_inv = mod_inv(a_mod, 26)
+  b_mod = mod26(b)
+  if __l0_is_str(input):
+    bs = __l0_str_to_bytes(input)
+    n = len(bs)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      ch = int(bs[i])
+      if ch >= 65 and ch <= 90:
+        y = affine_map_z26(ch - 65, a_mod, a_inv, b_mod, decrypt)
+        out = push(out, 65 + y)
+      else:
+        if ch >= 97 and ch <= 122:
+          y = affine_map_z26(ch - 97, a_mod, a_inv, b_mod, decrypt)
+          out = push(out, 97 + y)
+        else:
+          out = push(out, ch)
+      i = i + 1
+    return __l0_bytes_to_str(out)
+  if __l0_is_list(input):
+    n = len(input)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      v = input[i]
+      out = push(out, affine_map_z26(v, a_mod, a_inv, b_mod, decrypt))
+      i = i + 1
+    return out
+  __l0_fail("Affine expects Str or List of Z_26 integers")
+  return []
+
+fn affine_encrypt(input, a: Int, b: Int):
+  return affine_transform(input, a, b, false)
+
+fn affine_decrypt(input, a: Int, b: Int):
+  return affine_transform(input, a, b, true)
+
+// ===========================================================================
+// 4. Monoalphabetic Substitution Cipher (`std.classical.Substitution`)
+// ===========================================================================
+
+fn parse_perm26(perm) -> List:
+  seen = make_zero_list(26)
+  table = []
+  if __l0_is_str(perm):
+    bs = __l0_str_to_bytes(perm)
+    if len(bs) != 26:
+      __l0_fail("Substitution permutation must have length 26")
+    i = 0
+    while i < 26 @ expected_iters(26):
+      ch = int(bs[i])
+      idx = -1
+      if ch >= 65 and ch <= 90:
+        idx = ch - 65
+      else:
+        if ch >= 97 and ch <= 122:
+          idx = ch - 97
+        else:
+          __l0_fail("Substitution permutation contains non-ASCII-letter")
+      if seen[idx] != 0:
+        __l0_fail("Substitution permutation has duplicate letter")
+      seen = __l0_list_set(seen, idx, 1)
+      table = push(table, idx)
+      i = i + 1
+    return table
+  if __l0_is_list(perm):
+    if len(perm) != 26:
+      __l0_fail("Substitution permutation list must have length 26")
+    i = 0
+    while i < 26 @ expected_iters(26):
+      v = perm[i]
+      if v < 0 or v >= 26:
+        __l0_fail("Substitution permutation entry out of range 0..26")
+      if seen[v] != 0:
+        __l0_fail("Substitution permutation has duplicate value")
+      seen = __l0_list_set(seen, v, 1)
+      table = push(table, v)
+      i = i + 1
+    return table
+  __l0_fail("Substitution permutation must be 26-char Str or 26-elem List")
+  return []
+
+fn substitution_transform(input, perm, decrypt: Bool):
+  fwd = parse_perm26(perm)
+  mp = fwd
+  if decrypt:
+    inv_t = make_zero_list(26)
+    i = 0
+    while i < 26 @ expected_iters(26):
+      inv_t = __l0_list_set(inv_t, fwd[i], i)
+      i = i + 1
+    mp = inv_t
+  if __l0_is_str(input):
+    bs = __l0_str_to_bytes(input)
+    n = len(bs)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      ch = int(bs[i])
+      if ch >= 65 and ch <= 90:
+        out = push(out, 65 + mp[ch - 65])
+      else:
+        if ch >= 97 and ch <= 122:
+          out = push(out, 97 + mp[ch - 97])
+        else:
+          out = push(out, ch)
+      i = i + 1
+    return __l0_bytes_to_str(out)
+  if __l0_is_list(input):
+    n = len(input)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      idx = mod26(input[i])
+      out = push(out, mp[idx])
+      i = i + 1
+    return out
+  __l0_fail("Substitution expects Str or List of Z_26 integers")
+  return []
+
+fn substitution_encrypt(input, perm):
+  return substitution_transform(input, perm, false)
+
+fn substitution_decrypt(input, perm):
+  return substitution_transform(input, perm, true)
+
+// ===========================================================================
+// 5. 2x2 Hill Cipher (`std.classical.Hill`)
+// ===========================================================================
+
+fn hill_transform(input, key, decrypt: Bool):
+  (ok, flat) = __l0_matrix_2x2_flat(key)
+  if not ok:
+    __l0_fail("Hill cipher expects a 2x2 key matrix [[a, b], [c, d]]")
+  a = mod26(flat[0])
+  b = mod26(flat[1])
+  c = mod26(flat[2])
+  d = mod26(flat[3])
+  det_val = mod26(a * d - b * c)
+  if gcd(det_val, 26) != 1:
+    __l0_fail("Hill key matrix is not invertible mod 26")
+  det_inv = mod_inv(det_val, 26)
+  m0 = a
+  m1 = b
+  m2 = c
+  m3 = d
+  if decrypt:
+    m0 = mod26(det_inv * d)
+    m1 = mod26(det_inv * (0 - b))
+    m2 = mod26(det_inv * (0 - c))
+    m3 = mod26(det_inv * a)
+  if __l0_is_str(input):
+    bs = __l0_str_to_bytes(input)
+    bn = len(bs)
+    nums = []
+    i = 0
+    while i < bn @ expected_iters(bn):
+      ch = int(bs[i])
+      if ch >= 65 and ch <= 90:
+        nums = push(nums, ch - 65)
+      else:
+        if ch >= 97 and ch <= 122:
+          nums = push(nums, ch - 97)
+      i = i + 1
+    if (len(nums) % 2) != 0:
+      if decrypt:
+        __l0_fail("Hill.decrypt requires an even number of alphabetic characters")
+      nums = push(nums, 23)
+    n = len(nums)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      x0 = nums[i]
+      x1 = nums[i + 1]
+      y0 = mod26(m0 * x0 + m1 * x1)
+      y1 = mod26(m2 * x0 + m3 * x1)
+      out = push(out, 65 + y0)
+      out = push(out, 65 + y1)
+      i = i + 2
+    return __l0_bytes_to_str(out)
+  if __l0_is_list(input):
+    in_len = len(input)
+    nums = []
+    i = 0
+    while i < in_len @ expected_iters(in_len):
+      nums = push(nums, mod26(input[i]))
+      i = i + 1
+    if (len(nums) % 2) != 0:
+      if decrypt:
+        __l0_fail("Hill.decrypt requires an even-length list")
+      nums = push(nums, 23)
+    n = len(nums)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      x0 = nums[i]
+      x1 = nums[i + 1]
+      y0 = mod26(m0 * x0 + m1 * x1)
+      y1 = mod26(m2 * x0 + m3 * x1)
+      out = push(out, y0)
+      out = push(out, y1)
+      i = i + 2
+    return out
+  __l0_fail("Hill expects Str or List of Z_26 integers")
+  return []
+
+fn hill_encrypt(input, key):
+  return hill_transform(input, key, false)
+
+fn hill_decrypt(input, key):
+  return hill_transform(input, key, true)
+
+// ===========================================================================
+// 6. One-Time Pad (`std.classical.OTP`)
+// ===========================================================================
+
+fn otp_crypt(data: Bytes, key: Bytes) -> Bytes:
+  d = __l0_to_bytes(data)
+  k = __l0_to_bytes(key)
+  n = len(d)
+  if len(k) < n:
+    __l0_fail("OTP requires key length >= data length")
+  if n == 0:
+    return Hex("")
+  if len(k) == n:
+    return xor_bytes(d, k)
+  return xor_bytes(d, k[0..n])
+
+// ===========================================================================
+// 7. Rail Fence Transposition Cipher (`std.classical.RailFence`)
+// ===========================================================================
+
+fn rail_fence_pattern(n: Int, rails: Int) -> List:
+  pat = []
+  if rails <= 1 or n <= 0:
+    i = 0
+    while i < n @ expected_iters(n):
+      pat = push(pat, 0)
+      i = i + 1
+    return pat
+  rail = 0
+  down = true
+  i = 0
+  while i < n @ expected_iters(n):
+    pat = push(pat, rail)
+    if rail == 0:
+      down = true
+    else:
+      if rail == (rails - 1):
+        down = false
+    if down:
+      rail = rail + 1
+    else:
+      rail = rail - 1
+    i = i + 1
+  return pat
+
+fn rail_fence_offsets(pat: List, n: Int, rails: Int) -> List:
+  counts = make_zero_list(rails)
+  i = 0
+  while i < n @ expected_iters(n):
+    r = pat[i]
+    counts = __l0_list_set(counts, r, counts[r] + 1)
+    i = i + 1
+  offsets = []
+  off = 0
+  r = 0
+  while r < rails @ expected_iters(rails):
+    offsets = push(offsets, off)
+    off = off + counts[r]
+    r = r + 1
+  return offsets
+
+fn rail_fence_transform(input, rails: Int, decrypt: Bool):
+  if rails < 1:
+    __l0_fail("RailFence requires rails >= 1")
+  if __l0_is_str(input):
+    chars = __l0_str_chars(input)
+    n = len(chars)
+    if rails == 1 or n <= 1 or rails >= n:
+      return input
+    pat = rail_fence_pattern(n, rails)
+    if not decrypt:
+      out_chars = []
+      r = 0
+      while r < rails @ expected_iters(rails):
+        i = 0
+        while i < n @ expected_iters(n):
+          if pat[i] == r:
+            out_chars = push(out_chars, chars[i])
+          i = i + 1
+        r = r + 1
+      return __l0_join_str(out_chars)
+    offsets = rail_fence_offsets(pat, n, rails)
+    out_chars = []
+    i = 0
+    while i < n @ expected_iters(n):
+      r = pat[i]
+      pos = offsets[r]
+      out_chars = push(out_chars, chars[pos])
+      offsets = __l0_list_set(offsets, r, pos + 1)
+      i = i + 1
+    return __l0_join_str(out_chars)
+  if __l0_is_bytes(input):
+    bs = __l0_to_bytes(input)
+    n = len(bs)
+    if rails == 1 or n <= 1 or rails >= n:
+      return bs
+    pat = rail_fence_pattern(n, rails)
+    if not decrypt:
+      out = []
+      r = 0
+      while r < rails @ expected_iters(rails):
+        i = 0
+        while i < n @ expected_iters(n):
+          if pat[i] == r:
+            out = push(out, int(bs[i]))
+          i = i + 1
+        r = r + 1
+      return __l0_to_bytes(out)
+    offsets = rail_fence_offsets(pat, n, rails)
+    out = []
+    i = 0
+    while i < n @ expected_iters(n):
+      r = pat[i]
+      pos = offsets[r]
+      out = push(out, int(bs[pos]))
+      offsets = __l0_list_set(offsets, r, pos + 1)
+      i = i + 1
+    return __l0_to_bytes(out)
+  __l0_fail("RailFence expects Str or Bytes")
+  return Hex("")
+
+fn rail_fence_encrypt(input, rails: Int):
+  return rail_fence_transform(input, rails, false)
+
+fn rail_fence_decrypt(input, rails: Int):
+  return rail_fence_transform(input, rails, true)
+
+// ===========================================================================
+// Formal Security Theorem (Shannon Perfect Secrecy of Single-Use OTP)
+// ===========================================================================
+
+theorem otp_perfect_secrecy
+  threat unbounded passive
+  claim: Real_OTP_OneTime ~= Ideal_Uniform_Ciphertext
+  bound: 0
+proof:
+  Real_OTP_OneTime
+    ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_bijection) | loss: 0

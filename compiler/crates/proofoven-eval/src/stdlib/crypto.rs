@@ -1842,6 +1842,10 @@ fn serialize_bls_gt(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
     out
 }
 
+pub(crate) fn serialize_bls_gt_bytes(v: &Value) -> Result<Vec<u8>, String> {
+    Ok(serialize_bls_gt(value_to_bls_gt(v)?))
+}
+
 pub fn make_bls_g1_point(p: G1Projective) -> Value {
     let affine: G1Affine = p.into_affine();
     let is_inf = affine.is_zero();
@@ -3805,6 +3809,27 @@ fn sigma_pedersen_h() -> EdExt {
 fn sigma_ipa_u() -> EdExt {
     static U_GEN: OnceLock<EdExt> = OnceLock::new();
     *U_GEN.get_or_init(|| hash_to_ristretto_point(b"ProofOven::SigmaBullets::IPA::U"))
+}
+
+pub(crate) fn ed_encode_value_point(v: &Value) -> Result<[u8; 32], String> {
+    let pt = EdPoint::from_value(v)?;
+    Ok(ed_encode_point(pt.0))
+}
+
+pub(crate) fn ed_decode_subgroup_to_value(bytes: &[u8]) -> Result<Value, String> {
+    let pt = ed_decode_point_subgroup(bytes)?;
+    Ok(EdPoint(pt).to_value())
+}
+
+pub(crate) fn hash_to_ristretto_value(domain: &[u8]) -> Value {
+    let pt = if domain == b"ProofOven::SigmaBullets::Pedersen::H" {
+        sigma_pedersen_h()
+    } else if domain == b"ProofOven::SigmaBullets::IPA::U" {
+        sigma_ipa_u()
+    } else {
+        hash_to_ristretto_point(domain)
+    };
+    EdPoint(pt).to_value()
 }
 
 fn sigma_ipa_generators(n: usize) -> (Vec<EdExt>, Vec<EdExt>) {

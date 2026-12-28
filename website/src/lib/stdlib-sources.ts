@@ -269,6 +269,226 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     certifiedL3: true,
     startMatch: /^\/\/ 6\. std\.proto\.TLS13\b/,
   },
+  // --- Advanced Frontier Schemes (`frontier_advanced.oven`) ---
+  {
+    id: 'FROST',
+    title: 'FROST (RFC 9591 Threshold Schnorr)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: '2-round commitment-binding threshold Schnorr signatures over Ristretto255 in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 1\. FROST\b/,
+    endMatch: /^\/\/ 2\. IPFE\b/,
+  },
+  {
+    id: 'IPFE',
+    title: 'IPFE (ABDP15 Inner-Product FE)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: 'DDH Inner-Product Functional Encryption over Ristretto255 with BSGS recovery in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 2\. IPFE\b/,
+    endMatch: /^\/\/ 3\. ABE\b/,
+  },
+  {
+    id: 'ABE',
+    title: 'ABE (BSW07 Threshold CP-ABE)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: 'Collusion-resistant threshold CP-ABE over BLS12-381 Type-3 pairings in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 3\. ABE\b/,
+    endMatch: /^\/\/ 4\. PuncturedPRF\b/,
+  },
+  {
+    id: 'PuncturedPRF',
+    title: 'PuncturedPRF (128-Level GGM Tree)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: 'SHA-256 GGM binary-tree copath punctured pseudorandom function in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 4\. PuncturedPRF\b/,
+    endMatch: /^\/\/ 5\. iO\b/,
+  },
+  {
+    id: 'iO',
+    title: 'iO (Circuit Model & Sahai-Waters PKE)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: 'Executable obfuscation harness and Sahai-Waters punctured-PRF PKE in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 5\. iO\b/,
+    endMatch: /^\/\/ 6\. PathORAM\b/,
+  },
+  {
+    id: 'PathORAM',
+    title: 'PathORAM (Stefanov et al. 2013)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven',
+    moduleNotes: 'Binary-tree Path ORAM with stash, leaf remapping, and greedy path eviction plus L3 proof',
+    certifiedL3: true,
+    startMatch: /^\/\/ 6\. PathORAM\b/,
+  },
+  // --- ZKP, Merkle & Hard-Core Helpers (`zk_and_helpers.oven`) ---
+  {
+    id: 'SigmaBullets',
+    title: 'SigmaBullets (Ristretto255 Schnorr + IPA)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/zk_and_helpers.oven',
+    moduleNotes: 'Concrete Ristretto255 Pedersen commitments, Schnorr Sigma, and Bulletproofs-style IPA in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 1\. SigmaBullets\b/,
+    endMatch: /^\/\/ 2\. Domain-Separated BLAKE3\b/,
+  },
+  {
+    id: 'merkle_root',
+    title: 'merkle_root (BLAKE3 Merkle Tree)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/zk_and_helpers.oven',
+    moduleNotes: 'Domain-separated BLAKE3 binary Merkle tree over Layer-0 BLAKE3 in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 2\. Domain-Separated BLAKE3\b/,
+    endMatch: /^\/\/ 3\. Goldreich-Levin\b/,
+  },
+  {
+    id: 'goldreich_levin_bit',
+    title: 'goldreich_levin_bit (Hard-Core Predicate)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/zk_and_helpers.oven',
+    moduleNotes: 'GF(2) inner-product Goldreich-Levin hard-core bit predicate in pure .oven with L3 proof',
+    certifiedL3: true,
+    startMatch: /^\/\/ 3\. Goldreich-Levin\b/,
+  },
+  // --- Classical Ciphers (`classical.oven`) ---
+  {
+    id: 'Caesar',
+    title: 'std.classical.Caesar',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Educational shift cipher over Z_26 in pure .oven (broken: 26-key space)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 1\. Shift Cipher\b/,
+    endMatch: /^\/\/ 2\. Polyalphabetic Shift Cipher\b/,
+  },
+  {
+    id: 'Vigenere',
+    title: 'std.classical.Vigenere',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Polyalphabetic shift cipher over Z_26 in pure .oven (broken: Kasiski / IoC)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 2\. Polyalphabetic Shift Cipher\b/,
+    endMatch: /^\/\/ 3\. Affine Cipher\b/,
+  },
+  {
+    id: 'Affine',
+    title: 'std.classical.Affine',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Affine cipher (a*x + b mod 26) over Z_26 in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 3\. Affine Cipher\b/,
+    endMatch: /^\/\/ 4\. Monoalphabetic Substitution Cipher\b/,
+  },
+  {
+    id: 'Substitution',
+    title: 'std.classical.Substitution',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Monoalphabetic permutation cipher over Z_26 in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 4\. Monoalphabetic Substitution Cipher\b/,
+    endMatch: /^\/\/ 5\. 2x2 Hill Cipher\b/,
+  },
+  {
+    id: 'Hill',
+    title: 'std.classical.Hill',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: '2x2 matrix-multiplication block cipher over Z_26 in pure .oven',
+    certifiedL3: true,
+    startMatch: /^\/\/ 5\. 2x2 Hill Cipher\b/,
+    endMatch: /^\/\/ 6\. One-Time Pad\b/,
+  },
+  {
+    id: 'OTP',
+    title: 'std.sym.OTP (One-Time Pad)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Information-theoretic bytewise XOR Vernam cipher in pure .oven with Shannon secrecy theorem',
+    certifiedL3: true,
+    startMatch: /^\/\/ 6\. One-Time Pad\b/,
+    endMatch: /^\/\/ 7\. Rail Fence Transposition Cipher\b/,
+  },
+  {
+    id: 'RailFence',
+    title: 'std.classical.RailFence',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/classical.oven',
+    moduleNotes: 'Zig-zag transposition cipher in pure .oven (broken: small keyspace)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 7\. Rail Fence Transposition Cipher\b/,
+  },
+  // --- Legacy Modes & Wrappers (`legacy_modes.oven`) ---
+  {
+    id: 'DoubleDES',
+    title: 'std.legacy.DoubleDES',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: '2-key cascade DES over Layer-0 DES block kernel in pure .oven (vulnerable to MitM, BRK-19)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 1\. Double-DES Cascade\b/,
+    endMatch: /^\/\/ 2\. Triple-DES EDE\b/,
+  },
+  {
+    id: 'TripleDES',
+    title: 'std.legacy.TripleDES (3DES-EDE)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: 'Deprecated NIST SP 800-67 EDE 3DES over Layer-0 DES block kernel in pure .oven (64-bit block, Sweet32)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 2\. Triple-DES EDE\b/,
+    endMatch: /^\/\/ 3\. AES-128 Electronic Codebook\b/,
+  },
+  {
+    id: 'AES_ECB',
+    title: 'std.legacy.AES_ECB',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: 'Unauthenticated deterministic ECB mode over Layer-0 AES128 in pure .oven (leaks block equality)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 3\. AES-128 Electronic Codebook\b/,
+    endMatch: /^\/\/ 4\. Unauthenticated AES-128 CBC\b/,
+  },
+  {
+    id: 'AES_CBC_NoMAC',
+    title: 'std.legacy.AES_CBC_NoMAC',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: 'PKCS#7 padded AES-CBC without authentication over Layer-0 AES128 in pure .oven (padding oracle risk)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 4\. Unauthenticated AES-128 CBC\b/,
+    endMatch: /^\/\/ 5\. Raw Fixed-Length AES-128 CBC-MAC\b/,
+  },
+  {
+    id: 'CBC_MAC',
+    title: 'std.legacy.CBC_MAC',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: 'Raw un-prefixed AES-128 CBC-MAC over Layer-0 AES128 in pure .oven (variable-length forgery)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 5\. Raw Fixed-Length AES-128 CBC-MAC\b/,
+    endMatch: /^\/\/ 6\. Textbook RSA\b/,
+  },
+  {
+    id: 'TextbookRSA',
+    title: 'std.legacy.TextbookRSA',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/legacy_modes.oven',
+    moduleNotes: 'Unpadded deterministic m^e mod n RSA over Layer-0 mod_pow in pure .oven (broken: malleable, Hastad)',
+    certifiedL3: true,
+    startMatch: /^\/\/ 6\. Textbook RSA\b/,
+  },
 
   // =========================================================================
   // Layer 0 · Safe Rust Kernel Slices (`#![forbid(unsafe_code)]`)
@@ -333,16 +553,6 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     startMatch: /^\/\/ Stateful deterministic RandomOracle/,
     endMatch: /^fn sha256_bytes\(/,
     maxLines: 45,
-  },
-  {
-    id: 'merkle_root',
-    title: 'merkle_root (BLAKE3 Merkle Tree)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/math.rs',
-    moduleNotes: 'Vectorized BLAKE3 Merkle tree root computation with optional GPU dispatch',
-    startMatch: /^\s*"merkle_root" => \(\|\| \{/,
-    endMatch: /^\s*"batch_ec_mul" =>/,
-    maxLines: 55,
   },
 
   // --- Symmetric Ciphers & AEAD ---
@@ -427,7 +637,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     maxLines: 115,
   },
 
-  // --- Elliptic Curves & Hard-Core Predicates ---
+  // --- Elliptic Curves ---
   {
     id: 'P256',
     title: 'P256 (NIST P-256 Constant-Time Kernel)',
@@ -468,16 +678,6 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     endMatch: /^\s*"push" \| "append" =>/,
     maxLines: 70,
   },
-  {
-    id: 'goldreich_levin_bit',
-    title: 'goldreich_levin_bit (Hard-Core Predicate)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/crypto.rs',
-    moduleNotes: 'GF(2) inner-product Goldreich-Levin hard-core bit predicate',
-    startMatch: /^fn goldreich_levin_bit_eval\(/,
-    endMatch: /^pub fn call\(/,
-    maxLines: 65,
-  },
 
   // --- Post-Quantum ---
   {
@@ -501,151 +701,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     maxLines: 70,
   },
 
-  // --- ZKP & Frontier Layer-0 ---
-  {
-    id: 'SigmaBullets',
-    title: 'SigmaBullets (Ristretto255 Schnorr + IPA)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/crypto.rs',
-    moduleNotes: 'Concrete Ristretto255 Pedersen commitments and Bulletproofs-style IPA prover',
-    startMatch: /^pub fn sigma_prove_ipa\(/,
-    endMatch: /^pub fn sigma_verify_ipa\(/,
-    maxLines: 105,
-  },
-  {
-    id: 'IPFE',
-    title: 'IPFE (ABDP15 Inner-Product FE)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: 'DDH Inner-Product Functional Encryption over Ristretto255 with BSGS recovery',
-    startMatch: /^fn ipfe_setup\(/,
-    endMatch: /^\/\/ 4\. ABE/,
-    maxLines: 115,
-  },
-  {
-    id: 'ABE',
-    title: 'ABE (BSW07 Threshold CP-ABE)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: 'Collusion-resistant threshold CP-ABE over BLS12-381 Type-3 pairings',
-    startMatch: /^fn abe_setup\(/,
-    endMatch: /^fn abe_decrypt\(/,
-    maxLines: 115,
-  },
-  {
-    id: 'PuncturedPRF',
-    title: 'PuncturedPRF (128-Level GGM Tree)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: 'SHA-256 GGM binary-tree copath punctured pseudorandom function',
-    startMatch: /^fn pprf_eval_raw\(/,
-    endMatch: /^fn io_key_digest\(/,
-    maxLines: 100,
-  },
-  {
-    id: 'iO',
-    title: 'iO (Circuit Model & Sahai-Waters PKE)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: 'Executable obfuscation harness and Sahai-Waters punctured-PRF PKE',
-    startMatch: /^fn io_obfuscate\(/,
-    endMatch: /^\/\/ 6\. VDF/,
-    maxLines: 115,
-  },
-  {
-    id: 'FROST',
-    title: 'FROST (RFC 9591 Threshold Schnorr)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: '2-round commitment-binding threshold Schnorr signatures over Ristretto255',
-    startMatch: /^fn frost_sign_share\(/,
-    endMatch: /^fn frost_verify\(/,
-    maxLines: 110,
-  },
-  {
-    id: 'PathORAM',
-    title: 'PathORAM (Stefanov et al. 2013)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/frontier.rs',
-    moduleNotes: 'Binary-tree Path ORAM with stash, leaf remapping, and greedy path eviction',
-    startMatch: /^fn oram_init\(/,
-    endMatch: /^\/\/ Builtin Dispatch Entry Point/,
-    maxLines: 115,
-  },
-
-  // --- Classical Ciphers (`std.classical.*`) ---
-  {
-    id: 'Caesar',
-    title: 'std.classical.Caesar',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Educational shift cipher over Z_26 (broken: 26-key space)',
-    startMatch: /^fn caesar_transform\(/,
-    endMatch: /^fn parse_vigenere_key\(/,
-    maxLines: 30,
-  },
-  {
-    id: 'Vigenere',
-    title: 'std.classical.Vigenere',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Polyalphabetic shift cipher over Z_26 (broken: Kasiski / IoC)',
-    startMatch: /^fn vigenere_transform\(/,
-    endMatch: /^fn affine_transform\(/,
-    maxLines: 55,
-  },
-  {
-    id: 'Affine',
-    title: 'std.classical.Affine',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Affine cipher (a*x + b mod 26) over Z_26',
-    startMatch: /^fn affine_transform\(/,
-    endMatch: /^fn substitution_transform\(/,
-    maxLines: 65,
-  },
-  {
-    id: 'Substitution',
-    title: 'std.classical.Substitution',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Monoalphabetic permutation cipher over Z_26',
-    startMatch: /^fn substitution_transform\(/,
-    endMatch: /^fn hill_transform\(/,
-    maxLines: 80,
-  },
-  {
-    id: 'Hill',
-    title: 'std.classical.Hill',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Matrix-multiplication block cipher over Z_26',
-    startMatch: /^fn hill_transform\(/,
-    endMatch: /^fn otp_xor\(/,
-    maxLines: 75,
-  },
-  {
-    id: 'OTP',
-    title: 'std.sym.OTP (One-Time Pad)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Information-theoretic bytewise XOR Vernam cipher',
-    startMatch: /^fn otp_xor\(/,
-    endMatch: /^\/\/ Genuine FIPS 46-3 DES/,
-    maxLines: 25,
-  },
-  {
-    id: 'RailFence',
-    title: 'std.classical.RailFence',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Zig-zag transposition cipher (broken: small keyspace)',
-    startMatch: /^fn rail_fence_indices\(/,
-    endMatch: /^fn cbc_mac_aes128\(/,
-    maxLines: 85,
-  },
-
-  // --- Legacy & Broken Primitives (`std.legacy.*`) ---
+  // --- Legacy Byte/Block Kernels (`std.legacy.*`) ---
   {
     id: 'DES',
     title: 'std.legacy.DES (FIPS 46-3)',
@@ -657,26 +713,6 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     maxLines: 65,
   },
   {
-    id: 'DoubleDES',
-    title: 'std.legacy.DoubleDES',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: '2-key cascade DES vulnerable to Meet-in-the-Middle (BRK-19)',
-    startMatch: /^\s*"std\.legacy\.DoubleDES\.encrypt"/,
-    endMatch: /^\s*"std\.legacy\.TripleDES\.encrypt"/,
-    maxLines: 45,
-  },
-  {
-    id: 'TripleDES',
-    title: 'std.legacy.TripleDES (3DES-EDE)',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Deprecated NIST SP 800-67 EDE 3DES (64-bit block, Sweet32)',
-    startMatch: /^pub fn triple_des_block\(/,
-    endMatch: /^\/\/ Genuine RFC 6229 RC4/,
-    maxLines: 35,
-  },
-  {
     id: 'RC4',
     title: 'std.legacy.RC4 (RFC 6229)',
     layer: 'rust-l0',
@@ -684,36 +720,6 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     moduleNotes: 'KSA + PRGA RC4 stream cipher (broken: keystream biases)',
     startMatch: /^\/\/ Genuine RFC 6229 RC4/,
     endMatch: /^\/\/ Genuine RFC 1321 MD5/,
-    maxLines: 40,
-  },
-  {
-    id: 'AES_ECB',
-    title: 'std.legacy.AES_ECB',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Unauthenticated deterministic ECB mode (broken: leaks block equality)',
-    startMatch: /^fn aes128_ecb_apply\(/,
-    endMatch: /^fn aes128_cbc_nomac_encrypt\(/,
-    maxLines: 30,
-  },
-  {
-    id: 'AES_CBC_NoMAC',
-    title: 'std.legacy.AES_CBC_NoMAC',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'PKCS#7 padded AES-CBC without authentication (padding oracle risk)',
-    startMatch: /^fn aes128_cbc_nomac_encrypt\(/,
-    endMatch: /^fn rail_fence_indices\(/,
-    maxLines: 80,
-  },
-  {
-    id: 'CBC_MAC',
-    title: 'std.legacy.CBC_MAC',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Raw un-prefixed AES-128 CBC-MAC (broken: variable-length forgery)',
-    startMatch: /^fn cbc_mac_aes128\(/,
-    endMatch: /^\/\/ Builtin Dispatch/,
     maxLines: 40,
   },
   {
@@ -745,15 +751,6 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     startMatch: /^pub fn crc32_ieee\(/,
     endMatch: /^\/\/ Legacy AES Modes/,
     maxLines: 25,
-  },
-  {
-    id: 'TextbookRSA',
-    title: 'std.legacy.TextbookRSA',
-    layer: 'rust-l0',
-    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/legacy.rs',
-    moduleNotes: 'Unpadded deterministic m^e mod n RSA (broken: malleable, Hastad, small-e)',
-    startMatch: /^\s*"std\.legacy\.TextbookRSA\.encrypt"/,
-    maxLines: 30,
   },
 
   // --- Foundations: Math, Algebra, Distributions, Bytes & Text ---
@@ -1025,20 +1022,32 @@ export function resolveHeadingImplId(headingText: string, sourceRelPath: string)
   if (/\bVDF\b/.test(h)) return 'VDF'
   if (/\bTLP\b/.test(h)) return 'TLP'
   if (/\bAdaptorSig\b/.test(h)) return 'AdaptorSig'
-  if (/\bOblivious Transfer\b|\bOT\s*\/\s*F_OT\b/.test(h)) return 'OT'
-  if (/\bPrivate Set Intersection\b|\bPSI\b/.test(h)) return 'PSI'
-
-  // Layer-0 Rust sections
+  if (/\bFROST\b/.test(h)) return 'FROST'
   if (/\bIPFE\b/.test(h)) return 'IPFE'
   if (/\bABE\b/.test(h)) return 'ABE'
   if (/\bPuncturedPRF\b/.test(h)) return 'PuncturedPRF'
-  if (/\bFROST\b/.test(h)) return 'FROST'
+  if (/\biO\b/.test(h)) return 'iO'
   if (/\bPathORAM\b/.test(h)) return 'PathORAM'
+  if (/\bOblivious Transfer\b|\bOT\s*\/\s*F_OT\b/.test(h)) return 'OT'
+  if (/\bPrivate Set Intersection\b|\bPSI\b/.test(h)) return 'PSI'
+  if (/\bSigmaBullets\b|\bPedersen Commitments\b/.test(h)) return 'SigmaBullets'
+  if (/\bmerkle_root\b/.test(h)) return 'merkle_root'
+  if (/\bgoldreich_levin_bit\b/.test(h)) return 'goldreich_levin_bit'
+  if (/\bOTP\b/.test(h)) return 'OTP'
+  if (/\bCaesar\b/.test(h)) return 'Caesar'
+  if (/\bVigenere\b/.test(h)) return 'Vigenere'
+  if (/\bAffine\b/.test(h)) return 'Affine'
+  if (/\bSubstitution\b/.test(h)) return 'Substitution'
+  if (/\bHill\b/.test(h)) return 'Hill'
+  if (/\bRailFence\b/.test(h)) return 'RailFence'
+  if (/\bDoubleDES\b/.test(h)) return 'DoubleDES'
+  if (/\b3DES\b|\bLegacy Deprecated\b/.test(h)) return 'TripleDES'
+  if (/\bCBC_MAC\b/.test(h)) return 'CBC_MAC'
 
+  // Layer-0 Rust sections
   if (/\bSHA256\b/.test(h)) return 'SHA256'
   if (/\bSHA3_256\b/.test(h)) return 'SHA3_256'
   if (/\bBLAKE3\b/.test(h)) return 'BLAKE3'
-  if (/\bmerkle_root\b/.test(h)) return 'merkle_root'
   if (/\bRandomOracle\b|\bROM\b/.test(h)) return 'RandomOracle'
   if (/\bPoseidon2\b/.test(h)) return 'Poseidon2'
 
@@ -1047,7 +1056,6 @@ export function resolveHeadingImplId(headingText: string, sourceRelPath: string)
   if (/\bAES128\b/.test(h)) return 'AES128'
   if (/\bChaCha20Rng\b|\bCSPRNG\b/.test(h)) return 'ChaCha20'
   if (/\bChaCha20\b/.test(h)) return 'ChaCha20'
-  if (/\bOTP\b/.test(h)) return 'OTP'
   if (/\bSPECK\b/.test(h)) return 'SPECK'
   if (/\bAscon\b/.test(h)) return 'Ascon'
 
@@ -1055,21 +1063,13 @@ export function resolveHeadingImplId(headingText: string, sourceRelPath: string)
   if (/\bRistretto255\b/.test(h)) return 'Ristretto255'
   if (/\bBLS12_381\b/.test(h)) return 'BLS12_381'
   if (/\bbatch_ec_mul\b/.test(h)) return 'batch_ec_mul'
-  if (/\bgoldreich_levin_bit\b/.test(h)) return 'goldreich_levin_bit'
 
   if (/\bMLKEM\b/.test(h)) return 'MLKEM'
   if (/\bLWE\s*\/\s*MLWE\b/.test(h)) return 'NTT_trace'
-  if (/\bSigmaBullets\b|\bPedersen Commitments\b/.test(h)) return 'SigmaBullets'
 
-  if (/\bCaesar\b/.test(h)) return 'Caesar'
-  if (/\bVigenere\b/.test(h)) return 'Vigenere'
-  if (/\bRailFence\b/.test(h)) return 'RailFence'
-  if (/\bDoubleDES\b/.test(h)) return 'DoubleDES'
-  if (/\b3DES\b|\bLegacy Deprecated\b/.test(h)) return 'TripleDES'
   if (/\bDES\b/.test(h)) return 'DES'
   if (/\bMD5\b/.test(h)) return 'MD5'
   if (/\bRC4\b|\bECB\b|\bTextbookRSA\b/.test(h)) return 'RC4'
-  if (/\bCBC_MAC\b/.test(h)) return 'CBC_MAC'
 
   if (/\bstd\.math\b/.test(h)) return 'std_math'
   if (/\bGF\(2\^n\)/.test(h)) return 'GF2n'

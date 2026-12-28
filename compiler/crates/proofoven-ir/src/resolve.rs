@@ -285,6 +285,116 @@ pub static CERTIFIED_SELF_HOSTED_PRIMITIVES: &[SelfHostedCertifiedMeta] = &[
         module: "stdlib/frontier_modes.oven",
         theorem: "frontier_modes_security",
     },
+    SelfHostedCertifiedMeta {
+        primitive: "FROST",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "IPFE",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "ABE",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "PuncturedPRF",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "iO",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "PathORAM",
+        module: "stdlib/frontier_advanced.oven",
+        theorem: "frontier_advanced_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "SigmaBullets",
+        module: "stdlib/zk_and_helpers.oven",
+        theorem: "zk_and_helpers_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "merkle_root",
+        module: "stdlib/zk_and_helpers.oven",
+        theorem: "zk_and_helpers_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "goldreich_levin_bit",
+        module: "stdlib/zk_and_helpers.oven",
+        theorem: "zk_and_helpers_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Caesar",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Vigenere",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Affine",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Substitution",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Hill",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "OTP",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "RailFence",
+        module: "stdlib/classical.oven",
+        theorem: "otp_perfect_secrecy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "DoubleDES",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "TripleDES",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_ECB",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_CBC_NoMAC",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "CBC_MAC",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "TextbookRSA",
+        module: "stdlib/legacy_modes.oven",
+        theorem: "cbc_mac_fixed_length_prf",
+    },
 ];
 
 /// Return the full catalog of Phase 8 L3-certified self-hosted `.oven` stdlib primitives.

@@ -519,7 +519,6 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "lagrange_interp",
         "ntt",
         "intt",
-        "merkle_root",
         "batch_ec_mul",
         "push",
         "append",
@@ -603,11 +602,18 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     );
     env.insert("Paillier".to_string(), self_hosted::paillier_namespace());
     env.insert(
-        "goldreich_levin_bit".to_string(),
-        make_builtin_fn("goldreich_levin_bit"),
+        "merkle_root".to_string(),
+        self_hosted::make_layer1_fn("merkle_root"),
     );
-    env.insert("ZKP".to_string(), crypto::zkp_namespace());
-    env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
+    env.insert(
+        "goldreich_levin_bit".to_string(),
+        self_hosted::make_layer1_fn("goldreich_levin_bit"),
+    );
+    env.insert("ZKP".to_string(), self_hosted::zkp_namespace());
+    env.insert(
+        "SigmaBullets".to_string(),
+        self_hosted::sigma_bullets_namespace(),
+    );
     env.insert("RSA_OAEP".to_string(), self_hosted::rsa_oaep_namespace());
     env.insert("RSA_PSS".to_string(), self_hosted::rsa_pss_namespace());
     env.insert("SPECK".to_string(), pk_sym_extra::speck_namespace());
@@ -622,18 +628,21 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "BroadcastEnc".to_string(),
         self_hosted::broadcast_enc_namespace(),
     );
-    env.insert("IPFE".to_string(), frontier::ipfe_namespace());
-    env.insert("ABE".to_string(), frontier::abe_namespace());
-    env.insert("PuncturedPRF".to_string(), frontier::punctured_prf_namespace());
-    env.insert("iO".to_string(), frontier::io_namespace());
+    env.insert("IPFE".to_string(), self_hosted::ipfe_namespace());
+    env.insert("ABE".to_string(), self_hosted::abe_namespace());
+    env.insert(
+        "PuncturedPRF".to_string(),
+        self_hosted::punctured_prf_namespace(),
+    );
+    env.insert("iO".to_string(), self_hosted::io_namespace());
     env.insert("VDF".to_string(), self_hosted::vdf_namespace());
     env.insert("TLP".to_string(), self_hosted::tlp_namespace());
-    env.insert("FROST".to_string(), frontier::frost_namespace());
+    env.insert("FROST".to_string(), self_hosted::frost_namespace());
     env.insert(
         "AdaptorSig".to_string(),
         self_hosted::adaptor_sig_namespace(),
     );
-    env.insert("PathORAM".to_string(), frontier::path_oram_namespace());
+    env.insert("PathORAM".to_string(), self_hosted::path_oram_namespace());
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
     env.insert("Curve".to_string(), make_namespace("Curve", vec![
         ("P256", crypto::p256_namespace()),
@@ -813,12 +822,15 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("Rabin", self_hosted::rabin_namespace()),
                         ("GoldwasserMicali", self_hosted::goldwasser_micali_namespace()),
                         ("Paillier", self_hosted::paillier_namespace()),
-                        ("goldreich_levin_bit", make_builtin_fn("goldreich_levin_bit")),
-                        ("ZKP", crypto::zkp_namespace()),
+                        (
+                            "goldreich_levin_bit",
+                            self_hosted::make_layer1_fn("goldreich_levin_bit"),
+                        ),
+                        ("ZKP", self_hosted::zkp_namespace()),
                         ("SPECK", pk_sym_extra::speck_namespace()),
                         ("Ascon", pk_sym_extra::ascon_namespace()),
                         ("RandomOracle", make_builtin_fn("RandomOracle")),
-                        ("merkle_root", make_builtin_fn("merkle_root")),
+                        ("merkle_root", self_hosted::make_layer1_fn("merkle_root")),
                     ],
                 ),
             ),
@@ -862,8 +874,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.zk",
                     vec![
-                        ("SigmaBullets", crypto::sigma_bullets_namespace()),
-                        ("ZKP", crypto::zkp_namespace()),
+                        ("SigmaBullets", self_hosted::sigma_bullets_namespace()),
+                        ("ZKP", self_hosted::zkp_namespace()),
                     ],
                 ),
             ),
@@ -874,21 +886,21 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     vec![
                         ("TraitorTracing", self_hosted::traitor_tracing_namespace()),
                         ("BroadcastEnc", self_hosted::broadcast_enc_namespace()),
-                        ("IPFE", frontier::ipfe_namespace()),
-                        ("ABE", frontier::abe_namespace()),
-                        ("PuncturedPRF", frontier::punctured_prf_namespace()),
-                        ("iO", frontier::io_namespace()),
+                        ("IPFE", self_hosted::ipfe_namespace()),
+                        ("ABE", self_hosted::abe_namespace()),
+                        ("PuncturedPRF", self_hosted::punctured_prf_namespace()),
+                        ("iO", self_hosted::io_namespace()),
                         ("VDF", self_hosted::vdf_namespace()),
                         ("TLP", self_hosted::tlp_namespace()),
-                        ("FROST", frontier::frost_namespace()),
+                        ("FROST", self_hosted::frost_namespace()),
                         ("AdaptorSig", self_hosted::adaptor_sig_namespace()),
-                        ("PathORAM", frontier::path_oram_namespace()),
+                        ("PathORAM", self_hosted::path_oram_namespace()),
                     ],
                 ),
             ),
             ("proto", self_hosted::std_proto_namespace()),
-            ("classical", legacy::classical_namespace()),
-            ("legacy", legacy::legacy_namespace()),
+            ("classical", self_hosted::classical_namespace()),
+            ("legacy", self_hosted::legacy_namespace()),
             ("io", text_bytes::io_namespace()),
         ],
     );

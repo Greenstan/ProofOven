@@ -11,11 +11,25 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)]`, `wasm32`-compatible layers:
 
 1. **Layer 0: Safe Rust Cryptographic Kernels (`compiler/crates/proofoven-eval/src/stdlib/`)**
-   Constant-time, performance-critical low-level primitives implemented directly in safe Rust: `P256`, `Ristretto255`, `BLS12_381`, `MLKEM`, `AES128`, `AES_GCM`, `ChaCha20`, `SHA256`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `SPECK`, and `Ascon`.
-2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`)**
-   Higher-level modes, public-key constructions, frontier schemes, and protocol templates written directly in ProofOven (`.oven`) and embedded at compile time: `HMAC_SHA256`, `AES_CTR` / `AES_OFB` / `AES_CFB` / `AES_CMAC`, `Shamir`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `RSA_OAEP`, `RSA_PSS`, `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`, plus canonical protocol templates `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`. Every Layer-1 module is verified across **12,298 1-to-1 Rust parity checks** and **8/8 L3 `--certify-both` certifications**.
+   Constant-time, performance-critical low-level primitives and runtime foundations implemented directly in safe Rust (33 viewer entries): `SHA256` / `SHA256_trace`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `RandomOracle`, `AES128` / `AES128_trace`, `AES_GCM`, `ChaCha20` / `ChaCha20_trace`, `ChaCha20_Poly1305`, `SPECK`, `Ascon`, `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `MLKEM`, `NTT_trace`, low-level legacy byte/block kernels (`DES`, `RC4`, `MD5`, `SHA1`, `CRC32`), plus math, algebra, distribution, and codec foundations (`std.math`, `GF(2^n)`, `std.linalg`, `std.poly`, `std.dist`, `std.bytes`, `std.text`, `std.io`).
+2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`, 12 modules / 47 viewer entries)**
+   Higher-level modes, public-key constructions, ZKP and helper primitives, all 11 frontier schemes, classical ciphers, legacy mode wrappers, and canonical protocol templates written directly in ProofOven (`.oven`) and embedded at compile time across 12 modules:
+   - `hmac_sha256.oven`: `HMAC_SHA256`
+   - `aes_modes.oven`: `AES_CTR`, `AES_OFB`, `AES_CFB`, `AES_CMAC`
+   - `shamir.oven`: `Shamir`
+   - `elgamal.oven`: `ElGamal`
+   - `rabin_gm_paillier.oven`: `Rabin`, `GoldwasserMicali`, `Paillier`
+   - `rsa_padding.oven`: `RSA_OAEP`, `RSA_PSS`
+   - `frontier_modes.oven`: `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`
+   - `frontier_advanced.oven`: `FROST`, `IPFE`, `ABE`, `PuncturedPRF`, `iO`, `PathORAM`
+   - `zk_and_helpers.oven`: `SigmaBullets`, `merkle_root`, `goldreich_levin_bit`
+   - `classical.oven`: `Caesar`, `Vigenere`, `Affine`, `Substitution`, `Hill`, `OTP`, `RailFence`
+   - `legacy_modes.oven`: `DoubleDES`, `TripleDES`, `AES_ECB`, `AES_CBC_NoMAC`, `CBC_MAC`, `TextbookRSA`
+   - `protocols.oven`: `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`
 
-Clicking **View Code / View Implementation** on any primitive card on the documentation site opens the exact underlying `.oven` or Rust implementation directly.
+   Every Layer-1 module is verified across **13,195 1-to-1 Rust parity checks** and **12/12 L3 `--certify-both` certifications** (17 L3 certs total across the 12 embedded modules).
+
+Clicking **View Code / View Implementation** on any primitive card on the documentation site opens the exact underlying `.oven` or Rust implementation directly (with **Load in Playground** enabled for all Layer-1 `.oven` primitives).
 
 ---
 
@@ -70,9 +84,9 @@ Clicking **View Code / View Implementation** on any primitive card on the docume
 
 ---
 
-## Frontier Stdlib (`std.adv.*`) — Phase 5 Concrete Primitives
+## Frontier Stdlib (`std.adv.*`): Concrete Layer-1 `.oven` Primitives
 
-All 11 frontier primitives in `std.adv.*` ship with concrete, pure-Rust `#![forbid(unsafe_code)]`, `wasm32`-compatible implementations in [`frontier.rs`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/src/stdlib/frontier.rs) (see [Advanced Encryption, Obfuscation & Frontier Primitives](advanced-encryption-and-obfuscation.md)):
+All 11 frontier primitives in `std.adv.*` ship as Layer-1 self-hosted `.oven` modules ([`frontier_modes.oven`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/stdlib/frontier_modes.oven) and [`frontier_advanced.oven`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven)) orchestrated over safe, `#![forbid(unsafe_code)]`, `wasm32`-compatible Layer-0 Rust kernels (see [Advanced Encryption, Obfuscation & Frontier Primitives](advanced-encryption-and-obfuscation.md)):
 
 | Primitive | Import Path | Construction / Backend | Core Operations |
 | :--- | :--- | :--- | :--- |

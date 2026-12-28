@@ -18,6 +18,10 @@
 //!      `BroadcastEnc.{setup, keygen, encrypt, decrypt}`,
 //!      `TraitorTracing.{setup, keygen, encrypt, encrypt_index, decrypt, trace_keys}`
 //!   8. `protocols.oven`: `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`
+//!   9. `frontier_advanced.oven`: `FROST`, `IPFE`, `ABE`, `PuncturedPRF`, `iO`, `PathORAM`
+//!  10. `zk_and_helpers.oven`: `SigmaBullets`, `ZKP`, `merkle_root`, `goldreich_levin_bit`
+//!  11. `classical.oven`: `std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP, RailFence}`
+//!  12. `legacy_modes.oven`: `std.legacy.{DoubleDES, TripleDES, AES_ECB, AES_CBC_NoMAC, CBC_MAC, TextbookRSA}`
 //!
 //! Each `.oven` module is embedded via `include_str!` (zero filesystem dependency, 100% `wasm32`-clean)
 //! and lazily parsed + compiled ONCE into cached VM bytecode (`OnceLock<CompiledStdModule>`).
@@ -26,16 +30,19 @@ use crate::eval::{EvalSession, FnDef};
 use crate::stdlib::crypto::{self, EdPoint};
 use crate::stdlib::math::{mod_inv_big, mod_norm};
 use crate::stdlib::{
-    bigint_to_value, default_field_prime, make_builtin_fn, make_namespace, value_to_bigint,
-    value_to_bytes_compact,
+    bigint_to_value, default_field_prime, make_builtin_fn, make_namespace, value_key_string,
+    value_to_bigint, value_to_bytes_compact, values_equal,
 };
 use crate::value::{EvalOptions, Value};
 use crate::vm::BytecodeChunk;
+use ark_bls12_381::Bls12_381;
+use ark_ec::pairing::Pairing;
 use num_bigint::{BigInt, Sign};
 use num_traits::{One, ToPrimitive, Zero};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 // ===========================================================================
@@ -50,6 +57,10 @@ pub const SRC_RABIN_GM_PAILLIER: &str = include_str!("../../stdlib/rabin_gm_pail
 pub const SRC_RSA_PADDING: &str = include_str!("../../stdlib/rsa_padding.oven");
 pub const SRC_FRONTIER_MODES: &str = include_str!("../../stdlib/frontier_modes.oven");
 pub const SRC_PROTOCOLS: &str = include_str!("../../stdlib/protocols.oven");
+pub const SRC_FRONTIER_ADV: &str = include_str!("../../stdlib/frontier_advanced.oven");
+pub const SRC_ZK_HELPERS: &str = include_str!("../../stdlib/zk_and_helpers.oven");
+pub const SRC_CLASSICAL: &str = include_str!("../../stdlib/classical.oven");
+pub const SRC_LEGACY_MODES: &str = include_str!("../../stdlib/legacy_modes.oven");
 
 const MOD_HMAC: usize = 0;
 const MOD_AES_MODES: usize = 1;
@@ -58,7 +69,11 @@ const MOD_ELGAMAL: usize = 3;
 const MOD_RABIN_GM_PAILLIER: usize = 4;
 const MOD_RSA_PADDING: usize = 5;
 const MOD_FRONTIER_MODES: usize = 6;
-const NUM_MODULES: usize = 8;
+const MOD_FRONTIER_ADV: usize = 8;
+const MOD_ZK_HELPERS: usize = 9;
+const MOD_CLASSICAL: usize = 10;
+const MOD_LEGACY_MODES: usize = 11;
+const NUM_MODULES: usize = 12;
 
 /// Metadata describing an embedded Layer-1 self-hosted `.oven` standard library module.
 #[derive(Debug, Clone, Copy)]
@@ -183,6 +198,98 @@ static SELF_HOSTED_MODULES: &[SelfHostedModuleSpec] = &[
         ],
         paired_mutant: Some("tests/phase08/mutants/psi_ca_missing_zkp_mutant.oven"),
     },
+    SelfHostedModuleSpec {
+        name: "frontier_advanced",
+        file_name: "frontier_advanced.oven",
+        source: SRC_FRONTIER_ADV,
+        exported_primitives: &[
+            "FROST.keygen",
+            "FROST.nonce_commit",
+            "FROST.sign_share",
+            "FROST.aggregate",
+            "FROST.verify",
+            "IPFE.setup",
+            "IPFE.keygen",
+            "IPFE.encrypt",
+            "IPFE.decrypt",
+            "ABE.setup",
+            "ABE.keygen",
+            "ABE.encrypt",
+            "ABE.decrypt",
+            "PuncturedPRF.keygen",
+            "PuncturedPRF.eval",
+            "PuncturedPRF.puncture",
+            "PuncturedPRF.eval_punctured",
+            "iO.obfuscate",
+            "iO.eval",
+            "iO.check_equiv",
+            "iO.sw_pke_keygen",
+            "iO.sw_pke_encrypt",
+            "iO.sw_pke_decrypt",
+            "PathORAM.init",
+            "PathORAM.access",
+        ],
+        paired_mutant: None,
+    },
+    SelfHostedModuleSpec {
+        name: "zk_and_helpers",
+        file_name: "zk_and_helpers.oven",
+        source: SRC_ZK_HELPERS,
+        exported_primitives: &[
+            "ZKP.prove",
+            "ZKP.sim_prove",
+            "ZKP.verify",
+            "SigmaBullets.prove",
+            "SigmaBullets.verify",
+            "SigmaBullets.pedersen_commit",
+            "SigmaBullets.prove_ipa",
+            "SigmaBullets.verify_ipa",
+            "merkle_root",
+            "goldreich_levin_bit",
+        ],
+        paired_mutant: None,
+    },
+    SelfHostedModuleSpec {
+        name: "classical",
+        file_name: "classical.oven",
+        source: SRC_CLASSICAL,
+        exported_primitives: &[
+            "std.classical.Caesar.encrypt",
+            "std.classical.Caesar.decrypt",
+            "std.classical.Vigenere.encrypt",
+            "std.classical.Vigenere.decrypt",
+            "std.classical.Affine.encrypt",
+            "std.classical.Affine.decrypt",
+            "std.classical.Substitution.encrypt",
+            "std.classical.Substitution.decrypt",
+            "std.classical.Hill.encrypt",
+            "std.classical.Hill.decrypt",
+            "std.classical.OTP.encrypt",
+            "std.classical.OTP.decrypt",
+            "std.classical.RailFence.encrypt",
+            "std.classical.RailFence.decrypt",
+        ],
+        paired_mutant: None,
+    },
+    SelfHostedModuleSpec {
+        name: "legacy_modes",
+        file_name: "legacy_modes.oven",
+        source: SRC_LEGACY_MODES,
+        exported_primitives: &[
+            "std.legacy.DoubleDES.encrypt",
+            "std.legacy.DoubleDES.decrypt",
+            "std.legacy.TripleDES.encrypt",
+            "std.legacy.TripleDES.decrypt",
+            "std.legacy.AES_ECB.encrypt",
+            "std.legacy.AES_ECB.decrypt",
+            "std.legacy.AES_CBC_NoMAC.encrypt",
+            "std.legacy.AES_CBC_NoMAC.decrypt",
+            "std.legacy.CBC_MAC.mac",
+            "std.legacy.TextbookRSA.encrypt",
+            "std.legacy.TextbookRSA.decrypt",
+        ],
+        paired_mutant: None,
+    },
 ];
 
 /// Returns metadata and embedded sources for all Phase 8 self-hosted `.oven` stdlib modules.
@@ -269,6 +376,39 @@ const L0_HELPER_NAMES: &[&str] = &[
     "__l0_try_sort_unique_ints",
     "__l0_unpack_adaptor_presig",
     "__l0_unpack_schnorr_sig",
+    "__l0_is_str",
+    "__l0_is_bytes",
+    "__l0_is_tuple",
+    "__l0_str_to_bytes",
+    "__l0_bytes_to_str",
+    "__l0_str_chars",
+    "__l0_join_str",
+    "__l0_value_key_string",
+    "__l0_values_equal",
+    "__l0_list_set",
+    "__l0_map_entries",
+    "__l0_try_parse_int",
+    "__l0_to_bigint_le_bytes",
+    "__l0_popcount_byte",
+    "__l0_matrix_2x2_flat",
+    "__l0_ec_ristretto_bsgs",
+    "__l0_ec_batch_ipfe_enc",
+    "__l0_ec_ristretto_msm",
+    "__l0_ec_ed_encode",
+    "__l0_ec_ed_decode_subgroup",
+    "__l0_ec_hash_to_ristretto",
+    "__l0_cache_get",
+    "__l0_cache_set",
+    "__l0_bls_multi_pairing",
+    "__l0_bls_gt_bytes",
+    "__l0_bls_is_g1",
+    "__l0_bls_is_g2",
+    "__l0_merkle_blake3_parallel",
+    "__l0_des_block",
+    "__l0_repeat_byte",
+    "__l0_concat_bytes",
+    "__l0_sha256_2",
+    "__l0_ggm_chain",
 ];
 
 impl CompiledStdModule {
@@ -322,6 +462,10 @@ static COMPILED_MODS: [OnceLock<CompiledStdModule>; NUM_MODULES] = [
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
 ];
 
 fn compiled_module(mod_idx: usize) -> &'static CompiledStdModule {
@@ -330,8 +474,9 @@ fn compiled_module(mod_idx: usize) -> &'static CompiledStdModule {
 
 thread_local! {
     static MODULE_SESSION_POOL: RefCell<[Option<EvalSession>; NUM_MODULES]> = RefCell::new([
-        None, None, None, None, None, None, None, None
+        None, None, None, None, None, None, None, None, None, None, None, None
     ]);
+    static PURE_MEMO_CACHE: RefCell<HashMap<Vec<u8>, Value>> = RefCell::new(HashMap::with_capacity(64));
 }
 
 /// Verify that all embedded `.oven` modules parse cleanly and every executable function compiles
@@ -611,6 +756,305 @@ pub fn traitor_tracing_namespace() -> Value {
     )
 }
 
+pub fn frost_namespace() -> Value {
+    make_namespace(
+        "FROST",
+        vec![
+            ("keygen", make_layer1_fn("FROST.keygen")),
+            ("nonce_commit", make_layer1_fn("FROST.nonce_commit")),
+            ("sign_share", make_layer1_fn("FROST.sign_share")),
+            ("aggregate", make_layer1_fn("FROST.aggregate")),
+            ("verify", make_layer1_fn("FROST.verify")),
+        ],
+    )
+}
+
+pub fn ipfe_namespace() -> Value {
+    make_namespace(
+        "IPFE",
+        vec![
+            ("setup", make_layer1_fn("IPFE.setup")),
+            ("keygen", make_layer1_fn("IPFE.keygen")),
+            ("encrypt", make_layer1_fn("IPFE.encrypt")),
+            ("decrypt", make_layer1_fn("IPFE.decrypt")),
+        ],
+    )
+}
+
+pub fn abe_namespace() -> Value {
+    make_namespace(
+        "ABE",
+        vec![
+            ("setup", make_layer1_fn("ABE.setup")),
+            ("keygen", make_layer1_fn("ABE.keygen")),
+            ("encrypt", make_layer1_fn("ABE.encrypt")),
+            ("decrypt", make_layer1_fn("ABE.decrypt")),
+        ],
+    )
+}
+
+pub fn punctured_prf_namespace() -> Value {
+    make_namespace(
+        "PuncturedPRF",
+        vec![
+            ("keygen", make_layer1_fn("PuncturedPRF.keygen")),
+            ("eval", make_layer1_fn("PuncturedPRF.eval")),
+            ("puncture", make_layer1_fn("PuncturedPRF.puncture")),
+            (
+                "eval_punctured",
+                make_layer1_fn("PuncturedPRF.eval_punctured"),
+            ),
+        ],
+    )
+}
+
+pub fn io_namespace() -> Value {
+    make_namespace(
+        "iO",
+        vec![
+            ("obfuscate", make_layer1_fn("iO.obfuscate")),
+            ("eval", make_layer1_fn("iO.eval")),
+            ("check_equiv", make_layer1_fn("iO.check_equiv")),
+            ("sw_pke_keygen", make_layer1_fn("iO.sw_pke_keygen")),
+            ("sw_pke_encrypt", make_layer1_fn("iO.sw_pke_encrypt")),
+            ("sw_pke_decrypt", make_layer1_fn("iO.sw_pke_decrypt")),
+        ],
+    )
+}
+
+pub fn path_oram_namespace() -> Value {
+    make_namespace(
+        "PathORAM",
+        vec![
+            ("init", make_layer1_fn("PathORAM.init")),
+            ("access", make_layer1_fn("PathORAM.access")),
+        ],
+    )
+}
+
+pub fn zkp_namespace() -> Value {
+    make_namespace(
+        "ZKP",
+        vec![
+            ("prove", make_layer1_fn("ZKP.prove")),
+            ("verify", make_layer1_fn("ZKP.verify")),
+            // ZKP.extract stays in Layer 0
+            ("extract", make_builtin_fn("ZKP.extract")),
+            ("sim_prove", make_layer1_fn("ZKP.sim_prove")),
+            (
+                "pedersen_commit",
+                make_layer1_fn("SigmaBullets.pedersen_commit"),
+            ),
+            ("prove_ipa", make_layer1_fn("SigmaBullets.prove_ipa")),
+            ("verify_ipa", make_layer1_fn("SigmaBullets.verify_ipa")),
+        ],
+    )
+}
+
+pub fn sigma_bullets_namespace() -> Value {
+    let zkp = zkp_namespace();
+    make_namespace(
+        "SigmaBullets",
+        vec![
+            ("Default", zkp),
+            ("prove", make_layer1_fn("SigmaBullets.prove")),
+            ("verify", make_layer1_fn("SigmaBullets.verify")),
+            (
+                "pedersen_commit",
+                make_layer1_fn("SigmaBullets.pedersen_commit"),
+            ),
+            ("prove_ipa", make_layer1_fn("SigmaBullets.prove_ipa")),
+            ("verify_ipa", make_layer1_fn("SigmaBullets.verify_ipa")),
+        ],
+    )
+}
+
+pub fn classical_namespace() -> Value {
+    make_namespace(
+        "std.classical",
+        vec![
+            (
+                "Caesar",
+                make_namespace(
+                    "std.classical.Caesar",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.classical.Caesar.encrypt")),
+                        ("decrypt", make_layer1_fn("std.classical.Caesar.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "Vigenere",
+                make_namespace(
+                    "std.classical.Vigenere",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.classical.Vigenere.encrypt")),
+                        ("decrypt", make_layer1_fn("std.classical.Vigenere.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "Affine",
+                make_namespace(
+                    "std.classical.Affine",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.classical.Affine.encrypt")),
+                        ("decrypt", make_layer1_fn("std.classical.Affine.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "Substitution",
+                make_namespace(
+                    "std.classical.Substitution",
+                    vec![
+                        (
+                            "encrypt",
+                            make_layer1_fn("std.classical.Substitution.encrypt"),
+                        ),
+                        (
+                            "decrypt",
+                            make_layer1_fn("std.classical.Substitution.decrypt"),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "Hill",
+                make_namespace(
+                    "std.classical.Hill",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.classical.Hill.encrypt")),
+                        ("decrypt", make_layer1_fn("std.classical.Hill.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "OTP",
+                make_namespace(
+                    "std.classical.OTP",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.classical.OTP.encrypt")),
+                        ("decrypt", make_layer1_fn("std.classical.OTP.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "RailFence",
+                make_namespace(
+                    "std.classical.RailFence",
+                    vec![
+                        (
+                            "encrypt",
+                            make_layer1_fn("std.classical.RailFence.encrypt"),
+                        ),
+                        (
+                            "decrypt",
+                            make_layer1_fn("std.classical.RailFence.decrypt"),
+                        ),
+                    ],
+                ),
+            ),
+        ],
+    )
+}
+
+pub fn legacy_namespace() -> Value {
+    make_namespace(
+        "std.legacy",
+        vec![
+            // Layer-0 legacy primitives (DES block, RC4, MD5, SHA1, CRC32)
+            (
+                "DES",
+                make_namespace(
+                    "std.legacy.DES",
+                    vec![
+                        ("encrypt", make_builtin_fn("std.legacy.DES.encrypt")),
+                        ("decrypt", make_builtin_fn("std.legacy.DES.decrypt")),
+                    ],
+                ),
+            ),
+            // Layer-1 self-hosted legacy wrappers
+            (
+                "TripleDES",
+                make_namespace(
+                    "std.legacy.TripleDES",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.legacy.TripleDES.encrypt")),
+                        ("decrypt", make_layer1_fn("std.legacy.TripleDES.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "DoubleDES",
+                make_namespace(
+                    "std.legacy.DoubleDES",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.legacy.DoubleDES.encrypt")),
+                        ("decrypt", make_layer1_fn("std.legacy.DoubleDES.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "RC4",
+                make_namespace(
+                    "std.legacy.RC4",
+                    vec![
+                        ("encrypt", make_builtin_fn("std.legacy.RC4.encrypt")),
+                        ("decrypt", make_builtin_fn("std.legacy.RC4.decrypt")),
+                    ],
+                ),
+            ),
+            ("MD5", make_builtin_fn("std.legacy.MD5")),
+            ("SHA1", make_builtin_fn("std.legacy.SHA1")),
+            ("CRC32", make_builtin_fn("std.legacy.CRC32")),
+            (
+                "AES_ECB",
+                make_namespace(
+                    "std.legacy.AES_ECB",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.legacy.AES_ECB.encrypt")),
+                        ("decrypt", make_layer1_fn("std.legacy.AES_ECB.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "AES_CBC_NoMAC",
+                make_namespace(
+                    "std.legacy.AES_CBC_NoMAC",
+                    vec![
+                        (
+                            "encrypt",
+                            make_layer1_fn("std.legacy.AES_CBC_NoMAC.encrypt"),
+                        ),
+                        (
+                            "decrypt",
+                            make_layer1_fn("std.legacy.AES_CBC_NoMAC.decrypt"),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "TextbookRSA",
+                make_namespace(
+                    "std.legacy.TextbookRSA",
+                    vec![
+                        ("encrypt", make_layer1_fn("std.legacy.TextbookRSA.encrypt")),
+                        ("decrypt", make_layer1_fn("std.legacy.TextbookRSA.decrypt")),
+                    ],
+                ),
+            ),
+            (
+                "CBC_MAC",
+                make_namespace(
+                    "std.legacy.CBC_MAC",
+                    vec![("mac", make_layer1_fn("std.legacy.CBC_MAC.mac"))],
+                ),
+            ),
+        ],
+    )
+}
+
 /// Self-hosted protocol templates namespace `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`.
 pub fn std_proto_namespace() -> Value {
     let make_proto_entry = |name: &str, theorem: &str, assumptions: &str| {
@@ -691,6 +1135,66 @@ pub fn is_self_hosted_builtin(canonical_name: &str) -> bool {
             | "TraitorTracing.encrypt_index"
             | "TraitorTracing.decrypt"
             | "TraitorTracing.trace_keys"
+            | "FROST.keygen"
+            | "FROST.nonce_commit"
+            | "FROST.sign_share"
+            | "FROST.aggregate"
+            | "FROST.verify"
+            | "IPFE.setup"
+            | "IPFE.keygen"
+            | "IPFE.encrypt"
+            | "IPFE.decrypt"
+            | "ABE.setup"
+            | "ABE.keygen"
+            | "ABE.encrypt"
+            | "ABE.decrypt"
+            | "PuncturedPRF.keygen"
+            | "PuncturedPRF.eval"
+            | "PuncturedPRF.puncture"
+            | "PuncturedPRF.eval_punctured"
+            | "iO.obfuscate"
+            | "iO.eval"
+            | "iO.check_equiv"
+            | "iO.sw_pke_keygen"
+            | "iO.sw_pke_encrypt"
+            | "iO.sw_pke_decrypt"
+            | "PathORAM.init"
+            | "PathORAM.access"
+            | "ZKP.prove"
+            | "ZKP.sim_prove"
+            | "ZKP.verify"
+            | "SigmaBullets.prove"
+            | "SigmaBullets.verify"
+            | "SigmaBullets.pedersen_commit"
+            | "SigmaBullets.prove_ipa"
+            | "SigmaBullets.verify_ipa"
+            | "merkle_root"
+            | "goldreich_levin_bit"
+            | "std.classical.Caesar.encrypt"
+            | "std.classical.Caesar.decrypt"
+            | "std.classical.Vigenere.encrypt"
+            | "std.classical.Vigenere.decrypt"
+            | "std.classical.Affine.encrypt"
+            | "std.classical.Affine.decrypt"
+            | "std.classical.Substitution.encrypt"
+            | "std.classical.Substitution.decrypt"
+            | "std.classical.Hill.encrypt"
+            | "std.classical.Hill.decrypt"
+            | "std.classical.OTP.encrypt"
+            | "std.classical.OTP.decrypt"
+            | "std.classical.RailFence.encrypt"
+            | "std.classical.RailFence.decrypt"
+            | "std.legacy.DoubleDES.encrypt"
+            | "std.legacy.DoubleDES.decrypt"
+            | "std.legacy.TripleDES.encrypt"
+            | "std.legacy.TripleDES.decrypt"
+            | "std.legacy.AES_ECB.encrypt"
+            | "std.legacy.AES_ECB.decrypt"
+            | "std.legacy.AES_CBC_NoMAC.encrypt"
+            | "std.legacy.AES_CBC_NoMAC.decrypt"
+            | "std.legacy.CBC_MAC.mac"
+            | "std.legacy.TextbookRSA.encrypt"
+            | "std.legacy.TextbookRSA.decrypt"
     )
 }
 
@@ -708,6 +1212,12 @@ pub fn call_rust_reference(
         return Some(r);
     }
     if let Some(r) = crate::stdlib::frontier::call(canonical_name, pos_args, named_args, session) {
+        return Some(r);
+    }
+    if let Some(r) = crate::stdlib::math::call(canonical_name, pos_args, named_args, session) {
+        return Some(r);
+    }
+    if let Some(r) = crate::stdlib::legacy::call(canonical_name, pos_args, named_args, session) {
         return Some(r);
     }
     None
@@ -1562,6 +2072,1026 @@ pub fn call(
             )
         })(),
 
+        // --- 9. Advanced Frontier Schemes (`frontier_advanced.oven`) ---
+        "FROST.keygen" => (|| {
+            if pos_args.len() != 2 {
+                return Err("FROST.keygen(t, n) expects 2 arguments".to_string());
+            }
+            let t = pos_args[0].as_i128()?;
+            let n = pos_args[1].as_i128()?;
+            if t <= 0 || n <= 0 {
+                return Err("FROST.keygen requires positive t and n".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "frost_keygen",
+                vec![Value::Int(t), Value::Int(n)],
+                session,
+            )
+        })(),
+        "FROST.nonce_commit" => (|| {
+            if pos_args.len() != 1 {
+                return Err("FROST.nonce_commit(share) expects 1 argument".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "frost_nonce_commit",
+                vec![pos_args[0].clone()],
+                session,
+            )
+        })(),
+        "FROST.sign_share" => (|| {
+            if pos_args.len() != 4 {
+                return Err(
+                    "FROST.sign_share(share, nonces, all_comms, msg) expects 4 arguments"
+                        .to_string(),
+                );
+            }
+            let Value::Map(sm) = &pos_args[0] else {
+                return Err("FROST.sign_share expects share map".to_string());
+            };
+            let Value::Map(nm) = &pos_args[1] else {
+                return Err("FROST.sign_share expects nonces map".to_string());
+            };
+            let id = sm.get("id").ok_or("share missing id")?.as_i128()?;
+            let n_id = nm.get("id").ok_or("nonces missing id")?.as_i128()?;
+            if id != n_id {
+                return Err("FROST.sign_share: share id and nonces id mismatch".to_string());
+            }
+            let s_i = bigint_to_value(value_to_bigint(
+                sm.get("secret").ok_or("share missing secret")?,
+            )?);
+            let group_pk = sm.get("group_pk").ok_or("share missing group_pk")?.clone();
+            let d_i = bigint_to_value(value_to_bigint(nm.get("d").ok_or("nonces missing d")?)?);
+            let e_i = bigint_to_value(value_to_bigint(nm.get("e").ok_or("nonces missing e")?)?);
+            let raw_comms = match &pos_args[2] {
+                Value::List(xs) | Value::Tuple(xs) => {
+                    if xs.is_empty() {
+                        return Err("FROST all_comms must be non-empty".to_string());
+                    }
+                    xs
+                }
+                _ => return Err("FROST all_comms must be a list of commitments".to_string()),
+            };
+            let mut unpacked_comms = Vec::with_capacity(raw_comms.len());
+            for item in raw_comms {
+                let Value::Map(cm) = item else {
+                    return Err("each FROST commitment must be a map".to_string());
+                };
+                let cid = cm.get("id").ok_or("comm missing id")?.as_i128()?;
+                let big_d = cm.get("D").ok_or("comm missing D")?;
+                let big_e = cm.get("E").ok_or("comm missing E")?;
+                if !crypto::is_ec_point(big_d)
+                    || !crypto::is_ec_point(big_e)
+                    || !crypto::ec_is_on_curve(big_d).unwrap_or(false)
+                    || !crypto::ec_is_on_curve(big_e).unwrap_or(false)
+                {
+                    return Err("FROST commitment point is not on Ristretto255".to_string());
+                }
+                let d_bytes = crypto::ec_point_to_bytes(big_d)?;
+                let e_bytes = crypto::ec_point_to_bytes(big_e)?;
+                unpacked_comms.push(Value::Tuple(vec![
+                    Value::Int(cid),
+                    big_d.clone(),
+                    big_e.clone(),
+                    Value::Bytes(d_bytes),
+                    Value::Bytes(e_bytes),
+                ]));
+            }
+            let msg = Value::Bytes(value_to_bytes_compact(&pos_args[3])?);
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "frost_sign_share_unpacked",
+                vec![
+                    Value::Int(id),
+                    s_i,
+                    group_pk,
+                    d_i,
+                    e_i,
+                    Value::List(unpacked_comms),
+                    msg,
+                ],
+                session,
+            )
+        })(),
+        "FROST.aggregate" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "FROST.aggregate(all_comms, shares_z, msg) expects 3 arguments".to_string(),
+                );
+            }
+            let raw_comms = match &pos_args[0] {
+                Value::List(xs) | Value::Tuple(xs) => {
+                    if xs.is_empty() {
+                        return Err("FROST all_comms must be non-empty".to_string());
+                    }
+                    xs
+                }
+                _ => return Err("FROST all_comms must be a list of commitments".to_string()),
+            };
+            let mut unpacked_comms = Vec::with_capacity(raw_comms.len());
+            for item in raw_comms {
+                let Value::Map(cm) = item else {
+                    return Err("each FROST commitment must be a map".to_string());
+                };
+                let cid = cm.get("id").ok_or("comm missing id")?.as_i128()?;
+                let big_d = cm.get("D").ok_or("comm missing D")?;
+                let big_e = cm.get("E").ok_or("comm missing E")?;
+                if !crypto::is_ec_point(big_d)
+                    || !crypto::is_ec_point(big_e)
+                    || !crypto::ec_is_on_curve(big_d).unwrap_or(false)
+                    || !crypto::ec_is_on_curve(big_e).unwrap_or(false)
+                {
+                    return Err("FROST commitment point is not on Ristretto255".to_string());
+                }
+                let d_bytes = crypto::ec_point_to_bytes(big_d)?;
+                let e_bytes = crypto::ec_point_to_bytes(big_e)?;
+                unpacked_comms.push(Value::Tuple(vec![
+                    Value::Int(cid),
+                    big_d.clone(),
+                    big_e.clone(),
+                    Value::Bytes(d_bytes),
+                    Value::Bytes(e_bytes),
+                ]));
+            }
+            let zs_list = match &pos_args[1] {
+                Value::List(xs) | Value::Tuple(xs) => Value::List(xs.clone()),
+                _ => {
+                    return Err("FROST.aggregate expects a list of partial signatures".to_string());
+                }
+            };
+            let msg = Value::Bytes(value_to_bytes_compact(&pos_args[2])?);
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "frost_aggregate_unpacked",
+                vec![Value::List(unpacked_comms), zs_list, msg],
+                session,
+            )
+        })(),
+        "FROST.verify" => (|| {
+            if pos_args.len() != 3 {
+                return Err("FROST.verify(group_pk, msg, sig) expects 3 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "frost_verify",
+                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                session,
+            )
+        })(),
+        "IPFE.setup" => (|| {
+            if pos_args.len() != 1 {
+                return Err("IPFE.setup(dim) expects 1 argument".to_string());
+            }
+            let dim = pos_args[0].as_i128()?;
+            if dim <= 0 {
+                return Err("IPFE.setup(dim) requires dim >= 1".to_string());
+            }
+            invoke_self_hosted_fn(MOD_FRONTIER_ADV, "ipfe_setup", vec![Value::Int(dim)], session)
+        })(),
+        "IPFE.keygen" => (|| {
+            if pos_args.len() != 2 {
+                return Err("IPFE.keygen(msk, y_vec) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "ipfe_keygen",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "IPFE.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("IPFE.encrypt(pk, x_vec) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "ipfe_encrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "IPFE.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("IPFE.decrypt(sk_y, ct) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "ipfe_decrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "ABE.setup" => (|| {
+            if !pos_args.is_empty() {
+                return Err("ABE.setup() expects 0 arguments".to_string());
+            }
+            invoke_self_hosted_fn(MOD_FRONTIER_ADV, "abe_setup", vec![], session)
+        })(),
+        "ABE.keygen" => (|| {
+            if pos_args.len() != 2 {
+                return Err("ABE.keygen(msk, attrs) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "abe_keygen",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "ABE.encrypt" => (|| {
+            if pos_args.len() != 4 {
+                return Err(
+                    "ABE.encrypt(pk, required_attrs, threshold, msg) expects 4 arguments"
+                        .to_string(),
+                );
+            }
+            let thr = pos_args[2].as_i128()?;
+            if thr <= 0 {
+                return Err("ABE.encrypt threshold must be >= 1".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "abe_encrypt",
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    Value::Int(thr),
+                    pos_args[3].clone(),
+                ],
+                session,
+            )
+        })(),
+        "ABE.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("ABE.decrypt(sk, ct) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "abe_decrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "PuncturedPRF.keygen" => (|| {
+            if !pos_args.is_empty() {
+                return Err("PuncturedPRF.keygen() expects 0 arguments".to_string());
+            }
+            invoke_self_hosted_fn(MOD_FRONTIER_ADV, "pprf_keygen", vec![], session)
+        })(),
+        "PuncturedPRF.eval" => (|| {
+            if pos_args.len() != 2 {
+                return Err("PuncturedPRF.eval(k, x) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "pprf_eval",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "PuncturedPRF.puncture" => (|| {
+            if pos_args.len() != 2 {
+                return Err("PuncturedPRF.puncture(k, x_star) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "pprf_puncture",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "PuncturedPRF.eval_punctured" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "PuncturedPRF.eval_punctured(k_punct, x) expects 2 arguments".to_string(),
+                );
+            }
+            let Value::Map(km) = &pos_args[0] else {
+                return Err("PuncturedPRF.eval_punctured expects punctured key map".to_string());
+            };
+            let p_star = km
+                .get("punctured_path")
+                .ok_or("punctured key missing punctured_path")?
+                .as_bytes()?;
+            if p_star.len() != 16 {
+                return Err("invalid punctured_path length".to_string());
+            }
+            let Value::List(copath) = km.get("copath").ok_or("punctured key missing copath")?
+            else {
+                return Err("punctured key missing copath list".to_string());
+            };
+            if copath.len() != 128 {
+                return Err("invalid copath depth".to_string());
+            }
+            // Compute path & divergence check in `.oven` by passing only the needed copath node
+            // Wait: pass p_star and copath via lightweight slice? No, find diverge index in `.oven`!
+            // Actually, we can avoid cloning all 128 copath elements if we pass them OR wait:
+            // let's check p_star vs path! No, keep GGM algorithm in `.oven` - just pass (p_star, copath, x)!
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "pprf_eval_punctured_unpacked",
+                vec![
+                    Value::Bytes(p_star),
+                    Value::List(copath.clone()),
+                    pos_args[1].clone(),
+                ],
+                session,
+            )
+        })(),
+        "iO.obfuscate" => (|| {
+            if pos_args.len() != 2 {
+                return Err("iO.obfuscate(tag, table_or_spec) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "io_obfuscate",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "iO.eval" => (|| {
+            if pos_args.len() != 2 {
+                return Err("iO.eval(obf, x) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "io_eval",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "iO.check_equiv" => (|| {
+            if pos_args.len() != 3 {
+                return Err("iO.check_equiv(c0, c1, domain) expects 3 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "io_check_equiv",
+                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                session,
+            )
+        })(),
+        "iO.sw_pke_keygen" => (|| {
+            if !pos_args.is_empty() {
+                return Err("iO.sw_pke_keygen() expects 0 arguments".to_string());
+            }
+            invoke_self_hosted_fn(MOD_FRONTIER_ADV, "io_sw_pke_keygen", vec![], session)
+        })(),
+        "iO.sw_pke_encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("iO.sw_pke_encrypt(pk, msg) expects 2 arguments".to_string());
+            }
+            let Value::Map(pkm) = &pos_args[0] else {
+                return Err("iO.sw_pke_encrypt expects pk from iO.sw_pke_keygen".to_string());
+            };
+            let k = pkm
+                .get("__obf_prf_key")
+                .ok_or("invalid SW_PKE_PK key")?
+                .as_bytes()?;
+            if k.len() != 32 {
+                return Err("invalid SW_PKE_PK key".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "io_sw_pke_encrypt_unpacked",
+                vec![Value::Bytes(k), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "iO.sw_pke_decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("iO.sw_pke_decrypt(sk, ct) expects 2 arguments".to_string());
+            }
+            let Value::Map(skm) = &pos_args[0] else {
+                return Err("iO.sw_pke_decrypt expects sk from iO.sw_pke_keygen".to_string());
+            };
+            let Value::Map(ctm) = &pos_args[1] else {
+                return Err("iO.sw_pke_decrypt expects ct map".to_string());
+            };
+            let k = skm
+                .get("prf_key")
+                .ok_or("sk missing prf_key")?
+                .as_bytes()?;
+            if k.len() != 32 {
+                return Ok(Value::Unit);
+            }
+            let (Some(t_val), Some(body_val), Some(tag_val)) =
+                (ctm.get("t"), ctm.get("body"), ctm.get("tag"))
+            else {
+                return Ok(Value::Unit);
+            };
+            if !matches!(t_val, Value::Bytes(_) | Value::Str(_))
+                || !matches!(body_val, Value::Bytes(_) | Value::Str(_))
+                || !matches!(tag_val, Value::Bytes(_) | Value::Str(_))
+            {
+                return Ok(Value::Unit);
+            }
+            let t_bytes = t_val.as_bytes()?;
+            let body = body_val.as_bytes()?;
+            let mac_tag = tag_val.as_bytes()?;
+            if t_bytes.len() != 32 || mac_tag.len() != 32 {
+                return Ok(Value::Unit);
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "io_sw_pke_decrypt_unpacked",
+                vec![
+                    Value::Bytes(k),
+                    t_val.clone(),
+                    Value::Bytes(t_bytes),
+                    Value::Bytes(body),
+                    Value::Bytes(mac_tag),
+                ],
+                session,
+            )
+        })(),
+        "PathORAM.init" => (|| {
+            if pos_args.len() != 2 {
+                return Err("PathORAM.init(num_blocks, bucket_size) expects 2 arguments".to_string());
+            }
+            let nb = pos_args[0].as_i128()?;
+            let bz = pos_args[1].as_i128()?;
+            if nb <= 0 || bz <= 0 {
+                return Err(
+                    "PathORAM.init requires positive num_blocks and bucket_size".to_string(),
+                );
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "oram_init",
+                vec![Value::Int(nb), Value::Int(bz)],
+                session,
+            )
+        })(),
+        "PathORAM.access" => (|| {
+            if pos_args.len() < 3 || pos_args.len() > 4 {
+                return Err(
+                    "PathORAM.access(state, op, addr, data?) expects 3 or 4 arguments".to_string(),
+                );
+            }
+            let Value::Map(sm) = &pos_args[0] else {
+                return Err("PathORAM.access expects state map from PathORAM.init".to_string());
+            };
+            let op_str = pos_args[1].as_str()?;
+            let op_lower = if op_str == "read" || op_str == "write" {
+                op_str.to_string()
+            } else {
+                op_str.to_ascii_lowercase()
+            };
+            if op_lower != "read" && op_lower != "write" {
+                return Err(format!(
+                    "PathORAM.access op must be \"read\" or \"write\", got \"{op_lower}\""
+                ));
+            }
+            let num_blocks = sm.get("num_blocks").ok_or("missing num_blocks")?.as_i128()?;
+            let bucket_size = sm.get("bucket_size").ok_or("missing bucket_size")?.as_i128()?;
+            let height_i = sm.get("height").ok_or("missing height")?.as_i128()?;
+            let num_leaves = sm.get("num_leaves").ok_or("missing num_leaves")?.as_i128()?;
+            let addr = pos_args[2].as_i128()?;
+            if addr < 0 || addr >= num_blocks {
+                return Err("PathORAM.access addr out of bounds".to_string());
+            }
+            let Value::List(pm_vec) = sm.get("pos_map").ok_or("missing pos_map")? else {
+                return Err("invalid pos_map".to_string());
+            };
+            let old_leaf = pm_vec
+                .get(addr as usize)
+                .ok_or("invalid pos_map")?
+                .as_i128()?;
+            let Value::List(tree_vec) = sm.get("tree").ok_or("missing tree")? else {
+                return Err("invalid tree".to_string());
+            };
+            let Value::List(stash_vec) = sm.get("stash").ok_or("missing stash")? else {
+                return Err("invalid stash".to_string());
+            };
+            let height = usize::try_from(height_i).map_err(|_| "invalid height".to_string())?;
+            let base_leaf = 1usize << height;
+            let old_leaf_node = base_leaf + (old_leaf as usize);
+            // Validate & collect only the (height + 1) buckets along P(old_leaf)
+            let mut path_buckets = Vec::with_capacity(height + 1);
+            for level in 0..=height {
+                let node = old_leaf_node >> (height - level);
+                let bkt = tree_vec
+                    .get(node.saturating_sub(1))
+                    .ok_or("invalid tree bucket")?;
+                let Value::List(entries) = bkt else {
+                    return Err("invalid tree bucket".to_string());
+                };
+                let mut norm_entries = Vec::with_capacity(entries.len());
+                for e in entries {
+                    match e {
+                        Value::Tuple(t) if t.len() == 2 && matches!(t[0], Value::Int(_)) => {
+                            norm_entries.push(e.clone());
+                        }
+                        Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                            let b_addr = t[0].as_i128()?;
+                            norm_entries.push(Value::Tuple(vec![Value::Int(b_addr), t[1].clone()]));
+                        }
+                        _ => return Err("invalid bucket block entry".to_string()),
+                    }
+                }
+                path_buckets.push(Value::List(norm_entries));
+            }
+            let mut norm_stash = Vec::with_capacity(stash_vec.len());
+            for e in stash_vec {
+                match e {
+                    Value::Tuple(t) if t.len() == 2 && matches!(t[0], Value::Int(_)) => {
+                        norm_stash.push(e.clone());
+                    }
+                    Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                        let b_addr = t[0].as_i128()?;
+                        norm_stash.push(Value::Tuple(vec![Value::Int(b_addr), t[1].clone()]));
+                    }
+                    _ => return Err("invalid stash entry".to_string()),
+                }
+            }
+            let data = pos_args.get(3).cloned().unwrap_or(Value::Unit);
+            let res = invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "oram_access_path",
+                vec![
+                    Value::Int(bucket_size),
+                    Value::Int(height_i),
+                    Value::Int(num_leaves),
+                    Value::Int(old_leaf),
+                    Value::List(pm_vec.clone()),
+                    Value::List(path_buckets),
+                    Value::List(norm_stash),
+                    Value::Bool(op_lower == "write"),
+                    Value::Int(addr),
+                    data,
+                ],
+                session,
+            )?;
+            let Value::Tuple(mut parts) = res else {
+                return Err("oram_access_path internal error".to_string());
+            };
+            let stash_len = parts.pop().unwrap();
+            let leaf_path = parts.pop().unwrap();
+            let read_val = parts.pop().unwrap();
+            let new_stash = parts.pop().unwrap();
+            let Value::List(tree_updates) = parts.pop().unwrap() else {
+                return Err("oram_access_path invalid tree_updates".to_string());
+            };
+            let new_pos_map = parts.pop().unwrap();
+            let mut new_tree = tree_vec.clone();
+            for u in tree_updates {
+                if let Value::Tuple(mut pair) = u {
+                    let placed = pair.pop().unwrap();
+                    let idx = pair.pop().unwrap().as_i128()? as usize;
+                    new_tree[idx] = placed;
+                }
+            }
+            let mut new_state = BTreeMap::new();
+            new_state.insert("__type".to_string(), Value::Str("PathORAMState".to_string()));
+            new_state.insert("num_blocks".to_string(), Value::Int(num_blocks));
+            new_state.insert("bucket_size".to_string(), Value::Int(bucket_size));
+            new_state.insert("height".to_string(), Value::Int(height_i));
+            new_state.insert("num_leaves".to_string(), Value::Int(num_leaves));
+            new_state.insert("pos_map".to_string(), new_pos_map);
+            new_state.insert("tree".to_string(), Value::List(new_tree));
+            new_state.insert("stash".to_string(), new_stash);
+            Ok(Value::Tuple(vec![
+                Value::Map(new_state),
+                read_val,
+                leaf_path,
+                stash_len,
+            ]))
+        })(),
+
+        // --- 10. SigmaBullets, ZKP, Merkle & Goldreich-Levin (`zk_and_helpers.oven`) ---
+        "ZKP.prove" | "ZKP.sim_prove" | "SigmaBullets.prove" => (|| {
+            let (tag, stmt, wit) = if pos_args.len() == 2 {
+                (
+                    Value::Str("sigma".to_string()),
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                )
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                (Value::Str(tag), stmt, wit)
+            };
+            invoke_self_hosted_fn(MOD_ZK_HELPERS, "sigma_prove", vec![tag, stmt, wit], session)
+        })(),
+        "ZKP.verify" | "SigmaBullets.verify" => (|| {
+            let (tag, stmt, proof) = if pos_args.len() == 2 {
+                (
+                    Value::Str("sigma".to_string()),
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                )
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                (Value::Str(tag), stmt, proof)
+            };
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "sigma_verify",
+                vec![tag, stmt, proof],
+                session,
+            )
+        })(),
+        "SigmaBullets.pedersen_commit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.pedersen_commit(v, r) expects 2 scalars".to_string());
+            }
+            let v = bigint_to_value(value_to_bigint(&pos_args[0])?);
+            let r = bigint_to_value(value_to_bigint(&pos_args[1])?);
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "sigma_pedersen_commit",
+                vec![v, r],
+                session,
+            )
+        })(),
+        "SigmaBullets.prove_ipa" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.prove_ipa(a_vec, b_vec) expects 2 lists".to_string());
+            }
+            let (Value::List(a_vals), Value::List(b_vals)) = (&pos_args[0], &pos_args[1]) else {
+                return Err("SigmaBullets.prove_ipa expects list arguments".to_string());
+            };
+            let mut a_norm = Vec::with_capacity(a_vals.len());
+            for v in a_vals {
+                a_norm.push(bigint_to_value(value_to_bigint(v)?));
+            }
+            let mut b_norm = Vec::with_capacity(b_vals.len());
+            for v in b_vals {
+                b_norm.push(bigint_to_value(value_to_bigint(v)?));
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "sigma_prove_ipa",
+                vec![Value::List(a_norm), Value::List(b_norm)],
+                session,
+            )
+        })(),
+        "SigmaBullets.verify_ipa" => (|| {
+            if pos_args.len() == 1 {
+                invoke_self_hosted_fn(
+                    MOD_ZK_HELPERS,
+                    "sigma_verify_ipa",
+                    vec![
+                        pos_args[0].clone(),
+                        Value::Bool(false),
+                        Value::Bytes(Vec::new()),
+                    ],
+                    session,
+                )
+            } else if pos_args.len() == 2 {
+                let commit_bytes = pos_args[0].as_bytes()?;
+                invoke_self_hosted_fn(
+                    MOD_ZK_HELPERS,
+                    "sigma_verify_ipa",
+                    vec![
+                        pos_args[1].clone(),
+                        Value::Bool(true),
+                        Value::Bytes(commit_bytes),
+                    ],
+                    session,
+                )
+            } else {
+                Err("SigmaBullets.verify_ipa(proof) expects 1 or 2 args".to_string())
+            }
+        })(),
+        "merkle_root" => (|| {
+            let leaves_val = pos_args
+                .first()
+                .ok_or("merkle_root(leaves) expects a list of leaves")?;
+            if !matches!(leaves_val, Value::List(_) | Value::Tuple(_)) {
+                return Err(format!(
+                    "merkle_root expects a list of leaves, got {}",
+                    leaves_val.type_name()
+                ));
+            }
+            let device = find_named(named_args, "device")
+                .and_then(|v| v.as_str().ok())
+                .unwrap_or(session.opts.device.as_str())
+                .to_string();
+            if let Some(w) = crate::gpu_kernels::device_fallback_warning(&device) {
+                if !session.warnings.contains(&w) {
+                    session.warnings.push(w.clone());
+                }
+                session.logs.push(w);
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "merkle_root_eval",
+                vec![leaves_val.clone()],
+                session,
+            )
+        })(),
+        "goldreich_levin_bit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("goldreich_levin_bit(x, r) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "goldreich_levin_bit_eval",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+
+        // --- 11. Classical Ciphers (`classical.oven`) ---
+        "std.classical.Caesar.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Caesar.encrypt(text_or_nums, shift) expects 2 arguments".to_string());
+            }
+            let shift = pos_args[1].as_i128()?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "shift_cipher_encrypt",
+                vec![pos_args[0].clone(), Value::Int(shift)],
+                session,
+            )
+        })(),
+        "std.classical.Caesar.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Caesar.decrypt(ct, shift) expects 2 arguments".to_string());
+            }
+            let shift = pos_args[1].as_i128()?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "shift_cipher_decrypt",
+                vec![pos_args[0].clone(), Value::Int(shift)],
+                session,
+            )
+        })(),
+        "std.classical.Vigenere.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Vigenere.encrypt(text, key) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "poly_shift_encrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.Vigenere.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Vigenere.decrypt(ct, key) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "poly_shift_decrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.Affine.encrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err("Affine.encrypt(text, a, b) expects 3 arguments".to_string());
+            }
+            let a = pos_args[1].as_i128()?;
+            let b = pos_args[2].as_i128()?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "affine_encrypt",
+                vec![pos_args[0].clone(), Value::Int(a), Value::Int(b)],
+                session,
+            )
+        })(),
+        "std.classical.Affine.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err("Affine.decrypt(ct, a, b) expects 3 arguments".to_string());
+            }
+            let a = pos_args[1].as_i128()?;
+            let b = pos_args[2].as_i128()?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "affine_decrypt",
+                vec![pos_args[0].clone(), Value::Int(a), Value::Int(b)],
+                session,
+            )
+        })(),
+        "std.classical.Substitution.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Substitution.encrypt(text, perm26) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "substitution_encrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.Substitution.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Substitution.decrypt(ct, perm26) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "substitution_decrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.Hill.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Hill.encrypt(text, key_2x2) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "hill_encrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.Hill.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("Hill.decrypt(ct, key_2x2) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "hill_decrypt",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "std.classical.OTP.encrypt" | "std.classical.OTP.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err(format!(
+                    "{canonical_name}(data_bytes, key_bytes) expects 2 arguments"
+                ));
+            }
+            let data = Value::Bytes(pos_args[0].as_bytes()?);
+            let key = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_CLASSICAL, "otp_crypt", vec![data, key], session)
+        })(),
+        "std.classical.RailFence.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("RailFence.encrypt(pt, rails) expects 2 arguments".to_string());
+            }
+            let rails = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "RailFence rails must be a positive integer".to_string())?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "rail_fence_encrypt",
+                vec![pos_args[0].clone(), Value::Int(rails as i128)],
+                session,
+            )
+        })(),
+        "std.classical.RailFence.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("RailFence.decrypt(ct, rails) expects 2 arguments".to_string());
+            }
+            let rails = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "RailFence rails must be a positive integer".to_string())?;
+            invoke_self_hosted_fn(
+                MOD_CLASSICAL,
+                "rail_fence_decrypt",
+                vec![pos_args[0].clone(), Value::Int(rails as i128)],
+                session,
+            )
+        })(),
+
+        // --- 12. Legacy Cipher & Mode Wrappers (`legacy_modes.oven`) ---
+        "std.legacy.DoubleDES.encrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "std.legacy.DoubleDES.encrypt(block_8, k1_8, k2_8) expects 3 arguments"
+                        .to_string(),
+                );
+            }
+            let b = Value::Bytes(pos_args[0].as_bytes()?);
+            let k1 = Value::Bytes(pos_args[1].as_bytes()?);
+            let k2 = Value::Bytes(pos_args[2].as_bytes()?);
+            invoke_self_hosted_fn(
+                MOD_LEGACY_MODES,
+                "double_des_encrypt",
+                vec![b, k1, k2],
+                session,
+            )
+        })(),
+        "std.legacy.DoubleDES.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "std.legacy.DoubleDES.decrypt(block_8, k1_8, k2_8) expects 3 arguments"
+                        .to_string(),
+                );
+            }
+            let b = Value::Bytes(pos_args[0].as_bytes()?);
+            let k1 = Value::Bytes(pos_args[1].as_bytes()?);
+            let k2 = Value::Bytes(pos_args[2].as_bytes()?);
+            invoke_self_hosted_fn(
+                MOD_LEGACY_MODES,
+                "double_des_decrypt",
+                vec![b, k1, k2],
+                session,
+            )
+        })(),
+        "std.legacy.TripleDES.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "std.legacy.TripleDES.encrypt(block_8, key_24_or_16) expects 2 arguments"
+                        .to_string(),
+                );
+            }
+            let b = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_LEGACY_MODES, "triple_des_encrypt", vec![b, k], session)
+        })(),
+        "std.legacy.TripleDES.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "std.legacy.TripleDES.decrypt(block_8, key_24_or_16) expects 2 arguments"
+                        .to_string(),
+                );
+            }
+            let b = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_LEGACY_MODES, "triple_des_decrypt", vec![b, k], session)
+        })(),
+        "std.legacy.AES_ECB.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("std.legacy.AES_ECB.encrypt(data, key_16) expects 2 arguments".to_string());
+            }
+            let d = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_LEGACY_MODES, "aes_block_encrypt", vec![d, k], session)
+        })(),
+        "std.legacy.AES_ECB.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("std.legacy.AES_ECB.decrypt(data, key_16) expects 2 arguments".to_string());
+            }
+            let d = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_LEGACY_MODES, "aes_block_decrypt", vec![d, k], session)
+        })(),
+        "std.legacy.AES_CBC_NoMAC.encrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "AES_CBC_NoMAC.encrypt(pt, key_16, iv_16) expects 3 arguments".to_string(),
+                );
+            }
+            let pt = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            let iv = Value::Bytes(pos_args[2].as_bytes()?);
+            invoke_self_hosted_fn(
+                MOD_LEGACY_MODES,
+                "aes_cbc_nomac_encrypt",
+                vec![pt, k, iv],
+                session,
+            )
+        })(),
+        "std.legacy.AES_CBC_NoMAC.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "AES_CBC_NoMAC.decrypt(ct, key_16, iv_16) expects 3 arguments".to_string(),
+                );
+            }
+            let ct = Value::Bytes(pos_args[0].as_bytes()?);
+            let k = Value::Bytes(pos_args[1].as_bytes()?);
+            let iv = Value::Bytes(pos_args[2].as_bytes()?);
+            invoke_self_hosted_fn(
+                MOD_LEGACY_MODES,
+                "aes_cbc_nomac_decrypt",
+                vec![ct, k, iv],
+                session,
+            )
+        })(),
+        "std.legacy.CBC_MAC.mac" => (|| {
+            if pos_args.len() != 2 {
+                return Err("CBC_MAC.mac(key_16, msg) expects 2 arguments".to_string());
+            }
+            let k = Value::Bytes(pos_args[0].as_bytes()?);
+            let m = Value::Bytes(pos_args[1].as_bytes()?);
+            invoke_self_hosted_fn(MOD_LEGACY_MODES, "cbc_mac_mac", vec![k, m], session)
+        })(),
+        "std.legacy.TextbookRSA.encrypt" | "std.legacy.TextbookRSA.decrypt" => (|| {
+            if pos_args.len() != 3 {
+                return Err(format!("{canonical_name}(x, exp, n) expects 3 arguments"));
+            }
+            let x = bigint_to_value(value_to_bigint(&pos_args[0])?);
+            let exp = bigint_to_value(value_to_bigint(&pos_args[1])?);
+            let n = bigint_to_value(value_to_bigint(&pos_args[2])?);
+            invoke_self_hosted_fn(
+                MOD_LEGACY_MODES,
+                "textbook_rsa_crypt",
+                vec![x, exp, n],
+                session,
+            )
+        })(),
+
         _ => return None,
     };
     Some(res)
@@ -2115,6 +3645,459 @@ pub fn call_l0_helper(
                     Value::Int(0),
                 ])),
             }
+        })(),
+        "__l0_is_str" => (|| {
+            let v = pos_args.first().ok_or("__l0_is_str(v) expects 1 arg")?;
+            Ok(Value::Bool(matches!(v, Value::Str(_))))
+        })(),
+        "__l0_is_bytes" => (|| {
+            let v = pos_args.first().ok_or("__l0_is_bytes(v) expects 1 arg")?;
+            Ok(Value::Bool(matches!(v, Value::Bytes(_))))
+        })(),
+        "__l0_is_tuple" => (|| {
+            let v = pos_args.first().ok_or("__l0_is_tuple(v) expects 1 arg")?;
+            Ok(Value::Bool(matches!(v, Value::Tuple(_))))
+        })(),
+        "__l0_str_to_bytes" => (|| {
+            let s = pos_args
+                .first()
+                .ok_or("__l0_str_to_bytes(s) expects 1 arg")?
+                .as_str()?;
+            Ok(Value::Bytes(s.as_bytes().to_vec()))
+        })(),
+        "__l0_bytes_to_str" => (|| {
+            let bs = pos_args
+                .first()
+                .ok_or("__l0_bytes_to_str(bs) expects 1 arg")?
+                .as_bytes()?;
+            String::from_utf8(bs)
+                .map(Value::Str)
+                .map_err(|e| format!("__l0_bytes_to_str: invalid UTF-8: {e}"))
+        })(),
+        "__l0_str_chars" => (|| {
+            let s = pos_args
+                .first()
+                .ok_or("__l0_str_chars(s) expects 1 arg")?
+                .as_str()?;
+            Ok(Value::List(
+                s.chars().map(|c| Value::Str(c.to_string())).collect(),
+            ))
+        })(),
+        "__l0_join_str" => (|| {
+            let Value::List(xs) = pos_args
+                .first()
+                .ok_or("__l0_join_str(list) expects 1 arg")?
+            else {
+                return Err("__l0_join_str expects a List".to_string());
+            };
+            let mut out = String::new();
+            for x in xs {
+                match x {
+                    Value::Str(s) => out.push_str(s),
+                    other => out.push_str(&other.to_display_string()),
+                }
+            }
+            Ok(Value::Str(out))
+        })(),
+        "__l0_value_key_string" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_value_key_string(v) expects 1 arg")?;
+            Ok(Value::Str(value_key_string(v)))
+        })(),
+        "__l0_values_equal" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_values_equal(a, b) expects 2 args".to_string());
+            }
+            Ok(Value::Bool(values_equal(&pos_args[0], &pos_args[1])))
+        })(),
+        "__l0_list_set" => (|| {
+            if pos_args.len() != 3 {
+                return Err("__l0_list_set(list, idx, val) expects 3 args".to_string());
+            }
+            let Value::List(mut xs) = pos_args[0].clone() else {
+                return Err("__l0_list_set expects a List".to_string());
+            };
+            let idx = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "__l0_list_set index must be non-negative".to_string())?;
+            if idx >= xs.len() {
+                return Err(format!(
+                    "__l0_list_set index {idx} out of range {}",
+                    xs.len()
+                ));
+            }
+            xs[idx] = pos_args[2].clone();
+            Ok(Value::List(xs))
+        })(),
+        "__l0_map_entries" => (|| {
+            let Value::Map(m) = pos_args
+                .first()
+                .ok_or("__l0_map_entries(map) expects 1 arg")?
+            else {
+                return Err("__l0_map_entries expects a Map".to_string());
+            };
+            Ok(Value::List(
+                m.iter()
+                    .map(|(k, v)| Value::Tuple(vec![Value::Str(k.clone()), v.clone()]))
+                    .collect(),
+            ))
+        })(),
+        "__l0_try_parse_int" => (|| {
+            let s = pos_args
+                .first()
+                .ok_or("__l0_try_parse_int(s) expects 1 arg")?
+                .as_str()?;
+            match s.parse::<i128>() {
+                Ok(n) => Ok(Value::Tuple(vec![Value::Bool(true), Value::Int(n)])),
+                Err(_) => Ok(Value::Tuple(vec![Value::Bool(false), Value::Int(0)])),
+            }
+        })(),
+        "__l0_to_bigint_le_bytes" => (|| {
+            let bi = value_to_bigint(
+                pos_args
+                    .first()
+                    .ok_or("__l0_to_bigint_le_bytes(x) expects 1 arg")?,
+            )?;
+            let (_, le) = bi.to_bytes_le();
+            Ok(Value::Bytes(le))
+        })(),
+        "__l0_popcount_byte" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_popcount_byte(b) expects 1 arg")?
+                .as_i128()?;
+            let b = (v & 0xff) as u8;
+            Ok(Value::Int(b.count_ones() as i128))
+        })(),
+        "__l0_matrix_2x2_flat" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_matrix_2x2_flat(key) expects 1 arg")?;
+            let parsed: Result<[i128; 4], String> = match v {
+                Value::Matrix {
+                    rows: 2,
+                    cols: 2,
+                    data,
+                    ..
+                } if data.len() == 4 => (|| {
+                    Ok([
+                        data[0].as_i128()?,
+                        data[1].as_i128()?,
+                        data[2].as_i128()?,
+                        data[3].as_i128()?,
+                    ])
+                })(),
+                Value::List(rows) if rows.len() == 2 => match (&rows[0], &rows[1]) {
+                    (Value::List(r0), Value::List(r1)) if r0.len() == 2 && r1.len() == 2 => (|| {
+                        Ok([
+                            r0[0].as_i128()?,
+                            r0[1].as_i128()?,
+                            r1[0].as_i128()?,
+                            r1[1].as_i128()?,
+                        ])
+                    })(),
+                    _ => Err("not 2x2".to_string()),
+                },
+                Value::List(flat) if flat.len() == 4 => (|| {
+                    Ok([
+                        flat[0].as_i128()?,
+                        flat[1].as_i128()?,
+                        flat[2].as_i128()?,
+                        flat[3].as_i128()?,
+                    ])
+                })(),
+                _ => Err("not 2x2".to_string()),
+            };
+            match parsed {
+                Ok([a, b, c, d]) => Ok(Value::Tuple(vec![
+                    Value::Bool(true),
+                    Value::List(vec![
+                        Value::Int(a),
+                        Value::Int(b),
+                        Value::Int(c),
+                        Value::Int(d),
+                    ]),
+                ])),
+                Err(_) => Ok(Value::Tuple(vec![
+                    Value::Bool(false),
+                    Value::List(Vec::new()),
+                ])),
+            }
+        })(),
+        "__l0_ec_ristretto_bsgs" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "__l0_ec_ristretto_bsgs(target_pt, bound) expects 2 args".to_string(),
+                );
+            }
+            let target = EdPoint::from_value(&pos_args[0])?;
+            let bound = i64::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "__l0_ec_ristretto_bsgs bound out of i64 range".to_string())?;
+            match crate::stdlib::frontier::ipfe_bsgs_solve(target, bound) {
+                Some(val) => Ok(Value::Tuple(vec![Value::Bool(true), Value::Int(val as i128)])),
+                None => Ok(Value::Tuple(vec![Value::Bool(false), Value::Int(0)])),
+            }
+        })(),
+        "__l0_ec_batch_ipfe_enc" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "__l0_ec_batch_ipfe_enc(h_list, x_list, r) expects 3 args".to_string(),
+                );
+            }
+            let Value::List(h_vals) = &pos_args[0] else {
+                return Err("__l0_ec_batch_ipfe_enc expects h_list as List".to_string());
+            };
+            let Value::List(x_vals) = &pos_args[1] else {
+                return Err("__l0_ec_batch_ipfe_enc expects x_list as List".to_string());
+            };
+            if h_vals.len() != x_vals.len() {
+                return Err("__l0_ec_batch_ipfe_enc length mismatch".to_string());
+            }
+            let r = value_to_bigint(&pos_args[2])?;
+            let g_pt = EdPoint::generator();
+            let mut pts = Vec::with_capacity(h_vals.len() + 1);
+            pts.push(EdPoint::mul_base(&r));
+            for (hv, xv) in h_vals.iter().zip(x_vals.iter()) {
+                let h_i = EdPoint::from_value(hv)?;
+                let x_i = value_to_bigint(xv)?;
+                let rh_i = h_i.mul_scalar(&r);
+                let gx_i = g_pt.mul_public_scalar(&x_i);
+                pts.push(rh_i.add(gx_i));
+            }
+            let mut vals = EdPoint::batch_to_values(&pts);
+            let ct0 = vals.remove(0);
+            Ok(Value::Tuple(vec![ct0, Value::List(vals)]))
+        })(),
+        "__l0_ec_ristretto_msm" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_ec_ristretto_msm(scalars, pts) expects 2 args".to_string());
+            }
+            let Value::List(scalars) = &pos_args[0] else {
+                return Err("__l0_ec_ristretto_msm expects scalars as List".to_string());
+            };
+            let Value::List(pts) = &pos_args[1] else {
+                return Err("__l0_ec_ristretto_msm expects pts as List".to_string());
+            };
+            if scalars.len() != pts.len() {
+                return Err("__l0_ec_ristretto_msm length mismatch".to_string());
+            }
+            let mut acc = EdPoint::ID;
+            for (sv, pv) in scalars.iter().zip(pts.iter()) {
+                let s = value_to_bigint(sv)?;
+                if s.is_zero() {
+                    continue;
+                }
+                let pt = EdPoint::from_value(pv)?;
+                if s.is_one() {
+                    acc = acc.add(pt);
+                } else {
+                    acc = acc.add(pt.mul_public_scalar(&s));
+                }
+            }
+            Ok(acc.to_value())
+        })(),
+        "__l0_ec_ed_encode" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_ec_ed_encode(pt) expects 1 arg")?;
+            Ok(Value::Bytes(crypto::ed_encode_value_point(v)?.to_vec()))
+        })(),
+        "__l0_ec_ed_decode_subgroup" => (|| {
+            let bs = pos_args
+                .first()
+                .ok_or("__l0_ec_ed_decode_subgroup(bs) expects 1 arg")?
+                .as_bytes()?;
+            match crypto::ed_decode_subgroup_to_value(&bs) {
+                Ok(pt) => Ok(Value::Tuple(vec![Value::Bool(true), pt])),
+                Err(_) => Ok(Value::Tuple(vec![Value::Bool(false), Value::Unit])),
+            }
+        })(),
+        "__l0_ec_hash_to_ristretto" => (|| {
+            let dom = pos_args
+                .first()
+                .ok_or("__l0_ec_hash_to_ristretto(domain_bytes) expects 1 arg")?
+                .as_bytes()?;
+            Ok(crypto::hash_to_ristretto_value(&dom))
+        })(),
+        "__l0_cache_get" => (|| {
+            let key = pos_args
+                .first()
+                .ok_or("__l0_cache_get(key_bytes) expects 1 arg")?
+                .as_bytes()?;
+            let hit = PURE_MEMO_CACHE.with(|c| c.borrow().get(&key).cloned());
+            match hit {
+                Some(v) => Ok(Value::Tuple(vec![Value::Bool(true), v])),
+                None => Ok(Value::Tuple(vec![Value::Bool(false), Value::Unit])),
+            }
+        })(),
+        "__l0_cache_set" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_cache_set(key_bytes, val) expects 2 args".to_string());
+            }
+            let key = pos_args[0].as_bytes()?;
+            let val = pos_args[1].clone();
+            PURE_MEMO_CACHE.with(|c| {
+                let mut map = c.borrow_mut();
+                if map.len() >= 64 {
+                    map.clear();
+                }
+                map.insert(key, val);
+            });
+            Ok(Value::Unit)
+        })(),
+        "__l0_bls_multi_pairing" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "__l0_bls_multi_pairing(g1_list, g2_list) expects 2 args".to_string(),
+                );
+            }
+            let Value::List(g1_vals) = &pos_args[0] else {
+                return Err("__l0_bls_multi_pairing expects g1_list as List".to_string());
+            };
+            let Value::List(g2_vals) = &pos_args[1] else {
+                return Err("__l0_bls_multi_pairing expects g2_list as List".to_string());
+            };
+            if g1_vals.len() != g2_vals.len() {
+                return Err("__l0_bls_multi_pairing length mismatch".to_string());
+            }
+            let mut g1s = Vec::with_capacity(g1_vals.len());
+            let mut g2s = Vec::with_capacity(g2_vals.len());
+            for v in g1_vals {
+                g1s.push(crypto::value_to_bls_g1_affine(v)?);
+            }
+            for v in g2_vals {
+                g2s.push(crypto::value_to_bls_g2_affine(v)?);
+            }
+            let gt = Bls12_381::multi_pairing(g1s, g2s);
+            Ok(crypto::make_bls_gt_point(gt))
+        })(),
+        "__l0_bls_gt_bytes" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_bls_gt_bytes(gt) expects 1 arg")?;
+            Ok(Value::Bytes(crypto::serialize_bls_gt_bytes(v)?))
+        })(),
+        "__l0_bls_is_g1" => (|| {
+            let v = pos_args.first().ok_or("__l0_bls_is_g1(v) expects 1 arg")?;
+            Ok(Value::Bool(crypto::value_to_bls_g1_affine(v).is_ok()))
+        })(),
+        "__l0_bls_is_g2" => (|| {
+            let v = pos_args.first().ok_or("__l0_bls_is_g2(v) expects 1 arg")?;
+            Ok(Value::Bool(crypto::value_to_bls_g2_affine(v).is_ok()))
+        })(),
+        "__l0_merkle_blake3_parallel" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("__l0_merkle_blake3_parallel(leaves) expects 1 arg")?;
+            let items = match v {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "__l0_merkle_blake3_parallel expects a list of leaves, got {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let mut leaves_bytes = Vec::with_capacity(items.len());
+            for item in items {
+                leaves_bytes.push(value_to_bytes_compact(item)?);
+            }
+            Ok(Value::Bytes(crate::gpu_kernels::merkle_root_blake3(
+                &leaves_bytes,
+            )))
+        })(),
+        "__l0_des_block" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "__l0_des_block(block8, key8, decrypt_bool) expects 3 args".to_string(),
+                );
+            }
+            let blk: [u8; 8] = pos_args[0]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "__l0_des_block requires an 8-byte block".to_string())?;
+            let key: [u8; 8] = pos_args[1]
+                .as_bytes()?
+                .try_into()
+                .map_err(|_| "__l0_des_block requires an 8-byte key".to_string())?;
+            let decrypt = pos_args[2].as_bool()?;
+            Ok(Value::Bytes(
+                crate::stdlib::legacy::des_block(blk, key, decrypt).to_vec(),
+            ))
+        })(),
+        "__l0_repeat_byte" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_repeat_byte(byte_val, count) expects 2 args".to_string());
+            }
+            let b = pos_args[0].as_u8()?;
+            let n = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "__l0_repeat_byte count must be non-negative".to_string())?;
+            Ok(Value::Bytes(vec![b; n]))
+        })(),
+        "__l0_concat_bytes" => (|| {
+            let Value::List(parts) = pos_args
+                .first()
+                .ok_or("__l0_concat_bytes(parts) expects 1 List arg")?
+            else {
+                return Err("__l0_concat_bytes expects a List".to_string());
+            };
+            let mut total = 0usize;
+            for p in parts {
+                if let Value::Bytes(bs) = p {
+                    total += bs.len();
+                }
+            }
+            let mut out = Vec::with_capacity(total);
+            for p in parts {
+                match p {
+                    Value::Bytes(bs) => out.extend_from_slice(bs),
+                    other => out.extend_from_slice(&other.as_bytes()?),
+                }
+            }
+            Ok(Value::Bytes(out))
+        })(),
+        "__l0_sha256_2" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_sha256_2(a, b) expects 2 args".to_string());
+            }
+            let mut h = Sha256::new();
+            match &pos_args[0] {
+                Value::Bytes(bs) => h.update(bs),
+                Value::Str(s) => h.update(s.as_bytes()),
+                other => h.update(&other.as_bytes()?),
+            }
+            match &pos_args[1] {
+                Value::Bytes(bs) => h.update(bs),
+                Value::Str(s) => h.update(s.as_bytes()),
+                other => h.update(&other.as_bytes()?),
+            }
+            Ok(Value::Bytes(h.finalize().to_vec()))
+        })(),
+        "__l0_ggm_chain" => (|| {
+            if pos_args.len() != 3 {
+                return Err("__l0_ggm_chain(seed_32, path_16, start_depth) expects 3 args".to_string());
+            }
+            let seed_bs = pos_args[0].as_bytes()?;
+            let path_bs = pos_args[1].as_bytes()?;
+            let start = usize::try_from(pos_args[2].as_i128()?)
+                .map_err(|_| "__l0_ggm_chain start_depth must be non-negative".to_string())?;
+            if seed_bs.len() != 32 || path_bs.len() != 16 || start > 128 {
+                return Err("__l0_ggm_chain invalid seed/path/start_depth".to_string());
+            }
+            let mut cur = [0u8; 32];
+            cur.copy_from_slice(&seed_bs);
+            for d in start..128 {
+                let bit = (path_bs[d >> 3] >> (7 - (d & 7))) & 1;
+                let mut h = Sha256::new();
+                if bit == 0 {
+                    h.update(b"ProofOven::GGM::L::");
+                } else {
+                    h.update(b"ProofOven::GGM::R::");
+                }
+                h.update(cur);
+                cur = h.finalize().into();
+            }
+            Ok(Value::Bytes(cur.to_vec()))
         })(),
         _ => return None,
     };

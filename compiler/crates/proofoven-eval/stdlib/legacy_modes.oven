@@ -1,0 +1,189 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Legacy Cipher & Mode Wrappers (`std.legacy.*`)
+// DoubleDES, TripleDES (NIST SP 800-67 EDE), AES-128 block mode, AES-128 CBC (PKCS#7, unauthenticated),
+// raw un-prefixed AES-128 CBC-MAC, and Textbook RSA modular exponentiation.
+// Built over Layer-0 Rust kernels: AES128.{encrypt, decrypt}, xor_bytes, mod_pow, mod_inv, __l0_des_block.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// 1. Double-DES Cascade (`std.legacy.DoubleDES`)
+// ===========================================================================
+
+fn double_des_encrypt(b: Bytes, key1: Bytes, key2: Bytes) -> Bytes:
+  if len(b) != 8:
+    __l0_fail("DoubleDES.encrypt requires an 8-byte block")
+  if len(key1) != 8:
+    __l0_fail("DoubleDES.encrypt requires an 8-byte key k1")
+  if len(key2) != 8:
+    __l0_fail("DoubleDES.encrypt requires an 8-byte key k2")
+  mid = __l0_des_block(b, key1, false)
+  return __l0_des_block(mid, key2, false)
+
+fn double_des_decrypt(b: Bytes, key1: Bytes, key2: Bytes) -> Bytes:
+  if len(b) != 8:
+    __l0_fail("DoubleDES.decrypt requires an 8-byte block")
+  if len(key1) != 8:
+    __l0_fail("DoubleDES.decrypt requires an 8-byte key k1")
+  if len(key2) != 8:
+    __l0_fail("DoubleDES.decrypt requires an 8-byte key k2")
+  mid = __l0_des_block(b, key2, true)
+  return __l0_des_block(mid, key1, true)
+
+// ===========================================================================
+// 2. Triple-DES EDE (`std.legacy.TripleDES`, 2-key 16B or 3-key 24B)
+// ===========================================================================
+
+fn triple_des_apply(b: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
+  if len(b) != 8:
+    __l0_fail("TripleDES requires an 8-byte block")
+  klen = len(k)
+  if klen != 16 and klen != 24:
+    __l0_fail("TripleDES requires a 16-byte or 24-byte key")
+  k1 = k[0..8]
+  k2 = k[8..16]
+  k3 = k1
+  if klen == 24:
+    k3 = k[16..24]
+  if is_decrypt:
+    b1 = __l0_des_block(b, k3, true)
+    b2 = __l0_des_block(b1, k2, false)
+    return __l0_des_block(b2, k1, true)
+  b1 = __l0_des_block(b, k1, false)
+  b2 = __l0_des_block(b1, k2, true)
+  return __l0_des_block(b2, k3, false)
+
+fn triple_des_encrypt(blk: Bytes, key: Bytes) -> Bytes:
+  return triple_des_apply(blk, key, false)
+
+fn triple_des_decrypt(blk: Bytes, key: Bytes) -> Bytes:
+  return triple_des_apply(blk, key, true)
+
+// ===========================================================================
+// 3. AES-128 Electronic Codebook Block Mode (`std.legacy.AES_ECB`)
+// ===========================================================================
+
+fn aes_block_apply(d: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
+  if len(k) != 16:
+    __l0_fail("AES_ECB requires a 16-byte key")
+  n = len(d)
+  if (n % 16) != 0:
+    __l0_fail("AES_ECB requires input length to be a multiple of 16 bytes")
+  out = Hex("")
+  off = 0
+  while off < n @ expected_iters(n):
+    blk = d[off..(off + 16)]
+    if is_decrypt:
+      out = out || AES128.decrypt(blk, k)
+    else:
+      out = out || AES128.encrypt(blk, k)
+    off = off + 16
+  return out
+
+fn aes_block_encrypt(data: Bytes, key: Bytes) -> Bytes:
+  return aes_block_apply(data, key, false)
+
+fn aes_block_decrypt(data: Bytes, key: Bytes) -> Bytes:
+  return aes_block_apply(data, key, true)
+
+// ===========================================================================
+// 4. Unauthenticated AES-128 CBC with PKCS#7 Padding (`std.legacy.AES_CBC_NoMAC`)
+// ===========================================================================
+
+fn aes_cbc_nomac_encrypt(p: Bytes, k: Bytes, v: Bytes) -> Bytes:
+  if len(k) != 16:
+    __l0_fail("AES_CBC_NoMAC requires a 16-byte key")
+  if len(v) != 16:
+    __l0_fail("AES_CBC_NoMAC requires a 16-byte IV")
+  pad = 16 - (len(p) % 16)
+  pad_bytes = __l0_repeat_byte(pad, pad)
+  padded = p || pad_bytes
+  n = len(padded)
+  prev = v
+  out = Hex("")
+  off = 0
+  while off < n @ expected_iters(n):
+    xored = xor_bytes(padded[off..(off + 16)], prev)
+    blk = AES128.encrypt(xored, k)
+    prev = blk
+    out = out || blk
+    off = off + 16
+  return out
+
+fn aes_cbc_nomac_decrypt(c: Bytes, k: Bytes, v: Bytes) -> Bytes:
+  if len(k) != 16:
+    __l0_fail("AES_CBC_NoMAC requires a 16-byte key")
+  if len(v) != 16:
+    __l0_fail("AES_CBC_NoMAC requires a 16-byte IV")
+  n = len(c)
+  if n == 0 or (n % 16) != 0:
+    __l0_fail("AES_CBC_NoMAC.decrypt requires non-empty ciphertext with length a multiple of 16")
+  prev = v
+  padded = Hex("")
+  off = 0
+  while off < n @ expected_iters(n):
+    chunk = c[off..(off + 16)]
+    dec = AES128.decrypt(chunk, k)
+    padded = padded || xor_bytes(dec, prev)
+    prev = chunk
+    off = off + 16
+  pad = int(padded[n - 1])
+  if pad == 0 or pad > 16 or pad > n:
+    __l0_fail("AES_CBC_NoMAC.decrypt: invalid PKCS#7 padding")
+  j = n - pad
+  while j < n @ expected_iters(16):
+    if int(padded[j]) != pad:
+      __l0_fail("AES_CBC_NoMAC.decrypt: invalid PKCS#7 padding")
+    j = j + 1
+  out_len = n - pad
+  if out_len == 0:
+    return Hex("")
+  return padded[0..out_len]
+
+// ===========================================================================
+// 5. Raw Fixed-Length AES-128 CBC-MAC (`std.legacy.CBC_MAC`)
+// ===========================================================================
+
+fn cbc_mac_mac(k: Bytes, m: Bytes) -> Bytes:
+  if len(k) != 16:
+    __l0_fail("CBC_MAC.mac requires a 16-byte AES-128 key")
+  n = len(m)
+  if n == 0 or (n % 16) != 0:
+    __l0_fail("CBC_MAC.mac requires non-empty message with length a multiple of 16 bytes")
+  state = Hex("00000000000000000000000000000000")
+  off = 0
+  while off < n @ expected_iters(n):
+    xored = xor_bytes(state, m[off..(off + 16)])
+    state = AES128.encrypt(xored, k)
+    off = off + 16
+  return state
+
+// ===========================================================================
+// 6. Textbook RSA Modular Exponentiation (`std.legacy.TextbookRSA`)
+// ===========================================================================
+
+fn textbook_rsa_crypt(x: Int, exp: Int, n: Int) -> Int:
+  if n <= 1:
+    __l0_fail("TextbookRSA modulus n must be > 1")
+  if exp < 0:
+    inv_check = mod_inv(x, n)
+  return mod_pow(x, exp, n)
+
+// ===========================================================================
+// Formal Security Theorem (Bellare-Kilian-Rogaway Fixed-Length CBC-MAC PRF)
+// ===========================================================================
+
+theorem cbc_mac_fixed_length_prf
+  assuming PRP(AES128)
+  threat malicious (PPT)
+  claim: Real_CBC_MAC_FixedLen ~= Ideal_RandomFunc
+  bound: Adv(PRP(AES128)) + q^2 / 2^128
+proof:
+  Real_CBC_MAC_FixedLen
+    ~> H_PRP_Switch     by reduce PRP(AES128) using Red_BKR94_FixedLen | loss: Adv(PRP(AES128))
+    ~> Ideal_RandomFunc by stat_tvd (bkr94_cbc_collision_bound)        | loss: q^2 / 2^128
+
+refine cbc_mac_fixed_length_prf:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: E = AES-128

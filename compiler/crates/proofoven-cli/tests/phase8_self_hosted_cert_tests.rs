@@ -1,15 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Phase 8 Wave E2 End-to-End Self-Certification, Mutant-Kill, and Resolver Provenance Suite:
-//! 1. All 8 embedded Layer-1 self-hosted `.oven` stdlib modules from
+//! Phase 8 / 8b End-to-End Self-Certification, Mutant-Kill, and Resolver Provenance Suite:
+//! 1. All 12 embedded Layer-1 self-hosted `.oven` stdlib modules from
 //!    `proofoven_eval::stdlib::self_hosted::list_self_hosted_modules()` reach `✓ BAKED` (`exit 0`)
 //!    under `oven bake <module> --level L3 --certify-both` with 0 open admits, 0 `sorry`,
 //!    0 custom axioms, and 100% agreement between `proofoven-certcheck` and live Lean 4.
 //! 2. All 6 paired broken mutants in `tests/phase08/mutants/*.oven` are 6/6 (100%) KILLED.
 //! 3. `oven resolve --json` (and WASM parity) reports exact `self_hosted_module` provenance for
-//!    all 17 migrated Layer-1 primitives (`HMAC_SHA256`, `AES_CTR`, `AES_OFB`, `AES_CFB`,
-//!    `AES_CMAC`, `Shamir`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `RSA_OAEP`,
-//!    `RSA_PSS`, `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`).
+//!    all 39 migrated Layer-1 primitives (17 Phase 8 + 22 Phase 8b), while Layer-0 kernels
+//!    report `self_hosted_module == None`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -18,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proofoven_certcheck::{check_certificate, CheckLimits, ProofCertificateV1};
 use proofoven_eval::stdlib::self_hosted::list_self_hosted_modules;
+use proofoven_ir::primitives::lookup_primitive;
 use proofoven_ir::resolve::{certified_self_hosted_primitives, lookup_self_hosted_certified};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -75,8 +75,24 @@ fn load_emitted_certs(path: &PathBuf) -> Vec<ProofCertificateV1> {
 }
 
 #[test]
-fn phase8_all_eight_self_hosted_modules_certify_both_baked() {
+fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
     let modules = list_self_hosted_modules();
+    let expected_names: BTreeSet<&str> = [
+        "hmac_sha256",
+        "aes_modes",
+        "shamir",
+        "elgamal",
+        "rabin_gm_paillier",
+        "rsa_padding",
+        "frontier_modes",
+        "protocols",
+        "frontier_advanced",
+        "zk_and_helpers",
+        "classical",
+        "legacy_modes",
+    ]
+    .into_iter()
+    .collect();
     let expected_files: BTreeSet<&str> = [
         "hmac_sha256.oven",
         "aes_modes.oven",
@@ -86,19 +102,25 @@ fn phase8_all_eight_self_hosted_modules_certify_both_baked() {
         "rsa_padding.oven",
         "frontier_modes.oven",
         "protocols.oven",
+        "frontier_advanced.oven",
+        "zk_and_helpers.oven",
+        "classical.oven",
+        "legacy_modes.oven",
     ]
     .into_iter()
     .collect();
 
     assert_eq!(
         modules.len(),
-        8,
-        "expected exactly 8 embedded self-hosted stdlib modules"
+        12,
+        "expected exactly 12 embedded self-hosted stdlib modules"
     );
+    let actual_names: BTreeSet<&str> = modules.iter().map(|m| m.name).collect();
+    assert_eq!(actual_names, expected_names);
     let actual_files: BTreeSet<&str> = modules.iter().map(|m| m.file_name).collect();
     assert_eq!(actual_files, expected_files);
 
-    let dir = temp_dir("certify_both_all8");
+    let dir = temp_dir("certify_both_all12");
     let mut total_certs = 0usize;
 
     for spec in modules {
@@ -254,8 +276,11 @@ fn phase8_all_eight_self_hosted_modules_certify_both_baked() {
         total_certs += certs.len();
     }
 
-    // 7 single-theorem modules + 6 protocol theorems in protocols.oven = 13 certificates
-    assert_eq!(total_certs, 13, "expected 13 total L3 certificates across 8 modules");
+    // 11 single-theorem modules + 6 protocol theorems in protocols.oven = 17 certificates
+    assert_eq!(
+        total_certs, 17,
+        "expected 17 total L3 certificates across 12 modules"
+    );
 
     // Also verify human-readable output displays the `✓ BAKED` badge cleanly (fast --certify-rust)
     let human_out = run_oven(&[
@@ -347,8 +372,9 @@ fn phase8_all_six_paired_mutants_killed() {
 }
 
 #[test]
-fn phase8_resolver_indexes_all_17_self_hosted_certified_primitives() {
+fn phase8_resolver_indexes_all_39_self_hosted_certified_primitives() {
     let expected_provenance: BTreeMap<&str, &str> = [
+        // Phase 8 (17 primitives)
         ("HMAC_SHA256", "stdlib/hmac_sha256.oven"),
         ("AES_CTR", "stdlib/aes_modes.oven"),
         ("AES_OFB", "stdlib/aes_modes.oven"),
@@ -366,11 +392,40 @@ fn phase8_resolver_indexes_all_17_self_hosted_certified_primitives() {
         ("AdaptorSig", "stdlib/frontier_modes.oven"),
         ("BroadcastEnc", "stdlib/frontier_modes.oven"),
         ("TraitorTracing", "stdlib/frontier_modes.oven"),
+        // Phase 8b (22 primitives)
+        ("FROST", "stdlib/frontier_advanced.oven"),
+        ("IPFE", "stdlib/frontier_advanced.oven"),
+        ("ABE", "stdlib/frontier_advanced.oven"),
+        ("PuncturedPRF", "stdlib/frontier_advanced.oven"),
+        ("iO", "stdlib/frontier_advanced.oven"),
+        ("PathORAM", "stdlib/frontier_advanced.oven"),
+        ("SigmaBullets", "stdlib/zk_and_helpers.oven"),
+        ("merkle_root", "stdlib/zk_and_helpers.oven"),
+        ("goldreich_levin_bit", "stdlib/zk_and_helpers.oven"),
+        ("Caesar", "stdlib/classical.oven"),
+        ("Vigenere", "stdlib/classical.oven"),
+        ("Affine", "stdlib/classical.oven"),
+        ("Substitution", "stdlib/classical.oven"),
+        ("Hill", "stdlib/classical.oven"),
+        ("OTP", "stdlib/classical.oven"),
+        ("RailFence", "stdlib/classical.oven"),
+        ("DoubleDES", "stdlib/legacy_modes.oven"),
+        ("TripleDES", "stdlib/legacy_modes.oven"),
+        ("AES_ECB", "stdlib/legacy_modes.oven"),
+        ("AES_CBC_NoMAC", "stdlib/legacy_modes.oven"),
+        ("CBC_MAC", "stdlib/legacy_modes.oven"),
+        ("TextbookRSA", "stdlib/legacy_modes.oven"),
     ]
     .into_iter()
     .collect();
 
-    // 1) Verify proofoven-ir metadata catalog matches all 17 primitives and embedded modules
+    assert_eq!(
+        expected_provenance.len(),
+        39,
+        "expected 39 self-hosted provenance entries (17 Phase 8 + 22 Phase 8b)"
+    );
+
+    // 1) Verify proofoven-ir metadata catalog matches all 39 primitives and embedded modules
     let catalog = certified_self_hosted_primitives();
     assert_eq!(catalog.len(), expected_provenance.len());
 
@@ -394,8 +449,9 @@ fn phase8_resolver_indexes_all_17_self_hosted_certified_primitives() {
         );
     }
 
-    // 2) Resolve stubs via `oven resolve --json` covering all 17 migrated Layer-1 primitives
-    //    plus Layer-0 primitives (`AES_GCM`, `ChaCha20Poly1305`) to verify negative provenance.
+    // 2) Resolve stubs via `oven resolve --allow-legacy --json` covering all registered
+    //    Layer-1 primitives (35 of 39; 4 helpers/unregistered: iO, merkle_root,
+    //    goldreich_levin_bit, OTP) plus all 14 Layer-0 kernels to verify negative provenance.
     let probe_src = r#"
 level L1
 
@@ -403,7 +459,22 @@ stub S_MAC : MAC:
   properties: [MAC]
 
 stub S_SymMode : SymEncMode:
-  properties: [IND_CPA]
+  view: [stateless]
+
+stub S_BlockCipher : BlockCipher:
+  view: [stateless]
+
+stub S_StreamCipher : StreamCipher:
+  view: [streaming]
+
+stub S_Hash : Hash:
+  view: [stateless]
+
+stub S_Checksum : Checksum:
+  view: [stateless]
+
+stub S_Classical : ClassicalCipher:
+  view: [stateless]
 
 stub S_Shamir : SecretSharing:
   properties: [SECRET_SHARING]
@@ -413,6 +484,33 @@ stub S_PKE : PKE:
 
 stub S_Sig : Signature:
   properties: [DIGITAL_SIGNATURE]
+
+stub S_ThresholdSig : ThresholdSig:
+  properties: [THRESHOLD]
+
+stub S_KEM : KEM:
+  properties: [KEM]
+
+stub S_Group : Group:
+  properties: [PRIME_ORDER_GROUP]
+
+stub S_Pairing : PairingGroup:
+  properties: [PAIRING_FRIENDLY]
+
+stub S_ZKP : ZKP:
+  properties: [ZERO_KNOWLEDGE]
+
+stub S_IPFE : FunctionalEnc:
+  properties: [FUNCTIONAL_ENCRYPTION]
+
+stub S_ABE : AttributeEnc:
+  properties: [ATTRIBUTE_BASED]
+
+stub S_PPRF : PuncturedPRF:
+  properties: [PUNCTURABLE]
+
+stub S_ORAM : ORAM:
+  properties: [OBLIVIOUS_RAM]
 
 stub S_VDF : VDF:
   properties: [VERIFIABLE_DELAY]
@@ -437,21 +535,26 @@ stub S_Layer0_AEAD : AEAD:
     let probe_path = dir.join("phase8_provenance_probe.oven");
     std::fs::write(&probe_path, probe_src).expect("write probe file");
 
-    let out = run_oven(&["resolve", probe_path.to_str().unwrap(), "--json"]);
+    let out = run_oven(&[
+        "resolve",
+        probe_path.to_str().unwrap(),
+        "--allow-legacy",
+        "--json",
+    ]);
     assert_eq!(
         out.status.code(),
         Some(0),
-        "oven resolve --json failed\nstdout:\n{}\nstderr:\n{}",
+        "oven resolve --allow-legacy --json failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Byte-identical WASM parity must hold with the new self_hosted_module field!
+    // Byte-identical WASM parity must hold with the full 39-entry self_hosted_module provenance!
     let cli_json_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let wasm_json_str = proofoven_wasm::resolve(probe_src, false, false);
+    let wasm_json_str = proofoven_wasm::resolve(probe_src, true, false);
     assert_eq!(
         cli_json_str, wasm_json_str,
-        "CLI `oven resolve --json` must remain byte-identical with `proofoven_wasm::resolve`"
+        "CLI `oven resolve --allow-legacy --json` must remain byte-identical with `proofoven_wasm::resolve`"
     );
 
     let j = parse_json(&out);
@@ -473,20 +576,51 @@ stub S_Layer0_AEAD : AEAD:
         }
     }
 
-    // Assert every single one of the 17 Layer-1 primitives was resolved with exact provenance!
+    // Assert every registered Layer-1 primitive in the 39-entry catalog was resolved with exact provenance!
+    let mut resolved_layer1_count = 0usize;
+    let mut unregistered_helpers = BTreeSet::new();
     for (&prim, &expected_mod) in &expected_provenance {
-        let got = observed
-            .get(prim)
-            .unwrap_or_else(|| panic!("primitive `{prim}` missing from resolved candidates: {observed:?}"));
-        assert_eq!(
-            got.as_deref(),
-            Some(expected_mod),
-            "wrong self_hosted_module provenance for `{prim}`"
-        );
+        if lookup_primitive(prim).is_some() {
+            let got = observed.get(prim).unwrap_or_else(|| {
+                panic!("primitive `{prim}` missing from resolved candidates: {observed:?}")
+            });
+            assert_eq!(
+                got.as_deref(),
+                Some(expected_mod),
+                "wrong self_hosted_module provenance for `{prim}`"
+            );
+            resolved_layer1_count += 1;
+        } else {
+            unregistered_helpers.insert(prim);
+        }
     }
+    assert_eq!(
+        resolved_layer1_count, 35,
+        "expected all 35 registered Layer-1 primitives to resolve with exact self_hosted_module provenance"
+    );
+    assert_eq!(
+        unregistered_helpers,
+        BTreeSet::from(["OTP", "goldreich_levin_bit", "iO", "merkle_root"]),
+        "unexpected set of non-catalog helper entries"
+    );
 
-    // Assert Layer-0 primitives do NOT claim self-hosted provenance
-    for layer0 in ["AES_GCM", "ChaCha20Poly1305"] {
+    // Assert Layer-0 kernels do NOT claim self-hosted provenance
+    for layer0 in [
+        "AES_GCM",
+        "ChaCha20_Poly1305",
+        "SHA256",
+        "SHA3_256",
+        "BLAKE3",
+        "MLKEM",
+        "P256",
+        "Ristretto255",
+        "BLS12_381",
+        "DES",
+        "MD5",
+        "SHA1",
+        "RC4",
+        "CRC32",
+    ] {
         let got = observed
             .get(layer0)
             .unwrap_or_else(|| panic!("Layer-0 primitive `{layer0}` missing from resolved candidates"));
@@ -497,12 +631,20 @@ stub S_Layer0_AEAD : AEAD:
     }
 
     // 3) Verify human-readable `oven resolve` displays self-hosted L3 provenance cleanly
-    let human_out = run_oven(&["resolve", probe_path.to_str().unwrap()]);
+    let human_out = run_oven(&["resolve", probe_path.to_str().unwrap(), "--allow-legacy"]);
     assert_eq!(human_out.status.code(), Some(0));
     let human_stdout = String::from_utf8_lossy(&human_out.stdout);
     assert!(
         human_stdout.contains("self-hosted L3: stdlib/hmac_sha256.oven"),
         "expected self-hosted provenance badge in human resolve output:\n{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains("self-hosted L3: stdlib/frontier_advanced.oven"),
+        "expected Phase 8b frontier_advanced provenance badge in human resolve output:\n{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains("self-hosted L3: stdlib/zk_and_helpers.oven"),
+        "expected Phase 8b zk_and_helpers provenance badge in human resolve output:\n{human_stdout}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

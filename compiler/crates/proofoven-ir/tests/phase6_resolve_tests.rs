@@ -1020,3 +1020,96 @@ fn test_monotonicity_1500_random_queries_and_sub_millisecond_latency() {
         "single complex resolution took {single_us:.2} us (budget < 1000 us)"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 6. Phase 8 Self-Hosted `.oven` Stdlib Provenance Coverage (39 Layer-1 Primitives)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_certified_self_hosted_provenance_all_39_primitives() {
+    use proofoven_ir::resolve::{certified_self_hosted_primitives, lookup_self_hosted_certified};
+
+    let expected: &[(&str, &str, &str)] = &[
+        // Existing 17
+        ("HMAC_SHA256", "stdlib/hmac_sha256.oven", "hmac_sha256_prf_security"),
+        ("AES_CTR", "stdlib/aes_modes.oven", "aes_modes_ind_cpa_security"),
+        ("AES_OFB", "stdlib/aes_modes.oven", "aes_modes_ind_cpa_security"),
+        ("AES_CFB", "stdlib/aes_modes.oven", "aes_modes_ind_cpa_security"),
+        ("AES_CMAC", "stdlib/aes_modes.oven", "aes_modes_ind_cpa_security"),
+        ("Shamir", "stdlib/shamir.oven", "shamir_perfect_privacy"),
+        ("ElGamal", "stdlib/elgamal.oven", "elgamal_ind_cpa_ddh"),
+        ("Rabin", "stdlib/rabin_gm_paillier.oven", "factoring_pke_security"),
+        ("GoldwasserMicali", "stdlib/rabin_gm_paillier.oven", "factoring_pke_security"),
+        ("Paillier", "stdlib/rabin_gm_paillier.oven", "factoring_pke_security"),
+        ("RSA_OAEP", "stdlib/rsa_padding.oven", "rsa_oaep_pss_security"),
+        ("RSA_PSS", "stdlib/rsa_padding.oven", "rsa_oaep_pss_security"),
+        ("VDF", "stdlib/frontier_modes.oven", "frontier_modes_security"),
+        ("TLP", "stdlib/frontier_modes.oven", "frontier_modes_security"),
+        ("AdaptorSig", "stdlib/frontier_modes.oven", "frontier_modes_security"),
+        ("BroadcastEnc", "stdlib/frontier_modes.oven", "frontier_modes_security"),
+        ("TraitorTracing", "stdlib/frontier_modes.oven", "frontier_modes_security"),
+        // Newly migrated 22
+        ("FROST", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("IPFE", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("ABE", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("PuncturedPRF", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("iO", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("PathORAM", "stdlib/frontier_advanced.oven", "frontier_advanced_security"),
+        ("SigmaBullets", "stdlib/zk_and_helpers.oven", "zk_and_helpers_security"),
+        ("merkle_root", "stdlib/zk_and_helpers.oven", "zk_and_helpers_security"),
+        ("goldreich_levin_bit", "stdlib/zk_and_helpers.oven", "zk_and_helpers_security"),
+        ("Caesar", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("Vigenere", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("Affine", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("Substitution", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("Hill", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("OTP", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("RailFence", "stdlib/classical.oven", "otp_perfect_secrecy"),
+        ("DoubleDES", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        ("TripleDES", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        ("AES_ECB", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        ("AES_CBC_NoMAC", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        ("CBC_MAC", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        ("TextbookRSA", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+    ];
+
+    let catalog = certified_self_hosted_primitives();
+    assert_eq!(catalog.len(), 39);
+    assert_eq!(expected.len(), 39);
+
+    let mut seen = BTreeSet::new();
+    for &(prim, module, theorem) in expected {
+        assert!(seen.insert(prim), "duplicate expected entry: {prim}");
+        let meta = lookup_self_hosted_certified(prim)
+            .unwrap_or_else(|| panic!("missing self-hosted provenance for `{prim}`"));
+        assert_eq!(meta.module, module, "wrong module for `{prim}`");
+        assert_eq!(meta.theorem, theorem, "wrong theorem for `{prim}`");
+    }
+
+    // Resolve all primitives (including legacy/broken) and verify every registered Layer-1
+    // primitive reports exact `self_hosted_module` while Layer-0 primitives report `None`.
+    let all_res = resolve_primitive(&ResolveQuery::new().with_allow_legacy(true));
+    let by_name: std::collections::BTreeMap<&str, Option<&str>> = all_res
+        .candidates()
+        .iter()
+        .map(|c| (c.name.as_str(), c.self_hosted_module.as_deref()))
+        .collect();
+
+    for &(prim, module, _) in expected {
+        if lookup_primitive(prim).is_some() {
+            assert_eq!(
+                by_name.get(prim).copied().flatten(),
+                Some(module),
+                "resolved candidate `{prim}` must report self_hosted_module `{module}`"
+            );
+        }
+    }
+
+    for layer0 in ["AES_GCM", "ChaCha20_Poly1305", "SHA256", "MLKEM", "DES", "MD5", "SHA1", "RC4", "CRC32"] {
+        assert_eq!(
+            by_name.get(layer0).copied().flatten(),
+            None,
+            "Layer-0 primitive `{layer0}` must not report self_hosted_module"
+        );
+    }
+}

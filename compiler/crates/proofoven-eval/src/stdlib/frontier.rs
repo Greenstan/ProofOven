@@ -1024,6 +1024,39 @@ fn ipfe_bsgs_table() -> &'static BsgsTable {
     })
 }
 
+/// Solve `target == x * G` for `x in [-bound, bound]` using the shared batched BSGS table.
+pub(crate) fn ipfe_bsgs_solve(target: EdPoint, bound: i64) -> Option<i64> {
+    if bound < 0 {
+        return None;
+    }
+    let eff_bound = bound.min(IPFE_BSGS_BOUND);
+    let tbl = ipfe_bsgs_table();
+    let mut cur = target.add(tbl.shift_pos);
+    const BATCH: usize = 32;
+    let mut batch_pts = Vec::with_capacity(BATCH);
+    let mut i: i64 = 0;
+    while i <= IPFE_BSGS_STEP {
+        batch_pts.clear();
+        let count = ((IPFE_BSGS_STEP - i + 1) as usize).min(BATCH);
+        for _ in 0..count {
+            batch_pts.push(cur);
+            cur = cur.add(tbl.giant_neg);
+        }
+        let encoded = EdPoint::batch_to_be_bytes(&batch_pts);
+        for (offset, arr) in encoded.iter().enumerate() {
+            if let Some(&j) = tbl.baby.get(arr) {
+                let shifted_val = (i + offset as i64) * IPFE_BSGS_STEP + j;
+                let val = shifted_val - IPFE_BSGS_BOUND;
+                if (-eff_bound..=eff_bound).contains(&val) {
+                    return Some(val);
+                }
+            }
+        }
+        i += count as i64;
+    }
+    None
+}
+
 fn ipfe_setup(dim: usize, rng: &mut impl RngCore) -> Result<Value, String> {
     if dim == 0 || dim > 128 {
         return Err("IPFE.setup(dim) requires 1 <= dim <= 128".to_string());
@@ -1162,29 +1195,8 @@ fn ipfe_decrypt(sk_y: &Value, ct: &Value) -> Result<Value, String> {
 
     // Batched Baby-Step Giant-Step over [-IPFE_BSGS_BOUND, IPFE_BSGS_BOUND]
     // (32 giant steps per single Montgomery batch inversion).
-    let tbl = ipfe_bsgs_table();
-    let mut cur = target.add(tbl.shift_pos);
-    const BATCH: usize = 32;
-    let mut batch_pts = Vec::with_capacity(BATCH);
-    let mut i: i64 = 0;
-    while i <= IPFE_BSGS_STEP {
-        batch_pts.clear();
-        let count = ((IPFE_BSGS_STEP - i + 1) as usize).min(BATCH);
-        for _ in 0..count {
-            batch_pts.push(cur);
-            cur = cur.add(tbl.giant_neg);
-        }
-        let encoded = EdPoint::batch_to_be_bytes(&batch_pts);
-        for (offset, arr) in encoded.iter().enumerate() {
-            if let Some(&j) = tbl.baby.get(arr) {
-                let shifted_val = (i + offset as i64) * IPFE_BSGS_STEP + j;
-                let val = shifted_val - IPFE_BSGS_BOUND;
-                if (-IPFE_BSGS_BOUND..=IPFE_BSGS_BOUND).contains(&val) {
-                    return Ok(Value::Int(val as i128));
-                }
-            }
-        }
-        i += count as i64;
+    if let Some(val) = ipfe_bsgs_solve(target, IPFE_BSGS_BOUND) {
+        return Ok(Value::Int(val as i128));
     }
     Err(format!(
         "IPFE.decrypt: discrete log outside [-{IPFE_BSGS_BOUND}, {IPFE_BSGS_BOUND}]"

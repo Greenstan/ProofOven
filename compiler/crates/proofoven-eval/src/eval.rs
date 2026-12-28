@@ -2826,7 +2826,10 @@ impl EvalSession {
             self.define_local("sk_l".to_string(), Value::Int(1));
         }
         if self.lookup_var("ZKP").is_none() {
-            self.define_local("ZKP".to_string(), crypto::zkp_namespace());
+            self.define_local(
+                "ZKP".to_string(),
+                crate::stdlib::self_hosted::zkp_namespace(),
+            );
         }
 
         let mut party_outputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();

@@ -403,6 +403,9 @@ fn resolve_stdlib_callable(root: &str, fields: &[&str]) -> Option<&'static str> 
 }
 
 fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatch {
+    if builtin.starts_with("self_hosted:") || stdlib::self_hosted::is_self_hosted_builtin(builtin) {
+        return BuiltinDispatch::Generic;
+    }
     if builtin == "Byte" && argc == 1 {
         return BuiltinDispatch::Byte1;
     }

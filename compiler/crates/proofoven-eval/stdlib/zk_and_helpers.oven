@@ -1,0 +1,458 @@
+// ProofOven Layer-1 Self-Hosted Standard Library:
+// SigmaBullets & ZKP (Ristretto255 Schnorr Sigma + Pedersen + Logarithmic IPA),
+// Domain-Separated BLAKE3 Binary Merkle Tree, and Goldreich-Levin Hard-Core Bit.
+// Orchestrated in pure .oven over Layer-0 arithmetic/EC/SHA256/BLAKE3 kernels.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// Shared Helpers (SigmaBullets Domain-Separated Transcript & Scalar Checks)
+// ===========================================================================
+
+fn sigma_hash_to_scalar(domain: Bytes, parts: List) -> Int:
+  buf = domain
+  i = 0
+  n = len(parts)
+  while i < n @ expected_iters(n):
+    p = parts[i]
+    buf = buf || to_bytes_le(len(p), 8) || p
+    i = i + 1
+  digest = SHA256(buf)
+  l_ord = Ristretto255.order()
+  return from_bytes_le(digest) % l_ord
+
+fn sigma_is_pow2(n: Int) -> Bool:
+  if n <= 0:
+    return false
+  return (n & (n - 1)) == 0
+
+fn sigma_log2_pow2(n: Int) -> Int:
+  rounds = 0
+  cur = n
+  while cur > 1 @ expected_iters(16):
+    cur = cur / 2
+    rounds = rounds + 1
+  return rounds
+
+fn sigma_is_non_scalar(v) -> Bool:
+  if __l0_is_map(v) or __l0_is_list(v) or __l0_is_tuple(v):
+    return true
+  if __l0_is_bytes(v) or __l0_is_str(v) or __l0_is_unit(v):
+    return true
+  if v == true or v == false:
+    return true
+  return false
+
+fn sigma_ipa_generators(n: Int) -> Tuple:
+  gs = []
+  hs = []
+  i = 0
+  while i < n @ expected_iters(n):
+    i_str = str(i)
+    g_dom = Utf8("ProofOven::SigmaBullets::IPA::G::") || Utf8(i_str)
+    h_dom = Utf8("ProofOven::SigmaBullets::IPA::H::") || Utf8(i_str)
+    gs = push(gs, __l0_ec_hash_to_ristretto(g_dom))
+    hs = push(hs, __l0_ec_hash_to_ristretto(h_dom))
+    i = i + 1
+  return (gs, hs)
+
+fn sigma_inner_product_mod(a: List, b: List, l_ord: Int) -> Int:
+  acc = 0
+  i = 0
+  n = len(a)
+  while i < n @ expected_iters(n):
+    acc = (acc + a[i] * b[i]) % l_ord
+    i = i + 1
+  return acc
+
+// ===========================================================================
+// 1. SigmaBullets & ZKP (Ristretto255 Schnorr Sigma + Pedersen + Bulletproofs IPA)
+// ===========================================================================
+
+fn sigma_pedersen_commit(v: Int, r: Int):
+  g = Ristretto255.generator()
+  h = __l0_ec_hash_to_ristretto(Utf8("ProofOven::SigmaBullets::Pedersen::H"))
+  return (v * g) + (r * h)
+
+fn sigma_prove(tag, stmt, wit) -> Map:
+  tag_str = str(tag)
+  tag_bytes = Utf8(tag_str)
+  stmt_bytes = __l0_to_bytes_compact(stmt)
+  wit_bytes = __l0_to_bytes_compact(wit)
+  l_ord = Ristretto255.order()
+  g = Ristretto255.generator()
+
+  w = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::Schnorr::wit"), [tag_bytes, stmt_bytes, wit_bytes])
+  if w == 0:
+    w = 1
+  y_pt = w * g
+  y_bytes = __l0_ec_ed_encode(y_pt)
+
+  k = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::Schnorr::nonce"), [tag_bytes, stmt_bytes, wit_bytes, y_bytes])
+  if k == 0:
+    k = 1
+  r_pt = k * g
+  r_bytes = __l0_ec_ed_encode(r_pt)
+
+  c = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::Schnorr::chal"), [tag_bytes, stmt_bytes, y_bytes, r_bytes])
+  z = (k + c * w) % l_ord
+  c_le = to_bytes_le(c, 32)
+  z_le = to_bytes_le(z, 32)
+  stmt_hash = SHA256(stmt_bytes)
+
+  return { "__type": "ZKProof", "scheme": "SigmaBullets-Ristretto255-Schnorr", "tag": tag_str, "public_key": y_bytes, "commit": r_bytes, "challenge": c_le, "response": z_le, "stmt_hash": stmt_hash }
+
+fn sigma_verify(tag, stmt, proof) -> Bool:
+  if not __l0_is_map(proof):
+    return false
+  if not __l0_has_key(proof, "__type"):
+    return false
+  p_type = __l0_map_get(proof, "__type")
+  if not __l0_is_str(p_type) or p_type != "ZKProof":
+    return false
+  if not __l0_has_key(proof, "tag"):
+    return false
+  p_tag = __l0_map_get(proof, "tag")
+  tag_str = str(tag)
+  if not __l0_is_str(p_tag) or p_tag != tag_str:
+    return false
+
+  stmt_bytes = __l0_to_bytes_compact(stmt)
+  expected_stmt_hash = SHA256(stmt_bytes)
+  if not __l0_has_key(proof, "stmt_hash"):
+    return false
+  sh_val = __l0_map_get(proof, "stmt_hash")
+  if not (__l0_is_bytes(sh_val) or __l0_is_str(sh_val)):
+    return false
+  if __l0_to_bytes(sh_val) != expected_stmt_hash:
+    return false
+
+  if not __l0_has_key(proof, "public_key") or not __l0_has_key(proof, "commit"):
+    return false
+  if not __l0_has_key(proof, "challenge") or not __l0_has_key(proof, "response"):
+    return false
+  y_val = __l0_map_get(proof, "public_key")
+  r_val = __l0_map_get(proof, "commit")
+  c_val = __l0_map_get(proof, "challenge")
+  z_val = __l0_map_get(proof, "response")
+  if not (__l0_is_bytes(y_val) or __l0_is_str(y_val)):
+    return false
+  if not (__l0_is_bytes(r_val) or __l0_is_str(r_val)):
+    return false
+  if not (__l0_is_bytes(c_val) or __l0_is_str(c_val)):
+    return false
+  if not (__l0_is_bytes(z_val) or __l0_is_str(z_val)):
+    return false
+
+  y_bytes = __l0_to_bytes(y_val)
+  r_bytes = __l0_to_bytes(r_val)
+  c_bytes = __l0_to_bytes(c_val)
+  z_bytes = __l0_to_bytes(z_val)
+  if len(c_bytes) != 32 or len(z_bytes) != 32:
+    return false
+
+  (ok_y, y_pt) = __l0_ec_ed_decode_subgroup(y_bytes)
+  if not ok_y:
+    return false
+  (ok_r, r_pt) = __l0_ec_ed_decode_subgroup(r_bytes)
+  if not ok_r:
+    return false
+
+  tag_bytes = Utf8(tag_str)
+  c_expected = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::Schnorr::chal"), [tag_bytes, stmt_bytes, y_bytes, r_bytes])
+  if to_bytes_le(c_expected, 32) != c_bytes:
+    return false
+
+  l_ord = Ristretto255.order()
+  z = from_bytes_le(z_bytes)
+  if z >= l_ord:
+    return false
+
+  g = Ristretto255.generator()
+  lhs = __l0_ec_ed_encode(z * g)
+  rhs = __l0_ec_ed_encode(r_pt + (c_expected * y_pt))
+  return lhs == rhs
+
+fn sigma_prove_ipa(a_vec: List, b_vec: List) -> Map:
+  if not __l0_is_list(a_vec) or not __l0_is_list(b_vec):
+    __l0_fail("SigmaBullets.prove_ipa expects list arguments")
+  n = len(a_vec)
+  nb = len(b_vec)
+  if n == 0 or n != nb or not sigma_is_pow2(n):
+    __l0_fail("SigmaBullets.prove_ipa requires equal non-empty power-of-two vectors (got " || str(n) || " and " || str(nb) || ")")
+
+  l_ord = Ristretto255.order()
+  a = []
+  b = []
+  i = 0
+  while i < n @ expected_iters(n):
+    a = push(a, int(a_vec[i]) % l_ord)
+    b = push(b, int(b_vec[i]) % l_ord)
+    i = i + 1
+
+  (g_vec, h_vec) = sigma_ipa_generators(n)
+  u_gen = __l0_ec_hash_to_ristretto(Utf8("ProofOven::SigmaBullets::IPA::U"))
+
+  ip = sigma_inner_product_mod(a, b, l_ord)
+  p_cur = __l0_ec_ristretto_msm(a, g_vec) + __l0_ec_ristretto_msm(b, h_vec) + (ip * u_gen)
+  commit_bytes = __l0_ec_ed_encode(p_cur)
+
+  l_commits = []
+  r_commits = []
+  round = 0
+
+  while len(a) > 1 @ expected_iters(16):
+    cur_len = len(a)
+    half = cur_len / 2
+    a_l = a[0..half]
+    a_r = a[half..cur_len]
+    b_l = b[0..half]
+    b_r = b[half..cur_len]
+    g_l = g_vec[0..half]
+    g_r = g_vec[half..cur_len]
+    h_l = h_vec[0..half]
+    h_r = h_vec[half..cur_len]
+
+    c_l = sigma_inner_product_mod(a_l, b_r, l_ord)
+    c_r = sigma_inner_product_mod(a_r, b_l, l_ord)
+
+    l_pt = __l0_ec_ristretto_msm(a_l, g_r) + __l0_ec_ristretto_msm(b_r, h_l) + (c_l * u_gen)
+    r_pt = __l0_ec_ristretto_msm(a_r, g_l) + __l0_ec_ristretto_msm(b_l, h_r) + (c_r * u_gen)
+
+    p_bytes = __l0_ec_ed_encode(p_cur)
+    l_bytes = __l0_ec_ed_encode(l_pt)
+    r_bytes = __l0_ec_ed_encode(r_pt)
+
+    u = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::IPA::round"), [to_bytes_le(round, 4), p_bytes, l_bytes, r_bytes])
+    if u == 0:
+      u = 1
+    u_inv = mod_inv(u, l_ord)
+    u2 = (u * u) % l_ord
+    u_inv2 = (u_inv * u_inv) % l_ord
+
+    a_next = []
+    b_next = []
+    g_next = []
+    h_next = []
+    j = 0
+    while j < half @ expected_iters(half):
+      a_next = push(a_next, (u * a_l[j] + u_inv * a_r[j]) % l_ord)
+      b_next = push(b_next, (u_inv * b_l[j] + u * b_r[j]) % l_ord)
+      g_next = push(g_next, (u_inv * g_l[j]) + (u * g_r[j]))
+      h_next = push(h_next, (u * h_l[j]) + (u_inv * h_r[j]))
+      j = j + 1
+
+    p_cur = (u2 * l_pt) + p_cur + (u_inv2 * r_pt)
+    l_commits = push(l_commits, l_bytes)
+    r_commits = push(r_commits, r_bytes)
+    a = a_next
+    b = b_next
+    g_vec = g_next
+    h_vec = h_next
+    round = round + 1
+
+  return { "__type": "IPAProof", "scheme": "SigmaBullets-Ristretto255-IPA", "n": n, "commitment": commit_bytes, "inner_product": ip, "L": l_commits, "R": r_commits, "a_final": a[0], "b_final": b[0] }
+
+fn sigma_verify_ipa(proof, has_expected_commit: Bool, expected_commit) -> Bool:
+  if not __l0_is_map(proof):
+    return false
+  if not __l0_has_key(proof, "__type"):
+    return false
+  p_type = __l0_map_get(proof, "__type")
+  if not __l0_is_str(p_type) or p_type != "IPAProof":
+    return false
+
+  if not __l0_has_key(proof, "n"):
+    return false
+  n_val = __l0_map_get(proof, "n")
+  if sigma_is_non_scalar(n_val):
+    return false
+  n = int(n_val)
+  if n <= 0 or not sigma_is_pow2(n) or n > 4096:
+    return false
+  rounds = sigma_log2_pow2(n)
+
+  if not __l0_has_key(proof, "commitment"):
+    return false
+  c_val = __l0_map_get(proof, "commitment")
+  if not (__l0_is_bytes(c_val) or __l0_is_str(c_val)):
+    return false
+  commit_bytes = __l0_to_bytes(c_val)
+  if has_expected_commit:
+    exp_bytes = __l0_to_bytes(expected_commit)
+    if commit_bytes != exp_bytes:
+      return false
+  (ok_p, p_cur) = __l0_ec_ed_decode_subgroup(commit_bytes)
+  if not ok_p:
+    return false
+
+  if not __l0_has_key(proof, "L") or not __l0_has_key(proof, "R"):
+    return false
+  l_list = __l0_map_get(proof, "L")
+  r_list = __l0_map_get(proof, "R")
+  if not __l0_is_list(l_list) or not __l0_is_list(r_list):
+    return false
+  if len(l_list) != rounds or len(r_list) != rounds:
+    return false
+
+  if not __l0_has_key(proof, "a_final") or not __l0_has_key(proof, "b_final"):
+    return false
+  af_val = __l0_map_get(proof, "a_final")
+  bf_val = __l0_map_get(proof, "b_final")
+  if sigma_is_non_scalar(af_val) or sigma_is_non_scalar(bf_val):
+    return false
+  a_final = int(af_val)
+  b_final = int(bf_val)
+
+  l_ord = Ristretto255.order()
+  (g_vec, h_vec) = sigma_ipa_generators(n)
+  u_gen = __l0_ec_hash_to_ristretto(Utf8("ProofOven::SigmaBullets::IPA::U"))
+
+  round = 0
+  while round < rounds @ expected_iters(16):
+    lv = l_list[round]
+    rv = r_list[round]
+    if not (__l0_is_bytes(lv) or __l0_is_str(lv)):
+      return false
+    if not (__l0_is_bytes(rv) or __l0_is_str(rv)):
+      return false
+    l_bytes = __l0_to_bytes(lv)
+    r_bytes = __l0_to_bytes(rv)
+    (ok_l, l_pt) = __l0_ec_ed_decode_subgroup(l_bytes)
+    if not ok_l:
+      return false
+    (ok_r, r_pt) = __l0_ec_ed_decode_subgroup(r_bytes)
+    if not ok_r:
+      return false
+
+    p_bytes = __l0_ec_ed_encode(p_cur)
+    u = sigma_hash_to_scalar(Utf8("ProofOven::SigmaBullets::IPA::round"), [to_bytes_le(round, 4), p_bytes, l_bytes, r_bytes])
+    if u == 0:
+      u = 1
+    u_inv = mod_inv(u, l_ord)
+    u2 = (u * u) % l_ord
+    u_inv2 = (u_inv * u_inv) % l_ord
+
+    cur_len = len(g_vec)
+    half = cur_len / 2
+    g_l = g_vec[0..half]
+    g_r = g_vec[half..cur_len]
+    h_l = h_vec[0..half]
+    h_r = h_vec[half..cur_len]
+    g_next = []
+    h_next = []
+    j = 0
+    while j < half @ expected_iters(half):
+      g_next = push(g_next, (u_inv * g_l[j]) + (u * g_r[j]))
+      h_next = push(h_next, (u * h_l[j]) + (u_inv * h_r[j]))
+      j = j + 1
+    g_vec = g_next
+    h_vec = h_next
+    p_cur = (u2 * l_pt) + p_cur + (u_inv2 * r_pt)
+    round = round + 1
+
+  ab = (a_final * b_final) % l_ord
+  rhs = (a_final * g_vec[0]) + (b_final * h_vec[0]) + (ab * u_gen)
+  return __l0_ec_ed_encode(p_cur) == __l0_ec_ed_encode(rhs)
+
+// ===========================================================================
+// 2. Domain-Separated BLAKE3 Binary Merkle Tree
+// ===========================================================================
+
+fn merkle_root_eval(leaves) -> Bytes:
+  if not __l0_is_list(leaves) and not __l0_is_tuple(leaves):
+    __l0_fail("merkle_root expects a list of leaves")
+  n = len(leaves)
+  if n == 0:
+    return BLAKE3(Hex(""))
+  if n > 512:
+    return __l0_merkle_blake3_parallel(leaves)
+
+  leaf_prefix = Hex("00")
+  node_prefix = Hex("01")
+  level = []
+  i = 0
+  while i < n @ expected_iters(n):
+    leaf_bytes = __l0_to_bytes_compact(leaves[i])
+    level = push(level, BLAKE3(leaf_prefix || leaf_bytes))
+    i = i + 1
+
+  while len(level) > 1 @ expected_iters(16):
+    lvl_len = len(level)
+    if (lvl_len % 2) == 1:
+      level = push(level, level[lvl_len - 1])
+      lvl_len = lvl_len + 1
+    next_level = []
+    j = 0
+    while j < lvl_len @ expected_iters(lvl_len):
+      next_level = push(next_level, BLAKE3(node_prefix || level[j] || level[j + 1]))
+      j = j + 2
+    level = next_level
+
+  return level[0]
+
+// ===========================================================================
+// 3. Goldreich-Levin Hard-Core Predicate Bit <x, r> mod 2
+// ===========================================================================
+
+fn goldreich_levin_bit_eval(x, r) -> Int:
+  if __l0_is_bytes(x) and __l0_is_bytes(r):
+    lx = len(x)
+    lr = len(r)
+    if lx != lr:
+      __l0_fail("goldreich_levin_bit requires equal-length byte strings, got " || str(lx) || " and " || str(lr))
+    parity = 0
+    i = 0
+    while i < lx @ expected_iters(lx):
+      a = int(x[i])
+      b = int(r[i])
+      parity = parity xor __l0_popcount_byte(a & b)
+      i = i + 1
+    return parity & 1
+
+  if (__l0_is_list(x) or __l0_is_tuple(x)) and (__l0_is_list(r) or __l0_is_tuple(r)):
+    lx = len(x)
+    lr = len(r)
+    if lx != lr:
+      __l0_fail("goldreich_levin_bit requires equal-length bit vectors, got " || str(lx) || " and " || str(lr))
+    parity = 0
+    i = 0
+    while i < lx @ expected_iters(lx):
+      if sigma_is_non_scalar(x[i]) or sigma_is_non_scalar(r[i]):
+        __l0_fail("expected Int, got non-scalar in goldreich_levin_bit bit vector")
+      ai = int(x[i]) & 1
+      bi = int(r[i]) & 1
+      parity = parity xor (ai & bi)
+      i = i + 1
+    return parity & 1
+
+  xb = __l0_to_bigint_le_bytes(x)
+  rb = __l0_to_bigint_le_bytes(r)
+  n = len(xb)
+  if len(rb) < n:
+    n = len(rb)
+  parity = 0
+  i = 0
+  while i < n @ expected_iters(n):
+    a = int(xb[i])
+    b = int(rb[i])
+    parity = parity xor __l0_popcount_byte(a & b)
+    i = i + 1
+  return parity & 1
+
+theorem zk_and_helpers_security
+  assuming DLOG(G), CRHF(BLAKE3), OWF(F)
+  threat malicious (PPT)
+  claim: Real_ZK_Merkle_GL ~= Ideal_ZK_Merkle_GL
+  bound: Adv(DLOG(G)) + Adv(CRHF(BLAKE3)) + Adv(OWF(F))
+proof:
+  Real_ZK_Merkle_GL
+    ~> H_SigmaBullets_KS   by reduce DLOG(G) using Red_SigmaBullets_Forking  | loss: Adv(DLOG(G))
+    ~> H_Merkle_Binding    by reduce CRHF(BLAKE3) using Red_Merkle_DomainSep | loss: Adv(CRHF(BLAKE3))
+    ~> Ideal_ZK_Merkle_GL  by reduce OWF(F) using Red_GoldreichLevin_ListDec | loss: Adv(OWF(F))
+
+refine zk_and_helpers_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: G = Curve.P384
