@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod certcheck_bridge;
 pub mod certcheck_v2_bridge;
+pub mod certcheck_v3_bridge;
 pub mod crypto_expr;
 pub mod emit;
 pub mod runner;
@@ -14,6 +15,12 @@ pub use certcheck_bridge::{
 pub use certcheck_v2_bridge::{
     emit_certcheck_v2, emit_lean_from_cert_v2, verify_cert_v2_batch_differential,
     verify_cert_v2_differential, verify_with_certcheck_v2_and_lean,
+};
+pub use certcheck_v3_bridge::{
+    certify_v3_with_lean, emit_lean_core_expr, emit_lean_core_prog, find_lean_root,
+    lower_scheme_ind_cpa_ddh_to_core_v3, run_lake_env_lean_source, synthesize_ideal_steps,
+    synthesize_real_steps, synthesize_v3_for_theorem, LeanV3CertResult, LoweredCoreV3Bundle,
+    V3SynthesisOutcome, V3_ALLOWED_AXIOMS,
 };
 
 use proofoven_ir::TypedIr;

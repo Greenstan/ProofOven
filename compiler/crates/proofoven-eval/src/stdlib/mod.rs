@@ -1128,6 +1128,42 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 ),
             ),
             (
+                "notions",
+                make_namespace(
+                    "std.notions",
+                    [
+                        "IND_CPA",
+                        "IND_CCA",
+                        "IND_CCA2",
+                        "OW_CPA",
+                        "EUF_CMA",
+                        "sUF_CMA",
+                        "SUF_CMA",
+                        "PRF",
+                        "PRP",
+                        "SPRP",
+                        "CR",
+                        "CRHF",
+                        "KEM_IND_CPA",
+                        "KEM_IND_CCA",
+                        "Hiding",
+                        "Binding",
+                        "ZK",
+                        "HVZK",
+                        "Soundness",
+                        "KnowledgeSoundness",
+                    ]
+                    .into_iter()
+                    .map(|name| {
+                        let mut m = BTreeMap::new();
+                        m.insert("__type".to_string(), Value::Str("Notion".to_string()));
+                        m.insert("name".to_string(), Value::Str(name.to_string()));
+                        (name, Value::Map(m))
+                    })
+                    .collect(),
+                ),
+            ),
+            (
                 "assump",
                 make_namespace(
                     "std.assump",

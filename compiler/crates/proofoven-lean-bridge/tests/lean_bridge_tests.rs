@@ -104,6 +104,7 @@ fn make_report(
             complexity: None,
             diagnostics: Vec::new(),
             linkage_note: None,
+            scheme_notion_claim: None,
         }],
         diagnostics: Vec::new(),
     }

@@ -2237,10 +2237,10 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let body = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
-            self.parse_stmt_block()
+        let (body, methods) = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
+            self.parse_reduction_body()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Some(Spanned::new(
             TopDecl::Reduction {
@@ -2248,6 +2248,156 @@ impl<'a> Parser<'a> {
                 name,
                 params,
                 assumption,
+                body,
+                methods,
+            },
+            start.merge(self.prev_span()),
+        ))
+    }
+
+    /// Parses either a classic flat statement body (`reduction Red(ch) for DDH(G): ...`)
+    /// or a Spec 15 method-style body (`reduction R(A) for DDH(G): distinguish(X, Y, Z): ...`).
+    fn parse_reduction_body(&mut self) -> (Vec<Spanned<Stmt>>, Vec<Spanned<TopDecl>>) {
+        let looks_like_method_body = {
+            let offset = if self.check(&TokenKind::Colon) {
+                if matches!(self.peek_at(1).kind, TokenKind::Newline)
+                    && matches!(self.peek_at(2).kind, TokenKind::Indent)
+                {
+                    3
+                } else {
+                    1
+                }
+            } else {
+                // `{`
+                1
+            };
+            self.looks_like_reduction_method_at(offset)
+        };
+
+        if !looks_like_method_body {
+            return (self.parse_stmt_block(), Vec::new());
+        }
+
+        let mut methods = Vec::new();
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let before = self.pos;
+                if let Some(m) = self.parse_reduction_method() {
+                    methods.push(m);
+                }
+                while self.eat(&TokenKind::Semicolon).is_some() {}
+                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return (Vec::new(), methods);
+        }
+
+        self.eat(&TokenKind::Colon);
+        if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
+            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                let before = self.pos;
+                if let Some(m) = self.parse_reduction_method() {
+                    methods.push(m);
+                }
+                self.eat_stmt_end();
+                if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    self.advance();
+                }
+            }
+            self.eat(&TokenKind::Dedent);
+        } else if !self.at_line_end() {
+            if let Some(m) = self.parse_reduction_method() {
+                methods.push(m);
+            }
+        }
+        (Vec::new(), methods)
+    }
+
+    fn looks_like_reduction_method_at(&self, mut idx: usize) -> bool {
+        while matches!(self.peek_at(idx).kind, TokenKind::At) {
+            idx += 1;
+            if matches!(self.peek_at(idx).kind, TokenKind::Ident(_)) {
+                idx += 1;
+            }
+            if matches!(self.peek_at(idx).kind, TokenKind::LParen) {
+                let mut depth = 1usize;
+                idx += 1;
+                while depth > 0 && !matches!(self.peek_at(idx).kind, TokenKind::Eof) {
+                    match self.peek_at(idx).kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => depth -= 1,
+                        _ => {}
+                    }
+                    idx += 1;
+                }
+            }
+            while matches!(self.peek_at(idx).kind, TokenKind::Newline) {
+                idx += 1;
+            }
+        }
+        if matches!(self.peek_at(idx).kind, TokenKind::Fn) {
+            return true;
+        }
+        if !matches!(self.peek_at(idx).kind, TokenKind::Ident(_)) {
+            return false;
+        }
+        if !matches!(self.peek_at(idx + 1).kind, TokenKind::LParen) {
+            return false;
+        }
+        let mut depth = 1usize;
+        let mut j = idx + 2;
+        while depth > 0 && !matches!(self.peek_at(j).kind, TokenKind::Eof) {
+            match self.peek_at(j).kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            return false;
+        }
+        matches!(
+            self.peek_at(j).kind,
+            TokenKind::Colon | TokenKind::LBrace | TokenKind::Arrow
+        )
+    }
+
+    fn parse_reduction_method(&mut self) -> Option<Spanned<TopDecl>> {
+        let start = self.peek().span;
+        let attrs = self.parse_leading_attrs();
+        if self.check(&TokenKind::Fn) {
+            return self.parse_fn_decl(attrs, start);
+        }
+        let name = self.expect_ident("reduction method name")?.node;
+        let params = if self.check(&TokenKind::LParen) {
+            self.parse_param_list()
+        } else {
+            Vec::new()
+        };
+        let ret = if self.eat(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type())
+        } else {
+            None
+        };
+        let body = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
+            self.parse_stmt_block()
+        } else {
+            Vec::new()
+        };
+        Some(Spanned::new(
+            TopDecl::Fn {
+                attrs,
+                name,
+                params,
+                ret,
+                cost: None,
+                decreases: None,
                 body,
             },
             start.merge(self.prev_span()),
@@ -4156,7 +4306,23 @@ impl<'a> Parser<'a> {
                 }
                 "claim" => {
                     self.eat(&TokenKind::Colon);
-                    h.claim = Some(self.parse_expr());
+                    let lhs = self.parse_expr();
+                    // Spec 15 D12: contextual `claim: <Scheme> is <Notion>`
+                    let claim_expr = if self.eat_kw("is").is_some() {
+                        let rhs = self.parse_expr();
+                        let sp = lhs.span.merge(rhs.span);
+                        Spanned::new(
+                            Expr::Binary {
+                                op: BinOp::IsNotion,
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(rhs),
+                            },
+                            sp,
+                        )
+                    } else {
+                        lhs
+                    };
+                    h.claim = Some(claim_expr);
                 }
                 "bound" => {
                     self.eat(&TokenKind::Colon);

@@ -368,3 +368,199 @@ proof:
     );
     assert_eq!(rep.verdict, OvenVerdict::Baked, "diags: {diags:?}");
 }
+
+// ============================================================================
+// 3. L2 Fail-Closed Unknown Assumptions & `refine estimators:` Soundness
+// ============================================================================
+
+#[test]
+fn l2_unknown_assumption_with_pollard_rho_estimator_override_is_rejected_underbaked() {
+    let src = r#"
+level L2
+import std.assump.{DDH, CDH}
+
+module ElGamalProof(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  theorem elgamal_ind_cpa
+    assuming PPHH(G)
+    threat   passive (1-of-2, PPT)
+    claim:   ElGamal_Real ~= ElGamal_Ideal
+    bound:   Adv(PPHH(G))
+  proof:
+    ElGamal_Real
+      ~> ElGamal_Ideal by reduce PPHH(G) using Red_ElGamal | loss: Adv(PPHH(G))
+
+  refine elgamal_ind_cpa:
+    profile: q_H = 1, metric = br-fixed
+    target: classical 128 bits
+    params: G = Curve.P256
+    estimators:
+      PPHH(G) = PollardRho
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    let diags = all_diags(&rep);
+    assert_eq!(
+        rep.verdict,
+        OvenVerdict::Underbaked,
+        "L2 arbitrary assumption PPHH(G) with estimators override MUST fail closed as Underbaked: {diags:?}"
+    );
+    let unk = diags
+        .iter()
+        .find(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION" && d.message.contains("PPHH"))
+        .unwrap_or_else(|| panic!("expected E_PROVER_UNKNOWN_ASSUMPTION for PPHH(G), got: {diags:?}"));
+    assert_eq!(unk.severity, Severity::Error);
+    assert_eq!(unk.verdict_impact, OvenVerdict::Underbaked);
+
+    let thm = &rep.theorems[0];
+    let est = thm.complexity.as_ref().expect("complexity estimate");
+    assert_eq!(est.components[0].estimator, "UnknownAssumption(unmodeled)");
+    assert_eq!(est.components[0].direct_classical_bits, 0.0);
+}
+
+#[test]
+fn l2_unknown_assumption_without_estimators_is_rejected_underbaked() {
+    let src = r#"
+level L2
+import std.assump.{DDH, CDH}
+
+module ElGamalProof(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  theorem elgamal_ind_cpa
+    assuming PPHH(G)
+    threat   passive (1-of-2, PPT)
+    claim:   ElGamal_Real ~= ElGamal_Ideal
+    bound:   Adv(PPHH(G))
+  proof:
+    ElGamal_Real
+      ~> ElGamal_Ideal by reduce PPHH(G) using Red_ElGamal | loss: Adv(PPHH(G))
+
+  refine elgamal_ind_cpa:
+    profile: q_H = 1, metric = br-fixed
+    target: classical 128 bits
+    params: G = Curve.P256
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    let diags = all_diags(&rep);
+    assert_eq!(
+        rep.verdict,
+        OvenVerdict::Underbaked,
+        "L2 arbitrary assumption PPHH(G) without estimators MUST fail closed as Underbaked: {diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION" && d.verdict_impact == OvenVerdict::Underbaked),
+        "expected E_PROVER_UNKNOWN_ASSUMPTION (Underbaked), got: {diags:?}"
+    );
+    let est = rep.theorems[0].complexity.as_ref().expect("complexity estimate");
+    assert_eq!(est.components[0].estimator, "UnknownAssumption(unmodeled)");
+    assert_eq!(est.components[0].direct_classical_bits, 0.0);
+}
+
+#[test]
+fn refine_estimators_mismatched_family_emits_e_refine_param_mismatch() {
+    let src = r#"
+level L2
+import std.assump.DDH
+
+module MismatchDemo(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  theorem ddh_with_coresvp
+    assuming DDH(G)
+    threat   passive (1-of-2, PPT)
+    claim:   ElGamal_Real ~= ElGamal_Ideal
+    bound:   Adv(DDH(G))
+  proof:
+    ElGamal_Real
+      ~> ElGamal_Ideal by reduce DDH(G) using Red_ElGamal | loss: Adv(DDH(G))
+
+  refine ddh_with_coresvp:
+    target: classical 128 bits
+    params: G = Curve.P256
+    estimators:
+      DDH(G) = CoreSVP
+
+  theorem mlwe_with_pollard_rho
+    assuming MLWE
+    threat   passive (1-of-2, PPT)
+    claim:   Lat_Real ~= Lat_Ideal
+    bound:   Adv(MLWE)
+  proof:
+    Lat_Real
+      ~> Lat_Ideal by reduce MLWE using Red_Lat | loss: Adv(MLWE)
+
+  refine mlwe_with_pollard_rho:
+    target: classical 128 bits
+    estimators:
+      MLWE = PollardRho
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    assert_eq!(rep.verdict, OvenVerdict::Underbaked);
+
+    for thm_name in ["ddh_with_coresvp", "mlwe_with_pollard_rho"] {
+        let thm = rep
+            .theorems
+            .iter()
+            .find(|t| t.theorem_name == thm_name)
+            .unwrap();
+        assert_eq!(
+            thm.verdict,
+            OvenVerdict::Underbaked,
+            "{thm_name}: {:?}",
+            thm.diagnostics
+        );
+        assert!(
+            thm.diagnostics
+                .iter()
+                .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+            "{thm_name} expected E_REFINE_PARAM_MISMATCH, got: {:?}",
+            thm.diagnostics
+        );
+    }
+}
+
+#[test]
+fn l2_explicitly_declared_custom_assumption_is_accepted_cleanly() {
+    let src = r#"
+level L2
+module CustomDemo(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+
+  assumption MyCustomAssump(G):
+    game Real:
+      x <-$ Z_q
+      return x
+    game Ideal:
+      x <-$ Z_q
+      return x
+
+  theorem custom_ok
+    assuming MyCustomAssump(G)
+    threat   passive (1-of-2, PPT)
+    claim:   Real_C ~= Ideal_C
+    bound:   Adv(MyCustomAssump(G))
+  proof:
+    Real_C
+      ~> Ideal_C by reduce MyCustomAssump(G) using Red_C | loss: Adv(MyCustomAssump(G))
+
+  refine custom_ok:
+    target: classical 128 bits
+    params: G = Curve.P256
+    estimators:
+      MyCustomAssump(G) = PollardRho
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    let diags = all_diags(&rep);
+    assert!(
+        !diags.iter().any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "explicitly declared MyCustomAssump(G) must be accepted cleanly: {diags:?}"
+    );
+    assert_eq!(
+        rep.verdict,
+        OvenVerdict::ParBaked,
+        "L2 opaque reduction with declared assumption should be ParBaked, got: {diags:?}"
+    );
+}

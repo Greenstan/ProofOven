@@ -2000,6 +2000,7 @@ pub fn format_expr_compact(expr: &Expr) -> String {
                 BinOp::IndistComp => "~=_c",
                 BinOp::IndistStat => "~=_s",
                 BinOp::IndistPerf => "===",
+                BinOp::IsNotion => "is",
                 BinOp::And => "and",
                 BinOp::Or => "or",
                 BinOp::Implies => "==>",

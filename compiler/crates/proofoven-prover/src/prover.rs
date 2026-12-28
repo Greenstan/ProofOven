@@ -14,7 +14,8 @@ use crate::bound_algebra::{
     parse_bound_str, BoundExpr, ExactRat, SymCoeff,
 };
 use crate::estimator::{
-    curve_order_bits, estimate_theorem, is_shor_broken_assumption, RefineProfile,
+    check_estimator_family_mismatch, curve_order_bits, estimate_theorem, is_shor_broken_assumption,
+    RefineProfile,
 };
 use crate::game_lower::{
     check_adjacent_games_equiv_with_params, check_reduction_hop, collect_resolved_games,
@@ -24,8 +25,14 @@ use crate::game_lower::{
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
     ComplexityEstimate, HopStatus, HopVerification, ProverConfig, ProverReport,
-    ReductionEndpointTraceIR, SecurityRegime, TheoremProofReport,
+    ReductionEndpointTraceIR, SchemeNotionClaimInfo, SecurityRegime, TheoremProofReport,
 };
+
+/// Embedded real `.oven` stdlib source for `std.notions.IND_CPA` (Spec 15 §3.2–§3.3).
+pub const STD_NOTION_IND_CPA_SRC: &str = include_str!("../stdlib/notions/ind_cpa.oven");
+
+/// Embedded real `.oven` stdlib source for `std.assump.DDH` (Spec 15 §3.2–§3.3).
+pub const STD_ASSUMP_DDH_SRC: &str = include_str!("../stdlib/assump/ddh.oven");
 
 /// Party-ownership and information-flow secret tracking built from `SourceFile` + `TypedIr`.
 /// Replaces string blocklists with real AST/IR ownership & `infoflow` analysis.
@@ -352,6 +359,7 @@ struct ReductionDecl<'a> {
     params: &'a [Param],
     assumption: Option<&'a Spanned<Expr>>,
     body: &'a [Spanned<Stmt>],
+    methods: &'a [Spanned<TopDecl>],
 }
 
 struct ProofContext<'a> {
@@ -390,17 +398,19 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
     let mut overall_verdict = OvenVerdict::Baked;
     let mut checked_simulators = BTreeSet::new();
 
-    // PRF-15: Validate every `TopDecl::Reduction` has a `for <Assumption>` clause and non-empty body.
+    // PRF-15: Validate every `TopDecl::Reduction` has a `for <Assumption>` clause and non-empty body/methods.
     for decl in &ctx.all_decls {
         if let TopDecl::Reduction {
             name,
             assumption,
             body,
+            methods,
             ..
         } = &decl.node
         {
-            if assumption.is_none() || body.is_empty() {
-                let reason = if assumption.is_none() && body.is_empty() {
+            let empty_body = body.is_empty() && methods.is_empty();
+            if assumption.is_none() || empty_body {
+                let reason = if assumption.is_none() && empty_body {
                     "missing `for <Assumption>` target and empty reduction body"
                 } else if assumption.is_none() {
                     "missing `for <Assumption>` target"
@@ -432,7 +442,7 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
         {
             for a in assuming {
                 let cname = canonical_assump_name(&format_expr_compact(&a.node));
-                if !cname.is_empty() && !ctx.is_resolved_assumption(&cname, None, &[]) {
+                if !cname.is_empty() && !ctx.is_resolved_assumption(&cname) {
                     overall_verdict = combine_verdict(overall_verdict, OvenVerdict::Underbaked);
                     all_diags.push(
                         DiagnosticEnvelope::error(
@@ -757,6 +767,7 @@ impl<'a> ProofContext<'a> {
                     params,
                     assumption,
                     body,
+                    methods,
                     ..
                 } => {
                     known_decls.insert(name.clone());
@@ -766,6 +777,7 @@ impl<'a> ProofContext<'a> {
                             params: params.as_slice(),
                             assumption: assumption.as_ref(),
                             body: body.as_slice(),
+                            methods: methods.as_slice(),
                         },
                     );
                 }
@@ -1176,31 +1188,45 @@ impl<'a> ProofContext<'a> {
         let mut has_weak_hop = false;
         let mut has_forking = false;
 
+        // Validate structured `threat` clause on theorems/lemmas (Spec 15 F6 / PRO-01).
+        if let Some(threat_str) = headers.threat.as_deref() {
+            if let Err(err) = proofoven_ir::threat::parse_structured_threat(threat_str) {
+                has_underbaked = true;
+                let mut d = DiagnosticEnvelope::error(
+                    "E_THREAT_INVALID",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "{} '{name}' has invalid threat specification '{threat_str}': {}",
+                        if is_lemma { "lemma" } else { "theorem" },
+                        err.message
+                    ),
+                )
+                .with_cause(BurnCause::SyntaxOrTypeError);
+                if let Some(sug) = err.suggestion {
+                    d = d.with_repair(format!("Did you mean `{sug}`?"));
+                }
+                diags.push(d);
+            }
+        }
+
         // Collect declared assumptions (`assuming`) and required capabilities (`requires`) separately
         // as well as combined `assumption_cone`.
         let mut assuming_only: Vec<String> = Vec::new();
         let mut assumption_cone: Vec<String> = Vec::new();
-        let extra_assumps = self.collect_refine_estimator_assumps(Some(name), inline_refine);
         for a in &headers.assuming {
             let cname = canonical_assump_name(&format_expr_compact(&a.node));
             assuming_only.push(cname.clone());
             assumption_cone.push(cname.clone());
-            // Spec 14 PRF-06: Resolve assumption name against declared `assumption`s,
-            // `import std.assump.*`, `refine estimators:`, and standard cryptographic assumptions.
-            if !cname.is_empty() && !self.is_resolved_assumption_with_extras(&cname, &extra_assumps) {
-                let is_strict =
-                    self.ir.level == Level::L3 || self.cfg.strict_l3 || self.cfg.cli_strict;
-                let impact = if is_strict {
-                    has_underbaked = true;
-                    OvenVerdict::Underbaked
-                } else {
-                    admit_count += 1;
-                    OvenVerdict::ParBaked
-                };
+            // Spec 14 PRF-06: Resolve assumption name ONLY against declared `assumption`s,
+            // `import std.assump.*`, and standard cryptographic assumptions (NEVER `refine estimators:`).
+            // Fail closed at both L2 and L3 (`OvenVerdict::Underbaked`).
+            if !cname.is_empty() && !self.is_resolved_assumption(&cname) {
+                has_underbaked = true;
                 diags.push(
                     DiagnosticEnvelope::error(
                         "E_PROVER_UNKNOWN_ASSUMPTION",
-                        impact,
+                        OvenVerdict::Underbaked,
                         a.span,
                         format!(
                             "{} '{name}' assumes unknown assumption '{cname}' (not declared in scope or registered in std.assump)",
@@ -1360,7 +1386,69 @@ impl<'a> ProofContext<'a> {
             collect_claim_anchors(&claim.node, &mut claim_anchors);
         }
 
+        // Spec 15 Slice 1: Recognize `claim: <Scheme> is <Notion>` (`BinOp::IsNotion`)
+        // and verify linkage to a declared `TopDecl::Scheme` in scope.
+        let is_l3 = self.ir.level == Level::L3 || self.cfg.strict_l3;
+        let scheme_notion_ctx: Option<(String, String, bool)> = headers.claim.as_ref().and_then(|claim| {
+            if let Expr::Binary {
+                op: BinOp::IsNotion,
+                lhs,
+                rhs,
+            } = &claim.node
+            {
+                let lhs_compact = format_expr_compact(&lhs.node);
+                let scheme_name = lhs_compact
+                    .split('(')
+                    .next()
+                    .unwrap_or(&lhs_compact)
+                    .trim()
+                    .to_string();
+                let notion_name = format_expr_compact(&rhs.node).trim().to_string();
+                let scheme_declared = self.defined_schemes.contains(&scheme_name);
+                if !scheme_declared {
+                    if is_l3 {
+                        has_underbaked = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_UNBOUND_GAME",
+                                OvenVerdict::Underbaked,
+                                lhs.span,
+                                format!(
+                                    "claim scheme '{scheme_name}' in '{name}' (`{scheme_name} is {notion_name}`) does not resolve to any declared `scheme` in scope"
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair(format!(
+                                "Declare `scheme {scheme_name} is <Kind>:` in scope before stating `claim: {scheme_name} is {notion_name}`."
+                            )),
+                        );
+                    } else {
+                        diags.push(
+                            DiagnosticEnvelope::warning(
+                                "W_PROVER_UNBOUND_GAME",
+                                lhs.span,
+                                format!(
+                                    "claim scheme '{scheme_name}' in '{name}' (`{scheme_name} is {notion_name}`) is not bound to a declared `scheme` in scope"
+                                ),
+                            )
+                            .with_repair(format!(
+                                "Declare `scheme {scheme_name} is <Kind>:` so notion security can be linked mechanically."
+                            )),
+                        );
+                    }
+                }
+                Some((scheme_name, notion_name, scheme_declared))
+            } else {
+                None
+            }
+        });
+        let scheme_notion_ctx_ref: Option<(&str, &str, bool)> = scheme_notion_ctx
+            .as_ref()
+            .map(|(s, n, ok)| (s.as_str(), n.as_str(), *ok));
+        let mut scheme_notion_claim: Option<SchemeNotionClaimInfo> = None;
+
         // Spec 15 F4: Linkage label for theorems over free-standing games only.
+        // (`claim: S is N` linked to a declared scheme does NOT emit W_PROVER_UNLINKED_GAMES.)
         let mut linkage_note: Option<String> = None;
         if !is_lemma {
             if let Some(claim) = &headers.claim {
@@ -1472,8 +1560,9 @@ impl<'a> ProofContext<'a> {
                         body,
                         &assuming_only,
                         &assumption_cone,
-                        &extra_assumps,
                         &claim_anchors,
+                        scheme_notion_ctx_ref,
+                        &mut scheme_notion_claim,
                         &mut defined_games,
                         &mut local_games,
                         &mut case_local_bound,
@@ -1504,8 +1593,9 @@ impl<'a> ProofContext<'a> {
                         std::slice::from_ref(item),
                         &assuming_only,
                         &assumption_cone,
-                        &extra_assumps,
                         &claim_anchors,
+                        scheme_notion_ctx_ref,
+                        &mut scheme_notion_claim,
                         &mut defined_games,
                         &mut local_games,
                         &mut top_local_bound,
@@ -1540,8 +1630,6 @@ impl<'a> ProofContext<'a> {
             .as_ref()
             .map(BoundExpr::format_canonical)
             .unwrap_or_else(|| "0".to_string());
-
-        let is_l3 = self.ir.level == Level::L3 || self.cfg.strict_l3;
 
         // Spec 14 PRF-01: Reject unproved theorems/lemmas with empty proof and non-identical endpoints.
         if hops.is_empty() && !claim_is_syntactically_reflexive(headers.claim.as_ref()) {
@@ -2019,6 +2107,51 @@ impl<'a> ProofContext<'a> {
                 }
             }
 
+            // Validate every `refine ... estimators:` entry:
+            // 1) Reject unknown/undeclared assumption keys (`E_PROVER_UNKNOWN_ASSUMPTION`, Underbaked).
+            // 2) Reject mismatched estimator families (`E_REFINE_PARAM_MISMATCH`, Underbaked),
+            //    e.g. `DDH(G) = CoreSVP`, `RSA = CoreSVP`, or `MLWE = PollardRho`.
+            for (est_key, est_spec) in &profile.estimators {
+                let cname = canonical_assump_name(est_key);
+                if !cname.is_empty() && !self.is_resolved_assumption(&cname) {
+                    has_underbaked = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNKNOWN_ASSUMPTION",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "refine estimators for {} '{name}' maps unknown assumption '{cname}' = '{est_spec}' (not declared in scope or registered in std.assump)",
+                                if is_lemma { "lemma" } else { "theorem" }
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Declare `assumption {}:` in scope or use a standard assumption from `std.assump.*`.",
+                            split_assump_base_and_params(&cname).0
+                        )),
+                    );
+                } else if let Some(mismatch_msg) = check_estimator_family_mismatch(est_key, est_spec)
+                {
+                    has_underbaked = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "refine estimators for {} '{name}': {mismatch_msg}",
+                                if is_lemma { "lemma" } else { "theorem" }
+                            ),
+                        )
+                        .with_cause(BurnCause::BoundFalsified)
+                        .with_repair(format!(
+                            "Assign an estimator matching the cryptographic family of '{est_key}'."
+                        )),
+                    );
+                }
+            }
+
             Some(estimate_theorem(
                 name,
                 &effective_bound,
@@ -2111,6 +2244,7 @@ impl<'a> ProofContext<'a> {
             admit_count,
             complexity,
             linkage_note,
+            scheme_notion_claim,
             diagnostics: diags,
         }
     }
@@ -2218,8 +2352,9 @@ impl<'a> ProofContext<'a> {
         items: &'a [Spanned<ProofItem>],
         assuming_only: &[String],
         assumption_cone: &[String],
-        extra_assumps: &BTreeSet<String>,
         claim_anchors: &BTreeSet<String>,
+        scheme_notion_ctx: Option<(&str, &str, bool)>,
+        scheme_notion_claim: &mut Option<SchemeNotionClaimInfo>,
         defined_games: &mut BTreeSet<String>,
         local_games: &mut BTreeMap<String, ResolvedGame>,
         local_bound: &mut BTreeSet<String>,
@@ -2294,8 +2429,9 @@ impl<'a> ProofContext<'a> {
                             step.target.span,
                             assuming_only,
                             assumption_cone,
-                            extra_assumps,
                             claim_anchors,
+                            scheme_notion_ctx,
+                            scheme_notion_claim,
                             defined_games,
                             local_games,
                             admit_count,
@@ -2328,8 +2464,9 @@ impl<'a> ProofContext<'a> {
                         item.span,
                         assuming_only,
                         assumption_cone,
-                        extra_assumps,
                         claim_anchors,
+                        scheme_notion_ctx,
+                        scheme_notion_claim,
                         defined_games,
                         local_games,
                         admit_count,
@@ -2400,8 +2537,9 @@ impl<'a> ProofContext<'a> {
                         body,
                         assuming_only,
                         assumption_cone,
-                        extra_assumps,
                         claim_anchors,
+                        scheme_notion_ctx,
+                        scheme_notion_claim,
                         defined_games,
                         local_games,
                         local_bound,
@@ -2440,8 +2578,9 @@ impl<'a> ProofContext<'a> {
         span: Span,
         assuming_only: &[String],
         assumption_cone: &[String],
-        extra_assumps: &BTreeSet<String>,
         claim_anchors: &BTreeSet<String>,
+        scheme_notion_ctx: Option<(&str, &str, bool)>,
+        scheme_notion_claim: &mut Option<SchemeNotionClaimInfo>,
         defined_games: &BTreeSet<String>,
         local_games: &BTreeMap<String, ResolvedGame>,
         admit_count: &mut usize,
@@ -2884,24 +3023,16 @@ impl<'a> ProofContext<'a> {
                 }
 
                 // Spec 14 PRF-06: Check that the target assumption is resolved (if not already
-                // flagged on the theorem's `assuming` header).
+                // flagged on the theorem's `assuming` header). Fail closed at L2 and L3.
                 if !target_assump.is_empty()
                     && !assump_in_cone(&target_assump, assuming_only)
-                    && !self.is_resolved_assumption_with_extras(&target_assump, extra_assumps)
+                    && !self.is_resolved_assumption(&target_assump)
                 {
-                    let is_strict =
-                        self.ir.level == Level::L3 || self.cfg.strict_l3 || self.cfg.cli_strict;
-                    let impact = if is_strict {
-                        *has_underbaked = true;
-                        OvenVerdict::Underbaked
-                    } else {
-                        *admit_count += 1;
-                        OvenVerdict::ParBaked
-                    };
+                    *has_underbaked = true;
                     diags.push(
                         DiagnosticEnvelope::error(
                             "E_PROVER_UNKNOWN_ASSUMPTION",
-                            impact,
+                            OvenVerdict::Underbaked,
                             span,
                             format!(
                                 "hop '{from_game} ~> {to_game}' reduces to unknown assumption '{target_assump}' (not declared in scope or registered in std.assump)"
@@ -3041,8 +3172,10 @@ impl<'a> ProofContext<'a> {
                         .as_deref()
                         .and_then(|rn| self.reductions.get(rn).map(|rd| (rn, rd)))
                     {
-                        // PRF-15: Reject reductions missing `for <Assumption>` or with empty body!
-                        if rdecl.assumption.is_none() || rdecl.body.is_empty() {
+                        // PRF-15: Reject reductions missing `for <Assumption>` or with empty body/methods!
+                        if rdecl.assumption.is_none()
+                            || (rdecl.body.is_empty() && rdecl.methods.is_empty())
+                        {
                             status = HopStatus::Failed;
                             *has_underbaked = true;
                             detail = format!(
@@ -3088,7 +3221,24 @@ impl<'a> ProofContext<'a> {
                         }
 
                         if status == HopStatus::Verified {
-                            if let (Some(from_stmts), Some(to_stmts)) = (g_from, g_to) {
+                            if is_standalone_by {
+                                if let Some((sname, nname, true)) = scheme_notion_ctx {
+                                    // Spec 15 Slice 1: Well-formed `claim: S is N` + `by reduce A using R`
+                                    // linkage handoff. Do NOT fabricate V1/V2 traces; `bake.rs` STILL caps
+                                    // to `Proofed` until the V3 semantic certificate engine verifies it.
+                                    *scheme_notion_claim = Some(SchemeNotionClaimInfo {
+                                        scheme_name: sname.to_string(),
+                                        notion_name: nname.to_string(),
+                                        assumption_name: target_assump.clone(),
+                                        reduction_name: rname.to_string(),
+                                    });
+                                    mechanically_verified = true;
+                                    detail = format!(
+                                        "scheme-notion reduction '{rname}' for '{sname} is {nname}' to '{target_assump}' (ready for V3 semantic certificate)"
+                                    );
+                                }
+                            } else if let (Some(from_stmts), Some(to_stmts)) = (g_from, g_to) {
+                                if !rdecl.body.is_empty() {
                                 let assump_base_low = target_assump
                                     .split('(')
                                     .next()
@@ -3172,6 +3322,7 @@ impl<'a> ProofContext<'a> {
                                         }
                                     }
                                 }
+                                }
                             }
                         }
                     } else {
@@ -3179,12 +3330,18 @@ impl<'a> ProofContext<'a> {
                         let repair_tpl = format!(
                             "Declare a verifiable reduction block:\nreduction {rlabel}(ch) for {target_assump}:\n  return ch"
                         );
-                        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
-                            if self.cfg.cli_strict || both_endpoints_are_defined_games {
+                        if scheme_notion_ctx.is_some()
+                            || self.ir.level == Level::L3
+                            || self.cfg.strict_l3
+                        {
+                            if scheme_notion_ctx.is_some()
+                                || self.cfg.cli_strict
+                                || both_endpoints_are_defined_games
+                            {
                                 status = HopStatus::Failed;
                                 *has_underbaked = true;
                                 detail = format!(
-                                    "opaque reduction '{rlabel}' in hop '{from_game} ~> {to_game}' has no `reduction` declaration in scope at L3"
+                                    "opaque reduction '{rlabel}' in hop '{from_game} ~> {to_game}' has no `reduction` declaration in scope"
                                 );
                                 diags.push(
                                     DiagnosticEnvelope::error(
@@ -4641,45 +4798,7 @@ impl<'a> ProofContext<'a> {
         }
     }
 
-    fn collect_refine_estimator_assumps(
-        &self,
-        thm_name: Option<&str>,
-        inline_refine: &[Spanned<Stmt>],
-    ) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        if !inline_refine.is_empty() {
-            let prof = RefineProfile::from_refine_stmts(inline_refine, &self.ir.ast.source);
-            for k in prof.estimators.keys() {
-                let base = split_assump_base_and_params(k).0;
-                out.insert(base.to_ascii_lowercase());
-            }
-        }
-        if let Some(name) = thm_name {
-            if let Some(prof) = self.refine_map.get(name) {
-                for k in prof.estimators.keys() {
-                    let base = split_assump_base_and_params(k).0;
-                    out.insert(base.to_ascii_lowercase());
-                }
-            }
-        }
-        out
-    }
-
-    fn is_resolved_assumption(
-        &self,
-        raw: &str,
-        thm_name: Option<&str>,
-        inline_refine: &[Spanned<Stmt>],
-    ) -> bool {
-        let extras = self.collect_refine_estimator_assumps(thm_name, inline_refine);
-        self.is_resolved_assumption_with_extras(raw, &extras)
-    }
-
-    fn is_resolved_assumption_with_extras(
-        &self,
-        raw: &str,
-        extra_assumps: &BTreeSet<String>,
-    ) -> bool {
+    fn is_resolved_assumption(&self, raw: &str) -> bool {
         let base = split_assump_base_and_params(raw).0;
         if base.is_empty() {
             return false;
@@ -4687,7 +4806,6 @@ impl<'a> ProofContext<'a> {
         let low = base.to_ascii_lowercase();
         self.declared_assumptions.contains(&low)
             || self.imported_assumptions.contains(&low)
-            || extra_assumps.contains(&low)
             || is_known_std_assumption(base)
     }
 

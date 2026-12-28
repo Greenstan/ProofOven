@@ -290,6 +290,7 @@ fn format_expr_for_lsp(source: &str, expr: &Spanned<Expr>) -> String {
                     BinOp::IndistComp => "~=_c",
                     BinOp::IndistStat => "~=_s",
                     BinOp::IndistPerf => "===",
+                    BinOp::IsNotion => "is",
                     _ => "?",
                 };
                 format!("{l} {sym} {r}")

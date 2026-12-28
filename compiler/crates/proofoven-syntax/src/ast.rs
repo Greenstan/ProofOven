@@ -225,6 +225,8 @@ pub enum TopDecl {
         params: Vec<Param>,
         assumption: Option<Spanned<Expr>>,
         body: Vec<Spanned<Stmt>>,
+        #[serde(default)]
+        methods: Vec<Spanned<TopDecl>>,
     },
     Functionality {
         attrs: Vec<Attr>,
@@ -728,6 +730,8 @@ pub enum BinOp {
     IndistComp,
     IndistStat,
     IndistPerf,
+    /// Contextual `claim: S is N` scheme-notion satisfaction operator (Spec 15 D12).
+    IsNotion,
     And,
     Or,
     Implies,

@@ -69,8 +69,13 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
             TopDecl::Lemma { proof, .. } => {
                 check_impure_io_proof(proof, &mut diags);
             }
-            TopDecl::Reduction { body, .. } => {
+            TopDecl::Reduction { body, methods, .. } => {
                 check_impure_io_stmts(body, &mut diags);
+                for m in methods {
+                    if let TopDecl::Fn { body: mbody, .. } = &m.node {
+                        check_impure_io_stmts(mbody, &mut diags);
+                    }
+                }
             }
             _ => {}
         }
@@ -310,13 +315,16 @@ fn check_ambiguous_xor_decl(decl: &TopDecl, diags: &mut Vec<DiagnosticEnvelope>)
                 check_xor_expr(&value.node, value.span, &env, diags);
             }
         }
-        TopDecl::Reduction { params, body, .. } => {
+        TopDecl::Reduction { params, body, methods, .. } => {
             for p in params {
                 if p.ty.as_ref().is_some_and(is_bit_level_type) {
                     env.insert(p.name.clone());
                 }
             }
             check_xor_stmts(body, &mut env, diags);
+            for m in methods {
+                check_ambiguous_xor_decl(&m.node, diags);
+            }
         }
         TopDecl::Game { body, .. }
         | TopDecl::Simulator { body, .. }
@@ -590,11 +598,16 @@ fn collect_proof_referenced_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String>
                     }
                 }
             }
-            TopDecl::Reduction { assumption, body, .. } => {
+            TopDecl::Reduction { assumption, body, methods, .. } => {
                 if let Some(a) = assumption {
                     collect_expr_idents(&a.node, &mut roots);
                 }
                 collect_stmts_idents(body, &mut roots);
+                for m in methods {
+                    if let TopDecl::Fn { body: mbody, .. } = &m.node {
+                        collect_stmts_idents(mbody, &mut roots);
+                    }
+                }
             }
             _ => {}
         }
@@ -7488,6 +7501,7 @@ const STD_NAMESPACES: &[&str] = &[
     "legacy",
     "linalg",
     "math",
+    "notions",
     "oracle",
     "pk",
     "poly",
@@ -7709,6 +7723,28 @@ fn std_namespace_members(ns: &str) -> Option<&'static [&'static str]> {
             "GGM",
             "IdealCipher",
             "PermOracle",
+        ]),
+        "notions" => Some(&[
+            "IND_CPA",
+            "IND_CCA",
+            "IND_CCA2",
+            "OW_CPA",
+            "EUF_CMA",
+            "sUF_CMA",
+            "SUF_CMA",
+            "PRF",
+            "PRP",
+            "SPRP",
+            "CR",
+            "CRHF",
+            "KEM_IND_CPA",
+            "KEM_IND_CCA",
+            "Hiding",
+            "Binding",
+            "ZK",
+            "HVZK",
+            "Soundness",
+            "KnowledgeSoundness",
         ]),
         "assump" => Some(&[
             "DDH",
@@ -8443,6 +8479,44 @@ fn check_names_in_scope(
                 }
                 check_names_in_stmts(body, globals, &mut locals, diags);
             }
+            TopDecl::Reduction {
+                params,
+                assumption,
+                methods,
+                ..
+            } => {
+                if !methods.is_empty() {
+                    let mut red_globals = globals.clone();
+                    let empty_locals = BTreeSet::new();
+                    for p in params {
+                        if let Some(def) = &p.default {
+                            check_names_in_expr(&def.node, def.span, &red_globals, &empty_locals, diags);
+                        }
+                        red_globals.insert(p.name.clone());
+                    }
+                    if let Some(a) = assumption {
+                        check_names_in_expr(&a.node, a.span, &red_globals, &empty_locals, diags);
+                    }
+                    collect_scope_declared_names(methods, &mut red_globals);
+                    for m in methods {
+                        if let TopDecl::Fn {
+                            params: mparams,
+                            body: mbody,
+                            ..
+                        } = &m.node
+                        {
+                            let mut locals = BTreeSet::new();
+                            for mp in mparams {
+                                if let Some(def) = &mp.default {
+                                    check_names_in_expr(&def.node, def.span, &red_globals, &locals, diags);
+                                }
+                                locals.insert(mp.name.clone());
+                            }
+                            check_names_in_stmts(mbody, &red_globals, &mut locals, diags);
+                        }
+                    }
+                }
+            }
             TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
                 let mut locals = BTreeSet::new();
                 check_names_in_stmts(body, globals, &mut locals, diags);
@@ -9030,6 +9104,43 @@ fn check_types_in_scope(
                     child_env.insert(p.name.clone(), p_ty);
                 }
                 check_types_in_scope(body, aliases, &sigs, &child_env, diags);
+            }
+            TopDecl::Reduction {
+                params,
+                body,
+                methods,
+                ..
+            } => {
+                let mut red_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &red_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    red_env.insert(p.name.clone(), p_ty);
+                }
+                if !body.is_empty() {
+                    check_stmts_types(body, &mut red_env, aliases, &sigs, None, None, diags);
+                }
+                if !methods.is_empty() {
+                    check_types_in_scope(methods, aliases, &sigs, &red_env, diags);
+                }
             }
             TopDecl::Impl { .. } => {
                 // D1: do not typecheck `impl` bodies.
@@ -10061,7 +10172,8 @@ fn check_binary_op(
         BinOp::Indist
         | BinOp::IndistComp
         | BinOp::IndistStat
-        | BinOp::IndistPerf => CanonType::Bool,
+        | BinOp::IndistPerf
+        | BinOp::IsNotion => CanonType::Bool,
         BinOp::Tensor | BinOp::After => CanonType::Any,
     }
 }
@@ -10455,18 +10567,23 @@ fn check_decls_schemes_impls_and_calls(
                 check_calls_in_stmts(body, &scope, &mut locals, diags);
                 check_decls_schemes_impls_and_calls(games, &scope, diags);
             }
-            TopDecl::Reduction { params, assumption, body, .. } => {
+            TopDecl::Reduction { params, assumption, body, methods, .. } => {
+                let mut child_scope = scope.clone();
                 let mut locals = BTreeSet::new();
                 for p in params {
                     if let Some(def) = &p.default {
-                        check_calls_in_expr(&def.node, def.span, &scope, &locals, diags);
+                        check_calls_in_expr(&def.node, def.span, &child_scope, &locals, diags);
                     }
+                    child_scope.containers.remove(&p.name);
                     locals.insert(p.name.clone());
                 }
                 if let Some(a) = assumption {
-                    check_calls_in_expr(&a.node, a.span, &scope, &locals, diags);
+                    check_calls_in_expr(&a.node, a.span, &child_scope, &locals, diags);
                 }
-                check_calls_in_stmts(body, &scope, &mut locals, diags);
+                check_calls_in_stmts(body, &child_scope, &mut locals, diags);
+                if !methods.is_empty() {
+                    check_decls_schemes_impls_and_calls(methods, &child_scope, diags);
+                }
             }
             TopDecl::Protocol {
                 requires,

@@ -101,6 +101,16 @@ pub struct ComplexityEstimate {
     pub param_fix_suggestions: Vec<String>,
 }
 
+/// Metadata for a validated `claim: <Scheme> is <Notion>` theorem proved via
+/// `by reduce <Assump> using <Reduction>` (Spec 15 Slice 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeNotionClaimInfo {
+    pub scheme_name: String,
+    pub notion_name: String,
+    pub assumption_name: String,
+    pub reduction_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TheoremProofReport {
     pub theorem_name: String,
@@ -115,6 +125,8 @@ pub struct TheoremProofReport {
     pub complexity: Option<ComplexityEstimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linkage_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme_notion_claim: Option<SchemeNotionClaimInfo>,
     pub diagnostics: Vec<DiagnosticEnvelope>,
 }
 

@@ -2666,9 +2666,11 @@ impl EvalSession {
             BinOp::In => eval_bin_in(&lv, &rv),
             BinOp::Implies => Ok(Value::Bool(!lv.as_bool().map_err(ControlFlow::Error)? || rv.as_bool().map_err(ControlFlow::Error)?)),
             BinOp::Iff => Ok(Value::Bool(lv.as_bool().map_err(ControlFlow::Error)? == rv.as_bool().map_err(ControlFlow::Error)?)),
-            BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf => {
-                Ok(Value::Bool(values_equal(&lv, &rv)))
-            }
+            BinOp::Indist
+            | BinOp::IndistComp
+            | BinOp::IndistStat
+            | BinOp::IndistPerf
+            | BinOp::IsNotion => Ok(Value::Bool(values_equal(&lv, &rv))),
             BinOp::Tensor | BinOp::After => Ok(Value::Tuple(vec![lv, rv])),
             BinOp::And | BinOp::Or => unreachable!(),
         }

@@ -1587,9 +1587,11 @@ impl<'a> Compiler<'a> {
                     BinOp::In => Op::In,
                     BinOp::Implies => Op::Implies,
                     BinOp::Iff => Op::Iff,
-                    BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf => {
-                        Op::Indist
-                    }
+                    BinOp::Indist
+                    | BinOp::IndistComp
+                    | BinOp::IndistStat
+                    | BinOp::IndistPerf
+                    | BinOp::IsNotion => Op::Indist,
                     BinOp::Tensor | BinOp::After => Op::Tensor,
                     BinOp::Eq => Op::Eq,
                     BinOp::Ne => Op::Ne,

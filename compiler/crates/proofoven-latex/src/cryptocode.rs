@@ -397,6 +397,7 @@ pub fn render_expr(expr: &Expr) -> String {
                 BinOp::Indist | BinOp::IndistComp => format!(r"{l} \approx_c {r}"),
                 BinOp::IndistStat => format!(r"{l} \approx_s {r}"),
                 BinOp::IndistPerf => format!(r"{l} \equiv {r}"),
+                BinOp::IsNotion => format!(r"{l} \models {r}"),
                 BinOp::And => format!(r"{l} \land {r}"),
                 BinOp::Or => format!(r"{l} \lor {r}"),
                 BinOp::Implies => format!(r"{l} \Rightarrow {r}"),

@@ -157,7 +157,7 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--certify-rust` | `--certify-rust` | **Default:** verify L3 certificates via pure-Rust `proofoven-certcheck` (`Rust-Checked`, `< 1 ms` check, zero Lean install needed) |
 | `--certify-lean` | `--certify-lean` | Verify L3 certificates via live Lean 4 kernel (`lake env lean`, `Lean-Certified`) |
 | `--certify-both` | `--certify-both` | Verify via BOTH `proofoven-certcheck` and live Lean 4, enforcing 1-to-1 parity (`E_CERTCHECK_LEAN_DIVERGENCE` on any mismatch) |
-| `--emit-cert <path>` | `--emit-cert out.cert.json` | Writes the canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON file to disk for standalone `oven verify-cert` checking |
+| `--emit-cert <path>` | `--emit-cert out.cert.json` | Writes the canonical `ProofCertificateV3` (for scheme-notion V3 proofs), `ProofCertificateV2` (`--cert-v2`), or `ProofCertificateV1` JSON file to disk for standalone `oven verify-cert` checking |
 | `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
 | `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
 | `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
@@ -184,7 +184,7 @@ oven bake hybrid_kem.oven --level L3 --cert-v2 --certify-both --emit-cert hybrid
 oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust | --lean | --both] [--json]
 ```
 
-Independently checks a canonical `ProofCertificateV1` (`schema_version: 1`) or `ProofCertificateV2` (`schema_version: 2`) JSON file with automatic schema-version detection. Both schemas enforce strict RFC 8259 duplicate-key rejection, `deny_unknown_fields`, exact `RatBound` dominance, and LRAT UNSAT verification; V2 certificates additionally replay `GameIr` pRHL steps, identical-until-bad checks, private-state isolation, and structured hop proofs.
+Independently checks a canonical `ProofCertificateV3` (`schema_version: 3`), `ProofCertificateV2` (`schema_version: 2`), or `ProofCertificateV1` (`schema_version: 1`) JSON file with automatic schema-version detection. All schemas enforce strict RFC 8259 duplicate-key rejection and `deny_unknown_fields`. V3 semantic certificates bind the lowered `CoreV3` programs via `core_blake3` (recompiled and checked under `--source <file.oven>`), replay kernel-verified steps (`AlphaRename`, `InlineLet`, `DropDeadLet`, `RewriteExprAt`, `SwapAdjacent`, `UniformGroupMask`), verify `checkIdealHalf`, and elaborate against `ProofOven.Kernel.CoreV3.checkReductionCertV3_sound` under `--lean` / `--both` with only `[propext, Quot.sound]`.
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
@@ -377,7 +377,7 @@ oven verify-artifact paper_artifact/ --strict --no-lean
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
 | **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
-| **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` | Runs mandatory soundness mutation operators: `soundness` (20 V1 `MUT-*` operators), `v2-soundness` (Phase 10 `ProofCertificateV2` kernel soundness mutants covering forged pRHL steps, bad-event divergence, private-state leaks, and unverified witnesses), or `all` (both suites combined) |
+| **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` · `oven mutate --source <file.oven>` | Runs soundness mutation operators: built-in suites (`soundness`, `v2-soundness`, `all`) or `--source <file.oven>` source-level cryptographic mutation testing (dropping encryption masks, leaking `sk`, replacing group `*` with `+`, dropping `m` in reductions, merging or swapping adversary calls) against a V3 `✓ BAKED` specification |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |

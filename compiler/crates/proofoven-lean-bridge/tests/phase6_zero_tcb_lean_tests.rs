@@ -525,6 +525,7 @@ fn live_lean4_rejects_tampered_crypto_expr_and_paradigm_certificates() {
             complexity: None,
             diagnostics: Vec::new(),
             linkage_note: None,
+            scheme_notion_claim: None,
         }],
         diagnostics: Vec::new(),
     };

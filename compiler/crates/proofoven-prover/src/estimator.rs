@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::LN_2;
 
 use proofoven_syntax::{Expr, Span, Stmt, TopDecl};
@@ -35,6 +35,7 @@ pub struct RefineProfile {
     pub param_beta_sis: Option<f64>,
     pub explicit_params: BTreeMap<String, String>,
     pub estimators: BTreeMap<String, String>,
+    pub declared_assumptions: BTreeSet<String>,
 }
 
 impl RefineProfile {
@@ -107,6 +108,17 @@ impl RefineProfile {
                         if name == "lambda" && self.lambda.is_none() {
                             self.lambda = eval_numeric_str(&format_expr_compact(&def.node));
                         }
+                    }
+                }
+                TopDecl::Assumption { name, .. } => {
+                    let base = name
+                        .split('(')
+                        .next()
+                        .unwrap_or(name)
+                        .trim()
+                        .to_ascii_lowercase();
+                    if !base.is_empty() {
+                        self.declared_assumptions.insert(base);
                     }
                 }
                 _ => {}
@@ -1403,25 +1415,294 @@ fn is_quantum_physical_assumption(name: &str) -> bool {
         || has_token(&tokens, "bell")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimatorDirectiveFamily {
+    Lattice,
+    GroupDlog,
+    FactoringRsa,
+    Symmetric,
+    Other,
+}
+
+fn classify_estimator_directive_family(est_spec: &str) -> EstimatorDirectiveFamily {
+    let trimmed = est_spec.trim();
+    if trimmed.is_empty() {
+        return EstimatorDirectiveFamily::Other;
+    }
+    let head_raw = trimmed.split('(').next().unwrap_or(trimmed);
+    let head_norm = head_raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+
+    if matches!(
+        head_norm.as_str(),
+        "coresvp"
+            | "core-svp"
+            | "bkz"
+            | "lattice"
+            | "lwe"
+            | "mlwe"
+            | "rlwe"
+            | "sis"
+            | "msis"
+            | "ring-sis"
+            | "ringsis"
+            | "ml-kem-512"
+            | "ml-kem-768"
+            | "ml-kem-1024"
+            | "kyber-512"
+            | "kyber-768"
+            | "kyber-1024"
+            | "kyber512"
+            | "kyber768"
+            | "kyber1024"
+            | "ml-dsa-44"
+            | "ml-dsa-65"
+            | "ml-dsa-87"
+            | "dilithium-2"
+            | "dilithium-3"
+            | "dilithium-5"
+            | "dilithium2"
+            | "dilithium3"
+            | "dilithium5"
+            | "lwe-128"
+            | "lwe-192"
+            | "lwe-256"
+            | "falcon"
+            | "ntru"
+    ) || head_norm.starts_with("bkz")
+        || head_norm.starts_with("coresvp")
+        || head_norm.starts_with("core-svp")
+        || head_norm.starts_with("ml-kem")
+        || head_norm.starts_with("ml-dsa")
+        || head_norm.starts_with("kyber")
+        || head_norm.starts_with("dilithium")
+        || head_norm.starts_with("lwe-")
+    {
+        EstimatorDirectiveFamily::Lattice
+    } else if matches!(
+        head_norm.as_str(),
+        "pollardrho" | "pollard-rho" | "ecdlp" | "dlog" | "ggm" | "tnfs"
+    ) {
+        EstimatorDirectiveFamily::GroupDlog
+    } else if matches!(head_norm.as_str(), "gnfs" | "rsa" | "factoring") {
+        EstimatorDirectiveFamily::FactoringRsa
+    } else if matches!(
+        head_norm.as_str(),
+        "grover"
+            | "symmetric"
+            | "sym"
+            | "aes-256"
+            | "aes256"
+            | "aes-192"
+            | "aes192"
+            | "aes-128"
+            | "aes128"
+            | "chacha20"
+            | "3des"
+            | "tdes"
+            | "des"
+    ) {
+        EstimatorDirectiveFamily::Symmetric
+    } else {
+        EstimatorDirectiveFamily::Other
+    }
+}
+
+/// Cross-check a `refine ... estimators:` entry (`assump_name = est_spec`) for family
+/// compatibility. Returns `Some(reason)` when a known cryptographic assumption is paired
+/// with an estimator from an incompatible mathematical family (e.g., `DDH(G) = CoreSVP`,
+/// `RSA = CoreSVP`, or `MLWE = PollardRho`).
+pub fn check_estimator_family_mismatch(assump_name: &str, est_spec: &str) -> Option<String> {
+    let est_fam = classify_estimator_directive_family(est_spec);
+    if matches!(
+        est_fam,
+        EstimatorDirectiveFamily::Other | EstimatorDirectiveFamily::Symmetric
+    ) {
+        return None;
+    }
+
+    if is_lwe_or_ntcf_family(assump_name) || is_sis_family(assump_name) {
+        if matches!(
+            est_fam,
+            EstimatorDirectiveFamily::GroupDlog | EstimatorDirectiveFamily::FactoringRsa
+        ) {
+            return Some(format!(
+                "lattice assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected CoreSVP / LWE / SIS / BKZ)"
+            ));
+        }
+        return None;
+    }
+
+    if is_shor_dlog_family(assump_name) {
+        if matches!(
+            est_fam,
+            EstimatorDirectiveFamily::Lattice | EstimatorDirectiveFamily::FactoringRsa
+        ) {
+            return Some(format!(
+                "group/discrete-log assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected PollardRho / ECDLP)"
+            ));
+        }
+        return None;
+    }
+
+    if is_shor_factoring_family(assump_name) {
+        if matches!(
+            est_fam,
+            EstimatorDirectiveFamily::Lattice | EstimatorDirectiveFamily::GroupDlog
+        ) {
+            return Some(format!(
+                "factoring/RSA assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected GNFS)"
+            ));
+        }
+        return None;
+    }
+
+    None
+}
+
+fn is_known_symmetric_or_generic_family(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let base = low.split('(').next().unwrap_or(&low).trim();
+    if base.starts_with("zkp.")
+        || base.starts_with("std.assump.")
+        || base.starts_with("pke.")
+        || base.starts_with("kem.")
+        || base.starts_with("sig.")
+        || base.starts_with("aead.")
+        || base.starts_with("mac.")
+    {
+        return true;
+    }
+    if matches!(
+        base,
+        "prf"
+            | "weakprf"
+            | "prp"
+            | "sprp"
+            | "pprf"
+            | "puncture"
+            | "puncturedprf"
+            | "puncturedprf_sec"
+            | "prg"
+            | "prg_sec"
+            | "owf"
+            | "owp"
+            | "tdp"
+            | "crhf"
+            | "collisionresistance"
+            | "preimageresistance"
+            | "secondpreimageresistance"
+            | "indifferentiability"
+            | "idealcipher"
+            | "icm"
+            | "ind_cpa"
+            | "ind_cca"
+            | "ind_cca1"
+            | "ind_cca2"
+            | "int_ctxt"
+            | "int_ptxt"
+            | "ae"
+            | "aead"
+            | "euf_cma"
+            | "suf_cma"
+            | "uf_cma"
+            | "knowledgesoundness"
+            | "hvzk"
+            | "zeroknowledge"
+            | "zk"
+            | "soundness"
+            | "specialsoundness"
+            | "completeness"
+            | "binding"
+            | "hiding"
+            | "extractability"
+            | "unforgeability"
+            | "correctness"
+            | "privacy"
+            | "anonymity"
+            | "unlinkability"
+            | "rom"
+            | "qrom"
+            | "agm"
+            | "ggm"
+            | "otp"
+            | "shamir"
+            | "it_uniform"
+            | "perfect"
+            | "uniform"
+            | "io"
+            | "io_ind"
+            | "io_security"
+            | "slh_dsa"
+            | "slh-dsa"
+            | "monogamy"
+    ) {
+        return true;
+    }
+    let tokens = assumption_tokens(name);
+    low.contains("3des")
+        || low.contains("tdes")
+        || low.contains("tripledes")
+        || low.contains("triple_des")
+        || has_token_or_digits(&tokens, "des")
+        || low.contains("aes")
+        || low.contains("chacha")
+        || low.contains("salsa")
+        || low.contains("sha")
+        || low.contains("blake")
+        || low.contains("keccak")
+        || low.contains("poseidon")
+        || low.contains("ascon")
+        || low.contains("sphincs")
+        || has_token_or_digits(&tokens, "prf")
+        || has_token_or_digits(&tokens, "prp")
+        || has_token_or_digits(&tokens, "sprp")
+        || has_token_or_digits(&tokens, "prg")
+        || has_token_or_digits(&tokens, "owf")
+        || has_token_or_digits(&tokens, "crhf")
+        || has_token_or_digits(&tokens, "aead")
+        || has_token_or_digits(&tokens, "mac")
+        || has_token_or_digits(&tokens, "hmac")
+}
+
 fn classify_and_estimate_assumption(
     name: &str,
     profile: &RefineProfile,
     lambda: f64,
 ) -> (f64, Option<f64>, String) {
     let shor_broken = is_shor_broken_assumption(name);
+    let base_low = name
+        .split('(')
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_lowercase();
+    let is_declared = profile.declared_assumptions.contains(&base_low);
+    let is_known_family = is_lwe_or_ntcf_family(name)
+        || is_sis_family(name)
+        || is_shor_factoring_family(name)
+        || is_quantum_physical_assumption(name)
+        || is_shor_dlog_family(name)
+        || is_known_symmetric_or_generic_family(name);
 
-    // 0. Check explicit `refine { estimators: ... }` override first.
-    if let Some(spec) = lookup_estimator_override(name, &profile.estimators) {
-        if let Some((c, q_bits, mut label)) = eval_estimator_override(spec, name, profile, lambda) {
-            // CRITICAL SOUNDNESS GUARD: an `estimators:` override MUST NEVER raise
-            // `direct_quantum_bits` above 0.0 for a Shor-broken assumption!
-            if shor_broken {
-                if q_bits.unwrap_or(0.0) > 0.0 && !label.contains("[Shor-broken]") {
-                    label.push_str(" [Shor-broken]");
+    // 0. Check explicit `refine { estimators: ... }` override first — ONLY for known
+    //    cryptographic families or explicitly declared `assumption` items. Never let an
+    //    undeclared assumption fabricate bit-security via `estimators:`.
+    if is_known_family || is_declared {
+        if let Some(spec) = lookup_estimator_override(name, &profile.estimators) {
+            if let Some((c, q_bits, mut label)) = eval_estimator_override(spec, name, profile, lambda) {
+                // CRITICAL SOUNDNESS GUARD: an `estimators:` override MUST NEVER raise
+                // `direct_quantum_bits` above 0.0 for a Shor-broken assumption!
+                if shor_broken {
+                    if q_bits.unwrap_or(0.0) > 0.0 && !label.contains("[Shor-broken]") {
+                        label.push_str(" [Shor-broken]");
+                    }
+                    return (c, Some(0.0), label);
                 }
-                return (c, Some(0.0), label);
+                return (c, q_bits, label);
             }
-            return (c, q_bits, label);
         }
     }
 
@@ -1550,9 +1831,18 @@ fn classify_and_estimate_assumption(
         return (c, Some(q_bits), label.to_string());
     }
 
-    // 6. Default generic PRF/symmetric assumption
-    let (c, q_bits, label) = estimate_symmetric(name, Some(lambda));
-    (c, Some(q_bits), label.to_string())
+    // 6. Known symmetric/generic standard assumption or explicitly declared custom assumption
+    if is_known_symmetric_or_generic_family(name) {
+        let (c, q_bits, label) = estimate_symmetric(name, Some(lambda));
+        return (c, Some(q_bits), label.to_string());
+    }
+    if is_declared {
+        let (c, q_bits, _) = estimate_symmetric(name, Some(lambda));
+        return (c, Some(q_bits), "CustomAssumption/Grover".to_string());
+    }
+
+    // 7. Unknown, undeclared assumption: fail closed instead of silently fabricating 128b!
+    (0.0, Some(0.0), "UnknownAssumption(unmodeled)".to_string())
 }
 
 fn build_suggestions(
@@ -1640,6 +1930,11 @@ fn build_suggestions(
         let req = (target + 2.0 * profile.q_h.unwrap_or(1.0).max(profile.delta.unwrap_or(1.0)).log2()).ceil() as u32;
         tips.push(format!(
             "Increase hash/security parameter lambda to >= {req} bits to overcome birthday collision loss."
+        ));
+    } else if direct < 1e-6 && !is_known_symmetric_or_generic_family(bottleneck) {
+        let base = bottleneck.split('(').next().unwrap_or(bottleneck).trim();
+        tips.push(format!(
+            "Assumption '{bottleneck}' is unmodeled; declare `assumption {base}:` with a concrete estimator or use a standard assumption from `std.assump.*`."
         ));
     } else {
         tips.push(format!(

@@ -1,0 +1,15 @@
+// Standard Decisional Diffie-Hellman (DDH) assumption games (Spec 15 §3.2-3.3).
+// Advantage: |Pr[DDH.Real(G, B)] - Pr[DDH.Ideal(G, B)]|
+assumption DDH(G):
+  game Real(B: adversary):
+    a <-$ G.Scalar
+    b <-$ G.Scalar
+    out <- B.distinguish(G.g ^ a, G.g ^ b, G.g ^ (a * b))
+    return out
+
+  game Ideal(B: adversary):
+    a <-$ G.Scalar
+    b <-$ G.Scalar
+    c <-$ G.Scalar
+    out <- B.distinguish(G.g ^ a, G.g ^ b, G.g ^ c)
+    return out

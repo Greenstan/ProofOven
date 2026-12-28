@@ -508,17 +508,121 @@ function buildTerminalCard(props: TerminalOutputViewProps): {
         ])
         if (Array.isArray(th.hops)) {
           for (const hop of th.hops) {
-            const hopOk = String(hop.status || '').toLowerCase().includes('verif') || hop.verified
+            const statusRaw = String(hop.status || '').trim()
+            const statusLower = statusRaw.toLowerCase()
+            const isVerified =
+              hop.verified === true ||
+              statusLower.includes('verif') ||
+              statusLower === 'proved'
+            const isAdmitted =
+              !isVerified &&
+              (statusLower === 'admitted' ||
+                statusLower === 'unchecked' ||
+                statusLower === 'par_baked' ||
+                statusLower === 'parbaked' ||
+                statusLower === 'inconclusive')
+            const iconText = isVerified ? '    ✓ ' : isAdmitted ? '    ◐ ' : '    ✗ '
+            const iconTone: TerminalTone = isVerified
+              ? 'emerald'
+              : isAdmitted
+                ? 'amber'
+                : 'crimson'
+            const statusTag = isAdmitted
+              ? ` (${statusLower === 'par_baked' || statusLower === 'parbaked' ? 'admitted' : statusLower})`
+              : ''
+            const fromGame = hop.from_game ?? hop.from ?? 'H_i'
+            const toGame = hop.to_game ?? hop.to ?? 'H_j'
+            const tactic = hop.tactic ?? hop.strategy
+            const lossExpr = hop.loss_expr ?? hop.loss
             thSec.push([
-              seg(hopOk ? '    ✓ ' : '    ✗ ', hopOk ? 'emerald' : 'crimson'),
-              seg(`${hop.from || 'H_i'} ~> ${hop.to || 'H_j'}`, 'plain'),
-              hop.strategy ? seg(` by ${hop.strategy}`, 'dim') : seg('', 'plain'),
-              hop.loss ? seg(` | loss: ${hop.loss}`, 'amber') : seg('', 'plain'),
+              seg(iconText, iconTone),
+              seg(`${fromGame} ~> ${toGame}`, 'plain'),
+              tactic ? seg(` by ${tactic}`, 'dim') : seg('', 'plain'),
+              statusTag ? seg(statusTag, 'amber') : seg('', 'plain'),
+              lossExpr ? seg(` | loss: ${lossExpr}`, 'amber') : seg('', 'plain'),
             ])
           }
         }
       }
       sections.push(thSec)
+    }
+
+    // Collect and deduplicate diagnostics across top-level WASM diags, report diags, and theorem diags
+    type BakeDiag = {
+      code: string
+      severity: 'error' | 'warning' | 'info'
+      message: string
+      line?: number
+      col?: number
+      hint?: string
+    }
+    const diagList: BakeDiag[] = []
+    const seenDiag = new Set<string>()
+    const pushDiag = (d: any) => {
+      if (!d || typeof d !== 'object') return
+      const code = String(d.code || 'DIAG')
+      const sevRaw = String(d.severity || 'warning').toLowerCase()
+      const severity: 'error' | 'warning' | 'info' =
+        sevRaw === 'error' ? 'error' : sevRaw === 'info' || sevRaw === 'note' ? 'info' : 'warning'
+      const message = String(d.message || '')
+      const line = typeof d.line === 'number' ? d.line : undefined
+      const col = typeof d.col === 'number' ? d.col : undefined
+      const hint =
+        typeof d.hint === 'string' && d.hint.trim()
+          ? d.hint.trim()
+          : Array.isArray(d.repair_recipe) && d.repair_recipe.length > 0
+            ? d.repair_recipe.join(' ')
+            : undefined
+      const key = `${code}|${severity}|${message}`
+      if (seenDiag.has(key)) return
+      seenDiag.add(key)
+      diagList.push({ code, severity, message, line, col, hint })
+    }
+    if (Array.isArray(res.diagnostics)) {
+      for (const d of res.diagnostics) pushDiag(d)
+    }
+    if (Array.isArray(res.report?.diagnostics)) {
+      for (const d of res.report.diagnostics) pushDiag(d)
+    }
+    for (const th of theorems) {
+      if (Array.isArray(th.diagnostics)) {
+        for (const d of th.diagnostics) pushDiag(d)
+      }
+    }
+
+    const errors = diagList.filter((d) => d.severity === 'error')
+    const warnings = diagList.filter((d) => d.severity !== 'error')
+
+    if (errors.length > 0) {
+      const errSec: StyledLine[] = [[seg(`Diagnostics (${errors.length} error${errors.length === 1 ? '' : 's'})`, 'crimson')]]
+      for (const d of errors) {
+        const loc = d.line && d.line > 0 ? ` L${d.line}${d.col ? `:${d.col}` : ''}` : ''
+        errSec.push([
+          seg(`  [${d.code}]`, 'crimson'),
+          loc ? seg(loc, 'dim') : seg('', 'plain'),
+        ])
+        pushWrappedField(errSec, '    ', d.message, maxW, 'plain')
+        if (d.hint) {
+          pushWrappedField(errSec, '    Repair: ', d.hint, maxW, 'dim')
+        }
+      }
+      sections.push(errSec)
+    }
+
+    if (warnings.length > 0) {
+      const warnSec: StyledLine[] = [[seg(`Warnings (${warnings.length})`, 'amber')]]
+      for (const d of warnings) {
+        const loc = d.line && d.line > 0 ? ` L${d.line}${d.col ? `:${d.col}` : ''}` : ''
+        warnSec.push([
+          seg(`  [${d.code}]`, 'amber'),
+          loc ? seg(loc, 'dim') : seg('', 'plain'),
+        ])
+        pushWrappedField(warnSec, '    ', d.message, maxW, 'plain')
+        if (d.hint) {
+          pushWrappedField(warnSec, '    Repair: ', d.hint, maxW, 'dim')
+        }
+      }
+      sections.push(warnSec)
     }
 
     if (res.lean_code) {
@@ -539,7 +643,16 @@ function buildTerminalCard(props: TerminalOutputViewProps): {
       sections,
       vs.accent,
     )
-    const exitCode = vs.accent === 'crimson' ? 5 : vs.accent === 'orange' ? 4 : 0
+    const vLower = String(res.verdict || '').toLowerCase()
+    const exitCode = vLower.includes('burntweak') || vLower.includes('burnt_weak') || vLower.includes('weak')
+      ? 4
+      : vLower.includes('burnt')
+        ? 5
+        : vLower.includes('underbaked')
+          ? 3
+          : vLower.includes('raw') || vLower.includes('error') || vLower.includes('fail')
+            ? 1
+            : 0
     return { ...built, exitCode }
   }
 

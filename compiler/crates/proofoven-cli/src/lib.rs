@@ -443,6 +443,9 @@ enum Commands {
         /// Mutation suite name (soundness|v2-soundness|all)
         #[arg(long, default_value = "soundness")]
         suite: String,
+        /// Run source-level cryptographic mutation operators against a `.oven` file (Spec 15 §2)
+        #[arg(long)]
+        source: Option<PathBuf>,
         /// Minimum required kill rate percentage (0.0–100.0)
         #[arg(long, default_value_t = 100.0)]
         require_kill_rate: f64,
@@ -1049,9 +1052,21 @@ where
         }
         Commands::Mutate {
             suite,
+            source,
             require_kill_rate,
             lean_root,
-        } => mutate::cmd_mutate(&suite, require_kill_rate, lean_root.as_deref(), &cfg),
+        } => {
+            if let Some(src_path) = source {
+                mutate::cmd_mutate_source(
+                    &src_path,
+                    require_kill_rate,
+                    lean_root.as_deref(),
+                    &cfg,
+                )
+            } else {
+                mutate::cmd_mutate(&suite, require_kill_rate, lean_root.as_deref(), &cfg)
+            }
+        }
         Commands::AuditAxioms { lean_root } => {
             audit::cmd_audit_axioms(lean_root.as_deref(), &cfg)
         }

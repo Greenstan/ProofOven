@@ -514,6 +514,22 @@ theorem proto_inherited_qpt_rejects_128
 proof:
   QuantumProto ~> Ideal_QP by reduce PRF using Red_QP | loss: Adv(PRF)
 
+assumption SecretPRF:
+  game Real:
+    x <-$ Z_q
+    return x
+  game Ideal:
+    x <-$ Z_q
+    return x
+
+assumption DirectH:
+  game Real:
+    x <-$ Z_q
+    return x
+  game Ideal:
+    x <-$ Z_q
+    return x
+
 theorem benign_names_no_shor_false_positive
   assuming SecretPRF, Correctness, DirectH
   threat quantum prover (QPT)
@@ -663,6 +679,14 @@ theorem dir_pollard_p384
   bound: Adv(DDH(G))
 proof:
   Real_P ~> Ideal_P by reduce DDH(G) using Red_P | loss: Adv(DDH(G))
+
+assumption CustomSym:
+  game Real:
+    x <-$ Z_q
+    return x
+  game Ideal:
+    x <-$ Z_q
+    return x
 
 theorem dir_grover_256
   assuming CustomSym

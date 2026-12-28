@@ -27,6 +27,7 @@ pub use game_lower::{
 };
 pub use infoflow::{check_infoflow, InfoFlowFinding, InfoFlowReport, Label};
 pub use mutants::{soundness_mutant_suite, MutantSpec};
+pub use prover::{STD_ASSUMP_DDH_SRC, STD_NOTION_IND_CPA_SRC};
 pub use recurrence::{parse_and_solve, solve_master, solve_simple, MasterRecurrence, MasterSolution};
 pub use types::*;
 

@@ -51,6 +51,7 @@ pub struct ArtifactFileReport {
     pub tests_passed: usize,
     pub tests_failed: usize,
     pub cert_backend: String,
+    pub v3_semantic_certified: bool,
     pub certificates_verified: usize,
     pub certificates_failed: usize,
     pub cert_blake3: Option<String>,
@@ -96,6 +97,7 @@ pub struct ArtifactBadgeV1 {
     pub tests_passed: usize,
     pub tests_failed: usize,
     pub cert_backend: String,
+    pub v3_semantic_certified: bool,
     pub certificates_verified: usize,
     pub certificates_failed: usize,
     pub strict_mode: bool,
@@ -349,6 +351,7 @@ fn verify_single_oven_file(
                     tests_passed: 0,
                     tests_failed: 0,
                     cert_backend: "None".to_string(),
+                    v3_semantic_certified: false,
                     certificates_verified: 0,
                     certificates_failed: 0,
                     cert_blake3: None,
@@ -505,6 +508,7 @@ fn verify_single_oven_file(
 
     // Stage 4: Shared Kernel Certification (zero drift with `oven bake`)
     let mut cert_backend = "None".to_string();
+    let mut v3_semantic_certified = false;
     let mut certificates_verified = 0usize;
     let mut certificates_failed = 0usize;
     let mut cert_blake3: Option<String> = None;
@@ -537,6 +541,7 @@ fn verify_single_oven_file(
             certify_rust,
             certify_lean,
             certify_both,
+            strict: opts.strict && !opts.no_lean,
             no_lean: false,
             cert_v2: opts.cert_v2,
         };
@@ -548,6 +553,7 @@ fn verify_single_oven_file(
             &s4_opts,
         )?;
         cert_backend = s4.cert_backend.to_string();
+        v3_semantic_certified = s4.v3_semantic_certified;
         certificates_verified = s4.certificates_verified;
         certificates_failed = s4.certificates_failed;
         cert_blake3 = s4.cert_blake3;
@@ -578,8 +584,7 @@ fn verify_single_oven_file(
         verdict = OvenVerdict::Raw;
     }
 
-    // Spec 15 F1: `Baked` is reserved for V3 semantic certificates (currently pending Slice 1).
-    let v3_semantic_certified = false;
+    // Spec 15 F1: `Baked` is strictly reserved for V3 semantic certificates.
     if verdict == OvenVerdict::Baked && !v3_semantic_certified {
         verdict = OvenVerdict::Proofed;
         details.push(
@@ -603,6 +608,7 @@ fn verify_single_oven_file(
             tests_passed,
             tests_failed,
             cert_backend,
+            v3_semantic_certified,
             certificates_verified,
             certificates_failed,
             cert_blake3,
@@ -897,8 +903,14 @@ pub fn cmd_verify_artifact(
     });
 
     // Spec 15 F1: `Gold / Certified` (`L3 Certified`) is strictly reserved for V3 semantic
-    // certificates. Flip `v3_semantic_certified` only once a real V3 Lean semantic proof verifies.
-    let v3_semantic_certified = false;
+    // certificates (every theorem file must pass V3 Core certification, plus live Lean 4
+    // when `--certify-lean`/`--certify-both`/`--strict` is active).
+    let v3_semantic_certified = !file_reports.is_empty()
+        && file_reports
+            .iter()
+            .filter(|f| f.theorems > 0)
+            .all(|f| f.v3_semantic_certified)
+        && file_reports.iter().any(|f| f.v3_semantic_certified);
     let structurally_checked_l3 = !is_failed
         && open_admits == 0
         && matches!(overall_verdict, OvenVerdict::Baked | OvenVerdict::Proofed)
@@ -972,6 +984,7 @@ pub fn cmd_verify_artifact(
         tests_passed,
         tests_failed,
         cert_backend,
+        v3_semantic_certified,
         certificates_verified,
         certificates_failed,
         strict_mode: opts.strict,
