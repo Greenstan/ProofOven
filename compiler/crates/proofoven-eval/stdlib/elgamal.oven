@@ -1,0 +1,68 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Exponential ElGamal Encryption
+// Built over Layer-0 Rust kernels: Ristretto255, P256, from_bytes_be.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+fn elgamal_keygen(curve_name: String) -> Tuple:
+  order = Ristretto255.order()
+  g = Ristretto255.generator()
+  if curve_name == "P256":
+    order = P256.order()
+    g = P256.generator()
+  rbuf = __l0_rand_bytes(32)
+  sk = from_bytes_be(rbuf) % order
+  if sk == 0:
+    sk = 1
+  pk = sk * g
+  return (sk, pk)
+
+fn elgamal_encrypt(pk, m: Int) -> Tuple:
+  if not __l0_ec_is_point(pk):
+    __l0_fail("ElGamal.encrypt pk must be an EC point")
+  curve = __l0_ec_curve(pk)
+  order = Ristretto255.order()
+  g = Ristretto255.generator()
+  if curve == "P256":
+    order = P256.order()
+    g = P256.generator()
+  rbuf = __l0_rand_bytes(32)
+  r = from_bytes_be(rbuf) % order
+  c1 = r * g
+  gm = m * g
+  pkr = r * pk
+  c2 = gm + pkr
+  return (c1, c2)
+
+fn elgamal_decrypt(sk: Int, c1, c2, max_m: Int) -> Int:
+  shared = sk * c1
+  gm = c2 - shared
+  curve = __l0_ec_curve(c1)
+  g = Ristretto255.generator()
+  cur = Ristretto255.identity()
+  if curve == "P256":
+    g = P256.generator()
+    cur = P256.identity()
+  m = 0
+  while m <= max_m @ expected_iters(max_m):
+    if cur == gm:
+      return m
+    cur = cur + g
+    m = m + 1
+  __l0_fail("ElGamal.decrypt: small discrete log not found in bound")
+  return 0
+
+theorem elgamal_ind_cpa_ddh
+  assuming DDH(G)
+  threat malicious (PPT)
+  claim: Real_ElGamal_IND_CPA ~= Ideal_Uniform_Ciphertext
+  bound: Adv(DDH(G))
+proof:
+  Real_ElGamal_IND_CPA
+    ~> H_Blind                 by egg (group_exp_comm) | loss: 0
+    ~> Ideal_Uniform_Ciphertext by reduce DDH(G) using Red_ElGamal_DDH | loss: Adv(DDH(G))
+
+refine elgamal_ind_cpa_ddh:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: G = Curve.P384

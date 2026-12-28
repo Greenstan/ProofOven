@@ -38,9 +38,18 @@ use proofoven_cryptanalysis::{
 use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
 use proofoven_ir::{
-    scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict, PrimitiveStatus, Severity,
+    lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
+    PrimitiveStatus, Severity, TypedIr,
 };
-use proofoven_lean_bridge::{emit_lean_certificate, verify_with_lean, LeanCertResult};
+use proofoven_certcheck::{
+    check_certificate, check_certificate_json, compute_cert_blake3, CertCheckResult, CheckLimits,
+    ProofCertificateV1, RigorLevel,
+};
+use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
+use proofoven_lean_bridge::{
+    emit_certcheck_v1, emit_lean_certificate, verify_with_certcheck_and_lean, verify_with_lean,
+    DifferentialCertReport, LeanCertResult, E_CERTCHECK_LEAN_DIVERGENCE,
+};
 use proofoven_prover::{
     check_infoflow, prove_ir, synthesize_simulator, CegisResult, HopStatus, InfoFlowReport,
     ProverConfig, SecurityMetric,
@@ -68,6 +77,10 @@ pub struct BakeOptions<'a> {
     pub synthesize_sim: bool,
     pub auto_resolve: bool,
     pub suggest_primitives: bool,
+    pub certify_rust: bool,
+    pub certify_lean: bool,
+    pub certify_both: bool,
+    pub emit_cert: Option<&'a Path>,
 }
 
 fn format_horizon_lines(horizon: &EpistemicHorizonReceipt, cfg: &RenderConfig) -> Vec<String> {
@@ -108,22 +121,27 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
 /// Final certification gate for `oven bake`.
 ///
 /// Earlier stages use `Baked` to mean "no obstruction found". A user-facing
-/// `✓ BAKED` additionally requires an L3 run whose Lean 4 certificate verified
-/// with a clean `#print axioms` audit; otherwise the verdict becomes
-/// `◌ PROOFED` and the reason is returned. Non-`Baked` verdicts pass through.
+/// `✓ BAKED` additionally requires an L3 run certified either by a verified
+/// Lean 4 certificate (with clean `#print axioms`) or via `--certify-rust`
+/// (`proofoven-certcheck`) / `--certify-both` (1-to-1 differential parity);
+/// otherwise the verdict becomes `◌ PROOFED` and the reason is returned.
+/// Non-`Baked` verdicts pass through.
 fn certify_verdict(
     verdict: OvenVerdict,
     level: Level,
     lean: Option<&LeanCertResult>,
+    rust_certified: bool,
 ) -> (OvenVerdict, Option<String>) {
     if verdict != OvenVerdict::Baked {
         return (verdict, None);
     }
     let reason = if level != Level::L3 {
         format!(
-            "{} run; certification requires L3 and a verified Lean 4 certificate",
+            "{} run; certification requires L3 and a verified certificate",
             level_name(level)
         )
+    } else if rust_certified {
+        return (OvenVerdict::Baked, None);
     } else {
         match lean {
             Some(c) if c.verified && c.axiom_audit_clean => return (OvenVerdict::Baked, None),
@@ -557,40 +575,222 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         final_verdict = OvenVerdict::ParBaked;
     }
 
-    // Stage 4: Live Lean 4 Kernel Certification & `#print axioms`
+    // Stage 4: Live Lean 4 Kernel / Pure-Rust `proofoven-certcheck` Certification
     let lean_root = find_lean_root(None);
     let mut emitted_lean_path: Option<String> = None;
+    let mut emitted_cert_path: Option<String> = None;
     let mut lean_cert: Option<LeanCertResult> = None;
+    let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
+    let mut differential_reports: Vec<DifferentialCertReport> = Vec::new();
+    let mut rust_certified = false;
     let mut lean_stage_note: String;
+
+    let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
+    let certify_lean_only = opts.certify_lean && !certify_both;
+    // Default L3 certification uses independent pure-Rust `proofoven-certcheck`
+    // unless the user explicitly selects `--certify-lean`, `--certify-both`, or `--no-lean`.
+    let certify_rust_only =
+        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
+
+    // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
+    let canonical_certs: Vec<ProofCertificateV1> =
+        if opts.emit_cert.is_some() || certify_rust_only || certify_both {
+            emit_certcheck_v1(ir, &prover_report, eff_level == Level::L3)
+        } else {
+            Vec::new()
+        };
+
+    if let Some(cert_out) = opts.emit_cert {
+        if let Some(parent) = cert_out.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    emit_io_error(
+                        &parent.display().to_string(),
+                        &format!("failed to create --emit-cert directory: {e}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+            }
+        }
+        let json_payload = if canonical_certs.len() == 1 {
+            serde_json::to_string_pretty(&canonical_certs[0])
+        } else {
+            serde_json::to_string_pretty(&canonical_certs)
+        };
+        match json_payload {
+            Ok(s) => {
+                if let Err(e) = fs::write(cert_out, s) {
+                    emit_io_error(&cert_out.display().to_string(), &e.to_string(), cfg);
+                    return 1;
+                }
+                emitted_cert_path = Some(cert_out.display().to_string());
+            }
+            Err(e) => {
+                emit_io_error("emit-cert", &format!("failed to serialize certificate: {e}"), cfg);
+                return 1;
+            }
+        }
+    }
 
     let should_emit_lean = !prover_report.theorems.is_empty()
         && (eff_level >= Level::L2 || opts.export_lean.is_some());
     if should_emit_lean {
-        let cert_source = emit_lean_certificate(ir, &prover_report);
-        if let Some(dir) = opts.export_lean {
-            if let Err(e) = fs::create_dir_all(dir) {
-                emit_io_error(
-                    &dir.display().to_string(),
-                    &format!("failed to create --export-lean directory: {e}"),
-                    cfg,
-                );
-                return 1;
+        if opts.export_lean.is_some() {
+            let cert_source = emit_lean_certificate(ir, &prover_report);
+            if let Some(dir) = opts.export_lean {
+                if let Err(e) = fs::create_dir_all(dir) {
+                    emit_io_error(
+                        &dir.display().to_string(),
+                        &format!("failed to create --export-lean directory: {e}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+                let out_file = dir.join(format!("{stem}.lean"));
+                if let Err(e) = fs::write(&out_file, &cert_source) {
+                    emit_io_error(&out_file.display().to_string(), &e.to_string(), cfg);
+                    return 1;
+                }
+                emitted_lean_path = Some(out_file.display().to_string());
             }
-            let out_file = dir.join(format!("{stem}.lean"));
-            if let Err(e) = fs::write(&out_file, &cert_source) {
-                emit_io_error(&out_file.display().to_string(), &e.to_string(), cfg);
-                return 1;
-            }
-            emitted_lean_path = Some(out_file.display().to_string());
         }
 
-        if eff_level == Level::L3 && !opts.no_lean && prover_report.verdict == OvenVerdict::Baked {
+        if eff_level == Level::L3 && prover_report.verdict == OvenVerdict::Baked && certify_rust_only {
+            let t0 = Instant::now();
+            let mut all_ok = !canonical_certs.is_empty();
+            for (idx, cert) in canonical_certs.iter().enumerate() {
+                let res = check_certificate(cert, &CheckLimits::default());
+                if !res.accepted {
+                    all_ok = false;
+                    let code = res
+                        .diagnostic_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_REJECTED");
+                    let detail = res
+                        .reject_reason
+                        .as_ref()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "certificate rejected".to_string());
+                    all_diags.push(DiagnosticEnvelope::error(
+                        code,
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!(
+                            "pure-Rust proofoven-certcheck rejected certificate #{idx} (`{}`): {detail}",
+                            cert.theorem_name
+                        ),
+                    ));
+                    final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
+                }
+                rust_cert_results.push(res);
+            }
+            let elapsed_us = t0.elapsed().as_micros();
+            if all_ok {
+                rust_certified = true;
+                lean_stage_note = format!(
+                    "Rust-Checked (proofoven-certcheck) — verified {} certificate(s) in {elapsed_us} µs (no Lean required)",
+                    rust_cert_results.len()
+                );
+            } else {
+                lean_stage_note = format!(
+                    "Rust-Checked (proofoven-certcheck) REJECTED certificate(s) ({elapsed_us} µs)"
+                );
+            }
+        } else if eff_level == Level::L3 && prover_report.verdict == OvenVerdict::Baked && certify_both {
+            if let Some(ref root) = lean_root {
+                let mut all_agreed = true;
+                let mut all_accepted = !canonical_certs.is_empty();
+                let mut total_rust_us = 0u64;
+                let mut total_lean_ms = 0u64;
+                let mut bridge_err: Option<String> = None;
+
+                for (idx, cert) in canonical_certs.iter().enumerate() {
+                    match verify_with_certcheck_and_lean(cert, root) {
+                        Ok(diff) => {
+                            total_rust_us = total_rust_us.saturating_add(diff.rust_elapsed_us);
+                            total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms);
+                            if !diff.agreed {
+                                all_agreed = false;
+                                all_accepted = false;
+                                all_diags.push(DiagnosticEnvelope::error(
+                                    E_CERTCHECK_LEAN_DIVERGENCE,
+                                    OvenVerdict::Burnt,
+                                    Span::default(),
+                                    format!(
+                                        "{E_CERTCHECK_LEAN_DIVERGENCE}: certificate #{idx} (`{}`) diverged between proofoven-certcheck (rust_ok={}) and live Lean 4 (lean_ok={}): {:?} | {}",
+                                        cert.theorem_name,
+                                        diff.rust_ok,
+                                        diff.lean_ok,
+                                        diff.rust_reasons,
+                                        diff.lean_stderr.trim()
+                                    ),
+                                ));
+                                final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
+                            } else if !diff.rust_ok {
+                                all_accepted = false;
+                                all_diags.push(DiagnosticEnvelope::error(
+                                    "E_CERT_REJECTED",
+                                    OvenVerdict::Burnt,
+                                    Span::default(),
+                                    format!(
+                                        "Both proofoven-certcheck and live Lean 4 rejected certificate #{idx} (`{}`): {:?}",
+                                        cert.theorem_name, diff.rust_reasons
+                                    ),
+                                ));
+                                final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
+                            }
+                            differential_reports.push(diff);
+                        }
+                        Err(err) => {
+                            all_accepted = false;
+                            bridge_err = Some(err);
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(err) = bridge_err {
+                    all_diags.push(DiagnosticEnvelope::error(
+                        "E_LEAN_BRIDGE_ERROR",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "--certify-both requires live Lean 4, which could not be run: {err}"
+                        ),
+                    ));
+                    final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+                    lean_stage_note = format!("--certify-both failed: Lean 4 unavailable ({err})");
+                } else if !all_agreed {
+                    lean_stage_note = format!(
+                        "{E_CERTCHECK_LEAN_DIVERGENCE}: Rust <-> Lean 4 disagreement detected!"
+                    );
+                } else if all_accepted {
+                    rust_certified = true;
+                    lean_stage_note = format!(
+                        "Dual-Certified (Rust + Lean 4) — 1-to-1 parity verified {} cert(s) (proofoven-certcheck: {total_rust_us} µs, live Lean 4: {total_lean_ms} ms)",
+                        differential_reports.len()
+                    );
+                } else {
+                    lean_stage_note = "Both proofoven-certcheck and live Lean 4 rejected certificate(s)".to_string();
+                }
+            } else {
+                all_diags.push(DiagnosticEnvelope::error(
+                    "E_LEAN_ROOT_INVALID",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    "--certify-both requires the Lean 4 workspace (`lean/`), which was not found".to_string(),
+                ));
+                final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+                lean_stage_note = "--certify-both failed: Lean 4 workspace (`lean/`) not found".to_string();
+            }
+        } else if eff_level == Level::L3 && certify_lean_only && prover_report.verdict == OvenVerdict::Baked {
             if let Some(ref root) = lean_root {
                 match verify_with_lean(ir, &prover_report, root) {
                     Ok(res) => {
                         if res.verified && res.axiom_audit_clean {
                             lean_stage_note = format!(
-                                "Live Lean 4 kernel verified `{}` ({}ms, axioms: [{}])",
+                                "Lean-Certified (Lean 4): Live Lean 4 kernel verified `{}` ({}ms, axioms: [{}])",
                                 res.module_name,
                                 res.elapsed_ms,
                                 res.axioms_used.join(", ")
@@ -659,6 +859,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     if let Some(ref p) = emitted_lean_path {
         lean_stage_note.push_str(&format!(" → {p}"));
     }
+    if let Some(ref p) = emitted_cert_path {
+        lean_stage_note.push_str(&format!(" [cert: {p}]"));
+    }
 
     // Stage 5: Concrete Bit-Security & Tightness Probe
     let complexities: Vec<_> = prover_report
@@ -669,8 +872,25 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
     let (gated_verdict, uncertified_reason) =
-        certify_verdict(final_verdict, eff_level, lean_cert.as_ref());
+        certify_verdict(final_verdict, eff_level, lean_cert.as_ref(), rust_certified);
     let final_verdict = gated_verdict;
+
+    let certification_backend: &'static str = if final_verdict == OvenVerdict::Baked {
+        if certify_both && rust_certified {
+            "Dual-Certified (Rust + Lean 4)"
+        } else if certify_rust_only && rust_certified {
+            "Rust-Checked (proofoven-certcheck)"
+        } else if lean_cert
+            .as_ref()
+            .is_some_and(|c| c.verified && c.axiom_audit_clean)
+        {
+            "Lean-Certified (Lean 4)"
+        } else {
+            "Uncertified"
+        }
+    } else {
+        "Uncertified"
+    };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let exit_code = final_verdict.exit_code(opts.strict);
@@ -683,6 +903,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     if cfg.is_json() {
         let stage = match final_verdict {
             OvenVerdict::Burnt if lean_cert.as_ref().is_some_and(|c| !c.verified || !c.axiom_audit_clean) => "lean",
+            OvenVerdict::Burnt if !rust_cert_results.is_empty() || !differential_reports.is_empty() => "certcheck",
             OvenVerdict::Burnt | OvenVerdict::Underbaked => "prover",
             OvenVerdict::BurntWeak => "complexity",
             _ => "certify",
@@ -691,6 +912,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "ok": exit_code == 0,
             "stage": stage,
             "verdict": final_verdict,
+            "certification_backend": certification_backend,
             "uncertified_reason": uncertified_reason,
             "exit_code": exit_code,
             "strict": opts.strict,
@@ -708,7 +930,10 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "synthesized_simulators": synthesized_sims,
             "prover": prover_report,
             "lean_cert": lean_cert,
+            "rust_certs": rust_cert_results,
+            "differential_certs": differential_reports,
             "exported_lean": emitted_lean_path,
+            "emitted_cert": emitted_cert_path,
             "complexity": complexities,
             "horizon": analysis.horizon,
             "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
@@ -764,6 +989,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     ];
     if let Some(reason) = &uncertified_reason {
         fine_print.push(format!("  • Certification: not certified ({reason})"));
+    } else if final_verdict == OvenVerdict::Baked {
+        fine_print.push(format!("  • Certification: {certification_backend}"));
     }
 
     if !prover_report.theorems.is_empty() {
@@ -2653,4 +2880,464 @@ pub fn cmd_attack(
         )
     );
     exit_code
+}
+
+/// Diagnostic code emitted when `oven verify-cert --source <file.oven>` detects a
+/// pre-checker header binding mismatch between a `ProofCertificateV1` and the `.oven` source.
+pub const E_CERT_SOURCE_MISMATCH: &str = "E_CERT_SOURCE_MISMATCH";
+
+fn check_cert_source_binding(
+    certs: &[ProofCertificateV1],
+    ir: &TypedIr,
+    source_path: &Path,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    for (idx, cert) in certs.iter().enumerate() {
+        // 1) Cryptographic TypedIR BLAKE3 digest binding
+        if cert.typed_ir_blake3 != ir.blake3_digest {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): typed_ir_blake3 mismatch (cert={}, source={})",
+                cert.theorem_name, cert.typed_ir_blake3, ir.blake3_digest
+            ));
+        }
+
+        // 2) Rigor level binding (source L3 must not be downgraded in certificate)
+        if ir.level == Level::L3 && cert.rigor_level != RigorLevel::L3 {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): rigor_level mismatch (cert={:?}, source=L3)",
+                cert.theorem_name, cert.rigor_level
+            ));
+        }
+
+        // 3) Theorem name binding (supports single-case `thm` and multi-case `thm__case`)
+        let matched_thm = ir.theorem_items.iter().find(|t| {
+            t.name == cert.theorem_name
+                || cert
+                    .theorem_name
+                    .starts_with(&format!("{}__", t.name))
+        });
+        let Some(thm) = matched_thm else {
+            let available: Vec<&str> = ir.theorem_items.iter().map(|t| t.name.as_str()).collect();
+            mismatches.push(format!(
+                "cert[{idx}]: theorem `{}` not declared in source `{}` (declared: [{}])",
+                cert.theorem_name,
+                source_path.display(),
+                available.join(", ")
+            ));
+            continue;
+        };
+
+        // 4) Declared assumptions binding (reject added/weakened or omitted assumptions)
+        let src_assumptions: std::collections::BTreeSet<String> = thm
+            .assuming
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let cert_assumptions: std::collections::BTreeSet<String> = cert
+            .declared_assumptions
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if cert_assumptions != src_assumptions {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): declared_assumptions mismatch (cert={:?}, source={:?})",
+                cert.theorem_name, cert_assumptions, src_assumptions
+            ));
+        }
+
+        // 5) Claimed security bound binding (reject looser/weaker or altered bounds)
+        let mut src_bound = parse_rat_bound(thm.bound.as_deref().unwrap_or("0"));
+        src_bound.canonicalize();
+        let mut cert_bound = cert.claimed_bound.clone();
+        cert_bound.canonicalize();
+        if cert_bound != src_bound {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): claimed_bound mismatch (cert={:?}, source={:?} from `{}`)",
+                cert.theorem_name,
+                cert_bound,
+                src_bound,
+                thm.bound.as_deref().unwrap_or("0")
+            ));
+        }
+    }
+    mismatches
+}
+
+/// Standalone `oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--both] [--json]`:
+/// verifies a canonical `ProofCertificateV1` JSON file using pure-Rust `proofoven-certcheck`,
+/// optionally enforces pre-checker header binding against `<file.oven>`, and optionally
+/// cross-checks 1-to-1 against live `lake env lean`.
+pub fn cmd_verify_cert(
+    cert_path: &Path,
+    source_path: Option<&Path>,
+    lean_root_override: Option<&Path>,
+    both: bool,
+    json_flag: bool,
+    cfg: &RenderConfig,
+) -> i32 {
+    let as_json = json_flag || cfg.is_json();
+    let raw = match fs::read_to_string(cert_path) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_io_error(&cert_path.display().to_string(), &e.to_string(), cfg);
+            return 1;
+        }
+    };
+
+    // Accept either a single canonical `ProofCertificateV1` or a JSON array of certificates.
+    let certs: Vec<ProofCertificateV1> = match serde_json::from_str::<ProofCertificateV1>(&raw) {
+        Ok(single) => vec![single],
+        Err(_) => match serde_json::from_str::<Vec<ProofCertificateV1>>(&raw) {
+            Ok(list) if !list.is_empty() => list,
+            _ => {
+                // Delegate directly to `check_certificate_json` so malformed JSON yields
+                // the canonical `E_CERT_MALFORMED_JSON` verdict & `cert_blake3`.
+                let t0 = Instant::now();
+                let res = check_certificate_json(&raw);
+                let elapsed_us = t0.elapsed().as_micros() as u64;
+                if as_json {
+                    let payload = serde_json::json!({
+                        "ok": false,
+                        "accepted": res.accepted,
+                        "both": both,
+                        "agreed": !both,
+                        "cert_blake3": res.cert_blake3,
+                        "rust_elapsed_us": elapsed_us,
+                        "hops_checked": res.hops_checked,
+                        "lrat_proofs_checked": res.lrat_proofs_checked,
+                        "diagnostic_code": res.diagnostic_code,
+                        "reject_reason": res.reject_reason,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    let msg = res
+                        .reject_reason
+                        .as_ref()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "malformed certificate JSON".to_string());
+                    let sections = vec![vec![
+                        format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                        format!("Digest   {}", cfg.cyan(&res.cert_blake3)),
+                        format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
+                        format!("Reason   {msg}"),
+                    ]];
+                    print!(
+                        "{}",
+                        render_card(
+                            "ProofOven Verify-Cert",
+                            "✗ REJECTED",
+                            &sections,
+                            cfg,
+                            Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                        )
+                    );
+                }
+                return 1;
+            }
+        },
+    };
+
+    // Optional Pre-Checker Boundary Lock (`--source <file.oven>`):
+    // Independently parse & lower `<file.oven>` to `TypedIR` and enforce header binding
+    // (`typed_ir_blake3`, theorem name, declared assumptions, and claimed bound).
+    let mut source_typed_ir_blake3: Option<String> = None;
+    if let Some(src_path) = source_path {
+        let src_text = match fs::read_to_string(src_path) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_io_error(&src_path.display().to_string(), &e.to_string(), cfg);
+                return 1;
+            }
+        };
+        let ast = match proofoven_syntax::parse(&src_text) {
+            Ok(a) => a,
+            Err(errs) => {
+                let joined = errs
+                    .iter()
+                    .map(|e| e.message.clone())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                emit_io_error(
+                    &src_path.display().to_string(),
+                    &format!("failed to parse `--source` file: {joined}"),
+                    cfg,
+                );
+                return 1;
+            }
+        };
+        let compiled = lower_and_check(ast);
+        let ir = &compiled.ir;
+        source_typed_ir_blake3 = Some(ir.blake3_digest.clone());
+        let mismatches = check_cert_source_binding(&certs, ir, src_path);
+        if !mismatches.is_empty() {
+            let first_blake3 = compute_cert_blake3(&certs[0]);
+            if as_json {
+                let payload = serde_json::json!({
+                    "ok": false,
+                    "accepted": false,
+                    "both": both,
+                    "source_bound": true,
+                    "source_matched": false,
+                    "source_path": src_path.display().to_string(),
+                    "source_typed_ir_blake3": ir.blake3_digest,
+                    "cert_blake3": first_blake3,
+                    "diagnostic_code": E_CERT_SOURCE_MISMATCH,
+                    "source_mismatch_reasons": mismatches,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                let mut lines = vec![
+                    format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                    format!("Source   {}", cfg.bold(&src_path.display().to_string())),
+                    format!("Digest   cert {}  ·  source IR {}", cfg.cyan(&first_blake3), cfg.cyan(short_digest(&ir.blake3_digest))),
+                    format!("Verdict  {} ({E_CERT_SOURCE_MISMATCH})", cfg.crimson("✗ REJECTED")),
+                ];
+                for reason in &mismatches {
+                    lines.push(format!("  mismatch: {reason}"));
+                }
+                print!(
+                    "{}",
+                    render_card(
+                        "ProofOven Verify-Cert — Source Binding Rejected",
+                        E_CERT_SOURCE_MISMATCH,
+                        &[lines],
+                        cfg,
+                        Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                    )
+                );
+            }
+            return 1;
+        }
+    }
+
+    if both {
+        let root = match find_lean_root(lean_root_override) {
+            Some(r) => r,
+            None => {
+                emit_io_error(
+                    "verify-cert",
+                    "E_LEAN_ROOT_INVALID: `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)",
+                    cfg,
+                );
+                return 1;
+            }
+        };
+
+        let mut reports: Vec<DifferentialCertReport> = Vec::with_capacity(certs.len());
+        let mut rust_results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
+        for cert in &certs {
+            let r_res = check_certificate(cert, &CheckLimits::default());
+            match verify_with_certcheck_and_lean(cert, &root) {
+                Ok(diff) => {
+                    rust_results.push(r_res);
+                    reports.push(diff);
+                }
+                Err(err) => {
+                    emit_io_error("verify-cert", &err, cfg);
+                    return 1;
+                }
+            }
+        }
+
+        let all_agreed = reports.iter().all(|r| r.agreed);
+        let all_accepted = reports.iter().all(|r| r.rust_ok && r.lean_ok);
+        let total_rust_us: u64 = reports.iter().map(|r| r.rust_elapsed_us).sum();
+        let total_lean_ms: u64 = reports.iter().map(|r| r.lean_elapsed_ms).sum();
+        let first = &reports[0];
+        let first_rust = &rust_results[0];
+
+        let exit_code = if !all_agreed {
+            5
+        } else if all_accepted {
+            0
+        } else {
+            1
+        };
+
+        if as_json {
+            let payload = serde_json::json!({
+                "ok": all_agreed && all_accepted,
+                "accepted": all_accepted,
+                "both": true,
+                "source_bound": source_path.is_some(),
+                "source_matched": source_path.is_some(),
+                "source_path": source_path.map(|p| p.display().to_string()),
+                "source_typed_ir_blake3": source_typed_ir_blake3,
+                "rust_ok": reports.iter().all(|r| r.rust_ok),
+                "lean_ok": reports.iter().all(|r| r.lean_ok),
+                "agreed": all_agreed,
+                "parity_status": if all_agreed { "PARITY_OK" } else { E_CERTCHECK_LEAN_DIVERGENCE },
+                "cert_blake3": first.cert_blake3,
+                "rust_elapsed_us": total_rust_us,
+                "lean_elapsed_ms": total_lean_ms,
+                "diagnostic_code": if !all_agreed {
+                    Some(E_CERTCHECK_LEAN_DIVERGENCE.to_string())
+                } else {
+                    first_rust.diagnostic_code.clone()
+                },
+                "reject_reason": first_rust.reject_reason,
+                "differential": reports,
+                "results": rust_results,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+        } else {
+            let status_label = if !all_agreed {
+                cfg.crimson(E_CERTCHECK_LEAN_DIVERGENCE)
+            } else if all_accepted {
+                cfg.emerald("✓ ACCEPTED (Dual-Certified: Rust + Lean 4 Parity)")
+            } else {
+                cfg.crimson("✗ REJECTED (1-to-1 PARITY)")
+            };
+            let mut lines = vec![
+                format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                format!("Digest   {}", cfg.cyan(&first.cert_blake3)),
+                format!("Verdict  {status_label}"),
+                format!(
+                    "Latency  proofoven-certcheck: {total_rust_us} µs  ·  live Lean 4: {total_lean_ms} ms"
+                ),
+            ];
+            if let (Some(sp), Some(sb)) = (source_path, source_typed_ir_blake3.as_deref()) {
+                lines.push(format!(
+                    "Source   {} (✓ bound to TypedIR {})",
+                    cfg.bold(&sp.display().to_string()),
+                    cfg.cyan(short_digest(sb))
+                ));
+            }
+            for (idx, diff) in reports.iter().enumerate() {
+                lines.push(format!(
+                    "  cert[{idx}] rust_ok={} lean_ok={} agreed={} blake3={}",
+                    diff.rust_ok,
+                    diff.lean_ok,
+                    diff.agreed,
+                    short_digest(&diff.cert_blake3)
+                ));
+                for r in &diff.rust_reasons {
+                    lines.push(format!("    reason: {r}"));
+                }
+            }
+            let border = if all_agreed && all_accepted {
+                (52, 211, 153)
+            } else {
+                cfg.verdict_border_rgb(OvenVerdict::Burnt)
+            };
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Verify-Cert (Dual-Certified: Rust + Lean 4)",
+                    if all_agreed && all_accepted {
+                        "✓ PARITY ACCEPTED"
+                    } else if !all_agreed {
+                        E_CERTCHECK_LEAN_DIVERGENCE
+                    } else {
+                        "✗ PARITY REJECTED"
+                    },
+                    &[lines],
+                    cfg,
+                    Some(border),
+                )
+            );
+        }
+        return exit_code;
+    }
+
+    // Pure-Rust `proofoven-certcheck` verification (sub-millisecond, zero Lean required)
+    let mut results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
+    let mut latencies_us: Vec<u64> = Vec::with_capacity(certs.len());
+    for cert in &certs {
+        let t0 = Instant::now();
+        let res = check_certificate(cert, &CheckLimits::default());
+        latencies_us.push(t0.elapsed().as_micros() as u64);
+        results.push(res);
+    }
+
+    let all_accepted = results.iter().all(|r| r.accepted);
+    let total_us: u64 = latencies_us.iter().sum();
+    let first = &results[0];
+
+    if as_json {
+        let payload = serde_json::json!({
+            "ok": all_accepted,
+            "accepted": all_accepted,
+            "both": false,
+            "source_bound": source_path.is_some(),
+            "source_matched": source_path.is_some(),
+            "source_path": source_path.map(|p| p.display().to_string()),
+            "source_typed_ir_blake3": source_typed_ir_blake3,
+            "cert_blake3": first.cert_blake3,
+            "rust_elapsed_us": total_us,
+            "hops_checked": results.iter().map(|r| r.hops_checked).sum::<usize>(),
+            "lrat_proofs_checked": results.iter().map(|r| r.lrat_proofs_checked).sum::<usize>(),
+            "diagnostic_code": results.iter().find_map(|r| r.diagnostic_code.clone()),
+            "reject_reason": results.iter().find_map(|r| r.reject_reason.clone()),
+            "results": results,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    } else {
+        let mut lines = vec![
+            format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+            format!("Digest   {}", cfg.cyan(&first.cert_blake3)),
+            format!(
+                "Verdict  {} ({total_us} µs, {} cert(s))",
+                if all_accepted {
+                    cfg.emerald("✓ ACCEPTED (Rust-Checked)")
+                } else {
+                    cfg.crimson("✗ REJECTED")
+                },
+                results.len()
+            ),
+        ];
+        if let (Some(sp), Some(sb)) = (source_path, source_typed_ir_blake3.as_deref()) {
+            lines.push(format!(
+                "Source   {} (✓ bound to TypedIR {})",
+                cfg.bold(&sp.display().to_string()),
+                cfg.cyan(short_digest(sb))
+            ));
+        }
+        for (idx, res) in results.iter().enumerate() {
+            if let Some(reason) = &res.reject_reason {
+                lines.push(format!("  cert[{idx}] rejected: {reason}"));
+            } else {
+                lines.push(format!(
+                    "  cert[{idx}] accepted ({} hop(s), {} LRAT proof(s))",
+                    res.hops_checked, res.lrat_proofs_checked
+                ));
+            }
+        }
+        print!(
+            "{}",
+            render_card(
+                "ProofOven Verify-Cert (Rust-Checked: proofoven-certcheck)",
+                if all_accepted {
+                    "✓ ACCEPTED"
+                } else {
+                    "✗ REJECTED"
+                },
+                &[lines],
+                cfg,
+                Some(if all_accepted {
+                    (52, 211, 153)
+                } else {
+                    cfg.verdict_border_rgb(OvenVerdict::Burnt)
+                }),
+            )
+        );
+    }
+
+    if all_accepted { 0 } else { 1 }
 }

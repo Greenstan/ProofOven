@@ -1,0 +1,160 @@
+// ProofOven Layer-1 Self-Hosted Standard Library:
+// Rabin Trapdoor Permutation, Goldwasser-Micali PKE, and Paillier Homomorphic PKE.
+// Built over Layer-0 Rust kernels: mod_pow, mod_inv, crt, gcd, lcm, is_prime.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+fn sample_prime_bits(bits: Int, blum: Bool) -> Int:
+  byte_len = (bits + 7) / 8
+  top_bit = (bits - 1) % 8
+  first_mask = 255 >> (7 - top_bit)
+  top_set = 1 << top_bit
+  last_idx = byte_len - 1
+  last_or = 1
+  step = 2
+  if blum:
+    last_or = 3
+    step = 4
+  while true @ expected_iters(bits):
+    buf = __l0_rand_bytes(byte_len)
+    b0 = (int(buf[0]) & first_mask) | top_set
+    buf = __l0_set_byte(buf, 0, b0)
+    bl = int(buf[last_idx]) | last_or
+    buf = __l0_set_byte(buf, last_idx, bl)
+    cand = from_bytes_be(buf)
+    tries = 0
+    while tries < 256 @ expected_iters(256):
+      if is_prime(cand):
+        return cand
+      cand = cand + step
+      tries = tries + 1
+  return 0
+
+fn sample_coprime_mod(n: Int) -> Int:
+  blen = (__l0_bit_len(n) + 7) / 8
+  if blen < 1:
+    blen = 1
+  while true @ expected_iters(4):
+    buf = __l0_rand_bytes(blen)
+    r = from_bytes_be(buf) % n
+    if r > 1 and gcd(r, n) == 1:
+      return r
+  return 1
+
+// --- Rabin Trapdoor Permutation ---
+
+fn rabin_keygen(bits: Int) -> Tuple:
+  if bits < 16 or bits > 512:
+    __l0_fail("Rabin.keygen bit length must be in 16..=512")
+  half = bits / 2
+  p = sample_prime_bits(half, true)
+  q = sample_prime_bits(bits - half, true)
+  while q == p @ expected_iters(2):
+    q = sample_prime_bits(bits - half, true)
+  n = p * q
+  return (n, (p, q))
+
+fn rabin_eval(n: Int, x: Int) -> Int:
+  if n <= 1:
+    __l0_fail("Rabin.eval modulus n must be > 1")
+  return mod_pow(x, 2, n)
+
+fn rabin_invert(p: Int, q: Int, y: Int) -> Int:
+  if (p % 4) != 3 or (q % 4) != 3:
+    __l0_fail("Rabin.invert requires Blum primes p == q == 3 (mod 4)")
+  exp_p = (p + 1) / 4
+  exp_q = (q + 1) / 4
+  rp = mod_pow(y, exp_p, p)
+  rq = mod_pow(y, exp_q, q)
+  return crt([(rp, p), (rq, q)])
+
+// --- Goldwasser-Micali Quadratic Residuosity PKE ---
+
+fn gm_keygen(bits: Int) -> Tuple:
+  if bits < 16 or bits > 512:
+    __l0_fail("GoldwasserMicali.keygen bit length must be in 16..=512")
+  half = bits / 2
+  p = sample_prime_bits(half, false)
+  q = sample_prime_bits(bits - half, false)
+  while q == p @ expected_iters(2):
+    q = sample_prime_bits(bits - half, false)
+  n = p * q
+  ep = (p - 1) / 2
+  eq = (q - 1) / 2
+  pm1 = p - 1
+  qm1 = q - 1
+  x = 0
+  found = false
+  while not found @ expected_iters(4):
+    cand = sample_coprime_mod(n)
+    lp = mod_pow(cand, ep, p)
+    lq = mod_pow(cand, eq, q)
+    if lp == pm1 and lq == qm1:
+      x = cand
+      found = true
+  return ((n, x), (p, q))
+
+fn gm_encrypt(n: Int, x: Int, bit: Int) -> Int:
+  if bit != 0 and bit != 1:
+    __l0_fail("GoldwasserMicali.encrypt bit must be 0, 1, or Bool")
+  r = sample_coprime_mod(n)
+  r2 = (r * r) % n
+  if bit == 1:
+    return (r2 * x) % n
+  return r2
+
+fn gm_decrypt(p: Int, ct: Int) -> Int:
+  ep = (p - 1) / 2
+  legendre = mod_pow(ct, ep, p)
+  if legendre == 1:
+    return 0
+  return 1
+
+// --- Paillier Additively Homomorphic PKE ---
+
+fn paillier_keygen(bits: Int) -> Tuple:
+  if bits < 16 or bits > 512:
+    __l0_fail("Paillier.keygen bit length must be in 16..=512")
+  half = bits / 2
+  while true @ expected_iters(2):
+    p = sample_prime_bits(half, false)
+    q = sample_prime_bits(bits - half, false)
+    while q == p @ expected_iters(2):
+      q = sample_prime_bits(bits - half, false)
+    n = p * q
+    lam = lcm(p - 1, q - 1)
+    if gcd(n, lam) == 1:
+      mu = mod_inv(lam, n)
+      g = n + 1
+      return ((n, g), (n, lam, mu))
+  return ((0, 0), (0, 0, 0))
+
+fn paillier_encrypt(n: Int, g: Int, m: Int) -> Int:
+  m_norm = m % n
+  n2 = n * n
+  r = sample_coprime_mod(n)
+  gm = mod_pow(g, m_norm, n2)
+  rn = mod_pow(r, n, n2)
+  return (gm * rn) % n2
+
+fn paillier_decrypt(n: Int, lam: Int, mu: Int, ct: Int) -> Int:
+  n2 = n * n
+  u = mod_pow(ct, lam, n2)
+  l_val = (u - 1) / n
+  return (l_val * mu) % n
+
+theorem factoring_pke_security
+  assuming DCR(N), QR(N)
+  threat malicious (PPT)
+  claim: Real_FactoringPKE ~= Ideal_Uniform_CT
+  bound: Adv(DCR(N)) + Adv(QR(N))
+proof:
+  Real_FactoringPKE
+    ~> H_QR_Mask         by reduce QR(N) using Red_GoldwasserMicali | loss: Adv(QR(N))
+    ~> Ideal_Uniform_CT  by reduce DCR(N) using Red_Paillier_DCR    | loss: Adv(DCR(N))
+
+refine factoring_pke_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: N = RSA4096

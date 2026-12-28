@@ -1,0 +1,45 @@
+// Phase 8 Paired Broken Stdlib Mutant 6: PSI-CA Missing Blinding/ZKP Verification
+// MUTANT DEFECT: Server returns unblinded identity elements (beta = 0 or no ZKP of
+// valid non-zero blinding exponent), collapsing all client elements to identity and
+// forging an arbitrary cardinality |X| instead of |X inter Y|.
+// Expected: Killed by malicious-server PSI-CA soundness/ZKP check.
+// 100% Keyboard ASCII.
+
+level L3
+
+protocol PSI_CA_Missing_ZKP_Mutant:
+  parties: [Client, Server]
+  round 1:
+    Client:
+      alpha <-$ Z_q
+      x_blind = alpha * H_psica(X)
+    Client -> Server: x_blind
+  round 2:
+    Server:
+      // BUG: No ZKP of beta != 0; malicious server sends beta = 0 (identity collapse)
+      beta = 0
+      x_double = beta * x_blind
+      y_blind = beta * H_psica(Y)
+    Server -> Client: (x_double, y_blind)
+
+test "mutant_psi_ca_missing_zkp_must_fail_soundness":
+  G = Ristretto255.generator()
+  q = Ristretto255.order()
+  alpha = 1234567 % q
+  // Disjoint sets X = {10, 20}, Y = {30, 40} -> true cardinality is 0
+  dx_raw = [alpha * (10 * G), alpha * (20 * G)]
+  // Malicious server uses beta = 0 without ZKP verification -> collapses all points to O!
+  beta_malicious = 0
+  dx = [beta_malicious * dx_raw[0], beta_malicious * dx_raw[1]]
+  dy = [alpha * (beta_malicious * (30 * G)), alpha * (beta_malicious * (40 * G))]
+  // Naive client without ZKP / identity check computes bogus cardinality 2 instead of 0!
+  card = 0
+  for px in dx:
+    matched = false
+    for py in dy:
+      if px == py:
+        matched = true
+    if matched:
+      card = card + 1
+  // Soundness invariant: disjoint sets MUST yield cardinality 0!
+  assert(card == 0)

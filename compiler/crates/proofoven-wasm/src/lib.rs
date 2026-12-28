@@ -11,7 +11,10 @@ use proofoven_ir::{
     ThreatLevel,
 };
 use proofoven_latex::{export_latex, LatexStyle};
-use proofoven_lean_bridge::emit_lean_certificate;
+use proofoven_certcheck::{
+    check_certificate, check_certificate_json, CertCheckResult, CheckLimits, ProofCertificateV1,
+};
+use proofoven_lean_bridge::{emit_certcheck_v1, emit_lean_certificate};
 use proofoven_prover::{estimate_ir, prove_ir, ProverConfig};
 use proofoven_syntax::{parse, parse_expr, Level, Param, ParseError, Spanned, StubLaw, TopDecl, TypeExpr};
 use serde::{Deserialize, Serialize};
@@ -1141,9 +1144,232 @@ pub fn trace_equiv(src: &str) -> String {
     }
 }
 
+// ===========================================================================
+// Phase 7 Pure-Rust L3 Certificate Verification in WebAssembly (`verify_cert`,
+// `bake_and_certify_rust`)
+// ===========================================================================
+
+/// Verify a canonical `ProofCertificateV1` JSON string in WebAssembly using pure-Rust
+/// `proofoven-certcheck`, returning byte-identical deterministic JSON `CertCheckResult`.
+#[wasm_bindgen]
+pub fn verify_cert(cert_json: &str) -> String {
+    let result = check_certificate_json(cert_json);
+    to_json(&result)
+}
+
+#[derive(Serialize)]
+struct BakeCertifyRustResponse {
+    ok: bool,
+    verdict: String,
+    certified_rust: bool,
+    level: String,
+    blake3_digest: Option<String>,
+    proof_pure_digest: Option<String>,
+    certificates: Vec<ProofCertificateV1>,
+    cert_results: Vec<CertCheckResult>,
+    diagnostics: Vec<WasmDiag>,
+    error: Option<String>,
+}
+
+/// Run the full ProofOven bake pipeline (`parse` -> `lower_and_check` -> L1 falsifier ->
+/// game-hop prover -> `emit_certcheck_v1` -> pure-Rust `proofoven-certcheck`) in WebAssembly!
+#[wasm_bindgen]
+pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
+    let ast = match parse(src) {
+        Ok(a) => a,
+        Err(errs) => {
+            return to_json(&BakeCertifyRustResponse {
+                ok: false,
+                verdict: "Raw".to_string(),
+                certified_rust: false,
+                level: "L0".to_string(),
+                blake3_digest: None,
+                proof_pure_digest: None,
+                certificates: Vec::new(),
+                cert_results: Vec::new(),
+                diagnostics: parse_errors_to_diags(src, &errs),
+                error: Some("Syntax error in .oven source".to_string()),
+            });
+        }
+    };
+
+    let compiled = lower_and_check(ast);
+    let level = compiled.ir.level;
+    let level_str = wasm_level_name(level).to_string();
+    let blake3_digest = Some(compiled.ir.blake3_digest.clone());
+    let proof_pure_digest = Some(compiled.ir.proof_pure_digest.clone());
+
+    let mut all_diags = env_diags_to_wasm(src, &compiled.diagnostics);
+    let has_preheat_error = compiled.diagnostics.iter().any(|d| {
+        d.severity == Severity::Error
+            && matches!(d.verdict_impact, OvenVerdict::Raw | OvenVerdict::Underbaked)
+    });
+    if has_preheat_error {
+        let worst = compiled
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.verdict_impact)
+            .next()
+            .unwrap_or(OvenVerdict::Raw);
+        return to_json(&BakeCertifyRustResponse {
+            ok: false,
+            verdict: format!("{worst:?}"),
+            certified_rust: false,
+            level: level_str,
+            blake3_digest,
+            proof_pure_digest,
+            certificates: Vec::new(),
+            cert_results: Vec::new(),
+            diagnostics: all_diags,
+            error: None,
+        });
+    }
+
+    // Stage 2: L1 Falsifier
+    let analysis = run_l1_falsifier(&compiled.ir);
+    all_diags.extend(env_diags_to_wasm(src, &analysis.diagnostics));
+    if matches!(
+        analysis.verdict,
+        OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked
+    ) {
+        return to_json(&BakeCertifyRustResponse {
+            ok: false,
+            verdict: format!("{:?}", analysis.verdict),
+            certified_rust: false,
+            level: level_str,
+            blake3_digest,
+            proof_pure_digest,
+            certificates: Vec::new(),
+            cert_results: Vec::new(),
+            diagnostics: all_diags,
+            error: None,
+        });
+    }
+
+    // Stage 3: Prover
+    let cfg = ProverConfig {
+        target_bits: 128.0,
+        quantum,
+        strict_l3: level == Level::L3,
+        ..ProverConfig::default()
+    };
+    let report = prove_ir(&compiled.ir, &cfg);
+    all_diags.extend(env_diags_to_wasm(src, &report.diagnostics));
+
+    // Stage 4: Pure-Rust `proofoven-certcheck` certification
+    let certificates = emit_certcheck_v1(&compiled.ir, &report, level == Level::L3);
+    let limits = CheckLimits::default();
+    let cert_results: Vec<CertCheckResult> = certificates
+        .iter()
+        .map(|c| check_certificate(c, &limits))
+        .collect();
+
+    let all_certs_accepted =
+        !cert_results.is_empty() && cert_results.iter().all(|r| r.accepted);
+
+    let (verdict, certified_rust, ok) = if report.verdict != OvenVerdict::Baked {
+        (
+            format!("{:?}", report.verdict),
+            false,
+            !matches!(
+                report.verdict,
+                OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::Underbaked
+            ),
+        )
+    } else if level == Level::L3 {
+        if all_certs_accepted {
+            ("Baked".to_string(), true, true)
+        } else if cert_results.is_empty() {
+            ("Proofed".to_string(), false, true)
+        } else {
+            ("Burnt".to_string(), false, false)
+        }
+    } else {
+        ("Proofed".to_string(), false, true)
+    };
+
+    to_json(&BakeCertifyRustResponse {
+        ok,
+        verdict,
+        certified_rust,
+        level: level_str,
+        blake3_digest,
+        proof_pure_digest,
+        certificates,
+        cert_results,
+        diagnostics: all_diags,
+        error: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wasm_verify_cert_byte_identical_parity_with_certcheck() {
+        let l3_src = r#"
+level L3
+theorem even_mansour_wasm
+  claim: Real_EM ~= Ideal_PRP
+  bound: 2 * q_e * q_p / 2^256
+proof:
+  Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256
+"#;
+        let baked_json = bake_and_certify_rust(l3_src, false);
+        let baked: serde_json::Value = serde_json::from_str(&baked_json).expect("valid JSON");
+        assert_eq!(baked["ok"], true, "baked: {baked}");
+        assert_eq!(baked["verdict"], "Baked");
+        assert_eq!(baked["certified_rust"], true);
+        assert_eq!(baked["cert_results"][0]["accepted"], true);
+
+        // Extract canonical certificate JSON and assert byte-identical parity with `proofoven_certcheck::check_certificate_json`.
+        let valid_cert_json = serde_json::to_string(&baked["certificates"][0]).unwrap();
+        let direct_valid = serde_json::to_string(&check_certificate_json(&valid_cert_json)).unwrap();
+        let wasm_valid = verify_cert(&valid_cert_json);
+        assert_eq!(
+            wasm_valid, direct_valid,
+            "proofoven_wasm::verify_cert must be byte-identical to proofoven_certcheck::check_certificate_json on valid cert"
+        );
+
+        // Tamper certificate (mutate claimed_bound to 0 without resealing) and verify byte-identical rejection.
+        let mut tampered_val = baked["certificates"][0].clone();
+        tampered_val["rigor_level"] = serde_json::json!("L2");
+        let tampered_json = serde_json::to_string(&tampered_val).unwrap();
+        let direct_tampered =
+            serde_json::to_string(&check_certificate_json(&tampered_json)).unwrap();
+        let wasm_tampered = verify_cert(&tampered_json);
+        assert_eq!(
+            wasm_tampered, direct_tampered,
+            "proofoven_wasm::verify_cert must be byte-identical to proofoven_certcheck::check_certificate_json on tampered cert"
+        );
+        let parsed_tampered: serde_json::Value = serde_json::from_str(&wasm_tampered).unwrap();
+        assert_eq!(parsed_tampered["accepted"], false);
+        assert_eq!(parsed_tampered["diagnostic_code"], "E_CERT_RIGOR_LEVEL");
+
+        // Malformed JSON byte-identical parity.
+        let malformed = "{not valid json";
+        let direct_mal = serde_json::to_string(&check_certificate_json(malformed)).unwrap();
+        let wasm_mal = verify_cert(malformed);
+        assert_eq!(wasm_mal, direct_mal);
+    }
+
+    #[test]
+    fn wasm_bake_and_certify_rust_rejects_l3_admit() {
+        let admit_src = r#"
+level L3
+theorem broken_admit_l3
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by admit("unproved gap")
+"#;
+        let out: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(admit_src, false)).expect("valid JSON");
+        assert_eq!(out["certified_rust"], false);
+        assert_ne!(out["verdict"], "Baked");
+    }
 
     #[test]
     fn wasm_resolve_handles_positive_quantum_impossible_and_laws() {

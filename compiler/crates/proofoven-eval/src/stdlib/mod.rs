@@ -5,6 +5,7 @@ pub mod legacy;
 pub mod math;
 pub mod meta;
 pub mod pk_sym_extra;
+pub mod self_hosted;
 pub mod text_bytes;
 pub mod trace_primitives;
 
@@ -559,10 +560,13 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         env.insert(name.to_string(), make_builtin_fn(name));
     }
 
-    // Crypto primitives & namespaces
+    // Crypto primitives & namespaces (Layer-1 self-hosted `.oven` modules wired via `self_hosted`)
     env.insert("SHA256".to_string(), make_builtin_fn("SHA256"));
     env.insert("SHA3_256".to_string(), make_builtin_fn("SHA3_256"));
-    env.insert("HMAC_SHA256".to_string(), make_builtin_fn("HMAC_SHA256"));
+    env.insert(
+        "HMAC_SHA256".to_string(),
+        self_hosted::make_layer1_fn("HMAC_SHA256"),
+    );
     env.insert("BLAKE3".to_string(), make_builtin_fn("BLAKE3"));
     env.insert("Poseidon2".to_string(), crypto::poseidon2_namespace());
     env.insert("RandomOracle".to_string(), make_builtin_fn("RandomOracle"));
@@ -580,46 +584,55 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "ChaCha20_Poly1305".to_string(),
         crypto::chacha20_poly1305_namespace(),
     );
-    env.insert("AES_CMAC".to_string(), crypto::aes_cmac_namespace());
-    env.insert("AES_CFB".to_string(), crypto::aes_cfb_namespace());
-    env.insert("AES_OFB".to_string(), crypto::aes_ofb_namespace());
-    env.insert("AES_CTR".to_string(), crypto::aes_ctr_namespace());
+    env.insert("AES_CMAC".to_string(), self_hosted::aes_cmac_namespace());
+    env.insert("AES_CFB".to_string(), self_hosted::aes_cfb_namespace());
+    env.insert("AES_OFB".to_string(), self_hosted::aes_ofb_namespace());
+    env.insert("AES_CTR".to_string(), self_hosted::aes_ctr_namespace());
     env.insert("ChaCha20".to_string(), crypto::chacha20_namespace());
     env.insert("MLKEM".to_string(), crypto::mlkem_namespace());
     env.insert("P256".to_string(), crypto::p256_namespace());
     env.insert("Ristretto255".to_string(), crypto::ristretto255_namespace());
     env.insert("BLS12_381".to_string(), crypto::bls12_381_namespace());
     env.insert("PrimeOrderGroup".to_string(), crypto::p256_namespace());
-    env.insert("Shamir".to_string(), crypto::shamir_namespace());
-    env.insert("ElGamal".to_string(), crypto::elgamal_namespace());
-    env.insert("Rabin".to_string(), crypto::rabin_namespace());
+    env.insert("Shamir".to_string(), self_hosted::shamir_namespace());
+    env.insert("ElGamal".to_string(), self_hosted::elgamal_namespace());
+    env.insert("Rabin".to_string(), self_hosted::rabin_namespace());
     env.insert(
         "GoldwasserMicali".to_string(),
-        crypto::goldwasser_micali_namespace(),
+        self_hosted::goldwasser_micali_namespace(),
     );
-    env.insert("Paillier".to_string(), crypto::paillier_namespace());
+    env.insert("Paillier".to_string(), self_hosted::paillier_namespace());
     env.insert(
         "goldreich_levin_bit".to_string(),
         make_builtin_fn("goldreich_levin_bit"),
     );
     env.insert("ZKP".to_string(), crypto::zkp_namespace());
     env.insert("SigmaBullets".to_string(), crypto::sigma_bullets_namespace());
-    env.insert("RSA_OAEP".to_string(), pk_sym_extra::rsa_oaep_namespace());
-    env.insert("RSA_PSS".to_string(), pk_sym_extra::rsa_pss_namespace());
+    env.insert("RSA_OAEP".to_string(), self_hosted::rsa_oaep_namespace());
+    env.insert("RSA_PSS".to_string(), self_hosted::rsa_pss_namespace());
     env.insert("SPECK".to_string(), pk_sym_extra::speck_namespace());
     env.insert("Ascon".to_string(), pk_sym_extra::ascon_namespace());
 
     // Frontier / Advanced Cryptographic Primitives (also exposed under `std.adv.*`)
-    env.insert("TraitorTracing".to_string(), frontier::traitor_tracing_namespace());
-    env.insert("BroadcastEnc".to_string(), frontier::broadcast_enc_namespace());
+    env.insert(
+        "TraitorTracing".to_string(),
+        self_hosted::traitor_tracing_namespace(),
+    );
+    env.insert(
+        "BroadcastEnc".to_string(),
+        self_hosted::broadcast_enc_namespace(),
+    );
     env.insert("IPFE".to_string(), frontier::ipfe_namespace());
     env.insert("ABE".to_string(), frontier::abe_namespace());
     env.insert("PuncturedPRF".to_string(), frontier::punctured_prf_namespace());
     env.insert("iO".to_string(), frontier::io_namespace());
-    env.insert("VDF".to_string(), frontier::vdf_namespace());
-    env.insert("TLP".to_string(), frontier::tlp_namespace());
+    env.insert("VDF".to_string(), self_hosted::vdf_namespace());
+    env.insert("TLP".to_string(), self_hosted::tlp_namespace());
     env.insert("FROST".to_string(), frontier::frost_namespace());
-    env.insert("AdaptorSig".to_string(), frontier::adaptor_sig_namespace());
+    env.insert(
+        "AdaptorSig".to_string(),
+        self_hosted::adaptor_sig_namespace(),
+    );
     env.insert("PathORAM".to_string(), frontier::path_oram_namespace());
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
     env.insert("Curve".to_string(), make_namespace("Curve", vec![
@@ -779,7 +792,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     vec![
                         ("SHA256", make_builtin_fn("SHA256")),
                         ("SHA3_256", make_builtin_fn("SHA3_256")),
-                        ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
+                        ("HMAC_SHA256", self_hosted::make_layer1_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
                         ("Poseidon2", crypto::poseidon2_namespace()),
                         ("SHA256_trace", make_builtin_fn("SHA256_trace")),
@@ -789,17 +802,17 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("AES128", crypto::aes128_namespace()),
                         ("AES_GCM", crypto::aes_gcm_namespace()),
                         ("ChaCha20_Poly1305", crypto::chacha20_poly1305_namespace()),
-                        ("AES_CMAC", crypto::aes_cmac_namespace()),
-                        ("AES_CFB", crypto::aes_cfb_namespace()),
-                        ("AES_OFB", crypto::aes_ofb_namespace()),
-                        ("AES_CTR", crypto::aes_ctr_namespace()),
+                        ("AES_CMAC", self_hosted::aes_cmac_namespace()),
+                        ("AES_CFB", self_hosted::aes_cfb_namespace()),
+                        ("AES_OFB", self_hosted::aes_ofb_namespace()),
+                        ("AES_CTR", self_hosted::aes_ctr_namespace()),
                         ("ChaCha20", crypto::chacha20_namespace()),
                         ("MLKEM", crypto::mlkem_namespace()),
-                        ("Shamir", crypto::shamir_namespace()),
-                        ("ElGamal", crypto::elgamal_namespace()),
-                        ("Rabin", crypto::rabin_namespace()),
-                        ("GoldwasserMicali", crypto::goldwasser_micali_namespace()),
-                        ("Paillier", crypto::paillier_namespace()),
+                        ("Shamir", self_hosted::shamir_namespace()),
+                        ("ElGamal", self_hosted::elgamal_namespace()),
+                        ("Rabin", self_hosted::rabin_namespace()),
+                        ("GoldwasserMicali", self_hosted::goldwasser_micali_namespace()),
+                        ("Paillier", self_hosted::paillier_namespace()),
                         ("goldreich_levin_bit", make_builtin_fn("goldreich_levin_bit")),
                         ("ZKP", crypto::zkp_namespace()),
                         ("SPECK", pk_sym_extra::speck_namespace()),
@@ -814,8 +827,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.pk",
                     vec![
-                        ("RSA_OAEP", pk_sym_extra::rsa_oaep_namespace()),
-                        ("RSA_PSS", pk_sym_extra::rsa_pss_namespace()),
+                        ("RSA_OAEP", self_hosted::rsa_oaep_namespace()),
+                        ("RSA_PSS", self_hosted::rsa_pss_namespace()),
                     ],
                 ),
             ),
@@ -838,7 +851,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     vec![
                         ("SHA256", make_builtin_fn("SHA256")),
                         ("SHA3_256", make_builtin_fn("SHA3_256")),
-                        ("HMAC_SHA256", make_builtin_fn("HMAC_SHA256")),
+                        ("HMAC_SHA256", self_hosted::make_layer1_fn("HMAC_SHA256")),
                         ("BLAKE3", make_builtin_fn("BLAKE3")),
                         ("Poseidon2", crypto::poseidon2_namespace()),
                     ],
@@ -859,20 +872,21 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.adv",
                     vec![
-                        ("TraitorTracing", frontier::traitor_tracing_namespace()),
-                        ("BroadcastEnc", frontier::broadcast_enc_namespace()),
+                        ("TraitorTracing", self_hosted::traitor_tracing_namespace()),
+                        ("BroadcastEnc", self_hosted::broadcast_enc_namespace()),
                         ("IPFE", frontier::ipfe_namespace()),
                         ("ABE", frontier::abe_namespace()),
                         ("PuncturedPRF", frontier::punctured_prf_namespace()),
                         ("iO", frontier::io_namespace()),
-                        ("VDF", frontier::vdf_namespace()),
-                        ("TLP", frontier::tlp_namespace()),
+                        ("VDF", self_hosted::vdf_namespace()),
+                        ("TLP", self_hosted::tlp_namespace()),
                         ("FROST", frontier::frost_namespace()),
-                        ("AdaptorSig", frontier::adaptor_sig_namespace()),
+                        ("AdaptorSig", self_hosted::adaptor_sig_namespace()),
                         ("PathORAM", frontier::path_oram_namespace()),
                     ],
                 ),
             ),
+            ("proto", self_hosted::std_proto_namespace()),
             ("classical", legacy::classical_namespace()),
             ("legacy", legacy::legacy_namespace()),
             ("io", text_bytes::io_namespace()),
@@ -915,28 +929,53 @@ pub fn call_builtin(
     named_args: &[(String, Value)],
     session: &mut EvalSession,
 ) -> Result<Value, String> {
-    if let Some(res) = text_bytes::call(name, pos_args, named_args, session) {
+    if name.starts_with("__l0_") {
+        if let Some(res) = self_hosted::call_l0_helper(name, pos_args, session) {
+            return res;
+        }
+    }
+    let (is_l1_tag, canonical) = match name.strip_prefix("self_hosted:") {
+        Some(c) => (true, c),
+        None => (false, name),
+    };
+    if is_l1_tag || self_hosted::is_self_hosted_builtin(canonical) {
+        match self_hosted::current_mode() {
+            self_hosted::SelfHostedMode::SelfHosted => {
+                if let Some(res) = self_hosted::call(canonical, pos_args, named_args, session) {
+                    return res;
+                }
+            }
+            self_hosted::SelfHostedMode::RustReference => {
+                if let Some(res) =
+                    self_hosted::call_rust_reference(canonical, pos_args, named_args, session)
+                {
+                    return res;
+                }
+            }
+        }
+    }
+    if let Some(res) = text_bytes::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = math::call(name, pos_args, named_args, session) {
+    if let Some(res) = math::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = dist::call(name, pos_args, named_args, session) {
+    if let Some(res) = dist::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = crypto::call(name, pos_args, named_args, session) {
+    if let Some(res) = crypto::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = frontier::call(name, pos_args, named_args, session) {
+    if let Some(res) = frontier::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = pk_sym_extra::call(name, pos_args, named_args, session) {
+    if let Some(res) = pk_sym_extra::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = trace_primitives::call(name, pos_args, named_args, session) {
+    if let Some(res) = trace_primitives::call(canonical, pos_args, named_args, session) {
         return res;
     }
-    if let Some(res) = legacy::call(name, pos_args, named_args, session) {
+    if let Some(res) = legacy::call(canonical, pos_args, named_args, session) {
         return res;
     }
     // Type/domain helpers

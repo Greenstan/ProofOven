@@ -1,0 +1,40 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: HMAC-SHA256 (RFC 2104 / RFC 4231)
+// Built over Layer-0 Rust kernels: SHA256, xor_bytes, __l0_zero_bytes.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+fn hmac_sha256(key: Bytes, msg: Bytes) -> Bytes:
+  k_raw = __l0_to_bytes(key)
+  m_raw = __l0_to_bytes(msg)
+  k_len = len(k_raw)
+  k_block = Hex("")
+  if k_len > 64:
+    k_hash = SHA256(k_raw)
+    k_block = k_hash || __l0_zero_bytes(32)
+  else:
+    if k_len < 64:
+      k_block = k_raw || __l0_zero_bytes(64 - k_len)
+    else:
+      k_block = k_raw
+  ipad_const = Hex("36363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636")
+  opad_const = Hex("5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c")
+  ipad = xor_bytes(k_block, ipad_const)
+  opad = xor_bytes(k_block, opad_const)
+  inner = SHA256(ipad || m_raw)
+  return SHA256(opad || inner)
+
+theorem hmac_sha256_prf_security
+  assuming PRF(SHA256)
+  threat malicious (PPT)
+  claim: Real_HMAC_SHA256 ~= Ideal_RandomFunc
+  bound: Adv(PRF(SHA256))
+proof:
+  Real_HMAC_SHA256
+    ~> H_InnerKeyed     by egg (bijective_reparam) | loss: 0
+    ~> Ideal_RandomFunc by reduce PRF(SHA256) using Red_NMAC_Bellare06 | loss: Adv(PRF(SHA256))
+
+refine hmac_sha256_prf_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: F = AES-256

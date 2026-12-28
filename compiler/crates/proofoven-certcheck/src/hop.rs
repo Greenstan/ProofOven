@@ -1,0 +1,582 @@
+//! Structured cryptographic game-hop evidence (`HopEvidence`) and hop validation
+//! mirroring `ProofOven.Kernel.{HopProof,HCoeff,Indiff,Agm,Lrat}` 1-to-1.
+
+use crate::cert::{CheckLimits, RejectReason, ALLOWED_LEAN_AXIOMS};
+use crate::crypto_expr::{
+    replay_crypto_expr_steps, CryptoExpr, CryptoExprStep, ReplayError,
+};
+use crate::lrat::{check_lrat_with_limits, CnfFormula, LratStep};
+use crate::rat::{NonNegRat, RatBound, RatError};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Legacy raw-string rewrite step (unconditionally forbidden at L3!).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CryptoStep {
+    pub rule_id: String,
+    pub direction: String,
+    pub before_exp: String,
+    pub after_exp: String,
+}
+
+/// Machine-checkable classification of statistical / information-theoretic methods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StatMethod {
+    TotalVariation,
+    LeftoverHashLemma,
+    SchwartzZippel,
+    BirthdayBound,
+    LagrangeInterp,
+    Smearing,
+    Custom(String),
+}
+
+impl StatMethod {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            StatMethod::Custom(name) => !name.trim().is_empty(),
+            _ => true,
+        }
+    }
+}
+
+/// Variant of the QROM One-Way-to-Hiding (O2H) lemma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum O2hVariant {
+    StandardO2h,
+    SemiClassicalO2h,
+    DoubleSidedO2h,
+    MeasureAndReprogram,
+}
+
+/// Identical-until-bad event hop evidence (`Pr[bad] <= pr_bad_bound <= hop.loss`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BadEventEvidence {
+    pub bad_flag: String,
+    pub identical_outside: bool,
+    pub pr_bad_bound: RatBound,
+}
+
+/// Statistical / information-theoretic distance hop evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatisticalEvidence {
+    pub method: StatMethod,
+    pub detail: String,
+    pub distance_max: RatBound,
+}
+
+/// Reduction to a declared computational hardness assumption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReductionEvidence {
+    pub assumption_name: String,
+    pub adversary_name: String,
+    pub advantage_factor: NonNegRat,
+    pub reduction_loss_term: RatBound,
+}
+
+/// QROM One-Way-to-Hiding (O2H) hop evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QromO2hEvidence {
+    pub variant: O2hVariant,
+    pub query_count: u64,
+    pub detail: String,
+    pub extract_bound: RatBound,
+}
+
+/// Patarin H-Coefficient / Chi-Squared transcript ratio hop evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HCoeffEvidence {
+    pub bad_flag: String,
+    pub bad_prob_bound: RatBound,
+    pub ratio_deficit_bound: RatBound,
+}
+
+/// Maurer-Renner-Holenstein (MRH04) indifferentiability hop evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndiffEvidence {
+    pub construction: String,
+    pub ideal_primitive: String,
+    pub simulator: String,
+    pub sim_isolated: bool,
+    pub dist_bound: RatBound,
+}
+
+/// Algebraic Group Model (AGM) + Schwartz-Zippel hop evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgmEvidence {
+    pub group_name: String,
+    pub assumption_name: String,
+    pub poly_degree: u64,
+    pub field_bits: u64,
+    pub extract_bound: RatBound,
+    #[serde(default)]
+    pub quantum_threat: bool,
+}
+
+/// External Lean 4 witness with explicit `#print axioms` audit list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeanWitnessEvidence {
+    pub theorem_name: String,
+    #[serde(default)]
+    pub axioms: Vec<String>,
+}
+
+/// Typed justification evidence for an individual game hop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HopEvidence {
+    /// Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace verified against the 152-rule table.
+    CryptoExprEquiv {
+        lhs: CryptoExpr,
+        rhs: CryptoExpr,
+        steps: Vec<CryptoExprStep>,
+    },
+    /// Legacy string-level rewrite trace — UNCONDITIONALLY REJECTED at L3.
+    LegacyRewriteEquiv {
+        lhs: String,
+        rhs: String,
+        steps: Vec<CryptoStep>,
+    },
+    /// Identical-until-bad event hop.
+    BadEvent(BadEventEvidence),
+    /// Statistical / information-theoretic distance hop.
+    Statistical(StatisticalEvidence),
+    /// Computational assumption reduction hop.
+    Reduction(ReductionEvidence),
+    /// QROM One-Way-to-Hiding (O2H) hop.
+    QromO2h(QromO2hEvidence),
+    /// Patarin H-Coefficient hop.
+    HCoeff(HCoeffEvidence),
+    /// Maurer-Renner-Holenstein indifferentiability hop.
+    Indiff(IndiffEvidence),
+    /// Algebraic Group Model (AGM) hop.
+    Agm(AgmEvidence),
+    /// External Lean 4 theorem witness with audited axiom cone.
+    LeanWitness(LeanWitnessEvidence),
+    /// Cryptanalytic LRAT UNSAT hop verified by `crate::lrat`.
+    LratUnsat {
+        cnf: CnfFormula,
+        steps: Vec<LratStep>,
+    },
+    /// Hybrid argument lifting inner evidence over `count_expr` hybrids.
+    HybridLift {
+        count_expr: String,
+        inner: Box<HopEvidence>,
+    },
+    /// Multi-case branch split (every branch must pass strict L3 checks).
+    CaseSplit {
+        branches: Vec<HopEvidence>,
+    },
+    /// Unproved gap — UNCONDITIONALLY REJECTED at L3.
+    Admit {
+        reason: String,
+    },
+}
+
+/// A single game hop in a ProofOven security reduction chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HopProof {
+    pub from_game: String,
+    pub to_game: String,
+    pub loss: RatBound,
+    pub evidence: HopEvidence,
+}
+
+fn is_unchopped_merkle_damgard(construction: &str) -> bool {
+    let norm: String = construction
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let is_md = norm == "md" || norm.contains("merkledamgard");
+    let has_mitigation = norm.contains("chop")
+        || norm.contains("prefixfree")
+        || norm.contains("hmac")
+        || norm.contains("nmac")
+        || norm.contains("widepipe");
+    is_md && !has_mitigation
+}
+
+fn is_pq_hybrid_assumption(assumption: &str, declared: &BTreeSet<&str>) -> bool {
+    let has_pq_hybrid = |s: &str| -> bool {
+        let lower = s.to_ascii_lowercase();
+        let has_pq = lower.contains("mlwe")
+            || lower.contains("lwe")
+            || lower.contains("msis")
+            || lower.contains("ml-kem")
+            || lower.contains("ml_kem")
+            || lower.contains("ml-dsa")
+            || lower.contains("kyber")
+            || lower.contains("dilithium")
+            || lower.contains("pq");
+        let has_hybrid = lower.contains("hybrid") || lower.contains('+');
+        has_pq && has_hybrid
+    };
+    has_pq_hybrid(assumption) || declared.iter().any(|a| has_pq_hybrid(a))
+}
+
+fn map_rat_limit_err(err: RatError) -> RejectReason {
+    match err {
+        RatError::ZeroDenominator => RejectReason::InvalidRational {
+            detail: err.to_string(),
+        },
+        RatError::BitWidthExceeded {
+            actual_bits,
+            max_bits,
+        } => RejectReason::ResourceLimitExceeded {
+            resource: "max_rat_bits".to_string(),
+            actual: actual_bits,
+            limit: max_bits,
+        },
+    }
+}
+
+/// Validate a single hop's `HopEvidence` against its declared `hop_loss`,
+/// certificate `declared_assumptions`, and `CheckLimits`.
+pub(crate) fn validate_hop_evidence(
+    hop_index: usize,
+    hop_loss: &RatBound,
+    evidence: &HopEvidence,
+    declared_assumptions: &BTreeSet<&str>,
+    limits: &CheckLimits,
+    nesting_depth: usize,
+) -> Result<(), RejectReason> {
+    if nesting_depth > limits.max_expr_depth {
+        return Err(RejectReason::ResourceLimitExceeded {
+            resource: "max_expr_depth".to_string(),
+            actual: nesting_depth as u64,
+            limit: limits.max_expr_depth as u64,
+        });
+    }
+
+    match evidence {
+        HopEvidence::CryptoExprEquiv { lhs, rhs, steps } => {
+            if steps.len() > limits.max_hops {
+                return Err(RejectReason::ResourceLimitExceeded {
+                    resource: "max_hops".to_string(),
+                    actual: steps.len() as u64,
+                    limit: limits.max_hops as u64,
+                });
+            }
+            if !hop_loss.is_zero() {
+                return Err(RejectReason::InvalidCryptoExprRewrite {
+                    hop_index,
+                    step_index: None,
+                    detail: "CryptoExprEquiv hop must have zero loss".to_string(),
+                });
+            }
+            replay_crypto_expr_steps(lhs, rhs, steps, limits.max_expr_depth, limits.max_expr_nodes)
+                .map_err(|err| match err {
+                    ReplayError::LimitExceeded(lim) => match lim {
+                        crate::crypto_expr::ExprLimitError::DepthExceeded { depth, max_depth } => {
+                            RejectReason::ResourceLimitExceeded {
+                                resource: "max_expr_depth".to_string(),
+                                actual: depth as u64,
+                                limit: max_depth as u64,
+                            }
+                        }
+                        crate::crypto_expr::ExprLimitError::NodesExceeded { nodes, max_nodes } => {
+                            RejectReason::ResourceLimitExceeded {
+                                resource: "max_expr_nodes".to_string(),
+                                actual: nodes as u64,
+                                limit: max_nodes as u64,
+                            }
+                        }
+                    },
+                    ReplayError::UnknownRule {
+                        step_index: _,
+                        rule_id,
+                    } => RejectReason::UnknownRewriteRule { hop_index, rule_id },
+                    ReplayError::RuleApplicationFailed {
+                        step_index,
+                        rule_id,
+                    } => RejectReason::InvalidCryptoExprRewrite {
+                        hop_index,
+                        step_index: Some(step_index),
+                        detail: format!(
+                            "rule `{rule_id}` failed at step {step_index} (wrong path, pattern mismatch, or variable capture)"
+                        ),
+                    },
+                    ReplayError::FinalExprMismatch => RejectReason::InvalidCryptoExprRewrite {
+                        hop_index,
+                        step_index: None,
+                        detail: "replayed expression does not match rhs".to_string(),
+                    },
+                })
+        }
+
+        HopEvidence::LegacyRewriteEquiv { .. } => {
+            Err(RejectReason::LegacyRewriteForbiddenAtL3 { hop_index })
+        }
+
+        HopEvidence::BadEvent(ev) => {
+            if ev.bad_flag.trim().is_empty() {
+                return Err(RejectReason::EmptyBadFlag { hop_index });
+            }
+            if !ev.identical_outside {
+                return Err(RejectReason::BadEventNotIdenticalOutside { hop_index });
+            }
+            ev.pr_bad_bound
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.pr_bad_bound) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "BadEvent pr_bad_bound exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::Statistical(ev) => {
+            if !ev.method.is_valid() {
+                return Err(RejectReason::InvalidStatisticalEvidence {
+                    hop_index,
+                    detail: "custom statistical method name must be non-empty".to_string(),
+                });
+            }
+            if ev.detail.trim().is_empty() {
+                return Err(RejectReason::InvalidStatisticalEvidence {
+                    hop_index,
+                    detail: "statistical evidence detail must be non-empty".to_string(),
+                });
+            }
+            ev.distance_max
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.distance_max) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "Statistical distance_max exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::Reduction(ev) => {
+            if ev.assumption_name.trim().is_empty()
+                || !declared_assumptions.contains(ev.assumption_name.as_str())
+            {
+                return Err(RejectReason::UndeclaredAssumption {
+                    hop_index,
+                    assumption_name: ev.assumption_name.clone(),
+                });
+            }
+            if ev.adversary_name.trim().is_empty() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: "reduction adversary_name must be non-empty".to_string(),
+                });
+            }
+            ev.advantage_factor
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !ev.advantage_factor.is_positive() {
+                return Err(RejectReason::ZeroAdvantageFactor { hop_index });
+            }
+            ev.reduction_loss_term
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.reduction_loss_term) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "Reduction loss term exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::QromO2h(ev) => {
+            if ev.query_count == 0 {
+                return Err(RejectReason::InvalidQromO2h {
+                    hop_index,
+                    detail: "QROM O2H query_count must be > 0".to_string(),
+                });
+            }
+            if ev.detail.trim().is_empty() {
+                return Err(RejectReason::InvalidQromO2h {
+                    hop_index,
+                    detail: "QROM O2H detail must be non-empty".to_string(),
+                });
+            }
+            ev.extract_bound
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.extract_bound) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "QROM O2H extract_bound exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::HCoeff(ev) => {
+            if ev.bad_flag.trim().is_empty() {
+                return Err(RejectReason::InvalidHCoeff {
+                    hop_index,
+                    detail: "HCoeff bad_flag must be non-empty".to_string(),
+                });
+            }
+            let total = ev
+                .bad_prob_bound
+                .checked_add(&ev.ratio_deficit_bound, limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if total.const_part >= NonNegRat::one() {
+                return Err(RejectReason::VacuousHCoeffBound { hop_index });
+            }
+            if !hop_loss.dominates(&total) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "HCoeff bad_prob_bound + ratio_deficit_bound exceeds hop loss"
+                        .to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::Indiff(ev) => {
+            if ev.construction.trim().is_empty()
+                || ev.ideal_primitive.trim().is_empty()
+                || ev.simulator.trim().is_empty()
+            {
+                return Err(RejectReason::InvalidIndiff {
+                    hop_index,
+                    detail: "Indiff construction, ideal_primitive, and simulator must be non-empty"
+                        .to_string(),
+                });
+            }
+            if !ev.sim_isolated {
+                return Err(RejectReason::IndiffSimulatorNotIsolated { hop_index });
+            }
+            if is_unchopped_merkle_damgard(&ev.construction) {
+                return Err(RejectReason::IndiffUnchoppedMerkleDamgard {
+                    hop_index,
+                    construction: ev.construction.clone(),
+                });
+            }
+            ev.dist_bound
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.dist_bound) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "Indiff dist_bound exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::Agm(ev) => {
+            if ev.group_name.trim().is_empty() || ev.assumption_name.trim().is_empty() {
+                return Err(RejectReason::InvalidAgm {
+                    hop_index,
+                    detail: "AGM group_name and assumption_name must be non-empty".to_string(),
+                });
+            }
+            if ev.poly_degree == 0 {
+                return Err(RejectReason::InvalidAgm {
+                    hop_index,
+                    detail: "AGM poly_degree must be > 0".to_string(),
+                });
+            }
+            if ev.field_bits < 128 {
+                return Err(RejectReason::InvalidAgm {
+                    hop_index,
+                    detail: format!("AGM field_bits {} must be >= 128", ev.field_bits),
+                });
+            }
+            if ev.quantum_threat && !is_pq_hybrid_assumption(&ev.assumption_name, declared_assumptions)
+            {
+                return Err(RejectReason::AgmQuantumThreatWithoutPqHybrid { hop_index });
+            }
+            ev.extract_bound
+                .check_bits(limits.max_rat_bits)
+                .map_err(map_rat_limit_err)?;
+            if !hop_loss.dominates(&ev.extract_bound) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: "AGM extract_bound exceeds hop loss".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        HopEvidence::LeanWitness(ev) => {
+            if ev.theorem_name.trim().is_empty() {
+                return Err(RejectReason::InvalidLeanWitness {
+                    hop_index,
+                    detail: "LeanWitness theorem_name must be non-empty".to_string(),
+                });
+            }
+            for ax in &ev.axioms {
+                if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
+                    return Err(RejectReason::ForbiddenAxiom { axiom: ax.clone() });
+                }
+            }
+            Ok(())
+        }
+
+        HopEvidence::LratUnsat { cnf, steps } => {
+            check_lrat_with_limits(cnf, steps, limits.max_lrat_clauses).map_err(|err| {
+                RejectReason::LratInvalid {
+                    detail: err.to_string(),
+                }
+            })
+        }
+
+        HopEvidence::HybridLift { count_expr, inner } => {
+            if count_expr.trim().is_empty() {
+                return Err(RejectReason::InvalidHybridLift {
+                    hop_index,
+                    detail: "HybridLift count_expr must be non-empty".to_string(),
+                });
+            }
+            validate_hop_evidence(
+                hop_index,
+                hop_loss,
+                inner,
+                declared_assumptions,
+                limits,
+                nesting_depth + 1,
+            )
+        }
+
+        HopEvidence::CaseSplit { branches } => {
+            if branches.is_empty() {
+                return Err(RejectReason::InvalidCaseSplit {
+                    hop_index,
+                    detail: "CaseSplit must contain at least one branch".to_string(),
+                });
+            }
+            for branch in branches {
+                validate_hop_evidence(
+                    hop_index,
+                    hop_loss,
+                    branch,
+                    declared_assumptions,
+                    limits,
+                    nesting_depth + 1,
+                )?;
+            }
+            Ok(())
+        }
+
+        HopEvidence::Admit { reason } => Err(RejectReason::AdmitForbiddenAtL3 {
+            hop_index,
+            reason: reason.clone(),
+        }),
+    }
+}

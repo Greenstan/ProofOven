@@ -830,8 +830,12 @@ pub fn format_resolve_sections(
                     } else {
                         cand.classical_bits.to_string()
                     };
+                    let sh_suffix = match &cand.self_hosted_module {
+                        Some(m) => format!(" | self-hosted L3: {m}"),
+                        None => String::new(),
+                    };
                     lines.push(format!(
-                        "  #{} {} [{} | {badge} | classical={}b, quantum={}b, tier={}]",
+                        "  #{} {} [{} | {badge}{sh_suffix} | classical={}b, quantum={}b, tier={}]",
                         cand.rank,
                         cfg.bold(&cand.name),
                         cand.kind.label(),

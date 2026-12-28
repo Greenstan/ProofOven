@@ -1,0 +1,23 @@
+// Phase 8 Paired Broken Stdlib Mutant 3: Unpadded Deterministic Textbook RSA
+// MUTANT DEFECT: Drops RFC 8017 OAEP MGF1 masking and random seed, leaving
+// deterministic textbook RSA (c = m^e mod n) which fails IND-CPA and is
+// multiplicatively malleable: Enc(m1) * Enc(m2) == Enc(m1 * m2) mod n.
+// Expected: Killed by IND-CPA & CCA2 non-malleability test.
+// 100% Keyboard ASCII.
+
+level L3
+
+fn rsa_unpadded_textbook_encrypt(pk, msg: Bytes) -> Bytes:
+  // BUG: No OAEP padding, no MGF1, no random seed!
+  k = (pk.bits + 7) / 8
+  m = from_bytes_be(msg)
+  c = mod_pow(m, pk.e, pk.n)
+  return to_bytes_be(c, k)
+
+test "mutant_rsa_unpadded_textbook_must_fail_ind_cpa_and_nonmalleability":
+  (pk, sk) = RSA_OAEP.keygen(512)
+  msg = Utf8("secret-rsa-payload")
+  c1 = rsa_unpadded_textbook_encrypt(pk, msg)
+  c2 = rsa_unpadded_textbook_encrypt(pk, msg)
+  // IND-CPA requires randomized distinct ciphertexts for identical plaintexts!
+  assert(c1 != c2)

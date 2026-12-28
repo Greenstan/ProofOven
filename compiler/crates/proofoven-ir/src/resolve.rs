@@ -186,6 +186,120 @@ pub fn curated_combinators() -> &'static [CombinatorRecipe] {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 8: Certified Self-Hosted `.oven` Stdlib Provenance Index
+// ---------------------------------------------------------------------------
+
+/// Provenance metadata linking a Layer-1 stdlib primitive to its L3-certified
+/// embedded self-hosted `.oven` module in `compiler/crates/proofoven-eval/stdlib/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SelfHostedCertifiedMeta {
+    pub primitive: &'static str,
+    pub module: &'static str,
+    pub theorem: &'static str,
+}
+
+/// All Layer-1 primitives migrated to L3-certified Phase 8 self-hosted `.oven` stdlib modules.
+pub static CERTIFIED_SELF_HOSTED_PRIMITIVES: &[SelfHostedCertifiedMeta] = &[
+    SelfHostedCertifiedMeta {
+        primitive: "HMAC_SHA256",
+        module: "stdlib/hmac_sha256.oven",
+        theorem: "hmac_sha256_prf_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_CTR",
+        module: "stdlib/aes_modes.oven",
+        theorem: "aes_modes_ind_cpa_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_OFB",
+        module: "stdlib/aes_modes.oven",
+        theorem: "aes_modes_ind_cpa_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_CFB",
+        module: "stdlib/aes_modes.oven",
+        theorem: "aes_modes_ind_cpa_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AES_CMAC",
+        module: "stdlib/aes_modes.oven",
+        theorem: "aes_modes_ind_cpa_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Shamir",
+        module: "stdlib/shamir.oven",
+        theorem: "shamir_perfect_privacy",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "ElGamal",
+        module: "stdlib/elgamal.oven",
+        theorem: "elgamal_ind_cpa_ddh",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Rabin",
+        module: "stdlib/rabin_gm_paillier.oven",
+        theorem: "factoring_pke_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "GoldwasserMicali",
+        module: "stdlib/rabin_gm_paillier.oven",
+        theorem: "factoring_pke_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "Paillier",
+        module: "stdlib/rabin_gm_paillier.oven",
+        theorem: "factoring_pke_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "RSA_OAEP",
+        module: "stdlib/rsa_padding.oven",
+        theorem: "rsa_oaep_pss_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "RSA_PSS",
+        module: "stdlib/rsa_padding.oven",
+        theorem: "rsa_oaep_pss_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "VDF",
+        module: "stdlib/frontier_modes.oven",
+        theorem: "frontier_modes_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "TLP",
+        module: "stdlib/frontier_modes.oven",
+        theorem: "frontier_modes_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "AdaptorSig",
+        module: "stdlib/frontier_modes.oven",
+        theorem: "frontier_modes_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "BroadcastEnc",
+        module: "stdlib/frontier_modes.oven",
+        theorem: "frontier_modes_security",
+    },
+    SelfHostedCertifiedMeta {
+        primitive: "TraitorTracing",
+        module: "stdlib/frontier_modes.oven",
+        theorem: "frontier_modes_security",
+    },
+];
+
+/// Return the full catalog of Phase 8 L3-certified self-hosted `.oven` stdlib primitives.
+pub fn certified_self_hosted_primitives() -> &'static [SelfHostedCertifiedMeta] {
+    CERTIFIED_SELF_HOSTED_PRIMITIVES
+}
+
+/// Look up Phase 8 self-hosted `.oven` provenance for a resolved primitive name.
+pub fn lookup_self_hosted_certified(primitive: &str) -> Option<&'static SelfHostedCertifiedMeta> {
+    CERTIFIED_SELF_HOSTED_PRIMITIVES
+        .iter()
+        .find(|meta| meta.primitive == primitive)
+}
+
+// ---------------------------------------------------------------------------
 // Query & Resolution Result Types (Serde JSON-serializable for CLI & WASM)
 // ---------------------------------------------------------------------------
 
@@ -424,6 +538,8 @@ pub struct RankedCandidate {
     pub perf_tier: u8,
     pub rank: usize,
     pub tradeoff_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_hosted_module: Option<String>,
 }
 
 /// A near-miss candidate rejected by one or more exact hard constraints.
@@ -616,6 +732,17 @@ impl CandidateView {
         if self.status != PrimitiveStatus::Recommended {
             notes.push(format!("status: {:?} (allowed via --allow-legacy)", self.status));
         }
+        let self_hosted_meta = if self.is_combinator {
+            None
+        } else {
+            lookup_self_hosted_certified(self.name)
+        };
+        if let Some(meta) = self_hosted_meta {
+            notes.push(format!(
+                "L3-certified self-hosted .oven stdlib: {} ({})",
+                meta.module, meta.theorem
+            ));
+        }
 
         RankedCandidate {
             name: self.name.to_string(),
@@ -631,6 +758,7 @@ impl CandidateView {
             perf_tier: self.perf_tier,
             rank,
             tradeoff_notes: notes,
+            self_hosted_module: self_hosted_meta.map(|m| m.module.to_string()),
         }
     }
 }

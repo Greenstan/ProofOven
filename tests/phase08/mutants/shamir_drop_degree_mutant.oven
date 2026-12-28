@@ -1,0 +1,20 @@
+// Phase 8 Paired Broken Stdlib Mutant 4: Shamir Dropped Polynomial Degree (t - 1 Leak)
+// MUTANT DEFECT: Samples only (t - 2) random coefficients instead of (t - 1),
+// reducing polynomial degree from (t - 1) to (t - 2) so (t - 1) shares recover the secret!
+// Expected: Killed by Shamir threshold privacy test (t - 1 shares must NOT recover secret).
+// 100% Keyboard ASCII.
+
+level L3
+
+fn shamir_split_dropped_degree(secret: Int, t: Int, n: Int, p: Int) -> List:
+  // BUG: Drops one degree by passing (t - 1) instead of t!
+  return Shamir.split(secret, t - 1, n, p)
+
+test "mutant_shamir_drop_degree_must_fail_subthreshold_privacy":
+  p = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+  secret = 987654321012345678
+  // Nominal (3, 5) sharing, but mutant dropped degree to 1 -> 2 shares recover secret!
+  shares = shamir_split_dropped_degree(secret, 3, 5, p)
+  rec_two = Shamir.reconstruct([shares[0], shares[1]], p)
+  // Privacy invariant: any (t - 1) = 2 shares MUST NOT recover the secret!
+  assert(rec_two != secret)

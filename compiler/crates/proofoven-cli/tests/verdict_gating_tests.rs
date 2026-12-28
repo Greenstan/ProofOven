@@ -144,8 +144,10 @@ fn estimate_reports_meets_target_not_baked() {
     assert!(!text.contains("BAKED"), "estimate must not say BAKED:\n{text}");
 }
 
-/// A missing Lean 4 toolchain is an environment problem, not evidence that the
-/// protocol is broken: the bake must stay uncertified (`Proofed`), not `Burnt`.
+/// A missing Lean 4 toolchain when `--certify-lean` is explicitly requested is an
+/// environment problem, not evidence that the protocol is broken: the bake must stay
+/// uncertified (`Proofed`), not `Burnt`. Meanwhile, default `oven bake` uses pure-Rust
+/// `proofoven-certcheck` and certifies cleanly even with no Lean installation.
 #[test]
 fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -167,7 +169,17 @@ fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
             .expect("failed to run oven")
     };
 
-    let out = run(&[]);
+    // Default `oven bake` (no --certify-lean) certifies cleanly via pure-Rust `proofoven-certcheck`
+    // even when Lean is absent from PATH.
+    let def_out = run(&[]);
+    assert_eq!(def_out.status.code(), Some(0), "stdout: {}", plain(&def_out));
+    let def_j = json(&def_out);
+    assert_eq!(def_j["level"], "L3");
+    assert_eq!(def_j["verdict"], "Baked");
+    assert_eq!(def_j["certification_backend"], "Rust-Checked (proofoven-certcheck)");
+
+    // Explicit `--certify-lean` with missing Lean toolchain stays Proofed (not Burnt).
+    let out = run(&["--certify-lean"]);
     assert_eq!(out.status.code(), Some(0), "stdout: {}", plain(&out));
     let j = json(&out);
     assert_eq!(j["level"], "L3");
@@ -179,6 +191,6 @@ fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
         .expect("missing-toolchain diagnostic must still be reported");
     assert_eq!(bridge["severity"], "Warning");
 
-    // CI that requires certification still fails, but not as BURNT (5).
-    assert_eq!(run(&["--strict"]).status.code(), Some(2));
+    // CI that requires Lean certification still fails, but not as BURNT (5).
+    assert_eq!(run(&["--certify-lean", "--strict"]).status.code(), Some(2));
 }

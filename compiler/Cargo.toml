@@ -6,6 +6,7 @@ members = [
     "crates/proofoven-eval",
     "crates/proofoven-rewrite",
     "crates/proofoven-prover",
+    "crates/proofoven-certcheck",
     "crates/proofoven-lean-bridge",
     "crates/proofoven-cryptanalysis",
     "crates/proofoven-estimators",

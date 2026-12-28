@@ -19,6 +19,7 @@ proofoven-eval = { path = "../proofoven-eval" }
 proofoven-rewrite = { path = "../proofoven-rewrite" }
 proofoven-prover = { path = "../proofoven-prover" }
 proofoven-lean-bridge = { path = "../proofoven-lean-bridge" }
+proofoven-certcheck = { path = "../proofoven-certcheck" }
 proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis" }
 proofoven-estimators = { path = "../proofoven-estimators" }
 proofoven-lattice = { path = "../proofoven-lattice" }

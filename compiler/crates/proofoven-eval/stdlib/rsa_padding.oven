@@ -1,0 +1,199 @@
+// ProofOven Layer-1 Self-Hosted Standard Library:
+// RFC 8017 RSAES-OAEP (Section 7.1) & RSASSA-PSS (Sections 8.1 / 9.1) with MGF1-SHA256.
+// Built over Layer-0 Rust kernels: mod_pow, mod_inv, SHA256, xor_bytes, to_bytes_be, from_bytes_be.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+fn mgf1_sha256(seed: Bytes, mask_len: Int) -> Bytes:
+  out = Hex("")
+  counter = 0
+  while len(out) < mask_len @ expected_iters(mask_len):
+    blk = SHA256(seed || to_bytes_be(counter, 4))
+    out = out || blk
+    counter = counter + 1
+  if len(out) == mask_len:
+    return out
+  return out[0..mask_len]
+
+fn rsa_sk_modpow(n: Int, d: Int, has_crt: Bool, p: Int, q: Int, c: Int) -> Int:
+  if has_crt:
+    dp = d % (p - 1)
+    dq = d % (q - 1)
+    qinv = mod_inv(q, p)
+    m1 = mod_pow(c % p, dp, p)
+    m2 = mod_pow(c % q, dq, q)
+    diff = (m1 - m2) % p
+    h = (qinv * diff) % p
+    return m2 + h * q
+  return mod_pow(c, d, n)
+
+fn rsa_oaep_encrypt(n: Int, e: Int, bits: Int, msg: Bytes, label: Bytes) -> Bytes:
+  m_bytes = __l0_to_bytes(msg)
+  l_bytes = __l0_to_bytes(label)
+  k = (bits + 7) / 8
+  if k < 66:
+    __l0_fail("RSA_OAEP.encrypt: modulus too small")
+  max_msg_len = k - 66
+  if len(m_bytes) > max_msg_len:
+    __l0_fail("RSA_OAEP.encrypt: message too long")
+  seed = __l0_rand_bytes(32)
+  l_hash = SHA256(l_bytes)
+  db_len = k - 33
+  ps_len = db_len - 33 - len(m_bytes)
+  db = l_hash || __l0_zero_bytes(ps_len) || Hex("01") || m_bytes
+  db_mask = mgf1_sha256(seed, db_len)
+  masked_db = xor_bytes(db, db_mask)
+  seed_mask = mgf1_sha256(masked_db, 32)
+  masked_seed = xor_bytes(seed, seed_mask)
+  em = Hex("00") || masked_seed || masked_db
+  m_rep = from_bytes_be(em)
+  if m_rep >= n:
+    __l0_fail("RSA_OAEP.encrypt: encoded message representative out of range")
+  c_rep = mod_pow(m_rep, e, n)
+  return to_bytes_be(c_rep, k)
+
+fn rsa_oaep_decrypt(n: Int, d: Int, bits: Int, has_crt: Bool, p: Int, q: Int, ct: Bytes, label: Bytes):
+  ct_bytes = __l0_to_bytes(ct)
+  l_bytes = __l0_to_bytes(label)
+  k = (bits + 7) / 8
+  if k < 66 or len(ct_bytes) != k:
+    return None
+  c_rep = from_bytes_be(ct_bytes)
+  if c_rep >= n:
+    return None
+  m_rep = rsa_sk_modpow(n, d, has_crt, p, q, c_rep)
+  em = to_bytes_be(m_rep, k)
+  l_hash = SHA256(l_bytes)
+  y_byte = int(em[0])
+  masked_seed = em[1..33]
+  masked_db = em[33..k]
+  db_len = k - 33
+  seed_mask = mgf1_sha256(masked_db, 32)
+  seed = xor_bytes(masked_seed, seed_mask)
+  db_mask = mgf1_sha256(seed, db_len)
+  db = xor_bytes(masked_db, db_mask)
+  valid = 1
+  if y_byte != 0:
+    valid = 0
+  if not __l0_ct_eq_bytes(db[0..32], l_hash):
+    valid = 0
+  found_one = 0
+  bad_ps = 0
+  sep_idx = 0
+  i = 32
+  while i < db_len @ expected_iters(db_len):
+    b = int(db[i])
+    if found_one == 0:
+      if b == 1:
+        found_one = 1
+        sep_idx = i
+      else:
+        if b != 0:
+          bad_ps = 1
+    i = i + 1
+  if valid == 0 or found_one == 0 or bad_ps != 0:
+    return None
+  return db[(sep_idx + 1)..db_len]
+
+fn rsa_pss_sign(n: Int, d: Int, bits: Int, has_crt: Bool, p: Int, q: Int, msg: Bytes, salt_len: Int) -> Bytes:
+  m_bytes = __l0_to_bytes(msg)
+  if salt_len < 0:
+    __l0_fail("RSA_PSS.sign: salt_len must be >= 0")
+  mod_bits = __l0_bit_len(n)
+  em_bits = mod_bits - 1
+  if em_bits < 0:
+    em_bits = 0
+  em_len = (em_bits + 7) / 8
+  k = (bits + 7) / 8
+  if em_len < (32 + salt_len + 2):
+    __l0_fail("RSA_PSS.sign: modulus too small for salt_len")
+  salt = __l0_rand_bytes(salt_len)
+  m_hash = SHA256(m_bytes)
+  m_prime = Hex("0000000000000000") || m_hash || salt
+  h_val = SHA256(m_prime)
+  db_len = em_len - 33
+  ps_len = db_len - salt_len - 1
+  db = __l0_zero_bytes(ps_len) || Hex("01") || salt
+  db_mask = mgf1_sha256(h_val, db_len)
+  masked_db = xor_bytes(db, db_mask)
+  top_zero_bits = 8 * em_len - em_bits
+  if top_zero_bits > 0:
+    top_mask = 255 >> top_zero_bits
+    b0 = int(masked_db[0]) & top_mask
+    masked_db = __l0_set_byte(masked_db, 0, b0)
+  em = masked_db || h_val || Hex("bc")
+  m_rep = from_bytes_be(em)
+  if m_rep >= n:
+    __l0_fail("RSA_PSS.sign: encoded message representative out of range")
+  s_rep = rsa_sk_modpow(n, d, has_crt, p, q, m_rep)
+  return to_bytes_be(s_rep, k)
+
+fn rsa_pss_verify(n: Int, e: Int, bits: Int, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
+  if salt_len < 0:
+    return false
+  m_bytes = __l0_to_bytes(msg)
+  s_bytes = __l0_to_bytes(sig)
+  mod_bits = __l0_bit_len(n)
+  em_bits = mod_bits - 1
+  if em_bits < 0:
+    em_bits = 0
+  em_len = (em_bits + 7) / 8
+  k = (bits + 7) / 8
+  if len(s_bytes) != k or em_len < 32 + salt_len + 2:
+    return false
+  s_rep = from_bytes_be(s_bytes)
+  if s_rep >= n:
+    return false
+  m_rep = mod_pow(s_rep, e, n)
+  if __l0_bit_len(m_rep) > em_len * 8:
+    return false
+  em = to_bytes_be(m_rep, em_len)
+  db_len = em_len - 33
+  masked_db = em[0..db_len]
+  h_val = em[db_len..(db_len + 32)]
+  trailer = int(em[em_len - 1])
+  valid = true
+  if trailer != 188:
+    valid = false
+  top_zero_bits = 8 * em_len - em_bits
+  if top_zero_bits > 0:
+    high_mask = (255 << (8 - top_zero_bits)) & 255
+    if (int(masked_db[0]) & high_mask) != 0:
+      valid = false
+  db_mask = mgf1_sha256(h_val, db_len)
+  db = xor_bytes(masked_db, db_mask)
+  if top_zero_bits > 0:
+    keep_mask = 255 >> top_zero_bits
+    b0 = int(db[0]) & keep_mask
+    db = __l0_set_byte(db, 0, b0)
+  ps_len = db_len - salt_len - 1
+  ps_or = 0
+  i = 0
+  while i < ps_len @ expected_iters(ps_len):
+    ps_or = ps_or | int(db[i])
+    i = i + 1
+  if ps_or != 0 or int(db[ps_len]) != 1:
+    valid = false
+  salt = db[(ps_len + 1)..db_len]
+  m_hash = SHA256(m_bytes)
+  m_prime = Hex("0000000000000000") || m_hash || salt
+  h_prime = SHA256(m_prime)
+  if not __l0_ct_eq_bytes(h_val, h_prime):
+    valid = false
+  return valid
+
+theorem rsa_oaep_pss_security
+  assuming RSA(N)
+  threat malicious (PPT)
+  claim: Real_RSA_OAEP_PSS ~= Ideal_CCA2_EUF_CMA
+  bound: Adv(RSA(N)) + q_H / 2^256
+proof:
+  Real_RSA_OAEP_PSS
+    ~> H_MGF1_RO          by reduce RSA(N) using Red_FOPS_OAEP_PSS | loss: Adv(RSA(N))
+    ~> Ideal_CCA2_EUF_CMA by stat_tvd (oaep_pss_ro_binding)        | loss: q_H / 2^256
+
+refine rsa_oaep_pss_security:
+  profile: lambda = 128, metric = br-fixed
+  target: classical 128 bits
+  params: N = RSA4096

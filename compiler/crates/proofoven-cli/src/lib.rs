@@ -322,7 +322,7 @@ enum Commands {
         /// Export emitted Lean 4 ProofCertificateV1 into this directory
         #[arg(long)]
         export_lean: Option<PathBuf>,
-        /// Skip live Lean 4 kernel verification (fast unit mode)
+        /// Skip Stage 4 certificate verification (fast uncertified mode; reports ◌ PROOFED)
         #[arg(long)]
         no_lean: bool,
         /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
@@ -334,6 +334,35 @@ enum Commands {
         /// Display ranked primitive suggestions for constrained `stub` declarations
         #[arg(long = "suggest-primitives")]
         suggest_primitives: bool,
+        /// Verify L3 certificates using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required)
+        #[arg(long = "certify-rust")]
+        certify_rust: bool,
+        /// Verify L3 certificates using live Lean 4 kernel (`lake env lean`)
+        #[arg(long = "certify-lean")]
+        certify_lean: bool,
+        /// Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement
+        #[arg(long = "certify-both")]
+        certify_both: bool,
+        /// Emit canonical `ProofCertificateV1` JSON certificate to this path
+        #[arg(long = "emit-cert")]
+        emit_cert: Option<PathBuf>,
+    },
+    /// Verify a standalone canonical `ProofCertificateV1` JSON file (pure-Rust + optional live Lean 4 parity)
+    VerifyCert {
+        /// Path to canonical `ProofCertificateV1` JSON file
+        cert: PathBuf,
+        /// Independently parse & lower `<FILE>` and enforce pre-checker header binding (`E_CERT_SOURCE_MISMATCH`)
+        #[arg(long)]
+        source: Option<PathBuf>,
+        /// Override path to `lean/` Lake workspace directory
+        #[arg(long)]
+        lean_root: Option<PathBuf>,
+        /// Cross-check with BOTH `proofoven-certcheck` AND live `lake env lean`
+        #[arg(long)]
+        both: bool,
+        /// Emit deterministic machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
     /// Estimate concrete classical/quantum bit-security & tightness loss
     Estimate {
@@ -808,6 +837,10 @@ where
             synthesize_sim,
             auto_resolve,
             suggest_primitives,
+            certify_rust,
+            certify_lean,
+            certify_both,
+            emit_cert,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -843,9 +876,20 @@ where
                 synthesize_sim,
                 auto_resolve,
                 suggest_primitives,
+                certify_rust,
+                certify_lean,
+                certify_both,
+                emit_cert: emit_cert.as_deref(),
             };
             bake::cmd_bake(&path, &bake_opts, &cfg)
         }
+        Commands::VerifyCert {
+            cert,
+            source,
+            lean_root,
+            both,
+            json,
+        } => bake::cmd_verify_cert(&cert, source.as_deref(), lean_root.as_deref(), both, json, &cfg),
         Commands::Estimate {
             file,
             scheme,

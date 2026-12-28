@@ -1,0 +1,22 @@
+// Phase 8 Paired Broken Stdlib Mutant 5: ElGamal Dropped Ephemeral Randomness
+// MUTANT DEFECT: Fixes ephemeral blinding scalar r = 1 instead of fresh random r <-$ Z_q,
+// making encryption completely deterministic and leaking plaintext equality.
+// Expected: Killed by ElGamal IND-CPA semantic-security test.
+// 100% Keyboard ASCII.
+
+level L3
+
+fn elgamal_encrypt_drop_rerand(pk, m: Int) -> Tuple:
+  g = Ristretto255.generator()
+  // BUG: Fixed r = 1 instead of uniform fresh scalar r <-$ Z_q!
+  r = 1
+  c1 = r * g
+  c2 = m * g + r * pk
+  return (c1, c2)
+
+test "mutant_elgamal_drop_rerand_must_fail_ind_cpa":
+  (sk, pk) = ElGamal.keygen()
+  ct1 = elgamal_encrypt_drop_rerand(pk, 42)
+  ct2 = elgamal_encrypt_drop_rerand(pk, 42)
+  // IND-CPA requires two encryptions of the same message to be distinct!
+  assert(ct1 != ct2)
