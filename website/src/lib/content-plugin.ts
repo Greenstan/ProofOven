@@ -775,6 +775,7 @@ fn demo_math():
 import std.ec.Ristretto255, std.oracle.ROM, std.assump.DDH
 
 protocol DH_PSI_CA
+  parties: C, S
   realizes F_PSI_CA
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)

@@ -12,7 +12,9 @@ pub mod types;
 pub use adequacy::check_adequacy;
 pub use bigo::analyze_bigo;
 pub use diag::*;
-pub use lower::{lower_protocol_irs, parse_corruption_mode};
+pub use lower::{
+    collect_used_parties, lower_protocol_irs, parse_corruption_mode, parse_corruption_threshold,
+};
 pub use primitives::{
     all_primitives, lookup_primitive, lookup_weak_or_broken_primitive, scan_legacy_primitives,
     CapTag, LegacyPrimitiveFinding, PrimitiveInfo, PrimitiveKind, PrimitiveStatus, SignatureSpec,

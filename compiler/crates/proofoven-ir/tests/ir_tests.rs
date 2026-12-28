@@ -165,6 +165,7 @@ fn stratified_lowering_and_effects() {
                     attrs: Vec::new(),
                     name: "Schnorr".to_string(),
                     params: Vec::new(),
+                    parties: Vec::new(),
                     realizes: None,
                     requires: Vec::new(),
                     assuming: Vec::new(),
@@ -277,6 +278,7 @@ fn impure_io_blocked_in_protocol_and_theorem_fn_but_allowed_in_test_bench_toplev
             attrs: Vec::new(),
             name: "BadProto".to_string(),
             params: Vec::new(),
+            parties: Vec::new(),
             realizes: None,
             requires: Vec::new(),
             assuming: Vec::new(),
@@ -419,6 +421,7 @@ fn gpu_fallback_warning_on_stateful_while_and_send_arrow() {
             attrs: vec![attr("device", vec![ident("gpu")])],
             name: "Chat".to_string(),
             params: Vec::new(),
+            parties: Vec::new(),
             realizes: None,
             requires: Vec::new(),
             assuming: Vec::new(),
@@ -444,6 +447,7 @@ fn missing_zkp_verify_warning() {
         attrs: Vec::new(),
         name: "NoVfy".to_string(),
         params: Vec::new(),
+        parties: Vec::new(),
         realizes: None,
         requires: Vec::new(),
         assuming: Vec::new(),
@@ -472,6 +476,7 @@ fn missing_zkp_verify_warning() {
         attrs: Vec::new(),
         name: "WithVfy".to_string(),
         params: Vec::new(),
+        parties: Vec::new(),
         realizes: None,
         requires: Vec::new(),
         assuming: Vec::new(),
@@ -516,6 +521,7 @@ fn adequacy_gates_1_through_5() {
             attrs: Vec::new(),
             name: "StatefulP".to_string(),
             params: Vec::new(),
+            parties: Vec::new(),
             realizes: Some(ident("F_Ideal")),
             requires: vec![field(ident("ZKP"), "Soundness")],
             assuming: Vec::new(),
@@ -664,6 +670,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             attrs: Vec::new(),
             name: "MultiRound".to_string(),
             params: vec![param("delta", None)],
+            parties: Vec::new(),
             realizes: None,
             requires: Vec::new(),
             assuming: Vec::new(),
@@ -731,6 +738,7 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
             attrs: Vec::new(),
             name: "PSI_CA".to_string(),
             params: Vec::new(),
+            parties: Vec::new(),
             realizes: Some(ident("F_PSI_CA")),
             requires: vec![
                 field(ident("ZKP"), "KnowledgeSoundness"),
@@ -1614,5 +1622,264 @@ reduction BadRed for BadAssump:
         impure_count, 2,
         "expected E_PROOF_IMPURE_IO in both nested assumption game and reduction body, got: {:?}",
         res_impure.diagnostics
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Gate 7: Explicit `parties:` Declarations, Inheritance & `t-of-n` Validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gate7_functionality_missing_parties_errors() {
+    let src = r#"level L2
+functionality F_NoParties:
+  state: x = 0
+  on input(A, Msg(m)):
+    deliver(B, Msg(m))
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse functionality");
+    let res = lower_and_check(ast);
+    assert!(
+        codes(&res.diagnostics).contains(&"E_ADEQ_MISSING_PARTIES"),
+        "expected E_ADEQ_MISSING_PARTIES, got: {:?}",
+        res.diagnostics
+    );
+}
+
+#[test]
+fn gate7_protocol_inherits_functionality_parties_and_catches_typos() {
+    let valid_src = r#"level L2
+functionality F_PSI:
+  parties: C, S
+  on input(C, SetX(x)):
+    deliver(S, Ok)
+
+protocol DH_PSI
+  realizes F_PSI
+  threat   semi-honest (1-of-2, PPT)
+:
+  round 1:
+    C: a <-$ Z_q
+    C -> S: a
+"#;
+    let ast = proofoven_syntax::parse(valid_src).expect("parse valid inherit");
+    let res = lower_and_check(ast);
+    assert!(
+        !res.diagnostics.iter().any(|d| d.code.contains("PARTY") || d.code.contains("PARTIES")),
+        "expected clean inheritance, got: {:?}",
+        res.diagnostics
+    );
+
+    let typo_src = r#"level L2
+functionality F_PSI:
+  parties: C, S
+  on input(C, SetX(x)):
+    deliver(S, Ok)
+
+protocol DH_PSI_Typo
+  realizes F_PSI
+  threat   semi-honest (1-of-2, PPT)
+:
+  round 1:
+    C: a <-$ Z_q
+    C -> s: a
+    Z: b <-$ Z_q
+"#;
+    let ast_typo = proofoven_syntax::parse(typo_src).expect("parse typo");
+    let res_typo = lower_and_check(ast_typo);
+    let unknown: Vec<_> = res_typo
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_ADEQ_UNKNOWN_PARTY")
+        .collect();
+    assert_eq!(
+        unknown.len(),
+        2,
+        "expected E_ADEQ_UNKNOWN_PARTY for both 's' and 'Z', got: {:?}",
+        res_typo.diagnostics
+    );
+}
+
+#[test]
+fn gate7_protocol_header_and_body_parties_and_mismatch() {
+    // Explicit matching header `parties: C, S` passes cleanly and preserves formatting.
+    let ok_header = r#"level L2
+functionality F_PSI:
+  parties: C, S
+  on input(C, X):
+    deliver(S, X)
+
+protocol DH_PSI
+  parties: C, S
+  realizes F_PSI
+  threat   semi-honest (1-of-2, PPT)
+:
+  round 1:
+    C: a <-$ Z_q
+    C -> S: a
+"#;
+    let formatted = proofoven_syntax::format_source(ok_header).expect("format_source");
+    assert!(formatted.contains("parties: C, S"));
+    let ast = proofoven_syntax::parse(&formatted).expect("parse formatted");
+    let res = lower_and_check(ast);
+    assert_eq!(
+        res.ir.proto_items[0].declared_parties,
+        vec!["C".to_string(), "S".to_string()]
+    );
+    assert!(
+        !res.diagnostics.iter().any(|d| d.code.contains("PARTY") || d.code.contains("PARTIES")),
+        "unexpected party diag: {:?}",
+        res.diagnostics
+    );
+
+    // Bracketed body `parties: [C, S]` parses into `declared_parties` (NOT a bogus "parties" party!).
+    let ok_bracket = r#"level L2
+protocol BracketProto
+  threat semi-honest (1-of-2, PPT)
+:
+  parties: [C, S]
+  round 1:
+    C -> S: 1
+"#;
+    let ast_b = proofoven_syntax::parse(ok_bracket).expect("parse bracketed parties");
+    let res_b = lower_and_check(ast_b);
+    assert_eq!(
+        res_b.ir.proto_items[0].declared_parties,
+        vec!["C".to_string(), "S".to_string()]
+    );
+    assert!(
+        !res_b.ir.proto_items[0].parties.contains(&"parties".to_string()),
+        "parties: [...] must not be mis-parsed as a party named 'parties'"
+    );
+    assert!(
+        !res_b.diagnostics.iter().any(|d| d.code.contains("PARTY") || d.code.contains("PARTIES")),
+        "unexpected party diag on bracketed parties: {:?}",
+        res_b.diagnostics
+    );
+
+    // Mismatched explicit parties vs realized functionality -> E_ADEQ_PARTY_MISMATCH.
+    let mismatch = r#"level L2
+functionality F_PSI:
+  parties: C, S
+  on input(C, X):
+    deliver(S, X)
+
+protocol Bad_PSI
+  parties: Alice, Bob
+  realizes F_PSI
+:
+  round 1:
+    Alice -> Bob: 1
+"#;
+    let ast_m = proofoven_syntax::parse(mismatch).expect("parse mismatch");
+    let res_m = lower_and_check(ast_m);
+    assert!(
+        codes(&res_m.diagnostics).contains(&"E_ADEQ_PARTY_MISMATCH"),
+        "expected E_ADEQ_PARTY_MISMATCH, got: {:?}",
+        res_m.diagnostics
+    );
+}
+
+#[test]
+fn gate7_standalone_protocol_missing_parties_warning_by_level() {
+    let l1_src = r#"level L1
+protocol SketchProto:
+  round 1:
+    C -> S: 1
+"#;
+    let res_l1 = lower_and_check(proofoven_syntax::parse(l1_src).expect("parse L1"));
+    assert!(
+        !codes(&res_l1.diagnostics).contains(&"W_ADEQ_MISSING_PARTIES"),
+        "L1 standalone protocol must stay silent, got: {:?}",
+        res_l1.diagnostics
+    );
+
+    let l2_src = r#"level L2
+protocol StandaloneL2:
+  round 1:
+    C -> S: 1
+"#;
+    let res_l2 = lower_and_check(proofoven_syntax::parse(l2_src).expect("parse L2"));
+    assert!(
+        codes(&res_l2.diagnostics).contains(&"W_ADEQ_MISSING_PARTIES"),
+        "L2 standalone protocol without parties: should emit W_ADEQ_MISSING_PARTIES, got: {:?}",
+        res_l2.diagnostics
+    );
+}
+
+#[test]
+fn gate7_threat_party_count_validation() {
+    // 1-of-3 on 2 declared parties -> E_ADEQ_THREAT_PARTY_COUNT
+    let over_n = r#"level L2
+protocol OverThreat
+  parties: C, S
+  threat semi-honest (1-of-3, PPT)
+:
+  round 1:
+    C -> S: 1
+"#;
+    let res_over = lower_and_check(proofoven_syntax::parse(over_n).expect("parse over_n"));
+    assert!(
+        codes(&res_over.diagnostics).contains(&"E_ADEQ_THREAT_PARTY_COUNT"),
+        "expected E_ADEQ_THREAT_PARTY_COUNT for 1-of-3 on 2 parties, got: {:?}",
+        res_over.diagnostics
+    );
+
+    // 3-of-2 (t > n) -> E_ADEQ_THREAT_PARTY_COUNT
+    let t_gt_n = r#"level L2
+protocol BadRatio
+  parties: A, B, C
+  threat malicious (3-of-2, PPT)
+:
+  round 1:
+    A -> B: 1
+"#;
+    let res_ratio = lower_and_check(proofoven_syntax::parse(t_gt_n).expect("parse t_gt_n"));
+    assert!(
+        codes(&res_ratio.diagnostics).contains(&"E_ADEQ_THREAT_PARTY_COUNT"),
+        "expected E_ADEQ_THREAT_PARTY_COUNT for 3-of-2, got: {:?}",
+        res_ratio.diagnostics
+    );
+
+    // Subset corruption (1-of-2 servers among 3 roles, e.g. 2-server PIR) -> valid!
+    let subset_ok = r#"level L2
+protocol TwoServerPIR
+  parties: [Client, Server0, Server1]
+  threat semi-honest (1-of-2)
+:
+  round 1:
+    Client -> Server0: 1
+    Client -> Server1: 2
+"#;
+    let res_sub = lower_and_check(proofoven_syntax::parse(subset_ok).expect("parse subset_ok"));
+    assert!(
+        !codes(&res_sub.diagnostics).contains(&"E_ADEQ_THREAT_PARTY_COUNT"),
+        "1-of-2 subset corruption on 3 roles (PIR/Ledger) should be valid, got: {:?}",
+        res_sub.diagnostics
+    );
+
+    // Symbolic t-of-n -> cleanly ignored
+    let sym_ok = r#"level L2
+protocol SymThreshold
+  parties: A, B
+  threat malicious (t-of-n, PPT)
+:
+  round 1:
+    A -> B: 1
+"#;
+    let res_sym = lower_and_check(proofoven_syntax::parse(sym_ok).expect("parse sym_ok"));
+    assert!(
+        !codes(&res_sym.diagnostics).contains(&"E_ADEQ_THREAT_PARTY_COUNT"),
+        "symbolic t-of-n should be ignored, got: {:?}",
+        res_sym.diagnostics
+    );
+
+    assert_eq!(
+        proofoven_ir::parse_corruption_threshold("semi-honest (1-of-2, PPT)"),
+        Some((1, 2))
+    );
+    assert_eq!(
+        proofoven_ir::parse_corruption_threshold("malicious (t-of-n, PPT)"),
+        None
     );
 }

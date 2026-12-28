@@ -56,12 +56,23 @@ Both styles compile to the exact same canonical `ProtoIR`.
 
 | Clause | Syntax / Arguments | Purpose |
 | :--- | :--- | :--- |
-| **`realizes`** | `realizes F_Name(args...)` | Links the protocol to its ideal `functionality` (required for simulation-based `oven bake`) |
+| **`parties`** | `parties: C, S` or `parties: [C, S]` | Declares protocol participants explicitly (optional when inherited from `realizes F`; recommended on standalone L2/L3 protocols). Accepted in the header or inside the body. |
+| **`realizes`** | `realizes F_Name(args...)` | Links the protocol to its ideal `functionality` (required for simulation-based `oven bake`) and inherits `F_Name`'s `parties:` automatically |
 | **`requires`** | `requires ZKP.KnowledgeSoundness, ZKP.HVZK` | Declares primitive capabilities checked by Adequacy Gate 3 (e.g., `Extract` requires `KnowledgeSoundness`) |
 | **`assuming`** | `assuming DDH(G), DLOG(G)` or `DDH(G) \| MLWE(...)` | Declares computational hardness assumptions checked by Adequacy Gate 4 & `oven estimate` |
 | **`threat`** | `threat <mode> [<adaptivity>] (<t-of-n>, <class>)` | `mode`: `semi-honest` \| `malicious` \| `covert`; `adaptivity`: `static` \| `adaptive`; `class`: `PPT` \| `QPT` \| `unbounded` |
 | **`oracles`** | `oracles H: ROM("tag"), G: QROM("tag2")` | Declares domain-separated Random Oracles (`ROM` for classical `PPT`; `QROM` required for `QPT`) |
 | **`channels`** | `channels c2s: authenticated` | Optional channel model (`authenticated` default, `secure`, or `unauthenticated` for MITM tests) |
+
+### Party Declarations, Inheritance & `t-of-n` Validation (Adequacy Gate 7)
+
+ProofOven validates party lists and corruption thresholds statically during `oven check` and `oven bake`:
+
+1. **Functionalities require `parties:`** (unless using a dynamic `cohort`): omitting `parties:` triggers `E_ADEQ_MISSING_PARTIES`.
+2. **Protocols inherit `parties:` from `realizes F`**: if `protocol P realizes F` omits `parties:`, it automatically inherits `F.parties`. If `P` also writes `parties:` explicitly, its party set must match `F.parties` (`E_ADEQ_PARTY_MISMATCH` otherwise).
+3. **Typo-proof party labels**: whenever a protocol has a declared or inherited party set, every party used in `P: ...`, `P -> Q: ...`, `send`, `deliver`, or `on input(P, ...)` must belong to that set (`E_ADEQ_UNKNOWN_PARTY` otherwise).
+4. **Standalone L2/L3 reminder**: standalone protocols (no `realizes` and no `cohort`) stay silent at `L0`/`L1` for quick sketches, and emit `W_ADEQ_MISSING_PARTIES` at `L2`/`L3` (promoted to an error under `oven bake --strict`).
+5. **Concrete `t-of-n` consistency**: concrete thresholds like `1-of-3` in `threat` are checked so `n >= 1`, `t <= n`, and `n` does not exceed the protocol's declared/inherited party capacity (`E_ADEQ_THREAT_PARTY_COUNT`). Subset corruption (such as `1-of-2` servers among `[Client, Server0, Server1]`) and symbolic `t-of-n` thresholds remain valid.
 
 ### Style A: Manual Round-by-Round (`round 1:`, `round 2:`, `round 3:`)
 

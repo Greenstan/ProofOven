@@ -232,6 +232,8 @@ pub enum TopDecl {
         attrs: Vec<Attr>,
         name: String,
         params: Vec<Param>,
+        #[serde(default)]
+        parties: Vec<String>,
         realizes: Option<Spanned<Expr>>,
         requires: Vec<Spanned<Expr>>,
         assuming: Vec<Spanned<Expr>>,

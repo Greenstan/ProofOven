@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
-    callee_base_name, collect_all_top_decls, collect_expr_idents, format_expr, is_quantum_text,
-    lower_protocol_irs, root_ident,
+    callee_base_name, collect_all_top_decls, collect_expr_idents, collect_used_parties,
+    format_expr, is_quantum_text, lower_protocol_irs, parse_corruption_threshold, root_ident,
 };
 use crate::types::{CorruptionMode, ProtoItem, TypedIr};
 
@@ -90,6 +90,9 @@ pub fn check_adequacy(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
 
     // Gate 6: Mobile corruption & proactive on_heal refresh adequacy
     gate6_mobile_corruption(ir, &mut diags);
+
+    // Gate 7: Explicit party declarations, inheritance & t-of-n threshold validation
+    gate7_party_declarations(ir, &all_decls, &mut diags);
 
     diags
 }
@@ -1260,6 +1263,262 @@ fn gate6_mobile_corruption(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
                         "Refresh secret material inside 'on_heal' using fresh randomness ('<-$') or key resharing so a previously corrupted party cannot retain stale state.",
                     ),
                 );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 7: Party Declarations, Inheritance & t-of-n Validation
+//   - E_ADEQ_MISSING_PARTIES
+//   - E_ADEQ_UNKNOWN_PARTY
+//   - E_ADEQ_PARTY_MISMATCH
+//   - W_ADEQ_MISSING_PARTIES
+//   - E_ADEQ_THREAT_PARTY_COUNT
+// ---------------------------------------------------------------------------
+
+fn body_has_cohorts(stmts: &[Spanned<ProtoStmt>]) -> bool {
+    stmts.iter().any(|s| match &s.node {
+        ProtoStmt::OnHandler { trigger, .. } => trigger == "cohort",
+        ProtoStmt::ManualRound { body, .. }
+        | ProtoStmt::LoopRound { body, .. }
+        | ProtoStmt::Phase { body, .. } => body_has_cohorts(body),
+        _ => false,
+    })
+}
+
+fn gate7_party_declarations(
+    ir: &TypedIr,
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // 1. Collect declared parties from every Functionality and reject empty `parties:`
+    //    unless the functionality declares a dynamic `cohort`.
+    let mut func_parties: BTreeMap<&str, (&[String], Span)> = BTreeMap::new();
+    for decl in decls {
+        if let TopDecl::Functionality {
+            name,
+            parties,
+            body,
+            ..
+        } = &decl.node
+        {
+            let has_cohorts = body_has_cohorts(body);
+            if parties.is_empty() && !has_cohorts {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ADEQ_MISSING_PARTIES",
+                        OvenVerdict::Underbaked,
+                        decl.span,
+                        format!(
+                            "functionality '{name}' does not declare a `parties:` list"
+                        ),
+                    )
+                    .with_cause(BurnCause::AdequacyCollapse)
+                    .with_repair(format!(
+                        "Add `parties: A, B` inside functionality '{name}' to declare its participants explicitly."
+                    )),
+                );
+            }
+            func_parties.insert(name.as_str(), (parties.as_slice(), decl.span));
+        }
+    }
+
+    let proto_irs = lower_protocol_irs(&ir.ast);
+
+    // 2. Validate every Protocol against declared / inherited parties and `t-of-n` threat counts.
+    let mut proto_ir_idx = 0usize;
+    for decl in decls {
+        let TopDecl::Protocol {
+            name,
+            parties,
+            realizes,
+            threat,
+            body,
+            ..
+        } = &decl.node
+        else {
+            continue;
+        };
+
+        let proto_ir = proto_irs.get(proto_ir_idx);
+        proto_ir_idx += 1;
+
+        let cohorts = proto_ir.map(|p| p.cohorts.as_slice()).unwrap_or(&[]);
+        let has_cohorts = !cohorts.is_empty();
+        let cohort_names: BTreeSet<String> = cohorts.iter().map(|c| c.name.clone()).collect();
+
+        let realizes_name = realizes.as_ref().and_then(|e| expr_head_name(&e.node));
+        let func_entry = realizes_name.and_then(|f| func_parties.get(f).copied());
+
+        // 2a. Explicit vs. inherited party set resolution.
+        let mut allowed: BTreeSet<String> = BTreeSet::new();
+        let mut allowed_ordered: Vec<String> = Vec::new();
+        let mut allowed_source = String::new();
+
+        if !parties.is_empty() {
+            if let Some((fp, fspan)) = func_entry {
+                if !fp.is_empty() {
+                    let proto_set: BTreeSet<&str> = parties.iter().map(String::as_str).collect();
+                    let func_set: BTreeSet<&str> = fp.iter().map(String::as_str).collect();
+                    if proto_set != func_set {
+                        let fname = realizes_name.unwrap_or("?");
+                        let mut d = DiagnosticEnvelope::error(
+                            "E_ADEQ_PARTY_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            decl.span,
+                            format!(
+                                "protocol '{name}' declares parties [{}] which differ from realized functionality '{fname}' parties [{}]",
+                                parties.join(", "),
+                                fp.join(", ")
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Align `parties: {}` with functionality '{fname}', or omit `parties:` on '{name}' to inherit them automatically.",
+                            fp.join(", ")
+                        ));
+                        d.secondary_spans
+                            .push((fspan, format!("functionality '{fname}' declares parties here")));
+                        diags.push(d);
+                    }
+                }
+            }
+            for p in parties {
+                if allowed.insert(p.clone()) {
+                    allowed_ordered.push(p.clone());
+                }
+            }
+            for c in &cohort_names {
+                if allowed.insert(c.clone()) {
+                    allowed_ordered.push(c.clone());
+                }
+            }
+            allowed_source = format!("declared by protocol '{name}'");
+        } else if let Some((fp, _)) = func_entry {
+            if !fp.is_empty() {
+                for p in fp {
+                    if allowed.insert(p.clone()) {
+                        allowed_ordered.push(p.clone());
+                    }
+                }
+                for c in &cohort_names {
+                    if allowed.insert(c.clone()) {
+                        allowed_ordered.push(c.clone());
+                    }
+                }
+                let fname = realizes_name.unwrap_or("?");
+                allowed_source = format!("inherited from functionality '{fname}'");
+            }
+        } else if realizes.is_none() && !has_cohorts && matches!(ir.level, Level::L2 | Level::L3) {
+            let inferred: Vec<String> = collect_used_parties(body)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            let suggestion = if inferred.is_empty() {
+                format!("Add `parties: A, B` to protocol '{name}' (or `realizes <Functionality>` to inherit parties).")
+            } else {
+                format!(
+                    "Add `parties: {}` to protocol '{name}' (or `realizes <Functionality>` to inherit parties).",
+                    inferred.join(", ")
+                )
+            };
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_ADEQ_MISSING_PARTIES",
+                    decl.span,
+                    format!(
+                        "standalone {} protocol '{name}' omits an explicit `parties:` declaration",
+                        match ir.level {
+                            Level::L2 => "L2",
+                            Level::L3 => "L3",
+                            _ => "",
+                        }
+                    ),
+                )
+                .with_repair(suggestion),
+            );
+        }
+
+        // 2b. Validate every party label used in protocol body against `allowed`.
+        if !allowed.is_empty() {
+            let used = collect_used_parties(body);
+            let valid_list = allowed_ordered.join(", ");
+            for (used_party, use_span) in used {
+                if !allowed.contains(&used_party) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_UNKNOWN_PARTY",
+                            OvenVerdict::Underbaked,
+                            use_span,
+                            format!(
+                                "protocol '{name}' references undeclared party '{used_party}' (valid parties {allowed_source}: [{valid_list}])"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Replace '{used_party}' with one of the valid parties ({valid_list}), or add '{used_party}' to `parties:`."
+                        )),
+                    );
+                }
+            }
+        }
+
+        // 2c. Validate concrete `t-of-n` corruption thresholds in `threat`.
+        if let Some(threat_str) = threat {
+            if let Some((t, n)) = parse_corruption_threshold(threat_str) {
+                if n == 0 || t > n {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_THREAT_PARTY_COUNT",
+                            OvenVerdict::Underbaked,
+                            decl.span,
+                            format!(
+                                "protocol '{name}' has invalid corruption threshold `{t}-of-{n}` in threat '{threat_str}' (requires n >= 1 and t <= n)"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Fix the corruption threshold in protocol '{name}' so that 0 <= t <= n and n >= 1."
+                        )),
+                    );
+                } else if !allowed.is_empty() {
+                    let static_count = allowed
+                        .iter()
+                        .filter(|p| !cohort_names.contains(*p))
+                        .count();
+                    let mut capacity = Some(static_count);
+                    for c in cohorts {
+                        match (capacity, c.size_const) {
+                            (Some(acc), Some(sz)) => {
+                                capacity = acc.checked_add(sz as usize);
+                            }
+                            _ => {
+                                capacity = None;
+                            }
+                        }
+                    }
+                    if let Some(cap) = capacity {
+                        if n > cap {
+                            let valid_list = allowed_ordered.join(", ");
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_THREAT_PARTY_COUNT",
+                                    OvenVerdict::Underbaked,
+                                    decl.span,
+                                    format!(
+                                        "protocol '{name}' declares threat `{t}-of-{n}` which exceeds its {cap} declared/inherited parties [{valid_list}]"
+                                    ),
+                                )
+                                .with_cause(BurnCause::AdequacyCollapse)
+                                .with_repair(format!(
+                                    "Update the threat threshold to `{}-of-{cap}` or declare all {n} parties in `parties:`.",
+                                    t.min(cap)
+                                )),
+                            );
+                        }
+                    }
+                }
             }
         }
     }

@@ -45,6 +45,10 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** | Gate 4 | Quantum-broken assumption (`DDH`, `DLOG`, `RSA`, `Factoring`) used under `--quantum` / `QPT` without a hybrid `\|` PQ combiner | Migrate to PQ assumptions (`MLWE`, `MSIS`, `CRHF`) or use a hybrid combiner (`DDH \| MLWE`) |
 | **`E_ADEQ_VACUOUS_PROTOCOL`** | Gate 5 | Protocol always aborts or fails to realize `F` during honest execution (trivial vacuous security) | Fix honest execution path and ensure `case honest:` completes |
 | **`E_ADEQ_MOBILE_MISSING_ON_HEAL`** | Gate 6 | Protocol declares `threat: Mobile(...)` without an `on_heal(...):` epoch-refresh / proactive key-resharing hook (`◔ UNDERBAKED`) | Add an `on_heal(party):` hook that samples fresh randomness (`<-$`) and refreshes or reshares secret state |
+| **`E_ADEQ_MISSING_PARTIES`** | Gate 7 | A `functionality` omits a `parties:` list (and has no `cohort` declaration) (`◔ UNDERBAKED`) | Add `parties: A, B` inside the `functionality` block |
+| **`E_ADEQ_UNKNOWN_PARTY`** | Gate 7 | A protocol with declared `parties:` (or inheriting from `realizes F`) uses an undeclared party label in its body (`P: ...`, `P -> Q: ...`, `send`, `deliver`, `on input`) (`◔ UNDERBAKED`) | Fix the party typo or add the participant to `parties:` |
+| **`E_ADEQ_PARTY_MISMATCH`** | Gate 7 | A `protocol P realizes F` explicitly declares `parties:` that differ from `F`'s declared `parties:` (`◔ UNDERBAKED`) | Align `P`'s `parties:` with `F.parties`, or omit `parties:` on `P` to inherit them |
+| **`E_ADEQ_THREAT_PARTY_COUNT`** | Gate 7 | Concrete `t-of-n` corruption threshold in `threat` has `n == 0`, `t > n`, or `n` exceeding the protocol's declared/inherited party capacity (`◔ UNDERBAKED`) | Adjust `t-of-n` so `0 <= t <= n <= |parties|` (or declare all `n` parties in `parties:`) |
 | **`E_INFOFLOW_SECRET_LEAK`** | `Owl` Pre-Pass | Un-blinded, un-declassified `Secret`-labeled value flows to `send`, public `output`, or adversary view | Blind/encrypt the value first or explicitly justify intended leakage via `declassify(...)` |
 
 ---
@@ -181,6 +185,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_PROVER_COMP_UNBOUNDED_THREAT`** | Warning | A computational indistinguishability claim (`~=_c` / `≈_c`) is paired with an `unbounded` (information-theoretic) adversary threat model | Use `~=_s` or `===` for an unbounded adversary, or restrict `threat:` to `PPT` or `QPT` |
 | **`W_PROVER_UNBOUND_GAME`** | Warning | A claim endpoint in `L ~= R` (`~=_c`, `~=_s`, `===`) does not resolve to a declared `game`, `protocol`, or `simulator` at `L0` to `L2` | Declare `game <Name>:` (or a matching `protocol` or `simulator`) so endpoint equivalence can be checked mechanically |
 | **`W_PROVER_OPAQUE_REDUCTION`** | Warning | A `by reduce ... using RedName` hop at `L2` has no `reduction` declaration in scope, or targets an assumption without `game Real:` / `game Ideal:` definitions | Declare `reduction RedName(ch) for Assump:` (and custom `assumption` game blocks if needed) before targeting `L3` |
+| **`W_ADEQ_MISSING_PARTIES`** | Warning (Error under `--strict` at `L2`/`L3`) | A standalone `L2` or `L3` protocol (no `realizes` and no `cohort`) omits an explicit `parties:` declaration (silent at `L0`/`L1`) | Add `parties: A, B` to the protocol header or body, or link it with `realizes <Functionality>` |
 
 ---
 

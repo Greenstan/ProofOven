@@ -45,6 +45,7 @@ fn make_proto(name: &str, rounds: &str, stateful: bool, has_verify: bool) -> Pro
     ProtoItem {
         name: name.to_string(),
         realizes: Some(format!("F_{name}")),
+        declared_parties: vec!["Alice".to_string(), "Bob".to_string()],
         parties: vec!["Alice".to_string(), "Bob".to_string()],
         rounds_expr: rounds.to_string(),
         stateful,

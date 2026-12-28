@@ -1162,7 +1162,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     };
 
     // Stage 1: Pre-Heat (Parse + lower_and_check + Adequacy Gate)
-    let loaded = match parse_and_lower_file(file, cfg) {
+    let mut loaded = match parse_and_lower_file(file, cfg) {
         Ok(l) => l,
         Err(code) => return code,
     };
@@ -1262,6 +1262,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     } else {
         None
     };
+
+    if opts.strict && matches!(eff_level, Level::L2 | Level::L3) {
+        for d in &mut loaded.diagnostics {
+            if d.code == "W_ADEQ_MISSING_PARTIES" {
+                d.severity = Severity::Error;
+                d.verdict_impact = OvenVerdict::Underbaked;
+            }
+        }
+    }
 
     if let Some(worst) = worst_diagnostic_verdict(&loaded.diagnostics)
         && (worst == OvenVerdict::Raw || worst == OvenVerdict::Underbaked)

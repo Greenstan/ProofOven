@@ -707,6 +707,7 @@ impl LowerCtx {
             }
             TopDecl::Protocol {
                 name,
+                parties,
                 realizes,
                 requires,
                 assuming,
@@ -734,6 +735,7 @@ impl LowerCtx {
 
                 let proto_item = lower_proto_item(
                     name,
+                    parties,
                     realizes.as_ref().map(|e| &e.node),
                     requires,
                     assuming,
@@ -1455,6 +1457,7 @@ pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
     for decl in collect_all_top_decls(&ast.items) {
         if let TopDecl::Protocol {
             name,
+            parties,
             realizes,
             requires,
             assuming,
@@ -1465,6 +1468,7 @@ pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
         {
             out.push(lower_protocol_ir(
                 name,
+                parties,
                 realizes.as_ref().map(|e| &e.node),
                 requires,
                 assuming,
@@ -1477,8 +1481,150 @@ pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
     out
 }
 
+/// Collect every party identifier referenced in a protocol body along with its first-use [`Span`].
+///
+/// Covers `P: ...` action blocks, `P -> Q: ...` message arrows, `send ... to Q`,
+/// `deliver(P, ...)`, and `on input(P, ...)` handlers.
+pub fn collect_used_parties(body: &[Spanned<ProtoStmt>]) -> Vec<(String, Span)> {
+    let mut out: Vec<(String, Span)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_used_parties_proto(body, &mut seen, &mut out);
+    out
+}
+
+fn push_used_party(
+    name: &str,
+    span: Span,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    if !name.is_empty() && seen.insert(name.to_string()) {
+        out.push((name.to_string(), span));
+    }
+}
+
+fn collect_used_parties_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(_) => {}
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                collect_used_parties_proto(body, seen, out);
+            }
+            ProtoStmt::PartyBlock { party, body } => {
+                push_used_party(party, item.span, seen, out);
+                collect_used_parties_stmts(body, seen, out);
+            }
+            ProtoStmt::SendArrow { from, to, .. } => {
+                push_used_party(from, item.span, seen, out);
+                push_used_party(to, item.span, seen, out);
+            }
+            ProtoStmt::OnHandler { trigger, args, body, .. } => {
+                if trigger == "input" {
+                    if let Some(first) = args.first() {
+                        if let Expr::Ident(p) = &first.node {
+                            push_used_party(p, first.span, seen, out);
+                        }
+                    }
+                }
+                collect_used_parties_stmts(body, seen, out);
+            }
+            ProtoStmt::Stmt(s) => {
+                collect_used_parties_single_stmt(s, item.span, seen, out);
+            }
+        }
+    }
+}
+
+fn collect_used_parties_stmts(
+    stmts: &[Spanned<Stmt>],
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    for s in stmts {
+        collect_used_parties_single_stmt(&s.node, s.span, seen, out);
+    }
+}
+
+fn collect_used_parties_single_stmt(
+    stmt: &Stmt,
+    span: Span,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    match stmt {
+        Stmt::Deliver { party, .. } => push_used_party(party, span, seen, out),
+        Stmt::Send { to, .. } => push_used_party(to, span, seen, out),
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            collect_used_parties_stmts(body, seen, out);
+        }
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_used_parties_stmts(then_branch, seen, out);
+            if let Some(eb) = else_branch {
+                collect_used_parties_stmts(eb, seen, out);
+            }
+        }
+        Stmt::Match { arms, .. } => {
+            for (_, body) in arms {
+                collect_used_parties_stmts(body, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse a concrete `<t>-of-<n>` corruption threshold from a `threat` clause
+/// (e.g. `"semi-honest (1-of-2, PPT)"` -> `Some((1, 2))`), cleanly ignoring
+/// symbolic forms like `"t-of-n"`.
+pub fn parse_corruption_threshold(threat: &str) -> Option<(usize, usize)> {
+    let bytes = threat.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        if bytes[i].is_ascii_digit()
+            && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_'))
+        {
+            let t_start = i;
+            while i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let t_end = i;
+            if i + 4 <= len && &threat[i..i + 4].to_ascii_lowercase() == "-of-" {
+                let n_start = i + 4;
+                let mut j = n_start;
+                while j < len && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let boundary_after =
+                    j == len || (!bytes[j].is_ascii_alphanumeric() && bytes[j] != b'_');
+                if j > n_start && boundary_after {
+                    if let (Ok(t), Ok(n)) = (
+                        threat[t_start..t_end].parse::<usize>(),
+                        threat[n_start..j].parse::<usize>(),
+                    ) {
+                        return Some((t, n));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 fn lower_protocol_ir(
     name: &str,
+    declared_parties_in: &[String],
     realizes: Option<&Expr>,
     requires: &[Spanned<Expr>],
     assuming: &[Spanned<Expr>],
@@ -1486,7 +1632,12 @@ fn lower_protocol_ir(
     body: &[Spanned<ProtoStmt>],
     span: Span,
 ) -> ProtocolIr {
+    let mut declared_parties = Vec::new();
     let mut parties = Vec::new();
+    for p in declared_parties_in {
+        push_unique(&mut declared_parties, p);
+        push_unique(&mut parties, p);
+    }
     let mut manual_rounds = 0usize;
     let mut loop_rounds = Vec::new();
     let mut has_state = false;
@@ -1536,6 +1687,7 @@ fn lower_protocol_ir(
     ProtocolIr {
         name: name.to_string(),
         realizes: realizes.map(format_expr),
+        declared_parties,
         parties,
         rounds_expr,
         stateful,
@@ -1553,6 +1705,7 @@ fn lower_protocol_ir(
 
 fn lower_proto_item(
     name: &str,
+    declared_parties_in: &[String],
     realizes: Option<&Expr>,
     requires: &[Spanned<Expr>],
     assuming: &[Spanned<Expr>],
@@ -1560,10 +1713,20 @@ fn lower_proto_item(
     body: &[Spanned<ProtoStmt>],
     span: Span,
 ) -> ProtoItem {
-    let p = lower_protocol_ir(name, realizes, requires, assuming, threat, body, span);
+    let p = lower_protocol_ir(
+        name,
+        declared_parties_in,
+        realizes,
+        requires,
+        assuming,
+        threat,
+        body,
+        span,
+    );
     ProtoItem {
         name: p.name,
         realizes: p.realizes,
+        declared_parties: p.declared_parties,
         parties: p.parties,
         rounds_expr: p.rounds_expr,
         stateful: p.stateful,

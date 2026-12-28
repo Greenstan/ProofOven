@@ -574,6 +574,7 @@ mod tests {
                 },
             ],
             realizes: Some(ident("F_PSI_CA")),
+            parties: vec!["L".to_string(), "S".to_string()],
             requires: vec![ident("Schnorr"), ident("ElGamal")],
             assuming: vec![ident("DDH"), ident("ML_KEM")],
             threat: Some("Malicious(L), SemiHonest(S)".to_string()),
@@ -663,6 +664,7 @@ mod tests {
             proto_items: vec![ProtoItem {
                 name: "PSI_CA".to_string(),
                 realizes: Some("F_PSI_CA".to_string()),
+                declared_parties: vec!["L".to_string(), "S".to_string()],
                 parties: vec!["L".to_string(), "S".to_string()],
                 rounds_expr: "delta + 1".to_string(),
                 stateful: true,
@@ -839,6 +841,7 @@ mod tests {
             attrs: Vec::new(),
             name: "TriPartyRelay".to_string(),
             params: Vec::new(),
+            parties: vec!["L".to_string(), "S".to_string(), "R".to_string()],
             realizes: None,
             requires: Vec::new(),
             assuming: Vec::new(),

@@ -1605,16 +1605,7 @@ impl<'a> Parser<'a> {
             if p.check_kw("parties") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
                 p.advance();
                 p.advance();
-                while !p.at_line_end() {
-                    if let Some(id) = p.expect_ident("party name") {
-                        parties.push(id.node);
-                    } else {
-                        break;
-                    }
-                    if p.eat(&TokenKind::Comma).is_none() {
-                        break;
-                    }
-                }
+                p.parse_party_ident_list(parties);
             } else if p.check_kw("state") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
                 p.advance();
                 p.advance();
@@ -1692,6 +1683,7 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
 
+        let mut parties = Vec::new();
         let mut realizes = None;
         let mut requires = Vec::new();
         let mut assuming = Vec::new();
@@ -1715,6 +1707,10 @@ impl<'a> Parser<'a> {
             };
             self.advance();
             match kw.as_str() {
+                "parties" => {
+                    self.eat(&TokenKind::Colon);
+                    self.parse_party_ident_list(&mut parties);
+                }
                 "realizes" => {
                     realizes = Some(self.parse_expr());
                 }
@@ -1758,12 +1754,13 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Dedent);
         }
 
-        let body = self.parse_protocol_body(&mut threat);
+        let body = self.parse_protocol_body(&mut threat, &mut parties);
         Some(Spanned::new(
             TopDecl::Protocol {
                 attrs,
                 name,
                 params,
+                parties,
                 realizes,
                 requires,
                 assuming,
@@ -1775,24 +1772,59 @@ impl<'a> Parser<'a> {
         ))
     }
 
+    fn parse_party_ident_list(&mut self, parties: &mut Vec<String>) {
+        let bracketed = self.eat(&TokenKind::LBracket).is_some();
+        while !self.is_eof() {
+            if bracketed {
+                if self.check(&TokenKind::RBracket) {
+                    break;
+                }
+            } else if self.at_line_end()
+                || self.check(&TokenKind::Colon)
+                || self.check(&TokenKind::LBrace)
+            {
+                break;
+            }
+            if let Some(id) = self.expect_ident("party name") {
+                parties.push(id.node);
+            } else {
+                break;
+            }
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        if bracketed {
+            self.expect(TokenKind::RBracket, "']'");
+        }
+    }
+
     fn is_proto_header_at(&self, offset: usize) -> bool {
         matches!(
             &self.peek_at(offset).kind,
             TokenKind::Ident(s)
                 if matches!(
                     s.as_str(),
-                    "realizes" | "requires" | "assuming" | "threat" | "oracles" | "channels"
+                    "parties" | "realizes" | "requires" | "assuming" | "threat" | "oracles" | "channels"
                 )
         )
     }
 
-    fn parse_protocol_body(&mut self, threat: &mut Option<String>) -> Vec<Spanned<ProtoStmt>> {
+    fn parse_protocol_body(
+        &mut self,
+        threat: &mut Option<String>,
+        parties: &mut Vec<String>,
+    ) -> Vec<Spanned<ProtoStmt>> {
         let mut items = Vec::new();
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 let before = self.pos;
+                if self.try_parse_inline_parties(parties) {
+                    while self.eat(&TokenKind::Semicolon).is_some() {}
+                    continue;
+                }
                 if threat.is_none() && self.try_parse_inline_threat(threat) {
                     while self.eat(&TokenKind::Semicolon).is_some() {}
                     continue;
@@ -1817,6 +1849,10 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
+                    if self.try_parse_inline_parties(parties) {
+                        self.eat_stmt_end();
+                        continue;
+                    }
                     if threat.is_none() && self.try_parse_inline_threat(threat) {
                         self.eat_stmt_end();
                         continue;
@@ -1834,6 +1870,12 @@ impl<'a> Parser<'a> {
         } else {
             while !self.at_line_end() {
                 let before = self.pos;
+                if self.try_parse_inline_parties(parties) {
+                    if self.eat(&TokenKind::Semicolon).is_none() {
+                        break;
+                    }
+                    continue;
+                }
                 if threat.is_none() && self.try_parse_inline_threat(threat) {
                     if self.eat(&TokenKind::Semicolon).is_none() {
                         break;
@@ -1852,6 +1894,22 @@ impl<'a> Parser<'a> {
             }
         }
         items
+    }
+
+    fn try_parse_inline_parties(&mut self, parties: &mut Vec<String>) -> bool {
+        if self.check_kw("parties")
+            && matches!(self.peek_at(1).kind, TokenKind::Colon)
+            && !matches!(
+                self.peek_at(2).kind,
+                TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
+            )
+        {
+            self.advance(); // 'parties'
+            self.advance(); // ':'
+            self.parse_party_ident_list(parties);
+            return true;
+        }
+        false
     }
 
     fn try_parse_inline_threat(&mut self, threat: &mut Option<String>) -> bool {

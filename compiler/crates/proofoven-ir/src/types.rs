@@ -76,6 +76,8 @@ pub enum CorruptionMode {
 pub struct ProtocolIr {
     pub name: String,
     pub realizes: Option<String>,
+    #[serde(default)]
+    pub declared_parties: Vec<String>,
     pub parties: Vec<String>,
     pub rounds_expr: String,
     pub stateful: bool,
@@ -94,6 +96,8 @@ pub struct ProtocolIr {
 pub struct ProtoItem {
     pub name: String,
     pub realizes: Option<String>,
+    #[serde(default)]
+    pub declared_parties: Vec<String>,
     pub parties: Vec<String>,
     pub rounds_expr: String,
     pub stateful: bool,
