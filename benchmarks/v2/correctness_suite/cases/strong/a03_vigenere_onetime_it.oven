@@ -53,16 +53,16 @@ module A03_Vigenere_OneTime_IT(secparam lambda = 128):
 
     check_bound max(case corrupt(Alice)) <= claimed_bound
 
-test "a03_vigenere_onetime_mod26_exact_involution_and_equivocation":
-  pt = Alpha26("PERFECTSECRECY")
-  key = Alpha26("XMCKLQWERTYUIO")
-  assert(|key| >= |pt|)
+  test "a03_vigenere_onetime_mod26_exact_involution_and_equivocation":
+    pt = Alpha26("PERFECTSECRECY")
+    key = Alpha26("XMCKLQWERTYUIO")
+    assert(|key| >= |pt|)
 
-  ct = vigenere_onetime_enc(pt, key)
-  assert(vigenere_onetime_dec(ct, key) == pt)
-  assert(Alpha26.decode(vigenere_onetime_dec(ct, key)) == "PERFECTSECRECY")
+    ct = vigenere_onetime_enc(pt, key)
+    assert(vigenere_onetime_dec(ct, key) == pt)
+    assert(Alpha26.decode(vigenere_onetime_dec(ct, key)) == "PERFECTSECRECY")
 
-  // Equivocation check: alternate plaintext maps to exact same ciphertext under unique key2
-  pt_alt = Alpha26("DIFFERENTTEXTS")
-  key_alt = [ (ct[i] + 26 - pt_alt[i]) % 26 | i in 0..|ct| ]
-  assert(vigenere_onetime_enc(pt_alt, key_alt) == ct)
+    // Equivocation check: alternate plaintext maps to exact same ciphertext under unique key2
+    pt_alt = Alpha26("DIFFERENTTEXTS")
+    key_alt = [ (ct[i] + 26 - pt_alt[i]) % 26 | i in 0..|ct| ]
+    assert(vigenere_onetime_enc(pt_alt, key_alt) == ct)

@@ -975,6 +975,7 @@ fn eval_fp_expr(expr: &Expr, env: &BTreeMap<String, BigInt>, p: &BigInt) -> Opti
                 } else {
                     BigInt::zero()
                 }),
+                UnaryOp::Inv => fp_inv(&v, p),
             }
         }
         Expr::Binary { op, lhs, rhs } => {

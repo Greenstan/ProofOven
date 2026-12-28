@@ -244,6 +244,70 @@ const MODEL_WORDS = new Set(['ROM', 'QROM', 'AGM', 'GGM', 'LazyRO'])
 
 const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec'])
 
+const SHORTHAND_EXCLUDED = new Set([
+  'if',
+  'else',
+  'while',
+  'for',
+  'match',
+  'loop',
+  'return',
+  'verify',
+  'assert',
+  'require',
+  'abort',
+  'fn',
+  'let',
+  'mut',
+  'on',
+  'on_heal',
+  'case',
+  'phase',
+  'round',
+  'party',
+  'attack',
+  'test',
+  'property',
+  'bench',
+  'game',
+  'scheme',
+  'protocol',
+  'functionality',
+  'simulator',
+  'scenario',
+  'theorem',
+  'lemma',
+  'reduction',
+  'struct',
+  'enum',
+  'module',
+  'impl',
+  'stub',
+  'oracle',
+  'assumption',
+  'algebra',
+  'sbox',
+  'zk_tx',
+  'contract',
+  'detector',
+  'attack_model',
+  'refine',
+  'sketch',
+  'when',
+  'with',
+  'using',
+  'by',
+  'claim',
+  'assuming',
+  'requires',
+  'threat',
+  'import',
+  'admit',
+])
+
+const SHORTHAND_METHOD_RE =
+  /^[ \t]+([A-Za-z_][A-Za-z0-9_]*)\s*\((?:[^()\n]|\([^()\n]*\))*\)\s*(?:->[^:{\n]+)?\s*[:{]/
+
 const TYPE_DECL_WORDS = new Set([
   'module',
   'protocol',
@@ -315,6 +379,10 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
     : null
   // A hop chain starts with a lone game name on its own line.
   const loneGame = /^((?:Real|Ideal|Hyb)[A-Za-z0-9_]*|[HG][0-9][A-Za-z0-9_]*)\s*(?:\/\/.*)?$/.test(trimmed)
+  // Indented shorthand scheme method head: `  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:`
+  const shorthandMatch = !inRefine ? SHORTHAND_METHOD_RE.exec(line) : null
+  const shorthandMethod =
+    shorthandMatch && !SHORTHAND_EXCLUDED.has(shorthandMatch[1]) ? shorthandMatch[1] : null
 
   let mode: Mode = 'normal'
   let depth = 0 // paren depth since the start of the current region
@@ -560,6 +628,8 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       kind = 'entity'
     } else if (prev === 'secparam') {
       kind = 'param'
+    } else if (shorthandMethod !== null && startsLine && mode === 'normal' && text === shorthandMethod) {
+      kind = 'fn'
     } else if (/^[A-Z]/.test(text) && followedByDot && prev !== '.') {
       kind = 'namespace'
       // `Curve.P192`: a capitalised member that is not called and not chained further

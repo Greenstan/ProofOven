@@ -1,3 +1,6 @@
+use crate::namespace::{
+    NamespaceBuilder, NamespaceKind, NAMESPACE_NAME_KEY, NAMESPACE_TYPE_KEY,
+};
 use crate::stdlib::{
     self, bigint_to_be_bytes_fixed, bigint_to_value, crypto, dist, make_array_domain,
     math, parse_raw_bigint, set_dedup, set_diff_values, set_is_proper_subset, set_is_subset,
@@ -7,9 +10,10 @@ use crate::stdlib::{
 use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome, TraceEvent, Value};
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
+use proofoven_ir::names::{display_from_any_internal, is_import_mangled, ImportMangle, QualifiedName};
 use proofoven_syntax::{
-    BinOp, CallArg, Expr, ImportItem, InputBindKind, LambdaBody, Param, Pattern, ProtoStmt,
-    SourceFile, Spanned, Stmt, TopDecl, UnaryOp,
+    BinOp, CallArg, Expr, ImportItem, InputBind, InputBindKind, LambdaBody, Param, Pattern,
+    ProtoStmt, SourceFile, Spanned, Stmt, TopDecl, TypeArg, TypeExpr, UnaryOp,
 };
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -524,11 +528,26 @@ impl EvalSession {
 
     pub fn load_file(&mut self, ast: &SourceFile) -> Result<Value, String> {
         let mut last = Value::Unit;
+        let mut ns_builders: BTreeMap<String, NamespaceBuilder> = BTreeMap::new();
+        let root_ctx = NamespaceCtx::default();
+        let root_siblings: BTreeMap<String, String> = BTreeMap::new();
         // First pass: register declarations so mutual recursion and forward references work!
-        self.register_decls(&ast.items);
-        // Second pass: evaluate constants, secparams, stubs, statements
+        self.register_decls_in_ctx(
+            &ast.items,
+            &root_ctx,
+            &root_siblings,
+            None,
+            &mut ns_builders,
+        );
+        // Second pass: evaluate constants, secparams, stubs, scheme aliases, statements
         for item in &ast.items {
-            match self.eval_top_decl(&item.node) {
+            match self.eval_top_decl_in_ctx(
+                &item.node,
+                &root_ctx,
+                &root_siblings,
+                None,
+                &mut ns_builders,
+            ) {
                 Ok(v) => last = v,
                 Err(cf) => return Err(cf.into_error_string()),
             }
@@ -548,7 +567,28 @@ impl EvalSession {
         Ok(last)
     }
 
-    fn register_decls(&mut self, items: &[Spanned<TopDecl>]) {
+    fn sync_namespace_builder(
+        &mut self,
+        ns_key: &str,
+        ns_builders: &BTreeMap<String, NamespaceBuilder>,
+    ) {
+        if let Some(builder) = ns_builders.get(ns_key) {
+            let snap = builder.snapshot();
+            if builder.kind() == NamespaceKind::Module {
+                self.modules.insert(ns_key.to_string(), snap.clone());
+            }
+            self.define_local(ns_key.to_string(), Value::Map(snap));
+        }
+    }
+
+    fn register_decls_in_ctx(
+        &mut self,
+        items: &[Spanned<TopDecl>],
+        ctx: &NamespaceCtx,
+        siblings: &BTreeMap<String, String>,
+        current_ns_key: Option<&str>,
+        ns_builders: &mut BTreeMap<String, NamespaceBuilder>,
+    ) {
         for item in items {
             match &item.node {
                 TopDecl::Fn {
@@ -559,34 +599,67 @@ impl EvalSession {
                     body,
                     ..
                 } => {
+                    let key = ctx.key_for(name);
+                    let mut rw_params = params.clone();
+                    let mut rw_ret = ret.clone();
+                    let mut rw_body = body.clone();
+                    if !siblings.is_empty() {
+                        let mut shadowed = HashSet::new();
+                        rewrite_params(&mut rw_params, siblings, &mut shadowed);
+                        if let Some(r) = rw_ret.as_mut() {
+                            rewrite_type_expr(r, siblings);
+                        }
+                        rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                    }
                     self.fns.insert(
-                        name.clone(),
+                        key.clone(),
                         FnDef {
                             attrs: attrs.clone(),
-                            params: params.clone(),
-                            ret: ret.clone(),
-                            body: body.clone(),
+                            params: rw_params,
+                            ret: rw_ret,
+                            body: rw_body,
                             env: None,
                         },
                     );
-                    if let Some(&id) = self.vm_fn_ids.get(name) {
+                    if let Some(&id) = self.vm_fn_ids.get(&key) {
                         let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
                         if id < chunks.len() {
                             chunks[id] = None;
                         }
                     } else {
                         let id = self.vm_fn_ids.len();
-                        self.vm_fn_ids.insert(name.clone(), id);
+                        self.vm_fn_ids.insert(key.clone(), id);
                         let chunks = std::sync::Arc::make_mut(&mut self.vm_chunks);
                         chunks.push(None);
                     }
                     self.vm_dirty = true;
                     self.invalidate_vm_luts();
-                    self.define_local(name.clone(), Value::BuiltinFn(format!("fn:{name}")));
+                    self.define_local(key.clone(), Value::BuiltinFn(format!("fn:{key}")));
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_fn(name, &key);
+                        }
+                    }
                 }
                 TopDecl::TypeAlias { name, target, .. } => {
-                    if let Some(t) = target {
-                        self.type_aliases.insert(name.clone(), t.clone());
+                    let key = ctx.key_for(name);
+                    let rw_target = target.clone().map(|mut t| {
+                        if !siblings.is_empty() {
+                            rewrite_type_expr(&mut t, siblings);
+                        }
+                        t
+                    });
+                    if let Some(t) = &rw_target {
+                        self.type_aliases.insert(key.clone(), t.clone());
+                    }
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            let desc = rw_target
+                                .as_ref()
+                                .map(format_type_expr)
+                                .unwrap_or_else(|| name.clone());
+                            b.insert_type_alias(name, Value::Str(desc));
+                        }
                     }
                 }
                 TopDecl::SBox {
@@ -597,25 +670,56 @@ impl EvalSession {
                     body,
                     ..
                 } => {
-                    let parsed_table = table.as_ref().map(|elems| {
-                        elems
+                    let key = ctx.key_for(name);
+                    let mut rw_param = param.clone();
+                    let mut rw_ret = ret.clone();
+                    let mut rw_table = table.clone();
+                    let mut rw_body = body.clone();
+                    if !siblings.is_empty() {
+                        let mut shadowed = HashSet::new();
+                        rewrite_param(&mut rw_param, siblings, &mut shadowed);
+                        if let Some(r) = rw_ret.as_mut() {
+                            rewrite_type_expr(r, siblings);
+                        }
+                        if let Some(elems) = rw_table.as_mut() {
+                            let empty = HashSet::new();
+                            for e in elems.iter_mut() {
+                                rewrite_expr(e, siblings, &empty);
+                            }
+                        }
+                        rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                    }
+                    let parsed_table = rw_table.as_ref().and_then(|elems| {
+                        let vals: Vec<i128> = elems
                             .iter()
                             .filter_map(|e| self.eval_expr_cf(e).ok().and_then(|v| v.as_i128().ok()))
-                            .collect::<Vec<_>>()
+                            .collect();
+                        if vals.len() == elems.len() {
+                            Some(vals)
+                        } else {
+                            None
+                        }
                     });
                     self.sboxes.insert(
-                        name.clone(),
+                        key.clone(),
                         SBoxDef {
-                            param: param.clone(),
-                            ret: ret.clone(),
+                            param: rw_param,
+                            ret: rw_ret,
                             table: parsed_table,
-                            body: body.clone(),
+                            body: rw_body,
                             env: None,
                         },
                     );
-                    self.define_local(name.clone(), Value::BuiltinFn(format!("sbox:{name}")));
+                    let val = Value::BuiltinFn(format!("sbox:{key}"));
+                    self.define_local(key.clone(), val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_sbox(name, val);
+                        }
+                    }
                 }
                 TopDecl::Enum { name, variants, .. } => {
+                    let key = ctx.key_for(name);
                     let mut vmap = BTreeMap::new();
                     vmap.insert("__type".to_string(), Value::Str("Enum".to_string()));
                     vmap.insert("__name".to_string(), Value::Str(name.clone()));
@@ -634,13 +738,26 @@ impl EvalSession {
                             );
                         }
                     }
-                    self.enums.insert(name.clone(), names);
-                    self.define_local(name.clone(), Value::Map(vmap));
+                    self.enums.insert(key.clone(), names);
+                    let val = Value::Map(vmap);
+                    self.define_local(key.clone(), val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_enum(name, val);
+                        }
+                    }
                 }
                 TopDecl::Struct { name, fields, .. } => {
+                    let key = ctx.key_for(name);
                     self.structs
-                        .insert(name.clone(), fields.iter().map(|(f, _)| f.clone()).collect());
-                    self.define_local(name.clone(), Value::BuiltinFn(format!("struct:{name}")));
+                        .insert(key.clone(), fields.iter().map(|(f, _)| f.clone()).collect());
+                    let val = Value::BuiltinFn(format!("struct:{key}"));
+                    self.define_local(key.clone(), val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_struct(name, val);
+                        }
+                    }
                 }
                 TopDecl::Protocol {
                     name,
@@ -649,25 +766,58 @@ impl EvalSession {
                     body,
                     ..
                 } => {
+                    let key = ctx.key_for(name);
+                    let mut rw_params = params.clone();
+                    let mut rw_oracles = oracles.clone();
+                    let mut rw_body = body.clone();
+                    if !siblings.is_empty() {
+                        let mut shadowed = HashSet::new();
+                        rewrite_params(&mut rw_params, siblings, &mut shadowed);
+                        for (oname, oexpr) in &mut rw_oracles {
+                            rewrite_expr(oexpr, siblings, &shadowed);
+                            shadowed.insert(oname.clone());
+                        }
+                        rewrite_proto_stmts(&mut rw_body, siblings, &mut shadowed);
+                    }
                     self.protocols.insert(
-                        name.clone(),
+                        key.clone(),
                         ProtocolDef {
-                            name: name.clone(),
-                            params: params.clone(),
-                            oracles: oracles.clone(),
-                            body: body.clone(),
+                            name: key.clone(),
+                            params: rw_params,
+                            oracles: rw_oracles,
+                            body: rw_body,
                             env: None,
                         },
                     );
-                    self.define_local(name.clone(), Value::ProtocolRef(name.clone()));
+                    self.define_local(key.clone(), Value::ProtocolRef(key.clone()));
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_protocol(name, &key);
+                        }
+                    }
                 }
                 TopDecl::Functionality { body, .. } => {
                     // Register message constructor tags used inside on input / deliver
                     for ps in body {
-                        match &ps.node {
-                            ProtoStmt::OnHandler { args, body: hbody, .. } => {
-                                for a in args {
-                                    if let Expr::Call { callee, .. } = &a.node {
+                        if let ProtoStmt::OnHandler {
+                            args, body: hbody, ..
+                        } = &ps.node
+                        {
+                            for a in args {
+                                if let Expr::Call { callee, .. } = &a.node {
+                                    if let Expr::Ident(cname) = &callee.node {
+                                        if self.lookup_var(cname).is_none() {
+                                            self.define_local(
+                                                cname.clone(),
+                                                Value::BuiltinFn(format!("tag:{cname}")),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            for st in hbody {
+                                if let Stmt::Deliver { msg, .. } = &st.node {
+                                    if let Expr::Call { callee, .. } = &msg.node {
                                         if let Expr::Ident(cname) = &callee.node {
                                             if self.lookup_var(cname).is_none() {
                                                 self.define_local(
@@ -678,22 +828,7 @@ impl EvalSession {
                                         }
                                     }
                                 }
-                                for st in hbody {
-                                    if let Stmt::Deliver { msg, .. } = &st.node {
-                                        if let Expr::Call { callee, .. } = &msg.node {
-                                            if let Expr::Ident(cname) = &callee.node {
-                                                if self.lookup_var(cname).is_none() {
-                                                    self.define_local(
-                                                        cname.clone(),
-                                                        Value::BuiltinFn(format!("tag:{cname}")),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
-                            _ => {}
                         }
                     }
                 }
@@ -705,64 +840,128 @@ impl EvalSession {
                     requires,
                     ..
                 } => {
+                    let key = ctx.key_for(name);
+                    let mut rw_pub = public_params.clone();
+                    let mut rw_priv = private_params.clone();
+                    let mut rw_state = state.clone();
+                    let mut rw_req = requires.clone();
+                    if !siblings.is_empty() {
+                        let mut shadowed = HashSet::new();
+                        rewrite_params(&mut rw_pub, siblings, &mut shadowed);
+                        rewrite_params(&mut rw_priv, siblings, &mut shadowed);
+                        for (sname, sexpr) in &mut rw_state {
+                            rewrite_expr(sexpr, siblings, &shadowed);
+                            shadowed.insert(sname.clone());
+                        }
+                        rewrite_stmts(&mut rw_req, siblings, &mut shadowed);
+                    }
                     self.zk_txs.insert(
-                        name.clone(),
+                        key.clone(),
                         ZkTxDef {
-                            name: name.clone(),
-                            public_params: public_params.clone(),
-                            private_params: private_params.clone(),
-                            state: state.clone(),
-                            requires: requires.clone(),
+                            name: key.clone(),
+                            public_params: rw_pub,
+                            private_params: rw_priv,
+                            state: rw_state,
+                            requires: rw_req,
                             env: None,
                         },
                     );
-                    self.define_local(name.clone(), Value::BuiltinFn(format!("zktx:{name}")));
+                    let val = Value::BuiltinFn(format!("zktx:{key}"));
+                    self.define_local(key.clone(), val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_const(name, val);
+                        }
+                    }
                 }
-                TopDecl::Stub { name, ty, as_ideal, .. } => {
+                TopDecl::Stub {
+                    name, ty, as_ideal, ..
+                } => {
+                    let key = ctx.key_for(name);
+                    let rw_ty = ty.clone().map(|mut t| {
+                        if !siblings.is_empty() {
+                            rewrite_type_expr(&mut t, siblings);
+                        }
+                        t
+                    });
                     let ideal = as_ideal
                         .as_ref()
                         .map(|e| format!("{:?}", e.node))
                         .unwrap_or_else(|| "RandomOracle".to_string());
-                    self.stubs.insert(name.clone(), ideal);
-                    if let Some(out_bytes) = self.extract_stub_output_bytes(ty.as_ref()) {
-                        self.stub_output_bytes.insert(name.clone(), out_bytes);
+                    self.stubs.insert(key.clone(), ideal);
+                    if let Some(out_bytes) = self.extract_stub_output_bytes(rw_ty.as_ref()) {
+                        self.stub_output_bytes.insert(key.clone(), out_bytes);
                     }
-                    self.define_local(name.clone(), Value::BuiltinFn(format!("RO:{name}")));
-                }
-                TopDecl::Module { name, body, .. } => {
-                    self.register_decls(body);
-                    // Also expose module namespace
-                    let mut mmap = BTreeMap::new();
-                    mmap.insert("__type".to_string(), Value::Str("Module".to_string()));
-                    mmap.insert("__name".to_string(), Value::Str(name.clone()));
-                    for b in body {
-                        if let TopDecl::Fn { name: fname, .. } = &b.node {
-                            mmap.insert(fname.clone(), Value::BuiltinFn(format!("fn:{fname}")));
-                        } else if let TopDecl::Protocol { name: pname, .. } = &b.node {
-                            mmap.insert(pname.clone(), Value::ProtocolRef(pname.clone()));
+                    let val = Value::BuiltinFn(format!("RO:{key}"));
+                    self.define_local(key.clone(), val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_stub(name, val);
                         }
                     }
-                    self.modules.insert(name.clone(), mmap.clone());
-                    self.define_local(name.clone(), Value::Map(mmap));
                 }
-                TopDecl::Scheme { name, body, .. } => {
-                    self.register_decls(body);
-                    let mut smap = BTreeMap::new();
-                    smap.insert("__type".to_string(), Value::Str("Scheme".to_string()));
-                    smap.insert("__name".to_string(), Value::Str(name.clone()));
-                    for b in body {
-                        if let TopDecl::Fn { name: fname, .. } = &b.node {
-                            smap.insert(fname.clone(), Value::BuiltinFn(format!("fn:{fname}")));
+                TopDecl::Module {
+                    name, params, body, ..
+                } => {
+                    let ns_key = ctx.key_for(name);
+                    let child_ctx = ctx.enter_module(name);
+                    let child_siblings =
+                        collect_namespace_siblings(&child_ctx, params, body, siblings);
+                    ns_builders.insert(ns_key.clone(), NamespaceBuilder::module(name));
+                    self.register_decls_in_ctx(
+                        body,
+                        &child_ctx,
+                        &child_siblings,
+                        Some(&ns_key),
+                        ns_builders,
+                    );
+                    let snap = ns_builders[&ns_key].snapshot();
+                    self.modules.insert(ns_key.clone(), snap.clone());
+                    self.define_local(ns_key.clone(), Value::Map(snap.clone()));
+                    if let Some(parent_key) = current_ns_key {
+                        if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                            parent_b.insert_nested_namespace(name, snap);
                         }
                     }
-                    self.define_local(name.clone(), Value::Map(smap));
                 }
+                TopDecl::Scheme {
+                    name, params, body, ..
+                } => {
+                    let ns_key = ctx.key_for(name);
+                    let child_ctx = ctx.enter_scheme(name);
+                    let child_siblings =
+                        collect_namespace_siblings(&child_ctx, params, body, siblings);
+                    ns_builders.insert(ns_key.clone(), NamespaceBuilder::scheme(name));
+                    self.register_decls_in_ctx(
+                        body,
+                        &child_ctx,
+                        &child_siblings,
+                        Some(&ns_key),
+                        ns_builders,
+                    );
+                    let snap = ns_builders[&ns_key].snapshot();
+                    self.define_local(ns_key.clone(), Value::Map(snap.clone()));
+                    if let Some(parent_key) = current_ns_key {
+                        if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                            parent_b.insert_nested_namespace(name, snap);
+                        }
+                    }
+                }
+                // D1: `impl` blocks are completely ignored at runtime and never leak bare functions.
+                TopDecl::Impl { .. } => {}
                 _ => {}
             }
         }
     }
 
-    fn eval_top_decl(&mut self, decl: &TopDecl) -> Result<Value, ControlFlow> {
+    fn eval_top_decl_in_ctx(
+        &mut self,
+        decl: &TopDecl,
+        ctx: &NamespaceCtx,
+        siblings: &BTreeMap<String, String>,
+        current_ns_key: Option<&str>,
+        ns_builders: &mut BTreeMap<String, NamespaceBuilder>,
+    ) -> Result<Value, ControlFlow> {
         match decl {
             TopDecl::Import(items) => {
                 for item in items {
@@ -771,46 +970,226 @@ impl EvalSession {
                 Ok(Value::Unit)
             }
             TopDecl::SecParam { name, default } => {
+                let key = ctx.key_for(name);
                 let v = if let Some(d) = default {
-                    self.eval_expr_cf(d)?
+                    let mut rw = d.clone();
+                    if !siblings.is_empty() {
+                        rewrite_expr(&mut rw, siblings, &HashSet::new());
+                    }
+                    self.eval_expr_cf(&rw)?
                 } else {
                     Value::Int(128)
                 };
-                self.define_local(name.clone(), v.clone());
+                self.define_local(key, v.clone());
+                if let Some(ns_key) = current_ns_key {
+                    if let Some(b) = ns_builders.get_mut(ns_key) {
+                        b.insert_const(name, v.clone());
+                    }
+                    self.sync_namespace_builder(ns_key, ns_builders);
+                }
                 Ok(v)
             }
             TopDecl::Const { name, ty, value } => {
-                let raw = self.eval_expr_cf(value)?;
-                let v = coerce_for_type_expr(raw, ty.as_ref(), self).map_err(ControlFlow::Error)?;
-                self.define_local(name.clone(), v.clone());
+                let key = ctx.key_for(name);
+                let mut rw_val = value.clone();
+                let mut rw_ty = ty.clone();
+                if !siblings.is_empty() {
+                    rewrite_expr(&mut rw_val, siblings, &HashSet::new());
+                    if let Some(t) = rw_ty.as_mut() {
+                        rewrite_type_expr(t, siblings);
+                    }
+                }
+                let raw = self.eval_expr_cf(&rw_val)?;
+                let v =
+                    coerce_for_type_expr(raw, rw_ty.as_ref(), self).map_err(ControlFlow::Error)?;
+                self.define_local(key, v.clone());
+                if let Some(ns_key) = current_ns_key {
+                    if let Some(b) = ns_builders.get_mut(ns_key) {
+                        b.insert_const(name, v.clone());
+                    }
+                    self.sync_namespace_builder(ns_key, ns_builders);
+                }
                 Ok(v)
             }
-            TopDecl::Module { params, body, .. } => {
-                for p in params {
-                    if let Some(d) = &p.default {
-                        if self.lookup_var(&p.name).is_none() {
-                            let v = self.eval_expr_cf(d)?;
-                            self.define_local(p.name.clone(), v);
+            TopDecl::SchemeAlias { name, value, .. } => {
+                let key = ctx.key_for(name);
+                let mut rw_val = value.clone();
+                if !siblings.is_empty() {
+                    rewrite_expr(&mut rw_val, siblings, &HashSet::new());
+                }
+                let v = self.eval_expr_cf(&rw_val)?;
+                self.define_local(key, v.clone());
+                if let Some(ns_key) = current_ns_key {
+                    if let Some(b) = ns_builders.get_mut(ns_key) {
+                        b.insert_alias(name, v.clone());
+                    }
+                    self.sync_namespace_builder(ns_key, ns_builders);
+                }
+                Ok(v)
+            }
+            TopDecl::SBox { name, table, .. } => {
+                // Re-evaluate S-box tables that depend on sibling constants now in scope.
+                if let Some(elems) = table {
+                    let key = ctx.key_for(name);
+                    let needs_eval = self
+                        .sboxes
+                        .get(&key)
+                        .is_some_and(|sb| sb.table.is_none());
+                    if needs_eval {
+                        let empty = HashSet::new();
+                        let mut vals = Vec::with_capacity(elems.len());
+                        let mut all_ok = true;
+                        for e in elems {
+                            let mut rw = e.clone();
+                            if !siblings.is_empty() {
+                                rewrite_expr(&mut rw, siblings, &empty);
+                            }
+                            if let Ok(v) = self.eval_expr_cf(&rw).and_then(|v| {
+                                v.as_i128().map_err(ControlFlow::Error)
+                            }) {
+                                vals.push(v);
+                            } else {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                        if all_ok {
+                            if let Some(sb) = self.sboxes.get_mut(&key) {
+                                sb.table = Some(vals);
+                            }
                         }
                     }
                 }
+                Ok(Value::Unit)
+            }
+            TopDecl::Stub { name, ty, .. } => {
+                if let Some(t) = ty {
+                    let key = ctx.key_for(name);
+                    if !self.stub_output_bytes.contains_key(&key) {
+                        let mut rw_ty = t.clone();
+                        if !siblings.is_empty() {
+                            rewrite_type_expr(&mut rw_ty, siblings);
+                        }
+                        if let Some(out_bytes) = self.extract_stub_output_bytes(Some(&rw_ty)) {
+                            self.stub_output_bytes.insert(key, out_bytes);
+                        }
+                    }
+                }
+                Ok(Value::Unit)
+            }
+            TopDecl::Module {
+                name, params, body, ..
+            } => {
+                let ns_key = ctx.key_for(name);
+                let child_ctx = ctx.enter_module(name);
+                let child_siblings =
+                    collect_namespace_siblings(&child_ctx, params, body, siblings);
+                for p in params {
+                    let pkey = child_ctx.key_for(&p.name);
+                    let val_opt = if let Some(d) = &p.default {
+                        let mut rw_d = d.clone();
+                        let mut rw_ty = p.ty.clone();
+                        rewrite_expr(&mut rw_d, &child_siblings, &HashSet::new());
+                        if let Some(t) = rw_ty.as_mut() {
+                            rewrite_type_expr(t, &child_siblings);
+                        }
+                        let raw = self.eval_expr_cf(&rw_d)?;
+                        Some(
+                            coerce_for_type_expr(raw, rw_ty.as_ref(), self)
+                                .map_err(ControlFlow::Error)?,
+                        )
+                    } else if p.is_secparam {
+                        Some(Value::Int(128))
+                    } else {
+                        None
+                    };
+                    if let Some(v) = val_opt {
+                        self.define_local(pkey, v.clone());
+                        if let Some(b) = ns_builders.get_mut(&ns_key) {
+                            b.insert_const(&p.name, v);
+                        }
+                    }
+                }
+                self.sync_namespace_builder(&ns_key, ns_builders);
                 let mut last = Value::Unit;
                 for item in body {
-                    last = self.eval_top_decl(&item.node)?;
+                    last = self.eval_top_decl_in_ctx(
+                        &item.node,
+                        &child_ctx,
+                        &child_siblings,
+                        Some(&ns_key),
+                        ns_builders,
+                    )?;
+                }
+                self.sync_namespace_builder(&ns_key, ns_builders);
+                if let Some(parent_key) = current_ns_key {
+                    let final_map = ns_builders[&ns_key].snapshot();
+                    if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                        parent_b.insert_nested_namespace(name, final_map);
+                    }
+                    self.sync_namespace_builder(parent_key, ns_builders);
                 }
                 Ok(last)
             }
-            TopDecl::Scheme { body, .. } => {
+            TopDecl::Scheme {
+                name, params, body, ..
+            } => {
+                let ns_key = ctx.key_for(name);
+                let child_ctx = ctx.enter_scheme(name);
+                let child_siblings =
+                    collect_namespace_siblings(&child_ctx, params, body, siblings);
+                for p in params {
+                    let pkey = child_ctx.key_for(&p.name);
+                    let val_opt = if let Some(d) = &p.default {
+                        let mut rw_d = d.clone();
+                        let mut rw_ty = p.ty.clone();
+                        rewrite_expr(&mut rw_d, &child_siblings, &HashSet::new());
+                        if let Some(t) = rw_ty.as_mut() {
+                            rewrite_type_expr(t, &child_siblings);
+                        }
+                        let raw = self.eval_expr_cf(&rw_d)?;
+                        Some(
+                            coerce_for_type_expr(raw, rw_ty.as_ref(), self)
+                                .map_err(ControlFlow::Error)?,
+                        )
+                    } else if p.is_secparam {
+                        Some(Value::Int(128))
+                    } else {
+                        None
+                    };
+                    if let Some(v) = val_opt {
+                        self.define_local(pkey, v.clone());
+                        if let Some(b) = ns_builders.get_mut(&ns_key) {
+                            b.insert_const(&p.name, v);
+                        }
+                    }
+                }
+                self.sync_namespace_builder(&ns_key, ns_builders);
                 let mut last = Value::Unit;
                 for item in body {
-                    last = self.eval_top_decl(&item.node)?;
+                    last = self.eval_top_decl_in_ctx(
+                        &item.node,
+                        &child_ctx,
+                        &child_siblings,
+                        Some(&ns_key),
+                        ns_builders,
+                    )?;
+                }
+                self.sync_namespace_builder(&ns_key, ns_builders);
+                if let Some(parent_key) = current_ns_key {
+                    let final_map = ns_builders[&ns_key].snapshot();
+                    if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                        parent_b.insert_nested_namespace(name, final_map);
+                    }
+                    self.sync_namespace_builder(parent_key, ns_builders);
                 }
                 Ok(last)
             }
             TopDecl::Algebra { name, alias, .. } => {
-                if self.lookup_var(name).is_none() {
+                let key = ctx.key_for(name);
+                if self.lookup_var(&key).is_none() {
                     let v = match alias {
-                        Some(proofoven_syntax::TypeExpr::Named { path, .. }) => {
+                        Some(TypeExpr::Named { path, .. }) => {
                             let n = path.last().map(|s| s.as_str()).unwrap_or("");
                             match n {
                                 "P256" => crypto::p256_namespace(),
@@ -821,34 +1200,55 @@ impl EvalSession {
                         }
                         _ => crypto::ristretto255_namespace(),
                     };
-                    self.define_local(name.clone(), v);
+                    self.define_local(key, v.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_const(name, v);
+                        }
+                        self.sync_namespace_builder(ns_key, ns_builders);
+                    }
                 }
                 Ok(Value::Unit)
             }
             TopDecl::Test { name, body, .. } => {
+                let mut rw_body = body.clone();
+                if !siblings.is_empty() {
+                    let mut shadowed = HashSet::new();
+                    rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                }
                 self.tests.push(TestDef {
                     name: name.clone(),
                     is_property: false,
                     trials: 1,
-                    body: body.clone(),
+                    body: rw_body,
                 });
                 Ok(Value::Unit)
             }
             TopDecl::Property {
                 name, trials, body, ..
             } => {
+                let mut rw_body = body.clone();
+                if !siblings.is_empty() {
+                    let mut shadowed = HashSet::new();
+                    rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                }
                 self.tests.push(TestDef {
                     name: name.clone(),
                     is_property: true,
                     trials: (*trials).max(1),
-                    body: body.clone(),
+                    body: rw_body,
                 });
                 Ok(Value::Unit)
             }
             TopDecl::Bench { name, body, .. } => {
+                let mut rw_body = body.clone();
+                if !siblings.is_empty() {
+                    let mut shadowed = HashSet::new();
+                    rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                }
                 self.benches.push(BenchDef {
                     name: name.clone().unwrap_or_else(|| "bench".to_string()),
-                    body: body.clone(),
+                    body: rw_body,
                 });
                 Ok(Value::Unit)
             }
@@ -862,18 +1262,43 @@ impl EvalSession {
                 expects,
                 ..
             } => {
+                let mut rw_target = target.clone();
+                let mut rw_inputs = inputs.clone();
+                let mut rw_steps = steps.clone();
+                let mut rw_expects = expects.clone();
+                if !siblings.is_empty() {
+                    let empty = HashSet::new();
+                    rewrite_expr(&mut rw_target, siblings, &empty);
+                    rewrite_input_binds(&mut rw_inputs, siblings, &empty);
+                    let mut shadowed = HashSet::new();
+                    rewrite_stmts(&mut rw_steps, siblings, &mut shadowed);
+                    for e in &mut rw_expects {
+                        rewrite_expr(e, siblings, &shadowed);
+                    }
+                }
                 self.scenarios.push(ScenarioDef {
                     name: name.clone(),
-                    target: target.clone(),
+                    target: rw_target,
                     seed: *seed,
-                    inputs: inputs.clone(),
+                    inputs: rw_inputs,
                     parties: parties.clone(),
-                    steps: steps.clone(),
-                    expects: expects.clone(),
+                    steps: rw_steps,
+                    expects: rw_expects,
                 });
                 Ok(Value::Unit)
             }
-            TopDecl::Stmt(s) => self.eval_stmt_cf(s),
+            TopDecl::Stmt(s) => {
+                if siblings.is_empty() {
+                    self.eval_stmt_cf(s)
+                } else {
+                    let mut rw = Spanned::new(s.clone(), proofoven_syntax::Span::default());
+                    let mut shadowed = HashSet::new();
+                    rewrite_stmt(&mut rw, siblings, &mut shadowed);
+                    self.eval_stmt_cf(&rw.node)
+                }
+            }
+            // D1: `impl` blocks are completely ignored at runtime.
+            TopDecl::Impl { .. } => Ok(Value::Unit),
             _ => Ok(Value::Unit),
         }
     }
@@ -891,10 +1316,68 @@ impl EvalSession {
     }
 
     pub fn call_fn(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
-        let callee = self
-            .lookup_var(name)
-            .ok_or_else(|| format!("undefined function: {name}"))?;
+        let callee = self.resolve_callable_for_host(name)?;
         self.invoke_value(&callee, args, Vec::new(), Vec::new())
+    }
+
+    /// Returns true when [`call_fn`] can resolve `name` (bare, dotted, or a unique scoped member).
+    pub fn has_callable(&self, name: &str) -> bool {
+        self.fns.contains_key(name) || self.resolve_callable_for_host(name).is_ok()
+    }
+
+    /// Host-API name resolution for [`call_fn`] (Wave 3 scoping).
+    ///
+    /// 1. A visible binding (`f`, or a stdlib name).
+    /// 2. A dotted path through namespace maps (`M.f`, `Outer.Inner.get`, `S.encrypt`).
+    /// 3. A bare member name that matches exactly ONE scheme/module-scoped declaration.
+    ///    Ambiguous matches are an error listing every candidate, never a silent pick.
+    fn resolve_callable_for_host(&self, name: &str) -> Result<Value, String> {
+        if let Some(v) = self.lookup_var(name) {
+            return Ok(v);
+        }
+        if name.contains('.') {
+            let mut parts = name.split('.');
+            let head = parts.next().unwrap_or_default();
+            let mut cur = self
+                .lookup_var(head)
+                .ok_or_else(|| format!("undefined function: {name}"))?;
+            for seg in parts {
+                cur = match &cur {
+                    Value::Map(m) => m
+                        .get(seg)
+                        .cloned()
+                        .ok_or_else(|| format!("undefined function: {name}"))?,
+                    _ => return Err(format!("undefined function: {name}")),
+                };
+            }
+            return Ok(cur);
+        }
+        let mut matches: Vec<(String, Value)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        if let Some(globals) = self.scopes.first() {
+            for (key, val) in globals {
+                if let Some(q) = proofoven_ir::names::QualifiedName::parse_internal(key) {
+                    if q.member == name && !q.is_top_level() && seen.insert(key.clone()) {
+                        matches.push((q.display_name(), val.clone()));
+                    }
+                }
+            }
+        }
+        for key in self.fns.keys() {
+            if let Some(q) = proofoven_ir::names::QualifiedName::parse_internal(key) {
+                if q.member == name && !q.is_top_level() && seen.insert(key.clone()) {
+                    matches.push((q.display_name(), Value::BuiltinFn(format!("fn:{key}"))));
+                }
+            }
+        }
+        match matches.len() {
+            0 => Err(format!("undefined function: {name}")),
+            1 => Ok(matches.pop().map(|(_, v)| v).unwrap_or(Value::Unit)),
+            _ => Err(format!(
+                "ambiguous function `{name}`: candidates {}; call it by qualified name",
+                matches.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>().join(", ")
+            )),
+        }
     }
 
     pub fn call_protocol(
@@ -1090,8 +1573,8 @@ impl EvalSession {
                 raw_exports.insert(k.clone(), v.clone());
             }
 
-            let prefix = format!("__m{}_", fnv1a_hex(&canon.to_string_lossy()));
-            let defs = prefix_module_defs(&child, &prefix, &mut raw_exports);
+            let import_mangle = ImportMangle::from_canonical_path(&canon.to_string_lossy());
+            let defs = prefix_module_defs(&child, &import_mangle, &mut raw_exports);
 
             self.op_count += child.op_count;
             self.prints.extend(child.prints);
@@ -1123,12 +1606,9 @@ impl EvalSession {
                 .clone()
                 .or_else(|| item.path.last().cloned())
                 .unwrap_or_default();
-            let mut mmap = BTreeMap::new();
-            mmap.insert("__type".to_string(), Value::Str("Module".to_string()));
-            mmap.insert("__name".to_string(), Value::Str(ns_name.clone()));
-            for (k, v) in &exports {
-                mmap.insert(k.clone(), v.clone());
-            }
+            let mut builder = NamespaceBuilder::module(&ns_name);
+            builder.insert_exports(exports);
+            let mmap = builder.build();
             self.modules.insert(ns_name.clone(), mmap.clone());
             self.define_local(ns_name, Value::Map(mmap));
         }
@@ -1960,6 +2440,7 @@ impl EvalSession {
             UnaryOp::Neg => eval_unary_neg(v),
             UnaryOp::BitNot => eval_unary_bitnot(v),
             UnaryOp::Not => Ok(Value::Bool(!v.as_bool().map_err(ControlFlow::Error)?)),
+            UnaryOp::Inv => eval_unary_inv(&v),
         }
     }
 
@@ -2723,6 +3204,27 @@ impl EvalSession {
                 .exec_protocol(&pname, &bound_params, pos_args, named_args, using_vec)
                 .map_err(|e| e.into_error_string());
         }
+        // DCL-09 / Step 0.5: Parameterized scheme/module instantiation is deferred.
+        if let Some(Value::Str(t)) = m.get(NAMESPACE_TYPE_KEY) {
+            if t == NamespaceKind::Scheme.type_tag() {
+                let sname = m
+                    .get(NAMESPACE_NAME_KEY)
+                    .and_then(|v| v.as_str().ok())
+                    .unwrap_or("<scheme>");
+                return Err(format!(
+                    "parameterized scheme instantiation is not yet supported: '{sname}(...)'"
+                ));
+            }
+            if t == NamespaceKind::Module.type_tag() {
+                let mname = m
+                    .get(NAMESPACE_NAME_KEY)
+                    .and_then(|v| v.as_str().ok())
+                    .unwrap_or("<module>");
+                return Err(format!(
+                    "parameterized module instantiation is not yet supported: '{mname}(...)'"
+                ));
+            }
+        }
         Err(format!("map value is not callable: {m:?}"))
     }
 
@@ -2745,6 +3247,16 @@ impl EvalSession {
             }
             Value::Map(m) => self.invoke_map_value(m, pos_args, named_args, using_vals),
             Value::BuiltinFn(name) => {
+                if let Some(target) = name.strip_prefix("inv:") {
+                    let raw = target
+                        .strip_prefix("fn:")
+                        .or_else(|| target.strip_prefix("sbox:"))
+                        .unwrap_or(target);
+                    let display = display_from_any_internal(raw);
+                    return Err(format!(
+                        "function inversion ({display}^-1) is not yet supported until Phase 11 Step 5"
+                    ));
+                }
                 if let Some(fname) = name.strip_prefix("fn:") {
                     return self.exec_user_fn(fname, &pos_args, &named_args);
                 }
@@ -2961,7 +3473,10 @@ impl EvalSession {
             .unwrap_or_default();
         let mut m = BTreeMap::new();
         m.insert("__type".to_string(), Value::Str("Struct".to_string()));
-        m.insert("__name".to_string(), Value::Str(name.to_string()));
+        m.insert(
+            "__name".to_string(),
+            Value::Str(display_from_any_internal(name)),
+        );
         if pos_args.len() == 1 && named_args.is_empty() {
             if let Value::Map(inner) = &pos_args[0] {
                 for (k, v) in inner {
@@ -3573,18 +4088,606 @@ impl EvalSession {
     }
 }
 
-fn fnv1a_hex(s: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
+#[derive(Debug, Clone, Default)]
+struct NamespaceCtx {
+    module_path: Vec<String>,
+    scheme: Option<String>,
+}
+
+impl NamespaceCtx {
+    fn is_top_level(&self) -> bool {
+        self.module_path.is_empty() && self.scheme.is_none()
     }
-    format!("{h:016x}")
+
+    fn key_for(&self, member: &str) -> String {
+        if self.is_top_level() {
+            member.to_string()
+        } else {
+            QualifiedName::new(self.module_path.clone(), self.scheme.clone(), member)
+                .internal_name()
+        }
+    }
+
+    fn enter_module(&self, name: &str) -> Self {
+        let mut path = self.module_path.clone();
+        if let Some(s) = &self.scheme {
+            path.push(s.clone());
+        }
+        path.push(name.to_string());
+        Self {
+            module_path: path,
+            scheme: None,
+        }
+    }
+
+    fn enter_scheme(&self, name: &str) -> Self {
+        let mut path = self.module_path.clone();
+        if let Some(s) = &self.scheme {
+            path.push(s.clone());
+        }
+        Self {
+            module_path: path,
+            scheme: Some(name.to_string()),
+        }
+    }
+}
+
+fn collect_namespace_siblings(
+    ctx: &NamespaceCtx,
+    params: &[Param],
+    body: &[Spanned<TopDecl>],
+    parent_siblings: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut siblings = parent_siblings.clone();
+    for p in params {
+        siblings.insert(p.name.clone(), ctx.key_for(&p.name));
+    }
+    for item in body {
+        let member_name = match &item.node {
+            TopDecl::Fn { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::SBox { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::Enum { name, .. }
+            | TopDecl::ZkTx { name, .. }
+            | TopDecl::Stub { name, .. }
+            | TopDecl::Const { name, .. }
+            | TopDecl::SecParam { name, .. }
+            | TopDecl::TypeAlias { name, .. }
+            | TopDecl::Algebra { name, .. }
+            | TopDecl::SchemeAlias { name, .. }
+            | TopDecl::Module { name, .. }
+            | TopDecl::Scheme { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = member_name {
+            siblings.insert(name.to_string(), ctx.key_for(name));
+        }
+    }
+    siblings
+}
+
+fn format_type_expr(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            let base = path
+                .iter()
+                .map(|seg| display_from_any_internal(seg))
+                .collect::<Vec<_>>()
+                .join(".");
+            if args.is_empty() {
+                base
+            } else {
+                format!("{base}(...)")
+            }
+        }
+        TypeExpr::Bits(Some(_)) => "Bits(...)".to_string(),
+        TypeExpr::Bits(None) => "Bits(*)".to_string(),
+        TypeExpr::Word(_) => "Word(...)".to_string(),
+        TypeExpr::Array { elem, len } => {
+            let e = format_type_expr(elem);
+            if len.is_some() {
+                format!("{e}[...]")
+            } else {
+                format!("{e}[*]")
+            }
+        }
+        TypeExpr::Tuple(xs) => {
+            let inner: Vec<String> = xs.iter().map(format_type_expr).collect();
+            format!("({})", inner.join(", "))
+        }
+        TypeExpr::Fn { params, ret } => {
+            let ps: Vec<String> = params.iter().map(format_type_expr).collect();
+            format!("({}) -> {}", ps.join(", "), format_type_expr(ret))
+        }
+        TypeExpr::Circuit { input, output } => {
+            format!("Circuit({} -> {})", format_type_expr(input), format_type_expr(output))
+        }
+        TypeExpr::Share { inner, .. } => format!("Share({})", format_type_expr(inner)),
+    }
+}
+
+fn rewrite_type_expr(ty: &mut TypeExpr, siblings: &BTreeMap<String, String>) {
+    let empty = HashSet::new();
+    match ty {
+        TypeExpr::Named { path, args } => {
+            if path.len() == 1 {
+                if let Some(mangled) = siblings.get(&path[0]) {
+                    path[0] = mangled.clone();
+                } else if let Some(prefix) = path[0]
+                    .strip_prefix("Z_")
+                    .map(|s| ("Z_", s))
+                    .or_else(|| path[0].strip_prefix("F_").map(|s| ("F_", s)))
+                {
+                    if let Some(mangled) = siblings.get(prefix.1) {
+                        path[0] = format!("{}{}", prefix.0, mangled);
+                    }
+                }
+            }
+            for arg in args {
+                rewrite_type_arg(arg, siblings);
+            }
+        }
+        TypeExpr::Bits(Some(e)) => rewrite_expr(e, siblings, &empty),
+        TypeExpr::Bits(None) => {}
+        TypeExpr::Word(e) => rewrite_expr(e, siblings, &empty),
+        TypeExpr::Array { elem, len } => {
+            rewrite_type_expr(elem, siblings);
+            if let Some(l) = len {
+                rewrite_expr(l, siblings, &empty);
+            }
+        }
+        TypeExpr::Tuple(xs) => {
+            for x in xs {
+                rewrite_type_expr(x, siblings);
+            }
+        }
+        TypeExpr::Fn { params, ret } => {
+            for p in params {
+                rewrite_type_expr(p, siblings);
+            }
+            rewrite_type_expr(ret, siblings);
+        }
+        TypeExpr::Circuit { input, output } => {
+            rewrite_type_expr(input, siblings);
+            rewrite_type_expr(output, siblings);
+        }
+        TypeExpr::Share { inner, threshold } => {
+            rewrite_type_expr(inner, siblings);
+            rewrite_expr(threshold, siblings, &empty);
+        }
+    }
+}
+
+fn rewrite_type_arg(arg: &mut TypeArg, siblings: &BTreeMap<String, String>) {
+    let empty = HashSet::new();
+    match arg {
+        TypeArg::Type(t) => rewrite_type_expr(t, siblings),
+        TypeArg::Expr(e) => rewrite_expr(e, siblings, &empty),
+        TypeArg::Named { value, .. } => rewrite_type_arg(value, siblings),
+        TypeArg::Star => {}
+    }
+}
+
+fn rewrite_param(
+    param: &mut Param,
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    if let Some(ty) = param.ty.as_mut() {
+        rewrite_type_expr(ty, siblings);
+    }
+    if let Some(def) = param.default.as_mut() {
+        rewrite_expr(def, siblings, shadowed);
+    }
+    shadowed.insert(param.name.clone());
+}
+
+fn rewrite_params(
+    params: &mut [Param],
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    for p in params {
+        rewrite_param(p, siblings, shadowed);
+    }
+}
+
+fn collect_pattern_bindings(pat: &Pattern, out: &mut HashSet<String>) {
+    match pat {
+        Pattern::Ident(n) => {
+            if n != "_" {
+                out.insert(n.clone());
+            }
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_bindings(p, out);
+            }
+        }
+        Pattern::Wildcard
+        | Pattern::Index { .. }
+        | Pattern::Field { .. }
+        | Pattern::Literal(_) => {}
+    }
+}
+
+fn rewrite_pattern_exprs(
+    pat: &mut Pattern,
+    siblings: &BTreeMap<String, String>,
+    shadowed: &HashSet<String>,
+) {
+    match pat {
+        Pattern::Index { base, index } => {
+            if !shadowed.contains(base.as_str()) {
+                if let Some(mangled) = siblings.get(base.as_str()) {
+                    *base = mangled.clone();
+                }
+            }
+            rewrite_expr(index, siblings, shadowed);
+        }
+        Pattern::Field { base, .. } => {
+            if !shadowed.contains(base.as_str()) {
+                if let Some(mangled) = siblings.get(base.as_str()) {
+                    *base = mangled.clone();
+                }
+            }
+        }
+        Pattern::Literal(e) => rewrite_expr(e, siblings, shadowed),
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                rewrite_pattern_exprs(p, siblings, shadowed);
+            }
+        }
+        Pattern::Ident(_) | Pattern::Wildcard => {}
+    }
+}
+
+fn rewrite_stmts(
+    stmts: &mut [Spanned<Stmt>],
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    for st in stmts {
+        rewrite_stmt(st, siblings, shadowed);
+    }
+}
+
+fn rewrite_stmt(
+    stmt: &mut Spanned<Stmt>,
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    match &mut stmt.node {
+        Stmt::Assign { pattern, ty, value } => {
+            rewrite_expr(value, siblings, shadowed);
+            if let Some(t) = ty.as_mut() {
+                rewrite_type_expr(t, siblings);
+            }
+            rewrite_pattern_exprs(pattern, siblings, shadowed);
+            collect_pattern_bindings(pattern, shadowed);
+        }
+        Stmt::Sample { pattern, dist } => {
+            rewrite_expr(dist, siblings, shadowed);
+            rewrite_pattern_exprs(pattern, siblings, shadowed);
+            collect_pattern_bindings(pattern, shadowed);
+        }
+        Stmt::Recv {
+            pattern, source, ..
+        } => {
+            rewrite_expr(source, siblings, shadowed);
+            rewrite_pattern_exprs(pattern, siblings, shadowed);
+            collect_pattern_bindings(pattern, shadowed);
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            rewrite_expr(cond, siblings, shadowed);
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for x in xs {
+                rewrite_expr(x, siblings, shadowed);
+            }
+        }
+        Stmt::Output(e)
+        | Stmt::Deliver { msg: e, .. }
+        | Stmt::Send { msg: e, .. }
+        | Stmt::Yield(e)
+        | Stmt::StepRound { round: e }
+        | Stmt::Expr(e) => {
+            rewrite_expr(e, siblings, shadowed);
+        }
+        Stmt::Leak(args) | Stmt::Plot { args } => {
+            for a in args {
+                rewrite_expr(&mut a.value, siblings, shadowed);
+            }
+        }
+        Stmt::Return(opt) | Stmt::Break(opt) => {
+            if let Some(e) = opt {
+                rewrite_expr(e, siblings, shadowed);
+            }
+        }
+        Stmt::Abort(_) | Stmt::Continue => {}
+        Stmt::For { var, iter, body } => {
+            rewrite_expr(iter, siblings, shadowed);
+            let mut inner = shadowed.clone();
+            collect_pattern_bindings(var, &mut inner);
+            rewrite_stmts(body, siblings, &mut inner);
+        }
+        Stmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            rewrite_expr(cond, siblings, shadowed);
+            if let Some(ei) = expected_iters {
+                rewrite_expr(ei, siblings, shadowed);
+            }
+            let mut inner = shadowed.clone();
+            rewrite_stmts(body, siblings, &mut inner);
+        }
+        Stmt::Loop { body } => {
+            let mut inner = shadowed.clone();
+            rewrite_stmts(body, siblings, &mut inner);
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            rewrite_expr(cond, siblings, shadowed);
+            let mut then_shadowed = shadowed.clone();
+            rewrite_stmts(then_branch, siblings, &mut then_shadowed);
+            if let Some(eb) = else_branch {
+                let mut else_shadowed = shadowed.clone();
+                rewrite_stmts(eb, siblings, &mut else_shadowed);
+                for name in then_shadowed.intersection(&else_shadowed) {
+                    shadowed.insert(name.clone());
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            rewrite_expr(scrutinee, siblings, shadowed);
+            for (pat, arm_body) in arms {
+                rewrite_pattern_exprs(pat, siblings, shadowed);
+                let mut inner = shadowed.clone();
+                collect_pattern_bindings(pat, &mut inner);
+                rewrite_stmts(arm_body, siblings, &mut inner);
+            }
+        }
+        Stmt::Time { expr, iters, .. } => {
+            rewrite_expr(expr, siblings, shadowed);
+            if let Some(it) = iters {
+                rewrite_expr(it, siblings, shadowed);
+            }
+        }
+        Stmt::BigO { target, vary } => {
+            rewrite_expr(target, siblings, shadowed);
+            for (_, e) in vary {
+                rewrite_expr(e, siblings, shadowed);
+            }
+        }
+    }
+}
+
+fn rewrite_expr(
+    expr: &mut Spanned<Expr>,
+    siblings: &BTreeMap<String, String>,
+    shadowed: &HashSet<String>,
+) {
+    match &mut expr.node {
+        Expr::Ident(name) => {
+            if !shadowed.contains(name.as_str()) {
+                if let Some(mangled) = siblings.get(name.as_str()) {
+                    *name = mangled.clone();
+                } else if let Some((prefix, suffix)) = name
+                    .strip_prefix("Z_")
+                    .map(|s| ("Z_", s))
+                    .or_else(|| name.strip_prefix("F_").map(|s| ("F_", s)))
+                {
+                    if !suffix.is_empty() && !shadowed.contains(suffix) {
+                        if let Some(mangled) = siblings.get(suffix) {
+                            *name = format!("{prefix}{mangled}");
+                        }
+                    }
+                }
+            }
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            rewrite_expr(inner, siblings, shadowed);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            rewrite_expr(lhs, siblings, shadowed);
+            rewrite_expr(rhs, siblings, shadowed);
+        }
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            rewrite_expr(callee, siblings, shadowed);
+            for (_, v) in using {
+                rewrite_expr(v, siblings, shadowed);
+            }
+            for a in args {
+                rewrite_expr(&mut a.value, siblings, shadowed);
+            }
+        }
+        Expr::Field { base, .. } => {
+            rewrite_expr(base, siblings, shadowed);
+        }
+        Expr::Index { base, index } => {
+            rewrite_expr(base, siblings, shadowed);
+            rewrite_expr(index, siblings, shadowed);
+        }
+        Expr::Slice { base, start, end } => {
+            rewrite_expr(base, siblings, shadowed);
+            if let Some(s) = start {
+                rewrite_expr(s, siblings, shadowed);
+            }
+            if let Some(e) = end {
+                rewrite_expr(e, siblings, shadowed);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            rewrite_expr(start, siblings, shadowed);
+            rewrite_expr(end, siblings, shadowed);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                rewrite_expr(x, siblings, shadowed);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                rewrite_expr(k, siblings, shadowed);
+                rewrite_expr(v, siblings, shadowed);
+            }
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        }
+        | Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            rewrite_expr(iter, siblings, shadowed);
+            let mut inner = shadowed.clone();
+            collect_pattern_bindings(var, &mut inner);
+            rewrite_expr(elem, siblings, &inner);
+            if let Some(f) = filter {
+                rewrite_expr(f, siblings, &inner);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner = shadowed.clone();
+            rewrite_params(params, siblings, &mut inner);
+            match body {
+                LambdaBody::Expr(e) => rewrite_expr(e, siblings, &inner),
+                LambdaBody::Block(stmts) => rewrite_stmts(stmts, siblings, &mut inner),
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            rewrite_expr(cond, siblings, shadowed);
+            rewrite_expr(then_expr, siblings, shadowed);
+            rewrite_expr(else_expr, siblings, shadowed);
+        }
+        Expr::Realizes { proto, func } => {
+            rewrite_expr(proto, siblings, shadowed);
+            rewrite_expr(func, siblings, shadowed);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            rewrite_expr(construction, siblings, shadowed);
+            rewrite_expr(ideal, siblings, shadowed);
+            if let Some(sim) = simulator {
+                rewrite_expr(sim, siblings, shadowed);
+            }
+        }
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_) => {}
+    }
+}
+
+fn rewrite_proto_stmts(
+    stmts: &mut [Spanned<ProtoStmt>],
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    for ps in stmts {
+        match &mut ps.node {
+            ProtoStmt::State(inits) => {
+                for (name, expr) in inits {
+                    rewrite_expr(expr, siblings, shadowed);
+                    shadowed.insert(name.clone());
+                }
+            }
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                rewrite_proto_stmts(body, siblings, shadowed);
+            }
+            ProtoStmt::LoopRound { var, range, body } => {
+                rewrite_expr(range, siblings, shadowed);
+                let mut inner = shadowed.clone();
+                inner.insert(var.clone());
+                rewrite_proto_stmts(body, siblings, &mut inner);
+            }
+            ProtoStmt::PartyBlock { body, .. } => {
+                rewrite_stmts(body, siblings, shadowed);
+            }
+            ProtoStmt::SendArrow { msg, .. } => {
+                rewrite_expr(msg, siblings, shadowed);
+            }
+            ProtoStmt::OnHandler {
+                args, guard, body, ..
+            } => {
+                for a in args {
+                    rewrite_expr(a, siblings, shadowed);
+                }
+                if let Some(g) = guard {
+                    rewrite_expr(g, siblings, shadowed);
+                }
+                let mut inner = shadowed.clone();
+                rewrite_stmts(body, siblings, &mut inner);
+            }
+            ProtoStmt::Stmt(st) => {
+                let mut sp = Spanned::new(st.clone(), ps.span);
+                rewrite_stmt(&mut sp, siblings, shadowed);
+                *st = sp.node;
+            }
+        }
+    }
+}
+
+fn rewrite_input_binds(
+    inputs: &mut [Spanned<InputBind>],
+    siblings: &BTreeMap<String, String>,
+    shadowed: &HashSet<String>,
+) {
+    for bind in inputs {
+        if let Some(idx) = bind.node.index.as_mut() {
+            rewrite_expr(idx, siblings, shadowed);
+        }
+        match &mut bind.node.kind {
+            InputBindKind::Exact(e)
+            | InputBindKind::Generator(e)
+            | InputBindKind::Coins { value: e, .. } => {
+                rewrite_expr(e, siblings, shadowed);
+            }
+            InputBindKind::Random { dist, constraint } => {
+                rewrite_expr(dist, siblings, shadowed);
+                if let Some(c) = constraint {
+                    let mut inner = shadowed.clone();
+                    if let Some(leaf) = bind.node.target.last() {
+                        inner.insert(leaf.clone());
+                    }
+                    rewrite_expr(c, siblings, &inner);
+                }
+            }
+        }
+    }
 }
 
 fn prefix_module_defs(
     child: &EvalSession,
-    prefix: &str,
+    import_mangle: &ImportMangle,
     raw_exports: &mut BTreeMap<String, Value>,
 ) -> ImportedDefs {
     let mut fn_map = BTreeMap::new();
@@ -3592,46 +4695,90 @@ fn prefix_module_defs(
     let mut proto_map = BTreeMap::new();
     let mut zktx_map = BTreeMap::new();
     let mut struct_map = BTreeMap::new();
+    let mut stub_map = BTreeMap::new();
+    let mut type_alias_map = BTreeMap::new();
 
     for k in child.fns.keys() {
-        if !k.starts_with("__m") {
-            fn_map.insert(k.clone(), format!("{prefix}{k}"));
+        if !is_import_mangled(k) {
+            fn_map.insert(k.clone(), import_mangle.mangle(k));
         }
     }
     for k in child.sboxes.keys() {
-        if !k.starts_with("__m") {
-            sbox_map.insert(k.clone(), format!("{prefix}{k}"));
+        if !is_import_mangled(k) {
+            sbox_map.insert(k.clone(), import_mangle.mangle(k));
         }
     }
     for k in child.protocols.keys() {
-        if !k.starts_with("__m") {
-            proto_map.insert(k.clone(), format!("{prefix}{k}"));
+        if !is_import_mangled(k) {
+            proto_map.insert(k.clone(), import_mangle.mangle(k));
         }
     }
     for k in child.zk_txs.keys() {
-        if !k.starts_with("__m") {
-            zktx_map.insert(k.clone(), format!("{prefix}{k}"));
+        if !is_import_mangled(k) {
+            zktx_map.insert(k.clone(), import_mangle.mangle(k));
         }
     }
     for k in child.structs.keys() {
-        if !k.starts_with("__m") {
-            struct_map.insert(k.clone(), format!("{prefix}{k}"));
+        if !is_import_mangled(k) {
+            struct_map.insert(k.clone(), import_mangle.mangle(k));
+        }
+    }
+    for k in child.stubs.keys() {
+        if !is_import_mangled(k) {
+            stub_map.insert(k.clone(), import_mangle.mangle(k));
+        }
+    }
+    for k in child.type_aliases.keys() {
+        if !is_import_mangled(k) {
+            type_alias_map.insert(k.clone(), import_mangle.mangle(k));
         }
     }
 
-    // Snapshot module-level bindings so imported functions can see sibling consts/fns/imports.
+    // Snapshot module-level bindings (including qualified `__q__...` namespace internals)
+    // so imported functions/schemes/modules can resolve their sibling consts/fns/params/imports.
     let mut child_env = raw_exports.clone();
+    for (k, v) in &child.scopes[0] {
+        if QualifiedName::parse_internal(k).is_some() {
+            child_env.insert(k.clone(), v.clone());
+        }
+    }
     for v in child_env.values_mut() {
-        rewrite_def_refs(v, &fn_map, &sbox_map, &proto_map, &zktx_map, &struct_map);
+        rewrite_def_refs(
+            v,
+            &fn_map,
+            &sbox_map,
+            &proto_map,
+            &zktx_map,
+            &struct_map,
+            &stub_map,
+        );
     }
     for v in raw_exports.values_mut() {
-        rewrite_def_refs(v, &fn_map, &sbox_map, &proto_map, &zktx_map, &struct_map);
+        rewrite_def_refs(
+            v,
+            &fn_map,
+            &sbox_map,
+            &proto_map,
+            &zktx_map,
+            &struct_map,
+            &stub_map,
+        );
     }
 
     let mut defs = ImportedDefs::default();
     for (k, v) in &child.fns {
         if let Some(new_k) = fn_map.get(k) {
             let mut d = v.clone();
+            if !type_alias_map.is_empty() {
+                for p in &mut d.params {
+                    if let Some(t) = p.ty.as_mut() {
+                        rewrite_type_expr(t, &type_alias_map);
+                    }
+                }
+                if let Some(r) = d.ret.as_mut() {
+                    rewrite_type_expr(r, &type_alias_map);
+                }
+            }
             d.env = Some(child_env.clone());
             defs.fns.insert(new_k.clone(), d);
         } else {
@@ -3641,6 +4788,14 @@ fn prefix_module_defs(
     for (k, v) in &child.sboxes {
         if let Some(new_k) = sbox_map.get(k) {
             let mut d = v.clone();
+            if !type_alias_map.is_empty() {
+                if let Some(t) = d.param.ty.as_mut() {
+                    rewrite_type_expr(t, &type_alias_map);
+                }
+                if let Some(r) = d.ret.as_mut() {
+                    rewrite_type_expr(r, &type_alias_map);
+                }
+            }
             d.env = Some(child_env.clone());
             defs.sboxes.insert(new_k.clone(), d);
         } else {
@@ -3678,13 +4833,29 @@ fn prefix_module_defs(
         }
     }
     for (k, v) in &child.type_aliases {
-        defs.type_aliases.insert(k.clone(), v.clone());
+        let mut rw_ty = v.clone();
+        if !type_alias_map.is_empty() {
+            rewrite_type_expr(&mut rw_ty, &type_alias_map);
+        }
+        if let Some(new_k) = type_alias_map.get(k) {
+            defs.type_aliases.insert(new_k.clone(), rw_ty);
+        } else {
+            defs.type_aliases.insert(k.clone(), rw_ty);
+        }
     }
     for (k, v) in &child.stubs {
-        defs.stubs.insert(k.clone(), v.clone());
+        if let Some(new_k) = stub_map.get(k) {
+            defs.stubs.insert(new_k.clone(), v.clone());
+        } else {
+            defs.stubs.insert(k.clone(), v.clone());
+        }
     }
     for (k, v) in &child.stub_output_bytes {
-        defs.stub_output_bytes.insert(k.clone(), *v);
+        if let Some(new_k) = stub_map.get(k) {
+            defs.stub_output_bytes.insert(new_k.clone(), *v);
+        } else {
+            defs.stub_output_bytes.insert(k.clone(), *v);
+        }
     }
     defs
 }
@@ -3696,10 +4867,19 @@ fn rewrite_def_refs(
     proto_map: &BTreeMap<String, String>,
     zktx_map: &BTreeMap<String, String>,
     struct_map: &BTreeMap<String, String>,
+    stub_map: &BTreeMap<String, String>,
 ) {
     match val {
         Value::BuiltinFn(tag) => {
-            if let Some(n) = tag.strip_prefix("fn:") {
+            if let Some(inner) = tag.strip_prefix("inv:") {
+                let mut tmp = Value::BuiltinFn(inner.to_string());
+                rewrite_def_refs(
+                    &mut tmp, fn_map, sbox_map, proto_map, zktx_map, struct_map, stub_map,
+                );
+                if let Value::BuiltinFn(new_inner) = tmp {
+                    *tag = format!("inv:{new_inner}");
+                }
+            } else if let Some(n) = tag.strip_prefix("fn:") {
                 if let Some(new_n) = fn_map.get(n) {
                     *tag = format!("fn:{new_n}");
                 }
@@ -3715,6 +4895,10 @@ fn rewrite_def_refs(
                 if let Some(new_n) = struct_map.get(n) {
                     *tag = format!("struct:{new_n}");
                 }
+            } else if let Some(n) = tag.strip_prefix("RO:") {
+                if let Some(new_n) = stub_map.get(n) {
+                    *tag = format!("RO:{new_n}");
+                }
             }
         }
         Value::ProtocolRef(name) => {
@@ -3724,17 +4908,23 @@ fn rewrite_def_refs(
         }
         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
             for x in xs {
-                rewrite_def_refs(x, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+                rewrite_def_refs(
+                    x, fn_map, sbox_map, proto_map, zktx_map, struct_map, stub_map,
+                );
             }
         }
         Value::Map(m) => {
             for v in m.values_mut() {
-                rewrite_def_refs(v, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+                rewrite_def_refs(
+                    v, fn_map, sbox_map, proto_map, zktx_map, struct_map, stub_map,
+                );
             }
         }
         Value::Closure { captured, .. } => {
             for v in captured.values_mut() {
-                rewrite_def_refs(v, fn_map, sbox_map, proto_map, zktx_map, struct_map);
+                rewrite_def_refs(
+                    v, fn_map, sbox_map, proto_map, zktx_map, struct_map, stub_map,
+                );
             }
         }
         _ => {}
@@ -5196,9 +6386,228 @@ pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
     }
 }
 
+fn eval_matrix_inv(
+    field: &Option<Box<Value>>,
+    rows: usize,
+    cols: usize,
+    data: &[Value],
+) -> Result<Value, ControlFlow> {
+    if rows == 0 || rows != cols {
+        return Err(ControlFlow::Error(format!(
+            "matrix inverse requires a non-empty square matrix, got {rows}x{cols}"
+        )));
+    }
+    let n = rows;
+    let gf_info = field
+        .as_deref()
+        .and_then(math::extract_gf_desc)
+        .or_else(|| {
+            data.iter().find_map(|c| match c {
+                Value::GfElem { deg, poly, .. } => Some((*deg, *poly)),
+                _ => None,
+            })
+        });
+    if let Some((deg, poly)) = gf_info {
+        let mut aug = vec![vec![0u64; 2 * n]; n];
+        for r in 0..n {
+            for c in 0..n {
+                let coerced =
+                    math::coerce_to_gf(&data[r * n + c], deg, poly).map_err(ControlFlow::Error)?;
+                if let Value::GfElem { val, .. } = coerced {
+                    aug[r][c] = val;
+                }
+            }
+            aug[r][n + r] = 1;
+        }
+        for col in 0..n {
+            let Some(pivot_row) = (col..n).find(|&r| aug[r][col] != 0) else {
+                return Err(ControlFlow::Error(format!(
+                    "matrix is singular over GF(2^{deg})"
+                )));
+            };
+            aug.swap(col, pivot_row);
+            let inv_p = math::gf_inv_poly(aug[col][col], deg, poly).map_err(ControlFlow::Error)?;
+            for j in 0..(2 * n) {
+                aug[col][j] = math::gf_mul_poly(aug[col][j], inv_p, deg, poly);
+            }
+            for r in 0..n {
+                if r == col || aug[r][col] == 0 {
+                    continue;
+                }
+                let factor = aug[r][col];
+                for j in 0..(2 * n) {
+                    let prod = math::gf_mul_poly(factor, aug[col][j], deg, poly);
+                    aug[r][j] ^= prod;
+                }
+            }
+        }
+        let mut inv_data = Vec::with_capacity(n * n);
+        for row in &aug {
+            for &val in &row[n..2 * n] {
+                inv_data.push(Value::GfElem { val, deg, poly });
+            }
+        }
+        return Ok(Value::Matrix {
+            field: field
+                .clone()
+                .or_else(|| Some(Box::new(math::make_gf_field(deg, poly)))),
+            rows: n,
+            cols: n,
+            data: inv_data,
+        });
+    }
+
+    let mod_info = field
+        .as_deref()
+        .and_then(math::extract_mod_ring_desc)
+        .or_else(|| {
+            data.iter().find_map(|c| match c {
+                Value::ModInt { modulus, .. } => Some(modulus.clone()),
+                _ => None,
+            })
+        });
+    if let Some(modulus) = mod_info {
+        if !modulus.is_positive() {
+            return Err(ControlFlow::Error(format!(
+                "matrix inverse requires a positive modulus, got {modulus}"
+            )));
+        }
+        let one = BigInt::from(1u8);
+        let mut aug = vec![vec![BigInt::zero(); 2 * n]; n];
+        for r in 0..n {
+            for c in 0..n {
+                let v = value_to_bigint(&data[r * n + c]).map_err(ControlFlow::Error)?;
+                aug[r][c] = math::mod_norm(&v, &modulus);
+            }
+            aug[r][n + r] = math::mod_norm(&one, &modulus);
+        }
+        for col in 0..n {
+            let mut chosen: Option<(usize, BigInt)> = None;
+            for r in col..n {
+                if let Ok(inv_p) = math::mod_inv_big(&aug[r][col], &modulus) {
+                    chosen = Some((r, inv_p));
+                    break;
+                }
+            }
+            let Some((pivot_row, inv_p)) = chosen else {
+                return Err(ControlFlow::Error(format!(
+                    "matrix is singular modulo {modulus}"
+                )));
+            };
+            aug.swap(col, pivot_row);
+            for j in 0..(2 * n) {
+                aug[col][j] = math::mod_norm(&(&aug[col][j] * &inv_p), &modulus);
+            }
+            for r in 0..n {
+                if r == col || aug[r][col].is_zero() {
+                    continue;
+                }
+                let factor = aug[r][col].clone();
+                for j in 0..(2 * n) {
+                    let sub = &aug[r][j] - &factor * &aug[col][j];
+                    aug[r][j] = math::mod_norm(&sub, &modulus);
+                }
+            }
+        }
+        let mut inv_data = Vec::with_capacity(n * n);
+        for row in &aug {
+            for val in &row[n..2 * n] {
+                inv_data.push(Value::ModInt {
+                    val: val.clone(),
+                    modulus: modulus.clone(),
+                });
+            }
+        }
+        return Ok(Value::Matrix {
+            field: field
+                .clone()
+                .or_else(|| Some(Box::new(math::make_mod_ring(modulus)))),
+            rows: n,
+            cols: n,
+            data: inv_data,
+        });
+    }
+
+    // Fallback for plain numeric matrices: Gauss-Jordan over f64 with partial pivoting.
+    let mut aug = vec![vec![0.0_f64; 2 * n]; n];
+    for r in 0..n {
+        for c in 0..n {
+            aug[r][c] = value_to_f64(&data[r * n + c]).map_err(ControlFlow::Error)?;
+        }
+        aug[r][n + r] = 1.0;
+    }
+    for col in 0..n {
+        let mut best_row = col;
+        let mut best_abs = aug[col][col].abs();
+        for (r, row) in aug.iter().enumerate().skip(col + 1) {
+            if row[col].abs() > best_abs {
+                best_abs = row[col].abs();
+                best_row = r;
+            }
+        }
+        if best_abs <= 1e-12 {
+            return Err(ControlFlow::Error("matrix is singular".to_string()));
+        }
+        aug.swap(col, best_row);
+        let pivot = aug[col][col];
+        for j in 0..(2 * n) {
+            aug[col][j] /= pivot;
+        }
+        for r in 0..n {
+            if r == col {
+                continue;
+            }
+            let factor = aug[r][col];
+            if factor == 0.0 {
+                continue;
+            }
+            for j in 0..(2 * n) {
+                aug[r][j] -= factor * aug[col][j];
+            }
+        }
+    }
+    let mut inv_data = Vec::with_capacity(n * n);
+    for row in &aug {
+        for &val in &row[n..2 * n] {
+            inv_data.push(Value::Float(val));
+        }
+    }
+    Ok(Value::Matrix {
+        field: None,
+        rows: n,
+        cols: n,
+        data: inv_data,
+    })
+}
+
+#[inline(never)]
+pub(crate) fn eval_unary_inv(v: &Value) -> Result<Value, ControlFlow> {
+    match v {
+        Value::BuiltinFn(tag) => Ok(Value::BuiltinFn(format!("inv:{tag}"))),
+        Value::Closure { .. } => Ok(Value::BuiltinFn("inv:<closure>".to_string())),
+        Value::Matrix {
+            field,
+            rows,
+            cols,
+            data,
+        } => eval_matrix_inv(field, *rows, *cols, data),
+        other => eval_bin_pow(other, &Value::Int(-1)),
+    }
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     reject_bool_arith("^", lv, rv)?;
+    if matches!(lv, Value::BuiltinFn(_) | Value::Closure { .. } | Value::Matrix { .. }) {
+        let is_neg_one = match rv {
+            Value::Int(-1) => true,
+            Value::BigInt(b) => *b == BigInt::from(-1),
+            _ => false,
+        };
+        if is_neg_one {
+            return eval_unary_inv(lv);
+        }
+    }
     if crypto::is_ec_point(lv) {
         let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_scalar_mul(lv, &exp).map_err(ControlFlow::Error);

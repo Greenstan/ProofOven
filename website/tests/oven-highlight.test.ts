@@ -219,4 +219,40 @@ describe('J.7-6 canonical keywords, TOOL-20, and contextual `is` (Spec 13 + Spec
       expect(KEYWORD_REFERENCE[kind]?.kind).toBe('contextual')
     }
   })
+
+  test('shorthand scheme method heads, alias inverses, and control-flow exclusions (Spec 13 Step 1)', () => {
+    const src = [
+      'scheme MyShift(n: Nat = 26) is SymEnc:',
+      '  keygen() -> Z_26:',
+      '    k <-$ Z_26',
+      '    return k',
+      '  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:',
+      '    if (n > 0):',
+      '      return pt',
+      '  encaps(pk: Bits(256)) -> (Bits(256), Bits(256)) {',
+      '    return (pk, pk)',
+      '  }',
+      '  flatten(x: Bits(8)) -> Bits(8):',
+      '    return x',
+      '  decrypt = encrypt^-1',
+    ].join('\n')
+
+    const toks = tokenizeOven(src).filter((t) => t.text.trim() !== '')
+    expect(toks.find((t) => t.text === 'keygen')).toEqual({ kind: 'fn', text: 'keygen' })
+    expect(toks.find((t) => t.text === 'encrypt')).toEqual({ kind: 'fn', text: 'encrypt' })
+    expect(toks.find((t) => t.text === 'encaps')).toEqual({ kind: 'fn', text: 'encaps' })
+    expect(toks.find((t) => t.text === 'flatten')).toEqual({ kind: 'fn', text: 'flatten' })
+    expect(toks.find((t) => t.text === 'if')).toEqual({ kind: 'keyword', text: 'if' })
+
+    const aliasToks = tokenizeOven('  decrypt = encrypt^-1').filter((t) => t.text.trim() !== '')
+    expect(aliasToks.find((t) => t.text === 'decrypt')).toEqual({ kind: 'plain', text: 'decrypt' })
+    expect(aliasToks.find((t) => t.text === 'encrypt')).toEqual({ kind: 'plain', text: 'encrypt' })
+    expect(aliasToks.find((t) => t.text === '^')).toEqual({ kind: 'operator', text: '^' })
+    expect(aliasToks.find((t) => t.text === '1')).toEqual({ kind: 'number', text: '1' })
+
+    for (const kw of ['if', 'while', 'for', 'match', 'return', 'verify', 'assert', 'on_heal']) {
+      const kwToks = tokenizeOven(`  ${kw}(x):`).filter((t) => t.text.trim() !== '')
+      expect(kwToks[0]).toEqual({ kind: 'keyword', text: kw })
+    }
+  })
 })

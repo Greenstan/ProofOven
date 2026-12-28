@@ -1964,14 +1964,12 @@ pub fn format_expr_compact(expr: &Expr) -> String {
         Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(id) => id.clone(),
         Expr::Field { base, field } => format!("{}.{}", format_expr_compact(&base.node), field),
-        Expr::Unary { op, expr } => {
-            let p = match op {
-                UnaryOp::Neg => "-",
-                UnaryOp::BitNot => "~",
-                UnaryOp::Not => "not ",
-            };
-            format!("{p}{}", format_expr_compact(&expr.node))
-        }
+        Expr::Unary { op, expr } => match op {
+            UnaryOp::Inv => format!("{}^-1", format_expr_compact(&expr.node)),
+            UnaryOp::Neg => format!("-{}", format_expr_compact(&expr.node)),
+            UnaryOp::BitNot => format!("~{}", format_expr_compact(&expr.node)),
+            UnaryOp::Not => format!("not {}", format_expr_compact(&expr.node)),
+        },
         Expr::Binary { op, lhs, rhs } => {
             let op_s = match op {
                 BinOp::Pow => "^",

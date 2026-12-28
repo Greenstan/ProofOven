@@ -62,15 +62,15 @@ module A04b_Feistel_3R_PRP_CPA_Valid(secparam lambda = 192):
     target:  classical 128 bits
     params:  cipher = AES-192
 
-test "a04b_feistel_3r_roundtrip_and_avalanche":
-  ks = [ 0x1111222233334444:64, 0x5555666677778888:64, 0x9999aaaabbbbcccc:64 ]
-  blk1 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556677:64)
-  blk2 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556676:64)
+  test "a04b_feistel_3r_roundtrip_and_avalanche":
+    ks = [ 0x1111222233334444:64, 0x5555666677778888:64, 0x9999aaaabbbbcccc:64 ]
+    blk1 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556677:64)
+    blk2 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556676:64)
 
-  ct1 = feistel_3r_enc(sha_round_fn, blk1, ks)
-  ct2 = feistel_3r_enc(sha_round_fn, blk2, ks)
-  assert(ct1 != blk1)
-  assert(ct1 != ct2)
-  assert(feistel_3r_dec(sha_round_fn, ct1, ks) == blk1)
-  assert(feistel_3r_dec(sha_round_fn, ct2, ks) == blk2)
-  assert(feistel_3r_dec(IdealPRF, feistel_3r_enc(IdealPRF, blk1, ks), ks) == blk1)
+    ct1 = feistel_3r_enc(sha_round_fn, blk1, ks)
+    ct2 = feistel_3r_enc(sha_round_fn, blk2, ks)
+    assert(ct1 != blk1)
+    assert(ct1 != ct2)
+    assert(feistel_3r_dec(sha_round_fn, ct1, ks) == blk1)
+    assert(feistel_3r_dec(sha_round_fn, ct2, ks) == blk2)
+    assert(feistel_3r_dec(IdealPRF, feistel_3r_enc(IdealPRF, blk1, ks), ks) == blk1)

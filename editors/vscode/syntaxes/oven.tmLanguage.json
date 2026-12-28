@@ -17,6 +17,7 @@
     { "include": "#proof" },
     { "include": "#models" },
     { "include": "#declaration-names" },
+    { "include": "#shorthand-method" },
     { "include": "#namespaced" },
     { "include": "#declarations" },
     { "include": "#keywords" },
@@ -365,6 +366,13 @@
           }
         }
       ]
+    },
+    "shorthand-method": {
+      "comment": "Indented shorthand scheme method head: `  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:`",
+      "match": "^[ \\t]+(?!(?:if|else|while|for|match|loop|return|verify|assert|require|abort|fn|let|mut|on|on_heal|case|phase|round|party|attack|test|property|bench|game|scheme|protocol|functionality|simulator|scenario|theorem|lemma|reduction|struct|enum|module|impl|stub|oracle|assumption|algebra|sbox|zk_tx|contract|detector|attack_model|refine|sketch|when|with|using|by|claim|assuming|requires|threat|import|admit)\\b)([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\((?:[^()\\n]|\\([^()\\n]*\\))*\\)\\s*(?:->[^:{\\n]+)?\\s*[:{])",
+      "captures": {
+        "1": { "name": "entity.name.function.oven" }
+      }
     },
     "namespaced": {
       "comment": "Curve.P192 / ZKP.HVZK (namespace + constant member); TLP.lock(...) (namespace + function). Not applied after a `.` (field access).",

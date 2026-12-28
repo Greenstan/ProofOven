@@ -198,6 +198,7 @@ def extract_ts_snippets(
     repo_root: Path,
     id_field: str,
     code_field: str,
+    default_tag: str = "oven",
 ) -> list[CorpusItem]:
     """Extract embedded template-literal `.oven` snippets from a TypeScript data module."""
     if not ts_path.is_file():
@@ -221,7 +222,7 @@ def extract_ts_snippets(
         source, _ = read_js_template_literal(text, backtick_pos)
         if not source.endswith("\n"):
             source += "\n"
-        tag, expected_error = detect_inline_snippet_tag(source, default_tag="oven")
+        tag, expected_error = detect_inline_snippet_tag(source, default_tag=default_tag)
         items.append(
             CorpusItem(
                 corpus="website",
@@ -337,6 +338,7 @@ def enumerate_corpus(repo_root: Path, selected: set[str]) -> list[CorpusItem]:
                 repo_root,
                 id_field="name",
                 code_field="example",
+                default_tag="fragment",
             )
         )
 
@@ -373,7 +375,12 @@ def run_oven_check(
         target_path = item.file_path
     else:
         temp_file = tmp_dir / f"snippet_{idx:05d}.oven"
-        temp_file.write_text(item.source or "", encoding="utf-8")
+        source = item.source or ""
+        # §K.3-2 / spec 15 §3.6: a `fragment` is an illustrative excerpt with free names,
+        # so it is checked at L0 (sketch) unless it declares its own level.
+        if item.tag == "fragment" and not re.search(r"^\s*level\s+L[0-3]\b", source, re.M):
+            source = "level L0\n" + source
+        temp_file.write_text(source, encoding="utf-8")
         target_path = temp_file
 
     try:

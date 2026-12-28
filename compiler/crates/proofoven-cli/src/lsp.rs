@@ -3,14 +3,27 @@ use proofoven_ir::{
     check_adequacy, lookup_primitive, lower_and_check, PrimitiveInfo, PrimitiveStatus, Severity,
     TypedIr,
 };
-use proofoven_syntax::Span;
+use proofoven_syntax::{
+    BinOp, Expr, Param, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl, TypeArg, TypeExpr,
+    UnaryOp,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 
+const SYMBOL_MODULE: u32 = 2;
+const SYMBOL_CLASS: u32 = 5;
+const SYMBOL_METHOD: u32 = 6;
+const SYMBOL_ENUM: u32 = 10;
+const SYMBOL_INTERFACE: u32 = 11;
+const SYMBOL_FUNCTION: u32 = 12;
+const SYMBOL_CONSTANT: u32 = 14;
+const SYMBOL_STRUCT: u32 = 23;
+
 struct CachedDoc {
     blake3_hex: String,
     text: String,
+    ast: Option<SourceFile>,
     ir: Option<TypedIr>,
     diagnostics: Vec<Value>,
 }
@@ -66,6 +79,62 @@ fn write_lsp_message(writer: &mut impl Write, payload: &Value) -> io::Result<()>
     writer.flush()
 }
 
+fn offset_to_lsp_pos(source: &str, offset: usize) -> (usize, usize) {
+    let (line, col) = crate::render::offset_to_line_col(source, offset);
+    (line.saturating_sub(1), col.saturating_sub(1))
+}
+
+fn lsp_pos_to_offset(source: &str, target_line: usize, target_char: usize) -> Option<usize> {
+    let mut line = 0usize;
+    let mut col = 0usize;
+    for (byte_idx, ch) in source.char_indices() {
+        if line == target_line && col == target_char {
+            return Some(byte_idx);
+        }
+        if ch == '\n' {
+            if line == target_line {
+                return Some(byte_idx);
+            }
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    if line == target_line {
+        Some(source.len())
+    } else {
+        None
+    }
+}
+
+fn span_to_lsp_bounds(source: &str, span: Span) -> ((usize, usize), (usize, usize)) {
+    if span.end > span.start || (span.start > 0 && span.start <= source.len()) {
+        let start_off = span.start.min(source.len());
+        let end_off = span.end.max(start_off).min(source.len());
+        let start = offset_to_lsp_pos(source, start_off);
+        let mut end = offset_to_lsp_pos(source, end_off);
+        if end < start {
+            end = start;
+        }
+        return (start, end);
+    }
+    if span.line > 0 {
+        let start_line = span.line.saturating_sub(1);
+        let start_col = span.col.saturating_sub(1);
+        let width = span.end.saturating_sub(span.start).max(1);
+        return ((start_line, start_col), (start_line, start_col + width));
+    }
+    ((0, 0), (0, 0))
+}
+
+fn bounds_to_range_json(start: (usize, usize), end: (usize, usize)) -> Value {
+    json!({
+        "start": { "line": start.0, "character": start.1 },
+        "end":   { "line": end.0, "character": end.1 },
+    })
+}
+
 fn span_to_lsp_range(source: &str, span: Span) -> Value {
     let (start_line, start_col) = if span.line > 0 {
         (span.line.saturating_sub(1), span.col.saturating_sub(1))
@@ -80,7 +149,7 @@ fn span_to_lsp_range(source: &str, span: Span) -> Value {
     })
 }
 
-fn analyze_for_lsp(text: &str) -> (Option<TypedIr>, Vec<Value>) {
+fn analyze_for_lsp(text: &str) -> (Option<SourceFile>, Option<TypedIr>, Vec<Value>) {
     let ast = match proofoven_syntax::parse(text) {
         Ok(a) => a,
         Err(errs) => {
@@ -96,11 +165,11 @@ fn analyze_for_lsp(text: &str) -> (Option<TypedIr>, Vec<Value>) {
                     })
                 })
                 .collect();
-            return (None, diags);
+            return (None, None, diags);
         }
     };
 
-    let compiled = lower_and_check(ast);
+    let compiled = lower_and_check(ast.clone());
     let mut diags = compiled.diagnostics;
     diags.extend(check_adequacy(&compiled.ir));
     let diags = crate::common::dedup_diagnostics(diags);
@@ -122,14 +191,18 @@ fn analyze_for_lsp(text: &str) -> (Option<TypedIr>, Vec<Value>) {
             })
         })
         .collect();
-    (Some(compiled.ir), json_diags)
+    (Some(ast), Some(compiled.ir), json_diags)
 }
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn ident_at_position(text: &str, line: usize, character: usize) -> Option<String> {
+fn qualified_ident_at_position(
+    text: &str,
+    line: usize,
+    character: usize,
+) -> Option<(Option<String>, String)> {
     let target_line = text.lines().nth(line)?;
     let bytes = target_line.as_bytes();
     if bytes.is_empty() {
@@ -151,7 +224,860 @@ fn ident_at_position(text: &str, line: usize, character: usize) -> Option<String
     while end < bytes.len() && is_ident_byte(bytes[end]) {
         end += 1;
     }
-    Some(target_line[start..end].to_string())
+    let ident = target_line[start..end].to_string();
+
+    let qualifier = if start >= 2 && bytes[start - 1] == b'.' && is_ident_byte(bytes[start - 2]) {
+        let mut q_start = start - 2;
+        while q_start > 0 && is_ident_byte(bytes[q_start - 1]) {
+            q_start -= 1;
+        }
+        Some(target_line[q_start..start - 1].to_string())
+    } else {
+        None
+    };
+
+    Some((qualifier, ident))
+}
+
+fn format_expr_for_lsp(source: &str, expr: &Spanned<Expr>) -> String {
+    if expr.span.end > expr.span.start
+        && let Some(raw) = source.get(expr.span.start..expr.span.end)
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.contains('\n') {
+            return trimmed.to_string();
+        }
+    }
+    match &expr.node {
+        Expr::Int(n) => n.to_string(),
+        Expr::BigInt(s) => s.clone(),
+        Expr::Float(f) => f.to_string(),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Str(s) => format!("{s:?}"),
+        Expr::Bits { raw, width } => match width {
+            Some(w) => format!("{raw}:{w}"),
+            None => raw.clone(),
+        },
+        Expr::Ident(s) => s.clone(),
+        Expr::Unary { op, expr: inner } => match op {
+            UnaryOp::Inv => format!("{}^-1", format_expr_for_lsp(source, inner)),
+            UnaryOp::Neg => format!("-{}", format_expr_for_lsp(source, inner)),
+            UnaryOp::BitNot => format!("~{}", format_expr_for_lsp(source, inner)),
+            UnaryOp::Not => format!("not {}", format_expr_for_lsp(source, inner)),
+        },
+        Expr::Binary { op, lhs, rhs } => {
+            let l = format_expr_for_lsp(source, lhs);
+            let r = format_expr_for_lsp(source, rhs);
+            if matches!(op, BinOp::Pow) {
+                format!("{l}^{r}")
+            } else {
+                let sym = match op {
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Mod => "%",
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Xor => "xor",
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::And => "and",
+                    BinOp::Or => "or",
+                    BinOp::Indist => "~=",
+                    BinOp::IndistComp => "~=_c",
+                    BinOp::IndistStat => "~=_s",
+                    BinOp::IndistPerf => "===",
+                    _ => "?",
+                };
+                format!("{l} {sym} {r}")
+            }
+        }
+        Expr::Field { base, field } => format!("{}.{field}", format_expr_for_lsp(source, base)),
+        Expr::Call { callee, args, .. } => {
+            let arg_s = args
+                .iter()
+                .map(|a| {
+                    let v = format_expr_for_lsp(source, &a.value);
+                    match &a.name {
+                        Some(n) => format!("{n} = {v}"),
+                        None => v,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}({arg_s})", format_expr_for_lsp(source, callee))
+        }
+        Expr::Tuple(elems) => {
+            let inner = elems
+                .iter()
+                .map(|e| format_expr_for_lsp(source, e))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("({inner})")
+        }
+        Expr::List(elems) => {
+            let inner = elems
+                .iter()
+                .map(|e| format_expr_for_lsp(source, e))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("[{inner}]")
+        }
+        _ => "...".to_string(),
+    }
+}
+
+fn format_type_arg_for_lsp(source: &str, arg: &TypeArg) -> String {
+    match arg {
+        TypeArg::Type(t) => format_type_for_lsp(source, t),
+        TypeArg::Expr(e) => format_expr_for_lsp(source, e),
+        TypeArg::Named { name, value } => {
+            format!("{name}: {}", format_type_arg_for_lsp(source, value))
+        }
+        TypeArg::Star => "*".to_string(),
+    }
+}
+
+fn format_type_for_lsp(source: &str, ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            let head = path.join(".");
+            if args.is_empty() {
+                head
+            } else {
+                let a = args
+                    .iter()
+                    .map(|arg| format_type_arg_for_lsp(source, arg))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{head}({a})")
+            }
+        }
+        TypeExpr::Bits(Some(e)) => format!("Bits({})", format_expr_for_lsp(source, e)),
+        TypeExpr::Bits(None) => "Bits(*)".to_string(),
+        TypeExpr::Word(e) => format!("Word({})", format_expr_for_lsp(source, e)),
+        TypeExpr::Array { elem, len } => match len {
+            Some(e) => format!(
+                "{}[{}]",
+                format_type_for_lsp(source, elem),
+                format_expr_for_lsp(source, e)
+            ),
+            None => format!("{}[*]", format_type_for_lsp(source, elem)),
+        },
+        TypeExpr::Tuple(elems) => {
+            let inner = elems
+                .iter()
+                .map(|t| format_type_for_lsp(source, t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("({inner})")
+        }
+        TypeExpr::Fn { params, ret } => {
+            let ps = params
+                .iter()
+                .map(|t| format_type_for_lsp(source, t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("fn({ps}) -> {}", format_type_for_lsp(source, ret))
+        }
+        TypeExpr::Circuit { input, output } => format!(
+            "Circuit({} -> {})",
+            format_type_for_lsp(source, input),
+            format_type_for_lsp(source, output)
+        ),
+        TypeExpr::Share { inner, threshold } => format!(
+            "Share({}, {})",
+            format_type_for_lsp(source, inner),
+            format_expr_for_lsp(source, threshold)
+        ),
+    }
+}
+
+fn format_param_for_lsp(source: &str, p: &Param) -> String {
+    let mut out = String::new();
+    if p.is_secparam {
+        out.push_str("secparam ");
+    } else if p.is_const {
+        out.push_str("const ");
+    }
+    out.push_str(&p.name);
+    if let Some(ref ty) = p.ty {
+        out.push_str(": ");
+        out.push_str(&format_type_for_lsp(source, ty));
+    }
+    if let Some(ref def) = p.default {
+        out.push_str(" = ");
+        out.push_str(&format_expr_for_lsp(source, def));
+    }
+    out
+}
+
+fn format_fn_signature(source: &str, params: &[Param], ret: Option<&TypeExpr>) -> String {
+    let ps = params
+        .iter()
+        .map(|p| format_param_for_lsp(source, p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match ret {
+        Some(r) => format!("({ps}) -> {}", format_type_for_lsp(source, r)),
+        None => format!("({ps})"),
+    }
+}
+
+fn find_name_in_slice(slice: &str, name: &str) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    // Skip leading `@attr` lines so selectionRange lands on the declaration name itself.
+    let mut scan_start = 0usize;
+    while scan_start < slice.len() {
+        let rest = &slice[scan_start..];
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with('@') {
+            if let Some(nl) = rest.find('\n') {
+                scan_start += nl + 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let search = &slice[scan_start..];
+    let bytes = search.as_bytes();
+    let is_ident_name = name.bytes().all(is_ident_byte);
+    if is_ident_name {
+        let mut from = 0usize;
+        while let Some(rel) = search[from..].find(name) {
+            let pos = from + rel;
+            let end = pos + name.len();
+            let prev_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+            let next_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+            if prev_ok && next_ok {
+                return Some(scan_start + pos);
+            }
+            from = pos + 1;
+        }
+    }
+    search.find(name).map(|pos| scan_start + pos)
+}
+
+fn selection_bounds_for_name(
+    source: &str,
+    span: Span,
+    name: &str,
+    range_start: (usize, usize),
+    range_end: (usize, usize),
+) -> ((usize, usize), (usize, usize)) {
+    let start_off = span.start.min(source.len());
+    let end_off = span.end.max(start_off).min(source.len());
+    if let Some(slice) = source.get(start_off..end_off)
+        && let Some(rel) = find_name_in_slice(slice, name)
+    {
+        let abs_start = start_off + rel;
+        let abs_end = (abs_start + name.len()).min(end_off);
+        let sel_start = offset_to_lsp_pos(source, abs_start);
+        let sel_end = offset_to_lsp_pos(source, abs_end);
+        if sel_start >= range_start && sel_end <= range_end && sel_start <= sel_end {
+            return (sel_start, sel_end);
+        }
+    }
+    let fallback_end = if range_end.0 == range_start.0 {
+        range_end
+    } else {
+        range_start
+    };
+    (range_start, fallback_end)
+}
+
+fn build_document_symbol(
+    source: &str,
+    span: Span,
+    name: String,
+    detail: String,
+    kind: u32,
+    children: Vec<Value>,
+) -> Value {
+    let (mut range_start, mut range_end) = span_to_lsp_bounds(source, span);
+    // Ensure parent range always encloses all children ranges.
+    for child in &children {
+        if let (Some(cl), Some(cc), Some(el), Some(ec)) = (
+            child.pointer("/range/start/line").and_then(Value::as_u64),
+            child
+                .pointer("/range/start/character")
+                .and_then(Value::as_u64),
+            child.pointer("/range/end/line").and_then(Value::as_u64),
+            child.pointer("/range/end/character").and_then(Value::as_u64),
+        ) {
+            let cs = (cl as usize, cc as usize);
+            let ce = (el as usize, ec as usize);
+            if cs < range_start {
+                range_start = cs;
+            }
+            if ce > range_end {
+                range_end = ce;
+            }
+        }
+    }
+    let (sel_start, sel_end) =
+        selection_bounds_for_name(source, span, &name, range_start, range_end);
+    json!({
+        "name": name,
+        "detail": detail,
+        "kind": kind,
+        "range": bounds_to_range_json(range_start, range_end),
+        "selectionRange": bounds_to_range_json(sel_start, sel_end),
+        "children": children,
+    })
+}
+
+fn top_decl_to_document_symbol(
+    source: &str,
+    decl: &Spanned<TopDecl>,
+    in_scheme: bool,
+) -> Option<Value> {
+    let span = decl.span;
+    match &decl.node {
+        TopDecl::Level(_) | TopDecl::Import(_) => None,
+        TopDecl::Module {
+            name, params, body, ..
+        } => {
+            let detail = if params.is_empty() {
+                String::new()
+            } else {
+                format_fn_signature(source, params, None)
+            };
+            let children = top_decls_to_document_symbols(source, body, false);
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_MODULE,
+                children,
+            ))
+        }
+        TopDecl::Scheme {
+            name,
+            kinds,
+            bounds,
+            body,
+            ..
+        } => {
+            let detail = if !kinds.is_empty() {
+                format!("is {}", kinds.join(" + "))
+            } else if !bounds.is_empty() {
+                format!(": {}", bounds.join(" + "))
+            } else {
+                String::new()
+            };
+            let children = top_decls_to_document_symbols(source, body, true);
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_INTERFACE,
+                children,
+            ))
+        }
+        TopDecl::SchemeAlias { name, value, .. } => {
+            let detail = format!("= {}", format_expr_for_lsp(source, value));
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_METHOD,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Stmt(Stmt::Assign {
+            pattern: Pattern::Ident(name),
+            value,
+            ..
+        }) if in_scheme => {
+            let detail = format!("= {}", format_expr_for_lsp(source, value));
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_METHOD,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Stmt(_) => None,
+        TopDecl::Fn {
+            name, params, ret, ..
+        } => {
+            let kind = if in_scheme {
+                SYMBOL_METHOD
+            } else {
+                SYMBOL_FUNCTION
+            };
+            let detail = format_fn_signature(source, params, ret.as_ref());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                kind,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Protocol { name, realizes, .. } => {
+            let detail = realizes
+                .as_ref()
+                .map(|r| format!("realizes {}", format_expr_for_lsp(source, r)))
+                .unwrap_or_else(|| "protocol".to_string());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_CLASS,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Functionality { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "functionality".to_string(),
+            SYMBOL_INTERFACE,
+            Vec::new(),
+        )),
+        TopDecl::Theorem { name, headers, .. } => {
+            let detail = headers
+                .claim
+                .as_ref()
+                .map(|c| format_expr_for_lsp(source, c))
+                .unwrap_or_else(|| "theorem".to_string());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_FUNCTION,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Lemma { name, headers, .. } => {
+            let detail = headers
+                .claim
+                .as_ref()
+                .map(|c| format_expr_for_lsp(source, c))
+                .unwrap_or_else(|| "lemma".to_string());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_FUNCTION,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Game { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "game".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::Reduction {
+            name, assumption, ..
+        } => {
+            let detail = assumption
+                .as_ref()
+                .map(|a| format!("for {}", format_expr_for_lsp(source, a)))
+                .unwrap_or_else(|| "reduction".to_string());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_FUNCTION,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Simulator { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "simulator".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::Struct { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "struct".to_string(),
+            SYMBOL_STRUCT,
+            Vec::new(),
+        )),
+        TopDecl::Enum { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "enum".to_string(),
+            SYMBOL_ENUM,
+            Vec::new(),
+        )),
+        TopDecl::Const { name, ty, value } => {
+            let detail = ty
+                .as_ref()
+                .map(|t| format_type_for_lsp(source, t))
+                .unwrap_or_else(|| format!("= {}", format_expr_for_lsp(source, value)));
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_CONSTANT,
+                Vec::new(),
+            ))
+        }
+        TopDecl::TypeAlias { name, target, .. } => {
+            let detail = target
+                .as_ref()
+                .map(|t| format!("= {}", format_type_for_lsp(source, t)))
+                .unwrap_or_default();
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_INTERFACE,
+                Vec::new(),
+            ))
+        }
+        TopDecl::SBox { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "sbox".to_string(),
+            SYMBOL_FUNCTION,
+            Vec::new(),
+        )),
+        TopDecl::Stub { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "stub".to_string(),
+            SYMBOL_INTERFACE,
+            Vec::new(),
+        )),
+        TopDecl::Oracle { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "oracle".to_string(),
+            SYMBOL_INTERFACE,
+            Vec::new(),
+        )),
+        TopDecl::Assumption { name, games, .. } => {
+            let children = top_decls_to_document_symbols(source, games, false);
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                "assumption".to_string(),
+                SYMBOL_INTERFACE,
+                children,
+            ))
+        }
+        TopDecl::Algebra { name, body, .. } => {
+            let children = top_decls_to_document_symbols(source, body, false);
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                "algebra".to_string(),
+                SYMBOL_CLASS,
+                children,
+            ))
+        }
+        TopDecl::Scenario { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "scenario".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::Test { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "test".to_string(),
+            SYMBOL_FUNCTION,
+            Vec::new(),
+        )),
+        TopDecl::Property { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "property".to_string(),
+            SYMBOL_FUNCTION,
+            Vec::new(),
+        )),
+        TopDecl::Bench { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone().unwrap_or_else(|| "bench".to_string()),
+            "bench".to_string(),
+            SYMBOL_FUNCTION,
+            Vec::new(),
+        )),
+        TopDecl::SecParam { name, default } => {
+            let detail = default
+                .as_ref()
+                .map(|d| format!("= {}", format_expr_for_lsp(source, d)))
+                .unwrap_or_else(|| "secparam".to_string());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_CONSTANT,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Impl { path, body, .. } => {
+            let children = top_decls_to_document_symbols(source, body, false);
+            Some(build_document_symbol(
+                source,
+                span,
+                path.join("."),
+                "impl".to_string(),
+                SYMBOL_CLASS,
+                children,
+            ))
+        }
+        TopDecl::ZkTx { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "zk_tx".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::Detector { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "detector".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::AttackModel { name, .. } => Some(build_document_symbol(
+            source,
+            span,
+            name.clone(),
+            "attack_model".to_string(),
+            SYMBOL_CLASS,
+            Vec::new(),
+        )),
+        TopDecl::Sketch {
+            name, params, ret, ..
+        } => {
+            let detail = format_fn_signature(source, params, ret.as_ref());
+            Some(build_document_symbol(
+                source,
+                span,
+                name.clone(),
+                detail,
+                SYMBOL_FUNCTION,
+                Vec::new(),
+            ))
+        }
+        TopDecl::Refine { target, .. } => Some(build_document_symbol(
+            source,
+            span,
+            format!("refine {target}"),
+            "refine".to_string(),
+            SYMBOL_FUNCTION,
+            Vec::new(),
+        )),
+    }
+}
+
+fn top_decls_to_document_symbols(
+    source: &str,
+    decls: &[Spanned<TopDecl>],
+    in_scheme: bool,
+) -> Vec<Value> {
+    decls
+        .iter()
+        .filter_map(|d| top_decl_to_document_symbol(source, d, in_scheme))
+        .collect()
+}
+
+pub fn collect_document_symbols(source: &str, ast: &SourceFile) -> Vec<Value> {
+    top_decls_to_document_symbols(source, &ast.items, false)
+}
+
+fn format_scheme_member_hover(
+    source: &str,
+    scheme_name: &str,
+    kinds: &[String],
+    body: &[Spanned<TopDecl>],
+    member_name: &str,
+) -> Option<String> {
+    for item in body {
+        match &item.node {
+            TopDecl::Fn {
+                name, params, ret, ..
+            } if name == member_name => {
+                let sig = format_fn_signature(source, params, ret.as_ref());
+                let mut md = format!("```oven\n{scheme_name}.{name}{sig}\n```");
+                if !kinds.is_empty() {
+                    md.push_str(&format!("\n- **Scheme**: `{scheme_name}` (*{}*)", kinds.join(" + ")));
+                }
+                return Some(md);
+            }
+            TopDecl::SchemeAlias { name, value, .. } if name == member_name => {
+                let rhs = format_expr_for_lsp(source, value);
+                let mut md = format!("```oven\n{scheme_name}.{name} = {rhs}\n```");
+                if !kinds.is_empty() {
+                    md.push_str(&format!("\n- **Scheme**: `{scheme_name}` (*{}*)", kinds.join(" + ")));
+                }
+                return Some(md);
+            }
+            TopDecl::Stmt(Stmt::Assign {
+                pattern: Pattern::Ident(name),
+                value,
+                ..
+            }) if name == member_name => {
+                let rhs = format_expr_for_lsp(source, value);
+                let mut md = format!("```oven\n{scheme_name}.{name} = {rhs}\n```");
+                if !kinds.is_empty() {
+                    md.push_str(&format!("\n- **Scheme**: `{scheme_name}` (*{}*)", kinds.join(" + ")));
+                }
+                return Some(md);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_scheme_in_decls<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    scheme_name: &str,
+) -> Option<(&'a str, &'a [String], &'a [Spanned<TopDecl>])> {
+    for d in decls {
+        match &d.node {
+            TopDecl::Scheme {
+                name, kinds, body, ..
+            } if name == scheme_name => {
+                return Some((name.as_str(), kinds.as_slice(), body.as_slice()));
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if let Some(hit) = find_scheme_in_decls(body, scheme_name) {
+                    return Some(hit);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_enclosing_scheme<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    cursor_offset: usize,
+) -> Option<(&'a str, &'a [String], &'a [Spanned<TopDecl>])> {
+    for d in decls {
+        match &d.node {
+            TopDecl::Scheme {
+                name, kinds, body, ..
+            } => {
+                if cursor_offset >= d.span.start && cursor_offset <= d.span.end {
+                    return Some((name.as_str(), kinds.as_slice(), body.as_slice()));
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if let Some(hit) = find_enclosing_scheme(body, cursor_offset) {
+                    return Some(hit);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn build_scheme_member_hover_markdown(
+    ast: &SourceFile,
+    source: &str,
+    line: usize,
+    character: usize,
+    qualifier: Option<&str>,
+    ident: &str,
+) -> Option<String> {
+    if let Some(scheme_name) = qualifier
+        && let Some((name, kinds, body)) = find_scheme_in_decls(&ast.items, scheme_name)
+    {
+        return format_scheme_member_hover(source, name, kinds, body, ident);
+    }
+    if qualifier.is_none()
+        && let Some(cursor_offset) = lsp_pos_to_offset(source, line, character)
+        && let Some((name, kinds, body)) = find_enclosing_scheme(&ast.items, cursor_offset)
+    {
+        return format_scheme_member_hover(source, name, kinds, body, ident);
+    }
+    None
+}
+
+fn build_scheme_summary_hover_markdown(
+    ast: &SourceFile,
+    source: &str,
+    ident: &str,
+) -> Option<String> {
+    let (name, kinds, body) = find_scheme_in_decls(&ast.items, ident)?;
+    let header = if kinds.is_empty() {
+        format!("scheme {name}")
+    } else {
+        format!("scheme {name} is {}", kinds.join(" + "))
+    };
+    let mut lines = vec![format!("```oven\n{header}\n```")];
+    let members: Vec<String> = body
+        .iter()
+        .filter_map(|item| match &item.node {
+            TopDecl::Fn {
+                name: m,
+                params,
+                ret,
+                ..
+            } => Some(format!(
+                "`{name}.{m}{}`",
+                format_fn_signature(source, params, ret.as_ref())
+            )),
+            TopDecl::SchemeAlias { name: m, value, .. } => {
+                Some(format!("`{name}.{m} = {}`", format_expr_for_lsp(source, value)))
+            }
+            TopDecl::Stmt(Stmt::Assign {
+                pattern: Pattern::Ident(m),
+                value,
+                ..
+            }) => Some(format!("`{name}.{m} = {}`", format_expr_for_lsp(source, value))),
+            _ => None,
+        })
+        .collect();
+    if !members.is_empty() {
+        lines.push(format!("- **Members**: {}", members.join(", ")));
+    }
+    Some(lines.join("\n"))
 }
 
 fn format_effects(ir: &TypedIr) -> String {
@@ -450,12 +1376,13 @@ impl LspState {
             self.cache_hits += 1;
             return (true, existing.diagnostics.clone());
         }
-        let (ir, diagnostics) = analyze_for_lsp(text);
+        let (ast, ir, diagnostics) = analyze_for_lsp(text);
         self.cache.insert(
             uri.to_string(),
             CachedDoc {
                 blake3_hex: digest,
                 text: text.to_string(),
+                ast,
                 ir,
                 diagnostics: diagnostics.clone(),
             },
@@ -480,6 +1407,7 @@ impl LspState {
                         "capabilities": {
                             "textDocumentSync": 1,
                             "hoverProvider": true,
+                            "documentSymbolProvider": true,
                             "inlayHintProvider": true,
                             "codeLensProvider": {
                                 "resolveProvider": false,
@@ -548,6 +1476,26 @@ impl LspState {
                 });
                 (vec![notif], None)
             }
+            "textDocument/documentSymbol" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let symbols = self
+                    .cache
+                    .get(uri)
+                    .and_then(|doc| {
+                        let ast = doc.ast.as_ref()?;
+                        Some(collect_document_symbols(&doc.text, ast))
+                    })
+                    .unwrap_or_default();
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": symbols,
+                });
+                (vec![resp], None)
+            }
             "textDocument/hover" => {
                 let uri = msg
                     .pointer("/params/textDocument/uri")
@@ -566,12 +1514,35 @@ impl LspState {
                     .cache
                     .get(uri)
                     .and_then(|doc| {
-                        let ident = ident_at_position(&doc.text, line, character)?;
-                        let md = if let Some(ir) = doc.ir.as_ref() {
-                            build_hover_markdown(ir, &ident)
-                        } else {
-                            lookup_primitive(&ident).map(format_primitive_hover_markdown)
-                        }?;
+                        let (qualifier, ident) =
+                            qualified_ident_at_position(&doc.text, line, character)?;
+                        let scheme_member_md = doc.ast.as_ref().and_then(|ast| {
+                            build_scheme_member_hover_markdown(
+                                ast,
+                                &doc.text,
+                                line,
+                                character,
+                                qualifier.as_deref(),
+                                &ident,
+                            )
+                        });
+                        let md = scheme_member_md
+                            .or_else(|| {
+                                if let Some(ir) = doc.ir.as_ref() {
+                                    build_hover_markdown(ir, &ident)
+                                } else {
+                                    lookup_primitive(&ident).map(format_primitive_hover_markdown)
+                                }
+                            })
+                            .or_else(|| {
+                                if qualifier.is_none() {
+                                    doc.ast.as_ref().and_then(|ast| {
+                                        build_scheme_summary_hover_markdown(ast, &doc.text, &ident)
+                                    })
+                                } else {
+                                    None
+                                }
+                            })?;
                         Some(json!({
                             "contents": {
                                 "kind": "markdown",
@@ -687,5 +1658,206 @@ pub fn cmd_lsp(_stdio: bool) -> i32 {
         if let Some(code) = exit_code {
             return code;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_valid_symbol_ranges(sym: &Value) {
+        let rs = (
+            sym["range"]["start"]["line"].as_u64().unwrap(),
+            sym["range"]["start"]["character"].as_u64().unwrap(),
+        );
+        let re = (
+            sym["range"]["end"]["line"].as_u64().unwrap(),
+            sym["range"]["end"]["character"].as_u64().unwrap(),
+        );
+        let ss = (
+            sym["selectionRange"]["start"]["line"].as_u64().unwrap(),
+            sym["selectionRange"]["start"]["character"]
+                .as_u64()
+                .unwrap(),
+        );
+        let se = (
+            sym["selectionRange"]["end"]["line"].as_u64().unwrap(),
+            sym["selectionRange"]["end"]["character"].as_u64().unwrap(),
+        );
+        assert!(rs <= re, "inverted range on {}: {rs:?} > {re:?}", sym["name"]);
+        assert!(
+            ss <= se,
+            "inverted selectionRange on {}: {ss:?} > {se:?}",
+            sym["name"]
+        );
+        assert!(
+            rs <= ss && se <= re,
+            "selectionRange {ss:?}..{se:?} not contained in range {rs:?}..{re:?} for {}",
+            sym["name"]
+        );
+        if let Some(children) = sym["children"].as_array() {
+            for child in children {
+                assert_valid_symbol_ranges(child);
+            }
+        }
+    }
+
+    #[test]
+    fn document_symbol_handles_scheme_kinds_and_scheme_alias_ast() {
+        let src = "\
+scheme MyShift is SymEnc + MAC:
+  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    return pt
+  decrypt = encrypt^-1
+";
+        let scheme_span = Span::new(0, src.len(), 1, 1);
+        let enc_start = src.find("encrypt(").unwrap();
+        let enc_end = src.find("  decrypt").unwrap();
+        let dec_start = src.find("decrypt").unwrap();
+        let rhs_start = src.find("encrypt^-1").unwrap();
+        let rhs_end = rhs_start + "encrypt^-1".len();
+
+        let ast = SourceFile {
+            source: src.to_string(),
+            items: vec![Spanned::new(
+                TopDecl::Scheme {
+                    attrs: Vec::new(),
+                    name: "MyShift".to_string(),
+                    params: Vec::new(),
+                    kinds: vec!["SymEnc".to_string(), "MAC".to_string()],
+                    bounds: Vec::new(),
+                    body: vec![
+                        Spanned::new(
+                            TopDecl::Fn {
+                                attrs: Vec::new(),
+                                name: "encrypt".to_string(),
+                                params: vec![
+                                    Param {
+                                        name: "pt".to_string(),
+                                        ty: Some(TypeExpr::Array {
+                                            elem: Box::new(TypeExpr::Named {
+                                                path: vec!["Z_26".to_string()],
+                                                args: Vec::new(),
+                                            }),
+                                            len: None,
+                                        }),
+                                        default: None,
+                                        is_secparam: false,
+                                        is_const: false,
+                                    },
+                                    Param {
+                                        name: "k".to_string(),
+                                        ty: Some(TypeExpr::Named {
+                                            path: vec!["Z_26".to_string()],
+                                            args: Vec::new(),
+                                        }),
+                                        default: None,
+                                        is_secparam: false,
+                                        is_const: false,
+                                    },
+                                ],
+                                ret: Some(TypeExpr::Array {
+                                    elem: Box::new(TypeExpr::Named {
+                                        path: vec!["Z_26".to_string()],
+                                        args: Vec::new(),
+                                    }),
+                                    len: None,
+                                }),
+                                cost: None,
+                                decreases: None,
+                                body: Vec::new(),
+                            },
+                            Span::new(enc_start, enc_end, 2, 3),
+                        ),
+                        Spanned::new(
+                            TopDecl::SchemeAlias {
+                                attrs: Vec::new(),
+                                name: "decrypt".to_string(),
+                                value: Spanned::new(
+                                    Expr::Unary {
+                                        op: UnaryOp::Inv,
+                                        expr: Box::new(Spanned::new(
+                                            Expr::Ident("encrypt".to_string()),
+                                            Span::new(rhs_start, rhs_start + "encrypt".len(), 4, 13),
+                                        )),
+                                    },
+                                    Span::new(rhs_start, rhs_end, 4, 13),
+                                ),
+                            },
+                            Span::new(dec_start, rhs_end, 4, 3),
+                        ),
+                    ],
+                },
+                scheme_span,
+            )],
+        };
+
+        let syms = collect_document_symbols(src, &ast);
+        assert_eq!(syms.len(), 1);
+        let scheme = &syms[0];
+        assert_eq!(scheme["name"], "MyShift");
+        assert_eq!(scheme["kind"], SYMBOL_INTERFACE);
+        assert_eq!(scheme["detail"], "is SymEnc + MAC");
+        assert_valid_symbol_ranges(scheme);
+
+        let children = scheme["children"].as_array().unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0]["name"], "encrypt");
+        assert_eq!(children[0]["kind"], SYMBOL_METHOD);
+        assert_eq!(children[0]["detail"], "(pt: Z_26[*], k: Z_26) -> Z_26[*]");
+        assert_eq!(children[1]["name"], "decrypt");
+        assert_eq!(children[1]["kind"], SYMBOL_METHOD);
+        assert_eq!(children[1]["detail"], "= encrypt^-1");
+
+        // Qualified hover on MyShift.encrypt and MyShift.decrypt
+        let enc_md = build_scheme_member_hover_markdown(
+            &ast,
+            src,
+            0,
+            0,
+            Some("MyShift"),
+            "encrypt",
+        )
+        .expect("encrypt hover");
+        assert!(
+            enc_md.contains("```oven\nMyShift.encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]\n```"),
+            "unexpected hover: {enc_md}"
+        );
+
+        let dec_md = build_scheme_member_hover_markdown(
+            &ast,
+            src,
+            0,
+            0,
+            Some("MyShift"),
+            "decrypt",
+        )
+        .expect("decrypt hover");
+        assert!(
+            dec_md.contains("```oven\nMyShift.decrypt = encrypt^-1\n```"),
+            "unexpected hover: {dec_md}"
+        );
+
+        // Hover inside scheme block over `encrypt` on line 1
+        let inside_md =
+            build_scheme_member_hover_markdown(&ast, src, 1, 4, None, "encrypt").expect("inside hover");
+        assert!(inside_md.contains("MyShift.encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]"));
+    }
+
+    #[test]
+    fn qualified_ident_extracts_scheme_and_member() {
+        let src = "ct = MyShift.encrypt(pt, k)\npt = MyShift.decrypt(ct, k)\n";
+        assert_eq!(
+            qualified_ident_at_position(src, 0, 15),
+            Some((Some("MyShift".to_string()), "encrypt".to_string()))
+        );
+        assert_eq!(
+            qualified_ident_at_position(src, 1, 16),
+            Some((Some("MyShift".to_string()), "decrypt".to_string()))
+        );
+        assert_eq!(
+            qualified_ident_at_position(src, 0, 7),
+            Some((None, "MyShift".to_string()))
+        );
     }
 }

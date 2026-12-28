@@ -1530,6 +1530,7 @@ pub fn expr_to_sexp(expr: &Expr) -> String {
             match op {
                 UnaryOp::Neg => format!("(neg {inner})"),
                 UnaryOp::BitNot | UnaryOp::Not => format!("(xor {inner} 1)"),
+                UnaryOp::Inv => format!("(pow {inner} (neg 1))"),
             }
         }
         Expr::Binary { op, lhs, rhs } => {

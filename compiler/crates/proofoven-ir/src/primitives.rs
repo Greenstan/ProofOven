@@ -3499,11 +3499,14 @@ pub fn file_allows_legacy_primitive(source: &str) -> bool {
 /// Scan an entire `SourceFile` AST for imports and usages of broken or legacy primitives.
 pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
     let file_allowed = file_allows_legacy_primitive(&ast.source);
+    let mut shadowed_schemes = BTreeSet::new();
+    collect_user_scheme_names(&ast.items, &mut shadowed_schemes);
     let mut findings = Vec::new();
     let mut ctx = ScanCtx {
         file_allowed,
         any_decl_allowed: false,
         any_decl_unallowed_for_prim: BTreeSet::new(),
+        shadowed_schemes,
         findings: &mut findings,
     };
     ctx.scan_top_decls(&ast.items, file_allowed, None);
@@ -3528,10 +3531,27 @@ pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
     findings
 }
 
+fn collect_user_scheme_names(decls: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    for item in decls {
+        match &item.node {
+            TopDecl::Scheme { name, body, .. } => {
+                out.insert(name.clone());
+                collect_user_scheme_names(body, out);
+            }
+            TopDecl::Module { body, .. } | TopDecl::Algebra { body, .. } => {
+                collect_user_scheme_names(body, out);
+            }
+            TopDecl::Impl { .. } => {}
+            _ => {}
+        }
+    }
+}
+
 struct ScanCtx<'a> {
     file_allowed: bool,
     any_decl_allowed: bool,
     any_decl_unallowed_for_prim: BTreeSet<&'static str>,
+    shadowed_schemes: BTreeSet<String>,
     findings: &'a mut Vec<LegacyPrimitiveFinding>,
 }
 
@@ -3579,13 +3599,15 @@ impl<'a> ScanCtx<'a> {
                     self.scan_top_decls(body, allow, proto_name);
                 }
                 TopDecl::Algebra { attrs, body, .. }
-                | TopDecl::Scheme { attrs, body, .. }
-                | TopDecl::Impl { attrs, body, .. } => {
+                | TopDecl::Scheme { attrs, body, .. } => {
                     let allow = inherited_allow || has_allow_legacy_attr(attrs);
                     if allow && !self.file_allowed {
                         self.any_decl_allowed = true;
                     }
                     self.scan_top_decls(body, allow, proto_name);
+                }
+                TopDecl::Impl { .. } => {
+                    // D1: do not treat `impl` bodies as active lowered code.
                 }
                 TopDecl::Protocol {
                     attrs,
@@ -3737,7 +3759,7 @@ impl<'a> ScanCtx<'a> {
                     self.scan_headers(headers, &ctx_lbl, proto_name, allow);
                     self.scan_proof(proof, &ctx_lbl, proto_name, allow);
                 }
-                TopDecl::Const { name, value, .. } => {
+                TopDecl::Const { name, value, .. } | TopDecl::SchemeAlias { name, value, .. } => {
                     let ctx_lbl = format!("const `{name}`");
                     self.scan_expr(&value.node, value.span, &ctx_lbl, proto_name, inherited_allow);
                 }
@@ -3981,13 +4003,17 @@ impl<'a> ScanCtx<'a> {
     ) {
         match expr {
             Expr::Ident(name) => {
-                if let Some(info) = lookup_weak_or_broken_primitive(name) {
-                    self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
+                if !self.shadowed_schemes.contains(name) {
+                    if let Some(info) = lookup_weak_or_broken_primitive(name) {
+                        self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
+                    }
                 }
             }
             Expr::Field { base, field } => {
-                if let Some(info) = lookup_weak_or_broken_primitive(field) {
-                    self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
+                if !self.shadowed_schemes.contains(field) {
+                    if let Some(info) = lookup_weak_or_broken_primitive(field) {
+                        self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
+                    }
                 }
                 self.scan_expr(&base.node, base.span, ctx, proto_name, allowed);
             }

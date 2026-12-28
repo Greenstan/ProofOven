@@ -52,6 +52,7 @@
       },
       "tests/audit/audit-1/attr_unknown.oven": {
         "error_codes": [
+          "E_NAME_UNDEFINED",
           "E_UNKNOWN_ATTR"
         ],
         "exit_code": 1,
@@ -1501,31 +1502,39 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t18.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SCHEME_UNKNOWN_KIND"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t19.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SCHEME_UNKNOWN_KIND"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t2.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_NAME_UNDEFINED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": []
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": [
+          "W_IMPL_IGNORED"
+        ]
       },
       "tests/audit/audit-3/t20.oven": {
         "error_codes": [],
@@ -1575,22 +1584,28 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t25.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_MODULE_INSTANTIATION_UNSUPPORTED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t26.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_NAME_UNDEFINED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": []
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": [
+          "W_IMPL_IGNORED"
+        ]
       },
       "tests/audit/audit-3/t27.oven": {
         "error_codes": [],
@@ -1742,12 +1757,14 @@
         ]
       },
       "tests/audit/audit-3/t4.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_NAME_UNDEFINED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t40.oven": {
@@ -3927,7 +3944,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -3967,7 +3984,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -3987,7 +4004,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4007,7 +4024,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4029,6 +4046,18 @@
         "status": "ok",
         "tag": "oven",
         "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/02-functions-and-pipelines.md#block05": {
+        "error_codes": [
+          "E_SCHEME_DUPLICATE_METHOD"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "tag": "oven",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "docs/guide/03-protocols-and-scenarios.md#block01": {
@@ -4079,7 +4108,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4089,7 +4118,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4159,7 +4188,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4290,13 +4319,15 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block13": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
+        "error_codes": [
+          "E_SCHEME_UNKNOWN_KIND"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
         "tag": "oven",
-        "verdict": null,
+        "verdict": "Raw",
         "warning_codes": []
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block01": {
@@ -5194,7 +5225,7 @@
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 11,
+        "parse_error_count": 8,
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": []
@@ -6342,39 +6373,33 @@
     },
     "website": {
       "website/src/lib/keyword-reference.ts#Codec": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Hash": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#KEM": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Lattice": {
@@ -6383,56 +6408,54 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#MAC": {
         "error_codes": [
+          "E_SCHEME_INVALID_MEMBER",
           "E_SYN_UNEXPECTED_TOKEN"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 6,
+        "parse_error_count": 2,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#PKE": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Sig": {
         "error_codes": [
+          "E_SCHEME_INVALID_MEMBER",
           "E_SYN_UNEXPECTED_TOKEN"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 3,
+        "parse_error_count": 2,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#SymEnc": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#abort": {
@@ -6443,7 +6466,7 @@
         "ok": false,
         "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6455,7 +6478,7 @@
         "ok": false,
         "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6465,7 +6488,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6475,7 +6498,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6485,7 +6508,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6495,7 +6518,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6507,7 +6530,7 @@
         "ok": false,
         "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6517,7 +6540,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6527,7 +6550,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6537,7 +6560,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6547,7 +6570,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6557,7 +6580,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6567,7 +6590,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6577,7 +6600,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6587,7 +6610,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6597,7 +6620,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6607,7 +6630,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6617,7 +6640,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6629,7 +6652,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -6639,7 +6662,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6649,7 +6672,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6659,7 +6682,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6669,7 +6692,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6679,7 +6702,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6689,7 +6712,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6699,7 +6722,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6709,7 +6732,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6721,7 +6744,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6733,7 +6756,7 @@
         "ok": false,
         "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6743,7 +6766,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6753,7 +6776,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6765,7 +6788,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -6775,7 +6798,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6785,7 +6808,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6795,7 +6818,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6805,20 +6828,18 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#erase": {
-        "error_codes": [
-          "E_NAME_UNDEFINED"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#exists": {
@@ -6827,7 +6848,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6837,7 +6858,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6847,7 +6868,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6857,7 +6878,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6867,7 +6888,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6877,7 +6898,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6887,7 +6908,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6897,7 +6918,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6907,7 +6928,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6917,7 +6938,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6927,7 +6948,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6937,7 +6958,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6947,7 +6968,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6957,9 +6978,11 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_IMPL_IGNORED"
+        ]
       },
       "website/src/lib/keyword-reference.ts#import": {
         "error_codes": [
@@ -6969,7 +6992,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -6979,7 +7002,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -6989,7 +7012,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7001,7 +7024,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7011,7 +7034,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7021,7 +7044,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7031,7 +7054,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7041,9 +7064,9 @@
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 4,
+        "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -7053,7 +7076,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7063,7 +7086,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7075,7 +7098,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7085,7 +7108,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7095,7 +7118,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7105,7 +7128,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7115,7 +7138,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7125,7 +7148,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7135,7 +7158,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7145,7 +7168,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7155,7 +7178,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7165,7 +7188,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7175,20 +7198,18 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#measure_proj": {
-        "error_codes": [
-          "E_NAME_UNDEFINED"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#min_bits": {
@@ -7197,7 +7218,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7207,7 +7228,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7217,7 +7238,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7229,7 +7250,7 @@
         "ok": false,
         "parse_error_count": 1,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -7239,7 +7260,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7249,7 +7270,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7261,7 +7282,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7271,7 +7292,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7281,7 +7302,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7291,7 +7312,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7301,7 +7322,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7311,7 +7332,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7321,7 +7342,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7331,7 +7352,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7343,7 +7364,7 @@
         "ok": false,
         "parse_error_count": 2,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -7353,7 +7374,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7363,7 +7384,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7373,7 +7394,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7383,7 +7404,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7393,7 +7414,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7403,7 +7424,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7413,7 +7434,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7425,7 +7446,7 @@
         "ok": false,
         "parse_error_count": 4,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Raw",
         "warning_codes": []
       },
@@ -7437,7 +7458,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7447,7 +7468,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7457,7 +7478,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7467,7 +7488,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7479,7 +7500,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7489,7 +7510,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7499,7 +7520,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7509,7 +7530,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7519,7 +7540,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7529,7 +7550,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7539,7 +7560,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7549,7 +7570,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7559,7 +7580,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7569,7 +7590,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7579,7 +7600,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7589,7 +7610,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7599,7 +7620,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7609,7 +7630,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7619,7 +7640,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": [
           "W_DRAFT_SKETCH"
@@ -7631,7 +7652,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7641,7 +7662,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7651,7 +7672,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7661,7 +7682,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7671,7 +7692,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7681,7 +7702,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7691,7 +7712,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7701,7 +7722,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7711,7 +7732,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7721,7 +7742,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7733,7 +7754,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7743,7 +7764,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7753,7 +7774,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7763,7 +7784,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7773,7 +7794,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7783,7 +7804,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7793,7 +7814,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7803,7 +7824,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7813,7 +7834,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7825,7 +7846,7 @@
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": "Underbaked",
         "warning_codes": []
       },
@@ -7835,7 +7856,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7845,7 +7866,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7855,7 +7876,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7865,7 +7886,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7875,7 +7896,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7885,7 +7906,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -7996,8 +8017,8 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 111,
-        "ok": 209,
+        "failed": 117,
+        "ok": 203,
         "planned": 0,
         "total": 320
       },
@@ -8009,11 +8030,11 @@
         "total": 79
       },
       "docs": {
-        "checked": 128,
-        "failed": 8,
-        "ok": 120,
+        "checked": 129,
+        "failed": 10,
+        "ok": 119,
         "planned": 0,
-        "total": 128
+        "total": 129
       },
       "editors": {
         "checked": 1,
@@ -8045,16 +8066,16 @@
       },
       "website": {
         "checked": 159,
-        "failed": 28,
-        "ok": 131,
+        "failed": 21,
+        "ok": 138,
         "planned": 0,
         "total": 159
       }
     },
-    "checked": 803,
-    "failed": 156,
+    "checked": 804,
+    "failed": 157,
     "ok": 647,
     "planned": 19,
-    "total": 822
+    "total": 823
   }
 }

@@ -1236,7 +1236,11 @@ fn collect_scheme_claims(
         match &item.node {
             TopDecl::Module { body, .. } => collect_scheme_claims(body, scope_idx, out),
             TopDecl::Scheme {
-                name, bounds, body, ..
+                name,
+                kinds,
+                bounds,
+                body,
+                ..
             } => {
                 let mut body_seeds = BTreeSet::new();
                 collect_body_declared_fns_and_refs(body, &mut body_seeds);
@@ -1245,7 +1249,7 @@ fn collect_scheme_claims(
                 } else {
                     Some(scope_idx.transitive_closure(&body_seeds))
                 };
-                for b in bounds {
+                for b in kinds.iter().chain(bounds.iter()) {
                     if let Some((notion, threat)) = default_scheme_notion(b) {
                         let label = format!("checked against default {notion} (scheme {name})");
                         if !out.checked_default_notions.contains(&label) {

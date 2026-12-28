@@ -53,6 +53,9 @@ syn match ovenTheoremName /\%(\<\(theorem\|lemma\)\s\+\)\@<=\h\w*/
 syn match ovenTypeDeclName /\%(\<\(module\|protocol\|functionality\|simulator\|scenario\|scheme\|struct\|enum\|assumption\|contract\|zk_tx\|detector\|attack_model\|algebra\)\s\+\)\@<=\h\w*/
 syn match ovenParam /\%(\<secparam\s\+\)\@<=\h\w*/
 
+" ---- indented shorthand scheme method heads: `  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:` --------------
+syn match ovenFunc /^[ \t]\+\zs\%(\%(if\|else\|while\|for\|match\|loop\|return\|verify\|assert\|require\|abort\|fn\|let\|mut\|on\|on_heal\|case\|phase\|round\|party\|attack\|test\|property\|bench\|game\|scheme\|protocol\|functionality\|simulator\|scenario\|theorem\|lemma\|reduction\|struct\|enum\|module\|impl\|stub\|oracle\|assumption\|algebra\|sbox\|zk_tx\|contract\|detector\|attack_model\|refine\|sketch\|when\|with\|using\|by\|claim\|assuming\|requires\|threat\|import\|admit\)\>\)\@![A-Za-z_][A-Za-z0-9_]*\ze\s*(\%([^()]\|([^()]*)\)*)\s*\%(->[^:{]*\)\=\s*[:{]/
+
 " ---- proofs --------------------------------------------------------------------------------------------
 syn match ovenStrategy /\%(\<by\s\+\)\@<=\(reduce\|egg\|canonicalize\|hybrid\|bad_event\|h_coeff\|indiff\|agm\|ggm\|stat_tvd\|renyi\|qrom_o2h\|forking\|tree_forking\|induct\|sim_synth\|admit\|lean\)\>/
 syn match ovenAssumption /\%(\<by\s\+reduce\s\+\)\@<=\h\w*\%(\.\h\w*\)*/

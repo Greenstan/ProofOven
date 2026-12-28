@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::ast::ParseError;
+use crate::lexer::{tokenize, Token, TokenKind};
 
 /// Format raw bytes as a canonical lowercase `hex"..."` literal.
 pub fn format_hex_bytes(bytes: &[u8]) -> String {
@@ -24,8 +25,226 @@ pub fn format_source(source: &str) -> Result<String, Vec<ParseError>> {
     // Validate that the input parses cleanly before formatting.
     let _ = crate::parse(source)?;
 
-    let normalized = normalize_source(source);
+    let rewritten = rewrite_legacy_scheme_headers(source);
+    let normalized = normalize_source(&rewritten);
     Ok(normalized)
+}
+
+/// Token/span-based rewrite of legacy `scheme Name(params)?: Bound (+ Bound)*:` headers
+/// into `scheme Name(params)? is Bound (+ Bound)*:` (Spec 13 Step 1 / Spec 14 SYN-12).
+///
+/// Operates exclusively on lexer token spans so comments, string literals, and method
+/// syntax (`fn encrypt(...)` vs shorthand `encrypt(...)`) are preserved untouched.
+fn rewrite_legacy_scheme_headers(source: &str) -> String {
+    let Ok(tokens) = tokenize(source) else {
+        return source.to_string();
+    };
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        match &tokens[i].kind {
+            TokenKind::LParen => {
+                paren_depth += 1;
+                i += 1;
+                continue;
+            }
+            TokenKind::RParen => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            TokenKind::LBracket => {
+                bracket_depth += 1;
+                i += 1;
+                continue;
+            }
+            TokenKind::RBracket => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+
+        if paren_depth == 0
+            && bracket_depth == 0
+            && matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "scheme")
+            && (i == 0 || !matches!(tokens[i - 1].kind, TokenKind::Dot))
+        {
+            if let Some((prev_idx, colon_idx, first_bound_idx, after_bounds_idx)) =
+                match_legacy_scheme_header(&tokens, i)
+            {
+                let prev_end = tokens[prev_idx].span.end;
+                let colon_span = tokens[colon_idx].span;
+                let bound_start = tokens[first_bound_idx].span.start;
+
+                if prev_end <= colon_span.start
+                    && colon_span.end <= bound_start
+                    && bound_start <= source.len()
+                {
+                    let between = &source[prev_end..bound_start];
+                    let only_ws_and_colon = between
+                        .bytes()
+                        .all(|b| b == b' ' || b == b'\t' || b == b':')
+                        && between.bytes().filter(|&b| b == b':').count() == 1;
+                    if only_ws_and_colon {
+                        edits.push((prev_end, bound_start, " is ".to_string()));
+                    } else {
+                        let needs_leading_space = colon_span.start > 0
+                            && !source.as_bytes()[colon_span.start - 1].is_ascii_whitespace();
+                        let needs_trailing_space = colon_span.end < source.len()
+                            && !source.as_bytes()[colon_span.end].is_ascii_whitespace();
+                        let mut repl = String::with_capacity(4);
+                        if needs_leading_space {
+                            repl.push(' ');
+                        }
+                        repl.push_str("is");
+                        if needs_trailing_space {
+                            repl.push(' ');
+                        }
+                        edits.push((colon_span.start, colon_span.end, repl));
+                    }
+                }
+                i = after_bounds_idx;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    if edits.is_empty() {
+        return source.to_string();
+    }
+
+    let mut out = String::with_capacity(source.len() + edits.len() * 4);
+    let mut cursor = 0usize;
+    for (start, end, repl) in edits {
+        if start >= cursor && end <= source.len() {
+            out.push_str(&source[cursor..start]);
+            out.push_str(&repl);
+            cursor = end;
+        }
+    }
+    out.push_str(&source[cursor..]);
+    out
+}
+
+/// Match `scheme <Name> ('(' ... ')')? ':' <Bound> ('+' <Bound>)* (':' | '{')` starting at `idx`.
+/// Returns `(prev_tok_idx, colon_idx, first_bound_idx, body_delim_idx)`.
+fn match_legacy_scheme_header(
+    tokens: &[Token],
+    idx: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    // Expect `Ident(name)` immediately after `scheme`.
+    let name_idx = idx + 1;
+    if !matches!(tokens.get(name_idx).map(|t| &t.kind), Some(TokenKind::Ident(_))) {
+        return None;
+    }
+
+    let mut pos = name_idx + 1;
+    let mut prev_idx = name_idx;
+
+    // Optional parameter list `(...)`.
+    if matches!(tokens.get(pos).map(|t| &t.kind), Some(TokenKind::LParen)) {
+        let mut depth = 0usize;
+        while pos < tokens.len() {
+            match tokens[pos].kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        prev_idx = pos;
+                        pos += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+            pos += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+    }
+
+    // Must see legacy `:` before the kind/bound list.
+    if !matches!(tokens.get(pos).map(|t| &t.kind), Some(TokenKind::Colon)) {
+        return None;
+    }
+    let colon_idx = pos;
+    pos += 1;
+
+    let first_bound_idx = pos;
+    let mut bound_count = 0usize;
+    let mut had_parens = false;
+    loop {
+        if !matches!(tokens.get(pos).map(|t| &t.kind), Some(TokenKind::Ident(_))) {
+            return None;
+        }
+        bound_count += 1;
+        pos += 1;
+        if matches!(tokens.get(pos).map(|t| &t.kind), Some(TokenKind::LParen)) {
+            had_parens = true;
+            let mut depth = 0usize;
+            while pos < tokens.len() {
+                match tokens[pos].kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            pos += 1;
+                            break;
+                        }
+                    }
+                    TokenKind::Newline | TokenKind::Eof => return None,
+                    _ => {}
+                }
+                pos += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+        }
+        if matches!(tokens.get(pos).map(|t| &t.kind), Some(TokenKind::Plus)) {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+
+    match tokens.get(pos).map(|t| &t.kind) {
+        Some(TokenKind::Colon) => {
+            if had_parens && bound_count == 1 {
+                if !matches!(
+                    tokens.get(pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::Newline | TokenKind::Eof)
+                ) {
+                    return None;
+                }
+            }
+            Some((prev_idx, colon_idx, first_bound_idx, pos))
+        }
+        Some(TokenKind::LBrace) => {
+            if had_parens && bound_count == 1 {
+                let is_upper = matches!(
+                    tokens.get(first_bound_idx).map(|t| &t.kind),
+                    Some(TokenKind::Ident(s))
+                        if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                );
+                if !is_upper {
+                    return None;
+                }
+            }
+            Some((prev_idx, colon_idx, first_bound_idx, pos))
+        }
+        _ => None,
+    }
 }
 
 fn normalize_source(source: &str) -> String {

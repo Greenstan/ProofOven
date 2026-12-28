@@ -800,6 +800,7 @@ fn from_syntax_unary(op: UnaryOp) -> CanonUnaryOp {
         UnaryOp::Neg => CanonUnaryOp::Neg,
         UnaryOp::BitNot => CanonUnaryOp::BitNot,
         UnaryOp::Not => CanonUnaryOp::Not,
+        UnaryOp::Inv => CanonUnaryOp::Neg, // unreachable: UnaryOp::Inv is lowered to Pow(_, -1) above
     }
 }
 
@@ -859,6 +860,17 @@ pub fn lower_syntax_expr(expr: &Expr) -> CanonExpr {
         Expr::Bits { raw, .. } => CanonExpr::Str(raw.clone()),
         Expr::HexBytes(bs) => CanonExpr::Str(format!("{bs:?}")),
         Expr::Ident(s) => CanonExpr::Var(s.clone()),
+        Expr::Unary {
+            op: UnaryOp::Inv,
+            expr,
+        } => CanonExpr::Binary {
+            op: CanonBinOp::Pow,
+            lhs: Box::new(lower_syntax_expr(&expr.node)),
+            rhs: Box::new(CanonExpr::Unary {
+                op: CanonUnaryOp::Neg,
+                expr: Box::new(CanonExpr::Int(1)),
+            }),
+        },
         Expr::Unary { op, expr } => CanonExpr::Unary {
             op: from_syntax_unary(*op),
             expr: Box::new(lower_syntax_expr(&expr.node)),

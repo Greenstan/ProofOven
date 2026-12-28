@@ -170,6 +170,39 @@ scheme Shift(n: Nat = 26) is SymEnc + MAC:
   fn encrypt(m: Bits(8), k: Bits(8)) -> Bits(8):
     return m xor k
 
+scheme MyShift(n: Nat = 26) is SymEnc:
+// <----- keyword.declaration.oven
+//     ^^^^^^^ entity.name.type.oven
+//                          ^^ keyword.control.oven
+//                             ^^^^^^ support.type.scheme-kind.oven
+  keygen() -> Z_26:
+//^^^^^^ entity.name.function.oven
+//         ^^ keyword.operator.arrow.oven
+//            ^^^^ support.type.oven
+    k <-$ Z_26
+    return k
+  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+//^^^^^^^ entity.name.function.oven
+//            ^^^^ support.type.oven
+//                        ^^^^ support.type.oven
+//                              ^^ keyword.operator.arrow.oven
+//                                 ^^^^ support.type.oven
+    if (n > 0):
+//  ^^ keyword.control.oven
+//  ^^ - entity.name.function.oven
+      return pt
+  encaps(pk: Bits(256)) -> (Bits(256), Bits(256)) {
+//^^^^^^ entity.name.function.oven
+//           ^^^^ support.type.oven
+//                      ^^ keyword.operator.arrow.oven
+    return (pk, pk)
+  }
+  decrypt = encrypt^-1
+//^^^^^^^ - keyword.control.oven
+//          ^^^^^^^ - entity.name.function.oven
+//                 ^ keyword.operator.bit.oven
+//                   ^ constant.numeric.integer.oven
+
 theorem elgamal_ind_cpa
   claim: ElGamal(G) is IND_CPA
 //       ^^^^^^^ entity.name.type.game.oven

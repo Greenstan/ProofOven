@@ -2,7 +2,7 @@ use crate::eval::{
     coerce_for_type_expr, eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul,
     eval_bin_cmp, eval_bin_concat, eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod,
     eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr,
-    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_neg,
+    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_inv, eval_unary_neg,
     extract_nested_lhs_path, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
     EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
 };
@@ -83,6 +83,7 @@ pub enum Op {
     Neg,
     BitNot,
     Not,
+    Inv,
 
     // Hot immediate arithmetic & bitwise ops
     BitAndImm(i64),
@@ -1484,6 +1485,7 @@ impl<'a> Compiler<'a> {
                     UnaryOp::Neg => self.emit(Op::Neg),
                     UnaryOp::BitNot => self.emit(Op::BitNot),
                     UnaryOp::Not => self.emit(Op::Not),
+                    UnaryOp::Inv => self.emit(Op::Inv),
                 };
                 Some(())
             }
@@ -3725,6 +3727,15 @@ fn exec_vm_inner(
                 match v.as_bool() {
                     Ok(b) => stack.push(VmVal::Bool(!b)),
                     Err(e) => bail_err!(e),
+                }
+                pc = next_pc;
+            }
+            Op::Inv => {
+                let v = pop_stack!();
+                let val = v.into_value();
+                match eval_unary_inv(&val) {
+                    Ok(r) => stack.push(VmVal::from_value(r)),
+                    Err(cf) => bail_err!(cf.into_error_string()),
                 }
                 pc = next_pc;
             }

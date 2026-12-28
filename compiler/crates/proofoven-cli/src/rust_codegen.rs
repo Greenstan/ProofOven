@@ -1061,6 +1061,9 @@ impl Codegen {
                         }
                         Ok((format!("(!({ic}))"), RustType::Bool))
                     }
+                    UnaryOp::Inv => {
+                        Err("postfix `^-1` codegen requires an explicit modular/field inverse".to_string())
+                    }
                 }
             }
             Expr::Binary { op, lhs, rhs } => self.emit_binary(*op, &lhs.node, &rhs.node),
@@ -2529,7 +2532,7 @@ fn infer_expr_type(
         Expr::Ident(n) => lookup(n).map(RustType::to_owned_value_type),
         Expr::Unary { op, .. } => match op {
             UnaryOp::Not => Some(RustType::Bool),
-            UnaryOp::Neg | UnaryOp::BitNot => Some(RustType::I64),
+            UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Inv => Some(RustType::I64),
         },
         Expr::Binary { op, lhs, .. } => match op {
             BinOp::Eq

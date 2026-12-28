@@ -45,7 +45,7 @@ Functions may also carry optional effect rows (`! Prob`, `! Abort`, `! Quantum`)
 
 The left-associative pipe operator `|>` feeds the left-hand expression as the first argument to the right-hand call or callable, keeping multi-stage cipher rounds and transcript transforms readable left-to-right:
 
-```oven
+```oven fragment
 fn double(x: Int) -> Int: x * 2
 fn mix(x: Int, a: Int, b: Int) -> Int: x * a + b
 
@@ -167,6 +167,47 @@ oven> :time aes128_encrypt(pt, k)
 oven> :bigo feistel_encrypt
 oven> :bake
 ```
+
+---
+
+## 5. Schemes (`scheme`)
+
+A `scheme` groups the algorithms of one construction under a single name. You call its methods the same way you call stdlib primitives (`AES_GCM.encrypt(...)`):
+
+```oven
+scheme MyShift(n: Nat = 26) is SymEnc:
+  keygen() -> Int:
+    k <-$ uniform(0..n)
+    return k
+  encrypt(pt: Int[*], k: Int) -> Int[*]:
+    [ (c + k) % n | c in pt ]
+  fn decrypt(ct: Int[*], k: Int) -> Int[*]:
+    [ (c - k + n) % n | c in ct ]
+  enc = encrypt                      // alias member
+
+test "shift round trip":
+  k = MyShift.keygen()
+  assert(MyShift.decrypt(MyShift.encrypt([0, 5, 25], k), k) == [0, 5, 25])
+```
+
+**Members.** A scheme body may contain:
+- methods, written either as `fn name(...)` or in the shorthand `name(...) -> T:` form (braces work too);
+- alias members `name = expr`, where the left side is a bare identifier;
+- `const`, `type`, `test` and `property` declarations.
+
+Anything else, such as a `protocol` or a bare expression, is `E_SCHEME_INVALID_MEMBER`. Each member goes on its own line, or is separated with `;`.
+
+**Scoping.** Methods are scoped to their scheme. `MyShift.encrypt` and `MyRot.encrypt` are different functions, and a bare `encrypt(...)` outside the scheme is `E_NAME_UNDEFINED`. Inside a method, an unqualified call to a sibling (`helper(x)`) resolves to the same scheme first. Modules follow the same rule, so `M1.helper` and `M2.helper` never collide, and every member kind (functions, constants, types, structs, enums, sboxes, nested modules and schemes) is reachable through the qualified name (`Outer.Inner.get()`). Schemes are values, so you can pass them to functions: `fn roundtrip(S, m, k): S.decrypt(S.encrypt(m, k), k)`.
+
+**Parameters.** Parameter defaults (`n: Nat = 26`) are visible inside every method. Instantiating with other values (`MyShift(13).encrypt`) is not supported yet and reports `E_SCHEME_INSTANTIATION_UNSUPPORTED`. Parameterized modules (`M(128)`) report `E_MODULE_INSTANTIATION_UNSUPPORTED`.
+
+**Kinds.** `is Kind` declares what the scheme is. The known kinds are `SymEnc`, `PKE`, `KEM`, `Sig`, `MAC`, `Hash` and `Codec`, and several can be combined (`is SymEnc + Aead`). An unknown name is `E_SCHEME_UNKNOWN_KIND`, with a suggestion for near misses. The older `scheme X: SymEnc:` form still parses, and `oven fmt` rewrites it to `is`. `is` is only a keyword right after a scheme head (and in `claim: S is Notion`), so you can still use it as a variable name. Kind contracts (required methods, matching key types) and generated round-trip tests are planned for the next step and are not enforced yet.
+
+**Other rules.**
+- A user scheme whose name matches a stdlib primitive (for example `scheme Caesar:`) shadows it within the file and reports `W_SCHEME_SHADOWS_STDLIB` instead of the legacy-primitive warning.
+- Two members with the same name, or two role synonyms such as `enc` and `encrypt`, are `E_SCHEME_DUPLICATE_METHOD`.
+- `impl` blocks still parse, but their bodies are ignored and report `W_IMPL_IGNORED`. Declare the contract with `scheme ... is Kind` instead.
+- The postfix operator `^-1` binds like a call, so `f^-1(x)` means `(f^-1)(x)`. On field, group and matrix values it computes the inverse today. Inverting a function (`decrypt = encrypt^-1`) parses, but calling the result reports that function inversion is not available yet.
 
 ## Further Reading
 

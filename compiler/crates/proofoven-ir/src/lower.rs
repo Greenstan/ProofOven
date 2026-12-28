@@ -2,6 +2,7 @@ use proofoven_syntax::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+use crate::names::QualifiedName;
 use crate::types::{
     AlgLatQItem, BitWordItem, CohortIr, CorruptionMode, Effect, OnHealHookIr, ProtoItem,
     ProtocolIr, TheoremItem, TypedIr, ZkTxItem,
@@ -105,10 +106,14 @@ fn strip_top_decls(decls: &mut Vec<Spanned<TopDecl>>) -> usize {
                 count += strip_top_decls(body);
             }
             TopDecl::Algebra { attrs, body, .. }
-            | TopDecl::Scheme { attrs, body, .. }
-            | TopDecl::Impl { attrs, body, .. } => {
+            | TopDecl::Scheme { attrs, body, .. } => {
                 count += strip_attrs(attrs);
                 count += strip_top_decls(body);
+            }
+            TopDecl::Impl { .. } => {
+                // D1: `impl` blocks are ignored and never lowered into semantic code.
+                count += 1;
+                continue;
             }
             TopDecl::Struct { attrs, .. }
             | TopDecl::Enum { attrs, .. }
@@ -172,6 +177,9 @@ fn strip_top_decls(decls: &mut Vec<Spanned<TopDecl>>) -> usize {
             }
             TopDecl::Stmt(s) => {
                 count += strip_stmt_nested(s);
+            }
+            TopDecl::SchemeAlias { attrs, .. } => {
+                count += strip_attrs(attrs);
             }
             TopDecl::Level(_)
             | TopDecl::Import(_)
@@ -476,6 +484,8 @@ enum EffectKey {
 
 struct LowerCtx {
     level: Level,
+    module_path: Vec<String>,
+    current_scheme: Option<String>,
     bitword_items: Vec<BitWordItem>,
     alglatq_items: Vec<AlgLatQItem>,
     proto_items: Vec<ProtoItem>,
@@ -490,6 +500,8 @@ impl Default for LowerCtx {
     fn default() -> Self {
         Self {
             level: Level::L1,
+            module_path: Vec::new(),
+            current_scheme: None,
             bitword_items: Vec::new(),
             alglatq_items: Vec::new(),
             proto_items: Vec::new(),
@@ -503,6 +515,14 @@ impl Default for LowerCtx {
 }
 
 impl LowerCtx {
+    fn qualified_display_name(&self, member: &str) -> String {
+        QualifiedName::new(
+            self.module_path.clone(),
+            self.current_scheme.clone(),
+            member,
+        )
+        .display_name()
+    }
     fn add_effect(&mut self, key: EffectKey) {
         if self.effect_keys.insert(key) {
             self.effects = self
@@ -559,12 +579,15 @@ impl LowerCtx {
             TopDecl::Level(lvl) => {
                 self.level = *lvl;
             }
-            TopDecl::Module { body, .. } => {
+            TopDecl::Module { name, body, .. } => {
+                self.module_path.push(name.clone());
                 self.visit_top_decls(body);
+                self.module_path.pop();
             }
             TopDecl::Algebra { attrs, name, params, body, .. } => {
+                let qname = self.qualified_display_name(name);
                 self.alglatq_items.push(AlgLatQItem {
-                    name: name.clone(),
+                    name: qname,
                     kind: "algebra".to_string(),
                     params: params.iter().map(|p| p.name.clone()).collect(),
                     device_hint: extract_device_hint(attrs),
@@ -573,17 +596,20 @@ impl LowerCtx {
                 self.visit_top_decls(body);
             }
             TopDecl::Scheme { attrs, name, params, body, .. } => {
+                let qname = self.qualified_display_name(name);
                 self.alglatq_items.push(AlgLatQItem {
-                    name: name.clone(),
+                    name: qname,
                     kind: "scheme".to_string(),
                     params: params.iter().map(|p| p.name.clone()).collect(),
                     device_hint: extract_device_hint(attrs),
                     span,
                 });
+                let prev_scheme = self.current_scheme.replace(name.clone());
                 self.visit_top_decls(body);
+                self.current_scheme = prev_scheme;
             }
-            TopDecl::Impl { body, .. } => {
-                self.visit_top_decls(body);
+            TopDecl::Impl { .. } => {
+                // D1: `impl` blocks are ignored; do not lower their bodies into global functions or IR items.
             }
             TopDecl::SBox { attrs, name, param, ret, table, body } => {
                 if let Some(ty) = &param.ty {
@@ -598,8 +624,9 @@ impl LowerCtx {
                     }
                 }
                 self.scan_stmts(body);
+                let qname = self.qualified_display_name(name);
                 self.bitword_items.push(BitWordItem {
-                    name: name.clone(),
+                    name: qname,
                     kind: "sbox".to_string(),
                     constant_time: crate::attrs::has_ct_attr(attrs),
                     span,
@@ -609,10 +636,11 @@ impl LowerCtx {
                 let ct = crate::attrs::has_ct_attr(attrs);
                 let bit_level = is_bit_level_fn(params, ret.as_ref());
                 let device_hint = extract_device_hint(attrs);
+                let qname = self.qualified_display_name(name);
 
                 if ct || bit_level {
                     self.bitword_items.push(BitWordItem {
-                        name: name.clone(),
+                        name: qname.clone(),
                         kind: "fn".to_string(),
                         constant_time: ct,
                         span,
@@ -620,7 +648,7 @@ impl LowerCtx {
                 }
                 if !bit_level || device_hint.is_some() {
                     self.alglatq_items.push(AlgLatQItem {
-                        name: name.clone(),
+                        name: qname,
                         kind: "fn".to_string(),
                         params: params.iter().map(|p| p.name.clone()).collect(),
                         device_hint,
@@ -824,6 +852,9 @@ impl LowerCtx {
                 if let Some(t) = target {
                     self.scan_type(t);
                 }
+            }
+            TopDecl::SchemeAlias { value, .. } => {
+                self.scan_expr(&value.node);
             }
             TopDecl::Import(_) | TopDecl::SecParam { .. } | TopDecl::Sketch { .. } => {}
         }
@@ -2209,14 +2240,12 @@ pub(crate) fn format_expr(expr: &Expr) -> String {
         },
         Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(s) => s.clone(),
-        Expr::Unary { op, expr } => {
-            let op_s = match op {
-                UnaryOp::Neg => "-",
-                UnaryOp::BitNot => "~",
-                UnaryOp::Not => "not ",
-            };
-            format!("{op_s}{}", format_expr(&expr.node))
-        }
+        Expr::Unary { op, expr } => match op {
+            UnaryOp::Inv => format!("{}^-1", format_expr(&expr.node)),
+            UnaryOp::Neg => format!("-{}", format_expr(&expr.node)),
+            UnaryOp::BitNot => format!("~{}", format_expr(&expr.node)),
+            UnaryOp::Not => format!("not {}", format_expr(&expr.node)),
+        },
         Expr::Binary { op, lhs, rhs } => {
             let op_s = match op {
                 BinOp::Pow => "^",
@@ -2370,9 +2399,12 @@ pub(crate) fn collect_all_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<
         match &d.node {
             TopDecl::Module { body, .. }
             | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => {
+            | TopDecl::Scheme { body, .. } => {
                 out.extend(collect_all_top_decls(body));
+            }
+            TopDecl::Impl { .. } => {
+                // D1: do not descend into `impl` bodies so their methods are never lowered
+                // into Big-O targets or global declarations.
             }
             TopDecl::Assumption { games, .. } => {
                 out.extend(collect_all_top_decls(games));

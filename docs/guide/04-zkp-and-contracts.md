@@ -134,7 +134,7 @@ oven attack tests/phase03b/zk_underconstrained.oven --pillar zk
 
 When turning an interactive Sigma protocol or IOP into a NIZK via `ROM`, omitting any public statement, CRS, or first-round commitment from the Fiat-Shamir hash enables forgery without knowing the witness:
 
-```oven
+```oven fragment
 // BUGGY: `pk` omitted from challenge hash `c = H(A)` instead of `H("schnorr", pk, A)`
 c = H(A)
 ```

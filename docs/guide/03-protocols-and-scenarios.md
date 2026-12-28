@@ -199,7 +199,7 @@ You can also define event-driven reactive protocol handlers directly using `on r
 
 Every `protocol` is directly callable as an expression — passing per-party inputs by name:
 
-```oven
+```oven fragment
 res = SchnorrID(P.sk = sk, V.pk = pk)
 assert(res.V.output == true, "honest Schnorr must accept")
 
@@ -236,7 +236,7 @@ Every `res.views.<Party>` object exposes eight read-only inspection fields:
 
 When prototyping or analyzing a protocol, you often want to run the **exact same protocol** once with a concrete primitive (like `SHA256` or `AES128`) and once with an idealized stub (like a lazy `RandomOracle` or `IdealPRF`). Declare a `stub` and swap implementations via `using`:
 
-```oven
+```oven fragment
 import std.hash.SHA256
 
 stub H_ideal : Bits(*) -> Bits(256) as RandomOracle

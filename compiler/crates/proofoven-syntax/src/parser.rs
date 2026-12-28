@@ -1242,33 +1242,18 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        let mut kinds = Vec::new();
         let mut bounds = Vec::new();
-        if self.check(&TokenKind::Colon) && !matches!(self.peek_at(1).kind, TokenKind::Newline) {
-            // Check if followed by trait bound vs inline body statement.
+        if self.eat_kw("is").is_some() {
+            self.parse_scheme_kind_list(&mut kinds);
+        } else if self.looks_like_legacy_scheme_bounds() {
             self.advance(); // ':'
-            let bs = self.peek().span.start;
-            let _ = self.parse_type();
-            let be = self.prev_span().end;
-            bounds.push(self.slice_tokens_text(bs, be));
-            while self.eat(&TokenKind::Plus).is_some() {
-                let bs2 = self.peek().span.start;
-                let _ = self.parse_type();
-                let be2 = self.prev_span().end;
-                bounds.push(self.slice_tokens_text(bs2, be2));
-            }
+            self.parse_scheme_kind_list(&mut bounds);
         }
         let body = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
-            self.parse_top_decl_block()
+            self.parse_scheme_body()
         } else if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-            let mut items = Vec::new();
-            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
-                if let Some(d) = self.parse_top_decl() {
-                    items.push(d);
-                }
-                self.eat_stmt_end();
-            }
-            self.eat(&TokenKind::Dedent);
-            items
+            self.parse_indented_scheme_members()
         } else {
             Vec::new()
         };
@@ -1277,11 +1262,496 @@ impl<'a> Parser<'a> {
                 attrs,
                 name,
                 params,
+                kinds,
                 bounds,
                 body,
             },
             start.merge(self.prev_span()),
         ))
+    }
+
+    fn looks_like_legacy_scheme_bounds(&self) -> bool {
+        if !self.check(&TokenKind::Colon) {
+            return false;
+        }
+        let mut i = 1usize;
+        let mut bound_count = 0usize;
+        let mut had_parens = false;
+        loop {
+            if !matches!(self.peek_at(i).kind, TokenKind::Ident(_)) {
+                return false;
+            }
+            bound_count += 1;
+            i += 1;
+            if matches!(self.peek_at(i).kind, TokenKind::LParen) {
+                had_parens = true;
+                let mut depth = 0usize;
+                loop {
+                    match self.peek_at(i).kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        TokenKind::Newline | TokenKind::Eof => return false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            if matches!(self.peek_at(i).kind, TokenKind::Plus) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        match self.peek_at(i).kind {
+            TokenKind::Colon => {
+                // Distinguish `scheme Bad : PrimeOrderGroup(lambda):\n` from an inline
+                // shorthand method `scheme S: encrypt(x): return x`.
+                if had_parens && bound_count == 1 {
+                    matches!(self.peek_at(i + 1).kind, TokenKind::Newline | TokenKind::Eof)
+                } else {
+                    true
+                }
+            }
+            TokenKind::LBrace => {
+                if had_parens && bound_count == 1 {
+                    // Single parameterized item before `{`: treat as legacy bound only if
+                    // capitalized (e.g. `PrimeOrderGroup(lambda) { ... }`), otherwise an
+                    // inline shorthand method like `encrypt(x) { ... }`.
+                    matches!(
+                        &self.peek_at(1).kind,
+                        TokenKind::Ident(s)
+                            if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    )
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_scheme_kind_list(&mut self, out: &mut Vec<String>) {
+        loop {
+            if self.check(&TokenKind::Colon)
+                || self.check(&TokenKind::LBrace)
+                || self.at_line_end()
+            {
+                let tok = self.peek().clone();
+                self.error_code_at(
+                    "E_SCHEME_UNKNOWN_KIND",
+                    tok.span,
+                    format!("expected scheme kind name, found {}", tok.kind.describe()),
+                    Some(format!(
+                        "Valid scheme kinds are: {}, Aead.",
+                        crate::keywords::SCHEME_KINDS.join(", ")
+                    )),
+                );
+                break;
+            }
+            if !matches!(self.peek().kind, TokenKind::Ident(_)) {
+                let tok = self.advance();
+                self.error_code_at(
+                    "E_SCHEME_UNKNOWN_KIND",
+                    tok.span,
+                    format!("expected scheme kind name, found {}", tok.kind.describe()),
+                    Some(format!(
+                        "Valid scheme kinds are: {}, Aead.",
+                        crate::keywords::SCHEME_KINDS.join(", ")
+                    )),
+                );
+                if self.eat(&TokenKind::Plus).is_none() {
+                    break;
+                }
+                continue;
+            }
+            let kind_start = self.peek().span;
+            let _ = self.parse_type();
+            let kind_span = kind_start.merge(self.prev_span());
+            let kind_text = self.slice_tokens_text(kind_start.start, kind_span.end);
+            self.validate_scheme_kind(&kind_text, kind_span);
+            out.push(kind_text);
+            if self.eat(&TokenKind::Plus).is_none() {
+                break;
+            }
+        }
+    }
+
+    fn validate_scheme_kind(&mut self, kind: &str, span: Span) {
+        if crate::keywords::is_scheme_kind(kind) || kind.eq_ignore_ascii_case("aead") {
+            return;
+        }
+        let valid_kinds = crate::keywords::SCHEME_KINDS.join(", ");
+        let base_name = kind.split(['(', '.', '[']).next().unwrap_or(kind).trim();
+        let hint = match closest_scheme_kind(base_name) {
+            Some(best) => format!(
+                "did you mean '{best}'? Valid scheme kinds are: {valid_kinds}, Aead."
+            ),
+            None => format!("Valid scheme kinds are: {valid_kinds}, Aead."),
+        };
+        self.error_code_at(
+            "E_SCHEME_UNKNOWN_KIND",
+            span,
+            format!("unknown scheme kind '{kind}'"),
+            Some(hint),
+        );
+    }
+
+    fn parse_scheme_body(&mut self) -> Vec<Spanned<TopDecl>> {
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let mut items = Vec::new();
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                while matches!(
+                    self.peek().kind,
+                    TokenKind::Newline | TokenKind::Semicolon | TokenKind::Indent | TokenKind::Dedent
+                ) {
+                    self.advance();
+                }
+                if self.check(&TokenKind::RBrace) || self.is_eof() {
+                    break;
+                }
+                let before = self.pos;
+                let errs_before = self.errors.len();
+                if let Some(member) = self.parse_scheme_member() {
+                    items.push(member);
+                    self.require_scheme_member_terminator(errs_before);
+                } else {
+                    while matches!(self.peek().kind, TokenKind::Semicolon | TokenKind::Newline) {
+                        self.advance();
+                    }
+                }
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return items;
+        }
+
+        if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
+            return Vec::new();
+        }
+        if self.eat(&TokenKind::Newline).is_some() {
+            if self.eat(&TokenKind::Indent).is_some() {
+                return self.parse_indented_scheme_members();
+            }
+            return Vec::new();
+        }
+
+        let mut items = Vec::new();
+        while !self.at_line_end() {
+            let before = self.pos;
+            let errs_before = self.errors.len();
+            if let Some(member) = self.parse_scheme_member() {
+                items.push(member);
+            }
+            if !self.finish_inline_scheme_member(errs_before) {
+                break;
+            }
+            if self.pos == before {
+                break;
+            }
+        }
+        items
+    }
+
+    fn parse_indented_scheme_members(&mut self) -> Vec<Spanned<TopDecl>> {
+        let mut items = Vec::new();
+        while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+            self.skip_newlines();
+            if self.check(&TokenKind::Dedent) || self.is_eof() {
+                break;
+            }
+            let before = self.pos;
+            let errs_before = self.errors.len();
+            if let Some(member) = self.parse_scheme_member() {
+                items.push(member);
+                self.require_scheme_member_terminator(errs_before);
+            } else {
+                self.eat_stmt_end();
+            }
+            if self.pos == before && !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                self.advance();
+            }
+        }
+        self.eat(&TokenKind::Dedent);
+        items
+    }
+
+    fn require_scheme_member_terminator(&mut self, errs_before: usize) {
+        if self.at_line_end() {
+            self.eat_stmt_end();
+            return;
+        }
+        let prev_terminated = matches!(
+            self.prev_kind(),
+            Some(TokenKind::Dedent | TokenKind::Newline | TokenKind::Semicolon)
+        );
+        let crossed_line = self.pos > 0 && self.prev_span().line < self.peek().span.line;
+        if prev_terminated || crossed_line {
+            self.eat_stmt_end();
+            return;
+        }
+        if self.errors.len() == errs_before {
+            let tok = self.peek().clone();
+            self.error_code_at(
+                "E_SCHEME_INVALID_MEMBER",
+                tok.span,
+                format!(
+                    "expected newline or ';' after scheme member, found {}",
+                    tok.kind.describe()
+                ),
+                Some(
+                    "Place each scheme member on its own line or separate members with ';'."
+                        .to_string(),
+                ),
+            );
+        }
+        self.skip_invalid_scheme_member();
+    }
+
+    fn finish_inline_scheme_member(&mut self, errs_before: usize) -> bool {
+        if self.eat(&TokenKind::Semicolon).is_some() {
+            return true;
+        }
+        if self.at_line_end() {
+            return false;
+        }
+        let prev_terminated = matches!(
+            self.prev_kind(),
+            Some(TokenKind::Dedent | TokenKind::Newline | TokenKind::Semicolon)
+        );
+        let crossed_line = self.pos > 0 && self.prev_span().line < self.peek().span.line;
+        if prev_terminated || crossed_line {
+            return false;
+        }
+        if self.errors.len() == errs_before {
+            let tok = self.peek().clone();
+            self.error_code_at(
+                "E_SCHEME_INVALID_MEMBER",
+                tok.span,
+                format!(
+                    "expected newline or ';' after scheme member, found {}",
+                    tok.kind.describe()
+                ),
+                Some(
+                    "Place each scheme member on its own line or separate members with ';'."
+                        .to_string(),
+                ),
+            );
+        }
+        self.skip_invalid_scheme_member();
+        false
+    }
+
+    fn looks_like_shorthand_scheme_method(&self) -> bool {
+        if !matches!(self.peek().kind, TokenKind::Ident(_))
+            || !matches!(self.peek_at(1).kind, TokenKind::LParen)
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut i = 1usize;
+        while self.pos + i < self.tokens.len() {
+            match self.peek_at(i).kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        return matches!(
+                            self.peek_at(i).kind,
+                            TokenKind::Arrow | TokenKind::Colon | TokenKind::LBrace
+                        );
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn parse_scheme_member(&mut self) -> Option<Spanned<TopDecl>> {
+        let start = self.peek().span;
+        let attrs = self.parse_leading_attrs();
+        if !attrs.is_empty() {
+            self.skip_newlines();
+            if self.check(&TokenKind::Dedent) || self.check(&TokenKind::RBrace) || self.is_eof() {
+                let tok = self.peek().clone();
+                self.error_code_at(
+                    "E_SCHEME_INVALID_MEMBER",
+                    tok.span,
+                    format!(
+                        "expected scheme member after attribute, found {}",
+                        tok.kind.describe()
+                    ),
+                    Some(
+                        "Scheme members must be `fn`, shorthand methods `name(...) -> T:`, aliases `name = expr`, `const`, `type`, `test`, or `property`."
+                            .to_string(),
+                    ),
+                );
+                return None;
+            }
+        }
+
+        // `fn ...` -> TopDecl::Fn
+        if matches!(self.peek().kind, TokenKind::Fn) {
+            return self.parse_fn_decl(attrs, start);
+        }
+
+        if let TokenKind::Ident(kw) = self.peek().kind.clone() {
+            match kw.as_str() {
+                "const"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.is_ident_at(1) =>
+                {
+                    return self.parse_const_decl(start);
+                }
+                "type"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.is_ident_at(1) =>
+                {
+                    return self.parse_type_alias_decl(start);
+                }
+                "test" if matches!(self.peek_at(1).kind, TokenKind::Str(_)) => {
+                    return self.parse_test_decl(attrs, start);
+                }
+                "property" if matches!(self.peek_at(1).kind, TokenKind::Str(_)) => {
+                    return self.parse_property_decl(attrs, start);
+                }
+                _ => {}
+            }
+
+            // Shorthand method: `Ident '(' ParamList ')' ('->' Type)? (':' | '{') Block`
+            if self.looks_like_shorthand_scheme_method() {
+                let name = self.expect_ident("method name")?.node;
+                let params = self.parse_param_list();
+                let ret = if self.eat(&TokenKind::Arrow).is_some() {
+                    Some(self.parse_type())
+                } else {
+                    None
+                };
+                let body = self.parse_stmt_block();
+                return Some(Spanned::new(
+                    TopDecl::Fn {
+                        attrs,
+                        name,
+                        params,
+                        ret,
+                        cost: None,
+                        decreases: None,
+                        body,
+                    },
+                    start.merge(self.prev_span()),
+                ));
+            }
+
+            // Alias / derived member: `Ident '=' Expr` (bare identifier LHS ONLY)
+            if matches!(self.peek_at(1).kind, TokenKind::Eq) {
+                let name = self.expect_ident("member name")?.node;
+                self.advance(); // '='
+                let value = self.parse_expr();
+                return Some(Spanned::new(
+                    TopDecl::SchemeAlias { attrs, name, value },
+                    start.merge(self.prev_span()),
+                ));
+            }
+        }
+
+        let tok = self.peek().clone();
+        self.error_code_at(
+            "E_SCHEME_INVALID_MEMBER",
+            tok.span,
+            format!(
+                "invalid scheme member starting with {}",
+                tok.kind.describe()
+            ),
+            Some(
+                "Allowed scheme members are `fn` declarations, shorthand methods `name(...) -> T: ...`, bare-identifier aliases `name = expr`, `const`, `type`, `test`, and `property`."
+                    .to_string(),
+            ),
+        );
+        self.skip_invalid_scheme_member();
+        None
+    }
+
+    fn skip_invalid_scheme_member(&mut self) {
+        if self.in_braced_block {
+            let invalid_line = self.peek().span.line;
+            while !self.is_eof() {
+                if self.check(&TokenKind::RBrace) {
+                    break;
+                }
+                if self.check(&TokenKind::Semicolon) {
+                    self.advance();
+                    break;
+                }
+                if self.peek().span.line > invalid_line {
+                    break;
+                }
+                if self.check(&TokenKind::LBrace) {
+                    self.skip_balanced_braces();
+                    if self.eat(&TokenKind::Semicolon).is_some() {
+                        break;
+                    }
+                    break;
+                }
+                self.advance();
+            }
+            return;
+        }
+
+        if self.eat(&TokenKind::Indent).is_some() {
+            let mut depth = 1usize;
+            while depth > 0 && !self.is_eof() {
+                match self.advance().kind {
+                    TokenKind::Indent => depth += 1,
+                    TokenKind::Dedent => depth -= 1,
+                    _ => {}
+                }
+            }
+            return;
+        }
+
+        while !self.is_eof() {
+            match self.peek().kind {
+                TokenKind::Dedent | TokenKind::RBrace => break,
+                TokenKind::Semicolon => {
+                    self.advance();
+                    break;
+                }
+                TokenKind::Newline => {
+                    self.advance();
+                    if self.eat(&TokenKind::Indent).is_some() {
+                        let mut depth = 1usize;
+                        while depth > 0 && !self.is_eof() {
+                            match self.advance().kind {
+                                TokenKind::Indent => depth += 1,
+                                TokenKind::Dedent => depth -= 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    break;
+                }
+                TokenKind::LBrace => {
+                    self.skip_balanced_braces();
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
     }
 
     fn parse_impl_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
@@ -6038,11 +6508,43 @@ impl<'a> Parser<'a> {
                         span,
                     );
                 }
+                TokenKind::Caret if self.is_postfix_inv() => {
+                    self.advance(); // '^'
+                    self.advance(); // '-'
+                    let one_tok = self.advance(); // '1'
+                    let span = expr.span.merge(one_tok.span);
+                    expr = Spanned::new(
+                        Expr::Unary {
+                            op: UnaryOp::Inv,
+                            expr: Box::new(expr),
+                        },
+                        span,
+                    );
+                }
                 _ => break,
             }
         }
 
         expr
+    }
+
+    /// Recognizes the exact 3-token postfix inverse sequence `^ - 1` (decimal `1`, not a
+    /// `:width` bit literal) at postfix precedence (Spec 13 D7 / Spec 14 SYN-23).
+    fn is_postfix_inv(&self) -> bool {
+        if !matches!(self.peek().kind, TokenKind::Caret)
+            || !matches!(self.peek_at(1).kind, TokenKind::Minus)
+        {
+            return false;
+        }
+        let one_tok = self.peek_at(2);
+        if !matches!(&one_tok.kind, TokenKind::Int { raw, radix: 10 } if raw == "1") {
+            return false;
+        }
+        let is_bit_width = matches!(self.peek_at(3).kind, TokenKind::Colon)
+            && self.peek_at(3).span.start == one_tok.span.end
+            && matches!(self.peek_at(4).kind, TokenKind::Int { radix: 10, .. })
+            && self.peek_at(4).span.start == self.peek_at(3).span.end;
+        !is_bit_width
     }
 
     fn is_lambda_paren(&self) -> bool {
@@ -6580,4 +7082,56 @@ fn is_known_type_attr_name(name: &str) -> bool {
             | "inverse"
             | "seed"
     )
+}
+
+fn closest_scheme_kind(unknown: &str) -> Option<&'static str> {
+    if unknown.is_empty() {
+        return None;
+    }
+    let u_lower = unknown.to_ascii_lowercase();
+    let max_dist = if u_lower.len() >= 5 { 3 } else { 2 };
+    let mut best: Option<(&'static str, usize, usize)> = None;
+    for &cand in crate::keywords::SCHEME_KINDS
+        .iter()
+        .chain(std::iter::once(&"Aead"))
+    {
+        let ci_dist = levenshtein_distance(&u_lower, &cand.to_ascii_lowercase());
+        if ci_dist <= max_dist {
+            let exact_dist = levenshtein_distance(unknown, cand);
+            let better = match best {
+                None => true,
+                Some((_, best_ci, best_exact)) => {
+                    ci_dist < best_ci || (ci_dist == best_ci && exact_dist < best_exact)
+                }
+            };
+            if better {
+                best = Some((cand, ci_dist, exact_dist));
+            }
+        }
+    }
+    best.map(|(cand, _, _)| cand)
+}
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.is_empty() {
+        return b_chars.len();
+    }
+    if b_chars.is_empty() {
+        return a_chars.len();
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
 }

@@ -388,8 +388,10 @@ async function compileMarkdownToBlocks(
       lastHeadingText = headingLineMatch[1].replace(/[`*]/g, '').trim()
     }
 
-    // 1. Fenced code blocks -> Shiki at build time
-    const fenceMatch = line.match(/^```([a-zA-Z0-9_-]*)\s*$/)
+    // 1. Fenced code blocks -> Shiki at build time.
+    // The first info-string word is the language; trailing §K.3-2 tags
+    // (`fragment`, `planned`, `expect-error=...`) are corpus-harness metadata only.
+    const fenceMatch = line.match(/^```([a-zA-Z0-9_-]*)(?:[ \t]+[^`]*)?$/)
     if (fenceMatch) {
       await flushBuffer()
       const rawLang = (fenceMatch[1] || 'text').toLowerCase()

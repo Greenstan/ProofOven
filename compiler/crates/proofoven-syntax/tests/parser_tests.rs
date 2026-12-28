@@ -1166,22 +1166,15 @@ fn test_inline_if_then_else_expressions() {
             } => {
                 assert!(matches!(cond.node, Expr::Binary { op: BinOp::Eq, .. }));
                 assert_eq!(then_expr.node, Expr::Int(0));
+                // SYN-23 / D7: `F(x)^-1` is the postfix inverse operator.
                 match &else_expr.node {
-                    Expr::Binary {
-                        op: BinOp::Pow,
-                        lhs,
-                        rhs,
+                    Expr::Unary {
+                        op: UnaryOp::Inv,
+                        expr,
                     } => {
-                        assert!(matches!(lhs.node, Expr::Call { .. }));
-                        assert!(matches!(
-                            rhs.node,
-                            Expr::Unary {
-                                op: UnaryOp::Neg,
-                                ..
-                            }
-                        ));
+                        assert!(matches!(expr.node, Expr::Call { .. }));
                     }
-                    other => panic!("expected Pow(F(x), Neg(1)), got {other:?}"),
+                    other => panic!("expected Inv(F(x)), got {other:?}"),
                 }
             }
             other => panic!("expected IfExpr, got {other:?}"),

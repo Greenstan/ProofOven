@@ -178,8 +178,15 @@ pub enum TopDecl {
         attrs: Vec<Attr>,
         name: String,
         params: Vec<Param>,
+        #[serde(default)]
+        kinds: Vec<String>,
         bounds: Vec<String>,
         body: Vec<Spanned<TopDecl>>,
+    },
+    SchemeAlias {
+        attrs: Vec<Attr>,
+        name: String,
+        value: Spanned<Expr>,
     },
     Impl {
         attrs: Vec<Attr>,
@@ -687,6 +694,8 @@ pub enum UnaryOp {
     Neg,
     BitNot,
     Not,
+    /// Postfix inverse operator `x^-1` / `f^-1` (Spec 13 D7 / Spec 14 SYN-23).
+    Inv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

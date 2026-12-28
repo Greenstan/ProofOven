@@ -514,6 +514,7 @@ fn decl_attrs_and_target(decl: &TopDecl) -> Option<(&[Attr], AttrTarget, &'stati
         TopDecl::Algebra { attrs, .. } => Some((attrs, AttrTarget::ALGEBRA, "algebra")),
         TopDecl::SBox { attrs, .. } => Some((attrs, AttrTarget::SBOX, "sbox")),
         TopDecl::Scheme { attrs, .. } => Some((attrs, AttrTarget::SCHEME, "scheme")),
+        TopDecl::SchemeAlias { attrs, .. } => Some((attrs, AttrTarget::FN, "scheme member")),
         TopDecl::Impl { attrs, .. } => Some((attrs, AttrTarget::IMPL, "impl")),
         TopDecl::Stub { attrs, .. } => Some((attrs, AttrTarget::STUB, "stub")),
         TopDecl::Oracle { attrs, .. } => Some((attrs, AttrTarget::ORACLE, "oracle")),

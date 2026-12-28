@@ -1469,6 +1469,7 @@ fn filter_ast_for_fallback(items: &[Spanned<TopDecl>]) -> Vec<Spanned<TopDecl>> 
                 attrs,
                 name,
                 params,
+                kinds,
                 bounds,
                 body,
             } => {
@@ -1477,6 +1478,7 @@ fn filter_ast_for_fallback(items: &[Spanned<TopDecl>]) -> Vec<Spanned<TopDecl>> 
                         attrs: attrs.clone(),
                         name: name.clone(),
                         params: params.clone(),
+                        kinds: kinds.clone(),
                         bounds: bounds.clone(),
                         body: filter_ast_for_fallback(body),
                     },
@@ -1559,7 +1561,7 @@ fn analyze_cipher_functions_via_eval(
         if cand.name == CA_FEISTEL_INT_FN {
             continue;
         }
-        if !session.fns.contains_key(cand.name) {
+        if !session.has_callable(cand.name) {
             continue;
         }
 
@@ -3285,14 +3287,12 @@ pub(crate) fn format_expr_compact(expr: &Expr) -> String {
         },
         Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(s) => s.clone(),
-        Expr::Unary { op, expr } => {
-            let s = match op {
-                UnaryOp::Neg => "-",
-                UnaryOp::BitNot => "~",
-                UnaryOp::Not => "not ",
-            };
-            format!("{s}{}", format_expr_compact(&expr.node))
-        }
+        Expr::Unary { op, expr } => match op {
+            UnaryOp::Inv => format!("{}^-1", format_expr_compact(&expr.node)),
+            UnaryOp::Neg => format!("-{}", format_expr_compact(&expr.node)),
+            UnaryOp::BitNot => format!("~{}", format_expr_compact(&expr.node)),
+            UnaryOp::Not => format!("not {}", format_expr_compact(&expr.node)),
+        },
         Expr::Binary { op, lhs, rhs } => {
             let s = match op {
                 BinOp::Pow => "^",

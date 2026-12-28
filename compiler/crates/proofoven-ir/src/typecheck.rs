@@ -196,6 +196,12 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 19. Bidirectional static typechecking & call arity (J.7-3, CHK-01, DCL-25, DCL-28, G12)
     check_static_types(ir, &all_decls, &mut diags);
 
+    // 20. Wave 3 Scheme & Module static checks, D1 `impl` warning, and non-callable call checks
+    //     (W_IMPL_IGNORED, E_SCHEME_UNKNOWN_KIND, W_SCHEME_SHADOWS_STDLIB,
+    //      E_SCHEME_INSTANTIATION_UNSUPPORTED, E_MODULE_INSTANTIATION_UNSUPPORTED,
+    //      E_CALL_NON_CALLABLE)
+    check_schemes_impls_and_calls(ir, &mut diags);
+
     diags
 }
 
@@ -2385,11 +2391,11 @@ fn walk_an_top_decls(
         match &item.node {
             TopDecl::Module { attrs, body, .. }
             | TopDecl::Algebra { attrs, body, .. }
-            | TopDecl::Scheme { attrs, body, .. }
-            | TopDecl::Impl { attrs, body, .. } => {
+            | TopDecl::Scheme { attrs, body, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
                 walk_an_top_decls(body, allow, diags);
             }
+            TopDecl::Impl { .. } => {}
             TopDecl::Protocol { attrs, name, params, body, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
                 if !allow {
@@ -7211,9 +7217,8 @@ fn check_single_level_directive(
             TopDecl::Algebra { name, body, .. } => {
                 check_nested_level_directives("algebra", name, body, diags);
             }
-            TopDecl::Impl { path, body, .. } => {
-                let label = path.join(".");
-                check_nested_level_directives("impl", &label, body, diags);
+            TopDecl::Impl { .. } => {
+                // D1: `impl` bodies are ignored.
             }
             TopDecl::Assumption { name, games, .. } => {
                 check_nested_level_directives("assumption", name, games, diags);
@@ -7254,9 +7259,8 @@ fn check_nested_level_directives(
             TopDecl::Algebra { name, body, .. } => {
                 check_nested_level_directives("algebra", name, body, diags);
             }
-            TopDecl::Impl { path, body, .. } => {
-                let label = path.join(".");
-                check_nested_level_directives("impl", &label, body, diags);
+            TopDecl::Impl { .. } => {
+                // D1: `impl` bodies are ignored.
             }
             TopDecl::Assumption { name, games, .. } => {
                 check_nested_level_directives("assumption", name, games, diags);
@@ -7365,15 +7369,103 @@ fn check_duplicate_declarations(
             }
         }
 
-        // Recurse into child declaration scopes (each module/scheme/algebra/impl has its own scope).
+        // Recurse into child declaration scopes (each module/scheme/algebra has its own scope;
+        // `impl` bodies are ignored per D1).
         match &item.node {
-            TopDecl::Module { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Impl { body, .. } => {
+            TopDecl::Module { body, .. } | TopDecl::Algebra { body, .. } => {
                 check_duplicate_declarations(body, diags);
             }
+            TopDecl::Scheme { name, body, .. } => {
+                check_scheme_duplicate_members(name, body, diags);
+            }
+            TopDecl::Impl { .. } => {}
             _ => {}
+        }
+    }
+}
+
+fn canonical_scheme_role_synonym(name: &str) -> Option<&'static str> {
+    match name {
+        "enc" | "encrypt" => Some("encrypt"),
+        "dec" | "decrypt" => Some("decrypt"),
+        "gen" | "keygen" => Some("keygen"),
+        "encaps" | "encapsulate" => Some("encapsulate"),
+        "decaps" | "decapsulate" => Some("decapsulate"),
+        "mac" | "tag" => Some("tag"),
+        _ => None,
+    }
+}
+
+fn check_scheme_duplicate_members(
+    scheme_name: &str,
+    body: &[Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut seen_names: BTreeMap<&str, (&'static str, Span)> = BTreeMap::new();
+    let mut seen_roles: BTreeMap<&'static str, (&str, Span)> = BTreeMap::new();
+
+    for item in body {
+        let member: Option<(&'static str, &str, bool)> = match &item.node {
+            TopDecl::Fn { name, .. } => Some(("method", name.as_str(), true)),
+            TopDecl::SchemeAlias { name, .. } => Some(("alias", name.as_str(), true)),
+            TopDecl::Const { name, .. } => Some(("const", name.as_str(), false)),
+            TopDecl::TypeAlias { name, .. } => Some(("type", name.as_str(), false)),
+            TopDecl::SBox { name, .. } => Some(("sbox", name.as_str(), false)),
+            TopDecl::Struct { name, .. } => Some(("struct", name.as_str(), false)),
+            TopDecl::Enum { name, .. } => Some(("enum", name.as_str(), false)),
+            _ => None,
+        };
+
+        let Some((kind, name, is_method_like)) = member else {
+            continue;
+        };
+
+        if let Some(&(prev_kind, prev_span)) = seen_names.get(name) {
+            let mut d = DiagnosticEnvelope::error(
+                "E_SCHEME_DUPLICATE_METHOD",
+                OvenVerdict::Raw,
+                item.span,
+                format!(
+                    "duplicate {kind} '{name}' in scheme '{scheme_name}' (already declared as {prev_kind})"
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Remove or rename the duplicate member '{name}' in scheme '{scheme_name}'."
+            ));
+            d.secondary_spans.push((
+                prev_span,
+                format!("previous {prev_kind} '{name}' declared here"),
+            ));
+            diags.push(d);
+            continue;
+        }
+        seen_names.insert(name, (kind, item.span));
+
+        if is_method_like {
+            if let Some(canon_role) = canonical_scheme_role_synonym(name) {
+                if let Some(&(prev_name, prev_span)) = seen_roles.get(canon_role) {
+                    let mut d = DiagnosticEnvelope::error(
+                        "E_SCHEME_DUPLICATE_METHOD",
+                        OvenVerdict::Raw,
+                        item.span,
+                        format!(
+                            "conflicting role synonym '{name}' in scheme '{scheme_name}' (conflicts with '{prev_name}' for role '{canon_role}')"
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Keep only one method for role '{canon_role}' in scheme '{scheme_name}' (remove either '{prev_name}' or '{name}')."
+                    ));
+                    d.secondary_spans.push((
+                        prev_span,
+                        format!("previous '{canon_role}' method '{prev_name}' declared here"),
+                    ));
+                    diags.push(d);
+                } else {
+                    seen_roles.insert(canon_role, (name, item.span));
+                }
+            }
         }
     }
 }
@@ -8024,10 +8116,10 @@ fn validate_imports_in_decls(
             }
             TopDecl::Module { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Impl { body, .. } => {
+            | TopDecl::Algebra { body, .. } => {
                 validate_imports_in_decls(body, diags);
             }
+            TopDecl::Impl { .. } => {}
             _ => {}
         }
     }
@@ -8145,21 +8237,20 @@ fn collect_scope_declared_names(items: &[Spanned<TopDecl>], out: &mut BTreeSet<S
                     }
                 }
             }
-            TopDecl::Module { name, body, .. } => {
+            TopDecl::Module { name, .. } => {
+                // Step 0 / DCL-07: keep module members scoped to the module; do not leak into outer scope.
                 out.insert(name.clone());
-                // `eval.rs` also exposes nested module/scheme declarations directly into scope.
-                collect_scope_declared_names(body, out);
             }
-            TopDecl::Scheme { name, body, .. } => {
+            TopDecl::Scheme { name, .. } => {
+                // Step 0: keep scheme members scoped to the scheme; do not leak into outer scope.
                 out.insert(name.clone());
-                collect_scope_declared_names(body, out);
             }
             TopDecl::Algebra { name, body, .. } => {
                 out.insert(name.clone());
                 collect_scope_declared_names(body, out);
             }
-            TopDecl::Impl { body, .. } => {
-                collect_scope_declared_names(body, out);
+            TopDecl::Impl { .. } => {
+                // D1: do not register `impl` body items into scope.
             }
             TopDecl::SecParam { name, .. }
             | TopDecl::Const { name, .. }
@@ -8238,6 +8329,9 @@ fn collect_scope_declared_names(items: &[Spanned<TopDecl>], out: &mut BTreeSet<S
                     }
                 }
             }
+            TopDecl::SchemeAlias { name, .. } => {
+                out.insert(name.clone());
+            }
             TopDecl::Stmt(stmt) => {
                 collect_top_stmt_bindings(stmt, out);
             }
@@ -8315,24 +8409,27 @@ fn check_names_in_scope(
     globals: &BTreeSet<String>,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
+    let mut top_stmt_locals = BTreeSet::new();
     for item in items {
         match &item.node {
             TopDecl::Module { params, body, .. }
             | TopDecl::Scheme { params, body, .. }
             | TopDecl::Algebra { params, body, .. } => {
                 let mut child_globals = globals.clone();
+                let empty_locals = BTreeSet::new();
                 for p in params {
+                    if let Some(def) = &p.default {
+                        check_names_in_expr(&def.node, def.span, &child_globals, &empty_locals, diags);
+                    }
                     child_globals.insert(p.name.clone());
                 }
                 collect_scope_declared_names(body, &mut child_globals);
                 check_names_in_scope(body, &child_globals, diags);
             }
-            TopDecl::Impl { body, .. } => {
-                let mut child_globals = globals.clone();
-                collect_scope_declared_names(body, &mut child_globals);
-                check_names_in_scope(body, &child_globals, diags);
+            TopDecl::Impl { .. } => {
+                // D1: do not name-check or register `impl` bodies.
             }
-            TopDecl::Const { value, .. } => {
+            TopDecl::Const { value, .. } | TopDecl::SchemeAlias { value, .. } => {
                 let empty_locals = BTreeSet::new();
                 check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
             }
@@ -8349,6 +8446,9 @@ fn check_names_in_scope(
             TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
                 let mut locals = BTreeSet::new();
                 check_names_in_stmts(body, globals, &mut locals, diags);
+            }
+            TopDecl::Stmt(stmt) => {
+                check_names_in_stmt(stmt, item.span, globals, &mut top_stmt_locals, diags);
             }
             _ => {}
         }
@@ -8889,6 +8989,10 @@ fn check_types_in_scope(
                 let mut test_env = scope_env.clone();
                 check_stmts_types(body, &mut test_env, aliases, &sigs, None, None, diags);
             }
+            TopDecl::SchemeAlias { name, value, .. } => {
+                let ty = check_and_infer_expr(&value.node, value.span, &scope_env, aliases, &sigs, diags);
+                scope_env.insert(name.clone(), ty);
+            }
             TopDecl::Stmt(stmt) => {
                 check_stmt_types(stmt, item.span, &mut scope_env, aliases, &sigs, None, None, diags);
             }
@@ -8908,12 +9012,27 @@ fn check_types_in_scope(
                                 CanonType::Any
                             }
                         });
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &child_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
                     child_env.insert(p.name.clone(), p_ty);
                 }
                 check_types_in_scope(body, aliases, &sigs, &child_env, diags);
             }
-            TopDecl::Impl { body, .. } => {
-                check_types_in_scope(body, aliases, &sigs, &scope_env, diags);
+            TopDecl::Impl { .. } => {
+                // D1: do not typecheck `impl` bodies.
             }
             _ => {}
         }
@@ -9416,6 +9535,21 @@ fn check_and_infer_expr(
                                 format!("bitwise `~` cannot be applied to `{inner_ty}`"),
                             )
                             .with_cause(BurnCause::SyntaxOrTypeError),
+                        );
+                    }
+                    inner_ty
+                }
+                UnaryOp::Inv => {
+                    if matches!(inner_ty, CanonType::Bool | CanonType::Str) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                span,
+                                format!("postfix `^-1` cannot be applied to `{inner_ty}`"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair("Apply `^-1` only to invertible algebraic values or functions."),
                         );
                     }
                     inner_ty
@@ -10063,5 +10197,771 @@ fn infer_builtin_call_ret(callee: &Expr) -> CanonType {
             _ => CanonType::Array(Box::new(CanonType::ZMod(ModSpec::Const(26))), None),
         },
         _ => CanonType::Any,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 20. Wave 3 Scheme & Module Static Checks, D1 `impl` Warning, and Non-Callable Calls
+//     (W_IMPL_IGNORED, E_SCHEME_UNKNOWN_KIND, W_SCHEME_SHADOWS_STDLIB,
+//      E_SCHEME_INSTANTIATION_UNSUPPORTED, E_MODULE_INSTANTIATION_UNSUPPORTED,
+//      E_CALL_NON_CALLABLE)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContainerKind {
+    Scheme,
+    Module,
+}
+
+#[derive(Default, Clone)]
+struct CallCheckScope {
+    /// Declared `scheme` and `module` names visible in the current lexical scope.
+    containers: BTreeMap<String, ContainerKind>,
+    /// Direct child `scheme` and `module` members of modules visible in scope (e.g. `M.Shift`).
+    module_members: BTreeMap<String, BTreeMap<String, ContainerKind>>,
+}
+
+const VALID_SCHEME_KIND_SUGGESTIONS: &[&str] = &[
+    "SymEnc", "PKE", "KEM", "Sig", "MAC", "Hash", "Codec", "Aead",
+];
+
+fn is_valid_scheme_kind(kind: &str) -> bool {
+    proofoven_syntax::keywords::is_scheme_kind(kind) || matches!(kind, "Aead" | "AEAD")
+}
+
+fn non_callable_literal_kind(expr: &Expr) -> Option<&'static str> {
+    match expr {
+        Expr::Int(_) => Some("integer"),
+        Expr::BigInt(_) => Some("bigint"),
+        Expr::Float(_) => Some("float"),
+        Expr::Bool(_) => Some("boolean"),
+        Expr::Str(_) => Some("string"),
+        Expr::Bits { .. } => Some("bitvector"),
+        Expr::HexBytes(_) => Some("hex bytes"),
+        Expr::List(_) => Some("list"),
+        Expr::Set(_) => Some("set"),
+        Expr::Tuple(_) => Some("tuple"),
+        Expr::Map(_) => Some("map"),
+        _ => None,
+    }
+}
+
+fn check_schemes_impls_and_calls(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    let base_scope = CallCheckScope::default();
+    check_decls_schemes_impls_and_calls(&ir.ast.items, &base_scope, diags);
+}
+
+fn collect_direct_containers(
+    items: &[Spanned<TopDecl>],
+    scope: &mut CallCheckScope,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Scheme { name, .. } => {
+                scope.containers.insert(name.clone(), ContainerKind::Scheme);
+            }
+            TopDecl::Module { name, body, .. } => {
+                scope.containers.insert(name.clone(), ContainerKind::Module);
+                let mut members = BTreeMap::new();
+                for sub in body {
+                    match &sub.node {
+                        TopDecl::Scheme { name: sname, .. } => {
+                            members.insert(sname.clone(), ContainerKind::Scheme);
+                        }
+                        TopDecl::Module { name: mname, .. } => {
+                            members.insert(mname.clone(), ContainerKind::Module);
+                        }
+                        _ => {}
+                    }
+                }
+                if !members.is_empty() {
+                    scope.module_members.insert(name.clone(), members);
+                }
+            }
+            TopDecl::Fn { name, .. }
+            | TopDecl::Const { name, .. }
+            | TopDecl::SchemeAlias { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::Enum { name, .. }
+            | TopDecl::SBox { name, .. }
+            | TopDecl::Oracle { name, .. }
+            | TopDecl::Stub { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::Functionality { name, .. } => {
+                // Non-container declaration in this scope shadows an outer container of the same name.
+                scope.containers.remove(name);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_decls_schemes_impls_and_calls(
+    items: &[Spanned<TopDecl>],
+    outer_scope: &CallCheckScope,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut scope = outer_scope.clone();
+    collect_direct_containers(items, &mut scope);
+    let mut top_locals = BTreeSet::new();
+
+    for item in items {
+        match &item.node {
+            TopDecl::Impl { path, .. } => {
+                let target_label = if path.is_empty() {
+                    "impl".to_string()
+                } else {
+                    format!("impl {}", path.join("."))
+                };
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_IMPL_IGNORED",
+                        item.span,
+                        format!(
+                            "`{target_label}` block is ignored: `impl` bodies are no longer lowered into bare top-level functions"
+                        ),
+                    )
+                    .with_repair(
+                        "Move methods into a `scheme` or `module` declaration instead of using `impl`.",
+                    ),
+                );
+            }
+            TopDecl::Scheme {
+                name,
+                params,
+                kinds,
+                bounds,
+                body,
+                ..
+            } => {
+                // Validate declared kinds and legacy `: Bound` entries against built-in scheme kinds.
+                let valid_list = proofoven_syntax::keywords::SCHEME_KINDS.join(", ");
+                for kind in kinds.iter().chain(bounds.iter()) {
+                    if !is_valid_scheme_kind(kind) {
+                        let sug = closest_match_in_slice(kind, VALID_SCHEME_KIND_SUGGESTIONS);
+                        let msg = match sug {
+                            Some(s) => format!(
+                                "unknown scheme kind '{kind}' on scheme '{name}' (did you mean '{s}'?); valid kinds are: {valid_list}"
+                            ),
+                            None => format!(
+                                "unknown scheme kind '{kind}' on scheme '{name}'; valid kinds are: {valid_list}"
+                            ),
+                        };
+                        let mut d = DiagnosticEnvelope::error(
+                            "E_SCHEME_UNKNOWN_KIND",
+                            OvenVerdict::Raw,
+                            item.span,
+                            msg,
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError);
+                        if let Some(s) = sug {
+                            d = d.with_repair(format!("Replace unknown scheme kind '{kind}' with '{s}'."));
+                        } else {
+                            d = d.with_repair(format!(
+                                "Use a built-in scheme kind ({valid_list}) or omit the `is` clause for inferred mode."
+                            ));
+                        }
+                        diags.push(d);
+                    }
+                }
+
+                // Warn when a user scheme shadows a stdlib primitive.
+                if let Some(prim) = crate::primitives::lookup_primitive_or_alias(name) {
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_SCHEME_SHADOWS_STDLIB",
+                            item.span,
+                            format!(
+                                "user-defined scheme '{name}' shadows stdlib primitive '{}'",
+                                prim.name
+                            ),
+                        )
+                        .with_repair(format!(
+                            "Rename scheme '{name}' if shadowing stdlib '{}' was unintentional, or keep it knowing the local scheme takes precedence in this file.",
+                            prim.name
+                        )),
+                    );
+                }
+
+                let mut child_scope = scope.clone();
+                let mut param_locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_calls_in_expr(&def.node, def.span, &child_scope, &param_locals, diags);
+                    }
+                    child_scope.containers.remove(&p.name);
+                    param_locals.insert(p.name.clone());
+                }
+                check_decls_schemes_impls_and_calls(body, &child_scope, diags);
+            }
+            TopDecl::Module { params, body, .. } | TopDecl::Algebra { params, body, .. } => {
+                let mut child_scope = scope.clone();
+                let mut param_locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_calls_in_expr(&def.node, def.span, &child_scope, &param_locals, diags);
+                    }
+                    child_scope.containers.remove(&p.name);
+                    param_locals.insert(p.name.clone());
+                }
+                check_decls_schemes_impls_and_calls(body, &child_scope, diags);
+            }
+            TopDecl::Const { value, .. } | TopDecl::SchemeAlias { value, .. } => {
+                let empty = BTreeSet::new();
+                check_calls_in_expr(&value.node, value.span, &scope, &empty, diags);
+            }
+            TopDecl::Fn { params, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_calls_in_expr(&def.node, def.span, &scope, &locals, diags);
+                    }
+                    locals.insert(p.name.clone());
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::SBox { param, table, body, .. } => {
+                let mut locals = BTreeSet::new();
+                locals.insert(param.name.clone());
+                if let Some(tbl) = table {
+                    for e in tbl {
+                        check_calls_in_expr(&e.node, e.span, &scope, &locals, diags);
+                    }
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Oracle { params, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in params {
+                    locals.insert(p.name.clone());
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Stub { constraints, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for law in &constraints.laws {
+                    check_calls_in_expr(&law.expr.node, law.expr.span, &scope, &locals, diags);
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Assumption { params, body, games, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_calls_in_expr(&def.node, def.span, &scope, &locals, diags);
+                    }
+                    locals.insert(p.name.clone());
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+                check_decls_schemes_impls_and_calls(games, &scope, diags);
+            }
+            TopDecl::Reduction { params, assumption, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_calls_in_expr(&def.node, def.span, &scope, &locals, diags);
+                    }
+                    locals.insert(p.name.clone());
+                }
+                if let Some(a) = assumption {
+                    check_calls_in_expr(&a.node, a.span, &scope, &locals, diags);
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Protocol {
+                requires,
+                assuming,
+                oracles,
+                body,
+                ..
+            } => {
+                let mut locals = BTreeSet::new();
+                for r in requires {
+                    check_calls_in_expr(&r.node, r.span, &scope, &locals, diags);
+                }
+                for a in assuming {
+                    check_calls_in_expr(&a.node, a.span, &scope, &locals, diags);
+                }
+                for (_, o) in oracles {
+                    check_calls_in_expr(&o.node, o.span, &scope, &locals, diags);
+                }
+                check_calls_in_proto_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Functionality { state, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for (sname, e) in state {
+                    check_calls_in_expr(&e.node, e.span, &scope, &locals, diags);
+                    locals.insert(sname.clone());
+                }
+                check_calls_in_proto_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::ZkTx {
+                public_params,
+                private_params,
+                state,
+                requires,
+                ..
+            } => {
+                let mut locals = BTreeSet::new();
+                for p in public_params.iter().chain(private_params.iter()) {
+                    locals.insert(p.name.clone());
+                }
+                for (sname, e) in state {
+                    check_calls_in_expr(&e.node, e.span, &scope, &locals, diags);
+                    locals.insert(sname.clone());
+                }
+                check_calls_in_stmts(requires, &scope, &mut locals, diags);
+            }
+            TopDecl::Game { patches, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in patches {
+                    match &p.node {
+                        GamePatch::Replace { target, replacement } => {
+                            check_calls_in_expr(&target.node, target.span, &scope, &locals, diags);
+                            check_calls_in_expr(
+                                &replacement.node,
+                                replacement.span,
+                                &scope,
+                                &locals,
+                                diags,
+                            );
+                        }
+                        GamePatch::OnHandler { guard, body, .. } => {
+                            let mut hlocals = locals.clone();
+                            if let Some(g) = guard {
+                                check_calls_in_expr(&g.node, g.span, &scope, &hlocals, diags);
+                            }
+                            check_calls_in_stmts(body, &scope, &mut hlocals, diags);
+                        }
+                        GamePatch::Stmt(s) => {
+                            check_calls_in_stmt(s, p.span, &scope, &mut locals, diags);
+                        }
+                    }
+                }
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Scenario { attacks, steps, expects, .. } => {
+                let mut locals = BTreeSet::new();
+                for atk in attacks {
+                    let mut alocals = locals.clone();
+                    check_calls_in_stmts(&atk.node.body, &scope, &mut alocals, diags);
+                }
+                check_calls_in_stmts(steps, &scope, &mut locals, diags);
+                for e in expects {
+                    check_calls_in_expr(&e.node, e.span, &scope, &locals, diags);
+                }
+            }
+            TopDecl::Test { body, .. }
+            | TopDecl::Property { body, .. }
+            | TopDecl::Bench { body, .. }
+            | TopDecl::Simulator { body, .. }
+            | TopDecl::Detector { body, .. }
+            | TopDecl::AttackModel { body, .. }
+            | TopDecl::Refine { body, .. } => {
+                let mut locals = BTreeSet::new();
+                check_calls_in_stmts(body, &scope, &mut locals, diags);
+            }
+            TopDecl::Theorem { proof, refine, .. } => {
+                check_calls_in_proof(proof, &scope, diags);
+                let mut locals = BTreeSet::new();
+                check_calls_in_stmts(refine, &scope, &mut locals, diags);
+            }
+            TopDecl::Lemma { proof, .. } => {
+                check_calls_in_proof(proof, &scope, diags);
+            }
+            TopDecl::Stmt(stmt) => {
+                check_calls_in_stmt(stmt, item.span, &scope, &mut top_locals, diags);
+            }
+            TopDecl::Level(_)
+            | TopDecl::Import(_)
+            | TopDecl::SecParam { .. }
+            | TopDecl::TypeAlias { .. }
+            | TopDecl::Struct { .. }
+            | TopDecl::Enum { .. }
+            | TopDecl::Sketch { .. } => {}
+        }
+    }
+}
+
+fn check_calls_in_proof(
+    items: &[Spanned<ProofItem>],
+    scope: &CallCheckScope,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in items {
+        match &item.node {
+            ProofItem::Case { body, .. } => check_calls_in_proof(body, scope, diags),
+            ProofItem::Game { patches, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in patches {
+                    match &p.node {
+                        GamePatch::Replace { target, replacement } => {
+                            check_calls_in_expr(&target.node, target.span, scope, &locals, diags);
+                            check_calls_in_expr(
+                                &replacement.node,
+                                replacement.span,
+                                scope,
+                                &locals,
+                                diags,
+                            );
+                        }
+                        GamePatch::OnHandler { guard, body, .. } => {
+                            let mut hlocals = locals.clone();
+                            if let Some(g) = guard {
+                                check_calls_in_expr(&g.node, g.span, scope, &hlocals, diags);
+                            }
+                            check_calls_in_stmts(body, scope, &mut hlocals, diags);
+                        }
+                        GamePatch::Stmt(s) => {
+                            check_calls_in_stmt(s, p.span, scope, &mut locals, diags);
+                        }
+                    }
+                }
+                check_calls_in_stmts(body, scope, &mut locals, diags);
+            }
+            ProofItem::Stmt(s) => {
+                let mut locals = BTreeSet::new();
+                check_calls_in_stmt(s, item.span, scope, &mut locals, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_calls_in_proto_stmts(
+    stmts: &[Spanned<ProtoStmt>],
+    scope: &CallCheckScope,
+    locals: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(fields) => {
+                for (fname, e) in fields {
+                    check_calls_in_expr(&e.node, e.span, scope, locals, diags);
+                    locals.insert(fname.clone());
+                }
+            }
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                check_calls_in_proto_stmts(body, scope, locals, diags);
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                let mut inner = locals.clone();
+                check_calls_in_stmts(body, scope, &mut inner, diags);
+            }
+            ProtoStmt::SendArrow { msg, .. } => {
+                check_calls_in_expr(&msg.node, msg.span, scope, locals, diags);
+            }
+            ProtoStmt::Stmt(s) => check_calls_in_stmt(s, item.span, scope, locals, diags),
+        }
+    }
+}
+
+fn check_calls_in_stmts(
+    stmts: &[Spanned<Stmt>],
+    scope: &CallCheckScope,
+    locals: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        check_calls_in_stmt(&s.node, s.span, scope, locals, diags);
+    }
+}
+
+fn check_calls_in_stmt(
+    stmt: &Stmt,
+    _span: Span,
+    scope: &CallCheckScope,
+    locals: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match stmt {
+        Stmt::Assign { pattern, value, .. } => {
+            check_calls_in_expr(&value.node, value.span, scope, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Sample { pattern, dist } => {
+            check_calls_in_expr(&dist.node, dist.span, scope, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Recv { pattern, source, .. } => {
+            check_calls_in_expr(&source.node, source.span, scope, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            check_calls_in_expr(&cond.node, cond.span, scope, locals, diags);
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for x in xs {
+                check_calls_in_expr(&x.node, x.span, scope, locals, diags);
+            }
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            check_calls_in_expr(&e.node, e.span, scope, locals, diags);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            check_calls_in_expr(&msg.node, msg.span, scope, locals, diags);
+        }
+        Stmt::Leak(args) | Stmt::Plot { args } => {
+            for a in args {
+                check_calls_in_expr(&a.value.node, a.value.span, scope, locals, diags);
+            }
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            check_calls_in_expr(&e.node, e.span, scope, locals, diags);
+        }
+        Stmt::For { var, iter, body } => {
+            check_calls_in_expr(&iter.node, iter.span, scope, locals, diags);
+            let mut inner = locals.clone();
+            collect_pattern_bound_names(var, &mut inner);
+            check_calls_in_stmts(body, scope, &mut inner, diags);
+        }
+        Stmt::While { cond, expected_iters, body } => {
+            check_calls_in_expr(&cond.node, cond.span, scope, locals, diags);
+            if let Some(ei) = expected_iters {
+                check_calls_in_expr(&ei.node, ei.span, scope, locals, diags);
+            }
+            let mut inner = locals.clone();
+            check_calls_in_stmts(body, scope, &mut inner, diags);
+        }
+        Stmt::Loop { body } => {
+            let mut inner = locals.clone();
+            check_calls_in_stmts(body, scope, &mut inner, diags);
+        }
+        Stmt::If { cond, then_branch, else_branch } => {
+            check_calls_in_expr(&cond.node, cond.span, scope, locals, diags);
+            let mut then_locals = locals.clone();
+            check_calls_in_stmts(then_branch, scope, &mut then_locals, diags);
+            if let Some(eb) = else_branch {
+                let mut else_locals = locals.clone();
+                check_calls_in_stmts(eb, scope, &mut else_locals, diags);
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            check_calls_in_expr(&scrutinee.node, scrutinee.span, scope, locals, diags);
+            for (pat, body) in arms {
+                let mut arm_locals = locals.clone();
+                collect_pattern_bound_names(pat, &mut arm_locals);
+                check_calls_in_stmts(body, scope, &mut arm_locals, diags);
+            }
+        }
+        Stmt::StepRound { round } => {
+            check_calls_in_expr(&round.node, round.span, scope, locals, diags);
+        }
+        Stmt::Time { expr, iters, .. } => {
+            check_calls_in_expr(&expr.node, expr.span, scope, locals, diags);
+            if let Some(it) = iters {
+                check_calls_in_expr(&it.node, it.span, scope, locals, diags);
+            }
+        }
+        Stmt::BigO { target, vary } => {
+            check_calls_in_expr(&target.node, target.span, scope, locals, diags);
+            for (_, v) in vary {
+                check_calls_in_expr(&v.node, v.span, scope, locals, diags);
+            }
+        }
+        Stmt::Return(None) | Stmt::Break(None) | Stmt::Continue | Stmt::Abort(_) => {}
+    }
+}
+
+fn check_calls_in_expr(
+    expr: &Expr,
+    span: Span,
+    scope: &CallCheckScope,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            if let Some(lit_kind) = non_callable_literal_kind(&callee.node) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_CALL_NON_CALLABLE",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "cannot call non-callable {lit_kind} literal `{}`",
+                            format_expr(&callee.node)
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(
+                        "Replace the callee with a declared function, scheme method, closure, or callable builtin.",
+                    ),
+                );
+            } else {
+                let container_hit: Option<(ContainerKind, String)> = match &callee.node {
+                    Expr::Ident(name) if !locals.contains(name) => {
+                        scope.containers.get(name).map(|k| (*k, name.clone()))
+                    }
+                    Expr::Field { base, field } => match &base.node {
+                        Expr::Ident(mod_name) if !locals.contains(mod_name) => scope
+                            .module_members
+                            .get(mod_name)
+                            .and_then(|m| m.get(field))
+                            .map(|k| (*k, format!("{mod_name}.{field}"))),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match container_hit {
+                    Some((ContainerKind::Scheme, sname)) => {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_SCHEME_INSTANTIATION_UNSUPPORTED",
+                                OvenVerdict::Raw,
+                                span,
+                                format!(
+                                    "parameterized scheme instantiation `{sname}(...)` is not yet supported"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Access `{sname}.<method>(...)` directly using its default parameters, or declare a concrete specialized scheme."
+                            )),
+                        );
+                    }
+                    Some((ContainerKind::Module, mname)) => {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_MODULE_INSTANTIATION_UNSUPPORTED",
+                                OvenVerdict::Raw,
+                                span,
+                                format!(
+                                    "parameterized module instantiation `{mname}(...)` is not yet supported"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Access `{mname}.<member>` directly using its default parameters, or define a concrete module."
+                            )),
+                        );
+                    }
+                    None => {}
+                }
+            }
+
+            check_calls_in_expr(&callee.node, callee.span, scope, locals, diags);
+            for (_, v) in using {
+                check_calls_in_expr(&v.node, v.span, scope, locals, diags);
+            }
+            for a in args {
+                check_calls_in_expr(&a.value.node, a.value.span, scope, locals, diags);
+            }
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            check_calls_in_expr(&inner.node, inner.span, scope, locals, diags);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_calls_in_expr(&lhs.node, lhs.span, scope, locals, diags);
+            check_calls_in_expr(&rhs.node, rhs.span, scope, locals, diags);
+        }
+        Expr::Field { base, .. } => {
+            check_calls_in_expr(&base.node, base.span, scope, locals, diags);
+        }
+        Expr::Index { base, index } => {
+            check_calls_in_expr(&base.node, base.span, scope, locals, diags);
+            check_calls_in_expr(&index.node, index.span, scope, locals, diags);
+        }
+        Expr::Slice { base, start, end } => {
+            check_calls_in_expr(&base.node, base.span, scope, locals, diags);
+            if let Some(s) = start {
+                check_calls_in_expr(&s.node, s.span, scope, locals, diags);
+            }
+            if let Some(e) = end {
+                check_calls_in_expr(&e.node, e.span, scope, locals, diags);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            check_calls_in_expr(&start.node, start.span, scope, locals, diags);
+            check_calls_in_expr(&end.node, end.span, scope, locals, diags);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_calls_in_expr(&x.node, x.span, scope, locals, diags);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                if !matches!(k.node, Expr::Ident(_)) {
+                    check_calls_in_expr(&k.node, k.span, scope, locals, diags);
+                }
+                check_calls_in_expr(&v.node, v.span, scope, locals, diags);
+            }
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        }
+        | Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            check_calls_in_expr(&iter.node, iter.span, scope, locals, diags);
+            let mut inner = locals.clone();
+            collect_pattern_bound_names(var, &mut inner);
+            if let Some(f) = filter {
+                check_calls_in_expr(&f.node, f.span, scope, &inner, diags);
+            }
+            check_calls_in_expr(&elem.node, elem.span, scope, &inner, diags);
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner = locals.clone();
+            for p in params {
+                if let Some(def) = &p.default {
+                    check_calls_in_expr(&def.node, def.span, scope, &inner, diags);
+                }
+                inner.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    check_calls_in_expr(&e.node, e.span, scope, &inner, diags);
+                }
+                LambdaBody::Block(stmts) => {
+                    check_calls_in_stmts(stmts, scope, &mut inner, diags);
+                }
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            check_calls_in_expr(&cond.node, cond.span, scope, locals, diags);
+            check_calls_in_expr(&then_expr.node, then_expr.span, scope, locals, diags);
+            check_calls_in_expr(&else_expr.node, else_expr.span, scope, locals, diags);
+        }
+        Expr::Realizes { proto, func } => {
+            check_calls_in_expr(&proto.node, proto.span, scope, locals, diags);
+            check_calls_in_expr(&func.node, func.span, scope, locals, diags);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            check_calls_in_expr(&construction.node, construction.span, scope, locals, diags);
+            check_calls_in_expr(&ideal.node, ideal.span, scope, locals, diags);
+            if let Some(sim) = simulator {
+                check_calls_in_expr(&sim.node, sim.span, scope, locals, diags);
+            }
+        }
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_)
+        | Expr::Ident(_) => {}
     }
 }

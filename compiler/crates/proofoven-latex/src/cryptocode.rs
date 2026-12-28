@@ -357,6 +357,10 @@ pub fn render_expr(expr: &Expr) -> String {
             match op {
                 UnaryOp::Neg => format!("-{inner}"),
                 UnaryOp::BitNot | UnaryOp::Not => format!(r"\neg {inner}"),
+                UnaryOp::Inv => match expr.node {
+                    Expr::Binary { .. } | Expr::Unary { .. } => format!("({inner})^{{-1}}"),
+                    _ => format!("{inner}^{{-1}}"),
+                },
             }
         }
         Expr::Binary { op, lhs, rhs } => {

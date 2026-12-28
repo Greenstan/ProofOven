@@ -269,6 +269,11 @@ def check_tm_grammar(tables: CanonicalTables) -> list[str]:
     if not any(r"\b(is)\s+" in p.get("match", "") for p in claim_patterns):
         errors.append("oven.tmLanguage.json#claim: missing contextual `is` rule (Spec 15 D12)")
 
+    # Shorthand scheme method head rule (Spec 13 Step 1)
+    shorthand_rule = repo.get("shorthand-method")
+    if not shorthand_rule or shorthand_rule.get("captures", {}).get("1", {}).get("name") != "entity.name.function.oven":
+        errors.append("oven.tmLanguage.json: missing #shorthand-method rule (Spec 13 Step 1)")
+
     return errors
 
 
@@ -298,6 +303,10 @@ def check_sublime_syntax(tables: CanonicalTables) -> list[str]:
         has_scheme_is = any(r.get("match") == r"\b(is)\b" for r in contexts.get("scheme-body", []))
         has_claim_is = any(r"\b(is)\s+" in r.get("match", "") for r in contexts.get("claim-body", []))
         has_reduction = any(r"\b(reduction)\s+" in r.get("match", "") for r in contexts.get("reduction", []))
+        has_shorthand_method = any(
+            r.get("captures", {}).get(1) == "entity.name.function.oven"
+            for r in contexts.get("shorthand-method", [])
+        )
     except ImportError:
         # Stdlib fallback if PyYAML is unavailable.
         m_decl = re.search(r"declarations:\s*\n\s*-\s*match:\s*'([^']+)'", raw)
@@ -313,6 +322,7 @@ def check_sublime_syntax(tables: CanonicalTables) -> list[str]:
         has_scheme_is = r"match: '\b(is)\b'" in raw and "scheme-is-body:" in raw
         has_claim_is = r"match: '\b(is)\s+({{dotted}})'" in raw
         has_reduction = r"match: '\b(reduction)\s+({{ident}})'" in raw
+        has_shorthand_method = "shorthand-method:" in raw and "1: entity.name.function.oven" in raw
 
     decl_words = _extract_word_alternation(decl_match, "sublime.declarations")
     errors.extend(_diff_sets("ProofOven.sublime-syntax#declarations", set(tables.unconditional_decls), decl_words))
@@ -342,6 +352,8 @@ def check_sublime_syntax(tables: CanonicalTables) -> list[str]:
         errors.append("ProofOven.sublime-syntax: missing contextual `is` in scheme-body")
     if not has_claim_is:
         errors.append("ProofOven.sublime-syntax: missing contextual `is` in claim-body (Spec 15 D12)")
+    if not has_shorthand_method:
+        errors.append("ProofOven.sublime-syntax: missing shorthand-method context (Spec 13 Step 1)")
     if not kind_match:
         errors.append("ProofOven.sublime-syntax: missing support.type.scheme-kind.oven in scheme-is-body")
     else:
@@ -394,6 +406,8 @@ def check_vim_syntax(tables: CanonicalTables) -> list[str]:
         errors.append("oven.vim: missing contextual ovenSchemeDecl / ovenSchemeIs regions")
     if r"syn match ovenClaimRealizes /\<is\>" not in raw:
         errors.append("oven.vim: missing contextual `is` match inside ovenClaim (Spec 15 D12)")
+    if r"syn match ovenFunc /^[ \t]\+\zs" not in raw:
+        errors.append("oven.vim: missing indented shorthand method `syn match ovenFunc` rule (Spec 13 Step 1)")
 
     m_kinds = re.search(r"syn match ovenType /\\<\\\(([^)]+)\\\)\\>/ contained", raw)
     if not m_kinds:
@@ -443,6 +457,8 @@ def check_web_highlight(tables: CanonicalTables) -> list[str]:
         errors.append("oven-highlight.ts: missing contextual `scheme` / `scheme-is` modes")
     if "text === 'is'" not in raw or "afterClaimIs" not in raw:
         errors.append("oven-highlight.ts: missing contextual `is` handling in scheme/claim modes")
+    if "SHORTHAND_METHOD_RE" not in raw or "SHORTHAND_EXCLUDED" not in raw:
+        errors.append("oven-highlight.ts: missing shorthand scheme method head rule (Spec 13 Step 1)")
 
     return errors
 

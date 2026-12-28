@@ -31,7 +31,7 @@ Bindings need **no mandatory `let`, `mut`, or `;`**. Semicolons remain allowed t
 
 **Compound assignments** (`+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=`) work on local variables, array indices, and struct/map fields:
 
-```oven
+```oven fragment
 acc += delta
 t[0] xor= Byte(F(2)^(round - 1))
 state.mask <<= 1
@@ -52,7 +52,7 @@ verify   abort    send     recv     and      or       not
 xor      true     false    forall   exists
 ```
 
-All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
+All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`, `is` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
 
 ```oven
 fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) -> Bits(128):
@@ -98,9 +98,9 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation — never bi
 
 | Prec | Operators (Canonical ASCII) | Assoc | Meaning |
 | :---: | :--- | :---: | :--- |
-| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `adjoint(U)` | Left | Call, index, slice, bit-range, field access, unitary dagger |
+| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `x^-1`, `adjoint(U)` | Left | Call, index, slice, bit-range, field access, postfix inverse (`f^-1(x)` is `(f^-1)(x)`), unitary dagger |
 | **13** | `-x`, `~x`, `not x` / `!x`, `\|S\|` | Prefix | Arithmetic negation, bitwise NOT, logical NOT, cardinality |
-| **12** | `^` | Right | Exponentiation (`g^a`, `x^-1`, `2^lambda`, `X^256`) |
+| **12** | `^` | Right | Exponentiation (`g^a`, `2^lambda`, `X^256`, `x ^ -2`) |
 | **11** | `tensor`, `after` / `@>` | Left | Tensor product, sequential package composition |
 | **10** | `*`, `/`, `%`, `clmul` | Left | Multiply, divide, modulo, carry-less multiply |
 | **9** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word, set difference `A - B`) |
@@ -172,7 +172,7 @@ assert((~b) == Byte(0x7e))        // 8-bit bitwise NOT
 
 Alongside indented `if`/`else` blocks, single-line expressions use `if cond then expr1 else expr2`:
 
-```oven
+```oven fragment
 inv = if x == F(0) then F(0) else F(x)^-1
 ```
 
@@ -226,7 +226,7 @@ fn sample_bounded(q: Nat, bound: Nat) -> Nat:
 
 List, matrix, and set comprehensions keep cryptographic transformations concise and readable:
 
-```oven
+```oven fragment
 // 1D list comprehension with optional filter
 evens = [ x * 2 | x in 0..8 if x % 2 == 0 ]
 
