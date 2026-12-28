@@ -6,6 +6,16 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#attributes" },
+    { "include": "#import" },
+    { "include": "#threat" },
+    { "include": "#assumptions" },
+    { "include": "#claim" },
+    { "include": "#refine" },
+    { "include": "#advantage" },
+    { "include": "#proof" },
+    { "include": "#models" },
+    { "include": "#declaration-names" },
+    { "include": "#namespaced" },
     { "include": "#declarations" },
     { "include": "#keywords" },
     { "include": "#operators" },
@@ -51,6 +61,278 @@
       "name": "meta.attribute.oven",
       "match": "@[A-Za-z_][A-Za-z0-9_]*"
     },
+    "import": {
+      "comment": "import std.crypto.SHA256 / import std.assump.{DDH, DLOG}: path segments are namespaces, std.assump members are assumptions.",
+      "name": "meta.import.oven",
+      "begin": "\\b(import)\\b",
+      "beginCaptures": { "1": { "name": "keyword.control.import.oven" } },
+      "end": "(?=$|//)",
+      "patterns": [
+        {
+          "begin": "\\b(assump)\\s*(\\.)",
+          "beginCaptures": {
+            "1": { "name": "entity.name.namespace.oven" },
+            "2": { "name": "punctuation.accessor.oven" }
+          },
+          "end": "(?=$|//)",
+          "patterns": [
+            { "name": "support.class.assumption.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)",
+          "captures": {
+            "1": { "name": "entity.name.namespace.oven" },
+            "2": { "name": "punctuation.accessor.oven" }
+          }
+        },
+        { "name": "entity.name.namespace.oven", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+        { "name": "entity.name.function.oven", "match": "\\b[a-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "threat": {
+      "comment": "`threat` takes free-form text: known adversary modes/classes/models are highlighted, the remaining prose is a description.",
+      "name": "meta.threat.oven",
+      "begin": "\\b(threat)\\b\\s*(:)?",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.oven" },
+        "2": { "name": "punctuation.separator.key-value.oven" }
+      },
+      "end": "(?=$|//)",
+      "contentName": "string.unquoted.threat.oven",
+      "patterns": [
+        { "include": "#threat-terms" }
+      ]
+    },
+    "threat-terms": {
+      "patterns": [
+        { "name": "constant.language.adversary-class.oven", "match": "\\b(PPT|QPT|unbounded)\\b" },
+        {
+          "name": "storage.modifier.threat.oven",
+          "match": "\\b(semi-honest|honest-but-curious|malicious|covert|passive|active|static|adaptive|Mobile)\\b"
+        },
+        { "name": "constant.numeric.threshold.oven", "match": "\\b[0-9]+-of-[0-9]+\\b" },
+        { "name": "keyword.control.oven", "match": "\\bin\\b" },
+        { "include": "#models" },
+        { "include": "#numbers" }
+      ]
+    },
+    "assumptions": {
+      "comment": "assuming DDH(G), PRF(SHA256) / requires ZKP.KnowledgeSoundness: top-level names are assumptions, parenthesised arguments are ordinary expressions.",
+      "name": "meta.assumptions.oven",
+      "begin": "\\b(assuming\\b|requires\\b(?=\\s+[A-Z]))",
+      "beginCaptures": { "1": { "name": "keyword.control.oven" } },
+      "end": "(?=$|//)",
+      "patterns": [
+        { "include": "#paren-group" },
+        { "name": "support.class.assumption.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\b" },
+        { "include": "#operators" }
+      ]
+    },
+    "paren-group": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        { "include": "#paren-group" },
+        { "include": "$self" }
+      ]
+    },
+    "advantage": {
+      "comment": "Adv(DDH(G)): the argument of Adv names an assumption.",
+      "patterns": [
+        {
+          "begin": "\\b(Adv)\\s*(\\()",
+          "beginCaptures": {
+            "1": { "name": "support.function.builtin.oven" },
+            "2": { "name": "punctuation.section.parens.begin.oven" }
+          },
+          "end": "\\)",
+          "endCaptures": { "0": { "name": "punctuation.section.parens.end.oven" } },
+          "patterns": [
+            { "include": "#paren-group" },
+            { "include": "#strings" },
+            { "name": "support.class.assumption.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\b" },
+            { "include": "#operators" }
+          ]
+        },
+        { "name": "support.function.builtin.oven", "match": "\\bPr(?=\\s*\\[)" }
+      ]
+    },
+    "claim": {
+      "comment": "claim: Real_X ~= Ideal_Y / claim: Proto realizes F: top-level names are games (or the realized functionality).",
+      "name": "meta.claim.oven",
+      "begin": "\\b(claim)\\s*(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.oven" },
+        "2": { "name": "punctuation.separator.key-value.oven" }
+      },
+      "end": "(?=$|//)",
+      "patterns": [
+        {
+          "match": "\\b(realizes)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "entity.name.type.functionality.oven" }
+          }
+        },
+        { "include": "#advantage" },
+        { "include": "#paren-group" },
+        { "include": "#operators" },
+        { "include": "#numbers" },
+        { "name": "entity.name.type.game.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "refine": {
+      "comment": "refine <theorem>: block, until the next line indented no deeper than `refine`.",
+      "name": "meta.refine.oven",
+      "begin": "^([ \\t]*)(refine)\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+      "beginCaptures": {
+        "2": { "name": "keyword.declaration.oven" },
+        "3": { "name": "entity.name.function.theorem.oven" }
+      },
+      "end": "^(?!\\1[ \\t]+\\S)(?=[ \\t]*\\S)",
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "^[ \\t]*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)(?!:)",
+          "captures": {
+            "1": { "name": "keyword.other.refine-field.oven" },
+            "2": { "name": "punctuation.separator.key-value.oven" }
+          }
+        },
+        {
+          "comment": "estimators: DLOG(G) = PollardRho",
+          "match": "^[ \\t]*([A-Za-z_][A-Za-z0-9_.]*)(\\([^)]*\\))\\s*(=)\\s*([A-Za-z_][A-Za-z0-9_/]*)\\s*(?=$|//)",
+          "captures": {
+            "1": { "name": "support.class.assumption.oven" },
+            "2": { "patterns": [{ "include": "$self" }] },
+            "3": { "name": "keyword.operator.assignment.oven" },
+            "4": { "name": "support.constant.estimator.oven" }
+          }
+        },
+        { "name": "storage.modifier.security-target.oven", "match": "\\b(classical|quantum|pq)\\b(?=\\s+[0-9])" },
+        {
+          "match": "\\b([0-9][0-9_]*)\\s+(bits?)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.integer.oven" },
+            "2": { "name": "keyword.other.unit.oven" }
+          }
+        },
+        { "name": "constant.language.metric.oven", "match": "\\b(br-fixed|mw-workfactor)\\b" },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(=)(?!=)",
+          "captures": {
+            "1": { "name": "variable.parameter.oven" },
+            "2": { "name": "keyword.operator.assignment.oven" }
+          }
+        },
+        { "include": "$self" }
+      ]
+    },
+    "proof": {
+      "patterns": [
+        {
+          "comment": "by reduce DDH(G) using Red_X",
+          "match": "\\b(by)\\s+(reduce)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "support.function.strategy.oven" },
+            "3": { "name": "support.class.assumption.oven" }
+          }
+        },
+        {
+          "match": "\\b(by)\\s+(reduce|egg|canonicalize|hybrid|bad_event|h_coeff|indiff|agm|ggm|stat_tvd|renyi|qrom_o2h|forking|tree_forking|induct|sim_synth|admit|lean)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "support.function.strategy.oven" }
+          }
+        },
+        {
+          "comment": "using Red_X / using Sim_C / using some_lemma (but not `using H = SHA256`)",
+          "match": "\\b(using)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)(?![A-Za-z0-9_.]|\\s*=)",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "entity.name.function.reduction.oven" }
+          }
+        },
+        {
+          "match": "(~>)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.operator.arrow.oven" },
+            "2": { "name": "entity.name.type.game.oven" }
+          }
+        },
+        {
+          "match": "\\b(game)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.oven" },
+            "2": { "name": "entity.name.type.game.oven" }
+          }
+        },
+        { "name": "entity.name.type.game.oven", "match": "\\b(Real|Ideal)(?=\\s*\\()" },
+        {
+          "comment": "A hop chain starts with a lone game name on its own line.",
+          "match": "^[ \\t]*((?:Real|Ideal|Hyb)[A-Za-z0-9_]*|[HG][0-9][A-Za-z0-9_]*)[ \\t]*(?=$|//)",
+          "captures": { "1": { "name": "entity.name.type.game.oven" } }
+        },
+        {
+          "match": "\\b(case)\\s+(honest|corrupt)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "storage.modifier.corruption.oven" }
+          }
+        }
+      ]
+    },
+    "models": {
+      "name": "support.type.model.oven",
+      "match": "\\b(ROM|QROM|AGM|GGM|LazyRO)(?=\\s*\\()"
+    },
+    "declaration-names": {
+      "patterns": [
+        {
+          "match": "\\b(theorem|lemma)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.oven" },
+            "2": { "name": "entity.name.function.theorem.oven" }
+          }
+        },
+        {
+          "match": "\\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|oracle_model|algebra)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.oven" },
+            "2": { "name": "entity.name.type.oven" }
+          }
+        },
+        {
+          "match": "\\b(secparam)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.oven" },
+            "2": { "name": "variable.parameter.oven" }
+          }
+        }
+      ]
+    },
+    "namespaced": {
+      "comment": "Curve.P192 / ZKP.HVZK (namespace + constant member); TLP.lock(...) (namespace + function). Not applied after a `.` (field access).",
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_.])([A-Z][A-Za-z0-9_]*)(\\.)([A-Z][A-Za-z0-9_]*)\\b(?!\\s*\\(|\\.)",
+          "captures": {
+            "1": { "name": "entity.name.namespace.oven" },
+            "2": { "name": "punctuation.accessor.oven" },
+            "3": { "name": "constant.other.member.oven" }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_.])([A-Z][A-Za-z0-9_]*)(\\.)(?=[A-Za-z_])",
+          "captures": {
+            "1": { "name": "entity.name.namespace.oven" },
+            "2": { "name": "punctuation.accessor.oven" }
+          }
+        }
+      ]
+    },
     "declarations": {
       "match": "\\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\\b",
       "name": "keyword.declaration.oven"
@@ -59,7 +341,7 @@
       "patterns": [
         {
           "name": "keyword.control.oven",
-          "match": "\\b(import|fn|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\\b"
+          "match": "\\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\\b"
         },
         {
           "name": "keyword.operator.assignment.compound.oven",

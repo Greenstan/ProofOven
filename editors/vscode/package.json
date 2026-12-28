@@ -14,6 +14,9 @@
     "Other"
   ],
   "icon": "icons/oven.svg",
+  "scripts": {
+    "test:grammar": "npx --yes vscode-tmgrammar-test@0.1.3 -g syntaxes/oven.tmLanguage.json ../test/highlight.test.oven"
+  },
   "contributes": {
     "languages": [
       {

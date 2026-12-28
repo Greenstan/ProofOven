@@ -381,6 +381,32 @@ kbd {
 .po-tok-fn {
   color: #8250df;
 }
+/* Contextual kinds: colours follow the github-light scope rules for the matching
+   TextMate scopes in editors/vscode/syntaxes/oven.tmLanguage.json */
+.po-tok-strategy, /* support.function.strategy */
+.po-tok-assumption, /* support.class.assumption */
+.po-tok-estimator, /* support.constant.estimator */
+.po-tok-constant /* constant.language / constant.other.member */ {
+  color: #0550ae;
+}
+.po-tok-assumption {
+  font-style: italic;
+}
+.po-tok-game, /* entity.name.type.game */
+.po-tok-entity, /* entity.name.type */
+.po-tok-namespace, /* entity.name.namespace */
+.po-tok-model, /* support.type.model (same as .po-tok-type) */
+.po-tok-param /* variable.parameter */ {
+  color: #953800;
+}
+.po-tok-modifier, /* storage.modifier */
+.po-tok-field, /* keyword.other.refine-field */
+.po-tok-unit /* keyword.other.unit */ {
+  color: #cf222e;
+}
+.po-tok-threat-text /* string.unquoted.threat */ {
+  color: #0a3069;
+}
 
 .dark .po-tok-comment {
   color: #768390;
@@ -416,6 +442,27 @@ kbd {
 }
 .dark .po-tok-fn {
   color: #dcbdfb;
+}
+.dark .po-tok-strategy,
+.dark .po-tok-assumption,
+.dark .po-tok-estimator,
+.dark .po-tok-constant {
+  color: #6cb6ff;
+}
+.dark .po-tok-game,
+.dark .po-tok-entity,
+.dark .po-tok-namespace,
+.dark .po-tok-model,
+.dark .po-tok-param {
+  color: #f69d50;
+}
+.dark .po-tok-modifier,
+.dark .po-tok-field,
+.dark .po-tok-unit {
+  color: #f47067;
+}
+.dark .po-tok-threat-text {
+  color: #96d0ff;
 }
 
 /* Tool showcase accent text: crisp contrast in both light and dark modes */

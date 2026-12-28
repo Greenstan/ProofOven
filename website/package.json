@@ -8,7 +8,8 @@
     "build": "vite build",
     "build:wasm": "cd ../compiler/crates/proofoven-wasm && wasm-pack build --target web --out-dir ../../../website/public/wasm --no-pack --release",
     "preview": "vite preview --port 4173",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests/"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.172.1",

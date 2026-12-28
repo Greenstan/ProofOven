@@ -1,0 +1,129 @@
+// SYNTAX TEST "source.oven" "ProofOven contextual highlighting (shared fixture: VS Code, website, Vim)"
+level L2
+import std.assump.{DDH, DLOG}
+//     ^^^ entity.name.namespace.oven
+//         ^^^^^^ entity.name.namespace.oven
+//                 ^^^ support.class.assumption.oven
+//                      ^^^^ support.class.assumption.oven
+import std.adv.TLP
+// <---- keyword.control.import.oven
+//     ^^^ entity.name.namespace.oven
+//             ^^^ entity.name.namespace.oven
+
+module C02_P192_Weak(secparam lambda = 128):
+//     ^^^^^^^^^^^^^ entity.name.type.oven
+//                   ^^^^^^^^ keyword.declaration.oven
+//                            ^^^^^^ variable.parameter.oven
+  algebra G : PrimeOrderGroup(192)
+//        ^ entity.name.type.oven
+
+  protocol ElGamal_P192
+//         ^^^^^^^^^^^^ entity.name.type.oven
+    assuming DDH(G), ZKP.KnowledgeSoundness
+//  ^^^^^^^^ keyword.control.oven
+//           ^^^ support.class.assumption.oven
+//               ^ - support.class.assumption.oven
+//                   ^^^^^^^^^^^^^^^^^^^^^^ support.class.assumption.oven
+    threat   malicious static (1-of-2, QPT) in QROM(H_fo)
+//  ^^^^^^ keyword.control.oven
+//           ^^^^^^^^^ storage.modifier.threat.oven
+//                     ^^^^^^ storage.modifier.threat.oven
+//                             ^^^^^^ constant.numeric.threshold.oven
+//                                     ^^^ constant.language.adversary-class.oven
+//                                          ^^ keyword.control.oven
+//                                             ^^^^ support.type.model.oven
+    oracles  H_fo: QROM("c02/fo")
+//                 ^^^^ support.type.model.oven
+
+  protocol Settlement
+    requires delta >= 1
+//  ^^^^^^^^ keyword.control.oven
+//           ^^^^^ - support.class.assumption.oven
+
+  theorem elgamal_p192_weak
+//        ^^^^^^^^^^^^^^^^^ entity.name.function.theorem.oven
+    assuming DDH(G)
+//           ^^^ support.class.assumption.oven
+    threat   chosen-plaintext adversary (PPT)
+//           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.threat.oven
+//                            ^^^^^^^^^ - entity.name.function.oven
+//                                       ^^^ constant.language.adversary-class.oven
+    claim:   Real_EG_P192 ~= Ideal_EG
+//           ^^^^^^^^^^^^ entity.name.type.game.oven
+//                           ^^^^^^^^ entity.name.type.game.oven
+    bound:   Adv(DDH(G))
+//           ^^^ support.function.builtin.oven
+//               ^^^ support.class.assumption.oven
+//                   ^ - support.class.assumption.oven
+  proof:
+    Real_EG_P192
+//  ^^^^^^^^^^^^ entity.name.type.game.oven
+      ~> H1 by egg (group_exp_comm)
+//       ^^ entity.name.type.game.oven
+//          ^^ keyword.control.oven
+//             ^^^ support.function.strategy.oven
+      ~> Ideal_EG by reduce DDH(G) using Red_EG_P192 | loss: Adv(DDH(G))
+//       ^^^^^^^^ entity.name.type.game.oven
+//                   ^^^^^^ support.function.strategy.oven
+//                          ^^^ support.class.assumption.oven
+//                                 ^^^^^ keyword.control.oven
+//                                       ^^^^^^^^^^^ entity.name.function.reduction.oven
+//                                                               ^^^ support.class.assumption.oven
+
+  theorem psica_privacy
+    claim:   PSI_CA realizes F_PSI_CA
+//           ^^^^^^ entity.name.type.game.oven
+//                  ^^^^^^^^ keyword.control.oven
+//                           ^^^^^^^^ entity.name.type.functionality.oven
+  proof:
+    case corrupt(C) using Sim_C:
+//       ^^^^^^^ storage.modifier.corruption.oven
+//                        ^^^^^ entity.name.function.reduction.oven
+      game H2 = H1 with:
+//         ^^ entity.name.type.game.oven
+        replace H by LazyRO(H)
+//                   ^^^^^^ support.type.model.oven
+//                   ^^^^^^ - support.function.strategy.oven
+      Real(PSI_CA)
+//    ^^^^ entity.name.type.game.oven
+        ~> Ideal(Sim_C) by stat_tvd (birthday_bound) | loss: 0
+//         ^^^^^ entity.name.type.game.oven
+//                         ^^^^^^^^ support.function.strategy.oven
+
+  refine elgamal_p192_weak:
+//^^^^^^ keyword.declaration.oven
+//       ^^^^^^^^^^^^^^^^^ entity.name.function.theorem.oven
+    profile: lambda = 128, metric = br-fixed
+//  ^^^^^^^ keyword.other.refine-field.oven
+//           ^^^^^^ variable.parameter.oven
+//                         ^^^^^^ variable.parameter.oven
+//                                  ^^^^^^^^ constant.language.metric.oven
+    target: classical 128 bits
+//  ^^^^^^ keyword.other.refine-field.oven
+//          ^^^^^^^^^ storage.modifier.security-target.oven
+//                    ^^^ constant.numeric.integer.oven
+//                        ^^^^ keyword.other.unit.oven
+    params: G = Curve.P192
+//  ^^^^^^ keyword.other.refine-field.oven
+//          ^ variable.parameter.oven
+//              ^^^^^ entity.name.namespace.oven
+//                    ^^^^ constant.other.member.oven
+    estimators:
+//  ^^^^^^^^^^ keyword.other.refine-field.oven
+      DLOG(G) = PollardRho
+//    ^^^^ support.class.assumption.oven
+//              ^^^^^^^^^^ support.constant.estimator.oven
+
+test "contextual words stay ordinary outside their context":
+  target = 5
+//^^^^^^ - keyword.other.refine-field.oven
+  bits = target + 1
+//^^^^ - keyword.other.unit.oven
+  reduce = 2
+//^^^^^^ - support.function.strategy.oven
+  res = TLP.lock(msg, 3, N)
+//      ^^^ entity.name.namespace.oven
+//          ^^^^ entity.name.function.oven
+  out = res_real.Bob.output
+//               ^^^ - entity.name.namespace.oven
+  print(target)

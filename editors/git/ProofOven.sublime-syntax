@@ -1,5 +1,6 @@
 %YAML 1.2
 ---
+# Mirrors editors/vscode/syntaxes/oven.tmLanguage.json (same scopes, same contexts).
 name: ProofOven
 file_extensions:
   - oven
@@ -8,11 +9,26 @@ file_extensions:
 scope: source.oven
 version: 2
 
+variables:
+  ident: '[A-Za-z_][A-Za-z0-9_]*'
+  dotted: '[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*'
+  line_end: '(?=$|//)'
+
 contexts:
   main:
     - include: comments
     - include: strings
     - include: attributes
+    - include: import
+    - include: threat
+    - include: assumptions
+    - include: claim
+    - include: refine
+    - include: advantage
+    - include: proof
+    - include: models
+    - include: declaration-names
+    - include: namespaced
     - include: declarations
     - include: keywords
     - include: operators
@@ -57,12 +73,244 @@ contexts:
     - match: '@[A-Za-z_][A-Za-z0-9_]*'
       scope: meta.attribute.oven
 
+  # import std.crypto.SHA256 / import std.assump.{DDH, DLOG}
+  import:
+    - match: '\b(import)\b'
+      captures:
+        1: keyword.control.import.oven
+      push: import-body
+
+  import-body:
+    - meta_scope: meta.import.oven
+    - match: '{{line_end}}'
+      pop: true
+    - match: '\b(assump)\s*(\.)'
+      captures:
+        1: entity.name.namespace.oven
+        2: punctuation.accessor.oven
+      set: import-assump-body
+    - match: '\b({{ident}})\s*(\.)'
+      captures:
+        1: entity.name.namespace.oven
+        2: punctuation.accessor.oven
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: entity.name.namespace.oven
+    - match: '\b[a-z_][A-Za-z0-9_]*\b'
+      scope: entity.name.function.oven
+
+  import-assump-body:
+    - meta_scope: meta.import.oven
+    - match: '{{line_end}}'
+      pop: true
+    - match: '\b{{ident}}\b'
+      scope: support.class.assumption.oven
+
+  # threat <free text>: known modes/classes/models highlighted, the rest is a description
+  threat:
+    - match: '\b(threat)\b\s*(:)?'
+      captures:
+        1: keyword.control.oven
+        2: punctuation.separator.key-value.oven
+      push: threat-body
+
+  threat-body:
+    - meta_scope: meta.threat.oven
+    - meta_content_scope: string.unquoted.threat.oven
+    - match: '{{line_end}}'
+      pop: true
+    - include: threat-terms
+
+  threat-terms:
+    - match: '\b(PPT|QPT|unbounded)\b'
+      scope: constant.language.adversary-class.oven
+    - match: '\b(semi-honest|honest-but-curious|malicious|covert|passive|active|static|adaptive|Mobile)\b'
+      scope: storage.modifier.threat.oven
+    - match: '\b[0-9]+-of-[0-9]+\b'
+      scope: constant.numeric.threshold.oven
+    - match: '\bin\b'
+      scope: keyword.control.oven
+    - include: models
+    - include: numbers
+
+  # assuming DDH(G), PRF(SHA256) / requires ZKP.KnowledgeSoundness (but not `requires delta >= 1`)
+  assumptions:
+    - match: '\b(assuming\b|requires\b(?=\s+[A-Z]))'
+      captures:
+        1: keyword.control.oven
+      push: assumptions-body
+
+  assumptions-body:
+    - meta_scope: meta.assumptions.oven
+    - match: '{{line_end}}'
+      pop: true
+    - include: paren-group
+    - match: '\b{{dotted}}\b'
+      scope: support.class.assumption.oven
+    - include: operators
+
+  paren-group:
+    - match: '\('
+      push: paren-group-body
+
+  paren-group-body:
+    - match: '\)'
+      pop: true
+    - include: paren-group
+    - include: main
+
+  # Adv(DDH(G)): the argument names an assumption
+  advantage:
+    - match: '\b(Adv)\s*(\()'
+      captures:
+        1: support.function.builtin.oven
+        2: punctuation.section.parens.begin.oven
+      push: advantage-body
+    - match: '\bPr(?=\s*\[)'
+      scope: support.function.builtin.oven
+
+  advantage-body:
+    - match: '\)'
+      scope: punctuation.section.parens.end.oven
+      pop: true
+    - include: paren-group
+    - include: strings
+    - match: '\b{{dotted}}\b'
+      scope: support.class.assumption.oven
+    - include: operators
+
+  # claim: Real_X ~= Ideal_Y / claim: Proto realizes F
+  claim:
+    - match: '\b(claim)\s*(:)'
+      captures:
+        1: keyword.control.oven
+        2: punctuation.separator.key-value.oven
+      push: claim-body
+
+  claim-body:
+    - meta_scope: meta.claim.oven
+    - match: '{{line_end}}'
+      pop: true
+    - match: '\b(realizes)\s+({{ident}})'
+      captures:
+        1: keyword.control.oven
+        2: entity.name.type.functionality.oven
+    - include: advantage
+    - include: paren-group
+    - include: operators
+    - include: numbers
+    - match: '\b{{ident}}\b'
+      scope: entity.name.type.game.oven
+
+  # refine <theorem>: until the next line indented no deeper than `refine`
+  refine:
+    - match: '^([ \t]*)(refine)\b(?:\s+({{ident}}))?'
+      captures:
+        2: keyword.declaration.oven
+        3: entity.name.function.theorem.oven
+      push: refine-body
+
+  refine-body:
+    - meta_scope: meta.refine.oven
+    - match: '^(?!\1[ \t]+\S)(?=[ \t]*\S)'
+      pop: true
+    - include: comments
+    - match: '^[ \t]*({{ident}})\s*(:)(?!:)'
+      captures:
+        1: keyword.other.refine-field.oven
+        2: punctuation.separator.key-value.oven
+    # estimators: DLOG(G) = PollardRho
+    - match: '^[ \t]*([A-Za-z_][A-Za-z0-9_.]*)(?=\([^)]*\)\s*=\s*[A-Za-z_][A-Za-z0-9_/]*\s*(?:$|//))'
+      captures:
+        1: support.class.assumption.oven
+    - match: '(?<=\))\s*(=)\s*([A-Za-z_][A-Za-z0-9_/]*)(?=\s*(?:$|//))'
+      captures:
+        1: keyword.operator.assignment.oven
+        2: support.constant.estimator.oven
+    - match: '\b(classical|quantum|pq)\b(?=\s+[0-9])'
+      scope: storage.modifier.security-target.oven
+    - match: '\b([0-9][0-9_]*)\s+(bits?)\b'
+      captures:
+        1: constant.numeric.integer.oven
+        2: keyword.other.unit.oven
+    - match: '\b(br-fixed|mw-workfactor)\b'
+      scope: constant.language.metric.oven
+    - match: '\b({{ident}})\s*(=)(?!=)'
+      captures:
+        1: variable.parameter.oven
+        2: keyword.operator.assignment.oven
+    - include: main
+
+  proof:
+    # by reduce DDH(G)
+    - match: '\b(by)\s+(reduce)\s+({{dotted}})'
+      captures:
+        1: keyword.control.oven
+        2: support.function.strategy.oven
+        3: support.class.assumption.oven
+    - match: '\b(by)\s+(reduce|egg|canonicalize|hybrid|bad_event|h_coeff|indiff|agm|ggm|stat_tvd|renyi|qrom_o2h|forking|tree_forking|induct|sim_synth|admit|lean)\b'
+      captures:
+        1: keyword.control.oven
+        2: support.function.strategy.oven
+    # using Red_X / using Sim_C (but not `using H = SHA256`)
+    - match: '\b(using)\s+({{dotted}})(?![A-Za-z0-9_.]|\s*=)'
+      captures:
+        1: keyword.control.oven
+        2: entity.name.function.reduction.oven
+    - match: '(~>)\s*({{ident}})'
+      captures:
+        1: keyword.operator.arrow.oven
+        2: entity.name.type.game.oven
+    - match: '\b(game)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: entity.name.type.game.oven
+    - match: '\b(Real|Ideal)(?=\s*\()'
+      scope: entity.name.type.game.oven
+    # a hop chain starts with a lone game name on its own line
+    - match: '^[ \t]*((?:Real|Ideal|Hyb)[A-Za-z0-9_]*|[HG][0-9][A-Za-z0-9_]*)[ \t]*(?=$|//)'
+      captures:
+        1: entity.name.type.game.oven
+    - match: '\b(case)\s+(honest|corrupt)\b'
+      captures:
+        1: keyword.control.oven
+        2: storage.modifier.corruption.oven
+
+  models:
+    - match: '\b(ROM|QROM|AGM|GGM|LazyRO)(?=\s*\()'
+      scope: support.type.model.oven
+
+  declaration-names:
+    - match: '\b(theorem|lemma)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: entity.name.function.theorem.oven
+    - match: '\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|oracle_model|algebra)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: entity.name.type.oven
+    - match: '\b(secparam)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: variable.parameter.oven
+
+  # Curve.P192 / ZKP.HVZK (namespace + constant); TLP.lock(...) (namespace + function); not after `.`
+  namespaced:
+    - match: '(?<![A-Za-z0-9_.])([A-Z][A-Za-z0-9_]*)(\.)([A-Z][A-Za-z0-9_]*)\b(?!\s*\(|\.)'
+      captures:
+        1: entity.name.namespace.oven
+        2: punctuation.accessor.oven
+        3: constant.other.member.oven
+    - match: '(?<![A-Za-z0-9_.])([A-Z][A-Za-z0-9_]*)(\.)(?=[A-Za-z_])'
+      captures:
+        1: entity.name.namespace.oven
+        2: punctuation.accessor.oven
+
   declarations:
     - match: '\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\b'
       scope: keyword.declaration.oven
 
   keywords:
-    - match: '\b(import|fn|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\b'
+    - match: '\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\b'
       scope: keyword.control.oven
     - match: '\bxor='
       scope: keyword.operator.assignment.compound.oven
