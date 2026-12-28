@@ -1,0 +1,11 @@
+level L1
+test "tvd identical sample lists":
+  xs = [ (<-$ uniform(0..2)) | _ in 0..100 ]
+  ys = [ (<-$ uniform(0..2)) | _ in 0..100 ]
+  print("tvd(xs,ys) =", tvd(xs, ys))
+  assert(tvd(xs, ys) < 0.01)
+
+test "tiny prob":
+  p = Pr[bernoulli(0.000001)]
+  print("Pr tiny =", p)
+  assert(p > 0, "true probability is > 0")

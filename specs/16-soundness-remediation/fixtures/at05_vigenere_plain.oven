@@ -1,0 +1,3 @@
+level L1
+fn plain_vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]

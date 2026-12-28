@@ -1,0 +1,6 @@
+level L1
+fn sigma_prove(pk: Int, r: Int) -> (Int, Int):
+  A = g^r
+  c = H(A)
+  z = r + c * sk
+  return (A, z)

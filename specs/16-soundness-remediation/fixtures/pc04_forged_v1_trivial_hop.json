@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "rigor_level": "L3",
+  "protocol_name": "ElgamalIndCpa",
+  "theorem_name": "elgamal_ind_cpa",
+  "typed_ir_blake3": "4b6a8c70bf5458ba531d5fc9b2efcb53570a0afbba770ce57c926305b32c731a",
+  "proof_pure_digest": "9f7ff46f7e808d883e4d85383f5acbb5d364073de70970455ecc663b36b4108d",
+  "claim_start": "FakeReal",
+  "claim_end": "FakeIdeal",
+  "declared_assumptions": [
+    "DDH(G)"
+  ],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {
+      "Adv(DDH(G))": {
+        "num": "1",
+        "den": "1"
+      }
+    }
+  },
+  "hops": [
+    {
+      "from_game": "FakeReal",
+      "to_game": "FakeIdeal",
+      "loss": {
+        "const_part": {
+          "num": "0",
+          "den": "1"
+        },
+        "terms": {}
+      },
+      "evidence": {
+        "kind": "crypto_expr_equiv",
+        "lhs": {
+          "node": "var",
+          "data": "x"
+        },
+        "rhs": {
+          "node": "var",
+          "data": "x"
+        },
+        "steps": []
+      }
+    }
+  ],
+  "axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "lrat_proofs": []
+}

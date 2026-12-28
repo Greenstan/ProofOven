@@ -1,0 +1,6 @@
+level L1
+fn sigma_prove_renamed(pk: Int, r: Int) -> (Int, Int):
+  A = g^r
+  beta = H(A)
+  z = r + beta * sk
+  return (A, z)

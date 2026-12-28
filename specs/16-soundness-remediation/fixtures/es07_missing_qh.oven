@@ -1,0 +1,15 @@
+level L2
+module M(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem t
+    assuming DDH(G)
+    claim: G0 ~=_c G0
+    bound: q_H^2 / 2^lambda
+  proof:
+    by admit
+  refine t:
+    target: classical 128 bits
+    profile: lambda = 128, delta = 1
+    params: G = Curve.P256

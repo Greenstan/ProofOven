@@ -1,0 +1,8 @@
+level L1
+test "realizes tautology":
+  print("realizes =>", ("hello" realizes "goodbye"))
+  assert("hello" realizes "goodbye")
+
+test "indiff tautology":
+  print("indiff =>", ("hello" indiff "world" using "sim"))
+  assert("hello" indiff "world" using "sim")

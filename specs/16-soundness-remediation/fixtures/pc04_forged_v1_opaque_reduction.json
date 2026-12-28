@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "rigor_level": "L3",
+  "protocol_name": "P",
+  "theorem_name": "forged",
+  "typed_ir_blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+  "proof_pure_digest": "275ecae20080faa88e1607f417a608a056851c33730ae998fb49c9146254b3a1",
+  "claim_start": "Real",
+  "claim_end": "Ideal",
+  "declared_assumptions": [
+    "DDH(G)"
+  ],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {}
+  },
+  "hops": [
+    {
+      "from_game": "Real",
+      "to_game": "Ideal",
+      "loss": {
+        "const_part": {
+          "num": "0",
+          "den": "1"
+        },
+        "terms": {}
+      },
+      "evidence": {
+        "kind": "reduction",
+        "assumption_name": "DDH(G)",
+        "adversary_name": "Red_in_name_only",
+        "advantage_factor": {
+          "num": "1",
+          "den": "1"
+        },
+        "reduction_loss_term": {
+          "const_part": {
+            "num": "0",
+            "den": "1"
+          },
+          "terms": {}
+        }
+      }
+    }
+  ],
+  "axioms": [],
+  "lrat_proofs": []
+}

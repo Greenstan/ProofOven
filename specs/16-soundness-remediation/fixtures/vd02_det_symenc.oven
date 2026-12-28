@@ -1,0 +1,8 @@
+level L1
+scheme S is SymEnc:
+  fn keygen() -> Bits(128):
+    return <-$ Bits(128)
+  fn encrypt(pt: Bits(128), key: Bits(128)) -> Bits(128):
+    return pt xor key
+  fn decrypt(ct: Bits(128), key: Bits(128)) -> Bits(128):
+    return ct xor key

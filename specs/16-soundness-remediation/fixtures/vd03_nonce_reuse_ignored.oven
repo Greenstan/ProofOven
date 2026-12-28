@@ -1,0 +1,12 @@
+level L1
+fn f(m: Bits(128)) -> Tuple:
+  k <-$ Bits(128)
+  c1 = m xor k
+  c2 = m xor 1 xor k
+  return (c1, c2)
+
+protocol P:
+  parties: A
+  round 1:
+    A: x <-$ Bits(128)
+       output x

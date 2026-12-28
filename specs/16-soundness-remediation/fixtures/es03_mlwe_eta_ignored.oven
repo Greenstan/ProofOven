@@ -1,0 +1,14 @@
+level L2
+module M(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem t
+    assuming MLWE
+    claim: G0 ~=_c G0
+    bound: Adv(MLWE)
+  proof:
+    by admit
+  refine t:
+    target: classical 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 10000

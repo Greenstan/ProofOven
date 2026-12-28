@@ -1,0 +1,29 @@
+level L1
+import std.ec.Ristretto255
+import std.assump.DLOG
+protocol TwoSignManual(G: PrimeOrderGroup(lambda))
+  assuming DLOG(G)
+  threat malicious static (1-of-2, PPT)
+:
+  state: last_round = 0
+  round 1:
+    P: r <-$ Z_q
+       R = g^r
+    P -> V: R
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+  round 3:
+    P: s1 = r + c * sk
+    P -> V: s1
+    V: output s1
+  round 4:
+    P: R2 = g^r
+    P -> V: R2
+  round 5:
+    V: c2 <-$ Z_q
+    V -> P: c2
+  round 6:
+    P: s2 = r + c2 * sk
+    P -> V: s2
+    V: output s2

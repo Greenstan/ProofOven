@@ -1,0 +1,19 @@
+level L2
+fn MyAES128(m: Bits(128), k: Bits(128)) -> Bits(128):
+  m xor k
+fn CodesignAES(m: Byte[16], k: Byte[16]) -> Byte[16]:
+  AES128.encrypt(m, k)
+game Real:
+  k <-$ Bits(128)
+  ct = MyAES128(m, k)
+  return ct
+game Ideal:
+  ct <-$ Bits(128)
+  return ct
+theorem t
+  assuming PRP(MyAES128)
+  threat IND-CPA adversary (PPT)
+  claim: Real ~= Ideal
+  bound: Adv(PRP(MyAES128))
+proof:
+  Real ~> Ideal by reduce PRP(MyAES128) | loss: Adv(PRP(MyAES128))

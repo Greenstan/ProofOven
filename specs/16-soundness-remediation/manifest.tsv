@@ -1,0 +1,86 @@
+# Soundness regression manifest — specs/16-soundness-remediation.
+# Columns (tab-separated): finding-id, fixture, oven-args, pattern, bug-state
+#
+#   oven-args   arguments to `oven --format plain`, with {fixture} replaced by the
+#               fixture's path. Example: `bake --no-lean {fixture}`.
+#   pattern     POSIX extended regex (grep -E) matched against the combined output.
+#   bug-state   `present` = the bug is present while the output matches `pattern`;
+#               `absent`  = the bug is present while the output does NOT match it.
+#
+# `tools/run_fixtures.py` reports BUG for every row whose bug-state still holds and
+# exits 1 while any remain. A fix flips its rows to `ok`; if the pattern then
+# reappears, the run fails again.
+
+# ---- A. Proof checking / certificate trust base (PC) ------------------------------
+pc01	pc01_otp_width_egg.oven	bake --no-lean {fixture}	✓ verified Real_Weak ~> Ideal_Uniform	present
+pc01	pc01_otp_onebit.oven	bake --no-lean {fixture}	✓ verified Real_Weak ~> Ideal_Weak	present
+pc02	pc02_forged_v1_empty.json	verify-cert --rust --source examples/12_ind_cpa_game_elgamal.oven {fixture}	ACCEPTED \(Rust-Checked\)	present
+pc03	pc03_forged_v2.json	verify-cert --rust {fixture}	ACCEPTED \(ProofCertificateV2	present
+pc03	pc03_forged_v2_empty.json	verify-cert --rust --source examples/12_ind_cpa_game_elgamal.oven {fixture}	ACCEPTED \(ProofCertificateV2	present
+pc04	pc04_forged_v1_opaque_reduction.json	verify-cert --rust {fixture}	ACCEPTED \(Rust-Checked\)	present
+pc04	pc04_forged_v1_trivial_hop.json	verify-cert --rust --source examples/12_ind_cpa_game_elgamal.oven {fixture}	ACCEPTED \(Rust-Checked\)	present
+
+# ---- B. Bake verdict fails open (VD) ---------------------------------------------
+vd01	vd01_sig_always_true.oven	bake --no-lean {fixture}	◌ PROOFED	present
+vd01	vd01_mac_always_true.oven	bake --no-lean {fixture}	◌ PROOFED	present
+vd02	vd02_det_symenc.oven	bake --no-lean {fixture}	◌ PROOFED	present
+vd03	vd03_nonce_reuse_ignored.oven	bake --no-lean {fixture}	◌ PROOFED	present
+vd04	vd04_correctness_load_error.oven	bake --no-lean {fixture}	◌ PROOFED	present
+vd05	vd05_realizes_indiff_taut.oven	test {fixture}	2 PASSED	present
+vd06	vd06_scheme_notion_reduction_unchecked.oven	bake --no-lean {fixture}	✓ verified Start ~> Goal by reduce	present
+vd07	vd07_aead_ind_cpa_only.oven	bake --no-lean {fixture}	default IND-CPA	present
+vd08	vd08_symenc_kind_implicit_claim.oven	bake --no-lean {fixture}	default IND-CPA	present
+vd09	vd09_claim_unknown_notion.oven	check {fixture}	0 error\(s\)	present
+
+# ---- C. Bit-security estimator (ES) ----------------------------------------------
+es01	es01_tiny_bound_dropped.oven	bake --no-lean {fixture}	Provable: 256\.0 b	present
+es02	es02_override_grover_rsa.oven	bake --no-lean {fixture}	Provable: 4096\.0 b	present
+es02	es02_override_grover_lwe.oven	bake --no-lean {fixture}	Provable: 2048\.0 b	present
+es03	es03_mlwe_eta_ignored.oven	bake --no-lean {fixture}	Provable: 181\.0 b	present
+es04	es04_std_assump_fake.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es04	es04_property_name.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es05	es05_fake_entanglement.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es06	es06_ddh_default_p256.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es07	es07_typo_factor.oven	bake --no-lean {fixture}	Provable: 181\.0 b	present
+es07	es07_missing_qh.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es08	es08_codesign_aes_rated_des.oven	bake --no-lean {fixture}	Provable: 56\.0 b	present
+es08	es08_fake_aes_override.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es08	es08_generic_default.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es08	es08_nonsense_name_override.oven	bake --no-lean {fixture}	Provable: 256\.0 b	present
+es09	es09_xor8_proofed.oven	bake --no-lean {fixture}	◌ PROOFED	present
+es09	es09_aes16key_proofed.oven	bake --no-lean {fixture}	◌ PROOFED	present
+es09	es09_shift64_proofed.oven	bake --no-lean {fixture}	◌ PROOFED	present
+es09	es09_subst_proofed.oven	bake --no-lean {fixture}	◌ PROOFED	present
+es09	es09_theorem_16bit_key.oven	bake --no-lean {fixture}	Provable: 128\.0 b	present
+es10	es10_admit_nobound_inf.oven	bake --no-lean {fixture}	Provable: ∞ \(IT\) b	present
+es11	es11_pqguard_name.oven	bake --no-lean {fixture}	◌ PROOFED	present
+
+# ---- D. Attack engine (AT) -------------------------------------------------------
+at01	at01_replay_false_positive.oven	attack {fixture}	\[PROTO-REPLAY\]	present
+at01	at01_replay_guard_evaded.oven	attack {fixture}	FINDINGS DETECTED	present
+at02	at02_zkp_rename_evaded.oven	attack {fixture}	NO WITNESS	present
+at02	at02_zkp_fake_verify.oven	attack {fixture}	NO WITNESS	present
+at03	at03_frozen_heart_rename_evaded.oven	attack {fixture}	NO WITNESS	present
+at04	at04_nonce_reuse_geom_false_positive.oven	attack {fixture}	\[NONCE-REUSE\]	present
+at04	at04_nonce_reuse_rho_evaded.oven	attack {fixture}	NO WITNESS	present
+at04	at04_nonce_reuse_manual_round_missed.oven	attack {fixture}	NONCE-REUSE	absent
+at05	at05_vigenere_spoof_reverified.oven	attack {fixture}	VERIFIED \(re-executed\)	present
+at06	at06_vigenere_budget_exhausted.oven	attack {fixture}	NO WITNESS	present
+at09	at09_ros_single_session.oven	attack {fixture}	E_PROTO_CONCURRENT_ROS	present
+
+# ---- E. Static checks & stdlib metadata (SC) -------------------------------------
+sc01	sc01_md5_index_syntax.oven	check {fixture}	0 error\(s\), 0 warning\(s\)	present
+sc01	sc01_md5_index_in_protocol.oven	bake --no-lean {fixture}	◌ PROOFED	present
+sc02	sc02_dead_aes_gcm_downgrade.oven	bake --no-lean {fixture}	◌ PROOFED	present
+sc02	sc02_unused_aead_silences_an.oven	check {fixture}	0 error\(s\), 0 warning\(s\)	present
+sc03	sc03_wrapped_md5_proofed.oven	bake --no-lean {fixture}	◌ PROOFED	present
+sc04	sc04_nonce_param_silences_det.oven	check {fixture}	W_SCHEME_DETERMINISTIC_ENCRYPT	absent
+sc04	sc04_sample_method_silences_det.oven	check {fixture}	W_SCHEME_DETERMINISTIC_ENCRYPT	absent
+sc05	sc05_aes256_listed_missing.oven	check {fixture}	E_NAME_UNDEFINED	present
+sc06	sc06_fixed_default_seed.oven	roast {fixture}	0x26d82073e266acb5ee2e656dd935da7b	present
+at11	at11_two_schemes_no_attack.oven	attack {fixture}	NO WITNESS	present
+
+# ---- F. Evaluator semantics (EV) -------------------------------------------------
+ev01	ev01_monte_carlo_1000.oven	test {fixture}	✗ [0-9]+ FAILED	present
+ev02	ev02_default_hardcoded_keys.oven	test {fixture}	1 PASSED	present
+vd05	vd05_equality_as_indist.oven	test {fixture}	distinguishable pair passes ~=.*PASS	present

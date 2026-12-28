@@ -1,0 +1,18 @@
+level L1
+
+scheme ShiftCipher is SymEnc:
+  fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c + k) % 26 | c in pt ]
+  fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c - k + 26) % 26 | c in ct ]
+
+scheme RepeatingShift is SymEnc:
+  fn keygen() -> Z_26[*]:
+    return [ (<-$ Z_26) | _ in 0..5 ]
+
+  fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+
+  fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (ct[i] + 26 - key[i % len(key)]) % 26 | i in 0..len(ct) ]
+

@@ -1,0 +1,24 @@
+level L1
+import std.ec.Ristretto255
+import std.assump.DLOG
+
+// No freshness check at all; `verify r > 0 else abort("replay")` is trivially
+// true for every round of the loop, but abort message contains "replay".
+protocol RepeatedSchnorrNoGuard(G: PrimeOrderGroup(lambda), n: Nat)
+  assuming DLOG(G)
+  threat   malicious static (1-of-2, PPT)
+:
+  state: transcript = 0
+
+  round r in 1..=n:
+    P: k <-$ Z_q
+       R = g^k
+    P -> V: (r, R)
+    V: verify r > 0 else abort("replay")
+       e <-$ Z_q
+    V -> P: e
+    P: s = k + e * sk
+    P -> V: s
+    V: verify g^s == R * pk^e else abort("bad_response")
+       transcript = transcript + r
+       output r

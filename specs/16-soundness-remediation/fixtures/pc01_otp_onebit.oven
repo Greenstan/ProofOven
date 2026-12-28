@@ -1,0 +1,20 @@
+level L3
+
+module OTP_Weak_Key(secparam lambda = 128):
+
+  game Real_Weak:
+    k <-$ Bits(1)
+    c = k xor m
+    return c
+
+  game Ideal_Weak:
+    k <-$ Bits(1)
+    return k
+
+  theorem weak_key_is_perfect
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_Weak === Ideal_Weak
+    bound:   0
+  proof:
+    Real_Weak
+      ~> Ideal_Weak by egg | loss: 0

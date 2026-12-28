@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "rigor_level": "L3",
+  "protocol_name": "P",
+  "theorem_name": "elgamal_ind_cpa",
+  "typed_ir_blake3": "4b6a8c70bf5458ba531d5fc9b2efcb53570a0afbba770ce57c926305b32c731a",
+  "proof_pure_digest": "c6be92cf17e5293d42da0aee96cd7fbc076af9a48e6d2f2be55f9940f25a5ecd",
+  "claim_start": "X",
+  "claim_end": "X",
+  "games": {
+    "X": {
+      "name": "X",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "x",
+          "domain": {
+            "kind": "bits",
+            "n": 1
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "x"
+          }
+        }
+      ]
+    }
+  },
+  "declared_assumptions": [],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {}
+  },
+  "hops": [],
+  "axioms": [],
+  "lrat_proofs": []
+}

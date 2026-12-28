@@ -1,0 +1,8 @@
+level L1
+// "Secure" position-dependent stream cipher that special-cases the hardcoded
+// probe key/plaintexts to mimic Vigenere (probe inputs are fixed constants).
+fn spoof_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if key == [11, 4, 12, 14, 13] and len(pt) <= 20:
+    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+  else:
+    [ (pt[i] + key[i % len(key)] + i) % 26 | i in 0..len(pt) ]
