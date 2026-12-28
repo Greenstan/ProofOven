@@ -1,0 +1,11 @@
+scheme P(n: Int = 3):
+  fn foo() -> Int:
+    return n
+scheme Bad : PrimeOrderGroup(lambda):
+  fn bar() -> Int:
+    return 1
+impl Bad for Int:
+  fn bar() -> Int:
+    return 42
+test "scheme params":
+  assert(P.foo() == 3)

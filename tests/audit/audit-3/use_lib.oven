@@ -1,0 +1,4 @@
+import libm.{exported}
+import libm.{nope}
+test "imp":
+  assert(exported(1) == 8)

@@ -1,0 +1,9 @@
+level L3
+
+theorem opaque_reduction_no_games
+  assuming DDH(G)
+  threat malicious (PPT)
+  claim: TotallyReal ~=_c CompletelyIdeal
+  bound: Adv(DDH(G))
+proof:
+  TotallyReal ~> CompletelyIdeal by reduce DDH(G) using FakeReduction | loss: Adv(DDH(G))

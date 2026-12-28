@@ -1,0 +1,6 @@
+// top-level vs fn: map index assignment
+fn upd(m) -> Map:
+  m["a"] = 2
+  return m
+m = {"a": 1}
+print(upd(m))

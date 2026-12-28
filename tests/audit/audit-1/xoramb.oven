@@ -1,0 +1,2 @@
+fn f(x: Bits(8), y: Bits(8)):
+  return x ^ y

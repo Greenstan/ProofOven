@@ -1,0 +1,4 @@
+const K = 7
+fn exported(x: Int) -> Int:
+  return x + K
+schema_like = 1

@@ -1,0 +1,14 @@
+level L2
+
+protocol P
+  parties: A, B, A
+:
+  round 1:
+    A: x <-$ uniform(Nat)
+       y <-$ uniform(Nat)
+    A -> B: (x, y)
+    B: send 123 to Z
+       leak (x = x)
+       deliver(Q, 9)
+       verify x == z else abort("xne z")
+       output (x, y)

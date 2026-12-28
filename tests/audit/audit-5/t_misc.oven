@@ -1,0 +1,18 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  z = y + 1
+  return z
+
+theorem reduce_opaque_any_assumption
+  assuming MLWE(3, 256, 3329, 2)
+  threat malicious (PPT) in ROM(H)
+  claim: Real ~=_c Ideal
+  bound: Adv(MLWE(3, 256, 3329, 2))
+proof:
+  Real ~> Ideal by reduce MLWE(3, 256, 3329, 2) using CompletelyFakeReduction | loss: Adv(MLWE(3, 256, 3329, 2))

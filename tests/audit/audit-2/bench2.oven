@@ -1,0 +1,2 @@
+bench:
+  bigo(nonexistent_fn, vary = (n: 1..16))

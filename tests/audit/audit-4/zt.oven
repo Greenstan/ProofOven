@@ -1,0 +1,13 @@
+level L2
+
+zk_tx Bad(x: F_p, y: F_p)
+  private: (sk: F_p)
+  require:
+    x + 1
+    nonexistent_fn(sk)
+    return true
+
+zk_tx Weird(x: F_p):
+  require:
+    print("not a constraint")
+    y = 5

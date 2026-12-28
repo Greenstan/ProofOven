@@ -1,0 +1,7 @@
+struct S:
+  a: Int
+test "field":
+  s = S(a = 1)
+  s.unknown = 42
+  assert(s.unknown == 42)
+  assert(s.a == 1)

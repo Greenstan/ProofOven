@@ -1,0 +1,6 @@
+module M(secparam lambda = 64):
+  fn get() -> Int:
+    return lambda
+test "modparam":
+  assert(M.get() == 64)
+  assert(M(128) == 0)

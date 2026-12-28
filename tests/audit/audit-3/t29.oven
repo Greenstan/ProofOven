@@ -1,0 +1,4 @@
+sbox BadTbl(x: Byte) -> Byte = [0, "oops", 3]
+test "tbl":
+  assert(BadTbl(1) == 1)
+  assert(BadTbl(2) == 3)

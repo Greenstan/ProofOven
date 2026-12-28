@@ -1,0 +1,9 @@
+print(1 << -1)
+print(Byte(1) << -1)
+print(Byte(1) >>> -1)
+print(1 <<< -1, hex"01" <<< -1)
+print((1 << 127), (1 << 128))
+b = hex"01"
+print(b << 8)
+x = 1
+print(x[200])

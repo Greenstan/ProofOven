@@ -1,0 +1,3 @@
+@constant_time()
+fn c(x: Int) -> Int:
+  return x

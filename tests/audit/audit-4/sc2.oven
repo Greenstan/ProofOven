@@ -1,0 +1,18 @@
+level L2
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: x = 1
+    A -> B: x
+    B: output x
+
+scenario "s" for P [seed=1]:
+  inputs:
+    A.coins("my_nonce", round = 2) = 12345
+  expect: no_abort
+
+scenario "s2" for P [seed=1]:
+  inputs:
+    A.x <-$ uniform(Nat) where |A.x | > 0
+  expect: no_abort

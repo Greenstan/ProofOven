@@ -1,0 +1,16 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  z = y + 1
+  return z
+
+theorem egg_bogus_rw
+  claim: Real ~=_s Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by egg (rw_add_comm) | loss: 1 / 2^256

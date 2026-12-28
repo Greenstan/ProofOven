@@ -1,0 +1,9 @@
+enum E:
+  A
+  B(Int)
+test "vm match?":
+  vals = [E.A, E.B(5)]
+  for v in vals:
+    match v:
+      E.A => print("a")
+      E.B(x) => print("b", x)

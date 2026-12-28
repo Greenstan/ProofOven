@@ -1,4 +1,5 @@
 // SYNTAX TEST "source.oven" "ProofOven contextual highlighting (shared fixture: VS Code, website, Vim)"
+// @snippet-tag planned (spec 14 J.7-6, spec 13 Step 1, spec 15 D12)
 level L2
 import std.assump.{DDH, DLOG}
 //     ^^^ entity.name.namespace.oven
@@ -57,6 +58,8 @@ module C02_P192_Weak(secparam lambda = 128):
 //               ^^^ support.class.assumption.oven
 //                   ^ - support.class.assumption.oven
   proof:
+//^^^^^ keyword.control.oven
+//^^^^^ - keyword.declaration.oven
     Real_EG_P192
 //  ^^^^^^^^^^^^ entity.name.type.game.oven
       ~> H1 by egg (group_exp_comm)
@@ -150,3 +153,75 @@ test "contextual words stay ordinary outside their context":
   out = res_real.Bob.output
 //               ^^^ - entity.name.namespace.oven
   print(target)
+  is = 1
+//^^ - keyword.control.oven
+  oracle_model = 1
+//^^^^^^^^^^^^ - keyword.declaration.oven
+  SymEnc = 1
+//^^^^^^ - support.type.scheme-kind.oven
+
+scheme Shift(n: Nat = 26) is SymEnc + MAC:
+// <----- keyword.declaration.oven
+//     ^^^^^ entity.name.type.oven
+//              ^^^ support.type.oven
+//                        ^^ keyword.control.oven
+//                           ^^^^^^ support.type.scheme-kind.oven
+//                                    ^^^ support.type.scheme-kind.oven
+  fn encrypt(m: Bits(8), k: Bits(8)) -> Bits(8):
+    return m xor k
+
+theorem elgamal_ind_cpa
+  claim: ElGamal(G) is IND_CPA
+//       ^^^^^^^ entity.name.type.game.oven
+//                  ^^ keyword.control.oven
+//                     ^^^^^^^ support.class.assumption.oven
+
+protocol MobileProto:
+  cohort Validators(size: 7, threshold: 2)
+//^^^^^^ keyword.control.oven
+//                  ^^^^ keyword.control.oven
+//                           ^^^^^^^^^ keyword.control.oven
+  on_heal(v) when v > 0:
+//^^^^^^^ keyword.control.oven
+//           ^^^^ keyword.control.oven
+    output v
+
+stub SecureChannel:
+  properties: [AEAD]
+//^^^^^^^^^^ keyword.control.oven
+  view: [stateless]
+//^^^^ keyword.control.oven
+  forbid: [QUANTUM_BROKEN]
+//^^^^^^ keyword.control.oven
+  min_bits: classical 256
+//^^^^^^^^ keyword.control.oven
+  law id(x): x == x
+//^^^ keyword.control.oven
+
+simulator SimToy for MobileProto realizing F_Mobile by synthesize
+//                               ^^^^^^^^^ keyword.control.oven
+//                                                     ^^^^^^^^^^ keyword.control.oven
+
+scenario "net_demo" for MobileProto:
+  network:
+//^^^^^^^ keyword.control.oven
+    latency = 1
+  attack mitm:
+    on msg(from = A) as cap:
+//                   ^^ keyword.control.oven
+      forward cap
+//    ^^^^^^^ keyword.control.oven
+      inject cap into (to = B)
+//    ^^^^^^ keyword.control.oven
+//               ^^^^ keyword.control.oven
+
+bench "sweep_demo":
+  bigo(Shift, vary = (n: 1..16))
+//            ^^^^ keyword.control.oven
+
+lemma max_demo
+proof:
+// <---- keyword.control.oven
+// <---- - keyword.declaration.oven
+  check_bound max(1, 2) <= 2
+//            ^^^ keyword.control.oven

@@ -1,0 +1,19 @@
+level L2
+
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: x <-$ uniform(Nat)
+    A -> B: x
+    B: output x
+
+simulator Sim_P for P realizing F_X by synthesize
+
+simulator Sim_P2 for P realizing F_Y:
+  secret = honest.sk
+  output secret
+
+test "sim":
+  r = P(A.x = 3)
+  assert(r.B.output == 3)

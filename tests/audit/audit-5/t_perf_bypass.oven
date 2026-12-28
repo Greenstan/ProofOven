@@ -1,0 +1,8 @@
+level L3
+
+theorem perf_bypass
+  assuming DDH(G)
+  claim: Real === Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by stat_tvd (x)

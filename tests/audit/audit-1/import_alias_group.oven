@@ -1,0 +1,2 @@
+import a.b.{X, Y} as Z
+fn f(): return 1

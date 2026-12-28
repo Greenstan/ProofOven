@@ -1,0 +1,5 @@
+sbox Bad(a: Int, b: Int) -> Int = [1, 2, 3]
+sbox Bad2(x: Int) -> Int = [1, 2, 3]
+test "arity":
+  assert(Bad(1, 2) == 2)
+  assert(Bad2(1, 999, 777) == 2)

@@ -1,0 +1,11 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+theorem induct_test
+  claim: Real === Real
+  bound: 0
+proof:
+  Real ~> Real by induct r in 1..=delta

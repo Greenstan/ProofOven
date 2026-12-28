@@ -1,0 +1,17 @@
+// /tmp/opencode/audit-7/proj-bogus — ProofOven protocol starter
+level L1
+
+functionality F_proj_bogus:
+  parties: A, B
+  on input(A, Msg(x)):
+    deliver(B, Msg(x))
+
+protocol proj_bogus
+  realizes F_proj_bogus
+:
+  round 1:
+    A -> B: x
+    B: output x
+
+test "/tmp/opencode/audit-7/proj-bogus sanity":
+  assert(1 + 1 == 2)

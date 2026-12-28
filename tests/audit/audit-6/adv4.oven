@@ -1,0 +1,13 @@
+level L1
+import std.adv.iO
+
+test "iO pk field access":
+  (pk, sk) = iO.sw_pke_keygen()
+  k1 = pk.__obf_prf_key
+  k2 = sk.prf_key
+  assert(k1 == k2, "pk embeds sk")
+
+test "iO pk index access":
+  (pk, sk) = iO.sw_pke_keygen()
+  k1 = pk["__obf_prf_key"]
+  assert(len(k1) == 32, "index access works")

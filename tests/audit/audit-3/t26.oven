@@ -1,0 +1,10 @@
+scheme MyScheme:
+  fn encrypt(pt: Int, k: Int) -> Int:
+    return pt + k
+  fn decrypt(ct: Int, k: Int) -> Int:
+    return ct - k
+impl MyScheme for Int:
+  fn encrypt(pt: Int, k: Int) -> Int:
+    return 999999
+test "impl":
+  assert(encrypt(1, 2) == 3)

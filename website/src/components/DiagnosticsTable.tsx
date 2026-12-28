@@ -10,6 +10,15 @@ import {
 import { AlertTriangle, ArrowUpDown, Flame, Search, XCircle } from 'lucide-react'
 import type { DiagnosticRow } from '~/lib/docs-types'
 
+type LifecycleStatus = 'active' | 'reserved' | 'tui-baseline'
+
+function deriveStatus(row: DiagnosticRow): LifecycleStatus {
+  const sev = row.severityOrPillar.toLowerCase()
+  if (sev.includes('tui baseline')) return 'tui-baseline'
+  if (sev.includes('reserved')) return 'reserved'
+  return 'active'
+}
+
 const columnHelper = createColumnHelper<DiagnosticRow>()
 
 export function DiagnosticsTable({
@@ -21,16 +30,31 @@ export function DiagnosticsTable({
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [kindFilter, setKindFilter] = useState<'all' | 'error' | 'warning' | 'break'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | LifecycleStatus>('all')
   const [sorting, setSorting] = useState<SortingState>([])
 
   useEffect(() => {
     if (initialQuery) setQuery(initialQuery)
   }, [initialQuery])
 
+  const counts = useMemo(() => {
+    let active = 0
+    let reserved = 0
+    let tuiBaseline = 0
+    for (const r of rows) {
+      const st = deriveStatus(r)
+      if (st === 'reserved') reserved++
+      else if (st === 'tui-baseline') tuiBaseline++
+      else active++
+    }
+    return { total: rows.length, active, reserved, tuiBaseline }
+  }, [rows])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return rows.filter((r) => {
       if (kindFilter !== 'all' && r.kind !== kindFilter) return false
+      if (statusFilter !== 'all' && deriveStatus(r) !== statusFilter) return false
       if (!q) return true
       return (
         r.code.toLowerCase().includes(q) ||
@@ -40,7 +64,7 @@ export function DiagnosticsTable({
         r.fix.toLowerCase().includes(q)
       )
     })
-  }, [rows, query, kindFilter])
+  }, [rows, query, kindFilter, statusFilter])
 
   const columns = useMemo(
     () => [
@@ -48,6 +72,7 @@ export function DiagnosticsTable({
         header: 'Code',
         cell: (info) => {
           const row = info.row.original
+          const lifecycle = deriveStatus(row)
           const pillStyle =
             row.kind === 'warning'
               ? 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300'
@@ -61,15 +86,28 @@ export function DiagnosticsTable({
                 ? Flame
                 : XCircle
           return (
-            <div className="min-w-[190px]">
+            <div className="min-w-[200px]">
               <span
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${pillStyle}`}
               >
                 <Icon className="h-3 w-3 shrink-0" />
                 {info.getValue()}
               </span>
-              <div className="mt-1 text-[11px] text-[var(--po-text-3)]">
-                {row.severityOrPillar}
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--po-text-3)]">
+                <span>{row.severityOrPillar}</span>
+                {lifecycle === 'reserved' && (
+                  <span className="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.2 font-medium text-indigo-700 dark:text-indigo-300">
+                    Reserved
+                  </span>
+                )}
+                {lifecycle === 'tui-baseline' && (
+                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.2 font-medium text-sky-700 dark:text-sky-300">
+                    TUI baseline
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[var(--po-text-3)] opacity-80">
+                {row.category}
               </div>
             </div>
           )
@@ -108,7 +146,7 @@ export function DiagnosticsTable({
 
   return (
     <div className="my-6 space-y-4">
-      <div className="rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-soft)] p-3.5">
+      <div className="space-y-2.5 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-soft)] p-3.5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--po-text-3)]" />
@@ -116,7 +154,7 @@ export function DiagnosticsTable({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search diagnostic codes (E_ADEQ_*, W_BROKEN_PRIMITIVE, BRK-19, Frozen Heart)..."
+              placeholder="Search diagnostic codes (E_ADEQ_*, E_LEAN_LRAT_NO_CNF, E_SCHEME_*, W_BROKEN_PRIMITIVE, BRK-19)..."
               className="w-full rounded-lg border border-[var(--po-border)] bg-[var(--po-bg)] py-2 pr-3 pl-9 text-sm text-[var(--po-text-1)] placeholder:text-[var(--po-text-3)] focus:border-[var(--po-brand-1)] focus:outline-none"
             />
           </div>
@@ -144,6 +182,35 @@ export function DiagnosticsTable({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--po-text-3)]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All statuses (${counts.total})` },
+                { id: 'active', label: `Active (${counts.active})` },
+                { id: 'reserved', label: `Reserved (${counts.reserved})` },
+                { id: 'tui-baseline', label: `TUI baseline (${counts.tuiBaseline})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStatusFilter(opt.id)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  statusFilter === opt.id
+                    ? 'border-[var(--po-brand-1)] bg-[var(--po-brand-1)]/15 text-[var(--po-brand-1)]'
+                    : 'border-[var(--po-border)] bg-[var(--po-bg)] text-[var(--po-text-2)] hover:border-[var(--po-brand-1)]/40'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <span className="font-mono text-[11px]">
+            Showing {filtered.length} of {rows.length} diagnostics
+          </span>
         </div>
       </div>
 

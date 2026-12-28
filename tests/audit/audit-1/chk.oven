@@ -1,0 +1,5 @@
+@allow(legacy_primitive)
+const X = 1
+@laetx(fig = "oops")
+fn g():
+  return 1

@@ -1,0 +1,2 @@
+stub H : Bits(8) -> Bits(8) as RandomOracle:
+  properties: [totally_made_up_tag]

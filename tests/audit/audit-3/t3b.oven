@@ -1,0 +1,17 @@
+sbox Bad(a: Int, b: Int) -> Int = [1, 2, 3]
+sbox Tbl(x: Byte) -> Byte = [0, 1, 2]
+sbox Body(x: Int) -> Int: return x * 2
+sbox Body2(x: Int) -> Int = x * 3
+
+type Opaque
+type Alias = Int
+const C: Bits(8) = "not a bits value"
+
+fn f(x: Int) -> Int @ Cost { time: O(n^7) }:
+  return x
+
+test "sbox":
+  assert(Bad(1, 2) == 1)
+  assert(Tbl(2) == 2)
+  assert(Body(3) == 6)
+  assert(Body2(3) == 9)

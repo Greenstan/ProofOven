@@ -1,0 +1,15 @@
+level L3
+
+game G0:
+  a <-$ Z_q
+  return a
+
+game G1 = G0 with:
+  replace a by b
+  return b
+
+theorem patch_ignored
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg

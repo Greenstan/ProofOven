@@ -1,0 +1,36 @@
+level L1
+import std.text.{Hex, Utf8}
+import std.crypto.{AES_GCM, AES_CMAC, ChaCha20_Poly1305, AES_CTR, AES_CFB, AES_OFB, Ascon, SPECK, AES128}
+import std.hash.HMAC_SHA256
+
+test "AES-GCM NIST empty":
+  (ct, tag) = AES_GCM.encrypt(hex"00000000000000000000000000000000", hex"000000000000000000000000", Utf8(""), Utf8(""))
+  assert(Hex.encode(tag) == "58e2fccefa7e3061367f1d57a4e7455a", "tag mismatch")
+  assert(len(ct) == 0)
+  pt = AES_GCM.decrypt(hex"00000000000000000000000000000000", hex"000000000000000000000000", Utf8(""), ct, tag)
+  assert(pt == hex"", "pt mismatch")
+
+test "AES-GCM 16-byte nonce":
+  (ct, tag) = AES_GCM.encrypt(hex"00000000000000000000000000000000", hex"00000000000000000000000000000000", Utf8(""), Utf8(""))
+  assert(len(tag) == 16)
+
+test "AES-GCM reject bad tag":
+  (ct, tag) = AES_GCM.encrypt(hex"00000000000000000000000000000000", hex"000000000000000000000000", Utf8("aad"), hex"00112233")
+  bad = Hex("00")
+  pt = AES_GCM.decrypt(hex"00000000000000000000000000000000", hex"000000000000000000000000", Utf8("aad"), ct, bad)
+  assert(false, "tampered tag accepted")
+
+test "ChaCha20-Poly1305 RFC 8439 2.8.2":
+  key = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  nonce = hex"070000004041424344454647"
+  aad = hex"50515253c0c1c2c3c4c5c6c7"
+  pt = Utf8("Ladies and Gentlemen of the class of 99: If I could offer you only one tip for the future, sunscreen would be it.")
+  (ct, tag) = ChaCha20_Poly1305.encrypt(key, nonce, aad, pt)
+  assert(Hex.encode(tag) == "1ae10b594f09e26a7e902ecbd0600691", "tag mismatch")
+  assert(Hex.encode(ct) == "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116", "ct mismatch")
+  pt2 = ChaCha20_Poly1305.decrypt(key, nonce, aad, ct, tag)
+  assert(pt2 == pt, "roundtrip")
+
+test "AES-128 FIPS-197":
+  ct = AES128.encrypt(hex"00112233445566778899aabbccddeeff", hex"000102030405060708090a0b0c0d0e0f")
+  assert(Hex.encode(ct) == "69c4e0d86a7b0430d8cdb78070b4c55a")

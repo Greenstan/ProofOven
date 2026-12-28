@@ -1,0 +1,4 @@
+fn divtest() -> Int:
+  a = (-170141183460469231731687303715884105727) - 1
+  return a % -1
+print(divtest())

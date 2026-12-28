@@ -24,6 +24,7 @@ contexts:
     - include: assumptions
     - include: claim
     - include: reduction
+    - include: scheme
     - include: refine
     - include: advantage
     - include: proof
@@ -179,7 +180,7 @@ contexts:
       scope: support.class.assumption.oven
     - include: operators
 
-  # claim: Real_X ~= Ideal_Y / claim: Proto realizes F
+  # claim: Real_X ~= Ideal_Y / claim: Proto realizes F / claim: S is Notion
   claim:
     - match: '\b(claim)\s*(:)'
       captures:
@@ -195,12 +196,41 @@ contexts:
       captures:
         1: keyword.control.oven
         2: entity.name.type.functionality.oven
+    - match: '\b(is)\s+({{dotted}})'
+      captures:
+        1: keyword.control.oven
+        2: support.class.assumption.oven
     - include: advantage
     - include: paren-group
     - include: operators
     - include: numbers
     - match: '\b{{ident}}\b'
       scope: entity.name.type.game.oven
+
+  # scheme MyShift(n: Nat = 26) is SymEnc + MAC: contextual `is` and scheme kind names
+  scheme:
+    - match: '\b(scheme)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: entity.name.type.oven
+      push: scheme-body
+
+  scheme-body:
+    - meta_scope: meta.scheme.oven
+    - match: '(?=$|//|:|\{)'
+      pop: true
+    - match: '\b(is)\b'
+      captures:
+        1: keyword.control.oven
+      set: scheme-is-body
+    - include: paren-group
+
+  scheme-is-body:
+    - meta_scope: meta.scheme.oven
+    - match: '(?=$|//|:|\{)'
+      pop: true
+    - match: '\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec)\b'
+      scope: support.type.scheme-kind.oven
 
   # reduction Red_X(ch) for DDH(G): contextual declaration keyword + reduction name + target assumption
   reduction:
@@ -312,7 +342,7 @@ contexts:
       captures:
         1: keyword.declaration.oven
         2: entity.name.function.theorem.oven
-    - match: '\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|oracle_model|algebra)\s+({{ident}})'
+    - match: '\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|algebra)\s+({{ident}})'
       captures:
         1: keyword.declaration.oven
         2: entity.name.type.oven
@@ -334,11 +364,11 @@ contexts:
         2: punctuation.accessor.oven
 
   declarations:
-    - match: '\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\b'
+    - match: '\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|refine|sketch)\b'
       scope: keyword.declaration.oven
 
   keywords:
-    - match: '\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\b'
+    - match: '\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot|proof|cohort|on_heal|law|properties|view|forbid|min_bits|synthesize|realizing|network|forward|inject|when|vary|size|into|as|max|threshold)\b'
       scope: keyword.control.oven
     - match: '\bxor='
       scope: keyword.operator.assignment.compound.oven

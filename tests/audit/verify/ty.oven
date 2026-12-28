@@ -1,0 +1,4 @@
+fn bad(x: Int) -> Int:
+  return "not an int"
+const C: Int = "hi"
+y: Bool = 7

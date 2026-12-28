@@ -1,0 +1,10 @@
+level L1
+detector WarnDet:
+  code = "E_DET_WARN"
+  severity = "warning"
+  require_verify = true
+
+protocol Proto:
+  parties: A, B
+  round 1:
+    A -> B: 1

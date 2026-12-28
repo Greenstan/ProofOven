@@ -1,0 +1,5 @@
+oracle H: Bits(8) -> Bits(8): return 5
+oracle K: Bits(8) -> Bits(8)
+test "oracle2":
+  assert(H(1) == 5)
+  assert(K(1) == 1)

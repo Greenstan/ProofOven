@@ -1,0 +1,9 @@
+// empty/zero/negative edge cases
+print(0^0, 0^-1, (-1)^0)
+print(-9223372036854775808)
+print(len("héllo"))
+print("héllo"[1])
+print(hex"" == hex"")
+print(hex"0102"[0..2], hex"0102"[0..16])
+print(-1 in [1,2])
+print(1 in "123")

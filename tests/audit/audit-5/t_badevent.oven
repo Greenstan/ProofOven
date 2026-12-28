@@ -1,0 +1,16 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  z = y + 1
+  return z
+
+theorem totally_false_bound
+  claim: Real ~=_s Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by bad_event(bogus_flag) | loss: 1 / 2^256

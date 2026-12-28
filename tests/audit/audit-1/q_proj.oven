@@ -1,0 +1,2 @@
+fn f(q):
+  (a, b) <- measure_proj q in M

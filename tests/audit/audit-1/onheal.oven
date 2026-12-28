@@ -1,0 +1,5 @@
+protocol P:
+  parties: A
+  threat: Mobile(threshold: 1)
+  on heal(A):
+    y <-$ uniform(Bits(8))

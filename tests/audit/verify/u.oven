@@ -1,0 +1,6 @@
+x <-$ uniform(Bits(128))
+print(x)
+y <-$ uniform(Z_26)
+print(y)
+z <-$ uniform(Byte[16])
+print(z)

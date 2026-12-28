@@ -1,0 +1,13 @@
+level L2
+
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: x = 5
+       let y <- recv 123
+       output (x, y)
+
+test "recv":
+  r = P()
+  print(r.A, r.B)

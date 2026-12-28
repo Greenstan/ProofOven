@@ -1,0 +1,13 @@
+level L3
+
+game Real_Secure():
+  b <-$ uniform(0..2)
+  return b
+
+game Ideal_Secure():
+  return 1
+
+theorem no_proof_claim
+  assuming DDH(G)
+  claim: Real_Secure ~=_c Ideal_Secure
+  bound: Adv(DDH(G))

@@ -1,0 +1,11 @@
+level L3
+
+lemma fake_lemma
+  claim: A ~= B
+  bound: 0
+
+theorem uses_fake_lemma
+  claim: Real ~= Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by egg (fake_lemma)

@@ -1,0 +1,4 @@
+import libm as lib
+test "ns":
+  assert(lib.exported(1) == 8)
+  assert(lib.K == 7)

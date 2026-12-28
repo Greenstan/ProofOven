@@ -1,0 +1,7 @@
+protocol P:
+  party A:
+    abort("boom")
+scenario S:
+  target P
+  A.x = 1
+  expects no_abort

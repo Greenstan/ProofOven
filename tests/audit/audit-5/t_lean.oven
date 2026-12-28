@@ -1,0 +1,15 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  return y
+
+theorem lean_test
+  claim: Real ~=_c Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by lean("ProofOven.FalseTheorem")

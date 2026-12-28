@@ -1,11 +1,12 @@
 use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::attrs::{has_ct_attr, has_secret_attr};
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
     callee_base_name, callee_base_name_of_call, collect_all_top_decls, collect_expr_idents,
     collect_pattern_idents, collect_stmt_idents, collect_stmts_idents, expr_contains_verify_call,
-    extract_cohorts, extract_device_hint, format_expr, has_attr, is_bit_level_type, is_io_expr,
+    extract_cohorts, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
 };
 use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
 use crate::types::TypedIr;
@@ -14,6 +15,9 @@ use crate::types::TypedIr;
 pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     let mut diags = Vec::new();
     let all_decls = collect_all_top_decls(&ir.ast.items);
+
+    // 0. Central attribute registry and static validation (J.7-4, DCL-02, DCL-03, G11)
+    crate::attrs::check_attributes(ir, &all_decls, &mut diags);
 
     // 1. E_SYN_AMBIGUOUS_XOR
     for decl in &all_decls {
@@ -846,30 +850,6 @@ impl SecretState {
             self.tainted.insert(t);
         }
     }
-}
-
-fn has_ct_attr(attrs: &[Attr]) -> bool {
-    has_attr(attrs, "constant_time")
-        || has_attr(attrs, "ct")
-        || attrs.iter().any(|a| {
-            a.args.iter().any(|arg| {
-                matches!(arg.name.as_deref(), Some("constant_time" | "ct"))
-                    || matches!(
-                        &arg.value.node,
-                        Expr::Ident(id) if id == "constant_time" || id == "ct"
-                    )
-            })
-        })
-}
-
-fn has_secret_attr(attrs: &[Attr]) -> bool {
-    has_attr(attrs, "secret")
-        || attrs.iter().any(|a| {
-            a.args.iter().any(|arg| {
-                arg.name.as_deref() == Some("secret")
-                    || matches!(&arg.value.node, Expr::Ident(id) if id == "secret")
-            })
-        })
 }
 
 fn is_secret_type(ty: &TypeExpr) -> bool {
@@ -2327,24 +2307,7 @@ fn has_allow_abadi_needham_attr(attrs: &[Attr]) -> bool {
 }
 
 fn attr_allows_abadi_needham(attr: &Attr) -> bool {
-    if attr.name == "allow" {
-        return attr.args.iter().any(|a| is_an_allow_arg(&a.value.node));
-    }
-    if attr.name.is_empty() {
-        for arg in &attr.args {
-            if let Expr::Call { callee, args, .. } = &arg.value.node {
-                if matches!(&callee.node, Expr::Ident(s) if s == "allow")
-                    && args.iter().any(|a| is_an_allow_arg(&a.value.node))
-                {
-                    return true;
-                }
-            }
-            if is_an_allow_arg(&arg.value.node) {
-                return true;
-            }
-        }
-    }
-    false
+    attr.name == "allow" && attr.args.iter().any(|a| is_an_allow_arg(&a.value.node))
 }
 
 fn is_an_allow_arg(expr: &Expr) -> bool {

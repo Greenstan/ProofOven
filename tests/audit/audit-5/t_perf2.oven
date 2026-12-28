@@ -1,0 +1,8 @@
+level L3
+
+theorem perf_skip
+  assuming DDH(G)
+  claim: Real === Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by reduce DDH(G) using Red | loss: Adv(DDH(G))

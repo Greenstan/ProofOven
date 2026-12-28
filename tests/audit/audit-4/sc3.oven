@@ -1,0 +1,15 @@
+level L2
+
+protocol PI
+  parties: A, B
+:
+  round 1:
+    A: output X
+    A -> B: X
+    B: output X
+
+scenario "idx" for PI [seed=1]:
+  inputs:
+    A.X[1] = 10
+    A.X[2] = 20
+  expect: no_abort

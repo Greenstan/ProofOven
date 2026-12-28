@@ -1,0 +1,18 @@
+@totally_unknown_attribute("garbage")
+fn foo(x: Int) -> Int:
+  return x
+
+@another_bogus
+struct S:
+  a: Int
+  b: Int
+
+enum E:
+  A
+  B(Int, Int)
+
+fn main() -> Int:
+  s = S(a = 1)
+  missing = s.zzz
+  e = E.B(1)
+  return missing

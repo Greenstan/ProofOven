@@ -1,0 +1,2 @@
+fn f(q):
+  x <- measure q

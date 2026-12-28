@@ -1,0 +1,23 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  leakage: size: Nat
+  on input(A, Put(x)):
+    s = x
+    leak(size = |x|)
+    deliver(B, Res(x))
+
+protocol P
+  realizes F
+  threat ptt (1-of-2, malicous)
+:
+  round 1:
+    A: x <-$ uniform(Nat)
+    A -> B: x
+    B: output x
+
+test "run":
+  r = P(A.x = 3)
+  print("out", r)

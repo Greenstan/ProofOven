@@ -1,0 +1,9 @@
+level L1
+import std.assump.DDH
+import std.sym.OTP
+import std.oracle.ROM
+
+test "assump exists":
+  assert(true)
+  x = DDH
+  assert(true)

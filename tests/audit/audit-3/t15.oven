@@ -1,0 +1,11 @@
+@latex(fig = "fig:x")
+fn a() -> Int: return 1
+
+@allow(scheme_missing_inverse)
+fn b() -> Int: return 1
+
+@one_way
+fn c() -> Int: return 1
+
+@inverse(a)
+fn d() -> Int: return 1

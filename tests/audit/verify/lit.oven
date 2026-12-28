@@ -1,0 +1,8 @@
+x = 0b12
+print(x)
+y = -2^2
+print(y)
+fn f():
+  a = 1 b = 2
+  return b
+print(f())

@@ -1,0 +1,29 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  leakage: size: Nat
+  on input(A, Put(x)):
+    s = x
+    leak(size = |x|)
+    deliver(B, Res(x))
+
+protocol P
+  realizes F
+  threat ptt (1-of-2, malicous)
+  channels c: unauthenticated
+:
+  round 1:
+    A -> B: (1, 2)
+    B: output 9
+
+scenario "s" for P [seed = 1]:
+  inputs:
+    A.x = 7
+    A.nonexistent = 5
+  parties: B malicious(bogus_attack), Q totally_invented
+  attack bogus_attack:
+    on msg(from = A, round = 1) as cap:
+      drop cap
+  expect: no_nonce_reuse, abort_on_replay(B, round = 3), false, 1 == 2

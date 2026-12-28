@@ -1,0 +1,14 @@
+level L3
+
+theorem local_game_patch
+  assuming PRF
+  claim: H0 ~=_c H2
+  bound: Adv(PRF)
+proof:
+  game H0:
+    a <-$ Z_q
+    return a
+  game H2:
+    a <-$ Z_q
+    return 0
+  H0 ~> H2 by reduce PRF using FakeRed | loss: Adv(PRF)

@@ -1,0 +1,23 @@
+level L2
+
+protocol P
+  parties: A, B
+:
+  round r in 1..=3:
+    A: output X[r]
+       A -> B: X[r]
+
+scenario "idx" for P [seed = 1]:
+  inputs:
+    A.X[1] = 10
+    A.X[2] = 20
+    A.X[3] = 30
+  expect: no_abort
+
+scenario "gen" for P [seed = 1]:
+  inputs:
+    A.X[1..=3] <- gen(r)
+  parties: A honest
+
+fn gen(r):
+  r * 10

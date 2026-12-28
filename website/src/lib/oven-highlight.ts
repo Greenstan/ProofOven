@@ -49,7 +49,6 @@ const DECL_WORDS = new Set([
   'impl',
   'stub',
   'oracle',
-  'oracle_model',
   'assumption',
   'functionality',
   'protocol',
@@ -65,7 +64,6 @@ const DECL_WORDS = new Set([
   'bench',
   'lemma',
   'theorem',
-  'proof',
   'refine',
   'sketch',
 ])
@@ -142,6 +140,26 @@ const KEYWORD_WORDS = new Set([
   'time',
   'bigo',
   'plot',
+  'proof',
+  'cohort',
+  'on_heal',
+  'law',
+  'properties',
+  'view',
+  'forbid',
+  'min_bits',
+  'synthesize',
+  'realizing',
+  'network',
+  'forward',
+  'inject',
+  'when',
+  'vary',
+  'size',
+  'into',
+  'as',
+  'max',
+  'threshold',
   // word operators
   'and',
   'or',
@@ -224,6 +242,8 @@ const STRATEGIES = new Set([
 
 const MODEL_WORDS = new Set(['ROM', 'QROM', 'AGM', 'GGM', 'LazyRO'])
 
+const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec'])
+
 const TYPE_DECL_WORDS = new Set([
   'module',
   'protocol',
@@ -238,7 +258,6 @@ const TYPE_DECL_WORDS = new Set([
   'zk_tx',
   'detector',
   'attack_model',
-  'oracle_model',
   'algebra',
 ])
 
@@ -251,7 +270,16 @@ const TOKEN_RE =
 const IDENT_START = /^[A-Za-z_]/
 const PUNCT = new Set(['(', ')', '[', ']', '{', '}', ',', ':', '.', '='])
 
-type Mode = 'normal' | 'import' | 'import-assump' | 'assume' | 'claim' | 'reduction' | 'reduction-for'
+type Mode =
+  | 'normal'
+  | 'import'
+  | 'import-assump'
+  | 'assume'
+  | 'claim'
+  | 'reduction'
+  | 'reduction-for'
+  | 'scheme'
+  | 'scheme-is'
 
 interface LineState {
   /** Indentation of the enclosing `refine` line, or null outside a refine block. */
@@ -295,6 +323,7 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
   let prevPrev = ''
   let carry: OvenTokenKind | null = null // kind continued across `A.B` chains
   let afterRealizes = false
+  let afterClaimIs = false
   let reduceTarget = false
   let firstWord = true
 
@@ -381,7 +410,11 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       continue
     }
     if (!IDENT_START.test(text) && !/^[0-9]/.test(text)) {
-      if ((text === ':' || text === '{') && depth === 0 && (mode === 'reduction' || mode === 'reduction-for')) {
+      if (
+        (text === ':' || text === '{') &&
+        depth === 0 &&
+        (mode === 'reduction' || mode === 'reduction-for' || mode === 'scheme' || mode === 'scheme-is')
+      ) {
         mode = 'normal'
       }
       if (text === '(' || text === '[' || text === '{') depth++
@@ -457,6 +490,19 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       }
     } else if (mode === 'reduction-for' && depth === 0) {
       kind = 'assumption'
+    } else if (depth === 0 && mode === 'normal' && text === 'scheme' && /^\s+[A-Za-z_]/.test(rest)) {
+      kind = 'decl'
+      mode = 'scheme'
+      depth = 0
+    } else if (mode === 'scheme' && depth === 0) {
+      if (prev === 'scheme') {
+        kind = 'entity'
+      } else if (text === 'is') {
+        kind = 'keyword'
+        mode = 'scheme-is'
+      }
+    } else if (mode === 'scheme-is' && depth === 0) {
+      kind = SCHEME_KINDS.has(text) ? 'type' : 'plain'
     } else if (text === 'Adv' && nextIsParen) {
       kind = 'builtin'
       advDepth = depth + 1
@@ -473,6 +519,12 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       } else if (afterRealizes) {
         kind = 'entity'
         afterRealizes = false
+      } else if (text === 'is' && /^\s+[A-Za-z_]/.test(rest)) {
+        kind = 'keyword'
+        afterClaimIs = true
+      } else if (afterClaimIs) {
+        kind = 'assumption'
+        afterClaimIs = false
       } else kind = 'game'
     } else if (inRefine && startsLine && /^\s*:(?!:)/.test(rest)) {
       kind = 'field'

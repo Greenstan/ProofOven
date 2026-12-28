@@ -1,0 +1,7 @@
+fn linear_work(xs: List) -> Int:
+  acc = 0
+  for x in xs:
+    acc = acc + x
+  return acc
+bench:
+  bigo(linear_work, vary = (n: 1..16))

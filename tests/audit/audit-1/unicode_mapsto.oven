@@ -1,0 +1,3 @@
+fn f():
+  g = (x) ↦ x
+  return g(1)

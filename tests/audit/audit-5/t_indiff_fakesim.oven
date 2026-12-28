@@ -1,0 +1,7 @@
+level L3
+
+theorem indiff_fake
+  claim: Sponge(P) indiff IdealRO using Sim_DoesNotExist
+  bound: 1 / 2^256
+proof:
+  Sponge(P) ~> IdealRO by indiff (Sim_DoesNotExist, c = 99999, q = 1) | loss: 1 / 2^256

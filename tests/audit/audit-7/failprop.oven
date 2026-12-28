@@ -1,0 +1,4 @@
+level L1
+property "fails" (trials = 50):
+  x <-$ uniform(0..100)
+  assert(x < 10, "too big")

@@ -1,0 +1,17 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  return y
+
+theorem tree_forking_test
+  assuming DLOG(G)
+  threat malicious (PPT) in ROM(H)
+  claim: Real ~=_c Ideal
+  bound: q_H * sqrt(Adv(DLOG(G)))
+proof:
+  Real ~> Ideal by tree_forking (k = 3)

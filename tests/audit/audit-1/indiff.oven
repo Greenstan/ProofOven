@@ -1,0 +1,4 @@
+fn f(x):
+  return x indiff x using x
+fn g(x):
+  return x realizes x

@@ -1,0 +1,6 @@
+level L3
+
+theorem no_proof_claim
+  assuming DDH(G)
+  claim: Real_Secure ~=_c Ideal_Secure
+  bound: Adv(DDH(G))

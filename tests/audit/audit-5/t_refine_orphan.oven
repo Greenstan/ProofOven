@@ -1,0 +1,10 @@
+level L3
+
+theorem simple
+  claim: A === A
+  bound: 0
+proof:
+  A ~> A by egg
+
+refine nonexistent_theorem:
+  target: classical 128 bits

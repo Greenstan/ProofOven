@@ -1,0 +1,9 @@
+protocol P:
+  party A:
+    x = 1
+    output x
+scenario "S" for P [seed = 0x42]:
+  inputs:
+    A.x = 7
+  expect:
+    false

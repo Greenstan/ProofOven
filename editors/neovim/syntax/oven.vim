@@ -11,8 +11,8 @@ endif
 syn sync fromstart
 
 " ---- plain keywords ------------------------------------------------------------------------------
-syn keyword ovenDecl level module secparam const type field struct enum algebra sbox scheme impl stub oracle oracle_model assumption functionality protocol zk_tx contract game simulator scenario detector attack_model test property bench lemma theorem proof sketch
-syn keyword ovenKeyword fn let mut if then else match for while loop break continue in return verify abort send recv round phase party parties on case using with replace step state leakage input inputs output leak deliver require realizes oracles channels public private bound check_bound by loss declassify erase discard apply ctrl adjoint measure measure_proj where decreases expected_iters expect attack print log assert yield time bigo plot
+syn keyword ovenDecl level module secparam const type field struct enum algebra sbox impl stub oracle assumption functionality protocol zk_tx contract game simulator scenario detector attack_model test property bench lemma theorem sketch
+syn keyword ovenKeyword fn let mut if then else match for while loop break continue in return verify abort send recv round phase party parties on case using with replace step state leakage input inputs output leak deliver require realizes oracles channels public private bound check_bound by loss declassify erase discard apply ctrl adjoint measure measure_proj where decreases expected_iters expect attack print log assert yield time bigo plot proof cohort on_heal law properties view forbid min_bits synthesize realizing network forward inject when vary size into as max threshold
 syn keyword ovenOperatorWord and or not inter union tensor after clmul forall exists
 syn keyword ovenBool true false empty_set
 syn keyword ovenBuiltin chunks flatten reshape rotl rotr map2d map_deep transpose det
@@ -37,7 +37,7 @@ syn match ovenType /\<Z\ze\s*(/
 
 " Context-opening words outside their context (e.g. `requires delta >= 1`)
 syn match ovenKeyword /\<\(threat\|assuming\|requires\|claim\|import\|admit\)\>/
-syn match ovenDecl /\<refine\>/
+syn match ovenDecl /\<\(refine\|scheme\)\>/
 
 " ---- models, Adv / Pr --------------------------------------------------------------------------------
 syn match ovenModel /\<\(ROM\|QROM\|AGM\|GGM\|LazyRO\)\ze\s*(/
@@ -50,7 +50,7 @@ syn match ovenMember /\%(\%([[:alnum:]_.]\)\@<!\u\w*\.\)\@<=\u\w*\>\%(\s*(\|\.\)
 
 " ---- declaration names --------------------------------------------------------------------------------
 syn match ovenTheoremName /\%(\<\(theorem\|lemma\)\s\+\)\@<=\h\w*/
-syn match ovenTypeDeclName /\%(\<\(module\|protocol\|functionality\|simulator\|scenario\|scheme\|struct\|enum\|assumption\|contract\|zk_tx\|detector\|attack_model\|oracle_model\|algebra\)\s\+\)\@<=\h\w*/
+syn match ovenTypeDeclName /\%(\<\(module\|protocol\|functionality\|simulator\|scenario\|scheme\|struct\|enum\|assumption\|contract\|zk_tx\|detector\|attack_model\|algebra\)\s\+\)\@<=\h\w*/
 syn match ovenParam /\%(\<secparam\s\+\)\@<=\h\w*/
 
 " ---- proofs --------------------------------------------------------------------------------------------
@@ -73,18 +73,26 @@ syn region ovenAssume keepend matchgroup=ovenKeyword start=/\<assuming\>\|\<requ
 " ---- `Adv(DDH(G))` ------------------------------------------------------------------------------------
 syn region ovenAdv matchgroup=ovenParenDelim start=/\%(\<Adv\s*\)\@<=(/ end=/)/ contains=ovenParen,ovenAssumptionName,ovenString,ovenOp
 
-" ---- `claim: Real_X ~= Ideal_Y` / `claim: Proto realizes F` ------------------------------------------------
+" ---- `claim: Real_X ~= Ideal_Y` / `claim: Proto realizes F` / `claim: S is Notion` ----------------------
 syn match ovenClaimGame /\<\h\w*\>/ contained
 syn match ovenClaimRealizes /\<realizes\>/ contained
 syn match ovenFunctionality /\%(\<realizes\s\+\)\@<=\h\w*/ contained
+syn match ovenClaimRealizes /\<is\>\ze\s\+\h/ contained
+syn match ovenAssumption /\%(\<is\s\+\)\@<=\h\w*\%(\.\h\w*\)*/ contained
 syn match ovenClaimPr /\<Pr\ze\s*\[/ contained
 syn match ovenClaimAdv /\<Adv\ze\s*(/ contained
-syn region ovenClaim keepend matchgroup=ovenKeyword start=/\<claim\>\ze\s*:/ end=/$\|\ze\/\// oneline contains=ovenClaimGame,ovenClaimRealizes,ovenFunctionality,ovenClaimPr,ovenClaimAdv,ovenAdv,ovenParen,ovenOp,ovenArrow,ovenPipe,ovenNumber
+syn region ovenClaim keepend matchgroup=ovenKeyword start=/\<claim\>\ze\s*:/ end=/$\|\ze\/\// oneline contains=ovenClaimGame,ovenClaimRealizes,ovenFunctionality,ovenAssumption,ovenClaimPr,ovenClaimAdv,ovenAdv,ovenParen,ovenOp,ovenArrow,ovenPipe,ovenNumber
 
 " ---- `reduction Red_X(ch) for DDH(G):` ------------------------------------------------------------------
 syn match ovenReductionName /\%(\<reduction\s\+\)\@<=\h\w*/ contained
 syn region ovenReductionFor keepend matchgroup=ovenKeyword start=/\<for\>/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contained contains=ovenParen,ovenAssumptionName,ovenOp,ovenPipe
 syn region ovenReductionDecl keepend matchgroup=ovenDecl start=/\<reduction\>\ze\s\+\h/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contains=ovenReductionName,ovenParen,ovenReductionFor
+
+" ---- `scheme MyShift(n: Nat = 26) is SymEnc + MAC:` -----------------------------------------------------
+syn match ovenTypeDeclName /\%(\<scheme\s\+\)\@<=\h\w*/ contained
+syn match ovenType /\<\(SymEnc\|PKE\|KEM\|Sig\|MAC\|Hash\|Codec\)\>/ contained
+syn region ovenSchemeIs matchgroup=ovenKeyword start=/\<is\>/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contained contains=ovenType
+syn region ovenSchemeDecl matchgroup=ovenDecl start=/\<scheme\>\ze\s\+\h/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contains=ovenTypeDeclName,ovenParen,ovenSchemeIs
 
 " ---- `threat <free text>` -------------------------------------------------------------------------------
 syn match ovenThreatClass /\<\(PPT\|QPT\|unbounded\)\>/ contained
@@ -121,7 +129,7 @@ syn region ovenString start=/"/ skip=/\\./ end=/"/
 syn match ovenComment "//.*$"
 syn region ovenComment start="/\*" end="\*/"
 
-syn cluster ovenTop contains=ovenDecl,ovenKeyword,ovenOperatorWord,ovenBool,ovenType,ovenBuiltin,ovenAttr,ovenSample,ovenArrow,ovenOp,ovenPipe,ovenCompoundAssign,ovenNumber,ovenFunc,ovenModel,ovenNamespace,ovenMember,ovenTheoremName,ovenTypeDeclName,ovenParam,ovenStrategy,ovenAssumption,ovenReduction,ovenReductionDecl,ovenGame,ovenModifier,ovenParen,ovenAssume,ovenAdv,ovenClaim,ovenThreat,ovenImport,ovenHexString,ovenString,ovenComment
+syn cluster ovenTop contains=ovenDecl,ovenKeyword,ovenOperatorWord,ovenBool,ovenType,ovenBuiltin,ovenAttr,ovenSample,ovenArrow,ovenOp,ovenPipe,ovenCompoundAssign,ovenNumber,ovenFunc,ovenModel,ovenNamespace,ovenMember,ovenTheoremName,ovenTypeDeclName,ovenParam,ovenStrategy,ovenAssumption,ovenReduction,ovenReductionDecl,ovenSchemeDecl,ovenGame,ovenModifier,ovenParen,ovenAssume,ovenAdv,ovenClaim,ovenThreat,ovenImport,ovenHexString,ovenString,ovenComment
 
 " ---- highlight links (scope -> group mapping documented in editors/README.md) ---------------------------------
 hi def link ovenDecl Keyword

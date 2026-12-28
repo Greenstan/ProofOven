@@ -1,0 +1,2 @@
+@allow(legacy_primitive)
+const X = 1

@@ -1,0 +1,12 @@
+// typechecker omissions: bad types, bad arity, dead code etc
+fn f(x: Int) -> Bool:
+  y = "string"
+  z = x + y
+  if x:
+    return true
+  return false
+const B: Bool = 42
+struct S:
+  a: Int
+g = S(a = "nope", b = 99)
+print(f(1), B, g)

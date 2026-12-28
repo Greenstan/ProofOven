@@ -1,0 +1,16 @@
+fn negpow():
+  return -2^2
+fn notpow():
+  return ~1^2
+fn impl():
+  return false ==> true ==> false
+fn sets():
+  return {1} union {2} inter {2}
+fn card():
+  return |{1, 2, 3}|
+fn pipe_cmp():
+  return 1 |> len == 2
+fn pipe_or():
+  return [1] |> len == 1 or false
+fn range_chk():
+  return 0..3 == 0..3

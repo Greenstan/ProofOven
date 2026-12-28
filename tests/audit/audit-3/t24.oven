@@ -1,0 +1,15 @@
+const X = 1
+const X = 2
+fn f() -> Int: return 1
+fn f() -> Int: return 2
+struct S:
+  a: Int
+  a: Int
+enum E:
+  A
+  A
+test "dup":
+  assert(X == 2)
+  assert(f() == 2)
+  s = S(a = 1)
+  assert(s.a == 1)

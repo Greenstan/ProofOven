@@ -1,0 +1,4 @@
+stub S : PKE as RandomOracle
+test "stubcall":
+  print(S(1))
+  print(S(1))

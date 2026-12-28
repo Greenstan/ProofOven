@@ -1,0 +1,8 @@
+// type inference/coercion probes
+a = 0x80:8
+b = 0x1234:16
+c = 0x1234:12
+print(a, b, c)
+print(Int(a), a + 1)
+print(1 == 1.0, 1 == "1", hex"01" == 1, hex"01" == [1])
+print(Bool(1))

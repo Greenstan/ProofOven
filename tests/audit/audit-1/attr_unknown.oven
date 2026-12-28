@@ -1,0 +1,4 @@
+ofoo
+@foo
+fn f():
+  return 1

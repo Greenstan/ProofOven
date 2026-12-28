@@ -1,0 +1,11 @@
+struct S:
+  a: Int
+  b: Int
+test "structs":
+  s = S(a = 1)
+  assert(s.a == 1)
+  assert(s.b == 0)
+  nope = S(qqq = 7)
+  assert(nope.qqq == 7)
+  e = S(1, 2, 3, 4)
+  assert(e.a == 1)

@@ -1,0 +1,11 @@
+module Outer:
+  const X = 10
+  module Inner:
+    const Y = 20
+    fn get() -> Int:
+      return X + Y
+  fn call() -> Int:
+    return Inner.get()
+test "nested":
+  assert(Outer.call() == 30)
+  assert(Outer.Inner.get() == 30)

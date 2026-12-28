@@ -1,0 +1,8 @@
+p = Pr[1 == 1]
+q = Pr[1 == 2]
+r = Pr[1 == 1 and 1 == 1]
+print(p, q, r)
+print((1 realizes 2))
+print((1 indiff 2))
+print(false and (1/0 == 0))
+print(true or (1/0 == 0))

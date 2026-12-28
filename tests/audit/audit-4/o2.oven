@@ -1,0 +1,15 @@
+level L2
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: t = (1, 2)
+       output t
+    A -> B: 5
+    B: output (7, 8)
+test "t1":
+  r = P()
+  print(r.A.output, r.B.output)
+test "t2":
+  x = output (1, 2)
+  print(x)

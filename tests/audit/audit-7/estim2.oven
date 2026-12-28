@@ -1,0 +1,10 @@
+level L2
+module M(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(order_bits = 256)
+  theorem t
+    assuming DDH(G)
+    claim: Real ~=_c Ideal
+    bound: Adv(DDH(G))
+  proof:
+    Real
+      ~> Ideal by reduce DDH(G) using RedT | loss: Adv(DDH(G))

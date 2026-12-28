@@ -1,0 +1,12 @@
+level L2
+protocol PR
+  parties: A, B
+:
+  round 1:
+    A: send 1 to B
+    B: let y <- recv 999
+       output y
+
+test "recv_is_expr":
+  r = PR()
+  print("B y =", r.B.output)

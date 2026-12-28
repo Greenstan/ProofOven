@@ -176,7 +176,6 @@ fn test_runtime_backed_flags_match_live_proofoven_eval_stdlib() {
         "SHA512",
         "SHA3_512",
         "Argon2id",
-        "ChaCha20Poly1305",
         "MLDSA",
         "P384",
         "Ed25519",
@@ -191,6 +190,12 @@ fn test_runtime_backed_flags_match_live_proofoven_eval_stdlib() {
             "{name} is metadata-only and must have runtime_backed == false"
         );
     }
+
+    // STD-29: `ChaCha20Poly1305` resolves via alias to canonical runtime-backed `ChaCha20_Poly1305`.
+    let chacha_alias = lookup_primitive("ChaCha20Poly1305")
+        .expect("ChaCha20Poly1305 alias must resolve to ChaCha20_Poly1305");
+    assert_eq!(chacha_alias.name, "ChaCha20_Poly1305");
+    assert!(chacha_alias.runtime_backed);
 
     // Curated combinator safety invariants
     let combos = curated_combinators();

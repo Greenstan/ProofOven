@@ -1,0 +1,19 @@
+level L1
+secparam lambda = 64
+
+detector MyDet on protoir:
+  code = "E_POLICY_CUSTOM"
+  severity = "fatal"
+  min_secparam = 128
+  unknown_key = 42
+  require_verify = "yes"
+
+attack_model MyAtk on totally_bogus_layer:
+  severity = 123
+  forbid = "SHA1"
+  bogus = true
+
+protocol Proto:
+  parties: A, B
+  round 1:
+    A -> B: SHA1

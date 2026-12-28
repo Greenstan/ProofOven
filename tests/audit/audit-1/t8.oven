@@ -1,0 +1,3 @@
+level L2
+fn f(forall, exists):
+  return forall + exists

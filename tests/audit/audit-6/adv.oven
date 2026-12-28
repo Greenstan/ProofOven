@@ -1,0 +1,21 @@
+level L1
+import std.adv.{iO, TLP, VDF, FROST, AdaptorSig, PathORAM, TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF}
+import std.text.Hex
+
+test "iO sw_pke pk fields":
+  (pk, sk) = iO.sw_pke_keygen()
+  ct = iO.sw_pke_encrypt(pk, "hello")
+  leaked = iO.sw_pke_decrypt(pk, ct)
+  assert(leaked == (), "pk failed as sk?")
+  // Check raw field access to secret material in pk
+  assert(pk.__obf_prf_key == sk.prf_key, "pk embeds secret key")
+
+test "TLP lock without phi":
+  (N, phi) = TLP.setup(104729, 104743)
+  (a, c) = TLP.lock("msg", 8, N)
+  assert(TLP.unlock(a, c, 8, N) == "msg")
+
+test "TLP lock with bad phi":
+  (N, phi) = TLP.setup(104729, 104743)
+  (a, c) = TLP.lock("msg", 8, N, phi + 2)
+  assert(TLP.trapdoor_unlock(a, c, 8, N, phi + 2) == (), "bad phi accepted")

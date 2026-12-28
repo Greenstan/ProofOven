@@ -1,0 +1,27 @@
+level L2
+
+struct Note:
+  value: F_p
+  nonce: F_p
+
+fn h(a, b) -> F_p:
+  a + b
+
+zk_tx Tx(root: F_p, nullifier: F_p)
+  private: (sk: F_p, amount: F_p)
+  state:   nullifiers = empty_set
+  require:
+    nullifier == h(sk, amount)
+    print("side effect in constraint")
+    amount >= 0
+
+contract C2(x: F_p) {
+  require x == 1
+}
+
+test "zk_tx persists state?":
+  ok1 = Tx(root = 1, nullifier = 3, sk = 1, amount = 2)
+  assert(ok1)
+  ok2 = Tx(root = 1, nullifier = 3, sk = 1, amount = 2)
+  assert(ok2)
+  print("called twice")

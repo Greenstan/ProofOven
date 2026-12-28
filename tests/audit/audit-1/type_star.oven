@@ -1,0 +1,2 @@
+fn f(x: Z_p^*):
+  return x

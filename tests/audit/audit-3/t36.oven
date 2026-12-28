@@ -1,0 +1,4 @@
+stub H(x: Bits(8)) -> Bits(8) as RandomOracle(weird_arg)
+  properties: [totally_made_up_tag]
+test "stub":
+  assert(H(1) == H(1))

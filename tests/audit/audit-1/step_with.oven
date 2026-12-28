@@ -1,0 +1,2 @@
+scenario "s" for f [seed = 1]:
+  step round 1 with totally {{{ garbage

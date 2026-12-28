@@ -1535,36 +1535,9 @@ fn hex_nibble(b: u8) -> u8 {
     }
 }
 
-/// Exactly the 26 hard reserved keywords from grammar-and-proof-dsl.md §2.1.
+/// Exactly the 26 hard reserved keywords from `crate::keywords::HARD_KEYWORDS`.
 /// All contextual keywords remain `TokenKind::Ident`.
-fn keyword_or_ident(text: &str) -> TokenKind {
-    match text {
-        "import" => TokenKind::Import,
-        "module" => TokenKind::Module,
-        "fn" => TokenKind::Fn,
-        "if" => TokenKind::If,
-        "then" => TokenKind::Then,
-        "else" => TokenKind::Else,
-        "match" => TokenKind::Match,
-        "for" => TokenKind::For,
-        "while" => TokenKind::While,
-        "loop" => TokenKind::Loop,
-        "break" => TokenKind::Break,
-        "continue" => TokenKind::Continue,
-        "in" => TokenKind::In,
-        "return" => TokenKind::Return,
-        "verify" => TokenKind::Verify,
-        "abort" => TokenKind::Abort,
-        "send" => TokenKind::Send,
-        "recv" => TokenKind::Recv,
-        "and" => TokenKind::And,
-        "or" => TokenKind::Or,
-        "not" => TokenKind::Not,
-        "xor" => TokenKind::Xor,
-        "true" => TokenKind::True,
-        "false" => TokenKind::False,
-        "forall" => TokenKind::Forall,
-        "exists" => TokenKind::Exists,
-        _ => TokenKind::Ident(text.to_string()),
-    }
+pub fn keyword_or_ident(text: &str) -> TokenKind {
+    crate::keywords::hard_keyword_token(text)
+        .unwrap_or_else(|| TokenKind::Ident(text.to_string()))
 }

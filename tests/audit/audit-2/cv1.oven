@@ -1,0 +1,6 @@
+// pattern index in match silently never matches
+fn f(x):
+  match x:
+    x[0]: return 1
+    _: return 2
+print(f([1,2]))

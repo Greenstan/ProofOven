@@ -1,0 +1,7 @@
+test "probs":
+  p = Pr[1 == 1]
+  q = Pr[1 == 2]
+  print(p, q)
+  // Realizes / Indiff
+  print((1 realizes 2))
+  print((1 indiff 2))

@@ -1,0 +1,4 @@
+const X = 1
+test "t1":
+  assert(X == 1)
+  Y = 5

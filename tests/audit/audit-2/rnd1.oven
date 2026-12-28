@@ -1,0 +1,7 @@
+fn draws() -> List:
+  out = []
+  for i in 0..5:
+    b <-$ bernoulli(0.5)
+    out = push(out, b)
+  return out
+print(draws())

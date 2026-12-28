@@ -1,0 +1,5 @@
+sbox Tbl(x: Byte) -> Byte = [0, 1, 2]
+test "oob":
+  assert(Tbl(9) == 0)
+test "neg":
+  assert(Tbl(-1) == 0)

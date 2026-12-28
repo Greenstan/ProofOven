@@ -1,0 +1,8 @@
+level L3
+
+theorem check_bound_skip
+  claim: Real ~= Ideal
+  bound: 1 / 2^256
+proof:
+  check_bound max(case corrupt(C), case corrupt(S)) <= claimed_bound
+  check_bound case corrupt(C) <= claimed_bound

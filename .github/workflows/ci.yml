@@ -1,0 +1,96 @@
+name: ProofOven CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-workspace:
+    name: Rust Workspace & Corpus Sweep
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compiler
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run workspace test suite (release, deny warnings)
+        working-directory: compiler
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --release --workspace
+
+      - name: Check WASM crate target
+        working-directory: compiler
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check -p proofoven-wasm --target wasm32-unknown-unknown
+
+      - name: Build release CLI binary
+        working-directory: compiler
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --bin oven
+
+      - name: Verify corpus sweep against committed baseline
+        run: python3 scripts/corpus_sweep.py --check-baseline
+
+  editors-and-website:
+    name: Editors, Keywords & Website
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Neovim for Vim syntax verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y neovim
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Check keyword table parity across editors and highlighters
+        run: python3 scripts/sync_keywords.py --check
+
+      - name: Check Neovim syntax highlighting fixture
+        run: node editors/test/check-vim.mjs
+
+      - name: Install, test, typecheck, and build website
+        run: |
+          (cd website && bun install --frozen-lockfile && bun test && bun run typecheck && bun run build)

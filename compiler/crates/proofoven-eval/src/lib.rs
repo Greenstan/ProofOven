@@ -3,6 +3,7 @@
 pub mod ct_audit;
 pub mod eval;
 pub mod gpu_kernels;
+pub mod namespace;
 pub mod runner;
 pub mod stdlib;
 pub mod value;

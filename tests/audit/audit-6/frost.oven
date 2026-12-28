@@ -1,0 +1,32 @@
+level L1
+import std.adv.FROST
+
+test "FROST t=2 single share":
+  (gpk, shares) = FROST.keygen(2, 3)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  z1 = FROST.sign_share(shares[0], n1, [c1], "m")
+  sig = FROST.aggregate([c1], [z1], "m")
+  v = FROST.verify(gpk, "m", sig)
+  assert(not v, "single share verified for t=2")
+
+test "FROST t=2 wrong msg":
+  (gpk, shares) = FROST.keygen(2, 3)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  (n3, c3) = FROST.nonce_commit(shares[2])
+  comms = [c1, c3]
+  z1 = FROST.sign_share(shares[0], n1, comms, "m")
+  z3 = FROST.sign_share(shares[2], n3, comms, "m")
+  sig = FROST.aggregate(comms, [z1, z3], "m")
+  assert(FROST.verify(gpk, "m", sig), "2-of-3 should verify")
+  assert(not FROST.verify(gpk, "other", sig), "wrong msg verified")
+
+test "FROST t=3 only 2 shares":
+  (gpk, shares) = FROST.keygen(3, 4)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  (n2, c2) = FROST.nonce_commit(shares[1])
+  comms = [c1, c2]
+  z1 = FROST.sign_share(shares[0], n1, comms, "m")
+  z2 = FROST.sign_share(shares[1], n2, comms, "m")
+  sig = FROST.aggregate(comms, [z1, z2], "m")
+  v = FROST.verify(gpk, "m", sig)
+  assert(not v, "2 shares verified for t=3")

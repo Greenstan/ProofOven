@@ -1,0 +1,12 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  on input(A, Put(x)):
+    s = x
+    deliver(B, Res(x))
+
+scenario "run_func" for F [seed = 1]:
+  inputs:
+    A.Put = 5

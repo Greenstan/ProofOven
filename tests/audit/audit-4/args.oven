@@ -1,0 +1,17 @@
+level L2
+
+protocol P(n: Nat)
+  parties: A, B
+:
+  round 1:
+    A: x <-$ uniform(1..=n)
+    A -> B: x
+    B: output x
+
+scenario "with_arg" for P(n = 5) [seed=1]:
+  inputs:
+    A.x = 7
+
+scenario "without_arg" for P [seed=1]:
+  inputs:
+    A.x = 7

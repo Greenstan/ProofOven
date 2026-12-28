@@ -1,0 +1,4 @@
+@bogus_attr
+fn f(x: Int) -> Int:
+  return x
+print(f(1))

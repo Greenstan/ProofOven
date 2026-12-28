@@ -1,0 +1,5 @@
+level L1
+test "t":
+  assert(true)
+property "p" (trials = 10):
+  assert(true)

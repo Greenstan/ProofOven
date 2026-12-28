@@ -1,0 +1,13 @@
+fn f(x):
+  return x + 1
+scenario "s" for f [seed = 1, zorp = 2]:
+  inputs:
+    x = 1
+  network:
+    latency = 10
+  parties: L malicious(replay_r2), S semi-honest
+  attack replay_r2:
+    on msg(from = L, round = 2) as cap:
+      forward cap
+      inject cap into (to = S, round = 3)
+  expect: no_nonce_reuse

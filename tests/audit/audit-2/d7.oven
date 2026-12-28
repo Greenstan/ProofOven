@@ -1,0 +1,6 @@
+fn s():
+  x <-$ discrete_gauss(-1.0)
+  y <-$ laplace(0.0)
+  z <-$ uniform(0)
+  return (x, y, z)
+print(s())

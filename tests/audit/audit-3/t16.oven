@@ -1,0 +1,9 @@
+@inverse(a)
+fn d() -> Int: return 1
+@one_way
+fn e() -> Int: return 1
+@allow(scheme_missing_inverse)
+fn f() -> Int: return 1
+test "t":
+  assert(d() == 1)
+  assert(e() == 1)

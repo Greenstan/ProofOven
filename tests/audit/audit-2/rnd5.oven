@@ -1,0 +1,3 @@
+test "doc example":
+  cbd_samples = [ <-$ cbd(2) | _ in 0..16 ]
+  print(cbd_samples)

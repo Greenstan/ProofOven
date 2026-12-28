@@ -1,0 +1,3 @@
+const Y = Z
+test "use":
+  assert(Y == 1)

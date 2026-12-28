@@ -1,0 +1,4 @@
+fn rangechain():
+  return 0..1..2
+fn cmpchain():
+  return 1 < 2 < 3

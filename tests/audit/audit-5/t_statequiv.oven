@@ -1,0 +1,16 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  z = y + 1
+  return z
+
+theorem not_equivalent_at_all
+  claim: Real ~=_s Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by stat_tvd (totally_made_up_lemma, alpha = 9999) | loss: 1 / 2^256

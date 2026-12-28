@@ -1,0 +1,4 @@
+fn f():
+  let mut y = 1
+  y = 2
+  return y

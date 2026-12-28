@@ -1,0 +1,3 @@
+import does.not.exist
+test "m":
+  assert(1 == 1)

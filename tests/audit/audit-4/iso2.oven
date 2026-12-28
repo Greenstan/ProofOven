@@ -1,0 +1,14 @@
+level L2
+
+protocol PManual
+  parties: A, B
+:
+  round 1:
+    A: x = 1
+    A -> B: x
+  round 2:
+    B: output x
+
+test "leak order":
+  r = PManual()
+  print("B output", r.B.output)

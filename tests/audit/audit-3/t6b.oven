@@ -1,0 +1,11 @@
+sbox Tbl(x: Byte) -> Byte = [0, 1, 2]
+sbox Body2(x: Int) -> Int = x * 3
+struct S:
+  a: Int
+  b: Int
+test "body2":
+  assert(Body2(4) == 12)
+test "deep":
+  s = S(a = 1)
+  s.a = 5
+  assert(s.a == 5)

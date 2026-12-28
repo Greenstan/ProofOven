@@ -1,0 +1,3 @@
+fn f():
+  x = Hex"ff"
+  return x

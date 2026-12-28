@@ -1,0 +1,8 @@
+level L3
+
+theorem sim_cheat
+  claim: Real ~= Ideal
+  bound: 1 / 2^256
+proof:
+  by sim_synth
+  Real ~> Ideal by stat_tvd (x) | loss: 1 / 2^256

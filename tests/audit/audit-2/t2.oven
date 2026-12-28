@@ -1,0 +1,5 @@
+fn f(a: Int, b: Int) -> Int:
+  return a + b
+print(f(1))
+print(f(1, 2, 3))
+print(f(a = 5, b = 6, c = 99))

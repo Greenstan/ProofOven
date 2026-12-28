@@ -1,0 +1,6 @@
+print(0^0, (-1)^0)
+print(-9223372036854775808)
+print("héllo".len, "héllo"[1])
+print(hex"" == hex"")
+print(hex"0102"[0..2], hex"0102"[0..16])
+print(-1 in [1,2])

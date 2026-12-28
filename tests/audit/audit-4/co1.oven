@@ -1,0 +1,9 @@
+level L2
+
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: x <-$ uniform(Nat)
+    A -> B: x
+    B: output x

@@ -1,0 +1,7 @@
+// uniform/bernoulli validation
+fn s():
+  x <-$ bernoulli(2.0)
+  y <-$ uniform(0..0)
+  z <-$ cbd(-3)
+  return (x, y, z)
+print(s())

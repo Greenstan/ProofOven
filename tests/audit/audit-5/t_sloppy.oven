@@ -1,0 +1,12 @@
+level L3
+
+theorem sloppy_theorem
+  assuming TotallyMadeUpAssumption(42), NotARealThing
+  requires Nonsense.Capability
+  threat banana elephant
+  claim: TotallyFakeGame(1) ~=_c OtherFakeGame(2)
+  bound: 1 / 2^256
+proof:
+  x = totally_undefined_function(unknown_var, 999)
+  y = 1 / 0
+  TotallyFakeGame(1) ~> OtherFakeGame(2) by stat_tvd (nonexistent_lemma) | loss: 1 / 2^256

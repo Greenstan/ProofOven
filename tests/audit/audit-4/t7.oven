@@ -1,0 +1,15 @@
+level L2
+
+protocol P
+  parties: A, B
+:
+  round 1:
+    A: x <-$ uniform(Nat)
+       recv z from B
+       output (x, z)
+
+scenario "s" for P [seed = 1]:
+  inputs:
+    A.x = 7
+    A.z = 9
+  expect: no_abort, x == 999

@@ -1,0 +1,7 @@
+fn draws() -> List:
+  out = []
+  for i in 0..3:
+    x <-$ uniform(0..3)
+    out = push(out, x)
+  return out
+print(draws())

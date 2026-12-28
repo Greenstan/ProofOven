@@ -143,3 +143,80 @@ describe('typed indistinguishability operators & reduction syntax', () => {
     expect(KEYWORD_REFERENCE.reduction?.kind).toBe('contextual')
   })
 })
+
+describe('J.7-6 canonical keywords, TOOL-20, and contextual `is` (Spec 13 + Spec 15 D12)', () => {
+  test('phantom oracle_model is removed and proof is a clause keyword, not a top-level decl', () => {
+    const omToks = tokenizeOven('oracle_model Foo:').filter((t) => t.text.trim() !== '')
+    expect(omToks[0]).toEqual({ kind: 'plain', text: 'oracle_model' })
+    expect(KEYWORD_REFERENCE.oracle_model).toBeUndefined()
+
+    const proofToks = tokenizeOven('proof:').filter((t) => t.text.trim() !== '')
+    expect(proofToks[0]).toEqual({ kind: 'keyword', text: 'proof' })
+    expect(KEYWORD_REFERENCE.proof?.kind).toBe('contextual')
+  })
+
+  test('`is` highlights only in scheme heads and theorem claims, never as a variable', () => {
+    const schemeToks = tokenizeOven('scheme Shift(n: Nat = 26) is SymEnc + MAC:').filter((t) => t.text.trim() !== '')
+    expect(schemeToks[0]).toEqual({ kind: 'decl', text: 'scheme' })
+    expect(schemeToks[1]).toEqual({ kind: 'entity', text: 'Shift' })
+    expect(schemeToks.find((t) => t.text === 'is')).toEqual({ kind: 'keyword', text: 'is' })
+    expect(schemeToks.find((t) => t.text === 'SymEnc')).toEqual({ kind: 'type', text: 'SymEnc' })
+    expect(schemeToks.find((t) => t.text === 'MAC')).toEqual({ kind: 'type', text: 'MAC' })
+
+    const claimToks = tokenizeOven('claim: ElGamal(G) is std.notions.IND_CPA').filter((t) => t.text.trim() !== '')
+    expect(claimToks[0]).toEqual({ kind: 'keyword', text: 'claim' })
+    expect(claimToks.find((t) => t.text === 'ElGamal')).toEqual({ kind: 'game', text: 'ElGamal' })
+    expect(claimToks.find((t) => t.text === 'is')).toEqual({ kind: 'keyword', text: 'is' })
+    expect(claimToks.find((t) => t.text === 'IND_CPA')).toEqual({ kind: 'assumption', text: 'IND_CPA' })
+
+    const varToks = tokenizeOven('is = 1').filter((t) => t.text.trim() !== '')
+    expect(varToks[0]).toEqual({ kind: 'plain', text: 'is' })
+
+    const paramToks = tokenizeOven('scheme Foo(is: Int):').filter((t) => t.text.trim() !== '')
+    expect(paramToks.find((t) => t.text === 'is')).toEqual({ kind: 'plain', text: 'is' })
+
+    const claimArgToks = tokenizeOven('claim: f(is) ~= Ideal').filter((t) => t.text.trim() !== '')
+    expect(claimArgToks.find((t) => t.text === 'is')).toEqual({ kind: 'plain', text: 'is' })
+
+    const kindVarToks = tokenizeOven('SymEnc = 1').filter((t) => t.text.trim() !== '')
+    expect(kindVarToks[0]).toEqual({ kind: 'plain', text: 'SymEnc' })
+
+    expect(KEYWORD_REFERENCE.is?.kind).toBe('contextual')
+  })
+
+  test('all TOOL-20 contextual keywords and scheme kinds are present', () => {
+    const tool20 = [
+      'cohort',
+      'on_heal',
+      'law',
+      'properties',
+      'view',
+      'forbid',
+      'min_bits',
+      'synthesize',
+      'realizing',
+      'network',
+      'forward',
+      'inject',
+      'when',
+      'vary',
+      'size',
+      'into',
+      'as',
+      'max',
+      'threshold',
+      'proof',
+    ]
+    for (const kw of tool20) {
+      const toks = tokenizeOven(`${kw} x`).filter((t) => t.text.trim() !== '')
+      expect(toks[0]).toEqual({ kind: 'keyword', text: kw })
+      expect(KEYWORD_REFERENCE[kw]?.kind).toBe('contextual')
+    }
+
+    for (const kind of ['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec']) {
+      const toks = tokenizeOven(`scheme S is ${kind}:`).filter((t) => t.text.trim() !== '')
+      expect(toks.find((t) => t.text === kind)).toEqual({ kind: 'type', text: kind })
+      expect(KEYWORD_REFERENCE[kind]?.kind).toBe('contextual')
+    }
+  })
+})

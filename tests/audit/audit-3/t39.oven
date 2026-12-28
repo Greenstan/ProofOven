@@ -1,0 +1,3 @@
+oracle H(x: Bits(8)): Bits(8)
+test "oracle":
+  assert(H(1) == 1)

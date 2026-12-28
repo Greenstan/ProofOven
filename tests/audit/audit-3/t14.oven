@@ -1,0 +1,15 @@
+@constant_time
+fn a(x: Byte) -> Byte:
+  return x
+
+[constant_time]
+fn b(x: Byte) -> Byte:
+  return x
+
+@ct
+fn c(x: Byte) -> Byte:
+  return x
+
+[constant_time, ddt, lat]
+sbox S(x: Byte) -> Byte = [0, 1]
+sbox S2(x: Byte) -> Byte = [0, 1] [ddt, lat]

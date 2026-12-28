@@ -1,0 +1,17 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y = 0
+  return y
+
+theorem agm_garbage
+  assuming MLWE(3, 256, 3329, 2)
+  threat malicious (PPT) in AGM(G)
+  claim: Real ~= Ideal
+  bound: Adv(MLWE(3, 256, 3329, 2)) + 1 / 2^256
+proof:
+  Real ~> Ideal by agm (MLWE(3, 256, 3329, 2), bits = 999, deg = 1) | loss: Adv(MLWE(3, 256, 3329, 2)) + 1 / 2^256

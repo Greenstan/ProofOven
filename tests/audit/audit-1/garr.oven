@@ -1,0 +1,2 @@
+fn g(y: Byte [constant_time]):
+  return y

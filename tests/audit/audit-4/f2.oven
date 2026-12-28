@@ -1,0 +1,18 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  on input(Z, Put(x)):
+    s = x
+    deliver(Q, Res(x))
+
+protocol P
+  realizes F
+:
+  round 1:
+    A -> B: 1
+    on corrupt(ZZ):
+      output 1
+    on input(AA, Msg(m)):
+      output m

@@ -1,0 +1,4 @@
+field Zp = Z(-7)
+a = Zp(3)
+b = Zp(5)
+print(a, b, a + b, a * b, a / b, a % b)

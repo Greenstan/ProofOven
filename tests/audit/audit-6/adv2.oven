@@ -1,0 +1,22 @@
+level L1
+import std.adv.{iO, TLP, FROST, AdaptorSig, PathORAM, TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF}
+
+test "iO sw_pke pk fields":
+  (pk, sk) = iO.sw_pke_keygen()
+  ct = iO.sw_pke_encrypt(pk, "hello")
+  leaked = iO.sw_pke_decrypt(pk, ct)
+  assert(leaked == (), "pk failed as sk?")
+  assert(not (pk.__obf_prf_key == sk.prf_key), "pk exposes sk")
+
+test "TLP lock wrong phi":
+  (N, phi) = TLP.setup(104729, 104743)
+  (a, c) = TLP.lock("msg", 8, N, phi + 2)
+  u = TLP.trapdoor_unlock(a, c, 8, N, phi + 2)
+  assert(u == (), "wrong phi unlocked")
+
+test "FROST bad share count":
+  (gpk, shares) = FROST.keygen(2, 3)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  z1 = FROST.sign_share(shares[0], n1, [c1], "m")
+  sig = FROST.aggregate([c1], [z1], "m")
+  assert(FROST.verify(gpk, "m", sig), "single share verified for t=2")

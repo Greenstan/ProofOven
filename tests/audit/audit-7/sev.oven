@@ -1,0 +1,4 @@
+detector Bad:
+  severity = 42
+  min_secparam = "128"
+  require_verify = true

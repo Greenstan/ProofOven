@@ -1,0 +1,15 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y = 0
+  return y
+
+theorem hcoeff_garbage
+  claim: Real ~= Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by h_coeff (bad: 0, ratio: 0) | loss: 1 / 2^256

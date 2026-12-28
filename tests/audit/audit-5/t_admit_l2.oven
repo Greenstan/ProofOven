@@ -1,0 +1,7 @@
+level L2
+
+theorem admitted
+  claim: Real ~= Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by admit("TODO: handwave") | loss: 1 / 2^256

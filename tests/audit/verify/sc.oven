@@ -1,0 +1,8 @@
+protocol P(x):
+  round 1:
+    A -> B: x
+
+scenario "s" for P:
+  inputs:
+    A.x = 5
+  expect: no_abort, 1 == 2, false

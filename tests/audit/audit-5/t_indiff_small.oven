@@ -1,0 +1,7 @@
+level L3
+
+theorem indiff_small_loss
+  claim: SpongeC indiff IdealRO using Sim
+  bound: 1 / 2^256
+proof:
+  SpongeC ~> IdealRO by indiff (Sim, c = 256, q = 1024) | loss: 1 / 2^256

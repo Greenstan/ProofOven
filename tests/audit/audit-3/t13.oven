@@ -1,0 +1,15 @@
+@allow(legacy_primitive)
+fn a() -> Int:
+  return 1
+
+@allow(does_not_exist)
+fn b() -> Int:
+  return 2
+
+@secret
+fn c() -> Int:
+  return 3
+
+[constant_time, whatever_tag]
+fn d() -> Int:
+  return 4

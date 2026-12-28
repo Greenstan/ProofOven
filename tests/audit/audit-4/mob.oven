@@ -1,0 +1,10 @@
+level L2
+protocol P
+  parties: A, B
+  threat: Mobile(threshold: 999)
+:
+  cohort Validators(3, threshold: 3)
+  round 1:
+    A -> B: 1
+  on_heal(v):
+    r <-$ Z_q

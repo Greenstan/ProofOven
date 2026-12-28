@@ -1,0 +1,7 @@
+m = {"a": 1}
+fn geta(m) -> Int:
+  return m["a"]
+print(geta(m))
+q = 0
+fn probe():
+  print(geta(m))

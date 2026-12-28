@@ -1,0 +1,17 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  z = y + 1
+  return z
+
+theorem qrom_hop
+  threat malicious (QPT) in QROM(H)
+  claim: Real ~=_c Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by qrom_o2h (punctured_set) | loss: 1 / 2^256

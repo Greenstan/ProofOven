@@ -1,0 +1,10 @@
+// Check doc claim: type mismatch caught statically?
+fn bad(x: Int) -> Int:
+  return "not an int"
+fn bad2(x: Int) -> Bool:
+  if x:
+    return true
+  return false
+const C: Int = "hello"
+y = bad(1)
+print(y, bad2(1), C)

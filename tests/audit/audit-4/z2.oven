@@ -1,0 +1,10 @@
+level L2
+
+zk_tx T(x: F_p) require x == 1
+
+contract C(x: F_p):
+  require:
+    x == 2
+
+test "alias":
+  print(T(x=1), T(x=2), C(x=1), C(x=2))

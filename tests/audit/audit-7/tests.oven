@@ -1,0 +1,27 @@
+level L1
+
+fn add1(x: Int) -> Int:
+  x + 1
+
+test "basic pass":
+  assert(add1(1) == 2)
+
+test "no asserts vacuously passes":
+  x = 42
+
+property "trials variants" (trials = 0):
+  assert(true)
+
+property "unknown arg" (trials = 5, bogus = 9):
+  assert(true)
+
+property "negative trials ignored":
+  assert(true)
+
+property "string trials ignored" (trials = "abc"):
+  assert(true)
+
+bench "bench suite":
+  time(add1(1), iters = 100)
+  bigo(add1, vary = (n: 1..16))
+  plot(xs = [1,2,3], ys = [4,5,6])

@@ -1,0 +1,11 @@
+@ct
+fn a(x: Int) -> Int:
+  return x
+
+[ct]
+fn b(x: Int) -> Int:
+  return x
+
+@constant_time()
+fn c(x: Int) -> Int:
+  return x

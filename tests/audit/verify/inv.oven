@@ -1,0 +1,4 @@
+fn f(x): return x + 1
+g = f^-1
+print(g)
+print(2^-1)

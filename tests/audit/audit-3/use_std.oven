@@ -1,0 +1,4 @@
+import std.math.{does_not_exist}
+import std.nop.such
+test "std":
+  assert(does_not_exist(1) == 1)

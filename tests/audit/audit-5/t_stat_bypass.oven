@@ -1,0 +1,8 @@
+level L3
+
+theorem stat_bypass
+  requires DDH(G)
+  claim: Real ~=_s Ideal
+  bound: 1 / 2^256
+proof:
+  Real ~> Ideal by stat_tvd (x) | loss: 1 / 2^256

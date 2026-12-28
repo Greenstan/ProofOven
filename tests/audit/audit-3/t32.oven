@@ -1,0 +1,4 @@
+type MyByte = Byte
+test "alias":
+  x: MyByte = 3
+  assert(x == 3)

@@ -1,0 +1,21 @@
+level L1
+
+protocol P:
+  parties: A, B
+  round 1:
+    A -> B: 1
+
+scenario "sc" for P [seed = 123]:
+  inputs:
+    A.x = 7
+  parties: A, B
+  network: lossy
+  steps:
+    print("SCENARIO_STEP_RAN")
+  attack MitM:
+    on deliver as cap:
+      print("ATTACK_BODY_RAN")
+    forward 1
+  expect:
+    no_abort,
+    1 == 2

@@ -1,0 +1,17 @@
+scheme MyScheme: SymEnc:
+  fn encrypt(pt: Int, k: Int) -> Int:
+    return pt + k
+  fn decrypt(ct: Int, k: Int) -> Int:
+    return ct - k
+
+impl MyScheme for Int:
+  fn encrypt(pt: Int, k: Int) -> Int:
+    return 999999
+
+algebra G = UnknownCurve
+algebra H : PrimeOrderGroup(lambda):
+
+test "behavior":
+  assert(MyScheme.encrypt(1, 2) == 3)
+  assert(encrypt(1, 2) == 3)
+  assert(G.something == 1)

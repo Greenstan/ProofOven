@@ -1,0 +1,25 @@
+level L1
+import std.crypto.{SHA256_trace, AES128_trace, ChaCha20_trace, NTT_trace, SHA256, AES128}
+import std.text.Hex
+
+test "SHA256_trace doc example":
+  t = SHA256_trace("abc")
+  assert(t.digest == SHA256("abc"))
+  assert(len(t.padded_blocks) == 1)
+  assert(len(t.schedule[0]) == 64)
+  assert(len(t.rounds[0]) == 64)
+  assert(len(t.initial_h) == 8)
+
+test "AES128_trace doc example":
+  pt  = hex"3243f6a8885a308d313198a2e0370734"
+  key = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  t = AES128_trace(pt, key)
+  assert(t.ciphertext == AES128.encrypt(pt, key))
+  assert(len(t.round_keys) == 11)
+  assert(len(t.rounds) == 10)
+  assert(t.rounds[9].after_add_round_key == t.ciphertext)
+
+test "NTT_trace doc example":
+  v = [17, 42, 100, 3328, 0, 512, 1024, 2048]
+  tr = NTT_trace(v)
+  assert(len(tr.stages) == 3)

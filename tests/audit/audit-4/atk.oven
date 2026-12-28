@@ -1,0 +1,15 @@
+level L2
+protocol P
+  parties: A, B
+:
+  round 1:
+    A -> B: (1,2)
+
+scenario "s" for P [seed=1]:
+  parties: A malicious(h), B semi-honest
+  attack h:
+    on msg(from = A, round = 1) as cap:
+      drop cap
+      forward cap
+      inject cap into (to = B, round = 2)
+  expect: no_abort

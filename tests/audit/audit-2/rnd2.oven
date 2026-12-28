@@ -1,0 +1,7 @@
+fn draws() -> List:
+  out = []
+  for i in 0..5:
+    x <-$ cbd(2)
+    out = push(out, x)
+  return out
+print(draws())

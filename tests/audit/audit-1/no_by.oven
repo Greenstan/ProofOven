@@ -1,0 +1,4 @@
+lemma l
+  claim: A ~= B
+  proof:
+    A ~> B

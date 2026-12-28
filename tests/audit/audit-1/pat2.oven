@@ -1,0 +1,7 @@
+enum Mode:
+  ECB
+  CTR
+fn f(m):
+  match m:
+    ECB => 1
+    CTR => 2

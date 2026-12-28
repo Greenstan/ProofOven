@@ -1,0 +1,6 @@
+enum E:
+  B(Int, Int)
+test "ctor":
+  e = E.B(1)
+  match e:
+    E.B(x, y) => assert(x == 1)

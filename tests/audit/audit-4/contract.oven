@@ -1,0 +1,8 @@
+level L2
+
+contract C(x: F_p):
+  require:
+    x == 2
+
+test "c":
+  print("C(x=2)=", C(x=2), " C(x=1)=", C(x=1))

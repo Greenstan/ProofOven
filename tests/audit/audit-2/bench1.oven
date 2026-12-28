@@ -1,0 +1,2 @@
+bench:
+  bigo(caesar_enc, vary n in 1..16)

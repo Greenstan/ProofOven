@@ -1,0 +1,5 @@
+sketch todo_thing(x: Int) -> Int
+refine nonexistent_theorem:
+  params: G = P256
+test "sketch":
+  assert(todo_thing(1) == 1)

@@ -1,0 +1,8 @@
+enum E:
+  A
+  B
+test "enum match":
+  v = E.B
+  match v:
+    E.A => print("a")
+    E.B => print("b")

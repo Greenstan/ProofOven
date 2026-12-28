@@ -601,12 +601,12 @@ impl LowerCtx {
                 self.bitword_items.push(BitWordItem {
                     name: name.clone(),
                     kind: "sbox".to_string(),
-                    constant_time: has_attr(attrs, "constant_time") || has_attr(attrs, "ct"),
+                    constant_time: crate::attrs::has_ct_attr(attrs),
                     span,
                 });
             }
             TopDecl::Fn { attrs, name, params, ret, body, .. } => {
-                let ct = has_attr(attrs, "constant_time") || has_attr(attrs, "ct");
+                let ct = crate::attrs::has_ct_attr(attrs);
                 let bit_level = is_bit_level_fn(params, ret.as_ref());
                 let device_hint = extract_device_hint(attrs);
 
@@ -2074,10 +2074,6 @@ pub(crate) fn push_unique(vec: &mut Vec<String>, item: &str) {
     if !vec.iter().any(|x| x == item) {
         vec.push(item.to_string());
     }
-}
-
-pub(crate) fn has_attr(attrs: &[Attr], name: &str) -> bool {
-    attrs.iter().any(|a| a.name == name)
 }
 
 pub(crate) fn extract_device_hint(attrs: &[Attr]) -> Option<String> {

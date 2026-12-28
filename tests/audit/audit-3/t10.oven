@@ -1,0 +1,7 @@
+const X: Bits(8) = "not bits"
+const Y = Z
+secparam lambda
+test "consts":
+  assert(lambda == 128)
+test "shadow":
+  assert(X == "not bits")

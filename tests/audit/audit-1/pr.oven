@@ -1,0 +1,2 @@
+fn f(Pr):
+  return Pr[0]

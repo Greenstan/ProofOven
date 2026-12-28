@@ -1,0 +1,11 @@
+module M1:
+  fn helper(x: Int) -> Int:
+    return x + 1
+module M2:
+  fn helper(x: Int) -> Int:
+    return x + 100
+
+test "namespaces":
+  assert(M1.helper(1) == 2)
+  assert(M2.helper(1) == 101)
+  assert(helper(1) == 2)

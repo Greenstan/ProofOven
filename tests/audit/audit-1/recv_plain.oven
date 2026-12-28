@@ -1,0 +1,3 @@
+fn f(ch):
+  x <- ch
+  return x

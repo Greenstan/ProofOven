@@ -1,0 +1,3 @@
+[ct]
+fn b(x: Int) -> Int:
+  return x

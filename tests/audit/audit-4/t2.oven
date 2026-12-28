@@ -1,0 +1,16 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  on input(A, Put(x)):
+    s = x
+    deliver(B, Res(x))
+
+protocol P
+  parties: [A, B]
+:
+  round 1:
+    A -> B: (1, 2)
+    A -> Q: 9
+    Z: output 42

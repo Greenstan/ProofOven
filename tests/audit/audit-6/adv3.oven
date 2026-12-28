@@ -1,0 +1,15 @@
+level L1
+import std.adv.iO
+
+test "iO pk leak via map_get":
+  (pk, sk) = iO.sw_pke_keygen()
+  k1 = __l0_map_get(pk, "__obf_prf_key")
+  k2 = __l0_map_get(sk, "prf_key")
+  assert(k1 == k2, "pk embeds sk")
+
+test "iO decrypt with pk":
+  (pk, sk) = iO.sw_pke_keygen()
+  ct = iO.sw_pke_encrypt(pk, "hello")
+  forged_sk = { "prf_key": __l0_map_get(pk, "__obf_prf_key") }
+  pt = iO.sw_pke_decrypt(forged_sk, ct)
+  assert(pt == "hello", "recovered with pk-derived sk")

@@ -1,0 +1,7 @@
+// == on cross type inside test
+test "eq":
+  assert((1 == "1") == false)
+  assert((1 != "1") == true)
+  assert(hex"01" == 1)
+  assert(true + 1 == 2)
+  assert(true & 1 == 1)

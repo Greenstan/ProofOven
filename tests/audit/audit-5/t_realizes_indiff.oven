@@ -1,0 +1,18 @@
+level L3
+
+protocol P:
+  round 1:
+    A -> B: x
+
+functionality F:
+  parties: A, B
+  on input(A, x):
+    deliver(B, x)
+
+theorem realizes_cheat
+  claim: P realizes F
+  bound: 1 / 2^256
+
+theorem indiff_cheat
+  claim: AnyConstruction(P) indiff IdealRO using NoSim
+  bound: 1 / 2^256

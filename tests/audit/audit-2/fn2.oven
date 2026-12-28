@@ -1,0 +1,5 @@
+// top-level vs function map index
+m = {"a": 1}
+fn f(m) -> Int:
+  return m["a"]
+print(f(m))

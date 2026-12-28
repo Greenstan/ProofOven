@@ -1,0 +1,7 @@
+level L0
+level L3
+module P(secparam lambda = 64, missing):
+  fn get() -> Int:
+    return lambda
+test "level":
+  assert(P.get() == 64)

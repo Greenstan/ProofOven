@@ -1,0 +1,14 @@
+level L3
+
+game G0:
+  a <-$ Z_q
+  return a
+
+game G1 = G0 with:
+  replace a by 0
+
+theorem patch_expr
+  claim: G0 ~= G1
+  bound: 1 / 2^256
+proof:
+  G0 ~> G1 by stat_tvd (whatever) | loss: 1 / 2^256

@@ -1,0 +1,18 @@
+level L2
+
+protocol P
+  parties: [A, A]
+  requires TotallyMadeUpCapability
+  assuming FAKE_ASSUMPTION(G)
+  oracles H: NOTAMODEL("x")
+:
+  round 1:
+    A -> A: 1
+
+protocol Q
+  parties: A, B
+:
+  round 1:
+    A: x = 1
+  on input(A, Msg(m)):
+    x = m

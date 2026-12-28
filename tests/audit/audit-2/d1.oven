@@ -1,0 +1,5 @@
+m = {"a": 1}
+// map index assign?
+print(m["a"])
+m["a"] = 2
+print(m)

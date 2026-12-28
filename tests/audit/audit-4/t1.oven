@@ -1,0 +1,21 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  leakage: size: Nat
+  on input(A, Put(x)):
+    s = x
+    leak(size = |x|)
+    deliver(B, Res(x))
+
+protocol P
+  realizes F
+  threat ptt (1-of-2, malicous)
+  channels c: unauthenticated
+:
+  round 1:
+    A -> B: (1, 2)
+    Z: output 42
+  round 2:
+    B -> Q: 7

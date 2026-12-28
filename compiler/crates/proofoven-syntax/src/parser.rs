@@ -324,20 +324,29 @@ impl<'a> Parser<'a> {
                 {
                     return self.parse_level_decl(start);
                 }
-                "secparam" if attrs.is_empty() && self.is_ident_at(1) => {
+                "secparam"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.is_ident_at(1) =>
+                {
                     return self.parse_secparam_decl(start);
                 }
-                "const" if attrs.is_empty() && self.is_ident_at(1) => {
+                "const"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.is_ident_at(1) =>
+                {
                     return self.parse_const_decl(start);
                 }
                 "field"
-                    if attrs.is_empty()
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
                         && self.is_ident_at(1)
                         && matches!(self.peek_at(2).kind, TokenKind::Eq) =>
                 {
                     return self.parse_field_decl(start);
                 }
-                "type" if attrs.is_empty() && self.is_ident_at(1) => {
+                "type"
+                    if (attrs.is_empty() || attrs.iter().all(is_file_allow_attr))
+                        && self.is_ident_at(1) =>
+                {
                     return self.parse_type_alias_decl(start);
                 }
                 "struct" if self.is_ident_at(1) => {
@@ -456,34 +465,42 @@ impl<'a> Parser<'a> {
     fn is_decl_head_at(&self, offset: usize) -> bool {
         match &self.peek_at(offset).kind {
             TokenKind::Module | TokenKind::Fn | TokenKind::Import | TokenKind::At => true,
-            TokenKind::Ident(kw) => matches!(
-                kw.as_str(),
-                "level"
-                    | "struct"
-                    | "enum"
-                    | "algebra"
-                    | "sbox"
-                    | "scheme"
-                    | "impl"
-                    | "stub"
-                    | "oracle"
-                    | "assumption"
-                    | "functionality"
-                    | "protocol"
-                    | "zk_tx"
-                    | "contract"
-                    | "game"
-                    | "simulator"
-                    | "scenario"
-                    | "detector"
-                    | "attack_model"
-                    | "test"
-                    | "property"
-                    | "bench"
-                    | "sketch"
-                    | "lemma"
-                    | "theorem"
-            ),
+            TokenKind::Ident(kw) => match kw.as_str() {
+                "level" => matches!(
+                    &self.peek_at(offset + 1).kind,
+                    TokenKind::Ident(s) if matches!(s.as_str(), "L0" | "L1" | "L2" | "L3")
+                ),
+                "const" | "secparam" | "type" | "reduction" => self.is_ident_at(offset + 1),
+                "field" => {
+                    self.is_ident_at(offset + 1)
+                        && matches!(self.peek_at(offset + 2).kind, TokenKind::Eq)
+                }
+                "struct"
+                | "enum"
+                | "algebra"
+                | "sbox"
+                | "scheme"
+                | "impl"
+                | "stub"
+                | "oracle"
+                | "assumption"
+                | "functionality"
+                | "protocol"
+                | "zk_tx"
+                | "contract"
+                | "game"
+                | "simulator"
+                | "scenario"
+                | "detector"
+                | "attack_model"
+                | "test"
+                | "property"
+                | "bench"
+                | "sketch"
+                | "lemma"
+                | "theorem" => true,
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -492,26 +509,64 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::LBracket) {
             return false;
         }
-        // Adjacent `[...]` like `Byte[16]` or `Elem[*]` is always an array type.
+        // Adjacent `[...]` like `Byte[16]`, `Byte[n]`, or `Elem[*]` is always an array type.
         if self.peek().span.start == self.prev_span().end {
             return false;
         }
+        // Empty `[]` or `[*]` is an unsized array type.
+        if matches!(self.peek_at(1).kind, TokenKind::RBracket | TokenKind::Star) {
+            return false;
+        }
+        let first_ident = match &self.peek_at(1).kind {
+            TokenKind::Ident(s) => Some(s.as_str()),
+            _ => None,
+        };
         let mut depth = 0usize;
         let mut i = 0usize;
+        let mut has_comma_or_eq = false;
+        let mut has_pipe = false;
+        let mut depth1_len = 0usize;
         while self.pos + i < self.tokens.len() {
-            match self.peek_at(i).kind {
+            match &self.peek_at(i).kind {
                 TokenKind::LBracket => depth += 1,
                 TokenKind::RBracket => {
                     depth -= 1;
                     if depth == 0 {
-                        return false;
+                        break;
                     }
                 }
-                TokenKind::Comma | TokenKind::Eq if depth == 1 => return true,
+                TokenKind::Comma | TokenKind::Eq if depth == 1 => {
+                    has_comma_or_eq = true;
+                }
+                TokenKind::Pipe if depth == 1 => {
+                    has_pipe = true;
+                }
                 TokenKind::Eof => return false,
-                _ => {}
+                _ => {
+                    if depth == 1 {
+                        depth1_len += 1;
+                    }
+                }
             }
             i += 1;
+        }
+        if depth != 0 || has_pipe {
+            return false;
+        }
+        if has_comma_or_eq {
+            return true;
+        }
+        // Single whitespace-separated attribute like `Byte [constant_time]` or `Byte [device(gpu)]`.
+        if let Some(name) = first_ident {
+            if is_known_type_attr_name(name) {
+                if depth1_len == 1
+                    || (i >= 3
+                        && matches!(self.peek_at(2).kind, TokenKind::LParen)
+                        && matches!(self.peek_at(i - 1).kind, TokenKind::RParen))
+                {
+                    return true;
+                }
+            }
         }
         false
     }
@@ -526,6 +581,10 @@ impl<'a> Parser<'a> {
 
     fn looks_like_bracket_attr(&self) -> bool {
         if !matches!(self.peek().kind, TokenKind::LBracket) {
+            return false;
+        }
+        // Bracket attributes must start with an identifier (never a literal or nested list).
+        if !matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
             return false;
         }
         let mut depth = 0usize;
@@ -544,12 +603,79 @@ impl<'a> Parser<'a> {
                             || matches!(self.peek_at(i).kind, TokenKind::LBracket);
                     }
                 }
+                TokenKind::Pipe if depth == 1 => return false,
                 TokenKind::Eof => return false,
                 _ => {}
             }
             i += 1;
         }
         false
+    }
+
+    /// Parse a bracket attribute list `[a, b(x), key = val]` and normalize every
+    /// comma-separated item into an individual `Attr` with a real `name`.
+    fn parse_bracket_attrs(&mut self) -> Vec<Attr> {
+        if !self.check(&TokenKind::LBracket) {
+            return Vec::new();
+        }
+        let open_span = self.advance().span; // '['
+        let mut attrs = Vec::new();
+        while !self.check(&TokenKind::RBracket) && !self.is_eof() {
+            let item_start = self.peek().span;
+            let arg = self.parse_single_call_arg();
+            let item_span = item_start.merge(self.prev_span());
+            match arg {
+                CallArg {
+                    name: Some(key),
+                    value,
+                } => {
+                    attrs.push(Attr {
+                        name: key,
+                        args: vec![CallArg { name: None, value }],
+                        span: item_span,
+                    });
+                }
+                CallArg { name: None, value } => match value.node {
+                    Expr::Ident(name) => {
+                        attrs.push(Attr {
+                            name,
+                            args: Vec::new(),
+                            span: value.span,
+                        });
+                    }
+                    Expr::Call { callee, args, .. } => {
+                        if let Expr::Ident(name) = callee.node {
+                            attrs.push(Attr {
+                                name,
+                                args,
+                                span: value.span,
+                            });
+                        } else {
+                            self.error_at(
+                                value.span,
+                                "expected attribute identifier inside '[...]'".to_string(),
+                                None,
+                            );
+                        }
+                    }
+                    _ => {
+                        self.error_at(
+                            value.span,
+                            "expected attribute name, call, or 'key = value' inside '[...]'".to_string(),
+                            None,
+                        );
+                    }
+                },
+            }
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        let _close_span = self
+            .expect(TokenKind::RBracket, "']'")
+            .map(|t| t.span)
+            .unwrap_or(open_span);
+        attrs
     }
 
     fn parse_leading_attrs(&mut self) -> Vec<Attr> {
@@ -576,17 +702,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             } else if self.looks_like_bracket_attr() {
-                let start = self.advance().span; // '['
-                let (_, args) = self.parse_call_args_until(&TokenKind::RBracket);
-                let end = self
-                    .expect(TokenKind::RBracket, "']'")
-                    .map(|t| t.span)
-                    .unwrap_or_else(|| self.prev_span());
-                attrs.push(Attr {
-                    name: String::new(),
-                    args,
-                    span: start.merge(end),
-                });
+                attrs.extend(self.parse_bracket_attrs());
                 self.skip_newlines();
             } else {
                 break;
@@ -595,21 +711,8 @@ impl<'a> Parser<'a> {
         attrs
     }
 
-    fn parse_inline_bracket_attr(&mut self) -> Option<Attr> {
-        if !self.check(&TokenKind::LBracket) {
-            return None;
-        }
-        let start = self.advance().span;
-        let (_, args) = self.parse_call_args_until(&TokenKind::RBracket);
-        let end = self
-            .expect(TokenKind::RBracket, "']'")
-            .map(|t| t.span)
-            .unwrap_or_else(|| self.prev_span());
-        Some(Attr {
-            name: String::new(),
-            args,
-            span: start.merge(end),
-        })
+    fn parse_inline_bracket_attrs(&mut self) -> Vec<Attr> {
+        self.parse_bracket_attrs()
     }
 
     fn parse_level_decl(&mut self, start: Span) -> Option<Spanned<TopDecl>> {
@@ -992,9 +1095,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        if let Some(inline_attr) = self.parse_inline_bracket_attr() {
-            attrs.push(inline_attr);
-        }
+        attrs.extend(self.parse_inline_bracket_attrs());
         // Optional `where` bindings
         if self.eat_kw("where").is_some() {
             while !self.check(&TokenKind::Eq)
@@ -2781,7 +2882,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_scenario_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
+    fn parse_scenario_decl(&mut self, mut attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'scenario'
         let name = match self.expect(TokenKind::Str(String::new()), "scenario name string") {
             Some(Token {
@@ -2793,21 +2894,26 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::For, "'for'");
         let target = self.parse_expr();
         let mut seed = None;
-        if let Some(inline_attr) = self.parse_inline_bracket_attr() {
-            for arg in inline_attr.args {
-                if arg.name.as_deref() == Some("seed") {
-                    match arg.value.node {
-                        Expr::Int(v) if v >= 0 => seed = Some(v as u64),
-                        Expr::BigInt(ref s) => {
-                            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                                seed = u64::from_str_radix(hex, 16).ok();
-                            } else {
-                                seed = s.parse::<u64>().ok();
-                            }
+        for inline_attr in self.parse_inline_bracket_attrs() {
+            if inline_attr.name == "seed" {
+                let parsed_seed = inline_attr.args.first().and_then(|arg| match arg.value.node {
+                    Expr::Int(v) if v >= 0 => Some(v as u64),
+                    Expr::BigInt(ref s) => {
+                        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                            u64::from_str_radix(hex, 16).ok()
+                        } else {
+                            s.parse::<u64>().ok()
                         }
-                        _ => {}
                     }
+                    _ => None,
+                });
+                if let Some(v) = parsed_seed {
+                    seed = Some(v);
+                } else {
+                    attrs.push(inline_attr);
                 }
+            } else {
+                attrs.push(inline_attr);
             }
         }
 
@@ -3271,7 +3377,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_fn_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
+    fn parse_fn_decl(&mut self, mut attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'fn'
         let name = self.expect_ident("function name")?.node;
         let params = if self.check(&TokenKind::LParen) {
@@ -3284,6 +3390,9 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if self.looks_like_type_attr_bracket() {
+            attrs.extend(self.parse_inline_bracket_attrs());
+        }
         // Optional `! EffectRow`
         if self.eat(&TokenKind::Bang).is_some() {
             if self.eat(&TokenKind::LBrace).is_some() {
@@ -4055,7 +4164,11 @@ impl<'a> Parser<'a> {
         let is_const = self.eat_kw("const").is_some();
         let name = self.expect_ident("parameter name")?.node;
         let ty = if self.eat(&TokenKind::Colon).is_some() {
-            Some(self.parse_type())
+            let parsed_ty = self.parse_type();
+            if self.looks_like_type_attr_bracket() {
+                let _ = self.parse_inline_bracket_attrs();
+            }
+            Some(parsed_ty)
         } else {
             None
         };
@@ -6058,17 +6171,6 @@ impl<'a> Parser<'a> {
         (using, args)
     }
 
-    fn parse_call_args_until(&mut self, close: &TokenKind) -> (Vec<(String, Spanned<Expr>)>, Vec<CallArg>) {
-        let mut args = Vec::new();
-        while !self.check(close) && !self.is_eof() {
-            args.push(self.parse_single_call_arg());
-            if self.eat(&TokenKind::Comma).is_none() {
-                break;
-            }
-        }
-        (Vec::new(), args)
-    }
-
     fn parse_single_call_arg(&mut self) -> CallArg {
         // Support dotted named call args like `S.InitSet = {1, 2}` and normal `key = val`.
         if let Some((name, consumed)) = self.looks_like_named_call_arg() {
@@ -6245,16 +6347,39 @@ fn expr_base_name(expr: &Expr) -> String {
 }
 
 fn is_file_allow_attr(attr: &Attr) -> bool {
-    if attr.name == "allow" {
-        return true;
-    }
-    if attr.name.is_empty() {
-        return attr.args.iter().any(|a| {
-            matches!(
-                &a.value.node,
-                Expr::Call { callee, .. } if matches!(&callee.node, Expr::Ident(s) if s == "allow")
-            )
-        });
-    }
-    false
+    attr.name == "allow"
+}
+
+fn is_known_type_attr_name(name: &str) -> bool {
+    matches!(
+        name,
+        "constant_time"
+            | "ct"
+            | "secret"
+            | "ddt"
+            | "lat"
+            | "device"
+            | "allow"
+            | "latex"
+            | "circuit"
+            | "zk"
+            | "zk_circuit"
+            | "r1cs"
+            | "plonk"
+            | "max_concurrency"
+            | "concurrency"
+            | "parallel_sessions"
+            | "concurrent"
+            | "ros_exposed"
+            | "sequential"
+            | "single_session"
+            | "expected_iters"
+            | "one_way"
+            | "roles"
+            | "correctness"
+            | "auto_test"
+            | "no_auto_test"
+            | "inverse"
+            | "seed"
+    )
 }

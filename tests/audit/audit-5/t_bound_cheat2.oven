@@ -1,0 +1,16 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+game Ideal:
+  y <-$ Z_q
+  return y
+
+theorem bound_cheat2
+  assuming DDH(G)
+  claim: Real ~=_c Ideal
+  bound: 1 / 2^256 + Adv(DDH(G))
+proof:
+  Real ~> Ideal by reduce DDH(G) | loss: Adv(DDH(G))

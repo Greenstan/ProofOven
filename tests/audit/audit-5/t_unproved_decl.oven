@@ -1,0 +1,9 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  return x
+
+theorem trivially_self
+  claim: Real === Real
+  bound: 0

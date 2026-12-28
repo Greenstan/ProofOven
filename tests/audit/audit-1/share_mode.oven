@@ -1,0 +1,2 @@
+fn f(x: Share(Bits(128), 2, replicated)):
+  return x

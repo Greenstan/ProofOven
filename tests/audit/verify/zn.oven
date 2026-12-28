@@ -1,0 +1,6 @@
+fn e(c: Z_26, k: Z_26) -> Z_26: return c + k
+print(e(20, 10))
+R = Z(26)
+print(R(20) + R(10))
+k <-$ uniform(Z_26)
+print(k + 100)

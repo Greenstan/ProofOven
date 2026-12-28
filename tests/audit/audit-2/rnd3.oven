@@ -1,0 +1,7 @@
+fn draws() -> List:
+  out = []
+  for i in 0..3:
+    x <-$ laplace(1.0)
+    out = push(out, x)
+  return out
+print(draws())

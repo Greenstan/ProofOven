@@ -1,0 +1,7 @@
+level L3
+
+theorem cb_max_skip
+  claim: Real === Real
+  bound: 0
+proof:
+  check_bound max(1, 2) <= 0

@@ -1,0 +1,14 @@
+level L3
+
+game A():
+  return 0
+
+game B():
+  return 1
+
+theorem stat_cheat
+  requires DDH(G)
+  claim: A ~=_s B
+  bound: Adv(DDH(G))
+  proof:
+    A ~> B by reduce(DDH) | loss: Adv(DDH(G))

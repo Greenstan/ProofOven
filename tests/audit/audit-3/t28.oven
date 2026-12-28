@@ -1,0 +1,9 @@
+struct S:
+  a: Int
+  b: Bits(8)
+fn g(s: S) -> Int:
+  return s.a
+test "t":
+  assert(g(S(a = 1)) == 1)
+  x = S(a = 1, b = 2)
+  assert(x.b == 2)

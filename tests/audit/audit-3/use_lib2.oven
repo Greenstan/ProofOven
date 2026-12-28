@@ -1,0 +1,5 @@
+const K = 100
+import libm.{exported, K}
+test "imp":
+  assert(exported(1) == 8)
+  assert(K == 7)

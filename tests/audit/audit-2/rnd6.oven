@@ -1,0 +1,6 @@
+test "plain calls":
+  xs = [ cbd(2) | _ in 0..8 ]
+  ys = [ bernoulli(0.5) | _ in 0..4 ]
+  zs = [ discrete_gauss(3.2) | _ in 0..4 ]
+  ls = [ laplace(1.0) | _ in 0..4 ]
+  print(xs, ys, zs, ls)

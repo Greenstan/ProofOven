@@ -1,0 +1,15 @@
+level L2
+
+protocol P
+  parties: A, B
+  threat malicious static (1-of-2, PTT) in ROMM(H)
+:
+  round 1:
+    A -> B: 1
+
+lemma l
+  threat malicious static (1-of-2, PTT) in ROMM(H)
+  claim: P realizes F
+  bound: 1
+proof:
+  by stat_tvd (x)

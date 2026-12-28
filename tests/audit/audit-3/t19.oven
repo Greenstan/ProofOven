@@ -1,0 +1,9 @@
+scheme Bad : PrimeOrderGroup(lambda):
+  fn bar() -> Int:
+    return 1
+impl Bad for Int:
+  fn bar() -> Int:
+    return 42
+test "impl":
+  assert(bar() == 1)
+  assert(Bad.bar() == 42)

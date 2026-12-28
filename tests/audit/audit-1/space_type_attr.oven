@@ -1,0 +1,5 @@
+@constant_time
+fn f(x: Byte [constant_time, ddt]):
+  return x
+fn g(y: Byte [constant_time]):
+  return y

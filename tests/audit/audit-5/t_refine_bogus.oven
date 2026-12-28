@@ -1,0 +1,15 @@
+level L3
+
+theorem ref_theorem
+  claim: A === A
+  bound: 0
+proof:
+  A ~> A by egg
+
+refine ref_theorem:
+  profile: lambda = banana, metric = nonsense, delta = -5
+  target: classical 999999 bits
+  params: G = NotACurve, foo = bar
+  estimators:
+    DDH(G) = TotallyFakeEstimator
+  unknown_key: whatever

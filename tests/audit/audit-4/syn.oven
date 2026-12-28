@@ -1,0 +1,21 @@
+level L2
+
+functionality F:
+  parties: A, B
+  state: s = 0
+  on input(A, Put(x)):
+    s = x
+    deliver(B, Res(x))
+
+protocol P
+  realizes F
+  threat semi-honest (1-of-2, PPT)
+:
+  round 1:
+    A -> B: (1, 2)
+
+theorem sec
+  claim: P realizes F
+  bound: 1
+proof:
+  by sim_synth

@@ -1,0 +1,8 @@
+level L2
+zk_tx Bad(x: F_p, y: F_p)
+  private: (sk: F_p)
+  require:
+    x + 1
+    print("ok?")
+test "t":
+  print(Bad(x = -1, y = 0, sk = 0))

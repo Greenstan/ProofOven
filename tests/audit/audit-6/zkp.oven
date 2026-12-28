@@ -1,0 +1,7 @@
+level L1
+import std.crypto.ZKP
+
+test "ZKP extract placeholder":
+  p = ZKP.prove("tag", "stmt", "wit")
+  x = ZKP.extract(p)
+  assert(x == p, "extract returned input proof")

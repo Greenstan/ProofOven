@@ -1,0 +1,9 @@
+protocol P:
+  party A:
+    x <-$ uniform(0..10)
+    output x
+
+scenario S:
+  target P
+  A.x = 1
+  expects no_abort, x == 5

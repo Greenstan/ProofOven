@@ -1,0 +1,5 @@
+fn dive(n: Int) -> Int:
+  match n:
+    0: return 0
+    _: return dive(n - 1)
+print(dive(50000))

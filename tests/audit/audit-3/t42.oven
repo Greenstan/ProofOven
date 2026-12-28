@@ -1,0 +1,5 @@
+stub H : Bits(8) -> Bits(8) as RandomOracle:
+  properties: [totally_made_up_tag]
+  min_bits: 256
+test "stub":
+  assert(H(1) == H(1))

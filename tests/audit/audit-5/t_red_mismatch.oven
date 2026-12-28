@@ -1,0 +1,21 @@
+level L3
+
+game Real:
+  x <-$ Z_q
+  y = f(x)
+  return y
+
+game Ideal:
+  x <-$ Z_q
+  z <-$ Z_q
+  return (x, z)
+
+reduction Red_Bogus(ch) for DDH(G):
+  return ch
+
+theorem red_mismatch
+  assuming DDH(G)
+  claim: Real ~=_c Ideal
+  bound: Adv(DDH(G))
+proof:
+  Real ~> Ideal by reduce DDH(G) using Red_Bogus | loss: Adv(DDH(G))

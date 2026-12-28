@@ -1,0 +1,6 @@
+x: Int = "hello"
+y: Byte = 300
+z: Bool = 7
+r = 1 + true
+s = "a" < 3
+print(x, y, z, r, s)

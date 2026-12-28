@@ -1,0 +1,15 @@
+level L3
+
+game G0:
+  a <-$ Z_q
+  return a
+
+game G1 = G0 with:
+  replace return a by return 0
+
+theorem patch_reduce
+  assuming PRF
+  claim: G0 ~=_c G1
+  bound: Adv(PRF)
+proof:
+  G0 ~> G1 by reduce PRF using FakeRed | loss: Adv(PRF)

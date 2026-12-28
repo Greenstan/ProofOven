@@ -1,0 +1,5 @@
+// Prob/Realizes/Indiff are stubs?
+print(Pr[1 == 1])
+print(Pr[1 == 2])
+x = 1 / 0
+print(x)

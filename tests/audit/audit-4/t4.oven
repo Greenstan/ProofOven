@@ -1,0 +1,9 @@
+level L2
+
+protocol P
+  realizes F_DoesNotExist
+  parties: A, B
+  threat semi-honest (3-of-2, PPT)
+:
+  round 1:
+    A -> B: 1

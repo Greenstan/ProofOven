@@ -1,0 +1,17 @@
+x = 7
+m1 = {x: 1, "y": 2, 3: 4}
+keys = [k | k in m1]
+print(m1, keys)
+s1 = {1, 2, 3}
+s2 = {3, 4}
+s3 = {1, 2}
+print(1 in s1, 1 in s2, s1 & s2, s1 | s2, s1 - s3)
+// GfElem vs Int mismatch in sets
+field F = GF(2^8, 0x11B)
+a = F(1)
+small1 = {a, 2}
+small2 = {1, 2}
+big1 = {a, 2, 3, 4, 5, 6, 7, 8, 9}
+big2 = {1, 2, 3, 4, 5, 6, 7, 8, 9}
+print(a == 1, a in small2, a in big2, small1 == small2, big1 == big2)
+print(small1 & small2, big1 & big2)

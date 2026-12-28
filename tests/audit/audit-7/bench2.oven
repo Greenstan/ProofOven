@@ -1,0 +1,7 @@
+level L1
+fn weird(a: Int, b: Int) -> Int:
+  a + b
+bench "b":
+  time(weird(1,2), iters = 1000)
+  bigo(weird, vary = (n: 1..16))
+  plot(xs = [1,2,3], ys = [4,5,6], title = "t")

@@ -11,6 +11,7 @@
     { "include": "#assumptions" },
     { "include": "#claim" },
     { "include": "#reduction" },
+    { "include": "#scheme" },
     { "include": "#refine" },
     { "include": "#advantage" },
     { "include": "#proof" },
@@ -160,7 +161,7 @@
       ]
     },
     "claim": {
-      "comment": "claim: Real_X ~= Ideal_Y / claim: Proto realizes F: top-level names are games (or the realized functionality).",
+      "comment": "claim: Real_X ~= Ideal_Y / claim: Proto realizes F / claim: S is Notion: top-level names are games (or the realized functionality / security notion).",
       "name": "meta.claim.oven",
       "begin": "\\b(claim)\\s*(:)",
       "beginCaptures": {
@@ -176,11 +177,39 @@
             "2": { "name": "entity.name.type.functionality.oven" }
           }
         },
+        {
+          "match": "\\b(is)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.oven" },
+            "2": { "name": "support.class.assumption.oven" }
+          }
+        },
         { "include": "#advantage" },
         { "include": "#paren-group" },
         { "include": "#operators" },
         { "include": "#numbers" },
         { "name": "entity.name.type.game.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "scheme": {
+      "comment": "scheme MyShift(n: Nat = 26) is SymEnc + MAC: contextual `is` and scheme kind names only in scheme heads.",
+      "name": "meta.scheme.oven",
+      "begin": "\\b(scheme)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.oven" },
+        "2": { "name": "entity.name.type.oven" }
+      },
+      "end": "(?=$|//|:|\\{)",
+      "patterns": [
+        {
+          "begin": "\\b(is)\\b",
+          "beginCaptures": { "1": { "name": "keyword.control.oven" } },
+          "end": "(?=$|//|:|\\{)",
+          "patterns": [
+            { "name": "support.type.scheme-kind.oven", "match": "\\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec)\\b" }
+          ]
+        },
+        { "include": "#paren-group" }
       ]
     },
     "reduction": {
@@ -322,7 +351,7 @@
           }
         },
         {
-          "match": "\\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|oracle_model|algebra)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(module|protocol|functionality|simulator|scenario|scheme|struct|enum|assumption|contract|zk_tx|detector|attack_model|algebra)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.declaration.oven" },
             "2": { "name": "entity.name.type.oven" }
@@ -358,14 +387,14 @@
       ]
     },
     "declarations": {
-      "match": "\\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|oracle_model|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|proof|refine|sketch)\\b",
+      "match": "\\b(level|module|secparam|const|type|field|struct|enum|algebra|sbox|scheme|impl|stub|oracle|assumption|functionality|protocol|zk_tx|contract|game|simulator|scenario|detector|attack_model|test|property|bench|lemma|theorem|refine|sketch)\\b",
       "name": "keyword.declaration.oven"
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.oven",
-          "match": "\\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot)\\b"
+          "match": "\\b(import|fn|let|mut|if|then|else|match|for|while|loop|break|continue|in|return|verify|abort|send|recv|round|phase|party|parties|on|case|using|with|replace|step|state|leakage|input|inputs|output|leak|deliver|require|requires|assuming|realizes|threat|oracles|channels|public|private|claim|bound|check_bound|by|loss|admit|declassify|erase|discard|apply|ctrl|adjoint|measure|measure_proj|where|decreases|expected_iters|expect|attack|print|log|assert|yield|time|bigo|plot|proof|cohort|on_heal|law|properties|view|forbid|min_bits|synthesize|realizing|network|forward|inject|when|vary|size|into|as|max|threshold)\\b"
         },
         {
           "name": "keyword.operator.assignment.compound.oven",

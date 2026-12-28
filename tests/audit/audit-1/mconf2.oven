@@ -1,0 +1,7 @@
+protocol P(x):
+  parties: A, B
+  channels: anything goes here
+  party A(a, b):
+    x = 1
+  on bogus_trigger(whatever):
+    y = 2

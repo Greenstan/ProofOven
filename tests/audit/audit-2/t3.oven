@@ -1,0 +1,8 @@
+struct Point:
+  x: Int
+  y: Int
+p = Point(1)
+q = Point(x = 1, y = 2, z = 99)
+r = Point(1, 2, 3, 4)
+print(p, q, r)
+print(Point({foo: "bar"}))

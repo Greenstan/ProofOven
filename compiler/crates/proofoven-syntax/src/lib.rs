@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod fmt;
+pub mod keywords;
 pub mod lexer;
 pub mod parser;
 
