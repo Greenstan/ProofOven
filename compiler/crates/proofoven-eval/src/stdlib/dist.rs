@@ -99,6 +99,9 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 "ModRing" => {
                     let mod_v = m.get("modulus").ok_or("ModRing missing modulus")?;
                     let p = value_to_bigint(mod_v)?;
+                    if p <= BigInt::zero() {
+                        return Err(format!("cannot sample from Z({p}): modulus must be positive"));
+                    }
                     let val = sample_bigint_below(&p, session);
                     Ok(Value::ModInt { val, modulus: p })
                 }
@@ -111,19 +114,31 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                         }
                         "bernoulli" => {
                             let p = m.get("p").and_then(|v| value_to_f64(v).ok()).unwrap_or(0.5);
+                            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                                return Err(format!("bernoulli(p) requires 0 <= p <= 1, got {p}"));
+                            }
                             let u: f64 = session.rng.r#gen();
                             Ok(Value::Bool(u < p))
                         }
                         "cbd" => {
-                            let eta = m.get("eta").and_then(|v| v.as_i128().ok()).unwrap_or(2) as usize;
-                            Ok(Value::Int(sample_cbd(eta, session)))
+                            let eta_i = m.get("eta").and_then(|v| v.as_i128().ok()).unwrap_or(2);
+                            if !(0..=10_000).contains(&eta_i) {
+                                return Err(format!("cbd(eta) requires 0 <= eta <= 10000, got {eta_i}"));
+                            }
+                            Ok(Value::Int(sample_cbd(eta_i as usize, session)))
                         }
                         "discrete_gauss" => {
                             let sigma = m.get("sigma").and_then(|v| value_to_f64(v).ok()).unwrap_or(1.0);
+                            if !sigma.is_finite() || sigma <= 0.0 {
+                                return Err(format!("discrete_gauss(sigma) requires sigma > 0, got {sigma}"));
+                            }
                             Ok(Value::Int(sample_discrete_gauss(sigma, session)))
                         }
                         "laplace" => {
                             let b = m.get("b").and_then(|v| value_to_f64(v).ok()).unwrap_or(1.0);
+                            if !b.is_finite() || b <= 0.0 {
+                                return Err(format!("laplace(b) requires scale > 0, got {b}"));
+                            }
                             Ok(Value::Float(sample_laplace(b, session)))
                         }
                         _ => Err(format!("unknown distribution kind: {kind}")),
@@ -284,19 +299,31 @@ pub fn call(
         })(),
         "bernoulli" => (|| {
             let p = value_to_f64(pos_args.first().ok_or("bernoulli(p) expects 1 arg")?)?;
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(format!("bernoulli(p) requires 0 <= p <= 1, got {p}"));
+            }
             let u: f64 = session.rng.r#gen();
             Ok(Value::Bool(u < p))
         })(),
         "cbd" => (|| {
-            let eta = pos_args.first().ok_or("cbd(eta) expects 1 arg")?.as_i128()? as usize;
-            Ok(Value::Int(sample_cbd(eta, session)))
+            let eta_i = pos_args.first().ok_or("cbd(eta) expects 1 arg")?.as_i128()?;
+            if !(0..=10_000).contains(&eta_i) {
+                return Err(format!("cbd(eta) requires 0 <= eta <= 10000, got {eta_i}"));
+            }
+            Ok(Value::Int(sample_cbd(eta_i as usize, session)))
         })(),
         "discrete_gauss" => (|| {
             let sigma = value_to_f64(pos_args.first().ok_or("discrete_gauss(sigma) expects 1 arg")?)?;
+            if !sigma.is_finite() || sigma <= 0.0 {
+                return Err(format!("discrete_gauss(sigma) requires sigma > 0, got {sigma}"));
+            }
             Ok(Value::Int(sample_discrete_gauss(sigma, session)))
         })(),
         "laplace" => (|| {
             let b = value_to_f64(pos_args.first().ok_or("laplace(b) expects 1 arg")?)?;
+            if !b.is_finite() || b <= 0.0 {
+                return Err(format!("laplace(b) requires scale > 0, got {b}"));
+            }
             Ok(Value::Float(sample_laplace(b, session)))
         })(),
         "choose" => (|| {

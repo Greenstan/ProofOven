@@ -10,6 +10,7 @@ pub mod names;
 pub mod primitives;
 pub mod resolve;
 pub mod threat;
+pub mod type_canon;
 pub mod typecheck;
 pub mod types;
 

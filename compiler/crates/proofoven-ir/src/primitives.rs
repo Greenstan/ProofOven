@@ -1174,7 +1174,7 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
         quantum_bits_num: 0,
         assumptions: &["ECDLP(P384)", "DDH(P384)"],
         constant_time: true,
-        runtime_backed: false,
+        runtime_backed: true,
         perf_tier: 3,
     },
     PrimitiveInfo {
@@ -2694,6 +2694,18 @@ static PRIMITIVE_META_REGISTRY: &[PrimitiveMeta] = &[
         known_attacks: "Invalid-curve attacks if on-curve checks omitted; Shor's algorithm on CRQC",
         detection: "Verify point-on-curve validation; flag for post-quantum migration roadmap",
         replacement: "MLKEM (FIPS 203) + ML-DSA (FIPS 204) or hybrid P256+MLKEM for quantum resistance",
+    },
+    PrimitiveMeta {
+        id: "P384",
+        namespace: "std.ec",
+        status: SecurityStatus::Secure,
+        assumptions: "ECDLP / CDH / DDH in NIST P-384 (secp384r1) prime-order group",
+        classical_bits: "192",
+        quantum_bits: "0 (broken by Shor's algorithm)",
+        standards: "FIPS 186-5, SEC 2, RFC 8446",
+        known_attacks: "Shor's algorithm on CRQC; safe margin for non-tight multi-round hybrid reductions",
+        detection: "Verify point-on-curve validation; flag for post-quantum migration roadmap",
+        replacement: "MLKEM (FIPS 203) + ML-DSA (FIPS 204) or hybrid P384+MLKEM for quantum resistance",
     },
     PrimitiveMeta {
         id: "Ristretto255",

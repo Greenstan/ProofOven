@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use proofoven_ir::{parse_corruption_threshold, BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
+use proofoven_ir::{
+    parse_corruption_threshold, BurnCause, DiagnosticEnvelope, OvenVerdict, Severity, TypedIr,
+};
 use proofoven_rewrite::{EggBudget, EquivOutcome};
 use proofoven_syntax::{
     parse_threat_models, BinOp, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level,
-    Param, Pattern, ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl,
+    Param, Pattern, ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl, UnaryOp,
 };
 
 use crate::bound_algebra::{
@@ -358,6 +360,9 @@ struct ProofContext<'a> {
     lemma_bounds: BTreeMap<String, BoundExpr>,
     declared_lemmas: BTreeSet<String>,
     known_decls: BTreeSet<String>,
+    declared_callables: BTreeSet<String>,
+    declared_assumptions: BTreeSet<String>,
+    imported_assumptions: BTreeSet<String>,
     top_games: BTreeSet<String>,
     resolved_games: BTreeMap<String, ResolvedGame>,
     reductions: BTreeMap<String, ReductionDecl<'a>>,
@@ -415,6 +420,36 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
                         "Specify `reduction {name}(ch) for <Assumption>:` with a non-empty body."
                     )),
                 );
+            }
+        }
+    }
+
+    // Spec 14 PRF-06: Validate protocol-level `assuming` clauses against declared/imported/std assumptions.
+    for decl in &ctx.all_decls {
+        if let TopDecl::Protocol {
+            name, assuming, ..
+        } = &decl.node
+        {
+            for a in assuming {
+                let cname = canonical_assump_name(&format_expr_compact(&a.node));
+                if !cname.is_empty() && !ctx.is_resolved_assumption(&cname, None, &[]) {
+                    overall_verdict = combine_verdict(overall_verdict, OvenVerdict::Underbaked);
+                    all_diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNKNOWN_ASSUMPTION",
+                            OvenVerdict::Underbaked,
+                            a.span,
+                            format!(
+                                "protocol '{name}' assumes unknown assumption '{cname}' (not declared in scope or registered in std.assump)"
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Declare `assumption {}:` in scope or use a standard assumption from `std.assump.*`.",
+                            split_assump_base_and_params(&cname).0
+                        )),
+                    );
+                }
             }
         }
     }
@@ -592,6 +627,9 @@ impl<'a> ProofContext<'a> {
         let mut lemma_bounds = BTreeMap::new();
         let mut declared_lemmas = BTreeSet::new();
         let mut known_decls = BTreeSet::new();
+        let mut declared_callables = BTreeSet::new();
+        let mut declared_assumptions = BTreeSet::new();
+        let mut imported_assumptions = BTreeSet::new();
         let mut top_games = BTreeSet::new();
         // PRF-13: Resolve `game H2 = H1 with:` patches transitively before lowering!
         let resolved_games = collect_resolved_games(&all_decls);
@@ -612,12 +650,20 @@ impl<'a> ProofContext<'a> {
 
         for decl in &all_decls {
             match &decl.node {
-                TopDecl::Module { name, .. } => {
+                TopDecl::Module { name, params, .. } => {
                     known_decls.insert(name.clone());
+                    declared_callables.insert(name.clone());
+                    for p in params {
+                        declared_callables.insert(p.name.clone());
+                    }
                     defined_modules.insert(name.clone());
                 }
-                TopDecl::Scheme { name, .. } => {
+                TopDecl::Scheme { name, params, .. } => {
                     known_decls.insert(name.clone());
+                    declared_callables.insert(name.clone());
+                    for p in params {
+                        declared_callables.insert(p.name.clone());
+                    }
                     defined_schemes.insert(name.clone());
                 }
                 TopDecl::Import(items) => {
@@ -631,6 +677,58 @@ impl<'a> ProofContext<'a> {
                         if mentions_zkp(&full) || imp.group.iter().any(|g| mentions_zkp(g)) {
                             has_file_zkp = true;
                         }
+                        if let Some(alias) = &imp.alias {
+                            declared_callables.insert(alias.clone());
+                        }
+                        if let Some(last) = imp.path.last() {
+                            if last != "*" {
+                                declared_callables.insert(last.clone());
+                            }
+                        }
+                        for g in &imp.group {
+                            if g != "*" {
+                                declared_callables.insert(g.clone());
+                            }
+                        }
+                        let is_assump_import = imp.path.len() >= 2
+                            && imp.path[0].eq_ignore_ascii_case("std")
+                            && imp.path[1].eq_ignore_ascii_case("assump");
+                        if is_assump_import {
+                            if let Some(alias) = &imp.alias {
+                                imported_assumptions.insert(alias.to_ascii_lowercase());
+                            }
+                            if imp.path.len() >= 3 {
+                                if let Some(last) = imp.path.last() {
+                                    if last != "*" {
+                                        imported_assumptions.insert(last.to_ascii_lowercase());
+                                    }
+                                }
+                            }
+                            for g in &imp.group {
+                                if g != "*" {
+                                    imported_assumptions.insert(g.to_ascii_lowercase());
+                                }
+                            }
+                        }
+                    }
+                }
+                TopDecl::Fn { name, .. }
+                | TopDecl::Const { name, .. }
+                | TopDecl::TypeAlias { name, .. }
+                | TopDecl::Struct { name, .. }
+                | TopDecl::Algebra { name, .. }
+                | TopDecl::SBox { name, .. }
+                | TopDecl::SecParam { name, .. }
+                | TopDecl::ZkTx { name, .. }
+                | TopDecl::Scenario { name, .. }
+                | TopDecl::Detector { name, .. }
+                | TopDecl::AttackModel { name, .. } => {
+                    declared_callables.insert(name.clone());
+                }
+                TopDecl::Enum { name, variants, .. } => {
+                    declared_callables.insert(name.clone());
+                    for (vname, _) in variants {
+                        declared_callables.insert(vname.clone());
                     }
                 }
                 TopDecl::Lemma { name, headers, .. } => {
@@ -727,13 +825,15 @@ impl<'a> ProofContext<'a> {
                 }
                 TopDecl::Assumption { name, games, .. } => {
                     known_decls.insert(name.clone());
+                    declared_callables.insert(name.clone());
+                    let base = name
+                        .split('(')
+                        .next()
+                        .unwrap_or(name)
+                        .trim()
+                        .to_ascii_lowercase();
+                    declared_assumptions.insert(base.clone());
                     if let Some(pair) = extract_assumption_games(games) {
-                        let base = name
-                            .split('(')
-                            .next()
-                            .unwrap_or(name)
-                            .trim()
-                            .to_ascii_lowercase();
                         assumption_games.insert(base, pair);
                     }
                 }
@@ -780,6 +880,9 @@ impl<'a> ProofContext<'a> {
             lemma_bounds,
             declared_lemmas,
             known_decls,
+            declared_callables,
+            declared_assumptions,
+            imported_assumptions,
             top_games,
             resolved_games,
             reductions,
@@ -1077,10 +1180,40 @@ impl<'a> ProofContext<'a> {
         // as well as combined `assumption_cone`.
         let mut assuming_only: Vec<String> = Vec::new();
         let mut assumption_cone: Vec<String> = Vec::new();
+        let extra_assumps = self.collect_refine_estimator_assumps(Some(name), inline_refine);
         for a in &headers.assuming {
             let cname = canonical_assump_name(&format_expr_compact(&a.node));
             assuming_only.push(cname.clone());
-            assumption_cone.push(cname);
+            assumption_cone.push(cname.clone());
+            // Spec 14 PRF-06: Resolve assumption name against declared `assumption`s,
+            // `import std.assump.*`, `refine estimators:`, and standard cryptographic assumptions.
+            if !cname.is_empty() && !self.is_resolved_assumption_with_extras(&cname, &extra_assumps) {
+                let is_strict =
+                    self.ir.level == Level::L3 || self.cfg.strict_l3 || self.cfg.cli_strict;
+                let impact = if is_strict {
+                    has_underbaked = true;
+                    OvenVerdict::Underbaked
+                } else {
+                    admit_count += 1;
+                    OvenVerdict::ParBaked
+                };
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNKNOWN_ASSUMPTION",
+                        impact,
+                        a.span,
+                        format!(
+                            "{} '{name}' assumes unknown assumption '{cname}' (not declared in scope or registered in std.assump)",
+                            if is_lemma { "lemma" } else { "theorem" }
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(format!(
+                        "Declare `assumption {}:` in scope or import a standard assumption from `std.assump.*`.",
+                        split_assump_base_and_params(&cname).0
+                    )),
+                );
+            }
         }
         for r in &headers.requires {
             assumption_cone.push(canonical_assump_name(&format_expr_compact(&r.node)));
@@ -1274,6 +1407,7 @@ impl<'a> ProofContext<'a> {
         let mut saw_case = false;
         let mut defined_games: BTreeSet<String> = self.top_games.clone();
         let mut local_games: BTreeMap<String, ResolvedGame> = self.resolved_games.clone();
+        let mut top_local_bound: BTreeSet<String> = BTreeSet::new();
         let empty_corrupted = BTreeSet::new();
 
         for item in proof {
@@ -1329,7 +1463,7 @@ impl<'a> ProofContext<'a> {
                     }
 
                     let mut case_sum = BoundExpr::zero();
-                    let mut case_local_bound = BTreeSet::new();
+                    let mut case_local_bound = top_local_bound.clone();
                     self.eval_proof_items(
                         &case_label,
                         is_corrupt_case,
@@ -1338,6 +1472,7 @@ impl<'a> ProofContext<'a> {
                         body,
                         &assuming_only,
                         &assumption_cone,
+                        &extra_assumps,
                         &claim_anchors,
                         &mut defined_games,
                         &mut local_games,
@@ -1361,7 +1496,6 @@ impl<'a> ProofContext<'a> {
                     case_bounds.push(case_sum);
                 }
                 _ => {
-                    let mut top_local_bound = BTreeSet::new();
                     self.eval_proof_items(
                         "main",
                         false,
@@ -1370,6 +1504,7 @@ impl<'a> ProofContext<'a> {
                         std::slice::from_ref(item),
                         &assuming_only,
                         &assumption_cone,
+                        &extra_assumps,
                         &claim_anchors,
                         &mut defined_games,
                         &mut local_games,
@@ -1946,8 +2081,13 @@ impl<'a> ProofContext<'a> {
         }
 
         // Determine final verdict for this theorem/lemma:
-        // Burnt > Underbaked > BurntWeak > ParBaked > Baked
-        let verdict = if has_failure {
+        // Raw > Burnt > Underbaked > BurntWeak > ParBaked > Baked
+        let has_raw = diags
+            .iter()
+            .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw);
+        let verdict = if has_raw {
+            OvenVerdict::Raw
+        } else if has_failure {
             OvenVerdict::Burnt
         } else if has_underbaked {
             OvenVerdict::Underbaked
@@ -2078,6 +2218,7 @@ impl<'a> ProofContext<'a> {
         items: &'a [Spanned<ProofItem>],
         assuming_only: &[String],
         assumption_cone: &[String],
+        extra_assumps: &BTreeSet<String>,
         claim_anchors: &BTreeSet<String>,
         defined_games: &mut BTreeSet<String>,
         local_games: &mut BTreeMap<String, ResolvedGame>,
@@ -2153,6 +2294,7 @@ impl<'a> ProofContext<'a> {
                             step.target.span,
                             assuming_only,
                             assumption_cone,
+                            extra_assumps,
                             claim_anchors,
                             defined_games,
                             local_games,
@@ -2186,6 +2328,7 @@ impl<'a> ProofContext<'a> {
                         item.span,
                         assuming_only,
                         assumption_cone,
+                        extra_assumps,
                         claim_anchors,
                         defined_games,
                         local_games,
@@ -2207,6 +2350,9 @@ impl<'a> ProofContext<'a> {
                     pending_check_bounds.push((item.span, lhs, rhs));
                 }
                 ProofItem::Stmt(stmt) => {
+                    // Spec 14 PRF-05: Validate proof statements for constant division/modulo by
+                    // zero (`E_TYPE_MISMATCH`) and calls to undefined functions (`E_NAME_UNDEFINED`).
+                    self.validate_proof_stmt(stmt, item.span, local_bound, diags);
                     if is_corrupt_case {
                         self.check_stmt_secret_escape(
                             stmt,
@@ -2254,6 +2400,7 @@ impl<'a> ProofContext<'a> {
                         body,
                         assuming_only,
                         assumption_cone,
+                        extra_assumps,
                         claim_anchors,
                         defined_games,
                         local_games,
@@ -2293,6 +2440,7 @@ impl<'a> ProofContext<'a> {
         span: Span,
         assuming_only: &[String],
         assumption_cone: &[String],
+        extra_assumps: &BTreeSet<String>,
         claim_anchors: &BTreeSet<String>,
         defined_games: &BTreeSet<String>,
         local_games: &BTreeMap<String, ResolvedGame>,
@@ -2733,6 +2881,38 @@ impl<'a> ProofContext<'a> {
                     status = HopStatus::Failed;
                     *has_failure = true;
                     detail = "secret escape in reduction argument".to_string();
+                }
+
+                // Spec 14 PRF-06: Check that the target assumption is resolved (if not already
+                // flagged on the theorem's `assuming` header).
+                if !target_assump.is_empty()
+                    && !assump_in_cone(&target_assump, assuming_only)
+                    && !self.is_resolved_assumption_with_extras(&target_assump, extra_assumps)
+                {
+                    let is_strict =
+                        self.ir.level == Level::L3 || self.cfg.strict_l3 || self.cfg.cli_strict;
+                    let impact = if is_strict {
+                        *has_underbaked = true;
+                        OvenVerdict::Underbaked
+                    } else {
+                        *admit_count += 1;
+                        OvenVerdict::ParBaked
+                    };
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNKNOWN_ASSUMPTION",
+                            impact,
+                            span,
+                            format!(
+                                "hop '{from_game} ~> {to_game}' reduces to unknown assumption '{target_assump}' (not declared in scope or registered in std.assump)"
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Declare `assumption {}:` in scope or import a standard assumption from `std.assump.*`.",
+                            split_assump_base_and_params(&target_assump).0
+                        )),
+                    );
                 }
 
                 // Target assumption MUST be declared in theorem's `assuming` or `requires`.
@@ -4461,6 +4641,346 @@ impl<'a> ProofContext<'a> {
         }
     }
 
+    fn collect_refine_estimator_assumps(
+        &self,
+        thm_name: Option<&str>,
+        inline_refine: &[Spanned<Stmt>],
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        if !inline_refine.is_empty() {
+            let prof = RefineProfile::from_refine_stmts(inline_refine, &self.ir.ast.source);
+            for k in prof.estimators.keys() {
+                let base = split_assump_base_and_params(k).0;
+                out.insert(base.to_ascii_lowercase());
+            }
+        }
+        if let Some(name) = thm_name {
+            if let Some(prof) = self.refine_map.get(name) {
+                for k in prof.estimators.keys() {
+                    let base = split_assump_base_and_params(k).0;
+                    out.insert(base.to_ascii_lowercase());
+                }
+            }
+        }
+        out
+    }
+
+    fn is_resolved_assumption(
+        &self,
+        raw: &str,
+        thm_name: Option<&str>,
+        inline_refine: &[Spanned<Stmt>],
+    ) -> bool {
+        let extras = self.collect_refine_estimator_assumps(thm_name, inline_refine);
+        self.is_resolved_assumption_with_extras(raw, &extras)
+    }
+
+    fn is_resolved_assumption_with_extras(
+        &self,
+        raw: &str,
+        extra_assumps: &BTreeSet<String>,
+    ) -> bool {
+        let base = split_assump_base_and_params(raw).0;
+        if base.is_empty() {
+            return false;
+        }
+        let low = base.to_ascii_lowercase();
+        self.declared_assumptions.contains(&low)
+            || self.imported_assumptions.contains(&low)
+            || extra_assumps.contains(&low)
+            || is_known_std_assumption(base)
+    }
+
+    /// Spec 14 PRF-05: Validate a statement inside a `proof:` block for constant
+    /// division/remainder by zero (`E_TYPE_MISMATCH`) and calls to undefined functions
+    /// (`E_NAME_UNDEFINED`).
+    fn validate_proof_stmt(
+        &self,
+        stmt: &Stmt,
+        span: Span,
+        local_bound: &BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        match stmt {
+            Stmt::Assign { value, .. } => {
+                self.validate_proof_expr(&value.node, value.span, local_bound, diags);
+            }
+            Stmt::Sample { dist, .. } => {
+                self.validate_proof_expr(&dist.node, dist.span, local_bound, diags);
+            }
+            Stmt::Recv { source, .. } => {
+                self.validate_proof_expr(&source.node, source.span, local_bound, diags);
+            }
+            Stmt::Verify { cond, .. }
+            | Stmt::Assert { cond, .. }
+            | Stmt::Output(cond)
+            | Stmt::Yield(cond)
+            | Stmt::Expr(cond)
+            | Stmt::Send { msg: cond, .. }
+            | Stmt::Deliver { msg: cond, .. }
+            | Stmt::StepRound { round: cond } => {
+                self.validate_proof_expr(&cond.node, cond.span, local_bound, diags);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                self.validate_proof_expr(&e.node, e.span, local_bound, diags);
+            }
+            Stmt::Print(exprs) | Stmt::Log(exprs) => {
+                for e in exprs {
+                    self.validate_proof_expr(&e.node, e.span, local_bound, diags);
+                }
+            }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    self.validate_proof_expr(&a.value.node, a.value.span, local_bound, diags);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                self.validate_proof_expr(&iter.node, iter.span, local_bound, diags);
+                let mut loop_bound = local_bound.clone();
+                let mut bound = Vec::new();
+                collect_pattern_idents(var, &mut bound);
+                loop_bound.extend(bound);
+                self.validate_proof_stmts(body, &mut loop_bound, diags);
+            }
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
+                self.validate_proof_expr(&cond.node, cond.span, local_bound, diags);
+                if let Some(ei) = expected_iters {
+                    self.validate_proof_expr(&ei.node, ei.span, local_bound, diags);
+                }
+                let mut loop_bound = local_bound.clone();
+                self.validate_proof_stmts(body, &mut loop_bound, diags);
+            }
+            Stmt::Loop { body } => {
+                let mut loop_bound = local_bound.clone();
+                self.validate_proof_stmts(body, &mut loop_bound, diags);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.validate_proof_expr(&cond.node, cond.span, local_bound, diags);
+                let mut tb = local_bound.clone();
+                self.validate_proof_stmts(then_branch, &mut tb, diags);
+                if let Some(eb) = else_branch {
+                    let mut elb = local_bound.clone();
+                    self.validate_proof_stmts(eb, &mut elb, diags);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                self.validate_proof_expr(&scrutinee.node, scrutinee.span, local_bound, diags);
+                for (pat, arm_body) in arms {
+                    let mut ab = local_bound.clone();
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pat, &mut bound);
+                    ab.extend(bound);
+                    self.validate_proof_stmts(arm_body, &mut ab, diags);
+                }
+            }
+            Stmt::Time { expr, iters, .. } => {
+                self.validate_proof_expr(&expr.node, expr.span, local_bound, diags);
+                if let Some(it) = iters {
+                    self.validate_proof_expr(&it.node, it.span, local_bound, diags);
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                self.validate_proof_expr(&target.node, target.span, local_bound, diags);
+                for (_, v) in vary {
+                    self.validate_proof_expr(&v.node, v.span, local_bound, diags);
+                }
+            }
+            Stmt::Return(None) | Stmt::Break(None) | Stmt::Abort(_) | Stmt::Continue => {
+                let _ = span;
+            }
+        }
+    }
+
+    fn validate_proof_stmts(
+        &self,
+        stmts: &[Spanned<Stmt>],
+        local_bound: &mut BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for s in stmts {
+            self.validate_proof_stmt(&s.node, s.span, local_bound, diags);
+            match &s.node {
+                Stmt::Assign { pattern, .. }
+                | Stmt::Sample { pattern, .. }
+                | Stmt::Recv { pattern, .. } => {
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pattern, &mut bound);
+                    local_bound.extend(bound);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn validate_proof_expr(
+        &self,
+        expr: &Expr,
+        span: Span,
+        local_bound: &BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        match expr {
+            Expr::Binary { op, lhs, rhs } => {
+                self.validate_proof_expr(&lhs.node, lhs.span, local_bound, diags);
+                self.validate_proof_expr(&rhs.node, rhs.span, local_bound, diags);
+                if matches!(op, BinOp::Div | BinOp::Mod) && is_const_zero(&rhs.node) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            span,
+                            "division or remainder by zero inside proof statement",
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair("Ensure the divisor inside a proof statement is non-zero."),
+                    );
+                }
+            }
+            Expr::Call {
+                callee,
+                using,
+                args,
+            } => {
+                if let Expr::Ident(fn_name) = &callee.node {
+                    let resolved = local_bound.contains(fn_name)
+                        || self.known_decls.contains(fn_name)
+                        || self.declared_callables.contains(fn_name)
+                        || is_known_proof_builtin(fn_name);
+                    if !resolved {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_NAME_UNDEFINED",
+                                OvenVerdict::Raw,
+                                callee.span,
+                                format!(
+                                    "undefined function '{fn_name}' called inside proof statement"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Declare '{fn_name}', bind it in scope, or import it from `std.*`."
+                            )),
+                        );
+                    }
+                } else {
+                    self.validate_proof_expr(&callee.node, callee.span, local_bound, diags);
+                }
+                for (_, u) in using {
+                    self.validate_proof_expr(&u.node, u.span, local_bound, diags);
+                }
+                for a in args {
+                    self.validate_proof_expr(&a.value.node, a.value.span, local_bound, diags);
+                }
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::InlineSample(inner)
+            | Expr::Card(inner)
+            | Expr::Prob(inner) => {
+                self.validate_proof_expr(&inner.node, inner.span, local_bound, diags);
+            }
+            Expr::Field { base, .. } => {
+                self.validate_proof_expr(&base.node, base.span, local_bound, diags);
+            }
+            Expr::Index { base, index } => {
+                self.validate_proof_expr(&base.node, base.span, local_bound, diags);
+                self.validate_proof_expr(&index.node, index.span, local_bound, diags);
+            }
+            Expr::Slice { base, start, end } => {
+                self.validate_proof_expr(&base.node, base.span, local_bound, diags);
+                if let Some(s) = start {
+                    self.validate_proof_expr(&s.node, s.span, local_bound, diags);
+                }
+                if let Some(e) = end {
+                    self.validate_proof_expr(&e.node, e.span, local_bound, diags);
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                self.validate_proof_expr(&start.node, start.span, local_bound, diags);
+                self.validate_proof_expr(&end.node, end.span, local_bound, diags);
+            }
+            Expr::Tuple(items) | Expr::List(items) | Expr::Set(items) => {
+                for it in items {
+                    self.validate_proof_expr(&it.node, it.span, local_bound, diags);
+                }
+            }
+            Expr::Map(entries) => {
+                for (k, v) in entries {
+                    self.validate_proof_expr(&k.node, k.span, local_bound, diags);
+                    self.validate_proof_expr(&v.node, v.span, local_bound, diags);
+                }
+            }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                filter,
+            }
+            | Expr::SetComp {
+                elem,
+                var,
+                iter,
+                filter,
+            } => {
+                self.validate_proof_expr(&iter.node, iter.span, local_bound, diags);
+                let mut inner_bound = local_bound.clone();
+                let mut bound = Vec::new();
+                collect_pattern_idents(var, &mut bound);
+                inner_bound.extend(bound);
+                self.validate_proof_expr(&elem.node, elem.span, &inner_bound, diags);
+                if let Some(f) = filter {
+                    self.validate_proof_expr(&f.node, f.span, &inner_bound, diags);
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let mut inner_bound = local_bound.clone();
+                for p in params {
+                    inner_bound.insert(p.name.clone());
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        self.validate_proof_expr(&e.node, e.span, &inner_bound, diags);
+                    }
+                    LambdaBody::Block(stmts) => {
+                        self.validate_proof_stmts(stmts, &mut inner_bound, diags);
+                    }
+                }
+            }
+            Expr::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.validate_proof_expr(&cond.node, cond.span, local_bound, diags);
+                self.validate_proof_expr(&then_expr.node, then_expr.span, local_bound, diags);
+                self.validate_proof_expr(&else_expr.node, else_expr.span, local_bound, diags);
+            }
+            Expr::Realizes { proto, func } => {
+                self.validate_proof_expr(&proto.node, proto.span, local_bound, diags);
+                self.validate_proof_expr(&func.node, func.span, local_bound, diags);
+            }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                self.validate_proof_expr(&construction.node, construction.span, local_bound, diags);
+                self.validate_proof_expr(&ideal.node, ideal.span, local_bound, diags);
+                if let Some(sim) = simulator {
+                    self.validate_proof_expr(&sim.node, sim.span, local_bound, diags);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_expr_secret_escape(
         &self,
@@ -5080,13 +5600,396 @@ fn collect_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<To
     }
 }
 
+fn is_const_zero(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(0) => true,
+        Expr::BigInt(s) => s.trim() == "0",
+        Expr::Float(x) => *x == 0.0,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => is_const_zero(&expr.node),
+        _ => false,
+    }
+}
+
+fn is_known_proof_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        // Proof & game DSL combinators / cryptographic oracles
+        "Real"
+            | "Ideal"
+            | "Sim"
+            | "Extract"
+            | "Prove"
+            | "ZKP"
+            | "Adv"
+            | "Pr"
+            | "LazyRO"
+            | "H"
+            | "RO"
+            | "ROM"
+            | "RandomOracle"
+            | "Enc"
+            | "Dec"
+            | "Sign"
+            | "Verify"
+            | "KeyGen"
+            | "Mac"
+            | "MAC"
+            | "Hash"
+            | "KDF"
+            | "PRF"
+            | "PRP"
+            | "PRG"
+            | "Commit"
+            | "Open"
+            | "Gen"
+            | "Eval"
+            | "Setup"
+            | "Sample"
+            | "Uniform"
+            | "uniform"
+            // Standard primitives & algebraic constructors
+            | "SHA256"
+            | "SHA3_256"
+            | "BLAKE3"
+            | "HMAC_SHA256"
+            | "Poseidon2"
+            | "Ascon"
+            | "SPECK"
+            | "AES128"
+            | "AES_GCM"
+            | "AES_CTR"
+            | "AES_CFB"
+            | "AES_OFB"
+            | "AES_CMAC"
+            | "ChaCha20"
+            | "ChaCha20_Poly1305"
+            | "ElGamal"
+            | "Paillier"
+            | "Rabin"
+            | "GoldwasserMicali"
+            | "RSA_OAEP"
+            | "RSA_PSS"
+            | "MLKEM"
+            | "Shamir"
+            | "SigmaBullets"
+            | "FROST"
+            | "IPFE"
+            | "ABE"
+            | "PuncturedPRF"
+            | "BroadcastEnc"
+            | "TraitorTracing"
+            | "PathORAM"
+            | "AdaptorSig"
+            | "VDF"
+            | "TLP"
+            | "PQ_TLP"
+            | "LatticeTLP"
+            | "iO"
+            | "PrimeOrderGroup"
+            | "Curve"
+            | "Ristretto255"
+            | "P256"
+            | "P384"
+            | "BLS12_381"
+            | "Z_p"
+            | "Z_q"
+            | "Z_26"
+            | "F_p"
+            | "GF"
+            | "Matrix"
+            | "Lattice"
+            | "Domain"
+            | "Elem"
+            | "Set"
+            | "Byte"
+            | "Bits"
+            | "Hex"
+            | "Utf8"
+            | "Int"
+            | "Nat"
+            | "Bool"
+            // Core stdlib functions & constructors
+            | "len"
+            | "abs"
+            | "min"
+            | "max"
+            | "xor_bytes"
+            | "bytes"
+            | "int"
+            | "float"
+            | "str"
+            | "bool"
+            | "pow"
+            | "mod_pow"
+            | "mod_inv"
+            | "gcd"
+            | "egcd"
+            | "crt"
+            | "assert"
+            | "abort"
+            | "print"
+            | "log"
+            | "push"
+            | "append"
+            | "range"
+            | "set"
+            | "list"
+            | "map"
+            | "keys"
+            | "values"
+            | "contains"
+            | "filter"
+            | "fold"
+            | "zip"
+            | "enumerate"
+            | "chunks"
+            | "flatten"
+            | "count"
+            | "sum"
+            | "prod"
+            | "floor"
+            | "ceil"
+            | "sqrt"
+            | "log2"
+            | "exp"
+            | "choose"
+            | "entropy"
+            | "hist"
+            | "bernoulli"
+            | "cbd"
+            | "discrete_gauss"
+            | "from_bits"
+            | "to_bits"
+            | "from_bytes_be"
+            | "from_bytes_le"
+            | "to_bytes_be"
+            | "to_bytes_le"
+            | "gf_mul"
+            | "det"
+            | "find_generator"
+            | "goldreich_levin_bit"
+            | "batch_ec_mul"
+            | "empty_set"
+            | "diff"
+            | "union"
+            | "inter"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+    )
+}
+
+/// Canonical registry of standard cryptographic assumptions (`Spec 14 PRF-06`).
+fn is_known_std_assumption(base: &str) -> bool {
+    let low = base.trim().to_ascii_lowercase();
+    if low.starts_with("zkp.")
+        || low.starts_with("std.assump.")
+        || low.starts_with("pke.")
+        || low.starts_with("kem.")
+        || low.starts_with("sig.")
+        || low.starts_with("aead.")
+        || low.starts_with("mac.")
+    {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        // Discrete-log, group, pairing, RSA, factoring
+        "ddh"
+            | "cdh"
+            | "dlog"
+            | "dl"
+            | "discretelog"
+            | "ecdlp"
+            | "onemoredl"
+            | "omdl"
+            | "gapdh"
+            | "gapcdh"
+            | "sdh"
+            | "q_sdh"
+            | "qsdh"
+            | "bdh"
+            | "dbdh"
+            | "sxdh"
+            | "xdh"
+            | "ddh_g1"
+            | "ddh_g2"
+            | "lrsq"
+            | "rsa"
+            | "strongrsa"
+            | "factoring"
+            | "rsw"
+            | "adaptiveroot"
+            | "loworder"
+            | "qr"
+            | "dcr"
+            | "paillier"
+            | "rabin"
+            | "subgrouphiding"
+            | "ggh"
+            | "x25519"
+            | "ed25519"
+            | "curve25519"
+            // Post-quantum / lattice assumptions
+            | "lwe"
+            | "rlwe"
+            | "mlwe"
+            | "sis"
+            | "msis"
+            | "ntru"
+            | "circsmallsecretlwe"
+            | "ntcf_hardcorebit"
+            | "ntcf"
+            | "ml_kem"
+            | "mlkem"
+            | "ml_dsa"
+            | "mldsa"
+            | "slh_dsa"
+            | "falcon"
+            | "kyber"
+            | "dilithium"
+            | "latticetlp"
+            | "pq_tlp"
+            // Symmetric, hash, and generic primitives
+            | "prf"
+            | "weakprf"
+            | "prp"
+            | "sprp"
+            | "pprf"
+            | "puncture"
+            | "puncturedprf"
+            | "puncturedprf_sec"
+            | "prg"
+            | "prg_sec"
+            | "owf"
+            | "owp"
+            | "tdp"
+            | "crhf"
+            | "collisionresistance"
+            | "preimageresistance"
+            | "secondpreimageresistance"
+            | "indifferentiability"
+            | "idealcipher"
+            | "icm"
+            // Standard security notions / properties
+            | "ind_cpa"
+            | "ind_cca"
+            | "ind_cca1"
+            | "ind_cca2"
+            | "int_ctxt"
+            | "int_ptxt"
+            | "ae"
+            | "aead"
+            | "euf_cma"
+            | "suf_cma"
+            | "uf_cma"
+            | "knowledgesoundness"
+            | "hvzk"
+            | "zeroknowledge"
+            | "zk"
+            | "soundness"
+            | "specialsoundness"
+            | "completeness"
+            | "binding"
+            | "hiding"
+            | "extractability"
+            | "unforgeability"
+            | "correctness"
+            | "privacy"
+            | "anonymity"
+            | "unlinkability"
+            // Idealized models & IT primitives
+            | "rom"
+            | "qrom"
+            | "agm"
+            | "ggm"
+            | "otp"
+            | "shamir"
+            | "it_uniform"
+            | "perfect"
+            | "uniform"
+            // Exotic / frontier / quantum / timed assumptions
+            | "io"
+            | "io_ind"
+            | "io_security"
+            | "vdf"
+            | "tlp"
+            | "nocloning"
+            | "cosetmonogamy"
+            | "hiddensubspace"
+            | "tsirelsonchsh"
+            | "chsh"
+            | "bell"
+            | "monogamy"
+    )
+}
+
+fn split_assump_base_and_params(raw: &str) -> (&str, Option<Vec<String>>) {
+    let trimmed = raw.trim();
+    if let Some(open) = trimmed.find('(') {
+        let base = trimmed[..open].trim();
+        let rest = trimmed[open + 1..].trim();
+        let inner = rest.strip_suffix(')').unwrap_or(rest).trim();
+        let mut params = Vec::new();
+        if !inner.is_empty() {
+            let mut depth = 0usize;
+            let mut cur = String::new();
+            for ch in inner.chars() {
+                match ch {
+                    '(' => {
+                        depth += 1;
+                        cur.push(ch);
+                    }
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        cur.push(ch);
+                    }
+                    ',' if depth == 0 => {
+                        let norm: String = cur
+                            .chars()
+                            .filter(|c| !c.is_whitespace())
+                            .collect::<String>()
+                            .to_ascii_lowercase();
+                        if !norm.is_empty() {
+                            params.push(norm);
+                        }
+                        cur.clear();
+                    }
+                    _ => cur.push(ch),
+                }
+            }
+            let norm: String = cur
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if !norm.is_empty() {
+                params.push(norm);
+            }
+        }
+        (base, Some(params))
+    } else {
+        (trimmed, None)
+    }
+}
+
 fn assump_matches(a: &str, b: &str) -> bool {
     if a.eq_ignore_ascii_case(b) {
         return true;
     }
-    let a_base = a.split('(').next().unwrap_or(a);
-    let b_base = b.split('(').next().unwrap_or(b);
-    a_base.eq_ignore_ascii_case(b_base)
+    let (a_base, a_params) = split_assump_base_and_params(a);
+    let (b_base, b_params) = split_assump_base_and_params(b);
+    if !a_base.eq_ignore_ascii_case(b_base) {
+        return false;
+    }
+    match (a_params, b_params) {
+        (Some(ap), Some(bp)) if !ap.is_empty() && !bp.is_empty() => ap == bp,
+        _ => true,
+    }
 }
 
 fn assump_in_cone(target: &str, cone: &[String]) -> bool {

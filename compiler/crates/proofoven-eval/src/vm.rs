@@ -1,8 +1,9 @@
 use crate::eval::{
-    eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul, eval_bin_cmp, eval_bin_concat,
-    eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod, eval_bin_mul, eval_bin_pow,
-    eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr, eval_bin_sub, eval_bin_union,
-    eval_bin_xor, eval_unary_bitnot, eval_unary_neg, extract_nested_lhs_path, is_scalar_byte_type,
+    coerce_for_type_expr, eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul,
+    eval_bin_cmp, eval_bin_concat, eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod,
+    eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr,
+    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_neg,
+    extract_nested_lhs_path, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
     EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
 };
 use crate::stdlib::{
@@ -12,7 +13,7 @@ use crate::stdlib::{
 use crate::value::Value;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use proofoven_syntax::{Attr, BinOp, CallArg, Expr, Pattern, Spanned, Stmt, UnaryOp};
+use proofoven_syntax::{Attr, BinOp, CallArg, Expr, Pattern, Spanned, Stmt, TypeExpr, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -138,6 +139,7 @@ pub enum Op {
     LenLocal(u32),
     UnpackTuple(u32),
     ToByte,
+    CoerceType(u32),
 
     Assert { msg_idx: u32 },
     Print(u32),
@@ -215,11 +217,16 @@ pub struct BytecodeChunk {
     pub consts: Vec<VmVal>,
     pub names: Vec<String>,
     pub builtin_sites: Vec<BuiltinCallSite>,
+    pub type_exprs: Vec<TypeExpr>,
     pub num_locals: usize,
     pub num_iters: usize,
     pub params: usize,
     pub param_is_byte: Vec<bool>,
+    pub param_types: Vec<Option<TypeExpr>>,
     pub ret_is_byte: bool,
+    pub ret_type: Option<TypeExpr>,
+    pub has_non_byte_param_coercion: bool,
+    pub has_non_byte_ret_coercion: bool,
     pub is_constant_time: bool,
     pub is_pure: bool,
     pub pure_byte_lut_eligible: bool,
@@ -634,11 +641,13 @@ fn is_heavy_to_clone(v: &Value) -> bool {
 
 struct Compiler<'a> {
     fn_ids: &'a BTreeMap<String, usize>,
+    type_aliases: &'a BTreeMap<String, TypeExpr>,
     code: Vec<Op>,
     consts: Vec<Value>,
     names: Vec<String>,
     name_map: BTreeMap<String, u32>,
     builtin_sites: Vec<BuiltinCallSite>,
+    type_exprs: Vec<TypeExpr>,
     scopes: Vec<BTreeMap<String, u32>>,
     local_always_init: Vec<bool>,
     num_locals: usize,
@@ -648,14 +657,19 @@ struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(fn_ids: &'a BTreeMap<String, usize>) -> Self {
+    fn new(
+        fn_ids: &'a BTreeMap<String, usize>,
+        type_aliases: &'a BTreeMap<String, TypeExpr>,
+    ) -> Self {
         Self {
             fn_ids,
+            type_aliases,
             code: Vec::new(),
             consts: Vec::new(),
             names: Vec::new(),
             name_map: BTreeMap::new(),
             builtin_sites: Vec::new(),
+            type_exprs: Vec::new(),
             scopes: vec![BTreeMap::new()],
             local_always_init: Vec::new(),
             num_locals: 0,
@@ -719,6 +733,12 @@ impl<'a> Compiler<'a> {
     fn intern_builtin_site(&mut self, site: BuiltinCallSite) -> Option<u32> {
         let idx = u32::try_from(self.builtin_sites.len()).ok()?;
         self.builtin_sites.push(site);
+        Some(idx)
+    }
+
+    fn intern_type_expr(&mut self, ty: TypeExpr) -> Option<u32> {
+        let idx = u32::try_from(self.type_exprs.len()).ok()?;
+        self.type_exprs.push(ty);
         Some(idx)
     }
 
@@ -883,8 +903,13 @@ impl<'a> Compiler<'a> {
                         {
                             let slot = self.lookup_local(&root_name)?;
                             self.compile_expr(value)?;
-                            if is_scalar_byte_type(ty.as_ref()) {
+                            if is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases) {
                                 self.emit(Op::ToByte);
+                            } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
+                                if let Some(t) = ty.clone() {
+                                    let ty_idx = self.intern_type_expr(t)?;
+                                    self.emit(Op::CoerceType(ty_idx));
+                                }
                             }
                             if need_val {
                                 self.emit(Op::Dup);
@@ -900,7 +925,10 @@ impl<'a> Compiler<'a> {
                 }
 
                 // Hot peephole fusion for `dst = dst xor src`, `dst = dst xor imm`, `dst = dst >> shift`
-                if !need_val && !is_scalar_byte_type(ty.as_ref()) {
+                if !need_val
+                    && !is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases)
+                    && !type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases)
+                {
                     if let Pattern::Ident(dst_name) = pattern {
                         if let Some(dst_slot) = self.lookup_always_init_local(dst_name) {
                             if let Expr::Binary { op, lhs, rhs } = &value.node {
@@ -1014,8 +1042,13 @@ impl<'a> Compiler<'a> {
                 }
 
                 self.compile_expr(value)?;
-                if is_scalar_byte_type(ty.as_ref()) {
+                if is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases) {
                     self.emit(Op::ToByte);
+                } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
+                    if let Some(t) = ty.clone() {
+                        let ty_idx = self.intern_type_expr(t)?;
+                        self.emit(Op::CoerceType(ty_idx));
+                    }
                 }
                 if need_val {
                     self.emit(Op::Dup);
@@ -1430,6 +1463,16 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::LoadLocalOrGlobal { slot, name_idx });
                     }
                 } else {
+                    // EVL-28: If `Z_<ident>` / `F_<ident>` references a local variable `<ident>`,
+                    // bail out of VM compilation so the tree-walker resolves `<ident>` in local scope.
+                    if let Some(suffix) = name.strip_prefix("Z_").or_else(|| name.strip_prefix("F_")) {
+                        if !suffix.is_empty()
+                            && !suffix.bytes().all(|b| b.is_ascii_digit())
+                            && self.lookup_local(suffix).is_some()
+                        {
+                            return None;
+                        }
+                    }
                     let name_idx = self.intern_name(name)?;
                     self.emit(Op::LoadGlobal(name_idx));
                 }
@@ -1737,6 +1780,16 @@ impl<'a> Compiler<'a> {
         }
         if let Some((root, fields)) = extract_ident_field_path(&callee.node) {
             if self.lookup_local(root).is_none() {
+                // EVL-28: If `Z_<ident>` / `F_<ident>` references a local variable `<ident>`,
+                // bail out of VM compilation so the tree-walker resolves `<ident>` in local scope.
+                if let Some(suffix) = root.strip_prefix("Z_").or_else(|| root.strip_prefix("F_")) {
+                    if !suffix.is_empty()
+                        && !suffix.bytes().all(|b| b.is_ascii_digit())
+                        && self.lookup_local(suffix).is_some()
+                    {
+                        return None;
+                    }
+                }
                 if fields.is_empty() {
                     if let Some(&fn_id) = self.fn_ids.get(root) {
                         for a in args {
@@ -1905,6 +1958,7 @@ pub fn try_compile_fn(
     name: &str,
     def: &FnDef,
     fn_ids: &BTreeMap<String, usize>,
+    type_aliases: &BTreeMap<String, TypeExpr>,
 ) -> Option<BytecodeChunk> {
     if def.env.is_some() {
         return None;
@@ -1912,27 +1966,52 @@ pub fn try_compile_fn(
     if def.params.iter().any(|p| p.default.is_some()) {
         return None;
     }
-    let mut c = Compiler::new(fn_ids);
+    let mut c = Compiler::new(fn_ids, type_aliases);
     for p in &def.params {
         c.declare_fresh_local(&p.name)?;
     }
     c.compile_block(&def.body, true)?;
     c.emit(Op::Return);
+    let param_is_byte: Vec<bool> = def
+        .params
+        .iter()
+        .map(|p| is_scalar_byte_type_with_aliases(p.ty.as_ref(), type_aliases))
+        .collect();
+    let param_types: Vec<Option<TypeExpr>> = def
+        .params
+        .iter()
+        .map(|p| {
+            if type_needs_non_byte_coercion(p.ty.as_ref(), type_aliases) {
+                p.ty.clone()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let has_non_byte_param_coercion = param_types.iter().any(|t| t.is_some());
+    let ret_is_byte = is_scalar_byte_type_with_aliases(def.ret.as_ref(), type_aliases);
+    let ret_type = if type_needs_non_byte_coercion(def.ret.as_ref(), type_aliases) {
+        def.ret.clone()
+    } else {
+        None
+    };
+    let has_non_byte_ret_coercion = ret_type.is_some();
     Some(BytecodeChunk {
         name: name.to_string(),
         code: c.code,
         consts: c.consts.into_iter().map(VmVal::from_value).collect(),
         names: c.names,
         builtin_sites: c.builtin_sites,
+        type_exprs: c.type_exprs,
         num_locals: c.num_locals,
         num_iters: c.max_iters,
         params: def.params.len(),
-        param_is_byte: def
-            .params
-            .iter()
-            .map(|p| is_scalar_byte_type(p.ty.as_ref()))
-            .collect(),
-        ret_is_byte: is_scalar_byte_type(def.ret.as_ref()),
+        param_is_byte,
+        param_types,
+        ret_is_byte,
+        ret_type,
+        has_non_byte_param_coercion,
+        has_non_byte_ret_coercion,
         is_constant_time: has_constant_time_attr(&def.attrs),
         is_pure: false,
         pure_byte_lut_eligible: false,
@@ -2051,6 +2130,7 @@ pub fn analyze_purity_and_luts(
                 Op::Print(_)
                 | Op::Log(_)
                 | Op::Assert { .. }
+                | Op::CoerceType(_)
                 | Op::CallValue { .. }
                 | Op::CallMethod1 { .. }
                 | Op::CallGlobalField { .. } => {
@@ -2116,6 +2196,11 @@ pub fn analyze_purity_and_luts(
                     }
                     if root_scope.contains_key(name) {
                         gdeps.insert(name.clone());
+                    }
+                    if let Some(suffix) = name.strip_prefix("Z_").or_else(|| name.strip_prefix("F_")) {
+                        if !suffix.is_empty() && !suffix.bytes().all(|b| b.is_ascii_digit()) {
+                            gdeps.insert(suffix.to_string());
+                        }
                     }
                 }
                 Op::LoadLocalOrGlobal { name_idx, .. } => {
@@ -2196,6 +2281,8 @@ pub fn analyze_purity_and_luts(
             && arc_chunk.params == 1
             && arc_chunk.param_is_byte.first().copied().unwrap_or(false)
             && arc_chunk.ret_is_byte
+            && !arc_chunk.has_non_byte_param_coercion
+            && !arc_chunk.has_non_byte_ret_coercion
             && !arc_chunk.is_constant_time;
         if arc_chunk.is_pure != is_pure || arc_chunk.pure_byte_lut_eligible != eligible {
             let chunk = Arc::make_mut(arc_chunk);
@@ -2346,7 +2433,34 @@ fn lookup_global_ref<'a>(session: &'a EvalSession, name: &str) -> Option<&'a Val
 
 #[inline]
 fn lookup_global_in_session(session: &EvalSession, name: &str) -> Option<Value> {
-    lookup_global_ref(session, name).cloned()
+    for u in session.using_stack.iter().rev() {
+        if let Some(v) = u.get(name) {
+            return Some(v.clone());
+        }
+    }
+    if let Some(v) = session.scopes.first().and_then(|s| s.get(name)) {
+        return Some(v.clone());
+    }
+    if let Some(v) = session.resolve_dynamic_mod_ring(name) {
+        return Some(v);
+    }
+    stdlib::lookup_stdlib(name).cloned()
+}
+
+#[inline]
+fn classify_global_callee(session: &EvalSession, name: &str) -> Option<BorrowedCallee> {
+    for u in session.using_stack.iter().rev() {
+        if let Some(v) = u.get(name) {
+            return Some(classify_callee_ref(v));
+        }
+    }
+    if let Some(v) = session.scopes.first().and_then(|s| s.get(name)) {
+        return Some(classify_callee_ref(v));
+    }
+    if let Some(v) = session.resolve_dynamic_mod_ring(name) {
+        return Some(classify_callee_ref(&v));
+    }
+    stdlib::lookup_stdlib(name).map(classify_callee_ref)
 }
 
 enum BorrowedCallee {
@@ -2558,6 +2672,9 @@ fn lookup_global_vmval(session: &EvalSession, name: &str) -> Option<VmVal> {
     if let Some(v) = session.scopes.first().and_then(|s| s.get(name)) {
         return Some(VmVal::from_value_ref(v));
     }
+    if let Some(v) = session.resolve_dynamic_mod_ring(name) {
+        return Some(VmVal::from_value(v));
+    }
     lookup_stdlib_vmval(name)
 }
 
@@ -2669,8 +2786,24 @@ fn exec_vm_inner(
     let mut site_checked_mask: u64 = 0;
     let mut site_fast_mask: u64 = 0;
 
+    // CHK-02: Strict arity checking in VM entry binding (VM-compiled fns have no defaults).
+    if args.len() != cur_chunk.params {
+        session.op_count += ops_added;
+        session.step_budget_used = steps;
+        return Err(if args.len() < cur_chunk.params {
+            format!(
+                "missing required argument(s) in call to '{}': expected {}, got {}",
+                cur_chunk.name, cur_chunk.params, args.len()
+            )
+        } else {
+            format!(
+                "too many positional arguments in call to '{}': expected {}, got {}",
+                cur_chunk.name, cur_chunk.params, args.len()
+            )
+        });
+    }
     locals.resize(cur_chunk.num_locals, VmVal::Uninit);
-    for (i, a) in args.iter().take(cur_chunk.params).enumerate() {
+    for (i, a) in args.iter().enumerate() {
         let mut v = VmVal::from_value_ref(a);
         if cur_chunk.param_is_byte.get(i).copied().unwrap_or(false) {
             match v.as_u8() {
@@ -2681,11 +2814,19 @@ fn exec_vm_inner(
                     return Err(e);
                 }
             }
+        } else if cur_chunk.has_non_byte_param_coercion {
+            if let Some(ty) = cur_chunk.param_types.get(i).and_then(|t| t.as_ref()) {
+                match coerce_for_type_expr(v.into_value(), Some(ty), session) {
+                    Ok(coerced) => v = VmVal::from_value(coerced),
+                    Err(e) => {
+                        session.op_count += ops_added;
+                        session.step_budget_used = steps;
+                        return Err(e);
+                    }
+                }
+            }
         }
         locals[i] = v;
-    }
-    for i in args.len()..cur_chunk.params {
-        locals[i] = VmVal::Unit;
     }
     if cur_chunk.pure_byte_lut_eligible && args.len() == 1 && session.using_stack.is_empty() {
         if let VmVal::Byte(in_b) = locals[0] {
@@ -4012,24 +4153,39 @@ fn exec_vm_inner(
             Op::IndexLocalGet2 { slot } => {
                 let iv2 = pop_stack!();
                 let iv1 = pop_stack!();
-                let idx1 = match iv1.as_i128() {
-                    Ok(n) => n,
-                    Err(e) => bail_err!(e),
-                };
-                let idx2 = match iv2.as_i128() {
-                    Ok(n) => n,
-                    Err(e) => bail_err!(e),
-                };
                 let res = match &locals[local_base + *slot as usize] {
                     VmVal::Shared(arc) => match arc.as_ref() {
+                        Value::Map(_) => {
+                            let ival1 = iv1.into_value();
+                            val_from_index(arc.as_ref(), 0, Some(&ival1)).and_then(|inner| {
+                                let inner_v = inner.into_value();
+                                if matches!(inner_v, Value::Map(_)) {
+                                    let ival2 = iv2.into_value();
+                                    val_from_index(&inner_v, 0, Some(&ival2))
+                                } else {
+                                    iv2.as_i128()
+                                        .and_then(|idx2| val_from_index(&inner_v, idx2, None))
+                                }
+                            })
+                        }
                         Value::List(rows) | Value::Tuple(rows) => {
+                            let idx1 = match iv1.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let i1 = if idx1 < 0 {
                                 (rows.len() as i128 + idx1) as usize
                             } else {
                                 idx1 as usize
                             };
                             match rows.get(i1) {
-                                Some(row) => val_from_index(row, idx2, None),
+                                Some(row) if matches!(row, Value::Map(_)) => {
+                                    let ival2 = iv2.into_value();
+                                    val_from_index(row, 0, Some(&ival2))
+                                }
+                                Some(row) => iv2
+                                    .as_i128()
+                                    .and_then(|idx2| val_from_index(row, idx2, None)),
                                 None => Err(format!(
                                     "index {idx1} out of bounds (len {})",
                                     rows.len()
@@ -4039,6 +4195,14 @@ fn exec_vm_inner(
                         Value::Matrix {
                             rows, cols, data, ..
                         } => {
+                            let idx1 = match iv1.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
+                            let idx2 = match iv2.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let r = if idx1 < 0 {
                                 (*rows as i128 + idx1) as usize
                             } else {
@@ -4060,10 +4224,19 @@ fn exec_vm_inner(
                                 Ok(VmVal::from_value_ref(&data[r * *cols + c]))
                             }
                         }
-                        other => val_from_index(other, idx1, None).and_then(|inner| {
-                            let inner_v = inner.into_value();
-                            val_from_index(&inner_v, idx2, None)
-                        }),
+                        other => iv1
+                            .as_i128()
+                            .and_then(|idx1| val_from_index(other, idx1, None))
+                            .and_then(|inner| {
+                                let inner_v = inner.into_value();
+                                if matches!(inner_v, Value::Map(_)) {
+                                    let ival2 = iv2.into_value();
+                                    val_from_index(&inner_v, 0, Some(&ival2))
+                                } else {
+                                    iv2.as_i128()
+                                        .and_then(|idx2| val_from_index(&inner_v, idx2, None))
+                                }
+                            }),
                     },
                     other => Err(format!("cannot index into {}", other.type_name())),
                 };
@@ -4076,14 +4249,21 @@ fn exec_vm_inner(
             Op::IndexSetLocal { slot } => {
                 let iv = pop_stack!();
                 let val = pop_stack!().into_value();
-                let idx = match iv.as_i128() {
-                    Ok(n) => n,
-                    Err(e) => bail_err!(e),
-                };
                 let target = &mut locals[local_base + *slot as usize];
                 match target {
                     VmVal::Shared(arc) => match Arc::make_mut(arc) {
+                        Value::Map(m) => {
+                            let k = match iv.into_value() {
+                                Value::Str(s) => s,
+                                other => other.to_display_string(),
+                            };
+                            m.insert(k, val);
+                        }
                         Value::List(xs) => {
+                            let idx = match iv.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let i = if idx < 0 {
                                 (xs.len() as i128 + idx) as usize
                             } else {
@@ -4101,6 +4281,10 @@ fn exec_vm_inner(
                             }
                         }
                         Value::Bytes(bs) => {
+                            let idx = match iv.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let i = if idx < 0 {
                                 (bs.len() as i128 + idx) as usize
                             } else {
@@ -4124,6 +4308,10 @@ fn exec_vm_inner(
                             cols,
                             data,
                         } => {
+                            let idx = match iv.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let i = if idx < 0 {
                                 (*rows as i128 + idx) as usize
                             } else {
@@ -4167,18 +4355,57 @@ fn exec_vm_inner(
                 let iv2 = pop_stack!();
                 let iv1 = pop_stack!();
                 let val = pop_stack!().into_value();
-                let idx1 = match iv1.as_i128() {
-                    Ok(n) => n,
-                    Err(e) => bail_err!(e),
-                };
-                let idx2 = match iv2.as_i128() {
-                    Ok(n) => n,
-                    Err(e) => bail_err!(e),
-                };
                 let target = &mut locals[local_base + *slot as usize];
                 match target {
                     VmVal::Shared(arc) => match Arc::make_mut(arc) {
+                        Value::Map(m) => {
+                            let k1 = match iv1.into_value() {
+                                Value::Str(s) => s,
+                                other => other.to_display_string(),
+                            };
+                            let Some(inner) = m.get_mut(&k1) else {
+                                bail_err!(format!("map key '{k1}' not found"));
+                            };
+                            match inner {
+                                Value::Map(m2) => {
+                                    let k2 = match iv2.into_value() {
+                                        Value::Str(s) => s,
+                                        other => other.to_display_string(),
+                                    };
+                                    m2.insert(k2, val);
+                                }
+                                Value::List(xs) => {
+                                    let idx2 = match iv2.as_i128() {
+                                        Ok(n) => n,
+                                        Err(e) => bail_err!(e),
+                                    };
+                                    let i2 = if idx2 < 0 {
+                                        (xs.len() as i128 + idx2) as usize
+                                    } else {
+                                        idx2 as usize
+                                    };
+                                    if i2 < xs.len() {
+                                        xs[i2] = val;
+                                    } else if i2 == xs.len() {
+                                        xs.push(val);
+                                    } else {
+                                        bail_err!(format!(
+                                            "list index {idx2} out of bounds (len {})",
+                                            xs.len()
+                                        ));
+                                    }
+                                }
+                                other => bail_err!(format!(
+                                    "cannot index-assign into {}",
+                                    other.type_name()
+                                )),
+                            }
+                        }
                         Value::List(rows) => {
+                            let idx1 = match iv1.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let i1 = if idx1 < 0 {
                                 (rows.len() as i128 + idx1) as usize
                             } else {
@@ -4191,7 +4418,18 @@ fn exec_vm_inner(
                                 ));
                             };
                             match row {
+                                Value::Map(m2) => {
+                                    let k2 = match iv2.into_value() {
+                                        Value::Str(s) => s,
+                                        other => other.to_display_string(),
+                                    };
+                                    m2.insert(k2, val);
+                                }
                                 Value::List(xs) => {
+                                    let idx2 = match iv2.as_i128() {
+                                        Ok(n) => n,
+                                        Err(e) => bail_err!(e),
+                                    };
                                     let i2 = if idx2 < 0 {
                                         (xs.len() as i128 + idx2) as usize
                                     } else {
@@ -4209,6 +4447,10 @@ fn exec_vm_inner(
                                     }
                                 }
                                 Value::Bytes(bs) => {
+                                    let idx2 = match iv2.as_i128() {
+                                        Ok(n) => n,
+                                        Err(e) => bail_err!(e),
+                                    };
                                     let i2 = if idx2 < 0 {
                                         (bs.len() as i128 + idx2) as usize
                                     } else {
@@ -4238,6 +4480,14 @@ fn exec_vm_inner(
                             cols,
                             data,
                         } => {
+                            let idx1 = match iv1.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
+                            let idx2 = match iv2.as_i128() {
+                                Ok(n) => n,
+                                Err(e) => bail_err!(e),
+                            };
                             let r = if idx1 < 0 {
                                 (*rows as i128 + idx1) as usize
                             } else {
@@ -4272,6 +4522,18 @@ fn exec_vm_inner(
                 let v = pop_stack!();
                 match v.as_u8() {
                     Ok(b) => stack.push(VmVal::Byte(b)),
+                    Err(e) => bail_err!(e),
+                }
+                pc = next_pc;
+            }
+            Op::CoerceType(ty_idx) => {
+                let v = pop_stack!().into_value();
+                let ty = &cur_chunk.type_exprs[*ty_idx as usize];
+                flush_budget!();
+                let res = coerce_for_type_expr(v, Some(ty), session);
+                reload_budget!();
+                match res {
+                    Ok(coerced) => stack.push(VmVal::from_value(coerced)),
                     Err(e) => bail_err!(e),
                 }
                 pc = next_pc;
@@ -4490,23 +4752,43 @@ fn exec_vm_inner(
                     if frames.len() >= MAX_CALL_DEPTH {
                         bail_err!("call stack overflow".to_string());
                     }
+                    // CHK-02: Strict arity checking in VM direct call binding.
+                    if argc != callee.params {
+                        bail_err!(if argc < callee.params {
+                            format!(
+                                "missing required argument(s) in call to '{}': expected {}, got {}",
+                                callee.name, callee.params, argc
+                            )
+                        } else {
+                            format!(
+                                "too many positional arguments in call to '{}': expected {}, got {}",
+                                callee.name, callee.params, argc
+                            )
+                        });
+                    }
                     let arg_start = stack.len().saturating_sub(argc);
                     let new_local_base = locals.len();
                     let new_iter_base = iters.len();
                     locals.resize(new_local_base + callee.num_locals, VmVal::Uninit);
-                    let copy_n = argc.min(callee.params);
-                    for i in 0..copy_n {
+                    for i in 0..callee.params {
                         let mut v = std::mem::replace(&mut stack[arg_start + i], VmVal::Unit);
                         if callee.param_is_byte.get(i).copied().unwrap_or(false) {
                             match v.as_u8() {
                                 Ok(b) => v = VmVal::Byte(b),
                                 Err(e) => bail_err!(e),
                             }
+                        } else if callee.has_non_byte_param_coercion {
+                            if let Some(ty) = callee.param_types.get(i).and_then(|t| t.as_ref()) {
+                                flush_budget!();
+                                let res = coerce_for_type_expr(v.into_value(), Some(ty), session);
+                                reload_budget!();
+                                match res {
+                                    Ok(coerced) => v = VmVal::from_value(coerced),
+                                    Err(e) => bail_err!(e),
+                                }
+                            }
                         }
                         locals[new_local_base + i] = v;
-                    }
-                    for i in copy_n..callee.params {
-                        locals[new_local_base + i] = VmVal::Unit;
                     }
                     stack.truncate(arg_start);
                     iters.resize_with(new_iter_base + callee.num_iters, || IterState::Empty);
@@ -4535,8 +4817,7 @@ fn exec_vm_inner(
                     for v in stack.drain(arg_start..) {
                         arg_buf.push(v.into_value());
                     }
-                    let classified =
-                        lookup_global_ref(session, name).map(classify_callee_ref);
+                    let classified = classify_global_callee(session, name);
                     flush_budget!();
                     let res = if let Some(c) = classified {
                         invoke_classified_callee(session, c, &mut arg_buf)
@@ -4925,30 +5206,44 @@ fn exec_vm_inner(
                 if *argc == 1 && session.using_stack.is_empty() {
                     if let Some(sbox) = session.sboxes.get(name.as_str()) {
                         if let Some(tbl) = &sbox.table {
-                            let arg = pop_stack!();
-                            let idx = if is_scalar_byte_type(sbox.param.ty.as_ref()) {
-                                match arg.as_u8() {
-                                    Ok(b) => b as usize,
-                                    Err(e) => bail_err!(e),
-                                }
-                            } else {
-                                match arg.as_i128() {
-                                    Ok(n) => n as usize,
-                                    Err(e) => bail_err!(e),
-                                }
-                            };
-                            match tbl.get(idx) {
-                                Some(&v) => {
-                                    if is_scalar_byte_type(sbox.ret.as_ref()) {
-                                        stack.push(VmVal::Byte((v & 0xFF) as u8));
-                                    } else {
-                                        stack.push(VmVal::from_i128(v));
+                            if !type_needs_non_byte_coercion(
+                                sbox.param.ty.as_ref(),
+                                &session.type_aliases,
+                            ) && !type_needs_non_byte_coercion(
+                                sbox.ret.as_ref(),
+                                &session.type_aliases,
+                            ) {
+                                let arg = pop_stack!();
+                                let idx = if is_scalar_byte_type_with_aliases(
+                                    sbox.param.ty.as_ref(),
+                                    &session.type_aliases,
+                                ) {
+                                    match arg.as_u8() {
+                                        Ok(b) => b as usize,
+                                        Err(e) => bail_err!(e),
                                     }
-                                    pc = next_pc;
-                                    continue;
-                                }
-                                None => {
-                                    bail_err!(format!("sbox {name} index {idx} out of bounds"))
+                                } else {
+                                    match arg.as_i128() {
+                                        Ok(n) => n as usize,
+                                        Err(e) => bail_err!(e),
+                                    }
+                                };
+                                match tbl.get(idx) {
+                                    Some(&v) => {
+                                        if is_scalar_byte_type_with_aliases(
+                                            sbox.ret.as_ref(),
+                                            &session.type_aliases,
+                                        ) {
+                                            stack.push(VmVal::Byte((v & 0xFF) as u8));
+                                        } else {
+                                            stack.push(VmVal::from_i128(v));
+                                        }
+                                        pc = next_pc;
+                                        continue;
+                                    }
+                                    None => {
+                                        bail_err!(format!("sbox {name} index {idx} out of bounds"))
+                                    }
                                 }
                             }
                         }
@@ -4959,8 +5254,7 @@ fn exec_vm_inner(
                 for v in stack.drain(arg_start..) {
                     arg_buf.push(v.into_value());
                 }
-                let Some(classified) = lookup_global_ref(session, name).map(classify_callee_ref)
-                else {
+                let Some(classified) = classify_global_callee(session, name) else {
                     arg_buf.clear();
                     bail_err!(format!("undefined identifier: {name}"));
                 };
@@ -5022,6 +5316,16 @@ fn exec_vm_inner(
                     match ret_val.as_u8() {
                         Ok(b) => ret_val = VmVal::Byte(b),
                         Err(e) => bail_err!(e),
+                    }
+                } else if cur_chunk.has_non_byte_ret_coercion {
+                    if let Some(ty) = cur_chunk.ret_type.as_ref() {
+                        flush_budget!();
+                        let res = coerce_for_type_expr(ret_val.into_value(), Some(ty), session);
+                        reload_budget!();
+                        match res {
+                            Ok(coerced) => ret_val = VmVal::from_value(coerced),
+                            Err(e) => bail_err!(e),
+                        }
                     }
                 }
                 if let Some((fid, in_b)) = cur_lut_fill {

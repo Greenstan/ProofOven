@@ -245,7 +245,6 @@ fn test_diagnostic_registry_uniqueness_and_invariants() {
         "E_NOT_INVERTIBLE",
         "E_INVERSE_NOT_FOUND",
         "E_CALL_NON_CALLABLE",
-        "E_DUPLICATE_DECL",
         "E_RANDOMIZED_CALL_NEEDS_ARROW",
         "W_DEPRECATED_ARG_ORDER",
         "E_AMBIGUOUS_ARG_ORDER",

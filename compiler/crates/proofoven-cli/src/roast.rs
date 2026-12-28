@@ -1,18 +1,28 @@
 use crate::common::{
-    apply_eval_overrides, build_eval_options, emit_io_error, parse_file_only,
+    apply_eval_overrides, build_eval_options, dedup_diagnostics, emit_io_error, parse_file_only,
 };
 use crate::kitchen::ResolvedConfig;
 use crate::render::{
-    render_bench_table, render_card, render_party_views, render_test_table, render_trace_table,
-    RenderConfig,
+    render_bench_table, render_card, render_diagnostics, render_party_views, render_test_table,
+    render_trace_table, RenderConfig,
 };
 use crate::tui::{run_trace_tui, TraceTuiApp};
 use proofoven_eval::{
     eval_expr, roast_file, run_benches, run_sweep, run_tests, TraceEvent, Value,
 };
+use proofoven_ir::{DiagnosticEnvelope, OvenVerdict, Severity};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Returns `true` for hard static errors (syntax/type/linearity/attribute/duplicate/
+/// undefined-name/cross-party/invalid-threat) that must fail `oven test` and `oven roast`.
+/// Intentionally excludes `Underbaked` (L3 proof admits / adequacy gaps) and `Burnt`
+/// (cryptanalysis / nonce-reuse / broken-scheme findings) so unit tests verifying attacks
+/// or testing L3 specs with open admits still execute.
+fn is_hard_static_error(d: &DiagnosticEnvelope) -> bool {
+    d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw
+}
 
 pub struct EvalOverrides<'a> {
     pub scenario: Option<&'a str>,
@@ -99,10 +109,47 @@ pub fn cmd_roast(
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
-    let (display, _source, ast) = match parse_file_only(file, cfg) {
+    let (display, source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    let compiled = proofoven_ir::lower_and_check(ast.clone());
+    let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+        .into_iter()
+        .filter(is_hard_static_error)
+        .collect();
+    if !static_errors.is_empty() {
+        if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": false,
+                "verdict": OvenVerdict::Raw,
+                "file": display,
+                "diagnostics": static_errors,
+            }));
+        } else {
+            let lines = render_diagnostics(&display, &source, &static_errors, cfg);
+            let sections = vec![
+                vec![format!(
+                    "{}    {}  ({} static error(s))",
+                    cfg.dim("File"),
+                    cfg.bold(&display),
+                    static_errors.len()
+                )],
+                lines,
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Roast",
+                    &cfg.crimson("✗ RAW"),
+                    &sections,
+                    cfg,
+                    Some((239, 68, 68)),
+                )
+            );
+        }
+        return 1;
+    }
     let mut effective_using: Vec<String> = using.to_vec();
     let mut auto_wiring = None;
     if overrides.auto_resolve {
@@ -385,10 +432,47 @@ pub fn cmd_sweep(
     overrides: &EvalOverrides<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
-    let (display, _source, ast) = match parse_file_only(file, cfg) {
+    let (display, source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    let compiled = proofoven_ir::lower_and_check(ast.clone());
+    let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+        .into_iter()
+        .filter(is_hard_static_error)
+        .collect();
+    if !static_errors.is_empty() {
+        if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": false,
+                "verdict": OvenVerdict::Raw,
+                "file": display,
+                "diagnostics": static_errors,
+            }));
+        } else {
+            let lines = render_diagnostics(&display, &source, &static_errors, cfg);
+            let sections = vec![
+                vec![format!(
+                    "{}    {}  ({} static error(s))",
+                    cfg.dim("File"),
+                    cfg.bold(&display),
+                    static_errors.len()
+                )],
+                lines,
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Roast",
+                    &cfg.crimson("✗ RAW"),
+                    &sections,
+                    cfg,
+                    Some((239, 68, 68)),
+                )
+            );
+        }
+        return 1;
+    }
     let parsed_expr = match expr_str {
         Some(s) => match proofoven_syntax::parse_expr(s) {
             Ok(e) => Some(e),
@@ -1235,10 +1319,47 @@ pub fn cmd_bench(
     manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
-    let (display, _source, ast) = match parse_file_only(file, cfg) {
+    let (display, source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    let compiled = proofoven_ir::lower_and_check(ast.clone());
+    let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+        .into_iter()
+        .filter(is_hard_static_error)
+        .collect();
+    if !static_errors.is_empty() {
+        if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": false,
+                "verdict": OvenVerdict::Raw,
+                "file": display,
+                "diagnostics": static_errors,
+            }));
+        } else {
+            let lines = render_diagnostics(&display, &source, &static_errors, cfg);
+            let sections = vec![
+                vec![format!(
+                    "{}    {}  ({} static error(s))",
+                    cfg.dim("File"),
+                    cfg.bold(&display),
+                    static_errors.len()
+                )],
+                lines,
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Roast",
+                    &cfg.crimson("✗ RAW"),
+                    &sections,
+                    cfg,
+                    Some((239, 68, 68)),
+                )
+            );
+        }
+        return 1;
+    }
     let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
@@ -1327,11 +1448,12 @@ pub fn cmd_test(
 
     let mut all_rows = Vec::new();
     let mut file_errors = Vec::new();
+    let mut static_diags: Vec<DiagnosticEnvelope> = Vec::new();
     let mut passed = 0usize;
     let mut failed = 0usize;
 
     for path in files {
-        let (display, _source, ast) = match parse_file_only(path, cfg) {
+        let (display, source, ast) = match parse_file_only(path, cfg) {
             Ok(x) => x,
             Err(_) => {
                 file_errors.push(path.display().to_string());
@@ -1339,6 +1461,24 @@ pub fn cmd_test(
                 continue;
             }
         };
+        let compiled = proofoven_ir::lower_and_check(ast.clone());
+        let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+            .into_iter()
+            .filter(is_hard_static_error)
+            .collect();
+        if !static_errors.is_empty() {
+            for d in &static_errors {
+                file_errors.push(format!("{display}: [{}] {}", d.code, d.message));
+            }
+            if !cfg.is_json() {
+                for line in render_diagnostics(&display, &source, &static_errors, cfg) {
+                    eprintln!("{line}");
+                }
+            }
+            failed += static_errors.len();
+            static_diags.extend(static_errors);
+            continue;
+        }
         let mut opts = base_opts.clone();
         if let Err(e) = apply_eval_overrides(
             &mut opts,
@@ -1388,6 +1528,7 @@ pub fn cmd_test(
             "passed": passed,
             "failed": failed,
             "file_errors": file_errors,
+            "diagnostics": static_diags,
             "results": json_rows,
         }));
         return if failed == 0 { 0 } else { 1 };

@@ -85,6 +85,84 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn prev_kind(&self) -> Option<&TokenKind> {
+        if self.pos > 0 {
+            Some(&self.tokens[self.pos - 1].kind)
+        } else {
+            None
+        }
+    }
+
+    /// Enforce SYN-01: after parsing a statement or top-level declaration in a block/file,
+    /// require an explicit terminator (`Newline`, `Semicolon`, `Dedent`, `RBrace`, or `Eof`),
+    /// unless the preceding construct already consumed its own terminating `Dedent`/`Newline`/
+    /// `Semicolon` or ended on an earlier source line (for newline-separated braced blocks).
+    fn require_stmt_terminator(&mut self, errs_before: usize) {
+        if self.at_line_end() {
+            self.eat_stmt_end();
+            return;
+        }
+        let prev_terminated = matches!(
+            self.prev_kind(),
+            Some(TokenKind::Dedent | TokenKind::Newline | TokenKind::Semicolon)
+        );
+        let crossed_line = self.pos > 0 && self.prev_span().line < self.peek().span.line;
+        if prev_terminated || crossed_line {
+            self.eat_stmt_end();
+            return;
+        }
+        if self.errors.len() == errs_before {
+            let tok = self.peek().clone();
+            self.error_at(
+                tok.span,
+                format!(
+                    "expected newline or ';' after statement, found {}",
+                    tok.kind.describe()
+                ),
+                None,
+            );
+        }
+        self.sync_to_next_stmt();
+    }
+
+    /// Enforce SYN-01 after a statement inside a single-line `:` block (such as `if c: return 1`
+    /// or `L: a <-$ Z_q; A = g^a`). Returns `true` if a `;` separator was consumed and another
+    /// inline statement may follow; returns `false` when the inline block ends.
+    fn finish_inline_stmt(&mut self, errs_before: usize, allow_else: bool) -> bool {
+        if self.eat(&TokenKind::Semicolon).is_some() {
+            return true;
+        }
+        if self.at_line_end() || (allow_else && self.check(&TokenKind::Else)) {
+            return false;
+        }
+        let prev_terminated = matches!(
+            self.prev_kind(),
+            Some(TokenKind::Dedent | TokenKind::Newline | TokenKind::Semicolon)
+        );
+        let crossed_line = self.pos > 0 && self.prev_span().line < self.peek().span.line;
+        if prev_terminated || crossed_line {
+            return false;
+        }
+        if self.errors.len() == errs_before {
+            let tok = self.peek().clone();
+            self.error_at(
+                tok.span,
+                format!(
+                    "expected newline or ';' after statement, found {}",
+                    tok.kind.describe()
+                ),
+                None,
+            );
+        }
+        while !matches!(
+            self.peek().kind,
+            TokenKind::Newline | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            self.advance();
+        }
+        false
+    }
+
     fn is_eof(&self) -> bool {
         matches!(self.peek().kind, TokenKind::Eof)
     }
@@ -282,10 +360,13 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let before = self.pos;
+            let errs_before = self.errors.len();
             if let Some(decl) = self.parse_top_decl() {
                 items.push(decl);
+                self.require_stmt_terminator(errs_before);
+            } else {
+                self.eat_stmt_end();
             }
-            self.eat_stmt_end();
             if self.pos == before && !self.is_eof() {
                 let tok = self.advance();
                 self.error_at(
@@ -456,20 +537,26 @@ impl<'a> Parser<'a> {
     }
 
     fn looks_like_level_decl(&self) -> bool {
-        matches!(
-            &self.peek_at(1).kind,
-            TokenKind::Ident(s) if matches!(s.as_str(), "L0" | "L1" | "L2" | "L3")
-        )
+        self.looks_like_level_decl_at(0)
+    }
+
+    fn looks_like_level_decl_at(&self, offset: usize) -> bool {
+        matches!(&self.peek_at(offset + 1).kind, TokenKind::Ident(_))
+            && matches!(
+                self.peek_at(offset + 2).kind,
+                TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::Dedent
+                    | TokenKind::RBrace
+                    | TokenKind::Eof
+            )
     }
 
     fn is_decl_head_at(&self, offset: usize) -> bool {
         match &self.peek_at(offset).kind {
             TokenKind::Module | TokenKind::Fn | TokenKind::Import | TokenKind::At => true,
             TokenKind::Ident(kw) => match kw.as_str() {
-                "level" => matches!(
-                    &self.peek_at(offset + 1).kind,
-                    TokenKind::Ident(s) if matches!(s.as_str(), "L0" | "L1" | "L2" | "L3")
-                ),
+                "level" => self.looks_like_level_decl_at(offset),
                 "const" | "secparam" | "type" | "reduction" => self.is_ident_at(offset + 1),
                 "field" => {
                     self.is_ident_at(offset + 1)
@@ -812,10 +899,13 @@ impl<'a> Parser<'a> {
             self.in_braced_block = true;
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(d) = self.parse_top_decl() {
                     items.push(d);
+                    self.require_stmt_terminator(errs_before);
+                } else {
+                    while self.eat(&TokenKind::Semicolon).is_some() {}
                 }
-                while self.eat(&TokenKind::Semicolon).is_some() {}
                 if self.pos == before && !self.check(&TokenKind::RBrace) {
                     self.advance();
                 }
@@ -832,10 +922,13 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(d) = self.parse_top_decl() {
                         items.push(d);
+                        self.require_stmt_terminator(errs_before);
+                    } else {
+                        self.eat_stmt_end();
                     }
-                    self.eat_stmt_end();
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
                         self.advance();
                     }
@@ -845,10 +938,11 @@ impl<'a> Parser<'a> {
         } else {
             while !self.at_line_end() {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(d) = self.parse_top_decl() {
                     items.push(d);
                 }
-                if self.eat(&TokenKind::Semicolon).is_none() {
+                if !self.finish_inline_stmt(errs_before, false) {
                     break;
                 }
                 if self.pos == before {
@@ -2046,10 +2140,13 @@ impl<'a> Parser<'a> {
             self.in_braced_block = true;
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(ps) = self.parse_proto_stmt() {
                     items.push(ps);
+                    self.require_stmt_terminator(errs_before);
+                } else {
+                    while self.eat(&TokenKind::Semicolon).is_some() {}
                 }
-                while self.eat(&TokenKind::Semicolon).is_some() {}
                 if self.pos == before && !self.check(&TokenKind::RBrace) {
                     self.advance();
                 }
@@ -2066,10 +2163,13 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(ps) = self.parse_proto_stmt() {
                         items.push(ps);
+                        self.require_stmt_terminator(errs_before);
+                    } else {
+                        self.eat_stmt_end();
                     }
-                    self.eat_stmt_end();
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
                         self.advance();
                     }
@@ -2079,10 +2179,11 @@ impl<'a> Parser<'a> {
         } else {
             while !self.at_line_end() {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(ps) = self.parse_proto_stmt() {
                     items.push(ps);
                 }
-                if self.eat(&TokenKind::Semicolon).is_none() {
+                if !self.finish_inline_stmt(errs_before, false) {
                     break;
                 }
                 if self.pos == before {
@@ -2229,10 +2330,13 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(s) = self.parse_stmt() {
                         stmts.push(s);
+                        self.require_stmt_terminator(errs_before);
+                    } else {
+                        self.eat_stmt_end();
                     }
-                    self.eat_stmt_end();
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
                         self.advance();
                     }
@@ -2244,10 +2348,11 @@ impl<'a> Parser<'a> {
         // Inline first line statements separated by `;`.
         while !self.at_line_end() {
             let before = self.pos;
+            let errs_before = self.errors.len();
             if let Some(s) = self.parse_stmt() {
                 stmts.push(s);
             }
-            if self.eat(&TokenKind::Semicolon).is_none() {
+            if !self.finish_inline_stmt(errs_before, false) {
                 break;
             }
             if self.pos == before {
@@ -2262,10 +2367,13 @@ impl<'a> Parser<'a> {
             self.advance(); // Indent
             while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(s) = self.parse_stmt() {
                     stmts.push(s);
+                    self.require_stmt_terminator(errs_before);
+                } else {
+                    self.eat_stmt_end();
                 }
-                self.eat_stmt_end();
                 if self.pos == before && !self.check(&TokenKind::Dedent) {
                     self.advance();
                 }
@@ -4049,10 +4157,28 @@ impl<'a> Parser<'a> {
                     self.advance();
                     if self.eat(&TokenKind::Indent).is_some() {
                         while !self.check(&TokenKind::Dedent) && !self.is_eof() {
-                            if let Some(s) = self.parse_stmt() {
-                                inner.push(s);
+                            let before = self.pos;
+                            let entry_start = self.peek().span;
+                            let lhs = self.parse_expr();
+                            if self.eat(&TokenKind::Eq).is_some() {
+                                let rhs = self.parse_expr();
+                                let pattern = expr_to_pattern(lhs);
+                                inner.push(Spanned::new(
+                                    Stmt::Assign {
+                                        pattern,
+                                        ty: None,
+                                        value: rhs,
+                                    },
+                                    entry_start.merge(self.prev_span()),
+                                ));
+                            } else {
+                                let sp = lhs.span;
+                                inner.push(Spanned::new(Stmt::Expr(lhs), sp));
                             }
                             self.eat_stmt_end();
+                            if self.pos == before && !self.check(&TokenKind::Dedent) {
+                                self.advance();
+                            }
                         }
                         self.eat(&TokenKind::Dedent);
                     }
@@ -4388,10 +4514,13 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(s) = self.parse_stmt() {
                         stmts.push(s);
+                        self.require_stmt_terminator(errs_before);
+                    } else {
+                        self.eat_stmt_end();
                     }
-                    self.eat_stmt_end();
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
                         self.advance();
                     }
@@ -4399,12 +4528,13 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.check(&TokenKind::Else) {
                 let before = self.pos;
+                let errs_before = self.errors.len();
                 if let Some(s) = self.parse_stmt() {
                     stmts.push(s);
                 }
-                if self.eat(&TokenKind::Semicolon).is_none() {
+                if !self.finish_inline_stmt(errs_before, true) {
                     break;
                 }
                 if self.pos == before {
@@ -4422,10 +4552,13 @@ impl<'a> Parser<'a> {
         self.in_braced_block = true;
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             let before = self.pos;
+            let errs_before = self.errors.len();
             if let Some(s) = self.parse_stmt() {
                 stmts.push(s);
+                self.require_stmt_terminator(errs_before);
+            } else {
+                while self.eat(&TokenKind::Semicolon).is_some() {}
             }
-            while self.eat(&TokenKind::Semicolon).is_some() {}
             if self.pos == before && !self.check(&TokenKind::RBrace) {
                 self.advance();
             }
@@ -4753,7 +4886,18 @@ impl<'a> Parser<'a> {
 
     fn finish_expr_stmt(&mut self, lhs: Spanned<Expr>, start: Span) -> Spanned<Stmt> {
         if self.eat(&TokenKind::Eq).is_some() {
-            let pattern = expr_to_pattern(lhs.node);
+            if !is_valid_assign_target(&lhs.node) {
+                self.error_code_at(
+                    "E_SYN_INVALID_ASSIGN_TARGET",
+                    lhs.span,
+                    "invalid assignment target".to_string(),
+                    Some(
+                        "assignment target must be an identifier, tuple, index, or field"
+                            .to_string(),
+                    ),
+                );
+            }
+            let pattern = expr_to_pattern(lhs);
             let value = self.parse_expr();
             Spanned::new(
                 Stmt::Assign {
@@ -4767,17 +4911,18 @@ impl<'a> Parser<'a> {
             self.advance();
             let rhs = self.parse_expr();
             let full_span = start.merge(self.prev_span());
-            if !matches!(
-                lhs.node,
-                Expr::Ident(_) | Expr::Index { .. } | Expr::Field { .. }
-            ) {
-                self.error_at(
+            if !is_valid_place_target(&lhs.node) {
+                self.error_code_at(
+                    "E_SYN_INVALID_ASSIGN_TARGET",
                     lhs.span,
                     "invalid target for compound assignment".to_string(),
-                    Some("compound assignment target must be an identifier, index, or field".to_string()),
+                    Some(
+                        "compound assignment target must be an identifier, index, or field"
+                            .to_string(),
+                    ),
                 );
             }
-            let pattern = expr_to_pattern(lhs.node.clone());
+            let pattern = expr_to_pattern(lhs.clone());
             let val_span = lhs.span.merge(rhs.span);
             let value = Spanned::new(
                 Expr::Binary {
@@ -4796,14 +4941,34 @@ impl<'a> Parser<'a> {
                 full_span,
             )
         } else if self.eat(&TokenKind::SampleArrow).is_some() {
-            let pattern = expr_to_pattern(lhs.node);
+            if !is_valid_assign_target(&lhs.node) {
+                self.error_code_at(
+                    "E_SYN_INVALID_ASSIGN_TARGET",
+                    lhs.span,
+                    "invalid sampling target".to_string(),
+                    Some(
+                        "sampling target must be an identifier, tuple, index, or field".to_string(),
+                    ),
+                );
+            }
+            let pattern = expr_to_pattern(lhs);
             let dist = self.parse_expr();
             Spanned::new(
                 Stmt::Sample { pattern, dist },
                 start.merge(self.prev_span()),
             )
         } else if self.eat(&TokenKind::LeftArrow).is_some() {
-            let pattern = expr_to_pattern(lhs.node);
+            if !is_valid_assign_target(&lhs.node) {
+                self.error_code_at(
+                    "E_SYN_INVALID_ASSIGN_TARGET",
+                    lhs.span,
+                    "invalid binding target".to_string(),
+                    Some(
+                        "binding target must be an identifier, tuple, index, or field".to_string(),
+                    ),
+                );
+            }
+            let pattern = expr_to_pattern(lhs);
             let from_recv = self.eat(&TokenKind::Recv).is_some();
             let source = self.parse_expr();
             Spanned::new(
@@ -4818,7 +4983,18 @@ impl<'a> Parser<'a> {
             self.advance(); // ':'
             let ty = self.parse_type();
             if self.eat(&TokenKind::Eq).is_some() {
-                let pattern = expr_to_pattern(lhs.node);
+                if !is_valid_assign_target(&lhs.node) {
+                    self.error_code_at(
+                        "E_SYN_INVALID_ASSIGN_TARGET",
+                        lhs.span,
+                        "invalid assignment target".to_string(),
+                        Some(
+                            "assignment target must be an identifier, tuple, index, or field"
+                                .to_string(),
+                        ),
+                    );
+                }
+                let pattern = expr_to_pattern(lhs);
                 let value = self.parse_expr();
                 Spanned::new(
                     Stmt::Assign {
@@ -5530,9 +5706,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Int { raw, radix } => {
                 self.advance();
-                // Check for explicit bitvector width suffix like `0x1b:8` or `0b10110:5` (contiguous, no spaces).
-                if radix != 10
-                    && matches!(self.peek().kind, TokenKind::Colon)
+                // Check for explicit bitvector width suffix like `0x1b:8`, `0b10110:5`, or `255:8` (contiguous, no spaces).
+                if matches!(self.peek().kind, TokenKind::Colon)
                     && self.peek().span.start == tok.span.end
                     && matches!(self.peek_at(1).kind, TokenKind::Int { radix: 10, .. })
                     && self.peek_at(1).span.start == self.peek().span.end
@@ -6312,8 +6487,28 @@ fn parse_int_expr(raw: &str, radix: u32) -> Expr {
     }
 }
 
-fn expr_to_pattern(expr: Expr) -> Pattern {
+fn is_valid_place_target(expr: &Expr) -> bool {
     match expr {
+        Expr::Ident(_) => true,
+        Expr::Index { base, .. } | Expr::Field { base, .. } => is_valid_place_target(&base.node),
+        _ => false,
+    }
+}
+
+fn is_valid_assign_target(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) => true,
+        Expr::Tuple(elems) => {
+            !elems.is_empty() && elems.iter().all(|e| is_valid_assign_target(&e.node))
+        }
+        Expr::Index { base, .. } | Expr::Field { base, .. } => is_valid_place_target(&base.node),
+        _ => false,
+    }
+}
+
+fn expr_to_pattern(expr: Spanned<Expr>) -> Pattern {
+    let span = expr.span;
+    match expr.node {
         Expr::Ident(name) => {
             if name == "_" {
                 Pattern::Wildcard
@@ -6322,7 +6517,7 @@ fn expr_to_pattern(expr: Expr) -> Pattern {
             }
         }
         Expr::Tuple(elems) => {
-            Pattern::Tuple(elems.into_iter().map(|e| expr_to_pattern(e.node)).collect())
+            Pattern::Tuple(elems.into_iter().map(expr_to_pattern).collect())
         }
         Expr::Index { base, index } => Pattern::Index {
             base: expr_base_name(&base.node),
@@ -6334,9 +6529,9 @@ fn expr_to_pattern(expr: Expr) -> Pattern {
         },
         Expr::Call { callee, args, .. } => Pattern::Constructor {
             name: expr_base_name(&callee.node),
-            args: args.into_iter().map(|a| expr_to_pattern(a.value.node)).collect(),
+            args: args.into_iter().map(|a| expr_to_pattern(a.value)).collect(),
         },
-        other => Pattern::Literal(Box::new(Spanned::new(other, Span::default()))),
+        other => Pattern::Literal(Box::new(Spanned::new(other, span))),
     }
 }
 

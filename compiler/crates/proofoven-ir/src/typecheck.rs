@@ -9,6 +9,10 @@ use crate::lower::{
     extract_cohorts, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
 };
 use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
+use crate::type_canon::{
+    canonicalize_type, eval_const_u128, types_compatible, CanonType, FnSig, ModSpec,
+    TypeAliasTable,
+};
 use crate::types::TypedIr;
 
 /// Run static type, purity, constant-time, rigor-level, GPU-offload, and ZKP-verify checks.
@@ -179,6 +183,18 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
 
     // 15. Termination `decreases` measure validation (DCL-22, E_LEAN_TERMINATION_UNPROVED)
     check_decreases_measures(ir, &all_decls, &mut diags);
+
+    // 16. Single top-level `level` directive (DCL-17, E_LEVEL_DUPLICATE)
+    check_single_level_directive(&ir.ast.items, &mut diags);
+
+    // 17. Duplicate top-level, struct-field, and enum-variant declarations (DCL-04, E_DUPLICATE_DECL)
+    check_duplicate_declarations(&ir.ast.items, &mut diags);
+
+    // 18. Static import validation (E_IMPORT_NOT_FOUND) and L1-L3 name resolution (E_NAME_UNDEFINED)
+    check_imports_and_names(ir, &mut diags);
+
+    // 19. Bidirectional static typechecking & call arity (J.7-3, CHK-01, DCL-25, DCL-28, G12)
+    check_static_types(ir, &all_decls, &mut diags);
 
     diags
 }
@@ -7152,5 +7168,2900 @@ fn expr_strictly_greater_than_var(expr: &Expr, var: &str) -> bool {
                 && expr_strictly_greater_than_var(&else_expr.node, var)
         }
         _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. Single top-level `level` directive (DCL-17, E_LEVEL_DUPLICATE)
+// ---------------------------------------------------------------------------
+
+fn check_single_level_directive(
+    items: &[Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut first_level: Option<(Level, Span)> = None;
+    for item in items {
+        match &item.node {
+            TopDecl::Level(lv) => {
+                if let Some((prev_lv, prev_span)) = first_level {
+                    let mut d = DiagnosticEnvelope::error(
+                        "E_LEVEL_DUPLICATE",
+                        OvenVerdict::Raw,
+                        item.span,
+                        format!(
+                            "duplicate `level {:?}` directive (file already declared `level {:?}`)",
+                            lv, prev_lv
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Keep a single top-level `level L0|L1|L2|L3` directive at the top of the file.");
+                    d.secondary_spans
+                        .push((prev_span, format!("first `level {:?}` declared here", prev_lv)));
+                    diags.push(d);
+                } else {
+                    first_level = Some((*lv, item.span));
+                }
+            }
+            TopDecl::Module { name, body, .. } => {
+                check_nested_level_directives("module", name, body, diags);
+            }
+            TopDecl::Scheme { name, body, .. } => {
+                check_nested_level_directives("scheme", name, body, diags);
+            }
+            TopDecl::Algebra { name, body, .. } => {
+                check_nested_level_directives("algebra", name, body, diags);
+            }
+            TopDecl::Impl { path, body, .. } => {
+                let label = path.join(".");
+                check_nested_level_directives("impl", &label, body, diags);
+            }
+            TopDecl::Assumption { name, games, .. } => {
+                check_nested_level_directives("assumption", name, games, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_nested_level_directives(
+    container_kind: &str,
+    container_name: &str,
+    items: &[Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Level(lv) => {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_LEVEL_DUPLICATE",
+                        OvenVerdict::Raw,
+                        item.span,
+                        format!(
+                            "`level {lv:?}` directive is not allowed inside {container_kind} '{container_name}'"
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Move the single `level` directive to the top level of the file."),
+                );
+            }
+            TopDecl::Module { name, body, .. } => {
+                check_nested_level_directives("module", name, body, diags);
+            }
+            TopDecl::Scheme { name, body, .. } => {
+                check_nested_level_directives("scheme", name, body, diags);
+            }
+            TopDecl::Algebra { name, body, .. } => {
+                check_nested_level_directives("algebra", name, body, diags);
+            }
+            TopDecl::Impl { path, body, .. } => {
+                let label = path.join(".");
+                check_nested_level_directives("impl", &label, body, diags);
+            }
+            TopDecl::Assumption { name, games, .. } => {
+                check_nested_level_directives("assumption", name, games, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 17. Duplicate declarations in the same scope (DCL-04, E_DUPLICATE_DECL)
+// ---------------------------------------------------------------------------
+
+fn check_duplicate_declarations(
+    items: &[Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut seen: BTreeMap<&str, (&'static str, Span)> = BTreeMap::new();
+
+    for item in items {
+        let entry: Option<(&'static str, &str)> = match &item.node {
+            TopDecl::Const { name, .. } => Some(("const", name.as_str())),
+            TopDecl::Fn { name, .. } => Some(("fn", name.as_str())),
+            TopDecl::Struct { name, fields, .. } => {
+                let mut seen_fields: BTreeMap<&str, Span> = BTreeMap::new();
+                for (fname, _) in fields {
+                    if let Some(&prev_span) = seen_fields.get(fname.as_str()) {
+                        let mut d = DiagnosticEnvelope::error(
+                            "E_DUPLICATE_DECL",
+                            OvenVerdict::Raw,
+                            item.span,
+                            format!("duplicate field '{fname}' in struct '{name}'"),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Rename or remove the duplicate field '{fname}' in struct '{name}'."
+                        ));
+                        d.secondary_spans
+                            .push((prev_span, format!("first declaration of field '{fname}'")));
+                        diags.push(d);
+                    } else {
+                        seen_fields.insert(fname.as_str(), item.span);
+                    }
+                }
+                Some(("struct", name.as_str()))
+            }
+            TopDecl::Enum { name, variants, .. } => {
+                let mut seen_variants: BTreeMap<&str, Span> = BTreeMap::new();
+                for (vname, _) in variants {
+                    if let Some(&prev_span) = seen_variants.get(vname.as_str()) {
+                        let mut d = DiagnosticEnvelope::error(
+                            "E_DUPLICATE_DECL",
+                            OvenVerdict::Raw,
+                            item.span,
+                            format!("duplicate variant '{vname}' in enum '{name}'"),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Rename or remove the duplicate variant '{vname}' in enum '{name}'."
+                        ));
+                        d.secondary_spans
+                            .push((prev_span, format!("first declaration of variant '{vname}'")));
+                        diags.push(d);
+                    } else {
+                        seen_variants.insert(vname.as_str(), item.span);
+                    }
+                }
+                Some(("enum", name.as_str()))
+            }
+            TopDecl::SBox { name, .. } => Some(("sbox", name.as_str())),
+            TopDecl::Protocol { name, .. } => Some(("protocol", name.as_str())),
+            TopDecl::Functionality { name, .. } => Some(("functionality", name.as_str())),
+            TopDecl::Scheme { name, .. } => Some(("scheme", name.as_str())),
+            TopDecl::Theorem { name, .. } => Some(("theorem", name.as_str())),
+            TopDecl::Lemma { name, .. } => Some(("lemma", name.as_str())),
+            TopDecl::Game { name, .. } => Some(("game", name.as_str())),
+            TopDecl::Reduction { name, .. } => Some(("reduction", name.as_str())),
+            TopDecl::Simulator { name, .. } => Some(("simulator", name.as_str())),
+            TopDecl::Oracle { name, .. } => Some(("oracle", name.as_str())),
+            TopDecl::Stub { name, .. } => Some(("stub", name.as_str())),
+            TopDecl::TypeAlias { name, .. } => Some(("type", name.as_str())),
+            TopDecl::Module { name, .. } => Some(("module", name.as_str())),
+            TopDecl::Algebra { name, .. } => Some(("algebra", name.as_str())),
+            _ => None,
+        };
+
+        if let Some((kind, name)) = entry {
+            if let Some(&(prev_kind, prev_span)) = seen.get(name) {
+                let mut d = DiagnosticEnvelope::error(
+                    "E_DUPLICATE_DECL",
+                    OvenVerdict::Raw,
+                    item.span,
+                    format!(
+                        "duplicate {kind} declaration '{name}' (already declared as {prev_kind} in this scope)"
+                    ),
+                )
+                .with_cause(BurnCause::SyntaxOrTypeError)
+                .with_repair(format!(
+                    "Rename or remove the duplicate declaration '{name}' so every symbol in scope is unique."
+                ));
+                d.secondary_spans
+                    .push((prev_span, format!("previous {prev_kind} '{name}' declared here")));
+                diags.push(d);
+            } else {
+                seen.insert(name, (kind, item.span));
+            }
+        }
+
+        // Recurse into child declaration scopes (each module/scheme/algebra/impl has its own scope).
+        match &item.node {
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                check_duplicate_declarations(body, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 18. Static Import Validation (E_IMPORT_NOT_FOUND) & Name Resolution (E_NAME_UNDEFINED)
+// ---------------------------------------------------------------------------
+
+const STD_NAMESPACES: &[&str] = &[
+    "adv",
+    "assump",
+    "bytes",
+    "classical",
+    "crypto",
+    "dist",
+    "ec",
+    "hash",
+    "io",
+    "lattice",
+    "legacy",
+    "linalg",
+    "math",
+    "oracle",
+    "pk",
+    "poly",
+    "proto",
+    "text",
+    "zk",
+];
+
+fn std_namespace_members(ns: &str) -> Option<&'static [&'static str]> {
+    match ns {
+        "text" => Some(&["Alpha26", "Hex", "Utf8"]),
+        "bytes" => Some(&[
+            "to_bytes_be",
+            "to_bytes_le",
+            "from_bytes_be",
+            "from_bytes_le",
+            "to_bits",
+            "from_bits",
+            "chunks",
+            "reshape",
+            "flatten",
+            "rotl",
+            "rotr",
+            "pad_pkcs7",
+            "unpad_pkcs7",
+            "pad_10star",
+            "transcript_encode",
+            "xor_bytes",
+        ]),
+        "math" => Some(&[
+            "crt",
+            "egcd",
+            "mod_inv",
+            "mod_pow",
+            "is_prime",
+            "gcd",
+            "lcm",
+            "totient",
+            "is_primitive_root",
+            "find_generator",
+            "sum",
+            "prod",
+            "zip",
+            "len",
+            "abs",
+            "min",
+            "max",
+            "gf_mul",
+            "GF",
+            "Z",
+            "rotl",
+            "rotr",
+            "map2d",
+            "map_deep",
+            "diff",
+            "set_diff",
+            "is_subset",
+            "is_superset",
+            "sym_diff",
+        ]),
+        "linalg" => Some(&["Matrix", "transpose", "mat_mul", "det", "inv", "rref"]),
+        "poly" => Some(&["poly_eval", "lagrange_interp", "ntt", "intt", "NTT_trace"]),
+        "dist" => Some(&[
+            "uniform",
+            "bernoulli",
+            "cbd",
+            "discrete_gauss",
+            "laplace",
+            "choose",
+            "tvd",
+            "shannon_entropy",
+            "entropy",
+            "min_entropy",
+            "hist",
+        ]),
+        "crypto" => Some(&[
+            "SHA256",
+            "SHA3_256",
+            "HMAC_SHA256",
+            "BLAKE3",
+            "Poseidon2",
+            "SHA256_trace",
+            "AES128_trace",
+            "ChaCha20_trace",
+            "NTT_trace",
+            "AES128",
+            "AES256",
+            "AES_GCM",
+            "AES256_GCM",
+            "ChaCha20_Poly1305",
+            "AES_CMAC",
+            "AES_CFB",
+            "AES_OFB",
+            "AES_CTR",
+            "ChaCha20",
+            "MLKEM",
+            "MLDSA",
+            "Kyber",
+            "Dilithium",
+            "Shamir",
+            "ElGamal",
+            "Rabin",
+            "GoldwasserMicali",
+            "Paillier",
+            "goldreich_levin_bit",
+            "ZKP",
+            "SPECK",
+            "Ascon",
+            "RandomOracle",
+            "merkle_root",
+            "Ed25519",
+            "ECDSA",
+            "Schnorr",
+            "HKDF",
+            "PRF",
+            "PRP",
+            "PRG",
+        ]),
+        "pk" => Some(&[
+            "RSA_OAEP",
+            "RSA_PSS",
+            "ElGamal",
+            "Paillier",
+            "Rabin",
+            "GoldwasserMicali",
+            "MLKEM",
+            "Ed25519",
+            "ECDSA",
+            "Schnorr",
+            "BLS",
+        ]),
+        "ec" => Some(&[
+            "P256",
+            "P384",
+            "Ristretto255",
+            "BLS12_381",
+            "batch_ec_mul",
+            "Curve25519",
+            "Ed25519",
+            "Secp256k1",
+            "BN254",
+        ]),
+        "hash" => Some(&[
+            "SHA256",
+            "SHA3_256",
+            "HMAC_SHA256",
+            "BLAKE3",
+            "Poseidon2",
+            "SHA512",
+            "SHAKE128",
+            "SHAKE256",
+            "HKDF",
+        ]),
+        "zk" => Some(&[
+            "SigmaBullets",
+            "ZKP",
+            "PLONK",
+            "Groth16",
+            "Bulletproofs",
+            "Schnorr",
+            "Pedersen",
+            "STARK",
+            "Halo2",
+        ]),
+        "adv" => Some(&[
+            "TraitorTracing",
+            "BroadcastEnc",
+            "IPFE",
+            "ABE",
+            "PuncturedPRF",
+            "iO",
+            "VDF",
+            "TLP",
+            "LatticeTLP",
+            "PQ_TLP",
+            "FROST",
+            "AdaptorSig",
+            "PathORAM",
+        ]),
+        "proto" => Some(&["PSI", "PSI_CA", "PSI_SUM", "OT", "NSL", "TLS13"]),
+        "lattice" => Some(&[
+            "Lattice",
+            "from_generating_set",
+            "q_ary_perp",
+            "q_ary_image",
+            "ntru",
+            "knapsack",
+            "kannan",
+            "hnp",
+        ]),
+        "classical" => Some(&[
+            "Caesar",
+            "Vigenere",
+            "Affine",
+            "Substitution",
+            "Hill",
+            "OTP",
+            "RailFence",
+        ]),
+        "legacy" => Some(&[
+            "DES",
+            "DoubleDES",
+            "TripleDES",
+            "CBC_MAC",
+            "RC4",
+            "MD5",
+            "SHA1",
+            "CRC32",
+            "AES_ECB",
+            "AES_CBC_NoMAC",
+            "TextbookRSA",
+        ]),
+        "io" => Some(&["read_json", "read_csv", "read_hex_lines"]),
+        "oracle" => Some(&[
+            "ROM",
+            "QROM",
+            "RandomOracle",
+            "AGM",
+            "GGM",
+            "IdealCipher",
+            "PermOracle",
+        ]),
+        "assump" => Some(&[
+            "DDH",
+            "CDH",
+            "DLOG",
+            "ECDLP",
+            "DBDH",
+            "BDH",
+            "SXDH",
+            "IND_CPA",
+            "IND_CCA",
+            "IND_CCA2",
+            "EUF_CMA",
+            "SUF_CMA",
+            "PRF",
+            "PRP",
+            "PRG",
+            "PRG_Sec",
+            "PuncturedPRF_Sec",
+            "CRHF",
+            "OWF",
+            "OWP",
+            "RSA",
+            "Factoring",
+            "DCR",
+            "QR",
+            "LWE",
+            "MLWE",
+            "RLWE",
+            "SIS",
+            "MSIS",
+            "NTRU",
+            "NTCF",
+            "NTCF_HardcoreBit",
+            "NoCloning",
+            "CosetMonogamy",
+            "HiddenSubspace",
+            "TsirelsonCHSH",
+            "CHSH",
+            "AdaptiveRoot",
+            "LowOrder",
+            "RSW",
+            "iO",
+            "iO_Security",
+            "ZK",
+            "KS",
+            "Soundness",
+            "KnowledgeSoundness",
+            "AEAD",
+            "INT_CTXT",
+            "INT_PTXT",
+            "ROM",
+            "QROM",
+            "AGM",
+            "GGM",
+            "GapDH",
+            "OMDL",
+            "StrongRSA",
+            "LWR",
+            "LPN",
+        ]),
+        _ => None,
+    }
+}
+
+/// Complete set of standard library prelude identifiers installed in `proofoven-eval`
+/// plus Layer-0 self-hosted helpers and built-in language/quantum/proof primitives.
+const PRELUDE_BUILTINS: &[&str] = &[
+    // Root namespaces & sentinels
+    "std",
+    "io",
+    "X",
+    "None",
+    "Curve",
+    "Alpha26",
+    "Hex",
+    "Utf8",
+    // Text/bytes
+    "to_bytes_be",
+    "to_bytes_le",
+    "from_bytes_be",
+    "from_bytes_le",
+    "to_bits",
+    "from_bits",
+    "chunks",
+    "reshape",
+    "flatten",
+    "rotl",
+    "rotr",
+    "pad_pkcs7",
+    "unpad_pkcs7",
+    "pad_10star",
+    "transcript_encode",
+    "xor_bytes",
+    // Math, linalg, poly, collections
+    "crt",
+    "egcd",
+    "mod_inv",
+    "mod_pow",
+    "is_prime",
+    "gcd",
+    "lcm",
+    "totient",
+    "is_primitive_root",
+    "find_generator",
+    "sum",
+    "prod",
+    "zip",
+    "len",
+    "map",
+    "map2d",
+    "map_deep",
+    "filter",
+    "fold",
+    "range",
+    "abs",
+    "min",
+    "max",
+    "GF",
+    "Z",
+    "Matrix",
+    "gf_mul",
+    "transpose",
+    "mat_mul",
+    "det",
+    "inv",
+    "rref",
+    "poly_eval",
+    "lagrange_interp",
+    "ntt",
+    "intt",
+    "batch_ec_mul",
+    "push",
+    "append",
+    "reverse",
+    "sort",
+    "keys",
+    "values",
+    "str",
+    "int",
+    "float",
+    "bytes",
+    "set",
+    "list",
+    "diff",
+    "set_diff",
+    "is_subset",
+    "is_superset",
+    "sym_diff",
+    "empty_set",
+    "Lattice",
+    // Distributions
+    "uniform",
+    "bernoulli",
+    "cbd",
+    "discrete_gauss",
+    "laplace",
+    "choose",
+    "tvd",
+    "shannon_entropy",
+    "entropy",
+    "min_entropy",
+    "hist",
+    // Crypto primitives & namespaces
+    "SHA256",
+    "SHA3_256",
+    "HMAC_SHA256",
+    "BLAKE3",
+    "Poseidon2",
+    "RandomOracle",
+    "ROM",
+    "QROM",
+    "AGM",
+    "GGM",
+    "SHA256_trace",
+    "AES128_trace",
+    "ChaCha20_trace",
+    "NTT_trace",
+    "AES128",
+    "AES_GCM",
+    "ChaCha20_Poly1305",
+    "AES_CMAC",
+    "AES_CFB",
+    "AES_OFB",
+    "AES_CTR",
+    "ChaCha20",
+    "MLKEM",
+    "P256",
+    "P384",
+    "Ristretto255",
+    "BLS12_381",
+    "PrimeOrderGroup",
+    "Shamir",
+    "ElGamal",
+    "Rabin",
+    "GoldwasserMicali",
+    "Paillier",
+    "merkle_root",
+    "goldreich_levin_bit",
+    "ZKP",
+    "SigmaBullets",
+    "RSA_OAEP",
+    "RSA_PSS",
+    "SPECK",
+    "Ascon",
+    "TraitorTracing",
+    "BroadcastEnc",
+    "IPFE",
+    "ABE",
+    "PuncturedPRF",
+    "iO",
+    "VDF",
+    "TLP",
+    "LatticeTLP",
+    "PQ_TLP",
+    "FROST",
+    "AdaptorSig",
+    "PathORAM",
+    "pairing",
+    // Type / Domain descriptors
+    "Z_26",
+    "Z_q",
+    "Z_p",
+    "Z_N",
+    "Z_n",
+    "Z_m",
+    "F_p",
+    "F_q",
+    "F_2",
+    "Byte",
+    "Bytes",
+    "Bits",
+    "Word",
+    "Set",
+    "Elem",
+    "Nat",
+    "Int",
+    "Bool",
+    "Str",
+    "Float",
+    "Unit",
+    // Built-in statement/expr helpers
+    "abort",
+    "assert",
+    "print",
+    "log",
+    "ct_select",
+    "declassify",
+    "secret",
+    "public",
+    "self",
+    "Self",
+    "_",
+    "Some",
+    "Ok",
+    "Err",
+    // Quantum & linear resource primitives
+    "qalloc",
+    "QReg",
+    "Qubit",
+    "Note",
+    "measure",
+    "discard",
+    "CNOT",
+    "CX",
+    "CZ",
+    "SWAP",
+    "Toffoli",
+    "CCX",
+    "H",
+    "Y",
+    "S",
+    "T",
+    "Rx",
+    "Ry",
+    "Rz",
+    "Phase",
+    "Bell",
+    "GHZ",
+    "ket0",
+    "ket1",
+    // Common proof/collection helpers
+    "Real",
+    "Ideal",
+    "Sim",
+    "Adv",
+    "Negl",
+    "negl",
+    "Pr",
+    "bit_len",
+    "bitlen",
+    "popcount",
+    "tail",
+    "rest",
+    "init",
+    "pop",
+    "drop",
+    "skip",
+    "size",
+    "card",
+    "enumerate",
+    "any",
+    "all",
+    "pow",
+    "sqrt",
+    "log2",
+    "ceil",
+    "floor",
+    "round",
+    // Layer-0 self-hosted stdlib helpers (`compiler/crates/proofoven-eval/stdlib/*.oven`)
+    "__l0_rand_bytes",
+    "__l0_fail",
+    "__l0_zero_bytes",
+    "__l0_to_bytes",
+    "__l0_to_bytes_compact",
+    "__l0_bit_len",
+    "__l0_bigint_be",
+    "__l0_set_byte",
+    "__l0_ct_eq_bytes",
+    "__l0_ec_is_point",
+    "__l0_ec_curve",
+    "__l0_ec_bytes",
+    "__l0_ec_batch_mul_base",
+    "__l0_seq_square",
+    "__l0_wesolowski_pi",
+    "__l0_encode_typed_msg",
+    "__l0_decode_typed_msg",
+    "__l0_is_unit",
+    "__l0_is_map",
+    "__l0_is_list",
+    "__l0_has_key",
+    "__l0_empty_map",
+    "__l0_map_get",
+    "__l0_map_set",
+    "__l0_sort_unique_ints",
+    "__l0_try_sort_unique_ints",
+    "__l0_unpack_adaptor_presig",
+    "__l0_unpack_schnorr_sig",
+    "__l0_is_str",
+    "__l0_is_bytes",
+    "__l0_is_tuple",
+    "__l0_str_to_bytes",
+    "__l0_bytes_to_str",
+    "__l0_str_chars",
+    "__l0_join_str",
+    "__l0_value_key_string",
+    "__l0_values_equal",
+    "__l0_list_set",
+    "__l0_map_entries",
+    "__l0_try_parse_int",
+    "__l0_to_bigint_le_bytes",
+    "__l0_popcount_byte",
+    "__l0_matrix_2x2_flat",
+    "__l0_ec_ristretto_bsgs",
+    "__l0_ec_batch_ipfe_enc",
+    "__l0_ec_ristretto_msm",
+    "__l0_ec_ed_encode",
+    "__l0_ec_ed_decode_subgroup",
+    "__l0_ec_hash_to_ristretto",
+    "__l0_cache_get",
+    "__l0_cache_set",
+    "__l0_bls_multi_pairing",
+    "__l0_bls_gt_bytes",
+    "__l0_bls_is_g1",
+    "__l0_bls_is_g2",
+    "__l0_merkle_blake3_parallel",
+    "__l0_des_block",
+    "__l0_repeat_byte",
+    "__l0_concat_bytes",
+    "__l0_sha256_2",
+    "__l0_ggm_chain",
+    "__l0_lwe_seq_chain",
+    "__l0_sw_pke_register_obf",
+    "__l0_sw_pke_eval_obf",
+];
+
+fn check_imports_and_names(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    // 18a. Validate all `import std.*` statements across the file.
+    validate_imports_in_decls(&ir.ast.items, diags);
+
+    // 18b. At L1-L3 (not L0 sketches), check undefined identifier references in
+    //      `Const`, `Fn`, `Test`, and `Property` declarations.
+    if ir.level == Level::L0 {
+        return;
+    }
+
+    let mut base_globals: BTreeSet<String> = PRELUDE_BUILTINS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    collect_scope_declared_names(&ir.ast.items, &mut base_globals);
+    check_names_in_scope(&ir.ast.items, &base_globals, diags);
+}
+
+fn validate_imports_in_decls(
+    items: &[Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Import(import_items) => {
+                for imp in import_items {
+                    validate_single_import(imp, item.span, diags);
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                validate_imports_in_decls(body, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn validate_single_import(
+    imp: &ImportItem,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if imp.path.first().map(String::as_str) != Some("std") {
+        // Non-std file imports are resolved relative to workspace/search_dirs by proofoven-eval/cli.
+        return;
+    }
+
+    let Some(ns) = imp.path.get(1).map(String::as_str) else {
+        if !imp.group.is_empty() {
+            for member in &imp.group {
+                if !STD_NAMESPACES.contains(&member.as_str()) {
+                    emit_import_not_found(
+                        span,
+                        format!("unknown standard library namespace `std.{member}`"),
+                        closest_match_in_slice(member, STD_NAMESPACES),
+                        "std",
+                        diags,
+                    );
+                }
+            }
+        }
+        return;
+    };
+
+    let Some(members) = std_namespace_members(ns) else {
+        emit_import_not_found(
+            span,
+            format!("unknown standard library namespace `std.{ns}`"),
+            closest_match_in_slice(ns, STD_NAMESPACES),
+            "std",
+            diags,
+        );
+        return;
+    };
+
+    if !imp.group.is_empty() {
+        if imp.path.len() == 2 {
+            for member in &imp.group {
+                if !members.contains(&member.as_str()) {
+                    emit_import_not_found(
+                        span,
+                        format!("symbol `{member}` not found in `std.{ns}`"),
+                        closest_match_in_slice(member, members),
+                        &format!("std.{ns}"),
+                        diags,
+                    );
+                }
+            }
+        } else if let Some(sub) = imp.path.get(2).map(String::as_str) {
+            if !members.contains(&sub) {
+                emit_import_not_found(
+                    span,
+                    format!("symbol `{sub}` not found in `std.{ns}`"),
+                    closest_match_in_slice(sub, members),
+                    &format!("std.{ns}"),
+                    diags,
+                );
+            }
+        }
+    } else if let Some(member) = imp.path.get(2).map(String::as_str) {
+        if !members.contains(&member) {
+            emit_import_not_found(
+                span,
+                format!("symbol `{member}` not found in `std.{ns}`"),
+                closest_match_in_slice(member, members),
+                &format!("std.{ns}"),
+                diags,
+            );
+        }
+    }
+}
+
+fn emit_import_not_found(
+    span: Span,
+    base_msg: String,
+    suggestion: Option<&str>,
+    prefix: &str,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let msg = match suggestion {
+        Some(sug) => format!("{base_msg} (did you mean `{prefix}.{sug}`?)"),
+        None => base_msg,
+    };
+    let mut d = DiagnosticEnvelope::error("E_IMPORT_NOT_FOUND", OvenVerdict::Raw, span, msg)
+        .with_cause(BurnCause::SyntaxOrTypeError);
+    if let Some(sug) = suggestion {
+        d = d.with_repair(format!("Replace with `{prefix}.{sug}`."));
+    } else {
+        d = d.with_repair("Check the `std.*` module path and member names against the standard library reference.");
+    }
+    diags.push(d);
+}
+
+fn collect_scope_declared_names(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    for item in items {
+        match &item.node {
+            TopDecl::Import(import_items) => {
+                for imp in import_items {
+                    if let Some(alias) = &imp.alias {
+                        out.insert(alias.clone());
+                    } else if !imp.group.is_empty() {
+                        for g in &imp.group {
+                            out.insert(g.clone());
+                        }
+                    } else if let Some(last) = imp.path.last() {
+                        out.insert(last.clone());
+                    }
+                }
+            }
+            TopDecl::Module { name, body, .. } => {
+                out.insert(name.clone());
+                // `eval.rs` also exposes nested module/scheme declarations directly into scope.
+                collect_scope_declared_names(body, out);
+            }
+            TopDecl::Scheme { name, body, .. } => {
+                out.insert(name.clone());
+                collect_scope_declared_names(body, out);
+            }
+            TopDecl::Algebra { name, body, .. } => {
+                out.insert(name.clone());
+                collect_scope_declared_names(body, out);
+            }
+            TopDecl::Impl { body, .. } => {
+                collect_scope_declared_names(body, out);
+            }
+            TopDecl::SecParam { name, .. }
+            | TopDecl::Const { name, .. }
+            | TopDecl::TypeAlias { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::SBox { name, .. }
+            | TopDecl::Stub { name, .. }
+            | TopDecl::Oracle { name, .. }
+            | TopDecl::Assumption { name, .. }
+            | TopDecl::Reduction { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::ZkTx { name, .. }
+            | TopDecl::Game { name, .. }
+            | TopDecl::Simulator { name, .. }
+            | TopDecl::Scenario { name, .. }
+            | TopDecl::Detector { name, .. }
+            | TopDecl::Fn { name, .. }
+            | TopDecl::Sketch { name, .. }
+            | TopDecl::Lemma { name, .. }
+            | TopDecl::Theorem { name, .. } => {
+                out.insert(name.clone());
+            }
+            TopDecl::AttackModel { name, body, .. } => {
+                out.insert(name.clone());
+                // Register symbolic primitive names declared in `forbid = [...]`
+                // so custom attack-model plugin specs can reference them without E_NAME_UNDEFINED.
+                for st in body {
+                    if let Stmt::Assign {
+                        pattern: Pattern::Ident(lhs),
+                        value,
+                        ..
+                    } = &st.node
+                    {
+                        if lhs == "forbid" {
+                            if let Expr::List(items) = &value.node {
+                                for e in items {
+                                    if let Expr::Str(sym) = &e.node {
+                                        out.insert(sym.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TopDecl::Enum { name, variants, .. } => {
+                out.insert(name.clone());
+                for (vname, _) in variants {
+                    out.insert(vname.clone());
+                }
+            }
+            TopDecl::Functionality { name, body, .. } => {
+                out.insert(name.clone());
+                // Register message constructor tags used inside on input / deliver (mirrors eval.rs)
+                for ps in body {
+                    if let ProtoStmt::OnHandler {
+                        args, body: hbody, ..
+                    } = &ps.node
+                    {
+                        for a in args {
+                            if let Expr::Call { callee, .. } = &a.node {
+                                if let Expr::Ident(cname) = &callee.node {
+                                    out.insert(cname.clone());
+                                }
+                            }
+                        }
+                        for st in hbody {
+                            if let Stmt::Deliver { msg, .. } = &st.node {
+                                if let Expr::Call { callee, .. } = &msg.node {
+                                    if let Expr::Ident(cname) = &callee.node {
+                                        out.insert(cname.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TopDecl::Stmt(stmt) => {
+                collect_top_stmt_bindings(stmt, out);
+            }
+            TopDecl::Level(_)
+            | TopDecl::Test { .. }
+            | TopDecl::Property { .. }
+            | TopDecl::Bench { .. }
+            | TopDecl::Refine { .. } => {}
+        }
+    }
+}
+
+fn collect_top_stmt_bindings(stmt: &Stmt, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Assign { pattern, .. }
+        | Stmt::Sample { pattern, .. }
+        | Stmt::Recv { pattern, .. } => {
+            collect_pattern_bound_names(pattern, out);
+        }
+        Stmt::For { var, body, .. } => {
+            collect_pattern_bound_names(var, out);
+            for s in body {
+                collect_top_stmt_bindings(&s.node, out);
+            }
+        }
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            for s in then_branch {
+                collect_top_stmt_bindings(&s.node, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_top_stmt_bindings(&s.node, out);
+                }
+            }
+        }
+        Stmt::While { body, .. } | Stmt::Loop { body } => {
+            for s in body {
+                collect_top_stmt_bindings(&s.node, out);
+            }
+        }
+        Stmt::Match { arms, .. } => {
+            for (pat, body) in arms {
+                collect_pattern_bound_names(pat, out);
+                for s in body {
+                    collect_top_stmt_bindings(&s.node, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_pattern_bound_names(pat: &Pattern, out: &mut BTreeSet<String>) {
+    match pat {
+        Pattern::Ident(name) if name != "_" => {
+            out.insert(name.clone());
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_bound_names(p, out);
+            }
+        }
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Index { .. } | Pattern::Field { .. } => {
+        }
+        _ => {}
+    }
+}
+
+fn check_names_in_scope(
+    items: &[Spanned<TopDecl>],
+    globals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module { params, body, .. }
+            | TopDecl::Scheme { params, body, .. }
+            | TopDecl::Algebra { params, body, .. } => {
+                let mut child_globals = globals.clone();
+                for p in params {
+                    child_globals.insert(p.name.clone());
+                }
+                collect_scope_declared_names(body, &mut child_globals);
+                check_names_in_scope(body, &child_globals, diags);
+            }
+            TopDecl::Impl { body, .. } => {
+                let mut child_globals = globals.clone();
+                collect_scope_declared_names(body, &mut child_globals);
+                check_names_in_scope(body, &child_globals, diags);
+            }
+            TopDecl::Const { value, .. } => {
+                let empty_locals = BTreeSet::new();
+                check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
+            }
+            TopDecl::Fn { params, body, .. } => {
+                let mut locals = BTreeSet::new();
+                for p in params {
+                    if let Some(def) = &p.default {
+                        check_names_in_expr(&def.node, def.span, globals, &locals, diags);
+                    }
+                    locals.insert(p.name.clone());
+                }
+                check_names_in_stmts(body, globals, &mut locals, diags);
+            }
+            TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
+                let mut locals = BTreeSet::new();
+                check_names_in_stmts(body, globals, &mut locals, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_names_in_stmts(
+    stmts: &[Spanned<Stmt>],
+    globals: &BTreeSet<String>,
+    locals: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        check_names_in_stmt(&s.node, s.span, globals, locals, diags);
+    }
+}
+
+fn check_names_in_stmt(
+    stmt: &Stmt,
+    span: Span,
+    globals: &BTreeSet<String>,
+    locals: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match stmt {
+        Stmt::Assign { pattern, value, .. } => {
+            check_names_in_expr(&value.node, value.span, globals, locals, diags);
+            check_names_in_assign_target(pattern, span, globals, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Sample { pattern, dist } => {
+            check_names_in_expr(&dist.node, dist.span, globals, locals, diags);
+            check_names_in_assign_target(pattern, span, globals, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Recv {
+            pattern, source, ..
+        } => {
+            check_names_in_expr(&source.node, source.span, globals, locals, diags);
+            check_names_in_assign_target(pattern, span, globals, locals, diags);
+            collect_pattern_bound_names(pattern, locals);
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            check_names_in_expr(&cond.node, cond.span, globals, locals, diags);
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for x in xs {
+                check_names_in_expr(&x.node, x.span, globals, locals, diags);
+            }
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            check_names_in_expr(&e.node, e.span, globals, locals, diags);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            check_names_in_expr(&msg.node, msg.span, globals, locals, diags);
+        }
+        Stmt::Leak(args) | Stmt::Plot { args } => {
+            for a in args {
+                check_names_in_expr(&a.value.node, a.value.span, globals, locals, diags);
+            }
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            check_names_in_expr(&e.node, e.span, globals, locals, diags);
+        }
+        Stmt::For { var, iter, body } => {
+            check_names_in_expr(&iter.node, iter.span, globals, locals, diags);
+            collect_pattern_bound_names(var, locals);
+            check_names_in_stmts(body, globals, locals, diags);
+        }
+        Stmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            check_names_in_expr(&cond.node, cond.span, globals, locals, diags);
+            if let Some(ei) = expected_iters {
+                check_names_in_expr(&ei.node, ei.span, globals, locals, diags);
+            }
+            check_names_in_stmts(body, globals, locals, diags);
+        }
+        Stmt::Loop { body } => {
+            check_names_in_stmts(body, globals, locals, diags);
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            check_names_in_expr(&cond.node, cond.span, globals, locals, diags);
+            let mut then_locals = locals.clone();
+            check_names_in_stmts(then_branch, globals, &mut then_locals, diags);
+            let mut else_locals = locals.clone();
+            if let Some(eb) = else_branch {
+                check_names_in_stmts(eb, globals, &mut else_locals, diags);
+            }
+            // ProofOven uses Python-like function-level variable lifetimes across branches.
+            locals.extend(then_locals);
+            locals.extend(else_locals);
+        }
+        Stmt::Match { scrutinee, arms } => {
+            check_names_in_expr(&scrutinee.node, scrutinee.span, globals, locals, diags);
+            let mut merged = locals.clone();
+            for (pat, body) in arms {
+                let mut arm_locals = locals.clone();
+                check_names_in_match_pattern(pat, globals, &arm_locals, diags);
+                collect_pattern_bound_names(pat, &mut arm_locals);
+                check_names_in_stmts(body, globals, &mut arm_locals, diags);
+                merged.extend(arm_locals);
+            }
+            *locals = merged;
+        }
+        Stmt::StepRound { round } => {
+            check_names_in_expr(&round.node, round.span, globals, locals, diags);
+        }
+        Stmt::Time { expr, iters, .. } => {
+            check_names_in_expr(&expr.node, expr.span, globals, locals, diags);
+            if let Some(it) = iters {
+                check_names_in_expr(&it.node, it.span, globals, locals, diags);
+            }
+        }
+        Stmt::BigO { target, vary } => {
+            check_names_in_expr(&target.node, target.span, globals, locals, diags);
+            for (_, v) in vary {
+                check_names_in_expr(&v.node, v.span, globals, locals, diags);
+            }
+        }
+        Stmt::Return(None) | Stmt::Break(None) | Stmt::Continue | Stmt::Abort(_) => {}
+    }
+}
+
+fn check_names_in_assign_target(
+    pat: &Pattern,
+    span: Span,
+    globals: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match pat {
+        Pattern::Index { base, index } => {
+            check_ident_in_scope(base, span, globals, locals, diags);
+            check_names_in_expr(&index.node, index.span, globals, locals, diags);
+        }
+        Pattern::Field { base, .. } => {
+            check_ident_in_scope(base, span, globals, locals, diags);
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                check_names_in_assign_target(p, span, globals, locals, diags);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_names_in_match_pattern(
+    pat: &Pattern,
+    globals: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match pat {
+        Pattern::Literal(e) => {
+            check_names_in_expr(&e.node, e.span, globals, locals, diags);
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                check_names_in_match_pattern(p, globals, locals, diags);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_names_in_expr(
+    expr: &Expr,
+    span: Span,
+    globals: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            check_ident_in_scope(name, span, globals, locals, diags);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            check_names_in_expr(&inner.node, inner.span, globals, locals, diags);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_names_in_expr(&lhs.node, lhs.span, globals, locals, diags);
+            check_names_in_expr(&rhs.node, rhs.span, globals, locals, diags);
+        }
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            check_names_in_expr(&callee.node, callee.span, globals, locals, diags);
+            for (_, v) in using {
+                check_names_in_expr(&v.node, v.span, globals, locals, diags);
+            }
+            for a in args {
+                check_names_in_expr(&a.value.node, a.value.span, globals, locals, diags);
+            }
+        }
+        Expr::Field { base, .. } => {
+            check_names_in_expr(&base.node, base.span, globals, locals, diags);
+        }
+        Expr::Index { base, index } => {
+            check_names_in_expr(&base.node, base.span, globals, locals, diags);
+            check_names_in_expr(&index.node, index.span, globals, locals, diags);
+        }
+        Expr::Slice { base, start, end } => {
+            check_names_in_expr(&base.node, base.span, globals, locals, diags);
+            if let Some(s) = start {
+                check_names_in_expr(&s.node, s.span, globals, locals, diags);
+            }
+            if let Some(e) = end {
+                check_names_in_expr(&e.node, e.span, globals, locals, diags);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            check_names_in_expr(&start.node, start.span, globals, locals, diags);
+            check_names_in_expr(&end.node, end.span, globals, locals, diags);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_names_in_expr(&x.node, x.span, globals, locals, diags);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                // Bare identifier map keys `{ key: val }` are treated as string keys by the evaluator.
+                if !matches!(k.node, Expr::Ident(_)) {
+                    check_names_in_expr(&k.node, k.span, globals, locals, diags);
+                }
+                check_names_in_expr(&v.node, v.span, globals, locals, diags);
+            }
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        }
+        | Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            check_names_in_expr(&iter.node, iter.span, globals, locals, diags);
+            let mut inner_locals = locals.clone();
+            collect_pattern_bound_names(var, &mut inner_locals);
+            if let Some(f) = filter {
+                check_names_in_expr(&f.node, f.span, globals, &inner_locals, diags);
+            }
+            check_names_in_expr(&elem.node, elem.span, globals, &inner_locals, diags);
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_locals = locals.clone();
+            for p in params {
+                if let Some(def) = &p.default {
+                    check_names_in_expr(&def.node, def.span, globals, &inner_locals, diags);
+                }
+                inner_locals.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    check_names_in_expr(&e.node, e.span, globals, &inner_locals, diags);
+                }
+                LambdaBody::Block(stmts) => {
+                    check_names_in_stmts(stmts, globals, &mut inner_locals, diags);
+                }
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            check_names_in_expr(&cond.node, cond.span, globals, locals, diags);
+            check_names_in_expr(&then_expr.node, then_expr.span, globals, locals, diags);
+            check_names_in_expr(&else_expr.node, else_expr.span, globals, locals, diags);
+        }
+        Expr::Realizes { proto, func } => {
+            check_names_in_expr(&proto.node, proto.span, globals, locals, diags);
+            check_names_in_expr(&func.node, func.span, globals, locals, diags);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            check_names_in_expr(&construction.node, construction.span, globals, locals, diags);
+            check_names_in_expr(&ideal.node, ideal.span, globals, locals, diags);
+            if let Some(sim) = simulator {
+                check_names_in_expr(&sim.node, sim.span, globals, locals, diags);
+            }
+        }
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_) => {}
+    }
+}
+
+fn is_dynamic_domain_ident(
+    name: &str,
+    globals: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+) -> bool {
+    let rest = match name.strip_prefix("Z_").or_else(|| name.strip_prefix("F_")) {
+        Some(r) if !r.is_empty() => r,
+        _ => return false,
+    };
+    rest.bytes().all(|b| b.is_ascii_digit())
+        || locals.contains(rest)
+        || globals.contains(rest)
+}
+
+fn check_ident_in_scope(
+    name: &str,
+    span: Span,
+    globals: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if locals.contains(name)
+        || globals.contains(name)
+        || is_dynamic_domain_ident(name, globals, locals)
+    {
+        return;
+    }
+
+    let sug = closest_match_in_sets(name, locals, globals);
+    let msg = match &sug {
+        Some(s) => format!("undefined identifier '{name}' (did you mean '{s}'?)"),
+        None => format!("undefined identifier '{name}'"),
+    };
+    let mut d = DiagnosticEnvelope::error("E_NAME_UNDEFINED", OvenVerdict::Raw, span, msg)
+        .with_cause(BurnCause::SyntaxOrTypeError);
+    if let Some(s) = sug {
+        d = d.with_repair(format!("Replace '{name}' with '{s}', or declare '{name}' in scope."));
+    } else {
+        d = d.with_repair(format!(
+            "Declare '{name}' before use, fix the spelling, or import it from `std.*`."
+        ));
+    }
+    diags.push(d);
+}
+
+fn levenshtein_dist(a: &str, b: &str) -> usize {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    let m = a_bytes.len();
+    let n = b_bytes.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for i in 1..=m {
+        curr[0] = i;
+        for j in 1..=n {
+            let cost = usize::from(a_bytes[i - 1] != b_bytes[j - 1]);
+            curr[j] = (prev[j] + 1)
+                .min(curr[j - 1] + 1)
+                .min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+fn closest_match_in_slice<'a>(needle: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    let needle_low = needle.to_ascii_lowercase();
+    let max_dist = if needle.len() >= 6 { 3 } else { 2 };
+    let mut best: Option<(usize, &'a str)> = None;
+    for &cand in candidates {
+        let dist = levenshtein_dist(&needle_low, &cand.to_ascii_lowercase());
+        if dist > 0 && dist <= max_dist {
+            if best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, cand));
+            }
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+fn closest_match_in_sets(
+    needle: &str,
+    locals: &BTreeSet<String>,
+    globals: &BTreeSet<String>,
+) -> Option<String> {
+    let needle_low = needle.to_ascii_lowercase();
+    let max_dist = if needle.len() >= 6 { 3 } else { 2 };
+    let mut best: Option<(usize, &str)> = None;
+    for cand in locals.iter().chain(globals.iter()) {
+        if cand.starts_with("__l0_") || cand == "_" {
+            continue;
+        }
+        let dist = levenshtein_dist(&needle_low, &cand.to_ascii_lowercase());
+        if dist > 0 && dist <= max_dist {
+            if best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, cand.as_str()));
+            }
+        }
+    }
+    best.map(|(_, c)| c.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 19. Bidirectional Static Typechecking & Call Arity
+//     (J.7-3, CHK-01, DCL-25, DCL-28, G12: E_TYPE_MISMATCH, E_TYPE_ARITY_MISMATCH)
+// ---------------------------------------------------------------------------
+
+fn check_static_types(
+    ir: &TypedIr,
+    all_decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let aliases = TypeAliasTable::from_decls(all_decls);
+    let base_sigs: BTreeMap<String, FnSig> = BTreeMap::new();
+    let base_env: BTreeMap<String, CanonType> = BTreeMap::new();
+    check_types_in_scope(&ir.ast.items, &aliases, &base_sigs, &base_env, diags);
+}
+
+fn check_types_in_scope(
+    items: &[Spanned<TopDecl>],
+    aliases: &TypeAliasTable,
+    outer_sigs: &BTreeMap<String, FnSig>,
+    outer_env: &BTreeMap<String, CanonType>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // Merge local `TopDecl::Fn` signatures into scope.
+    let mut sigs = outer_sigs.clone();
+    for item in items {
+        if let TopDecl::Fn {
+            name, params, ret, ..
+        } = &item.node
+        {
+            sigs.insert(
+                name.clone(),
+                FnSig::from_ast(params, ret.as_ref(), aliases),
+            );
+        }
+    }
+
+    // Seed scope value environment with `SecParam` and `Const` declarations.
+    let mut scope_env = outer_env.clone();
+    for item in items {
+        match &item.node {
+            TopDecl::SecParam { name, .. } => {
+                scope_env.insert(name.clone(), CanonType::Nat);
+            }
+            TopDecl::Const { name, ty, .. } => {
+                if let Some(ty_expr) = ty {
+                    scope_env.insert(name.clone(), canonicalize_type(ty_expr, aliases));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Check declarations in this scope.
+    for item in items {
+        match &item.node {
+            TopDecl::Const { name, ty, value } => {
+                let actual =
+                    check_and_infer_expr(&value.node, value.span, &scope_env, aliases, &sigs, diags);
+                if let Some(ty_expr) = ty {
+                    let expected = canonicalize_type(ty_expr, aliases);
+                    check_value_against_expected(
+                        &value.node,
+                        value.span,
+                        &actual,
+                        &expected,
+                        &format!("const '{name}'"),
+                        diags,
+                    );
+                    scope_env.insert(name.clone(), expected);
+                } else {
+                    scope_env.insert(name.clone(), actual);
+                }
+            }
+            TopDecl::Fn {
+                name,
+                params,
+                ret,
+                body,
+                ..
+            } => {
+                let mut fn_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &fn_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}' of fn '{name}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    fn_env.insert(p.name.clone(), p_ty);
+                }
+                let ret_canon = ret.as_ref().map(|r| canonicalize_type(r, aliases));
+                check_stmts_types(
+                    body,
+                    &mut fn_env,
+                    aliases,
+                    &sigs,
+                    ret_canon.as_ref(),
+                    Some(name.as_str()),
+                    diags,
+                );
+            }
+            TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
+                let mut test_env = scope_env.clone();
+                check_stmts_types(body, &mut test_env, aliases, &sigs, None, None, diags);
+            }
+            TopDecl::Stmt(stmt) => {
+                check_stmt_types(stmt, item.span, &mut scope_env, aliases, &sigs, None, None, diags);
+            }
+            TopDecl::Module { params, body, .. }
+            | TopDecl::Scheme { params, body, .. }
+            | TopDecl::Algebra { params, body, .. } => {
+                let mut child_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or_else(|| {
+                            if p.is_secparam {
+                                CanonType::Nat
+                            } else {
+                                CanonType::Any
+                            }
+                        });
+                    child_env.insert(p.name.clone(), p_ty);
+                }
+                check_types_in_scope(body, aliases, &sigs, &child_env, diags);
+            }
+            TopDecl::Impl { body, .. } => {
+                check_types_in_scope(body, aliases, &sigs, &scope_env, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_value_against_expected(
+    expr: &Expr,
+    span: Span,
+    actual: &CanonType,
+    expected: &CanonType,
+    context: &str,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // Fixed-width bitvector / Byte range check for integer literals (e.g. `const K: Bits(8) = 0x1FF`).
+    match expected {
+        CanonType::Bits(Some(w)) => {
+            if let Expr::Int(n) = expr {
+                let overflow = *n < 0 || (*w < 128 && (*n as u128) >= (1u128 << *w));
+                if overflow {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            span,
+                            format!(
+                                "{context} expects `Bits({w})`, but integer literal `{n}` does not fit in {w} bits (valid range 0..2^{w})"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Use a value within 0..2^{w} or widen the declared type from `Bits({w})`."
+                        )),
+                    );
+                    return;
+                }
+            } else if let Expr::BigInt(_) = expr {
+                if let Some(val) = eval_const_u128(expr) {
+                    if *w < 128 && val >= (1u128 << *w) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                span,
+                                format!(
+                                    "{context} expects `Bits({w})`, but literal exceeds {w} bits"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Use a value within 0..2^{w} or widen `Bits({w})`."
+                            )),
+                        );
+                        return;
+                    }
+                }
+            } else if let Expr::Bits { width: Some(bw), .. } = expr {
+                if (*bw as u64) != *w {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            span,
+                            format!(
+                                "{context} expects `Bits({w})`, got fixed-width bit literal of width {bw}"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!("Match the literal width suffix to `:{w}`.")),
+                    );
+                    return;
+                }
+            }
+        }
+        CanonType::Byte => {
+            if let Expr::Int(n) = expr {
+                if *n < 0 || *n > 255 {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            span,
+                            format!(
+                                "{context} expects `Byte`, but integer literal `{n}` is outside 0..=255"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair("Use a byte value in 0..=255 or change the type to `Int`."),
+                    );
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if !types_compatible(actual, expected) {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_MISMATCH",
+                OvenVerdict::Raw,
+                span,
+                format!("{context} expects `{expected}`, got `{actual}`"),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Ensure the expression evaluates to `{expected}` or update the type annotation."
+            )),
+        );
+    }
+}
+
+fn check_stmts_types(
+    stmts: &[Spanned<Stmt>],
+    env: &mut BTreeMap<String, CanonType>,
+    aliases: &TypeAliasTable,
+    sigs: &BTreeMap<String, FnSig>,
+    expected_ret: Option<&CanonType>,
+    fn_name: Option<&str>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        check_stmt_types(
+            &s.node,
+            s.span,
+            env,
+            aliases,
+            sigs,
+            expected_ret,
+            fn_name,
+            diags,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_stmt_types(
+    stmt: &Stmt,
+    span: Span,
+    env: &mut BTreeMap<String, CanonType>,
+    aliases: &TypeAliasTable,
+    sigs: &BTreeMap<String, FnSig>,
+    expected_ret: Option<&CanonType>,
+    fn_name: Option<&str>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let _ = span;
+    match stmt {
+        Stmt::Assign { pattern, ty, value } => {
+            let val_ty = check_and_infer_expr(&value.node, value.span, env, aliases, sigs, diags);
+            if let Some(ty_expr) = ty {
+                let ann_ty = canonicalize_type(ty_expr, aliases);
+                let target_desc = match pattern {
+                    Pattern::Ident(n) => format!("assignment to '{n}'"),
+                    _ => "typed assignment".to_string(),
+                };
+                check_value_against_expected(
+                    &value.node,
+                    value.span,
+                    &val_ty,
+                    &ann_ty,
+                    &target_desc,
+                    diags,
+                );
+                bind_pattern_type(pattern, ann_ty, env);
+            } else {
+                bind_pattern_type(pattern, val_ty, env);
+            }
+        }
+        Stmt::Sample { pattern, dist } => {
+            let _ = check_and_infer_expr(&dist.node, dist.span, env, aliases, sigs, diags);
+            let sampled_ty = infer_sampled_domain_type(&dist.node, aliases);
+            bind_pattern_type(pattern, sampled_ty, env);
+        }
+        Stmt::Recv {
+            pattern, source, ..
+        } => {
+            let _ = check_and_infer_expr(&source.node, source.span, env, aliases, sigs, diags);
+            bind_pattern_type(pattern, CanonType::Any, env);
+        }
+        Stmt::Return(Some(expr)) => {
+            let expr_ty = check_and_infer_expr(&expr.node, expr.span, env, aliases, sigs, diags);
+            if let Some(ret_ty) = expected_ret {
+                let ctx = match fn_name {
+                    Some(n) => format!("return statement in fn '{n}'"),
+                    None => "return statement".to_string(),
+                };
+                check_value_against_expected(&expr.node, expr.span, &expr_ty, ret_ty, &ctx, diags);
+            }
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let cond_ty = check_and_infer_expr(&cond.node, cond.span, env, aliases, sigs, diags);
+            if cond_ty.is_concrete_non_bool() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        cond.span,
+                        format!("`if` condition must be `Bool`, got `{cond_ty}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Use a boolean comparison (e.g. `x != 0`, `len(s) > 0`) as the `if` condition."),
+                );
+            }
+            let mut then_env = env.clone();
+            check_stmts_types(
+                then_branch,
+                &mut then_env,
+                aliases,
+                sigs,
+                expected_ret,
+                fn_name,
+                diags,
+            );
+            let mut else_env = env.clone();
+            if let Some(eb) = else_branch {
+                check_stmts_types(
+                    eb,
+                    &mut else_env,
+                    aliases,
+                    sigs,
+                    expected_ret,
+                    fn_name,
+                    diags,
+                );
+            }
+            merge_branch_envs(env, &then_env, &else_env);
+        }
+        Stmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            let cond_ty = check_and_infer_expr(&cond.node, cond.span, env, aliases, sigs, diags);
+            if cond_ty.is_concrete_non_bool() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        cond.span,
+                        format!("`while` condition must be `Bool`, got `{cond_ty}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Use a boolean expression as the `while` loop condition."),
+                );
+            }
+            if let Some(ei) = expected_iters {
+                let _ = check_and_infer_expr(&ei.node, ei.span, env, aliases, sigs, diags);
+            }
+            let mut loop_env = env.clone();
+            check_stmts_types(
+                body,
+                &mut loop_env,
+                aliases,
+                sigs,
+                expected_ret,
+                fn_name,
+                diags,
+            );
+            merge_single_branch_env(env, &loop_env);
+        }
+        Stmt::Loop { body } => {
+            let mut loop_env = env.clone();
+            check_stmts_types(
+                body,
+                &mut loop_env,
+                aliases,
+                sigs,
+                expected_ret,
+                fn_name,
+                diags,
+            );
+            merge_single_branch_env(env, &loop_env);
+        }
+        Stmt::For { var, iter, body } => {
+            let iter_ty = check_and_infer_expr(&iter.node, iter.span, env, aliases, sigs, diags);
+            let elem_ty = match iter_ty {
+                CanonType::Array(e, _) | CanonType::Set(e) => *e,
+                CanonType::Bytes => CanonType::Byte,
+                CanonType::Str => CanonType::Str,
+                _ => CanonType::Any,
+            };
+            let mut loop_env = env.clone();
+            bind_pattern_type(var, elem_ty, &mut loop_env);
+            check_stmts_types(
+                body,
+                &mut loop_env,
+                aliases,
+                sigs,
+                expected_ret,
+                fn_name,
+                diags,
+            );
+            merge_single_branch_env(env, &loop_env);
+        }
+        Stmt::Match { scrutinee, arms } => {
+            let _ = check_and_infer_expr(&scrutinee.node, scrutinee.span, env, aliases, sigs, diags);
+            for (pat, body) in arms {
+                let mut arm_env = env.clone();
+                bind_pattern_type(pat, CanonType::Any, &mut arm_env);
+                check_stmts_types(
+                    body,
+                    &mut arm_env,
+                    aliases,
+                    sigs,
+                    expected_ret,
+                    fn_name,
+                    diags,
+                );
+            }
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            let _ = check_and_infer_expr(&cond.node, cond.span, env, aliases, sigs, diags);
+        }
+        Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
+            let _ = check_and_infer_expr(&e.node, e.span, env, aliases, sigs, diags);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            let _ = check_and_infer_expr(&msg.node, msg.span, env, aliases, sigs, diags);
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for x in xs {
+                let _ = check_and_infer_expr(&x.node, x.span, env, aliases, sigs, diags);
+            }
+        }
+        Stmt::Break(Some(e)) => {
+            let _ = check_and_infer_expr(&e.node, e.span, env, aliases, sigs, diags);
+        }
+        _ => {}
+    }
+}
+
+fn bind_pattern_type(pat: &Pattern, ty: CanonType, env: &mut BTreeMap<String, CanonType>) {
+    match pat {
+        Pattern::Ident(name) if name != "_" => {
+            env.insert(name.clone(), ty);
+        }
+        Pattern::Tuple(ps) => {
+            if let CanonType::Tuple(ts) = ty {
+                for (i, p) in ps.iter().enumerate() {
+                    let elem_ty = ts.get(i).cloned().unwrap_or(CanonType::Any);
+                    bind_pattern_type(p, elem_ty, env);
+                }
+            } else {
+                for p in ps {
+                    bind_pattern_type(p, CanonType::Any, env);
+                }
+            }
+        }
+        Pattern::Constructor { args, .. } => {
+            for p in args {
+                bind_pattern_type(p, CanonType::Any, env);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn merge_branch_envs(
+    base: &mut BTreeMap<String, CanonType>,
+    a: &BTreeMap<String, CanonType>,
+    b: &BTreeMap<String, CanonType>,
+) {
+    let mut keys: BTreeSet<&String> = BTreeSet::new();
+    keys.extend(a.keys());
+    keys.extend(b.keys());
+    for k in keys {
+        match (a.get(k), b.get(k)) {
+            (Some(ta), Some(tb)) if ta == tb => {
+                base.insert(k.clone(), ta.clone());
+            }
+            (Some(_), Some(_)) => {
+                base.insert(k.clone(), CanonType::Any);
+            }
+            (Some(t), None) | (None, Some(t)) => {
+                if !base.contains_key(k) {
+                    base.insert(k.clone(), t.clone());
+                } else {
+                    base.insert(k.clone(), CanonType::Any);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+fn merge_single_branch_env(
+    base: &mut BTreeMap<String, CanonType>,
+    branch: &BTreeMap<String, CanonType>,
+) {
+    for (k, v) in branch {
+        match base.get(k) {
+            Some(prev) if prev == v => {}
+            Some(_) => {
+                base.insert(k.clone(), CanonType::Any);
+            }
+            None => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+fn infer_sampled_domain_type(dist: &Expr, aliases: &TypeAliasTable) -> CanonType {
+    match dist {
+        Expr::Ident(name) => {
+            let te = TypeExpr::Named {
+                path: vec![name.clone()],
+                args: Vec::new(),
+            };
+            let c = canonicalize_type(&te, aliases);
+            if matches!(c, CanonType::Named(_)) {
+                CanonType::Any
+            } else {
+                c
+            }
+        }
+        Expr::Call { callee, args, .. } => match callee_base_name(&callee.node) {
+            Some("Bits") => {
+                let w = args
+                    .first()
+                    .and_then(|a| eval_const_u128(&a.value.node))
+                    .and_then(|v| u64::try_from(v).ok());
+                CanonType::Bits(w)
+            }
+            Some("uniform") => args
+                .first()
+                .map(|a| infer_sampled_domain_type(&a.value.node, aliases))
+                .unwrap_or(CanonType::Any),
+            Some("bernoulli") => CanonType::Bool,
+            Some("cbd" | "discrete_gauss") => CanonType::Int,
+            Some("laplace") => CanonType::Float,
+            _ => CanonType::Any,
+        },
+        _ => CanonType::Any,
+    }
+}
+
+fn check_and_infer_expr(
+    expr: &Expr,
+    span: Span,
+    env: &BTreeMap<String, CanonType>,
+    aliases: &TypeAliasTable,
+    sigs: &BTreeMap<String, FnSig>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) -> CanonType {
+    match expr {
+        Expr::Int(_) | Expr::BigInt(_) => CanonType::Int,
+        Expr::Float(_) => CanonType::Float,
+        Expr::Bool(_) => CanonType::Bool,
+        Expr::Str(_) => CanonType::Str,
+        Expr::Bits { width, .. } => CanonType::Bits(width.map(|w| w as u64)),
+        Expr::HexBytes(_) => CanonType::Bytes,
+        Expr::Ident(name) => env.get(name).cloned().unwrap_or(CanonType::Any),
+        Expr::Unary { op, expr: inner } => {
+            let inner_ty =
+                check_and_infer_expr(&inner.node, inner.span, env, aliases, sigs, diags);
+            match op {
+                UnaryOp::Not => {
+                    if inner_ty.is_concrete_non_bool() {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                span,
+                                format!("logical `not` requires `Bool`, got `{inner_ty}`"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair("Apply `not` only to boolean expressions."),
+                        );
+                    }
+                    CanonType::Bool
+                }
+                UnaryOp::Neg => {
+                    if matches!(inner_ty, CanonType::Bool | CanonType::Str) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                span,
+                                format!("unary `-` cannot be applied to `{inner_ty}`"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair("Apply unary `-` only to numeric operands."),
+                        );
+                    }
+                    inner_ty
+                }
+                UnaryOp::BitNot => {
+                    if matches!(inner_ty, CanonType::Str) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                span,
+                                format!("bitwise `~` cannot be applied to `{inner_ty}`"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError),
+                        );
+                    }
+                    inner_ty
+                }
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let l_ty = check_and_infer_expr(&lhs.node, lhs.span, env, aliases, sigs, diags);
+            let r_ty = check_and_infer_expr(&rhs.node, rhs.span, env, aliases, sigs, diags);
+            check_binary_op(*op, span, &l_ty, &r_ty, diags)
+        }
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            let _ = check_and_infer_expr(&callee.node, callee.span, env, aliases, sigs, diags);
+            for (_, v) in using {
+                let _ = check_and_infer_expr(&v.node, v.span, env, aliases, sigs, diags);
+            }
+            for a in args {
+                let _ = check_and_infer_expr(&a.value.node, a.value.span, env, aliases, sigs, diags);
+            }
+
+            // Static arity check for calls to locally declared `TopDecl::Fn` not shadowed by a local var.
+            if let Expr::Ident(fname) = &callee.node {
+                if !env.contains_key(fname) {
+                    if let Some(sig) = sigs.get(fname) {
+                        check_call_arity(fname, sig, args, span, diags);
+                        return sig.ret.clone();
+                    }
+                }
+            }
+
+            infer_builtin_call_ret(&callee.node)
+        }
+        Expr::Field { base, .. } => {
+            let _ = check_and_infer_expr(&base.node, base.span, env, aliases, sigs, diags);
+            CanonType::Any
+        }
+        Expr::Index { base, index } => {
+            let b_ty = check_and_infer_expr(&base.node, base.span, env, aliases, sigs, diags);
+            let _ = check_and_infer_expr(&index.node, index.span, env, aliases, sigs, diags);
+            match b_ty {
+                CanonType::Array(elem, _) => *elem,
+                CanonType::Bytes => CanonType::Byte,
+                CanonType::Map(_, v) => *v,
+                _ => CanonType::Any,
+            }
+        }
+        Expr::Slice { base, start, end } => {
+            let b_ty = check_and_infer_expr(&base.node, base.span, env, aliases, sigs, diags);
+            if let Some(s) = start {
+                let _ = check_and_infer_expr(&s.node, s.span, env, aliases, sigs, diags);
+            }
+            if let Some(e) = end {
+                let _ = check_and_infer_expr(&e.node, e.span, env, aliases, sigs, diags);
+            }
+            match b_ty {
+                CanonType::Array(elem, _) => CanonType::Array(elem, None),
+                CanonType::Bytes => CanonType::Bytes,
+                CanonType::Str => CanonType::Str,
+                _ => CanonType::Any,
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            let _ = check_and_infer_expr(&start.node, start.span, env, aliases, sigs, diags);
+            let _ = check_and_infer_expr(&end.node, end.span, env, aliases, sigs, diags);
+            CanonType::Array(Box::new(CanonType::Int), None)
+        }
+        Expr::Tuple(xs) => {
+            if xs.is_empty() {
+                CanonType::Unit
+            } else {
+                let elem_tys = xs
+                    .iter()
+                    .map(|x| check_and_infer_expr(&x.node, x.span, env, aliases, sigs, diags))
+                    .collect();
+                CanonType::Tuple(elem_tys)
+            }
+        }
+        Expr::List(xs) => {
+            if xs.is_empty() {
+                CanonType::Array(Box::new(CanonType::Any), None)
+            } else {
+                let mut elem_ty: Option<CanonType> = None;
+                for x in xs {
+                    let t = check_and_infer_expr(&x.node, x.span, env, aliases, sigs, diags);
+                    elem_ty = match elem_ty {
+                        None => Some(t),
+                        Some(prev) if prev == t => Some(prev),
+                        Some(prev) if types_compatible(&prev, &t) => Some(prev),
+                        Some(_) => Some(CanonType::Any),
+                    };
+                }
+                CanonType::Array(
+                    Box::new(elem_ty.unwrap_or(CanonType::Any)),
+                    Some(xs.len() as u64),
+                )
+            }
+        }
+        Expr::Set(xs) => {
+            let mut elem_ty = CanonType::Any;
+            for (i, x) in xs.iter().enumerate() {
+                let t = check_and_infer_expr(&x.node, x.span, env, aliases, sigs, diags);
+                if i == 0 {
+                    elem_ty = t;
+                } else if elem_ty != t {
+                    elem_ty = CanonType::Any;
+                }
+            }
+            CanonType::Set(Box::new(elem_ty))
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                if !matches!(k.node, Expr::Ident(_)) {
+                    let _ = check_and_infer_expr(&k.node, k.span, env, aliases, sigs, diags);
+                }
+                let _ = check_and_infer_expr(&v.node, v.span, env, aliases, sigs, diags);
+            }
+            CanonType::Map(Box::new(CanonType::Any), Box::new(CanonType::Any))
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            let iter_ty = check_and_infer_expr(&iter.node, iter.span, env, aliases, sigs, diags);
+            let mut inner = env.clone();
+            let item_ty = match iter_ty {
+                CanonType::Array(e, _) | CanonType::Set(e) => *e,
+                CanonType::Bytes => CanonType::Byte,
+                _ => CanonType::Any,
+            };
+            bind_pattern_type(var, item_ty, &mut inner);
+            if let Some(f) = filter {
+                let f_ty = check_and_infer_expr(&f.node, f.span, &inner, aliases, sigs, diags);
+                if f_ty.is_concrete_non_bool() {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            f.span,
+                            format!("comprehension filter must be `Bool`, got `{f_ty}`"),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError),
+                    );
+                }
+            }
+            let e_ty = check_and_infer_expr(&elem.node, elem.span, &inner, aliases, sigs, diags);
+            CanonType::Array(Box::new(e_ty), None)
+        }
+        Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            let iter_ty = check_and_infer_expr(&iter.node, iter.span, env, aliases, sigs, diags);
+            let mut inner = env.clone();
+            let item_ty = match iter_ty {
+                CanonType::Array(e, _) | CanonType::Set(e) => *e,
+                CanonType::Bytes => CanonType::Byte,
+                _ => CanonType::Any,
+            };
+            bind_pattern_type(var, item_ty, &mut inner);
+            if let Some(f) = filter {
+                let f_ty = check_and_infer_expr(&f.node, f.span, &inner, aliases, sigs, diags);
+                if f_ty.is_concrete_non_bool() {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            f.span,
+                            format!("set comprehension filter must be `Bool`, got `{f_ty}`"),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError),
+                    );
+                }
+            }
+            let e_ty = check_and_infer_expr(&elem.node, elem.span, &inner, aliases, sigs, diags);
+            CanonType::Set(Box::new(e_ty))
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner = env.clone();
+            let mut p_tys = Vec::with_capacity(params.len());
+            for p in params {
+                let t = p
+                    .ty
+                    .as_ref()
+                    .map(|te| canonicalize_type(te, aliases))
+                    .unwrap_or(CanonType::Any);
+                inner.insert(p.name.clone(), t.clone());
+                p_tys.push(t);
+            }
+            let ret_ty = match body {
+                LambdaBody::Expr(e) => {
+                    check_and_infer_expr(&e.node, e.span, &inner, aliases, sigs, diags)
+                }
+                LambdaBody::Block(stmts) => {
+                    check_stmts_types(stmts, &mut inner, aliases, sigs, None, None, diags);
+                    CanonType::Any
+                }
+            };
+            CanonType::Fn(p_tys, Box::new(ret_ty))
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let cond_ty = check_and_infer_expr(&cond.node, cond.span, env, aliases, sigs, diags);
+            if cond_ty.is_concrete_non_bool() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        cond.span,
+                        format!("`if` expression condition must be `Bool`, got `{cond_ty}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError),
+                );
+            }
+            let t_ty =
+                check_and_infer_expr(&then_expr.node, then_expr.span, env, aliases, sigs, diags);
+            let e_ty =
+                check_and_infer_expr(&else_expr.node, else_expr.span, env, aliases, sigs, diags);
+            if t_ty == e_ty {
+                t_ty
+            } else if matches!(t_ty, CanonType::Any) {
+                e_ty
+            } else if matches!(e_ty, CanonType::Any) {
+                t_ty
+            } else {
+                CanonType::Any
+            }
+        }
+        Expr::InlineSample(inner) => {
+            let _ = check_and_infer_expr(&inner.node, inner.span, env, aliases, sigs, diags);
+            infer_sampled_domain_type(&inner.node, aliases)
+        }
+        Expr::Card(inner) => {
+            let _ = check_and_infer_expr(&inner.node, inner.span, env, aliases, sigs, diags);
+            CanonType::Nat
+        }
+        Expr::Prob(inner) => {
+            let _ = check_and_infer_expr(&inner.node, inner.span, env, aliases, sigs, diags);
+            CanonType::Float
+        }
+        Expr::Realizes { .. } | Expr::Indiff { .. } => CanonType::Bool,
+    }
+}
+
+fn check_binary_op(
+    op: BinOp,
+    span: Span,
+    lhs: &CanonType,
+    rhs: &CanonType,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) -> CanonType {
+    match op {
+        BinOp::Add => {
+            if matches!(lhs, CanonType::Bool) || matches!(rhs, CanonType::Bool) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("operator `+` cannot be applied to `{lhs}` and `{rhs}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Convert boolean values explicitly or use logical operators (`and`, `or`)."),
+                );
+                return CanonType::Any;
+            }
+            if (matches!(lhs, CanonType::Str) && !matches!(rhs, CanonType::Str | CanonType::Any))
+                || (matches!(rhs, CanonType::Str)
+                    && !matches!(lhs, CanonType::Str | CanonType::Any))
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("cannot add `{lhs}` and `{rhs}` (convert non-string with `str(...)`)"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Wrap non-string operands in `str(...)` for string concatenation."),
+                );
+                return CanonType::Any;
+            }
+            if matches!(lhs, CanonType::Str) || matches!(rhs, CanonType::Str) {
+                CanonType::Str
+            } else if let CanonType::Array(e, _) = lhs {
+                CanonType::Array(e.clone(), None)
+            } else if let CanonType::Array(e, _) = rhs {
+                CanonType::Array(e.clone(), None)
+            } else if matches!(lhs, CanonType::Bytes) && matches!(rhs, CanonType::Bytes) {
+                CanonType::Bytes
+            } else if lhs.is_numeric() && rhs.is_numeric() {
+                combine_numeric_types(lhs, rhs)
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Sub | BinOp::Div | BinOp::Mod => {
+            let sym = match op {
+                BinOp::Sub => "-",
+                BinOp::Div => "/",
+                BinOp::Mod => "%",
+                _ => unreachable!(),
+            };
+            if matches!(lhs, CanonType::Bool | CanonType::Str)
+                || matches!(rhs, CanonType::Bool | CanonType::Str)
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("operator `{sym}` cannot be applied to `{lhs}` and `{rhs}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!("Use numeric operands with `{sym}`.")),
+                );
+                return CanonType::Any;
+            }
+            if op == BinOp::Sub && (matches!(lhs, CanonType::Set(_)) || matches!(rhs, CanonType::Set(_))) {
+                return if matches!(lhs, CanonType::Set(_)) {
+                    lhs.clone()
+                } else {
+                    rhs.clone()
+                };
+            }
+            if lhs.is_numeric() && rhs.is_numeric() {
+                combine_numeric_types(lhs, rhs)
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Mul => {
+            if matches!(lhs, CanonType::Bool) || matches!(rhs, CanonType::Bool) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("operator `*` cannot be applied to `{lhs}` and `{rhs}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Use numeric operands with `*`."),
+                );
+                return CanonType::Any;
+            }
+            if matches!(lhs, CanonType::Str) && matches!(rhs, CanonType::Str) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        "operator `*` cannot multiply two `Str` values".to_string(),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError),
+                );
+                return CanonType::Any;
+            }
+            match (lhs, rhs) {
+                (CanonType::Array(e, _), r) if r.is_numeric() => CanonType::Array(e.clone(), None),
+                (l, CanonType::Array(e, _)) if l.is_numeric() => CanonType::Array(e.clone(), None),
+                (CanonType::Bytes, r) if r.is_numeric() => CanonType::Bytes,
+                (l, CanonType::Bytes) if l.is_numeric() => CanonType::Bytes,
+                (CanonType::Str, r) if r.is_numeric() => CanonType::Str,
+                (l, CanonType::Str) if l.is_numeric() => CanonType::Str,
+                (l, r) if l.is_concrete_numeric() && r.is_concrete_numeric() => {
+                    combine_numeric_types(l, r)
+                }
+                _ => CanonType::Any,
+            }
+        }
+        BinOp::Pow => {
+            if matches!(lhs, CanonType::Bool | CanonType::Str)
+                || matches!(rhs, CanonType::Bool | CanonType::Str)
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("operator `^` cannot be applied to `{lhs}` and `{rhs}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError),
+                );
+                return CanonType::Any;
+            }
+            if lhs.is_concrete_numeric() && rhs.is_concrete_numeric() {
+                combine_numeric_types(lhs, rhs)
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            let sym = match op {
+                BinOp::Lt => "<",
+                BinOp::Le => "<=",
+                BinOp::Gt => ">",
+                BinOp::Ge => ">=",
+                _ => unreachable!(),
+            };
+            let invalid = matches!(lhs, CanonType::Bool)
+                || matches!(rhs, CanonType::Bool)
+                || (matches!(lhs, CanonType::Str) && rhs.is_concrete_numeric())
+                || (matches!(rhs, CanonType::Str) && lhs.is_concrete_numeric());
+            if invalid {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "ordered comparison `{sym}` cannot compare `{lhs}` with `{rhs}`"
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Compare values of compatible ordered types (both numeric or both `Str`)."),
+                );
+            }
+            CanonType::Bool
+        }
+        BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Iff => {
+            let sym = match op {
+                BinOp::And => "and",
+                BinOp::Or => "or",
+                BinOp::Implies => "implies",
+                BinOp::Iff => "iff",
+                _ => unreachable!(),
+            };
+            if lhs.is_concrete_non_bool() || rhs.is_concrete_non_bool() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "logical operator `{sym}` requires `Bool` operands, got `{lhs}` and `{rhs}`"
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!("Use boolean expressions with `{sym}`.")),
+                );
+            }
+            CanonType::Bool
+        }
+        BinOp::Eq | BinOp::Ne | BinOp::In => CanonType::Bool,
+        BinOp::Concat => {
+            if lhs.is_bytes_like() || rhs.is_bytes_like() {
+                CanonType::Bytes
+            } else if matches!(lhs, CanonType::Str) && matches!(rhs, CanonType::Str) {
+                CanonType::Str
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Xor
+        | BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::Shl
+        | BinOp::Shr
+        | BinOp::RotL
+        | BinOp::RotR
+        | BinOp::ClMul => {
+            if matches!(lhs, CanonType::Str) || matches!(rhs, CanonType::Str) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!("bitwise operator cannot be applied to `{lhs}` and `{rhs}`"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError),
+                );
+                return CanonType::Any;
+            }
+            if matches!(
+                lhs,
+                CanonType::Bits(_) | CanonType::Word(_) | CanonType::Byte | CanonType::Bytes
+            ) {
+                lhs.clone()
+            } else if matches!(
+                rhs,
+                CanonType::Bits(_) | CanonType::Word(_) | CanonType::Byte | CanonType::Bytes
+            ) {
+                rhs.clone()
+            } else if lhs.is_concrete_numeric() && rhs.is_concrete_numeric() {
+                CanonType::Int
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Union | BinOp::Inter => {
+            if matches!(lhs, CanonType::Set(_)) {
+                lhs.clone()
+            } else if matches!(rhs, CanonType::Set(_)) {
+                rhs.clone()
+            } else {
+                CanonType::Any
+            }
+        }
+        BinOp::Indist
+        | BinOp::IndistComp
+        | BinOp::IndistStat
+        | BinOp::IndistPerf => CanonType::Bool,
+        BinOp::Tensor | BinOp::After => CanonType::Any,
+    }
+}
+
+fn combine_numeric_types(lhs: &CanonType, rhs: &CanonType) -> CanonType {
+    match (lhs, rhs) {
+        (CanonType::Float, _) | (_, CanonType::Float) => CanonType::Float,
+        (CanonType::Any, other) | (other, CanonType::Any) => other.clone(),
+        (CanonType::ZMod(m), _) | (_, CanonType::ZMod(m)) => CanonType::ZMod(m.clone()),
+        (CanonType::Field(m), _) | (_, CanonType::Field(m)) => CanonType::Field(m.clone()),
+        (CanonType::Bits(w), _) | (_, CanonType::Bits(w)) => CanonType::Bits(*w),
+        (CanonType::Word(w), _) | (_, CanonType::Word(w)) => CanonType::Word(*w),
+        (CanonType::Byte, CanonType::Byte) => CanonType::Byte,
+        (CanonType::Nat, CanonType::Nat) => CanonType::Nat,
+        _ => CanonType::Int,
+    }
+}
+
+fn check_call_arity(
+    fname: &str,
+    sig: &FnSig,
+    args: &[CallArg],
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut pos_count = 0usize;
+    let mut named_args: BTreeSet<&str> = BTreeSet::new();
+
+    for a in args {
+        if let Some(n) = &a.name {
+            if !sig.params.iter().any(|(p, _, _)| p == n) {
+                let valid_params: Vec<&str> =
+                    sig.params.iter().map(|(p, _, _)| p.as_str()).collect();
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_ARITY_MISMATCH",
+                        OvenVerdict::Raw,
+                        a.value.span,
+                        format!(
+                            "call to `{fname}` passes unknown named argument `{n}` (expected parameters: [{}])",
+                            valid_params.join(", ")
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use one of the declared parameter names for `{fname}`: [{}].",
+                        valid_params.join(", ")
+                    )),
+                );
+                return;
+            }
+            named_args.insert(n.as_str());
+        } else {
+            pos_count += 1;
+        }
+    }
+
+    if pos_count > sig.max_arity() {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_ARITY_MISMATCH",
+                OvenVerdict::Raw,
+                span,
+                format!(
+                    "call to `{fname}` supplies {pos_count} positional argument(s), but `{fname}` accepts at most {}",
+                    sig.max_arity()
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Pass at most {} argument(s) to `{fname}`.",
+                sig.max_arity()
+            )),
+        );
+        return;
+    }
+
+    let missing: Vec<&str> = sig
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(idx, (pname, _, has_default))| {
+            *idx >= pos_count && !named_args.contains(pname.as_str()) && !*has_default
+        })
+        .map(|(_, (pname, _, _))| pname.as_str())
+        .collect();
+
+    if !missing.is_empty() {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_ARITY_MISMATCH",
+                OvenVerdict::Raw,
+                span,
+                format!(
+                    "call to `{fname}` is missing required argument(s) [{}] (expected at least {}, got {})",
+                    missing.join(", "),
+                    sig.min_arity(),
+                    args.len()
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Supply the missing argument(s) [{}] when calling `{fname}`.",
+                missing.join(", ")
+            )),
+        );
+    }
+}
+
+fn infer_builtin_call_ret(callee: &Expr) -> CanonType {
+    match callee_base_name(callee) {
+        Some("len" | "bit_len" | "bitlen" | "popcount") => CanonType::Nat,
+        Some("int" | "gcd" | "lcm" | "totient" | "mod_inv" | "mod_pow" | "crt" | "abs" | "from_bytes_be" | "from_bytes_le") => {
+            CanonType::Int
+        }
+        Some("float" | "tvd" | "entropy" | "shannon_entropy" | "min_entropy") => CanonType::Float,
+        Some("str") => CanonType::Str,
+        Some("is_prime" | "is_primitive_root" | "is_subset" | "is_superset") => CanonType::Bool,
+        Some("Byte") => CanonType::Byte,
+        Some("bytes" | "to_bytes_be" | "to_bytes_le" | "xor_bytes" | "pad_pkcs7" | "unpad_pkcs7" | "pad_10star" | "transcript_encode" | "SHA256" | "SHA3_256" | "HMAC_SHA256" | "BLAKE3") => {
+            CanonType::Bytes
+        }
+        Some("Hex") => match callee {
+            Expr::Field { field, .. } if field == "encode" => CanonType::Str,
+            _ => CanonType::Bytes,
+        },
+        Some("Utf8") => match callee {
+            Expr::Field { field, .. } if field == "decode" => CanonType::Str,
+            _ => CanonType::Bytes,
+        },
+        Some("Alpha26") => match callee {
+            Expr::Field { field, .. } if field == "decode" => CanonType::Str,
+            _ => CanonType::Array(Box::new(CanonType::ZMod(ModSpec::Const(26))), None),
+        },
+        _ => CanonType::Any,
     }
 }

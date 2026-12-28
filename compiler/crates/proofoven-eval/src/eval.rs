@@ -54,6 +54,8 @@ pub struct ZkTxDef {
     pub env: Option<BTreeMap<String, Value>>,
 }
 
+pub const MAX_TREE_CALL_DEPTH: usize = 512;
+
 #[derive(Debug, Clone, Default)]
 pub struct ImportedDefs {
     pub fns: BTreeMap<String, FnDef>,
@@ -62,6 +64,7 @@ pub struct ImportedDefs {
     pub zk_txs: BTreeMap<String, ZkTxDef>,
     pub enums: BTreeMap<String, Vec<String>>,
     pub structs: BTreeMap<String, Vec<String>>,
+    pub type_aliases: BTreeMap<String, proofoven_syntax::TypeExpr>,
     pub stubs: BTreeMap<String, String>,
     pub stub_output_bytes: BTreeMap<String, usize>,
 }
@@ -140,6 +143,7 @@ pub struct EvalSession {
     pub bench_outcomes: Vec<BenchOutcome>,
     pub op_count: u64,
     pub step_budget_used: usize,
+    pub call_depth: usize,
     pub warnings: Vec<String>,
     pub current_round: u64,
     pub current_party: Option<String>,
@@ -195,6 +199,7 @@ impl EvalSession {
             bench_outcomes: Vec::new(),
             op_count: 0,
             step_budget_used: 0,
+            call_depth: 0,
             warnings: Vec::new(),
             current_round: 0,
             current_party: None,
@@ -240,10 +245,11 @@ impl EvalSession {
             chunks.resize(needed, None);
         }
         let fn_ids = &self.vm_fn_ids;
+        let type_aliases = &self.type_aliases;
         for (name, &id) in fn_ids {
             if chunks[id].is_none() {
                 if let Some(def) = self.fns.get(name) {
-                    chunks[id] = crate::vm::try_compile_fn(name, def, fn_ids)
+                    chunks[id] = crate::vm::try_compile_fn(name, def, fn_ids, type_aliases)
                         .map(std::sync::Arc::new);
                 }
             }
@@ -297,6 +303,7 @@ impl EvalSession {
         self.opts.seed = seed;
         self.rng = ChaCha20Rng::seed_from_u64(seed);
         self.step_budget_used = 0;
+        self.call_depth = 0;
         self.scopes.truncate(1);
         self.frame_bases.clear();
         self.frame_bases.push(0);
@@ -325,8 +332,9 @@ impl EvalSession {
         Ok(())
     }
 
-    pub fn lookup_var(&self, name: &str) -> Option<Value> {
-        // Check active dynamic `using` overrides first
+    /// Look up a variable in active `using` overrides, current frame locals, and root user scope
+    /// (excluding the global stdlib fallback).
+    pub fn lookup_user_var(&self, name: &str) -> Option<Value> {
         for u in self.using_stack.iter().rev() {
             if let Some(v) = u.get(name) {
                 return Some(v.clone());
@@ -342,6 +350,44 @@ impl EvalSession {
             if let Some(v) = self.scopes[0].get(name) {
                 return Some(v.clone());
             }
+        }
+        None
+    }
+
+    /// EVL-28: Dynamically resolve `Z_<n>` / `F_<n>` (integer literal suffix) or
+    /// `Z_<ident>` / `F_<ident>` where `<ident>` is bound in user scope to a positive integer.
+    pub fn resolve_dynamic_mod_ring(&self, name: &str) -> Option<Value> {
+        let suffix = name.strip_prefix("Z_").or_else(|| name.strip_prefix("F_"))?;
+        if suffix.is_empty() {
+            return None;
+        }
+        if suffix.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(n) = parse_raw_bigint(suffix) {
+                if n.is_positive() {
+                    return Some(math::make_mod_ring(n));
+                }
+            }
+            return None;
+        }
+        if let Some(bound) = self.lookup_user_var(suffix) {
+            let modulus = match bound {
+                Value::Int(k) if k > 0 => Some(BigInt::from(k)),
+                Value::BigInt(b) if b.is_positive() => Some(b),
+                _ => None,
+            };
+            if let Some(m) = modulus {
+                return Some(math::make_mod_ring(m));
+            }
+        }
+        None
+    }
+
+    pub fn lookup_var(&self, name: &str) -> Option<Value> {
+        if let Some(v) = self.lookup_user_var(name) {
+            return Some(v);
+        }
+        if let Some(v) = self.resolve_dynamic_mod_ring(name) {
+            return Some(v);
         }
         stdlib::lookup_stdlib(name).cloned()
     }
@@ -733,8 +779,9 @@ impl EvalSession {
                 self.define_local(name.clone(), v.clone());
                 Ok(v)
             }
-            TopDecl::Const { name, value, .. } => {
-                let v = self.eval_expr_cf(value)?;
+            TopDecl::Const { name, ty, value } => {
+                let raw = self.eval_expr_cf(value)?;
+                let v = coerce_for_type_expr(raw, ty.as_ref(), self).map_err(ControlFlow::Error)?;
                 self.define_local(name.clone(), v.clone());
                 Ok(v)
             }
@@ -935,6 +982,11 @@ impl EvalSession {
         for (k, v) in &defs.structs {
             self.structs.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        for (k, v) in &defs.type_aliases {
+            self.type_aliases
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
         for (k, v) in &defs.stubs {
             self.stubs.entry(k.clone()).or_insert_with(|| v.clone());
         }
@@ -1103,6 +1155,15 @@ impl EvalSession {
     }
 
     pub fn eval_block_cf(&mut self, stmts: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        match stmts {
+            [] => Ok(Value::Unit),
+            [only] => self.eval_stmt_cf(&only.node),
+            many => self.eval_block_multi(many),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_block_multi(&mut self, stmts: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
         let mut last = Value::Unit;
         for st in stmts {
             last = self.eval_stmt_cf(&st.node)?;
@@ -1110,6 +1171,7 @@ impl EvalSession {
         Ok(last)
     }
 
+    #[inline(never)]
     fn eval_sample(&mut self, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
         // Check replay buffer first (for property counterexample shrinking)
         if let Some(replay) = self.sample_replay.as_mut() {
@@ -1118,7 +1180,16 @@ impl EvalSession {
             }
         }
         let spec = self.eval_expr_cf(dist_expr)?;
-        let val = dist::sample_from_value(&spec, self).map_err(ControlFlow::Error)?;
+        // EVL-29 + EVL-07: If `dist_expr` is a call expression (like `enc.encrypt_batch(...)`,
+        // `bernoulli(0.5)`, `cbd(2)`, `discrete_gauss(s)`, `laplace(b)`, `choose(...)`), it
+        // either returns a samplable domain/distribution descriptor (`uniform(...)`, `Z(23)`,
+        // `GF(...)`, `Bits(n)`, `Set(...)`) which we sample from, or it already produced the
+        // sampled outcome directly.
+        let val = if matches!(&dist_expr.node, Expr::Call { .. }) && !is_sample_descriptor(&spec) {
+            spec
+        } else {
+            dist::sample_from_value(&spec, self).map_err(ControlFlow::Error)?
+        };
         if let Some(log) = self.sample_log.as_mut() {
             log.push(val.clone());
         }
@@ -1133,42 +1204,77 @@ impl EvalSession {
     }
 
     #[inline(never)]
+    fn eval_stmt_assign(
+        &mut self,
+        pattern: &Pattern,
+        ty: Option<&proofoven_syntax::TypeExpr>,
+        value: &Spanned<Expr>,
+    ) -> Result<Value, ControlFlow> {
+        let raw_val = self.eval_expr_cf(value)?;
+        let val = coerce_for_type_expr(raw_val, ty, self).map_err(ControlFlow::Error)?;
+        if let Some((root_name, steps)) = extract_nested_lhs_path(pattern, value) {
+            let mut eval_steps = Vec::with_capacity(steps.len());
+            for step in steps {
+                match step {
+                    LhsStep::Index(idx_expr) => {
+                        let iv = self.eval_expr_cf(idx_expr)?;
+                        eval_steps.push(EvalLhsStep::Index(iv));
+                    }
+                    LhsStep::Field(f) => {
+                        eval_steps.push(EvalLhsStep::Field(f.to_string()));
+                    }
+                }
+            }
+            let mut root_val = self
+                .lookup_var(&root_name)
+                .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root_name}")))?;
+            assign_nested_path(&mut root_val, &eval_steps, val.clone())
+                .map_err(ControlFlow::Error)?;
+            self.set_var(root_name, root_val);
+        } else {
+            self.bind_pattern_assign(pattern, val.clone())?;
+        }
+        Ok(val)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_recv(
+        &mut self,
+        pattern: &Pattern,
+        source: &Spanned<Expr>,
+    ) -> Result<Value, ControlFlow> {
+        let val = self.eval_expr_cf(source)?;
+        self.bind_pattern_assign(pattern, val.clone())?;
+        Ok(val)
+    }
+
+    #[inline(never)]
+    fn eval_stmt_return(&mut self, expr: Option<&Spanned<Expr>>) -> Result<Value, ControlFlow> {
+        let v = match expr {
+            Some(e) => self.eval_expr_cf(e)?,
+            None => Value::Unit,
+        };
+        Err(ControlFlow::Return(v))
+    }
+
+    #[inline(never)]
+    fn eval_stmt_break(&mut self, expr: Option<&Spanned<Expr>>) -> Result<Value, ControlFlow> {
+        let v = match expr {
+            Some(e) => Some(self.eval_expr_cf(e)?),
+            None => None,
+        };
+        Err(ControlFlow::Break(v))
+    }
+
+    #[inline(never)]
     pub fn eval_stmt_cf(&mut self, stmt: &Stmt) -> Result<Value, ControlFlow> {
         self.tick()?;
         match stmt {
             Stmt::Assign { pattern, ty, value } => {
-                let raw_val = self.eval_expr_cf(value)?;
-                let val = coerce_if_byte(raw_val, ty.as_ref()).map_err(ControlFlow::Error)?;
-                if let Some((root_name, steps)) = extract_nested_lhs_path(pattern, value) {
-                    let mut eval_steps = Vec::with_capacity(steps.len());
-                    for step in steps {
-                        match step {
-                            LhsStep::Index(idx_expr) => {
-                                let iv = self.eval_expr_cf(idx_expr)?;
-                                eval_steps.push(EvalLhsStep::Index(iv));
-                            }
-                            LhsStep::Field(f) => {
-                                eval_steps.push(EvalLhsStep::Field(f.to_string()));
-                            }
-                        }
-                    }
-                    let mut root_val = self
-                        .lookup_var(&root_name)
-                        .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root_name}")))?;
-                    assign_nested_path(&mut root_val, &eval_steps, val.clone())
-                        .map_err(ControlFlow::Error)?;
-                    self.set_var(root_name, root_val);
-                } else {
-                    self.bind_pattern_assign(pattern, val.clone())?;
-                }
-                Ok(val)
+                self.eval_stmt_assign(pattern, ty.as_ref(), value)
             }
             Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
-            Stmt::Recv { pattern, source, .. } => {
-                let val = self.eval_expr_cf(source)?;
-                self.bind_pattern_assign(pattern, val.clone())?;
-                Ok(val)
-            }
+            Stmt::Recv { pattern, source, .. } => self.eval_stmt_recv(pattern, source),
             Stmt::Verify { cond, abort_msg } => self.eval_stmt_verify(cond, abort_msg.as_deref()),
             Stmt::Assert { cond, msg } => self.eval_stmt_assert(cond, msg.as_deref()),
             Stmt::Print(exprs) => self.eval_stmt_print(exprs),
@@ -1178,21 +1284,9 @@ impl EvalSession {
             Stmt::Leak(args) => self.eval_stmt_leak(args),
             Stmt::Send { msg, to } => self.eval_stmt_send(msg, to),
             Stmt::Yield(expr) => self.eval_stmt_yield(expr),
-            Stmt::Return(expr) => {
-                let v = match expr {
-                    Some(e) => self.eval_expr_cf(e)?,
-                    None => Value::Unit,
-                };
-                Err(ControlFlow::Return(v))
-            }
+            Stmt::Return(expr) => self.eval_stmt_return(expr.as_ref()),
             Stmt::Abort(msg) => self.eval_stmt_abort(msg.as_deref()),
-            Stmt::Break(expr) => {
-                let v = match expr {
-                    Some(e) => Some(self.eval_expr_cf(e)?),
-                    None => None,
-                };
-                Err(ControlFlow::Break(v))
-            }
+            Stmt::Break(expr) => self.eval_stmt_break(expr.as_ref()),
             Stmt::Continue => Err(ControlFlow::Continue),
             Stmt::For { var, iter, body } => self.eval_stmt_for(var, iter, body),
             Stmt::While { cond, body, .. } => self.eval_stmt_while(cond, body),
@@ -1211,19 +1305,7 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_stmt_sample(&mut self, pattern: &Pattern, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
-        let val = if let Expr::Call { callee, .. } = &dist_expr.node {
-            let is_dist_call = matches!(
-                &callee.node,
-                Expr::Ident(n) if matches!(n.as_str(), "uniform" | "bernoulli" | "cbd" | "discrete_gauss" | "laplace" | "choose")
-            );
-            if is_dist_call {
-                self.eval_sample(dist_expr)?
-            } else {
-                self.eval_expr_cf(dist_expr)?
-            }
-        } else {
-            self.eval_sample(dist_expr)?
-        };
+        let val = self.eval_sample(dist_expr)?;
         self.bind_pattern_assign(pattern, val.clone())?;
         Ok(val)
     }
@@ -1248,34 +1330,61 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_stmt_assert(&mut self, cond: &Spanned<Expr>, msg: Option<&str>) -> Result<Value, ControlFlow> {
-        let ok = self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)?;
+        // EVL-17: Evaluate comparison operands strictly ONCE so side-effecting calls or RNG draws
+        // in `assert(lhs <op> rhs)` are never executed a second time on failure.
+        let (ok, detail) = if let Expr::Binary { op, lhs, rhs } = &cond.node {
+            let op_str = match op {
+                BinOp::Eq => Some("=="),
+                BinOp::Ne => Some("!="),
+                BinOp::Lt => Some("<"),
+                BinOp::Le => Some("<="),
+                BinOp::Gt => Some(">"),
+                BinOp::Ge => Some(">="),
+                _ => None,
+            };
+            if let Some(op_s) = op_str {
+                let lv = self.eval_expr_cf(lhs)?;
+                let rv = self.eval_expr_cf(rhs)?;
+                let cmp_ok = match op {
+                    BinOp::Eq => values_equal(&lv, &rv),
+                    BinOp::Ne => !values_equal(&lv, &rv),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        eval_bin_cmp(*op, &lv, &rv)?
+                            .as_bool()
+                            .map_err(ControlFlow::Error)?
+                    }
+                    _ => unreachable!(),
+                };
+                if cmp_ok {
+                    (true, None)
+                } else {
+                    (
+                        false,
+                        Some(format!(
+                            "left: {} {op_s} right: {}",
+                            lv.to_display_string(),
+                            rv.to_display_string()
+                        )),
+                    )
+                }
+            } else {
+                let ok = self
+                    .eval_expr_cf(cond)?
+                    .as_bool()
+                    .map_err(ControlFlow::Error)?;
+                (ok, None)
+            }
+        } else {
+            let ok = self
+                .eval_expr_cf(cond)?
+                .as_bool()
+                .map_err(ControlFlow::Error)?;
+            (ok, None)
+        };
         if !ok {
             let base = match msg {
                 Some(m) if !m.is_empty() => format!("assertion failed: {m}"),
                 _ => "assertion failed".to_string(),
-            };
-            let detail = if let Expr::Binary { op, lhs, rhs } = &cond.node {
-                let op_str = match op {
-                    BinOp::Eq => Some("=="),
-                    BinOp::Ne => Some("!="),
-                    BinOp::Lt => Some("<"),
-                    BinOp::Le => Some("<="),
-                    BinOp::Gt => Some(">"),
-                    BinOp::Ge => Some(">="),
-                    _ => None,
-                };
-                if let Some(op_s) = op_str {
-                    let lv = self.eval_expr_cf(lhs).ok().map(|v| v.to_display_string());
-                    let rv = self.eval_expr_cf(rhs).ok().map(|v| v.to_display_string());
-                    match (lv, rv) {
-                        (Some(l), Some(r)) => Some(format!("left: {l} {op_s} right: {r}")),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
             };
             return Err(ControlFlow::Error(match detail {
                 Some(d) => format!("{base} ({d})"),
@@ -1457,21 +1566,35 @@ impl EvalSession {
     }
 
     #[inline(never)]
-    fn eval_stmt_match(&mut self, scrutinee: &Spanned<Expr>, arms: &[(Pattern, Vec<Spanned<Stmt>>)]) -> Result<Value, ControlFlow> {
+    fn find_match_arm(
+        &mut self,
+        scrutinee: &Spanned<Expr>,
+        arms: &[(Pattern, Vec<Spanned<Stmt>>)],
+    ) -> Result<(usize, Vec<(String, Value)>), ControlFlow> {
         let val = self.eval_expr_cf(scrutinee)?;
-        for (pat, body) in arms {
+        for (idx, (pat, _body)) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             if self.match_pattern(pat, &val, &mut bindings)? {
-                self.push_scope();
-                for (k, v) in bindings {
-                    self.define_local(k, v);
-                }
-                let res = self.eval_block_cf(body);
-                self.pop_scope();
-                return res;
+                return Ok((idx, bindings));
             }
         }
         Err(ControlFlow::Error(format!("non-exhaustive match on {val}")))
+    }
+
+    #[inline(never)]
+    fn eval_stmt_match(&mut self, scrutinee: &Spanned<Expr>, arms: &[(Pattern, Vec<Spanned<Stmt>>)]) -> Result<Value, ControlFlow> {
+        let (arm_idx, bindings) = self.find_match_arm(scrutinee, arms)?;
+        let body = &arms[arm_idx].1;
+        if bindings.is_empty() {
+            return self.eval_block_cf(body);
+        }
+        self.push_scope();
+        for (k, v) in bindings {
+            self.define_local(k, v);
+        }
+        let res = self.eval_block_cf(body);
+        self.pop_scope();
+        res
     }
 
     #[inline(never)]
@@ -1539,15 +1662,20 @@ impl EvalSession {
                 Ok(())
             }
             Pattern::Index { base, index } => {
-                let idx = self
-                    .eval_expr_cf(index)?
-                    .as_i128()
-                    .map_err(ControlFlow::Error)?;
+                let iv = self.eval_expr_cf(index)?;
                 let mut container = self
                     .lookup_var(base)
                     .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
                 match &mut container {
+                    Value::Map(m) => {
+                        let k = match iv {
+                            Value::Str(s) => s,
+                            other => other.to_display_string(),
+                        };
+                        m.insert(k, val);
+                    }
                     Value::List(xs) => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
                         let i = if idx < 0 {
                             (xs.len() as i128 + idx) as usize
                         } else {
@@ -1566,6 +1694,7 @@ impl EvalSession {
                         }
                     }
                     Value::Bytes(bs) => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
                         let i = if idx < 0 {
                             (bs.len() as i128 + idx) as usize
                         } else {
@@ -1586,6 +1715,7 @@ impl EvalSession {
                         cols,
                         data,
                     } => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
                         let i = if idx < 0 {
                             (*rows as i128 + idx) as usize
                         } else {
@@ -1734,25 +1864,17 @@ impl EvalSession {
         self.tick()?;
         match &expr.node {
             Expr::Int(n) => Ok(Value::Int(*n)),
-            Expr::BigInt(raw) => {
-                let b = parse_raw_bigint(raw).map_err(ControlFlow::Error)?;
-                Ok(bigint_to_value(b))
-            }
+            Expr::BigInt(raw) => self.eval_expr_bigint(raw),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Bits { raw, width } => self.eval_expr_bits(raw, *width),
             Expr::HexBytes(bs) => Ok(Value::Bytes(bs.clone())),
-            Expr::Ident(name) => self
-                .lookup_var(name)
-                .ok_or_else(|| ControlFlow::Error(format!("undefined identifier: {name}"))),
+            Expr::Ident(name) => self.eval_expr_ident(name),
             Expr::Unary { op, expr } => self.eval_expr_unary(*op, expr),
             Expr::Binary { op, lhs, rhs } => self.eval_binary(*op, lhs, rhs),
             Expr::Call { callee, using, args } => self.eval_call(callee, using, args),
-            Expr::Field { base, field } => {
-                let bv = self.eval_expr_cf(base)?;
-                self.eval_field(bv, field)
-            }
+            Expr::Field { base, field } => self.eval_expr_field(base, field),
             Expr::Index { base, index } => self.eval_expr_index(base, index),
             Expr::Slice { base, start, end } => self.eval_expr_slice(base, start.as_deref(), end.as_deref()),
             Expr::Range { start, end, inclusive } => self.eval_expr_range(start, end, *inclusive),
@@ -1767,20 +1889,57 @@ impl EvalSession {
             Expr::Card(inner) => self.eval_expr_card(inner),
             Expr::IfExpr { cond, then_expr, else_expr } => self.eval_expr_if(cond, then_expr, else_expr),
             Expr::Prob(event) => self.eval_expr_prob(event),
-            Expr::Realizes { proto, func } => {
-                let _p = self.eval_expr_cf(proto)?;
-                let _f = self.eval_expr_cf(func)?;
-                Ok(Value::Bool(true))
-            }
+            Expr::Realizes { proto, func } => self.eval_expr_realizes(proto, func),
             Expr::Indiff { construction, ideal, simulator } => {
-                let _c = self.eval_expr_cf(construction)?;
-                let _i = self.eval_expr_cf(ideal)?;
-                if let Some(sim) = simulator {
-                    let _s = self.eval_expr_cf(sim)?;
-                }
-                Ok(Value::Bool(true))
+                self.eval_expr_indiff(construction, ideal, simulator.as_deref())
             }
         }
+    }
+
+    #[inline(never)]
+    fn eval_expr_bigint(&self, raw: &str) -> Result<Value, ControlFlow> {
+        let b = parse_raw_bigint(raw).map_err(ControlFlow::Error)?;
+        Ok(bigint_to_value(b))
+    }
+
+    #[inline(never)]
+    fn eval_expr_ident(&self, name: &str) -> Result<Value, ControlFlow> {
+        self.lookup_var(name)
+            .ok_or_else(|| ControlFlow::Error(format!("undefined identifier: {name}")))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn eval_expr_realizes(
+        &mut self,
+        proto: &Spanned<Expr>,
+        func: &Spanned<Expr>,
+    ) -> Result<Value, ControlFlow> {
+        let _p = self.eval_expr_cf(proto)?;
+        let _f = self.eval_expr_cf(func)?;
+        Ok(Value::Bool(true))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn eval_expr_indiff(
+        &mut self,
+        construction: &Spanned<Expr>,
+        ideal: &Spanned<Expr>,
+        simulator: Option<&Spanned<Expr>>,
+    ) -> Result<Value, ControlFlow> {
+        let _c = self.eval_expr_cf(construction)?;
+        let _i = self.eval_expr_cf(ideal)?;
+        if let Some(sim) = simulator {
+            let _s = self.eval_expr_cf(sim)?;
+        }
+        Ok(Value::Bool(true))
+    }
+
+    #[inline(never)]
+    fn eval_expr_field(&mut self, base: &Spanned<Expr>, field: &str) -> Result<Value, ControlFlow> {
+        let bv = self.eval_expr_cf(base)?;
+        self.eval_field(bv, field)
     }
 
     #[inline(never)]
@@ -2035,6 +2194,17 @@ impl EvalSession {
     }
 
     fn eval_index(&mut self, base: &Value, index: &Value) -> Result<Value, ControlFlow> {
+        // EVL-03: Handle Value::Map BEFORE attempting integer conversion on `index`.
+        if let Value::Map(m) = base {
+            let k = match index {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            };
+            return m
+                .get(&k)
+                .cloned()
+                .ok_or_else(|| ControlFlow::Error(format!("map key '{k}' not found")));
+        }
         let idx = index.as_i128().map_err(ControlFlow::Error)?;
         match base {
             Value::List(xs) | Value::Tuple(xs) => {
@@ -2283,56 +2453,74 @@ impl EvalSession {
     }
 
     #[inline(never)]
-    fn eval_call(
+    fn eval_call_field_shortcut(
         &mut self,
-        callee: &Spanned<Expr>,
-        using: &[(String, Spanned<Expr>)],
+        base: &Spanned<Expr>,
+        field: &str,
         args: &[CallArg],
     ) -> Result<Value, ControlFlow> {
-        // Intercept method calls like `.len()`, `.to_hex()`, `.map(f)`, `.map2d(f)`, `.map_deep(f)`
-        if let Expr::Field { base, field } = &callee.node {
-            if using.is_empty() && args.is_empty() && matches!(field.as_str(), "len" | "to_hex") {
-                let bv = self.eval_expr_cf(base)?;
-                return self.eval_field(bv, field);
-            }
-            if using.is_empty()
-                && args.len() == 1
-                && args[0].name.is_none()
-                && matches!(field.as_str(), "map" | "map2d" | "map_deep")
-            {
-                let bv = self.eval_expr_cf(base)?;
-                let arg0 = self.eval_expr_cf(&args[0].value)?;
-                if matches!(bv, Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }) {
-                    return stdlib::call_builtin(field, &[bv, arg0], &[], self)
-                        .map_err(ControlFlow::Error);
-                }
-                let method = self.eval_field(bv, field)?;
-                return self
-                    .invoke_value(&method, vec![arg0], Vec::new(), Vec::new())
-                    .map_err(ControlFlow::Error);
-            }
+        if args.is_empty() {
+            let bv = self.eval_expr_cf(base)?;
+            return self.eval_field(bv, field);
         }
+        let bv = self.eval_expr_cf(base)?;
+        let arg0 = self.eval_expr_cf(&args[0].value)?;
+        if matches!(bv, Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }) {
+            return stdlib::call_builtin(field, &[bv, arg0], &[], self).map_err(ControlFlow::Error);
+        }
+        let method = self.eval_field(bv, field)?;
+        self.invoke_value(&method, vec![arg0], Vec::new(), Vec::new())
+            .map_err(ControlFlow::Error)
+    }
 
-        let callee_val = self.eval_expr_cf(callee)?;
-
-        // Special handling for `ElGamal.ThresholdExp(G, 2-of-2)` where `2-of-2` is declarative threshold syntax
-        if matches!(&callee_val, Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
+    #[cold]
+    #[inline(never)]
+    fn try_eval_call_threshold_exp(
+        &mut self,
+        callee: &Spanned<Expr>,
+        args: &[CallArg],
+    ) -> Result<Option<Value>, ControlFlow> {
+        let cv = self.eval_expr_cf(callee)?;
+        if matches!(&cv, Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
             let curve_arg = if let Some(a0) = args.first() {
                 self.eval_expr_cf(&a0.value)?
             } else {
                 crypto::ristretto255_namespace()
             };
-            return crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
+            let out = crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
                 .unwrap()
-                .map_err(ControlFlow::Error);
+                .map_err(ControlFlow::Error)?;
+            return Ok(Some(out));
         }
+        Ok(None)
+    }
 
+    #[cold]
+    #[inline(never)]
+    fn eval_call_threshold_exp(&mut self, args: &[CallArg]) -> Result<Value, ControlFlow> {
+        let curve_arg = if let Some(a0) = args.first() {
+            self.eval_expr_cf(&a0.value)?
+        } else {
+            crypto::ristretto255_namespace()
+        };
+        crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
+            .unwrap()
+            .map_err(ControlFlow::Error)
+    }
+
+    #[inline(never)]
+    fn eval_call_prepare(
+        &mut self,
+        callee: &Spanned<Expr>,
+        using: &[(String, Spanned<Expr>)],
+        args: &[CallArg],
+    ) -> Result<(Box<Value>, Vec<Value>, Vec<(String, Value)>, Vec<(String, Value)>), ControlFlow> {
+        let callee_val = Box::new(self.eval_expr_cf(callee)?);
         let mut using_vals = Vec::with_capacity(using.len());
         for (k, vexpr) in using {
             using_vals.push((k.clone(), self.eval_expr_cf(vexpr)?));
         }
-
-        let mut pos_args = Vec::new();
+        let mut pos_args = Vec::with_capacity(args.len());
         let mut named_args = Vec::new();
         for a in args {
             let v = self.eval_expr_cf(&a.value)?;
@@ -2342,9 +2530,200 @@ impl EvalSession {
                 pos_args.push(v);
             }
         }
+        Ok((callee_val, pos_args, named_args, using_vals))
+    }
+
+    #[inline(never)]
+    fn eval_call(
+        &mut self,
+        callee: &Spanned<Expr>,
+        using: &[(String, Spanned<Expr>)],
+        args: &[CallArg],
+    ) -> Result<Value, ControlFlow> {
+        // Intercept method calls like `.len()`, `.to_hex()`, `.map(f)`, `.map2d(f)`, `.map_deep(f)`
+        if let Expr::Field { base, field } = &callee.node {
+            if using.is_empty()
+                && ((args.is_empty() && matches!(field.as_str(), "len" | "to_hex"))
+                    || (args.len() == 1
+                        && args[0].name.is_none()
+                        && matches!(field.as_str(), "map" | "map2d" | "map_deep")))
+            {
+                return self.eval_call_field_shortcut(base, field, args);
+            }
+            // Special handling for `ElGamal.ThresholdExp(G, 2-of-2)` where `2-of-2` is declarative threshold syntax
+            if field == "ThresholdExp" {
+                if let Some(v) = self.try_eval_call_threshold_exp(callee, args)? {
+                    return Ok(v);
+                }
+            }
+        }
+
+        let (callee_val, pos_args, named_args, using_vals) =
+            self.eval_call_prepare(callee, using, args)?;
+
+        if matches!(callee_val.as_ref(), Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
+            return self.eval_call_threshold_exp(args);
+        }
+
+        // Fast path for direct user function calls: avoids an extra `invoke_value` stack frame.
+        if using_vals.is_empty() {
+            if let Value::BuiltinFn(ref name) = *callee_val {
+                if let Some(fname) = name.strip_prefix("fn:") {
+                    return self
+                        .exec_user_fn(fname, &pos_args, &named_args)
+                        .map_err(ControlFlow::Error);
+                }
+            }
+        }
 
         self.invoke_value(&callee_val, pos_args, named_args, using_vals)
             .map_err(ControlFlow::Error)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_closure(
+        &mut self,
+        params: &[Param],
+        body: &LambdaBody,
+        captured: &BTreeMap<String, Value>,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        if self.call_depth >= MAX_TREE_CALL_DEPTH {
+            return Err(format!(
+                "maximum recursion depth exceeded ({MAX_TREE_CALL_DEPTH})"
+            ));
+        }
+        self.call_depth += 1;
+        self.push_frame();
+        for (k, v) in captured {
+            self.define_local(k.clone(), v.clone());
+        }
+        if let Err(e) = self.bind_params(params, pos_args, named_args) {
+            self.pop_frame();
+            self.call_depth -= 1;
+            return Err(e);
+        }
+        let res = match body {
+            LambdaBody::Expr(e) => self.eval_expr_cf(e),
+            LambdaBody::Block(stmts) => self.eval_block_cf(stmts),
+        };
+        self.pop_frame();
+        self.call_depth -= 1;
+        match res {
+            Ok(v) | Err(ControlFlow::Return(v)) => Ok(v),
+            Err(other) => Err(other.into_error_string()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_protocol_ref(
+        &mut self,
+        pname: &str,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+        using_vals: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        let mut bound_params = BTreeMap::new();
+        for (k, v) in &named_args {
+            if !k.contains('.') {
+                bound_params.insert(k.clone(), v.clone());
+            }
+        }
+        let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+        let mut bound_using = BTreeMap::new();
+        for (k, v) in using_vals {
+            bound_using.insert(k, v);
+        }
+        // If called only with `using` or protocol-level config params (no party inputs), return curried BoundProtocol
+        if !has_party_inputs && (!bound_using.is_empty() || !bound_params.is_empty()) {
+            return Ok(make_bound_protocol(pname, bound_params, bound_using));
+        }
+        let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
+        self.exec_protocol(pname, &bound_params, pos_args, named_args, using_vec)
+            .map_err(|e| e.into_error_string())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_map_value(
+        &mut self,
+        m: &BTreeMap<String, Value>,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+        using_vals: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
+        if let Some(Value::Str(target)) = m.get("__call") {
+            return stdlib::call_builtin(target, &pos_args, &named_args, self);
+        }
+        // Bound method on Value::Lattice (e.g., L.lll(delta = 0.99), L.cvp(t))
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "LatticeMethod") {
+            let method = m
+                .get("__method")
+                .and_then(|v| v.as_str().ok())
+                .ok_or("invalid LatticeMethod: missing __method")?;
+            let Some(Value::Lattice(lat)) = m.get("__self") else {
+                return Err("invalid LatticeMethod: missing __self Lattice".to_string());
+            };
+            return stdlib::lattice::call_method(lat, method, &pos_args, &named_args, self);
+        }
+        // First-class GF(2^n) field constructor: F(x)
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
+            let arg = pos_args
+                .first()
+                .ok_or("GF field constructor expects 1 argument")?;
+            let deg = m.get("deg").ok_or("GFField missing deg")?.as_i128()? as u8;
+            let poly = m.get("poly").ok_or("GFField missing poly")?.as_i128()? as u64;
+            return math::coerce_to_gf(arg, deg, poly);
+        }
+        // First-class Z(n) modular ring constructor: Zn(x)
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
+            let arg = pos_args
+                .first()
+                .ok_or("Z(n) ring constructor expects 1 argument")?;
+            let modulus = value_to_bigint(m.get("modulus").ok_or("ModRing missing modulus")?)?;
+            return math::coerce_to_mod_int(arg, &modulus);
+        }
+        // BoundProtocol (curried protocol call: `SimpleOT(G = ...)(using H = ...)(S.m0 = ...)`)
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "BoundProtocol") {
+            let pname = m
+                .get("__name")
+                .and_then(|v| v.as_str().ok())
+                .ok_or("invalid BoundProtocol")?
+                .to_string();
+            let mut bound_params = match m.get("params") {
+                Some(Value::Map(pm)) => pm.clone(),
+                _ => BTreeMap::new(),
+            };
+            let mut bound_using = match m.get("using") {
+                Some(Value::Map(um)) => um.clone(),
+                _ => BTreeMap::new(),
+            };
+            for (k, v) in using_vals {
+                bound_using.insert(k, v);
+            }
+            let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+            if !has_party_inputs {
+                for (k, v) in &named_args {
+                    bound_params.insert(k.clone(), v.clone());
+                }
+                if !bound_using.is_empty() && pos_args.is_empty() {
+                    // Still waiting for party inputs call if protocol takes inputs
+                    return Ok(make_bound_protocol(&pname, bound_params, bound_using));
+                }
+                if pos_args.is_empty() && !named_args.is_empty() {
+                    return Ok(make_bound_protocol(&pname, bound_params, bound_using));
+                }
+            }
+            let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
+            return self
+                .exec_protocol(&pname, &bound_params, pos_args, named_args, using_vec)
+                .map_err(|e| e.into_error_string());
+        }
+        Err(format!("map value is not callable: {m:?}"))
     }
 
     #[inline(never)]
@@ -2360,119 +2739,11 @@ impl EvalSession {
                 params,
                 body,
                 captured,
-            } => {
-                self.push_frame();
-                for (k, v) in captured {
-                    self.define_local(k.clone(), v.clone());
-                }
-                self.bind_params(params, &pos_args, &named_args)?;
-                let res = match body {
-                    LambdaBody::Expr(e) => self.eval_expr_cf(e),
-                    LambdaBody::Block(stmts) => self.eval_block_cf(stmts),
-                };
-                self.pop_frame();
-                match res {
-                    Ok(v) | Err(ControlFlow::Return(v)) => Ok(v),
-                    Err(other) => Err(other.into_error_string()),
-                }
-            }
+            } => self.invoke_closure(params, body, captured, &pos_args, &named_args),
             Value::ProtocolRef(pname) => {
-                let mut bound_params = BTreeMap::new();
-                for (k, v) in &named_args {
-                    if !k.contains('.') {
-                        bound_params.insert(k.clone(), v.clone());
-                    }
-                }
-                let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
-                let mut bound_using = BTreeMap::new();
-                for (k, v) in using_vals {
-                    bound_using.insert(k, v);
-                }
-                // If called only with `using` or protocol-level config params (no party inputs), return curried BoundProtocol
-                if !has_party_inputs && (!bound_using.is_empty() || !bound_params.is_empty()) {
-                    return Ok(make_bound_protocol(pname, bound_params, bound_using));
-                }
-                let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
-                self.exec_protocol(pname, &bound_params, pos_args, named_args, using_vec)
-                    .map_err(|e| e.into_error_string())
+                self.invoke_protocol_ref(pname, pos_args, named_args, using_vals)
             }
-            Value::Map(m) => {
-                // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
-                if let Some(Value::Str(target)) = m.get("__call") {
-                    return stdlib::call_builtin(target, &pos_args, &named_args, self);
-                }
-                // Bound method on Value::Lattice (e.g., L.lll(delta = 0.99), L.cvp(t))
-                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "LatticeMethod") {
-                    let method = m
-                        .get("__method")
-                        .and_then(|v| v.as_str().ok())
-                        .ok_or("invalid LatticeMethod: missing __method")?;
-                    let Some(Value::Lattice(lat)) = m.get("__self") else {
-                        return Err("invalid LatticeMethod: missing __self Lattice".to_string());
-                    };
-                    return stdlib::lattice::call_method(
-                        lat,
-                        method,
-                        &pos_args,
-                        &named_args,
-                        self,
-                    );
-                }
-                // First-class GF(2^n) field constructor: F(x)
-                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
-                    let arg = pos_args
-                        .first()
-                        .ok_or("GF field constructor expects 1 argument")?;
-                    let deg = m.get("deg").ok_or("GFField missing deg")?.as_i128()? as u8;
-                    let poly = m.get("poly").ok_or("GFField missing poly")?.as_i128()? as u64;
-                    return math::coerce_to_gf(arg, deg, poly);
-                }
-                // First-class Z(n) modular ring constructor: Zn(x)
-                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing") {
-                    let arg = pos_args
-                        .first()
-                        .ok_or("Z(n) ring constructor expects 1 argument")?;
-                    let modulus = value_to_bigint(m.get("modulus").ok_or("ModRing missing modulus")?)?;
-                    return math::coerce_to_mod_int(arg, &modulus);
-                }
-                // BoundProtocol (curried protocol call: `SimpleOT(G = ...)(using H = ...)(S.m0 = ...)`)
-                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "BoundProtocol") {
-                    let pname = m
-                        .get("__name")
-                        .and_then(|v| v.as_str().ok())
-                        .ok_or("invalid BoundProtocol")?
-                        .to_string();
-                    let mut bound_params = match m.get("params") {
-                        Some(Value::Map(pm)) => pm.clone(),
-                        _ => BTreeMap::new(),
-                    };
-                    let mut bound_using = match m.get("using") {
-                        Some(Value::Map(um)) => um.clone(),
-                        _ => BTreeMap::new(),
-                    };
-                    for (k, v) in using_vals {
-                        bound_using.insert(k, v);
-                    }
-                    let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
-                    if !has_party_inputs {
-                        for (k, v) in &named_args {
-                            bound_params.insert(k.clone(), v.clone());
-                        }
-                        if !bound_using.is_empty() && pos_args.is_empty() {
-                            // Still waiting for party inputs call if protocol takes inputs
-                            return Ok(make_bound_protocol(&pname, bound_params, bound_using));
-                        }
-                        if pos_args.is_empty() && !named_args.is_empty() {
-                            return Ok(make_bound_protocol(&pname, bound_params, bound_using));
-                        }
-                    }
-                    let using_vec: Vec<(String, Value)> = bound_using.into_iter().collect();
-                    return self
-                        .exec_protocol(&pname, &bound_params, pos_args, named_args, using_vec)
-                        .map_err(|e| e.into_error_string());
-                }
-                Err(format!("map value is not callable: {m:?}"))
-            }
+            Value::Map(m) => self.invoke_map_value(m, pos_args, named_args, using_vals),
             Value::BuiltinFn(name) => {
                 if let Some(fname) = name.strip_prefix("fn:") {
                     return self.exec_user_fn(fname, &pos_args, &named_args);
@@ -2515,18 +2786,47 @@ impl EvalSession {
         pos_args: &[Value],
         named_args: &[(String, Value)],
     ) -> Result<(), String> {
+        // CHK-02: Strict call binding — reject extra positional args, unknown named args,
+        // duplicate args, and missing required args (params with explicit defaults stay optional).
+        if pos_args.len() > params.len() {
+            return Err(format!(
+                "too many positional arguments: expected at most {}, got {}",
+                params.len(),
+                pos_args.len()
+            ));
+        }
+        let mut seen_named: BTreeSet<&str> = BTreeSet::new();
+        for (k, _) in named_args {
+            if !params.iter().any(|p| p.name == *k) {
+                return Err(format!("unknown named argument '{k}'"));
+            }
+            if !seen_named.insert(k.as_str()) {
+                return Err(format!("duplicate named argument '{k}'"));
+            }
+        }
         for (i, p) in params.iter().enumerate() {
-            let raw = if let Some(v) = pos_args.get(i) {
+            let pos_v = pos_args.get(i);
+            let named_v = named_args.iter().find(|(k, _)| k == &p.name).map(|(_, v)| v);
+            if pos_v.is_some() && named_v.is_some() {
+                return Err(format!("duplicate argument for parameter '{}'", p.name));
+            }
+            let raw = if let Some(v) = pos_v {
                 v.clone()
-            } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == &p.name) {
+            } else if let Some(v) = named_v {
                 v.clone()
             } else if let Some(default_expr) = &p.default {
                 self.eval_expr_cf(default_expr)
                     .map_err(|e| e.into_error_string())?
             } else {
-                Value::Unit
+                let required_count = params.iter().filter(|q| q.default.is_none()).count();
+                return Err(format!(
+                    "missing required argument '{}' (expected {} required argument(s), got {})",
+                    p.name,
+                    required_count,
+                    pos_args.len() + named_args.len()
+                ));
             };
-            let coerced = coerce_if_byte(raw, p.ty.as_ref())?;
+            let coerced = coerce_for_type_expr(raw, p.ty.as_ref(), self)?;
             self.define_local(p.name.clone(), coerced);
         }
         Ok(())
@@ -2558,25 +2858,39 @@ impl EvalSession {
                 }
             }
         }
-        let def = self
-            .fns
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("undefined function: {name}"))?;
+        // EVL-01: Guard tree-walker recursion depth against OS stack overflow.
+        if self.call_depth >= MAX_TREE_CALL_DEPTH {
+            return Err(format!(
+                "maximum recursion depth exceeded ({MAX_TREE_CALL_DEPTH}) in '{name}'"
+            ));
+        }
+        let def = Box::new(
+            self.fns
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("undefined function: {name}"))?,
+        );
         let has_yield = stmts_contain_yield(&def.body);
         let prev_yields = self.active_yields.take();
         if has_yield {
             self.active_yields = Some(Vec::new());
         }
+        self.call_depth += 1;
         self.push_frame();
         if let Some(env) = &def.env {
             for (k, v) in env {
                 self.define_local(k.clone(), v.clone());
             }
         }
-        self.bind_params(&def.params, pos_args, named_args)?;
+        if let Err(e) = self.bind_params(&def.params, pos_args, named_args) {
+            self.pop_frame();
+            self.call_depth -= 1;
+            self.active_yields = prev_yields;
+            return Err(e);
+        }
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
+        self.call_depth -= 1;
         let collected = self.active_yields.take();
         self.active_yields = prev_yields;
         match res {
@@ -2586,13 +2900,18 @@ impl EvalSession {
                 } else {
                     v
                 };
-                coerce_if_byte(out, def.ret.as_ref())
+                coerce_for_type_expr(out, def.ret.as_ref(), self)
             }
             Err(other) => Err(other.into_error_string()),
         }
     }
 
     fn exec_sbox(&mut self, name: &str, pos_args: &[Value]) -> Result<Value, String> {
+        if self.call_depth >= MAX_TREE_CALL_DEPTH {
+            return Err(format!(
+                "maximum recursion depth exceeded ({MAX_TREE_CALL_DEPTH}) in sbox '{name}'"
+            ));
+        }
         let def = self
             .sboxes
             .get(name)
@@ -2601,15 +2920,16 @@ impl EvalSession {
         let raw_x = pos_args
             .first()
             .ok_or_else(|| format!("sbox {name} expects 1 argument"))?;
-        let x = coerce_if_byte(raw_x.clone(), def.param.ty.as_ref())?;
+        let x = coerce_for_type_expr(raw_x.clone(), def.param.ty.as_ref(), self)?;
         if let Some(tbl) = &def.table {
             let idx = x.as_i128()? as usize;
             let val = tbl
                 .get(idx)
                 .copied()
                 .ok_or_else(|| format!("sbox {name} index {idx} out of bounds"))?;
-            return coerce_if_byte(Value::Int(val), def.ret.as_ref());
+            return coerce_for_type_expr(Value::Int(val), def.ret.as_ref(), self);
         }
+        self.call_depth += 1;
         self.push_frame();
         if let Some(env) = &def.env {
             for (k, v) in env {
@@ -2619,8 +2939,11 @@ impl EvalSession {
         self.define_local(def.param.name.clone(), x);
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
+        self.call_depth -= 1;
         match res {
-            Ok(v) | Err(ControlFlow::Return(v)) => coerce_if_byte(v, def.ret.as_ref()),
+            Ok(v) | Err(ControlFlow::Return(v)) => {
+                coerce_for_type_expr(v, def.ret.as_ref(), self)
+            }
             Err(other) => Err(other.into_error_string()),
         }
     }
@@ -2683,7 +3006,10 @@ impl EvalSession {
             .chain(def.private_params.iter())
             .cloned()
             .collect();
-        self.bind_params(&all_params, pos_args, named_args)?;
+        if let Err(e) = self.bind_params(&all_params, pos_args, named_args) {
+            self.pop_frame();
+            return Err(e);
+        }
         for (sname, sexpr) in &def.state {
             if self.lookup_var(sname).is_none() {
                 let v = self
@@ -3351,6 +3677,9 @@ fn prefix_module_defs(
             defs.structs.insert(k.clone(), v.clone());
         }
     }
+    for (k, v) in &child.type_aliases {
+        defs.type_aliases.insert(k.clone(), v.clone());
+    }
     for (k, v) in &child.stubs {
         defs.stubs.insert(k.clone(), v.clone());
     }
@@ -3582,22 +3911,197 @@ fn make_bound_protocol(
     Value::Map(m)
 }
 
-pub(crate) fn is_scalar_byte_type(ty: Option<&proofoven_syntax::TypeExpr>) -> bool {
+fn is_sample_descriptor(v: &Value) -> bool {
     matches!(
-        ty,
-        Some(proofoven_syntax::TypeExpr::Named { path, args })
-            if args.is_empty() && path.last().map(|s| s.as_str()) == Some("Byte")
+        v,
+        Value::Map(m) if matches!(
+            m.get("__type"),
+            Some(Value::Str(t)) if matches!(
+                t.as_str(),
+                "Dist"
+                    | "ModRing"
+                    | "GFField"
+                    | "Domain"
+                    | "BitsDomain"
+                    | "ArrayDomain"
+                    | "SetDomain"
+                    | "Range"
+            )
+        )
     )
 }
 
-pub(crate) fn coerce_if_byte(
+fn resolve_type_alias<'a>(
+    ty: &'a proofoven_syntax::TypeExpr,
+    type_aliases: &'a BTreeMap<String, proofoven_syntax::TypeExpr>,
+    depth: usize,
+) -> &'a proofoven_syntax::TypeExpr {
+    if depth >= 16 {
+        return ty;
+    }
+    if let proofoven_syntax::TypeExpr::Named { path, args } = ty {
+        if args.is_empty() && path.len() == 1 {
+            if let Some(target) = type_aliases.get(&path[0]) {
+                return resolve_type_alias(target, type_aliases, depth + 1);
+            }
+        }
+    }
+    ty
+}
+
+pub(crate) fn is_scalar_byte_type_with_aliases(
+    ty: Option<&proofoven_syntax::TypeExpr>,
+    type_aliases: &BTreeMap<String, proofoven_syntax::TypeExpr>,
+) -> bool {
+    let Some(t) = ty else {
+        return false;
+    };
+    let resolved = resolve_type_alias(t, type_aliases, 0);
+    match resolved {
+        proofoven_syntax::TypeExpr::Named { path, args } => {
+            args.is_empty() && path.last().map(|s| s.as_str()) == Some("Byte")
+        }
+        proofoven_syntax::TypeExpr::Bits(Some(width_expr)) => {
+            matches!(width_expr.node, Expr::Int(8))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn type_needs_non_byte_coercion(
+    ty: Option<&proofoven_syntax::TypeExpr>,
+    type_aliases: &BTreeMap<String, proofoven_syntax::TypeExpr>,
+) -> bool {
+    let Some(t) = ty else {
+        return false;
+    };
+    if is_scalar_byte_type_with_aliases(Some(t), type_aliases) {
+        return false;
+    }
+    let resolved = resolve_type_alias(t, type_aliases, 0);
+    match resolved {
+        proofoven_syntax::TypeExpr::Named { path, args } => {
+            let last = path.last().map(|s| s.as_str()).unwrap_or("");
+            if args.is_empty() {
+                last.starts_with("Z_") || last.starts_with("F_")
+            } else {
+                last == "Z" && args.len() == 1
+            }
+        }
+        proofoven_syntax::TypeExpr::Bits(Some(_)) => true,
+        proofoven_syntax::TypeExpr::Word(_) => true,
+        proofoven_syntax::TypeExpr::Array { elem, .. } => {
+            is_scalar_byte_type_with_aliases(Some(elem), type_aliases)
+                || type_needs_non_byte_coercion(Some(elem), type_aliases)
+        }
+        proofoven_syntax::TypeExpr::Tuple(elems) => elems.iter().any(|e| {
+            is_scalar_byte_type_with_aliases(Some(e), type_aliases)
+                || type_needs_non_byte_coercion(Some(e), type_aliases)
+        }),
+        _ => false,
+    }
+}
+
+pub(crate) fn coerce_for_type_expr(
     val: Value,
     ty: Option<&proofoven_syntax::TypeExpr>,
+    session: &mut EvalSession,
 ) -> Result<Value, String> {
-    if is_scalar_byte_type(ty) {
-        Ok(Value::Byte(val.as_u8()?))
-    } else {
-        Ok(val)
+    let Some(raw_ty) = ty else {
+        return Ok(val);
+    };
+    // Clone the resolved alias target so we can borrow `session` mutably if needed.
+    let resolved = resolve_type_alias(raw_ty, &session.type_aliases, 0).clone();
+    match &resolved {
+        proofoven_syntax::TypeExpr::Named { path, args } => {
+            let last = path.last().map(|s| s.as_str()).unwrap_or("");
+            if args.is_empty() && last == "Byte" {
+                return Ok(Value::Byte(val.as_u8()?));
+            }
+            if args.is_empty() && (last.starts_with("Z_") || last.starts_with("F_")) {
+                if matches!(val, Value::Bool(_)) {
+                    return Err(format!("cannot coerce Bool to {last}"));
+                }
+                let modulus = if let Some(Value::Map(m)) = session.resolve_dynamic_mod_ring(last) {
+                    m.get("modulus").and_then(|v| value_to_bigint(v).ok())
+                } else if let Some(Value::Map(m)) = session.lookup_var(last) {
+                    m.get("modulus").and_then(|v| value_to_bigint(v).ok())
+                } else {
+                    None
+                };
+                if let Some(m) = modulus {
+                    return math::coerce_to_mod_int(&val, &m);
+                }
+                return Ok(val);
+            }
+            if last == "Z" && args.len() == 1 {
+                if matches!(val, Value::Bool(_)) {
+                    return Err("cannot coerce Bool to Z(n)".to_string());
+                }
+                if let proofoven_syntax::TypeArg::Expr(mod_expr) = &args[0] {
+                    let mv = session
+                        .eval_expr_cf(mod_expr)
+                        .map_err(|e| e.into_error_string())?;
+                    let m = value_to_bigint(&mv)?;
+                    return math::coerce_to_mod_int(&val, &m);
+                }
+            }
+            Ok(val)
+        }
+        proofoven_syntax::TypeExpr::Bits(Some(width_expr)) => {
+            let wv = session
+                .eval_expr_cf(width_expr)
+                .map_err(|e| e.into_error_string())?;
+            if wv.as_i128().ok() == Some(8) {
+                return Ok(Value::Byte(val.as_u8()?));
+            }
+            Ok(val)
+        }
+        proofoven_syntax::TypeExpr::Word(width_expr) => {
+            if matches!(val, Value::Bool(_)) {
+                return Err("cannot coerce Bool to Word(w)".to_string());
+            }
+            let wv = session
+                .eval_expr_cf(width_expr)
+                .map_err(|e| e.into_error_string())?;
+            let w_i = wv.as_i128()?;
+            if w_i <= 0 || w_i > 65_536 {
+                return Err(format!("invalid Word width: {w_i}"));
+            }
+            let w = w_i as usize;
+            let b = value_to_bigint(&val)?;
+            let modulus = BigInt::from(1u8) << w;
+            Ok(bigint_to_value(math::mod_norm(&b, &modulus)))
+        }
+        proofoven_syntax::TypeExpr::Array { elem, .. } => {
+            if !is_scalar_byte_type_with_aliases(Some(elem), &session.type_aliases)
+                && !type_needs_non_byte_coercion(Some(elem), &session.type_aliases)
+            {
+                return Ok(val);
+            }
+            match val {
+                Value::List(xs) => {
+                    let mut out = Vec::with_capacity(xs.len());
+                    for x in xs {
+                        out.push(coerce_for_type_expr(x, Some(elem), session)?);
+                    }
+                    Ok(Value::List(out))
+                }
+                // Preserve Value::Bytes for Byte[*] / Byte[n]
+                other => Ok(other),
+            }
+        }
+        proofoven_syntax::TypeExpr::Tuple(elem_tys) => match val {
+            Value::Tuple(xs) if xs.len() == elem_tys.len() => {
+                let mut out = Vec::with_capacity(xs.len());
+                for (x, et) in xs.into_iter().zip(elem_tys.iter()) {
+                    out.push(coerce_for_type_expr(x, Some(et), session)?);
+                }
+                Ok(Value::Tuple(out))
+            }
+            other => Ok(other),
+        },
+        _ => Ok(val),
     }
 }
 
@@ -3662,6 +4166,14 @@ fn assign_nested_path(
     if rest.is_empty() {
         match first {
             EvalLhsStep::Index(iv) => {
+                if let Value::Map(m) = target {
+                    let k = match iv {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    };
+                    m.insert(k, val);
+                    return Ok(());
+                }
                 let idx = iv.as_i128()?;
                 match target {
                     Value::List(xs) => {
@@ -3696,14 +4208,6 @@ fn assign_nested_path(
                         } else {
                             Err(format!("bytes index {idx} out of bounds"))
                         }
-                    }
-                    Value::Map(m) => {
-                        let k = match iv {
-                            Value::Str(s) => s.clone(),
-                            other => other.to_display_string(),
-                        };
-                        m.insert(k, val);
-                        Ok(())
                     }
                     other => Err(format!("cannot index-assign into {}", other.type_name())),
                 }
@@ -3798,7 +4302,10 @@ pub(crate) fn eval_unary_neg(v: Value) -> Result<Value, ControlFlow> {
         return crypto::ec_neg(&v).map_err(ControlFlow::Error);
     }
     match v {
-        Value::Int(n) => Ok(Value::Int(-n)),
+        Value::Int(n) => match n.checked_neg() {
+            Some(neg) => Ok(Value::Int(neg)),
+            None => Ok(bigint_to_value(-BigInt::from(n))),
+        },
         Value::Byte(b) => Ok(Value::Int(-(b as i128))),
         Value::BigInt(b) => Ok(bigint_to_value(-b)),
         Value::Float(x) => Ok(Value::Float(-x)),
@@ -3867,9 +4374,15 @@ fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
                 .ok_or_else(|| "cannot compare NaN".to_string())
         }
         (Value::GfElem { val: x, .. }, Value::GfElem { val: y, .. }) => Ok(x.cmp(y)),
+        (Value::GfElem { .. }, Value::Bool(_)) | (Value::Bool(_), Value::GfElem { .. }) => Err(
+            format!("cannot compare {} and {}", a.type_name(), b.type_name()),
+        ),
         (Value::GfElem { val, .. }, _) => Ok(BigInt::from(*val).cmp(&value_to_bigint(b)?)),
         (_, Value::GfElem { val, .. }) => Ok(value_to_bigint(a)?.cmp(&BigInt::from(*val))),
         (Value::ModInt { val: x, .. }, Value::ModInt { val: y, .. }) => Ok(x.cmp(y)),
+        (Value::ModInt { .. }, Value::Bool(_)) | (Value::Bool(_), Value::ModInt { .. }) => Err(
+            format!("cannot compare {} and {}", a.type_name(), b.type_name()),
+        ),
         (Value::ModInt { val, .. }, _) => Ok(val.cmp(&value_to_bigint(b)?)),
         (_, Value::ModInt { val, .. }) => Ok(value_to_bigint(a)?.cmp(val)),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
@@ -4253,8 +4766,21 @@ fn zero_for_field(field: &Option<Box<Value>>, sample: Option<&Value>) -> Value {
     }
 }
 
+#[inline]
+fn reject_bool_arith(op: &str, lv: &Value, rv: &Value) -> Result<(), ControlFlow> {
+    if matches!(lv, Value::Bool(_)) || matches!(rv, Value::Bool(_)) {
+        return Err(ControlFlow::Error(format!(
+            "operator '{op}' unsupported for {} and {}",
+            lv.type_name(),
+            rv.type_name()
+        )));
+    }
+    Ok(())
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("+", lv, rv)?;
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -4337,6 +4863,7 @@ pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("-", lv, rv)?;
     if let (Value::Set(a), Value::Set(b)) = (lv, rv) {
         return Ok(Value::Set(set_diff_values(a, b)));
     }
@@ -4417,6 +4944,7 @@ pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("*", lv, rv)?;
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -4593,6 +5121,7 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("/", lv, rv)?;
     if matches!(lv, Value::GfElem { .. }) || matches!(rv, Value::GfElem { .. }) {
         let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;
         let b_inv = math::gf_inv_poly(b, deg, poly).map_err(ControlFlow::Error)?;
@@ -4622,7 +5151,11 @@ pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             if *b == 0 {
                 return Err(ControlFlow::Error("division by zero".to_string()));
             }
-            Ok(Value::Int(a / b))
+            // EVL-02: Avoid panic on `i128::MIN / -1` by promoting to BigInt on overflow.
+            match a.checked_div(*b) {
+                Some(q) => Ok(Value::Int(q)),
+                None => Ok(bigint_to_value(BigInt::from(*a) / BigInt::from(*b))),
+            }
         }
         _ => {
             let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
@@ -4637,12 +5170,20 @@ pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("%", lv, rv)?;
     match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {
                 return Err(ControlFlow::Error("modulo by zero".to_string()));
             }
-            Ok(Value::Int(a.rem_euclid(*b)))
+            // EVL-02: Avoid panic on `i128::MIN % -1` or `b == i128::MIN` by falling back to BigInt.
+            match a.checked_rem_euclid(*b) {
+                Some(r) => Ok(Value::Int(r)),
+                None => Ok(bigint_to_value(math::mod_norm(
+                    &BigInt::from(*a),
+                    &BigInt::from(*b),
+                ))),
+            }
         }
         _ => {
             let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
@@ -4657,6 +5198,7 @@ pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("^", lv, rv)?;
     if crypto::is_ec_point(lv) {
         let exp = value_to_bigint(rv).map_err(ControlFlow::Error)?;
         return crypto::ec_scalar_mul(lv, &exp).map_err(ControlFlow::Error);
@@ -4697,6 +5239,7 @@ pub(crate) fn eval_bin_pow(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("clmul", lv, rv)?;
     let mut x = value_to_bigint(lv).map_err(ControlFlow::Error)?;
     let mut y = value_to_bigint(rv).map_err(ControlFlow::Error)?;
     let mut res = BigInt::zero();
@@ -4712,9 +5255,12 @@ pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
 
 #[inline(never)]
 pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if let (Value::Bool(a), Value::Bool(b)) = (lv, rv) {
+        return Ok(Value::Bool(a ^ b));
+    }
+    reject_bool_arith("xor", lv, rv)?;
     match (lv, rv) {
         (Value::Set(a), Value::Set(b)) => Ok(Value::Set(set_sym_diff_values(a, b))),
-        (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
         (Value::List(a), Value::List(b)) => {
             if a.len() != b.len() {
                 return Err(ControlFlow::Error(format!(
@@ -4823,6 +5369,7 @@ pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("&", lv, rv)?;
     match (lv, rv) {
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());
@@ -4861,6 +5408,7 @@ pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFl
 
 #[inline(never)]
 pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    reject_bool_arith("|", lv, rv)?;
     match (lv, rv) {
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());

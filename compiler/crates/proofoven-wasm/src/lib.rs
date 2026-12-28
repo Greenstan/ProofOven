@@ -1278,8 +1278,11 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
             ),
         )
     } else if level == Level::L3 {
+        // Spec 15 §6 (F1): `Baked` / `certified_rust = true` is reserved for V3 semantic
+        // certificates (Slice 1). Structural V1 certificates remain checked via `cert_results`
+        // but cap the interim verdict at `Proofed`.
         if all_certs_accepted {
-            ("Baked".to_string(), true, true)
+            ("Proofed".to_string(), false, true)
         } else if cert_results.is_empty() {
             ("Proofed".to_string(), false, true)
         } else {
@@ -1311,26 +1314,28 @@ mod tests {
     fn wasm_verify_cert_byte_identical_parity_with_certcheck() {
         let l3_src = r#"
 level L3
-game Real_EM:
+game Real_Mask:
   k <-$ Bits(256)
-  y = P(x xor k) xor k
+  y = (x xor k) xor k
   return y
 
-game Ideal_PRP:
-  y <-$ Bits(256)
+game Ideal_Mask:
+  k <-$ Bits(256)
+  y = x
   return y
 
-theorem even_mansour_wasm
-  claim: Real_EM ~= Ideal_PRP
-  bound: 2 * q_e * q_p / 2^256
+theorem mask_cancel_wasm
+  claim: Real_Mask ~= Ideal_Mask
+  bound: 0
 proof:
-  Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256
+  Real_Mask ~> Ideal_Mask by egg | loss: 0
 "#;
         let baked_json = bake_and_certify_rust(l3_src, false);
         let baked: serde_json::Value = serde_json::from_str(&baked_json).expect("valid JSON");
         assert_eq!(baked["ok"], true, "baked: {baked}");
-        assert_eq!(baked["verdict"], "Baked");
-        assert_eq!(baked["certified_rust"], true);
+        // Spec 15 F1: interim L3 verdict is Proofed (not Baked) until V3 semantic certificates land.
+        assert_eq!(baked["verdict"], "Proofed");
+        assert_eq!(baked["certified_rust"], false);
         assert_eq!(baked["cert_results"][0]["accepted"], true);
 
         // Extract canonical certificate JSON and assert byte-identical parity with `proofoven_certcheck::check_certificate_json`.
