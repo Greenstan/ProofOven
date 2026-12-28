@@ -36,7 +36,7 @@ oven roast <file.oven> \
   [--save-trace <path>]
 ```
 
-Executes standalone scripts, functions, or multi-party protocols and prints side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics).
+Executes standalone scripts, functions, functor scheme instantiations (such as `HybridPKE(MLKEM, AES_GCM)`), ideal `functionality` blocks (`F.init()` + `inst.input(party, msg)` or named-input calls `F(S.Send = msg)` returning delivered outputs and recorded `leakage`), and multi-party protocols (including FIFO `send expr to Party` / `recv(Party)` channels and round arrows), printing side-by-side `PartyView` tables (inputs, outputs, random coins, nonces, sent/received messages, RO queries, state deltas, and cost metrics).
 
 | Flag | Example | What It Does |
 | :--- | :--- | :--- |
@@ -148,7 +148,7 @@ oven bake <file.oven> \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
 
-Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Stage 4 L3 certification. By default, L3 certification uses the independent, zero-shared-code pure-Rust **`proofoven-certcheck`** verifier (`~11 ms` end-to-end, no Lean install required, labeled `Rust-Checked (proofoven-certcheck)`). Pass **`--certify-lean`** to verify through the live Lean 4 kernel (`lake env lean`, labeled `Lean-Certified (Lean 4)`), or **`--certify-both`** to run both and assert 100% differential agreement (`Dual-Certified (Rust + Lean 4)`). Emits deterministic verdicts (`✓ BAKED` exit `0`, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
+Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1-6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Stage 4 L3 certification. For V3 semantic Core proofs (Spec 15 Slices 1-4: `CoreV3` ElGamal/DDH `IND_CPA`, `CoreV3Mac` PRF-MAC `EUF_CMA`, `CoreV3Sim` isolated-simulator `realizes` for OTP and Shamir 2-of-3, and `CoreV3Hybrid` functor `HybridPKE(K: KEM, D: SymEnc)` `IND_CPA`), Stage 4 lowers the `.oven` AST directly into V3 semantic certificates (`schema_version: 3`) verified by default via pure-Rust **`proofoven-certcheck`** (`Rust-Checked (proofoven-certcheck)`, no Lean install required). Pass **`--certify-lean`** to verify through the live Lean 4 kernel (`lake env lean`, `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib, labeled `Lean-Certified (Lean 4)`), or **`--certify-both`** to run both and assert 100% differential agreement (`Dual-Certified (Rust + Lean 4)`). Emits deterministic verdicts (`✓ BAKED` exit `0` for V3-certified L3 proofs, `◌ PROOFED` exit `0`/`2` for structurally clean runs outside Slices 1-4, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
@@ -157,7 +157,7 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--certify-rust` | `--certify-rust` | **Default:** verify L3 certificates via pure-Rust `proofoven-certcheck` (`Rust-Checked`, `< 1 ms` check, zero Lean install needed) |
 | `--certify-lean` | `--certify-lean` | Verify L3 certificates via live Lean 4 kernel (`lake env lean`, `Lean-Certified`) |
 | `--certify-both` | `--certify-both` | Verify via BOTH `proofoven-certcheck` and live Lean 4, enforcing 1-to-1 parity (`E_CERTCHECK_LEAN_DIVERGENCE` on any mismatch) |
-| `--emit-cert <path>` | `--emit-cert out.cert.json` | Writes the canonical `ProofCertificateV3` (for scheme-notion V3 proofs), `ProofCertificateV2` (`--cert-v2`), or `ProofCertificateV1` JSON file to disk for standalone `oven verify-cert` checking |
+| `--emit-cert <path>` | `--emit-cert out.cert.json` | Writes the canonical `ProofCertificateV3` (`schema_version: 3`, kinds `ind_cpa_ddh`, `euf_cma`, `simulation`, `hybrid_kem_dem`) for V3-certified proofs, `ProofCertificateV2` (`--cert-v2`), or `ProofCertificateV1` JSON file to disk for standalone `oven verify-cert` checking |
 | `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
 | `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
 | `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
@@ -168,32 +168,49 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 
 ```bash
 # Default L3 bake (fast pure-Rust proofoven-certcheck, no Lean install required)
-oven bake psi_ca.oven --level L3
+oven bake tests/phase11_slice1/elgamal_ind_cpa_v3.oven --level L3
 
-# Live Lean 4 kernel certification or dual Rust + Lean 4 differential check
-oven bake hybrid_kem.oven --level L3 --certify-lean --target-bits 128 --quantum --strict
-oven bake hybrid_kem.oven --level L3 --certify-both --emit-cert hybrid_kem.cert.json
+# Dual Rust + Lean 4 V3 certification across Slices 2-4 with certificate export
+oven bake tests/phase11_slices234/prf_mac_euf_cma_v3.oven --level L3 --certify-both --emit-cert prf_mac.v3.cert.json
+oven bake tests/phase11_slices234/otp_f_smt_sim_v3.oven --level L3 --certify-both --emit-cert otp_sim.v3.cert.json
+oven bake tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven --level L3 --certify-both --emit-cert hybrid_pke.v3.cert.json
 
 # Emit and dual-verify a Phase 10 ProofCertificateV2 (GameIr + pRHL replay)
 oven bake hybrid_kem.oven --level L3 --cert-v2 --certify-both --emit-cert hybrid_kem.v2.cert.json
 ```
 
-### `oven verify-cert` — Standalone Certificate Verifier
+### `oven verify-cert`: Standalone Certificate Verifier
 
 ```bash
 oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust | --lean | --both] [--json]
 ```
 
-Independently checks a canonical `ProofCertificateV3` (`schema_version: 3`), `ProofCertificateV2` (`schema_version: 2`), or `ProofCertificateV1` (`schema_version: 1`) JSON file with automatic schema-version detection. All schemas enforce strict RFC 8259 duplicate-key rejection and `deny_unknown_fields`. V3 semantic certificates bind the lowered `CoreV3` programs via `core_blake3` (recompiled and checked under `--source <file.oven>`), replay kernel-verified steps (`AlphaRename`, `InlineLet`, `DropDeadLet`, `RewriteExprAt`, `SwapAdjacent`, `UniformGroupMask`), verify `checkIdealHalf`, and elaborate against `ProofOven.Kernel.CoreV3.checkReductionCertV3_sound` under `--lean` / `--both` with only `[propext, Quot.sound]`.
+Independently checks a canonical `ProofCertificateV3` (`schema_version: 3`), `ProofCertificateV2` (`schema_version: 2`), or `ProofCertificateV1` (`schema_version: 1`) JSON file with automatic schema-version and V3 `kind` detection. All schemas enforce strict RFC 8259 duplicate-key rejection and `deny_unknown_fields`.
+
+For `schema_version: 3` certificates, `oven verify-cert` supports all four Spec 15 V3 certificate kinds under both pure-Rust `proofoven-certcheck` (`--rust`) and live Lean 4 (`--lean` / `--both`, enforcing `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib):
+
+| V3 `kind` | Slice | Semantic Kernel & Soundness Theorem | Digest Field |
+| :--- | :--- | :--- | :--- |
+| **`ind_cpa_ddh`** | Slice 1 | `ProofOven.Kernel.CoreV3.checkReductionCertV3_sound` (ElGamal / group `IND_CPA` from `DDH`) | `core_blake3` |
+| **`euf_cma`** | Slice 2 | `ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_sound` (PRF-MAC `EUF_CMA` with stateful query log `Q` and guessing bound `q_V / 2^n`) | `core_blake3` |
+| **`simulation`** | Slice 3 | `ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound` (isolated-simulator `P realizes F` for OTP and Shamir 2-of-3 with full `threat` coverage) | `sim_blake3` |
+| **`hybrid_kem_dem`** | Slice 4 | `ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound` (generic functor `HybridPKE(K: KEM, D: SymEnc)` 2-step KEM + DEM `IND_CPA`) | `core_blake3` |
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
 | `--rust` | `--rust` | **Default:** verify via pure-Rust `proofoven-certcheck` without requiring Lean 4 |
 | `--lean` | `--lean` | Verify directly through the live Lean 4 kernel (`lake env lean`) |
 | `--both` | `--both` | Cross-check via both `proofoven-certcheck` and live Lean 4, asserting 1-to-1 agreement (`E_CERTCHECK_LEAN_DIVERGENCE` on mismatch) |
-| `--source <file.oven>` | `--source file.oven` | Re-parse and lower `<file.oven>` to verify `typed_ir_blake3`, theorem name, assumptions, and claimed bound against the certificate (`E_CERT_SOURCE_MISMATCH`) |
+| `--source <file.oven>` | `--source file.oven` | Re-parse and lower `<file.oven>` to verify `core_blake3` / `sim_blake3` (for V3) or `typed_ir_blake3` (for V1/V2), theorem/scheme name, assumptions, and claimed bound against the certificate (`E_CERT_SOURCE_MISMATCH`) |
 | `--lean-root <dir>` | `--lean-root lean/` | Override path to the `lean/` Lake workspace used by `--lean` or `--both` |
 | `--json` | `--json` | Emit deterministic machine-readable JSON verdict output |
+
+```bash
+# Dual-verify V3 certificates against their .oven sources across Slices 1-4
+oven verify-cert prf_mac.v3.cert.json --source tests/phase11_slices234/prf_mac_euf_cma_v3.oven --both
+oven verify-cert otp_sim.v3.cert.json --source tests/phase11_slices234/otp_f_smt_sim_v3.oven --both
+oven verify-cert hybrid_pke.v3.cert.json --source tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven --both
+```
 
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 
@@ -336,8 +353,8 @@ Audits a `.oven` file or full `ProofOven.kitchen` project directory end-to-end u
 
 | Badge Tier | Criteria |
 | :--- | :--- |
-| **`Gold / Certified`** (`★ GOLD / CERTIFIED`, exit `0`) | Zero parse/type/adequacy errors, zero failing tests/properties, zero attack witnesses, zero broken primitives, zero open `admit` hops, at least 1 theorem, every file at `L3`, 100% of theorems kernel-certified (`certificates_verified == total_theorems && certificates_failed == 0`), and passing `--strict` audit (when `--strict` is set) |
-| **`Silver / Functional`** (`◐ SILVER / FUNCTIONAL`, exit `0`) | Zero errors, zero failing tests/properties, zero attack witnesses, and zero broken primitives, for L0-L2 specs, executable-only specs (`0` theorems), mixed-level directories, or non-strict `Par-Baked` specs with open `admit` hops |
+| **`Gold / Certified`** (`★ GOLD / CERTIFIED`, exit `0`) | Zero parse/type/adequacy errors, zero failing tests/properties, zero attack witnesses, zero broken primitives, zero open `admit` hops, at least 1 theorem, every file at `L3`, 100% of theorem files verified by V3 semantic Core certificates (Slices 1-4: `v3_semantic_certified == true`, `certificates_verified == total_theorems && certificates_failed == 0`), and passing `--strict` audit (when `--strict` is set) |
+| **`Silver / Functional`** (`◐ SILVER / FUNCTIONAL`, exit `0`) | Zero errors, zero failing tests/properties, zero attack witnesses, and zero broken primitives, for L0-L2 specs, executable-only specs (`0` theorems), mixed-level directories, structurally clean L3 specs outside V3 Slices 1-4 (`Structurally Checked (V3 Pending)`), or non-strict `Par-Baked` specs with open `admit` hops |
 | **`Failed`** (`ProofOven Unverified · Failed`, exit `1` or `3`) | Any parse/IR/adequacy error, failing inline test/property, verified attack witness, broken/weak primitive, rejected certificate or Rust/Lean divergence (`E_CERTCHECK_LEAN_DIVERGENCE`), failed `--strict` mutation/axiom audit, or open `admit` hops under `--strict` |
 
 | Flag | What It Controls |
@@ -347,7 +364,7 @@ Audits a `.oven` file or full `ProofOven.kitchen` project directory end-to-end u
 | `--certify-both` | Runs BOTH `proofoven-certcheck` and live Lean 4, failing immediately on any differential divergence (`E_CERTCHECK_LEAN_DIVERGENCE`) |
 | `--strict` | Defaults to `--certify-both` (unless `--no-lean` is passed), enforces 0 open `admit` hops, runs the shared 20-operator soundness mutation suite, and runs the live Lean 4 `#print axioms` and rewrite-bijection audit (never silently skips Lean when `--no-lean` is absent) |
 | `--no-lean` | Disables Lean 4 invocation; under `--strict --no-lean`, records `lean_skipped: true`, runs 20/20 soundness mutants via pure-Rust + `proofoven-certcheck`, and marks the badge/card `no-lean` |
-| `--emit-certs <dir>` | Writes canonical `ProofCertificateV1` JSON certificates (`<dir>/<rel_no_ext>.cert.json`) compatible with standalone `oven verify-cert --source <file.oven> --both` |
+| `--emit-certs <dir>` | Writes canonical `ProofCertificateV3` (`schema_version: 3`, kinds `ind_cpa_ddh`, `euf_cma`, `simulation`, `hybrid_kem_dem`) JSON certificates for V3-certified files alongside V1/V2 certificates (`<dir>/<rel_no_ext>.cert.json`), compatible with standalone `oven verify-cert --source <file.oven> --both` |
 | `--lean-root <dir>` | Overrides the `lean/` Lake workspace path for `--strict`, `--certify-lean`, or `--certify-both` |
 | `--seed <hex\|int\|os>` | Sets the RNG seed used for inline `test` and `property` blocks |
 | `--out-badge <svg>` | Renders an editorial SVG conference verification badge carrying the badge tier, certification backend, and short BLAKE3 provenance hash |
@@ -377,7 +394,7 @@ oven verify-artifact paper_artifact/ --strict --no-lean
 | **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
 | **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
-| **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` · `oven mutate --source <file.oven>` | Runs soundness mutation operators: built-in suites (`soundness`, `v2-soundness`, `all`) or `--source <file.oven>` source-level cryptographic mutation testing (dropping encryption masks, leaking `sk`, replacing group `*` with `+`, dropping `m` in reductions, merging or swapping adversary calls) against a V3 `✓ BAKED` specification |
+| **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` · `oven mutate --source <file.oven> [--require-kill-rate 100]` | Runs soundness mutation operators: built-in suites (`soundness`, `v2-soundness`, `all`) or `--source <file.oven>` source-level semantic mutation testing across all four V3 slices (Slice 1 ElGamal/DDH encryption and reduction mutations, Slice 2 PRF-MAC tag/verify/freshness-log/guessing-bound mutations, Slice 3 OTP and Shamir simulator isolation/leakage/corruption-coverage/mask mutations, and Slice 4 HybridPKE KEM/DEM functor and 2-step reduction mutations) against a V3 `✓ BAKED` specification |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
 | **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
@@ -393,7 +410,7 @@ oven verify-artifact paper_artifact/ --strict --no-lean
 
 ### Status vs. Verdict (`check`, `lint`, `estimate`)
 
-Only `oven bake` issues a security verdict, and only an L3 bake with a verified Lean 4 certificate can be `✓ BAKED`. The non-certifying commands report a plain status instead:
+Only `oven bake` issues a security verdict, and only an L3 bake backed by verified V3 semantic Core certificates (`proofoven-certcheck` by default, or live Lean 4 / dual Rust + Lean 4 under `--certify-lean` / `--certify-both`) can be `✓ BAKED`. The non-certifying commands report a plain status instead:
 
 | Command | Clean badge | Other badges | JSON `"status"` |
 | :--- | :--- | :--- | :--- |

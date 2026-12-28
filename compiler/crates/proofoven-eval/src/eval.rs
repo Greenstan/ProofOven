@@ -17,7 +17,7 @@ use proofoven_syntax::{
 };
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 
@@ -46,6 +46,27 @@ pub struct ProtocolDef {
     pub oracles: Vec<(String, Spanned<Expr>)>,
     pub body: Vec<Spanned<ProtoStmt>>,
     pub env: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionalityDef {
+    pub name: String,
+    pub display_name: String,
+    pub params: Vec<Param>,
+    pub parties: Vec<String>,
+    pub state: Vec<(String, Spanned<Expr>)>,
+    pub leakage: Vec<(String, Option<proofoven_syntax::TypeExpr>)>,
+    pub body: Vec<Spanned<ProtoStmt>>,
+    pub env: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionalityInstance {
+    pub def_key: String,
+    pub state: BTreeMap<String, Value>,
+    pub leakage: Vec<Value>,
+    pub delivered: BTreeMap<String, Vec<Value>>,
+    pub params: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +147,21 @@ pub struct EvalSession {
     pub fns: BTreeMap<String, FnDef>,
     pub sboxes: BTreeMap<String, SBoxDef>,
     pub protocols: BTreeMap<String, ProtocolDef>,
+    pub functionalities: BTreeMap<String, FunctionalityDef>,
+    pub func_instances: BTreeMap<u64, FunctionalityInstance>,
+    pub default_func_instances: BTreeMap<String, u64>,
+    pub next_func_instance_id: u64,
+    pub active_func_leakage: Option<Vec<Value>>,
+    pub active_func_delivered: Option<BTreeMap<String, Vec<Value>>>,
+    pub channel_queues: BTreeMap<(String, String), VecDeque<Value>>,
+    pub named_channel_queues: BTreeMap<String, VecDeque<Value>>,
+    channel_queue_ids: BTreeMap<(String, String), VecDeque<u64>>,
+    named_channel_queue_ids: BTreeMap<String, VecDeque<u64>>,
+    consumed_channel_msgs: BTreeSet<u64>,
+    next_channel_msg_id: u64,
+    pub scheme_functors: BTreeMap<String, (Vec<Param>, Vec<Spanned<TopDecl>>)>,
+    scheme_functor_siblings: BTreeMap<String, BTreeMap<String, String>>,
+    next_functor_inst_id: u64,
     pub zk_txs: BTreeMap<String, ZkTxDef>,
     pub scenarios: Vec<ScenarioDef>,
     pub tests: Vec<TestDef>,
@@ -182,6 +218,21 @@ impl EvalSession {
             fns: BTreeMap::new(),
             sboxes: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            functionalities: BTreeMap::new(),
+            func_instances: BTreeMap::new(),
+            default_func_instances: BTreeMap::new(),
+            next_func_instance_id: 0,
+            active_func_leakage: None,
+            active_func_delivered: None,
+            channel_queues: BTreeMap::new(),
+            named_channel_queues: BTreeMap::new(),
+            channel_queue_ids: BTreeMap::new(),
+            named_channel_queue_ids: BTreeMap::new(),
+            consumed_channel_msgs: BTreeSet::new(),
+            next_channel_msg_id: 0,
+            scheme_functors: BTreeMap::new(),
+            scheme_functor_siblings: BTreeMap::new(),
+            next_functor_inst_id: 0,
             zk_txs: BTreeMap::new(),
             scenarios: Vec::new(),
             tests: Vec::new(),
@@ -277,6 +328,13 @@ impl EvalSession {
         cloned.fns = self.fns.clone();
         cloned.sboxes = self.sboxes.clone();
         cloned.protocols = self.protocols.clone();
+        cloned.functionalities = self.functionalities.clone();
+        cloned.func_instances = self.func_instances.clone();
+        cloned.default_func_instances = self.default_func_instances.clone();
+        cloned.next_func_instance_id = self.next_func_instance_id;
+        cloned.scheme_functors = self.scheme_functors.clone();
+        cloned.scheme_functor_siblings = self.scheme_functor_siblings.clone();
+        cloned.next_functor_inst_id = self.next_functor_inst_id;
         cloned.zk_txs = self.zk_txs.clone();
         cloned.scenarios = self.scenarios.clone();
         cloned.tests = self.tests.clone();
@@ -319,6 +377,13 @@ impl EvalSession {
         self.current_round = 0;
         self.current_party = None;
         self.active_yields = None;
+        self.active_func_leakage = None;
+        self.active_func_delivered = None;
+        self.channel_queues.clear();
+        self.named_channel_queues.clear();
+        self.channel_queue_ids.clear();
+        self.named_channel_queue_ids.clear();
+        self.consumed_channel_msgs.clear();
         self.sample_log = None;
         self.sample_replay = None;
     }
@@ -796,7 +861,15 @@ impl EvalSession {
                         }
                     }
                 }
-                TopDecl::Functionality { body, .. } => {
+                TopDecl::Functionality {
+                    name,
+                    params,
+                    parties,
+                    state,
+                    leakage,
+                    body,
+                    ..
+                } => {
                     // Register message constructor tags used inside on input / deliver
                     for ps in body {
                         if let ProtoStmt::OnHandler {
@@ -815,20 +888,41 @@ impl EvalSession {
                                     }
                                 }
                             }
-                            for st in hbody {
-                                if let Stmt::Deliver { msg, .. } = &st.node {
-                                    if let Expr::Call { callee, .. } = &msg.node {
-                                        if let Expr::Ident(cname) = &callee.node {
-                                            if self.lookup_var(cname).is_none() {
-                                                self.define_local(
-                                                    cname.clone(),
-                                                    Value::BuiltinFn(format!("tag:{cname}")),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            self.register_func_deliver_tags(hbody);
+                        }
+                    }
+
+                    let key = ctx.key_for(name);
+                    let mut rw_params = params.clone();
+                    let mut rw_state = state.clone();
+                    let mut rw_body = body.clone();
+                    if !siblings.is_empty() {
+                        let mut shadowed = HashSet::new();
+                        rewrite_params(&mut rw_params, siblings, &mut shadowed);
+                        for (sname, sexpr) in &mut rw_state {
+                            rewrite_expr(sexpr, siblings, &shadowed);
+                            shadowed.insert(sname.clone());
+                        }
+                        rewrite_func_proto_stmts(&mut rw_body, siblings, &mut shadowed);
+                    }
+                    self.functionalities.insert(
+                        key.clone(),
+                        FunctionalityDef {
+                            name: key.clone(),
+                            display_name: name.clone(),
+                            params: rw_params,
+                            parties: parties.clone(),
+                            state: rw_state,
+                            leakage: leakage.clone(),
+                            body: rw_body,
+                            env: None,
+                        },
+                    );
+                    let func_val = make_functionality_value(name, &key, parties);
+                    self.define_local(key.clone(), func_val.clone());
+                    if let Some(ns_key) = current_ns_key {
+                        if let Some(b) = ns_builders.get_mut(ns_key) {
+                            b.insert_const(name, func_val);
                         }
                     }
                 }
@@ -928,22 +1022,40 @@ impl EvalSession {
                     name, params, body, ..
                 } => {
                     let ns_key = ctx.key_for(name);
-                    let child_ctx = ctx.enter_scheme(name);
-                    let child_siblings =
-                        collect_namespace_siblings(&child_ctx, params, body, siblings);
-                    ns_builders.insert(ns_key.clone(), NamespaceBuilder::scheme(name));
-                    self.register_decls_in_ctx(
-                        body,
-                        &child_ctx,
-                        &child_siblings,
-                        Some(&ns_key),
-                        ns_builders,
-                    );
-                    let snap = ns_builders[&ns_key].snapshot();
-                    self.define_local(ns_key.clone(), Value::Map(snap.clone()));
-                    if let Some(parent_key) = current_ns_key {
-                        if let Some(parent_b) = ns_builders.get_mut(parent_key) {
-                            parent_b.insert_nested_namespace(name, snap);
+                    if is_functor_scheme_params_eval(params) {
+                        self.scheme_functors
+                            .insert(ns_key.clone(), (params.clone(), body.clone()));
+                        self.scheme_functor_siblings
+                            .insert(ns_key.clone(), siblings.clone());
+                        ns_builders.insert(ns_key.clone(), NamespaceBuilder::scheme(name));
+                        let mut snap = ns_builders[&ns_key].snapshot();
+                        if ns_key != *name {
+                            snap.insert("__functor_key".to_string(), Value::Str(ns_key.clone()));
+                        }
+                        self.define_local(ns_key.clone(), Value::Map(snap.clone()));
+                        if let Some(parent_key) = current_ns_key {
+                            if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                                parent_b.insert_nested_namespace(name, snap);
+                            }
+                        }
+                    } else {
+                        let child_ctx = ctx.enter_scheme(name);
+                        let child_siblings =
+                            collect_namespace_siblings(&child_ctx, params, body, siblings);
+                        ns_builders.insert(ns_key.clone(), NamespaceBuilder::scheme(name));
+                        self.register_decls_in_ctx(
+                            body,
+                            &child_ctx,
+                            &child_siblings,
+                            Some(&ns_key),
+                            ns_builders,
+                        );
+                        let snap = ns_builders[&ns_key].snapshot();
+                        self.define_local(ns_key.clone(), Value::Map(snap.clone()));
+                        if let Some(parent_key) = current_ns_key {
+                            if let Some(parent_b) = ns_builders.get_mut(parent_key) {
+                                parent_b.insert_nested_namespace(name, snap);
+                            }
                         }
                     }
                 }
@@ -1134,6 +1246,9 @@ impl EvalSession {
             TopDecl::Scheme {
                 name, params, body, ..
             } => {
+                if is_functor_scheme_params_eval(params) {
+                    return Ok(Value::Unit);
+                }
                 let ns_key = ctx.key_for(name);
                 let child_ctx = ctx.enter_scheme(name);
                 let child_siblings =
@@ -1722,8 +1837,28 @@ impl EvalSession {
         &mut self,
         pattern: &Pattern,
         source: &Spanned<Expr>,
+        from_recv: bool,
     ) -> Result<Value, ControlFlow> {
-        let val = self.eval_expr_cf(source)?;
+        let val = if from_recv {
+            if let Some(queued) = self.try_recv_from_channel(source) {
+                self.record_trace("recv", queued.to_display_string());
+                queued
+            } else {
+                let evaled = self.eval_expr_cf(source)?;
+                if let Value::Str(ref ch) = evaled {
+                    if let Some(queued) = self.try_recv_from_channel_name(ch) {
+                        self.record_trace("recv", queued.to_display_string());
+                        queued
+                    } else {
+                        evaled
+                    }
+                } else {
+                    evaled
+                }
+            }
+        } else {
+            self.eval_expr_cf(source)?
+        };
         self.bind_pattern_assign(pattern, val.clone())?;
         Ok(val)
     }
@@ -1754,7 +1889,11 @@ impl EvalSession {
                 self.eval_stmt_assign(pattern, ty.as_ref(), value)
             }
             Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
-            Stmt::Recv { pattern, source, .. } => self.eval_stmt_recv(pattern, source),
+            Stmt::Recv {
+                pattern,
+                source,
+                from_recv,
+            } => self.eval_stmt_recv(pattern, source, *from_recv),
             Stmt::Verify { cond, abort_msg } => self.eval_stmt_verify(cond, abort_msg.as_deref()),
             Stmt::Assert { cond, msg } => self.eval_stmt_assert(cond, msg.as_deref()),
             Stmt::Print(exprs) => self.eval_stmt_print(exprs),
@@ -1924,6 +2063,12 @@ impl EvalSession {
     #[inline(never)]
     fn eval_stmt_deliver(&mut self, party: &str, msg: &Spanned<Expr>) -> Result<Value, ControlFlow> {
         let v = self.eval_expr_cf(msg)?;
+        if let Some(delivered) = self.active_func_delivered.as_mut() {
+            delivered
+                .entry(party.to_string())
+                .or_default()
+                .push(v.clone());
+        }
         let pv = self
             .party_views
             .entry(party.to_string())
@@ -1937,13 +2082,32 @@ impl EvalSession {
     #[inline(never)]
     fn eval_stmt_leak(&mut self, args: &[CallArg]) -> Result<Value, ControlFlow> {
         let mut parts = Vec::new();
+        let mut leak_map = BTreeMap::new();
+        let mut leak_pos = Vec::new();
         for a in args {
             let v = self.eval_expr_cf(&a.value)?;
             if let Some(n) = &a.name {
                 parts.push(format!("{n}={v}"));
+                leak_map.insert(n.clone(), v);
             } else {
                 parts.push(v.to_display_string());
+                leak_pos.push(v);
             }
+        }
+        if let Some(leak_log) = self.active_func_leakage.as_mut() {
+            let entry = if !leak_map.is_empty() && leak_pos.is_empty() {
+                Value::Map(leak_map)
+            } else if leak_map.is_empty() && leak_pos.len() == 1 {
+                leak_pos.into_iter().next().unwrap()
+            } else if leak_map.is_empty() {
+                Value::Tuple(leak_pos)
+            } else {
+                for (i, pv) in leak_pos.into_iter().enumerate() {
+                    leak_map.insert(format!("_{i}"), pv);
+                }
+                Value::Map(leak_map)
+            };
+            leak_log.push(entry);
         }
         self.record_trace("leak", parts.join(", "));
         Ok(Value::Unit)
@@ -1953,6 +2117,7 @@ impl EvalSession {
     fn eval_stmt_send(&mut self, msg: &Spanned<Expr>, to: &str) -> Result<Value, ControlFlow> {
         let v = self.eval_expr_cf(msg)?;
         let from = self.current_party.clone().unwrap_or_else(|| "?".to_string());
+        self.push_channel_msg(&from, to, v.clone());
         let from_pv = self
             .party_views
             .entry(from.clone())
@@ -3206,13 +3371,64 @@ impl EvalSession {
                 .exec_protocol(&pname, &bound_params, pos_args, named_args, using_vec)
                 .map_err(|e| e.into_error_string());
         }
-        // DCL-09 / Step 0.5: Parameterized scheme/module instantiation is deferred.
+        // PRO-13: Executable Functionality declarations and instances
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Functionality") {
+            let fkey = m
+                .get("__key")
+                .or_else(|| m.get("__name"))
+                .and_then(|v| v.as_str().ok())
+                .ok_or("invalid Functionality: missing __key")?
+                .to_string();
+            let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+            if has_party_inputs {
+                return self.exec_functionality_call(&fkey, pos_args, named_args);
+            }
+            return self.init_functionality_instance(&fkey, &pos_args, &named_args);
+        }
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "FunctionalityInstance") {
+            let id = m
+                .get("__id")
+                .ok_or("invalid FunctionalityInstance: missing __id")?
+                .as_i128()? as u64;
+            let has_party_inputs = named_args.iter().any(|(k, _)| k.contains('.'));
+            if has_party_inputs {
+                return self.exec_functionality_instance_named_inputs(id, named_args);
+            }
+            if pos_args.len() == 2 {
+                return self.exec_functionality_input(id, &pos_args, &named_args);
+            }
+            return Err(
+                "functionality instance call expects `(Party.Input = val, ...)` or `(party, msg)`"
+                    .to_string(),
+            );
+        }
+        // DCL-09 / Slice 4: Functor scheme instantiation vs deferred value-parameterized schemes.
         if let Some(Value::Str(t)) = m.get(NAMESPACE_TYPE_KEY) {
             if t == NamespaceKind::Scheme.type_tag() {
                 let sname = m
                     .get(NAMESPACE_NAME_KEY)
                     .and_then(|v| v.as_str().ok())
-                    .unwrap_or("<scheme>");
+                    .unwrap_or("<scheme>")
+                    .to_string();
+                if m.get("__instantiated") == Some(&Value::Bool(true)) {
+                    return Err(format!(
+                        "scheme instance '{sname}' is already instantiated and cannot be called"
+                    ));
+                }
+                let functor_key = m
+                    .get("__functor_key")
+                    .or_else(|| m.get(NAMESPACE_NAME_KEY))
+                    .and_then(|v| v.as_str().ok())
+                    .unwrap_or(&sname)
+                    .to_string();
+                if self.scheme_functors.contains_key(&functor_key) {
+                    return self.instantiate_functor_scheme(
+                        &functor_key,
+                        &sname,
+                        pos_args,
+                        named_args,
+                    );
+                }
                 return Err(format!(
                     "parameterized scheme instantiation is not yet supported: '{sname}(...)'"
                 ));
@@ -3277,6 +3493,66 @@ impl EvalSession {
                 }
                 if let Some(zname) = name.strip_prefix("zktx:") {
                     return self.exec_zk_tx(zname, &pos_args, &named_args);
+                }
+                if let Some(fkey) = name.strip_prefix("func_init:") {
+                    return self.init_functionality_instance(fkey, &pos_args, &named_args);
+                }
+                if let Some(fkey) = name.strip_prefix("func_direct_input:") {
+                    let id = self.get_or_create_default_func_instance(fkey)?;
+                    return self.exec_functionality_input(id, &pos_args, &named_args);
+                }
+                if let Some(id_s) = name.strip_prefix("func_inst_input:") {
+                    let id: u64 = id_s
+                        .parse()
+                        .map_err(|_| format!("invalid functionality instance id: {id_s}"))?;
+                    return self.exec_functionality_input(id, &pos_args, &named_args);
+                }
+                if let Some(id_s) = name.strip_prefix("func_inst_state:") {
+                    let id: u64 = id_s
+                        .parse()
+                        .map_err(|_| format!("invalid functionality instance id: {id_s}"))?;
+                    let inst = self
+                        .func_instances
+                        .get(&id)
+                        .ok_or_else(|| format!("unknown functionality instance {id}"))?;
+                    return Ok(Value::Map(inst.state.clone()));
+                }
+                if let Some(id_s) = name.strip_prefix("func_inst_leakage:") {
+                    let id: u64 = id_s
+                        .parse()
+                        .map_err(|_| format!("invalid functionality instance id: {id_s}"))?;
+                    let inst = self
+                        .func_instances
+                        .get(&id)
+                        .ok_or_else(|| format!("unknown functionality instance {id}"))?;
+                    return Ok(Value::List(inst.leakage.clone()));
+                }
+                if let Some(id_s) = name.strip_prefix("func_inst_delivered:") {
+                    let id: u64 = id_s
+                        .parse()
+                        .map_err(|_| format!("invalid functionality instance id: {id_s}"))?;
+                    let inst = self
+                        .func_instances
+                        .get(&id)
+                        .ok_or_else(|| format!("unknown functionality instance {id}"))?;
+                    return Ok(Value::Map(collapse_delivered_map(&inst.delivered)));
+                }
+                if let Some(id_s) = name.strip_prefix("func_inst_snapshot:") {
+                    let id: u64 = id_s
+                        .parse()
+                        .map_err(|_| format!("invalid functionality instance id: {id_s}"))?;
+                    let inst = self
+                        .func_instances
+                        .get(&id)
+                        .ok_or_else(|| format!("unknown functionality instance {id}"))?;
+                    let mut snap = BTreeMap::new();
+                    snap.insert("state".to_string(), Value::Map(inst.state.clone()));
+                    snap.insert("leakage".to_string(), Value::List(inst.leakage.clone()));
+                    snap.insert(
+                        "delivered".to_string(),
+                        Value::Map(collapse_delivered_map(&inst.delivered)),
+                    );
+                    return Ok(Value::Map(snap));
                 }
                 if !using_vals.is_empty() {
                     let mut umap = BTreeMap::new();
@@ -3609,6 +3885,11 @@ impl EvalSession {
         let prev_round = self.current_round;
         let prev_party = self.current_party.take();
         let prev_views = std::mem::take(&mut self.party_views);
+        let prev_channel_queues = std::mem::take(&mut self.channel_queues);
+        let prev_named_queues = std::mem::take(&mut self.named_channel_queues);
+        let prev_channel_ids = std::mem::take(&mut self.channel_queue_ids);
+        let prev_named_ids = std::mem::take(&mut self.named_channel_queue_ids);
+        let prev_consumed = std::mem::take(&mut self.consumed_channel_msgs);
 
         // Build `using` override map (defaults from protocol's `oracles:` clause + caller overrides)
         let mut umap = BTreeMap::new();
@@ -3713,6 +3994,11 @@ impl EvalSession {
         let exec_res = self.exec_proto_stmts(&def.body, &round_arrays, &mut party_outputs);
 
         let local_views = std::mem::replace(&mut self.party_views, prev_views);
+        self.channel_queues = prev_channel_queues;
+        self.named_channel_queues = prev_named_queues;
+        self.channel_queue_ids = prev_channel_ids;
+        self.named_channel_queue_ids = prev_named_ids;
+        self.consumed_channel_msgs = prev_consumed;
         // Merge views into session party_views so caller can inspect them too!
         for (p, pv) in &local_views {
             self.party_views.insert(p.clone(), pv.clone());
@@ -3837,6 +4123,7 @@ impl EvalSession {
                 }
                 ProtoStmt::SendArrow { from, to, msg } => {
                     let v = self.eval_expr_cf(msg)?;
+                    self.push_channel_msg(from, to, v.clone());
                     let from_pv = self
                         .party_views
                         .entry(from.clone())
@@ -4088,6 +4375,964 @@ impl EvalSession {
         self.trace.extend(s.trace);
         Ok(res)
     }
+
+    // -----------------------------------------------------------------------
+    // PRO-15: Explicit FIFO channel queues for send / recv
+    // -----------------------------------------------------------------------
+
+    fn push_channel_msg(&mut self, from: &str, to: &str, val: Value) {
+        let msg_id = self.next_channel_msg_id;
+        self.next_channel_msg_id += 1;
+        self.channel_queues
+            .entry((from.to_string(), to.to_string()))
+            .or_default()
+            .push_back(val.clone());
+        self.channel_queue_ids
+            .entry((from.to_string(), to.to_string()))
+            .or_default()
+            .push_back(msg_id);
+        self.named_channel_queues
+            .entry(to.to_string())
+            .or_default()
+            .push_back(val);
+        self.named_channel_queue_ids
+            .entry(to.to_string())
+            .or_default()
+            .push_back(msg_id);
+    }
+
+    fn pop_channel_pair(&mut self, from: &str, to: &str) -> Option<Value> {
+        let key = (from.to_string(), to.to_string());
+        let vals = self.channel_queues.get_mut(&key)?;
+        let ids = self.channel_queue_ids.get_mut(&key)?;
+        while let (Some(v), Some(id)) = (vals.pop_front(), ids.pop_front()) {
+            if self.consumed_channel_msgs.insert(id) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn pop_named_channel(&mut self, channel: &str) -> Option<Value> {
+        let vals = self.named_channel_queues.get_mut(channel)?;
+        let ids = self.named_channel_queue_ids.get_mut(channel)?;
+        while let (Some(v), Some(id)) = (vals.pop_front(), ids.pop_front()) {
+            if self.consumed_channel_msgs.insert(id) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn try_recv_from_channel_name(&mut self, name: &str) -> Option<Value> {
+        if let Some(cur_party) = self.current_party.clone() {
+            if let Some(v) = self.pop_channel_pair(name, &cur_party) {
+                return Some(v);
+            }
+        }
+        self.pop_named_channel(name)
+    }
+
+    fn try_recv_from_channel(&mut self, source: &Spanned<Expr>) -> Option<Value> {
+        match &source.node {
+            Expr::Ident(name) => self.try_recv_from_channel_name(name),
+            Expr::Str(name) => self.try_recv_from_channel_name(name),
+            Expr::Tuple(elems) if elems.is_empty() => {
+                let cur_party = self.current_party.clone()?;
+                self.pop_named_channel(&cur_party)
+            }
+            Expr::Tuple(elems) if elems.len() == 2 => {
+                let from = match &elems[0].node {
+                    Expr::Ident(s) | Expr::Str(s) => s.as_str(),
+                    _ => return None,
+                };
+                let to = match &elems[1].node {
+                    Expr::Ident(s) | Expr::Str(s) => s.as_str(),
+                    _ => return None,
+                };
+                self.pop_channel_pair(from, to)
+            }
+            _ => None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // PRO-13: Executable TopDecl::Functionality runtime
+    // -----------------------------------------------------------------------
+
+    fn register_func_deliver_tags(&mut self, stmts: &[Spanned<Stmt>]) {
+        for st in stmts {
+            match &st.node {
+                Stmt::Deliver { msg, .. } => {
+                    if let Expr::Call { callee, .. } = &msg.node {
+                        if let Expr::Ident(cname) = &callee.node {
+                            if self.lookup_var(cname).is_none() {
+                                self.define_local(
+                                    cname.clone(),
+                                    Value::BuiltinFn(format!("tag:{cname}")),
+                                );
+                            }
+                        }
+                    }
+                }
+                Stmt::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    self.register_func_deliver_tags(then_branch);
+                    if let Some(eb) = else_branch {
+                        self.register_func_deliver_tags(eb);
+                    }
+                }
+                Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                    self.register_func_deliver_tags(body);
+                }
+                Stmt::Match { arms, .. } => {
+                    for (_, arm_body) in arms {
+                        self.register_func_deliver_tags(arm_body);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn create_functionality_instance_id(
+        &mut self,
+        fkey: &str,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<u64, String> {
+        let def = self
+            .functionalities
+            .get(fkey)
+            .cloned()
+            .ok_or_else(|| format!("undefined functionality: {fkey}"))?;
+
+        self.push_frame();
+        if let Some(env) = &def.env {
+            for (k, v) in env {
+                self.define_local(k.clone(), v.clone());
+            }
+        }
+
+        let init_res = (|| -> Result<FunctionalityInstance, String> {
+            let mut param_map = BTreeMap::new();
+            for (i, p) in def.params.iter().enumerate() {
+                let val_opt = if let Some(v) = pos_args.get(i) {
+                    Some(v.clone())
+                } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == &p.name) {
+                    Some(v.clone())
+                } else if let Some(d) = &p.default {
+                    Some(self.eval_expr_cf(d).map_err(|e| e.into_error_string())?)
+                } else if p.is_secparam {
+                    Some(Value::Int(128))
+                } else {
+                    None
+                };
+                if let Some(v) = val_opt {
+                    let coerced = coerce_for_type_expr(v, p.ty.as_ref(), self)?;
+                    self.define_local(p.name.clone(), coerced.clone());
+                    param_map.insert(p.name.clone(), coerced);
+                }
+            }
+            for (k, v) in named_args {
+                if !k.contains('.') && !param_map.contains_key(k) {
+                    self.define_local(k.clone(), v.clone());
+                    param_map.insert(k.clone(), v.clone());
+                }
+            }
+
+            let mut state_map = BTreeMap::new();
+            for (sname, sexpr) in &def.state {
+                let v = self
+                    .eval_expr_cf(sexpr)
+                    .map_err(|e| e.into_error_string())?;
+                self.define_local(sname.clone(), v.clone());
+                state_map.insert(sname.clone(), v);
+            }
+            for ps in &def.body {
+                if let ProtoStmt::State(inits) = &ps.node {
+                    for (sname, sexpr) in inits {
+                        let v = self
+                            .eval_expr_cf(sexpr)
+                            .map_err(|e| e.into_error_string())?;
+                        self.define_local(sname.clone(), v.clone());
+                        state_map.insert(sname.clone(), v);
+                    }
+                }
+            }
+
+            Ok(FunctionalityInstance {
+                def_key: fkey.to_string(),
+                state: state_map,
+                leakage: Vec::new(),
+                delivered: BTreeMap::new(),
+                params: param_map,
+            })
+        })();
+
+        self.pop_frame();
+        let inst = init_res?;
+        let id = self.next_func_instance_id;
+        self.next_func_instance_id += 1;
+        self.func_instances.insert(id, inst);
+        Ok(id)
+    }
+
+    fn init_functionality_instance(
+        &mut self,
+        fkey: &str,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        let display_name = self
+            .functionalities
+            .get(fkey)
+            .map(|d| d.display_name.clone())
+            .ok_or_else(|| format!("undefined functionality: {fkey}"))?;
+        let id = self.create_functionality_instance_id(fkey, pos_args, named_args)?;
+        Ok(make_functionality_instance_value(&display_name, fkey, id))
+    }
+
+    fn get_or_create_default_func_instance(&mut self, fkey: &str) -> Result<u64, String> {
+        if let Some(&id) = self.default_func_instances.get(fkey) {
+            if self.func_instances.contains_key(&id) {
+                return Ok(id);
+            }
+        }
+        let id = self.create_functionality_instance_id(fkey, &[], &[])?;
+        self.default_func_instances.insert(fkey.to_string(), id);
+        Ok(id)
+    }
+
+    fn exec_functionality_input(
+        &mut self,
+        inst_id: u64,
+        pos_args: &[Value],
+        named_args: &[(String, Value)],
+    ) -> Result<Value, String> {
+        let party = if let Some(v) = pos_args.first() {
+            match v {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            }
+        } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == "party") {
+            match v {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            }
+        } else {
+            return Err("functionality.input(party, msg) expects 2 arguments".to_string());
+        };
+        let msg = if let Some(v) = pos_args.get(1) {
+            v.clone()
+        } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == "msg") {
+            v.clone()
+        } else {
+            return Err("functionality.input(party, msg) expects 2 arguments".to_string());
+        };
+
+        let (step_matched, step_delivered, step_leakage, state_snap, all_delivered, all_leakage) =
+            self.dispatch_functionality_input(inst_id, &party, msg)?;
+
+        let mut step_out_vals: Vec<Value> = Vec::new();
+        for outs in step_delivered.values() {
+            step_out_vals.extend(outs.iter().cloned());
+        }
+        let step_output = match step_out_vals.len() {
+            0 => Value::Unit,
+            1 => step_out_vals.into_iter().next().unwrap(),
+            _ => Value::List(step_out_vals),
+        };
+
+        let mut res = BTreeMap::new();
+        res.insert("matched".to_string(), Value::Bool(step_matched));
+        res.insert("output".to_string(), step_output);
+        res.insert(
+            "delivered".to_string(),
+            Value::Map(collapse_delivered_map(&step_delivered)),
+        );
+        res.insert(
+            "all_delivered".to_string(),
+            Value::Map(collapse_delivered_map(&all_delivered)),
+        );
+        res.insert("leakage".to_string(), Value::List(step_leakage));
+        res.insert("leakage_log".to_string(), Value::List(all_leakage));
+        res.insert("state".to_string(), Value::Map(state_snap));
+        Ok(Value::Map(res))
+    }
+
+    fn dispatch_functionality_input(
+        &mut self,
+        inst_id: u64,
+        party: &str,
+        msg: Value,
+    ) -> Result<
+        (
+            bool,
+            BTreeMap<String, Vec<Value>>,
+            Vec<Value>,
+            BTreeMap<String, Value>,
+            BTreeMap<String, Vec<Value>>,
+            Vec<Value>,
+        ),
+        String,
+    > {
+        let mut inst = self
+            .func_instances
+            .get(&inst_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown functionality instance {inst_id}"))?;
+        let def = self
+            .functionalities
+            .get(&inst.def_key)
+            .cloned()
+            .ok_or_else(|| format!("undefined functionality: {}", inst.def_key))?;
+
+        let state_keys: Vec<String> = inst.state.keys().cloned().collect();
+        let mut matched = false;
+        let mut step_delivered: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut step_leakage: Vec<Value> = Vec::new();
+
+        for ps in &def.body {
+            let ProtoStmt::OnHandler {
+                trigger,
+                args,
+                guard,
+                body,
+            } = &ps.node
+            else {
+                continue;
+            };
+            if trigger != "input" && trigger != "recv" {
+                continue;
+            }
+            let mut bindings = BTreeMap::new();
+            if args.is_empty() {
+                continue;
+            }
+            // Match party specifier (`args[0]`)
+            let party_ok = match &args[0].node {
+                Expr::Ident(p) if p == "_" => true,
+                Expr::Ident(p) if p == party => true,
+                Expr::Str(p) if p == party => true,
+                Expr::Ident(p)
+                    if !def.parties.iter().any(|dp| dp == p)
+                        && p.chars().next().is_some_and(|c| c.is_lowercase()) =>
+                {
+                    bindings.insert(p.clone(), Value::Str(party.to_string()));
+                    true
+                }
+                _ => false,
+            };
+            if !party_ok {
+                continue;
+            }
+            // Match message pattern (`args[1]`, if present)
+            if let Some(pat_expr) = args.get(1) {
+                if !match_func_pattern(&pat_expr.node, &msg, &mut bindings) {
+                    continue;
+                }
+            }
+
+            // Evaluate guard and body in an isolated frame containing env + params + state + bindings
+            self.push_frame();
+            if let Some(env) = &def.env {
+                for (k, v) in env {
+                    self.define_local(k.clone(), v.clone());
+                }
+            }
+            for (k, v) in &inst.params {
+                self.define_local(k.clone(), v.clone());
+            }
+            for (k, v) in &inst.state {
+                self.define_local(k.clone(), v.clone());
+            }
+            for (k, v) in &bindings {
+                self.define_local(k.clone(), v.clone());
+            }
+
+            if let Some(g) = guard {
+                let g_res = self
+                    .eval_expr_cf(g)
+                    .and_then(|v| v.as_bool().map_err(ControlFlow::Error));
+                match g_res {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.pop_frame();
+                        continue;
+                    }
+                    Err(cf) => {
+                        self.pop_frame();
+                        return Err(cf.into_error_string());
+                    }
+                }
+            }
+
+            let prev_leak = self.active_func_leakage.replace(Vec::new());
+            let prev_deliv = self.active_func_delivered.replace(BTreeMap::new());
+            let prev_party = self.current_party.replace(party.to_string());
+
+            let exec_res = self.eval_block_cf(body);
+
+            self.current_party = prev_party;
+            let got_leak = self
+                .active_func_leakage
+                .take()
+                .unwrap_or_default();
+            let got_deliv = self
+                .active_func_delivered
+                .take()
+                .unwrap_or_default();
+            self.active_func_leakage = prev_leak;
+            self.active_func_delivered = prev_deliv;
+
+            // Sync updated state variables back before popping frame
+            if exec_res.is_ok() {
+                if let Some(frame) = self.scopes.last() {
+                    for sk in &state_keys {
+                        if let Some(val) = frame.get(sk) {
+                            inst.state.insert(sk.clone(), val.clone());
+                        }
+                    }
+                }
+            }
+            self.pop_frame();
+
+            if let Err(cf) = exec_res {
+                return Err(cf.into_error_string());
+            }
+
+            matched = true;
+            step_leakage = got_leak;
+            step_delivered = got_deliv;
+            inst.leakage.extend(step_leakage.iter().cloned());
+            for (q, outs) in &step_delivered {
+                inst.delivered
+                    .entry(q.clone())
+                    .or_default()
+                    .extend(outs.iter().cloned());
+            }
+            break;
+        }
+
+        let state_snap = inst.state.clone();
+        let all_delivered = inst.delivered.clone();
+        let all_leakage = inst.leakage.clone();
+        self.func_instances.insert(inst_id, inst);
+        Ok((
+            matched,
+            step_delivered,
+            step_leakage,
+            state_snap,
+            all_delivered,
+            all_leakage,
+        ))
+    }
+
+    fn exec_functionality_call(
+        &mut self,
+        fkey: &str,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        let config_named: Vec<(String, Value)> = named_args
+            .iter()
+            .filter(|(k, _)| !k.contains('.'))
+            .cloned()
+            .collect();
+        let id = self.create_functionality_instance_id(fkey, &pos_args, &config_named)?;
+        self.exec_functionality_instance_named_inputs(id, named_args)
+    }
+
+    fn exec_functionality_instance_named_inputs(
+        &mut self,
+        inst_id: u64,
+        named_args: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        let inst_meta = self
+            .func_instances
+            .get(&inst_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown functionality instance {inst_id}"))?;
+        let def = self
+            .functionalities
+            .get(&inst_meta.def_key)
+            .cloned()
+            .ok_or_else(|| format!("undefined functionality: {}", inst_meta.def_key))?;
+
+        let prev_views = std::mem::take(&mut self.party_views);
+        for p in &def.parties {
+            self.party_views
+                .entry(p.clone())
+                .or_insert_with(|| PartyView::new(p));
+        }
+
+        let dispatch_res = (|| -> Result<(), String> {
+            for (k, v) in &named_args {
+                let Some((party, input_name)) = k.split_once('.') else {
+                    continue;
+                };
+                let pv = self
+                    .party_views
+                    .entry(party.to_string())
+                    .or_insert_with(|| PartyView::new(party));
+                pv.inputs.insert(input_name.to_string(), v.to_display_string());
+
+                let ctor_arity = find_handler_ctor_arity(&def.body, party, input_name);
+                let is_round_batch = input_name == "RoundUpdate" && matches!(v, Value::List(_));
+
+                if is_round_batch {
+                    if let Value::List(items) = v {
+                        for elem in items {
+                            let msg = build_func_input_msg(input_name, elem.clone(), ctor_arity);
+                            self.dispatch_functionality_input(inst_id, party, msg)?;
+                        }
+                    }
+                } else {
+                    let msg = build_func_input_msg(input_name, v.clone(), ctor_arity);
+                    self.dispatch_functionality_input(inst_id, party, msg)?;
+                }
+            }
+            Ok(())
+        })();
+
+        let local_views = std::mem::replace(&mut self.party_views, prev_views);
+        for (p, pv) in &local_views {
+            self.party_views.insert(p.clone(), pv.clone());
+        }
+        dispatch_res?;
+
+        let final_inst = self
+            .func_instances
+            .get(&inst_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown functionality instance {inst_id}"))?;
+
+        let collapsed_delivered = collapse_delivered_map(&final_inst.delivered);
+        let mut res = BTreeMap::new();
+        res.insert("aborted".to_string(), Value::Unit);
+        let mut views_map = BTreeMap::new();
+        let mut all_parties: BTreeSet<String> = def.parties.iter().cloned().collect();
+        for p in local_views.keys() {
+            all_parties.insert(p.clone());
+        }
+        for p in final_inst.delivered.keys() {
+            all_parties.insert(p.clone());
+        }
+        for party in all_parties {
+            let pv = local_views
+                .get(&party)
+                .cloned()
+                .unwrap_or_else(|| PartyView::new(&party));
+            let mut pmap = BTreeMap::new();
+            let out_val = collapsed_delivered
+                .get(&party)
+                .cloned()
+                .unwrap_or(Value::Unit);
+            pmap.insert("output".to_string(), out_val);
+            pmap.insert("view".to_string(), Value::PartyViewVal(pv.clone()));
+            res.insert(party.clone(), Value::Map(pmap));
+            views_map.insert(party, Value::PartyViewVal(pv));
+        }
+        res.insert("views".to_string(), Value::Map(views_map));
+        res.insert("delivered".to_string(), Value::Map(collapsed_delivered));
+        res.insert("leakage".to_string(), Value::List(final_inst.leakage));
+        res.insert("state".to_string(), Value::Map(final_inst.state));
+        Ok(Value::Map(res))
+    }
+
+    // -----------------------------------------------------------------------
+    // Slice 4: Generic Functor Scheme Instantiation (e.g. HybridPKE(K, D))
+    // -----------------------------------------------------------------------
+
+    fn instantiate_functor_scheme(
+        &mut self,
+        functor_key: &str,
+        display_name: &str,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        let (params, body) = self
+            .scheme_functors
+            .get(functor_key)
+            .cloned()
+            .ok_or_else(|| format!("unknown functor scheme: {display_name}"))?;
+        let parent_siblings = self
+            .scheme_functor_siblings
+            .get(functor_key)
+            .cloned()
+            .unwrap_or_default();
+
+        let total_args = pos_args.len() + named_args.len();
+        if total_args != params.len() {
+            return Err(format!(
+                "functor scheme '{display_name}' expects {} scheme argument(s), got {total_args}",
+                params.len()
+            ));
+        }
+
+        let mut seen_named: BTreeSet<&str> = BTreeSet::new();
+        for (k, _) in &named_args {
+            if !params.iter().any(|p| p.name == *k) {
+                return Err(format!(
+                    "functor scheme '{display_name}': unknown named argument '{k}'"
+                ));
+            }
+            if !seen_named.insert(k.as_str()) {
+                return Err(format!(
+                    "functor scheme '{display_name}': duplicate named argument '{k}'"
+                ));
+            }
+        }
+
+        let mut bound_args: Vec<(String, Value)> = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            let pos_v = pos_args.get(i);
+            let named_v = named_args.iter().find(|(k, _)| k == &p.name).map(|(_, v)| v);
+            if pos_v.is_some() && named_v.is_some() {
+                return Err(format!(
+                    "functor scheme '{display_name}': duplicate argument for parameter '{}'",
+                    p.name
+                ));
+            }
+            let arg_val = pos_v
+                .or(named_v)
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "functor scheme '{display_name}': missing argument for parameter '{}'",
+                        p.name
+                    )
+                })?;
+            if !matches!(arg_val, Value::Map(_)) {
+                return Err(format!(
+                    "functor scheme '{display_name}' parameter '{}' expects a scheme or primitive namespace, got {}",
+                    p.name,
+                    arg_val.type_name()
+                ));
+            }
+            bound_args.push((p.name.clone(), arg_val));
+        }
+
+        let inst_id = self.next_functor_inst_id;
+        self.next_functor_inst_id += 1;
+        let inst_ns_name = format!("{display_name}__inst_{inst_id}");
+        let inst_ctx = NamespaceCtx {
+            module_path: Vec::new(),
+            scheme: Some(inst_ns_name.clone()),
+        };
+        let inst_siblings =
+            collect_namespace_siblings(&inst_ctx, &params, &body, &parent_siblings);
+
+        // Temporarily switch to root scope (`scopes[0]`) so all mangled parameter bindings,
+        // constants, and methods persist in root scope for both AST and VM execution even when
+        // instantiation happens inside a function or test frame.
+        let saved_scopes = self.scopes.split_off(1);
+        let saved_frame_bases = std::mem::replace(&mut self.frame_bases, vec![0]);
+
+        let inst_result = (|| -> Result<Value, String> {
+            let mut ns_builders: BTreeMap<String, NamespaceBuilder> = BTreeMap::new();
+            ns_builders.insert(inst_ns_name.clone(), NamespaceBuilder::scheme(display_name));
+
+            for (pname, pval) in bound_args {
+                let pkey = inst_ctx.key_for(&pname);
+                self.define_local(pkey, pval.clone());
+                if let Some(b) = ns_builders.get_mut(&inst_ns_name) {
+                    b.insert_const(&pname, pval);
+                }
+            }
+
+            self.register_decls_in_ctx(
+                &body,
+                &inst_ctx,
+                &inst_siblings,
+                Some(&inst_ns_name),
+                &mut ns_builders,
+            );
+            self.sync_namespace_builder(&inst_ns_name, &ns_builders);
+
+            for item in &body {
+                self.eval_top_decl_in_ctx(
+                    &item.node,
+                    &inst_ctx,
+                    &inst_siblings,
+                    Some(&inst_ns_name),
+                    &mut ns_builders,
+                )
+                .map_err(|cf| cf.into_error_string())?;
+            }
+            self.sync_namespace_builder(&inst_ns_name, &ns_builders);
+
+            let mut snap = ns_builders
+                .remove(&inst_ns_name)
+                .map(NamespaceBuilder::build)
+                .unwrap_or_default();
+            snap.insert("__instantiated".to_string(), Value::Bool(true));
+            Ok(Value::Map(snap))
+        })();
+
+        self.scopes.extend(saved_scopes);
+        self.frame_bases = saved_frame_bases;
+        inst_result
+    }
+}
+
+fn is_scheme_kind_type_eval(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
+            proofoven_syntax::keywords::is_scheme_kind(&path[0])
+                || matches!(path[0].as_str(), "Aead" | "AEAD")
+        }
+        _ => false,
+    }
+}
+
+fn is_functor_scheme_params_eval(params: &[Param]) -> bool {
+    !params.is_empty()
+        && params
+            .iter()
+            .all(|p| !p.is_secparam && p.ty.as_ref().is_some_and(is_scheme_kind_type_eval))
+}
+
+fn make_functionality_value(name: &str, key: &str, parties: &[String]) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Functionality".to_string()));
+    m.insert("__name".to_string(), Value::Str(name.to_string()));
+    m.insert("__key".to_string(), Value::Str(key.to_string()));
+    m.insert(
+        "init".to_string(),
+        Value::BuiltinFn(format!("func_init:{key}")),
+    );
+    m.insert(
+        "input".to_string(),
+        Value::BuiltinFn(format!("func_direct_input:{key}")),
+    );
+    m.insert(
+        "parties".to_string(),
+        Value::List(parties.iter().map(|p| Value::Str(p.clone())).collect()),
+    );
+    Value::Map(m)
+}
+
+fn make_functionality_instance_value(name: &str, key: &str, id: u64) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "__type".to_string(),
+        Value::Str("FunctionalityInstance".to_string()),
+    );
+    m.insert("__name".to_string(), Value::Str(name.to_string()));
+    m.insert("__key".to_string(), Value::Str(key.to_string()));
+    m.insert("__id".to_string(), Value::Int(id as i128));
+    m.insert(
+        "input".to_string(),
+        Value::BuiltinFn(format!("func_inst_input:{id}")),
+    );
+    m.insert(
+        "state".to_string(),
+        Value::BuiltinFn(format!("func_inst_state:{id}")),
+    );
+    m.insert(
+        "leakage".to_string(),
+        Value::BuiltinFn(format!("func_inst_leakage:{id}")),
+    );
+    m.insert(
+        "leakage_log".to_string(),
+        Value::BuiltinFn(format!("func_inst_leakage:{id}")),
+    );
+    m.insert(
+        "delivered".to_string(),
+        Value::BuiltinFn(format!("func_inst_delivered:{id}")),
+    );
+    m.insert(
+        "snapshot".to_string(),
+        Value::BuiltinFn(format!("func_inst_snapshot:{id}")),
+    );
+    Value::Map(m)
+}
+
+fn collapse_delivered_map(delivered: &BTreeMap<String, Vec<Value>>) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    for (party, vals) in delivered {
+        let v = match vals.len() {
+            0 => Value::Unit,
+            1 => vals[0].clone(),
+            _ => Value::List(vals.clone()),
+        };
+        out.insert(party.clone(), v);
+    }
+    out
+}
+
+fn match_func_pattern(pat: &Expr, val: &Value, bindings: &mut BTreeMap<String, Value>) -> bool {
+    match pat {
+        Expr::Call { callee, args, .. } => {
+            let Expr::Ident(cname) = &callee.node else {
+                return false;
+            };
+            let Value::Map(m) = val else {
+                return false;
+            };
+            let is_var = matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant");
+            let name_ok = matches!(m.get("__name"), Some(Value::Str(n)) if n == cname);
+            if !is_var || !name_ok {
+                return false;
+            }
+            let Some(Value::List(vargs)) = m.get("args") else {
+                return false;
+            };
+            if vargs.len() != args.len() {
+                return false;
+            }
+            for (pa, va) in args.iter().zip(vargs.iter()) {
+                if !match_func_pattern(&pa.value.node, va, bindings) {
+                    return false;
+                }
+            }
+            true
+        }
+        Expr::Tuple(pats) => {
+            let elems = match val {
+                Value::Tuple(xs) | Value::List(xs) => xs,
+                _ => return false,
+            };
+            if elems.len() != pats.len() {
+                return false;
+            }
+            for (p, v) in pats.iter().zip(elems.iter()) {
+                if !match_func_pattern(&p.node, v, bindings) {
+                    return false;
+                }
+            }
+            true
+        }
+        Expr::Ident(name) => {
+            if name == "_" {
+                return true;
+            }
+            if let Value::Map(m) = val {
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant")
+                    && matches!(m.get("__name"), Some(Value::Str(n)) if n == name)
+                    && matches!(m.get("args"), Some(Value::List(xs)) if xs.is_empty())
+                {
+                    return true;
+                }
+            }
+            bindings.insert(name.clone(), val.clone());
+            true
+        }
+        Expr::Int(n) => matches!(val, Value::Int(v) if v == n),
+        Expr::Str(s) => matches!(val, Value::Str(v) if v == s),
+        Expr::Bool(b) => matches!(val, Value::Bool(v) if v == b),
+        _ => false,
+    }
+}
+
+fn find_handler_ctor_arity(
+    body: &[Spanned<ProtoStmt>],
+    party: &str,
+    ctor_name: &str,
+) -> Option<usize> {
+    for ps in body {
+        if let ProtoStmt::OnHandler { trigger, args, .. } = &ps.node {
+            if trigger != "input" && trigger != "recv" {
+                continue;
+            }
+            let party_matches = match args.first().map(|a| &a.node) {
+                Some(Expr::Ident(p)) => p == party || p == "_",
+                Some(Expr::Str(p)) => p == party,
+                _ => false,
+            };
+            if !party_matches {
+                continue;
+            }
+            if let Some(pat) = args.get(1) {
+                match &pat.node {
+                    Expr::Call {
+                        callee,
+                        args: pargs,
+                        ..
+                    } => {
+                        if matches!(&callee.node, Expr::Ident(c) if c == ctor_name) {
+                            return Some(pargs.len());
+                        }
+                    }
+                    Expr::Ident(c) if c == ctor_name => {
+                        return Some(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_func_input_msg(input_name: &str, val: Value, ctor_arity: Option<usize>) -> Value {
+    match ctor_arity {
+        Some(0) => make_enum_variant("Msg", input_name, Vec::new()),
+        Some(1) => make_enum_variant("Msg", input_name, vec![val]),
+        Some(n) => match val {
+            Value::Tuple(xs) if xs.len() == n => make_enum_variant("Msg", input_name, xs),
+            other => make_enum_variant("Msg", input_name, vec![other]),
+        },
+        None => val,
+    }
+}
+
+fn collect_func_pattern_vars(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_func_pattern_vars(&a.value.node, out);
+            }
+        }
+        Expr::Tuple(xs) => {
+            for x in xs {
+                collect_func_pattern_vars(&x.node, out);
+            }
+        }
+        Expr::Ident(name) if name != "_" => {
+            out.insert(name.clone());
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_func_proto_stmts(
+    stmts: &mut [Spanned<ProtoStmt>],
+    siblings: &BTreeMap<String, String>,
+    shadowed: &mut HashSet<String>,
+) {
+    for ps in stmts {
+        match &mut ps.node {
+            ProtoStmt::State(inits) => {
+                for (name, expr) in inits {
+                    rewrite_expr(expr, siblings, shadowed);
+                    shadowed.insert(name.clone());
+                }
+            }
+            ProtoStmt::OnHandler {
+                args, guard, body, ..
+            } => {
+                let mut inner = shadowed.clone();
+                for a in args.iter().skip(1) {
+                    collect_func_pattern_vars(&a.node, &mut inner);
+                }
+                if let Some(g) = guard {
+                    rewrite_expr(g, siblings, &inner);
+                }
+                rewrite_stmts(body, siblings, &mut inner);
+            }
+            _ => {
+                let mut single = [ps.clone()];
+                rewrite_proto_stmts(&mut single, siblings, shadowed);
+                *ps = single.into_iter().next().unwrap();
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4148,6 +5393,7 @@ fn collect_namespace_siblings(
         let member_name = match &item.node {
             TopDecl::Fn { name, .. }
             | TopDecl::Protocol { name, .. }
+            | TopDecl::Functionality { name, .. }
             | TopDecl::SBox { name, .. }
             | TopDecl::Struct { name, .. }
             | TopDecl::Enum { name, .. }

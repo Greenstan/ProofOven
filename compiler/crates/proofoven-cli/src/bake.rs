@@ -44,10 +44,10 @@ use proofoven_ir::{
     lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
     PrimitiveInfo, PrimitiveKind, PrimitiveStatus, Severity, TypedIr,
 };
-use proofoven_certcheck::core_v3::{
-    check_cert_v3, check_cert_v3_json, emit_lean_v3_check_module, CertCheckResultV3,
-    ProofCertificateV3,
-};
+use proofoven_certcheck::core_v3::emit_lean_v3_check_module;
+use proofoven_certcheck::core_v3_hybrid::emit_lean_v3_hybrid_module;
+use proofoven_certcheck::core_v3_mac::emit_lean_v3_mac_module;
+use proofoven_certcheck::core_v3_sim::emit_lean_v3_sim_module;
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, check_certificate_v2,
     check_certificate_v2_json_with_limits, compute_cert_blake3, compute_cert_v2_blake3,
@@ -55,10 +55,11 @@ use proofoven_certcheck::{
 };
 use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
 use proofoven_lean_bridge::{
-    certify_v3_with_lean, emit_certcheck_v1, emit_certcheck_v2, emit_lean_certificate,
-    emit_lean_from_cert_v2, synthesize_v3_for_theorem, verify_cert_v2_differential,
-    verify_with_certcheck_and_lean, verify_with_lean, DifferentialCertReport, LeanCertResult,
-    LeanV3CertResult, V3SynthesisOutcome, E_CERTCHECK_LEAN_DIVERGENCE,
+    certify_any_v3_with_lean, emit_certcheck_v1, emit_certcheck_v2, emit_lean_certificate,
+    emit_lean_from_cert_v2, synthesize_any_v3_for_theorem, theorem_targets_v3,
+    verify_cert_v2_differential, verify_with_certcheck_and_lean, verify_with_lean,
+    DifferentialCertReport, LeanCertResult, LeanV3CertResult, V3AnyCert, V3AnySynthesisOutcome,
+    E_CERTCHECK_LEAN_DIVERGENCE,
 };
 use proofoven_prover::{
     check_infoflow, prove_ir, synthesize_simulator, CegisResult, HopStatus, InfoFlowReport,
@@ -1636,6 +1637,11 @@ pub(crate) struct Stage4CertOptions<'a> {
     pub cert_v2: bool,
 }
 
+pub(crate) struct V3TheoremOutcome {
+    pub theorem_name: String,
+    pub outcome: V3AnySynthesisOutcome,
+}
+
 pub(crate) struct Stage4CertOutcome {
     pub emitted_lean_path: Option<String>,
     pub emitted_cert_path: Option<String>,
@@ -1644,7 +1650,7 @@ pub(crate) struct Stage4CertOutcome {
     pub differential_reports: Vec<DifferentialCertReport>,
     pub rust_certified: bool,
     pub v3_semantic_certified: bool,
-    pub v3_outcomes: Vec<V3SynthesisOutcome>,
+    pub v3_outcomes: Vec<V3TheoremOutcome>,
     pub v3_lean_results: Vec<LeanV3CertResult>,
     pub v3_failed_theorems: BTreeSet<String>,
     pub certificates_verified: usize,
@@ -1682,18 +1688,36 @@ fn format_v3_concrete_bits(est: Option<&proofoven_prover::ComplexityEstimate>, q
     }
 }
 
-fn compute_aggregate_cert_v3_blake3(certs: &[ProofCertificateV3]) -> Option<String> {
+fn compute_aggregate_cert_v3_blake3(certs: &[V3AnyCert]) -> Option<String> {
     match certs.len() {
         0 => None,
-        1 => Some(certs[0].core_blake3.clone()),
+        1 => Some(certs[0].core_blake3().to_string()),
         _ => {
             let joined = certs
                 .iter()
-                .map(|c| c.core_blake3.as_str())
+                .map(|c| c.core_blake3())
                 .collect::<Vec<_>>()
                 .join(",");
             Some(blake3::hash(joined.as_bytes()).to_hex().to_string())
         }
+    }
+}
+
+fn emit_lean_v3_any_module(cert: &V3AnyCert) -> String {
+    match cert {
+        V3AnyCert::IndCpaDdh(c) => emit_lean_v3_check_module(c),
+        V3AnyCert::EufCmaMac(c) => emit_lean_v3_mac_module(c),
+        V3AnyCert::Simulation(c) => emit_lean_v3_sim_module(c),
+        V3AnyCert::HybridKemDem(c) => emit_lean_v3_hybrid_module(c),
+    }
+}
+
+fn v3_cert_assumptions(cert: &V3AnyCert) -> Vec<String> {
+    match cert {
+        V3AnyCert::IndCpaDdh(c) => vec![c.assumption_name.clone()],
+        V3AnyCert::EufCmaMac(c) => vec![c.assumption_name.clone()],
+        V3AnyCert::Simulation(_) => Vec::new(),
+        V3AnyCert::HybridKemDem(c) => c.assumptions.clone(),
     }
 }
 
@@ -1707,10 +1731,10 @@ fn certify_prover_report_v3(
     let mut emitted_lean_path: Option<String> = None;
     let mut emitted_cert_path: Option<String> = None;
     let mut lean_cert: Option<LeanCertResult> = None;
-    let mut v3_outcomes: Vec<V3SynthesisOutcome> = Vec::new();
+    let mut v3_outcomes: Vec<V3TheoremOutcome> = Vec::new();
     let mut v3_lean_results: Vec<LeanV3CertResult> = Vec::new();
     let mut v3_failed_theorems: BTreeSet<String> = BTreeSet::new();
-    let mut v3_certs: Vec<ProofCertificateV3> = Vec::new();
+    let mut v3_certs: Vec<V3AnyCert> = Vec::new();
     let mut certificates_verified = 0usize;
     let mut certificates_failed = 0usize;
     let mut diagnostics: Vec<DiagnosticEnvelope> = Vec::new();
@@ -1732,13 +1756,12 @@ fn certify_prover_report_v3(
         };
 
         for thm in &prover_report.theorems {
-            if thm.scheme_notion_claim.is_none() {
+            if !theorem_targets_v3(thm) {
                 all_theorems_v3_certified = false;
                 continue;
             }
-            let outcome = synthesize_v3_for_theorem(ir, thm);
-            let rust_ok = outcome.certificate.is_some()
-                && outcome.check_result.as_ref().is_some_and(|r| r.accepted);
+            let outcome = synthesize_any_v3_for_theorem(ir, thm);
+            let rust_ok = outcome.rust_accepted && outcome.certificate.is_some();
 
             if !rust_ok {
                 all_theorems_v3_certified = false;
@@ -1753,7 +1776,8 @@ fn certify_prover_report_v3(
                     "V3 semantic certification failed for theorem `{}`: {reason}",
                     thm.theorem_name
                 );
-                if let Some(ref curve) = outcome.advantage_curve
+                if let Some(ref s1) = outcome.slice1_outcome
+                    && let Some(ref curve) = s1.advantage_curve
                     && curve.non_shrinking_attack
                     && !curve.points.is_empty()
                 {
@@ -1773,6 +1797,8 @@ fn certify_prover_report_v3(
                     msg.push_str(&format!(
                         "; small-instance counterexample: distinguisher '{adv_label}' advantage across q=[{qs}]: {advs}"
                     ));
+                } else if let Some(ref cex) = outcome.counterexample_summary {
+                    msg.push_str(&format!("; counterexample: {cex}"));
                 }
                 diagnostics.push(DiagnosticEnvelope::error(
                     "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
@@ -1783,13 +1809,16 @@ fn certify_prover_report_v3(
                 verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
                     combine_verdict(v, OvenVerdict::Underbaked)
                 }));
-                v3_outcomes.push(outcome);
+                v3_outcomes.push(V3TheoremOutcome {
+                    theorem_name: thm.theorem_name.clone(),
+                    outcome,
+                });
                 continue;
             }
 
             let cert = outcome.certificate.as_ref().expect("checked rust_ok").clone();
             if want_lean {
-                let lean_res = certify_v3_with_lean(&cert, resolved_lean_root.as_deref());
+                let lean_res = certify_any_v3_with_lean(&cert, resolved_lean_root.as_deref());
                 total_lean_ms = total_lean_ms.saturating_add(lean_res.elapsed_ms);
                 for ax in &lean_res.axioms {
                     lean_axioms.insert(ax.clone());
@@ -1798,7 +1827,7 @@ fn certify_prover_report_v3(
                 if lean_ok {
                     certificates_verified += 1;
                     lean_cert = Some(LeanCertResult {
-                        module_name: format!("ProofOven.Cert.V3.{}", cert.theorem_name),
+                        module_name: format!("ProofOven.Cert.V3.{}", thm.theorem_name),
                         lean_source: lean_res.lean_source.clone(),
                         verified: true,
                         axioms_used: lean_res.axioms.clone(),
@@ -1848,7 +1877,7 @@ fn certify_prover_report_v3(
                         combine_verdict(v, OvenVerdict::Underbaked)
                     }));
                     lean_cert = Some(LeanCertResult {
-                        module_name: format!("ProofOven.Cert.V3.{}", cert.theorem_name),
+                        module_name: format!("ProofOven.Cert.V3.{}", thm.theorem_name),
                         lean_source: lean_res.lean_source.clone(),
                         verified: false,
                         axioms_used: lean_res.axioms.clone(),
@@ -1862,7 +1891,10 @@ fn certify_prover_report_v3(
                 certificates_verified += 1;
                 v3_certs.push(cert);
             }
-            v3_outcomes.push(outcome);
+            v3_outcomes.push(V3TheoremOutcome {
+                theorem_name: thm.theorem_name.clone(),
+                outcome,
+            });
         }
     } else {
         all_theorems_v3_certified = false;
@@ -1886,9 +1918,10 @@ fn certify_prover_report_v3(
             ));
         }
         let json_payload = if v3_certs.len() == 1 {
-            serde_json::to_string_pretty(&v3_certs[0])
+            v3_certs[0].to_json_pretty()
         } else {
             serde_json::to_string_pretty(&v3_certs)
+                .map_err(|e| format!("failed to serialize ProofCertificateV3: {e}"))
         };
         match json_payload {
             Ok(s) => {
@@ -1898,10 +1931,7 @@ fn certify_prover_report_v3(
                 emitted_cert_path = Some(cert_out.display().to_string());
             }
             Err(e) => {
-                return Err((
-                    "emit-cert".to_string(),
-                    format!("failed to serialize ProofCertificateV3: {e}"),
-                ));
+                return Err(("emit-cert".to_string(), e));
             }
         }
     }
@@ -1916,7 +1946,7 @@ fn certify_prover_report_v3(
             ));
         }
         let out_file = dir.join(format!("{stem}.v3.lean"));
-        let lean_src = emit_lean_v3_check_module(first);
+        let lean_src = emit_lean_v3_any_module(first);
         if let Err(e) = fs::write(&out_file, lean_src) {
             return Err((out_file.display().to_string(), e.to_string()));
         }
@@ -2462,12 +2492,7 @@ pub(crate) fn certify_prover_report(
     stem: &str,
     opts: &Stage4CertOptions<'_>,
 ) -> Result<Stage4CertOutcome, (String, String)> {
-    if !opts.cert_v2
-        && prover_report
-            .theorems
-            .iter()
-            .any(|t| t.scheme_notion_claim.is_some())
-    {
+    if !opts.cert_v2 && prover_report.theorems.iter().any(theorem_targets_v3) {
         return certify_prover_report_v3(ir, prover_report, eff_level, stem, opts);
     }
     if opts.cert_v2 {
@@ -3469,28 +3494,59 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     let mut v3_verdicts: Vec<serde_json::Value> = Vec::new();
     if v3_semantic_certified && final_verdict == OvenVerdict::Baked {
-        for out in &v3_outcomes {
-            if let Some(ref cert) = out.certificate {
+        for item in &v3_outcomes {
+            if let Some(ref cert) = item.outcome.certificate {
                 let est = prover_report
                     .theorems
                     .iter()
-                    .find(|t| t.theorem_name == cert.theorem_name)
+                    .find(|t| t.theorem_name == item.theorem_name)
                     .and_then(|t| t.complexity.as_ref());
-                let concrete_bits = format_v3_concrete_bits(est, opts.quantum);
-                v3_verdicts.push(serde_json::json!({
-                    "theorem": cert.theorem_name,
-                    "proved": out.proved_statement,
-                    "trusted_base": out.trusted_base,
-                    "assumptions": vec![cert.assumption_name.clone()],
-                    "gaps": "none",
-                    "concrete_bits": concrete_bits,
-                    "core_blake3": cert.core_blake3,
-                    "cost_summary": cert.cost_summary,
-                    "trusted_instance": cert.trusted_instance,
-                }));
+                let concrete_bits = match cert {
+                    V3AnyCert::Simulation(_) if est.is_none() => "∞ (IT)".to_string(),
+                    _ => format_v3_concrete_bits(est, opts.quantum),
+                };
+                match cert {
+                    V3AnyCert::IndCpaDdh(c) => {
+                        v3_verdicts.push(serde_json::json!({
+                            "theorem": c.theorem_name,
+                            "kind": cert.kind_label(),
+                            "proved": item.outcome.proved_statement,
+                            "trusted_base": item.outcome.trusted_base,
+                            "assumptions": vec![c.assumption_name.clone()],
+                            "gaps": "none",
+                            "concrete_bits": concrete_bits,
+                            "core_blake3": c.core_blake3,
+                            "cost_summary": c.cost_summary,
+                            "trusted_instance": c.trusted_instance,
+                        }));
+                    }
+                    _ => {
+                        v3_verdicts.push(serde_json::json!({
+                            "theorem": item.theorem_name,
+                            "kind": cert.kind_label(),
+                            "proved": item.outcome.proved_statement,
+                            "trusted_base": item.outcome.trusted_base,
+                            "assumptions": v3_cert_assumptions(cert),
+                            "gaps": "none",
+                            "concrete_bits": concrete_bits,
+                            "core_blake3": cert.core_blake3(),
+                        }));
+                    }
+                }
             }
         }
     }
+
+    let v3_outcomes_json: Vec<serde_json::Value> = v3_outcomes
+        .iter()
+        .map(|item| {
+            if let Some(ref s1) = item.outcome.slice1_outcome {
+                serde_json::to_value(s1).unwrap_or(serde_json::Value::Null)
+            } else {
+                serde_json::to_value(&item.outcome).unwrap_or(serde_json::Value::Null)
+            }
+        })
+        .collect();
 
     let mut linkage_notes: Vec<serde_json::Value> = Vec::new();
     for thm in &prover_report.theorems {
@@ -3549,7 +3605,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "cert_schema_version": stage4.cert_schema_version,
             "v3_semantic_certified": v3_semantic_certified,
             "v3_verdicts": v3_verdicts,
-            "v3_outcomes": v3_outcomes,
+            "v3_outcomes": v3_outcomes_json,
             "v3_lean_certs": v3_lean_results,
             "uncertified_reason": uncertified_reason,
             "linkage_note": first_linkage_note,
@@ -3682,22 +3738,31 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     if v3_semantic_certified && final_verdict == OvenVerdict::Baked {
         let mut v3_sec = vec![cfg.emerald("Semantic Certificate Verdict (CoreV3 · Spec 15 §3.4)")];
-        for out in &v3_outcomes {
-            if let Some(ref cert) = out.certificate {
+        for item in &v3_outcomes {
+            if let Some(ref cert) = item.outcome.certificate {
                 let est = prover_report
                     .theorems
                     .iter()
-                    .find(|t| t.theorem_name == cert.theorem_name)
+                    .find(|t| t.theorem_name == item.theorem_name)
                     .and_then(|t| t.complexity.as_ref());
-                let concrete_bits = format_v3_concrete_bits(est, opts.quantum);
-                if let Some(ref stmt) = out.proved_statement {
+                let concrete_bits = match cert {
+                    V3AnyCert::Simulation(_) if est.is_none() => "∞ (IT)".to_string(),
+                    _ => format_v3_concrete_bits(est, opts.quantum),
+                };
+                let assump_list = v3_cert_assumptions(cert);
+                let assump_str = if assump_list.is_empty() {
+                    "none (information-theoretic)".to_string()
+                } else {
+                    assump_list.join(", ")
+                };
+                if let Some(ref stmt) = item.outcome.proved_statement {
                     v3_sec.push(format!("  Proved        : {stmt}"));
                 }
                 v3_sec.push(format!(
                     "  Trusted base  : {}",
-                    out.trusted_base.join("; ")
+                    item.outcome.trusted_base.join("; ")
                 ));
-                v3_sec.push(format!("  Assumptions   : {}", cert.assumption_name));
+                v3_sec.push(format!("  Assumptions   : {assump_str}"));
                 v3_sec.push("  Gaps          : none".to_string());
                 v3_sec.push(format!("  Concrete bits : {concrete_bits}"));
             }
@@ -6307,7 +6372,7 @@ fn detect_schema_version_v3(raw: &str) -> Option<bool> {
 }
 
 fn check_cert_v3_source_binding(
-    certs: &[ProofCertificateV3],
+    certs: &[V3AnyCert],
     src_path: &Path,
 ) -> Result<(String, Vec<String>), String> {
     let src_text = fs::read_to_string(src_path)
@@ -6343,28 +6408,79 @@ fn check_cert_v3_source_binding(
         ..ProverConfig::default()
     };
     let prover_report = prove_ir(ir, &prover_cfg);
+    for d in prover_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed prover check [{}]: {}",
+            src_path.display(),
+            d.code,
+            d.message
+        ));
+    }
+
+    let mut recompiled: Vec<(String, Option<String>, V3AnySynthesisOutcome)> = Vec::new();
+    for thm in &prover_report.theorems {
+        if theorem_targets_v3(thm) {
+            let scheme_name = thm
+                .scheme_notion_claim
+                .as_ref()
+                .map(|c| c.scheme_name.clone());
+            let synth = synthesize_any_v3_for_theorem(ir, thm);
+            recompiled.push((thm.theorem_name.clone(), scheme_name, synth));
+        }
+    }
 
     for (idx, cert) in certs.iter().enumerate() {
-        let Some(thm) = prover_report
-            .theorems
-            .iter()
-            .find(|t| t.theorem_name == cert.theorem_name)
-        else {
+        let matched = recompiled.iter().find(|(thm_name, scheme_name, synth)| {
+            if let Some(ref rc) = synth.certificate
+                && rc.kind_label() == cert.kind_label()
+                && rc.theorem_name() == cert.theorem_name()
+            {
+                return true;
+            }
+            if thm_name == cert.theorem_name() {
+                return true;
+            }
+            matches!(cert, V3AnyCert::HybridKemDem(h) if scheme_name.as_deref() == Some(h.scheme_name.as_str()))
+        });
+
+        let Some((_thm_name, _scheme_name, synth)) = matched else {
             mismatches.push(format!(
-                "cert[{idx}]: theorem `{}` not found in source `{}`",
-                cert.theorem_name,
+                "cert[{idx}]: theorem/scheme `{}` (kind={}) not found in source `{}`",
+                cert.theorem_name(),
+                cert.kind_label(),
                 src_path.display()
             ));
             continue;
         };
 
-        let synth = synthesize_v3_for_theorem(ir, thm);
-        match synth.core_blake3.as_deref() {
-            Some(recompiled) if recompiled == cert.core_blake3 => {}
-            Some(recompiled) => {
+        if !synth.rust_accepted {
+            let detail = synth
+                .failure_reason
+                .as_deref()
+                .unwrap_or("recompiled source failed V3 semantic check");
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): recompiled source failed V3 verification ({detail})",
+                cert.theorem_name()
+            ));
+        }
+
+        let recompiled_digest = synth
+            .certificate
+            .as_ref()
+            .map(|c| c.core_blake3())
+            .or(synth.core_blake3.as_deref());
+        match recompiled_digest {
+            Some(recompiled_hex) if recompiled_hex == cert.core_blake3() => {}
+            Some(recompiled_hex) => {
                 mismatches.push(format!(
                     "cert[{idx}] (`{}`): core_blake3 mismatch (cert={}, recompiled={})",
-                    cert.theorem_name, cert.core_blake3, recompiled
+                    cert.theorem_name(),
+                    cert.core_blake3(),
+                    recompiled_hex
                 ));
             }
             None => {
@@ -6374,27 +6490,22 @@ fn check_cert_v3_source_binding(
                     .unwrap_or("failed to re-lower source theorem to CoreV3");
                 mismatches.push(format!(
                     "cert[{idx}] (`{}`): source could not be lowered to CoreV3 ({detail})",
-                    cert.theorem_name
+                    cert.theorem_name()
                 ));
             }
         }
 
-        if let Some(ref recompiled_cert) = synth.certificate {
-            if recompiled_cert.scheme_name != cert.scheme_name
-                || recompiled_cert.notion_name != cert.notion_name
-                || recompiled_cert.assumption_name != cert.assumption_name
-                || recompiled_cert.reduction_name != cert.reduction_name
-            {
+        if let Some(ref rc) = synth.certificate {
+            if rc.kind_label() != cert.kind_label() || rc.theorem_name() != cert.theorem_name() {
                 mismatches.push(format!(
-                    "cert[{idx}] (`{}`): metadata mismatch against recompiled source",
-                    cert.theorem_name
+                    "cert[{idx}] (`{}`): kind/name mismatch against recompiled source (cert={}/{}, recompiled={}/{})",
+                    cert.theorem_name(),
+                    cert.kind_label(),
+                    cert.theorem_name(),
+                    rc.kind_label(),
+                    rc.theorem_name()
                 ));
             }
-        } else if let Some(ref reason) = synth.failure_reason {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): recompiled source failed V3 synthesis ({reason})",
-                cert.theorem_name
-            ));
         }
     }
 
@@ -6412,58 +6523,45 @@ fn cmd_verify_cert_v3(
     as_json: bool,
     cfg: &RenderConfig,
 ) -> i32 {
-    // 1) Strict JSON parsing & Rust CoreV3 verification
+    // 1) Strict JSON parsing & Rust CoreV3 verification across all Spec 15 Slices 1-4
     let t0 = Instant::now();
-    let (certs, rust_results): (Vec<ProofCertificateV3>, Vec<CertCheckResultV3>) = if !is_array {
-        let single_res = check_cert_v3_json(raw);
-        let elapsed_us = t0.elapsed().as_micros() as u64;
-        if !single_res.accepted {
-            if as_json {
-                let payload = serde_json::json!({
-                    "ok": false,
-                    "accepted": false,
-                    "schema_version": 3,
-                    "both": both_flag,
-                    "core_blake3": single_res.core_blake3,
-                    "cert_blake3": single_res.core_blake3,
-                    "rust_elapsed_us": elapsed_us,
-                    "error": single_res.error,
-                    "results": vec![single_res],
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_default()
-                );
-            } else {
-                let msg = single_res
-                    .error
-                    .as_deref()
-                    .unwrap_or("ProofCertificateV3 rejected");
-                let sections = vec![vec![
-                    format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                    "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
-                        .to_string(),
-                    format!("Digest   {}", cfg.cyan(&single_res.core_blake3)),
-                    format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
-                    format!("Reason   {msg}"),
-                ]];
-                print!(
-                    "{}",
-                    render_card(
-                        "ProofOven Verify-Cert (ProofCertificateV3)",
-                        "✗ REJECTED",
-                        &sections,
-                        cfg,
-                        Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
-                    )
-                );
-            }
-            return 3;
-        }
-        match serde_json::from_str::<ProofCertificateV3>(raw) {
-            Ok(c) => (vec![c], vec![single_res]),
-            Err(err) => {
-                emit_io_error(&cert_path.display().to_string(), &err.to_string(), cfg);
+    let certs: Vec<V3AnyCert> = if !is_array {
+        match V3AnyCert::from_json_str(raw) {
+            Ok(c) => vec![c],
+            Err(err_msg) => {
+                let elapsed_us = t0.elapsed().as_micros() as u64;
+                if as_json {
+                    let payload = serde_json::json!({
+                        "ok": false,
+                        "accepted": false,
+                        "schema_version": 3,
+                        "both": both_flag,
+                        "rust_elapsed_us": elapsed_us,
+                        "error": err_msg,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    let sections = vec![vec![
+                        format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                        "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
+                            .to_string(),
+                        format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
+                        format!("Reason   {err_msg}"),
+                    ]];
+                    print!(
+                        "{}",
+                        render_card(
+                            "ProofOven Verify-Cert (ProofCertificateV3)",
+                            "✗ REJECTED",
+                            &sections,
+                            cfg,
+                            Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                        )
+                    );
+                }
                 return 3;
             }
         }
@@ -6487,7 +6585,7 @@ fn cmd_verify_cert_v3(
             }
             return 3;
         }
-        let list = match serde_json::from_str::<Vec<ProofCertificateV3>>(raw) {
+        let items = match serde_json::from_str::<Vec<serde_json::Value>>(raw) {
             Ok(l) if !l.is_empty() => l,
             Ok(_) => {
                 emit_io_error(
@@ -6502,53 +6600,72 @@ fn cmd_verify_cert_v3(
                 return 3;
             }
         };
-        let results: Vec<CertCheckResultV3> = list.iter().map(check_cert_v3).collect();
-        if !results.iter().all(|r| r.accepted) {
-            let elapsed_us = t0.elapsed().as_micros() as u64;
-            let first_err = results
-                .iter()
-                .find_map(|r| r.error.clone())
-                .unwrap_or_else(|| "ProofCertificateV3 rejected".to_string());
-            if as_json {
-                let payload = serde_json::json!({
-                    "ok": false,
-                    "accepted": false,
-                    "schema_version": 3,
-                    "both": both_flag,
-                    "core_blake3": results[0].core_blake3,
-                    "cert_blake3": results[0].core_blake3,
-                    "rust_elapsed_us": elapsed_us,
-                    "error": first_err,
-                    "results": results,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_default()
-                );
-            } else {
-                let sections = vec![vec![
-                    format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                    "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
-                        .to_string(),
-                    format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
-                    format!("Reason   {first_err}"),
-                ]];
-                print!(
-                    "{}",
-                    render_card(
-                        "ProofOven Verify-Cert (ProofCertificateV3)",
-                        "✗ REJECTED",
-                        &sections,
-                        cfg,
-                        Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
-                    )
-                );
+        let mut parsed = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let item_raw = match serde_json::to_string(item) {
+                Ok(s) => s,
+                Err(e) => {
+                    emit_io_error(&cert_path.display().to_string(), &e.to_string(), cfg);
+                    return 3;
+                }
+            };
+            match V3AnyCert::from_json_str(&item_raw) {
+                Ok(c) => parsed.push(c),
+                Err(err_msg) => {
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    let msg = format!("cert[{idx}]: {err_msg}");
+                    if as_json {
+                        let payload = serde_json::json!({
+                            "ok": false,
+                            "accepted": false,
+                            "schema_version": 3,
+                            "both": both_flag,
+                            "rust_elapsed_us": elapsed_us,
+                            "error": msg,
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&payload).unwrap_or_default()
+                        );
+                    } else {
+                        let sections = vec![vec![
+                            format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                            "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
+                                .to_string(),
+                            format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
+                            format!("Reason   {msg}"),
+                        ]];
+                        print!(
+                            "{}",
+                            render_card(
+                                "ProofOven Verify-Cert (ProofCertificateV3)",
+                                "✗ REJECTED",
+                                &sections,
+                                cfg,
+                                Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                            )
+                        );
+                    }
+                    return 3;
+                }
             }
-            return 3;
         }
-        (list, results)
+        parsed
     };
     let rust_elapsed_us = t0.elapsed().as_micros() as u64;
+    let rust_results: Vec<serde_json::Value> = certs
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "accepted": true,
+                "kind": c.kind_label(),
+                "theorem_name": c.theorem_name(),
+                "core_blake3": c.core_blake3(),
+            })
+        })
+        .collect();
+    let first_core = certs[0].core_blake3().to_string();
+    let first_kind = certs[0].kind_label();
 
     // 2) Optional Source Recompilation & CoreV3 Digest Binding (`--source <file.oven>`)
     let mut source_typed_ir_blake3: Option<String> = None;
@@ -6557,12 +6674,12 @@ fn cmd_verify_cert_v3(
             Ok((ir_digest, mismatches)) => {
                 source_typed_ir_blake3 = Some(ir_digest.clone());
                 if !mismatches.is_empty() {
-                    let first_core = &certs[0].core_blake3;
                     if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
                             "schema_version": 3,
+                            "kind": first_kind,
                             "both": both_flag,
                             "source_bound": true,
                             "source_matched": false,
@@ -6580,12 +6697,13 @@ fn cmd_verify_cert_v3(
                     } else {
                         let mut lines = vec![
                             format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                            "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
-                                .to_string(),
+                            format!(
+                                "Schema   ProofCertificateV3 (schema_version = 3, kind = {first_kind})"
+                            ),
                             format!("Source   {}", cfg.bold(&src_path.display().to_string())),
                             format!(
                                 "Digest   core {}  ·  source IR {}",
-                                cfg.cyan(first_core),
+                                cfg.cyan(&first_core),
                                 cfg.cyan(short_digest(&ir_digest))
                             ),
                             format!(
@@ -6616,11 +6734,12 @@ fn cmd_verify_cert_v3(
                         "ok": false,
                         "accepted": false,
                         "schema_version": 3,
+                        "kind": first_kind,
                         "both": both_flag,
                         "source_bound": true,
                         "source_matched": false,
                         "source_path": src_path.display().to_string(),
-                        "core_blake3": certs[0].core_blake3,
+                        "core_blake3": first_core,
                         "diagnostic_code": E_CERT_SOURCE_MISMATCH,
                         "source_mismatch_reasons": vec![err],
                     });
@@ -6652,9 +6771,9 @@ fn cmd_verify_cert_v3(
 
         let mut lean_results: Vec<LeanV3CertResult> = Vec::with_capacity(certs.len());
         for cert in &certs {
-            lean_results.push(certify_v3_with_lean(cert, Some(&root)));
+            lean_results.push(certify_any_v3_with_lean(cert, Some(&root)));
         }
-        let rust_ok = rust_results.iter().all(|r| r.accepted);
+        let rust_ok = true;
         let lean_ok = lean_results
             .iter()
             .all(|r| r.accepted && r.forbidden_axioms.is_empty());
@@ -6680,13 +6799,14 @@ fn cmd_verify_cert_v3(
                 "ok": all_accepted && all_agreed,
                 "accepted": all_accepted,
                 "schema_version": 3,
+                "kind": first_kind,
                 "both": both_flag,
                 "source_bound": source_path.is_some(),
                 "source_matched": source_path.is_some(),
                 "source_path": source_path.map(|p| p.display().to_string()),
                 "source_typed_ir_blake3": source_typed_ir_blake3,
-                "core_blake3": certs[0].core_blake3,
-                "cert_blake3": certs[0].core_blake3,
+                "core_blake3": first_core,
+                "cert_blake3": first_core,
                 "rust_ok": rust_ok,
                 "lean_ok": lean_ok,
                 "agreed": all_agreed,
@@ -6711,9 +6831,10 @@ fn cmd_verify_cert_v3(
             };
             let mut lines = vec![
                 format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                "Schema   ProofCertificateV3 (schema_version = 3, ProofOven.Kernel.CoreV3)"
-                    .to_string(),
-                format!("Digest   {}", cfg.cyan(&certs[0].core_blake3)),
+                format!(
+                    "Schema   ProofCertificateV3 (schema_version = 3, kind = {first_kind}, ProofOven.Kernel.CoreV3)"
+                ),
+                format!("Digest   {}", cfg.cyan(&first_core)),
                 format!("Verdict  {status_label}"),
                 format!(
                     "Axioms   [{}] (forbidden: {})",
@@ -6759,22 +6880,20 @@ fn cmd_verify_cert_v3(
     }
 
     // 4) Pure-Rust CoreV3 Verification (`--rust` / default)
-    let first = &rust_results[0];
     if as_json {
         let payload = serde_json::json!({
             "ok": true,
             "accepted": true,
             "schema_version": 3,
+            "kind": first_kind,
             "both": false,
             "source_bound": source_path.is_some(),
             "source_matched": source_path.is_some(),
             "source_path": source_path.map(|p| p.display().to_string()),
             "source_typed_ir_blake3": source_typed_ir_blake3,
-            "core_blake3": first.core_blake3,
-            "cert_blake3": first.core_blake3,
+            "core_blake3": first_core,
+            "cert_blake3": first_core,
             "rust_elapsed_us": rust_elapsed_us,
-            "real_steps_checked": rust_results.iter().map(|r| r.real_steps_checked).sum::<usize>(),
-            "ideal_steps_checked": rust_results.iter().map(|r| r.ideal_steps_checked).sum::<usize>(),
             "results": rust_results,
         });
         println!(
@@ -6784,12 +6903,12 @@ fn cmd_verify_cert_v3(
     } else {
         let mut lines = vec![
             format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-            "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)".to_string(),
-            format!("Digest   {}", cfg.cyan(&first.core_blake3)),
+            format!("Schema   ProofCertificateV3 (schema_version = 3, kind = {first_kind})"),
+            format!("Digest   {}", cfg.cyan(&first_core)),
             format!(
                 "Verdict  {} ({rust_elapsed_us} µs, {} cert(s))",
                 cfg.emerald("✓ ACCEPTED (ProofCertificateV3 · Rust-Checked)"),
-                rust_results.len()
+                certs.len()
             ),
         ];
         if let Some(sp) = source_path {
@@ -6798,10 +6917,11 @@ fn cmd_verify_cert_v3(
                 cfg.bold(&sp.display().to_string())
             ));
         }
-        for (idx, res) in rust_results.iter().enumerate() {
+        for (idx, cert) in certs.iter().enumerate() {
             lines.push(format!(
-                "  cert[{idx}] accepted ({} real step(s), {} ideal step(s))",
-                res.real_steps_checked, res.ideal_steps_checked
+                "  cert[{idx}] accepted (kind={}, name={})",
+                cert.kind_label(),
+                cert.theorem_name()
             ));
         }
         print!(

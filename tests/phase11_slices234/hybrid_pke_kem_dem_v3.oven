@@ -1,0 +1,62 @@
+// Spec 15 Slice 4 canonical benchmark (Gate G-S4): Generic HybridPKE(K: KEM, D: SymEnc) IND-CPA
+level L3
+import std.notions.IND_CPA
+
+// One-time symmetric indistinguishability assumption for the DEM component
+assumption OT_IND(D):
+  game Real(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m0)
+    out <- A.guess(c)
+    return out
+
+  game Ideal(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m1)
+    out <- A.guess(c)
+    return out
+
+module HybridPkeDemo(secparam lambda = 128):
+  stub K: KEM
+  stub D: SymEnc
+
+  scheme HybridPKE(K: KEM, D: SymEnc) is PKE:
+    keygen() -> (Bytes, Bytes):
+      return K.keygen()
+    encrypt(pk: Bytes, m: Bytes) -> (Bytes, Bytes):
+      (c_kem, ss) <- K.encaps(pk)
+      c_dem <- D.encrypt(ss, m)
+      return (c_kem, c_dem)
+    decrypt(sk: Bytes, c: (Bytes, Bytes)) -> Bytes:
+      (c_kem, c_dem) = c
+      ss = K.decaps(sk, c_kem)
+      return D.decrypt(ss, c_dem)
+
+  reduction R_KEM(A) for IND_CPA(K):
+    distinguish(pk, c_kem, ss):
+      (m0, m1) <- A.choose(pk)
+      b <-$ Bool
+      c_dem <- D.encrypt(ss, if b then m1 else m0)
+      b2 <- A.guess((c_kem, c_dem))
+      return b2 == b
+
+  reduction R_DEM(A) for OT_IND(D):
+    distinguish(c_dem):
+      (pk, sk) <- K.keygen()
+      (c_kem, ss_unused) <- K.encaps(pk)
+      b2 <- A.guess((c_kem, c_dem))
+      return b2
+
+  theorem hybrid_pke_ind_cpa
+    assuming IND_CPA(K), OT_IND(D)
+    threat chosen-plaintext adversary (PPT)
+    claim: HybridPKE is IND_CPA
+    bound: Adv(IND_CPA(K)) + Adv(OT_IND(D))
+  proof:
+    by reduce IND_CPA(K) using R_KEM
+    by reduce OT_IND(D) using R_DEM
+
+  refine hybrid_pke_ind_cpa:
+    target: classical 128 bits

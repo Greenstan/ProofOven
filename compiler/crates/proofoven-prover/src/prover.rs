@@ -6,7 +6,8 @@ use proofoven_ir::{
 use proofoven_rewrite::{EggBudget, EquivOutcome};
 use proofoven_syntax::{
     parse_threat_models, BinOp, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level,
-    Param, Pattern, ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl, UnaryOp,
+    Param, Pattern, ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl, TypeExpr,
+    UnaryOp,
 };
 
 use crate::bound_algebra::{
@@ -25,7 +26,8 @@ use crate::game_lower::{
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
     ComplexityEstimate, HopStatus, HopVerification, ProverConfig, ProverReport,
-    ReductionEndpointTraceIR, SchemeNotionClaimInfo, SecurityRegime, TheoremProofReport,
+    ReductionEndpointTraceIR, SchemeNotionClaimInfo, SecurityRegime, SimClaimInfo,
+    TheoremProofReport,
 };
 
 /// Embedded real `.oven` stdlib source for `std.notions.IND_CPA` (Spec 15 §3.2–§3.3).
@@ -371,6 +373,7 @@ struct ProofContext<'a> {
     declared_callables: BTreeSet<String>,
     declared_assumptions: BTreeSet<String>,
     imported_assumptions: BTreeSet<String>,
+    imported_notions: BTreeSet<String>,
     top_games: BTreeSet<String>,
     resolved_games: BTreeMap<String, ResolvedGame>,
     reductions: BTreeMap<String, ReductionDecl<'a>>,
@@ -379,6 +382,10 @@ struct ProofContext<'a> {
     defined_functionalities: BTreeSet<String>,
     defined_modules: BTreeSet<String>,
     defined_schemes: BTreeSet<String>,
+    defined_functor_schemes: BTreeSet<String>,
+    declared_scheme_params: BTreeSet<String>,
+    defined_stubs: BTreeSet<String>,
+    defined_simulators: BTreeSet<String>,
     protocol_threats: BTreeMap<String, String>,
     protocol_assumptions: BTreeMap<String, Vec<String>>,
     functionality_parties: BTreeMap<String, Vec<String>>,
@@ -597,6 +604,7 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                     profile = RefineProfile::from_refine_stmts(refine, &ir.ast.source);
                 }
                 profile.merge_from_decl_defaults(&ctx.all_decls);
+                ctx.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
                 if ctx.has_quantum_threat_in_scope(headers) {
                     profile.quantum_target = true;
                 }
@@ -616,6 +624,7 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                     .unwrap_or_else(BoundExpr::zero);
                 let mut profile = ctx.refine_map.get(name).cloned().unwrap_or_default();
                 profile.merge_from_decl_defaults(&ctx.all_decls);
+                ctx.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
                 if ctx.has_quantum_threat_in_scope(headers) {
                     profile.quantum_target = true;
                 }
@@ -640,6 +649,7 @@ impl<'a> ProofContext<'a> {
         let mut declared_callables = BTreeSet::new();
         let mut declared_assumptions = BTreeSet::new();
         let mut imported_assumptions = BTreeSet::new();
+        let mut imported_notions = BTreeSet::new();
         let mut top_games = BTreeSet::new();
         // PRF-13: Resolve `game H2 = H1 with:` patches transitively before lowering!
         let resolved_games = collect_resolved_games(&all_decls);
@@ -649,6 +659,10 @@ impl<'a> ProofContext<'a> {
         let mut defined_functionalities = BTreeSet::new();
         let mut defined_modules = BTreeSet::new();
         let mut defined_schemes = BTreeSet::new();
+        let mut defined_functor_schemes = BTreeSet::new();
+        let mut declared_scheme_params = BTreeSet::new();
+        let mut defined_stubs = BTreeSet::new();
+        let mut defined_simulators = BTreeSet::new();
         let mut protocol_threats = BTreeMap::new();
         let mut protocol_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut functionality_parties: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -673,6 +687,10 @@ impl<'a> ProofContext<'a> {
                     declared_callables.insert(name.clone());
                     for p in params {
                         declared_callables.insert(p.name.clone());
+                        declared_scheme_params.insert(p.name.clone());
+                    }
+                    if !params.is_empty() && params.iter().any(is_scheme_kind_param) {
+                        defined_functor_schemes.insert(name.clone());
                     }
                     defined_schemes.insert(name.clone());
                 }
@@ -717,6 +735,26 @@ impl<'a> ProofContext<'a> {
                             for g in &imp.group {
                                 if g != "*" {
                                     imported_assumptions.insert(g.to_ascii_lowercase());
+                                }
+                            }
+                        }
+                        let is_notion_import = imp.path.len() >= 2
+                            && imp.path[0].eq_ignore_ascii_case("std")
+                            && imp.path[1].eq_ignore_ascii_case("notions");
+                        if is_notion_import {
+                            if let Some(alias) = &imp.alias {
+                                imported_notions.insert(alias.to_ascii_lowercase());
+                            }
+                            if imp.path.len() >= 3 {
+                                if let Some(last) = imp.path.last() {
+                                    if last != "*" {
+                                        imported_notions.insert(last.to_ascii_lowercase());
+                                    }
+                                }
+                            }
+                            for g in &imp.group {
+                                if g != "*" {
+                                    imported_notions.insert(g.to_ascii_lowercase());
                                 }
                             }
                         }
@@ -783,6 +821,7 @@ impl<'a> ProofContext<'a> {
                 }
                 TopDecl::Simulator { name, body, .. } => {
                     known_decls.insert(name.clone());
+                    defined_simulators.insert(name.clone());
                     simulators.insert(name.clone(), (decl.span, body.as_slice()));
                 }
                 TopDecl::Oracle { name, .. } => {
@@ -791,6 +830,7 @@ impl<'a> ProofContext<'a> {
                 }
                 TopDecl::Stub { name, as_ideal, .. } => {
                     known_decls.insert(name.clone());
+                    defined_stubs.insert(name.clone());
                     if let Some(ideal) = as_ideal {
                         if mentions_rom_or_fs(&format_expr_compact(&ideal.node)) {
                             has_file_rom_or_fs = true;
@@ -895,6 +935,7 @@ impl<'a> ProofContext<'a> {
             declared_callables,
             declared_assumptions,
             imported_assumptions,
+            imported_notions,
             top_games,
             resolved_games,
             reductions,
@@ -903,6 +944,10 @@ impl<'a> ProofContext<'a> {
             defined_functionalities,
             defined_modules,
             defined_schemes,
+            defined_functor_schemes,
+            declared_scheme_params,
+            defined_stubs,
+            defined_simulators,
             protocol_threats,
             protocol_assumptions,
             functionality_parties,
@@ -1446,6 +1491,15 @@ impl<'a> ProofContext<'a> {
             .as_ref()
             .map(|(s, n, ok)| (s.as_str(), n.as_str(), *ok));
         let mut scheme_notion_claim: Option<SchemeNotionClaimInfo> = None;
+        let claimed_expr = headers.bound.as_ref().map(|b| parse_bound_ast(&b.node));
+        let claimed_bound_str = claimed_expr
+            .as_ref()
+            .map(BoundExpr::format_canonical)
+            .unwrap_or_else(|| "0".to_string());
+        let proof_has_reduce = proof_has_reduce_hop(proof);
+        let sim_claim_candidate = self.analyze_sim_claim_candidate(headers, proof);
+        let is_declared_sim_candidate = sim_claim_candidate.is_some();
+        let mut saw_bad_event_hop = false;
 
         // Spec 15 F4: Linkage label for theorems over free-standing games only.
         // (`claim: S is N` linked to a declared scheme does NOT emit W_PROVER_UNLINKED_GAMES.)
@@ -1552,9 +1606,18 @@ impl<'a> ProofContext<'a> {
 
                     let mut case_sum = BoundExpr::zero();
                     let mut case_local_bound = top_local_bound.clone();
+                    let case_in_declared_sim = is_declared_sim_candidate
+                        && (kind.eq_ignore_ascii_case("honest")
+                            || (is_corrupt_case
+                                && using.as_ref().is_some_and(|u| {
+                                    let st = format_expr_compact(&u.node);
+                                    let sb = st.split('(').next().unwrap_or(&st).trim();
+                                    self.defined_simulators.contains(sb)
+                                })));
                     self.eval_proof_items(
                         &case_label,
                         is_corrupt_case,
+                        case_in_declared_sim,
                         &corrupted_parties,
                         headers,
                         body,
@@ -1562,6 +1625,9 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         scheme_notion_ctx_ref,
+                        &claimed_bound_str,
+                        proof_has_reduce,
+                        &mut saw_bad_event_hop,
                         &mut scheme_notion_claim,
                         &mut defined_games,
                         &mut local_games,
@@ -1588,6 +1654,7 @@ impl<'a> ProofContext<'a> {
                     self.eval_proof_items(
                         "main",
                         false,
+                        false,
                         &empty_corrupted,
                         headers,
                         std::slice::from_ref(item),
@@ -1595,6 +1662,9 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         scheme_notion_ctx_ref,
+                        &claimed_bound_str,
+                        proof_has_reduce,
+                        &mut saw_bad_event_hop,
                         &mut scheme_notion_claim,
                         &mut defined_games,
                         &mut local_games,
@@ -1618,18 +1688,18 @@ impl<'a> ProofContext<'a> {
             }
         }
 
+        if saw_bad_event_hop {
+            if let Some(ref mut info) = scheme_notion_claim {
+                info.has_bad_event_hop = true;
+            }
+        }
+
         let summed_bound = if saw_case {
             case_bounds.push(top_bound);
             BoundExpr::max_all(&case_bounds)
         } else {
             top_bound
         };
-
-        let claimed_expr = headers.bound.as_ref().map(|b| parse_bound_ast(&b.node));
-        let claimed_bound_str = claimed_expr
-            .as_ref()
-            .map(BoundExpr::format_canonical)
-            .unwrap_or_else(|| "0".to_string());
 
         // Spec 14 PRF-01: Reject unproved theorems/lemmas with empty proof and non-identical endpoints.
         if hops.is_empty() && !claim_is_syntactically_reflexive(headers.claim.as_ref()) {
@@ -1752,12 +1822,17 @@ impl<'a> ProofContext<'a> {
             }
         }
 
-        // Spec 15 F3 / PRF-14: `realizes` and `indiff` claims currently lack a Core simulator
-        // soundness verifier (Slice 3), so fail closed as an explicit `admit`-equivalent gap
-        // when no harder `Burnt` error already fired.
+        // Spec 15 F3 / PRF-14 & Slice 3: `realizes` claims backed by declared `Protocol`,
+        // `Functionality`, and isolated `Simulator` declarations with no F5/F6/secret-escape
+        // errors hand off cleanly to Stage 4 `CoreV3Sim` via `sim_claim`. All other `realizes`
+        // and `indiff` claims STILL fail closed as an explicit `admit`-equivalent gap!
+        let qualify_sim_claim = is_declared_sim_candidate
+            && !has_failure
+            && !has_underbaked
+            && admit_count == 0;
         if let Some(claim) = &headers.claim {
             let unchecked_claim_label = match &claim.node {
-                Expr::Realizes { .. } => Some("claim `realizes`"),
+                Expr::Realizes { .. } if !qualify_sim_claim => Some("claim `realizes`"),
                 Expr::Indiff { .. } => Some("claim `indiff`"),
                 _ => None,
             };
@@ -2062,6 +2137,7 @@ impl<'a> ProofContext<'a> {
                 self.refine_map.get(name).cloned().unwrap_or_default()
             };
             profile.merge_from_decl_defaults(&self.all_decls);
+            self.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
             if self.has_quantum_threat_in_scope(headers) {
                 profile.quantum_target = true;
             }
@@ -2232,6 +2308,12 @@ impl<'a> ProofContext<'a> {
             OvenVerdict::Baked
         };
 
+        let sim_claim = if qualify_sim_claim && !has_failure && !has_underbaked && admit_count == 0 {
+            sim_claim_candidate
+        } else {
+            None
+        };
+
         TheoremProofReport {
             theorem_name: name.to_string(),
             protocol_blake3: self.ir.blake3_digest.clone(),
@@ -2245,6 +2327,7 @@ impl<'a> ProofContext<'a> {
             complexity,
             linkage_note,
             scheme_notion_claim,
+            sim_claim,
             diagnostics: diags,
         }
     }
@@ -2347,6 +2430,7 @@ impl<'a> ProofContext<'a> {
         &self,
         case_name: &str,
         is_corrupt_case: bool,
+        in_declared_sim_case: bool,
         corrupted_parties: &BTreeSet<String>,
         headers: &TheoremHeaders,
         items: &'a [Spanned<ProofItem>],
@@ -2354,6 +2438,9 @@ impl<'a> ProofContext<'a> {
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         scheme_notion_ctx: Option<(&str, &str, bool)>,
+        claimed_bound_str: &str,
+        proof_has_reduce: bool,
+        saw_bad_event_hop: &mut bool,
         scheme_notion_claim: &mut Option<SchemeNotionClaimInfo>,
         defined_games: &mut BTreeSet<String>,
         local_games: &mut BTreeMap<String, ResolvedGame>,
@@ -2419,6 +2506,7 @@ impl<'a> ProofContext<'a> {
                         let (hop, loss) = self.eval_strategy(
                             case_name,
                             is_corrupt_case,
+                            in_declared_sim_case,
                             corrupted_parties,
                             headers,
                             &cur_game,
@@ -2431,6 +2519,9 @@ impl<'a> ProofContext<'a> {
                             assumption_cone,
                             claim_anchors,
                             scheme_notion_ctx,
+                            claimed_bound_str,
+                            proof_has_reduce,
+                            saw_bad_event_hop,
                             scheme_notion_claim,
                             defined_games,
                             local_games,
@@ -2454,6 +2545,7 @@ impl<'a> ProofContext<'a> {
                     let (hop, loss) = self.eval_strategy(
                         case_name,
                         is_corrupt_case,
+                        in_declared_sim_case,
                         corrupted_parties,
                         headers,
                         "Start",
@@ -2466,6 +2558,9 @@ impl<'a> ProofContext<'a> {
                         assumption_cone,
                         claim_anchors,
                         scheme_notion_ctx,
+                        claimed_bound_str,
+                        proof_has_reduce,
+                        saw_bad_event_hop,
                         scheme_notion_claim,
                         defined_games,
                         local_games,
@@ -2517,8 +2612,8 @@ impl<'a> ProofContext<'a> {
                 ProofItem::Case {
                     kind,
                     parties,
+                    using,
                     body,
-                    ..
                 } => {
                     let nested_corrupt = kind.eq_ignore_ascii_case("corrupt")
                         || kind.eq_ignore_ascii_case("malicious")
@@ -2529,9 +2624,17 @@ impl<'a> ProofContext<'a> {
                             covered_corrupt_parties.insert(p.trim().to_string());
                         }
                     }
+                    let nested_in_declared_sim = in_declared_sim_case
+                        && (!nested_corrupt
+                            || using.as_ref().is_some_and(|u| {
+                                let st = format_expr_compact(&u.node);
+                                let sb = st.split('(').next().unwrap_or(&st).trim();
+                                self.defined_simulators.contains(sb)
+                            }));
                     self.eval_proof_items(
                         case_name,
                         is_corrupt_case || nested_corrupt,
+                        nested_in_declared_sim,
                         corrupted_parties,
                         headers,
                         body,
@@ -2539,6 +2642,9 @@ impl<'a> ProofContext<'a> {
                         assumption_cone,
                         claim_anchors,
                         scheme_notion_ctx,
+                        claimed_bound_str,
+                        proof_has_reduce,
+                        saw_bad_event_hop,
                         scheme_notion_claim,
                         defined_games,
                         local_games,
@@ -2568,6 +2674,7 @@ impl<'a> ProofContext<'a> {
         &self,
         case_name: &str,
         is_corrupt_case: bool,
+        in_declared_sim_case: bool,
         corrupted_parties: &BTreeSet<String>,
         headers: &TheoremHeaders,
         from_game: &str,
@@ -2580,6 +2687,9 @@ impl<'a> ProofContext<'a> {
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         scheme_notion_ctx: Option<(&str, &str, bool)>,
+        claimed_bound_str: &str,
+        proof_has_reduce: bool,
+        saw_bad_event_hop: &mut bool,
         scheme_notion_claim: &mut Option<SchemeNotionClaimInfo>,
         defined_games: &BTreeSet<String>,
         local_games: &BTreeMap<String, ResolvedGame>,
@@ -2878,19 +2988,31 @@ impl<'a> ProofContext<'a> {
                 // 5. High-level `.oven` rewrite hint verification (NO blind whitelist!).
                 if handled_sexpr {
                     // Already validated S-expr pair above; falls through to F3 check below.
+                    if status == HopStatus::Verified && in_declared_sim_case {
+                        mechanically_verified = true;
+                    }
                 } else if strategy.args.is_empty() {
-                    status = HopStatus::Failed;
-                    *has_failure = true;
-                    detail = format!("hop '{from_game} ~> {to_game}' via {kind} has no rewrite rule or S-expression obligation");
-                    diags.push(
-                        DiagnosticEnvelope::error(
-                            "E_PROVER_UNKNOWN_REWRITE",
-                            OvenVerdict::Burnt,
-                            span,
-                            detail.clone(),
-                        )
-                        .with_repair("Supply a registered Lean-sound rewrite rule ID or two CryptoLang s-expressions."),
-                    );
+                    if in_declared_sim_case && status == HopStatus::Verified {
+                        // Spec 15 Slice 3: Inside a declared-simulator `realizes` case, defer
+                        // exact simulation equivalence to Stage 4 `CoreV3Sim`.
+                        mechanically_verified = true;
+                        detail = format!(
+                            "simulation equivalence '{from_game} ~> {to_game}' deferred to CoreV3Sim"
+                        );
+                    } else {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!("hop '{from_game} ~> {to_game}' via {kind} has no rewrite rule or S-expression obligation");
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_UNKNOWN_REWRITE",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_repair("Supply a registered Lean-sound rewrite rule ID or two CryptoLang s-expressions."),
+                        );
+                    }
                 } else {
                     let mut unknown_hints = Vec::new();
                     let mut checked_hints = Vec::new();
@@ -2989,6 +3111,9 @@ impl<'a> ProofContext<'a> {
                             .with_repair("Use a registered Lean-sound rule ID from proofoven-rewrite or explicit CryptoLang s-expressions."),
                         );
                     } else if status == HopStatus::Verified {
+                        if in_declared_sim_case {
+                            mechanically_verified = true;
+                        }
                         detail = format!("verified rewrite obligation(s): {}", checked_hints.join(", "));
                     }
                 }
@@ -3221,9 +3346,11 @@ impl<'a> ProofContext<'a> {
                         }
 
                         if status == HopStatus::Verified {
-                            if is_standalone_by {
+                            if (is_standalone_by || !both_endpoints_are_defined_games)
+                                && matches!(scheme_notion_ctx, Some((_, _, true)))
+                            {
                                 if let Some((sname, nname, true)) = scheme_notion_ctx {
-                                    // Spec 15 Slice 1: Well-formed `claim: S is N` + `by reduce A using R`
+                                    // Spec 15 Slices 1 & 2: Well-formed `claim: S is N` + `by reduce A using R`
                                     // linkage handoff. Do NOT fabricate V1/V2 traces; `bake.rs` STILL caps
                                     // to `Proofed` until the V3 semantic certificate engine verifies it.
                                     *scheme_notion_claim = Some(SchemeNotionClaimInfo {
@@ -3231,6 +3358,12 @@ impl<'a> ProofContext<'a> {
                                         notion_name: nname.to_string(),
                                         assumption_name: target_assump.clone(),
                                         reduction_name: rname.to_string(),
+                                        assumptions: assuming_only.to_vec(),
+                                        has_bad_event_hop: *saw_bad_event_hop,
+                                        is_hybrid_kem_dem: self
+                                            .defined_functor_schemes
+                                            .contains(sname),
+                                        claimed_bound: claimed_bound_str.to_string(),
                                     });
                                     mechanically_verified = true;
                                     detail = format!(
@@ -3370,15 +3503,10 @@ impl<'a> ProofContext<'a> {
                 }
             }
             "hybrid" => {
-                let range_expr = strategy.args.first().map(|a| &a.node);
-                let mult = range_expr
-                    .map(extract_hybrid_multiplier)
-                    .unwrap_or_else(|| SymCoeff::var("delta"));
-                let using_ref = strategy
-                    .args
-                    .get(1)
-                    .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
-                    .unwrap_or_default();
+                let is_functor_ind_cpa = matches!(
+                    scheme_notion_ctx,
+                    Some((sname, "IND_CPA", true)) if self.defined_functor_schemes.contains(sname)
+                );
 
                 // Check negative loss or undeclared assumptions in explicit loss.
                 if let Some(ref exp_b) = explicit_loss {
@@ -3411,72 +3539,147 @@ impl<'a> ProofContext<'a> {
                     }
                 }
 
-                let ref_known = using_ref.is_empty()
-                    || self.known_decls.contains(&using_ref)
-                    || assump_in_cone(&using_ref, assumption_cone);
+                if is_functor_ind_cpa {
+                    // Spec 15 Slice 4: Declared functor scheme `claim: S is IND_CPA` proved via `by hybrid`
+                    // hands off cleanly to Stage 4 `CoreV3Hybrid` (which verifies the 2-step KEM-DEM
+                    // hybrid ASTs in Rust + Lean 4 and fails closed on any error).
+                    let using_ref = strategy
+                        .args
+                        .get(1)
+                        .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
+                        .unwrap_or_default();
+                    let ref_known = using_ref.is_empty()
+                        || using_ref == "Hybrid_KEM_DEM"
+                        || self.known_decls.contains(&using_ref)
+                        || assump_in_cone(&using_ref, assumption_cone);
+                    if !ref_known {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!("hybrid step lemma/assumption '{using_ref}' not found");
+                        diags.push(DiagnosticEnvelope::error(
+                            "E_PROVER_UNSAT_OBLIGATION",
+                            OvenVerdict::Burnt,
+                            span,
+                            format!(
+                                "hop '{from_game} ~> {to_game}' references unknown hybrid lemma '{using_ref}'"
+                            ),
+                        ));
+                    } else if let Some(exp_b) = explicit_loss.clone() {
+                        hop_loss = exp_b;
+                    } else if let Some(step_b) = self.lemma_bounds.get(&using_ref) {
+                        let range_expr = strategy.args.first().map(|a| &a.node);
+                        let mult = range_expr
+                            .map(extract_hybrid_multiplier)
+                            .unwrap_or_else(|| SymCoeff::constant(1.0));
+                        hop_loss = step_b.mul_by_coeff(&mult);
+                    } else {
+                        let mut sum_adv = BoundExpr::zero();
+                        for a in assuming_only {
+                            if !a.is_empty() {
+                                sum_adv.add_assign(&BoundExpr::adv(a, SymCoeff::constant(1.0)));
+                            }
+                        }
+                        hop_loss = sum_adv;
+                    }
 
-                if !ref_known {
-                    status = HopStatus::Failed;
-                    *has_failure = true;
-                    detail = format!("hybrid step lemma/assumption '{using_ref}' not found");
-                    diags.push(DiagnosticEnvelope::error(
-                        "E_PROVER_UNSAT_OBLIGATION",
-                        OvenVerdict::Burnt,
-                        span,
-                        format!(
-                            "hop '{from_game} ~> {to_game}' references unknown hybrid lemma '{using_ref}'"
-                        ),
-                    ));
-                } else {
-                    let lemma_step_bound = self.lemma_bounds.get(&using_ref).cloned();
-                    match (explicit_loss.clone(), lemma_step_bound) {
-                        (None, Some(step_b)) => {
-                            hop_loss = step_b.mul_by_coeff(&mult);
-                        }
-                        (Some(exp_b), Some(step_b)) => {
-                            let expected = step_b.mul_by_coeff(&mult);
-                            if !step_b.is_zero() {
-                                let mms = expected.check_le(&exp_b);
-                                if !mms.is_empty() {
-                                    status = HopStatus::Failed;
-                                    *has_failure = true;
-                                    let first = &mms[0];
-                                    detail = format!("hybrid loss undercounted: {}", first.message());
-                                    diags.push(
-                                        DiagnosticEnvelope::error(
-                                            "E_LEAN_COST_MISMATCH",
-                                            OvenVerdict::Burnt,
-                                            span,
-                                            format!(
-                                                "hybrid hop '{from_game} ~> {to_game}' expected loss '{}' but claimed '{}'",
-                                                expected.format_canonical(),
-                                                exp_b.format_canonical()
-                                            ),
-                                        )
-                                        .with_cause(BurnCause::BoundFalsified),
-                                    );
-                                }
-                            }
-                            hop_loss = exp_b;
-                        }
-                        (Some(exp_b), None) => {
-                            hop_loss = exp_b;
-                        }
-                        (None, None) => {
-                            if using_ref.to_ascii_lowercase().contains("hvzk") {
-                                hop_loss = BoundExpr::zero();
-                            } else if !using_ref.is_empty() {
-                                hop_loss = BoundExpr::adv(&using_ref, mult.clone());
-                            }
+                    if status == HopStatus::Verified {
+                        if let Some((sname, "IND_CPA", true)) = scheme_notion_ctx {
+                            let first_assump = assuming_only.first().cloned().unwrap_or_default();
+                            *scheme_notion_claim = Some(SchemeNotionClaimInfo {
+                                scheme_name: sname.to_string(),
+                                notion_name: "IND_CPA".to_string(),
+                                assumption_name: first_assump,
+                                reduction_name: "Hybrid_KEM_DEM".to_string(),
+                                assumptions: assuming_only.to_vec(),
+                                has_bad_event_hop: false,
+                                is_hybrid_kem_dem: true,
+                                claimed_bound: claimed_bound_str.to_string(),
+                            });
+                            mechanically_verified = true;
+                            detail = format!(
+                                "functor hybrid KEM-DEM proof for '{sname} is IND_CPA' (ready for CoreV3Hybrid)"
+                            );
                         }
                     }
-                    if status == HopStatus::Verified {
-                        detail = format!(
-                            "hybrid induction over {} using '{}' (multiplier {})",
-                            strategy.detail,
-                            using_ref,
-                            mult.format_inline()
-                        );
+                } else {
+                    let range_expr = strategy.args.first().map(|a| &a.node);
+                    let mult = range_expr
+                        .map(extract_hybrid_multiplier)
+                        .unwrap_or_else(|| SymCoeff::var("delta"));
+                    let using_ref = strategy
+                        .args
+                        .get(1)
+                        .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
+                        .unwrap_or_default();
+
+                    let ref_known = using_ref.is_empty()
+                        || self.known_decls.contains(&using_ref)
+                        || assump_in_cone(&using_ref, assumption_cone);
+
+                    if !ref_known {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!("hybrid step lemma/assumption '{using_ref}' not found");
+                        diags.push(DiagnosticEnvelope::error(
+                            "E_PROVER_UNSAT_OBLIGATION",
+                            OvenVerdict::Burnt,
+                            span,
+                            format!(
+                                "hop '{from_game} ~> {to_game}' references unknown hybrid lemma '{using_ref}'"
+                            ),
+                        ));
+                    } else {
+                        let lemma_step_bound = self.lemma_bounds.get(&using_ref).cloned();
+                        match (explicit_loss.clone(), lemma_step_bound) {
+                            (None, Some(step_b)) => {
+                                hop_loss = step_b.mul_by_coeff(&mult);
+                            }
+                            (Some(exp_b), Some(step_b)) => {
+                                let expected = step_b.mul_by_coeff(&mult);
+                                if !step_b.is_zero() {
+                                    let mms = expected.check_le(&exp_b);
+                                    if !mms.is_empty() {
+                                        status = HopStatus::Failed;
+                                        *has_failure = true;
+                                        let first = &mms[0];
+                                        detail =
+                                            format!("hybrid loss undercounted: {}", first.message());
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_LEAN_COST_MISMATCH",
+                                                OvenVerdict::Burnt,
+                                                span,
+                                                format!(
+                                                    "hybrid hop '{from_game} ~> {to_game}' expected loss '{}' but claimed '{}'",
+                                                    expected.format_canonical(),
+                                                    exp_b.format_canonical()
+                                                ),
+                                            )
+                                            .with_cause(BurnCause::BoundFalsified),
+                                        );
+                                    }
+                                }
+                                hop_loss = exp_b;
+                            }
+                            (Some(exp_b), None) => {
+                                hop_loss = exp_b;
+                            }
+                            (None, None) => {
+                                if using_ref.to_ascii_lowercase().contains("hvzk") {
+                                    hop_loss = BoundExpr::zero();
+                                } else if !using_ref.is_empty() {
+                                    hop_loss = BoundExpr::adv(&using_ref, mult.clone());
+                                }
+                            }
+                        }
+                        if status == HopStatus::Verified {
+                            detail = format!(
+                                "hybrid induction over {} using '{}' (multiplier {})",
+                                strategy.detail,
+                                using_ref,
+                                mult.format_inline()
+                            );
+                        }
                     }
                 }
             }
@@ -3637,6 +3840,18 @@ impl<'a> ProofContext<'a> {
                         hop_loss = parse_bound_str("negl(lambda)");
                     }
                 } else {
+                let is_euf_cma_with_reduce = proof_has_reduce
+                    && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
+                let has_claimed_stat_term = headers.bound.as_ref().is_some_and(|b| {
+                    let pb = parse_bound_ast(&b.node);
+                    !pb.exact_stat_terms.is_empty() || pb.exact_constant.is_pos()
+                });
+                if is_euf_cma_with_reduce && has_claimed_stat_term {
+                    // Spec 15 Slice 2: `by bad_event(...)` without inline `| loss:` on an
+                    // `EUF_CMA` theorem with a positive guessing term in `bound:` defers exact
+                    // `q_V / 2^tag_bits` verification to Stage 4 `CoreV3Mac`.
+                    hop_loss = BoundExpr::zero();
+                } else {
                     status = HopStatus::Failed;
                     *has_failure = true;
                     detail =
@@ -3652,8 +3867,15 @@ impl<'a> ProofContext<'a> {
                         .with_cause(BurnCause::BoundFalsified),
                     );
                 }
+                }
 
                 if status == HopStatus::Verified {
+                    let is_euf_cma_with_reduce = proof_has_reduce
+                        && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
+                    if is_euf_cma_with_reduce {
+                        mechanically_verified = true;
+                        *saw_bad_event_hop = true;
+                    }
                     detail = format!(
                         "identical-until-bad hop{}",
                         using_lemma
@@ -3744,7 +3966,14 @@ impl<'a> ProofContext<'a> {
                     hop_loss = BoundExpr::zero();
                 }
                 if status == HopStatus::Verified {
-                    detail = "statistical TVD hop verified".to_string();
+                    if in_declared_sim_case && kind == "stat_tvd" {
+                        mechanically_verified = true;
+                        detail = format!(
+                            "statistical TVD simulation hop '{from_game} ~> {to_game}' deferred to CoreV3Sim"
+                        );
+                    } else {
+                        detail = "statistical TVD hop verified".to_string();
+                    }
                 }
             }
             "forking" => {
@@ -4804,9 +5033,195 @@ impl<'a> ProofContext<'a> {
             return false;
         }
         let low = base.to_ascii_lowercase();
-        self.declared_assumptions.contains(&low)
+        if self.declared_assumptions.contains(&low)
             || self.imported_assumptions.contains(&low)
+            || self.imported_notions.contains(&low)
             || is_known_std_assumption(base)
+            || crate::notions_lib::lookup_std_notion(base).is_some()
+        {
+            return true;
+        }
+        // Support functor-scheme / scheme-parameterized dotted notions such as
+        // `K.IND_CPA`, `D.OT_IND`, `K.KEM_IND_CPA`, `D.DEM_OT_IND`, `F.PRF`.
+        if let Some((prefix, suffix)) = base.rsplit_once('.') {
+            let prefix_in_scope = self.defined_schemes.contains(prefix)
+                || self.declared_scheme_params.contains(prefix)
+                || self.defined_stubs.contains(prefix)
+                || self.defined_modules.contains(prefix);
+            if prefix_in_scope {
+                let suf_low = suffix.to_ascii_lowercase();
+                if self.declared_assumptions.contains(&suf_low)
+                    || self.imported_assumptions.contains(&suf_low)
+                    || self.imported_notions.contains(&suf_low)
+                    || is_known_std_assumption(suffix)
+                    || crate::notions_lib::lookup_std_notion(suffix).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Seed `RefineProfile::declared_assumptions` with resolved standard security notions
+    /// (e.g., `OT_IND(D)`, `KEM_IND_CPA(K)`, `DEM_OT_IND(D)`, `K.IND_CPA`, `D.OT_IND`)
+    /// so `estimator.rs` does not report `UnknownAssumption(unmodeled)` for valid Slice 4
+    /// composition assumptions while leaving unknown assumptions like `PPHH(G)` unmodeled.
+    fn register_resolved_notion_assumptions_in_profile(
+        &self,
+        headers: &TheoremHeaders,
+        profile: &mut RefineProfile,
+    ) {
+        for expr in headers.assuming.iter().chain(headers.requires.iter()) {
+            let cname = canonical_assump_name(&format_expr_compact(&expr.node));
+            if cname.is_empty() || !self.is_resolved_assumption(&cname) {
+                continue;
+            }
+            let base = split_assump_base_and_params(&cname).0;
+            let base_low = base.to_ascii_lowercase();
+            let is_notion_or_dotted = base_low.contains('.')
+                || self.imported_notions.contains(&base_low)
+                || crate::notions_lib::lookup_std_notion(base).is_some()
+                || matches!(
+                    base_low.as_str(),
+                    "ot_ind"
+                        | "kem_ind_cpa"
+                        | "kem_ind_cca"
+                        | "dem_ot_ind"
+                        | "dem_ind_cpa"
+                        | "sym_ind_cpa"
+                        | "ow_cpa"
+                        | "cr"
+                );
+            if is_notion_or_dotted {
+                profile.declared_assumptions.insert(base_low);
+            }
+        }
+    }
+
+    /// Spec 15 Slice 3: Pre-check whether a `claim: P realizes F` theorem qualifies for
+    /// `CoreV3Sim` handoff (declared `Protocol`, declared `Functionality`, at least one
+    /// `case corrupt(...) using Sim:` branch, and EVERY referenced simulator is a declared
+    /// `TopDecl::Simulator` in scope).
+    fn analyze_sim_claim_candidate(
+        &self,
+        headers: &TheoremHeaders,
+        proof: &[Spanned<ProofItem>],
+    ) -> Option<SimClaimInfo> {
+        let claim = headers.claim.as_ref()?;
+        let Expr::Realizes { proto, func } = &claim.node else {
+            return None;
+        };
+        let proto_compact = format_expr_compact(&proto.node);
+        let protocol_name = proto_compact
+            .split('(')
+            .next()
+            .unwrap_or(&proto_compact)
+            .trim()
+            .to_string();
+        let func_compact = format_expr_compact(&func.node);
+        let functionality_name = func_compact
+            .split('(')
+            .next()
+            .unwrap_or(&func_compact)
+            .trim()
+            .to_string();
+
+        if !self.defined_protocols.contains(&protocol_name)
+            || !self.defined_functionalities.contains(&functionality_name)
+        {
+            return None;
+        }
+
+        let mut corrupt_cases = 0usize;
+        let mut all_sims_declared = true;
+        let mut simulator_names: Vec<String> = Vec::new();
+        let mut covered_cases: Vec<String> = Vec::new();
+        self.collect_sim_claim_cases(
+            proof,
+            &mut corrupt_cases,
+            &mut all_sims_declared,
+            &mut simulator_names,
+            &mut covered_cases,
+        );
+
+        if corrupt_cases == 0 || !all_sims_declared || simulator_names.is_empty() {
+            return None;
+        }
+
+        let threat = headers
+            .threat
+            .clone()
+            .or_else(|| self.protocol_threats.get(&protocol_name).cloned());
+
+        Some(SimClaimInfo {
+            protocol_name,
+            functionality_name,
+            threat,
+            simulator_names,
+            covered_cases,
+        })
+    }
+
+    fn collect_sim_claim_cases(
+        &self,
+        items: &[Spanned<ProofItem>],
+        corrupt_cases: &mut usize,
+        all_sims_declared: &mut bool,
+        simulator_names: &mut Vec<String>,
+        covered_cases: &mut Vec<String>,
+    ) {
+        for item in items {
+            if let ProofItem::Case {
+                kind,
+                parties,
+                using,
+                body,
+            } = &item.node
+            {
+                let is_corrupt = kind.eq_ignore_ascii_case("corrupt")
+                    || kind.eq_ignore_ascii_case("malicious")
+                    || kind.eq_ignore_ascii_case("sim");
+                if is_corrupt {
+                    *corrupt_cases += 1;
+                    let case_label = format!("{}({})", kind, parties.join(", "));
+                    if !covered_cases.contains(&case_label) {
+                        covered_cases.push(case_label);
+                    }
+                    if let Some(sim_expr) = using {
+                        let sim_txt = format_expr_compact(&sim_expr.node);
+                        let sim_base = sim_txt
+                            .split('(')
+                            .next()
+                            .unwrap_or(&sim_txt)
+                            .trim()
+                            .to_string();
+                        if self.defined_simulators.contains(&sim_base) {
+                            if !simulator_names.contains(&sim_base) {
+                                simulator_names.push(sim_base);
+                            }
+                        } else {
+                            *all_sims_declared = false;
+                        }
+                    } else {
+                        *all_sims_declared = false;
+                    }
+                } else if let Some(sim_expr) = using {
+                    let sim_txt = format_expr_compact(&sim_expr.node);
+                    let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
+                    if !self.defined_simulators.contains(sim_base) {
+                        *all_sims_declared = false;
+                    }
+                }
+                self.collect_sim_claim_cases(
+                    body,
+                    corrupt_cases,
+                    all_sims_declared,
+                    simulator_names,
+                    covered_cases,
+                );
+            }
+        }
     }
 
     /// Spec 14 PRF-05: Validate a statement inside a `proof:` block for constant
@@ -5998,6 +6413,14 @@ fn is_known_std_assumption(base: &str) -> bool {
             | "ind_cca"
             | "ind_cca1"
             | "ind_cca2"
+            | "ot_ind"
+            | "kem_ind_cpa"
+            | "kem_ind_cca"
+            | "dem_ot_ind"
+            | "dem_ind_cpa"
+            | "sym_ind_cpa"
+            | "ow_cpa"
+            | "cr"
             | "int_ctxt"
             | "int_ptxt"
             | "ae"
@@ -6391,6 +6814,19 @@ fn claim_is_syntactically_reflexive(claim: Option<&Spanned<Expr>>) -> bool {
     }
 }
 
+fn is_scheme_kind_param(param: &Param) -> bool {
+    let Some(TypeExpr::Named { path, .. }) = &param.ty else {
+        return false;
+    };
+    let Some(last) = path.last() else {
+        return false;
+    };
+    matches!(
+        last.trim().to_ascii_lowercase().as_str(),
+        "kem" | "symenc" | "aead" | "pke" | "mac" | "sig" | "hash" | "blockcipher"
+    )
+}
+
 /// Evaluate a `check_bound` expression recursively using exact `BoundExpr` arithmetic,
 /// resolving `claimed_bound`, `summed_bound`, `max(...)`, and `case <kind>(<parties>)` references.
 fn eval_check_bound_expr(
@@ -6455,5 +6891,360 @@ fn eval_check_bound_expr(
             Ok(parse_bound_ast(expr))
         }
         _ => Ok(parse_bound_ast(expr)),
+    }
+}
+
+#[cfg(test)]
+mod slices_2_4_handoff_tests {
+    use super::*;
+    use proofoven_ir::lower_and_check;
+    use proofoven_syntax::parse;
+
+    fn prove_strict(src: &str) -> ProverReport {
+        let ast = parse(src).unwrap_or_else(|e| panic!("parse failed: {e:?}\nsrc:\n{src}"));
+        let compiled = lower_and_check(ast);
+        prove_ir(
+            &compiled.ir,
+            &ProverConfig {
+                strict_l3: true,
+                cli_strict: true,
+                ..ProverConfig::default()
+            },
+        )
+    }
+
+    fn has_code(rep: &ProverReport, code: &str) -> bool {
+        rep.diagnostics.iter().any(|d| d.code == code)
+            || rep
+                .theorems
+                .iter()
+                .any(|t| t.diagnostics.iter().any(|d| d.code == code))
+    }
+
+    #[test]
+    fn slice2_prf_mac_euf_cma_with_reduce_and_bad_event_hands_off_cleanly() {
+        let src = r#"
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMacDemo(secparam lambda = 128):
+  stub F : Bits(128) -> Bits(128) -> Bits(128)
+
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return F(k, m)
+    verify(k: Bits(128), m: Bits(128), t: Bits(128)) -> Bool:
+      return t == F(k, m)
+
+  reduction R(A) for PRF(F):
+    distinguish(eval):
+      m <- A.query()
+      t = eval(m)
+      (m_star, t_star) <- A.forge(t)
+      return t_star == eval(m_star)
+
+  theorem prf_mac_euf_cma
+    assuming PRF(F)
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: Adv(PRF(F)) + q_V / 2^128
+  proof:
+    by reduce PRF(F) using R
+    by bad_event(guess) | loss: q_V / 2^128
+"#;
+        let rep = prove_strict(src);
+        assert_eq!(
+            rep.verdict,
+            OvenVerdict::Baked,
+            "Slice 2 PRF-MAC EUF-CMA should hand off cleanly, diags: {:?}",
+            rep.diagnostics
+        );
+        let thm = &rep.theorems[0];
+        assert_eq!(
+            thm.scheme_notion_claim,
+            Some(SchemeNotionClaimInfo {
+                scheme_name: "PrfMac".to_string(),
+                notion_name: "EUF_CMA".to_string(),
+                assumption_name: "PRF(F)".to_string(),
+                reduction_name: "R".to_string(),
+                assumptions: vec!["PRF(F)".to_string()],
+                has_bad_event_hop: true,
+                is_hybrid_kem_dem: false,
+                claimed_bound: "Adv(PRF(F)) + q_V / 2^128".to_string(),
+            })
+        );
+        assert!(thm.sim_claim.is_none());
+    }
+
+    #[test]
+    fn slice2_prf_mac_standalone_reduce_and_negative_bad_event_guards() {
+        // Standalone `by reduce PRF(F) using R` (no bad_event hop) still hands off cleanly.
+        let standalone = r#"
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMacSolo(secparam lambda = 128):
+  stub F : Bits(128) -> Bits(128) -> Bits(128)
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return F(k, m)
+    verify(k: Bits(128), m: Bits(128), t: Bits(128)) -> Bool:
+      return t == F(k, m)
+  reduction R(A) for PRF(F):
+    distinguish(eval):
+      m <- A.query()
+      return eval(m)
+  theorem prf_mac_solo
+    assuming PRF(F)
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: Adv(PRF(F)) + q_V / 2^128
+  proof:
+    by reduce PRF(F) using R
+"#;
+        let rep_solo = prove_strict(standalone);
+        assert_eq!(rep_solo.verdict, OvenVerdict::Baked, "{:?}", rep_solo.diagnostics);
+        let info = rep_solo.theorems[0].scheme_notion_claim.as_ref().unwrap();
+        assert!(!info.has_bad_event_hop);
+        assert_eq!(info.claimed_bound, "Adv(PRF(F)) + q_V / 2^128");
+
+        // Negative: `by bad_event` WITHOUT `by reduce` on EUF_CMA STILL fails closed (F3).
+        let no_reduce = r#"
+level L3
+module BadOnly(secparam lambda = 128):
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+  theorem no_red
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: q_V / 2^128
+  proof:
+    by bad_event(guess) | loss: q_V / 2^128
+"#;
+        let rep_nr = prove_strict(no_reduce);
+        assert_eq!(rep_nr.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_nr, "E_PROVER_UNCHECKED_TACTIC"));
+        assert!(rep_nr.theorems[0].scheme_notion_claim.is_none());
+
+        // Negative: `by bad_event` on free-standing games STILL fails closed (F3).
+        let free_games = r#"
+level L3
+module FreeBad:
+  game G0:
+    return 0
+  game G1:
+    return 1
+  theorem free_bad
+    claim: G0 ~=_s G1
+    bound: q_V / 2^128
+  proof:
+    G0 ~> G1 by bad_event(guess) | loss: q_V / 2^128
+"#;
+        let rep_fg = prove_strict(free_games);
+        assert_eq!(rep_fg.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_fg, "E_PROVER_UNCHECKED_TACTIC"));
+    }
+
+    #[test]
+    fn slice3_declared_simulator_hands_off_and_undeclared_or_missing_case_fails_closed() {
+        let valid_sim = r#"
+level L3
+module OtpSimDemo:
+  functionality F_OTP:
+    parties: Sender, Receiver
+    on input(Sender, Send(msg)):
+      deliver(Receiver, Recv(msg))
+
+  protocol OneTimePad
+    realizes F_OTP
+    threat unbounded passive
+  :
+    parties: [Sender, Receiver]
+    pad <-$ Bits(256)
+    round 1:
+      Sender:
+        ct = xor_bytes(msg, pad)
+      Sender -> Receiver: ct
+    round 2:
+      Receiver:
+        pt = xor_bytes(ct, pad)
+        output Recv(pt)
+
+  simulator Sim_OTP for OneTimePad realizing F_OTP:
+    fake_ct <-$ Bits(256)
+    output fake_ct
+
+  theorem otp_sim_sec
+    threat unbounded passive
+    claim: OneTimePad realizes F_OTP
+    bound: 0
+  proof:
+    case honest(Sender, Receiver):
+      by egg (otp_perfect)
+    case corrupt(Receiver) using Sim_OTP:
+      Real(OneTimePad) ~> Ideal(Sim_OTP) by stat_tvd | loss: 0
+"#;
+        let rep = prove_strict(valid_sim);
+        assert_eq!(
+            rep.verdict,
+            OvenVerdict::Baked,
+            "Slice 3 declared simulator should hand off cleanly: {:?}",
+            rep.diagnostics
+        );
+        assert_eq!(
+            rep.theorems[0].sim_claim,
+            Some(SimClaimInfo {
+                protocol_name: "OneTimePad".to_string(),
+                functionality_name: "F_OTP".to_string(),
+                threat: Some("unbounded passive".to_string()),
+                simulator_names: vec!["Sim_OTP".to_string()],
+                covered_cases: vec!["corrupt(Receiver)".to_string()],
+            })
+        );
+
+        // Negative: missing corrupt(Sender) under malicious 1-of-2 threat STILL fails F5!
+        let missing_case = valid_sim.replace("unbounded passive", "malicious static (1-of-2, PPT)");
+        let rep_mc = prove_strict(&missing_case);
+        assert_eq!(rep_mc.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_mc, "E_PROVER_MISSING_CORRUPT_CASE"));
+        assert!(rep_mc.theorems[0].sim_claim.is_none());
+
+        // Negative: undeclared simulator STILL fails F3!
+        let undeclared_sim = valid_sim.replace(
+            "  simulator Sim_OTP for OneTimePad realizing F_OTP:\n    fake_ct <-$ Bits(256)\n    output fake_ct\n",
+            "",
+        );
+        let rep_us = prove_strict(&undeclared_sim);
+        assert_eq!(rep_us.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_us, "E_PROVER_UNCHECKED_TACTIC"));
+        assert!(rep_us.theorems[0].sim_claim.is_none());
+    }
+
+    #[test]
+    fn slice4_functor_hybrid_pke_hands_off_and_rejects_unknown_assumptions_or_non_functor() {
+        let valid_hybrid = r#"
+level L3
+import std.notions.{IND_CPA, KEM_IND_CPA}
+
+module HybridDemo(secparam lambda = 128):
+  scheme HybridPKE(K: KEM, D: SymEnc) is PKE:
+    keygen():
+      return K.keygen()
+    encrypt(pk, m):
+      (c_kem, k_dem) = K.encapsulate(pk)
+      c_dem = D.encrypt(k_dem, m)
+      return (c_kem, c_dem)
+    decrypt(sk, c):
+      (c_kem, c_dem) = c
+      k_dem = K.decapsulate(sk, c_kem)
+      return D.decrypt(k_dem, c_dem)
+
+  theorem hybrid_pke_cpa
+    assuming KEM_IND_CPA(K), DEM_OT_IND(D)
+    threat chosen-plaintext adversary (PPT)
+    claim: HybridPKE is IND_CPA
+    bound: Adv(KEM_IND_CPA(K)) + Adv(DEM_OT_IND(D))
+  proof:
+    by hybrid i in 1..=2
+"#;
+        let rep = prove_strict(valid_hybrid);
+        assert_eq!(
+            rep.verdict,
+            OvenVerdict::Baked,
+            "Slice 4 functor HybridPKE should hand off cleanly: {:?}",
+            rep.diagnostics
+        );
+        assert_eq!(
+            rep.theorems[0].scheme_notion_claim,
+            Some(SchemeNotionClaimInfo {
+                scheme_name: "HybridPKE".to_string(),
+                notion_name: "IND_CPA".to_string(),
+                assumption_name: "KEM_IND_CPA(K)".to_string(),
+                reduction_name: "Hybrid_KEM_DEM".to_string(),
+                assumptions: vec!["KEM_IND_CPA(K)".to_string(), "DEM_OT_IND(D)".to_string()],
+                has_bad_event_hop: false,
+                is_hybrid_kem_dem: true,
+                claimed_bound: "Adv(DEM_OT_IND(D)) + Adv(KEM_IND_CPA(K))".to_string(),
+            })
+        );
+
+        // Dotted parameter syntax `K.IND_CPA, D.OT_IND` also resolves cleanly.
+        let dotted = valid_hybrid
+            .replace("KEM_IND_CPA(K), DEM_OT_IND(D)", "K.IND_CPA, D.OT_IND")
+            .replace(
+                "Adv(KEM_IND_CPA(K)) + Adv(DEM_OT_IND(D))",
+                "Adv(K.IND_CPA) + Adv(D.OT_IND)",
+            );
+        let rep_dot = prove_strict(&dotted);
+        assert_eq!(
+            rep_dot.verdict,
+            OvenVerdict::Baked,
+            "K.IND_CPA, D.OT_IND should hand off cleanly: {:?}",
+            rep_dot.diagnostics
+        );
+
+        // Negative: unknown assumption `FAKE_ASSUMP(K)` STILL fails PRF-06!
+        let fake_assump = valid_hybrid
+            .replace("KEM_IND_CPA(K)", "FAKE_ASSUMP(K)");
+        let rep_fake = prove_strict(&fake_assump);
+        assert_eq!(rep_fake.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_fake, "E_PROVER_UNKNOWN_ASSUMPTION"));
+
+        // Negative: dropped DEM assumption in bound STILL fails bound algebra!
+        let dropped_bound = valid_hybrid.replace(
+            "bound: Adv(KEM_IND_CPA(K)) + Adv(DEM_OT_IND(D))",
+            "bound: Adv(KEM_IND_CPA(K))",
+        );
+        let rep_drop = prove_strict(&dropped_bound);
+        assert_eq!(rep_drop.verdict, OvenVerdict::Burnt);
+        assert!(has_code(&rep_drop, "E_LEAN_BOUND_MISMATCH"));
+
+        // Negative: `by hybrid` on non-functor scheme STILL fails closed (F3)!
+        let non_functor = r#"
+level L3
+module NonFunctor(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  scheme PlainPKE is PKE:
+    keygen():
+      return 0
+  theorem non_functor_hybrid
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: PlainPKE is IND_CPA
+    bound: 2 * Adv(DDH(G))
+  proof:
+    by hybrid i in 1..=2 using DDH(G)
+"#;
+        let rep_nf = prove_strict(non_functor);
+        assert_eq!(rep_nf.verdict, OvenVerdict::Underbaked);
+        assert!(has_code(&rep_nf, "E_PROVER_UNCHECKED_TACTIC"));
+        assert!(rep_nf.theorems[0].scheme_notion_claim.is_none());
+    }
+
+    #[test]
+    fn scheme_notion_claim_info_serde_backwards_compat() {
+        let legacy_json = r#"{
+            "scheme_name": "MyElGamal",
+            "notion_name": "IND_CPA",
+            "assumption_name": "DDH(G)",
+            "reduction_name": "R"
+        }"#;
+        let parsed: SchemeNotionClaimInfo =
+            serde_json::from_str(legacy_json).expect("legacy 4-field JSON must deserialize");
+        assert_eq!(parsed.scheme_name, "MyElGamal");
+        assert!(parsed.assumptions.is_empty());
+        assert!(!parsed.has_bad_event_hop);
+        assert!(!parsed.is_hybrid_kem_dem);
+        assert!(parsed.claimed_bound.is_empty());
     }
 }

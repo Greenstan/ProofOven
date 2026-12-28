@@ -596,6 +596,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         recommended_fix: "Use default scheme parameters or declare a concrete specialized `scheme`",
     },
     DiagnosticSpec {
+        code: "E_SCHEME_FUNCTOR_ARITY",
+        severity: Severity::Error,
+        verdict_hint: "`✗ RAW`",
+        category: DiagnosticCategory::SyntaxTypePurity,
+        emitter_crate: "proofoven-ir",
+        status: DiagnosticStatus::Active,
+        meaning: "Functor scheme instantiation `S(arg1, ...)` supplied the wrong number of scheme arguments for its declared scheme parameters",
+        recommended_fix: "Pass one scheme argument for each scheme-typed parameter declared on the functor scheme",
+    },
+    DiagnosticSpec {
         code: "E_MODULE_INSTANTIATION_UNSUPPORTED",
         severity: Severity::Error,
         verdict_hint: "`✗ RAW`",

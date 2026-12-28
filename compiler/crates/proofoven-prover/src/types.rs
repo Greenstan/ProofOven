@@ -102,13 +102,35 @@ pub struct ComplexityEstimate {
 }
 
 /// Metadata for a validated `claim: <Scheme> is <Notion>` theorem proved via
-/// `by reduce <Assump> using <Reduction>` (Spec 15 Slice 1).
+/// `by reduce <Assump> using <Reduction>` or functor `by hybrid` (Spec 15 Slices 1, 2, 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemeNotionClaimInfo {
     pub scheme_name: String,
     pub notion_name: String,
     pub assumption_name: String,
     pub reduction_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub has_bad_event_hop: bool,
+    #[serde(default)]
+    pub is_hybrid_kem_dem: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claimed_bound: String,
+}
+
+/// Metadata for a validated `claim: <Protocol> realizes <Functionality>` theorem
+/// backed by declared isolated `simulator` declaration(s) (Spec 15 Slice 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimClaimInfo {
+    pub protocol_name: String,
+    pub functionality_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threat: Option<String>,
+    #[serde(default)]
+    pub simulator_names: Vec<String>,
+    #[serde(default)]
+    pub covered_cases: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +149,8 @@ pub struct TheoremProofReport {
     pub linkage_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme_notion_claim: Option<SchemeNotionClaimInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_claim: Option<SimClaimInfo>,
     pub diagnostics: Vec<DiagnosticEnvelope>,
 }
 

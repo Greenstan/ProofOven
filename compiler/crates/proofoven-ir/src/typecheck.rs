@@ -10326,6 +10326,7 @@ fn infer_builtin_call_ret(callee: &Expr) -> CanonType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContainerKind {
     Scheme,
+    FunctorScheme { arity: usize },
     Module,
 }
 
@@ -10343,6 +10344,22 @@ const VALID_SCHEME_KIND_SUGGESTIONS: &[&str] = &[
 
 fn is_valid_scheme_kind(kind: &str) -> bool {
     proofoven_syntax::keywords::is_scheme_kind(kind) || matches!(kind, "Aead" | "AEAD")
+}
+
+fn is_scheme_kind_type_expr(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
+            is_valid_scheme_kind(&path[0])
+        }
+        _ => false,
+    }
+}
+
+fn is_functor_scheme_params(params: &[Param]) -> bool {
+    !params.is_empty()
+        && params
+            .iter()
+            .all(|p| !p.is_secparam && p.ty.as_ref().is_some_and(is_scheme_kind_type_expr))
 }
 
 fn non_callable_literal_kind(expr: &Expr) -> Option<&'static str> {
@@ -10373,16 +10390,34 @@ fn collect_direct_containers(
 ) {
     for item in items {
         match &item.node {
-            TopDecl::Scheme { name, .. } => {
-                scope.containers.insert(name.clone(), ContainerKind::Scheme);
+            TopDecl::Scheme { name, params, .. } => {
+                let kind = if is_functor_scheme_params(params) {
+                    ContainerKind::FunctorScheme {
+                        arity: params.len(),
+                    }
+                } else {
+                    ContainerKind::Scheme
+                };
+                scope.containers.insert(name.clone(), kind);
             }
             TopDecl::Module { name, body, .. } => {
                 scope.containers.insert(name.clone(), ContainerKind::Module);
                 let mut members = BTreeMap::new();
                 for sub in body {
                     match &sub.node {
-                        TopDecl::Scheme { name: sname, .. } => {
-                            members.insert(sname.clone(), ContainerKind::Scheme);
+                        TopDecl::Scheme {
+                            name: sname,
+                            params: sparams,
+                            ..
+                        } => {
+                            let kind = if is_functor_scheme_params(sparams) {
+                                ContainerKind::FunctorScheme {
+                                    arity: sparams.len(),
+                                }
+                            } else {
+                                ContainerKind::Scheme
+                            };
+                            members.insert(sname.clone(), kind);
                         }
                         TopDecl::Module { name: mname, .. } => {
                             members.insert(mname.clone(), ContainerKind::Module);
@@ -10928,6 +10963,25 @@ fn check_calls_in_expr(
                     _ => None,
                 };
                 match container_hit {
+                    Some((ContainerKind::FunctorScheme { arity }, sname)) => {
+                        if args.len() != arity {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_SCHEME_FUNCTOR_ARITY",
+                                    OvenVerdict::Raw,
+                                    span,
+                                    format!(
+                                        "functor scheme `{sname}` expects {arity} scheme argument(s), got {}",
+                                        args.len()
+                                    ),
+                                )
+                                .with_cause(BurnCause::SyntaxOrTypeError)
+                                .with_repair(format!(
+                                    "Pass exactly {arity} scheme argument(s) to `{sname}(...)`."
+                                )),
+                            );
+                        }
+                    }
                     Some((ContainerKind::Scheme, sname)) => {
                         diags.push(
                             DiagnosticEnvelope::error(

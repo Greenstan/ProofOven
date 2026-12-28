@@ -9,6 +9,9 @@
 pub mod cert;
 pub mod cert_v2;
 pub mod core_v3;
+pub mod core_v3_hybrid;
+pub mod core_v3_mac;
+pub mod core_v3_sim;
 pub mod crypto_expr;
 pub mod game_ir;
 pub mod hop;

@@ -16,3 +16,6 @@ import ProofOven.Kernel.HCoeff
 import ProofOven.Kernel.Indiff
 import ProofOven.Kernel.Agm
 import ProofOven.Kernel.CoreV3
+import ProofOven.Kernel.CoreV3Mac
+import ProofOven.Kernel.CoreV3Sim
+import ProofOven.Kernel.CoreV3Hybrid

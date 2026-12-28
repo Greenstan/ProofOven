@@ -1,0 +1,52 @@
+// Spec 15 Slice 3b canonical benchmark (Gate G-S3b): Shamir 2-of-3 Passive realizing F_SecretShare
+level L3
+
+module ShamirSimDemo(secparam lambda = 128):
+  functionality F_SecretShare:
+    parties: P1, P2, P3
+    leakage: share_len: Nat
+
+    on input(P1, Share(secret)):
+      leak(share_len = 1)
+      deliver(P1, Done(1))
+
+  protocol Shamir2of3
+    realizes F_SecretShare
+    threat passive (1-of-3, unbounded)
+  :
+    parties: P1, P2, P3
+    r <-$ Z(17)
+
+    round 1:
+      P1:
+        s1 = (secret + r * 1) % 17
+        s2 = (secret + r * 2) % 17
+        s3 = (secret + r * 3) % 17
+      P1 -> P2: s2
+      P1 -> P3: s3
+
+    round 2:
+      P1:
+        output Done(1)
+      P2:
+        output s2
+      P3:
+        output s3
+
+  simulator Sim_Shamir for Shamir2of3 realizing F_SecretShare:
+    sim_share <-$ Z(17)
+    output (share_len, sim_share)
+
+  theorem shamir_2of3_passive
+    threat passive (1-of-3, unbounded)
+    claim: Shamir2of3 realizes F_SecretShare
+    bound: 0
+  proof:
+    case corrupt(P1) using Sim_Shamir:
+      by stat_tvd (shamir_linear_mask)
+
+    case corrupt(P2) using Sim_Shamir:
+      by stat_tvd (shamir_linear_mask)
+
+    case corrupt(P3) using Sim_Shamir:
+      by stat_tvd (shamir_linear_mask)

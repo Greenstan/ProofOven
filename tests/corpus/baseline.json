@@ -4253,15 +4253,13 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block06": {
-        "error_codes": [
-          "E_ADEQ_UNKNOWN_REALIZES"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Underbaked",
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block07": {
@@ -4289,13 +4287,15 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block09": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_UNKNOWN_REALIZES"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
+        "status": "fail",
         "tag": "oven",
-        "verdict": null,
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block10": {
@@ -4329,6 +4329,16 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block13": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/05-proofs-and-baking.md#block14": {
         "error_codes": [
           "E_SCHEME_ROLE_AMBIGUOUS",
           "E_SCHEME_SHAPE_MISMATCH"
@@ -4343,6 +4353,36 @@
           "W_SCHEME_DETERMINISTIC_ENCRYPT",
           "W_SCHEME_NO_KEYGEN"
         ]
+      },
+      "docs/guide/05-proofs-and-baking.md#block15": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/05-proofs-and-baking.md#block16": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/05-proofs-and-baking.md#block17": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block01": {
         "error_codes": [],
@@ -6392,6 +6432,42 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": []
+      },
+      "tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_slices234/otp_f_smt_sim_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_slices234/prf_mac_euf_cma_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_slices234/shamir_2of3_sim_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
       }
     },
     "website": {
@@ -8072,11 +8148,11 @@
         "total": 79
       },
       "docs": {
-        "checked": 129,
+        "checked": 133,
         "failed": 10,
-        "ok": 119,
+        "ok": 123,
         "planned": 0,
-        "total": 129
+        "total": 133
       },
       "editors": {
         "checked": 1,
@@ -8100,11 +8176,11 @@
         "total": 13
       },
       "tests": {
-        "checked": 104,
+        "checked": 108,
         "failed": 3,
-        "ok": 101,
+        "ok": 105,
         "planned": 0,
-        "total": 104
+        "total": 108
       },
       "website": {
         "checked": 160,
@@ -8114,10 +8190,10 @@
         "total": 160
       }
     },
-    "checked": 806,
+    "checked": 814,
     "failed": 157,
-    "ok": 649,
+    "ok": 657,
     "planned": 19,
-    "total": 825
+    "total": 833
   }
 }

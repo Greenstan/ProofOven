@@ -31,6 +31,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+pub use crate::certcheck_v3_slices234::{
+    certify_any_v3_with_lean, certify_v3_hybrid_with_lean, certify_v3_mac_with_lean,
+    certify_v3_sim_with_lean, synthesize_any_v3_for_theorem, synthesize_v3_hybrid_for_theorem,
+    synthesize_v3_mac_for_theorem, synthesize_v3_sim_for_theorem, theorem_targets_v3, V3AnyCert,
+    V3AnySynthesisOutcome,
+};
+
 /// Strict Lean 4 axiom whitelist for `ProofOven.Kernel.CoreV3` certificates.
 pub const V3_ALLOWED_AXIOMS: &[&str] = &["propext", "Quot.sound"];
 
@@ -133,7 +140,7 @@ impl ReductionCostCounters {
     }
 }
 
-fn flatten_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
+pub(crate) fn flatten_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
     for item in items {
         out.push(item);
         match &item.node {
@@ -372,11 +379,25 @@ fn extract_claim_from_ast(
                             .map(|e| proofoven_prover::bound_algebra::format_expr_compact(&e.node))
                             .unwrap_or_default();
                         if !reduction_name.is_empty() {
+                            let assumptions = headers
+                                .assuming
+                                .iter()
+                                .map(|e| proofoven_prover::bound_algebra::format_expr_compact(&e.node))
+                                .collect();
+                            let claimed_bound = headers
+                                .bound
+                                .as_ref()
+                                .map(|e| proofoven_prover::bound_algebra::format_expr_compact(&e.node))
+                                .unwrap_or_default();
                             return Some(SchemeNotionClaimInfo {
                                 scheme_name: scheme_name.clone(),
                                 notion_name: notion_name.clone(),
                                 assumption_name,
                                 reduction_name,
+                                assumptions,
+                                has_bad_event_hop: false,
+                                is_hybrid_kem_dem: false,
+                                claimed_bound,
                             });
                         }
                     }

@@ -109,6 +109,10 @@ fn elgamal_demo_full_spec15_passes_ir_and_prover_linkage_and_fails_under_quantum
             notion_name: "IND_CPA".to_string(),
             assumption_name: "DDH(G)".to_string(),
             reduction_name: "R".to_string(),
+            assumptions: vec!["DDH(G)".to_string()],
+            has_bad_event_hop: false,
+            is_hybrid_kem_dem: false,
+            claimed_bound: "Adv(DDH(G))".to_string(),
         })
     );
     // Soundness (F1/F3): prover must NOT fabricate V1/V2 traces for `claim: S is N`.
