@@ -403,6 +403,7 @@ impl<'de> Deserialize<'de> for NonNegRat {
 /// `const_part + ∑_{k} terms[k] * k`, where every symbolic key denotes a non-negative
 /// cryptographic advantage or probability term.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RatBound {
     pub const_part: NonNegRat,
     #[serde(default)]

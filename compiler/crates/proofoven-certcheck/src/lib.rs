@@ -14,7 +14,7 @@ pub mod rat;
 pub use cert::{
     check_certificate, check_certificate_json, check_certificate_json_with_limits,
     compute_cert_blake3, AttachedLratProof, CertCheckResult, CheckLimits, ProofCertificateV1,
-    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS,
+    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES, MAX_JSON_DEPTH,
 };
 pub use crypto_expr::{
     apply_rule_at, apply_rule_root, canonical_rule_ids, canonical_rule_table, has_free_var,

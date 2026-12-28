@@ -351,6 +351,9 @@ enum Commands {
     VerifyCert {
         /// Path to canonical `ProofCertificateV1` JSON file
         cert: PathBuf,
+        /// Independently parse & lower `<FILE>` and enforce pre-checker header binding (`E_CERT_SOURCE_MISMATCH`)
+        #[arg(long)]
+        source: Option<PathBuf>,
         /// Override path to `lean/` Lake workspace directory
         #[arg(long)]
         lean_root: Option<PathBuf>,
@@ -882,10 +885,11 @@ where
         }
         Commands::VerifyCert {
             cert,
+            source,
             lean_root,
             both,
             json,
-        } => bake::cmd_verify_cert(&cert, lean_root.as_deref(), both, json, &cfg),
+        } => bake::cmd_verify_cert(&cert, source.as_deref(), lean_root.as_deref(), both, json, &cfg),
         Commands::Estimate {
             file,
             scheme,

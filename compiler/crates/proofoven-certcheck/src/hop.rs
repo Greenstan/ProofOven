@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 /// Legacy raw-string rewrite step (unconditionally forbidden at L3!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CryptoStep {
     pub rule_id: String,
     pub direction: String,
@@ -21,7 +22,7 @@ pub struct CryptoStep {
 
 /// Machine-checkable classification of statistical / information-theoretic methods.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StatMethod {
     TotalVariation,
     LeftoverHashLemma,
@@ -43,7 +44,7 @@ impl StatMethod {
 
 /// Variant of the QROM One-Way-to-Hiding (O2H) lemma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum O2hVariant {
     StandardO2h,
     SemiClassicalO2h,
@@ -53,6 +54,7 @@ pub enum O2hVariant {
 
 /// Identical-until-bad event hop evidence (`Pr[bad] <= pr_bad_bound <= hop.loss`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BadEventEvidence {
     pub bad_flag: String,
     pub identical_outside: bool,
@@ -61,6 +63,7 @@ pub struct BadEventEvidence {
 
 /// Statistical / information-theoretic distance hop evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatisticalEvidence {
     pub method: StatMethod,
     pub detail: String,
@@ -69,6 +72,7 @@ pub struct StatisticalEvidence {
 
 /// Reduction to a declared computational hardness assumption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReductionEvidence {
     pub assumption_name: String,
     pub adversary_name: String,
@@ -78,6 +82,7 @@ pub struct ReductionEvidence {
 
 /// QROM One-Way-to-Hiding (O2H) hop evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QromO2hEvidence {
     pub variant: O2hVariant,
     pub query_count: u64,
@@ -87,6 +92,7 @@ pub struct QromO2hEvidence {
 
 /// Patarin H-Coefficient / Chi-Squared transcript ratio hop evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HCoeffEvidence {
     pub bad_flag: String,
     pub bad_prob_bound: RatBound,
@@ -95,6 +101,7 @@ pub struct HCoeffEvidence {
 
 /// Maurer-Renner-Holenstein (MRH04) indifferentiability hop evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IndiffEvidence {
     pub construction: String,
     pub ideal_primitive: String,
@@ -105,6 +112,7 @@ pub struct IndiffEvidence {
 
 /// Algebraic Group Model (AGM) + Schwartz-Zippel hop evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgmEvidence {
     pub group_name: String,
     pub assumption_name: String,
@@ -117,6 +125,7 @@ pub struct AgmEvidence {
 
 /// External Lean 4 witness with explicit `#print axioms` audit list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeanWitnessEvidence {
     pub theorem_name: String,
     #[serde(default)]
@@ -125,7 +134,7 @@ pub struct LeanWitnessEvidence {
 
 /// Typed justification evidence for an individual game hop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HopEvidence {
     /// Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace verified against the 152-rule table.
     CryptoExprEquiv {
@@ -177,6 +186,7 @@ pub enum HopEvidence {
 
 /// A single game hop in a ProofOven security reduction chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HopProof {
     pub from_game: String,
     pub to_game: String,

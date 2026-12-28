@@ -18,7 +18,7 @@ pub type CnfFormula = Vec<CnfClause>;
 
 /// An LRAT derivation step: either a RUP clause addition with explicit hint IDs or a deletion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LratStep {
     Add {
         cid: u64,

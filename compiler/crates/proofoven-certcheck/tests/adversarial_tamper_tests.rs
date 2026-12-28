@@ -1420,3 +1420,386 @@ fn tamper_47_lrat_dos_clause_limit() {
     assert!(!res.accepted);
     assert!(matches!(res.reject_reason, Some(RejectReason::LratInvalid { .. })));
 }
+
+// ============================================================================
+// Tamper Vectors 48-53: Canonical JSON Anti-Smuggling, Duplicate Keys, Bombs
+// ============================================================================
+
+#[test]
+fn tamper_48_unknown_fields_smuggling_rejected_everywhere() {
+    let cert = make_valid_base_cert();
+    let base_json = serde_json::to_string(&cert).unwrap();
+    assert!(check_certificate_json(&base_json).accepted);
+
+    // 1. Top-level ProofCertificateV1 unknown field
+    let smuggled_top = format!(
+        "{},\"smuggled_flag\":true}}",
+        &base_json[..base_json.len() - 1]
+    );
+    let res = check_certificate_json(&smuggled_top);
+    assert!(!res.accepted);
+    assert!(matches!(res.reject_reason, Some(RejectReason::MalformedJson { .. })));
+
+    // 2. Unknown field inside HopProof
+    let smuggled_hop = base_json.replacen(
+        "\"from_game\":\"G0\"",
+        "\"from_game\":\"G0\",\"evil_hop_field\":42",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_hop).accepted);
+
+    // 3. Unknown field inside CryptoExprEquiv (struct variant of HopEvidence)
+    let smuggled_ce = base_json.replacen(
+        "\"kind\":\"crypto_expr_equiv\"",
+        "\"kind\":\"crypto_expr_equiv\",\"extra_ce\":1",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_ce).accepted);
+
+    // 4. Unknown field inside BadEvent (newtype variant of HopEvidence)
+    let smuggled_bad = base_json.replacen(
+        "\"kind\":\"bad_event\"",
+        "\"kind\":\"bad_event\",\"extra_bad\":1",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_bad).accepted);
+
+    // 5. Unknown field inside Reduction (newtype variant of HopEvidence)
+    let smuggled_red = base_json.replacen(
+        "\"kind\":\"reduction\"",
+        "\"kind\":\"reduction\",\"extra_red\":\"oops\"",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_red).accepted);
+
+    // 6. Unknown field inside CryptoExprStep
+    let smuggled_step = base_json.replacen(
+        "\"rule_id\":\"rw_add_comm\"",
+        "\"rule_id\":\"rw_add_comm\",\"extra_step\":true",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_step).accepted);
+
+    // 7. Unknown field inside CryptoExpr
+    let smuggled_expr = base_json.replacen(
+        "\"node\":\"var\"",
+        "\"node\":\"var\",\"extra_node\":0",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_expr).accepted);
+
+    // 8. Unknown field inside ExprPath
+    let smuggled_path = base_json.replacen(
+        "\"step\":\"bin_r\"",
+        "\"step\":\"bin_r\",\"extra_path\":0",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_path).accepted);
+
+    // 9. Unknown field inside RatBound
+    let smuggled_rb = base_json.replacen(
+        "\"const_part\":{",
+        "\"extra_rb\":0,\"const_part\":{",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_rb).accepted);
+
+    // 10. Unknown field inside NonNegRat
+    let smuggled_rat = base_json.replacen(
+        "\"den\":\"1000\"",
+        "\"den\":\"1000\",\"extra_rat\":1",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_rat).accepted);
+
+    // 11. Unknown field inside AttachedLratProof and LratStep
+    let smuggled_lrat_att = base_json.replacen(
+        "\"name\":\"sbox_diff_unsat\"",
+        "\"name\":\"sbox_diff_unsat\",\"extra_lrat\":1",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_lrat_att).accepted);
+
+    let smuggled_lrat_step = base_json.replacen(
+        "\"kind\":\"add\"",
+        "\"kind\":\"add\",\"extra_lrat_step\":1",
+        1,
+    );
+    assert!(!check_certificate_json(&smuggled_lrat_step).accepted);
+
+    // 12. Direct serde check on remaining structs/enums: CheckLimits, CryptoConst, StatMethod,
+    // HCoeff, Indiff, Agm, QromO2h, Statistical, LeanWitness, LratStep::Del
+    assert!(serde_json::from_str::<CheckLimits>(
+        r#"{"max_hops":1,"max_expr_depth":1,"max_expr_nodes":1,"max_rat_bits":1,"max_lrat_clauses":1,"extra":1}"#
+    ).is_err());
+    assert!(serde_json::from_str::<CryptoConst>(
+        r#"{"kind":"nat","value":5,"extra":1}"#
+    ).is_err());
+    assert!(serde_json::from_str::<StatMethod>(
+        r#"{"kind":"custom","name":"foo","extra":1}"#
+    ).is_err());
+    assert!(serde_json::from_str::<LratStep>(
+        r#"{"kind":"del","cid":5,"ids":[1],"extra":1}"#
+    ).is_err());
+
+    // Verify all other HopEvidence variants round-trip cleanly via JSON AND reject unknown fields
+    let variants: Vec<ProofCertificateV1> = vec![
+        single_hop_cert(
+            vec![],
+            bound_rat(1, 512),
+            bound_rat(1, 512),
+            HopEvidence::Statistical(StatisticalEvidence {
+                method: StatMethod::LeftoverHashLemma,
+                detail: "lhl".into(),
+                distance_max: bound_rat(1, 512),
+            }),
+        ),
+        single_hop_cert(
+            vec![],
+            bound_rat(1, 64),
+            bound_rat(1, 64),
+            HopEvidence::QromO2h(QromO2hEvidence {
+                variant: O2hVariant::SemiClassicalO2h,
+                query_count: 16,
+                detail: "o2h".into(),
+                extract_bound: bound_rat(1, 64),
+            }),
+        ),
+        single_hop_cert(
+            vec![],
+            bound_rat(3, 100),
+            bound_rat(3, 100),
+            HopEvidence::HCoeff(HCoeffEvidence {
+                bad_flag: "bad_tx".into(),
+                bad_prob_bound: bound_rat(2, 100),
+                ratio_deficit_bound: bound_rat(1, 100),
+            }),
+        ),
+        single_hop_cert(
+            vec![],
+            bound_rat(1, 1024),
+            bound_rat(1, 1024),
+            HopEvidence::Indiff(IndiffEvidence {
+                construction: "KeccakSponge".into(),
+                ideal_primitive: "RandomPermutation".into(),
+                simulator: "LazyPermSim".into(),
+                sim_isolated: true,
+                dist_bound: bound_rat(1, 1024),
+            }),
+        ),
+        single_hop_cert(
+            vec!["q-SDH".into()],
+            bound_rat(1, 1024),
+            bound_rat(1, 1024),
+            HopEvidence::Agm(AgmEvidence {
+                group_name: "BLS12-381".into(),
+                assumption_name: "q-SDH".into(),
+                poly_degree: 8,
+                field_bits: 255,
+                extract_bound: bound_rat(1, 1024),
+                quantum_threat: false,
+            }),
+        ),
+        single_hop_cert(
+            vec![],
+            RatBound::zero(),
+            RatBound::zero(),
+            HopEvidence::LeanWitness(LeanWitnessEvidence {
+                theorem_name: "ProofOven.Cert.Ok".into(),
+                axioms: vec!["propext".into()],
+            }),
+        ),
+    ];
+
+    for variant_cert in variants {
+        let j = serde_json::to_string(&variant_cert).unwrap();
+        assert!(
+            check_certificate_json(&j).accepted,
+            "valid JSON round-trip failed for {j}"
+        );
+        // Inject unknown field right after `"evidence":{`
+        let tampered = j.replacen("\"evidence\":{", "\"evidence\":{\"smuggled\":true,", 1);
+        let res = check_certificate_json(&tampered);
+        assert!(
+            !res.accepted,
+            "smuggled field in evidence MUST be rejected: {tampered}"
+        );
+        assert!(matches!(
+            res.reject_reason,
+            Some(RejectReason::MalformedJson { .. })
+        ));
+    }
+}
+
+#[test]
+fn tamper_49_duplicate_json_key_top_level() {
+    let cert = make_valid_base_cert();
+    let json = serde_json::to_string(&cert).unwrap();
+    let dup = format!("{},\"schema_version\":1}}", &json[..json.len() - 1]);
+    let res = check_certificate_json(&dup);
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::DuplicateJsonKey {
+            key: "schema_version".into()
+        })
+    );
+    assert_eq!(
+        res.diagnostic_code.as_deref(),
+        Some("E_CERT_DUPLICATE_JSON_KEY")
+    );
+}
+
+#[test]
+fn tamper_50_duplicate_json_key_deeply_nested_unicode_and_large_object() {
+    let cert = make_valid_base_cert();
+    let json = serde_json::to_string(&cert).unwrap();
+
+    // 1. Deeply nested duplicate key inside NonNegRat
+    let dup_nested = json.replacen("\"den\":\"1000\"", "\"den\":\"1000\",\"den\":\"1000\"", 1);
+    let res = check_certificate_json(&dup_nested);
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::DuplicateJsonKey { key: "den".into() })
+    );
+    assert_eq!(
+        res.diagnostic_code.as_deref(),
+        Some("E_CERT_DUPLICATE_JSON_KEY")
+    );
+
+    // 2. Deeply nested duplicate key inside CryptoExprStep
+    let dup_step = json.replacen(
+        "\"rule_id\":\"rw_add_comm\"",
+        "\"rule_id\":\"rw_add_comm\",\"rule_id\":\"rw_xor_comm\"",
+        1,
+    );
+    let res2 = check_certificate_json(&dup_step);
+    assert!(!res2.accepted);
+    assert_eq!(
+        res2.reject_reason,
+        Some(RejectReason::DuplicateJsonKey {
+            key: "rule_id".into()
+        })
+    );
+    assert_eq!(
+        res2.diagnostic_code.as_deref(),
+        Some("E_CERT_DUPLICATE_JSON_KEY")
+    );
+
+    // 3. Unicode-escape smuggling: `"protocol\u005fname"` collides with `"protocol_name"`
+    let dup_unicode = format!(
+        "{},\"protocol\\u005fname\":\"Evil\"}}",
+        &json[..json.len() - 1]
+    );
+    let res3 = check_certificate_json(&dup_unicode);
+    assert!(!res3.accepted);
+    assert_eq!(
+        res3.reject_reason,
+        Some(RejectReason::DuplicateJsonKey {
+            key: "protocol_name".into()
+        })
+    );
+    assert_eq!(
+        res3.diagnostic_code.as_deref(),
+        Some("E_CERT_DUPLICATE_JSON_KEY")
+    );
+
+    // 4. Large object (> 32 keys) duplicate detection (exercises BTreeSet upgrade)
+    let mut big_obj = String::from("{");
+    for i in 0..45 {
+        big_obj.push_str(&format!("\"k{i}\":{i},"));
+    }
+    big_obj.push_str("\"k12\":999}");
+    let res4 = check_certificate_json(&big_obj);
+    assert!(!res4.accepted);
+    assert_eq!(
+        res4.reject_reason,
+        Some(RejectReason::DuplicateJsonKey { key: "k12".into() })
+    );
+    assert_eq!(
+        res4.diagnostic_code.as_deref(),
+        Some("E_CERT_DUPLICATE_JSON_KEY")
+    );
+}
+
+#[test]
+fn tamper_51_trailing_garbage_rejected_and_trailing_whitespace_accepted() {
+    let cert = make_valid_base_cert();
+    let json = serde_json::to_string(&cert).unwrap();
+
+    // Legal trailing RFC 8259 whitespace MUST accept
+    let with_ws = format!("  \n\t {json} \r\n\t ");
+    assert!(check_certificate_json(&with_ws).accepted);
+
+    // Any trailing non-whitespace bytes MUST reject as MalformedJson
+    for suffix in [" trailing", "{}", " 0", ",", " null", "\x00"] {
+        let bad = format!("{json}{suffix}");
+        let res = check_certificate_json(&bad);
+        assert!(!res.accepted, "trailing suffix {suffix:?} must be rejected");
+        assert!(matches!(
+            res.reject_reason,
+            Some(RejectReason::MalformedJson { .. })
+        ));
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_MALFORMED_JSON"));
+    }
+}
+
+#[test]
+fn tamper_52_deeply_nested_json_bombs_rejected_without_panic() {
+    // 1. Just over depth limit (129 nested arrays)
+    let bomb_129 = format!("{}{}", "[".repeat(129), "]".repeat(129));
+    let res1 = check_certificate_json(&bomb_129);
+    assert!(!res1.accepted);
+    assert_eq!(
+        res1.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_json_depth".into(),
+            actual: 129,
+            limit: MAX_JSON_DEPTH as u64,
+        })
+    );
+    assert_eq!(res1.diagnostic_code.as_deref(), Some("E_CERT_RESOURCE_LIMIT"));
+
+    // 2. Massive 50,000-deep array bomb (would blow stack in recursive parser)
+    let bomb_50k = format!("{}{}", "[".repeat(50_000), "]".repeat(50_000));
+    let res2 = check_certificate_json(&bomb_50k);
+    assert!(!res2.accepted);
+    assert_eq!(
+        res2.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_json_depth".into(),
+            actual: 129,
+            limit: MAX_JSON_DEPTH as u64,
+        })
+    );
+
+    // 3. Massive 5,000-deep nested object bomb
+    let obj_bomb = format!("{}1{}", "{\"a\":".repeat(5_000), "}".repeat(5_000));
+    let res3 = check_certificate_json(&obj_bomb);
+    assert!(!res3.accepted);
+    assert_eq!(
+        res3.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_json_depth".into(),
+            actual: 129,
+            limit: MAX_JSON_DEPTH as u64,
+        })
+    );
+}
+
+#[test]
+fn tamper_53_oversized_json_payload_exceeds_16mib() {
+    let oversized = " ".repeat(MAX_JSON_BYTES + 1);
+    let res = check_certificate_json(&oversized);
+    assert!(!res.accepted);
+    assert_eq!(
+        res.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_json_bytes".into(),
+            actual: (MAX_JSON_BYTES + 1) as u64,
+            limit: MAX_JSON_BYTES as u64,
+        })
+    );
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_RESOURCE_LIMIT"));
+}

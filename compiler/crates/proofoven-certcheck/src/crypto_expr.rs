@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 /// Symbolic or numeric constants in `CryptoExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CryptoConst {
     Zero,
     One,
@@ -23,7 +23,7 @@ pub enum CryptoConst {
 
 /// Unary cryptographic, algebraic, MBA, oracle, frame, and game operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CryptoUnOp {
     Neg,
     BvNot,
@@ -40,7 +40,7 @@ pub enum CryptoUnOp {
 
 /// Binary cryptographic, algebraic, MBA, oracle, frame, and game operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CryptoBinOp {
     // Bitwise / MBA
     Xor,
@@ -84,7 +84,7 @@ pub enum CryptoBinOp {
 
 /// Deep-embedded cryptographic expression AST mirroring `ProofOven.Kernel.CryptoExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "node", content = "data", rename_all = "snake_case")]
+#[serde(tag = "node", content = "data", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CryptoExpr {
     Var(String),
     Const(CryptoConst),
@@ -97,7 +97,7 @@ pub enum CryptoExpr {
 
 /// Typed subexpression path addressing a node inside a `CryptoExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "step", content = "next", rename_all = "snake_case")]
+#[serde(tag = "step", content = "next", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExprPath {
     Here,
     UnArg(Box<ExprPath>),
@@ -233,7 +233,7 @@ impl ExprPath {
 
 /// Direction in which a rewrite rule is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RewriteDir {
     Forward,
     Backward,
@@ -249,6 +249,7 @@ pub struct RewriteRule {
 
 /// A single verified deep-embedded AST rewrite step inside a zero-TCB proof trace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CryptoExprStep {
     pub rule_id: String,
     pub dir: RewriteDir,
