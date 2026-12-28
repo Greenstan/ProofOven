@@ -53,6 +53,8 @@ flowchart LR
     P5 --> P6["Phase 6 (V3.5+)\nFoundational Depth,\nZero-TCB Game Lowering,\nTrace Equiv & Perf Leadership"]
     P6 --> P7["Phase 7 (V4.0)\nIndependent proofoven-certcheck\n& Advanced Cryptanalysis Tracks"]
     P7 --> P8["Phase 8 (V4.5+)\nSelf-Hosted Certified\n.oven Standard Library"]
+    P8 --> P9["Phase 9 (V5.0+)\nVM/AOT Opts, std.lattice\n& Proof Rigor"]
+    P9 --> P10["Phase 10 (V5.5+)\nEasyCrypt-Grade Kernel Soundness\n(GameIr + ProofCertificateV2)"]
 ```
 
 ### Phase 0 — Core Skeleton, Rich `oven` CLI, `ProofOven.kitchen` & L0 Sketch Mode *(Months 1–2 | Essential)*
@@ -142,6 +144,14 @@ flowchart LR
 * **Workstream 9.2 — First-Class `std.lattice.Lattice` (Shipped) & Advanced Cryptanalysis Tracks (moved from former Phase 7):**
   - **First-Class `std.lattice.Lattice` (Shipped):** Exact arbitrary-precision `BigInt` lattice values in `proofoven-eval` backed by `#![forbid(unsafe_code)]` `proofoven-lattice` (`Lattice(rows)`, `from_generating_set`, `q_ary_perp`, `q_ary_image`, `ntru`, `knapsack`, `kannan`, `hnp`; basis-independent HNF `==` and `v in L`; `.basis`/`.rank`/`.dim`/`.modulus`; 17 methods covering LLL/BKZ with unimodular transforms, HNF, Babai/exact CVP, exact SVP, Klein/GPV `sample_gaussian`, GSO, scaled dual, `det_sq`, `covolume`, `gh`, `rhf`, `orthogonality_defect`, `is_lll_reduced`; `@constant_time` `E_TYPE_SECRET_VARTIME_OP` guard; `E_LATTICE_RANK_DEFICIENT`, `E_LATTICE_DIM_MISMATCH`, and `W_LATTICE_BUDGET_HIT` diagnostics; `wasm32`-clean).
   - **Advanced Cryptanalysis Tracks:** Generic Multivariate Coppersmith (`proofoven-lattice`), Bounded Protocol/Spec Symbolic Checker (`proto_falsify`), Generic Symmetric Cipher Front-End, and pure-Rust SIQS (`BRK-RSA-SIQS`) / explicit GNFS boundary — all `#![forbid(unsafe_code)]`, `wasm32`-clean, deterministically budgeted, and independently re-verified (`reexecuted_verified: true`).
+
+### Phase 10 — V5.5+ EasyCrypt-Grade Kernel Soundness (`GameIr` + `ProofCertificateV2`) *(See [`specs/12-phase10-proof-certificate-v2/plan.md`](12-phase10-proof-certificate-v2/plan.md))*
+* **Goal:** Upgrade ProofOven's certifying kernel from `ProofCertificateV1` (expression-only `CryptoExpr` + label/boolean-checked hops) to `ProofCertificateV2` (deep-embedded stateful `GameIr` AST + `FinSPMF` denotational semantics + replayable kernel-checked proofs for every hop kind + 1-to-1 pure-Rust `proofoven-certcheck` V2 mirror + zero-`sorry` Lean 4 metatheory), matching EasyCrypt's soundness with a far smaller TCB.
+* **Build:**
+  - **Pillar 1 — Deep-Embedded Stateful `GameIr` AST:** `lean/ProofOven/Kernel/GameIr.lean` (`Assign`, `Sample`, `If`, `Loop`, `OracleCall`, `AdvCall`, monotonic `SetFlag`, `Return`; `FinSPMF` semantics `evalGame` on top of `PRHL.lean`) + 1-to-1 `#![forbid(unsafe_code)]` Rust mirror `proofoven-certcheck::game_ir`, replacing string-only game endpoints with `games: BTreeMap<GameId, GameIr>`.
+  - **Pillar 2 — Replayable Kernel-Checked Hop Rules (`HopProofV2.lean` / `hop_v2.rs`):** `ProgramEquiv` (8 pRHL steps: `AlphaRename`, `DeadAssignElim`, `SwapIndependent`, `BijectiveSample`, `ExprRewriteAt`, `InlineCall`, `LoopUnroll`, `BranchCollapse`), `BadEventV2` (kernel-computed syntactic identical-until-bad + exact `PrBadProof`, eliminating `identical_outside: bool`), `ReductionV2` (explicit reduction context `R : GameIr` + canonical `(L_A, R_A)` + private-state isolation + two `ProgramEquiv` traces), `StatisticalV2` (7 structured exact `NonNegRat` rules), `HybridLiftV2` (indexed template `H(i)` + `H(0)`/`H(N)` witnesses + exact `N * eps` scaling), structured `QromO2hV2`/`HCoeffV2`/`IndiffV2` (AST-checked simulator isolation)/`AgmV2`/`TreeForkingV2`/`LratUnsatV2`, and live-audited `LeanWitnessV2`.
+  - **Pillar 3 — Prover, Bridge, CLI & Aeneas TCB Harness:** `CanonGame -> GameIr` lowering, `emit_certcheck_v2` / `emit_lean_from_cert_v2` differential oracle, `--cert-v2` on `oven bake` + auto-detect V1/V2 in `oven verify-cert`, Lean 4 metatheory (`GameIrSoundness.lean`, registered in `AxiomAudit.lean`), and reproducible Charon+Aeneas contract/harness (`AeneasCertCheck.lean` + `scripts/verify_certcheck_aeneas.sh`).
+* **Go/No-Go Gate (6 Gates):** 12 EasyCrypt-class `.oven` L3 V2 proofs certified with `--cert-v2 --certify-both`; 35+ adversarial V2 soundness mutants rejected by BOTH Rust & Lean 4; 10,000+ randomized Rust <-> Lean 4 differential fuzz tests (100% agreement, 0 panics); Lean 4 metatheory audited with 0 `sorry` and `[propext, Classical.choice, Quot.sound]` only; `< 2 ms` Rust V2 check and `< 5 s` Lean 4 check.
 
 
 ---

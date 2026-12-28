@@ -1,0 +1,22 @@
+// Phase 10 Gate 1 (EC08): Sponge / Keccak Indifferentiability
+// 100% keyboard ASCII, isolated simulator Sim_Sponge, capacity c = 512, PPT threat.
+
+level L3
+
+module EC08_Sponge_Indifferentiability(secparam lambda = 256):
+  game Sponge_Keccak:
+    state = P(m xor iv)
+    out = truncate_r(state)
+    return out
+
+  game IdealRO:
+    out <-$ Bits(lambda)
+    return out
+
+  theorem sponge_keccak_indiff
+    threat distinguisher (PPT)
+    claim: Sponge_Keccak indiff IdealRO using Sim_Sponge
+    bound: q^2 / 2^512
+  proof:
+    Sponge_Keccak
+      ~> IdealRO by indiff (Sim_Sponge, c = 512, q = 1024) | loss: q^2 / 2^512

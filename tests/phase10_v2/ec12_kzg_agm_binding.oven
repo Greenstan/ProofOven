@@ -1,0 +1,33 @@
+// Phase 10 Gate 1 (EC12): KZG Polynomial Commitment Evaluation Binding in the AGM
+// 100% keyboard ASCII, PrimeOrderGroup, DLOG(G) in AGM(G) + Schwartz-Zippel degree bound.
+
+level L3
+import std.assump.DLOG
+
+module EC12_KZG_AGM_Binding(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_KZG_Bind:
+    tau <-$ Z_q
+    c_poly = g^(p_eval(tau))
+    w_proof = g^(q_eval(tau))
+    return (c_poly, w_proof)
+
+  game Ideal_KZG_Bind:
+    tau <-$ Z_q
+    c_poly = g^(p_eval(tau))
+    return (c_poly, 0)
+
+  theorem kzg_eval_binding_agm
+    assuming DLOG(G)
+    threat   malicious algebraic adversary (PPT) in AGM(G)
+    claim:   Real_KZG_Bind ~=_c Ideal_KZG_Bind
+    bound:   d / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_KZG_Bind
+      ~> Ideal_KZG_Bind by agm (DLOG(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(DLOG(G))
+
+  refine kzg_eval_binding_agm:
+    profile: d = 16, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256

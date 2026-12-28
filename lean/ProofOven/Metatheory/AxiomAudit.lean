@@ -15,6 +15,10 @@ import ProofOven.Kernel.HopProof
 import ProofOven.Kernel.HCoeff
 import ProofOven.Kernel.Indiff
 import ProofOven.Kernel.Agm
+import ProofOven.Kernel.GameIr
+import ProofOven.Kernel.HopProofV2
+import ProofOven.Metatheory.GameIrSoundness
+import ProofOven.Interop.AeneasCertCheck
 import ProofOven.Measure
 
 namespace ProofOven.Metatheory.AxiomAudit
@@ -316,7 +320,24 @@ open Lean Elab Command in
     `ProofOven.Measure.CkksNoiseBudget.noiseAtLevel_mono,
     `ProofOven.Measure.CkksNoiseBudget.noiseAtLevel_le_closedForm,
     `ProofOven.Measure.ckks_depth_noise_sound,
-    `ProofOven.Measure.ckks_depth_noise_closed_form_sound
+    `ProofOven.Measure.ckks_depth_noise_closed_form_sound,
+    -- Phase 10: ProofCertificateV2 (GameIr / HopProofV2 / GameIrSoundness / AeneasCertCheck)
+    `ProofOven.Kernel.Domain.sampleSize_pos,
+    `ProofOven.Kernel.GameIr.listsDisjoint_sound,
+    `ProofOven.Kernel.GameIr.inlineAllOracleCalls_isolated,
+    `ProofOven.Kernel.pow2Nat_pos,
+    `ProofOven.Kernel.PrBadProof.checkBound_sound,
+    `ProofOven.Metatheory.GameIrSoundness.iterAddRatBound_le_scale,
+    `ProofOven.Metatheory.GameIrSoundness.prhl_bijective_sample_sound,
+    `ProofOven.Metatheory.GameIrSoundness.program_equiv_step_sound,
+    `ProofOven.Metatheory.GameIrSoundness.program_equiv_sound,
+    `ProofOven.Metatheory.GameIrSoundness.bad_event_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.reduction_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.hybrid_lift_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.statistical_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.indiff_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.checkHopChainV2_sound,
+    `ProofOven.Interop.AeneasCertCheck.refinement_soundness
   ]
   for thm in thms do
     if !env.contains thm then

@@ -1,6 +1,11 @@
 use crate::common::{dedup_diagnostics, emit_io_error, find_lean_root, worst_diagnostic_verdict};
 use crate::render::{make_table, render_card, RenderConfig};
 use comfy_table::{Cell, Color};
+use proofoven_certcheck::{
+    canonical_assumption_games, check_certificate_v2, inline_all_oracle_calls, CheckLimits,
+    CryptoBinOp, CryptoConst, CryptoExpr, Domain, GameIr, GameStmt, HopEvidenceV2, HopProofV2,
+    NonNegRat, PrBadProof, PrhlStep, ProofCertificateV2, RatBound, RigorLevel, StatRuleV2,
+};
 use proofoven_cryptanalysis::run_l1_falsifier;
 use proofoven_ir::{check_adequacy, lower_and_check, OvenVerdict};
 use proofoven_lean_bridge::verify_lrat_payload;
@@ -8,7 +13,7 @@ use proofoven_prover::mutants::soundness_mutant_suite;
 use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::{Expr, Level, Pattern, SourceFile, Stmt, TopDecl};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -328,23 +333,726 @@ pub(crate) fn run_soundness_mutant_suite(
     (rows, lean_root)
 }
 
+fn v2_var(s: &str) -> CryptoExpr {
+    CryptoExpr::Var(s.to_string())
+}
+
+fn v2_c0() -> CryptoExpr {
+    CryptoExpr::Const(CryptoConst::Zero)
+}
+
+fn v2_c1() -> CryptoExpr {
+    CryptoExpr::Const(CryptoConst::One)
+}
+
+fn v2_cnat(n: u64) -> CryptoExpr {
+    CryptoExpr::Const(CryptoConst::Nat(n))
+}
+
+fn v2_bin(op: CryptoBinOp, l: CryptoExpr, r: CryptoExpr) -> CryptoExpr {
+    CryptoExpr::BinOp(op, Box::new(l), Box::new(r))
+}
+
+fn v2_app(f: &str, args: Vec<CryptoExpr>) -> CryptoExpr {
+    CryptoExpr::App(f.to_string(), args)
+}
+
+fn v2_pow2_rat(num: u64, bits: u64) -> NonNegRat {
+    let mut base = NonNegRat::from_u64_ratio(1, 2).expect("1/2 valid");
+    let mut acc = NonNegRat::one();
+    let mut exp = bits;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc = acc.mul_exact(&base);
+        }
+        exp >>= 1;
+        if exp > 0 {
+            base = base.mul_exact(&base);
+        }
+    }
+    NonNegRat::from_u64(num).mul_exact(&acc)
+}
+
+fn v2_simple_game(name: &str, stmts: Vec<GameStmt>) -> GameIr {
+    GameIr {
+        name: name.to_string(),
+        params: Vec::new(),
+        private_state: Vec::new(),
+        stmts,
+    }
+}
+
+fn build_v2_mutant_cert(
+    games: Vec<GameIr>,
+    assumptions: Vec<&str>,
+    hops: Vec<HopProofV2>,
+    claimed_bound: RatBound,
+) -> ProofCertificateV2 {
+    let claim_start = games.first().map(|g| g.name.clone()).unwrap_or_default();
+    let claim_end = games.last().map(|g| g.name.clone()).unwrap_or_default();
+    let mut game_map = BTreeMap::new();
+    for g in games {
+        game_map.insert(g.name.clone(), g);
+    }
+    let mut cert = ProofCertificateV2 {
+        schema_version: 2,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "V2MutantTarget".to_string(),
+        theorem_name: "v2_mutant_security".to_string(),
+        typed_ir_blake3: "a".repeat(64),
+        proof_pure_digest: String::new(),
+        claim_start,
+        claim_end,
+        games: game_map,
+        declared_assumptions: assumptions.into_iter().map(String::from).collect(),
+        claimed_bound,
+        hops,
+        axioms: vec!["propext".to_string(), "Classical.choice".to_string()],
+        lrat_proofs: Vec::new(),
+    };
+    cert.seal_pure_digest();
+    cert
+}
+
+fn make_v2_valid_ddh_reduction_cert() -> ProofCertificateV2 {
+    let (ddh_real, ddh_ideal) =
+        canonical_assumption_games("DDH").expect("DDH canonical assumption games");
+    let reduction_ctx = GameIr {
+        name: "R_DDH".to_string(),
+        params: Vec::new(),
+        private_state: Vec::new(),
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "t".to_string(),
+                oracle_name: "O_DDH".to_string(),
+                args: Vec::new(),
+            },
+            GameStmt::AdvCall {
+                dst: "out".to_string(),
+                adv_id: "A".to_string(),
+                args: vec![v2_var("t")],
+                read_state: Vec::new(),
+                write_state: Vec::new(),
+            },
+            GameStmt::Return { expr: v2_var("out") },
+        ],
+    };
+    let g0_inlined = inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_real).expect("inline real");
+    let g1_inlined =
+        inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_ideal).expect("inline ideal");
+    let g0 = GameIr {
+        name: "G0".to_string(),
+        ..g0_inlined
+    };
+    let g1 = GameIr {
+        name: "G1".to_string(),
+        ..g1_inlined
+    };
+    let loss = RatBound::of_term("Adv(DDH)", NonNegRat::one());
+    let hop = HopProofV2 {
+        from_game: "G0".to_string(),
+        to_game: "G1".to_string(),
+        loss: loss.clone(),
+        evidence: HopEvidenceV2::ReductionV2 {
+            assumption_name: "DDH".to_string(),
+            reduction_ctx,
+            oracle_name: "O_DDH".to_string(),
+            real_steps: Vec::new(),
+            ideal_steps: Vec::new(),
+            advantage_factor: NonNegRat::one(),
+            reduction_loss_term: loss.clone(),
+            custom_assumption_games: None,
+        },
+    };
+    build_v2_mutant_cert(vec![g0, g1], vec!["DDH"], vec![hop], loss)
+}
+
+fn make_v2_valid_bad_event_cert() -> ProofCertificateV2 {
+    let g0 = v2_simple_game(
+        "G0",
+        vec![
+            GameStmt::Sample {
+                var: "r".to_string(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::If {
+                cond: v2_app("eq", vec![v2_var("r"), v2_c0()]),
+                then_stmts: vec![
+                    GameStmt::SetFlag {
+                        bad_flag: "bad".to_string(),
+                    },
+                    GameStmt::Assign {
+                        var: "out".to_string(),
+                        expr: v2_c1(),
+                    },
+                ],
+                else_stmts: vec![GameStmt::Assign {
+                    var: "out".to_string(),
+                    expr: v2_c0(),
+                }],
+            },
+            GameStmt::Return { expr: v2_var("out") },
+        ],
+    );
+    let g1 = v2_simple_game(
+        "G1",
+        vec![
+            GameStmt::Sample {
+                var: "r".to_string(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::If {
+                cond: v2_app("eq", vec![v2_var("r"), v2_c0()]),
+                then_stmts: vec![
+                    GameStmt::SetFlag {
+                        bad_flag: "bad".to_string(),
+                    },
+                    GameStmt::Assign {
+                        var: "out".to_string(),
+                        expr: v2_c0(),
+                    },
+                ],
+                else_stmts: vec![GameStmt::Assign {
+                    var: "out".to_string(),
+                    expr: v2_c0(),
+                }],
+            },
+            GameStmt::Return { expr: v2_var("out") },
+        ],
+    );
+    let bound = RatBound::of_rat(v2_pow2_rat(1, 128));
+    let hop = HopProofV2 {
+        from_game: "G0".to_string(),
+        to_game: "G1".to_string(),
+        loss: bound.clone(),
+        evidence: HopEvidenceV2::BadEventV2 {
+            bad_flag: "bad".to_string(),
+            pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
+            pr_bad_bound: bound.clone(),
+        },
+    };
+    build_v2_mutant_cert(vec![g0, g1], vec![], vec![hop], bound)
+}
+
+fn make_v2_valid_hybrid_cert() -> ProofCertificateV2 {
+    let make_h = |name: &str, idx_expr: CryptoExpr| {
+        v2_simple_game(
+            name,
+            vec![
+                GameStmt::Sample {
+                    var: "x".to_string(),
+                    domain: Domain::Bits { n: 128 },
+                },
+                GameStmt::SetFlag {
+                    bad_flag: "bad_hyb".to_string(),
+                },
+                GameStmt::Assign {
+                    var: "y".to_string(),
+                    expr: v2_app("step_fn", vec![v2_var("x"), idx_expr]),
+                },
+                GameStmt::Return { expr: v2_var("y") },
+            ],
+        )
+    };
+    let g0 = make_h("G0", v2_cnat(0));
+    let g1 = make_h("G1", v2_cnat(5));
+    let template = make_h("H_i", v2_var("i"));
+    let step_loss = RatBound::of_rat(v2_pow2_rat(1, 128));
+    let total_loss = RatBound::of_rat(v2_pow2_rat(5, 128));
+    let hop = HopProofV2 {
+        from_game: "G0".to_string(),
+        to_game: "G1".to_string(),
+        loss: total_loss.clone(),
+        evidence: HopEvidenceV2::HybridLiftV2 {
+            index_var: "i".to_string(),
+            hybrid_count: 5,
+            template,
+            start_steps: Vec::new(),
+            end_steps: Vec::new(),
+            step_loss: step_loss.clone(),
+            step_evidence: Box::new(HopEvidenceV2::BadEventV2 {
+                bad_flag: "bad_hyb".to_string(),
+                pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
+                pr_bad_bound: step_loss,
+            }),
+        },
+    };
+    build_v2_mutant_cert(vec![g0, g1], vec![], vec![hop], total_loss)
+}
+
+/// Phase 10 `ProofCertificateV2` soundness mutation suite (12 targeted GameIr + pRHL mutants).
+/// Every mutant constructs a sealed `ProofCertificateV2` attempting to smuggle an unsound
+/// proof step past `proofoven_certcheck::check_certificate_v2`.
+pub(crate) fn run_v2_soundness_mutant_suite() -> Vec<MutantResultRow> {
+    struct V2MutantSpec {
+        id: &'static str,
+        target: &'static str,
+        description: &'static str,
+        expected_codes: &'static [&'static str],
+        cert: ProofCertificateV2,
+    }
+
+    let mut specs: Vec<V2MutantSpec> = Vec::with_capacity(12);
+
+    // 1. MUT-V2-REDUCTION-LEAK
+    {
+        let mut cert = make_v2_valid_ddh_reduction_cert();
+        if let HopEvidenceV2::ReductionV2 {
+            ref mut reduction_ctx,
+            ..
+        } = cert.hops[0].evidence
+        {
+            reduction_ctx.stmts.insert(
+                1,
+                GameStmt::Assign {
+                    var: "leak".to_string(),
+                    expr: v2_var("a"),
+                },
+            );
+        }
+        cert.seal_pure_digest();
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-REDUCTION-LEAK",
+            target: "ReductionV2/DDH",
+            description: "Reduction context peeks at DDH assumption private exponent `a`",
+            expected_codes: &["E_CERT_V2_REDUCTION_PRIVATE_STATE_LEAK"],
+            cert,
+        });
+    }
+
+    // 2. MUT-V2-REDUCTION-BAD-CTX
+    {
+        let mut cert = make_v2_valid_ddh_reduction_cert();
+        cert.games
+            .get_mut("G0")
+            .expect("G0")
+            .stmts
+            .push(GameStmt::Assign {
+                var: "extra".to_string(),
+                expr: v2_c1(),
+            });
+        cert.seal_pure_digest();
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-REDUCTION-BAD-CTX",
+            target: "ReductionV2/DDH",
+            description: "Reduction context R[DDH.Real] fails to match claimed real game G0",
+            expected_codes: &["E_CERT_V2_REDUCTION_ENDPOINT_EQUIV_FAILED"],
+            cert,
+        });
+    }
+
+    // 3. MUT-V2-BAD-EVENT-DIFF-BEFORE
+    {
+        let mut cert = make_v2_valid_bad_event_cert();
+        cert.games.get_mut("G1").expect("G1").stmts[0] = GameStmt::Sample {
+            var: "r".to_string(),
+            domain: Domain::Bits { n: 64 },
+        };
+        cert.seal_pure_digest();
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-BAD-EVENT-DIFF-BEFORE",
+            target: "BadEventV2",
+            description: "Games diverge in sampling domain before `SetFlag(bad)` is reached",
+            expected_codes: &["E_CERT_V2_IDENTICAL_UNTIL_BAD_FAILED"],
+            cert,
+        });
+    }
+
+    // 4. MUT-V2-BAD-EVENT-RESET-LOOP
+    {
+        let g0 = v2_simple_game(
+            "G0",
+            vec![
+                GameStmt::Loop {
+                    bound_expr: "4".to_string(),
+                    bound_val: 4,
+                    idx_var: "i".to_string(),
+                    body: vec![
+                        GameStmt::SetFlag {
+                            bad_flag: "bad".to_string(),
+                        },
+                        GameStmt::Assign {
+                            var: "bad".to_string(),
+                            expr: v2_c0(),
+                        },
+                    ],
+                },
+                GameStmt::Return { expr: v2_c0() },
+            ],
+        );
+        let g1 = GameIr {
+            name: "G1".to_string(),
+            ..g0.clone()
+        };
+        let bound = RatBound::of_rat(v2_pow2_rat(1, 128));
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: bound.clone(),
+                evidence: HopEvidenceV2::BadEventV2 {
+                    bad_flag: "bad".to_string(),
+                    pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
+                    pr_bad_bound: bound.clone(),
+                },
+            }],
+            bound,
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-BAD-EVENT-RESET-LOOP",
+            target: "BadEventV2",
+            description: "Loop body illegally resets monotonic `bad` flag to 0",
+            expected_codes: &["E_CERT_V2_IDENTICAL_UNTIL_BAD_FAILED"],
+            cert,
+        });
+    }
+
+    // 5. MUT-V2-PRHL-DEP-SWAP
+    {
+        let g0 = v2_simple_game(
+            "G0",
+            vec![
+                GameStmt::Assign {
+                    var: "x".to_string(),
+                    expr: v2_c1(),
+                },
+                GameStmt::Assign {
+                    var: "y".to_string(),
+                    expr: v2_var("x"),
+                },
+                GameStmt::Return { expr: v2_var("y") },
+            ],
+        );
+        let g1 = v2_simple_game(
+            "G1",
+            vec![
+                GameStmt::Assign {
+                    var: "y".to_string(),
+                    expr: v2_var("x"),
+                },
+                GameStmt::Assign {
+                    var: "x".to_string(),
+                    expr: v2_c1(),
+                },
+                GameStmt::Return { expr: v2_var("y") },
+            ],
+        );
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::ProgramEquiv {
+                    steps: vec![PrhlStep::SwapIndependent { stmt_idx: 0 }],
+                },
+            }],
+            RatBound::zero(),
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-PRHL-DEP-SWAP",
+            target: "ProgramEquiv/SwapIndependent",
+            description: "pRHL SwapIndependent attempts to reorder RAW-dependent assignments",
+            expected_codes: &["E_CERT_V2_PRHL_REPLAY_FAILED"],
+            cert,
+        });
+    }
+
+    // 6. MUT-V2-PRHL-NON-BIJ
+    {
+        let g0 = v2_simple_game(
+            "G0",
+            vec![
+                GameStmt::Sample {
+                    var: "r".to_string(),
+                    domain: Domain::Bits { n: 128 },
+                },
+                GameStmt::Return { expr: v2_var("r") },
+            ],
+        );
+        let g1 = v2_simple_game(
+            "G1",
+            vec![
+                GameStmt::Sample {
+                    var: "r".to_string(),
+                    domain: Domain::Bits { n: 128 },
+                },
+                GameStmt::Return {
+                    expr: v2_bin(CryptoBinOp::ModMul, v2_cnat(2), v2_var("r")),
+                },
+            ],
+        );
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::ProgramEquiv {
+                    steps: vec![PrhlStep::BijectiveSample {
+                        stmt_idx: 0,
+                        var: "r".to_string(),
+                        param_var: "z".to_string(),
+                        fwd_expr: v2_bin(CryptoBinOp::ModMul, v2_cnat(2), v2_var("z")),
+                        inv_expr: v2_var("z"),
+                        fwd_inv_steps: Vec::new(),
+                        inv_fwd_steps: Vec::new(),
+                    }],
+                },
+            }],
+            RatBound::zero(),
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-PRHL-NON-BIJ",
+            target: "ProgramEquiv/BijectiveSample",
+            description: "pRHL BijectiveSample uses non-bijective map z |-> 2 * z without valid inverse",
+            expected_codes: &["E_CERT_V2_PRHL_REPLAY_FAILED"],
+            cert,
+        });
+    }
+
+    // 7. MUT-V2-PRHL-LIVE-ELIM
+    {
+        let g0 = v2_simple_game(
+            "G0",
+            vec![
+                GameStmt::Assign {
+                    var: "x".to_string(),
+                    expr: v2_c1(),
+                },
+                GameStmt::Return { expr: v2_var("x") },
+            ],
+        );
+        let g1 = v2_simple_game("G1", vec![GameStmt::Return { expr: v2_var("x") }]);
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::ProgramEquiv {
+                    steps: vec![PrhlStep::DeadAssignElim { stmt_idx: 0 }],
+                },
+            }],
+            RatBound::zero(),
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-PRHL-LIVE-ELIM",
+            target: "ProgramEquiv/DeadAssignElim",
+            description: "pRHL DeadAssignElim attempts to delete a live variable read by Return",
+            expected_codes: &["E_CERT_V2_PRHL_REPLAY_FAILED"],
+            cert,
+        });
+    }
+
+    // 8. MUT-V2-HYBRID-OFF-BY-ONE
+    {
+        let mut cert = make_v2_valid_hybrid_cert();
+        cert.games.get_mut("G1").expect("G1").stmts[2] = GameStmt::Assign {
+            var: "y".to_string(),
+            expr: v2_app("step_fn", vec![v2_var("x"), v2_cnat(4)]),
+        };
+        cert.seal_pure_digest();
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-HYBRID-OFF-BY-ONE",
+            target: "HybridLiftV2",
+            description: "HybridLiftV2 endpoint G1 matches H(4) instead of H(5) (off-by-one)",
+            expected_codes: &["E_CERT_V2_HYBRID_TEMPLATE_FAILED"],
+            cert,
+        });
+    }
+
+    // 9. MUT-V2-STAT-SHAMIR-OVER-THRESH
+    {
+        let g0 = v2_simple_game("G0", vec![GameStmt::Return { expr: v2_var("x") }]);
+        let g1 = v2_simple_game("G1", vec![GameStmt::Return { expr: v2_var("x") }]);
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::StatisticalV2 {
+                    rule: StatRuleV2::LagrangeInterpolation {
+                        threshold: 5,
+                        share_count: 5,
+                    },
+                    distance_bound: RatBound::zero(),
+                },
+            }],
+            RatBound::zero(),
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-STAT-SHAMIR-OVER-THRESH",
+            target: "StatisticalV2/LagrangeInterpolation",
+            description: "Shamir secret sharing claims zero secrecy loss when share_count >= threshold",
+            expected_codes: &["E_CERT_V2_STATISTICAL_PROOF_FAILED"],
+            cert,
+        });
+    }
+
+    // 10. MUT-V2-INDIFF-SIM-LEAK
+    {
+        let g0 = v2_simple_game("G0", vec![GameStmt::Return { expr: v2_var("h") }]);
+        let g1 = v2_simple_game("G1", vec![GameStmt::Return { expr: v2_var("h") }]);
+        let leaky_sim = v2_simple_game("LeakySim", vec![GameStmt::Return { expr: v2_var("secret_iv") }]);
+        let bound = RatBound::of_rat(v2_pow2_rat(45, 256));
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: bound.clone(),
+                evidence: HopEvidenceV2::IndiffV2 {
+                    construction: "KeccakSponge".to_string(),
+                    ideal_primitive: "RO".to_string(),
+                    simulator_game: leaky_sim,
+                    private_vars: vec!["secret_iv".to_string()],
+                    query_budget: 10,
+                    capacity_bits: 256,
+                    dist_bound: bound.clone(),
+                },
+            }],
+            bound,
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-INDIFF-SIM-LEAK",
+            target: "IndiffV2",
+            description: "Indifferentiability simulator reads private variable `secret_iv`",
+            expected_codes: &["E_CERT_INDIFF_SIM_NOT_ISOLATED"],
+            cert,
+        });
+    }
+
+    // 11. MUT-V2-AGM-QUANTUM
+    {
+        let g0 = v2_simple_game("G0", vec![GameStmt::Return { expr: v2_var("elem_X") }]);
+        let g1 = v2_simple_game("G1", vec![GameStmt::Return { expr: v2_var("elem_X") }]);
+        let bound = RatBound::of_rat(v2_pow2_rat(4, 256));
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec!["q-SDH"],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: bound.clone(),
+                evidence: HopEvidenceV2::AgmV2 {
+                    group_name: "BLS12-381".to_string(),
+                    assumption_name: "q-SDH".to_string(),
+                    poly_degree: 4,
+                    field_bits: 256,
+                    linear_rep_vars: vec!["elem_X".to_string()],
+                    extract_bound: bound.clone(),
+                    quantum_threat: true,
+                },
+            }],
+            bound,
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-AGM-QUANTUM",
+            target: "AgmV2",
+            description: "Classical AGM hop applied under quantum threat without PQ hybrid assumption",
+            expected_codes: &["E_CERT_AGM_QUANTUM_THREAT"],
+            cert,
+        });
+    }
+
+    // 12. MUT-V2-LEAN-UNVERIFIED
+    {
+        let g0 = v2_simple_game("G0", vec![GameStmt::Return { expr: v2_c0() }]);
+        let g1 = v2_simple_game("G1", vec![GameStmt::Return { expr: v2_c0() }]);
+        let cert = build_v2_mutant_cert(
+            vec![g0, g1],
+            vec![],
+            vec![HopProofV2 {
+                from_game: "G0".to_string(),
+                to_game: "G1".to_string(),
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::LeanWitnessV2 {
+                    theorem_name: "ProofOven.Forged.unverified_hop".to_string(),
+                    live_verified: false,
+                },
+            }],
+            RatBound::zero(),
+        );
+        specs.push(V2MutantSpec {
+            id: "MUT-V2-LEAN-UNVERIFIED",
+            target: "LeanWitnessV2",
+            description: "Unverified LeanWitnessV2 (`live_verified: false`) smuggled into L3 V2 cert",
+            expected_codes: &["E_CERT_V2_LEAN_WITNESS_UNVERIFIED"],
+            cert,
+        });
+    }
+
+    let limits = CheckLimits::default();
+    specs
+        .into_iter()
+        .map(|spec| {
+            let res = check_certificate_v2(&spec.cert, &limits);
+            let observed_code = res
+                .diagnostic_code
+                .clone()
+                .unwrap_or_else(|| "NONE".to_string());
+            let killed = !res.accepted
+                && spec
+                    .expected_codes
+                    .iter()
+                    .any(|ec| *ec == observed_code.as_str());
+            let observed_verdict = if !res.accepted {
+                OvenVerdict::Burnt
+            } else {
+                OvenVerdict::Baked
+            };
+            let detail = res
+                .reject_reason
+                .as_ref()
+                .map(|r| r.to_string())
+                .unwrap_or_else(|| "WARNING: V2 mutant unexpectedly accepted".to_string());
+            MutantResultRow {
+                id: spec.id.to_string(),
+                target: spec.target.to_string(),
+                description: spec.description.to_string(),
+                expected_codes: spec.expected_codes.iter().map(|s| (*s).to_string()).collect(),
+                observed_code,
+                observed_verdict,
+                killed,
+                detail,
+            }
+        })
+        .collect()
+}
+
 pub fn cmd_mutate(
     suite_name: &str,
     require_kill_rate: f64,
     lean_root_opt: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
-    if !suite_name.eq_ignore_ascii_case("soundness") {
+    let start = Instant::now();
+    let rows = if suite_name.eq_ignore_ascii_case("soundness") {
+        let (v1_rows, _lean_root) = run_soundness_mutant_suite(lean_root_opt, true);
+        v1_rows
+    } else if suite_name.eq_ignore_ascii_case("v2-soundness") {
+        run_v2_soundness_mutant_suite()
+    } else if suite_name.eq_ignore_ascii_case("all") {
+        let (mut all_rows, _lean_root) = run_soundness_mutant_suite(lean_root_opt, true);
+        all_rows.extend(run_v2_soundness_mutant_suite());
+        all_rows
+    } else {
         emit_io_error(
             suite_name,
-            "unsupported --suite value (expected `soundness`)",
+            "unsupported --suite value (expected `soundness`, `v2-soundness`, or `all`)",
             cfg,
         );
         return 1;
-    }
-
-    let start = Instant::now();
-    let (rows, _lean_root) = run_soundness_mutant_suite(lean_root_opt, true);
+    };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let total = rows.len();

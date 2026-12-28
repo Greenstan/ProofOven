@@ -1,0 +1,22 @@
+// Phase 10 Gate 1 (EC01): One-Time Pad Perfect Secrecy
+// 100% keyboard ASCII, concrete games, exact perfect indistinguishability (`===`, bound 0).
+
+level L3
+
+module EC01_OTP_Perfect_Secrecy(secparam lambda = 256):
+  game Real_OTP:
+    k <-$ Bits(lambda)
+    c = m xor k
+    return c
+
+  game Ideal_OTP:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem otp_perfect_secrecy
+    threat unbounded passive adversary
+    claim: Real_OTP === Ideal_OTP
+    bound: 0
+  proof:
+    Real_OTP
+      ~> Ideal_OTP by egg (otp_perfect) | loss: 0

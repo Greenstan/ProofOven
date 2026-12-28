@@ -42,26 +42,39 @@ Layer 2: Deterministic Search, Symbolic & Solver Backends (Rust)
           engine `symbolic_msr`, trace equivalence `--pillar equiv`,
           SMT/ZK/ROS falsification, pure-Rust proofoven-solver CDCL/QF_BV/AC4,
           bundled CaDiCaL/HiGHS cryptanalysis)
-                       | emits canonical ProofCertificateV1 JSON
+                       | emits canonical ProofCertificateV1 / ProofCertificateV2 JSON
                        v
 Layer 3: Dual L3 Certification Core (Rust Default + Opt-In Lean 4)
          - Default: `proofoven-certcheck` (independent 14th crate, zero
            internal `proofoven-*` deps, `#![forbid(unsafe_code)]`, `wasm32`,
-           39 us kernel check, standalone `oven verify-cert`)
+           39 us kernel check, V1 + V2 `GameIr`/pRHL verification,
+           standalone `oven verify-cert`)
          - Opt-in (`--certify-lean` / `--certify-both`): live Lean 4 kernel
-           (251 audited theorems, 152/152 `RewriteSoundness`, Layer-2
-           `ProofOven.DensitySem` [97 theorems], `AsyncUC` [24 theorems],
-           `#print axioms` hygiene; 1-to-1 differential parity across
-           304 all-152-rule checks + 77 corpus certs)
+           (251+ audited theorems, 152/152 `RewriteSoundness`, V2 `GameIr` /
+           `HopProofV2` / `GameIrSoundness`, `AeneasCertCheck` refinement
+           contract, Layer-2 `ProofOven.DensitySem` [97 theorems], `AsyncUC`
+           [24 theorems], `#print axioms` hygiene; 1-to-1 differential parity)
 ```
 
-## 14-Crate Workspace & Phase 7–9 Architecture
+## 14-Crate Workspace & Phase 7–10 Architecture
 
 The Rust compiler workspace (`compiler/`) comprises **14 crates**: `syntax`, `ir`, `eval`, `rewrite`, `solver`, `estimators`, `lattice`, `prover`, `certcheck`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` (`oven`), and `proofoven-wasm`.
 
 - **Phase 7 (Independent `proofoven-certcheck` Verifier):** `proofoven-certcheck` depends on zero internal `proofoven-*` crates, enforces `#![forbid(unsafe_code)]`, compiles cleanly to `wasm32`, and checks a `ProofCertificateV1` in `39 µs` (strict RFC 8259 duplicate-key rejection, `deny_unknown_fields`, 152-rule `CryptoExpr` replay, exact `RatBound` dominance, axiom-cone check, and LRAT UNSAT proofs). It runs by default in `oven bake` (`--certify-rust`) and standalone via `oven verify-cert`; pass `--certify-lean` for live Lean 4 verification or `--certify-both` to enforce 1-to-1 Rust + Lean 4 differential agreement (verified across 304 all-152-rule checks and 77 corpus certificates).
 - **Phase 8 (2-Layer Self-Hosted `.oven` Stdlib):** Higher-level constructions and protocol templates live in embedded `.oven` modules (`compiler/crates/proofoven-eval/stdlib/*.oven`: `HMAC_SHA256`, `AES_{CTR,OFB,CFB,CMAC}`, `Shamir`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `RSA_{OAEP,PSS}`, `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`, and `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`) layered over `#![forbid(unsafe_code)]` Layer-0 Rust kernels. Phase 8 validates **12,298 1-to-1 Rust parity checks** and **8/8 L3 `--certify-both` certifications**.
-- **Phase 9 (Planned Roadmap):** Safe VM/AOT optimizations (`O1`–`O6`), Benchmarks v2 modernization (`B1`–`B14`), and advanced cryptanalysis tracks (multivariate Coppersmith, bounded protocol symbolic checker, generic symmetric front-end, SIQS); see [`specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md`](https://github.com/Greenstan/ProofOven/blob/main/specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md).
+- **Phase 9 (VM/AOT Optimizations & Cryptanalysis):** Safe VM/AOT optimizations (`O1`–`O6`), Benchmarks v2 modernization (`B1`–`B14`), and advanced cryptanalysis tracks (multivariate Coppersmith, bounded protocol symbolic checker, generic symmetric front-end, SIQS); see [`specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md`](https://github.com/Greenstan/ProofOven/blob/main/specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md).
+- **Phase 10 (`ProofCertificateV2` Kernel Soundness):** Deep-embeds stateful `GameIr` programs with `FinSPMF` semantics and 8 replayable `PrhlStep` rules across both Lean 4 and `proofoven-certcheck`, replacing V1 boolean-trusted fields with structural AST checks (`is_identical_until_bad`, reduction/simulator private-state isolation, `PrBadProof`, `StatRuleV2`, `HybridLiftV2`, and live-audited `LeanWitnessV2`), backed by zero-`sorry` `GameIrSoundness` and the `AeneasCertCheck` refinement contract.
+
+### Kernel & Certificate Verifier Module Map
+
+| Layer / Crate | Module | Role |
+| :--- | :--- | :--- |
+| **`proofoven-certcheck`** | `cert.rs`, `hop.rs`, `crypto_expr.rs`, `rat.rs`, `lrat.rs` | Pure-Rust V1 certificate schema, 152-rule `CryptoExpr` replayer, exact `RatBound` arithmetic, and LRAT UNSAT checker |
+| **`proofoven-certcheck`** | `game_ir.rs`, `hop_v2.rs`, `cert_v2.rs` | Pure-Rust `GameIr` AST, 8-step `PrhlStep` replayer, 12-rule `HopEvidenceV2` validator, and `ProofCertificateV2` verifier mirroring Lean 4 1-to-1 |
+| **`lean/ProofOven/Kernel/`** | `Cert.lean`, `HopProof.lean`, `CryptoExpr.lean`, `PRHL.lean`, `Lrat.lean`, `HCoeff.lean`, `Indiff.lean`, `Agm.lean`, `TreeForking.lean`, `AsyncUC.lean`, `StatePkg.lean`, `CostExpr.lean` | Pure-`Init` Tier-A Lean 4 kernel modules for V1 certificates, pRHL couplings, presampling, LRAT, UC, and specialized proof paradigms |
+| **`lean/ProofOven/Kernel/`** | `GameIr.lean`, `HopProofV2.lean` | Deep-embedded stateful `GameIr`, `FinSPMF` semantics, 8 `PrhlStep` transitions, and `ProofCertificateV2.check` / `checkHopChainV2` |
+| **`lean/ProofOven/Metatheory/`** | `RewriteSoundness.lean`, `GameIrSoundness.lean`, `AxiomAudit.lean` | Zero-`sorry` 152/152 rewrite soundness, V2 `GameIr`/`checkHopChainV2_sound` metatheory, and compile-time `#print axioms` audit (`[propext, Classical.choice, Quot.sound]`) |
+| **`lean/ProofOven/Interop/`** | `EcosystemBridges.lean`, `AeneasCertCheck.lean` | Bridges to `VCVio`/`SampCert`/`CompPoly`/`ArkLib`, plus `CertCheckV2Refinement` / `refinement_soundness` paired with `scripts/verify_certcheck_aeneas.sh` |
 
 ## Runtime Execution & Memory-Safety Architecture
 

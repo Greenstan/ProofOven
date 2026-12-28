@@ -1,0 +1,23 @@
+// Phase 10 Gate 1 (EC09): Chop-MD Indifferentiability
+// 100% keyboard ASCII, output-chopping length-extension mitigation, isolated Sim_ChopMD.
+
+level L3
+
+module EC09_Chop_MD_Indifferentiability(secparam lambda = 256):
+  game ChopMD_Hash:
+    h1 = compress(iv, m1)
+    h2 = compress(h1, m2)
+    out = chop(h2)
+    return out
+
+  game IdealRO:
+    out <-$ Bits(lambda)
+    return out
+
+  theorem chop_md_indiff
+    threat distinguisher (PPT)
+    claim: ChopMD_Hash indiff IdealRO using Sim_ChopMD
+    bound: q^2 / 2^256
+  proof:
+    ChopMD_Hash
+      ~> IdealRO by indiff (Sim_ChopMD, c = 256, q = 1024) | loss: q^2 / 2^256

@@ -1,0 +1,947 @@
+/-
+  ProofOven.Kernel.GameIr
+  EasyCrypt-grade deep-embedded Game Intermediate Representation (`GameIr`),
+  executable `FinSPMF` denotational semantics on top of `ProofOven.Kernel.PRHL`,
+  variable footprints, capture-avoiding renaming/substitution, oracle inlining,
+  verified pRHL transformation replayer (`PrhlStep`, `replayPrhlSteps`), and
+  syntactic identical-until-bad checker (`isIdenticalUntilBad`).
+  Tier-A kernel module (zero Mathlib imports, zero `sorry`, standard axioms only).
+-/
+
+import ProofOven.Kernel.PRHL
+import ProofOven.Kernel.CryptoExpr
+
+namespace ProofOven.Kernel
+
+/-!
+## 1. Domains, `GameStmt` AST, and `GameIr`
+-/
+
+/-- Returns `true` iff `s` is empty or contains only ASCII whitespace. -/
+def isBlankStr (s : String) : Bool :=
+  s.data.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+
+/-- Sampling domain for cryptographic random variables in `GameIr`. -/
+inductive Domain where
+  | bits  (n : Nat)
+  | fin   (q : Nat)
+  | group (name : String) (orderBits : Nat)
+  | named (name : String) (card : Nat)
+  deriving DecidableEq, Repr
+
+namespace Domain
+
+/-- Domain well-formedness matching Rust `proofoven-certcheck` V2 exactly. -/
+def isValid : Domain → Bool
+  | .bits n              => decide (n > 0) && decide (n ≤ 1024)
+  | .fin q               => decide (q > 0)
+  | .group name ordBits  => !isBlankStr name && decide (ordBits > 0) && decide (ordBits ≤ 1024)
+  | .named name card     => !isBlankStr name && decide (card > 0)
+
+/-- Bounded positive discrete support size for executable `FinSPMF` evaluation. -/
+def sampleSize : Domain → Nat
+  | .bits n           => Nat.max 1 (Nat.min (Nat.pow 2 (Nat.min n 4)) 16)
+  | .fin q            => Nat.max 1 (Nat.min q 16)
+  | .group _ ordBits  => Nat.max 1 (Nat.min (Nat.pow 2 (Nat.min ordBits 4)) 16)
+  | .named _ card     => Nat.max 1 (Nat.min card 16)
+
+theorem sampleSize_pos (d : Domain) : 0 < d.sampleSize := by
+  cases d <;> exact Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left 1 _)
+
+end Domain
+
+/-- Imperative probabilistic game statement AST (EasyCrypt-style pRHL core). -/
+inductive GameStmt where
+  | assign     (var : String) (expr : CryptoExpr)
+  | sample     (var : String) (dom : Domain)
+  | ite        (cond : CryptoExpr) (thenStmts elseStmts : List GameStmt)
+  | loop       (boundExpr : String) (boundVal : Nat) (idxVar : String) (body : List GameStmt)
+  | oracleCall (dst : String) (oracleName : String) (args : List CryptoExpr)
+  | advCall    (dst : String) (advId : String) (args : List CryptoExpr)
+               (readState writeState : List String)
+  | setFlag    (badFlag : String)
+  | ret        (expr : CryptoExpr)
+  deriving Repr
+
+namespace GameStmt
+
+mutual
+  def decEq : (a b : GameStmt) → Decidable (a = b)
+    | .assign v₁ e₁, .assign v₂ e₂ =>
+        match inferInstanceAs (Decidable (v₁ = v₂)), inferInstanceAs (Decidable (e₁ = e₂)) with
+        | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
+        | isFalse h, _         => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h         => isFalse (by intro heq; cases heq; exact h rfl)
+    | .sample v₁ d₁, .sample v₂ d₂ =>
+        match inferInstanceAs (Decidable (v₁ = v₂)), inferInstanceAs (Decidable (d₁ = d₂)) with
+        | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
+        | isFalse h, _         => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h         => isFalse (by intro heq; cases heq; exact h rfl)
+    | .ite c₁ t₁ f₁, .ite c₂ t₂ f₂ =>
+        match inferInstanceAs (Decidable (c₁ = c₂)), decEqList t₁ t₂, decEqList f₁ f₂ with
+        | isTrue h₁, isTrue h₂, isTrue h₃ => isTrue (by subst h₁; subst h₂; subst h₃; rfl)
+        | isFalse h, _, _                 => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h, _                 => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, isFalse h                 => isFalse (by intro heq; cases heq; exact h rfl)
+    | .loop be₁ bv₁ iv₁ b₁, .loop be₂ bv₂ iv₂ b₂ =>
+        match inferInstanceAs (Decidable (be₁ = be₂)),
+              inferInstanceAs (Decidable (bv₁ = bv₂)),
+              inferInstanceAs (Decidable (iv₁ = iv₂)),
+              decEqList b₁ b₂ with
+        | isTrue h₁, isTrue h₂, isTrue h₃, isTrue h₄ =>
+            isTrue (by subst h₁; subst h₂; subst h₃; subst h₄; rfl)
+        | isFalse h, _, _, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h, _, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, isFalse h, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, _, isFalse h => isFalse (by intro heq; cases heq; exact h rfl)
+    | .oracleCall d₁ o₁ a₁, .oracleCall d₂ o₂ a₂ =>
+        match inferInstanceAs (Decidable (d₁ = d₂)),
+              inferInstanceAs (Decidable (o₁ = o₂)),
+              inferInstanceAs (Decidable (a₁ = a₂)) with
+        | isTrue h₁, isTrue h₂, isTrue h₃ => isTrue (by subst h₁; subst h₂; subst h₃; rfl)
+        | isFalse h, _, _                 => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h, _                 => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, isFalse h                 => isFalse (by intro heq; cases heq; exact h rfl)
+    | .advCall d₁ id₁ a₁ r₁ w₁, .advCall d₂ id₂ a₂ r₂ w₂ =>
+        match inferInstanceAs (Decidable (d₁ = d₂)),
+              inferInstanceAs (Decidable (id₁ = id₂)),
+              inferInstanceAs (Decidable (a₁ = a₂)),
+              inferInstanceAs (Decidable (r₁ = r₂)),
+              inferInstanceAs (Decidable (w₁ = w₂)) with
+        | isTrue h₁, isTrue h₂, isTrue h₃, isTrue h₄, isTrue h₅ =>
+            isTrue (by subst h₁; subst h₂; subst h₃; subst h₄; subst h₅; rfl)
+        | isFalse h, _, _, _, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h, _, _, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, isFalse h, _, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, _, isFalse h, _ => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, _, _, _, isFalse h => isFalse (by intro heq; cases heq; exact h rfl)
+    | .setFlag f₁, .setFlag f₂ =>
+        match inferInstanceAs (Decidable (f₁ = f₂)) with
+        | isTrue h  => isTrue (by subst h; rfl)
+        | isFalse h => isFalse (by intro heq; cases heq; exact h rfl)
+    | .ret e₁, .ret e₂ =>
+        match inferInstanceAs (Decidable (e₁ = e₂)) with
+        | isTrue h  => isTrue (by subst h; rfl)
+        | isFalse h => isFalse (by intro heq; cases heq; exact h rfl)
+    | .assign _ _, .sample _ _ | .assign _ _, .ite _ _ _ | .assign _ _, .loop _ _ _ _
+    | .assign _ _, .oracleCall _ _ _ | .assign _ _, .advCall _ _ _ _ _ | .assign _ _, .setFlag _
+    | .assign _ _, .ret _
+    | .sample _ _, .assign _ _ | .sample _ _, .ite _ _ _ | .sample _ _, .loop _ _ _ _
+    | .sample _ _, .oracleCall _ _ _ | .sample _ _, .advCall _ _ _ _ _ | .sample _ _, .setFlag _
+    | .sample _ _, .ret _
+    | .ite _ _ _, .assign _ _ | .ite _ _ _, .sample _ _ | .ite _ _ _, .loop _ _ _ _
+    | .ite _ _ _, .oracleCall _ _ _ | .ite _ _ _, .advCall _ _ _ _ _ | .ite _ _ _, .setFlag _
+    | .ite _ _ _, .ret _
+    | .loop _ _ _ _, .assign _ _ | .loop _ _ _ _, .sample _ _ | .loop _ _ _ _, .ite _ _ _
+    | .loop _ _ _ _, .oracleCall _ _ _ | .loop _ _ _ _, .advCall _ _ _ _ _ | .loop _ _ _ _, .setFlag _
+    | .loop _ _ _ _, .ret _
+    | .oracleCall _ _ _, .assign _ _ | .oracleCall _ _ _, .sample _ _ | .oracleCall _ _ _, .ite _ _ _
+    | .oracleCall _ _ _, .loop _ _ _ _ | .oracleCall _ _ _, .advCall _ _ _ _ _
+    | .oracleCall _ _ _, .setFlag _ | .oracleCall _ _ _, .ret _
+    | .advCall _ _ _ _ _, .assign _ _ | .advCall _ _ _ _ _, .sample _ _ | .advCall _ _ _ _ _, .ite _ _ _
+    | .advCall _ _ _ _ _, .loop _ _ _ _ | .advCall _ _ _ _ _, .oracleCall _ _ _
+    | .advCall _ _ _ _ _, .setFlag _ | .advCall _ _ _ _ _, .ret _
+    | .setFlag _, .assign _ _ | .setFlag _, .sample _ _ | .setFlag _, .ite _ _ _
+    | .setFlag _, .loop _ _ _ _ | .setFlag _, .oracleCall _ _ _ | .setFlag _, .advCall _ _ _ _ _
+    | .setFlag _, .ret _
+    | .ret _, .assign _ _ | .ret _, .sample _ _ | .ret _, .ite _ _ _
+    | .ret _, .loop _ _ _ _ | .ret _, .oracleCall _ _ _ | .ret _, .advCall _ _ _ _ _
+    | .ret _, .setFlag _ =>
+        isFalse (by intro h; cases h)
+
+  def decEqList : (xs ys : List GameStmt) → Decidable (xs = ys)
+    | [], [] => isTrue rfl
+    | _ :: _, [] => isFalse (by intro h; cases h)
+    | [], _ :: _ => isFalse (by intro h; cases h)
+    | x :: xs, y :: ys =>
+        match decEq x y, decEqList xs ys with
+        | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
+        | isFalse h, _         => isFalse (by intro heq; cases heq; exact h rfl)
+        | _, isFalse h         => isFalse (by intro heq; cases heq; exact h rfl)
+end
+
+instance : DecidableEq GameStmt := decEq
+
+end GameStmt
+
+/-- Deep-embedded cryptographic game program in V2 certificates. -/
+structure GameIr where
+  name         : String
+  params       : List String
+  privateState : List String
+  stmts        : List GameStmt
+  deriving DecidableEq, Repr
+
+/-!
+## 2. Denotational `FinSPMF` Semantics on Top of `PRHL.lean`
+-/
+
+/-- Imperative variable environment mapping variable names to `Nat` values. -/
+abbrev GameEnv := String → Nat
+
+namespace GameEnv
+
+def empty : GameEnv := fun _ => 0
+
+def update (ρ : GameEnv) (x : String) (v : Nat) : GameEnv :=
+  fun y => if y == x then v else ρ y
+
+theorem update_same (ρ : GameEnv) (x : String) (v : Nat) :
+    (ρ.update x v) x = v := by
+  simp [update]
+
+theorem update_ne (ρ : GameEnv) (x y : String) (v : Nat) (hne : y ≠ x) :
+    (ρ.update x v) y = ρ y := by
+  have hbeq : (y == x) = false := beq_false_of_ne hne
+  simp [update, hbeq]
+
+theorem update_comm (ρ : GameEnv) (x y : String) (vx vy : Nat) (hne : x ≠ y) :
+    (ρ.update x vx).update y vy = (ρ.update y vy).update x vx := by
+  funext z
+  simp only [update]
+  by_cases hzy : z = y
+  · subst hzy
+    have hzx : (z == x) = false := beq_false_of_ne (Ne.symm hne)
+    simp [hzx]
+  · have hbeq : (z == y) = false := beq_false_of_ne hzy
+    simp [hbeq]
+
+end GameEnv
+
+/-- Default pure-`Init` `Nat` evaluation algebra for `CryptoExpr`. -/
+def defaultNatAlgebra : CryptoExpr.EvalAlgebra Nat where
+  evalConst := fun
+    | .zero    => 0
+    | .one     => 1
+    | .id      => 1
+    | .bot     => 0
+    | .allOnes => 1
+    | .nat n   => n
+    | .sym _   => 0
+  evalUnOp := fun
+    | .neg, x         => x
+    | .bvNot, x       => if x == 0 then 1 else 0
+    | .grpInv, x      => x
+    | .ntt, x         => x
+    | .intt, x        => x
+    | .roHash, x      => x
+    | .spongePad, x   => x
+    | .mdChop, x      => x
+    | .blindHandle, x => x
+    | .projFst, x     => x
+    | .projSnd, x     => x
+  evalBinOp := fun
+    | .xor, a, b     => Nat.xor a b
+    | .bvAnd, a, b   => Nat.land a b
+    | .bvOr, a, b    => Nat.lor a b
+    | .bvAdd, a, b   => a + b
+    | .bvSub, a, b   => a - b
+    | .modAdd, a, b  => a + b
+    | .modSub, a, b  => a - b
+    | .modMul, a, b  => a * b
+    | .gmul, a, b    => a * b
+    | .gexp, a, b    => a + b
+    | _, a, b        => a + b
+  evalSample := fun _ f => f 0
+  evalApp    := fun _ args => args.foldl (· + ·) 0
+
+/-- Semantic interpretation of oracles, adversaries, and `CryptoExpr` terms. -/
+structure OracleSem where
+  evalOracle : String → List Nat → GameEnv → FinSPMF (Nat × GameEnv)
+  evalAdv    : String → List Nat → GameEnv → FinSPMF (Nat × GameEnv)
+  evalCrypto : CryptoExpr → GameEnv → Nat := fun e ρ => CryptoExpr.evalExpr defaultNatAlgebra ρ e
+
+namespace GameIr
+
+mutual
+  /-- Fuel-bounded `FinSPMF` denotational semantics of a single `GameStmt`.
+      Returns `(some v, ρ')` upon executing `.ret` and `(none, ρ')` otherwise. -/
+  def evalStmt (fuel : Nat) (sem : OracleSem) (s : GameStmt) (ρ : GameEnv) :
+      FinSPMF (Option Nat × GameEnv) :=
+    match fuel with
+    | 0 => FinSPMF.pure (none, ρ)
+    | fuel' + 1 =>
+      match s with
+      | .assign v e =>
+          FinSPMF.pure (none, ρ.update v (sem.evalCrypto e ρ))
+      | .sample v dom =>
+          let vals := List.range dom.sampleSize
+          have hpos : 0 < vals.length := by
+            rw [List.length_range]
+            exact dom.sampleSize_pos
+          (FinSPMF.uniform vals hpos).map (fun x => (none, ρ.update v x))
+      | .ite cond thenStmts elseStmts =>
+          if sem.evalCrypto cond ρ != 0 then
+            evalStmtsOpt fuel' sem thenStmts ρ
+          else
+            evalStmtsOpt fuel' sem elseStmts ρ
+      | .loop _ boundVal idxVar body =>
+          evalLoop fuel' sem boundVal 0 idxVar body ρ
+      | .oracleCall dst oName args =>
+          let argVals := args.map (fun e => sem.evalCrypto e ρ)
+          (sem.evalOracle oName argVals ρ).map (fun res => (none, res.2.update dst res.1))
+      | .advCall dst advId args _ _ =>
+          let argVals := args.map (fun e => sem.evalCrypto e ρ)
+          (sem.evalAdv advId argVals ρ).map (fun res => (none, res.2.update dst res.1))
+      | .setFlag badFlag =>
+          FinSPMF.pure (none, ρ.update badFlag 1)
+      | .ret e =>
+          FinSPMF.pure (some (sem.evalCrypto e ρ), ρ)
+
+  /-- Fuel-bounded sequential `FinSPMF` semantics of a statement list (short-circuiting on `.ret`). -/
+  def evalStmtsOpt (fuel : Nat) (sem : OracleSem) (ss : List GameStmt) (ρ : GameEnv) :
+      FinSPMF (Option Nat × GameEnv) :=
+    match fuel with
+    | 0 => FinSPMF.pure (none, ρ)
+    | fuel' + 1 =>
+      match ss with
+      | [] => FinSPMF.pure (none, ρ)
+      | s :: rest =>
+          FinSPMF.bind (evalStmt fuel' sem s ρ) (fun res =>
+            match res with
+            | (some v, ρ') => FinSPMF.pure (some v, ρ')
+            | (none, ρ')   => evalStmtsOpt fuel' sem rest ρ')
+
+  /-- Fuel-bounded semantics of a bounded `loop`. -/
+  def evalLoop (fuel : Nat) (sem : OracleSem) (remaining idx : Nat)
+      (idxVar : String) (body : List GameStmt) (ρ : GameEnv) :
+      FinSPMF (Option Nat × GameEnv) :=
+    match fuel with
+    | 0 => FinSPMF.pure (none, ρ)
+    | fuel' + 1 =>
+      match remaining with
+      | 0 => FinSPMF.pure (none, ρ)
+      | rem' + 1 =>
+          FinSPMF.bind (evalStmtsOpt fuel' sem body (ρ.update idxVar idx)) (fun res =>
+            match res with
+            | (some v, ρ') => FinSPMF.pure (some v, ρ')
+            | (none, ρ')   => evalLoop fuel' sem rem' (idx + 1) idxVar body ρ')
+end
+
+/-- Denotational `FinSPMF` semantics of a statement list returning `(output, finalEnv)`. -/
+def evalStmts (fuel : Nat) (sem : OracleSem) (ss : List GameStmt) (ρ : GameEnv) :
+    FinSPMF (Nat × GameEnv) :=
+  (evalStmtsOpt fuel sem ss ρ).map (fun res => (res.1.getD 0, res.2))
+
+/-- Denotational `FinSPMF` semantics of a `GameIr` program. -/
+def evalGame (fuel : Nat) (sem : OracleSem) (g : GameIr) (ρ : GameEnv) :
+    FinSPMF (Nat × GameEnv) :=
+  evalStmts fuel sem g.stmts ρ
+
+/-!
+## 3. Variable Footprints, Disjointness, Renaming, Substitution & Inlining
+-/
+
+/-- Executable list disjointness check (`xs ∩ ys = ∅`). -/
+def listsDisjoint (xs ys : List String) : Bool :=
+  !xs.any (fun x => ys.contains x)
+
+theorem mem_of_contains_true_str {xs : List String} {x : String}
+    (h : xs.contains x = true) : x ∈ xs := by
+  induction xs with
+  | nil => cases h
+  | cons a rest ih =>
+      simp only [List.contains, List.elem] at h
+      by_cases hxa : x = a
+      · subst hxa; exact List.Mem.head rest
+      · have hbeq : (x == a) = false := beq_false_of_ne hxa
+        rw [hbeq] at h
+        exact List.Mem.tail a (ih h)
+
+theorem contains_true_of_mem_str {xs : List String} {x : String}
+    (h : x ∈ xs) : xs.contains x = true := by
+  induction xs with
+  | nil => cases h
+  | cons a rest ih =>
+      simp only [List.contains, List.elem]
+      cases h with
+      | head => simp
+      | tail _ htail =>
+          by_cases hxa : x = a
+          · subst hxa; simp
+          · have hbeq : (x == a) = false := beq_false_of_ne hxa
+            rw [hbeq]
+            exact ih htail
+
+/-- Soundness of `listsDisjoint`: accepted disjoint lists share no common variable name. -/
+theorem listsDisjoint_sound {xs ys : List String} (h : listsDisjoint xs ys = true) :
+    ∀ x, x ∈ xs → x ∉ ys := by
+  unfold listsDisjoint at h
+  simp only [Bool.not_eq_true'] at h
+  intro x hx hy
+  have hc : ys.contains x = true := contains_true_of_mem_str hy
+  have hany : xs.any (fun z => ys.contains z) = true :=
+    List.any_eq_true.mpr ⟨x, hx, hc⟩
+  rw [hany] at h
+  cases h
+
+-- Free variables of a `CryptoExpr` (respecting `letBind` and `sample` binders).
+mutual
+  def exprFreeVars : CryptoExpr → List String
+    | .var x           => [x]
+    | .const _         => []
+    | .unOp _ e        => exprFreeVars e
+    | .binOp _ l r     => exprFreeVars l ++ exprFreeVars r
+    | .letBind x r b   => exprFreeVars r ++ (exprFreeVars b).filter (· != x)
+    | .sample x _ b    => (exprFreeVars b).filter (· != x)
+    | .app _ args      => exprFreeVarsList args
+
+  def exprFreeVarsList : List CryptoExpr → List String
+    | []      => []
+    | e :: es => exprFreeVars e ++ exprFreeVarsList es
+end
+
+-- Variable read footprint of `GameStmt` / `List GameStmt`.
+mutual
+  def stmtReads : GameStmt → List String
+    | .assign _ e          => exprFreeVars e
+    | .sample _ _          => []
+    | .ite c t f           => exprFreeVars c ++ stmtsReads t ++ stmtsReads f
+    | .loop _ _ iv b       => (stmtsReads b).filter (· != iv)
+    | .oracleCall _ _ args => exprFreeVarsList args
+    | .advCall _ _ args rs _ => exprFreeVarsList args ++ rs
+    | .setFlag _           => []
+    | .ret e               => exprFreeVars e
+
+  def stmtsReads : List GameStmt → List String
+    | []      => []
+    | s :: ss => stmtReads s ++ stmtsReads ss
+end
+
+-- Variable write footprint of `GameStmt` / `List GameStmt`.
+mutual
+  def stmtWrites : GameStmt → List String
+    | .assign v _          => [v]
+    | .sample v _          => [v]
+    | .ite _ t f           => stmtsWrites t ++ stmtsWrites f
+    | .loop _ _ iv b       => iv :: stmtsWrites b
+    | .oracleCall dst _ _  => [dst]
+    | .advCall dst _ _ _ ws => dst :: ws
+    | .setFlag f           => [f]
+    | .ret _               => []
+
+  def stmtsWrites : List GameStmt → List String
+    | []      => []
+    | s :: ss => stmtWrites s ++ stmtsWrites ss
+end
+
+-- All variables (free and bound) occurring anywhere in a `CryptoExpr`.
+mutual
+  def exprAllVars : CryptoExpr → List String
+    | .var x           => [x]
+    | .const _         => []
+    | .unOp _ e        => exprAllVars e
+    | .binOp _ l r     => exprAllVars l ++ exprAllVars r
+    | .letBind x r b   => x :: exprAllVars r ++ exprAllVars b
+    | .sample x _ b    => x :: exprAllVars b
+    | .app _ args      => exprAllVarsList args
+
+  def exprAllVarsList : List CryptoExpr → List String
+    | []      => []
+    | e :: es => exprAllVars e ++ exprAllVarsList es
+end
+
+-- All variables occurring anywhere in `GameStmt` / `List GameStmt` (matching Rust `collect_stmts_all_vars`).
+mutual
+  def stmtAllVars : GameStmt → List String
+    | .assign v e           => v :: exprAllVars e
+    | .sample v _           => [v]
+    | .ite c t f            => exprAllVars c ++ stmtsAllVars t ++ stmtsAllVars f
+    | .loop _ _ iv b        => iv :: stmtsAllVars b
+    | .oracleCall dst _ args => dst :: exprAllVarsList args
+    | .advCall dst _ args rs ws => dst :: exprAllVarsList args ++ rs ++ ws
+    | .setFlag f            => [f]
+    | .ret e                => exprAllVars e
+
+  def stmtsAllVars : List GameStmt → List String
+    | []      => []
+    | s :: ss => stmtAllVars s ++ stmtsAllVars ss
+end
+
+-- Check whether any `AdvCall.readState` in `stmts` directly reads `var`.
+mutual
+  def advReadsVarInStmt (var : String) : GameStmt → Bool
+    | .advCall _ _ _ rs _ => rs.contains var
+    | .ite _ t f          => advReadsVarInStmts var t || advReadsVarInStmts var f
+    | .loop _ _ _ b       => advReadsVarInStmts var b
+    | _                   => false
+
+  def advReadsVarInStmts (var : String) : List GameStmt → Bool
+    | []      => false
+    | s :: ss => advReadsVarInStmt var s || advReadsVarInStmts var ss
+end
+
+-- Structural well-formedness of `GameStmt` / `GameIr` matching Rust `validate_game_limits`.
+mutual
+  def stmtIsValid : GameStmt → Bool
+    | .assign v _              => !isBlankStr v
+    | .sample v dom            => !isBlankStr v && dom.isValid
+    | .ite _ t f               => stmtsAreValid t && stmtsAreValid f
+    | .loop _ _ iv b           => !isBlankStr iv && stmtsAreValid b
+    | .oracleCall dst oName _  => !isBlankStr dst && !isBlankStr oName
+    | .advCall dst advId _ _ _ => !isBlankStr dst && !isBlankStr advId
+    | .setFlag f               => !isBlankStr f
+    | .ret _                   => true
+
+  def stmtsAreValid : List GameStmt → Bool
+    | []      => true
+    | s :: ss => stmtIsValid s && stmtsAreValid ss
+end
+
+/-- Structural well-formedness of a `GameIr` (non-blank identifiers, valid sampling domains). -/
+def isValid (g : GameIr) : Bool :=
+  stmtsAreValid g.stmts
+
+/-- All variable names referenced or declared anywhere in a `GameIr`. -/
+def gameAllVars (g : GameIr) : List String :=
+  g.params ++ g.privateState ++ stmtsAllVars g.stmts
+
+/-- Rename free variable `oldVar` to `newVar` in `CryptoExpr`. -/
+def renameVarInExpr (oldVar newVar : String) (e : CryptoExpr) : CryptoExpr :=
+  CryptoExpr.renameFreeVar oldVar newVar e
+
+-- Rename variable `oldVar` to `newVar` throughout `GameStmt` / `List GameStmt`.
+mutual
+  def renameVarInStmt (oldVar newVar : String) : GameStmt → GameStmt
+    | .assign v e =>
+        .assign (if v == oldVar then newVar else v) (renameVarInExpr oldVar newVar e)
+    | .sample v d =>
+        .sample (if v == oldVar then newVar else v) d
+    | .ite c t f =>
+        .ite (renameVarInExpr oldVar newVar c)
+          (renameVarInStmts oldVar newVar t)
+          (renameVarInStmts oldVar newVar f)
+    | .loop be bv iv b =>
+        .loop be bv (if iv == oldVar then newVar else iv) (renameVarInStmts oldVar newVar b)
+    | .oracleCall dst oName args =>
+        .oracleCall (if dst == oldVar then newVar else dst) oName
+          (args.map (renameVarInExpr oldVar newVar))
+    | .advCall dst advId args rs ws =>
+        .advCall (if dst == oldVar then newVar else dst) advId
+          (args.map (renameVarInExpr oldVar newVar))
+          (rs.map (fun s => if s == oldVar then newVar else s))
+          (ws.map (fun s => if s == oldVar then newVar else s))
+    | .setFlag f =>
+        .setFlag (if f == oldVar then newVar else f)
+    | .ret e =>
+        .ret (renameVarInExpr oldVar newVar e)
+
+  def renameVarInStmts (oldVar newVar : String) : List GameStmt → List GameStmt
+    | []      => []
+    | s :: ss => renameVarInStmt oldVar newVar s :: renameVarInStmts oldVar newVar ss
+end
+
+/-- Substitute variable `x` with `CryptoExpr` `rep` inside a `CryptoExpr`,
+    consistent with `CryptoExpr.substExpr`. -/
+def substVarInExpr (x : String) (rep : CryptoExpr) (e : CryptoExpr) : CryptoExpr :=
+  CryptoExpr.substExpr [(x, rep)] e
+
+-- Substitute reads of variable `x` with `rep` across `GameStmt` / `List GameStmt`,
+-- stopping substitution in a block once `x` is shadowed/overwritten (matching Rust 1-to-1).
+mutual
+  def substVarInStmt (x : String) (rep : CryptoExpr) : GameStmt → GameStmt
+    | .assign v e =>
+        .assign v (substVarInExpr x rep e)
+    | .sample v d =>
+        .sample v d
+    | .ite c t f =>
+        .ite (substVarInExpr x rep c)
+          (substVarInStmts x rep t)
+          (substVarInStmts x rep f)
+    | .loop be bv iv b =>
+        if iv == x then .loop be bv iv b
+        else .loop be bv iv (substVarInStmts x rep b)
+    | .oracleCall dst oName args =>
+        .oracleCall dst oName (args.map (substVarInExpr x rep))
+    | .advCall dst advId args rs ws =>
+        .advCall dst advId (args.map (substVarInExpr x rep)) rs ws
+    | .setFlag f =>
+        .setFlag f
+    | .ret e =>
+        .ret (substVarInExpr x rep e)
+
+  def substVarInStmts (x : String) (rep : CryptoExpr) : List GameStmt → List GameStmt
+    | []      => []
+    | s :: ss =>
+        let s' := substVarInStmt x rep s
+        let shadowed := match s with
+          | .assign v _           => v == x
+          | .sample v _           => v == x
+          | .oracleCall dst _ _   => dst == x
+          | .advCall dst _ _ _ ws => dst == x || ws.contains x
+          | _                     => false
+        if shadowed then s' :: ss
+        else s' :: substVarInStmts x rep ss
+end
+
+-- Check that a statement list contains no `.ret` statement anywhere.
+mutual
+  def stmtHasNoRet : GameStmt → Bool
+    | .ret _         => false
+    | .ite _ t f     => stmtsHaveNoRet t && stmtsHaveNoRet f
+    | .loop _ _ _ b  => stmtsHaveNoRet b
+    | _              => true
+
+  def stmtsHaveNoRet : List GameStmt → Bool
+    | []      => true
+    | s :: ss => stmtHasNoRet s && stmtsHaveNoRet ss
+end
+
+/-- Split a well-formed callee body into `(prefixStmts, retExpr)` iff `stmts` is non-empty,
+    ends with `.ret retExpr`, and contains no earlier `.ret` statement. -/
+def splitCalleeBody : List GameStmt → Option (List GameStmt × CryptoExpr)
+  | []         => none
+  | [.ret e]   => some ([], e)
+  | [_]        => none
+  | s :: rest  =>
+      if stmtHasNoRet s then
+        match splitCalleeBody rest with
+        | some (pref, e) => some (s :: pref, e)
+        | none           => none
+      else none
+
+/-- Build the spliced statement sequence for calling `callee` with `args`, storing
+    its return expression into `dst`. -/
+def spliceCalleeCall (dst : String) (args : List CryptoExpr) (callee : GameIr) :
+    Option (List GameStmt) :=
+  if args.length == callee.params.length then
+    match splitCalleeBody callee.stmts with
+    | some (calleePrefix, retExpr) =>
+        let paramAssigns := (callee.params.zip args).map (fun p => GameStmt.assign p.1 p.2)
+        some (paramAssigns ++ calleePrefix ++ [.assign dst retExpr])
+    | none => none
+  else none
+
+/-- Inline a single `.oracleCall` at index `idx` of `stmts` with `callee`,
+    verifying arity match, single terminal `.ret`, and private-state disjointness. -/
+def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
+    (ctxPrivate : List String) : Option (List GameStmt) :=
+  match stmts[idx]? with
+  | some (.oracleCall dst _ args) =>
+      if listsDisjoint callee.privateState (stmtsAllVars stmts ++ ctxPrivate) then
+        match spliceCalleeCall dst args callee with
+        | some spliced => some (stmts.take idx ++ spliced ++ stmts.drop (idx + 1))
+        | none         => none
+      else none
+  | _ => none
+
+-- Recursively inline all `.oracleCall _ oracleName _` sites inside a statement list
+-- (including inside `ite` and `loop`), returning `(newStmts, replacedAny)`.
+mutual
+  def inlineCallsInStmt (oracleName : String) (callee : GameIr) :
+      GameStmt → Option (List GameStmt × Bool)
+    | .oracleCall dst oName args =>
+        if oName == oracleName then
+          match spliceCalleeCall dst args callee with
+          | some spliced => some (spliced, true)
+          | none         => none
+        else
+          some ([.oracleCall dst oName args], false)
+    | .ite c t f =>
+        match inlineCallsInStmts oracleName callee t, inlineCallsInStmts oracleName callee f with
+        | some (t', bt), some (f', bf) => some ([.ite c t' f'], bt || bf)
+        | _, _                         => none
+    | .loop be bv iv b =>
+        match inlineCallsInStmts oracleName callee b with
+        | some (b', bb) => some ([.loop be bv iv b'], bb)
+        | none          => none
+    | s => some ([s], false)
+
+  def inlineCallsInStmts (oracleName : String) (callee : GameIr) :
+      List GameStmt → Option (List GameStmt × Bool)
+    | [] => some ([], false)
+    | s :: ss =>
+        match inlineCallsInStmt oracleName callee s, inlineCallsInStmts oracleName callee ss with
+        | some (s', b1), some (ss', b2) => some (s' ++ ss', b1 || b2)
+        | _, _                          => none
+end
+
+/-- Inline ALL calls to `oracleName` in reduction context `ctx` with `callee`,
+    enforcing strict private-state isolation (`callee.privateState ∩ gameAllVars ctx = ∅`)
+    and requiring at least one matching oracle call site. -/
+def inlineAllOracleCalls (ctx : GameIr) (oracleName : String) (callee : GameIr) :
+    Option GameIr :=
+  if listsDisjoint callee.privateState (gameAllVars ctx) then
+    match inlineCallsInStmts oracleName callee ctx.stmts with
+    | some (newStmts, true) =>
+        some { ctx with
+          privateState := ctx.privateState ++ callee.privateState
+          stmts        := newStmts }
+    | _ => none
+  else none
+
+/-- Soundness of `inlineAllOracleCalls`: whenever it succeeds, `callee.privateState` is
+    strictly disjoint from every variable in `gameAllVars ctx`. -/
+theorem inlineAllOracleCalls_isolated (ctx callee gOut : GameIr) (oracleName : String)
+    (h : inlineAllOracleCalls ctx oracleName callee = some gOut) :
+    listsDisjoint callee.privateState (gameAllVars ctx) = true ∧
+    gOut.params = ctx.params := by
+  unfold inlineAllOracleCalls at h
+  cases hd : listsDisjoint callee.privateState (gameAllVars ctx) with
+  | false => simp [hd] at h
+  | true =>
+      simp only [hd, ↓reduceIte] at h
+      cases hi : inlineCallsInStmts oracleName callee ctx.stmts with
+      | none => rw [hi] at h; cases h
+      | some res =>
+          rcases res with ⟨newStmts, replaced⟩
+          rw [hi] at h
+          cases replaced with
+          | false => cases h
+          | true =>
+              cases h
+              exact ⟨rfl, rfl⟩
+
+/-!
+## 4. Verified pRHL Transformation Steps (`PrhlStep`, `applyPrhlStep`, `replayPrhlSteps`)
+-/
+
+/-- Machine-checkable EasyCrypt-style pRHL game-transformation step. -/
+inductive PrhlStep where
+  | alphaRename     (oldVar newVar : String)
+  | deadAssignElim  (stmtIdx : Nat)
+  | swapIndependent (stmtIdx : Nat)
+  | bijectiveSample (stmtIdx : Nat) (var : String) (paramVar : String)
+                    (fwdExpr invExpr : CryptoExpr)
+                    (fwdInvSteps invFwdSteps : List CryptoExpr.CryptoExprStep)
+  | exprRewriteAt   (stmtIdx : Nat) (expectedRhs : CryptoExpr)
+                    (steps : List CryptoExpr.CryptoExprStep)
+  | inlineCall      (stmtIdx : Nat) (callee : GameIr)
+  | loopUnroll      (stmtIdx : Nat)
+  | branchCollapse  (stmtIdx : Nat)
+  deriving DecidableEq, Repr
+
+/-- Pure local statement check for `swapIndependent` (only `.assign` and `.sample`). -/
+def isPureLocalStmt : GameStmt → Bool
+  | .assign _ _ => true
+  | .sample _ _ => true
+  | _           => false
+
+/-- Execute a single verified pRHL transformation step on `g`, returning `some g'` iff
+    every soundness side-condition holds. -/
+def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
+  match step with
+  | .alphaRename oldVar newVar =>
+      if isBlankStr oldVar || isBlankStr newVar || oldVar == newVar ||
+         g.params.contains oldVar || (gameAllVars g).contains newVar then
+        none
+      else
+        some { g with
+          privateState := g.privateState.map (fun s => if s == oldVar then newVar else s)
+          stmts        := renameVarInStmts oldVar newVar g.stmts }
+  | .deadAssignElim stmtIdx =>
+      match g.stmts[stmtIdx]? with
+      | some (.assign v _) | some (.sample v _) =>
+          if (stmtsReads (g.stmts.drop (stmtIdx + 1))).contains v then
+            none
+          else
+            some { g with stmts := g.stmts.take stmtIdx ++ g.stmts.drop (stmtIdx + 1) }
+      | _ => none
+  | .swapIndependent stmtIdx =>
+      match g.stmts[stmtIdx]?, g.stmts[stmtIdx + 1]? with
+      | some s1, some s2 =>
+          if isPureLocalStmt s1 && isPureLocalStmt s2 then
+            let r1 := stmtReads s1
+            let w1 := stmtWrites s1
+            let r2 := stmtReads s2
+            let w2 := stmtWrites s2
+            if listsDisjoint w1 r2 && listsDisjoint w1 w2 && listsDisjoint w2 r1 then
+              some { g with stmts := g.stmts.take stmtIdx ++ [s2, s1] ++ g.stmts.drop (stmtIdx + 2) }
+            else none
+          else none
+      | _, _ => none
+  | .bijectiveSample stmtIdx var paramVar fwdExpr invExpr fwdInvSteps invFwdSteps =>
+      if isBlankStr var || isBlankStr paramVar then none
+      else
+        match g.stmts[stmtIdx]? with
+        | some (.sample v dom) =>
+            if !(v == var && dom.isValid) then none
+            else
+              let tail := g.stmts.drop (stmtIdx + 1)
+              let tailWrites := stmtsWrites tail
+              let fwdFree := (exprFreeVars fwdExpr).filter (· != paramVar)
+              let invFree := (exprFreeVars invExpr).filter (· != paramVar)
+              if tailWrites.contains var ||
+                 advReadsVarInStmts var tail ||
+                 fwdFree.any (fun u => u == var || tailWrites.contains u) ||
+                 invFree.any (fun u => u == var || tailWrites.contains u) then
+                none
+              else
+                let comp1 := substVarInExpr paramVar invExpr fwdExpr
+                let comp2 := substVarInExpr paramVar fwdExpr invExpr
+                if CryptoExpr.replayCryptoExprSteps comp1 (.var paramVar) fwdInvSteps &&
+                   CryptoExpr.replayCryptoExprSteps comp2 (.var paramVar) invFwdSteps then
+                  let repExpr := substVarInExpr paramVar (.var var) fwdExpr
+                  let tail' := substVarInStmts var repExpr tail
+                  some { g with stmts := g.stmts.take (stmtIdx + 1) ++ tail' }
+                else none
+        | _ => none
+  | .exprRewriteAt stmtIdx expectedRhs steps =>
+      match g.stmts[stmtIdx]? with
+      | some (.assign v e) =>
+          if CryptoExpr.replayCryptoExprSteps e expectedRhs steps then
+            some { g with stmts := g.stmts.take stmtIdx ++ [.assign v expectedRhs] ++ g.stmts.drop (stmtIdx + 1) }
+          else none
+      | some (.ret e) =>
+          if CryptoExpr.replayCryptoExprSteps e expectedRhs steps then
+            some { g with stmts := g.stmts.take stmtIdx ++ [.ret expectedRhs] ++ g.stmts.drop (stmtIdx + 1) }
+          else none
+      | some (.ite c t f) =>
+          if CryptoExpr.replayCryptoExprSteps c expectedRhs steps then
+            some { g with stmts := g.stmts.take stmtIdx ++ [.ite expectedRhs t f] ++ g.stmts.drop (stmtIdx + 1) }
+          else none
+      | _ => none
+  | .inlineCall stmtIdx callee =>
+      if !callee.isValid then none
+      else
+        match inlineOracleAt g.stmts stmtIdx callee (g.params ++ g.privateState) with
+        | some newStmts =>
+            some { g with
+              privateState := g.privateState ++ callee.privateState
+              stmts        := newStmts }
+        | none => none
+  | .loopUnroll stmtIdx =>
+      match g.stmts[stmtIdx]? with
+      | some (.loop _ boundVal idxVar body) =>
+          if !isBlankStr idxVar && decide (0 < boundVal) && decide (boundVal ≤ 16) then
+            let unrolled := (List.range boundVal).flatMap (fun i =>
+              substVarInStmts idxVar (.const (.nat i)) body)
+            some { g with stmts := g.stmts.take stmtIdx ++ unrolled ++ g.stmts.drop (stmtIdx + 1) }
+          else none
+      | _ => none
+  | .branchCollapse stmtIdx =>
+      match g.stmts[stmtIdx]? with
+      | some (.ite cond t f) =>
+          if cond == .const .one then
+            some { g with stmts := g.stmts.take stmtIdx ++ t ++ g.stmts.drop (stmtIdx + 1) }
+          else if cond == .const .zero then
+            some { g with stmts := g.stmts.take stmtIdx ++ f ++ g.stmts.drop (stmtIdx + 1) }
+          else if t == f then
+            some { g with stmts := g.stmts.take stmtIdx ++ t ++ g.stmts.drop (stmtIdx + 1) }
+          else none
+      | _ => none
+
+/-- Fold `applyPrhlStep` across a list of `PrhlStep`s. -/
+def replayPrhlStepsList (g : GameIr) : List PrhlStep → Option GameIr
+  | []      => some g
+  | s :: ss =>
+      match applyPrhlStep g s with
+      | some g' => replayPrhlStepsList g' ss
+      | none    => none
+
+/-- Verify a pRHL program-equivalence trace from `gFrom` to `gTo`:
+    validates both games, replays all `steps` via `applyPrhlStep`, and checks `params` and `stmts`. -/
+def replayPrhlSteps (gFrom gTo : GameIr) (steps : List PrhlStep) : Bool :=
+  gFrom.isValid && gTo.isValid &&
+  match replayPrhlStepsList gFrom steps with
+  | some gFinal => gFinal.isValid && gFinal.params == gTo.params && gFinal.stmts == gTo.stmts
+  | none        => false
+
+/-!
+## 5. Syntactic Identical-Until-Bad Checker (`isIdenticalUntilBad`)
+-/
+
+-- Verify `flag` is strictly monotonic (never reset or overwritten with non-`1`).
+mutual
+  def isFlagMonotonicStmt (flag : String) : GameStmt → Bool
+    | .assign v e           => if v == flag then e == .const .one else true
+    | .sample v _           => v != flag
+    | .oracleCall dst _ _   => dst != flag
+    | .advCall dst _ _ _ ws => dst != flag && !ws.contains flag
+    | .setFlag _            => true
+    | .ret _                => true
+    | .ite _ t f            => isFlagMonotonicStmts flag t && isFlagMonotonicStmts flag f
+    | .loop _ _ iv b        => iv != flag && isFlagMonotonicStmts flag b
+
+  def isFlagMonotonicStmts (flag : String) : List GameStmt → Bool
+    | []      => true
+    | s :: ss => isFlagMonotonicStmt flag s && isFlagMonotonicStmts flag ss
+end
+
+-- Check whether `flag` is ever set inside a statement list.
+mutual
+  def containsFlagSetStmt (flag : String) : GameStmt → Bool
+    | .setFlag f              => f == flag
+    | .assign v (.const .one) => v == flag
+    | .ite _ t f              => containsFlagSet flag t || containsFlagSet flag f
+    | .loop _ _ _ b           => containsFlagSet flag b
+    | _                       => false
+
+  def containsFlagSet (flag : String) : List GameStmt → Bool
+    | []      => false
+    | s :: ss => containsFlagSetStmt flag s || containsFlagSet flag ss
+end
+
+-- Check whether a statement list unconditionally guarantees `flag` is set.
+mutual
+  def stmtGuaranteesBad (flag : String) : GameStmt → Bool
+    | .setFlag f              => f == flag
+    | .assign v (.const .one) => v == flag
+    | .ite _ t f              => stmtsGuaranteeBad flag t && stmtsGuaranteeBad flag f
+    | _                       => false
+
+  def stmtsGuaranteeBad (flag : String) : List GameStmt → Bool
+    | []      => false
+    | s :: ss => stmtGuaranteesBad flag s || stmtsGuaranteeBad flag ss
+end
+
+-- Syntactic identical-until-bad comparison of two statement lists with respect to `flag`,
+-- written by structural recursion so Lean 4's kernel `by decide` reduces it directly.
+-- Returns `some badOut` iff the lists are identical until `flag` is guaranteed set, where
+-- `badOut` records whether `flag` is guaranteed set upon exiting the block.
+mutual
+  def stmtPairIdenticalUntilBad (flag : String) : GameStmt → GameStmt → Option Bool
+    | .ite c1 t1 e1, .ite c2 t2 e2 =>
+        if c1 == c2 && t1 == t2 && e1 == e2 then
+          some (stmtsGuaranteeBad flag t1 && stmtsGuaranteeBad flag e1)
+        else if c1 == c2 then
+          if c1 == .var flag then
+            stmtsIdenticalUntilBad flag false e1 e2
+          else
+            match stmtsIdenticalUntilBad flag false t1 t2,
+                  stmtsIdenticalUntilBad flag false e1 e2 with
+            | some tb, some eb => some (tb && eb)
+            | _, _             => none
+        else none
+    | .loop be1 bv1 iv1 b1, .loop be2 bv2 iv2 b2 =>
+        if be1 == be2 && bv1 == bv2 && iv1 == iv2 then
+          if b1 == b2 then some false
+          else
+            match stmtsIdenticalUntilBad flag false b1 b2 with
+            | some _ => some false
+            | none   => none
+        else none
+    | a, b =>
+        if a == b then
+          let nowBad := match a with
+            | .setFlag f              => f == flag
+            | .assign v (.const .one) => v == flag
+            | _                       => false
+          some nowBad
+        else none
+
+  def stmtsIdenticalUntilBad (flag : String) (badGuaranteed : Bool) :
+      List GameStmt → List GameStmt → Option Bool
+    | [], [] => some badGuaranteed
+    | [], _ :: _ => if badGuaranteed then some true else none
+    | _ :: _, [] => if badGuaranteed then some true else none
+    | a :: as, b :: bs =>
+        if badGuaranteed then some true
+        else
+          match stmtPairIdenticalUntilBad flag a b with
+          | some nowBad => stmtsIdenticalUntilBad flag nowBad as bs
+          | none        => none
+end
+
+/-- Top-level syntactic identical-until-bad check between `gFrom` and `gTo` on `flag`. -/
+def isIdenticalUntilBad (gFrom gTo : GameIr) (flag : String) : Bool :=
+  !isBlankStr flag &&
+  gFrom.params == gTo.params &&
+  isFlagMonotonicStmts flag gFrom.stmts &&
+  isFlagMonotonicStmts flag gTo.stmts &&
+  (containsFlagSet flag gFrom.stmts || containsFlagSet flag gTo.stmts) &&
+  (stmtsIdenticalUntilBad flag false gFrom.stmts gTo.stmts).isSome
+
+end GameIr
+
+end ProofOven.Kernel

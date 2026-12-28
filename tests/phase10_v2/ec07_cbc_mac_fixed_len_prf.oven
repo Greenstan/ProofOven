@@ -1,0 +1,49 @@
+// Phase 10 Gate 1 (EC07): Fixed-Length CBC-MAC PRF Security
+// 100% keyboard ASCII, PRP(E) reduction + H-Coefficient birthday collision bound.
+
+level L3
+
+module EC07_CBC_MAC_FixedLen_PRF(secparam lambda = 256):
+  assumption PRP(E):
+    game Real:
+      k <-$ Bits(lambda)
+      y = E(k, x)
+      return y
+    game Ideal:
+      y = P(x)
+      return y
+
+  game Real_CBC_MAC:
+    k <-$ Bits(lambda)
+    t1 = E(k, x)
+    tag = E(k, t1 xor m2)
+    return tag
+
+  game H_CBC_RandPerm:
+    t1 = P(x)
+    tag = P(t1 xor m2)
+    return tag
+
+  game Ideal_CBC_PRF:
+    tag <-$ Bits(lambda)
+    return tag
+
+  reduction Red_CBC_PRP(perm) for PRP(E):
+    t1 = perm(x)
+    tag = perm(t1 xor m2)
+    return tag
+
+  theorem cbc_mac_fixed_len_prf
+    assuming PRP(E)
+    threat   chosen-message distinguisher (PPT)
+    claim:   Real_CBC_MAC ~=_c Ideal_CBC_PRF
+    bound:   Adv(PRP(E)) + q^2 * ell^2 / 2^256
+  proof:
+    Real_CBC_MAC
+      ~> H_CBC_RandPerm by reduce PRP(E) using Red_CBC_PRP                        | loss: Adv(PRP(E))
+      ~> Ideal_CBC_PRF  by h_coeff (bad: q^2 * ell^2 / 2^256, ratio: 0)           | loss: q^2 * ell^2 / 2^256
+
+  refine cbc_mac_fixed_len_prf:
+    profile: lambda = 256, q = 2^40, ell = 16, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-256

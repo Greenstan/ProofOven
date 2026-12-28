@@ -1,0 +1,60 @@
+// Phase 10 Gate 1 (EC06): Schnorr Identification / Fiat-Shamir EUF-CMA in the ROM
+// 100% keyboard ASCII, DLOG(G) in ROM(H), transcript collision bad_event + forking extraction.
+
+level L3
+import std.assump.DLOG
+
+module EC06_Schnorr_FS_EUF_CMA(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Schnorr_EUF:
+    unused_tag = 0
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(pk, R, msg)
+    s = r + e * x
+    return (pk, R, s)
+
+  game H_Schnorr_Canon:
+    sk <-$ Z_q
+    k <-$ Z_q
+    pk = g^sk
+    R = g^k
+    e = H(pk, R, msg)
+    s = k + e * sk
+    return (pk, R, s)
+
+  game H_NoROColl:
+    sk <-$ Z_q
+    k <-$ Z_q
+    pk = g^sk
+    R = g^k
+    e = H(pk, R, msg)
+    s = k + e * sk
+    return (pk, R, s)
+
+  game Ideal_NoForge:
+    return 0
+
+  lemma ro_transcript_coll_bound(q_H: Nat)
+    bound: Pr[RO_Transcript_Collision(q_H)] <= q_H^2 / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem schnorr_fs_euf_cma
+    assuming DLOG(G)
+    threat   chosen-message forger (PPT) in ROM(H)
+    claim:   Real_Schnorr_EUF ~=_c Ideal_NoForge
+    bound:   q_H * sqrt(Adv(DLOG(G))) + q_H^2 / 2^lambda
+  proof:
+    Real_Schnorr_EUF
+      ~> H_Schnorr_Canon by canonicalize
+      ~> H_NoROColl      by bad_event(bad_ro_coll) using ro_transcript_coll_bound | loss: q_H^2 / 2^lambda
+      ~> Ideal_NoForge   by forking(DLOG(G))                                      | loss: q_H * sqrt(Adv(DLOG(G)))
+
+  refine schnorr_fs_euf_cma:
+    profile: lambda = 256, q_H = 4, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P521

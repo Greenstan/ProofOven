@@ -13,7 +13,9 @@ use proofoven_certcheck::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+#[cfg(not(debug_assertions))]
+use std::time::Duration;
+use std::time::Instant;
 
 /// Deterministic SplitMix64 PRNG (zero external dependencies).
 struct Rng(u64);

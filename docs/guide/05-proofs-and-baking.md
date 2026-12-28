@@ -629,6 +629,70 @@ ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships wi
 - **`ProofOven.Interop.EcosystemBridges`** ([`lean/ProofOven/Interop/EcosystemBridges.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Interop/EcosystemBridges.lean)): Zero-`sorry` bridges to **`VCVio`** (`OracleCompBridge`), **`SampCert`** (`DiscreteGaussBound`), **`CompPoly`** (`PolyEvalBridge`), and **`ArkLib`** (`R1csSoundnessBridge`).
 - **Pure-Rust `proofoven-solver` & Bundled Backends:** Built-in Tier-0 theories covering **`QF_BV`**, **`QF_LRA`**, **`QF_UFLIA`**, and **`QF_FF`**, paired with bundled permissive **`CaDiCaL`** (SAT/LRAT) and **`HiGHS`** (MILP/LP).
 
+### 6.3 `ProofCertificateV2` (`GameIr` + Replayable Kernel-Checked Hops)
+
+`ProofCertificateV2` (`schema_version: 2`, enabled with `--cert-v2`) removes the V1 fields that relied on prover-supplied labels or booleans (`identical_outside`, `sim_isolated`, free-text statistical `detail`, and name-only reductions). Instead, every game endpoint in the certificate is embedded as a typed stateful `GameIr` program whose meaning is defined by `FinSPMF` denotational semantics in `ProofOven.Kernel.GameIr` and `ProofOven.Kernel.HopProofV2` (mirrored 1-to-1 in `proofoven-certcheck::{game_ir, hop_v2, cert_v2}`).
+
+#### Deep-Embedded `GameIr` AST
+
+Each game in `ProofCertificateV2::games` declares its parameter list, `private_state` variables, and imperative statement list drawn from 8 `GameStmt` constructors:
+
+- `Assign` (`var = expr`): pure deterministic assignment over `CryptoExpr`
+- `Sample` (`var <-$ domain`): uniform random draw over a finite non-empty `Domain` (`Bits`, `Fin`, `Group`, or `Named`)
+- `If`: conditional branching on a `CryptoExpr` predicate
+- `Loop`: bounded indexed loop (`bound_expr`, `bound_val`, `idx_var`, `body`)
+- `OracleCall`: invocation of a named oracle or sub-game with argument expressions
+- `AdvCall`: adversary call carrying explicit `read_state` and `write_state` access sets
+- `SetFlag`: strictly monotonic bad-event flag setter (`false -> true` only)
+- `Return`: final game output expression
+
+#### 8 Kernel-Replayed pRHL Steps (`PrhlStep`)
+
+Program-equivalence hops and reduction endpoints are checked by replaying an explicit sequence of `PrhlStep` transformations on the `GameIr` AST inside both `proofoven-certcheck` and the Lean 4 kernel:
+
+1. **`AlphaRename`**: capture-avoiding renaming of a local variable across a game
+2. **`DeadAssignElim`**: elimination of a pure assignment whose target variable is never read
+3. **`SwapIndependent`**: commutation of two adjacent statements with disjoint read/write variable sets
+4. **`BijectiveSample`**: change of variables on a uniform `Sample`, accompanied by `fwd_expr`, `inv_expr`, and kernel-replayed `CryptoExprStep` proofs of both round-trip identities
+5. **`ExprRewriteAt`**: targeted `CryptoExpr` rewriting at a specific statement index using the 152-rule Lean-verified manifest
+6. **`InlineCall`**: capture-avoiding inlining of a callee `GameIr` into an `OracleCall` site
+7. **`LoopUnroll`**: bounded unrolling of a `Loop` statement up to `MAX_LOOP_UNROLL` iterations
+8. **`BranchCollapse`**: collapsing an `If` statement with a constant condition or identical branches
+
+#### 12 Structured V2 Hop Rules (`HopEvidenceV2`)
+
+Every hop in a V2 certificate carries one of 12 machine-checked evidence variants (no `Admit` or legacy string rewrite is representable):
+
+| V2 Hop Rule | What the Kernel Verifies |
+| :--- | :--- |
+| **`ProgramEquiv`** | Zero-loss replay of `PrhlStep` transformations transforming `from_game` into `to_game` |
+| **`BadEventV2`** | Structural AST check (`is_identical_until_bad`) that `from_game` and `to_game` agree outside `bad_flag` (with monotonic `SetFlag`), plus an exact rational `PrBadProof` (`UnionBound`, `BirthdayCollision`, `DomainGuess`, or `FailureEvent`) bounding `Pr[bad_flag] <= loss` |
+| **`ReductionV2`** | Capture-avoiding inlining of the assumption's `Real`/`Ideal` games into `reduction_ctx`, strict private-state isolation checking that `reduction_ctx` never reads or writes `private_state`, `PrhlStep` replay proving both endpoints, and positive `advantage_factor` / bound dominance |
+| **`StatisticalV2`** | Structured `StatRuleV2` derivation (`OneTimePad`, `BirthdayCollision`, `LeftoverHash`, `SchwartzZippel`, `LagrangeInterp`, or `NoiseSmearing`) checked against the game AST and exact rational `distance_bound <= loss` |
+| **`HybridLiftV2`** | Single-index `template` `GameIr` with `PrhlStep` proofs matching `template[0]` to `from_game` and `template[N]` to `to_game`, nested `step_evidence` between `template[i]` and `template[i+1]`, and `N * step_loss <= loss` |
+| **`QromO2hV2`** | Valid `O2hVariant` reprogramming `reprogram_var` with `query_count > 0`, valid `guess_prob`, and `extract_bound <= loss` |
+| **`HCoeffV2`** | Bad-event flag checked with a structured `PrBadProof` for `bad_prob_bound`, non-vacuous `bad_prob_bound + good_ratio_deficit < 1`, and total bound `<= loss` |
+| **`IndiffV2`** | Explicit `simulator_game: GameIr` checked directly on its AST so it never accesses `private_vars`, rejects un-chopped Merkle-Damgard, and checks `dist_bound <= loss` |
+| **`AgmV2`** | Group/assumption declaration, `poly_degree > 0`, `field_bits >= 128`, explicit `linear_rep_vars`, PQ-hybrid check under `quantum_threat`, and `extract_bound <= loss` |
+| **`TreeForkingV2`** | Valid non-empty branching `arities`, positive `query_count` and `challenge_bits`, and exact extraction bound `<= loss` |
+| **`LratUnsatV2`** | Inline CNF formula and LRAT proof checked independently by the kernel LRAT verifier |
+| **`LeanWitnessV2`** | Named Lean 4 theorem witness rejected by pure-Rust offline verification unless live-audited in Lean 4 (`live_verified: true`) under the allowed axiom cone |
+
+#### Baking and Verifying V2 Certificates
+
+```bash
+# Emit and dual-verify a ProofCertificateV2 with both proofoven-certcheck and Lean 4
+oven bake file.oven --level L3 --cert-v2 --certify-both --emit-cert out.cert.json
+
+# Offline verification (auto-detects V1 vs V2 schema) with source binding and dual parity
+oven verify-cert out.cert.json --source file.oven --both
+```
+
+#### Metatheory Soundness and Aeneas TCB Contract
+
+- **Zero-`sorry` Lean 4 metatheory:** `ProofOven.Metatheory.GameIrSoundness` (`lean/ProofOven/Metatheory/GameIrSoundness.lean`) proves denotational soundness of `PrhlStep` replay, `is_identical_until_bad`, private-state isolation, and `checkHopChainV2_sound` over `FinSPMF`. `lean/ProofOven/Metatheory/AxiomAudit.lean` audits every V2 soundness theorem under the standard Lean 4 axiom set `[propext, Classical.choice, Quot.sound]` only.
+- **Reproducible Aeneas TCB contract:** `ProofOven.Interop.AeneasCertCheck` (`lean/ProofOven/Interop/AeneasCertCheck.lean`) defines `CertCheckV2Refinement` and proves `refinement_soundness`, showing that any Aeneas-extracted Rust V2 checker refining `ProofCertificateV2.check` inherits full `checkHopChainV2_sound` and `Lrat.checkLrat_sound` guarantees. Run `scripts/verify_certcheck_aeneas.sh` to reproduce the Charon/Aeneas extraction and Lean 4 audit pipeline.
+
 ## Further Reading
 
 - [Victor Shoup: Sequences of Games — A Tool for Taming Complexity in Security Proofs (ePrint 2004/332)](https://eprint.iacr.org/2004/332)

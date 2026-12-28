@@ -1,0 +1,70 @@
+// Phase 10 Gate 1 (EC04): Hybrid Multi-User ElGamal IND-CPA over N Users
+// 100% keyboard ASCII, concrete single-user DDH reduction lifted via N-step hybrid.
+
+level L3
+import std.assump.DDH
+
+module EC04_Hybrid_MultiUser_ElGamal(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_SingleUser_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_SingleUser_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_SingleUser_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  lemma single_user_elgamal_ddh
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_SingleUser_EG ~=_c Ideal_SingleUser_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_SingleUser_EG
+      ~> Ideal_SingleUser_EG by reduce DDH(G) using Red_SingleUser_DDH | loss: Adv(DDH(G))
+
+  game Real_MultiUser_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_MultiUser_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  theorem multiuser_elgamal_ind_cpa
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser_EG ~=_c Ideal_MultiUser_EG
+    bound:   N * Adv(DDH(G))
+  proof:
+    Real_MultiUser_EG
+      ~> Ideal_MultiUser_EG by hybrid i in 1..=N using single_user_elgamal_ddh | loss: N * Adv(DDH(G))
+
+  refine multiuser_elgamal_ind_cpa:
+    profile: N = 1024, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384

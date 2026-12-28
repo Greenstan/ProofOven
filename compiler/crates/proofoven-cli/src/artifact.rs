@@ -29,6 +29,7 @@ pub struct VerifyArtifactOptions<'a> {
     pub certify_both: bool,
     pub no_lean: bool,
     pub emit_certs: Option<&'a Path>,
+    pub cert_v2: bool,
     pub seed: Option<&'a str>,
 }
 
@@ -493,6 +494,7 @@ fn verify_single_oven_file(
             certify_lean,
             certify_both,
             no_lean: false,
+            cert_v2: opts.cert_v2,
         };
         let s4 = certify_prover_report(
             &compiled.ir,

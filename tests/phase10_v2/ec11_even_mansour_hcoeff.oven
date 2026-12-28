@@ -1,0 +1,23 @@
+// Phase 10 Gate 1 (EC11): 1-Round Even-Mansour Cipher PRP Security via H-Coefficient
+// 100% keyboard ASCII, concrete games + Patarin H-Coefficient bad-transcript & ratio bound.
+
+level L3
+
+module EC11_Even_Mansour_HCoeff(secparam lambda = 256):
+  game Real_EvenMansour:
+    k1 <-$ Bits(256)
+    k2 <-$ Bits(256)
+    y = P(x xor k1) xor k2
+    return y
+
+  game Ideal_PRP:
+    y <-$ Bits(256)
+    return y
+
+  theorem even_mansour_prp_hcoeff
+    threat query-bounded distinguisher (q_e, q_p)
+    claim: Real_EvenMansour ~=_s Ideal_PRP
+    bound: 2 * q_e * q_p / 2^256
+  proof:
+    Real_EvenMansour
+      ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256

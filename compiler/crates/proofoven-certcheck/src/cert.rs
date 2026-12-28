@@ -280,6 +280,55 @@ pub enum RejectReason {
         actual: u64,
         limit: u64,
     },
+    MissingGameIr {
+        game_name: String,
+    },
+    InvalidGameIr {
+        game_name: String,
+        detail: String,
+    },
+    PrhlReplayFailed {
+        hop_index: usize,
+        step_index: Option<usize>,
+        detail: String,
+    },
+    IdenticalUntilBadFailed {
+        hop_index: usize,
+        detail: String,
+    },
+    PrBadProofFailed {
+        hop_index: usize,
+        detail: String,
+    },
+    ReductionInliningFailed {
+        hop_index: usize,
+        detail: String,
+    },
+    ReductionPrivateStateLeak {
+        hop_index: usize,
+        detail: String,
+    },
+    ReductionEndpointEquivFailed {
+        hop_index: usize,
+        endpoint: String,
+        detail: String,
+    },
+    StatisticalProofFailed {
+        hop_index: usize,
+        detail: String,
+    },
+    HybridTemplateFailed {
+        hop_index: usize,
+        detail: String,
+    },
+    TreeForkingInvalid {
+        hop_index: usize,
+        detail: String,
+    },
+    LeanWitnessUnverified {
+        hop_index: usize,
+        theorem_name: String,
+    },
 }
 
 impl RejectReason {
@@ -325,6 +374,26 @@ impl RejectReason {
             RejectReason::InvalidRational { .. } => "E_CERT_RATIONAL_INVALID",
             RejectReason::LratInvalid { .. } => "E_CERT_LRAT_INVALID",
             RejectReason::ResourceLimitExceeded { .. } => "E_CERT_RESOURCE_LIMIT",
+            RejectReason::MissingGameIr { .. } => "E_CERT_V2_MISSING_GAME_IR",
+            RejectReason::InvalidGameIr { .. } => "E_CERT_V2_INVALID_GAME_IR",
+            RejectReason::PrhlReplayFailed { .. } => "E_CERT_V2_PRHL_REPLAY_FAILED",
+            RejectReason::IdenticalUntilBadFailed { .. } => {
+                "E_CERT_V2_IDENTICAL_UNTIL_BAD_FAILED"
+            }
+            RejectReason::PrBadProofFailed { .. } => "E_CERT_V2_PR_BAD_PROOF_FAILED",
+            RejectReason::ReductionInliningFailed { .. } => {
+                "E_CERT_V2_REDUCTION_INLINING_FAILED"
+            }
+            RejectReason::ReductionPrivateStateLeak { .. } => {
+                "E_CERT_V2_REDUCTION_PRIVATE_STATE_LEAK"
+            }
+            RejectReason::ReductionEndpointEquivFailed { .. } => {
+                "E_CERT_V2_REDUCTION_ENDPOINT_EQUIV_FAILED"
+            }
+            RejectReason::StatisticalProofFailed { .. } => "E_CERT_V2_STATISTICAL_PROOF_FAILED",
+            RejectReason::HybridTemplateFailed { .. } => "E_CERT_V2_HYBRID_TEMPLATE_FAILED",
+            RejectReason::TreeForkingInvalid { .. } => "E_CERT_V2_TREE_FORKING_INVALID",
+            RejectReason::LeanWitnessUnverified { .. } => "E_CERT_V2_LEAN_WITNESS_UNVERIFIED",
         }
     }
 }
@@ -348,7 +417,11 @@ pub struct CertCheckResult {
 }
 
 impl CertCheckResult {
-    fn accept(cert_blake3: String, hops_checked: usize, lrat_proofs_checked: usize) -> Self {
+    pub(crate) fn accept(
+        cert_blake3: String,
+        hops_checked: usize,
+        lrat_proofs_checked: usize,
+    ) -> Self {
         Self {
             accepted: true,
             cert_blake3,
@@ -359,7 +432,7 @@ impl CertCheckResult {
         }
     }
 
-    fn reject(
+    pub(crate) fn reject(
         cert_blake3: String,
         hops_checked: usize,
         lrat_proofs_checked: usize,
@@ -377,11 +450,11 @@ impl CertCheckResult {
     }
 }
 
-fn is_valid_blake3_hex(s: &str) -> bool {
+pub(crate) fn is_valid_blake3_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn map_rat_err(err: RatError) -> RejectReason {
+pub(crate) fn map_rat_err(err: RatError) -> RejectReason {
     match err {
         RatError::ZeroDenominator => RejectReason::InvalidRational {
             detail: err.to_string(),
@@ -934,7 +1007,7 @@ impl<'a> StrictJsonScanner<'a> {
 /// - raw container nesting depth `<= MAX_JSON_DEPTH` (128),
 /// - zero duplicate object keys at any nesting level (post-escape decoding),
 /// - zero trailing non-whitespace bytes after the root JSON value.
-fn prescan_strict_json(json: &str) -> Result<(), RejectReason> {
+pub(crate) fn prescan_strict_json(json: &str) -> Result<(), RejectReason> {
     if json.len() > MAX_JSON_BYTES {
         return Err(RejectReason::ResourceLimitExceeded {
             resource: "max_json_bytes".to_string(),

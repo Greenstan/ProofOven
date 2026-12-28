@@ -1,0 +1,72 @@
+// Phase 10 Gate 1 (EC03): Hashed ElGamal IND-CPA in the Random Oracle Model
+// 100% keyboard ASCII, PrimeOrderGroup, DDH(G) reduction + ROM lazy-sampling hop.
+
+level L3
+import std.assump.DDH
+
+module EC03_Hashed_ElGamal_IND_CPA(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_HashedEG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask = H(g^(a * b))
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game H_DDH_Ideal:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask = H(g^c)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game H_ROM_Lazy:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask <-$ Bits(lambda)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game Ideal_HashedEG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 <-$ Bits(lambda)
+    return (pk, c1, c2)
+
+  reduction Red_HashedEG_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    mask = H(z)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  lemma ro_dh_query_bound(q_H: Nat)
+    bound: Pr[RO_DH_Query(q_H)] <= q_H / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem hashed_elgamal_ind_cpa
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT) in ROM(H)
+    claim:   Real_HashedEG ~=_c Ideal_HashedEG
+    bound:   Adv(DDH(G)) + q_H / 2^lambda
+  proof:
+    Real_HashedEG
+      ~> H_DDH_Ideal    by reduce DDH(G) using Red_HashedEG_DDH               | loss: Adv(DDH(G))
+      ~> H_ROM_Lazy     by bad_event(bad_ro_dh_query) using ro_dh_query_bound | loss: q_H / 2^lambda
+      ~> Ideal_HashedEG by egg (otp_perfect)                                  | loss: 0
+
+  refine hashed_elgamal_ind_cpa:
+    profile: lambda = 256, q_H = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256

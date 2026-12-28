@@ -1,0 +1,57 @@
+// Phase 10 Gate 1 (EC02): PRF-based IND-CPA Symmetric Encryption
+// 100% keyboard ASCII, concrete games + verified PRF reduction + nonce collision bad_event.
+
+level L3
+import std.assump.PRF
+
+module EC02_PRF_IND_CPA(secparam lambda = 256):
+  game Real_PRF_CPA:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c = y xor m
+    return (r, c)
+
+  game H_RandomFn:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  game H_NoNonceColl:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  game Ideal_PRF_CPA:
+    r <-$ Bits(lambda)
+    c <-$ Bits(lambda)
+    return (r, c)
+
+  reduction Red_PRF_CPA(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c = y xor m
+    return (r, c)
+
+  lemma nonce_collision_bound(q: Nat)
+    bound: Pr[NonceCollision(q)] <= q^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem prf_ind_cpa_security
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_PRF_CPA ~=_c Ideal_PRF_CPA
+    bound:   Adv(PRF) + q^2 / 2^(lambda + 1)
+  proof:
+    Real_PRF_CPA
+      ~> H_RandomFn    by reduce PRF using Red_PRF_CPA                          | loss: Adv(PRF)
+      ~> H_NoNonceColl by bad_event(bad_nonce_coll) using nonce_collision_bound | loss: q^2 / 2^(lambda + 1)
+      ~> Ideal_PRF_CPA by egg (otp_perfect)                                     | loss: 0
+
+  refine prf_ind_cpa_security:
+    profile: lambda = 256, q = 2^40, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-128

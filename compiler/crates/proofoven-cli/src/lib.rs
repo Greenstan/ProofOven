@@ -343,13 +343,16 @@ enum Commands {
         /// Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement
         #[arg(long = "certify-both")]
         certify_both: bool,
-        /// Emit canonical `ProofCertificateV1` JSON certificate to this path
+        /// Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificate to this path
         #[arg(long = "emit-cert")]
         emit_cert: Option<PathBuf>,
+        /// Use Phase 10 `ProofCertificateV2` (`schema_version = 2`, GameIr + pRHL kernel) for L3 certification and `--emit-cert`
+        #[arg(long = "cert-v2")]
+        cert_v2: bool,
     },
-    /// Verify a standalone canonical `ProofCertificateV1` JSON file (pure-Rust + optional live Lean 4 parity)
+    /// Verify a standalone canonical `ProofCertificateV1` or `ProofCertificateV2` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
     VerifyCert {
-        /// Path to canonical `ProofCertificateV1` JSON file
+        /// Path to canonical `ProofCertificateV1` / `ProofCertificateV2` JSON file
         cert: PathBuf,
         /// Independently parse & lower `<FILE>` and enforce pre-checker header binding (`E_CERT_SOURCE_MISMATCH`)
         #[arg(long)]
@@ -357,6 +360,12 @@ enum Commands {
         /// Override path to `lean/` Lake workspace directory
         #[arg(long)]
         lean_root: Option<PathBuf>,
+        /// Verify using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required)
+        #[arg(long)]
+        rust: bool,
+        /// Verify using live Lean 4 kernel (`lake env lean`)
+        #[arg(long)]
+        lean: bool,
         /// Cross-check with BOTH `proofoven-certcheck` AND live `lake env lean`
         #[arg(long)]
         both: bool,
@@ -431,7 +440,7 @@ enum Commands {
     },
     /// Run mandatory soundness mutation operators and verify kill rate
     Mutate {
-        /// Mutation suite name (soundness)
+        /// Mutation suite name (soundness|v2-soundness|all)
         #[arg(long, default_value = "soundness")]
         suite: String,
         /// Minimum required kill rate percentage (0.0–100.0)
@@ -597,9 +606,12 @@ enum Commands {
         /// Skip Lean 4 invocation (uses pure-Rust `proofoven-certcheck` and pure-Rust mutant suite)
         #[arg(long = "no-lean")]
         no_lean: bool,
-        /// Emit canonical `ProofCertificateV1` JSON certificates into this directory
+        /// Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificates into this directory
         #[arg(long = "emit-certs")]
         emit_certs: Option<PathBuf>,
+        /// Use Phase 10 `ProofCertificateV2` (`schema_version = 2`, GameIr + pRHL kernel) for L3 certification
+        #[arg(long = "cert-v2")]
+        cert_v2: bool,
     },
 }
 
@@ -853,6 +865,7 @@ where
             certify_lean,
             certify_both,
             emit_cert,
+            cert_v2,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -892,6 +905,7 @@ where
                 certify_lean,
                 certify_both,
                 emit_cert: emit_cert.as_deref(),
+                cert_v2,
             };
             bake::cmd_bake(&path, &bake_opts, &cfg)
         }
@@ -899,9 +913,20 @@ where
             cert,
             source,
             lean_root,
+            rust,
+            lean,
             both,
             json,
-        } => bake::cmd_verify_cert(&cert, source.as_deref(), lean_root.as_deref(), both, json, &cfg),
+        } => bake::cmd_verify_cert(
+            &cert,
+            source.as_deref(),
+            lean_root.as_deref(),
+            rust,
+            lean,
+            both,
+            json,
+            &cfg,
+        ),
         Commands::Estimate {
             file,
             scheme,
@@ -1155,6 +1180,7 @@ where
             certify_both,
             no_lean,
             emit_certs,
+            cert_v2,
         } => {
             let verify_opts = artifact::VerifyArtifactOptions {
                 out_badge: out_badge.as_deref(),
@@ -1164,6 +1190,7 @@ where
                 certify_both,
                 no_lean,
                 emit_certs: emit_certs.as_deref(),
+                cert_v2,
                 seed,
             };
             artifact::cmd_verify_artifact(&path, &verify_opts, &cfg)

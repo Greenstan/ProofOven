@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod certcheck_bridge;
+pub mod certcheck_v2_bridge;
 pub mod crypto_expr;
 pub mod emit;
 pub mod runner;
@@ -9,6 +10,10 @@ pub mod runner;
 pub use certcheck_bridge::{
     emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean,
     DifferentialCertReport, E_CERTCHECK_LEAN_DIVERGENCE,
+};
+pub use certcheck_v2_bridge::{
+    emit_certcheck_v2, emit_lean_from_cert_v2, verify_cert_v2_batch_differential,
+    verify_cert_v2_differential, verify_with_certcheck_v2_and_lean,
 };
 
 use proofoven_ir::TypedIr;
