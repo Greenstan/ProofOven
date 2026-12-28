@@ -303,7 +303,30 @@ fn scan_decls_for_refs(decls: &[Spanned<TopDecl>], found: &mut BTreeSet<RefKey>)
                 scan_text_for_refs(name, found);
                 scan_proto_for_refs(body, found);
             }
-            TopDecl::Assumption { name, body, .. } | TopDecl::Fn { name, body, .. } => {
+            TopDecl::Assumption {
+                name, body, games, ..
+            } => {
+                scan_text_for_refs(name, found);
+                for s in body {
+                    scan_stmt_for_refs(&s.node, found);
+                }
+                scan_decls_for_refs(games, found);
+            }
+            TopDecl::Reduction {
+                name,
+                assumption,
+                body,
+                ..
+            } => {
+                scan_text_for_refs(name, found);
+                if let Some(a) = assumption {
+                    scan_expr_for_refs(&a.node, found);
+                }
+                for s in body {
+                    scan_stmt_for_refs(&s.node, found);
+                }
+            }
+            TopDecl::Fn { name, body, .. } => {
                 scan_text_for_refs(name, found);
                 for s in body {
                     scan_stmt_for_refs(&s.node, found);

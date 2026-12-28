@@ -290,8 +290,8 @@ fn mutate_soundness_achieves_100_percent_kill_rate_across_20_mutants() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
-    assert_eq!(json["total"], 20);
-    assert_eq!(json["killed"], 20);
+    assert_eq!(json["total"], 22);
+    assert_eq!(json["killed"], 22);
     assert_eq!(json["survived"], 0);
     let rate = json["kill_rate"].as_f64().unwrap();
     assert!((rate - 100.0).abs() < 1e-6, "kill_rate={rate}");

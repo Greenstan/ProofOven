@@ -12,14 +12,16 @@ use proofoven_certcheck::{
     BadEventEvidence, CheckLimits, CnfClause, CnfFormula, CryptoBinOp, CryptoConst, CryptoExpr,
     CryptoExprStep, CryptoUnOp, ExprPath, HCoeffEvidence, HopEvidence, HopProof, IndiffEvidence,
     LeanWitnessEvidence, LratStep, NonNegRat, O2hVariant, ProofCertificateV1, QromO2hEvidence,
-    RatBound, ReductionEvidence, RewriteDir, RigorLevel, StatMethod, StatisticalEvidence,
-    ALLOWED_LEAN_AXIOMS,
+    RatBound, ReductionEndpointTrace, ReductionEvidence, RewriteDir, RigorLevel, StatMethod,
+    StatisticalEvidence, ALLOWED_LEAN_AXIOMS,
 };
 use proofoven_ir::{TheoremItem, TypedIr};
 use proofoven_prover::game_lower::{
     DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp,
 };
-use proofoven_prover::{HopStatus, HopVerification, ProverReport, TheoremProofReport};
+use proofoven_prover::{
+    HopStatus, HopVerification, ProverReport, ReductionEndpointTraceIR, TheoremProofReport,
+};
 use proofoven_syntax::Level;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -908,6 +910,33 @@ fn build_statistical(hop: &HopVerification, loss: &RatBound) -> HopEvidence {
     })
 }
 
+fn convert_reduction_endpoint_trace(
+    trace: &ReductionEndpointTraceIR,
+) -> ReductionEndpointTrace {
+    let lhs = convert_expr(&trace.lhs);
+    let rhs = convert_expr(&trace.rhs);
+    let mut steps = Vec::with_capacity(trace.steps.len());
+    for st in &trace.steps {
+        let bridge_dir = BridgeRewriteDir::from_str(&st.direction);
+        let dir = match bridge_dir {
+            BridgeRewriteDir::Forward => RewriteDir::Forward,
+            BridgeRewriteDir::Backward => RewriteDir::Backward,
+        };
+        let before_deep = sexp_to_deep_crypto_expr(&st.before);
+        let after_deep = sexp_to_deep_crypto_expr(&st.after);
+        let before_ce = convert_expr(&before_deep);
+        let indices = find_rewrite_path(&st.rule_id, bridge_dir, &before_deep, &after_deep)
+            .unwrap_or_default();
+        let path = ExprPath::from_indices(&indices, &before_ce).unwrap_or(ExprPath::Here);
+        steps.push(CryptoExprStep {
+            rule_id: st.rule_id.clone(),
+            dir,
+            path,
+        });
+    }
+    ReductionEndpointTrace { lhs, rhs, steps }
+}
+
 fn build_reduction(
     hop: &HopVerification,
     loss: &RatBound,
@@ -920,11 +949,21 @@ fn build_reduction(
     }
     let adversary_name = format!("B_{}", sanitize_ident(&assumption_name));
     let advantage_factor = infer_advantage_factor(&hop.loss_expr);
+    let real_endpoint_trace = hop
+        .reduction_real_trace
+        .as_ref()
+        .map(convert_reduction_endpoint_trace);
+    let ideal_endpoint_trace = hop
+        .reduction_ideal_trace
+        .as_ref()
+        .map(convert_reduction_endpoint_trace);
     HopEvidence::Reduction(ReductionEvidence {
         assumption_name,
         adversary_name,
         advantage_factor,
         reduction_loss_term: loss.clone(),
+        real_endpoint_trace,
+        ideal_endpoint_trace,
     })
 }
 
@@ -1365,6 +1404,21 @@ fn lean_crypto_expr_steps(
     (steps_lit, fresh_check)
 }
 
+fn lean_opt_reduction_endpoint_trace(
+    opt: Option<&ReductionEndpointTrace>,
+) -> (String, String) {
+    let Some(tr) = opt else {
+        return ("none".to_string(), "true".to_string());
+    };
+    let (steps_lit, fresh_check) = lean_crypto_expr_steps(&tr.lhs, &tr.rhs, &tr.steps);
+    let tr_lean = format!(
+        "some {{ lhs := {}, rhs := {}, steps := {steps_lit} }}",
+        lean_crypto_expr(&tr.lhs),
+        lean_crypto_expr(&tr.rhs)
+    );
+    (tr_lean, fresh_check)
+}
+
 /// Emit Lean `HopEvidence` expression AND an accompanying Lean `Bool` expression checking
 /// all fine-grained L3 certificate invariants (`proofoven-certcheck` parity checks).
 fn lean_hop_evidence_and_extra(
@@ -1433,15 +1487,19 @@ fn lean_hop_evidence_and_extra(
             (ev_lean, extra)
         }
         HopEvidence::Reduction(ev) => {
+            let (real_tr_lean, real_fresh) =
+                lean_opt_reduction_endpoint_trace(ev.real_endpoint_trace.as_ref());
+            let (ideal_tr_lean, ideal_fresh) =
+                lean_opt_reduction_endpoint_trace(ev.ideal_endpoint_trace.as_ref());
             let ev_lean = format!(
-                ".assumptionReduction {{ assumptionName := {}, adversaryName := {}, advantageFactor := {}, reductionLossTerm := {} }}",
+                ".assumptionReduction {{ assumptionName := {}, adversaryName := {}, advantageFactor := {}, reductionLossTerm := {}, realEndpointTrace := {real_tr_lean}, idealEndpointTrace := {ideal_tr_lean} }}",
                 lean_string(&ev.assumption_name),
                 lean_string(&ev.adversary_name),
                 lean_non_neg_rat(&ev.advantage_factor),
                 lean_rat_bound(&ev.reduction_loss_term)
             );
             let extra = format!(
-                "(!isBlank {} && !isBlank {} && ({declared_assumptions_ident}).contains {})",
+                "(!isBlank {} && !isBlank {} && ({declared_assumptions_ident}).contains {} && {real_fresh} && {ideal_fresh})",
                 lean_string(&ev.assumption_name),
                 lean_string(&ev.adversary_name),
                 lean_string(&ev.assumption_name)

@@ -70,6 +70,36 @@ pub struct StatisticalEvidence {
     pub distance_max: RatBound,
 }
 
+/// Zero-TCB endpoint game-equivalence trace for a verified reduction hop:
+/// verifies `lhs == rhs` via `replay_crypto_expr_steps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReductionEndpointTrace {
+    pub lhs: CryptoExpr,
+    pub rhs: CryptoExpr,
+    pub steps: Vec<CryptoExprStep>,
+}
+
+impl ReductionEndpointTrace {
+    /// Check whether this endpoint trace replays cleanly under `limits`.
+    pub fn is_valid_with_limits(&self, limits: &CheckLimits) -> bool {
+        self.steps.len() <= limits.max_hops
+            && replay_crypto_expr_steps(
+                &self.lhs,
+                &self.rhs,
+                &self.steps,
+                limits.max_expr_depth,
+                limits.max_expr_nodes,
+            )
+            .is_ok()
+    }
+
+    /// Check whether this endpoint trace replays cleanly under `CheckLimits::default()`.
+    pub fn is_valid(&self) -> bool {
+        self.is_valid_with_limits(&CheckLimits::default())
+    }
+}
+
 /// Reduction to a declared computational hardness assumption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +108,29 @@ pub struct ReductionEvidence {
     pub adversary_name: String,
     pub advantage_factor: NonNegRat,
     pub reduction_loss_term: RatBound,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_endpoint_trace: Option<ReductionEndpointTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideal_endpoint_trace: Option<ReductionEndpointTrace>,
+}
+
+impl ReductionEvidence {
+    /// Returns `true` iff BOTH `real_endpoint_trace` and `ideal_endpoint_trace` are present
+    /// and replay cleanly under `CheckLimits::default()`.
+    pub fn is_verified_reduction(&self) -> bool {
+        self.is_verified_reduction_with_limits(&CheckLimits::default())
+    }
+
+    /// Returns `true` iff BOTH `real_endpoint_trace` and `ideal_endpoint_trace` are present
+    /// and replay cleanly under `limits`.
+    pub fn is_verified_reduction_with_limits(&self, limits: &CheckLimits) -> bool {
+        match (&self.real_endpoint_trace, &self.ideal_endpoint_trace) {
+            (Some(real_tr), Some(ideal_tr)) => {
+                real_tr.is_valid_with_limits(limits) && ideal_tr.is_valid_with_limits(limits)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// QROM One-Way-to-Hiding (O2H) hop evidence.
@@ -243,6 +296,69 @@ fn map_rat_limit_err(err: RatError) -> RejectReason {
     }
 }
 
+fn validate_reduction_endpoint_trace(
+    hop_index: usize,
+    endpoint: &str,
+    trace: &ReductionEndpointTrace,
+    limits: &CheckLimits,
+) -> Result<(), RejectReason> {
+    if trace.steps.len() > limits.max_hops {
+        return Err(RejectReason::ResourceLimitExceeded {
+            resource: "max_hops".to_string(),
+            actual: trace.steps.len() as u64,
+            limit: limits.max_hops as u64,
+        });
+    }
+    replay_crypto_expr_steps(
+        &trace.lhs,
+        &trace.rhs,
+        &trace.steps,
+        limits.max_expr_depth,
+        limits.max_expr_nodes,
+    )
+    .map_err(|err| match err {
+        ReplayError::LimitExceeded(lim) => match lim {
+            crate::crypto_expr::ExprLimitError::DepthExceeded { depth, max_depth } => {
+                RejectReason::ResourceLimitExceeded {
+                    resource: "max_expr_depth".to_string(),
+                    actual: depth as u64,
+                    limit: max_depth as u64,
+                }
+            }
+            crate::crypto_expr::ExprLimitError::NodesExceeded { nodes, max_nodes } => {
+                RejectReason::ResourceLimitExceeded {
+                    resource: "max_expr_nodes".to_string(),
+                    actual: nodes as u64,
+                    limit: max_nodes as u64,
+                }
+            }
+        },
+        ReplayError::UnknownRule {
+            step_index,
+            rule_id,
+        } => RejectReason::InvalidReductionEndpointTrace {
+            hop_index,
+            endpoint: endpoint.to_string(),
+            detail: format!("step {step_index}: unknown rewrite rule `{rule_id}`"),
+        },
+        ReplayError::RuleApplicationFailed {
+            step_index,
+            rule_id,
+        } => RejectReason::InvalidReductionEndpointTrace {
+            hop_index,
+            endpoint: endpoint.to_string(),
+            detail: format!(
+                "step {step_index}: rule `{rule_id}` failed to apply (wrong path, pattern mismatch, or variable capture)"
+            ),
+        },
+        ReplayError::FinalExprMismatch => RejectReason::InvalidReductionEndpointTrace {
+            hop_index,
+            endpoint: endpoint.to_string(),
+            detail: "replayed expression does not match rhs".to_string(),
+        },
+    })
+}
+
 /// Validate a single hop's `HopEvidence` against its declared `hop_loss`,
 /// certificate `declared_assumptions`, and `CheckLimits`.
 pub(crate) fn validate_hop_evidence(
@@ -395,7 +511,24 @@ pub(crate) fn validate_hop_evidence(
                     detail: "Reduction loss term exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            match (&ev.real_endpoint_trace, &ev.ideal_endpoint_trace) {
+                (None, None) => Ok(()),
+                (Some(real_tr), Some(ideal_tr)) => {
+                    validate_reduction_endpoint_trace(hop_index, "real", real_tr, limits)?;
+                    validate_reduction_endpoint_trace(hop_index, "ideal", ideal_tr, limits)?;
+                    Ok(())
+                }
+                (Some(_), None) => Err(RejectReason::InvalidReductionEndpointTrace {
+                    hop_index,
+                    endpoint: "ideal".to_string(),
+                    detail: "half-verified reduction rejected: real_endpoint_trace is present without ideal_endpoint_trace".to_string(),
+                }),
+                (None, Some(_)) => Err(RejectReason::InvalidReductionEndpointTrace {
+                    hop_index,
+                    endpoint: "real".to_string(),
+                    detail: "half-verified reduction rejected: ideal_endpoint_trace is present without real_endpoint_trace".to_string(),
+                }),
+            }
         }
 
         HopEvidence::QromO2h(ev) => {

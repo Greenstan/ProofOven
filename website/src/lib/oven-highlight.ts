@@ -246,12 +246,12 @@ const THREAT_RE =
   /\b(?:PPT|QPT|unbounded)\b|\b(?:semi-honest|honest-but-curious|malicious|covert|passive|active|static|adaptive|Mobile)\b|\b[0-9]+-of-[0-9]+\b|\bin\b|\b(?:ROM|QROM|AGM|GGM|LazyRO)(?=\s*\()|\b0x[0-9A-Fa-f_]+(?::[0-9]+)?\b|\b[0-9][0-9_]*(?::[0-9]+)?\b/g
 
 const TOKEN_RE =
-  /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\b(?:hex|HEX)"(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*"|@[A-Za-z_][A-Za-z0-9_]*|\b0x[0-9A-Fa-f_]+(?::[0-9]+)?\b|\b0b[01_]+(?::[0-9]+)?\b|\b[0-9][0-9_]*\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?\b|\b[0-9][0-9_]*(?::[0-9]+)?\b|<-\$|←\$|<==>|==>|~>|~=|->|=>|<-|→|\|>|<<<|>>>|<<=|>>=|<<|>>|\^\^|\|\||&&|<=|>=|==|!=|\.\.=|\.\.|\+=|-=|\*=|\/=|%=|&=|\|=|⊕|\^|\||&|~|\bxor=|\b(?:br-fixed|mw-workfactor)\b|[A-Za-z_][A-Za-z0-9_]*|[()[\]{},:.=]/g
+  /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\b(?:hex|HEX)"(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*"|@[A-Za-z_][A-Za-z0-9_]*|\b0x[0-9A-Fa-f_]+(?::[0-9]+)?\b|\b0b[01_]+(?::[0-9]+)?\b|\b[0-9][0-9_]*\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?\b|\b[0-9][0-9_]*(?::[0-9]+)?\b|<-\$|←\$|<==>|==>|~>|~=_c\b|~=_s\b|≈_c\b|≈_s\b|~=|≈|===|≡|->|=>|<-|→|\|>|<<<|>>>|<<=|>>=|<<|>>|\^\^|\|\||&&|<=|>=|==|!=|\.\.=|\.\.|\+=|-=|\*=|\/=|%=|&=|\|=|⊕|\^|\||&|~|\bxor=|\b(?:br-fixed|mw-workfactor)\b|[A-Za-z_][A-Za-z0-9_]*|[()[\]{},:.=]/g
 
 const IDENT_START = /^[A-Za-z_]/
 const PUNCT = new Set(['(', ')', '[', ']', '{', '}', ',', ':', '.', '='])
 
-type Mode = 'normal' | 'import' | 'import-assump' | 'assume' | 'claim'
+type Mode = 'normal' | 'import' | 'import-assump' | 'assume' | 'claim' | 'reduction' | 'reduction-for'
 
 interface LineState {
   /** Indentation of the enclosing `refine` line, or null outside a refine block. */
@@ -381,6 +381,9 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       continue
     }
     if (!IDENT_START.test(text) && !/^[0-9]/.test(text)) {
+      if ((text === ':' || text === '{') && depth === 0 && (mode === 'reduction' || mode === 'reduction-for')) {
+        mode = 'normal'
+      }
       if (text === '(' || text === '[' || text === '{') depth++
       if (text === ')' || text === ']' || text === '}') {
         if (advDepth !== -1 && depth === advDepth) advDepth = -1
@@ -441,6 +444,19 @@ function tokenizeLine(line: string, state: LineState, out: OvenToken[]): void {
       kind = 'keyword'
       mode = 'claim'
       depth = 0
+    } else if (depth === 0 && mode === 'normal' && text === 'reduction' && /^\s+[A-Za-z_]/.test(rest)) {
+      kind = 'decl'
+      mode = 'reduction'
+      depth = 0
+    } else if (mode === 'reduction' && depth === 0) {
+      if (prev === 'reduction') {
+        kind = 'fn'
+      } else if (text === 'for') {
+        kind = 'keyword'
+        mode = 'reduction-for'
+      }
+    } else if (mode === 'reduction-for' && depth === 0) {
+      kind = 'assumption'
     } else if (text === 'Adv' && nextIsParen) {
       kind = 'builtin'
       advDepth = depth + 1

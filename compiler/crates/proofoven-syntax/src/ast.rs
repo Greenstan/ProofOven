@@ -117,6 +117,10 @@ pub enum TypeExpr {
 pub enum TypeArg {
     Type(TypeExpr),
     Expr(Spanned<Expr>),
+    Named {
+        name: String,
+        value: Box<TypeArg>,
+    },
     Star,
 }
 
@@ -204,6 +208,15 @@ pub enum TopDecl {
         attrs: Vec<Attr>,
         name: String,
         params: Vec<Param>,
+        body: Vec<Spanned<Stmt>>,
+        #[serde(default)]
+        games: Vec<Spanned<TopDecl>>,
+    },
+    Reduction {
+        attrs: Vec<Attr>,
+        name: String,
+        params: Vec<Param>,
+        assumption: Option<Spanned<Expr>>,
         body: Vec<Spanned<Stmt>>,
     },
     Functionality {
@@ -697,6 +710,9 @@ pub enum BinOp {
     Ge,
     In,
     Indist,
+    IndistComp,
+    IndistStat,
+    IndistPerf,
     And,
     Or,
     Implies,

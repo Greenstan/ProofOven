@@ -210,6 +210,11 @@ pub enum RejectReason {
         hop_index: usize,
         detail: String,
     },
+    InvalidReductionEndpointTrace {
+        hop_index: usize,
+        endpoint: String,
+        detail: String,
+    },
     ZeroAdvantageFactor {
         hop_index: usize,
     },
@@ -299,6 +304,9 @@ impl RejectReason {
             RejectReason::HopLossExceedsClaim { .. } => "E_CERT_HOP_LOSS_EXCEEDED",
             RejectReason::UndeclaredAssumption { .. } => "E_CERT_UNDECLARED_ASSUMPTION",
             RejectReason::InvalidReductionEvidence { .. } => "E_CERT_REDUCTION_INVALID",
+            RejectReason::InvalidReductionEndpointTrace { .. } => {
+                "E_CERT_REDUCTION_ENDPOINT_INVALID"
+            }
             RejectReason::ZeroAdvantageFactor { .. } => "E_CERT_ZERO_ADVANTAGE_FACTOR",
             RejectReason::EmptyBadFlag { .. } => "E_CERT_BAD_EVENT_EMPTY_FLAG",
             RejectReason::BadEventNotIdenticalOutside { .. } => "E_CERT_BAD_EVENT_NOT_IDENTICAL",

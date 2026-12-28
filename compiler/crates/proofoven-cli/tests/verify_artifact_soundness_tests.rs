@@ -546,7 +546,7 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     assert_eq!(bad_lean_json["strict_audit"]["passed"], false);
     assert_eq!(bad_lean_json["strict_audit"]["lean_skipped"], false);
 
-    // 8. `--strict --no-lean` -> Gold / Certified, lean_skipped == true, 20/20 mutants killed
+    // 8. `--strict --no-lean` -> Gold / Certified, lean_skipped == true, 22/22 mutants killed
     let no_lean_svg = dir.join("strict_no_lean.svg");
     let (nl_code, nl_json, _) = run_oven_json(
         &root,
@@ -567,8 +567,8 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     assert_eq!(nl_json["no_lean"], true);
     assert_eq!(nl_json["strict_audit"]["passed"], true);
     assert_eq!(nl_json["strict_audit"]["lean_skipped"], true);
-    assert_eq!(nl_json["strict_audit"]["mutants_total"], 20);
-    assert_eq!(nl_json["strict_audit"]["mutants_killed"], 20);
+    assert_eq!(nl_json["strict_audit"]["mutants_total"], 22);
+    assert_eq!(nl_json["strict_audit"]["mutants_killed"], 22);
     assert_eq!(nl_json["strict_audit"]["mutation_kill_rate"], 100.0);
     let nl_svg_text = fs::read_to_string(&no_lean_svg).unwrap();
     assert!(nl_svg_text.contains("ProofOven Verified · L3 Certified"));
@@ -736,7 +736,7 @@ fn gate3_offline_reverification_roundtrip() {
     );
 }
 
-/// Gate 4: Shared mutant suite parity (20/20 killed, 100.0%, bijection + axiom hygiene clean).
+/// Gate 4: Shared mutant suite parity (22/22 killed, 100.0%, bijection + axiom hygiene clean).
 #[test]
 fn gate4_shared_mutant_suite_and_lean_audit_parity() {
     let root = repo_root();
@@ -766,8 +766,8 @@ fn gate4_shared_mutant_suite_and_lean_audit_parity() {
 
     let sa = &va_json["strict_audit"];
     assert_eq!(sa["passed"], true);
-    assert_eq!(sa["mutants_total"], 20);
-    assert_eq!(sa["mutants_killed"], 20);
+    assert_eq!(sa["mutants_total"], 22);
+    assert_eq!(sa["mutants_killed"], 22);
     assert_eq!(sa["mutation_kill_rate"], 100.0);
     assert_eq!(sa["lean_skipped"], false);
     assert_eq!(sa["lean_bijection_ok"], true);

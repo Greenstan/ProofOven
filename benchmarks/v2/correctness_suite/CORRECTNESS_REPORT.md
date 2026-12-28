@@ -1,97 +1,97 @@
 # ProofOven Formal Verifier Correctness & Assumption-Perturbation Report
 
-- **Generated:** 2026-12-28 04:49:27 UTC
+- **Generated:** 2026-12-28 08:06:48 UTC
 - **Binary:** `./compiler/target/release/oven` (live Lean 4.16.0 kernel + Z3 5.5.0)
 - **Suite Scope:** 50 `.oven` specifications (82 CLI verification checks) + 12 Symbolic MSR protocol tests
 - **Overall `.oven` Pass Rate:** **50/50** cases (**82/82** individual CLI checks)
 - **Symbolic MSR Pass Rate:** **12/12** tests
-- **Total Wall Time:** 50.58 s
+- **Total Wall Time:** 9.20 s
 
 ## Executive Summary by Category
 
 | Category | Cases Passed | CLI Sub-Checks Passed | Avg Case Wall Time (ms) | Status |
 | :--- | :---: | :---: | :---: | :---: |
-| A: Proven Strong | 14/14 | 29/29 | 33.2 | **PASS** |
-| B: Broken & Rejected | 14/14 | 19/19 | 11.7 | **PASS** |
-| C: Weak & Tightness Collapse | 4/4 | 4/4 | 9.9 | **PASS** |
-| D: Exotic & Mutants | 6/6 | 10/10 | 21.0 | **PASS** |
-| E: Assumption Perturbations | 12/12 | 20/20 | 508.2 | **PASS** |
-| E+: Symbolic MSR Protocol Suite | 12/12 | 12/12 | 3638.5 | **PASS** |
+| A: Proven Strong | 14/14 | 29/29 | 36.1 | **PASS** |
+| B: Broken & Rejected | 14/14 | 19/19 | 8.5 | **PASS** |
+| C: Weak & Tightness Collapse | 4/4 | 4/4 | 7.0 | **PASS** |
+| D: Exotic & Mutants | 6/6 | 10/10 | 16.3 | **PASS** |
+| E: Assumption Perturbations | 12/12 | 20/20 | 671.8 | **PASS** |
+| E+: Symbolic MSR Protocol Suite | 12/12 | 12/12 | 30.7 | **PASS** |
 
 ## A: Proven Strong
 
 | ID | Protocol / Primitive | Expected | Actual Verdict(s) | Exit | Diagnostics / Attacks | Security / Lean | Time (ms) | Result |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | ---: | :---: |
-| `A01` | OTP Perfect IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 30.5 | **PASS** |
-| `A02` | Shamir (3,5) Perfect IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 34.8 | **PASS** |
-| `A03` | Vigenere One-Time (m >= n) IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 40.8 | **PASS** |
-| `A04` | 4-Round Feistel Luby-Rackoff (PRF) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 153.0 b | 27.7 | **PASS** |
-| `A05` | PRF -> IND-CPA Encryption | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 30.8 | **PASS** |
-| `A06` | ElGamal under DDH (P-256) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 32.0 | **PASS** |
-| `A07` | Schnorr + Strong Domain-Separated FS | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 192.0 b | 23.2 | **PASS** |
-| `A08` | Reactive PSI-CA (DDH + KnowledgeSoundness) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 176.0 b | 38.4 | **PASS** |
-| `A09` | ML-KEM-768 FO QROM (MLWE, PQ-Safe) | test PASS + bake BAKED + bake --quantum BAKED | test: `Pass` / bake: `Baked` / bake --quantum: `Baked` | `0/0/0` | — | 164.0 b | 45.7 | **PASS** |
-| `A10` | FROST 2-Round Threshold Schnorr | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 26.6 | **PASS** |
-| `A11` | PLBE Traitor Tracing + NNL01 BroadcastEnc | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 59.4 | **PASS** |
-| `A12` | Signal Double Ratchet (Mobile + on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 29.8 | **PASS** |
-| `A13` | MLS TreeKEM Group (cohort + on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 23.2 | **PASS** |
-| `A14` | CGKS 2-Server Information-Theoretic PIR | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 22.3 | **PASS** |
+| `A01` | OTP Perfect IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 39.4 | **PASS** |
+| `A02` | Shamir (3,5) Perfect IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 41.3 | **PASS** |
+| `A03` | Vigenere One-Time (m >= n) IT | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 56.1 | **PASS** |
+| `A04` | 4-Round Feistel Luby-Rackoff (PRF) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 153.0 b | 31.5 | **PASS** |
+| `A05` | PRF -> IND-CPA Encryption | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 36.7 | **PASS** |
+| `A06` | ElGamal under DDH (P-256) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 46.3 | **PASS** |
+| `A07` | Schnorr + Strong Domain-Separated FS | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 192.0 b | 29.4 | **PASS** |
+| `A08` | Reactive PSI-CA (DDH + KnowledgeSoundness) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 176.0 b | 49.8 | **PASS** |
+| `A09` | ML-KEM-768 FO QROM (MLWE, PQ-Safe) | test PASS + bake BAKED + bake --quantum BAKED | test: `Pass` / bake: `Baked` / bake --quantum: `Baked` | `0/0/0` | — | 164.0 b | 41.0 | **PASS** |
+| `A10` | FROST 2-Round Threshold Schnorr | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 27.9 | **PASS** |
+| `A11` | PLBE Traitor Tracing + NNL01 BroadcastEnc | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 47.5 | **PASS** |
+| `A12` | Signal Double Ratchet (Mobile + on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 20.2 | **PASS** |
+| `A13` | MLS TreeKEM Group (cohort + on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 19.4 | **PASS** |
+| `A14` | CGKS 2-Server Information-Theoretic PIR | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 18.4 | **PASS** |
 
 ## B: Broken & Rejected
 
 | ID | Protocol / Primitive | Expected | Actual Verdict(s) | Exit | Diagnostics / Attacks | Security / Lean | Time (ms) | Result |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | ---: | :---: |
-| `B01` | Caesar Cipher (BRK-19) | BURNT (BRK-19) | bake: `Burnt` | `5` | `BRK-19`, `E_CA_ATTACK_VERIFIED` | — | 13.0 | **PASS** |
-| `B02` | Repeating-Key Vigenere (BRK-20) | BURNT (BRK-20) | bake: `Burnt` | `5` | `BRK-20`, `E_CA_ATTACK_VERIFIED` | — | 8.5 | **PASS** |
-| `B03` | 2-Round Feistel CPA (BRK-21) | BURNT (BRK-21) | bake: `Burnt` | `5` | `BRK-21`, `E_CA_ATTACK_VERIFIED` | — | 8.3 | **PASS** |
-| `B04` | AES-ECB Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-AES-ECB`, `W_BROKEN_PRIMITIVE` | — | 15.6 | **PASS** |
-| `B05` | MD5 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-MD5`, `W_BROKEN_PRIMITIVE` | — | 19.4 | **PASS** |
-| `B06` | SHA-1 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-SHA1`, `W_BROKEN_PRIMITIVE` | — | 15.4 | **PASS** |
-| `B07` | DES & RC4 Legacy Tunnel (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-DES`, `LEG-RC4`, `W_BROKEN_PRIMITIVE` | — | 15.7 | **PASS** |
-| `B08` | Textbook RSA Malleable (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-TEXTBOOKRSA`, `W_BROKEN_PRIMITIVE` | — | 15.4 | **PASS** |
-| `B09` | Frozen Heart Weak Fiat-Shamir Schnorr | BURNT (E_FS_WEAK_TRANSCRIPT) | bake: `Burnt` | `5` | `E_FS_WEAK_TRANSCRIPT`, `PROTO-FROZEN-HEART` | — | 8.2 | **PASS** |
-| `B10` | ECDSA Nonce Reuse | BURNT (E_NONCE_REUSE) | bake: `Burnt` | `5` | `E_NONCE_REUSE`, `NONCE-REUSE`, `W_KEY_OR_AUTH_BROKEN` | — | 8.3 | **PASS** |
-| `B11` | Under-Constrained ZK Circuit (`zk_tx`) | BURNT (E_ZK_UNCONSTRAINED_WITNESS) | attack --pillar zk: `Burnt` | `5` | `E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, `W_ZK_UNBOUND_PUBLIC` | — | 8.0 | **PASS** |
-| `B12` | Concurrent ROS Interactive Schnorr | BURNT (E_PROTO_CONCURRENT_ROS) | attack --pillar ros: `Burnt` | `5` | `E_PROTO_CONCURRENT_ROS`, `concurrent_ros` | — | 8.0 | **PASS** |
-| `B13` | PSI-CA 1-Round Stateful Collapse | UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE) | bake: `Underbaked` | `3` | `E_ADEQ_STATEFUL_COLLAPSE` | — | 8.1 | **PASS** |
-| `B14` | PSI-CA Broken 1/4 Guessing Bound | BURNT (E_REDUCTION_FALSIFIED) | bake: `Burnt` | `5` | `E_REDUCTION_FALSIFIED`, `RED-PSI-QUARTER` | — | 12.2 | **PASS** |
+| `B01` | Caesar Cipher (BRK-19) | BURNT (BRK-19) | bake: `Burnt` | `5` | `BRK-19`, `E_CA_ATTACK_VERIFIED` | — | 6.8 | **PASS** |
+| `B02` | Repeating-Key Vigenere (BRK-20) | BURNT (BRK-20) | bake: `Burnt` | `5` | `BRK-20`, `E_CA_ATTACK_VERIFIED` | — | 6.5 | **PASS** |
+| `B03` | 2-Round Feistel CPA (BRK-21) | BURNT (BRK-21) | bake: `Burnt` | `5` | `BRK-21`, `E_CA_ATTACK_VERIFIED` | — | 6.2 | **PASS** |
+| `B04` | AES-ECB Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-AES-ECB`, `W_BROKEN_PRIMITIVE` | — | 12.6 | **PASS** |
+| `B05` | MD5 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-MD5`, `W_BROKEN_PRIMITIVE` | — | 12.8 | **PASS** |
+| `B06` | SHA-1 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-SHA1`, `W_BROKEN_PRIMITIVE` | — | 12.6 | **PASS** |
+| `B07` | DES & RC4 Legacy Tunnel (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-DES`, `LEG-RC4`, `W_BROKEN_PRIMITIVE` | — | 12.7 | **PASS** |
+| `B08` | Textbook RSA Malleable (W_BROKEN_PRIMITIVE / BURNT) | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-TEXTBOOKRSA`, `W_BROKEN_PRIMITIVE` | — | 12.9 | **PASS** |
+| `B09` | Frozen Heart Weak Fiat-Shamir Schnorr | BURNT (E_FS_WEAK_TRANSCRIPT) | bake: `Burnt` | `5` | `E_FS_WEAK_TRANSCRIPT`, `PROTO-FROZEN-HEART` | — | 6.2 | **PASS** |
+| `B10` | ECDSA Nonce Reuse | BURNT (E_NONCE_REUSE) | bake: `Burnt` | `5` | `E_NONCE_REUSE`, `NONCE-REUSE`, `W_KEY_OR_AUTH_BROKEN` | — | 6.2 | **PASS** |
+| `B11` | Under-Constrained ZK Circuit (`zk_tx`) | BURNT (E_ZK_UNCONSTRAINED_WITNESS) | attack --pillar zk: `Burnt` | `5` | `E_ZK_UNCONSTRAINED_WITNESS`, `E_ZK_UNDERDETERMINED_SYSTEM`, `W_ZK_MISSING_RANGE_CHECK`, `W_ZK_UNBOUND_PUBLIC` | — | 6.1 | **PASS** |
+| `B12` | Concurrent ROS Interactive Schnorr | BURNT (E_PROTO_CONCURRENT_ROS) | attack --pillar ros: `Burnt` | `5` | `E_PROTO_CONCURRENT_ROS`, `concurrent_ros` | — | 6.2 | **PASS** |
+| `B13` | PSI-CA 1-Round Stateful Collapse | UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE) | bake: `Underbaked` | `3` | `E_ADEQ_STATEFUL_COLLAPSE` | — | 5.8 | **PASS** |
+| `B14` | PSI-CA Broken 1/4 Guessing Bound | BURNT (E_REDUCTION_FALSIFIED) | bake: `Burnt` | `5` | `E_REDUCTION_FALSIFIED`, `RED-PSI-QUARTER` | — | 6.0 | **PASS** |
 
 ## C: Weak & Tightness Collapse
 
 | ID | Protocol / Primitive | Expected | Actual Verdict(s) | Exit | Diagnostics / Attacks | Security / Lean | Time (ms) | Result |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | ---: | :---: |
-| `C01` | RSA-1024 Weak (< 128 b GNFS) | BurntWeak (E_COMPLEX_BELOW_TARGET) | bake: `BurntWeak` | `4` | `E_COMPLEX_BELOW_TARGET` | 80.0 b | 8.9 | **PASS** |
-| `C02` | NIST P-192 Weak (< 128 b Pollard-Rho) | BurntWeak (E_COMPLEX_BELOW_TARGET) | bake: `BurntWeak` | `4` | `E_COMPLEX_BELOW_TARGET` | 96.0 b | 8.9 | **PASS** |
-| `C03` | Schnorr Forking Tightness Collapse (q_H=2^40) | BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE) | bake: `BurntWeak` | `4` | `E_COMPLEX_TIGHTNESS_COLLAPSE` | 56.0 b | 8.8 | **PASS** |
-| `C04` | Multi-User Hybrid Loss (U=delta=2^30 on P-256) | BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE) | bake: `BurntWeak` | `4` | `E_COMPLEX_TIGHTNESS_COLLAPSE` | 98.0 b | 13.2 | **PASS** |
+| `C01` | RSA-1024 Weak (< 128 b GNFS) | BurntWeak (E_COMPLEX_BELOW_TARGET) | bake: `BurntWeak` | `4` | `E_COMPLEX_BELOW_TARGET`, `W_PROVER_OPAQUE_REDUCTION`, `W_PROVER_UNBOUND_GAME` | 80.0 b | 7.0 | **PASS** |
+| `C02` | NIST P-192 Weak (< 128 b Pollard-Rho) | BurntWeak (E_COMPLEX_BELOW_TARGET) | bake: `BurntWeak` | `4` | `E_COMPLEX_BELOW_TARGET`, `W_PROVER_OPAQUE_REDUCTION`, `W_PROVER_UNBOUND_GAME` | 96.0 b | 6.9 | **PASS** |
+| `C03` | Schnorr Forking Tightness Collapse (q_H=2^40) | BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE) | bake: `BurntWeak` | `4` | `E_COMPLEX_TIGHTNESS_COLLAPSE`, `W_PROVER_UNBOUND_GAME` | 56.0 b | 6.9 | **PASS** |
+| `C04` | Multi-User Hybrid Loss (U=delta=2^30 on P-256) | BurntWeak (E_COMPLEX_TIGHTNESS_COLLAPSE) | bake: `BurntWeak` | `4` | `E_COMPLEX_TIGHTNESS_COLLAPSE`, `W_PROVER_OPAQUE_REDUCTION`, `W_PROVER_UNBOUND_GAME` | 98.0 b | 7.1 | **PASS** |
 
 ## D: Exotic & Mutants
 
 | ID | Protocol / Primitive | Expected | Actual Verdict(s) | Exit | Diagnostics / Attacks | Security / Lean | Time (ms) | Result |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | ---: | :---: |
-| `D01` | BB84 QKD Valid (Linear QReg) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 27.0 | **PASS** |
-| `D02` | BB84 QReg Clone Mutant (No-Cloning Violation) | RAW (E_TYPE_LINEAR_USE_AFTER_MOVE) | bake: `Raw` | `1` | `E_TYPE_LINEAR_USE_AFTER_MOVE` | — | 7.9 | **PASS** |
-| `D03` | Signal Mobile Valid (with on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 22.4 | **PASS** |
-| `D04` | Signal Missing on_heal Mutant | UNDERBAKED (E_ADEQ_MOBILE_MISSING_ON_HEAL) | bake: `Underbaked` | `3` | `E_ADEQ_MOBILE_MISSING_ON_HEAL` | — | 7.9 | **PASS** |
-| `D05` | Wesolowski (2019) VDF Valid | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 27.5 | **PASS** |
-| `D06` | Sahai-Waters (2014) iO -> PKE Valid | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 33.0 | **PASS** |
+| `D01` | BB84 QKD Valid (Linear QReg) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 18.2 | **PASS** |
+| `D02` | BB84 QReg Clone Mutant (No-Cloning Violation) | RAW (E_TYPE_LINEAR_USE_AFTER_MOVE) | bake: `Raw` | `1` | `E_TYPE_LINEAR_USE_AFTER_MOVE` | — | 6.5 | **PASS** |
+| `D03` | Signal Mobile Valid (with on_heal) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 18.8 | **PASS** |
+| `D04` | Signal Missing on_heal Mutant | UNDERBAKED (E_ADEQ_MOBILE_MISSING_ON_HEAL) | bake: `Underbaked` | `3` | `E_ADEQ_MOBILE_MISSING_ON_HEAL` | — | 6.6 | **PASS** |
+| `D05` | Wesolowski (2019) VDF Valid | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 132.0 b | 23.6 | **PASS** |
+| `D06` | Sahai-Waters (2014) iO -> PKE Valid | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | — | 128.0 b | 23.9 | **PASS** |
 
 ## E: Assumption Perturbations
 
 | ID | Protocol / Primitive | Expected | Actual Verdict(s) | Exit | Diagnostics / Attacks | Security / Lean | Time (ms) | Result |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | ---: | :---: |
-| `E01` | ElGamal Drop DDH from `assuming` | FAIL (E_ADEQ_UNDECLARED_ASSUMPTION / E_PROVER_UNSAT_OBLIGATION) | bake: `Underbaked` | `3` | `E_ADEQ_UNDECLARED_ASSUMPTION` | — | 11.8 | **PASS** |
-| `E02` | PSI-CA Weaken KnowledgeSoundness -> Soundness | UNDERBAKED (E_ADEQ_WEAK_PRIMITIVE) | bake: `Underbaked` | `3` | `E_ADEQ_WEAK_PRIMITIVE` | — | 14.5 | **PASS** |
-| `E03` | Secure Channel Baseline (AES-GCM + SHA-256) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 30.9 | **PASS** |
-| `E04` | Channel Swap: AES-GCM -> AES-ECB | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `BRK-ECB`, `E_BROKEN_PRIMITIVE`, `E_CA_ATTACK_VERIFIED`, `LEG-AES-ECB` | — | 19.7 | **PASS** |
-| `E05` | Channel Swap: SHA-256 -> MD5 | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-MD5`, `W_BROKEN_PRIMITIVE` | — | 23.5 | **PASS** |
-| `E06` | ElGamal Classical vs Quantum (Shor Breaks DDH) | classical BAKED + --quantum BurntWeak (0.0 b) | bake: `Baked` / bake --quantum: `BurntWeak` | `0/4` | `E_COMPLEX_BELOW_TARGET` | 0.0 b | 34.6 | **PASS** |
-| `E07` | ML-KEM-768 Classical vs Quantum (MLWE Resists) | classical BAKED + --quantum BAKED (164.0 b) | bake: `Baked` / bake --quantum: `Baked` | `0/0` | — | 164.0 b | 27.4 | **PASS** |
-| `E08` | OTP Classical vs Quantum (Perfect IT Resists) | classical BAKED + --quantum BAKED (inf b) | bake: `Baked` / bake --quantum: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 32.6 | **PASS** |
-| `E09` | ElGamal with `by admit("gap")` + Strict Artifact | bake ParBaked + verify-artifact --strict FAIL | bake: `ParBaked` / bake --strict: `ParBaked` / verify-artifact --strict: `ParBaked` | `0/2/1` | `W_ADMIT_HOP` | 128.0 b | 5848.6 | **PASS** |
-| `E10` | ElGamal False `bound: 0` on DDH Hop | BURNT (E_REDUCTION_FALSIFIED / bound mismatch) | bake: `Burnt` | `5` | `E_REDUCTION_FALSIFIED`, `RED-FINITE-TVD` | — | 11.7 | **PASS** |
-| `E11` | PSI-CA Missing Replay Guard | BURNT (E_PROTO_REPLAY_FOUND) | bake: `Burnt` | `5` | `E_PROTO_REPLAY_FOUND`, `PROTO-REPLAY` | — | 36.5 | **PASS** |
-| `E12` | Abadi-Needham Principle 5: Enc without MAC | check emits W_AN_ENC_WITHOUT_MAC | check: `Warnings` | `0` | `W_AN_ENC_WITHOUT_MAC` | — | 6.9 | **PASS** |
+| `E01` | ElGamal Drop DDH from `assuming` | FAIL (E_ADEQ_UNDECLARED_ASSUMPTION / E_PROVER_UNSAT_OBLIGATION) | bake: `Underbaked` | `3` | `E_ADEQ_UNDECLARED_ASSUMPTION` | — | 7.1 | **PASS** |
+| `E02` | PSI-CA Weaken KnowledgeSoundness -> Soundness | UNDERBAKED (E_ADEQ_WEAK_PRIMITIVE) | bake: `Underbaked` | `3` | `E_ADEQ_WEAK_PRIMITIVE` | — | 17.9 | **PASS** |
+| `E03` | Secure Channel Baseline (AES-GCM + SHA-256) | test PASS + bake BAKED | test: `Pass` / bake: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | 128.0 b | 36.5 | **PASS** |
+| `E04` | Channel Swap: AES-GCM -> AES-ECB | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `BRK-ECB`, `E_BROKEN_PRIMITIVE`, `E_CA_ATTACK_VERIFIED`, `LEG-AES-ECB` | — | 18.3 | **PASS** |
+| `E05` | Channel Swap: SHA-256 -> MD5 | check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE) | check: `Warnings` / bake: `Burnt` | `0/5` | `E_BROKEN_PRIMITIVE`, `LEG-MD5`, `W_BROKEN_PRIMITIVE` | — | 24.9 | **PASS** |
+| `E06` | ElGamal Classical vs Quantum (Shor Breaks DDH) | classical BAKED + --quantum BURNT (E_ADEQ_QUANTUM_BROKEN_ASSUMP, 0.0 b) | bake: `Baked` / bake --quantum: `Burnt` | `0/5` | `E_ADEQ_QUANTUM_BROKEN_ASSUMP`, `E_COMPLEX_BELOW_TARGET` | 0.0 b | 41.3 | **PASS** |
+| `E07` | ML-KEM-768 Classical vs Quantum (MLWE Resists) | classical BAKED + --quantum BAKED (164.0 b) | bake: `Baked` / bake --quantum: `Baked` | `0/0` | — | 164.0 b | 28.7 | **PASS** |
+| `E08` | OTP Classical vs Quantum (Perfect IT Resists) | classical BAKED + --quantum BAKED (inf b) | bake: `Baked` / bake --quantum: `Baked` | `0/0` | `E_INFOFLOW_SECRET_LEAK` | inf (PerfectIT) | 35.2 | **PASS** |
+| `E09` | ElGamal with `by admit("gap")` + Strict Artifact | bake ParBaked + verify-artifact --strict FAIL | bake: `ParBaked` / bake --strict: `ParBaked` / verify-artifact --strict: `ParBaked` | `0/2/1` | `W_ADMIT_HOP`, `W_PROVER_OPAQUE_REDUCTION`, `W_PROVER_UNBOUND_GAME` | 128.0 b | 7779.9 | **PASS** |
+| `E10` | ElGamal False `bound: 0` on DDH Hop | BURNT (E_REDUCTION_FALSIFIED / bound mismatch) | bake: `Burnt` | `5` | `E_REDUCTION_FALSIFIED`, `RED-FINITE-TVD` | — | 10.4 | **PASS** |
+| `E11` | PSI-CA Missing Replay Guard | BURNT (E_PROTO_REPLAY_FOUND) | bake: `Burnt` | `5` | `E_PROTO_REPLAY_FOUND`, `PROTO-REPLAY` | — | 48.8 | **PASS** |
+| `E12` | Abadi-Needham Principle 5: Enc without MAC | check emits W_AN_ENC_WITHOUT_MAC | check: `Warnings` | `0` | `W_AN_ENC_WITHOUT_MAC` | — | 12.8 | **PASS** |
 
 ## Controlled A/B Assumption-Perturbation & Regime Matrix
 
@@ -101,8 +101,8 @@
 | Weaken `KnowledgeSoundness` → `Soundness` | `A08` → `Baked` (176.0 b) | `E02` → `Underbaked` | `E_ADEQ_WEAK_PRIMITIVE` |
 | Swap AEAD `AES_GCM` → `AES_ECB` | `E03` → `Baked` (128.0 b) | `E04` → `Burnt` | `W_BROKEN_PRIMITIVE, E_CA_ATTACK_VERIFIED, E_BROKEN_PRIMITIVE` |
 | Swap Hash `SHA256` → `MD5` | `E03` → `Baked` (128.0 b) | `E05` → `Burnt` | `W_BROKEN_PRIMITIVE, E_BROKEN_PRIMITIVE` |
-| Classical vs Quantum: ElGamal (`DDH`) | `E06` → `Baked` (128.0 b) | `E06` → `BurntWeak` (0.0 b) | `E_COMPLEX_BELOW_TARGET` (Shor breaks DDH) |
-| Classical vs Quantum: ML-KEM-768 (`MLWE`) | `E07` → `Baked` (181.0 b) | `E07` → `Baked` (164.0 b) | Core-SVP 181 b / 164 b ≥ 128 b |
+| Classical vs Quantum: ElGamal (`DDH`) | `E06` → `Baked` (128.0 b) | `E06` → `Burnt` (0.0 b) | `E_ADEQ_QUANTUM_BROKEN_ASSUMP, E_COMPLEX_BELOW_TARGET` (Shor breaks DDH) |
+| Classical vs Quantum: ML-KEM-768 (`MLWE`) | `E07` → `Baked` (164.0 b) | `E07` → `Baked` (164.0 b) | Core-SVP 181 b / 164 b ≥ 128 b |
 | Classical vs Quantum: OTP (Perfect IT) | `E08` → `Baked` (inf (PerfectIT)) | `E08` → `Baked` (inf (PerfectIT)) | Unconditional `PerfectIT` (∞ b) |
 | Inject `by admit("gap")` + `--strict` | `A06` → `Baked` (128.0 b) | `E09` bake:`ParBaked`, strict:`exit=2`, artifact:`exit=1` | `ParBaked` gated by `--strict` & `verify-artifact` |
 | Claim false `bound: 0` on DDH hop | `A06` → `Baked` (128.0 b) | `E10` → `Burnt` | `E_REDUCTION_FALSIFIED` |
@@ -113,7 +113,7 @@
 
 ## Live Symbolic MSR Protocol Verification (`symbolic_msr_tests`, 12 Cases)
 
-Command: `cargo test --manifest-path compiler/Cargo.toml --release -p proofoven-cryptanalysis --test symbolic_msr_tests` (total wall time: 43662.5 ms)
+Command: `cargo test --manifest-path compiler/Cargo.toml --release -p proofoven-cryptanalysis --test symbolic_msr_tests` (total wall time: 368.3 ms)
 
 | # | Test Name | Status |
 | :---: | :--- | :---: |

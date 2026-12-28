@@ -436,9 +436,9 @@ def build_test_plan() -> List[Dict[str, Any]]:
              (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
          ]),
         ("E06", "ElGamal Classical vs Quantum (Shor Breaks DDH)", "cases/perturbations/e06_elgamal_classical_vs_quantum.oven",
-         "classical BAKED + --quantum BurntWeak (0.0 b)", [
+         "classical BAKED + --quantum BURNT (E_ADEQ_QUANTUM_BROKEN_ASSUMP, 0.0 b)", [
              (["bake"], "bake", ["Baked"], True, None),
-             (["bake", "--quantum"], "bake", ["BurntWeak"], False, ["E_COMPLEX_BELOW_TARGET"]),
+             (["bake", "--quantum"], "bake", ["Burnt"], False, ["E_ADEQ_QUANTUM_BROKEN_ASSUMP", "E_COMPLEX_BELOW_TARGET"]),
          ]),
         ("E07", "ML-KEM-768 Classical vs Quantum (MLWE Resists)", "cases/perturbations/e07_mlkem_classical_vs_quantum.oven",
          "classical BAKED + --quantum BAKED (164.0 b)", [

@@ -52,6 +52,9 @@ pub enum TokenKind {
     Iff,         // <==> or ⇔
     HopArrow,    // ~>
     Indist,      // ~= or ≈
+    IndistComp,  // ~=_c or ≈_c
+    IndistStat,  // ~=_s or ≈_s
+    IndistPerf,  // === or ≡
     RotL,        // <<< or ⋘
     RotR,        // >>> or ⋙
     Shl,         // <<
@@ -151,6 +154,9 @@ impl TokenKind {
             TokenKind::Iff => "'<==>'",
             TokenKind::HopArrow => "'~>'",
             TokenKind::Indist => "'~='",
+            TokenKind::IndistComp => "'~=_c'",
+            TokenKind::IndistStat => "'~=_s'",
+            TokenKind::IndistPerf => "'==='",
             TokenKind::RotL => "'<<<'",
             TokenKind::RotR => "'>>>'",
             TokenKind::Shl => "'<<'",
@@ -1184,6 +1190,13 @@ impl<'a> Lexer<'a> {
                 self.tokens
                     .push(Token::new(TokenKind::Implies, Span::new(start, self.pos, line, col)));
             }
+            (Some(b'='), Some(b'=')) => {
+                self.advance_n(3);
+                self.tokens.push(Token::new(
+                    TokenKind::IndistPerf,
+                    Span::new(start, self.pos, line, col),
+                ));
+            }
             (Some(b'='), _) => {
                 self.advance_n(2);
                 self.tokens
@@ -1217,9 +1230,29 @@ impl<'a> Lexer<'a> {
                 ));
             }
             Some(b'=') => {
-                self.advance_n(2);
-                self.tokens
-                    .push(Token::new(TokenKind::Indist, Span::new(start, self.pos, line, col)));
+                if self.peek_byte(2) == Some(b'_')
+                    && self.peek_byte(3) == Some(b'c')
+                    && !self.is_ident_continue_at(4)
+                {
+                    self.advance_n(4);
+                    self.tokens.push(Token::new(
+                        TokenKind::IndistComp,
+                        Span::new(start, self.pos, line, col),
+                    ));
+                } else if self.peek_byte(2) == Some(b'_')
+                    && self.peek_byte(3) == Some(b's')
+                    && !self.is_ident_continue_at(4)
+                {
+                    self.advance_n(4);
+                    self.tokens.push(Token::new(
+                        TokenKind::IndistStat,
+                        Span::new(start, self.pos, line, col),
+                    ));
+                } else {
+                    self.advance_n(2);
+                    self.tokens
+                        .push(Token::new(TokenKind::Indist, Span::new(start, self.pos, line, col)));
+                }
             }
             _ => {
                 self.advance_n(1);
@@ -1374,7 +1407,24 @@ impl<'a> Lexer<'a> {
             '→' => TokenKind::Arrow,
             '⇒' => TokenKind::Implies,
             '⇔' => TokenKind::Iff,
-            '≈' => TokenKind::Indist,
+            '≈' => {
+                if self.peek_byte(0) == Some(b'_')
+                    && self.peek_byte(1) == Some(b'c')
+                    && !self.is_ident_continue_at(2)
+                {
+                    self.advance_n(2);
+                    TokenKind::IndistComp
+                } else if self.peek_byte(0) == Some(b'_')
+                    && self.peek_byte(1) == Some(b's')
+                    && !self.is_ident_continue_at(2)
+                {
+                    self.advance_n(2);
+                    TokenKind::IndistStat
+                } else {
+                    TokenKind::Indist
+                }
+            }
+            '≡' => TokenKind::IndistPerf,
             '⊕' => {
                 if self.bytes.get(self.pos) == Some(&b'=')
                     && self.bytes.get(self.pos + 1) != Some(&b'=')
@@ -1440,6 +1490,22 @@ impl<'a> Lexer<'a> {
 
     fn peek_byte(&self, offset: usize) -> Option<u8> {
         self.bytes.get(self.pos + offset).copied()
+    }
+
+    fn is_ident_continue_at(&self, offset: usize) -> bool {
+        let idx = self.pos + offset;
+        if idx >= self.bytes.len() {
+            return false;
+        }
+        let b = self.bytes[idx];
+        if b < 0x80 {
+            b.is_ascii_alphanumeric() || b == b'_'
+        } else {
+            self.src[idx..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric())
+        }
     }
 
     fn advance_ascii(&mut self, _b: u8) {

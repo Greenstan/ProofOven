@@ -74,6 +74,8 @@ fn make_hop(
         loss_expr: loss_expr.to_string(),
         status,
         proof_trace: trace,
+        reduction_real_trace: None,
+        reduction_ideal_trace: None,
         detail: detail.to_string(),
     }
 }

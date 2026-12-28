@@ -584,7 +584,7 @@ fn detect_circuit_prime(
             });
             if is_field {
                 for a in args {
-                    if let TypeArg::Expr(e) = a {
+                    if let Some(e) = unwrap_type_arg_expr(a) {
                         if let Some(cand) = eval_const_bigint(&e.node) {
                             if cand > BigInt::from(2u32) && is_probable_prime(&cand) {
                                 return cand;
@@ -598,6 +598,14 @@ fn detect_circuit_prime(
     top_prime
         .cloned()
         .unwrap_or_else(|| BigInt::from(DEFAULT_ZK_PRIME))
+}
+
+fn unwrap_type_arg_expr(arg: &TypeArg) -> Option<&Spanned<Expr>> {
+    match arg {
+        TypeArg::Expr(e) => Some(e),
+        TypeArg::Named { value, .. } => unwrap_type_arg_expr(value),
+        TypeArg::Type(_) | TypeArg::Star => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3382,6 +3390,9 @@ pub(crate) fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopD
             | TopDecl::Scheme { body, .. }
             | TopDecl::Impl { body, .. } => {
                 out.extend(collect_top_decls(body));
+            }
+            TopDecl::Assumption { games, .. } => {
+                out.extend(collect_top_decls(games));
             }
             _ => {}
         }

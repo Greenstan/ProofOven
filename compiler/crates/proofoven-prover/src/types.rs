@@ -1,6 +1,8 @@
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
-use proofoven_rewrite::RewriteProofTrace;
+use proofoven_rewrite::{RewriteProofTrace, RewriteStep};
 use serde::{Deserialize, Serialize};
+
+use crate::game_lower::DeepCryptoExpr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecurityMetric {
@@ -21,6 +23,33 @@ pub enum SecurityRegime {
     Computational,
 }
 
+/// Deep-embedded equivalence trace for one endpoint (`real` or `ideal`) of a verified
+/// `reduction` hop, carrying the canonical `DeepCryptoExpr` endpoints and replayable
+/// rewrite steps (empty `steps` for 0-step reflexivity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReductionEndpointTraceIR {
+    pub lhs: DeepCryptoExpr,
+    pub rhs: DeepCryptoExpr,
+    pub steps: Vec<RewriteStep>,
+    #[serde(default)]
+    pub used_rules: Vec<String>,
+    #[serde(default)]
+    pub replayed_valid: bool,
+}
+
+impl ReductionEndpointTraceIR {
+    /// Convert this endpoint trace into a `RewriteProofTrace` suitable for bridge/kernel replay.
+    pub fn to_rewrite_trace(&self) -> RewriteProofTrace {
+        RewriteProofTrace {
+            lhs: self.lhs.to_sexp(),
+            rhs: self.rhs.to_sexp(),
+            steps: self.steps.clone(),
+            used_rules: self.used_rules.clone(),
+            replayed_valid: self.replayed_valid,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HopVerification {
     pub case_name: String,
@@ -30,6 +59,10 @@ pub struct HopVerification {
     pub loss_expr: String,
     pub status: HopStatus,
     pub proof_trace: Option<RewriteProofTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduction_real_trace: Option<ReductionEndpointTraceIR>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduction_ideal_trace: Option<ReductionEndpointTraceIR>,
     pub detail: String,
 }
 
@@ -89,6 +122,8 @@ pub struct ProverConfig {
     pub metric: SecurityMetric,
     pub quantum: bool,
     pub strict_l3: bool,
+    #[serde(default)]
+    pub cli_strict: bool,
 }
 
 impl Default for ProverConfig {
@@ -98,6 +133,7 @@ impl Default for ProverConfig {
             metric: SecurityMetric::BrFixed,
             quantum: false,
             strict_l3: false,
+            cli_strict: false,
         }
     }
 }

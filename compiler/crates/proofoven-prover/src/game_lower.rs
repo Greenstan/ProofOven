@@ -11,9 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proofoven_rewrite::{EggBudget, EquivOutcome, RewriteProofTrace};
-use proofoven_syntax::{BinOp, Expr, LambdaBody, Pattern, Spanned, Stmt, TopDecl, UnaryOp};
+use proofoven_rewrite::{EggBudget, EquivOutcome, RewriteProofTrace, RewriteStep};
+use proofoven_syntax::{BinOp, CallArg, Expr, LambdaBody, Param, Pattern, Span, Spanned, Stmt, TopDecl, UnaryOp};
 use serde::{Deserialize, Serialize};
+
+use crate::types::ReductionEndpointTraceIR;
 
 // ============================================================================
 // 1. Deep-Embedded `CryptoExpr` AST Mirroring `ProofOven.Kernel.CryptoExpr`
@@ -291,8 +293,13 @@ impl DeepCryptoExpr {
                 format!("(sample {} {} {})", sanitize_sexp_atom(x), dist_tok, b.to_sexp())
             }
             DeepCryptoExpr::App(fn_name, args) => {
-                if fn_name == "tuple" && args.len() == 2 {
-                    format!("(pair {} {})", args[0].to_sexp(), args[1].to_sexp())
+                if fn_name == "tuple" && args.len() >= 2 {
+                    let mut iter = args.iter().rev();
+                    let mut acc = iter.next().unwrap().to_sexp();
+                    for a in iter {
+                        acc = format!("(pair {} {acc})", a.to_sexp());
+                    }
+                    acc
                 } else if args.is_empty() {
                     sanitize_sexp_atom(fn_name)
                 } else {
@@ -1829,7 +1836,13 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
                 CanonBinOp::BitOr | CanonBinOp::Or => Some(DeepCryptoBinOp::BvOr),
                 CanonBinOp::Add => Some(DeepCryptoBinOp::ModAdd),
                 CanonBinOp::Sub => Some(DeepCryptoBinOp::ModSub),
-                CanonBinOp::Mul => Some(DeepCryptoBinOp::ModMul),
+                CanonBinOp::Mul => {
+                    if is_group_crypto_expr(&l) || is_group_crypto_expr(&r) {
+                        Some(DeepCryptoBinOp::Gmul)
+                    } else {
+                        Some(DeepCryptoBinOp::ModMul)
+                    }
+                }
                 CanonBinOp::Pow => Some(DeepCryptoBinOp::Gexp),
                 CanonBinOp::RotL => Some(DeepCryptoBinOp::Rotl),
                 CanonBinOp::RotR => Some(DeepCryptoBinOp::Rotr),
@@ -1966,9 +1979,10 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
         CanonStmt::Assign { var, rhs } => {
             let r = lower_canon_expr_to_crypto_expr(rhs);
             let b = lower_canon_stmts_rec(rest);
-            // Inline single-use pure local assignments right before a return so OTP/DDH/masking
+            // Inline single-use (or small bounded-use) pure local assignments so OTP/DDH/ElGamal
             // expressions lower directly to the canonical `CryptoExpr` form.
-            if count_var_uses(&b, var) <= 1 && is_pure_expr(rhs) {
+            let uses = count_var_uses(&b, var);
+            if is_pure_expr(rhs) && (uses <= 1 || (uses <= 4 && deep_expr_size(&r) <= 8)) {
                 b.subst_var(var, &r)
             } else {
                 DeepCryptoExpr::LetBind(var.clone(), Box::new(r), Box::new(b))
@@ -2040,6 +2054,31 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
                 DeepCryptoExpr::App("seq".to_string(), vec![ex, lower_canon_stmts_rec(rest)])
             }
         }
+    }
+}
+
+fn is_group_crypto_expr(e: &DeepCryptoExpr) -> bool {
+    match e {
+        DeepCryptoExpr::BinOp(
+            DeepCryptoBinOp::Gexp | DeepCryptoBinOp::Gmul | DeepCryptoBinOp::Pairing,
+            _,
+            _,
+        )
+        | DeepCryptoExpr::UnOp(DeepCryptoUnOp::GrpInv, _)
+        | DeepCryptoExpr::Const(DeepCryptoConst::Id) => true,
+        DeepCryptoExpr::Var(v) => v == "g",
+        _ => false,
+    }
+}
+
+fn deep_expr_size(e: &DeepCryptoExpr) -> usize {
+    match e {
+        DeepCryptoExpr::Var(_) | DeepCryptoExpr::Const(_) => 1,
+        DeepCryptoExpr::UnOp(_, inner) => 1 + deep_expr_size(inner),
+        DeepCryptoExpr::BinOp(_, l, r) => 1 + deep_expr_size(l) + deep_expr_size(r),
+        DeepCryptoExpr::LetBind(_, r, b) => 1 + deep_expr_size(r) + deep_expr_size(b),
+        DeepCryptoExpr::Sample(_, _, b) => 1 + deep_expr_size(b),
+        DeepCryptoExpr::App(_, args) => 1 + args.iter().map(deep_expr_size).sum::<usize>(),
     }
 }
 
@@ -2236,22 +2275,102 @@ pub fn check_adjacent_games_equiv(
                 reason: format!("rewrite trace replay failed: {err}"),
             },
         },
-        EquivOutcome::NotEquivalent { reason } => GameEquivResult::NotEquivalent {
-            lhs_expr: e1,
-            rhs_expr: e2,
-            reason,
-        },
-        EquivOutcome::BudgetExhausted { reason, .. } => GameEquivResult::NotEquivalent {
-            lhs_expr: e1,
-            rhs_expr: e2,
-            reason: format!("rewrite budget exhausted: {reason}"),
-        },
-        EquivOutcome::SideConditionRejected { code, reason, .. } => GameEquivResult::NotEquivalent {
-            lhs_expr: e1,
-            rhs_expr: e2,
-            reason: format!("side-condition rejected ({code}): {reason}"),
-        },
+        other => {
+            // Congruence fallback: when both games share identical leading `(sample v d ...)`
+            // binders (e.g., ElGamal `(g^a)^b` vs `g^(a*b)` under `a <-$ Z_q; b <-$ Z_q`),
+            // strip matching outer `Sample` frames, prove the inner body equivalent, and wrap
+            // every step back in the stripped `Sample` context.
+            if let Some(trace) = try_prove_under_matching_samples(&e1, &e2) {
+                return GameEquivResult::RewriteProved {
+                    lhs_expr: e1,
+                    rhs_expr: e2,
+                    trace,
+                };
+            }
+            let reason = match other {
+                EquivOutcome::NotEquivalent { reason } => reason,
+                EquivOutcome::BudgetExhausted { reason, .. } => {
+                    format!("rewrite budget exhausted: {reason}")
+                }
+                EquivOutcome::SideConditionRejected { code, reason, .. } => {
+                    format!("side-condition rejected ({code}): {reason}")
+                }
+                EquivOutcome::Proved(_) => unreachable!(),
+            };
+            GameEquivResult::NotEquivalent {
+                lhs_expr: e1,
+                rhs_expr: e2,
+                reason,
+            }
+        }
     }
+}
+
+fn try_prove_under_matching_samples(
+    e1: &DeepCryptoExpr,
+    e2: &DeepCryptoExpr,
+) -> Option<RewriteProofTrace> {
+    let mut frames: Vec<(&str, &str)> = Vec::new();
+    let mut cur1 = e1;
+    let mut cur2 = e2;
+    while let (
+        DeepCryptoExpr::Sample(v1, d1, b1),
+        DeepCryptoExpr::Sample(v2, d2, b2),
+    ) = (cur1, cur2)
+    {
+        if v1 == v2 && d1 == d2 {
+            frames.push((v1.as_str(), d1.as_str()));
+            cur1 = b1;
+            cur2 = b2;
+        } else {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        return None;
+    }
+    let s1 = cur1.to_sexp();
+    let s2 = cur2.to_sexp();
+    let EquivOutcome::Proved(inner_trace) =
+        proofoven_rewrite::prove_equiv(&s1, &s2, EggBudget::default())
+    else {
+        return None;
+    };
+    if proofoven_rewrite::replay_trace(&inner_trace).is_err() {
+        return None;
+    }
+
+    let wrap = |sexp: &str| -> String {
+        let mut out = sexp.to_string();
+        for &(v, d) in frames.iter().rev() {
+            let dist_tok = match d {
+                "BitVec" | "Bits" | "U" => "U",
+                "ZMod" | "Z_q" | "Zq" => "Zq",
+                other => other,
+            };
+            out = format!("(sample {} {dist_tok} {out})", sanitize_sexp_atom(v));
+        }
+        out
+    };
+
+    let wrapped_steps: Vec<RewriteStep> = inner_trace
+        .steps
+        .into_iter()
+        .map(|st| RewriteStep {
+            rule_id: st.rule_id,
+            direction: st.direction,
+            before: wrap(&st.before),
+            after: wrap(&st.after),
+        })
+        .collect();
+
+    Some(RewriteProofTrace {
+        lhs: e1.to_sexp(),
+        rhs: e2.to_sexp(),
+        steps: wrapped_steps,
+        used_rules: inner_trace.used_rules,
+        replayed_valid: true,
+    })
 }
 
 /// Extract all top-level and proof-local `game` bodies by name from a slice of `TopDecl`s.
@@ -2263,6 +2382,1383 @@ pub fn collect_game_bodies<'a>(decls: &[&'a Spanned<TopDecl>]) -> BTreeMap<Strin
         }
     }
     map
+}
+
+// ============================================================================
+// 5b. Verifiable `reduction` Blocks & Two-Endpoint Game Equivalence
+// ============================================================================
+
+fn sp_expr(node: Expr) -> Spanned<Expr> {
+    Spanned::new(node, Span::default())
+}
+
+fn sp_stmt(node: Stmt) -> Spanned<Stmt> {
+    Spanned::new(node, Span::default())
+}
+
+fn ident_expr(s: &str) -> Spanned<Expr> {
+    sp_expr(Expr::Ident(s.to_string()))
+}
+
+fn bin_expr(op: BinOp, lhs: Spanned<Expr>, rhs: Spanned<Expr>) -> Spanned<Expr> {
+    sp_expr(Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    })
+}
+
+fn call_expr(callee: &str, args: Vec<Spanned<Expr>>) -> Spanned<Expr> {
+    sp_expr(Expr::Call {
+        callee: Box::new(ident_expr(callee)),
+        using: Vec::new(),
+        args: args
+            .into_iter()
+            .map(|value| CallArg { name: None, value })
+            .collect(),
+    })
+}
+
+/// Built-in canonical `(Real, Ideal)` game pairs for standard cryptographic assumptions
+/// (`DDH`, `PRF`, `DLOG`). User-defined `assumption <Name>: game Real: ... game Ideal: ...`
+/// declarations override these built-ins.
+pub fn builtin_assumption_games(
+    assump_base: &str,
+) -> Option<(Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)> {
+    builtin_assumption_game_variants(assump_base)
+        .into_iter()
+        .next()
+}
+
+fn builtin_assumption_game_variants(
+    assump_base: &str,
+) -> Vec<(Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)> {
+    let base = assump_base
+        .split('(')
+        .next()
+        .unwrap_or(assump_base)
+        .trim()
+        .to_ascii_uppercase();
+    match base.as_str() {
+        "DDH" => {
+            // Variant 1: Multiplicative group notation: (g^a, g^b, g^(a * b)) vs (g^a, g^b, g^c)
+            let real_mul = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("a".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("b".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
+                    bin_expr(BinOp::Pow, ident_expr("g"), ident_expr("a")),
+                    bin_expr(BinOp::Pow, ident_expr("g"), ident_expr("b")),
+                    bin_expr(
+                        BinOp::Pow,
+                        ident_expr("g"),
+                        bin_expr(BinOp::Mul, ident_expr("a"), ident_expr("b")),
+                    ),
+                ]))))),
+            ];
+            let ideal_mul = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("a".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("b".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("c".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
+                    bin_expr(BinOp::Pow, ident_expr("g"), ident_expr("a")),
+                    bin_expr(BinOp::Pow, ident_expr("g"), ident_expr("b")),
+                    bin_expr(BinOp::Pow, ident_expr("g"), ident_expr("c")),
+                ]))))),
+            ];
+            // Variant 2: Additive group notation: (a * G, b * G, (a * b) * G) vs (a * G, b * G, c * G)
+            let real_add = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("a".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("b".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
+                    bin_expr(BinOp::Mul, ident_expr("a"), ident_expr("G")),
+                    bin_expr(BinOp::Mul, ident_expr("b"), ident_expr("G")),
+                    bin_expr(
+                        BinOp::Mul,
+                        bin_expr(BinOp::Mul, ident_expr("a"), ident_expr("b")),
+                        ident_expr("G"),
+                    ),
+                ]))))),
+            ];
+            let ideal_add = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("a".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("b".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("c".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
+                    bin_expr(BinOp::Mul, ident_expr("a"), ident_expr("G")),
+                    bin_expr(BinOp::Mul, ident_expr("b"), ident_expr("G")),
+                    bin_expr(BinOp::Mul, ident_expr("c"), ident_expr("G")),
+                ]))))),
+            ];
+            vec![(real_mul, ideal_mul), (real_add, ideal_add)]
+        }
+        "PRF" => {
+            let bits_lambda = call_expr("Bits", vec![ident_expr("lambda")]);
+            let real = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("k".to_string()),
+                    dist: bits_lambda.clone(),
+                }),
+                sp_stmt(Stmt::Assign {
+                    pattern: Pattern::Ident("y".to_string()),
+                    ty: None,
+                    value: call_expr("F", vec![ident_expr("k"), ident_expr("x")]),
+                }),
+                sp_stmt(Stmt::Return(Some(ident_expr("y")))),
+            ];
+            let ideal = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("y".to_string()),
+                    dist: bits_lambda,
+                }),
+                sp_stmt(Stmt::Return(Some(ident_expr("y")))),
+            ];
+            vec![(real, ideal)]
+        }
+        "DLOG" => {
+            let real_mul = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("x".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(bin_expr(
+                    BinOp::Pow,
+                    ident_expr("g"),
+                    ident_expr("x"),
+                )))),
+            ];
+            let ideal_mul = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("y".to_string()),
+                    dist: ident_expr("G"),
+                }),
+                sp_stmt(Stmt::Return(Some(ident_expr("y")))),
+            ];
+            let real_add = vec![
+                sp_stmt(Stmt::Sample {
+                    pattern: Pattern::Ident("x".to_string()),
+                    dist: ident_expr("Z_q"),
+                }),
+                sp_stmt(Stmt::Return(Some(bin_expr(
+                    BinOp::Mul,
+                    ident_expr("x"),
+                    ident_expr("G"),
+                )))),
+            ];
+            vec![(real_mul, ideal_mul.clone()), (real_add, ideal_mul)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Extract user-defined `(Real, Ideal)` game bodies from `TopDecl::Assumption { games, .. }`.
+pub fn extract_assumption_games(
+    games: &[Spanned<TopDecl>],
+) -> Option<(Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)> {
+    let mut real_body: Option<Vec<Spanned<Stmt>>> = None;
+    let mut ideal_body: Option<Vec<Spanned<Stmt>>> = None;
+    let mut ordered: Vec<Vec<Spanned<Stmt>>> = Vec::new();
+    for g in games {
+        if let TopDecl::Game { name, body, .. } = &g.node {
+            let low = name.to_ascii_lowercase();
+            if low == "real" || low.starts_with("real_") || low == "left" || low == "g0" {
+                real_body = Some(body.clone());
+            } else if low == "ideal" || low.starts_with("ideal_") || low == "right" || low == "g1" {
+                ideal_body = Some(body.clone());
+            }
+            ordered.push(body.clone());
+        }
+    }
+    match (real_body, ideal_body) {
+        (Some(r), Some(i)) => Some((r, i)),
+        _ if ordered.len() >= 2 => Some((ordered[0].clone(), ordered[1].clone())),
+        _ => None,
+    }
+}
+
+/// Collect all variable identifiers appearing in a statement slice (bound or free)
+/// to guarantee collision-free fresh `__ch_` names during assumption inlining.
+fn collect_syntax_stmts_all_idents(stmts: &[Spanned<Stmt>], out: &mut BTreeSet<String>) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, value, .. } => {
+                collect_syntax_pattern_idents(pattern, out);
+                collect_syntax_expr_idents(&value.node, out);
+            }
+            Stmt::Sample { pattern, dist } => {
+                collect_syntax_pattern_idents(pattern, out);
+                collect_syntax_expr_idents(&dist.node, out);
+            }
+            Stmt::Recv { pattern, source } => {
+                collect_syntax_pattern_idents(pattern, out);
+                collect_syntax_expr_idents(&source.node, out);
+            }
+            Stmt::Return(Some(e))
+            | Stmt::Output(e)
+            | Stmt::Yield(e)
+            | Stmt::Expr(e)
+            | Stmt::Verify { cond: e, .. }
+            | Stmt::Assert { cond: e, .. }
+            | Stmt::Send { msg: e, .. }
+            | Stmt::Deliver { msg: e, .. } => collect_syntax_expr_idents(&e.node, out),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_syntax_expr_idents(&cond.node, out);
+                collect_syntax_stmts_all_idents(then_branch, out);
+                if let Some(eb) = else_branch {
+                    collect_syntax_stmts_all_idents(eb, out);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                collect_syntax_pattern_idents(var, out);
+                collect_syntax_expr_idents(&iter.node, out);
+                collect_syntax_stmts_all_idents(body, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_syntax_expr_idents(&cond.node, out);
+                collect_syntax_stmts_all_idents(body, out);
+            }
+            Stmt::Loop { body } => collect_syntax_stmts_all_idents(body, out),
+            Stmt::Match { scrutinee, arms } => {
+                collect_syntax_expr_idents(&scrutinee.node, out);
+                for (pat, ab) in arms {
+                    collect_syntax_pattern_idents(pat, out);
+                    collect_syntax_stmts_all_idents(ab, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_syntax_pattern_idents(pat: &Pattern, out: &mut BTreeSet<String>) {
+    match pat {
+        Pattern::Ident(s) => {
+            out.insert(s.clone());
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_syntax_pattern_idents(p, out);
+            }
+        }
+        Pattern::Index { base, index } => {
+            out.insert(base.clone());
+            collect_syntax_expr_idents(&index.node, out);
+        }
+        Pattern::Field { base, .. } => {
+            out.insert(base.clone());
+        }
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+    }
+}
+
+fn collect_syntax_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(s) => {
+            out.insert(s.clone());
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
+            collect_syntax_expr_idents(&expr.node, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_syntax_expr_idents(&lhs.node, out);
+            collect_syntax_expr_idents(&rhs.node, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_syntax_expr_idents(&callee.node, out);
+            for a in args {
+                collect_syntax_expr_idents(&a.value.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_syntax_expr_idents(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_syntax_expr_idents(&base.node, out);
+            collect_syntax_expr_idents(&index.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_syntax_expr_idents(&x.node, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_syntax_expr_idents(&cond.node, out);
+            collect_syntax_expr_idents(&then_expr.node, out);
+            collect_syntax_expr_idents(&else_expr.node, out);
+        }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                out.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => collect_syntax_expr_idents(&e.node, out),
+                LambdaBody::Block(bs) => collect_syntax_stmts_all_idents(bs, out),
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rename_syntax_pattern(
+    pat: &Pattern,
+    env: &mut BTreeMap<String, String>,
+    forbidden: &mut BTreeSet<String>,
+) -> Pattern {
+    match pat {
+        Pattern::Ident(s) => {
+            let fresh = fresh_ch_name(s, forbidden);
+            env.insert(s.clone(), fresh.clone());
+            Pattern::Ident(fresh)
+        }
+        Pattern::Tuple(ps) => Pattern::Tuple(
+            ps.iter()
+                .map(|p| rename_syntax_pattern(p, env, forbidden))
+                .collect(),
+        ),
+        Pattern::Constructor { name, args } => Pattern::Constructor {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|p| rename_syntax_pattern(p, env, forbidden))
+                .collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+fn fresh_ch_name(orig: &str, forbidden: &mut BTreeSet<String>) -> String {
+    let base = format!("__ch_{orig}");
+    if !forbidden.contains(&base) {
+        forbidden.insert(base.clone());
+        return base;
+    }
+    let mut idx = 1usize;
+    loop {
+        let cand = format!("__ch_{orig}_{idx}");
+        if !forbidden.contains(&cand) {
+            forbidden.insert(cand.clone());
+            return cand;
+        }
+        idx += 1;
+    }
+}
+
+fn subst_syntax_expr(expr: &Spanned<Expr>, subst: &BTreeMap<String, Spanned<Expr>>) -> Spanned<Expr> {
+    if subst.is_empty() {
+        return expr.clone();
+    }
+    let node = match &expr.node {
+        Expr::Ident(name) => {
+            if let Some(repl) = subst.get(name) {
+                return repl.clone();
+            }
+            Expr::Ident(name.clone())
+        }
+        Expr::Field { base, field } => {
+            // Support tuple projection `ch.0`, `ch.1`, `ch.2` when `ch` is substituted with a tuple.
+            if let Expr::Ident(bname) = &base.node {
+                if let Some(Spanned {
+                    node: Expr::Tuple(elems),
+                    ..
+                }) = subst.get(bname)
+                {
+                    if let Ok(idx) = field.parse::<usize>() {
+                        if let Some(el) = elems.get(idx) {
+                            return el.clone();
+                        }
+                    }
+                }
+            }
+            Expr::Field {
+                base: Box::new(subst_syntax_expr(base, subst)),
+                field: field.clone(),
+            }
+        }
+        Expr::Index { base, index } => {
+            if let (Expr::Ident(bname), Expr::Int(idx)) = (&base.node, &index.node) {
+                if *idx >= 0 {
+                    if let Some(Spanned {
+                        node: Expr::Tuple(elems),
+                        ..
+                    }) = subst.get(bname)
+                    {
+                        if let Some(el) = elems.get(*idx as usize) {
+                            return el.clone();
+                        }
+                    }
+                }
+            }
+            Expr::Index {
+                base: Box::new(subst_syntax_expr(base, subst)),
+                index: Box::new(subst_syntax_expr(index, subst)),
+            }
+        }
+        Expr::Unary { op, expr: inner } => Expr::Unary {
+            op: *op,
+            expr: Box::new(subst_syntax_expr(inner, subst)),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: Box::new(subst_syntax_expr(lhs, subst)),
+            rhs: Box::new(subst_syntax_expr(rhs, subst)),
+        },
+        Expr::Call { callee, using, args } => Expr::Call {
+            callee: Box::new(subst_syntax_expr(callee, subst)),
+            using: using
+                .iter()
+                .map(|(k, v)| (k.clone(), subst_syntax_expr(v, subst)))
+                .collect(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_syntax_expr(&a.value, subst),
+                })
+                .collect(),
+        },
+        Expr::Tuple(xs) => Expr::Tuple(xs.iter().map(|x| subst_syntax_expr(x, subst)).collect()),
+        Expr::List(xs) => Expr::List(xs.iter().map(|x| subst_syntax_expr(x, subst)).collect()),
+        Expr::Set(xs) => Expr::Set(xs.iter().map(|x| subst_syntax_expr(x, subst)).collect()),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => Expr::IfExpr {
+            cond: Box::new(subst_syntax_expr(cond, subst)),
+            then_expr: Box::new(subst_syntax_expr(then_expr, subst)),
+            else_expr: Box::new(subst_syntax_expr(else_expr, subst)),
+        },
+        Expr::InlineSample(inner) => Expr::InlineSample(Box::new(subst_syntax_expr(inner, subst))),
+        Expr::Lambda { params, body } => {
+            let mut inner_subst = subst.clone();
+            for p in params {
+                inner_subst.remove(&p.name);
+            }
+            let new_body = match body {
+                LambdaBody::Expr(e) => LambdaBody::Expr(Box::new(subst_syntax_expr(e, &inner_subst))),
+                LambdaBody::Block(bs) => {
+                    let mut s = inner_subst;
+                    LambdaBody::Block(subst_syntax_stmts(bs, &mut s))
+                }
+            };
+            Expr::Lambda {
+                params: params.clone(),
+                body: new_body,
+            }
+        }
+        other => other.clone(),
+    };
+    Spanned::new(node, expr.span)
+}
+
+fn remove_pattern_from_subst(pat: &Pattern, subst: &mut BTreeMap<String, Spanned<Expr>>) {
+    let mut idents = BTreeSet::new();
+    collect_syntax_pattern_idents(pat, &mut idents);
+    for id in idents {
+        subst.remove(&id);
+    }
+}
+
+fn subst_syntax_stmts(
+    stmts: &[Spanned<Stmt>],
+    subst: &mut BTreeMap<String, Spanned<Expr>>,
+) -> Vec<Spanned<Stmt>> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        let new_node = match &s.node {
+            Stmt::Assign { pattern, ty, value } => {
+                let new_val = subst_syntax_expr(value, subst);
+                remove_pattern_from_subst(pattern, subst);
+                Stmt::Assign {
+                    pattern: pattern.clone(),
+                    ty: ty.clone(),
+                    value: new_val,
+                }
+            }
+            Stmt::Sample { pattern, dist } => {
+                let new_dist = subst_syntax_expr(dist, subst);
+                remove_pattern_from_subst(pattern, subst);
+                Stmt::Sample {
+                    pattern: pattern.clone(),
+                    dist: new_dist,
+                }
+            }
+            Stmt::Return(e) => Stmt::Return(e.as_ref().map(|ex| subst_syntax_expr(ex, subst))),
+            Stmt::Output(e) => Stmt::Output(subst_syntax_expr(e, subst)),
+            Stmt::Yield(e) => Stmt::Yield(subst_syntax_expr(e, subst)),
+            Stmt::Expr(e) => Stmt::Expr(subst_syntax_expr(e, subst)),
+            Stmt::Verify { cond, abort_msg } => Stmt::Verify {
+                cond: subst_syntax_expr(cond, subst),
+                abort_msg: abort_msg.clone(),
+            },
+            Stmt::Assert { cond, msg } => Stmt::Assert {
+                cond: subst_syntax_expr(cond, subst),
+                msg: msg.clone(),
+            },
+            Stmt::Send { msg, to } => Stmt::Send {
+                msg: subst_syntax_expr(msg, subst),
+                to: to.clone(),
+            },
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let nc = subst_syntax_expr(cond, subst);
+                let mut t_sub = subst.clone();
+                let tb = subst_syntax_stmts(then_branch, &mut t_sub);
+                let eb = else_branch.as_ref().map(|b| {
+                    let mut e_sub = subst.clone();
+                    subst_syntax_stmts(b, &mut e_sub)
+                });
+                Stmt::If {
+                    cond: nc,
+                    then_branch: tb,
+                    else_branch: eb,
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                let ni = subst_syntax_expr(iter, subst);
+                let mut l_sub = subst.clone();
+                remove_pattern_from_subst(var, &mut l_sub);
+                let nb = subst_syntax_stmts(body, &mut l_sub);
+                Stmt::For {
+                    var: var.clone(),
+                    iter: ni,
+                    body: nb,
+                }
+            }
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
+                let nc = subst_syntax_expr(cond, subst);
+                let nei = expected_iters.as_ref().map(|e| subst_syntax_expr(e, subst));
+                let mut l_sub = subst.clone();
+                let nb = subst_syntax_stmts(body, &mut l_sub);
+                Stmt::While {
+                    cond: nc,
+                    expected_iters: nei,
+                    body: nb,
+                }
+            }
+            other => other.clone(),
+        };
+        out.push(Spanned::new(new_node, s.span));
+    }
+    out
+}
+
+fn alpha_rename_assump_stmts(
+    stmts: &[Spanned<Stmt>],
+    forbidden: &mut BTreeSet<String>,
+) -> Vec<Spanned<Stmt>> {
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        let subst_map: BTreeMap<String, Spanned<Expr>> = env
+            .iter()
+            .map(|(k, v)| (k.clone(), ident_expr(v)))
+            .collect();
+        let new_node = match &s.node {
+            Stmt::Assign { pattern, ty, value } => {
+                let nv = subst_syntax_expr(value, &subst_map);
+                let np = rename_syntax_pattern(pattern, &mut env, forbidden);
+                Stmt::Assign {
+                    pattern: np,
+                    ty: ty.clone(),
+                    value: nv,
+                }
+            }
+            Stmt::Sample { pattern, dist } => {
+                let nd = subst_syntax_expr(dist, &subst_map);
+                let np = rename_syntax_pattern(pattern, &mut env, forbidden);
+                Stmt::Sample {
+                    pattern: np,
+                    dist: nd,
+                }
+            }
+            Stmt::Return(e) => Stmt::Return(e.as_ref().map(|ex| subst_syntax_expr(ex, &subst_map))),
+            Stmt::Output(e) => Stmt::Output(subst_syntax_expr(e, &subst_map)),
+            Stmt::Yield(e) => Stmt::Yield(subst_syntax_expr(e, &subst_map)),
+            Stmt::Expr(e) => Stmt::Expr(subst_syntax_expr(e, &subst_map)),
+            Stmt::Verify { cond, abort_msg } => Stmt::Verify {
+                cond: subst_syntax_expr(cond, &subst_map),
+                abort_msg: abort_msg.clone(),
+            },
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let nc = subst_syntax_expr(cond, &subst_map);
+                let mut t_sub = subst_map.clone();
+                let tb = subst_syntax_stmts(then_branch, &mut t_sub);
+                let eb = else_branch.as_ref().map(|b| {
+                    let mut e_sub = subst_map.clone();
+                    subst_syntax_stmts(b, &mut e_sub)
+                });
+                Stmt::If {
+                    cond: nc,
+                    then_branch: tb,
+                    else_branch: eb,
+                }
+            }
+            other => other.clone(),
+        };
+        out.push(Spanned::new(new_node, s.span));
+    }
+    out
+}
+
+fn is_param_called_in_stmts(stmts: &[Spanned<Stmt>], param: &str) -> bool {
+    stmts.iter().any(|s| match &s.node {
+        Stmt::Assign { value, .. }
+        | Stmt::Sample { dist: value, .. }
+        | Stmt::Return(Some(value))
+        | Stmt::Output(value)
+        | Stmt::Yield(value)
+        | Stmt::Expr(value)
+        | Stmt::Verify { cond: value, .. }
+        | Stmt::Assert { cond: value, .. }
+        | Stmt::Send { msg: value, .. } => is_param_called_in_expr(&value.node, param),
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            is_param_called_in_expr(&cond.node, param)
+                || is_param_called_in_stmts(then_branch, param)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|eb| is_param_called_in_stmts(eb, param))
+        }
+        Stmt::For { iter, body, .. } => {
+            is_param_called_in_expr(&iter.node, param) || is_param_called_in_stmts(body, param)
+        }
+        Stmt::While { cond, body, .. } => {
+            is_param_called_in_expr(&cond.node, param) || is_param_called_in_stmts(body, param)
+        }
+        Stmt::Loop { body } => is_param_called_in_stmts(body, param),
+        _ => false,
+    })
+}
+
+fn is_param_called_in_expr(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            if matches!(&callee.node, Expr::Ident(c) if c == param) {
+                return true;
+            }
+            is_param_called_in_expr(&callee.node, param)
+                || args.iter().any(|a| is_param_called_in_expr(&a.value.node, param))
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) => {
+            is_param_called_in_expr(&expr.node, param)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            is_param_called_in_expr(&lhs.node, param) || is_param_called_in_expr(&rhs.node, param)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|x| is_param_called_in_expr(&x.node, param))
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            is_param_called_in_expr(&cond.node, param)
+                || is_param_called_in_expr(&then_expr.node, param)
+                || is_param_called_in_expr(&else_expr.node, param)
+        }
+        _ => false,
+    }
+}
+
+fn split_assump_prefix_and_return(stmts: &[Spanned<Stmt>]) -> (Vec<Spanned<Stmt>>, Spanned<Expr>) {
+    let mut prefix = Vec::new();
+    let mut ret_expr = sp_expr(Expr::Int(0));
+    for (idx, s) in stmts.iter().enumerate() {
+        let is_last = idx + 1 == stmts.len();
+        match &s.node {
+            Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) if is_last => {
+                ret_expr = e.clone();
+            }
+            Stmt::Expr(e) if is_last => {
+                ret_expr = e.clone();
+            }
+            _ => prefix.push(s.clone()),
+        }
+    }
+    (prefix, ret_expr)
+}
+
+#[derive(Clone)]
+enum OracleReplacement {
+    /// Replace `f(arg)` with `template[query_var := arg]`.
+    Template {
+        query_var: String,
+        template: Spanned<Expr>,
+    },
+    /// Replace each `f(arg)` with a fresh local sample `__ch_o_i <-$ dist` lifted before the stmt.
+    FreshSample { dist: Spanned<Expr> },
+    /// Replace `f(arg)` with `R(arg)`.
+    RandomFn(String),
+}
+
+fn rewrite_oracle_calls_in_expr(
+    expr: &Spanned<Expr>,
+    oracle_param: &str,
+    repl: &OracleReplacement,
+    lifted_samples: &mut Vec<Spanned<Stmt>>,
+    forbidden: &mut BTreeSet<String>,
+) -> Spanned<Expr> {
+    let node = match &expr.node {
+        Expr::Call { callee, using, args } => {
+            let new_args: Vec<CallArg> = args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: rewrite_oracle_calls_in_expr(
+                        &a.value,
+                        oracle_param,
+                        repl,
+                        lifted_samples,
+                        forbidden,
+                    ),
+                })
+                .collect();
+            if matches!(&callee.node, Expr::Ident(c) if c == oracle_param) {
+                let first_arg = new_args
+                    .first()
+                    .map(|a| a.value.clone())
+                    .unwrap_or_else(|| ident_expr("x"));
+                return match repl {
+                    OracleReplacement::Template {
+                        query_var,
+                        template,
+                    } => {
+                        let mut m = BTreeMap::new();
+                        m.insert(query_var.clone(), first_arg);
+                        subst_syntax_expr(template, &m)
+                    }
+                    OracleReplacement::FreshSample { dist } => {
+                        let fresh = fresh_ch_name("o", forbidden);
+                        lifted_samples.push(sp_stmt(Stmt::Sample {
+                            pattern: Pattern::Ident(fresh.clone()),
+                            dist: dist.clone(),
+                        }));
+                        ident_expr(&fresh)
+                    }
+                    OracleReplacement::RandomFn(rname) => {
+                        let arg_exprs = new_args.into_iter().map(|a| a.value).collect();
+                        call_expr(rname, arg_exprs)
+                    }
+                };
+            }
+            Expr::Call {
+                callee: Box::new(rewrite_oracle_calls_in_expr(
+                    callee,
+                    oracle_param,
+                    repl,
+                    lifted_samples,
+                    forbidden,
+                )),
+                using: using.clone(),
+                args: new_args,
+            }
+        }
+        Expr::Unary { op, expr: inner } => Expr::Unary {
+            op: *op,
+            expr: Box::new(rewrite_oracle_calls_in_expr(
+                inner,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: Box::new(rewrite_oracle_calls_in_expr(
+                lhs,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+            rhs: Box::new(rewrite_oracle_calls_in_expr(
+                rhs,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+        },
+        Expr::Tuple(xs) => Expr::Tuple(
+            xs.iter()
+                .map(|x| {
+                    rewrite_oracle_calls_in_expr(x, oracle_param, repl, lifted_samples, forbidden)
+                })
+                .collect(),
+        ),
+        Expr::List(xs) => Expr::List(
+            xs.iter()
+                .map(|x| {
+                    rewrite_oracle_calls_in_expr(x, oracle_param, repl, lifted_samples, forbidden)
+                })
+                .collect(),
+        ),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => Expr::IfExpr {
+            cond: Box::new(rewrite_oracle_calls_in_expr(
+                cond,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+            then_expr: Box::new(rewrite_oracle_calls_in_expr(
+                then_expr,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+            else_expr: Box::new(rewrite_oracle_calls_in_expr(
+                else_expr,
+                oracle_param,
+                repl,
+                lifted_samples,
+                forbidden,
+            )),
+        },
+        other => other.clone(),
+    };
+    Spanned::new(node, expr.span)
+}
+
+fn rewrite_oracle_calls_in_stmts(
+    stmts: &[Spanned<Stmt>],
+    oracle_param: &str,
+    repl: &OracleReplacement,
+    forbidden: &mut BTreeSet<String>,
+) -> Vec<Spanned<Stmt>> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        let mut lifted = Vec::new();
+        let new_node = match &s.node {
+            Stmt::Assign { pattern, ty, value } => Stmt::Assign {
+                pattern: pattern.clone(),
+                ty: ty.clone(),
+                value: rewrite_oracle_calls_in_expr(
+                    value,
+                    oracle_param,
+                    repl,
+                    &mut lifted,
+                    forbidden,
+                ),
+            },
+            Stmt::Sample { pattern, dist } => Stmt::Sample {
+                pattern: pattern.clone(),
+                dist: rewrite_oracle_calls_in_expr(
+                    dist,
+                    oracle_param,
+                    repl,
+                    &mut lifted,
+                    forbidden,
+                ),
+            },
+            Stmt::Return(e) => Stmt::Return(e.as_ref().map(|ex| {
+                rewrite_oracle_calls_in_expr(ex, oracle_param, repl, &mut lifted, forbidden)
+            })),
+            Stmt::Output(e) => Stmt::Output(rewrite_oracle_calls_in_expr(
+                e,
+                oracle_param,
+                repl,
+                &mut lifted,
+                forbidden,
+            )),
+            Stmt::Yield(e) => Stmt::Yield(rewrite_oracle_calls_in_expr(
+                e,
+                oracle_param,
+                repl,
+                &mut lifted,
+                forbidden,
+            )),
+            Stmt::Expr(e) => Stmt::Expr(rewrite_oracle_calls_in_expr(
+                e,
+                oracle_param,
+                repl,
+                &mut lifted,
+                forbidden,
+            )),
+            Stmt::Verify { cond, abort_msg } => Stmt::Verify {
+                cond: rewrite_oracle_calls_in_expr(
+                    cond,
+                    oracle_param,
+                    repl,
+                    &mut lifted,
+                    forbidden,
+                ),
+                abort_msg: abort_msg.clone(),
+            },
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => Stmt::If {
+                cond: rewrite_oracle_calls_in_expr(
+                    cond,
+                    oracle_param,
+                    repl,
+                    &mut lifted,
+                    forbidden,
+                ),
+                then_branch: rewrite_oracle_calls_in_stmts(
+                    then_branch,
+                    oracle_param,
+                    repl,
+                    forbidden,
+                ),
+                else_branch: else_branch.as_ref().map(|eb| {
+                    rewrite_oracle_calls_in_stmts(eb, oracle_param, repl, forbidden)
+                }),
+            },
+            other => other.clone(),
+        };
+        out.extend(lifted);
+        out.push(Spanned::new(new_node, s.span));
+    }
+    out
+}
+
+/// Capture-avoiding alpha-renaming and inlining of an assumption game (`assump_stmts`)
+/// into a `reduction` body (`red_params`, `red_body`).
+///
+/// Supports both:
+/// - Challenge-value parameter passing (`reduction Red(ch) for DDH(G): (pk, c1, z) = ch; ...`)
+/// - Functional-oracle parameter passing (`reduction Red(f) for PRF: y = f(r); ...`)
+pub fn inline_assumption_into_reduction(
+    assump_stmts: &[Spanned<Stmt>],
+    red_params: &[Param],
+    red_body: &[Spanned<Stmt>],
+) -> Vec<Spanned<Stmt>> {
+    inline_assumption_into_reduction_variants(assump_stmts, red_params, red_body)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| red_body.to_vec())
+}
+
+fn inline_assumption_into_reduction_variants(
+    assump_stmts: &[Spanned<Stmt>],
+    red_params: &[Param],
+    red_body: &[Spanned<Stmt>],
+) -> Vec<Vec<Spanned<Stmt>>> {
+    let mut forbidden = BTreeSet::new();
+    collect_syntax_stmts_all_idents(red_body, &mut forbidden);
+    for p in red_params {
+        forbidden.insert(p.name.clone());
+    }
+
+    let renamed_assump = alpha_rename_assump_stmts(assump_stmts, &mut forbidden);
+    let (prefix_stmts, ret_expr) = split_assump_prefix_and_return(&renamed_assump);
+
+    let first_param = red_params.first().map(|p| p.name.as_str()).unwrap_or("ch");
+
+    // Mode 1: Functional-oracle parameter passing (e.g., `reduction Red_PRF_CPA(f) for PRF:` calling `f(x)`).
+    if is_param_called_in_stmts(red_body, first_param) {
+        // Collapse local pure assignments in `prefix_stmts` into `ret_expr` so `k <-$ Bits; y = F(k, x); return y`
+        // yields setup `[__ch_k <-$ Bits]` and oracle template `F(__ch_k, x)`.
+        let mut setup_stmts = Vec::new();
+        let mut local_assigns: BTreeMap<String, Spanned<Expr>> = BTreeMap::new();
+        for s in &prefix_stmts {
+            match &s.node {
+                Stmt::Assign {
+                    pattern: Pattern::Ident(v),
+                    value,
+                    ..
+                } => {
+                    let expanded = subst_syntax_expr(value, &local_assigns);
+                    local_assigns.insert(v.clone(), expanded);
+                }
+                _ => setup_stmts.push(s.clone()),
+            }
+        }
+        let template = subst_syntax_expr(&ret_expr, &local_assigns);
+
+        // Case 1a: Pure fresh sample oracle (`y <-$ Dist; return y`)
+        if setup_stmts.len() == 1 {
+            if let (
+                Stmt::Sample {
+                    pattern: Pattern::Ident(sv),
+                    dist,
+                },
+                Expr::Ident(rv),
+            ) = (&setup_stmts[0].node, &template.node)
+            {
+                if sv == rv {
+                    let mut f1 = forbidden.clone();
+                    let fresh_variant = rewrite_oracle_calls_in_stmts(
+                        red_body,
+                        first_param,
+                        &OracleReplacement::FreshSample { dist: dist.clone() },
+                        &mut f1,
+                    );
+                    let mut f2 = forbidden.clone();
+                    let rand_fn_variant = rewrite_oracle_calls_in_stmts(
+                        red_body,
+                        first_param,
+                        &OracleReplacement::RandomFn("R".to_string()),
+                        &mut f2,
+                    );
+                    return vec![fresh_variant, rand_fn_variant];
+                }
+            }
+        }
+
+        // Case 1b: Keyed oracle template (e.g. `F(__ch_k, x)` or `R(x)`) — find free query variable.
+        let mut bound_in_setup = BTreeSet::new();
+        for s in &setup_stmts {
+            match &s.node {
+                Stmt::Sample { pattern, .. } | Stmt::Assign { pattern, .. } => {
+                    collect_syntax_pattern_idents(pattern, &mut bound_in_setup);
+                }
+                _ => {}
+            }
+        }
+        let mut template_idents = BTreeSet::new();
+        collect_syntax_expr_idents(&template.node, &mut template_idents);
+        // Pick query variable: prefer `"x"`, else first free argument ident not bound in setup & not callee.
+        let callee_name = match &template.node {
+            Expr::Call { callee, .. } => match &callee.node {
+                Expr::Ident(c) => Some(c.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let query_var = if template_idents.contains("x") && !bound_in_setup.contains("x") {
+            "x".to_string()
+        } else {
+            template_idents
+                .into_iter()
+                .find(|id| {
+                    !bound_in_setup.contains(id)
+                        && callee_name.as_deref() != Some(id.as_str())
+                        && id != "g"
+                        && id != "G"
+                })
+                .unwrap_or_else(|| "x".to_string())
+        };
+
+        let mut f1 = forbidden.clone();
+        let mut out = setup_stmts;
+        out.extend(rewrite_oracle_calls_in_stmts(
+            red_body,
+            first_param,
+            &OracleReplacement::Template {
+                query_var,
+                template,
+            },
+            &mut f1,
+        ));
+        return vec![out];
+    }
+
+    // Mode 2: Challenge-value parameter passing (`reduction Red(ch) for DDH(G):`).
+    let mut out = prefix_stmts;
+    let mut subst: BTreeMap<String, Spanned<Expr>> = BTreeMap::new();
+
+    // Support both single challenge tuple param `Red(ch)` and unpacked multi-param `Red(pk, c1, z)`.
+    if red_params.len() > 1 {
+        if let Expr::Tuple(elems) = &ret_expr.node {
+            if elems.len() == red_params.len() {
+                for (p, el) in red_params.iter().zip(elems.iter()) {
+                    subst.insert(p.name.clone(), el.clone());
+                }
+            } else {
+                subst.insert(first_param.to_string(), ret_expr.clone());
+            }
+        } else {
+            subst.insert(first_param.to_string(), ret_expr.clone());
+        }
+    } else {
+        subst.insert(first_param.to_string(), ret_expr.clone());
+    }
+
+    for s in red_body {
+        // Direct tuple destructuring `(pk, c1, z) = ch` -> bind `pk -> e1`, `c1 -> e2`, `z -> e3` directly!
+        if let Stmt::Assign {
+            pattern: Pattern::Tuple(pats),
+            value,
+            ..
+        } = &s.node
+        {
+            let expanded_rhs = subst_syntax_expr(value, &subst);
+            if let Expr::Tuple(elems) = &expanded_rhs.node {
+                if pats.len() == elems.len()
+                    && pats
+                        .iter()
+                        .all(|p| matches!(p, Pattern::Ident(_) | Pattern::Wildcard))
+                {
+                    for (pat, el) in pats.iter().zip(elems.iter()) {
+                        if let Pattern::Ident(name) = pat {
+                            subst.insert(name.clone(), el.clone());
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // Simple alias `t = ch` -> bind `t -> ret_expr` directly.
+        if let Stmt::Assign {
+            pattern: Pattern::Ident(name),
+            value: Spanned {
+                node: Expr::Ident(rhs_id),
+                ..
+            },
+            ..
+        } = &s.node
+        {
+            if rhs_id == first_param {
+                if let Some(repl) = subst.get(first_param).cloned() {
+                    subst.insert(name.clone(), repl);
+                    continue;
+                }
+            }
+        }
+
+        let mut single = subst_syntax_stmts(std::slice::from_ref(s), &mut subst);
+        out.append(&mut single);
+    }
+
+    vec![out]
+}
+
+/// Outcome of two-endpoint reduction verification (`from_game == Red(Assump.Real)` and
+/// `Red(Assump.Ideal) == to_game`, or the symmetric reversed orientation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReductionCheckResult {
+    Verified {
+        real_trace: ReductionEndpointTraceIR,
+        ideal_trace: ReductionEndpointTraceIR,
+        swapped: bool,
+    },
+    Mismatch {
+        endpoint: &'static str,
+        detail: String,
+    },
+    UnsupportedAssumption {
+        assumption: String,
+    },
+}
+
+fn equiv_result_to_endpoint_trace(res: GameEquivResult) -> Result<ReductionEndpointTraceIR, String> {
+    match res {
+        GameEquivResult::CanonIdentical { lhs_expr, rhs_expr } => Ok(ReductionEndpointTraceIR {
+            lhs: lhs_expr,
+            rhs: rhs_expr,
+            steps: Vec::new(),
+            used_rules: vec!["rw_game_alpha_rename".to_string()],
+            replayed_valid: true,
+        }),
+        GameEquivResult::RewriteProved {
+            lhs_expr,
+            rhs_expr,
+            trace,
+        } => Ok(ReductionEndpointTraceIR {
+            lhs: lhs_expr,
+            rhs: rhs_expr,
+            steps: trace.steps,
+            used_rules: trace.used_rules,
+            replayed_valid: trace.replayed_valid,
+        }),
+        GameEquivResult::NotEquivalent {
+            lhs_expr,
+            rhs_expr,
+            reason,
+        } => Err(format!(
+            "lhs `{}` != rhs `{}` ({reason})",
+            lhs_expr.to_sexp(),
+            rhs_expr.to_sexp()
+        )),
+    }
+}
+
+/// Verify a `reduction` hop by inlining both `Assump.Real` and `Assump.Ideal` into `red_body`
+/// and proving semantic equivalence at both endpoints (`from_game == inst_real` and
+/// `inst_ideal == to_game`, or reversed orientation `from_game == inst_ideal` and
+/// `inst_real == to_game`).
+pub fn check_reduction_hop(
+    assump_name: &str,
+    user_assump_games: Option<(&[Spanned<Stmt>], &[Spanned<Stmt>])>,
+    red_params: &[Param],
+    red_body: &[Spanned<Stmt>],
+    from_game: &[Spanned<Stmt>],
+    to_game: &[Spanned<Stmt>],
+) -> ReductionCheckResult {
+    let candidates: Vec<(Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)> =
+        if let Some((r, i)) = user_assump_games {
+            vec![(r.to_vec(), i.to_vec())]
+        } else {
+            let built = builtin_assumption_game_variants(assump_name);
+            if built.is_empty() {
+                return ReductionCheckResult::UnsupportedAssumption {
+                    assumption: assump_name.to_string(),
+                };
+            }
+            built
+        };
+
+    let mut best_mismatch: Option<(&'static str, String)> = None;
+
+    for (assump_real, assump_ideal) in &candidates {
+        let inst_reals = inline_assumption_into_reduction_variants(assump_real, red_params, red_body);
+        let inst_ideals =
+            inline_assumption_into_reduction_variants(assump_ideal, red_params, red_body);
+
+        // 1. Forward orientation: from_game == inst_real AND inst_ideal == to_game
+        let mut fwd_real_ok: Option<ReductionEndpointTraceIR> = None;
+        let mut fwd_real_err: Option<String> = None;
+        for ir in &inst_reals {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(from_game, ir)) {
+                Ok(tr) => {
+                    fwd_real_ok = Some(tr);
+                    break;
+                }
+                Err(e) => {
+                    if fwd_real_err.is_none() {
+                        fwd_real_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        let mut fwd_ideal_ok: Option<ReductionEndpointTraceIR> = None;
+        let mut fwd_ideal_err: Option<String> = None;
+        for ii in &inst_ideals {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(ii, to_game)) {
+                Ok(tr) => {
+                    fwd_ideal_ok = Some(tr);
+                    break;
+                }
+                Err(e) => {
+                    if fwd_ideal_err.is_none() {
+                        fwd_ideal_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        if let (Some(real_trace), Some(ideal_trace)) = (fwd_real_ok.clone(), fwd_ideal_ok.clone()) {
+            return ReductionCheckResult::Verified {
+                real_trace,
+                ideal_trace,
+                swapped: false,
+            };
+        }
+
+        // 2. Reversed orientation: from_game == inst_ideal AND inst_real == to_game
+        let mut rev_ideal_ok: Option<ReductionEndpointTraceIR> = None;
+        let mut rev_ideal_err: Option<String> = None;
+        for ii in &inst_ideals {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(from_game, ii)) {
+                Ok(tr) => {
+                    rev_ideal_ok = Some(tr);
+                    break;
+                }
+                Err(e) => {
+                    if rev_ideal_err.is_none() {
+                        rev_ideal_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        let mut rev_real_ok: Option<ReductionEndpointTraceIR> = None;
+        let mut rev_real_err: Option<String> = None;
+        for ir in &inst_reals {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(ir, to_game)) {
+                Ok(tr) => {
+                    rev_real_ok = Some(tr);
+                    break;
+                }
+                Err(e) => {
+                    if rev_real_err.is_none() {
+                        rev_real_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        if let (Some(real_trace), Some(ideal_trace)) = (rev_real_ok.clone(), rev_ideal_ok.clone()) {
+            return ReductionCheckResult::Verified {
+                real_trace,
+                ideal_trace,
+                swapped: true,
+            };
+        }
+
+        // Track the most informative mismatch (prefer a partial match that pinpoints a single bad endpoint!).
+        if fwd_real_ok.is_some() && fwd_ideal_err.is_some() {
+            best_mismatch = Some(("ideal", fwd_ideal_err.unwrap()));
+        } else if fwd_ideal_ok.is_some() && fwd_real_err.is_some() {
+            best_mismatch = Some(("real", fwd_real_err.unwrap()));
+        } else if rev_real_ok.is_some() && rev_ideal_err.is_some() {
+            best_mismatch = Some(("ideal", rev_ideal_err.unwrap()));
+        } else if rev_ideal_ok.is_some() && rev_real_err.is_some() {
+            best_mismatch = Some(("real", rev_real_err.unwrap()));
+        } else if best_mismatch.is_none() {
+            best_mismatch = Some((
+                "real",
+                fwd_real_err.unwrap_or_else(|| "endpoint expressions differ".to_string()),
+            ));
+        }
+    }
+
+    let (endpoint, detail) =
+        best_mismatch.unwrap_or(("real", "reduction endpoints do not match".to_string()));
+    ReductionCheckResult::Mismatch { endpoint, detail }
 }
 
 // ============================================================================

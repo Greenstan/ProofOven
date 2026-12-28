@@ -46,6 +46,24 @@ Five constructs structure multi-hop proofs inside `.oven`:
 | **`admit`** | `by admit("TODO: reason")` | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
 | **`lean`** | `by lean("ProofOven.MyCustomTheorem")` | Escape hatch pointing to a hand-proved Lean 4 theorem audited by `oven audit-axioms` |
 
+### Typed Indistinguishability Operators (`~=`, `~=_c`, `~=_s`, `===`)
+
+Claim lines support four indistinguishability relations so the prover can enforce the intended security regime statically:
+
+| Operator | Unicode | LaTeX | Security Regime | Prover Rules |
+| :--- | :---: | :---: | :--- | :--- |
+| **`~=`** | `≈` | `\approx` | Context-inferred shorthand | Backward-compatible default; regime inferred from `assuming` and `bound:` |
+| **`~=_c`** | `≈_c` | `\approx_c` | Computational | Permits computational assumptions and `by reduce`; warns (`W_PROVER_COMP_UNBOUNDED_THREAT`) if `threat:` is `unbounded` |
+| **`~=_s`** | `≈_s` | `\approx_s` | Statistical | Forbids computational assumptions in `assuming`, `by reduce` hops, and `Adv(...)` terms (`E_PROVER_STAT_COMPUTATIONAL_ASSUMP`) |
+| **`===`** | `≡` | `\equiv` | Perfect equivalence | Requires `bound: 0` and zero-loss exact hops (`by egg` / `by canonicalize`); forbids non-zero bounds and `by reduce` (`E_PROVER_PERF_NONZERO_BOUND`) |
+
+### Claim Endpoint Resolution
+
+For any indistinguishability claim (`claim: L ~= R`, `~=_c`, `~=_s`, or `===`), `oven bake` checks whether both `L` and `R` resolve to a declared `game`, `protocol`, or `simulator` in scope (including `Real(...)` and `Ideal(...)` wrappers):
+
+- **At `L0` to `L2`:** An unresolved endpoint emits the non-fatal warning `W_PROVER_UNBOUND_GAME` so proof outlines can be drafted incrementally.
+- **At `L3`:** Under `--strict`, or whenever any `game` block is declared in the module or proof, an unresolved endpoint fails with `E_PROVER_UNBOUND_GAME` (`◔ UNDERBAKED`).
+
 ### `refine` Block Parameters
 
 | Field | Accepted Values | Purpose |
@@ -54,6 +72,16 @@ Five constructs structure multi-hop proofs inside `.oven`:
 | **`target:`** | `classical <N> bits` and/or `quantum <N> bits` | Minimum provable bit-security (`lambda_prov < target` triggers `⚠ BURNT (WEAK)`) |
 | **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
 | **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
+
+### `PrimeOrderGroup` Parameter Disambiguation
+
+When declaring an abstract prime-order group, pass a named parameter so group order bit-length and target bit-security are never confused:
+
+- **`PrimeOrderGroup(secparam = lambda)`** (or symbolic `PrimeOrderGroup(lambda)`): binds the group to the module security parameter `lambda` and resolves its concrete order from `refine params: G = Curve.<X>` without warnings.
+- **`PrimeOrderGroup(order_bits = 192)`**: fixes the group order to 192 bits, yielding `0.5 * 192 = 96.0` classical bits under generic discrete-log attacks.
+- **Ambiguous bare integer (`PrimeOrderGroup(192)`):** still evaluates as a 192-bit group order (`96.0` classical bits), but emits `W_ALGEBRA_AMBIGUOUS_PARAM` prompting you to write `order_bits = 192` or `secparam = lambda`.
+- **Cross-check with `refine params:`:** if `order_bits = N` contradicts the concrete curve in `params: G = Curve.<X>` (for example, `order_bits = 256` with `Curve.P192`, differing by more than 8 bits), `oven bake` rejects the theorem with `E_REFINE_PARAM_MISMATCH` (`◔ UNDERBAKED`).
+- **Transparent cost labels:** group discrete-log and DDH estimates display the exact generic-group model and curve/order label in reports, such as `PollardRho/GGM(P-192)`, `PollardRho/GGM(P-384)`, `PollardRho/GGM(Ristretto255)`, or `PollardRho/GGM(192-bit)`.
 
 ---
 
@@ -184,6 +212,65 @@ module ElGamal_And_Schnorr(secparam lambda = 128):
     target:  classical 128 bits
     params:  G = Curve.P521   // Required to survive sqrt(Adv(DLOG)) + q_H = 2^40 tightness loss
 ```
+
+#### Verifiable `reduction` Blocks
+
+To verify a reduction step mechanically rather than treating `RedName` as an opaque label, declare a `reduction` block targeting the assumption (`reduction RedName(ch) for Assump: ...`). Parameters can be challenge values (such as `(ch)` for `DDH(G)`) or functional oracles (such as `(f)` for `PRF`).
+
+```oven
+level L3
+import std.assump.DDH
+
+module ElGamal_Verified_Reduction(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game Ideal_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_ind_cpa_verified
+    assuming DDH(G)
+    claim:   Real_EG ~=_c Ideal_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_EG ~> Ideal_EG by reduce DDH(G) using Red_ElGamal_DDH | loss: Adv(DDH(G))
+```
+
+For custom assumptions beyond the built-in `DDH` and `PRF` definitions, nest `game Real:` and `game Ideal:` inside an `assumption` block:
+
+```oven
+assumption MyCustomAssump:
+  game Real:
+    s <-$ BitVec
+    return (s, mask_real(s))
+  game Ideal:
+    s <-$ BitVec
+    t <-$ BitVec
+    return (s, t)
+```
+
+How `oven bake` checks a verifiable `reduction` hop:
+- **Capture-avoiding two-endpoint equivalence:** The prover alpha-renames local variables in `Red` to prevent variable capture, inlines `Assump.Real` and `Assump.Ideal`, and proves both `G_from === Red(Assump.Real)` and `Red(Assump.Ideal) === G_to` (accepting either orientation) via `proofoven-rewrite` equality saturation. Any mismatch on either endpoint fails with `E_PROVER_REDUCTION_ENDPOINT_MISMATCH` (`🔥 BURNT`), naming the failing `real` or `ideal` endpoint.
+- **Zero-TCB `CryptoExpr` replay:** Both endpoint rewrite traces (`real_endpoint_trace` and `ideal_endpoint_trace`) are stored in `ReductionEvidence` and independently replayed in pure-Rust `proofoven-certcheck` (rejecting half-verified or invalid traces with `E_CERT_REDUCTION_ENDPOINT_INVALID`) and in Lean 4 (`ProofOven.Kernel.HopProof`).
+- **L2 outline vs L3 strict enforcement:** Referencing an undeclared reduction name (`using RedName`) emits `W_PROVER_OPAQUE_REDUCTION` at `L2` so proof outlines remain runnable. At `L3`, an opaque reduction fails with `E_PROVER_OPAQUE_REDUCTION` (`◔ UNDERBAKED`) whenever `--strict` is active or both hop endpoints are defined `game` blocks.
 
 **Built-in checks on reductions:**
 - **Declaration & cone hygiene (Gate 4):** Every assumption referenced in `by reduce` or `by forking` must appear in the theorem's `assuming ...` or `requires ...` header (`E_ADEQ_UNDECLARED_ASSUMPTION`).
@@ -532,7 +619,7 @@ ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships wi
 - **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 152-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
   - **`BadEventEvidence`:** records `badFlag`, `identicalOutside`, and exact `prBadBound <= hopLoss` for identical-until-bad couplings.
   - **`StatisticalEvidence`:** records a machine-checkable `StatMethod` (`totalVariation`, `leftoverHashLemma`, `schwartzZippel`, `birthdayBound`, `lagrangeInterp`, `smearing`, or `custom`), `detail`, and `distanceMax <= hopLoss`.
-  - **`ReductionEvidence`:** records `assumptionName`, `adversaryName`, positive `advantageFactor`, and `reductionLossTerm <= hopLoss`.
+  - **`ReductionEvidence`:** records `assumptionName`, `adversaryName`, positive `advantageFactor`, `reductionLossTerm <= hopLoss`, and paired `real_endpoint_trace` / `ideal_endpoint_trace` `CryptoExpr` rewrite proofs replayed independently by both `proofoven-certcheck` and Lean 4.
   - **`QromO2hEvidence`:** records `O2hVariant` (`standardO2h`, `semiClassicalO2h`, `doubleSidedO2h`, `measureAndReprogram`), `queryCount > 0`, `detail`, and `extractBound <= hopLoss`.
 - **`ProofOven.Kernel.AsyncUC` (Tier-A Re-Entrant Asynchronous UC)** ([`lean/ProofOven/Kernel/AsyncUC.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/AsyncUC.lean)): Pure-`Init` Tier-A kernel module with **24 theorems**, **0 `sorry`**, and **0 custom axioms** proving reflexivity, transitivity, Canetti's dummy-adversary equivalence, Universal Composition (`eps1 + eps2`), and `m`-session concurrent hybrid composition (`m * eps`).
 - **`ProofOven.Kernel.TreeForking`** ([`lean/ProofOven/Kernel/TreeForking.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/TreeForking.lean)): General forking and multi-way tree-forking extraction lemmas (AFK21 / BN06) for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs.

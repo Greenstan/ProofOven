@@ -273,6 +273,9 @@ fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopDecl>> {
             | TopDecl::Impl { body, .. } => {
                 out.extend(collect_top_decls(body));
             }
+            TopDecl::Assumption { games, .. } => {
+                out.extend(collect_top_decls(games));
+            }
             _ => {}
         }
     }

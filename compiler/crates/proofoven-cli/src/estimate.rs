@@ -707,6 +707,7 @@ pub fn cmd_estimate(
         metric,
         quantum,
         strict_l3: false,
+        cli_strict: false,
     };
     let estimates = estimate_ir(&loaded.ir, &prover_cfg);
     let param_rec = if synthesize_params {

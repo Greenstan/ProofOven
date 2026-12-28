@@ -1,0 +1,43 @@
+// Phase 9 Flagship L3 Verified Reduction: ElGamal IND-CPA under DDH(G)
+// 100% keyboard ASCII, concrete games + explicit reduction + P-256 concrete refinement.
+
+level L3
+import std.assump.DDH
+
+module ElGamal_DDH_Verified_Reduction(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_ElGamal:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_ElGamal:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_ind_cpa
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_ElGamal ~=_c Ideal_ElGamal
+    bound:   Adv(DDH(G))
+  proof:
+    Real_ElGamal
+      ~> Ideal_ElGamal by reduce DDH(G) using Red_ElGamal_DDH | loss: Adv(DDH(G))
+
+  refine elgamal_ind_cpa:
+    target: classical 128 bits
+    params: G = Curve.P256

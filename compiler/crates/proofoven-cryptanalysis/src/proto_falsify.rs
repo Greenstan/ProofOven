@@ -64,6 +64,9 @@ fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopDecl>> {
             | TopDecl::Impl { body, .. } => {
                 out.extend(collect_top_decls(body));
             }
+            TopDecl::Assumption { games, .. } => {
+                out.extend(collect_top_decls(games));
+            }
             _ => {}
         }
     }
@@ -1847,6 +1850,9 @@ pub(crate) fn format_expr_compact(expr: &Expr) -> String {
                 BinOp::Ge => ">=",
                 BinOp::In => "in",
                 BinOp::Indist => "~=",
+                BinOp::IndistComp => "~=_c",
+                BinOp::IndistStat => "~=_s",
+                BinOp::IndistPerf => "===",
                 BinOp::And => "and",
                 BinOp::Or => "or",
                 BinOp::Implies => "==>",

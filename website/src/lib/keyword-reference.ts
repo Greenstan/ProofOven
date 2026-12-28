@@ -628,6 +628,20 @@ type Nonce = Bits(96)`,
     guidePath: '/guide/05-proofs-and-baking',
     guideLabel: 'Proofs & baking',
   },
+  reduction: {
+    name: 'reduction',
+    kind: 'contextual',
+    category: 'Proofs & Verification',
+    summary: 'Defines a verifiable reduction block mapping an assumption challenge or oracle to adjacent proof games.',
+    whenToUse:
+      'Pair with by reduce Assump using RedName so oven bake mechanically proves G_from === Red(Assump.Real) and Red(Assump.Ideal) === G_to with zero-TCB CryptoExpr replay.',
+    example: `reduction Red_ElGamal_DDH(ch) for DDH(G):
+  (pk, c1, z) = ch
+  c2 = m * z
+  return (pk, c1, c2)`,
+    guidePath: '/guide/05-proofs-and-baking',
+    guideLabel: 'Proofs & baking',
+  },
   simulator: {
     name: 'simulator',
     kind: 'contextual',

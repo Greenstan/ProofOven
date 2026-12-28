@@ -357,6 +357,9 @@ impl<'a> Parser<'a> {
                 "assumption" if self.is_ident_at(1) => {
                     return self.parse_assumption_decl(attrs, start);
                 }
+                "reduction" if self.is_ident_at(1) => {
+                    return self.parse_reduction_decl(attrs, start);
+                }
                 "functionality" if self.is_ident_at(1) => {
                     return self.parse_functionality_decl(attrs, start);
                 }
@@ -1465,16 +1468,111 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        let mut body = Vec::new();
+        let mut games = Vec::new();
+        if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
+            self.parse_assumption_body(&mut body, &mut games);
+        }
+        Some(Spanned::new(
+            TopDecl::Assumption {
+                attrs,
+                name,
+                params,
+                body,
+                games,
+            },
+            start.merge(self.prev_span()),
+        ))
+    }
+
+    fn parse_assumption_body(
+        &mut self,
+        body: &mut Vec<Spanned<Stmt>>,
+        games: &mut Vec<Spanned<TopDecl>>,
+    ) {
+        let parse_one = |p: &mut Parser<'_>,
+                         body: &mut Vec<Spanned<Stmt>>,
+                         games: &mut Vec<Spanned<TopDecl>>| {
+            let item_start = p.peek().span;
+            if p.check_kw("game") && p.is_ident_at(1) {
+                if let Some(g) = p.parse_game_decl(Vec::new(), item_start) {
+                    games.push(g);
+                }
+                return;
+            }
+            if let Some(s) = p.parse_stmt() {
+                body.push(s);
+            }
+        };
+
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let before = self.pos;
+                parse_one(self, body, games);
+                while self.eat(&TokenKind::Semicolon).is_some() {}
+                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return;
+        }
+        if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
+            return;
+        }
+        if self.eat(&TokenKind::Newline).is_some() {
+            if self.eat(&TokenKind::Indent).is_some() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                    let before = self.pos;
+                    parse_one(self, body, games);
+                    self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                        self.advance();
+                    }
+                }
+                self.eat(&TokenKind::Dedent);
+            }
+        } else {
+            while !self.at_line_end() {
+                let before = self.pos;
+                parse_one(self, body, games);
+                if self.eat(&TokenKind::Semicolon).is_none() {
+                    break;
+                }
+                if self.pos == before {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn parse_reduction_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
+        self.advance(); // 'reduction'
+        let name = self.expect_ident("reduction name")?.node;
+        let params = if self.check(&TokenKind::LParen) {
+            self.parse_param_list()
+        } else {
+            Vec::new()
+        };
+        let assumption = if self.eat(&TokenKind::For).is_some() {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
         let body = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
             self.parse_stmt_block()
         } else {
             Vec::new()
         };
         Some(Spanned::new(
-            TopDecl::Assumption {
+            TopDecl::Reduction {
                 attrs,
                 name,
                 params,
+                assumption,
                 body,
             },
             start.merge(self.prev_span()),
@@ -3975,23 +4073,7 @@ impl<'a> Parser<'a> {
                 let args = if self.eat(&TokenKind::LParen).is_some() {
                     let mut list = Vec::new();
                     while !self.check(&TokenKind::RParen) && !self.is_eof() {
-                        if self.eat(&TokenKind::Star).is_some() {
-                            list.push(TypeArg::Star);
-                        } else if matches!(self.peek().kind, TokenKind::Ident(_))
-                            && !matches!(
-                                self.peek_at(1).kind,
-                                TokenKind::Plus
-                                    | TokenKind::Minus
-                                    | TokenKind::Star
-                                    | TokenKind::Slash
-                                    | TokenKind::Percent
-                                    | TokenKind::Caret
-                            )
-                        {
-                            list.push(TypeArg::Type(self.parse_type()));
-                        } else {
-                            list.push(TypeArg::Expr(self.parse_expr()));
-                        }
+                        list.push(self.parse_type_arg());
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
                         }
@@ -4039,6 +4121,47 @@ impl<'a> Parser<'a> {
             };
         }
         ty
+    }
+
+    fn parse_type_arg(&mut self) -> TypeArg {
+        if self.eat(&TokenKind::Star).is_some() {
+            TypeArg::Star
+        } else if matches!(self.peek().kind, TokenKind::Ident(_))
+            && matches!(self.peek_at(1).kind, TokenKind::Eq)
+        {
+            let name = match self.advance().kind {
+                TokenKind::Ident(s) => s,
+                _ => unreachable!(),
+            };
+            self.advance(); // '='
+            let value = self.parse_type_arg_value();
+            TypeArg::Named {
+                name,
+                value: Box::new(value),
+            }
+        } else {
+            self.parse_type_arg_value()
+        }
+    }
+
+    fn parse_type_arg_value(&mut self) -> TypeArg {
+        if self.eat(&TokenKind::Star).is_some() {
+            TypeArg::Star
+        } else if matches!(self.peek().kind, TokenKind::Ident(_))
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Plus
+                    | TokenKind::Minus
+                    | TokenKind::Star
+                    | TokenKind::Slash
+                    | TokenKind::Percent
+                    | TokenKind::Caret
+            )
+        {
+            TypeArg::Type(self.parse_type())
+        } else {
+            TypeArg::Expr(self.parse_expr())
+        }
     }
 
     fn parse_dot_path(&mut self) -> Vec<String> {
@@ -5045,6 +5168,9 @@ impl<'a> Parser<'a> {
             TokenKind::Ge => Some((BinOp::Ge, 6, 7)),
             TokenKind::In => Some((BinOp::In, 6, 7)),
             TokenKind::Indist => Some((BinOp::Indist, 6, 7)),
+            TokenKind::IndistComp => Some((BinOp::IndistComp, 6, 7)),
+            TokenKind::IndistStat => Some((BinOp::IndistStat, 6, 7)),
+            TokenKind::IndistPerf => Some((BinOp::IndistPerf, 6, 7)),
             TokenKind::Pipe => Some((BinOp::BitOr, 10, 11)),
             TokenKind::Xor | TokenKind::CaretCaret => Some((BinOp::Xor, 12, 13)),
             TokenKind::Amp => Some((BinOp::BitAnd, 14, 15)),

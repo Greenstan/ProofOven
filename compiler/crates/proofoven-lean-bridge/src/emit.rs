@@ -1,7 +1,9 @@
 use crate::crypto_expr::{find_rewrite_path, sexp_to_deep_crypto_expr, RewriteDir};
 use blake3::Hasher;
 use proofoven_ir::{TheoremItem, TypedIr};
-use proofoven_prover::{HopStatus, HopVerification, ProverReport, TheoremProofReport};
+use proofoven_prover::{
+    HopStatus, HopVerification, ProverReport, ReductionEndpointTraceIR, TheoremProofReport,
+};
 use proofoven_syntax::Level;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1370,14 +1372,51 @@ fn emit_statistical_evidence(hop: &HopVerification) -> String {
     format!(".statistical {{ method := {method}, distanceMax := {dist}, detail := {detail} }}")
 }
 
+fn emit_opt_reduction_endpoint_trace(opt: Option<&ReductionEndpointTraceIR>) -> String {
+    let Some(trace) = opt else {
+        return "none".to_string();
+    };
+    let lhs_lean = trace.lhs.to_lean();
+    let rhs_lean = trace.rhs.to_lean();
+    let steps = trace
+        .steps
+        .iter()
+        .map(|st| {
+            let dir = RewriteDir::from_str(&st.direction);
+            let before_expr = sexp_to_deep_crypto_expr(&st.before);
+            let after_expr = sexp_to_deep_crypto_expr(&st.after);
+            let path = find_rewrite_path(&st.rule_id, dir, &before_expr, &after_expr)
+                .unwrap_or_default();
+            let path_lit = format!(
+                "[{}]",
+                path.iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            format!(
+                "{{ ruleId := {}, dir := {}, path := {path_lit}, before := {}, after := {} }}",
+                lean_string(&st.rule_id),
+                dir.to_lean(),
+                before_expr.to_lean(),
+                after_expr.to_lean()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("some {{ lhs := {lhs_lean}, rhs := {rhs_lean}, steps := [{steps}] }}")
+}
+
 fn emit_reduction_evidence(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
     let assump_raw = extract_assumption_name(hop, item);
     let assump = lean_string(&assump_raw);
     let adv_name = lean_string(&format!("B_{}", sanitize_ident(&assump_raw)));
     let factor = infer_advantage_factor(&hop.loss_expr).to_lean();
     let loss_term = emit_rat_bound(&hop.loss_expr);
+    let real_tr = emit_opt_reduction_endpoint_trace(hop.reduction_real_trace.as_ref());
+    let ideal_tr = emit_opt_reduction_endpoint_trace(hop.reduction_ideal_trace.as_ref());
     format!(
-        ".assumptionReduction {{ assumptionName := {assump}, adversaryName := {adv_name}, advantageFactor := {factor}, reductionLossTerm := {loss_term} }}"
+        ".assumptionReduction {{ assumptionName := {assump}, adversaryName := {adv_name}, advantageFactor := {factor}, reductionLossTerm := {loss_term}, realEndpointTrace := {real_tr}, idealEndpointTrace := {ideal_tr} }}"
     )
 }
 

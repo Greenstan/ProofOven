@@ -61,6 +61,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
             TopDecl::Lemma { proof, .. } => {
                 check_impure_io_proof(proof, &mut diags);
             }
+            TopDecl::Reduction { body, .. } => {
+                check_impure_io_stmts(body, &mut diags);
+            }
             _ => {}
         }
     }
@@ -262,6 +265,14 @@ fn check_ambiguous_xor_decl(decl: &TopDecl, diags: &mut Vec<DiagnosticEnvelope>)
             } else {
                 check_xor_expr(&value.node, value.span, &env, diags);
             }
+        }
+        TopDecl::Reduction { params, body, .. } => {
+            for p in params {
+                if p.ty.as_ref().is_some_and(is_bit_level_type) {
+                    env.insert(p.name.clone());
+                }
+            }
+            check_xor_stmts(body, &mut env, diags);
         }
         TopDecl::Game { body, .. }
         | TopDecl::Simulator { body, .. }
@@ -534,6 +545,12 @@ fn collect_proof_referenced_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String>
                         GamePatch::Stmt(s) => collect_stmt_idents(s, &mut roots),
                     }
                 }
+            }
+            TopDecl::Reduction { assumption, body, .. } => {
+                if let Some(a) = assumption {
+                    collect_expr_idents(&a.node, &mut roots);
+                }
+                collect_stmts_idents(body, &mut roots);
             }
             _ => {}
         }
@@ -847,15 +864,20 @@ fn is_secret_type(ty: &TypeExpr) -> bool {
             if head == "Secret" || head.starts_with("Secret<") {
                 return true;
             }
-            args.iter().any(|a| match a {
-                TypeArg::Type(t) => is_secret_type(t),
-                _ => false,
-            })
+            args.iter().any(type_arg_is_secret)
         }
         TypeExpr::Array { elem, .. } => is_secret_type(elem),
         TypeExpr::Tuple(xs) => xs.iter().any(is_secret_type),
         TypeExpr::Share { .. } => true,
         _ => false,
+    }
+}
+
+fn type_arg_is_secret(arg: &TypeArg) -> bool {
+    match arg {
+        TypeArg::Type(t) => is_secret_type(t),
+        TypeArg::Named { value, .. } => type_arg_is_secret(value),
+        TypeArg::Expr(_) | TypeArg::Star => false,
     }
 }
 
@@ -2396,6 +2418,16 @@ fn walk_an_top_decls(
                     check_cbcmac_in_fn(name, &[], body, diags);
                 }
             }
+            TopDecl::Assumption { attrs, games, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                walk_an_top_decls(games, allow, diags);
+            }
+            TopDecl::Reduction { attrs, name, params, body, .. } => {
+                let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
+                if !allow {
+                    check_cbcmac_in_fn(name, params, body, diags);
+                }
+            }
             TopDecl::Stmt(s) => {
                 if !inherited_allow {
                     let mut calls = Vec::new();
@@ -3387,14 +3419,19 @@ fn is_linear_type(ty: &TypeExpr) -> bool {
             }) {
                 return true;
             }
-            args.iter().any(|arg| match arg {
-                TypeArg::Type(inner) => is_linear_type(inner),
-                _ => false,
-            })
+            args.iter().any(type_arg_is_linear)
         }
         TypeExpr::Tuple(elems) => elems.iter().any(is_linear_type),
         TypeExpr::Array { elem, .. } => is_linear_type(elem),
         _ => false,
+    }
+}
+
+fn type_arg_is_linear(arg: &TypeArg) -> bool {
+    match arg {
+        TypeArg::Type(inner) => is_linear_type(inner),
+        TypeArg::Named { value, .. } => type_arg_is_linear(value),
+        TypeArg::Expr(_) | TypeArg::Star => false,
     }
 }
 
@@ -3544,9 +3581,19 @@ fn check_linear_quantum_decls(decls: &[&Spanned<TopDecl>], diags: &mut Vec<Diagn
                 }
                 check_linear_stmts(body, &mut env, diags);
             }
+            TopDecl::Reduction { params, body, .. } => {
+                let mut env = LinearEnv::default();
+                for p in params {
+                    if p.ty.as_ref().is_some_and(is_linear_type) {
+                        env.declare_live(p.name.clone());
+                    }
+                }
+                check_linear_stmts(body, &mut env, diags);
+            }
             TopDecl::Simulator { body, .. }
             | TopDecl::Oracle { body, .. }
             | TopDecl::Stub { body, .. }
+            | TopDecl::Assumption { body, .. }
             | TopDecl::Test { body, .. }
             | TopDecl::Property { body, .. }
             | TopDecl::Bench { body, .. } => {

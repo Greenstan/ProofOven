@@ -715,7 +715,7 @@ refine dir_mldsa_and_lwe256:
     assert_eq!(prho.verdict, OvenVerdict::Baked, "{:?}", prho.diagnostics);
     let prho_est = prho.complexity.as_ref().unwrap();
     assert!((prho_est.overall_provable_bits - 192.0).abs() <= 0.2);
-    assert_eq!(prho_est.components[0].estimator, "PollardRho(P-384)");
+    assert_eq!(prho_est.components[0].estimator, "PollardRho/GGM(P-384)");
 
     let grov = find_thm(&rep, "dir_grover_256");
     assert_eq!(grov.verdict, OvenVerdict::Baked, "{:?}", grov.diagnostics);

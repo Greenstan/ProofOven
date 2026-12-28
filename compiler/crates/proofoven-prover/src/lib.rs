@@ -13,14 +13,17 @@ pub mod types;
 pub use bound_algebra::{parse_bound_ast, parse_bound_str, AdvKey, BoundExpr, BoundMismatch, StatTerm, SymCoeff};
 pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
-    estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho, estimate_sis_core_svp,
-    estimate_symmetric, estimate_theorem, is_shor_broken_assumption, RefineProfile,
+    curve_order_bits, estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho,
+    estimate_sis_core_svp, estimate_symmetric, estimate_theorem, is_shor_broken_assumption,
+    RefineProfile,
 };
 pub use game_lower::{
-    canonicalize_canon_stmts, canonicalize_game_decl, canonicalize_game_stmts,
-    check_adjacent_games_equiv, lower_adjacent_games_to_lean_prhl, lower_game_to_crypto_expr,
-    lower_game_to_lean_state_pkg, CanonBinOp, CanonExpr, CanonGame, CanonStmt, CanonUnaryOp,
-    DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp, GameEquivResult,
+    builtin_assumption_games, canonicalize_canon_stmts, canonicalize_game_decl,
+    canonicalize_game_stmts, check_adjacent_games_equiv, check_reduction_hop,
+    extract_assumption_games, inline_assumption_into_reduction, lower_adjacent_games_to_lean_prhl,
+    lower_game_to_crypto_expr, lower_game_to_lean_state_pkg, CanonBinOp, CanonExpr, CanonGame,
+    CanonStmt, CanonUnaryOp, DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp,
+    GameEquivResult, ReductionCheckResult,
 };
 pub use infoflow::{check_infoflow, InfoFlowFinding, InfoFlowReport, Label};
 pub use mutants::{soundness_mutant_suite, MutantSpec};

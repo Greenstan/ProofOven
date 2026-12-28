@@ -2908,9 +2908,28 @@ impl<'a> ScanCtx<'a> {
                     }
                     self.scan_stmts(body, &ctx_lbl, proto_name, allow);
                 }
+                TopDecl::Assumption { attrs, name, body, games, .. } => {
+                    let allow = inherited_allow || has_allow_legacy_attr(attrs);
+                    if allow && !self.file_allowed {
+                        self.any_decl_allowed = true;
+                    }
+                    let ctx_lbl = format!("assumption `{name}`");
+                    self.scan_stmts(body, &ctx_lbl, proto_name, allow);
+                    self.scan_top_decls(games, allow, proto_name);
+                }
+                TopDecl::Reduction { attrs, name, assumption, body, .. } => {
+                    let allow = inherited_allow || has_allow_legacy_attr(attrs);
+                    if allow && !self.file_allowed {
+                        self.any_decl_allowed = true;
+                    }
+                    let ctx_lbl = format!("reduction `{name}`");
+                    if let Some(a) = assumption {
+                        self.scan_expr(&a.node, a.span, &ctx_lbl, proto_name, allow);
+                    }
+                    self.scan_stmts(body, &ctx_lbl, proto_name, allow);
+                }
                 TopDecl::Simulator { attrs, name, body, .. }
                 | TopDecl::Oracle { attrs, name, body, .. }
-                | TopDecl::Assumption { attrs, name, body, .. }
                 | TopDecl::Test { attrs, name, body, .. }
                 | TopDecl::Property { attrs, name, body, .. } => {
                     let allow = inherited_allow || has_allow_legacy_attr(attrs);

@@ -88,14 +88,34 @@ proof:
 level L3
 game Real_EG:
   unused = 42
-  r <-$ ZMod
-  u = g^r
-  return u
+  a <-$ Z_q
+  b <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^(a * b)
+  return (pk, c1, c2)
 
 game H_Blind:
-  s <-$ ZMod
-  v = g^s
-  return v
+  a <-$ Z_q
+  b <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^(a * b)
+  return (pk, c1, c2)
+
+game Ideal_EG:
+  a <-$ Z_q
+  b <-$ Z_q
+  c <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^c
+  return (pk, c1, c2)
+
+reduction Red_EG(ch) for DDH(G):
+  (pk, c1, z) = ch
+  c2 = m * z
+  return (pk, c1, c2)
 
 theorem elgamal_ddh_l3_zero_tcb
   assuming DDH(G)
@@ -111,6 +131,33 @@ proof:
             "EtM_IND_CCA_Lowered",
             r#"
 level L3
+assumption SUF_CMA:
+  game Real:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    t = mac_real(k_m, k_e)
+    return (k_e, k_m, t)
+  game Ideal:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    return (k_e, k_m)
+
+assumption IND_CPA:
+  game Real:
+    km <-$ ZMod
+    ke <-$ BitVec
+    return (ke, km)
+  game Ideal:
+    u <-$ BitVec
+    v <-$ ZMod
+    return (u, v)
+
+game Real_EtM:
+  k_e <-$ BitVec
+  k_m <-$ ZMod
+  t = mac_real(k_m, k_e)
+  return (k_e, k_m, t)
+
 game H_EtM_A:
   k_e <-$ BitVec
   k_m <-$ ZMod
@@ -120,6 +167,17 @@ game H_EtM_B:
   km <-$ ZMod
   ke <-$ BitVec
   return (ke, km)
+
+game Ideal_EtM:
+  u <-$ BitVec
+  v <-$ ZMod
+  return (u, v)
+
+reduction Red_Mac(ch) for SUF_CMA(MAC):
+  return ch
+
+reduction Red_Enc(ch) for IND_CPA(Enc):
+  return ch
 
 theorem etm_ind_cca_l3_zero_tcb
   assuming SUF_CMA(MAC), IND_CPA(Enc)
@@ -146,6 +204,9 @@ game H_Schnorr_L3:
   w <-$ ZMod
   b = g^w
   return b
+
+game Bot:
+  return 0
 
 theorem schnorr_fs_l3_zero_tcb
   assuming DLOG(G)
@@ -176,6 +237,11 @@ game H_PSI_CA_Canon:
   u <-$ ZMod
   v = g^u
   return v
+
+game Ideal_PSI_CA:
+  z <-$ ZMod
+  w = g^z
+  return w
 
 theorem psi_ca_l3_zero_tcb
   assuming DDH(G)
@@ -369,6 +435,8 @@ fn live_lean4_rejects_tampered_crypto_expr_and_paradigm_certificates() {
                     used_rules: vec!["rw_xor_cancel_right".to_string()],
                     replayed_valid: false,
                 }),
+                reduction_real_trace: None,
+                reduction_ideal_trace: None,
                 detail: "forged rewrite output b instead of a".to_string(),
             }],
             admit_count: 0,

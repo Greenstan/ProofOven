@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::LN_2;
 
-use proofoven_syntax::{Expr, Stmt, TopDecl};
+use proofoven_syntax::{Expr, Span, Stmt, TopDecl};
 
 use crate::bound_algebra::{format_expr_compact, BoundExpr};
 use crate::types::{
@@ -21,6 +21,9 @@ pub struct RefineProfile {
     pub lambda_explicit_in_refine: bool,
     pub ro_output_bits: Option<f64>,
     pub group_param: Option<String>,
+    pub algebra_order_bits: Option<f64>,
+    pub algebra_secparam: Option<f64>,
+    pub algebra_ambiguous_bare_ints: Vec<(String, f64, Span)>,
     pub rsa_bits: Option<f64>,
     pub sym_param: Option<String>,
     pub mlwe_params: Option<(u32, u32, u32, f64)>, // (n, k, q, eta)
@@ -84,6 +87,7 @@ impl RefineProfile {
     }
 
     pub fn merge_from_decl_defaults(&mut self, decls: &[&proofoven_syntax::Spanned<TopDecl>]) {
+        // Pass 1: extract module/secparam defaults so `lambda` is resolved before inspecting `algebra`.
         for decl in decls {
             match &decl.node {
                 TopDecl::Module { params, .. } => {
@@ -98,6 +102,20 @@ impl RefineProfile {
                         }
                     }
                 }
+                TopDecl::SecParam { name, default } => {
+                    if let Some(def) = default {
+                        if name == "lambda" && self.lambda.is_none() {
+                            self.lambda = eval_numeric_str(&format_expr_compact(&def.node));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Pass 2: extract stub RO output width and algebra group/order parameters.
+        for decl in decls {
+            match &decl.node {
                 TopDecl::Stub { ty, as_ideal, .. } => {
                     if let Some(ideal) = as_ideal {
                         if format_expr_compact(&ideal.node)
@@ -116,14 +134,13 @@ impl RefineProfile {
                         }
                     }
                 }
-                TopDecl::SecParam { name, default } => {
-                    if let Some(def) = default {
-                        if name == "lambda" && self.lambda.is_none() {
-                            self.lambda = eval_numeric_str(&format_expr_compact(&def.node));
-                        }
-                    }
-                }
-                TopDecl::Algebra { params, alias, .. } => {
+                TopDecl::Algebra {
+                    name,
+                    params,
+                    bounds,
+                    alias,
+                    ..
+                } => {
                     let combined = format!(
                         "{} {}",
                         params
@@ -139,8 +156,71 @@ impl RefineProfile {
                     if self.group_param.is_none() {
                         self.group_param = detect_curve_name(&combined);
                     }
+                    self.parse_prime_order_group_bounds(name, bounds, decl.span);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn parse_prime_order_group_bounds(&mut self, alg_name: &str, bounds: &[String], span: Span) {
+        for bound in bounds {
+            let trimmed = bound.trim();
+            let Some(pos) = trimmed.find("PrimeOrderGroup") else {
+                continue;
+            };
+            let rest = &trimmed[pos + "PrimeOrderGroup".len()..];
+            let Some(lp) = rest.find('(') else {
+                continue;
+            };
+            let Some(rp) = rest.rfind(')') else {
+                continue;
+            };
+            if rp <= lp {
+                continue;
+            }
+            let inner = rest[lp + 1..rp].trim();
+            if inner.is_empty() {
+                continue;
+            }
+            for item in inner.split(',') {
+                let arg = item.trim();
+                if arg.is_empty() {
+                    continue;
+                }
+                if let Some((k, v)) = arg.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    match key {
+                        "order_bits" => {
+                            if let Some(num) = eval_numeric_str(val) {
+                                self.algebra_order_bits = Some(num);
+                            }
+                        }
+                        "secparam" => {
+                            if val == "lambda" {
+                                self.algebra_secparam = Some(self.lambda.unwrap_or(128.0));
+                            } else if let Some(num) = eval_numeric_str(val) {
+                                self.algebra_secparam = Some(num);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(num) = eval_numeric_str(arg) {
+                    // Bare integer literal like `PrimeOrderGroup(192)` is ambiguous between
+                    // security parameter and subgroup order bits (`PrimeOrderGroup(lambda)` is NOT!).
+                    let already = self
+                        .algebra_ambiguous_bare_ints
+                        .iter()
+                        .any(|(n, v, s)| n == alg_name && (*v - num).abs() < 1e-9 && *s == span);
+                    if !already {
+                        self.algebra_ambiguous_bare_ints
+                            .push((alg_name.to_string(), num, span));
+                    }
+                    if num >= 160.0 && self.algebra_order_bits.is_none() {
+                        self.algebra_order_bits = Some(num);
+                    }
+                }
             }
         }
     }
@@ -560,29 +640,57 @@ fn is_sis_family(name: &str) -> bool {
 // Textbook Cryptanalytic Estimators
 // ---------------------------------------------------------------------------
 
+/// Return the prime subgroup order bit-length for a named elliptic curve / group.
+pub fn curve_order_bits(curve: &str) -> Option<f64> {
+    let low = curve.to_ascii_lowercase();
+    if low.contains("p-192") || low.contains("p192") || low.contains("secp192") {
+        Some(192.0)
+    } else if low.contains("ristretto")
+        || low.contains("25519")
+        || low.contains("ed25519")
+        || low.contains("x25519")
+    {
+        Some(252.8)
+    } else if low.contains("p-256") || low.contains("p256") || low.contains("secp256") {
+        Some(256.0)
+    } else if low.contains("p-384") || low.contains("p384") || low.contains("secp384") {
+        Some(384.0)
+    } else if low.contains("p-521") || low.contains("p521") {
+        Some(521.0)
+    } else if low.contains("448") {
+        Some(446.0)
+    } else if low.contains("bls12-381") || low.contains("bls12381") {
+        Some(255.0)
+    } else if low.contains("bn254") {
+        Some(254.0)
+    } else {
+        None
+    }
+}
+
 /// Pollard-rho bit-security for an elliptic-curve / prime-order group of subgroup order `~2^bits`.
-/// Returns `(classical_bits, quantum_shor_bits)`.
+/// Returns `(classical_bits, quantum_shor_bits, label)` making the generic-group model explicit.
 pub fn estimate_pollard_rho(curve_or_name: &str) -> (f64, f64, &'static str) {
     let low = curve_or_name.to_ascii_lowercase();
     let (bits, label) = if low.contains("p-192") || low.contains("p192") || low.contains("192") {
-        (192.0, "PollardRho(P-192)")
+        (192.0, "PollardRho/GGM(P-192)")
     } else if low.contains("ristretto") || low.contains("25519") || low.contains("ed25519") || low.contains("x25519") {
         // Prime subgroup order l = 2^252 + ...; sqrt(pi * l / 2) ≈ 2^126.4 ops.
-        return (126.4, 0.0, "PollardRho(Ristretto255)");
+        return (126.4, 0.0, "PollardRho/GGM(Ristretto255)");
     } else if low.contains("p-256") || low.contains("p256") || low.contains("secp256") {
-        (256.0, "PollardRho(P-256)")
+        (256.0, "PollardRho/GGM(P-256)")
     } else if low.contains("p-384") || low.contains("p384") || low.contains("secp384") {
-        (384.0, "PollardRho(P-384)")
+        (384.0, "PollardRho/GGM(P-384)")
     } else if low.contains("p-521") || low.contains("p521") {
-        (521.0, "PollardRho(P-521)")
+        (521.0, "PollardRho/GGM(P-521)")
     } else if low.contains("448") {
-        (446.0, "PollardRho(Curve448)")
+        (446.0, "PollardRho/GGM(Curve448)")
     } else if low.contains("bls12-381") || low.contains("bls12381") {
         (255.0, "PollardRho/TNFS(BLS12-381)")
     } else if low.contains("bn254") {
         return (100.0, 0.0, "TNFS(BN254)");
     } else {
-        (256.0, "PollardRho(256-bit)")
+        (256.0, "PollardRho/GGM(256-bit)")
     };
     (0.5 * bits, 0.0, label)
 }
@@ -1106,9 +1214,18 @@ fn eval_estimator_override(
                 return Some((c, Some(q), format!("LWE-CoreSVP(LWE-256,beta={b})")));
             }
             "pollardrho" | "pollard-rho" => {
-                let curve = detect_curve_name(name)
-                    .or_else(|| profile.group_param.clone())
-                    .unwrap_or_else(|| format!("P-{:.0}", (lambda * 2.0).max(256.0)));
+                if let Some(curve) = detect_curve_name(name).or_else(|| profile.group_param.clone()) {
+                    let (c, q, lbl) = estimate_pollard_rho(&curve);
+                    return Some((c, Some(q), lbl.to_string()));
+                }
+                if let Some(order_bits) = profile.algebra_order_bits {
+                    return Some((
+                        0.5 * order_bits,
+                        Some(0.0),
+                        format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                    ));
+                }
+                let curve = format!("P-{:.0}", (lambda * 2.0).max(256.0));
                 let (c, q, lbl) = estimate_pollard_rho(&curve);
                 return Some((c, Some(q), lbl.to_string()));
             }
@@ -1227,14 +1344,25 @@ fn eval_estimator_override(
             Some((c, Some(q_bits), format!("GNFS({bits:.0})")))
         }
         "pollardrho" | "pollard-rho" | "ecdlp" | "dlog" => {
-            let curve = kv
+            if let Some(curve) = kv
                 .get("curve")
                 .or_else(|| kv.get("g"))
                 .or_else(|| pos.first())
                 .cloned()
                 .or_else(|| detect_curve_name(name))
                 .or_else(|| profile.group_param.clone())
-                .unwrap_or_else(|| format!("P-{:.0}", (lambda * 2.0).max(256.0)));
+            {
+                let (c, q_bits, lbl) = estimate_pollard_rho(&curve);
+                return Some((c, Some(q_bits), lbl.to_string()));
+            }
+            if let Some(order_bits) = profile.algebra_order_bits {
+                return Some((
+                    0.5 * order_bits,
+                    Some(0.0),
+                    format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                ));
+            }
+            let curve = format!("P-{:.0}", (lambda * 2.0).max(256.0));
             let (c, q_bits, lbl) = estimate_pollard_rho(&curve);
             Some((c, Some(q_bits), lbl.to_string()))
         }
@@ -1406,9 +1534,18 @@ fn classify_and_estimate_assumption(
 
     // 5. Shor-broken Discrete-Log / ECC / Pairing family (Pollard-rho, quantum_bits = 0.0)
     if is_shor_dlog_family(name) {
-        let curve = detect_curve_name(name)
-            .or_else(|| profile.group_param.clone())
-            .unwrap_or_else(|| format!("P-{:.0}", (lambda * 2.0).max(256.0)));
+        if let Some(curve) = detect_curve_name(name).or_else(|| profile.group_param.clone()) {
+            let (c, q_bits, label) = estimate_pollard_rho(&curve);
+            return (c, Some(q_bits), label.to_string());
+        }
+        if let Some(order_bits) = profile.algebra_order_bits {
+            return (
+                0.5 * order_bits,
+                Some(0.0),
+                format!("PollardRho/GGM({order_bits:.0}-bit)"),
+            );
+        }
+        let curve = format!("P-{:.0}", (lambda * 2.0).max(256.0));
         let (c, q_bits, label) = estimate_pollard_rho(&curve);
         return (c, Some(q_bits), label.to_string());
     }

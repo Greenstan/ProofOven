@@ -1920,5 +1920,310 @@ law = 5
     let _ = must_parse(&f1);
 }
 
+#[test]
+fn test_wave1a_typed_indistinguishability_operators() {
+    use proofoven_syntax::lexer::{tokenize, TokenKind};
+
+    // Lexer check for ASCII, Unicode, and lookahead boundaries
+    let toks = tokenize("A ~=_c B\nA ~=_s B\nA === B\nA ~= B\nA ≈_c B\nA ≈_s B\nA ≡ B\nA ≈ B\nA ~=_cat\nA ≈_stat\nA == B\nA ==> B\n")
+        .expect("tokenize should succeed");
+    let kinds: Vec<&TokenKind> = toks.iter().map(|t| &t.kind).collect();
+    assert!(kinds.contains(&&TokenKind::IndistComp));
+    assert!(kinds.contains(&&TokenKind::IndistStat));
+    assert!(kinds.contains(&&TokenKind::IndistPerf));
+    assert!(kinds.contains(&&TokenKind::Indist));
+    assert!(kinds.contains(&&TokenKind::EqEq));
+    assert!(kinds.contains(&&TokenKind::Implies));
+    assert!(kinds.contains(&&TokenKind::Ident("_cat".to_string())));
+    assert!(kinds.contains(&&TokenKind::Ident("_stat".to_string())));
+
+    assert_eq!(TokenKind::IndistComp.describe(), "'~=_c'");
+    assert_eq!(TokenKind::IndistStat.describe(), "'~=_s'");
+    assert_eq!(TokenKind::IndistPerf.describe(), "'==='");
+
+    // Parse & AST check for both ASCII and Unicode forms
+    let src = r#"
+theorem T1
+  claim: G0 ~=_c G1
+
+theorem T2
+  claim: G0 ~=_s G1
+
+theorem T3
+  claim: G0 === G1
+
+theorem T4
+  claim: G0 ~= G1
+
+theorem T5
+  claim: G0 ≈_c G1
+
+theorem T6
+  claim: G0 ≈_s G1
+
+theorem T7
+  claim: G0 ≡ G1
+
+theorem T8
+  claim: G0 ≈ G1
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 8);
+
+    let expected_ops = [
+        BinOp::IndistComp,
+        BinOp::IndistStat,
+        BinOp::IndistPerf,
+        BinOp::Indist,
+        BinOp::IndistComp,
+        BinOp::IndistStat,
+        BinOp::IndistPerf,
+        BinOp::Indist,
+    ];
+    for (item, expected_op) in sf.items.iter().zip(expected_ops.iter()) {
+        match &item.node {
+            TopDecl::Theorem { headers, .. } => match headers.claim.as_ref().map(|c| &c.node) {
+                Some(Expr::Binary { op, lhs, rhs }) => {
+                    assert_eq!(op, expected_op);
+                    assert_eq!(lhs.node, Expr::Ident("G0".to_string()));
+                    assert_eq!(rhs.node, Expr::Ident("G1".to_string()));
+                }
+                other => panic!("expected Binary claim, got {other:?}"),
+            },
+            other => panic!("expected Theorem, got {other:?}"),
+        }
+    }
+
+    // Round-trip format check
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("G0 ~=_c G1"));
+    assert!(f1.contains("G0 ~=_s G1"));
+    assert!(f1.contains("G0 === G1"));
+    assert!(f1.contains("G0 ≈_c G1"));
+    assert!(f1.contains("G0 ≈_s G1"));
+    assert!(f1.contains("G0 ≡ G1"));
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_wave1a_algebra_named_type_bounds() {
+    let src = r#"
+algebra G : PrimeOrderGroup(order_bits = 192)
+algebra H : PrimeOrderGroup(secparam = lambda)
+algebra P : PrimeOrderGroup(order_bits = 192, secparam = lambda)
+type GroupAlias = PrimeOrderGroup(order_bits = 192, secparam = lambda)
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 4);
+
+    match &sf.items[0].node {
+        TopDecl::Algebra { name, bounds, .. } => {
+            assert_eq!(name, "G");
+            assert_eq!(bounds, &vec!["PrimeOrderGroup(order_bits = 192)".to_string()]);
+        }
+        other => panic!("expected Algebra G, got {other:?}"),
+    }
+
+    match &sf.items[1].node {
+        TopDecl::Algebra { name, bounds, .. } => {
+            assert_eq!(name, "H");
+            assert_eq!(bounds, &vec!["PrimeOrderGroup(secparam = lambda)".to_string()]);
+        }
+        other => panic!("expected Algebra H, got {other:?}"),
+    }
+
+    match &sf.items[2].node {
+        TopDecl::Algebra { name, bounds, .. } => {
+            assert_eq!(name, "P");
+            assert_eq!(
+                bounds,
+                &vec!["PrimeOrderGroup(order_bits = 192, secparam = lambda)".to_string()]
+            );
+        }
+        other => panic!("expected Algebra P, got {other:?}"),
+    }
+
+    match &sf.items[3].node {
+        TopDecl::TypeAlias { name, target, .. } => {
+            assert_eq!(name, "GroupAlias");
+            match target {
+                Some(TypeExpr::Named { path, args }) => {
+                    assert_eq!(path, &vec!["PrimeOrderGroup".to_string()]);
+                    assert_eq!(args.len(), 2);
+                    assert!(matches!(
+                        &args[0],
+                        TypeArg::Named { name, value }
+                            if name == "order_bits"
+                                && matches!(value.as_ref(), TypeArg::Expr(e) if e.node == Expr::Int(192))
+                    ));
+                    assert!(matches!(
+                        &args[1],
+                        TypeArg::Named { name, value }
+                            if name == "secparam"
+                                && matches!(
+                                    value.as_ref(),
+                                    TypeArg::Type(TypeExpr::Named { path, args })
+                                        if path == &vec!["lambda".to_string()] && args.is_empty()
+                                )
+                    ));
+                }
+                other => panic!("expected Named TypeExpr, got {other:?}"),
+            }
+        }
+        other => panic!("expected TypeAlias, got {other:?}"),
+    }
+
+    // Round-trip format check
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("algebra G : PrimeOrderGroup(order_bits = 192)"));
+    assert!(f1.contains("algebra H : PrimeOrderGroup(secparam = lambda)"));
+    let _ = must_parse(&f1);
+}
+
+#[test]
+fn test_wave1a_reduction_decl_and_assumption_games() {
+    let src = r#"
+assumption DDH(G):
+  game Real:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (G.gen^a, G.gen^b, G.gen^(a * b))
+  game Ideal:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (G.gen^a, G.gen^b, G.gen^c)
+  Real ~=_c Ideal
+
+reduction Red_ElGamal_DDH(ch) for DDH(G):
+  (X, Y, Z) = ch
+  return (Y, Z)
+
+module ElGamalProof(G):
+  reduction Red_Inner(ch) for DDH(G):
+    return ch
+  reduction Red_Braced(ch) {
+    return ch
+  }
+
+// Contextual keyword safety: `reduction` remains usable as a normal identifier
+reduction = 42
+y = reduction(1)
+"#;
+    let sf = must_parse(src);
+    assert_eq!(sf.items.len(), 5);
+
+    // 1. Assumption with nested game Real and game Ideal + statement
+    match &sf.items[0].node {
+        TopDecl::Assumption {
+            name,
+            params,
+            body,
+            games,
+            ..
+        } => {
+            assert_eq!(name, "DDH");
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0].name, "G");
+            assert_eq!(games.len(), 2);
+            match &games[0].node {
+                TopDecl::Game { name, body, .. } => {
+                    assert_eq!(name, "Real");
+                    assert_eq!(body.len(), 3);
+                }
+                other => panic!("expected Game Real, got {other:?}"),
+            }
+            match &games[1].node {
+                TopDecl::Game { name, body, .. } => {
+                    assert_eq!(name, "Ideal");
+                    assert_eq!(body.len(), 4);
+                }
+                other => panic!("expected Game Ideal, got {other:?}"),
+            }
+            assert_eq!(body.len(), 1);
+            assert!(matches!(
+                &body[0].node,
+                Stmt::Expr(e) if matches!(e.node, Expr::Binary { op: BinOp::IndistComp, .. })
+            ));
+        }
+        other => panic!("expected Assumption DDH, got {other:?}"),
+    }
+
+    // 2. Top-level reduction
+    match &sf.items[1].node {
+        TopDecl::Reduction {
+            name,
+            params,
+            assumption,
+            body,
+            ..
+        } => {
+            assert_eq!(name, "Red_ElGamal_DDH");
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0].name, "ch");
+            assert!(matches!(
+                assumption.as_ref().map(|a| &a.node),
+                Some(Expr::Call { .. })
+            ));
+            assert_eq!(body.len(), 2);
+        }
+        other => panic!("expected top-level Reduction, got {other:?}"),
+    }
+
+    // 3. Module containing indented + braced reductions (with and without `for`)
+    match &sf.items[2].node {
+        TopDecl::Module { name, body, .. } => {
+            assert_eq!(name, "ElGamalProof");
+            assert_eq!(body.len(), 2);
+            match &body[0].node {
+                TopDecl::Reduction {
+                    name,
+                    assumption,
+                    body,
+                    ..
+                } => {
+                    assert_eq!(name, "Red_Inner");
+                    assert!(assumption.is_some());
+                    assert_eq!(body.len(), 1);
+                }
+                other => panic!("expected Red_Inner Reduction, got {other:?}"),
+            }
+            match &body[1].node {
+                TopDecl::Reduction {
+                    name,
+                    assumption,
+                    body,
+                    ..
+                } => {
+                    assert_eq!(name, "Red_Braced");
+                    assert!(assumption.is_none());
+                    assert_eq!(body.len(), 1);
+                }
+                other => panic!("expected Red_Braced Reduction, got {other:?}"),
+            }
+        }
+        other => panic!("expected Module ElGamalProof, got {other:?}"),
+    }
+
+    // 4 & 5. Contextual keyword safety
+    assert!(matches!(&sf.items[3].node, TopDecl::Stmt(Stmt::Assign { .. })));
+    assert!(matches!(&sf.items[4].node, TopDecl::Stmt(Stmt::Assign { .. })));
+
+    // Round-trip format check
+    let f1 = format_source(src).expect("format should succeed");
+    let f2 = format_source(&f1).expect("second format should succeed");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("reduction Red_ElGamal_DDH(ch) for DDH(G):"));
+    assert!(f1.contains("assumption DDH(G):"));
+    assert!(f1.contains("  game Real:"));
+    assert!(f1.contains("  game Ideal:"));
+    let _ = must_parse(&f1);
+}
+
+
 
 

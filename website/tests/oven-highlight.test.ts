@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { CONTEXTUAL_KEYWORDS, HARD_KEYWORDS, KEYWORD_REFERENCE } from '../src/lib/keyword-reference'
 import { type OvenTokenKind, tokenizeOven } from '../src/lib/oven-highlight'
 
 const FIXTURE = fileURLToPath(new URL('../../editors/test/highlight.test.oven', import.meta.url))
@@ -109,4 +110,36 @@ describe('oven-highlight parity with oven.tmLanguage.json', () => {
       }
     })
   }
+})
+
+describe('typed indistinguishability operators & reduction syntax', () => {
+  test('ASCII and Unicode indistinguishability operators tokenize as single operator tokens', () => {
+    const ops = ['~=_c', '~=_s', '===', '≈_c', '≈_s', '≡', '~=', '≈', '==']
+    for (const op of ops) {
+      const toks = tokenizeOven(`claim: A ${op} B`).filter((t) => t.text.trim() !== '')
+      expect(toks.some((t) => t.kind === 'operator' && t.text === op)).toBe(true)
+    }
+  })
+
+  test('~=_c and ~=_s do not over-match identifier suffixes', () => {
+    const toks = tokenizeOven('A ~=_cat B').filter((t) => t.text.trim() !== '')
+    expect(toks.some((t) => t.kind === 'operator' && t.text === '~=')).toBe(true)
+    expect(toks.some((t) => t.text === '_cat')).toBe(true)
+  })
+
+  test('reduction is contextual and keeps HARD_KEYWORDS unchanged', () => {
+    const declToks = tokenizeOven('reduction Red_PRF(f) for PRF:').filter((t) => t.text.trim() !== '')
+    expect(declToks[0]).toEqual({ kind: 'decl', text: 'reduction' })
+    expect(declToks[1]).toEqual({ kind: 'fn', text: 'Red_PRF' })
+    expect(declToks.find((t) => t.text === 'for')).toEqual({ kind: 'keyword', text: 'for' })
+    expect(declToks.find((t) => t.text === 'PRF')).toEqual({ kind: 'assumption', text: 'PRF' })
+
+    const varToks = tokenizeOven('reduction = 2').filter((t) => t.text.trim() !== '')
+    expect(varToks[0]).toEqual({ kind: 'plain', text: 'reduction' })
+
+    expect(HARD_KEYWORDS.length).toBe(26)
+    expect(HARD_KEYWORDS).not.toContain('reduction')
+    expect(CONTEXTUAL_KEYWORDS).toContain('reduction')
+    expect(KEYWORD_REFERENCE.reduction?.kind).toBe('contextual')
+  })
 })

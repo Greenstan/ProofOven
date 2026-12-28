@@ -3,20 +3,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
 use proofoven_rewrite::{EggBudget, EquivOutcome};
 use proofoven_syntax::{
-    parse_threat_models, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level, Pattern,
-    ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl,
+    parse_threat_models, BinOp, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level,
+    Param, Pattern, ProofItem, ProtoStmt, Span, Spanned, Stmt, TheoremHeaders, TopDecl,
 };
 
 use crate::bound_algebra::{
     canonical_assump_name, extract_hybrid_multiplier, format_expr_compact, parse_bound_ast,
     parse_bound_str, BoundExpr, SymCoeff,
 };
-use crate::estimator::{estimate_theorem, is_shor_broken_assumption, RefineProfile};
-use crate::game_lower::{check_adjacent_games_equiv, collect_game_bodies, GameEquivResult};
+use crate::estimator::{
+    curve_order_bits, estimate_theorem, is_shor_broken_assumption, RefineProfile,
+};
+use crate::game_lower::{
+    check_adjacent_games_equiv, check_reduction_hop, collect_game_bodies, extract_assumption_games,
+    GameEquivResult, ReductionCheckResult,
+};
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
-    ComplexityEstimate, HopStatus, HopVerification, ProverConfig, ProverReport, SecurityRegime,
-    TheoremProofReport,
+    ComplexityEstimate, HopStatus, HopVerification, ProverConfig, ProverReport,
+    ReductionEndpointTraceIR, SecurityRegime, TheoremProofReport,
 };
 
 /// Party-ownership and information-flow secret tracking built from `SourceFile` + `TypedIr`.
@@ -340,6 +345,12 @@ impl SecretOwnershipContext {
     }
 }
 
+struct ReductionDecl<'a> {
+    params: &'a [Param],
+    assumption: Option<&'a Spanned<Expr>>,
+    body: &'a [Spanned<Stmt>],
+}
+
 struct ProofContext<'a> {
     ir: &'a TypedIr,
     cfg: &'a ProverConfig,
@@ -347,6 +358,12 @@ struct ProofContext<'a> {
     known_decls: BTreeSet<String>,
     top_games: BTreeSet<String>,
     game_bodies: BTreeMap<String, &'a [Spanned<Stmt>]>,
+    reductions: BTreeMap<String, ReductionDecl<'a>>,
+    assumption_games: BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
+    defined_protocols: BTreeSet<String>,
+    defined_functionalities: BTreeSet<String>,
+    defined_modules: BTreeSet<String>,
+    defined_schemes: BTreeSet<String>,
     protocol_threats: BTreeMap<String, String>,
     simulators: BTreeMap<String, (Span, &'a [Spanned<Stmt>])>,
     refine_map: BTreeMap<String, RefineProfile>,
@@ -521,6 +538,12 @@ impl<'a> ProofContext<'a> {
         let mut known_decls = BTreeSet::new();
         let mut top_games = BTreeSet::new();
         let game_bodies = collect_game_bodies(&all_decls);
+        let mut reductions = BTreeMap::new();
+        let mut assumption_games = BTreeMap::new();
+        let mut defined_protocols = BTreeSet::new();
+        let mut defined_functionalities = BTreeSet::new();
+        let mut defined_modules = BTreeSet::new();
+        let mut defined_schemes = BTreeSet::new();
         let mut protocol_threats = BTreeMap::new();
         let mut simulators = BTreeMap::new();
         let mut refine_map = BTreeMap::new();
@@ -529,6 +552,14 @@ impl<'a> ProofContext<'a> {
 
         for decl in &all_decls {
             match &decl.node {
+                TopDecl::Module { name, .. } => {
+                    known_decls.insert(name.clone());
+                    defined_modules.insert(name.clone());
+                }
+                TopDecl::Scheme { name, .. } => {
+                    known_decls.insert(name.clone());
+                    defined_schemes.insert(name.clone());
+                }
                 TopDecl::Import(items) => {
                     for imp in items {
                         let full = imp.path.join(".");
@@ -554,6 +585,23 @@ impl<'a> ProofContext<'a> {
                     known_decls.insert(name.clone());
                     top_games.insert(name.clone());
                 }
+                TopDecl::Reduction {
+                    name,
+                    params,
+                    assumption,
+                    body,
+                    ..
+                } => {
+                    known_decls.insert(name.clone());
+                    reductions.insert(
+                        name.clone(),
+                        ReductionDecl {
+                            params: params.as_slice(),
+                            assumption: assumption.as_ref(),
+                            body: body.as_slice(),
+                        },
+                    );
+                }
                 TopDecl::Simulator { name, body, .. } => {
                     known_decls.insert(name.clone());
                     simulators.insert(name.clone(), (decl.span, body.as_slice()));
@@ -578,6 +626,7 @@ impl<'a> ProofContext<'a> {
                     ..
                 } => {
                     known_decls.insert(name.clone());
+                    defined_protocols.insert(name.clone());
                     if let Some(t) = threat {
                         protocol_threats.insert(name.clone(), t.clone());
                     }
@@ -594,8 +643,21 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                 }
-                TopDecl::Assumption { name, .. } | TopDecl::Functionality { name, .. } => {
+                TopDecl::Assumption { name, games, .. } => {
                     known_decls.insert(name.clone());
+                    if let Some(pair) = extract_assumption_games(games) {
+                        let base = name
+                            .split('(')
+                            .next()
+                            .unwrap_or(name)
+                            .trim()
+                            .to_ascii_lowercase();
+                        assumption_games.insert(base, pair);
+                    }
+                }
+                TopDecl::Functionality { name, .. } => {
+                    known_decls.insert(name.clone());
+                    defined_functionalities.insert(name.clone());
                 }
                 TopDecl::Refine { target, body } => {
                     refine_map.insert(
@@ -620,6 +682,12 @@ impl<'a> ProofContext<'a> {
             known_decls,
             top_games,
             game_bodies,
+            reductions,
+            assumption_games,
+            defined_protocols,
+            defined_functionalities,
+            defined_modules,
+            defined_schemes,
             protocol_threats,
             simulators,
             refine_map,
@@ -1176,6 +1244,146 @@ impl<'a> ProofContext<'a> {
             .map(BoundExpr::format_canonical)
             .unwrap_or_else(|| "0".to_string());
 
+        // Step 2 — Typed indistinguishability operator semantic enforcement (`===`, `~=_s`, `~=_c`).
+        if let Some(claim) = &headers.claim {
+            if let Expr::Binary { op, .. } = &claim.node {
+                let has_reduce = proof_has_reduce_hop(proof);
+                match op {
+                    BinOp::IndistPerf => {
+                        let claimed_nonzero = claimed_expr.as_ref().is_some_and(|b| !b.is_zero());
+                        let summed_nonzero = !summed_bound.is_zero();
+                        if claimed_nonzero || summed_nonzero || has_reduce {
+                            has_failure = true;
+                            let reason = if has_reduce {
+                                format!(
+                                    "perfect indistinguishability claim (`===`) in '{name}' forbids computational `by reduce` hops"
+                                )
+                            } else {
+                                format!(
+                                    "perfect indistinguishability claim (`===`) in '{name}' requires zero bound (got claimed '{claimed_bound_str}', summed '{}')",
+                                    summed_bound.format_canonical()
+                                )
+                            };
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_PERF_NONZERO_BOUND",
+                                    OvenVerdict::Burnt,
+                                    claim.span,
+                                    reason,
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair("Use `bound: 0` with exact zero-loss rewrites (`by egg` / `by canonicalize`) for `===`, or switch the claim operator to `~=_s` / `~=_c`."),
+                            );
+                        }
+                    }
+                    BinOp::IndistStat => {
+                        let comp_assumps: Vec<String> = assuming_only
+                            .iter()
+                            .filter(|a| !is_it_assumption_name(a))
+                            .cloned()
+                            .collect();
+                        let claimed_has_adv =
+                            claimed_expr.as_ref().is_some_and(|b| !b.adv_terms.is_empty());
+                        if !comp_assumps.is_empty() || has_reduce || claimed_has_adv {
+                            has_failure = true;
+                            let detail = if !comp_assumps.is_empty() {
+                                format!(
+                                    "statistical indistinguishability claim (`~=_s`) in '{name}' forbids computational assumption(s): {}",
+                                    comp_assumps.join(", ")
+                                )
+                            } else if has_reduce {
+                                format!(
+                                    "statistical indistinguishability claim (`~=_s`) in '{name}' forbids computational `by reduce` hops"
+                                )
+                            } else {
+                                format!(
+                                    "statistical indistinguishability claim (`~=_s`) in '{name}' forbids computational `Adv(...)` bound '{claimed_bound_str}'"
+                                )
+                            };
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_STAT_COMPUTATIONAL_ASSUMP",
+                                    OvenVerdict::Burnt,
+                                    claim.span,
+                                    detail,
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair("Use `~=_c` for computational reductions, or remove computational assumptions/`reduce` hops and prove `~=_s` via `stat_tvd`/`renyi`/`bad_event`/`h_coeff`/`egg`/`canonicalize`/`indiff`."),
+                            );
+                        }
+                    }
+                    BinOp::IndistComp => {
+                        if headers
+                            .threat
+                            .as_deref()
+                            .is_some_and(|t| t.to_ascii_lowercase().contains("unbounded"))
+                        {
+                            diags.push(
+                                DiagnosticEnvelope::warning(
+                                    "W_PROVER_COMP_UNBOUNDED_THREAT",
+                                    claim.span,
+                                    format!(
+                                        "computational indistinguishability claim (`~=_c`) in '{name}' is paired with an unbounded adversary threat model"
+                                    ),
+                                )
+                                .with_repair("Use `~=_s` or `===` for an unbounded (information-theoretic) adversary, or restrict `threat:` to PPT/QPT."),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Step 3 — Claim endpoint resolution for `L ~= R` / `~=_c` / `~=_s` / `===`.
+        if let Some(claim) = &headers.claim {
+            if let Expr::Binary {
+                op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+                lhs,
+                rhs,
+            } = &claim.node
+            {
+                let has_any_game_decl = !self.top_games.is_empty() || proof_has_game_decl(proof);
+                for (side, ep) in [("left", lhs.as_ref()), ("right", rhs.as_ref())] {
+                    if !self.is_defined_claim_endpoint(&ep.node, &defined_games) {
+                        let ep_str = format_expr_compact(&ep.node);
+                        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+                            if self.cfg.cli_strict || has_any_game_decl {
+                                has_underbaked = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_UNBOUND_GAME",
+                                        OvenVerdict::Underbaked,
+                                        ep.span,
+                                        format!(
+                                            "claim {side} endpoint '{ep_str}' in '{name}' does not resolve to any declared game, protocol, or simulator in scope"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair(format!(
+                                        "Declare `game {ep_str}:` (or a matching `protocol` / `simulator`) in scope."
+                                    )),
+                                );
+                            }
+                        } else {
+                            diags.push(
+                                DiagnosticEnvelope::warning(
+                                    "W_PROVER_UNBOUND_GAME",
+                                    ep.span,
+                                    format!(
+                                        "claim {side} endpoint '{ep_str}' in '{name}' is not bound to a declared game, protocol, or simulator"
+                                    ),
+                                )
+                                .with_repair(format!(
+                                    "Declare `game {ep_str}:` so endpoint equivalence can be checked mechanically."
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         let mut bound_algebra_valid = true;
         if let Some(claimed) = &claimed_expr {
             let mismatches = summed_bound.check_le(claimed);
@@ -1256,6 +1464,48 @@ impl<'a> ProofContext<'a> {
             if self.has_quantum_threat_in_scope(headers) {
                 profile.quantum_target = true;
             }
+
+            // Step 1 — Warn on ambiguous bare integer `PrimeOrderGroup(N)` parameters.
+            for (alg_name, num, alg_span) in &profile.algebra_ambiguous_bare_ints {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_ALGEBRA_AMBIGUOUS_PARAM",
+                        *alg_span,
+                        format!(
+                            "algebra '{alg_name}' uses ambiguous bare integer `PrimeOrderGroup({num:.0})`; specify `order_bits = {num:.0}` or `secparam = lambda`"
+                        ),
+                    )
+                    .with_repair(format!(
+                        "Replace `PrimeOrderGroup({num:.0})` with `PrimeOrderGroup(order_bits = {num:.0})` or `PrimeOrderGroup(secparam = lambda)`."
+                    )),
+                );
+            }
+
+            // Step 1 — Cross-check `PrimeOrderGroup(order_bits = N)` against `refine params: G = Curve.<X>`.
+            if let (Some(order_bits), Some(group_param)) =
+                (profile.algebra_order_bits, profile.group_param.as_deref())
+            {
+                if let Some(curve_bits) = curve_order_bits(group_param) {
+                    if (order_bits - curve_bits).abs() > 8.0 {
+                        has_underbaked = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_REFINE_PARAM_MISMATCH",
+                                OvenVerdict::Underbaked,
+                                span,
+                                format!(
+                                    "theorem '{name}' refines group to '{group_param}' (~{curve_bits:.0}-bit order) which contradicts algebra `order_bits = {order_bits:.0}`"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair(format!(
+                                "Align `PrimeOrderGroup(order_bits = {curve_bits:.0})` or `PrimeOrderGroup(secparam = lambda)` with `params: G = {group_param}`."
+                            )),
+                        );
+                    }
+                }
+            }
+
             Some(estimate_theorem(
                 name,
                 &effective_bound,
@@ -1571,6 +1821,8 @@ impl<'a> ProofContext<'a> {
         let kind = strategy.kind.as_str();
         let mut status = HopStatus::Verified;
         let mut proof_trace = None;
+        let mut reduction_real_trace: Option<ReductionEndpointTraceIR> = None;
+        let mut reduction_ideal_trace: Option<ReductionEndpointTraceIR> = None;
         let mut detail = String::new();
         let mut hop_loss = explicit_loss.clone().unwrap_or_else(BoundExpr::zero);
 
@@ -1684,6 +1936,8 @@ impl<'a> ProofContext<'a> {
                                             used_rules: vec!["rw_game_alpha_rename".to_string()],
                                             replayed_valid: true,
                                         }),
+                                        reduction_real_trace: None,
+                                        reduction_ideal_trace: None,
                                         detail,
                                     },
                                     hop_loss,
@@ -1705,6 +1959,8 @@ impl<'a> ProofContext<'a> {
                                         loss_expr: hop_loss.format_canonical(),
                                         status,
                                         proof_trace: Some(trace),
+                                        reduction_real_trace: None,
+                                        reduction_ideal_trace: None,
                                         detail,
                                     },
                                     hop_loss,
@@ -1731,6 +1987,8 @@ impl<'a> ProofContext<'a> {
                                         loss_expr: hop_loss.format_canonical(),
                                         status,
                                         proof_trace: None,
+                                        reduction_real_trace: None,
+                                        reduction_ideal_trace: None,
                                         detail,
                                     },
                                     hop_loss,
@@ -1811,6 +2069,8 @@ impl<'a> ProofContext<'a> {
                                 loss_expr: hop_loss.format_canonical(),
                                 status,
                                 proof_trace,
+                                reduction_real_trace: None,
+                                reduction_ideal_trace: None,
                                 detail,
                             },
                             hop_loss,
@@ -2069,6 +2329,177 @@ impl<'a> ProofContext<'a> {
 
                 if status == HopStatus::Verified {
                     detail = format!("reduced to declared assumption '{target_assump}'");
+
+                    // Step 4 — Verifiable `reduction` block two-endpoint equivalence checking.
+                    let red_name = strategy.args.get(1).map(|a| {
+                        let raw = format_expr_compact(&a.node);
+                        raw.split('(').next().unwrap_or(&raw).trim().to_string()
+                    });
+                    let g_from = local_game_bodies
+                        .get(from_game)
+                        .or_else(|| self.game_bodies.get(from_game))
+                        .copied()
+                        .filter(|b| !b.is_empty());
+                    let g_to = local_game_bodies
+                        .get(to_game)
+                        .or_else(|| self.game_bodies.get(to_game))
+                        .copied()
+                        .filter(|b| !b.is_empty());
+                    let both_endpoints_are_defined_games = g_from.is_some() && g_to.is_some();
+
+                    if let Some((rname, rdecl)) = red_name
+                        .as_deref()
+                        .and_then(|rn| self.reductions.get(rn).map(|rd| (rn, rd)))
+                    {
+                        if let Some(red_assump_expr) = rdecl.assumption {
+                            let red_assump = canonical_assump_name(&format_expr_compact(
+                                &red_assump_expr.node,
+                            ));
+                            if !target_assump.is_empty()
+                                && !assump_matches(&red_assump, &target_assump)
+                            {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "reduction '{rname}' is declared for '{red_assump}', not '{target_assump}'"
+                                );
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        detail.clone(),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair(format!(
+                                        "Match the reduction header `reduction {rname}(...) for {target_assump}:` with the hop assumption."
+                                    )),
+                                );
+                            }
+                        }
+
+                        if status == HopStatus::Verified {
+                            if let (Some(from_stmts), Some(to_stmts)) = (g_from, g_to) {
+                                let assump_base_low = target_assump
+                                    .split('(')
+                                    .next()
+                                    .unwrap_or(&target_assump)
+                                    .trim()
+                                    .to_ascii_lowercase();
+                                let user_games = self
+                                    .assumption_games
+                                    .get(&assump_base_low)
+                                    .map(|(r, i)| (r.as_slice(), i.as_slice()));
+                                match check_reduction_hop(
+                                    &target_assump,
+                                    user_games,
+                                    rdecl.params,
+                                    rdecl.body,
+                                    from_stmts,
+                                    to_stmts,
+                                ) {
+                                    ReductionCheckResult::Verified {
+                                        real_trace,
+                                        ideal_trace,
+                                        swapped,
+                                    } => {
+                                        reduction_real_trace = Some(real_trace);
+                                        reduction_ideal_trace = Some(ideal_trace);
+                                        detail = format!(
+                                            "verified reduction '{rname}' to '{target_assump}' (both real & ideal endpoints proved equivalent{})",
+                                            if swapped { ", reversed orientation" } else { "" }
+                                        );
+                                    }
+                                    ReductionCheckResult::Mismatch {
+                                        endpoint,
+                                        detail: mm_detail,
+                                    } => {
+                                        status = HopStatus::Failed;
+                                        *has_failure = true;
+                                        detail = format!(
+                                            "reduction '{rname}' endpoint mismatch on {endpoint} endpoint for '{from_game} ~> {to_game}': {mm_detail}"
+                                        );
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
+                                                OvenVerdict::Burnt,
+                                                span,
+                                                detail.clone(),
+                                            )
+                                            .with_cause(BurnCause::BoundFalsified)
+                                            .with_repair(format!(
+                                                "Fix `reduction {rname}` so inlining {target_assump}.Real matches '{from_game}' and inlining {target_assump}.Ideal matches '{to_game}'."
+                                            )),
+                                        );
+                                    }
+                                    ReductionCheckResult::UnsupportedAssumption { assumption } => {
+                                        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+                                            status = HopStatus::Failed;
+                                            *has_failure = true;
+                                            detail = format!(
+                                                "reduction '{rname}' targets assumption '{assumption}' which has no built-in or user-defined `game Real` / `game Ideal` definitions"
+                                            );
+                                            diags.push(
+                                                DiagnosticEnvelope::error(
+                                                    "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
+                                                    OvenVerdict::Burnt,
+                                                    span,
+                                                    detail.clone(),
+                                                )
+                                                .with_cause(BurnCause::BoundFalsified)
+                                                .with_repair(format!(
+                                                    "Define `assumption {assumption}:\n  game Real:\n    ...\n  game Ideal:\n    ...`"
+                                                )),
+                                            );
+                                        } else {
+                                            diags.push(DiagnosticEnvelope::warning(
+                                                "W_PROVER_OPAQUE_REDUCTION",
+                                                span,
+                                                format!(
+                                                    "assumption '{assumption}' has no game definitions; skipping reduction endpoint check at L2"
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let rlabel = red_name.as_deref().unwrap_or("Red");
+                        let repair_tpl = format!(
+                            "Declare a verifiable reduction block:\nreduction {rlabel}(ch) for {target_assump}:\n  return ch"
+                        );
+                        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+                            if self.cfg.cli_strict || both_endpoints_are_defined_games {
+                                status = HopStatus::Failed;
+                                *has_underbaked = true;
+                                detail = format!(
+                                    "opaque reduction '{rlabel}' in hop '{from_game} ~> {to_game}' has no `reduction` declaration in scope at L3"
+                                );
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_OPAQUE_REDUCTION",
+                                        OvenVerdict::Underbaked,
+                                        span,
+                                        detail.clone(),
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair(repair_tpl),
+                                );
+                            }
+                        } else {
+                            diags.push(
+                                DiagnosticEnvelope::warning(
+                                    "W_PROVER_OPAQUE_REDUCTION",
+                                    span,
+                                    format!(
+                                        "opaque reduction '{rlabel}' in hop '{from_game} ~> {to_game}' has no `reduction` declaration in scope (L2 warning)"
+                                    ),
+                                )
+                                .with_repair(repair_tpl),
+                            );
+                        }
+                    }
                 }
             }
             "hybrid" => {
@@ -2365,7 +2796,7 @@ impl<'a> ProofContext<'a> {
                     );
                 }
             }
-            "stat_tvd" => {
+            "stat_tvd" | "renyi" => {
                 // Verify statistical/IT step: no negative loss and no computational `Adv(...)` terms!
                 if hop_loss.has_negative_term() {
                     status = HopStatus::Failed;
@@ -3063,6 +3494,8 @@ impl<'a> ProofContext<'a> {
                 loss_expr: hop_loss.format_canonical(),
                 status,
                 proof_trace,
+                reduction_real_trace,
+                reduction_ideal_trace,
                 detail,
             },
             hop_loss,
@@ -3075,6 +3508,53 @@ impl<'a> ProofContext<'a> {
         }
         let with_rw = format!("rw_{hint}");
         self.rewrite_rule_ids.contains(&with_rw)
+    }
+
+    fn is_defined_claim_endpoint(&self, expr: &Expr, defined_games: &BTreeSet<String>) -> bool {
+        let compact = format_expr_compact(expr);
+        let base = compact.split('(').next().unwrap_or(&compact).trim();
+        if base == "Bot" || compact == "Bot" {
+            return true;
+        }
+        if defined_games.contains(&compact)
+            || defined_games.contains(base)
+            || self.defined_protocols.contains(base)
+            || self.defined_functionalities.contains(base)
+            || self.defined_schemes.contains(base)
+            || self.simulators.contains_key(base)
+        {
+            return true;
+        }
+        if let Expr::Call { callee, args, .. } = expr {
+            let cname = format_expr_compact(&callee.node);
+            if cname == "Real" {
+                if let Some(first) = args.first() {
+                    let arg_txt = format_expr_compact(&first.value.node);
+                    let arg_base = arg_txt.split('(').next().unwrap_or(&arg_txt).trim();
+                    if self.defined_protocols.contains(arg_base)
+                        || self.defined_modules.contains(arg_base)
+                        || self.defined_functionalities.contains(arg_base)
+                        || self.defined_schemes.contains(arg_base)
+                        || defined_games.contains(arg_base)
+                    {
+                        return true;
+                    }
+                }
+            } else if cname == "Ideal" {
+                if let Some(first) = args.first() {
+                    let arg_txt = format_expr_compact(&first.value.node);
+                    let arg_base = arg_txt.split('(').next().unwrap_or(&arg_txt).trim();
+                    if arg_base == "Bot"
+                        || self.simulators.contains_key(arg_base)
+                        || self.defined_functionalities.contains(arg_base)
+                        || defined_games.contains(arg_base)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn is_valid_game_ref(
@@ -4054,6 +4534,50 @@ fn expr_string_or_compact(expr: &Expr) -> String {
         Expr::Str(s) => s.clone(),
         other => format_expr_compact(other),
     }
+}
+
+fn proof_has_reduce_hop(items: &[Spanned<ProofItem>]) -> bool {
+    for item in items {
+        match &item.node {
+            ProofItem::ByStrategy(s) if s.kind == "reduce" => return true,
+            ProofItem::HopChain { hops, .. } => {
+                if hops.iter().any(|h| h.strategy.kind == "reduce") {
+                    return true;
+                }
+            }
+            ProofItem::Case { body, .. } => {
+                if proof_has_reduce_hop(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn proof_has_game_decl(items: &[Spanned<ProofItem>]) -> bool {
+    for item in items {
+        match &item.node {
+            ProofItem::Game { .. } => return true,
+            ProofItem::Case { body, .. } => {
+                if proof_has_game_decl(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_it_assumption_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.starts_with("it_")
+        || low.contains("info_theoretic")
+        || low.contains("infotheoretic")
+        || low == "uniform"
+        || low == "perfect"
 }
 
 fn proof_contains_forking(items: &[Spanned<ProofItem>]) -> bool {

@@ -561,9 +561,9 @@ fn master_theorem_solves_ntt_karatsuba_strassen_mergesort_binary_search() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn soundness_mutant_suite_contains_all_20_mandatory_operators_and_kills_prover_mutants() {
+fn soundness_mutant_suite_contains_all_22_mandatory_operators_and_kills_prover_mutants() {
     let suite = soundness_mutant_suite();
-    assert_eq!(suite.len(), 20);
+    assert_eq!(suite.len(), 22);
 
     let required = [
         "MUT-ZKP-DROP",
@@ -586,6 +586,8 @@ fn soundness_mutant_suite_contains_all_20_mandatory_operators_and_kills_prover_m
         "MUT-INDIFF-UNCOOKED-MD",
         "MUT-AGM-QUANTUM-BYPASS",
         "MUT-REJECT-NONTERM",
+        "MUT-RED-REAL-TAMPER",
+        "MUT-RED-IDEAL-TAMPER",
     ];
     for id in required {
         assert!(suite.iter().any(|m| m.id == id), "missing mutant {id}");
@@ -621,6 +623,8 @@ fn soundness_mutant_suite_contains_all_20_mandatory_operators_and_kills_prover_m
                 | "MUT-INDIFF-UNCOOKED-MD"
                 | "MUT-AGM-QUANTUM-BYPASS"
                 | "MUT-REJECT-NONTERM"
+                | "MUT-RED-REAL-TAMPER"
+                | "MUT-RED-IDEAL-TAMPER"
         ) {
             assert!(
                 m.expected_codes.iter().any(|ec| codes.iter().any(|c| c == ec)),

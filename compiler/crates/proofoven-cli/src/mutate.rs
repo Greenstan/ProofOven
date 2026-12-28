@@ -164,7 +164,7 @@ fn extract_error_code(msg: &str) -> String {
 /// and `oven verify-artifact --strict` so mutant kill results never drift.
 ///
 /// For `MUT-LRAT-CORRUPT`, rejection is ALWAYS verified via pure-Rust
-/// `proofoven_certcheck::check_lrat` (so `--strict --no-lean` still kills 20/20
+/// `proofoven_certcheck::check_lrat` (so `--strict --no-lean` still kills 22/22
 /// mutants), and additionally via Lean 4 `verify_lrat_payload` whenever
 /// `run_lean && lean_root.is_some()`.
 pub(crate) fn run_soundness_mutant_suite(

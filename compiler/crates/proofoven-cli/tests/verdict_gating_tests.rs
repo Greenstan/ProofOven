@@ -158,7 +158,12 @@ fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
     ));
     std::fs::create_dir_all(&empty_home).unwrap();
     let run = |extra: &[&str]| {
-        let mut args = vec!["bake", "tests/phase01/algorithms/psi_ca.oven", "--format", "json"];
+        let mut args = vec![
+            "bake",
+            "tests/phase09/elgamal_ddh_verified_reduction.oven",
+            "--format",
+            "json",
+        ];
         args.extend_from_slice(extra);
         Command::new(env!("CARGO_BIN_EXE_oven"))
             .args(&args)

@@ -1,0 +1,34 @@
+// Phase 9 Flagship L3 Verified Reduction: PRF-based IND-CPA encryption
+// 100% keyboard ASCII, functional-oracle reduction Red_PRF_CPA(f) for PRF.
+
+level L3
+import std.assump.PRF
+
+module PRF_IND_CPA_Verified_Reduction(secparam lambda = 128):
+  game Real_PRF_CPA:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c = y xor m
+    return (r, c)
+
+  game H_RandomFn:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  reduction Red_PRF_CPA(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c = y xor m
+    return (r, c)
+
+  theorem prf_cpa_security
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_PRF_CPA ~=_c H_RandomFn
+    bound:   Adv(PRF)
+  proof:
+    Real_PRF_CPA
+      ~> H_RandomFn by reduce PRF using Red_PRF_CPA | loss: Adv(PRF)

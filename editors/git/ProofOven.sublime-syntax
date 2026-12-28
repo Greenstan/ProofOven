@@ -23,6 +23,7 @@ contexts:
     - include: threat
     - include: assumptions
     - include: claim
+    - include: reduction
     - include: refine
     - include: advantage
     - include: proof
@@ -201,6 +202,33 @@ contexts:
     - match: '\b{{ident}}\b'
       scope: entity.name.type.game.oven
 
+  # reduction Red_X(ch) for DDH(G): contextual declaration keyword + reduction name + target assumption
+  reduction:
+    - match: '\b(reduction)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.oven
+        2: entity.name.function.reduction.oven
+      push: reduction-body
+
+  reduction-body:
+    - meta_scope: meta.reduction.oven
+    - match: '(?=$|//|:|\{)'
+      pop: true
+    - match: '\b(for)\b'
+      captures:
+        1: keyword.control.oven
+      set: reduction-for-body
+    - include: paren-group
+
+  reduction-for-body:
+    - meta_scope: meta.reduction.oven
+    - match: '(?=$|//|:|\{)'
+      pop: true
+    - include: paren-group
+    - match: '\b{{dotted}}\b'
+      scope: support.class.assumption.oven
+    - include: operators
+
   # refine <theorem>: until the next line indented no deeper than `refine`
   refine:
     - match: '^([ \t]*)(refine)\b(?:\s+({{ident}}))?'
@@ -324,7 +352,7 @@ contexts:
       scope: keyword.operator.sample.oven
     - match: '\|>'
       scope: keyword.operator.pipe.oven
-    - match: '<==>|==>|~>|~=|->|=>|<-|→'
+    - match: '<==>|==>|~>|~=_c\b|~=_s\b|≈_c\b|≈_s\b|~=|≈|===|≡|->|=>|<-|→'
       scope: keyword.operator.arrow.oven
     - match: '<<=|>>=|\+=|-=|\*=|/=|%=|&=|\|='
       scope: keyword.operator.assignment.compound.oven

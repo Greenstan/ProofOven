@@ -804,7 +804,8 @@ fn decl_name_and_text(decl: &TopDecl) -> Option<(String, String)> {
         | TopDecl::Stub { name, .. }
         | TopDecl::SBox { name, .. }
         | TopDecl::Functionality { name, .. }
-        | TopDecl::Game { name, .. } => name.clone(),
+        | TopDecl::Game { name, .. }
+        | TopDecl::Reduction { name, .. } => name.clone(),
         _ => return None,
     };
     let text = serde_json::to_string(decl).unwrap_or_default();

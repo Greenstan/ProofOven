@@ -24,8 +24,8 @@ pub use crypto_expr::{
 };
 pub use hop::{
     AgmEvidence, BadEventEvidence, CryptoStep, HCoeffEvidence, HopEvidence, HopProof,
-    IndiffEvidence, LeanWitnessEvidence, O2hVariant, QromO2hEvidence, ReductionEvidence,
-    StatMethod, StatisticalEvidence,
+    IndiffEvidence, LeanWitnessEvidence, O2hVariant, QromO2hEvidence, ReductionEndpointTrace,
+    ReductionEvidence, StatMethod, StatisticalEvidence,
 };
 pub use lrat::{check_lrat, check_lrat_with_limits, CnfClause, CnfFormula, Lit, LratError, LratStep};
 pub use rat::{NonNegRat, RatBound, RatError};

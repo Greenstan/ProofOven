@@ -21,7 +21,7 @@ syn keyword ovenBuiltin chunks flatten reshape rotl rotr map2d map_deep transpos
 syn match ovenAttr /@[A-Za-z_][A-Za-z0-9_]*/
 " Order matters: a later match wins at the same column, so longer operators come after shorter ones.
 syn match ovenOp /<<<\|>>>\|<<\|>>\|\^\^\|||\|&&\|<=\|>=\|==\|!=\|\.\.=\|\.\.\|\^\||\|&\|\~/
-syn match ovenArrow /<==>\|==>\|->\|=>\|\~>\|\~=\|<-/
+syn match ovenArrow /<==>\|==>\|->\|=>\|\~>\|\~=_c\>\|\~=_s\>\|≈_c\>\|≈_s\>\|\~=\|≈\|===\|≡\|<-\|→/
 syn match ovenSample /<-\$/
 syn match ovenPipe /|>/
 syn match ovenCompoundAssign /\<xor=\|<<=\|>>=\|+=\|-=\|\*=\|\/=\|%=\|&=\||=/
@@ -81,6 +81,11 @@ syn match ovenClaimPr /\<Pr\ze\s*\[/ contained
 syn match ovenClaimAdv /\<Adv\ze\s*(/ contained
 syn region ovenClaim keepend matchgroup=ovenKeyword start=/\<claim\>\ze\s*:/ end=/$\|\ze\/\// oneline contains=ovenClaimGame,ovenClaimRealizes,ovenFunctionality,ovenClaimPr,ovenClaimAdv,ovenAdv,ovenParen,ovenOp,ovenArrow,ovenPipe,ovenNumber
 
+" ---- `reduction Red_X(ch) for DDH(G):` ------------------------------------------------------------------
+syn match ovenReductionName /\%(\<reduction\s\+\)\@<=\h\w*/ contained
+syn region ovenReductionFor keepend matchgroup=ovenKeyword start=/\<for\>/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contained contains=ovenParen,ovenAssumptionName,ovenOp,ovenPipe
+syn region ovenReductionDecl keepend matchgroup=ovenDecl start=/\<reduction\>\ze\s\+\h/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contains=ovenReductionName,ovenParen,ovenReductionFor
+
 " ---- `threat <free text>` -------------------------------------------------------------------------------
 syn match ovenThreatClass /\<\(PPT\|QPT\|unbounded\)\>/ contained
 syn match ovenThreatMode /\<\(semi-honest\|honest-but-curious\|malicious\|covert\|passive\|active\|static\|adaptive\|Mobile\)\>/ contained
@@ -116,7 +121,7 @@ syn region ovenString start=/"/ skip=/\\./ end=/"/
 syn match ovenComment "//.*$"
 syn region ovenComment start="/\*" end="\*/"
 
-syn cluster ovenTop contains=ovenDecl,ovenKeyword,ovenOperatorWord,ovenBool,ovenType,ovenBuiltin,ovenAttr,ovenSample,ovenArrow,ovenOp,ovenPipe,ovenCompoundAssign,ovenNumber,ovenFunc,ovenModel,ovenNamespace,ovenMember,ovenTheoremName,ovenTypeDeclName,ovenParam,ovenStrategy,ovenAssumption,ovenReduction,ovenGame,ovenModifier,ovenParen,ovenAssume,ovenAdv,ovenClaim,ovenThreat,ovenImport,ovenHexString,ovenString,ovenComment
+syn cluster ovenTop contains=ovenDecl,ovenKeyword,ovenOperatorWord,ovenBool,ovenType,ovenBuiltin,ovenAttr,ovenSample,ovenArrow,ovenOp,ovenPipe,ovenCompoundAssign,ovenNumber,ovenFunc,ovenModel,ovenNamespace,ovenMember,ovenTheoremName,ovenTypeDeclName,ovenParam,ovenStrategy,ovenAssumption,ovenReduction,ovenReductionDecl,ovenGame,ovenModifier,ovenParen,ovenAssume,ovenAdv,ovenClaim,ovenThreat,ovenImport,ovenHexString,ovenString,ovenComment
 
 " ---- highlight links (scope -> group mapping documented in editors/README.md) ---------------------------------
 hi def link ovenDecl Keyword
@@ -144,6 +149,7 @@ hi def link ovenAssumptionName Structure
 hi def link ovenAssumptionName2 Structure
 hi def link ovenEstimatorAssump Structure
 hi def link ovenReduction Function
+hi def link ovenReductionName Function
 hi def link ovenTheoremName Function
 hi def link ovenRefineTheorem Function
 hi def link ovenImportFn Function

@@ -1499,3 +1499,120 @@ protocol ProactiveReshare:
         res2.diagnostics
     );
 }
+
+#[test]
+fn wave2a_indist_ops_adequacy_and_claim_formatting() {
+    for (op_sym, thm_name) in [
+        ("~=", "t_indist"),
+        ("~=_c", "t_comp"),
+        ("~=_s", "t_stat"),
+        ("===", "t_perf"),
+    ] {
+        let src = format!(
+            r#"
+protocol StatefulP:
+  state: ctr = 0
+  round r in 1..=delta:
+    P:
+      ctr = ctr + 1
+      output ctr
+
+theorem {thm_name}
+  claim: StatefulP {op_sym} IdealP
+  proof:
+    by admit
+"#
+        );
+        let ast = proofoven_syntax::parse(&src).expect("parse indist claim");
+        let res = lower_and_check(ast);
+        assert_eq!(res.ir.theorem_items.len(), 1);
+        assert_eq!(
+            res.ir.theorem_items[0].claim.as_deref(),
+            Some(format!("StatefulP {op_sym} IdealP").as_str())
+        );
+        assert!(
+            res.diagnostics
+                .iter()
+                .any(|d| d.code == "E_ADEQ_STATEFUL_COLLAPSE"),
+            "expected E_ADEQ_STATEFUL_COLLAPSE for `{op_sym}`, got: {:?}",
+            res.diagnostics
+        );
+    }
+}
+
+#[test]
+fn wave2a_reduction_assumption_games_and_named_type_args() {
+    let src = r#"
+assumption DDH:
+  game Real:
+    x <-$ Z_q
+    output x
+  game Rand:
+    y <-$ Z_q
+    output y
+  Real ~=_c Rand
+
+reduction RedDDH(ch) for DDH:
+  x <-$ Z_q
+  output x
+
+fn tagged(q: Box(item = Qubit)):
+  x = q
+  y = q
+
+theorem thm_with_reduction
+  assuming DDH
+  claim: G0 ~=_c G1
+  proof:
+    G0
+      ~> G1 by reduce DDH using RedDDH | Adv[DDH]
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse wave2a constructs");
+    let res = lower_and_check(ast);
+
+    // No spurious unused/undeclared assumption warnings for RedDDH.
+    assert!(
+        !res.diagnostics
+            .iter()
+            .any(|d| d.code == "W_UNUSED_ASSUMPTION" || d.code == "E_ADEQ_UNDECLARED_ASSUMPTION"),
+        "unexpected assumption diagnostic: {:?}",
+        res.diagnostics
+    );
+    // Named TypeArg `Box(item = Qubit)` detected as Quantum effect & linear type.
+    assert!(
+        res.ir.effects.contains(&Effect::Quantum),
+        "expected Quantum effect from TypeArg::Named containing Qubit, got: {:?}",
+        res.ir.effects
+    );
+    assert!(
+        res.diagnostics
+            .iter()
+            .any(|d| d.code == "E_TYPE_LINEAR_USE_AFTER_MOVE"),
+        "expected linear use-after-move for `Box(item = Qubit)`, got: {:?}",
+        res.diagnostics
+    );
+
+    // Nested `game` inside `assumption` and `reduction` body are traversed by typecheck/strip.
+    let impure_src = r#"
+assumption BadAssump:
+  game BadGame:
+    x = io.read_file("secret.txt")
+    output x
+
+reduction BadRed for BadAssump:
+  y = io.read_file("secret.txt")
+  output y
+"#;
+    let ast_impure = proofoven_syntax::parse(impure_src).expect("parse impure reduction/assumption");
+    let res_impure = lower_and_check(ast_impure);
+    let impure_count = res_impure
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_PROOF_IMPURE_IO")
+        .count();
+    assert_eq!(
+        impure_count, 2,
+        "expected E_PROOF_IMPURE_IO in both nested assumption game and reduction body, got: {:?}",
+        res_impure.diagnostics
+    );
+}

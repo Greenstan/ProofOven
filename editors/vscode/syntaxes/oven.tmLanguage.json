@@ -10,6 +10,7 @@
     { "include": "#threat" },
     { "include": "#assumptions" },
     { "include": "#claim" },
+    { "include": "#reduction" },
     { "include": "#refine" },
     { "include": "#advantage" },
     { "include": "#proof" },
@@ -180,6 +181,29 @@
         { "include": "#operators" },
         { "include": "#numbers" },
         { "name": "entity.name.type.game.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "reduction": {
+      "comment": "reduction Red_X(ch) for DDH(G): contextual declaration keyword + reduction name + target assumption after `for`.",
+      "name": "meta.reduction.oven",
+      "begin": "\\b(reduction)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.oven" },
+        "2": { "name": "entity.name.function.reduction.oven" }
+      },
+      "end": "(?=$|//|:|\\{)",
+      "patterns": [
+        {
+          "begin": "\\b(for)\\b",
+          "beginCaptures": { "1": { "name": "keyword.control.oven" } },
+          "end": "(?=$|//|:|\\{)",
+          "patterns": [
+            { "include": "#paren-group" },
+            { "name": "support.class.assumption.oven", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\b" },
+            { "include": "#operators" }
+          ]
+        },
+        { "include": "#paren-group" }
       ]
     },
     "refine": {
@@ -361,7 +385,7 @@
       "patterns": [
         { "name": "keyword.operator.sample.oven", "match": "<-\\$|←\\$" },
         { "name": "keyword.operator.pipe.oven", "match": "\\|>" },
-        { "name": "keyword.operator.arrow.oven", "match": "<==>|==>|~>|~=|->|=>|<-|→" },
+        { "name": "keyword.operator.arrow.oven", "match": "<==>|==>|~>|~=_c\\b|~=_s\\b|≈_c\\b|≈_s\\b|~=|≈|===|≡|->|=>|<-|→" },
         { "name": "keyword.operator.assignment.compound.oven", "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=" },
         { "name": "keyword.operator.bit.oven", "match": "<<<|>>>|<<|>>|\\^\\^|\\|\\||&&|<=|>=|==|!=|\\.\\.=|\\.\\.|\\^|\\||&|~|⊕" }
       ]

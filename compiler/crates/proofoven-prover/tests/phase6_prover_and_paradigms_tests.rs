@@ -81,26 +81,39 @@ proof:
         "OTP direct lowering must attach a verified RewriteProofTrace"
     );
 
-    // 2) ElGamal / DDH — direct canonicalization (alpha + dead + branch norm) + DDH reduction
+    // 2) ElGamal / DDH — direct canonicalization (alpha + dead + branch norm) + verified DDH reduction
     let elgamal_src = r#"
 level L3
 game Real_EG:
   unused_t = 0
-  r <-$ ZMod
+  a <-$ Z_q
+  b <-$ Z_q
   if not false:
-    u = g^r
-    return u
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
   else:
-    return 0
+    return (0, 0, 0)
 
 game H_Blind:
-  s <-$ ZMod
-  v = g^s
-  return v
+  x <-$ Z_q
+  y <-$ Z_q
+  return (g^x, g^y, m * g^(x * y))
+
+game Ideal_EG:
+  x <-$ Z_q
+  y <-$ Z_q
+  z <-$ Z_q
+  return (g^x, g^y, m * g^z)
+
+reduction Red_EG(ch) for DDH(G):
+  (pk, c1, s) = ch
+  return (pk, c1, m * s)
 
 theorem elgamal_ddh_lowered
   assuming DDH(G)
-  claim: Real_EG ~= Ideal_EG
+  claim: Real_EG ~=_c Ideal_EG
   bound: Adv(DDH(G))
 proof:
   Real_EG
@@ -118,10 +131,39 @@ proof:
     assert_eq!(eg_thm.hops.len(), 2);
     assert_eq!(eg_thm.hops[0].status, HopStatus::Verified);
     assert_eq!(eg_thm.hops[1].status, HopStatus::Verified);
+    assert!(eg_thm.hops[1].reduction_real_trace.is_some());
+    assert!(eg_thm.hops[1].reduction_ideal_trace.is_some());
 
-    // 3) Encrypt-then-MAC (EtM) IND-CCA — SUF-CMA forgery hop + direct canonicalized game + IND-CPA
+    // 3) Encrypt-then-MAC (EtM) IND-CCA — verified SUF-CMA + canonicalized game + verified IND-CPA
     let etm_src = r#"
 level L3
+assumption SUF_CMA:
+  game Real:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    t = mac_real(k_m, k_e)
+    return (k_e, k_m, t)
+  game Ideal:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    return (k_e, k_m)
+
+assumption IND_CPA:
+  game Real:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    return (k_e, k_m)
+  game Ideal:
+    u <-$ BitVec
+    v <-$ ZMod
+    return (u, v)
+
+game Real_EtM:
+  k_e <-$ BitVec
+  k_m <-$ ZMod
+  t = mac_real(k_m, k_e)
+  return (k_e, k_m, t)
+
 game H_EtM_Alpha1:
   dead_tag = 7
   k_e <-$ BitVec
@@ -133,9 +175,20 @@ game H_EtM_Alpha2:
   ke <-$ BitVec
   return (ke, km)
 
+game Ideal_EtM:
+  u <-$ BitVec
+  v <-$ ZMod
+  return (u, v)
+
+reduction Red_Mac(ch) for SUF_CMA(MAC):
+  return ch
+
+reduction Red_Enc(ch) for IND_CPA(Enc):
+  return ch
+
 theorem etm_ind_cca_lowered
   assuming SUF_CMA(MAC), IND_CPA(Enc)
-  claim: Real_EtM ~= Ideal_EtM
+  claim: Real_EtM ~=_c Ideal_EtM
   bound: Adv(SUF_CMA(MAC)) + Adv(IND_CPA(Enc))
 proof:
   Real_EtM
@@ -436,9 +489,9 @@ proof:
 // ============================================================================
 
 #[test]
-fn all_20_soundness_mutants_are_killed() {
+fn all_22_soundness_mutants_are_killed() {
     let suite = soundness_mutant_suite();
-    assert_eq!(suite.len(), 20, "expected exactly 20 soundness mutants");
+    assert_eq!(suite.len(), 22, "expected exactly 22 soundness mutants");
 
     let mut killed = 0usize;
     for m in &suite {
@@ -498,7 +551,7 @@ fn all_20_soundness_mutants_are_killed() {
         killed += 1;
     }
 
-    assert_eq!(killed, 20, "expected 20/20 soundness mutants KILLED");
+    assert_eq!(killed, 22, "expected 22/22 soundness mutants KILLED");
 }
 
 // ============================================================================

@@ -560,6 +560,8 @@ fn performance_check_certificate_median_under_1ms() {
                     adversary_name: "B_ddh".into(),
                     advantage_factor: NonNegRat::one(),
                     reduction_loss_term: RatBound::of_term("Adv_DDH", NonNegRat::one()),
+                    real_endpoint_trace: None,
+                    ideal_endpoint_trace: None,
                 }),
             },
         ],

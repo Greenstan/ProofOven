@@ -33,13 +33,20 @@ pub fn check_adequacy(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
         }
     }
 
-    // Collect lemma/theorem assumption lists so `using <lemma>` marks assumptions consumed.
+    // Collect lemma/theorem/reduction assumption lists so `using <name>` marks assumptions consumed.
     let mut lemma_assumps: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for decl in &all_decls {
         match &decl.node {
             TopDecl::Lemma { name, headers, .. } | TopDecl::Theorem { name, headers, .. } => {
                 let mut list = Vec::new();
                 for a in &headers.assuming {
+                    collect_assumption_atoms(&a.node, &mut list);
+                }
+                lemma_assumps.insert(name.clone(), list);
+            }
+            TopDecl::Reduction { name, assumption, .. } => {
+                let mut list = Vec::new();
+                if let Some(a) = assumption {
                     collect_assumption_atoms(&a.node, &mut list);
                 }
                 lemma_assumps.insert(name.clone(), list);

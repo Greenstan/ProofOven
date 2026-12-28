@@ -169,6 +169,7 @@ fn compute_security_deltas(
         metric,
         quantum: false,
         strict_l3: false,
+        cli_strict: false,
     };
     let est1: BTreeMap<String, _> = estimate_ir(ir1, &cfg)
         .into_iter()

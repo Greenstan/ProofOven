@@ -11,8 +11,8 @@ pub struct MutantSpec {
     pub mutated_source: &'static str,
 }
 
-/// Return all 20 mandatory soundness mutation operators enforced by `oven mutate --suite soundness`
-/// (14 baseline Phase 1-5 operators + 6 Phase 6 zero-TCB & paradigm operators).
+/// Return all 22 mandatory soundness mutation operators enforced by `oven mutate --suite soundness`
+/// (14 baseline Phase 1-5 operators + 6 Phase 6 zero-TCB & paradigm operators + 2 reduction-endpoint operators).
 pub fn soundness_mutant_suite() -> Vec<MutantSpec> {
     vec![
         MutantSpec {
@@ -333,6 +333,79 @@ fn reject_nonterm_sample(bound_n: Z_q):
     x <-$ Z_q
     if x < bound_n:
       return x
+"#,
+        },
+        MutantSpec {
+            id: "MUT-RED-REAL-TAMPER",
+            target: "ElGamal-DDH",
+            description: "Broken reduction real-endpoint wiring where Real_EG does not match Red_EG(DDH.Real).",
+            expected_codes: &["E_PROVER_REDUCTION_ENDPOINT_MISMATCH"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+game Real_EG:
+  a <-$ Z_q
+  b <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^(a + b)
+  return (pk, c1, c2)
+
+game Ideal_EG:
+  a <-$ Z_q
+  b <-$ Z_q
+  c <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^c
+  return (pk, c1, c2)
+
+reduction Red_EG(ch) for DDH(G):
+  (pk, c1, z) = ch
+  c2 = m * z
+  return (pk, c1, c2)
+
+theorem elgamal_red_real_tamper
+  assuming DDH(G)
+  claim: Real_EG ~=_c Ideal_EG
+  bound: Adv(DDH(G))
+proof:
+  Real_EG ~> Ideal_EG by reduce DDH(G) using Red_EG | loss: Adv(DDH(G))
+"#,
+        },
+        MutantSpec {
+            id: "MUT-RED-IDEAL-TAMPER",
+            target: "ElGamal-DDH",
+            description: "Broken reduction ideal-endpoint wiring where Ideal_EG does not match Red_EG(DDH.Ideal).",
+            expected_codes: &["E_PROVER_REDUCTION_ENDPOINT_MISMATCH"],
+            expected_verdict: OvenVerdict::Burnt,
+            mutated_source: r#"level L3
+game Real_EG:
+  a <-$ Z_q
+  b <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^(a * b)
+  return (pk, c1, c2)
+
+game Ideal_EG:
+  a <-$ Z_q
+  b <-$ Z_q
+  pk = g^a
+  c1 = g^b
+  c2 = m * g^a
+  return (pk, c1, c2)
+
+reduction Red_EG(ch) for DDH(G):
+  (pk, c1, z) = ch
+  c2 = m * z
+  return (pk, c1, c2)
+
+theorem elgamal_red_ideal_tamper
+  assuming DDH(G)
+  claim: Real_EG ~=_c Ideal_EG
+  bound: Adv(DDH(G))
+proof:
+  Real_EG ~> Ideal_EG by reduce DDH(G) using Red_EG | loss: Adv(DDH(G))
 "#,
         },
     ]

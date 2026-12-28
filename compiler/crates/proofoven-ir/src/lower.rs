@@ -118,12 +118,23 @@ fn strip_top_decls(decls: &mut Vec<Spanned<TopDecl>>) -> usize {
             TopDecl::SBox { attrs, body, .. }
             | TopDecl::Stub { attrs, body, .. }
             | TopDecl::Oracle { attrs, body, .. }
-            | TopDecl::Assumption { attrs, body, .. }
             | TopDecl::Simulator { attrs, body, .. }
             | TopDecl::Detector { attrs, body, .. }
             | TopDecl::AttackModel { attrs, body, .. }
             | TopDecl::Fn { attrs, body, .. } => {
                 count += strip_attrs(attrs);
+                count += strip_stmts(body);
+            }
+            TopDecl::Assumption { attrs, body, games, .. } => {
+                count += strip_attrs(attrs);
+                count += strip_stmts(body);
+                count += strip_top_decls(games);
+            }
+            TopDecl::Reduction { attrs, assumption, body, .. } => {
+                count += strip_attrs(attrs);
+                if let Some(a) = assumption {
+                    count += strip_expr_nested(&mut a.node);
+                }
                 count += strip_stmts(body);
             }
             TopDecl::Functionality { attrs, body, .. }
@@ -650,8 +661,33 @@ impl LowerCtx {
                 }
                 self.scan_stmts(body);
             }
-            TopDecl::Assumption { body, .. }
-            | TopDecl::Simulator { body, .. }
+            TopDecl::Assumption { params, body, games, .. } => {
+                for p in params {
+                    if let Some(t) = &p.ty {
+                        self.scan_type(t);
+                    }
+                    if let Some(d) = &p.default {
+                        self.scan_expr(&d.node);
+                    }
+                }
+                self.scan_stmts(body);
+                self.visit_top_decls(games);
+            }
+            TopDecl::Reduction { params, assumption, body, .. } => {
+                for p in params {
+                    if let Some(t) = &p.ty {
+                        self.scan_type(t);
+                    }
+                    if let Some(d) = &p.default {
+                        self.scan_expr(&d.node);
+                    }
+                }
+                if let Some(a) = assumption {
+                    self.scan_expr(&a.node);
+                }
+                self.scan_stmts(body);
+            }
+            TopDecl::Simulator { body, .. }
             | TopDecl::Detector { body, .. }
             | TopDecl::AttackModel { body, .. }
             | TopDecl::Test { body, .. }
@@ -1051,11 +1087,7 @@ impl LowerCtx {
                     }
                 }
                 for a in args {
-                    match a {
-                        TypeArg::Type(t) => self.scan_type(t),
-                        TypeArg::Expr(e) => self.scan_expr(&e.node),
-                        TypeArg::Star => {}
-                    }
+                    self.scan_type_arg(a);
                 }
             }
             TypeExpr::Array { elem, len } => {
@@ -1085,6 +1117,15 @@ impl LowerCtx {
             }
             TypeExpr::Bits(Some(e)) | TypeExpr::Word(e) => self.scan_expr(&e.node),
             TypeExpr::Bits(None) => {}
+        }
+    }
+
+    fn scan_type_arg(&mut self, arg: &TypeArg) {
+        match arg {
+            TypeArg::Type(t) => self.scan_type(t),
+            TypeArg::Expr(e) => self.scan_expr(&e.node),
+            TypeArg::Named { value, .. } => self.scan_type_arg(value),
+            TypeArg::Star => {}
         }
     }
 
@@ -2044,6 +2085,9 @@ pub(crate) fn format_expr(expr: &Expr) -> String {
                 BinOp::Ge => ">=",
                 BinOp::In => "in",
                 BinOp::Indist => "~=",
+                BinOp::IndistComp => "~=_c",
+                BinOp::IndistStat => "~=_s",
+                BinOp::IndistPerf => "===",
                 BinOp::And => "and",
                 BinOp::Or => "or",
                 BinOp::Implies => "==>",
@@ -2170,6 +2214,9 @@ pub(crate) fn collect_all_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<
             | TopDecl::Scheme { body, .. }
             | TopDecl::Impl { body, .. } => {
                 out.extend(collect_all_top_decls(body));
+            }
+            TopDecl::Assumption { games, .. } => {
+                out.extend(collect_all_top_decls(games));
             }
             _ => {}
         }

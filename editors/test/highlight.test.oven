@@ -48,9 +48,10 @@ module C02_P192_Weak(secparam lambda = 128):
 //           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.threat.oven
 //                            ^^^^^^^^^ - entity.name.function.oven
 //                                       ^^^ constant.language.adversary-class.oven
-    claim:   Real_EG_P192 ~= Ideal_EG
+    claim:   Real_EG_P192 ~=_c Ideal_EG
 //           ^^^^^^^^^^^^ entity.name.type.game.oven
-//                           ^^^^^^^^ entity.name.type.game.oven
+//                        ^^^^ keyword.operator.arrow.oven
+//                             ^^^^^^^^ entity.name.type.game.oven
     bound:   Adv(DDH(G))
 //           ^^^ support.function.builtin.oven
 //               ^^^ support.class.assumption.oven
@@ -90,6 +91,26 @@ module C02_P192_Weak(secparam lambda = 128):
 //         ^^^^^ entity.name.type.game.oven
 //                         ^^^^^^^^ support.function.strategy.oven
 
+  reduction Red_EG_P192(ch) for DDH(G):
+//^^^^^^^^^ keyword.declaration.oven
+//          ^^^^^^^^^^^ entity.name.function.reduction.oven
+//                          ^^^ keyword.control.oven
+//                              ^^^ support.class.assumption.oven
+//                                  ^ - support.class.assumption.oven
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem stat_and_perf_claims
+    claim:   Real_Stat ~=_s Ideal_Stat
+//           ^^^^^^^^^ entity.name.type.game.oven
+//                     ^^^^ keyword.operator.arrow.oven
+//                          ^^^^^^^^^^ entity.name.type.game.oven
+  theorem perf_claim
+    claim:   Real_Perf === Ideal_Perf
+//           ^^^^^^^^^ entity.name.type.game.oven
+//                     ^^^ keyword.operator.arrow.oven
+//                         ^^^^^^^^^^ entity.name.type.game.oven
+
   refine elgamal_p192_weak:
 //^^^^^^ keyword.declaration.oven
 //       ^^^^^^^^^^^^^^^^^ entity.name.function.theorem.oven
@@ -121,6 +142,8 @@ test "contextual words stay ordinary outside their context":
 //^^^^ - keyword.other.unit.oven
   reduce = 2
 //^^^^^^ - support.function.strategy.oven
+  reduction = 2
+//^^^^^^^^^ - keyword.declaration.oven
   res = TLP.lock(msg, 3, N)
 //      ^^^ entity.name.namespace.oven
 //          ^^^^ entity.name.function.oven

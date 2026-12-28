@@ -113,6 +113,8 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                     adversary_name: "B_ddh".into(),
                     advantage_factor: rat(1, 1),
                     reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                    real_endpoint_trace: None,
+                    ideal_endpoint_trace: None,
                 }),
             },
         ],
@@ -722,6 +724,8 @@ fn tamper_18_undeclared_assumption_in_reduction() {
             adversary_name: "B_lwe".into(),
             advantage_factor: rat(1, 1),
             reduction_loss_term: bound_term("Adv_LWE", 1, 1),
+            real_endpoint_trace: None,
+            ideal_endpoint_trace: None,
         }),
     );
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -747,6 +751,8 @@ fn tamper_19_zero_advantage_factor_in_reduction() {
             adversary_name: "B_ddh".into(),
             advantage_factor: NonNegRat::zero(),
             reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+            real_endpoint_trace: None,
+            ideal_endpoint_trace: None,
         }),
     );
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -1802,4 +1808,432 @@ fn tamper_53_oversized_json_payload_exceeds_16mib() {
         })
     );
     assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_RESOURCE_LIMIT"));
+}
+
+// ============================================================================
+// Wave 1B: ReductionEndpointTrace (verified real + ideal reduction endpoints)
+// ============================================================================
+
+fn elgamal_ddh_real_trace() -> ReductionEndpointTrace {
+    // ElGamal DDH real endpoint: (g^a)^b  --rw_gexp_mul-->  g^(a * b)  --rw_mul_comm-->  g^(b * a)
+    let lhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::Gexp,
+            Box::new(CryptoExpr::Var("g".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        )),
+        Box::new(CryptoExpr::Var("b".into())),
+    );
+    let rhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModMul,
+            Box::new(CryptoExpr::Var("b".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        )),
+    );
+    ReductionEndpointTrace {
+        lhs,
+        rhs,
+        steps: vec![
+            CryptoExprStep {
+                rule_id: "rw_gexp_mul".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::Here,
+            },
+            CryptoExprStep {
+                rule_id: "rw_mul_comm".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::bin_r(ExprPath::Here),
+            },
+        ],
+    }
+}
+
+fn elgamal_ddh_ideal_trace() -> ReductionEndpointTrace {
+    // ElGamal DDH ideal endpoint: let x = g^z in (m_b * u)  --rw_game_alpha_rename-->  let y = g^z in (m_b * u)
+    // followed by commutativity inside body: let y = g^z in (u * m_b)
+    let gz = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::Var("z".into())),
+    );
+    let lhs = CryptoExpr::LetBind(
+        "x".into(),
+        Box::new(gz.clone()),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::Gmul,
+            Box::new(CryptoExpr::Var("m_b".into())),
+            Box::new(CryptoExpr::Var("u".into())),
+        )),
+    );
+    let rhs = CryptoExpr::LetBind(
+        "y".into(),
+        Box::new(gz),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::Gmul,
+            Box::new(CryptoExpr::Var("u".into())),
+            Box::new(CryptoExpr::Var("m_b".into())),
+        )),
+    );
+    ReductionEndpointTrace {
+        lhs,
+        rhs,
+        steps: vec![
+            CryptoExprStep {
+                rule_id: "rw_game_alpha_rename".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::Here,
+            },
+            CryptoExprStep {
+                rule_id: "rw_gmul_comm".into(),
+                dir: RewriteDir::Forward,
+                path: ExprPath::let_body(ExprPath::Here),
+            },
+        ],
+    }
+}
+
+#[test]
+fn valid_verified_reduction_with_real_and_ideal_endpoint_traces_accepts() {
+    let ev = ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B_elgamal_ddh".into(),
+        advantage_factor: rat(1, 1),
+        reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        real_endpoint_trace: Some(elgamal_ddh_real_trace()),
+        ideal_endpoint_trace: Some(elgamal_ddh_ideal_trace()),
+    };
+    assert!(ev.is_verified_reduction());
+
+    let cert = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ev),
+    );
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
+
+    // JSON round-trip with both endpoint traces present
+    let json = serde_json::to_string(&cert).unwrap();
+    assert!(json.contains("\"real_endpoint_trace\""));
+    assert!(json.contains("\"ideal_endpoint_trace\""));
+    let res_json = check_certificate_json(&json);
+    assert!(res_json.accepted, "JSON round-trip failed: {:?}", res_json.reject_reason);
+
+    // Unknown field smuggled inside ReductionEndpointTrace MUST be rejected
+    let smuggled = json.replacen(
+        "\"real_endpoint_trace\":{",
+        "\"real_endpoint_trace\":{\"smuggled\":1,",
+        1,
+    );
+    let res_smuggled = check_certificate_json(&smuggled);
+    assert!(!res_smuggled.accepted);
+    assert!(matches!(
+        res_smuggled.reject_reason,
+        Some(RejectReason::MalformedJson { .. })
+    ));
+}
+
+#[test]
+fn legacy_reduction_without_endpoint_traces_backwards_compatible() {
+    let ev = ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B_legacy_ddh".into(),
+        advantage_factor: rat(1, 1),
+        reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        real_endpoint_trace: None,
+        ideal_endpoint_trace: None,
+    };
+    assert!(!ev.is_verified_reduction());
+
+    let cert = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ev),
+    );
+    let json = serde_json::to_string(&cert).unwrap();
+    assert!(!json.contains("real_endpoint_trace"));
+    assert!(!json.contains("ideal_endpoint_trace"));
+    assert!(check_certificate(&cert, &CheckLimits::default()).accepted);
+    assert!(check_certificate_json(&json).accepted);
+}
+
+#[test]
+fn tamper_54_reduction_tampered_real_endpoint_trace_rejected() {
+    // 1. Wrong RHS on real_endpoint_trace
+    let mut bad_rhs_trace = elgamal_ddh_real_trace();
+    bad_rhs_trace.rhs = CryptoExpr::Var("forged_real".into());
+    let ev_bad_rhs = ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B_elgamal_ddh".into(),
+        advantage_factor: rat(1, 1),
+        reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        real_endpoint_trace: Some(bad_rhs_trace),
+        ideal_endpoint_trace: Some(elgamal_ddh_ideal_trace()),
+    };
+    assert!(!ev_bad_rhs.is_verified_reduction());
+    let cert1 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ev_bad_rhs),
+    );
+    let res1 = check_certificate(&cert1, &CheckLimits::default());
+    assert!(!res1.accepted);
+    assert!(matches!(
+        res1.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "real"
+    ));
+    assert_eq!(
+        res1.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+
+    // 2. Forged / unknown rule step on real_endpoint_trace
+    let mut forged_step_trace = elgamal_ddh_real_trace();
+    forged_step_trace.steps[0].rule_id = "rw_forged_magic_rule".into();
+    let cert2 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "DDH".into(),
+            adversary_name: "B_elgamal_ddh".into(),
+            advantage_factor: rat(1, 1),
+            reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+            real_endpoint_trace: Some(forged_step_trace),
+            ideal_endpoint_trace: Some(elgamal_ddh_ideal_trace()),
+        }),
+    );
+    let res2 = check_certificate(&cert2, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert!(matches!(
+        res2.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "real"
+    ));
+    assert_eq!(
+        res2.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+}
+
+#[test]
+fn tamper_55_reduction_tampered_ideal_endpoint_trace_rejected() {
+    // 1. Wrong RHS on ideal_endpoint_trace
+    let mut bad_rhs_trace = elgamal_ddh_ideal_trace();
+    bad_rhs_trace.rhs = CryptoExpr::Var("forged_ideal".into());
+    let cert1 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "DDH".into(),
+            adversary_name: "B_elgamal_ddh".into(),
+            advantage_factor: rat(1, 1),
+            reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+            real_endpoint_trace: Some(elgamal_ddh_real_trace()),
+            ideal_endpoint_trace: Some(bad_rhs_trace),
+        }),
+    );
+    let res1 = check_certificate(&cert1, &CheckLimits::default());
+    assert!(!res1.accepted);
+    assert!(matches!(
+        res1.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "ideal"
+    ));
+    assert_eq!(
+        res1.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+
+    // 2. Variable-capture forgery on ideal_endpoint_trace (rw_game_alpha_rename with captured x)
+    let captured_ideal = ReductionEndpointTrace {
+        lhs: CryptoExpr::LetBind(
+            "x".into(),
+            Box::new(CryptoExpr::Var("z".into())),
+            Box::new(CryptoExpr::Var("x".into())),
+        ),
+        rhs: CryptoExpr::LetBind(
+            "y".into(),
+            Box::new(CryptoExpr::Var("z".into())),
+            Box::new(CryptoExpr::Var("x".into())),
+        ),
+        steps: vec![CryptoExprStep {
+            rule_id: "rw_game_alpha_rename".into(),
+            dir: RewriteDir::Forward,
+            path: ExprPath::Here,
+        }],
+    };
+    let cert2 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "DDH".into(),
+            adversary_name: "B_elgamal_ddh".into(),
+            advantage_factor: rat(1, 1),
+            reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+            real_endpoint_trace: Some(elgamal_ddh_real_trace()),
+            ideal_endpoint_trace: Some(captured_ideal),
+        }),
+    );
+    let res2 = check_certificate(&cert2, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert!(matches!(
+        res2.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "ideal"
+    ));
+    assert_eq!(
+        res2.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+}
+
+#[test]
+fn tamper_56_half_verified_reduction_rejected_both_directions() {
+    // 1. real_endpoint_trace = Some, ideal_endpoint_trace = None -> REJECTED
+    let ev_real_only = ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B_half_real".into(),
+        advantage_factor: rat(1, 1),
+        reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        real_endpoint_trace: Some(elgamal_ddh_real_trace()),
+        ideal_endpoint_trace: None,
+    };
+    assert!(!ev_real_only.is_verified_reduction());
+    let cert1 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ev_real_only),
+    );
+    let res1 = check_certificate(&cert1, &CheckLimits::default());
+    assert!(!res1.accepted);
+    assert!(matches!(
+        res1.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "ideal"
+    ));
+    assert_eq!(
+        res1.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+
+    // 2. real_endpoint_trace = None, ideal_endpoint_trace = Some -> REJECTED
+    let ev_ideal_only = ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B_half_ideal".into(),
+        advantage_factor: rat(1, 1),
+        reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+        real_endpoint_trace: None,
+        ideal_endpoint_trace: Some(elgamal_ddh_ideal_trace()),
+    };
+    assert!(!ev_ideal_only.is_verified_reduction());
+    let cert2 = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ev_ideal_only),
+    );
+    let res2 = check_certificate(&cert2, &CheckLimits::default());
+    assert!(!res2.accepted);
+    assert!(matches!(
+        res2.reject_reason,
+        Some(RejectReason::InvalidReductionEndpointTrace {
+            hop_index: 0,
+            ref endpoint,
+            ..
+        }) if endpoint == "real"
+    ));
+    assert_eq!(
+        res2.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_ENDPOINT_INVALID")
+    );
+}
+
+#[test]
+fn tamper_57_reduction_endpoint_trace_resource_limits_enforced() {
+    let cert = single_hop_cert(
+        vec!["DDH".into()],
+        bound_term("Adv_DDH", 1, 1),
+        bound_term("Adv_DDH", 1, 1),
+        HopEvidence::Reduction(ReductionEvidence {
+            assumption_name: "DDH".into(),
+            adversary_name: "B_dos".into(),
+            advantage_factor: rat(1, 1),
+            reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+            real_endpoint_trace: Some(elgamal_ddh_real_trace()),
+            ideal_endpoint_trace: Some(elgamal_ddh_ideal_trace()),
+        }),
+    );
+
+    // 1. max_hops limits steps per endpoint trace
+    let res_steps = check_certificate(
+        &cert,
+        &CheckLimits {
+            max_hops: 1,
+            ..CheckLimits::default()
+        },
+    );
+    assert!(!res_steps.accepted);
+    assert_eq!(
+        res_steps.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded {
+            resource: "max_hops".into(),
+            actual: 2,
+            limit: 1,
+        })
+    );
+
+    // 2. max_expr_depth enforced on endpoint trace ASTs
+    let res_depth = check_certificate(
+        &cert,
+        &CheckLimits {
+            max_expr_depth: 1,
+            ..CheckLimits::default()
+        },
+    );
+    assert!(!res_depth.accepted);
+    assert!(matches!(
+        res_depth.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_expr_depth"
+    ));
+
+    // 3. max_expr_nodes enforced on endpoint trace ASTs
+    let res_nodes = check_certificate(
+        &cert,
+        &CheckLimits {
+            max_expr_nodes: 2,
+            ..CheckLimits::default()
+        },
+    );
+    assert!(!res_nodes.accepted);
+    assert!(matches!(
+        res_nodes.reject_reason,
+        Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_expr_nodes"
+    ));
 }

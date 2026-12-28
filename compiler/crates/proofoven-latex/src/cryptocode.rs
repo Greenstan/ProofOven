@@ -235,6 +235,17 @@ fn is_greek(s: &str) -> bool {
     )
 }
 
+fn render_type_arg(arg: &TypeArg) -> String {
+    match arg {
+        TypeArg::Type(t) => render_type(t),
+        TypeArg::Expr(e) => render_expr(&e.node),
+        TypeArg::Named { name, value } => {
+            format!("{} = {}", render_ident(name), render_type_arg(value))
+        }
+        TypeArg::Star => "*".to_string(),
+    }
+}
+
 pub fn render_type(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::Named { path, args } => {
@@ -248,11 +259,7 @@ pub fn render_type(ty: &TypeExpr) -> String {
             } else {
                 let rendered_args = args
                     .iter()
-                    .map(|a| match a {
-                        TypeArg::Type(t) => render_type(t),
-                        TypeArg::Expr(e) => render_expr(&e.node),
-                        TypeArg::Star => "*".to_string(),
-                    })
+                    .map(render_type_arg)
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(r"{}\langle {} \rangle", head, rendered_args)
@@ -383,7 +390,9 @@ pub fn render_expr(expr: &Expr) -> String {
                 BinOp::Gt => format!("{l} > {r}"),
                 BinOp::Ge => format!(r"{l} \ge {r}"),
                 BinOp::In => format!(r"{l} \in {r}"),
-                BinOp::Indist => format!(r"{l} \approx_c {r}"),
+                BinOp::Indist | BinOp::IndistComp => format!(r"{l} \approx_c {r}"),
+                BinOp::IndistStat => format!(r"{l} \approx_s {r}"),
+                BinOp::IndistPerf => format!(r"{l} \equiv {r}"),
                 BinOp::And => format!(r"{l} \land {r}"),
                 BinOp::Or => format!(r"{l} \lor {r}"),
                 BinOp::Implies => format!(r"{l} \Rightarrow {r}"),

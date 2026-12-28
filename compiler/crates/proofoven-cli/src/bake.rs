@@ -978,6 +978,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         metric: opts.metric,
         quantum: opts.quantum,
         strict_l3: ir.level == Level::L3,
+        cli_strict: opts.strict,
     };
     let prover_report = prove_ir(ir, &prover_cfg);
     let mut final_verdict = combine_verdict(

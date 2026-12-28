@@ -139,6 +139,8 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                     adversary_name: "B_ddh".into(),
                     advantage_factor: rat(1, 1),
                     reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                    real_endpoint_trace: None,
+                    ideal_endpoint_trace: None,
                 }),
             },
         ],
@@ -329,6 +331,33 @@ proof:
             "EtM_IND_CCA_Lowered",
             r#"
 level L3
+assumption SUF_CMA:
+  game Real:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    t = mac_real(k_m, k_e)
+    return (k_e, k_m, t)
+  game Ideal:
+    k_e <-$ BitVec
+    k_m <-$ ZMod
+    return (k_e, k_m)
+
+assumption IND_CPA:
+  game Real:
+    km <-$ ZMod
+    ke <-$ BitVec
+    return (ke, km)
+  game Ideal:
+    u <-$ BitVec
+    v <-$ ZMod
+    return (u, v)
+
+game Real_EtM:
+  k_e <-$ BitVec
+  k_m <-$ ZMod
+  t = mac_real(k_m, k_e)
+  return (k_e, k_m, t)
+
 game H_EtM_A:
   k_e <-$ BitVec
   k_m <-$ ZMod
@@ -338,6 +367,17 @@ game H_EtM_B:
   km <-$ ZMod
   ke <-$ BitVec
   return (ke, km)
+
+game Ideal_EtM:
+  u <-$ BitVec
+  v <-$ ZMod
+  return (u, v)
+
+reduction Red_Mac(ch) for SUF_CMA(MAC):
+  return ch
+
+reduction Red_Enc(ch) for IND_CPA(Enc):
+  return ch
 
 theorem etm_ind_cca_l3_diff
   assuming SUF_CMA(MAC), IND_CPA(Enc)
@@ -364,6 +404,9 @@ game H_Schnorr_L3:
   w <-$ ZMod
   b = g^w
   return b
+
+game Bot:
+  return 0
 
 theorem schnorr_fs_l3_diff
   assuming DLOG(G)
@@ -394,6 +437,11 @@ game H_PSI_CA_Canon:
   u <-$ ZMod
   v = g^u
   return v
+
+game Ideal_PSI_CA:
+  z <-$ ZMod
+  w = g^z
+  return w
 
 theorem psi_ca_l3_diff
   assuming DDH(G)
@@ -468,6 +516,8 @@ proof:
                     adversary_name: "B_mlwe".into(),
                     advantage_factor: rat(1, 1),
                     reduction_loss_term: bound_term("Adv_MLWE_768", 1, 1),
+                    real_endpoint_trace: None,
+                    ideal_endpoint_trace: None,
                 }),
             },
         ],
@@ -947,6 +997,8 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                 adversary_name: "B_ddh".into(),
                 advantage_factor: rat(1, 1),
                 reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                real_endpoint_trace: None,
+                ideal_endpoint_trace: None,
             }),
         );
         push_tamper("T33_undeclared_assumption", c, true);
@@ -963,6 +1015,8 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                 adversary_name: "B_ddh".into(),
                 advantage_factor: rat(1, 1),
                 reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                real_endpoint_trace: None,
+                ideal_endpoint_trace: None,
             }),
         );
         push_tamper("T34_reduction_empty_declared_assumptions", c, true);
@@ -979,6 +1033,8 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                 adversary_name: "B_ddh".into(),
                 advantage_factor: NonNegRat::zero(),
                 reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                real_endpoint_trace: None,
+                ideal_endpoint_trace: None,
             }),
         );
         push_tamper("T35_reduction_zero_advantage_factor", c, true);
@@ -995,6 +1051,8 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                 adversary_name: " ".into(),
                 advantage_factor: rat(1, 1),
                 reduction_loss_term: bound_term("Adv_DDH", 1, 1),
+                real_endpoint_trace: None,
+                ideal_endpoint_trace: None,
             }),
         );
         push_tamper("T36_reduction_blank_adversary", c, true);

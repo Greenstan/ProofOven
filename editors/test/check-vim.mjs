@@ -42,6 +42,7 @@ export const GROUP_KIND = {
   ovenThreatThreshold: 'number',
   ovenFunc: 'fn',
   ovenReduction: 'fn',
+  ovenReductionName: 'fn',
   ovenTheoremName: 'fn',
   ovenRefineTheorem: 'fn',
   ovenImportFn: 'fn',

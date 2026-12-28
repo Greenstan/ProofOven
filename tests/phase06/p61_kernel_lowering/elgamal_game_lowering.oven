@@ -9,21 +9,41 @@ level L3
 
 game Real_ElGamal:
   unused_pad = 0
-  r <-$ ZMod
+  a <-$ Z_q
+  b <-$ Z_q
   if not false:
-    u = g^r
-    return u
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
   else:
     return 0
 
 game H_Blind:
-  s <-$ ZMod
-  v = g^s
-  return v
+  x <-$ Z_q
+  y <-$ Z_q
+  pk = g^x
+  c1 = g^y
+  c2 = m * g^(x * y)
+  return (pk, c1, c2)
+
+game Ideal_ElGamal:
+  x <-$ Z_q
+  y <-$ Z_q
+  z <-$ Z_q
+  pk = g^x
+  c1 = g^y
+  c2 = m * g^z
+  return (pk, c1, c2)
+
+reduction Red_ElGamal(ch) for DDH(G):
+  (pk, c1, z) = ch
+  c2 = m * z
+  return (pk, c1, c2)
 
 theorem elgamal_ddh_lowered
   assuming DDH(G)
-  claim: Real_ElGamal ~= Ideal_ElGamal
+  claim: Real_ElGamal ~=_c Ideal_ElGamal
   bound: Adv(DDH(G))
 proof:
   Real_ElGamal

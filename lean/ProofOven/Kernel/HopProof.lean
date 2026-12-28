@@ -355,13 +355,43 @@ structure StatisticalEvidence where
   detail      : String
   deriving DecidableEq, Repr
 
+/-- Zero-TCB endpoint game-equivalence trace for a verified reduction hop:
+    verifies `lhs ≡ rhs` via `CryptoExpr.replayCryptoExprSteps`. -/
+structure ReductionEndpointTrace where
+  lhs   : CryptoExpr
+  rhs   : CryptoExpr
+  steps : List CryptoExpr.CryptoExprStep
+  deriving DecidableEq, Repr
+
+/-- Executable validity check for a `ReductionEndpointTrace` via the zero-TCB AST replayer. -/
+def ReductionEndpointTrace.isValid (tr : ReductionEndpointTrace) : Bool :=
+  CryptoExpr.replayCryptoExprSteps tr.lhs tr.rhs tr.steps
+
 /-- Structured evidence payload for a reduction to a declared computational hardness assumption. -/
 structure ReductionEvidence where
-  assumptionName    : String
-  adversaryName     : String
-  advantageFactor   : NonNegRat
-  reductionLossTerm : RatBound
+  assumptionName     : String
+  adversaryName      : String
+  advantageFactor    : NonNegRat
+  reductionLossTerm  : RatBound
+  realEndpointTrace  : Option ReductionEndpointTrace := none
+  idealEndpointTrace : Option ReductionEndpointTrace := none
   deriving DecidableEq, Repr
+
+/-- Returns `true` iff the optional endpoint game-equivalence traces on `ev` are either
+    both omitted (`none`, legacy backwards-compatible mode) or both present (`some`) and
+    valid under `CryptoExpr.replayCryptoExprSteps`. Rejects half-verified reductions. -/
+def ReductionEvidence.endpointTracesValid (ev : ReductionEvidence) : Bool :=
+  match ev.realEndpointTrace, ev.idealEndpointTrace with
+  | none, none         => true
+  | some rTr, some iTr => rTr.isValid && iTr.isValid
+  | _, _               => false
+
+/-- Returns `true` iff BOTH `realEndpointTrace` and `idealEndpointTrace` are present (`some`)
+    and valid under `CryptoExpr.replayCryptoExprSteps`. -/
+def ReductionEvidence.isVerifiedReduction (ev : ReductionEvidence) : Bool :=
+  match ev.realEndpointTrace, ev.idealEndpointTrace with
+  | some rTr, some iTr => rTr.isValid && iTr.isValid
+  | _, _               => false
 
 /-- Variant of the QROM One-Way-to-Hiding (O2H) lemma applied in a quantum oracle hop. -/
 inductive O2hVariant where
@@ -469,7 +499,8 @@ def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
       !ev.assumptionName.isEmpty &&
       !ev.adversaryName.isEmpty &&
       decide (ev.advantageFactor.num > 0) &&
-      ev.reductionLossTerm.leBool hopLoss
+      ev.reductionLossTerm.leBool hopLoss &&
+      ev.endpointTracesValid
   | .hybridLift countExpr inner     => !countExpr.isEmpty && inner.isValidFor hopLoss
   | .treeForking arities            => !arities.isEmpty && arities.all (fun k => k > 0)
   | .qromO2h ev                     =>
@@ -495,7 +526,8 @@ def HopEvidence.isValid : HopEvidence → Bool
   | .assumptionReduction ev         =>
       !ev.assumptionName.isEmpty &&
       !ev.adversaryName.isEmpty &&
-      decide (ev.advantageFactor.num > 0)
+      decide (ev.advantageFactor.num > 0) &&
+      ev.endpointTracesValid
   | .hybridLift countExpr inner     => !countExpr.isEmpty && inner.isValid
   | .treeForking arities            => !arities.isEmpty && arities.all (fun k => k > 0)
   | .qromO2h ev                     => decide (ev.queryCount > 0) && !ev.detail.isEmpty
@@ -656,7 +688,7 @@ theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
   have hv := hop_chain_all_valid hops claimed h hp hmem
   rw [heq] at hv
   simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
-  exact ⟨hv.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.2⟩
+  exact ⟨hv.1.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.1.2⟩
 
 /-- Any `qromO2h` hop inside an accepted `HopProof` chain has a strictly positive quantum query
     count and an extraction bound dominated by `hp.loss`. -/
@@ -792,5 +824,84 @@ theorem hop_chain_agm_sound (hops : List HopProof) (claimed : RatBound)
   rw [heq] at hv
   simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
   exact ⟨hv.1.1.1, hv.1.1.2, RatBound.leBool_sound _ _ hv.2⟩
+
+/-- Soundness of a single `ReductionEndpointTrace`: whenever `tr.isValid = true`,
+    `E.equiv tr.lhs tr.rhs` holds under EVERY congruence `E` validating `canonicalRuleTable`. -/
+theorem reduction_endpoint_trace_sound (E : CryptoExpr.CryptoCongruence)
+    (hE : CryptoExpr.CanonicalTableValid E)
+    (tr : ReductionEndpointTrace) (h : tr.isValid = true) :
+    E.equiv tr.lhs tr.rhs :=
+  CryptoExpr.replayCryptoExprSteps_sound E hE tr.lhs tr.rhs tr.steps h
+
+/-- Soundness of `ReductionEvidence.isVerifiedReduction`: whenever `ev.isVerifiedReduction = true`,
+    BOTH `realEndpointTrace` and `idealEndpointTrace` are present and preserve semantic equivalence
+    `E.equiv lhs rhs` under every congruence `E` validating `canonicalRuleTable`. -/
+theorem reduction_endpoint_traces_sound (E : CryptoExpr.CryptoCongruence)
+    (hE : CryptoExpr.CanonicalTableValid E)
+    (ev : ReductionEvidence) (h : ev.isVerifiedReduction = true) :
+    ∃ rTr iTr,
+      ev.realEndpointTrace = some rTr ∧
+      ev.idealEndpointTrace = some iTr ∧
+      E.equiv rTr.lhs rTr.rhs ∧
+      E.equiv iTr.lhs iTr.rhs := by
+  unfold ReductionEvidence.isVerifiedReduction at h
+  cases hr : ev.realEndpointTrace with
+  | none =>
+      rw [hr] at h
+      cases h
+  | some rTr =>
+      cases hi : ev.idealEndpointTrace with
+      | none =>
+          rw [hr, hi] at h
+          cases h
+      | some iTr =>
+          rw [hr, hi] at h
+          simp only [Bool.and_eq_true] at h
+          exact ⟨rTr, iTr, rfl, rfl,
+            reduction_endpoint_trace_sound E hE rTr h.1,
+            reduction_endpoint_trace_sound E hE iTr h.2⟩
+
+/-- Any `assumptionReduction` hop in an accepted `HopProof` chain satisfies endpoint trace
+    symmetry (`realEndpointTrace.isSome = idealEndpointTrace.isSome`) and semantic equivalence
+    `E.equiv lhs rhs` on any present real/ideal endpoint trace under every valid congruence `E`. -/
+theorem hop_chain_reduction_endpoints_sound (E : CryptoExpr.CryptoCongruence)
+    (hE : CryptoExpr.CanonicalTableValid E)
+    (hops : List HopProof) (claimed : RatBound)
+    (h : checkHopChain hops claimed = true)
+    (hp : HopProof) (hmem : hp ∈ hops)
+    (ev : ReductionEvidence) (heq : hp.evidence = .assumptionReduction ev) :
+    ev.realEndpointTrace.isSome = ev.idealEndpointTrace.isSome ∧
+    (∀ rTr, ev.realEndpointTrace = some rTr → E.equiv rTr.lhs rTr.rhs) ∧
+    (∀ iTr, ev.idealEndpointTrace = some iTr → E.equiv iTr.lhs iTr.rhs) := by
+  have hv := hop_chain_all_valid hops claimed h hp hmem
+  rw [heq] at hv
+  simp only [HopEvidence.isValidFor, Bool.and_eq_true] at hv
+  have ht : ev.endpointTracesValid = true := hv.2
+  unfold ReductionEvidence.endpointTracesValid at ht
+  cases hr : ev.realEndpointTrace with
+  | none =>
+      cases hi : ev.idealEndpointTrace with
+      | none =>
+          refine ⟨rfl, ?_, ?_⟩
+          · intro rTr hsome; cases hsome
+          · intro iTr hsome; cases hsome
+      | some iTr =>
+          rw [hr, hi] at ht
+          cases ht
+  | some rTr =>
+      cases hi : ev.idealEndpointTrace with
+      | none =>
+          rw [hr, hi] at ht
+          cases ht
+      | some iTr =>
+          rw [hr, hi] at ht
+          simp only [Bool.and_eq_true] at ht
+          refine ⟨rfl, ?_, ?_⟩
+          · intro tr hsome
+            cases hsome
+            exact reduction_endpoint_trace_sound E hE rTr ht.1
+          · intro tr hsome
+            cases hsome
+            exact reduction_endpoint_trace_sound E hE iTr ht.2
 
 end ProofOven.Kernel
