@@ -12,8 +12,8 @@ ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)
 
 1. **Layer 0: Safe Rust Cryptographic Kernels (`compiler/crates/proofoven-eval/src/stdlib/`)**
    Constant-time, performance-critical low-level primitives and runtime foundations implemented directly in safe Rust (33 viewer entries): `SHA256` / `SHA256_trace`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `RandomOracle`, `AES128` / `AES128_trace`, `AES_GCM`, `ChaCha20` / `ChaCha20_trace`, `ChaCha20_Poly1305`, `SPECK`, `Ascon`, `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `MLKEM`, `NTT_trace`, low-level legacy byte/block kernels (`DES`, `RC4`, `MD5`, `SHA1`, `CRC32`), plus math, algebra, distribution, and codec foundations (`std.math`, `GF(2^n)`, `std.linalg`, `std.poly`, `std.dist`, `std.bytes`, `std.text`, `std.io`).
-2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`, 12 modules / 47 viewer entries)**
-   Higher-level modes, public-key constructions, ZKP and helper primitives, all 11 frontier schemes, classical ciphers, legacy mode wrappers, and canonical protocol templates written directly in ProofOven (`.oven`) and embedded at compile time across 12 modules:
+2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`, 13 modules / 48 viewer entries)**
+   Higher-level modes, public-key constructions, ZKP and helper primitives, all 12 frontier schemes (including post-quantum `LatticeTLP`), classical ciphers, legacy mode wrappers, and canonical protocol templates written directly in ProofOven (`.oven`) and embedded at compile time across 13 modules:
    - `hmac_sha256.oven`: `HMAC_SHA256`
    - `aes_modes.oven`: `AES_CTR`, `AES_OFB`, `AES_CFB`, `AES_CMAC`
    - `shamir.oven`: `Shamir`
@@ -22,12 +22,13 @@ ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)
    - `rsa_padding.oven`: `RSA_OAEP`, `RSA_PSS`
    - `frontier_modes.oven`: `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`
    - `frontier_advanced.oven`: `FROST`, `IPFE`, `ABE`, `PuncturedPRF`, `iO`, `PathORAM`
+   - `pq_tlp.oven`: `LatticeTLP` (alias `PQ_TLP`)
    - `zk_and_helpers.oven`: `SigmaBullets`, `merkle_root`, `goldreich_levin_bit`
    - `classical.oven`: `Caesar`, `Vigenere`, `Affine`, `Substitution`, `Hill`, `OTP`, `RailFence`
    - `legacy_modes.oven`: `DoubleDES`, `TripleDES`, `AES_ECB`, `AES_CBC_NoMAC`, `CBC_MAC`, `TextbookRSA`
    - `protocols.oven`: `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`
 
-   Every Layer-1 module is verified across **13,195 1-to-1 Rust parity checks** and **12/12 L3 `--certify-both` certifications** (17 L3 certs total across the 12 embedded modules).
+   Every Layer-1 module is verified across **13,195+ 1-to-1 Rust parity checks** and **13/13 L3 `--certify-both` certifications** (18 L3 certs total across the 13 embedded modules).
 
 Clicking **View Code / View Implementation** on any primitive card on the documentation site opens the exact underlying `.oven` or Rust implementation directly (with **Load in Playground** enabled for all Layer-1 `.oven` primitives).
 
@@ -72,6 +73,7 @@ Clicking **View Code / View Implementation** on any primitive card on the docume
 | **`RSA_PSS`** *(RFC 8017 Sig)* | `std.pk.RSA_PSS` | `SECURE` *(>=3072b; Q-broken)* | 128 b (3072b) / 0 b Q (Shor) | RSA + ROM (MGF1-SHA256) | RFC 8017 (PKCS#1 v2.2), FIPS 186-5, X.509 | [public-key-and-ec.md](public-key-and-ec.md) |
 | **`MLKEM`** (`512`/`768`/`1024`) | `std.crypto.MLKEM` | `STANDARDIZED PQC` | 118/183/256 b cl · 107/166/232 b Q | MLWE + FO (QROM) | NIST FIPS 203, TLS 1.3 hybrid | [post-quantum.md](post-quantum.md) |
 | **`LWE` / `MLWE`** | `std.pq.LWE` / `std.assump.MLWE` | `STANDARDIZED PQC` | Parameterized (128–256 b PQ) | Worst-case GapSVP -> LWE/MLWE | FIPS 203/204, FHE (TFHE/BFV/CKKS) | [post-quantum.md](post-quantum.md) |
+| **`LatticeTLP`** (`PQ_TLP`) | `std.adv.LatticeTLP` | `STANDARDIZED PQC` | 181 b cl · 164 b Q (Core-SVP) | `CircSmallSecretLWE`, `MLWE` | Post-quantum time-lock puzzles (Agrawal et al. 2024) | [post-quantum.md](post-quantum.md) |
 | **`ML-DSA` / `SLH-DSA`** *(planned)* | `std.pq.*` *(roadmap)* | `STANDARDIZED PQC` | 128–256 b classical & quantum | MLWE+MSIS / Hash-only CRHF | NIST FIPS 204, NIST FIPS 205 | [post-quantum.md](post-quantum.md) |
 | **`Shamir`** Secret Sharing | `std.crypto.Shamir` | `SECURE` *(IT)* | Infinite (`eps = 0`) for `< t` shares | Information-Theoretic (`IT`) | Threshold wallets, HSMs, BGW MPC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
 | **OT / PSI / PSI-CA / PSI-SUM / GC** | `std.mpc.*` | `SECURE` | 128 b classical (or PQ via MLWE/LPN) | DDH+ROM, MLWE, PRF/TCCR | Private contact discovery, ads, 2PC | [mpc-2pc-and-garbling.md](mpc-2pc-and-garbling.md) |
@@ -97,7 +99,8 @@ All 11 frontier primitives in `std.adv.*` ship as Layer-1 self-hosted `.oven` mo
 | **`PuncturedPRF`** | `std.adv.PuncturedPRF` | 128-level SHA-256 GGM binary-tree copath | `keygen`, `eval`, `puncture`, `eval_punctured` |
 | **`iO`** | `std.adv.iO` | Executable obfuscation model + Sahai–Waters `iO`-PKE | `obfuscate`, `eval`, `check_equiv`, `sw_pke_keygen`, `sw_pke_encrypt`, `sw_pke_decrypt` |
 | **`VDF`** | `std.adv.VDF` | Wesolowski (2019) Verifiable Delay Function | `eval`, `verify`, `challenge_prime` |
-| **`TLP`** | `std.adv.TLP` | Rivest–Shamir–Wagner (1996) Time-Lock Puzzle | `setup`, `lock`, `unlock`, `trapdoor_unlock` |
+| **`TLP`** | `std.adv.TLP` | Rivest–Shamir–Wagner (1996) Time-Lock Puzzle (classical) | `setup`, `lock`, `unlock`, `trapdoor_unlock` |
+| **`LatticeTLP`** | `std.adv.LatticeTLP` | Post-Quantum Ring-LWE / `CircSmallSecretLWE` Time-Lock Puzzle | `setup`, `lock`, `unlock`, `trapdoor_unlock` |
 | **`FROST`** | `std.adv.FROST` | RFC 9591 2-round threshold Schnorr over `Ristretto255` | `keygen`, `nonce_commit`, `sign_share`, `aggregate`, `verify` |
 | **`AdaptorSig`** | `std.adv.AdaptorSig` | Schnorr adaptor signatures over `Ristretto255` | `keygen`, `gen_statement`, `pre_sign`, `pre_verify`, `adapt`, `verify`, `extract` |
 | **`PathORAM`** | `std.adv.PathORAM` | Stefanov et al. (2013) binary-tree ORAM with stash & eviction | `init`, `access` |

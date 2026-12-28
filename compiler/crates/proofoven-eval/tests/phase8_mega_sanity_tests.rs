@@ -1268,7 +1268,7 @@ fn run_all_8_modules_workload(seed: u64, rsa_pk: &Value, rsa_sk: &Value) -> Vec<
 
 #[test]
 fn mega_sanity_8_threads_concurrent_stdlib_and_determinism_stress() {
-    assert_eq!(list_self_hosted_modules().len(), 12);
+    assert_eq!(list_self_hosted_modules().len(), 13);
     let t0 = Instant::now();
 
     let mut prep = EvalSession::new(EvalOptions {

@@ -8,6 +8,7 @@ license.workspace = true
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
 proofoven-rewrite = { path = "../proofoven-rewrite" }
+proofoven-estimators = { path = "../proofoven-estimators" }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

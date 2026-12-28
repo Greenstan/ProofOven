@@ -637,6 +637,11 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("iO".to_string(), self_hosted::io_namespace());
     env.insert("VDF".to_string(), self_hosted::vdf_namespace());
     env.insert("TLP".to_string(), self_hosted::tlp_namespace());
+    env.insert(
+        "LatticeTLP".to_string(),
+        self_hosted::lattice_tlp_namespace(),
+    );
+    env.insert("PQ_TLP".to_string(), self_hosted::lattice_tlp_namespace());
     env.insert("FROST".to_string(), self_hosted::frost_namespace());
     env.insert(
         "AdaptorSig".to_string(),
@@ -892,6 +897,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("iO", self_hosted::io_namespace()),
                         ("VDF", self_hosted::vdf_namespace()),
                         ("TLP", self_hosted::tlp_namespace()),
+                        ("LatticeTLP", self_hosted::lattice_tlp_namespace()),
+                        ("PQ_TLP", self_hosted::lattice_tlp_namespace()),
                         ("FROST", self_hosted::frost_namespace()),
                         ("AdaptorSig", self_hosted::adaptor_sig_namespace()),
                         ("PathORAM", self_hosted::path_oram_namespace()),

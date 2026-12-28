@@ -167,7 +167,7 @@ fn stage_verdict_label(verdict: OvenVerdict, certified: bool) -> &'static str {
 /// `AES_ECB`, `TextbookRSA`, `TripleDES`, `AES_CBC_NoMAC`, etc.), automatically
 /// burn it with `🔥 BURNT` (or `⚠ BURNT (WEAK)` for `TripleDES` / `AES_CBC_NoMAC`),
 /// citing the exact broken assumption and modern replacement suggestion.
-fn inject_legacy_primitive_protocol_witnesses(
+pub(crate) fn inject_legacy_primitive_protocol_witnesses(
     ast: &proofoven_syntax::SourceFile,
     ir: &proofoven_ir::TypedIr,
     analysis: &mut AnalysisReport,
@@ -276,6 +276,433 @@ fn hop_status_label(status: HopStatus) -> &'static str {
         HopStatus::Failed => "✗ failed",
         HopStatus::Inconclusive => "? inconclusive",
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Stage4CertOptions<'a> {
+    pub export_lean: Option<&'a Path>,
+    pub emit_cert: Option<&'a Path>,
+    pub lean_root_override: Option<&'a Path>,
+    pub certify_rust: bool,
+    pub certify_lean: bool,
+    pub certify_both: bool,
+    pub no_lean: bool,
+}
+
+pub(crate) struct Stage4CertOutcome {
+    pub emitted_lean_path: Option<String>,
+    pub emitted_cert_path: Option<String>,
+    pub lean_cert: Option<LeanCertResult>,
+    pub rust_cert_results: Vec<CertCheckResult>,
+    pub differential_reports: Vec<DifferentialCertReport>,
+    pub rust_certified: bool,
+    pub certificates_verified: usize,
+    pub certificates_failed: usize,
+    pub cert_backend: &'static str,
+    pub cert_blake3: Option<String>,
+    pub lean_stage_note: String,
+    pub diagnostics: Vec<DiagnosticEnvelope>,
+    pub verdict_impact: Option<OvenVerdict>,
+}
+
+fn compute_aggregate_cert_blake3(certs: &[ProofCertificateV1]) -> Option<String> {
+    match certs.len() {
+        0 => None,
+        1 => Some(compute_cert_blake3(&certs[0])),
+        _ => {
+            let joined = certs
+                .iter()
+                .map(compute_cert_blake3)
+                .collect::<Vec<_>>()
+                .join(",");
+            Some(blake3::hash(joined.as_bytes()).to_hex().to_string())
+        }
+    }
+}
+
+/// Shared Stage 4 certificate emission + kernel verification helper used by BOTH
+/// `oven bake` and `oven verify-artifact` to guarantee zero verification drift.
+pub(crate) fn certify_prover_report(
+    ir: &TypedIr,
+    prover_report: &proofoven_prover::ProverReport,
+    eff_level: Level,
+    stem: &str,
+    opts: &Stage4CertOptions<'_>,
+) -> Result<Stage4CertOutcome, (String, String)> {
+    let lean_root = find_lean_root(opts.lean_root_override);
+    let mut emitted_lean_path: Option<String> = None;
+    let mut emitted_cert_path: Option<String> = None;
+    let mut lean_cert: Option<LeanCertResult> = None;
+    let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
+    let mut differential_reports: Vec<DifferentialCertReport> = Vec::new();
+    let mut rust_certified = false;
+    let mut certificates_verified = 0usize;
+    let mut certificates_failed = 0usize;
+    let mut diagnostics: Vec<DiagnosticEnvelope> = Vec::new();
+    let mut verdict_impact: Option<OvenVerdict> = None;
+    let mut lean_stage_note: String;
+
+    let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
+    let certify_lean_only = opts.certify_lean && !certify_both;
+    // Default L3 certification uses independent pure-Rust `proofoven-certcheck`
+    // unless the user explicitly selects `--certify-lean`, `--certify-both`, or `--no-lean`.
+    let certify_rust_only =
+        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
+
+    // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
+    let canonical_certs: Vec<ProofCertificateV1> =
+        if opts.emit_cert.is_some() || certify_rust_only || certify_both {
+            emit_certcheck_v1(ir, prover_report, eff_level == Level::L3)
+        } else {
+            Vec::new()
+        };
+
+    if let Some(cert_out) = opts.emit_cert {
+        if let Some(parent) = cert_out.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            return Err((
+                parent.display().to_string(),
+                format!("failed to create --emit-cert directory: {e}"),
+            ));
+        }
+        let json_payload = if canonical_certs.len() == 1 {
+            serde_json::to_string_pretty(&canonical_certs[0])
+        } else {
+            serde_json::to_string_pretty(&canonical_certs)
+        };
+        match json_payload {
+            Ok(s) => {
+                if let Err(e) = fs::write(cert_out, s) {
+                    return Err((cert_out.display().to_string(), e.to_string()));
+                }
+                emitted_cert_path = Some(cert_out.display().to_string());
+            }
+            Err(e) => {
+                return Err((
+                    "emit-cert".to_string(),
+                    format!("failed to serialize certificate: {e}"),
+                ));
+            }
+        }
+    }
+
+    let should_emit_lean = !prover_report.theorems.is_empty()
+        && (eff_level >= Level::L2 || opts.export_lean.is_some());
+    if should_emit_lean {
+        if opts.export_lean.is_some() {
+            let cert_source = emit_lean_certificate(ir, prover_report);
+            if let Some(dir) = opts.export_lean {
+                if let Err(e) = fs::create_dir_all(dir) {
+                    return Err((
+                        dir.display().to_string(),
+                        format!("failed to create --export-lean directory: {e}"),
+                    ));
+                }
+                let out_file = dir.join(format!("{stem}.lean"));
+                if let Err(e) = fs::write(&out_file, &cert_source) {
+                    return Err((out_file.display().to_string(), e.to_string()));
+                }
+                emitted_lean_path = Some(out_file.display().to_string());
+            }
+        }
+
+        if eff_level == Level::L3
+            && prover_report.verdict == OvenVerdict::Baked
+            && certify_rust_only
+        {
+            let t0 = Instant::now();
+            let mut all_ok = !canonical_certs.is_empty();
+            for (idx, cert) in canonical_certs.iter().enumerate() {
+                let res = check_certificate(cert, &CheckLimits::default());
+                if res.accepted {
+                    certificates_verified += 1;
+                } else {
+                    all_ok = false;
+                    certificates_failed += 1;
+                    let code = res
+                        .diagnostic_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_REJECTED");
+                    let detail = res
+                        .reject_reason
+                        .as_ref()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "certificate rejected".to_string());
+                    diagnostics.push(DiagnosticEnvelope::error(
+                        code,
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!(
+                            "pure-Rust proofoven-certcheck rejected certificate #{idx} (`{}`): {detail}",
+                            cert.theorem_name
+                        ),
+                    ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                        combine_verdict(v, OvenVerdict::Burnt)
+                    }));
+                }
+                rust_cert_results.push(res);
+            }
+            if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+                certificates_failed = prover_report.theorems.len();
+            }
+            let elapsed_us = t0.elapsed().as_micros();
+            if all_ok {
+                rust_certified = true;
+                lean_stage_note = format!(
+                    "Rust-Checked (proofoven-certcheck) — verified {} certificate(s) in {elapsed_us} µs (no Lean required)",
+                    rust_cert_results.len()
+                );
+            } else {
+                lean_stage_note = format!(
+                    "Rust-Checked (proofoven-certcheck) REJECTED certificate(s) ({elapsed_us} µs)"
+                );
+            }
+        } else if eff_level == Level::L3
+            && prover_report.verdict == OvenVerdict::Baked
+            && certify_both
+        {
+            if let Some(ref root) = lean_root {
+                let mut all_agreed = true;
+                let mut all_accepted = !canonical_certs.is_empty();
+                let mut total_rust_us = 0u64;
+                let mut total_lean_ms = 0u64;
+                let mut bridge_err: Option<String> = None;
+
+                for (idx, cert) in canonical_certs.iter().enumerate() {
+                    match verify_with_certcheck_and_lean(cert, root) {
+                        Ok(diff) => {
+                            total_rust_us = total_rust_us.saturating_add(diff.rust_elapsed_us);
+                            total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms);
+                            if !diff.agreed {
+                                all_agreed = false;
+                                all_accepted = false;
+                                diagnostics.push(DiagnosticEnvelope::error(
+                                    E_CERTCHECK_LEAN_DIVERGENCE,
+                                    OvenVerdict::Burnt,
+                                    Span::default(),
+                                    format!(
+                                        "{E_CERTCHECK_LEAN_DIVERGENCE}: certificate #{idx} (`{}`) diverged between proofoven-certcheck (rust_ok={}) and live Lean 4 (lean_ok={}): {:?} | {}",
+                                        cert.theorem_name,
+                                        diff.rust_ok,
+                                        diff.lean_ok,
+                                        diff.rust_reasons,
+                                        diff.lean_stderr.trim()
+                                    ),
+                                ));
+                                verdict_impact =
+                                    Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                                        combine_verdict(v, OvenVerdict::Burnt)
+                                    }));
+                            } else if !diff.rust_ok {
+                                all_accepted = false;
+                                diagnostics.push(DiagnosticEnvelope::error(
+                                    "E_CERT_REJECTED",
+                                    OvenVerdict::Burnt,
+                                    Span::default(),
+                                    format!(
+                                        "Both proofoven-certcheck and live Lean 4 rejected certificate #{idx} (`{}`): {:?}",
+                                        cert.theorem_name, diff.rust_reasons
+                                    ),
+                                ));
+                                verdict_impact =
+                                    Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                                        combine_verdict(v, OvenVerdict::Burnt)
+                                    }));
+                            } else {
+                                certificates_verified += 1;
+                            }
+                            differential_reports.push(diff);
+                        }
+                        Err(err) => {
+                            all_accepted = false;
+                            bridge_err = Some(err);
+                            break;
+                        }
+                    }
+                }
+                certificates_failed = canonical_certs
+                    .len()
+                    .max(prover_report.theorems.len())
+                    .saturating_sub(certificates_verified);
+
+                if let Some(err) = bridge_err {
+                    diagnostics.push(DiagnosticEnvelope::error(
+                        "E_LEAN_BRIDGE_ERROR",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "--certify-both requires live Lean 4, which could not be run: {err}"
+                        ),
+                    ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                        combine_verdict(v, OvenVerdict::Underbaked)
+                    }));
+                    lean_stage_note = format!("--certify-both failed: Lean 4 unavailable ({err})");
+                } else if !all_agreed {
+                    lean_stage_note = format!(
+                        "{E_CERTCHECK_LEAN_DIVERGENCE}: Rust <-> Lean 4 disagreement detected!"
+                    );
+                } else if all_accepted {
+                    rust_certified = true;
+                    lean_stage_note = format!(
+                        "Dual-Certified (Rust + Lean 4) — 1-to-1 parity verified {} cert(s) (proofoven-certcheck: {total_rust_us} µs, live Lean 4: {total_lean_ms} ms)",
+                        differential_reports.len()
+                    );
+                } else {
+                    lean_stage_note =
+                        "Both proofoven-certcheck and live Lean 4 rejected certificate(s)"
+                            .to_string();
+                }
+            } else {
+                certificates_failed = canonical_certs.len().max(prover_report.theorems.len());
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_LEAN_ROOT_INVALID",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    "--certify-both requires the Lean 4 workspace (`lean/`), which was not found"
+                        .to_string(),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
+                }));
+                lean_stage_note =
+                    "--certify-both failed: Lean 4 workspace (`lean/`) not found".to_string();
+            }
+        } else if eff_level == Level::L3
+            && certify_lean_only
+            && prover_report.verdict == OvenVerdict::Baked
+        {
+            if let Some(ref root) = lean_root {
+                match verify_with_lean(ir, prover_report, root) {
+                    Ok(res) => {
+                        if res.verified && res.axiom_audit_clean {
+                            certificates_verified = prover_report.theorems.len();
+                            lean_stage_note = format!(
+                                "Lean-Certified (Lean 4): Live Lean 4 kernel verified `{}` ({}ms, axioms: [{}])",
+                                res.module_name,
+                                res.elapsed_ms,
+                                res.axioms_used.join(", ")
+                            );
+                        } else {
+                            certificates_failed = prover_report.theorems.len();
+                            let code = if !res.axiom_audit_clean {
+                                "E_LEAN_AXIOM_AUDIT_FAIL"
+                            } else {
+                                "E_LEAN_KERNEL_REJECT"
+                            };
+                            diagnostics.push(DiagnosticEnvelope::error(
+                                code,
+                                OvenVerdict::Burnt,
+                                Span::default(),
+                                format!(
+                                    "Lean 4 certificate `{}` failed verification: {}",
+                                    res.module_name,
+                                    res.stderr.trim()
+                                ),
+                            ));
+                            verdict_impact =
+                                Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                                    combine_verdict(v, OvenVerdict::Burnt)
+                                }));
+                            lean_stage_note =
+                                format!("Live Lean 4 verification FAILED ({code})");
+                        }
+                        lean_cert = Some(res);
+                    }
+                    // The bridge only returns `Err` when the Lean 4 runtime could not be
+                    // run at all (toolchain missing, bad `lean/` root, spawn/IO failure).
+                    // That says nothing about the protocol, so it must not burn it: the
+                    // run is simply left uncertified (`◌ PROOFED`, exit 2 under
+                    // `--strict`). Kernel rejections arrive as `Ok` and still burn above.
+                    Err(err) => {
+                        certificates_failed = prover_report.theorems.len();
+                        diagnostics.push(DiagnosticEnvelope::warning(
+                            "E_LEAN_BRIDGE_ERROR",
+                            Span::default(),
+                            format!(
+                                "Lean 4 kernel could not be run, so this bake is not certified: {err} \
+                                 (run `oven doctor` and `oven pantry install @pack/lean`)"
+                            ),
+                        ));
+                        lean_stage_note = format!(
+                            "Lean 4 kernel unavailable ({err}); certificate not checked"
+                        );
+                    }
+                }
+            } else {
+                certificates_failed = canonical_certs.len().max(prover_report.theorems.len());
+                lean_stage_note =
+                    "Lean 4 workspace (`lean/`) not found; certificate emitted without live check"
+                        .to_string();
+            }
+        } else if opts.no_lean {
+            lean_stage_note = "Skipped live Lean 4 check (--no-lean)".to_string();
+        } else if eff_level == Level::L3 && prover_report.verdict != OvenVerdict::Baked {
+            lean_stage_note =
+                "Skipped live Lean 4 check (Stage 3 did not reach BAKED)".to_string();
+        } else {
+            lean_stage_note = format!(
+                "Lean 4 ProofCertificateV1 emitted (live kernel runs at L3; current level {})",
+                level_name(eff_level)
+            );
+        }
+    } else if opts.export_lean.is_some() {
+        lean_stage_note = "No theorems in file to emit Lean 4 certificate".to_string();
+    } else {
+        lean_stage_note = "No Lean 4 certificate required for this level/file".to_string();
+    }
+
+    if let Some(ref p) = emitted_lean_path {
+        lean_stage_note.push_str(&format!(" → {p}"));
+    }
+    if let Some(ref p) = emitted_cert_path {
+        lean_stage_note.push_str(&format!(" [cert: {p}]"));
+    }
+
+    let cert_backend: &'static str = if prover_report.theorems.is_empty() {
+        "None"
+    } else if eff_level == Level::L3 && prover_report.verdict == OvenVerdict::Baked {
+        if certify_both && rust_certified {
+            "Dual-Certified (Rust + Lean 4)"
+        } else if certify_rust_only && rust_certified {
+            "Rust-Checked (proofoven-certcheck)"
+        } else if lean_cert
+            .as_ref()
+            .is_some_and(|c| c.verified && c.axiom_audit_clean)
+        {
+            "Lean-Certified (Lean 4)"
+        } else {
+            "Uncertified"
+        }
+    } else {
+        "Uncertified"
+    };
+
+    let cert_blake3 = compute_aggregate_cert_blake3(&canonical_certs).or_else(|| {
+        lean_cert
+            .as_ref()
+            .filter(|c| c.verified && c.axiom_audit_clean)
+            .map(|c| blake3::hash(c.lean_source.as_bytes()).to_hex().to_string())
+    });
+
+    Ok(Stage4CertOutcome {
+        emitted_lean_path,
+        emitted_cert_path,
+        lean_cert,
+        rust_cert_results,
+        differential_reports,
+        rust_certified,
+        certificates_verified,
+        certificates_failed,
+        cert_backend,
+        cert_blake3,
+        lean_stage_note,
+        diagnostics,
+        verdict_impact,
+    })
 }
 
 pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 {
@@ -576,292 +1003,33 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
 
     // Stage 4: Live Lean 4 Kernel / Pure-Rust `proofoven-certcheck` Certification
-    let lean_root = find_lean_root(None);
-    let mut emitted_lean_path: Option<String> = None;
-    let mut emitted_cert_path: Option<String> = None;
-    let mut lean_cert: Option<LeanCertResult> = None;
-    let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
-    let mut differential_reports: Vec<DifferentialCertReport> = Vec::new();
-    let mut rust_certified = false;
-    let mut lean_stage_note: String;
-
-    let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
-    let certify_lean_only = opts.certify_lean && !certify_both;
-    // Default L3 certification uses independent pure-Rust `proofoven-certcheck`
-    // unless the user explicitly selects `--certify-lean`, `--certify-both`, or `--no-lean`.
-    let certify_rust_only =
-        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
-
-    // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
-    let canonical_certs: Vec<ProofCertificateV1> =
-        if opts.emit_cert.is_some() || certify_rust_only || certify_both {
-            emit_certcheck_v1(ir, &prover_report, eff_level == Level::L3)
-        } else {
-            Vec::new()
-        };
-
-    if let Some(cert_out) = opts.emit_cert {
-        if let Some(parent) = cert_out.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    emit_io_error(
-                        &parent.display().to_string(),
-                        &format!("failed to create --emit-cert directory: {e}"),
-                        cfg,
-                    );
-                    return 1;
-                }
-            }
+    let stage4_opts = Stage4CertOptions {
+        export_lean: opts.export_lean,
+        emit_cert: opts.emit_cert,
+        lean_root_override: None,
+        certify_rust: opts.certify_rust,
+        certify_lean: opts.certify_lean,
+        certify_both: opts.certify_both,
+        no_lean: opts.no_lean,
+    };
+    let stage4 = match certify_prover_report(ir, &prover_report, eff_level, stem, &stage4_opts) {
+        Ok(s4) => s4,
+        Err((target, msg)) => {
+            emit_io_error(&target, &msg, cfg);
+            return 1;
         }
-        let json_payload = if canonical_certs.len() == 1 {
-            serde_json::to_string_pretty(&canonical_certs[0])
-        } else {
-            serde_json::to_string_pretty(&canonical_certs)
-        };
-        match json_payload {
-            Ok(s) => {
-                if let Err(e) = fs::write(cert_out, s) {
-                    emit_io_error(&cert_out.display().to_string(), &e.to_string(), cfg);
-                    return 1;
-                }
-                emitted_cert_path = Some(cert_out.display().to_string());
-            }
-            Err(e) => {
-                emit_io_error("emit-cert", &format!("failed to serialize certificate: {e}"), cfg);
-                return 1;
-            }
-        }
+    };
+    all_diags.extend(stage4.diagnostics);
+    if let Some(impact) = stage4.verdict_impact {
+        final_verdict = combine_verdict(final_verdict, impact);
     }
-
-    let should_emit_lean = !prover_report.theorems.is_empty()
-        && (eff_level >= Level::L2 || opts.export_lean.is_some());
-    if should_emit_lean {
-        if opts.export_lean.is_some() {
-            let cert_source = emit_lean_certificate(ir, &prover_report);
-            if let Some(dir) = opts.export_lean {
-                if let Err(e) = fs::create_dir_all(dir) {
-                    emit_io_error(
-                        &dir.display().to_string(),
-                        &format!("failed to create --export-lean directory: {e}"),
-                        cfg,
-                    );
-                    return 1;
-                }
-                let out_file = dir.join(format!("{stem}.lean"));
-                if let Err(e) = fs::write(&out_file, &cert_source) {
-                    emit_io_error(&out_file.display().to_string(), &e.to_string(), cfg);
-                    return 1;
-                }
-                emitted_lean_path = Some(out_file.display().to_string());
-            }
-        }
-
-        if eff_level == Level::L3 && prover_report.verdict == OvenVerdict::Baked && certify_rust_only {
-            let t0 = Instant::now();
-            let mut all_ok = !canonical_certs.is_empty();
-            for (idx, cert) in canonical_certs.iter().enumerate() {
-                let res = check_certificate(cert, &CheckLimits::default());
-                if !res.accepted {
-                    all_ok = false;
-                    let code = res
-                        .diagnostic_code
-                        .as_deref()
-                        .unwrap_or("E_CERT_REJECTED");
-                    let detail = res
-                        .reject_reason
-                        .as_ref()
-                        .map(|r| r.to_string())
-                        .unwrap_or_else(|| "certificate rejected".to_string());
-                    all_diags.push(DiagnosticEnvelope::error(
-                        code,
-                        OvenVerdict::Burnt,
-                        Span::default(),
-                        format!(
-                            "pure-Rust proofoven-certcheck rejected certificate #{idx} (`{}`): {detail}",
-                            cert.theorem_name
-                        ),
-                    ));
-                    final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
-                }
-                rust_cert_results.push(res);
-            }
-            let elapsed_us = t0.elapsed().as_micros();
-            if all_ok {
-                rust_certified = true;
-                lean_stage_note = format!(
-                    "Rust-Checked (proofoven-certcheck) — verified {} certificate(s) in {elapsed_us} µs (no Lean required)",
-                    rust_cert_results.len()
-                );
-            } else {
-                lean_stage_note = format!(
-                    "Rust-Checked (proofoven-certcheck) REJECTED certificate(s) ({elapsed_us} µs)"
-                );
-            }
-        } else if eff_level == Level::L3 && prover_report.verdict == OvenVerdict::Baked && certify_both {
-            if let Some(ref root) = lean_root {
-                let mut all_agreed = true;
-                let mut all_accepted = !canonical_certs.is_empty();
-                let mut total_rust_us = 0u64;
-                let mut total_lean_ms = 0u64;
-                let mut bridge_err: Option<String> = None;
-
-                for (idx, cert) in canonical_certs.iter().enumerate() {
-                    match verify_with_certcheck_and_lean(cert, root) {
-                        Ok(diff) => {
-                            total_rust_us = total_rust_us.saturating_add(diff.rust_elapsed_us);
-                            total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms);
-                            if !diff.agreed {
-                                all_agreed = false;
-                                all_accepted = false;
-                                all_diags.push(DiagnosticEnvelope::error(
-                                    E_CERTCHECK_LEAN_DIVERGENCE,
-                                    OvenVerdict::Burnt,
-                                    Span::default(),
-                                    format!(
-                                        "{E_CERTCHECK_LEAN_DIVERGENCE}: certificate #{idx} (`{}`) diverged between proofoven-certcheck (rust_ok={}) and live Lean 4 (lean_ok={}): {:?} | {}",
-                                        cert.theorem_name,
-                                        diff.rust_ok,
-                                        diff.lean_ok,
-                                        diff.rust_reasons,
-                                        diff.lean_stderr.trim()
-                                    ),
-                                ));
-                                final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
-                            } else if !diff.rust_ok {
-                                all_accepted = false;
-                                all_diags.push(DiagnosticEnvelope::error(
-                                    "E_CERT_REJECTED",
-                                    OvenVerdict::Burnt,
-                                    Span::default(),
-                                    format!(
-                                        "Both proofoven-certcheck and live Lean 4 rejected certificate #{idx} (`{}`): {:?}",
-                                        cert.theorem_name, diff.rust_reasons
-                                    ),
-                                ));
-                                final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
-                            }
-                            differential_reports.push(diff);
-                        }
-                        Err(err) => {
-                            all_accepted = false;
-                            bridge_err = Some(err);
-                            break;
-                        }
-                    }
-                }
-
-                if let Some(err) = bridge_err {
-                    all_diags.push(DiagnosticEnvelope::error(
-                        "E_LEAN_BRIDGE_ERROR",
-                        OvenVerdict::Underbaked,
-                        Span::default(),
-                        format!(
-                            "--certify-both requires live Lean 4, which could not be run: {err}"
-                        ),
-                    ));
-                    final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
-                    lean_stage_note = format!("--certify-both failed: Lean 4 unavailable ({err})");
-                } else if !all_agreed {
-                    lean_stage_note = format!(
-                        "{E_CERTCHECK_LEAN_DIVERGENCE}: Rust <-> Lean 4 disagreement detected!"
-                    );
-                } else if all_accepted {
-                    rust_certified = true;
-                    lean_stage_note = format!(
-                        "Dual-Certified (Rust + Lean 4) — 1-to-1 parity verified {} cert(s) (proofoven-certcheck: {total_rust_us} µs, live Lean 4: {total_lean_ms} ms)",
-                        differential_reports.len()
-                    );
-                } else {
-                    lean_stage_note = "Both proofoven-certcheck and live Lean 4 rejected certificate(s)".to_string();
-                }
-            } else {
-                all_diags.push(DiagnosticEnvelope::error(
-                    "E_LEAN_ROOT_INVALID",
-                    OvenVerdict::Underbaked,
-                    Span::default(),
-                    "--certify-both requires the Lean 4 workspace (`lean/`), which was not found".to_string(),
-                ));
-                final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
-                lean_stage_note = "--certify-both failed: Lean 4 workspace (`lean/`) not found".to_string();
-            }
-        } else if eff_level == Level::L3 && certify_lean_only && prover_report.verdict == OvenVerdict::Baked {
-            if let Some(ref root) = lean_root {
-                match verify_with_lean(ir, &prover_report, root) {
-                    Ok(res) => {
-                        if res.verified && res.axiom_audit_clean {
-                            lean_stage_note = format!(
-                                "Lean-Certified (Lean 4): Live Lean 4 kernel verified `{}` ({}ms, axioms: [{}])",
-                                res.module_name,
-                                res.elapsed_ms,
-                                res.axioms_used.join(", ")
-                            );
-                        } else {
-                            let code = if !res.axiom_audit_clean {
-                                "E_LEAN_AXIOM_AUDIT_FAIL"
-                            } else {
-                                "E_LEAN_KERNEL_REJECT"
-                            };
-                            all_diags.push(DiagnosticEnvelope::error(
-                                code,
-                                OvenVerdict::Burnt,
-                                Span::default(),
-                                format!(
-                                    "Lean 4 certificate `{}` failed verification: {}",
-                                    res.module_name,
-                                    res.stderr.trim()
-                                ),
-                            ));
-                            final_verdict = combine_verdict(final_verdict, OvenVerdict::Burnt);
-                            lean_stage_note = format!(
-                                "Live Lean 4 verification FAILED ({code})"
-                            );
-                        }
-                        lean_cert = Some(res);
-                    }
-                    // The bridge only returns `Err` when the Lean 4 runtime could not be
-                    // run at all (toolchain missing, bad `lean/` root, spawn/IO failure).
-                    // That says nothing about the protocol, so it must not burn it: the
-                    // run is simply left uncertified (`◌ PROOFED`, exit 2 under
-                    // `--strict`). Kernel rejections arrive as `Ok` and still burn above.
-                    Err(err) => {
-                        all_diags.push(DiagnosticEnvelope::warning(
-                            "E_LEAN_BRIDGE_ERROR",
-                            Span::default(),
-                            format!(
-                                "Lean 4 kernel could not be run, so this bake is not certified: {err} \
-                                 (run `oven doctor` and `oven pantry install @pack/lean`)"
-                            ),
-                        ));
-                        lean_stage_note = format!(
-                            "Lean 4 kernel unavailable ({err}); certificate not checked"
-                        );
-                    }
-                }
-            } else {
-                lean_stage_note = "Lean 4 workspace (`lean/`) not found; certificate emitted without live check".to_string();
-            }
-        } else if opts.no_lean {
-            lean_stage_note = "Skipped live Lean 4 check (--no-lean)".to_string();
-        } else if eff_level == Level::L3 && prover_report.verdict != OvenVerdict::Baked {
-            lean_stage_note = "Skipped live Lean 4 check (Stage 3 did not reach BAKED)".to_string();
-        } else {
-            lean_stage_note = format!(
-                "Lean 4 ProofCertificateV1 emitted (live kernel runs at L3; current level {})",
-                level_name(eff_level)
-            );
-        }
-    } else if opts.export_lean.is_some() {
-        lean_stage_note = "No theorems in file to emit Lean 4 certificate".to_string();
-    } else {
-        lean_stage_note = "No Lean 4 certificate required for this level/file".to_string();
-    }
-
-    if let Some(ref p) = emitted_lean_path {
-        lean_stage_note.push_str(&format!(" → {p}"));
-    }
-    if let Some(ref p) = emitted_cert_path {
-        lean_stage_note.push_str(&format!(" [cert: {p}]"));
-    }
+    let emitted_lean_path = stage4.emitted_lean_path;
+    let emitted_cert_path = stage4.emitted_cert_path;
+    let lean_cert = stage4.lean_cert;
+    let rust_cert_results = stage4.rust_cert_results;
+    let differential_reports = stage4.differential_reports;
+    let rust_certified = stage4.rust_certified;
+    let lean_stage_note = stage4.lean_stage_note;
 
     // Stage 5: Concrete Bit-Security & Tightness Probe
     let complexities: Vec<_> = prover_report
@@ -876,18 +1044,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let final_verdict = gated_verdict;
 
     let certification_backend: &'static str = if final_verdict == OvenVerdict::Baked {
-        if certify_both && rust_certified {
-            "Dual-Certified (Rust + Lean 4)"
-        } else if certify_rust_only && rust_certified {
-            "Rust-Checked (proofoven-certcheck)"
-        } else if lean_cert
-            .as_ref()
-            .is_some_and(|c| c.verified && c.axiom_audit_clean)
-        {
-            "Lean-Certified (Lean 4)"
-        } else {
-            "Uncertified"
-        }
+        stage4.cert_backend
     } else {
         "Uncertified"
     };

@@ -11,7 +11,7 @@ use crate::bound_algebra::{
     canonical_assump_name, extract_hybrid_multiplier, format_expr_compact, parse_bound_ast,
     parse_bound_str, BoundExpr, SymCoeff,
 };
-use crate::estimator::{estimate_theorem, RefineProfile};
+use crate::estimator::{estimate_theorem, is_shor_broken_assumption, RefineProfile};
 use crate::game_lower::{check_adjacent_games_equiv, collect_game_bodies, GameEquivResult};
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
@@ -480,6 +480,9 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                     profile = RefineProfile::from_refine_stmts(refine, &ir.ast.source);
                 }
                 profile.merge_from_decl_defaults(&ctx.all_decls);
+                if ctx.has_quantum_threat_in_scope(headers) {
+                    profile.quantum_target = true;
+                }
                 let has_forking = proof_contains_forking(proof);
                 estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
             }
@@ -496,6 +499,9 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                     .unwrap_or_else(BoundExpr::zero);
                 let mut profile = ctx.refine_map.get(name).cloned().unwrap_or_default();
                 profile.merge_from_decl_defaults(&ctx.all_decls);
+                if ctx.has_quantum_threat_in_scope(headers) {
+                    profile.quantum_target = true;
+                }
                 let has_forking = proof_contains_forking(proof);
                 estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
             }
@@ -809,6 +815,28 @@ impl<'a> ProofContext<'a> {
             .any(|m| matches!(m, IdealizedModel::Agm(_) | IdealizedModel::Ggm(_)))
     }
 
+    fn has_quantum_threat_in_scope(&self, headers: &TheoremHeaders) -> bool {
+        if headers
+            .threat
+            .as_deref()
+            .is_some_and(is_quantum_threat_text)
+        {
+            return true;
+        }
+        if let Some(claim) = &headers.claim {
+            let mut idents = BTreeSet::new();
+            collect_expr_idents(&claim.node, &mut idents);
+            for id in idents {
+                if let Some(pt) = self.protocol_threats.get(&id) {
+                    if is_quantum_threat_text(pt) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn infer_corrupted_parties_from_sim_name(&self, sim_name: &str) -> BTreeSet<String> {
         let mut corrupted = BTreeSet::new();
         if let Some(rest) = sim_name
@@ -900,7 +928,7 @@ impl<'a> ProofContext<'a> {
                 .get(name)
                 .is_some_and(|p| p.quantum_target);
         let is_quantum_context = self.cfg.quantum
-            || headers.threat.as_deref().is_some_and(is_quantum_threat_text)
+            || self.has_quantum_threat_in_scope(headers)
             || refine_is_quantum;
         if has_agm_or_ggm && is_quantum_context && !has_pq_hybrid_guard(name, headers) {
             has_failure = true;
@@ -1172,6 +1200,44 @@ impl<'a> ProofContext<'a> {
         let effective_bound = claimed_expr
             .clone()
             .unwrap_or_else(|| summed_bound.clone());
+
+        // Quantum adequacy enforcement for Shor-broken computational assumptions:
+        // Under any quantum context (`--quantum`, `threat: ... QPT/quantum/QROM`, referenced
+        // protocol `threat:`, or `refine { target: quantum ... }`), every Shor-broken assumption
+        // in `headers.assuming` OR the theorem's bound MUST fail with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`
+        // unless guarded by an explicit PQ hybrid.
+        if is_quantum_context && !has_pq_hybrid_guard(name, headers) {
+            let mut reported_shor = BTreeSet::new();
+            let candidate_assumps = assuming_only
+                .iter()
+                .cloned()
+                .chain(effective_bound.adv_terms.keys().map(|k| k.name.clone()));
+            for assump_name in candidate_assumps {
+                let key = assump_name.to_ascii_lowercase();
+                if reported_shor.contains(&key) {
+                    continue;
+                }
+                if is_shor_broken_assumption(&assump_name) {
+                    reported_shor.insert(key);
+                    has_failure = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_QUANTUM_BROKEN_ASSUMP",
+                            OvenVerdict::Burnt,
+                            span,
+                            format!(
+                                "theorem '{name}' relies on classical assumption '{assump_name}' under a quantum / QPT threat model (broken in polynomial time by Shor's algorithm: 0.0 b quantum security)"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Replace Shor-broken assumption '{assump_name}' with a post-quantum lattice/hash primitive (e.g. MLWE / LatticeTLP / ML-KEM / ML-DSA) or add an explicit PQ hybrid fallback."
+                        )),
+                    );
+                }
+            }
+        }
+
         let regime = if effective_bound.classify_regime() == SecurityRegime::Computational {
             SecurityRegime::Computational
         } else {
@@ -1187,6 +1253,9 @@ impl<'a> ProofContext<'a> {
                 self.refine_map.get(name).cloned().unwrap_or_default()
             };
             profile.merge_from_decl_defaults(&self.all_decls);
+            if self.has_quantum_threat_in_scope(headers) {
+                profile.quantum_target = true;
+            }
             Some(estimate_theorem(
                 name,
                 &effective_bound,
@@ -1205,12 +1274,12 @@ impl<'a> ProofContext<'a> {
             {
                 has_weak = true;
                 let tightness_collapse = est.components.iter().any(|c| {
-                    let direct = if self.cfg.quantum {
+                    let direct = if est.quantum_mode {
                         c.direct_quantum_bits.unwrap_or(0.0)
                     } else {
                         c.direct_classical_bits
                     };
-                    let prov = if self.cfg.quantum {
+                    let prov = if est.quantum_mode {
                         c.provable_quantum_bits.unwrap_or(0.0)
                     } else {
                         c.provable_classical_bits
@@ -4188,8 +4257,18 @@ fn has_pq_hybrid_guard(theorem_name: &str, headers: &TheoremHeaders) -> bool {
         || hay.contains("msis")
         || hay.contains("sis")
         || hay.contains("ml_kem")
+        || hay.contains("ml-kem")
         || hay.contains("mlkem")
+        || hay.contains("kyber")
         || hay.contains("ml_dsa")
-        || hay.contains("mldsa");
+        || hay.contains("ml-dsa")
+        || hay.contains("mldsa")
+        || hay.contains("dilithium")
+        || hay.contains("ntcf")
+        || hay.contains("slh-dsa")
+        || hay.contains("slh_dsa")
+        || hay.contains("latticetlp")
+        || hay.contains("lattice_tlp")
+        || hay.contains("pq_tlp");
     has_hybrid && has_pq_assump
 }

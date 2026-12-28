@@ -182,6 +182,15 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     endMatch: /^\/\/ 3\. Schnorr Adaptor/,
   },
   {
+    id: 'LatticeTLP',
+    title: 'LatticeTLP (Post-Quantum Ring-LWE Time-Lock Puzzle)',
+    layer: 'oven-l1',
+    repoPath: 'compiler/crates/proofoven-eval/stdlib/pq_tlp.oven',
+    moduleNotes: 'Post-quantum iterated Ring-LWE / CircSmallSecretLWE time-lock puzzle with O(1) trapdoor unlock and L3 QPT theorem',
+    certifiedL3: true,
+    fullFile: true,
+  },
+  {
     id: 'AdaptorSig',
     title: 'AdaptorSig (Ristretto255 Schnorr)',
     layer: 'oven-l1',
@@ -960,6 +969,7 @@ export function resolveMatrixImplId(primitive: string, importPath: string): stri
   if (/\bRSA_OAEP\b/.test(p)) return 'RSA_OAEP'
   if (/\bRSA_PSS\b/.test(p)) return 'RSA_PSS'
   if (/\bShamir\b/.test(p)) return 'Shamir'
+  if (/\bLatticeTLP\b|\bPQ_TLP\b/.test(p)) return 'LatticeTLP'
   if (/\bOT\s*\/\s*PSI\b/.test(p)) return 'PSI'
   if (/\bFrontier Stdlib\b/.test(p)) return 'TraitorTracing'
 
@@ -1020,6 +1030,7 @@ export function resolveHeadingImplId(headingText: string, sourceRelPath: string)
   if (/\bTraitorTracing\b/.test(h)) return 'TraitorTracing'
   if (/\bBroadcastEnc\b/.test(h)) return 'BroadcastEnc'
   if (/\bVDF\b/.test(h)) return 'VDF'
+  if (/\bLatticeTLP\b|\bPQ_TLP\b/.test(h)) return 'LatticeTLP'
   if (/\bTLP\b/.test(h)) return 'TLP'
   if (/\bAdaptorSig\b/.test(h)) return 'AdaptorSig'
   if (/\bFROST\b/.test(h)) return 'FROST'

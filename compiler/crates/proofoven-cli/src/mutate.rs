@@ -9,7 +9,7 @@ use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::{Expr, Level, Pattern, SourceFile, Stmt, TopDecl};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,22 +160,17 @@ fn extract_error_code(msg: &str) -> String {
         .to_string()
 }
 
-pub fn cmd_mutate(
-    suite_name: &str,
-    require_kill_rate: f64,
+/// Shared soundness mutation suite runner used by BOTH `oven mutate --suite soundness`
+/// and `oven verify-artifact --strict` so mutant kill results never drift.
+///
+/// For `MUT-LRAT-CORRUPT`, rejection is ALWAYS verified via pure-Rust
+/// `proofoven_certcheck::check_lrat` (so `--strict --no-lean` still kills 20/20
+/// mutants), and additionally via Lean 4 `verify_lrat_payload` whenever
+/// `run_lean && lean_root.is_some()`.
+pub(crate) fn run_soundness_mutant_suite(
     lean_root_opt: Option<&Path>,
-    cfg: &RenderConfig,
-) -> i32 {
-    if !suite_name.eq_ignore_ascii_case("soundness") {
-        emit_io_error(
-            suite_name,
-            "unsupported --suite value (expected `soundness`)",
-            cfg,
-        );
-        return 1;
-    }
-
-    let start = Instant::now();
+    run_lean: bool,
+) -> (Vec<MutantResultRow>, Option<PathBuf>) {
     let suite = soundness_mutant_suite();
     let lean_root = find_lean_root(lean_root_opt);
     let mut rows = Vec::with_capacity(suite.len());
@@ -241,27 +236,65 @@ pub fn cmd_mutate(
                 }
 
                 if spec.id == "MUT-LRAT-CORRUPT" {
-                    let cnf = vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]];
+                    let cnf = vec![vec![1i64, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]];
                     let corrupt_lrat = "5 1 0 1 99 0\n6 0 5 3 4 0\n";
-                    if let Some(ref root) = lean_root {
-                        match verify_lrat_payload(&cnf, corrupt_lrat, root) {
-                            Ok(res) if !res.verified => {
-                                codes.push("E_LEAN_LRAT_INVALID".to_string());
-                                observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
-                                detail = "Lean 4 kernel rejected corrupted LRAT certificate".to_string();
-                            }
-                            Ok(_) => {
-                                detail = "WARNING: corrupted LRAT unexpectedly verified".to_string();
-                            }
+                    let corrupt_steps = vec![
+                        proofoven_certcheck::LratStep::Add {
+                            cid: 5,
+                            lits: vec![1],
+                            hints: vec![1, 99],
+                        },
+                        proofoven_certcheck::LratStep::Add {
+                            cid: 6,
+                            lits: vec![],
+                            hints: vec![5, 3, 4],
+                        },
+                    ];
+
+                    let rust_rejected =
+                        match proofoven_certcheck::check_lrat(&cnf, &corrupt_steps) {
                             Err(err) => {
-                                let extracted = extract_error_code(&err);
-                                codes.push(extracted);
-                                observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
-                                detail = "LRAT verifier rejected corrupted hint clause ID 99".to_string();
+                                detail = format!(
+                                    "pure-Rust proofoven-certcheck rejected corrupted LRAT: {err}"
+                                );
+                                true
                             }
+                            Ok(()) => {
+                                detail = "WARNING: pure-Rust proofoven-certcheck unexpectedly accepted corrupted LRAT".to_string();
+                                false
+                            }
+                        };
+
+                    let lean_rejected = if run_lean {
+                        if let Some(ref root) = lean_root {
+                            match verify_lrat_payload(&cnf, corrupt_lrat, root) {
+                                Ok(res) if !res.verified => {
+                                    detail = "Both proofoven-certcheck and Lean 4 kernel rejected corrupted LRAT certificate".to_string();
+                                    true
+                                }
+                                Ok(_) => {
+                                    detail = "WARNING: Lean 4 kernel unexpectedly accepted corrupted LRAT".to_string();
+                                    false
+                                }
+                                Err(err) => {
+                                    let extracted = extract_error_code(&err);
+                                    if rust_rejected {
+                                        codes.push(extracted);
+                                    }
+                                    detail = "Both proofoven-certcheck and Lean 4 LRAT verifier rejected corrupted hint clause ID 99".to_string();
+                                    true
+                                }
+                            }
+                        } else {
+                            true
                         }
                     } else {
-                        detail = "lean/ root not found to run verify_lrat_payload".to_string();
+                        true
+                    };
+
+                    if rust_rejected && lean_rejected {
+                        codes.push("E_LEAN_LRAT_INVALID".to_string());
+                        observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
                     }
                 }
             }
@@ -291,6 +324,27 @@ pub fn cmd_mutate(
             detail,
         });
     }
+
+    (rows, lean_root)
+}
+
+pub fn cmd_mutate(
+    suite_name: &str,
+    require_kill_rate: f64,
+    lean_root_opt: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
+    if !suite_name.eq_ignore_ascii_case("soundness") {
+        emit_io_error(
+            suite_name,
+            "unsupported --suite value (expected `soundness`)",
+            cfg,
+        );
+        return 1;
+    }
+
+    let start = Instant::now();
+    let (rows, _lean_root) = run_soundness_mutant_suite(lean_root_opt, true);
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let total = rows.len();

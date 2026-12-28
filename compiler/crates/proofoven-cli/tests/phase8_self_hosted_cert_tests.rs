@@ -90,6 +90,7 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
         "zk_and_helpers",
         "classical",
         "legacy_modes",
+        "pq_tlp",
     ]
     .into_iter()
     .collect();
@@ -106,14 +107,15 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
         "zk_and_helpers.oven",
         "classical.oven",
         "legacy_modes.oven",
+        "pq_tlp.oven",
     ]
     .into_iter()
     .collect();
 
     assert_eq!(
         modules.len(),
-        12,
-        "expected exactly 12 embedded self-hosted stdlib modules"
+        13,
+        "expected exactly 13 embedded self-hosted stdlib modules"
     );
     let actual_names: BTreeSet<&str> = modules.iter().map(|m| m.name).collect();
     assert_eq!(actual_names, expected_names);
@@ -276,10 +278,10 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
         total_certs += certs.len();
     }
 
-    // 11 single-theorem modules + 6 protocol theorems in protocols.oven = 17 certificates
+    // 12 single-theorem modules + 6 protocol theorems in protocols.oven = 18 certificates
     assert_eq!(
-        total_certs, 17,
-        "expected 17 total L3 certificates across 12 modules"
+        total_certs, 18,
+        "expected 18 total L3 certificates across 13 modules"
     );
 
     // Also verify human-readable output displays the `✓ BAKED` badge cleanly (fast --certify-rust)
@@ -415,14 +417,15 @@ fn phase8_resolver_indexes_all_39_self_hosted_certified_primitives() {
         ("AES_CBC_NoMAC", "stdlib/legacy_modes.oven"),
         ("CBC_MAC", "stdlib/legacy_modes.oven"),
         ("TextbookRSA", "stdlib/legacy_modes.oven"),
+        ("LatticeTLP", "stdlib/pq_tlp.oven"),
     ]
     .into_iter()
     .collect();
 
     assert_eq!(
         expected_provenance.len(),
-        39,
-        "expected 39 self-hosted provenance entries (17 Phase 8 + 22 Phase 8b)"
+        40,
+        "expected 40 self-hosted provenance entries (17 Phase 8 + 22 Phase 8b + LatticeTLP)"
     );
 
     // 1) Verify proofoven-ir metadata catalog matches all 39 primitives and embedded modules
@@ -595,8 +598,8 @@ stub S_Layer0_AEAD : AEAD:
         }
     }
     assert_eq!(
-        resolved_layer1_count, 35,
-        "expected all 35 registered Layer-1 primitives to resolve with exact self_hosted_module provenance"
+        resolved_layer1_count, 36,
+        "expected all 36 registered Layer-1 primitives to resolve with exact self_hosted_module provenance"
     );
     assert_eq!(
         unregistered_helpers,

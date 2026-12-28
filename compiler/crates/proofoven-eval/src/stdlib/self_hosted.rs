@@ -22,6 +22,7 @@
 //!  10. `zk_and_helpers.oven`: `SigmaBullets`, `ZKP`, `merkle_root`, `goldreich_levin_bit`
 //!  11. `classical.oven`: `std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP, RailFence}`
 //!  12. `legacy_modes.oven`: `std.legacy.{DoubleDES, TripleDES, AES_ECB, AES_CBC_NoMAC, CBC_MAC, TextbookRSA}`
+//!  13. `pq_tlp.oven`: `LatticeTLP.{setup, lock, unlock, trapdoor_unlock}` (Post-Quantum Ring-LWE TLP)
 //!
 //! Each `.oven` module is embedded via `include_str!` (zero filesystem dependency, 100% `wasm32`-clean)
 //! and lazily parsed + compiled ONCE into cached VM bytecode (`OnceLock<CompiledStdModule>`).
@@ -61,6 +62,7 @@ pub const SRC_FRONTIER_ADV: &str = include_str!("../../stdlib/frontier_advanced.
 pub const SRC_ZK_HELPERS: &str = include_str!("../../stdlib/zk_and_helpers.oven");
 pub const SRC_CLASSICAL: &str = include_str!("../../stdlib/classical.oven");
 pub const SRC_LEGACY_MODES: &str = include_str!("../../stdlib/legacy_modes.oven");
+pub const SRC_PQ_TLP: &str = include_str!("../../stdlib/pq_tlp.oven");
 
 const MOD_HMAC: usize = 0;
 const MOD_AES_MODES: usize = 1;
@@ -73,7 +75,8 @@ const MOD_FRONTIER_ADV: usize = 8;
 const MOD_ZK_HELPERS: usize = 9;
 const MOD_CLASSICAL: usize = 10;
 const MOD_LEGACY_MODES: usize = 11;
-const NUM_MODULES: usize = 12;
+const MOD_PQ_TLP: usize = 12;
+const NUM_MODULES: usize = 13;
 
 /// Metadata describing an embedded Layer-1 self-hosted `.oven` standard library module.
 #[derive(Debug, Clone, Copy)]
@@ -290,6 +293,18 @@ static SELF_HOSTED_MODULES: &[SelfHostedModuleSpec] = &[
         ],
         paired_mutant: None,
     },
+    SelfHostedModuleSpec {
+        name: "pq_tlp",
+        file_name: "pq_tlp.oven",
+        source: SRC_PQ_TLP,
+        exported_primitives: &[
+            "LatticeTLP.setup",
+            "LatticeTLP.lock",
+            "LatticeTLP.unlock",
+            "LatticeTLP.trapdoor_unlock",
+        ],
+        paired_mutant: None,
+    },
 ];
 
 /// Returns metadata and embedded sources for all Phase 8 self-hosted `.oven` stdlib modules.
@@ -409,6 +424,7 @@ const L0_HELPER_NAMES: &[&str] = &[
     "__l0_concat_bytes",
     "__l0_sha256_2",
     "__l0_ggm_chain",
+    "__l0_lwe_seq_chain",
 ];
 
 impl CompiledStdModule {
@@ -466,6 +482,7 @@ static COMPILED_MODS: [OnceLock<CompiledStdModule>; NUM_MODULES] = [
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
+    OnceLock::new(),
 ];
 
 fn compiled_module(mod_idx: usize) -> &'static CompiledStdModule {
@@ -474,7 +491,7 @@ fn compiled_module(mod_idx: usize) -> &'static CompiledStdModule {
 
 thread_local! {
     static MODULE_SESSION_POOL: RefCell<[Option<EvalSession>; NUM_MODULES]> = RefCell::new([
-        None, None, None, None, None, None, None, None, None, None, None, None
+        None, None, None, None, None, None, None, None, None, None, None, None, None
     ]);
     static PURE_MEMO_CACHE: RefCell<HashMap<Vec<u8>, Value>> = RefCell::new(HashMap::with_capacity(64));
 }
@@ -711,6 +728,21 @@ pub fn tlp_namespace() -> Value {
             ("lock", make_layer1_fn("TLP.lock")),
             ("unlock", make_layer1_fn("TLP.unlock")),
             ("trapdoor_unlock", make_layer1_fn("TLP.trapdoor_unlock")),
+        ],
+    )
+}
+
+pub fn lattice_tlp_namespace() -> Value {
+    make_namespace(
+        "LatticeTLP",
+        vec![
+            ("setup", make_layer1_fn("LatticeTLP.setup")),
+            ("lock", make_layer1_fn("LatticeTLP.lock")),
+            ("unlock", make_layer1_fn("LatticeTLP.unlock")),
+            (
+                "trapdoor_unlock",
+                make_layer1_fn("LatticeTLP.trapdoor_unlock"),
+            ),
         ],
     )
 }
@@ -1118,6 +1150,10 @@ pub fn is_self_hosted_builtin(canonical_name: &str) -> bool {
             | "TLP.lock"
             | "TLP.unlock"
             | "TLP.trapdoor_unlock"
+            | "LatticeTLP.setup"
+            | "LatticeTLP.lock"
+            | "LatticeTLP.unlock"
+            | "LatticeTLP.trapdoor_unlock"
             | "AdaptorSig.keygen"
             | "AdaptorSig.gen_statement"
             | "AdaptorSig.pre_sign"
@@ -1205,6 +1241,11 @@ pub fn call_rust_reference(
     named_args: &[(String, Value)],
     session: &mut EvalSession,
 ) -> Option<Result<Value, String>> {
+    // LatticeTLP is natively Layer-1 `.oven` from day 1 (no legacy Layer-0 Rust implementation);
+    // delegate RustReference mode to the canonical Layer-1 module for parity callers.
+    if canonical_name.starts_with("LatticeTLP.") {
+        return call(canonical_name, pos_args, named_args, session);
+    }
     if let Some(r) = crate::stdlib::crypto::call(canonical_name, pos_args, named_args, session) {
         return Some(r);
     }
@@ -3092,6 +3133,81 @@ pub fn call(
             )
         })(),
 
+        // --- 13. Post-Quantum Lattice Time-Lock Puzzle (`pq_tlp.oven`) ---
+        "LatticeTLP.setup" => (|| {
+            if pos_args.len() > 2 {
+                return Err("LatticeTLP.setup(n?, q?) expects 0, 1, or 2 arguments".to_string());
+            }
+            let n = match pos_args.first().or_else(|| find_named(named_args, "n")) {
+                Some(Value::Unit) | None => 32i128,
+                Some(v) => v.as_i128()?,
+            };
+            let q = match pos_args.get(1).or_else(|| find_named(named_args, "q")) {
+                Some(Value::Unit) | None => 3329i128,
+                Some(v) => v.as_i128()?,
+            };
+            invoke_self_hosted_fn(
+                MOD_PQ_TLP,
+                "ltlp_setup",
+                vec![Value::Int(n), Value::Int(q)],
+                session,
+            )
+        })(),
+        "LatticeTLP.lock" => (|| {
+            if pos_args.len() != 3 && pos_args.len() != 4 {
+                return Err(
+                    "LatticeTLP.lock(pp, msg, T, td?) expects 3 or 4 arguments".to_string(),
+                );
+            }
+            let t = value_to_bigint(&pos_args[2])?
+                .to_i128()
+                .ok_or("LatticeTLP.lock T must be an integer")?;
+            let (has_td, td_val) = match pos_args.get(3).or_else(|| find_named(named_args, "td")) {
+                Some(Value::Unit) | None => (false, Value::Unit),
+                Some(v) => (true, v.clone()),
+            };
+            invoke_self_hosted_fn(
+                MOD_PQ_TLP,
+                "ltlp_lock",
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    Value::Int(t),
+                    Value::Bool(has_td),
+                    td_val,
+                ],
+                session,
+            )
+        })(),
+        "LatticeTLP.unlock" => (|| {
+            if pos_args.len() != 2 {
+                return Err("LatticeTLP.unlock(pp, puzzle) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_PQ_TLP,
+                "ltlp_unlock",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+        "LatticeTLP.trapdoor_unlock" => (|| {
+            if pos_args.len() != 3 {
+                return Err(
+                    "LatticeTLP.trapdoor_unlock(pp, td, puzzle) expects 3 arguments".to_string(),
+                );
+            }
+            invoke_self_hosted_fn(
+                MOD_PQ_TLP,
+                "ltlp_trapdoor_unlock",
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
+                session,
+            )
+        })(),
+
         _ => return None,
     };
     Some(res)
@@ -4098,6 +4214,106 @@ pub fn call_l0_helper(
                 cur = h.finalize().into();
             }
             Ok(Value::Bytes(cur.to_vec()))
+        })(),
+        "__l0_lwe_seq_chain" => (|| {
+            if pos_args.len() != 5 {
+                return Err(
+                    "__l0_lwe_seq_chain(seed_A, v0, T, n, q) expects 5 args".to_string(),
+                );
+            }
+            let seed_a = pos_args[0].as_bytes()?;
+            if seed_a.len() != 32 {
+                return Err("__l0_lwe_seq_chain requires 32-byte seed_A".to_string());
+            }
+            let Value::List(v0_vals) = &pos_args[1] else {
+                return Err("__l0_lwe_seq_chain expects v0 as List".to_string());
+            };
+            let t = u64::try_from(pos_args[2].as_i128()?)
+                .map_err(|_| "__l0_lwe_seq_chain T must be non-negative".to_string())?;
+            let n = usize::try_from(pos_args[3].as_i128()?)
+                .map_err(|_| "__l0_lwe_seq_chain n must be positive".to_string())?;
+            let q = u64::try_from(pos_args[4].as_i128()?)
+                .map_err(|_| "__l0_lwe_seq_chain q must be positive".to_string())?;
+            if !(4..=256).contains(&n) {
+                return Err("__l0_lwe_seq_chain requires 4 <= n <= 256".to_string());
+            }
+            if !(17..=1_073_741_823).contains(&q) {
+                return Err("__l0_lwe_seq_chain requires 17 <= q <= 1073741823".to_string());
+            }
+            if t > 100_000 {
+                return Err("__l0_lwe_seq_chain T exceeds limit (100000)".to_string());
+            }
+            if v0_vals.len() != n {
+                return Err("__l0_lwe_seq_chain v0 length must equal n".to_string());
+            }
+
+            let mut cur = Vec::with_capacity(n);
+            for item in v0_vals {
+                let raw = item.as_i128()?;
+                let m = raw.rem_euclid(q as i128) as u64;
+                cur.push(m);
+            }
+
+            // Derive public negacyclic Ring-LWE row `a_row` and LWR offset `b_vec` deterministically from seed_A.
+            let derive_zq = |domain: &[u8]| -> Vec<u64> {
+                let mut vec = Vec::with_capacity(n);
+                let mut blk_idx = 0u32;
+                let mut pre = Vec::with_capacity(domain.len() + 32 + 12);
+                while vec.len() < n {
+                    pre.clear();
+                    pre.extend_from_slice(domain);
+                    pre.extend_from_slice(&seed_a);
+                    pre.extend_from_slice(&(n as u32).to_be_bytes());
+                    pre.extend_from_slice(&(q as u32).to_be_bytes());
+                    pre.extend_from_slice(&blk_idx.to_be_bytes());
+                    let digest = crypto::sha3_256_bytes(&pre);
+                    for chunk in digest.chunks_exact(4) {
+                        if vec.len() >= n {
+                            break;
+                        }
+                        let w = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as u64;
+                        vec.push(w % q);
+                    }
+                    blk_idx += 1;
+                }
+                vec
+            };
+
+            let a_row = derive_zq(b"ProofOven::LatticeTLP::A::");
+            let b_vec = derive_zq(b"ProofOven::LatticeTLP::B::");
+            let q128 = q as u128;
+            let mut next = vec![0u64; n];
+
+            // T sequential iterated negacyclic Ring-LWE + non-linear LWR-rounding steps.
+            for step in 0..t {
+                let step_mix = (step + 1) % q;
+                for i in 0..n {
+                    let mut pos: u128 = 0;
+                    let mut neg: u128 = 0;
+                    for k in 0..=i {
+                        pos += (a_row[i - k] as u128) * (cur[k] as u128);
+                    }
+                    for k in (i + 1)..n {
+                        neg += (a_row[n + i - k] as u128) * (cur[k] as u128);
+                    }
+                    let p_mod = (pos % q128) as u64;
+                    let n_mod = (neg % q128) as u64;
+                    let u_i = if p_mod >= n_mod {
+                        p_mod - n_mod
+                    } else {
+                        q - (n_mod - p_mod)
+                    };
+                    let x = (u_i + b_vec[i] + step_mix) % q;
+                    let sq = ((x as u128 * x as u128) % q128) as u64;
+                    let rnd = x >> 2;
+                    next[i] = (x + sq + rnd) % q;
+                }
+                std::mem::swap(&mut cur, &mut next);
+            }
+
+            Ok(Value::List(
+                cur.into_iter().map(|v| Value::Int(v as i128)).collect(),
+            ))
         })(),
         _ => return None,
     };

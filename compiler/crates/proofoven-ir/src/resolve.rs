@@ -395,6 +395,11 @@ pub static CERTIFIED_SELF_HOSTED_PRIMITIVES: &[SelfHostedCertifiedMeta] = &[
         module: "stdlib/legacy_modes.oven",
         theorem: "cbc_mac_fixed_length_prf",
     },
+    SelfHostedCertifiedMeta {
+        primitive: "LatticeTLP",
+        module: "stdlib/pq_tlp.oven",
+        theorem: "lattice_tlp_pq_security",
+    },
 ];
 
 /// Return the full catalog of Phase 8 L3-certified self-hosted `.oven` stdlib primitives.

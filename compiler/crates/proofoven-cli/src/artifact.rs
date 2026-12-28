@@ -1,18 +1,36 @@
-use crate::common::{dedup_diagnostics, emit_io_error, find_lean_root, level_name};
+use crate::bake::{
+    certify_prover_report, inject_legacy_primitive_protocol_witnesses, Stage4CertOptions,
+};
+use crate::common::{
+    build_eval_options, dedup_diagnostics, emit_io_error, is_valid_lean_root, level_name,
+};
+use crate::mutate::run_soundness_mutant_suite;
 use crate::render::{render_card, RenderConfig};
 use proofoven_cryptanalysis::run_l1_falsifier;
-use proofoven_ir::{
-    check_adequacy, lower_and_check, scan_legacy_primitives, OvenVerdict, PrimitiveStatus, Severity,
-};
+use proofoven_eval::EvalOptions;
+use proofoven_ir::{check_adequacy, lower_and_check, OvenVerdict, Severity};
 use proofoven_lean_bridge::audit_axioms_and_bijection;
-use proofoven_prover::mutants::soundness_mutant_suite;
 use proofoven_prover::{prove_ir, ProverConfig};
-use proofoven_syntax::{Expr, Level, Pattern, SourceFile, Stmt, TopDecl};
+use proofoven_syntax::{Level, Spanned, TopDecl};
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
+
+/// Deterministic default seed for inline `test` and `property` blocks during `verify-artifact`.
+const DEFAULT_VERIFY_ARTIFACT_SEED: u64 = 0x5052_4F4F_464F_5645;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VerifyArtifactOptions<'a> {
+    pub out_badge: Option<&'a Path>,
+    pub strict: bool,
+    pub lean_root: Option<&'a Path>,
+    pub certify_lean: bool,
+    pub certify_both: bool,
+    pub no_lean: bool,
+    pub emit_certs: Option<&'a Path>,
+    pub seed: Option<&'a str>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtifactFileReport {
@@ -24,6 +42,14 @@ pub struct ArtifactFileReport {
     pub open_admits: usize,
     pub errors: usize,
     pub attack_witnesses: usize,
+    pub tests_total: usize,
+    pub tests_passed: usize,
+    pub tests_failed: usize,
+    pub cert_backend: String,
+    pub certificates_verified: usize,
+    pub certificates_failed: usize,
+    pub cert_blake3: Option<String>,
+    pub emitted_cert_path: Option<String>,
     pub details: Vec<String>,
 }
 
@@ -34,6 +60,7 @@ pub struct StrictAuditSummary {
     pub mutants_killed: usize,
     pub mutation_kill_rate: f64,
     pub lean_root: Option<String>,
+    pub lean_skipped: bool,
     pub lean_bijection_ok: Option<bool>,
     pub lean_axiom_hygiene_clean: Option<bool>,
     pub forbidden_axioms: Vec<String>,
@@ -53,12 +80,21 @@ pub struct ArtifactBadgeV1 {
     pub artifact_blake3: String,
     pub short_blake3: String,
     pub kitchen_manifest_included: bool,
+    pub lockfile_included: bool,
+    pub hashed_files: Vec<String>,
     pub files_checked: usize,
     pub total_theorems: usize,
     pub open_admits: usize,
     pub total_errors: usize,
     pub attack_witnesses: usize,
+    pub tests_total: usize,
+    pub tests_passed: usize,
+    pub tests_failed: usize,
+    pub cert_backend: String,
+    pub certificates_verified: usize,
+    pub certificates_failed: usize,
     pub strict_mode: bool,
+    pub no_lean: bool,
     pub strict_audit: Option<StrictAuditSummary>,
     pub badge_svg_path: Option<String>,
     pub files: Vec<ArtifactFileReport>,
@@ -80,43 +116,64 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+fn format_gold_backend_tag(cert_backend: &str, no_lean: bool) -> &'static str {
+    match cert_backend {
+        "Dual-Certified (Rust + Lean 4)" => "(Rust+Lean4)",
+        "Lean-Certified (Lean 4)" => "(Lean4)",
+        _ if no_lean => "(Rust, no-lean)",
+        _ => "(Rust)",
+    }
+}
+
+fn format_badge_status_text(
+    badge_tier: &str,
+    rigor_level: &str,
+    cert_backend: &str,
+    no_lean: bool,
+    open_admits: usize,
+    verdict: OvenVerdict,
+    short_blake3: &str,
+) -> String {
+    match badge_tier {
+        "Gold / Certified" => {
+            let tag = format_gold_backend_tag(cert_backend, no_lean);
+            format!(
+                "ProofOven Verified · {rigor_level} Certified {tag} · BLAKE3:{short_blake3}"
+            )
+        }
+        "Silver / Functional" => {
+            if open_admits > 0 || verdict == OvenVerdict::ParBaked {
+                format!("ProofOven Functional · Par-Baked · BLAKE3:{short_blake3}")
+            } else {
+                format!(
+                    "ProofOven Functional · {rigor_level} Executable · BLAKE3:{short_blake3}"
+                )
+            }
+        }
+        _ => format!("ProofOven Unverified · Failed · BLAKE3:{short_blake3}"),
+    }
+}
+
 /// Render an editorial charcoal-and-hearth SVG conference verification badge.
 pub fn render_verification_badge_svg(badge: &ArtifactBadgeV1) -> String {
-    let (accent, seal_bg, status_text) = match badge.badge_tier.as_str() {
-        "Gold / Certified" => (
-            "#c9964a",
-            "#252017",
-            format!(
-                "ProofOven Verified · {} Certified · BLAKE3:{}",
-                badge.rigor_level, badge.short_blake3
-            ),
-        ),
-        "Silver / Functional" => (
-            "#8c99ad",
-            "#1c212b",
-            format!(
-                "ProofOven Functional · Par-Baked · BLAKE3:{}",
-                badge.short_blake3
-            ),
-        ),
-        _ => (
-            "#b85c5c",
-            "#26191b",
-            format!(
-                "ProofOven Unverified · Failed · BLAKE3:{}",
-                badge.short_blake3
-            ),
-        ),
+    let status_text = format_badge_status_text(
+        &badge.badge_tier,
+        &badge.rigor_level,
+        &badge.cert_backend,
+        badge.no_lean,
+        badge.open_admits,
+        badge.verdict,
+        &badge.short_blake3,
+    );
+    let (accent, seal_bg, seal_mark) = match badge.badge_tier.as_str() {
+        "Gold / Certified" => ("#c9964a", "#252017", "✓"),
+        "Silver / Functional" => ("#8c99ad", "#1c212b", "◐"),
+        _ => ("#b85c5c", "#26191b", "✗"),
     };
 
     let width = (status_text.len() * 7 + 128).max(420);
     let escaped_text = xml_escape(&status_text);
     let escaped_tier = xml_escape(&badge.badge_tier);
-    let seal_mark = match badge.badge_tier.as_str() {
-        "Gold / Certified" => "✓",
-        "Silver / Functional" => "◐",
-        _ => "✗",
-    };
 
     format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -132,6 +189,16 @@ pub fn render_verification_badge_svg(badge: &ArtifactBadgeV1) -> String {
 "##,
         w1 = width - 1,
     )
+}
+
+fn normalize_posix_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(os.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn collect_oven_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -175,10 +242,72 @@ fn verdict_rank(v: OvenVerdict) -> u8 {
 }
 
 fn worst_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
-    if verdict_rank(b) > verdict_rank(a) { b } else { a }
+    if verdict_rank(b) > verdict_rank(a) {
+        b
+    } else {
+        a
+    }
 }
 
-fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileReport) {
+fn has_inline_tests(items: &[Spanned<TopDecl>]) -> bool {
+    for item in items {
+        match &item.node {
+            TopDecl::Test { .. } | TopDecl::Property { .. } => return true,
+            TopDecl::Module { body, .. } => {
+                if has_inline_tests(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ArtifactCertMode {
+    RustOnly,
+    LeanOnly,
+    Both,
+}
+
+fn resolve_cert_mode(opts: &VerifyArtifactOptions<'_>) -> ArtifactCertMode {
+    if opts.no_lean {
+        ArtifactCertMode::RustOnly
+    } else if opts.certify_both || (opts.strict && !opts.certify_lean) {
+        ArtifactCertMode::Both
+    } else if opts.certify_lean {
+        ArtifactCertMode::LeanOnly
+    } else {
+        ArtifactCertMode::RustOnly
+    }
+}
+
+fn build_verify_eval_options(seed_raw: Option<&str>, file_path: &Path) -> Result<EvalOptions, String> {
+    let mut opts = if let Some(s) = seed_raw {
+        build_eval_options(Some(s), "cpu", &[])?
+    } else {
+        let mut o = EvalOptions::default();
+        o.seed = DEFAULT_VERIFY_ARTIFACT_SEED;
+        o
+    };
+    opts.base_dir = Some(
+        file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".to_string()),
+    );
+    Ok(opts)
+}
+
+fn verify_single_oven_file(
+    path: &Path,
+    rel_posix: &str,
+    source: &str,
+    cert_mode: ArtifactCertMode,
+    opts: &VerifyArtifactOptions<'_>,
+) -> Result<(Level, ArtifactFileReport), (String, String)> {
     let file_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
     let mut details = Vec::new();
 
@@ -188,10 +317,10 @@ fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileRep
             for e in errs.iter().take(3) {
                 details.push(format!("parse error [{}]: {}", e.code, e.message));
             }
-            return (
+            return Ok((
                 Level::L0,
                 ArtifactFileReport {
-                    path: path.display().to_string(),
+                    path: rel_posix.to_string(),
                     blake3: file_hash,
                     level: "L0".to_string(),
                     verdict: OvenVerdict::Raw,
@@ -199,12 +328,21 @@ fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileRep
                     open_admits: 0,
                     errors: errs.len(),
                     attack_witnesses: 0,
+                    tests_total: 0,
+                    tests_passed: 0,
+                    tests_failed: 0,
+                    cert_backend: "None".to_string(),
+                    certificates_verified: 0,
+                    certificates_failed: 0,
+                    cert_blake3: None,
+                    emitted_cert_path: None,
                     details,
                 },
-            );
+            ));
         }
     };
 
+    // Stage 1: Lower, typecheck, and Model Adequacy Gate
     let compiled = lower_and_check(ast.clone());
     let mut static_diags = compiled.diagnostics;
     static_diags.extend(check_adequacy(&compiled.ir));
@@ -217,27 +355,71 @@ fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileRep
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
-    let legacy_broken = scan_legacy_primitives(&ast).into_iter().any(|f| {
-        (f.in_protocol.is_some() || f.is_import)
-            && matches!(f.primitive.status, PrimitiveStatus::Broken)
-    });
-    if legacy_broken {
-        details.push("protocol uses broken cryptographic primitive".to_string());
-    }
-
-    let analysis = run_l1_falsifier(&compiled.ir);
+    // Stage 2: L1 Falsifier + Legacy/Broken Primitive Guardrail (shared with `oven bake`)
+    let mut analysis = run_l1_falsifier(&compiled.ir);
+    inject_legacy_primitive_protocol_witnesses(&ast, &compiled.ir, &mut analysis);
     for w in analysis.witnesses.iter().take(3) {
         details.push(format!("attack witness: {} ({})", w.attack_id, w.summary));
     }
 
+    // Inline `test` and `property` execution (only when present in AST)
+    let mut tests_total = 0usize;
+    let mut tests_passed = 0usize;
+    let mut tests_failed = 0usize;
+    if static_errors.is_empty() && has_inline_tests(&ast.items) {
+        let eval_opts = build_verify_eval_options(opts.seed, path)
+            .map_err(|e| ("seed".to_string(), e))?;
+        match proofoven_eval::run_tests(&ast, eval_opts) {
+            Ok(outcomes) => {
+                tests_total = outcomes.len();
+                for o in &outcomes {
+                    if o.passed {
+                        tests_passed += 1;
+                    } else {
+                        tests_failed += 1;
+                        let err_msg = o.error.as_deref().unwrap_or("assertion failed");
+                        if let Some(ref ce) = o.shrunk_counterexample {
+                            details.push(format!(
+                                "property `{}` failed: {} (counterexample: {})",
+                                o.name, err_msg, ce
+                            ));
+                        } else {
+                            details.push(format!("test `{}` failed: {}", o.name, err_msg));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tests_total = 1;
+                tests_failed = 1;
+                details.push(format!("inline test runner error: {e}"));
+            }
+        }
+    }
+
+    // Stage 3: Game-Hop Prover & Bound Algebra
     let prover_cfg = ProverConfig {
         strict_l3: compiled.ir.level == Level::L3,
         ..ProverConfig::default()
     };
     let prover_report = prove_ir(&compiled.ir, &prover_cfg);
-    let open_admits: usize = prover_report.theorems.iter().map(|t| t.admit_count).sum();
+    let open_admits: usize = compiled
+        .ir
+        .theorem_items
+        .iter()
+        .map(|t| t.admit_count)
+        .sum::<usize>()
+        .max(prover_report.theorems.iter().map(|t| t.admit_count).sum());
     if open_admits > 0 {
         details.push(format!("{open_admits} open admit_hop(s) remaining"));
+    }
+    for d in prover_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .take(3)
+    {
+        details.push(format!("[{}] {}", d.code, d.message));
     }
 
     let mut verdict = OvenVerdict::Baked;
@@ -249,17 +431,18 @@ fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileRep
             .unwrap_or(OvenVerdict::Burnt);
         verdict = worst_verdict(verdict, diag_worst);
     }
-    if legacy_broken {
-        verdict = worst_verdict(verdict, OvenVerdict::Burnt);
-    }
     if !analysis.witnesses.is_empty()
         || matches!(
             analysis.verdict,
-            OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Raw
+            OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked | OvenVerdict::Raw
         )
     {
         verdict = worst_verdict(verdict, analysis.verdict);
-        if !analysis.witnesses.is_empty() {
+        if analysis
+            .witnesses
+            .iter()
+            .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
+        {
             verdict = worst_verdict(verdict, OvenVerdict::Burnt);
         }
     }
@@ -268,243 +451,184 @@ fn verify_single_oven_file(path: &Path, source: &str) -> (Level, ArtifactFileRep
         verdict = OvenVerdict::ParBaked;
     }
 
-    let total_errors = static_errors.len()
+    let mut total_errors = static_errors.len()
         + prover_report
             .diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
             .count();
 
-    (
+    // Stage 4: Shared Kernel Certification (zero drift with `oven bake`)
+    let mut cert_backend = "None".to_string();
+    let mut certificates_verified = 0usize;
+    let mut certificates_failed = 0usize;
+    let mut cert_blake3: Option<String> = None;
+    let mut emitted_cert_path: Option<String> = None;
+
+    let stage12_clean = static_errors.is_empty()
+        && !matches!(
+            verdict,
+            OvenVerdict::Raw | OvenVerdict::Underbaked | OvenVerdict::Burnt | OvenVerdict::BurntWeak
+        );
+
+    if !prover_report.theorems.is_empty() && stage12_clean {
+        let emit_cert_file: Option<PathBuf> = opts.emit_certs.map(|dir| {
+            let rel_no_ext = rel_posix.strip_suffix(".oven").unwrap_or(rel_posix);
+            dir.join(format!("{rel_no_ext}.cert.json"))
+        });
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("module");
+        let (certify_rust, certify_lean, certify_both) = match cert_mode {
+            ArtifactCertMode::RustOnly => (true, false, false),
+            ArtifactCertMode::LeanOnly => (false, true, false),
+            ArtifactCertMode::Both => (false, false, true),
+        };
+        let s4_opts = Stage4CertOptions {
+            export_lean: None,
+            emit_cert: emit_cert_file.as_deref(),
+            lean_root_override: opts.lean_root,
+            certify_rust,
+            certify_lean,
+            certify_both,
+            no_lean: false,
+        };
+        let s4 = certify_prover_report(
+            &compiled.ir,
+            &prover_report,
+            compiled.ir.level,
+            stem,
+            &s4_opts,
+        )?;
+        cert_backend = s4.cert_backend.to_string();
+        certificates_verified = s4.certificates_verified;
+        certificates_failed = s4.certificates_failed;
+        cert_blake3 = s4.cert_blake3;
+        emitted_cert_path = s4.emitted_cert_path;
+        for d in &s4.diagnostics {
+            if d.severity == Severity::Error {
+                total_errors += 1;
+                details.push(format!("[{}] {}", d.code, d.message));
+            }
+        }
+        if let Some(impact) = s4.verdict_impact {
+            verdict = worst_verdict(verdict, impact);
+        }
+        if certificates_failed > 0 && !matches!(verdict, OvenVerdict::Burnt | OvenVerdict::Underbaked)
+        {
+            verdict = worst_verdict(verdict, OvenVerdict::Underbaked);
+        }
+    } else if !prover_report.theorems.is_empty() {
+        cert_backend = "Uncertified".to_string();
+    }
+
+    if tests_failed > 0
+        && !matches!(
+            verdict,
+            OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked
+        )
+    {
+        verdict = OvenVerdict::Raw;
+    }
+
+    Ok((
         compiled.ir.level,
         ArtifactFileReport {
-            path: path.display().to_string(),
+            path: rel_posix.to_string(),
             blake3: file_hash,
             level: level_name(compiled.ir.level).to_string(),
             verdict,
             theorems: prover_report.theorems.len(),
             open_admits,
             errors: total_errors,
-            attack_witnesses: analysis.witnesses.len() + usize::from(legacy_broken),
+            attack_witnesses: analysis.witnesses.len(),
+            tests_total,
+            tests_passed,
+            tests_failed,
+            cert_backend,
+            certificates_verified,
+            certificates_failed,
+            cert_blake3,
+            emitted_cert_path,
             details,
         },
-    )
+    ))
 }
 
-fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Ident(s) => {
-            out.insert(s.clone());
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_expr_idents(&lhs.node, out);
-            collect_expr_idents(&rhs.node, out);
-        }
-        Expr::Unary { expr: inner, .. } => {
-            collect_expr_idents(&inner.node, out);
-        }
-        Expr::Call { callee, args, .. } => {
-            collect_expr_idents(&callee.node, out);
-            for a in args {
-                collect_expr_idents(&a.value.node, out);
-            }
-        }
-        Expr::Tuple(items) | Expr::List(items) | Expr::Set(items) => {
-            for it in items {
-                collect_expr_idents(&it.node, out);
-            }
-        }
-        Expr::Field { base, .. } => collect_expr_idents(&base.node, out),
-        Expr::Index { base, index } => {
-            collect_expr_idents(&base.node, out);
-            collect_expr_idents(&index.node, out);
-        }
-        _ => {}
-    }
-}
-
-fn check_fs_missing_commitment(ast: &SourceFile) -> bool {
-    for item in &ast.items {
-        if let TopDecl::Fn { body, .. } = &item.node {
-            let mut defs = BTreeSet::new();
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    ..
-                } = &st.node
-                {
-                    defs.insert(lhs.as_str());
-                }
-            }
-            let has_comm = defs.iter().any(|d| matches!(*d, "R" | "A" | "comm" | "commitment"));
-            let has_resp = defs.iter().any(|d| matches!(*d, "z" | "resp" | "response"));
-            if !(has_comm && has_resp) {
-                continue;
-            }
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    value,
-                    ..
-                } = &st.node
-                    && matches!(lhs.as_str(), "c" | "chal" | "challenge")
-                    && let Expr::Call { callee, args, .. } = &value.node
-                    && let Expr::Ident(fn_name) = &callee.node
-                    && matches!(fn_name.as_str(), "H" | "RO" | "Hash" | "SHA256" | "BLAKE3")
-                {
-                    let mut arg_ids = BTreeSet::new();
-                    for a in args {
-                        collect_expr_idents(&a.value.node, &mut arg_ids);
-                    }
-                    let binds_comm = arg_ids
-                        .iter()
-                        .any(|id| matches!(id.as_str(), "R" | "A" | "t" | "comm" | "commitment"));
-                    if !binds_comm {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn check_constant_reused_nonce(ast: &SourceFile) -> bool {
-    for item in &ast.items {
-        if let TopDecl::Fn { body, .. } = &item.node {
-            let mut const_nonces = BTreeSet::new();
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    value,
-                    ..
-                } = &st.node
-                {
-                    let low = lhs.to_ascii_lowercase();
-                    let is_nonce = matches!(low.as_str(), "k" | "r" | "nonce" | "iv")
-                        || low.starts_with("k_")
-                        || low.starts_with("r_")
-                        || low.contains("nonce");
-                    if is_nonce && matches!(value.node, Expr::Int(_)) {
-                        const_nonces.insert(lhs.clone());
-                    }
-                }
-            }
-            for nonce in const_nonces {
-                let mut uses = 0usize;
-                for st in body {
-                    if let Stmt::Assign {
-                        pattern: Pattern::Ident(lhs),
-                        value,
-                        ..
-                    } = &st.node
-                        && lhs != &nonce
-                    {
-                        let mut ids = BTreeSet::new();
-                        collect_expr_idents(&value.node, &mut ids);
-                        if ids.contains(&nonce) {
-                            uses += 1;
-                        }
-                    }
-                }
-                if uses >= 2 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn run_strict_audit(lean_root_opt: Option<&Path>) -> StrictAuditSummary {
+fn run_strict_audit(lean_root_opt: Option<&Path>, no_lean: bool) -> StrictAuditSummary {
     let mut notes = Vec::new();
-    let suite = soundness_mutant_suite();
-    let lean_root = find_lean_root(lean_root_opt);
+    let (rows, lean_root) = run_soundness_mutant_suite(lean_root_opt, !no_lean);
 
-    let mut killed = 0usize;
-    let mut total_checked = 0usize;
-    for spec in &suite {
-        // LRAT mutant requires lean_root; skip only if lean_root missing (note below)
-        if spec.id == "MUT-LRAT-CORRUPT" {
-            if let Some(ref lr) = lean_root {
-                total_checked += 1;
-                let corrupted_lrat = "1 0\n2 99 0 1 0\n";
-                if proofoven_lean_bridge::verify_lrat_payload(&[vec![1], vec![-1]], corrupted_lrat, lr)
-                    .is_err()
-                {
-                    killed += 1;
-                }
-            }
-            continue;
-        }
-        total_checked += 1;
-        let is_killed = match proofoven_syntax::parse(spec.mutated_source) {
-            Err(_) => true,
-            Ok(ast) => {
-                let compiled = lower_and_check(ast.clone());
-                let mut diags = compiled.diagnostics;
-                diags.extend(check_adequacy(&compiled.ir));
-                let has_static_err = diags.iter().any(|d| d.severity == Severity::Error);
-                let analysis = run_l1_falsifier(&compiled.ir);
-                let has_burn = !analysis.witnesses.is_empty()
-                    || matches!(analysis.verdict, OvenVerdict::Burnt | OvenVerdict::Raw);
-                let prover = prove_ir(
-                    &compiled.ir,
-                    &ProverConfig {
-                        strict_l3: compiled.ir.level == Level::L3,
-                        ..ProverConfig::default()
-                    },
-                );
-                let prover_fail = !matches!(prover.verdict, OvenVerdict::Baked | OvenVerdict::Proofed);
-                let legacy_hit = scan_legacy_primitives(&ast).into_iter().any(|f| {
-                    (f.in_protocol.is_some() || f.is_import)
-                        && matches!(f.primitive.status, PrimitiveStatus::Broken)
-                });
-                let ast_mutant_hit =
-                    check_fs_missing_commitment(&ast) || check_constant_reused_nonce(&ast);
-                has_static_err || has_burn || prover_fail || legacy_hit || ast_mutant_hit
-            }
-        };
-        if is_killed {
-            killed += 1;
-        }
-    }
-
+    let total_checked = rows.len();
+    let killed = rows.iter().filter(|r| r.killed).count();
     let kill_rate = if total_checked > 0 {
         (killed as f64 / total_checked as f64) * 100.0
     } else {
         0.0
     };
+    for r in rows.iter().filter(|r| !r.killed) {
+        notes.push(format!(
+            "Mutant {} survived (observed: {}, detail: {})",
+            r.id, r.observed_code, r.detail
+        ));
+    }
 
-    let (lean_bijection_ok, lean_axiom_hygiene_clean, forbidden_axioms) = match &lean_root {
-        Some(lr) => match audit_axioms_and_bijection(lr) {
+    if no_lean {
+        notes.push(
+            "Lean 4 audit skipped (--no-lean); mutants verified via pure-Rust + proofoven-certcheck"
+                .to_string(),
+        );
+        let passed = total_checked > 0 && killed == total_checked;
+        return StrictAuditSummary {
+            mutation_suite: "soundness".to_string(),
+            mutants_total: total_checked,
+            mutants_killed: killed,
+            mutation_kill_rate: kill_rate,
+            lean_root: None,
+            lean_skipped: true,
+            lean_bijection_ok: None,
+            lean_axiom_hygiene_clean: None,
+            forbidden_axioms: Vec::new(),
+            passed,
+            notes,
+        };
+    }
+
+    // Strict mode WITHOUT --no-lean: NEVER silently skip Lean 4!
+    let (lean_bijection_ok, lean_axiom_hygiene_clean, forbidden_axioms, lean_ok) = match &lean_root
+    {
+        Some(lr) if is_valid_lean_root(lr) => match audit_axioms_and_bijection(lr) {
             Ok(rep) => {
                 if !rep.passed {
                     notes.push("Lean 4 axiom/bijection audit reported issues".to_string());
                 }
-                (
-                    Some(rep.bijection_ok),
-                    Some(rep.forbidden_axioms.is_empty()),
-                    rep.forbidden_axioms,
-                )
+                let axioms_clean = rep.forbidden_axioms.is_empty();
+                let ok = rep.passed && rep.bijection_ok && axioms_clean;
+                (Some(rep.bijection_ok), Some(axioms_clean), rep.forbidden_axioms, ok)
             }
             Err(e) => {
-                notes.push(format!("Lean 4 axiom audit unavailable: {e}"));
-                (None, None, Vec::new())
+                notes.push(format!("Lean 4 axiom/bijection audit failed: {e}"));
+                (None, None, Vec::new(), false)
             }
         },
+        Some(lr) => {
+            notes.push(format!(
+                "Lean 4 workspace invalid (missing lakefile.toml/lakefile.lean): {}",
+                lr.display()
+            ));
+            (None, None, Vec::new(), false)
+        }
         None => {
-            notes.push("`lean/` directory not found; skipped Lean 4 axiom hygiene audit".to_string());
-            (None, None, Vec::new())
+            notes.push(
+                "Lean 4 workspace (`lean/`) not found; --strict requires Lean 4 unless --no-lean is explicitly passed"
+                    .to_string(),
+            );
+            (None, None, Vec::new(), false)
         }
     };
 
-    let lean_ok = match (lean_bijection_ok, lean_axiom_hygiene_clean) {
-        (Some(b), Some(a)) => b && a,
-        (None, None) => true, // Only fail Lean check if Lean was present and failed
-        _ => false,
-    };
-    let passed = killed == total_checked && total_checked > 0 && lean_ok;
+    let passed = total_checked > 0 && killed == total_checked && lean_ok;
 
     StrictAuditSummary {
         mutation_suite: "soundness".to_string(),
@@ -512,6 +636,7 @@ fn run_strict_audit(lean_root_opt: Option<&Path>) -> StrictAuditSummary {
         mutants_killed: killed,
         mutation_kill_rate: kill_rate,
         lean_root: lean_root.map(|p| p.display().to_string()),
+        lean_skipped: false,
         lean_bijection_ok,
         lean_axiom_hygiene_clean,
         forbidden_axioms,
@@ -522,9 +647,7 @@ fn run_strict_audit(lean_root_opt: Option<&Path>) -> StrictAuditSummary {
 
 pub fn cmd_verify_artifact(
     target: &Path,
-    out_badge: Option<&Path>,
-    strict: bool,
-    lean_root: Option<&Path>,
+    opts: &VerifyArtifactOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
@@ -537,20 +660,44 @@ pub fn cmd_verify_artifact(
         return 1;
     }
 
-    let (oven_files, kitchen_path) = if target.is_file() {
-        let k = target
-            .parent()
-            .map(|p| p.join("ProofOven.kitchen"))
-            .filter(|p| p.is_file());
-        (vec![target.to_path_buf()], k)
-    } else {
-        let mut files = Vec::new();
-        collect_oven_files_recursive(target, &mut files);
-        let k = target.join("ProofOven.kitchen");
-        (files, k.is_file().then_some(k))
-    };
+    let (oven_entries, kitchen_path, lock_path): (Vec<(String, PathBuf)>, Option<PathBuf>, Option<PathBuf>) =
+        if target.is_file() {
+            let parent = target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let k = parent.join("ProofOven.kitchen");
+            let l = parent.join("proofoven.lock");
+            let norm_name = target
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| normalize_posix_path(target));
+            (
+                vec![(norm_name, target.to_path_buf())],
+                k.is_file().then_some(k),
+                l.is_file().then_some(l),
+            )
+        } else {
+            let mut files = Vec::new();
+            collect_oven_files_recursive(target, &mut files);
+            let mut entries: Vec<(String, PathBuf)> = files
+                .into_iter()
+                .map(|p| {
+                    let rel = p.strip_prefix(target).unwrap_or(&p);
+                    (normalize_posix_path(rel), p)
+                })
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let k = target.join("ProofOven.kitchen");
+            let l = target.join("proofoven.lock");
+            (
+                entries,
+                k.is_file().then_some(k),
+                l.is_file().then_some(l),
+            )
+        };
 
-    if oven_files.is_empty() {
+    if oven_entries.is_empty() {
         emit_io_error(
             &target.display().to_string(),
             &format!("no `.oven` files found in `{}`", target.display()),
@@ -559,99 +706,169 @@ pub fn cmd_verify_artifact(
         return 1;
     }
 
-    let mut hasher = blake3::Hasher::new();
+    // Read all files up front and compute deterministic, path-normalized BLAKE3 digest
+    let mut hash_items: Vec<(String, Vec<u8>)> = Vec::new();
     let mut kitchen_included = false;
-    if let Some(ref kp) = kitchen_path
-        && let Ok(kbytes) = fs::read(kp)
-    {
-        hasher.update(b"ProofOven.kitchen\0");
-        hasher.update(&kbytes);
-        hasher.update(b"\0");
-        kitchen_included = true;
+    if let Some(ref kp) = kitchen_path {
+        match fs::read(kp) {
+            Ok(bytes) => {
+                hash_items.push(("ProofOven.kitchen".to_string(), bytes));
+                kitchen_included = true;
+            }
+            Err(e) => {
+                emit_io_error(&kp.display().to_string(), &e.to_string(), cfg);
+                return 1;
+            }
+        }
+    }
+    let mut lockfile_included = false;
+    if let Some(ref lp) = lock_path {
+        match fs::read(lp) {
+            Ok(bytes) => {
+                hash_items.push(("proofoven.lock".to_string(), bytes));
+                lockfile_included = true;
+            }
+            Err(e) => {
+                emit_io_error(&lp.display().to_string(), &e.to_string(), cfg);
+                return 1;
+            }
+        }
     }
 
-    let mut file_reports = Vec::with_capacity(oven_files.len());
-    let mut overall_verdict = OvenVerdict::Baked;
-    let mut highest_level = Level::L0;
-    let mut total_theorems = 0usize;
-    let mut open_admits = 0usize;
-    let mut total_errors = 0usize;
-    let mut attack_witnesses = 0usize;
-
-    for file_path in &oven_files {
-        let rel = file_path
-            .strip_prefix(target)
-            .unwrap_or(file_path)
-            .display()
-            .to_string();
-        let source = match fs::read_to_string(file_path) {
+    let mut oven_sources: Vec<(String, PathBuf, String)> = Vec::with_capacity(oven_entries.len());
+    for (rel_posix, file_path) in oven_entries {
+        let source = match fs::read_to_string(&file_path) {
             Ok(s) => s,
             Err(e) => {
                 emit_io_error(&file_path.display().to_string(), &e.to_string(), cfg);
                 return 1;
             }
         };
-        hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(source.as_bytes());
-        hasher.update(b"\0");
+        hash_items.push((rel_posix.clone(), source.as_bytes().to_vec()));
+        oven_sources.push((rel_posix, file_path, source));
+    }
 
-        let (lvl, rep) = verify_single_oven_file(file_path, &source);
-        if level_rank(lvl) > level_rank(highest_level) {
-            highest_level = lvl;
+    hash_items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    let mut hashed_files = Vec::with_capacity(hash_items.len());
+    for (norm_name, bytes) in &hash_items {
+        hasher.update(norm_name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(bytes);
+        hasher.update(b"\0");
+        hashed_files.push(norm_name.clone());
+    }
+    let artifact_blake3 = hasher.finalize().to_hex().to_string();
+    let short_blake3 = artifact_blake3[..12.min(artifact_blake3.len())].to_string();
+
+    let cert_mode = resolve_cert_mode(opts);
+
+    let mut file_reports = Vec::with_capacity(oven_sources.len());
+    let mut overall_verdict = OvenVerdict::Baked;
+    let mut lowest_level = Level::L3;
+    let mut total_theorems = 0usize;
+    let mut open_admits = 0usize;
+    let mut total_errors = 0usize;
+    let mut attack_witnesses = 0usize;
+    let mut tests_total = 0usize;
+    let mut tests_passed = 0usize;
+    let mut tests_failed = 0usize;
+    let mut certificates_verified = 0usize;
+    let mut certificates_failed = 0usize;
+
+    for (rel_posix, file_path, source) in &oven_sources {
+        let (lvl, rep) = match verify_single_oven_file(file_path, rel_posix, source, cert_mode, opts)
+        {
+            Ok(pair) => pair,
+            Err((err_target, err_msg)) => {
+                emit_io_error(&err_target, &err_msg, cfg);
+                return 1;
+            }
+        };
+        if level_rank(lvl) < level_rank(lowest_level) {
+            lowest_level = lvl;
         }
         overall_verdict = worst_verdict(overall_verdict, rep.verdict);
         total_theorems += rep.theorems;
         open_admits += rep.open_admits;
         total_errors += rep.errors;
         attack_witnesses += rep.attack_witnesses;
+        tests_total += rep.tests_total;
+        tests_passed += rep.tests_passed;
+        tests_failed += rep.tests_failed;
+        certificates_verified += rep.certificates_verified;
+        certificates_failed += rep.certificates_failed;
         file_reports.push(rep);
     }
 
-    let artifact_blake3 = hasher.finalize().to_hex().to_string();
-    let short_blake3 = artifact_blake3[..12.min(artifact_blake3.len())].to_string();
-    let strict_audit = if strict {
-        Some(run_strict_audit(lean_root))
+    let strict_audit = if opts.strict {
+        Some(run_strict_audit(opts.lean_root, opts.no_lean))
     } else {
         None
     };
     let strict_failed = strict_audit.as_ref().is_some_and(|s| !s.passed)
-        || (strict && open_admits > 0);
+        || (opts.strict && open_admits > 0);
 
-    let (badge_tier, badge_label, ok, exit_code) = if strict_failed
+    let all_files_l3 = lowest_level == Level::L3;
+    let rigor_level = level_name(lowest_level).to_string();
+
+    let is_failed = strict_failed
         || total_errors > 0
+        || tests_failed > 0
+        || attack_witnesses > 0
+        || certificates_failed > 0
         || matches!(
             overall_verdict,
             OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked | OvenVerdict::Raw
-        )
-    {
+        );
+
+    let all_theorem_files_certified = file_reports.iter().all(|f| {
+        f.theorems == 0 || (f.certificates_verified >= f.theorems && f.certificates_failed == 0)
+    });
+
+    let is_gold = !is_failed
+        && open_admits == 0
+        && overall_verdict == OvenVerdict::Baked
+        && all_files_l3
+        && total_theorems >= 1
+        && certificates_verified >= total_theorems
+        && certificates_failed == 0
+        && all_theorem_files_certified;
+
+    let cert_backend = if total_theorems == 0 {
+        "None".to_string()
+    } else if is_gold {
+        match cert_mode {
+            ArtifactCertMode::Both => "Dual-Certified (Rust + Lean 4)".to_string(),
+            ArtifactCertMode::LeanOnly => "Lean-Certified (Lean 4)".to_string(),
+            ArtifactCertMode::RustOnly => "Rust-Checked (proofoven-certcheck)".to_string(),
+        }
+    } else {
+        "Uncertified".to_string()
+    };
+
+    let (badge_tier, ok, exit_code) = if is_failed {
         let code = if matches!(overall_verdict, OvenVerdict::Burnt | OvenVerdict::Underbaked) {
             3
         } else {
             1
         };
-        (
-            "Failed".to_string(),
-            format!("ProofOven Unverified · Failed · BLAKE3:{short_blake3}"),
-            false,
-            code,
-        )
-    } else if overall_verdict == OvenVerdict::ParBaked || open_admits > 0 {
-        (
-            "Silver / Functional".to_string(),
-            format!("ProofOven Functional · Par-Baked · BLAKE3:{short_blake3}"),
-            true,
-            0,
-        )
+        ("Failed".to_string(), false, code)
+    } else if is_gold {
+        ("Gold / Certified".to_string(), true, 0)
     } else {
-        let lvl_str = level_name(highest_level);
-        (
-            "Gold / Certified".to_string(),
-            format!("ProofOven Verified · {lvl_str} Certified · BLAKE3:{short_blake3}"),
-            true,
-            0,
-        )
+        ("Silver / Functional".to_string(), true, 0)
     };
+
+    let badge_label = format_badge_status_text(
+        &badge_tier,
+        &rigor_level,
+        &cert_backend,
+        opts.no_lean,
+        open_admits,
+        overall_verdict,
+        &short_blake3,
+    );
 
     let mut receipt = ArtifactBadgeV1 {
         schema: "ArtifactBadgeV1",
@@ -660,23 +877,32 @@ pub fn cmd_verify_artifact(
         badge_tier,
         badge_label,
         verdict: overall_verdict,
-        rigor_level: level_name(highest_level).to_string(),
+        rigor_level,
         artifact_blake3,
         short_blake3,
         kitchen_manifest_included: kitchen_included,
+        lockfile_included,
+        hashed_files,
         files_checked: file_reports.len(),
         total_theorems,
         open_admits,
         total_errors,
         attack_witnesses,
-        strict_mode: strict,
+        tests_total,
+        tests_passed,
+        tests_failed,
+        cert_backend,
+        certificates_verified,
+        certificates_failed,
+        strict_mode: opts.strict,
+        no_lean: opts.no_lean,
         strict_audit,
         badge_svg_path: None,
         files: file_reports,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
     };
 
-    if let Some(svg_path) = out_badge {
+    if let Some(svg_path) = opts.out_badge {
         if let Some(parent) = svg_path.parent()
             && !parent.as_os_str().is_empty()
             && let Err(e) = fs::create_dir_all(parent)
@@ -704,16 +930,27 @@ pub fn cmd_verify_artifact(
     let mut sec_meta = vec![
         format!("Target   {}", cfg.bold(&receipt.target)),
         format!(
-            "BLAKE3   {} (kitchen manifest: {})",
+            "BLAKE3   {} (kitchen: {}, lockfile: {})",
             cfg.cyan(&receipt.artifact_blake3),
-            if receipt.kitchen_manifest_included { "yes" } else { "no" }
+            if receipt.kitchen_manifest_included { "yes" } else { "no" },
+            if receipt.lockfile_included { "yes" } else { "no" }
         ),
         format!(
-            "Summary  {} file(s) · {} theorem(s) · {} open admit(s) · {} witness(es)",
+            "Summary  {} file(s) · {} theorem(s) ({} certified, {} failed) · {} test(s) ({} passed, {} failed) · {} admit(s) · {} witness(es)",
             receipt.files_checked,
             receipt.total_theorems,
+            receipt.certificates_verified,
+            receipt.certificates_failed,
+            receipt.tests_total,
+            receipt.tests_passed,
+            receipt.tests_failed,
             receipt.open_admits,
             receipt.attack_witnesses
+        ),
+        format!(
+            "Backend  {}{}",
+            cfg.bold(&receipt.cert_backend),
+            if receipt.no_lean { " (no-lean)" } else { "" }
         ),
         format!("Badge    {}", cfg.bold(&receipt.badge_label)),
     ];
@@ -724,11 +961,15 @@ pub fn cmd_verify_artifact(
     let mut sec_files = Vec::new();
     for f in &receipt.files {
         sec_files.push(format!(
-            "  {}  [{}]  {}  (theorems={}, admits={}, witnesses={})",
+            "  {}  [{}]  {}  (theorems={}, certs={}/{}, tests={}/{}, admits={}, witnesses={})",
             f.path,
             f.level,
             f.verdict.label(),
             f.theorems,
+            f.certificates_verified,
+            f.theorems,
+            f.tests_passed,
+            f.tests_total,
             f.open_admits,
             f.attack_witnesses
         ));
@@ -746,11 +987,12 @@ pub fn cmd_verify_artifact(
                 sa.mutants_killed, sa.mutants_total, sa.mutation_kill_rate
             ),
         ];
-        if let (Some(b), Some(a)) = (sa.lean_bijection_ok, sa.lean_axiom_hygiene_clean) {
-            s.push(format!(
-                "  Lean 4   bijection={}  axioms_clean={}",
-                b, a
-            ));
+        if sa.lean_skipped {
+            s.push("  Lean 4   skipped (no-lean)".to_string());
+        } else if let (Some(b), Some(a)) = (sa.lean_bijection_ok, sa.lean_axiom_hygiene_clean) {
+            s.push(format!("  Lean 4   bijection={}  axioms_clean={}", b, a));
+        } else {
+            s.push("  Lean 4   FAILED / UNAVAILABLE".to_string());
         }
         for n in &sa.notes {
             s.push(format!("  Note     {n}"));

@@ -306,25 +306,48 @@ Evaluates ProofOven's canonical **24-protocol Exotic Completeness Matrix (`EX-01
 | **4. Proof / Bound / Complexity** | `0–4` | `oven bake` proof checking, bound algebra, and concrete bit-security estimation |
 | **5. LaTeX / Artifact Portability** | `0–4` | Valid synchronized `oven cook --to latex` fragment generation and drift check |
 
-### `oven verify-artifact` — Conference Artifact Verification & SVG Badges
+### `oven verify-artifact`: Conference Artifact Verification & SVG Badges
 
 ```bash
-oven verify-artifact <path> [--out-badge <badge.svg>] [--strict] [--lean-root <dir>] [--format rich|plain|json]
+oven verify-artifact <path> \
+  [--out-badge <badge.svg>] \
+  [--strict] \
+  [--certify-lean | --certify-both | --no-lean] \
+  [--emit-certs <dir>] \
+  [--lean-root <dir>] \
+  [--seed <hex|int|os>] \
+  [--format rich|plain|json]
 ```
 
-Audits a `.oven` file or full `ProofOven.kitchen` project directory end-to-end (checking syntax/types, Adequacy Gates, tests, falsifiers, and `oven bake` proofs) and emits an **`ArtifactBadgeV1`** receipt stamped with a content-addressed BLAKE3 digest:
+Audits a `.oven` file or full `ProofOven.kitchen` project directory end-to-end using the exact same Stage 1-4 pipeline as `oven bake`, executes all inline `test` and `property` blocks with a deterministic seed (default `0x50524F4F464F5645`, overridable via `--seed`), and emits an **`ArtifactBadgeV1`** receipt stamped with a path-normalized content-addressed BLAKE3 digest covering `ProofOven.kitchen`, `proofoven.lock` (when present), and every `.oven` file:
 
 | Badge Tier | Criteria |
 | :--- | :--- |
-| **`Gold / Certified`** (`★ GOLD / CERTIFIED`) | Zero errors, zero attack witnesses, zero open `admit`s, L3 certified cleanly (and passes soundness mutation kill-rate + Lean 4 axiom hygiene audit when `--strict` is set) |
-| **`Silver / Functional`** (`◐ SILVER / FUNCTIONAL`) | Zero errors and zero attack witnesses, runnable/functional spec (e.g., L1/L2 outline or remaining open `admit`s) |
-| **`Failed`** (`ProofOven Unverified · Failed`) | Compilation error, Adequacy failure, verified attack witness, or failed `--strict` mutation/axiom audit |
+| **`Gold / Certified`** (`★ GOLD / CERTIFIED`, exit `0`) | Zero parse/type/adequacy errors, zero failing tests/properties, zero attack witnesses, zero broken primitives, zero open `admit` hops, at least 1 theorem, every file at `L3`, 100% of theorems kernel-certified (`certificates_verified == total_theorems && certificates_failed == 0`), and passing `--strict` audit (when `--strict` is set) |
+| **`Silver / Functional`** (`◐ SILVER / FUNCTIONAL`, exit `0`) | Zero errors, zero failing tests/properties, zero attack witnesses, and zero broken primitives, for L0-L2 specs, executable-only specs (`0` theorems), mixed-level directories, or non-strict `Par-Baked` specs with open `admit` hops |
+| **`Failed`** (`ProofOven Unverified · Failed`, exit `1` or `3`) | Any parse/IR/adequacy error, failing inline test/property, verified attack witness, broken/weak primitive, rejected certificate or Rust/Lean divergence (`E_CERTCHECK_LEAN_DIVERGENCE`), failed `--strict` mutation/axiom audit, or open `admit` hops under `--strict` |
 
-- **`--strict`**: additionally executes the soundness mutation suite (`MUT-*`) and live Lean 4 `#print axioms` / rewrite-bijection audit (override workspace path via `--lean-root <dir>`).
-- **`--out-badge <svg>`**: renders an editorial SVG conference verification badge carrying the badge tier and short BLAKE3 provenance hash.
+| Flag | What It Controls |
+| :--- | :--- |
+| *(default)* | Pure-Rust `proofoven-certcheck` certification on every L3 theorem (`Rust-Checked`, no Lean install required) |
+| `--certify-lean` | Certifies L3 theorems through the live Lean 4 kernel (`lake env lean`) |
+| `--certify-both` | Runs BOTH `proofoven-certcheck` and live Lean 4, failing immediately on any differential divergence (`E_CERTCHECK_LEAN_DIVERGENCE`) |
+| `--strict` | Defaults to `--certify-both` (unless `--no-lean` is passed), enforces 0 open `admit` hops, runs the shared 20-operator soundness mutation suite, and runs the live Lean 4 `#print axioms` and rewrite-bijection audit (never silently skips Lean when `--no-lean` is absent) |
+| `--no-lean` | Disables Lean 4 invocation; under `--strict --no-lean`, records `lean_skipped: true`, runs 20/20 soundness mutants via pure-Rust + `proofoven-certcheck`, and marks the badge/card `no-lean` |
+| `--emit-certs <dir>` | Writes canonical `ProofCertificateV1` JSON certificates (`<dir>/<rel_no_ext>.cert.json`) compatible with standalone `oven verify-cert --source <file.oven> --both` |
+| `--lean-root <dir>` | Overrides the `lean/` Lake workspace path for `--strict`, `--certify-lean`, or `--certify-both` |
+| `--seed <hex\|int\|os>` | Sets the RNG seed used for inline `test` and `property` blocks |
+| `--out-badge <svg>` | Renders an editorial SVG conference verification badge carrying the badge tier, certification backend, and short BLAKE3 provenance hash |
 
 ```bash
-oven verify-artifact paper_artifact/ --strict --out-badge paper_artifact/badge.svg
+# Default pure-Rust L3 kernel-certified verification
+oven verify-artifact paper_artifact/ --out-badge paper_artifact/badge.svg
+
+# Strict conference audit (dual Rust + Lean 4 certification, 20/20 mutants, axiom hygiene) + certificate export
+oven verify-artifact paper_artifact/ --strict --emit-certs paper_artifact/certs/ --out-badge paper_artifact/badge.svg
+
+# Strict offline audit without Lean 4 (pure-Rust certcheck + 20/20 pure-Rust mutants)
+oven verify-artifact paper_artifact/ --strict --no-lean
 ```
 
 ---
@@ -347,7 +370,7 @@ oven verify-artifact paper_artifact/ --strict --out-badge paper_artifact/badge.s
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
 | **`oven studio`** | `oven studio [<file.oven>] [--check] [--port <port>]` | Launches the ProofOven Tauri 2 Studio desktop workbench (`--check` probes Studio workspace, `oven` binary, `bun`/`npm`, and Lean 4 readiness; see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven exotic-scorecard`** | `oven exotic-scorecard [--dir <path>]` | Evaluates the 24-protocol Exotic Completeness Matrix (`EX-01`..`EX-24`) on the 5-Axis 0–20 rubric |
-| **`oven verify-artifact`** | `oven verify-artifact <path> [--strict] [--out-badge <svg>] [--lean-root <dir>]` | End-to-end conference artifact verifier emitting `ArtifactBadgeV1` receipts (`Gold / Certified`, `Silver / Functional`, `Failed`) and SVG badges |
+| **`oven verify-artifact`** | `oven verify-artifact <path> [--strict] [--certify-lean\|--certify-both\|--no-lean] [--emit-certs <dir>] [--out-badge <svg>] [--lean-root <dir>] [--seed <hex\|int>]` | Kernel-certified conference artifact verifier running inline tests/properties, shared Stage 4 certification, and strict soundness/axiom audits, emitting `ArtifactBadgeV1` receipts and SVG badges |
 | **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
 | **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager; supports `oven pantry install @pack/* --mirror <PATH\|file://>` for offline/local mirrors (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
 | **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |

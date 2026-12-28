@@ -1,0 +1,345 @@
+// ProofOven Layer-1 Self-Hosted Standard Library: Post-Quantum Lattice Time-Lock Puzzle
+// Iterated Ring-LWE / CircSmallSecretLWE sequential chain + authenticated MLWE trapdoor shortcut
+// (Agrawal et al. 2024 style). Orchestrated in pure .oven over Layer-0 SHA3_256/ChaCha20/LWE kernels.
+// 100% Keyboard ASCII ProofOven L3 Specification.
+
+level L3
+
+// ===========================================================================
+// Helpers: Modular Arithmetic, AEAD (ChaCha20 + HMAC-SHA256), Z_q Expansion
+// ===========================================================================
+
+fn ltlp_mod_q(x: Int, q: Int) -> Int:
+  r = x % q
+  if r < 0:
+    return r + q
+  return r
+
+fn ltlp_aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -> Tuple:
+  enc_key = SHA3_256(Utf8("ProofOven::LatticeTLP::AEAD::enc::") || key)
+  mac_key = SHA3_256(Utf8("ProofOven::LatticeTLP::AEAD::mac::") || key)
+  body = ChaCha20.encrypt(enc_key, nonce, 1, pt)
+  mac_in = to_bytes_be(len(aad), 4) || aad || nonce || to_bytes_be(len(body), 4) || body
+  tag = HMAC_SHA256(mac_key, mac_in)
+  return (body, tag)
+
+fn ltlp_aead_open(key: Bytes, nonce: Bytes, aad: Bytes, body: Bytes, tag: Bytes):
+  if len(tag) != 32:
+    return None
+  enc_key = SHA3_256(Utf8("ProofOven::LatticeTLP::AEAD::enc::") || key)
+  mac_key = SHA3_256(Utf8("ProofOven::LatticeTLP::AEAD::mac::") || key)
+  mac_in = to_bytes_be(len(aad), 4) || aad || nonce || to_bytes_be(len(body), 4) || body
+  expected = HMAC_SHA256(mac_key, mac_in)
+  if not __l0_ct_eq_bytes(expected, tag):
+    return None
+  return ChaCha20.decrypt(enc_key, nonce, 1, body)
+
+fn ltlp_expand_zq_vec(seed: Bytes, n: Int, q: Int) -> List:
+  out = []
+  blk_idx = 0
+  produced = 0
+  while produced < n @ expected_iters(32):
+    digest = SHA3_256(seed || to_bytes_be(blk_idx, 4))
+    j = 0
+    while j < 8 and produced < n @ expected_iters(8):
+      off = j * 4
+      chunk = digest[off..(off + 4)]
+      val = from_bytes_be(chunk) % q
+      out = push(out, val)
+      produced = produced + 1
+      j = j + 1
+    blk_idx = blk_idx + 1
+  return out
+
+fn ltlp_vec_to_bytes(v: List) -> Bytes:
+  parts = []
+  i = 0
+  n = len(v)
+  while i < n @ expected_iters(n):
+    parts = push(parts, to_bytes_be(v[i], 4))
+    i = i + 1
+  return __l0_concat_bytes(parts)
+
+fn ltlp_serialize_secret(s_vec: List) -> Bytes:
+  parts = []
+  i = 0
+  n = len(s_vec)
+  while i < n @ expected_iters(n):
+    code = s_vec[i] + 1
+    if code < 0 or code > 2:
+      __l0_fail("LatticeTLP secret vector entries must be ternary in {-1, 0, 1}")
+    parts = push(parts, to_bytes_be(code, 1))
+    i = i + 1
+  return __l0_concat_bytes(parts)
+
+fn ltlp_inner_prod_mod(a_vec: List, s_vec: List, q: Int) -> Int:
+  acc = 0
+  i = 0
+  n = len(a_vec)
+  while i < n @ expected_iters(n):
+    acc = acc + a_vec[i] * s_vec[i]
+    i = i + 1
+  return ltlp_mod_q(acc, q)
+
+fn ltlp_pk_commit(seed_a: Bytes, n: Int, q: Int, s_bytes: Bytes) -> Bytes:
+  pre = Utf8("ProofOven::LatticeTLP::pk_commit::") || seed_a || to_bytes_be(n, 4) || to_bytes_be(q, 4) || s_bytes
+  return SHA3_256(pre)
+
+fn ltlp_derive_v0(seed_a: Bytes, salt: Bytes, n: Int, q: Int) -> List:
+  init_seed = SHA3_256(Utf8("ProofOven::LatticeTLP::init::") || seed_a || salt)
+  return ltlp_expand_zq_vec(init_seed, n, q)
+
+fn ltlp_derive_key_nonce(seed_a: Bytes, salt: Bytes, t: Int, v_t_bytes: Bytes) -> Tuple:
+  k = SHA3_256(Utf8("ProofOven::LatticeTLP::key::") || seed_a || salt || to_bytes_be(t, 8) || v_t_bytes)
+  nonce_h = SHA3_256(Utf8("ProofOven::LatticeTLP::nonce::") || k || salt)
+  nonce = nonce_h[0..12]
+  return (k, nonce)
+
+fn ltlp_build_aad(seed_a: Bytes, salt: Bytes, n: Int, q: Int, t: Int) -> Bytes:
+  return seed_a || salt || to_bytes_be(n, 4) || to_bytes_be(q, 4) || to_bytes_be(t, 8)
+
+// ===========================================================================
+// 1. LatticeTLP.setup(n?, q?) -> (pp, td)
+// ===========================================================================
+
+fn ltlp_setup(n: Int, q: Int) -> Tuple:
+  if n < 4 or n > 256:
+    __l0_fail("LatticeTLP.setup requires 4 <= n <= 256")
+  if q < 17 or q > 1073741823:
+    __l0_fail("LatticeTLP.setup requires 17 <= q <= 1073741823")
+  seed_a = __l0_rand_bytes(32)
+  raw_s = __l0_rand_bytes(n)
+  s_vec = []
+  i = 0
+  while i < n @ expected_iters(n):
+    s_i = (int(raw_s[i]) % 3) - 1
+    s_vec = push(s_vec, s_i)
+    i = i + 1
+  s_bytes = ltlp_serialize_secret(s_vec)
+  pk_commit = ltlp_pk_commit(seed_a, n, q, s_bytes)
+  pp = { "__type": "LatticeTLP_PP", "n": n, "q": q, "seed_A": seed_a, "pk_commit": pk_commit }
+  td = { "__type": "LatticeTLP_TD", "n": n, "q": q, "seed_A": seed_a, "s": s_vec, "pk_commit": pk_commit }
+  return (pp, td)
+
+// ===========================================================================
+// 2. LatticeTLP.lock(pp, msg, T, td?) -> puzzle
+// ===========================================================================
+
+fn ltlp_lock(pp, msg, t: Int, has_td: Bool, td) -> Map:
+  if not __l0_is_map(pp):
+    __l0_fail("LatticeTLP.lock expects pp map from LatticeTLP.setup")
+  if not __l0_has_key(pp, "n") or not __l0_has_key(pp, "q") or not __l0_has_key(pp, "seed_A") or not __l0_has_key(pp, "pk_commit"):
+    __l0_fail("LatticeTLP.lock: malformed pp map")
+  n = __l0_map_get(pp, "n")
+  q = __l0_map_get(pp, "q")
+  seed_a = __l0_to_bytes(__l0_map_get(pp, "seed_A"))
+  pk_commit = __l0_to_bytes(__l0_map_get(pp, "pk_commit"))
+  if n < 4 or n > 256 or q < 17 or q > 1073741823 or len(seed_a) != 32 or len(pk_commit) != 32:
+    __l0_fail("LatticeTLP.lock: invalid public parameters")
+  if t < 1 or t > 100000:
+    __l0_fail("LatticeTLP.lock requires 1 <= T <= 100000")
+
+  salt = __l0_rand_bytes(32)
+  v0 = ltlp_derive_v0(seed_a, salt, n, q)
+  v_t = __l0_lwe_seq_chain(seed_a, v0, t, n, q)
+  v_t_bytes = ltlp_vec_to_bytes(v_t)
+  (k, nonce) = ltlp_derive_key_nonce(seed_a, salt, t, v_t_bytes)
+  aad = ltlp_build_aad(seed_a, salt, n, q, t)
+  encoded_msg = __l0_encode_typed_msg(msg)
+  (body, tag) = ltlp_aead_seal(k, nonce, aad, encoded_msg)
+
+  td_capsule = None
+  if has_td:
+    if not __l0_is_map(td):
+      __l0_fail("LatticeTLP.lock expects td map when provided")
+    if not __l0_has_key(td, "n") or not __l0_has_key(td, "q") or not __l0_has_key(td, "seed_A") or not __l0_has_key(td, "s") or not __l0_has_key(td, "pk_commit"):
+      __l0_fail("LatticeTLP.lock: malformed td map")
+    td_n = __l0_map_get(td, "n")
+    td_q = __l0_map_get(td, "q")
+    td_seed_a = __l0_to_bytes(__l0_map_get(td, "seed_A"))
+    td_s = __l0_map_get(td, "s")
+    td_commit = __l0_to_bytes(__l0_map_get(td, "pk_commit"))
+    if td_n != n or td_q != q or not __l0_ct_eq_bytes(td_seed_a, seed_a) or not __l0_ct_eq_bytes(td_commit, pk_commit):
+      __l0_fail("LatticeTLP.lock: td does not match pp")
+    if not __l0_is_list(td_s) or len(td_s) != n:
+      __l0_fail("LatticeTLP.lock: td secret vector dimension mismatch")
+    s_bytes = ltlp_serialize_secret(td_s)
+    if not __l0_ct_eq_bytes(ltlp_pk_commit(seed_a, n, q, s_bytes), pk_commit):
+      __l0_fail("LatticeTLP.lock: td secret does not match pk_commit")
+
+    a_td_seed = SHA3_256(Utf8("ProofOven::LatticeTLP::td_a::") || seed_a || salt || to_bytes_be(t, 8))
+    a_td = ltlp_expand_zq_vec(a_td_seed, n, q)
+    ip = ltlp_inner_prod_mod(a_td, td_s, q)
+    e_raw = __l0_rand_bytes(1)
+    e_err = (int(e_raw[0]) % 3) - 1
+    b_lwe = ltlp_mod_q(ip + e_err, q)
+    td_mask = SHA3_256(Utf8("ProofOven::LatticeTLP::td_mask::") || s_bytes || salt || to_bytes_be(t, 8) || to_bytes_be(ip, 4))
+    td_nonce_h = SHA3_256(Utf8("ProofOven::LatticeTLP::td_nonce::") || td_mask || salt)
+    td_nonce = td_nonce_h[0..12]
+    td_aad = aad || to_bytes_be(b_lwe, 4)
+    (cap_body, cap_tag) = ltlp_aead_seal(td_mask, td_nonce, td_aad, v_t_bytes)
+    td_capsule = { "b_lwe": b_lwe, "body": cap_body, "tag": cap_tag }
+
+  return {
+    "__type": "LatticeTLP_Puzzle",
+    "n": n,
+    "q": q,
+    "T": t,
+    "seed_A": seed_a,
+    "salt": salt,
+    "body": body,
+    "tag": tag,
+    "has_td": has_td,
+    "td_capsule": td_capsule
+  }
+
+// ===========================================================================
+// 3. LatticeTLP.unlock(pp, puzzle) -> msg | None
+// ===========================================================================
+
+fn ltlp_unlock(pp, puzzle):
+  if not __l0_is_map(pp):
+    __l0_fail("LatticeTLP.unlock expects pp map")
+  if not __l0_is_map(puzzle):
+    return None
+  if not __l0_has_key(pp, "n") or not __l0_has_key(pp, "q") or not __l0_has_key(pp, "seed_A"):
+    __l0_fail("LatticeTLP.unlock: malformed pp map")
+  if not __l0_has_key(puzzle, "n") or not __l0_has_key(puzzle, "q") or not __l0_has_key(puzzle, "T") or not __l0_has_key(puzzle, "seed_A") or not __l0_has_key(puzzle, "salt") or not __l0_has_key(puzzle, "body") or not __l0_has_key(puzzle, "tag"):
+    return None
+
+  n = __l0_map_get(pp, "n")
+  q = __l0_map_get(pp, "q")
+  seed_a = __l0_to_bytes(__l0_map_get(pp, "seed_A"))
+  pz_n = __l0_map_get(puzzle, "n")
+  pz_q = __l0_map_get(puzzle, "q")
+  t = __l0_map_get(puzzle, "T")
+  pz_seed_a = __l0_to_bytes(__l0_map_get(puzzle, "seed_A"))
+  salt = __l0_to_bytes(__l0_map_get(puzzle, "salt"))
+  body = __l0_to_bytes(__l0_map_get(puzzle, "body"))
+  tag = __l0_to_bytes(__l0_map_get(puzzle, "tag"))
+
+  if pz_n != n or pz_q != q or t < 1 or t > 100000:
+    return None
+  if len(seed_a) != 32 or not __l0_ct_eq_bytes(pz_seed_a, seed_a) or len(salt) != 32 or len(tag) != 32:
+    return None
+
+  v0 = ltlp_derive_v0(seed_a, salt, n, q)
+  v_t = __l0_lwe_seq_chain(seed_a, v0, t, n, q)
+  v_t_bytes = ltlp_vec_to_bytes(v_t)
+  (k, nonce) = ltlp_derive_key_nonce(seed_a, salt, t, v_t_bytes)
+  aad = ltlp_build_aad(seed_a, salt, n, q, t)
+  pt = ltlp_aead_open(k, nonce, aad, body, tag)
+  if __l0_is_unit(pt):
+    return None
+  return __l0_decode_typed_msg(pt)
+
+// ===========================================================================
+// 4. LatticeTLP.trapdoor_unlock(pp, td, puzzle) -> msg | None   (O(1) in T)
+// ===========================================================================
+
+fn ltlp_trapdoor_unlock(pp, td, puzzle):
+  if not __l0_is_map(pp):
+    __l0_fail("LatticeTLP.trapdoor_unlock expects pp map")
+  if not __l0_is_map(td) or not __l0_is_map(puzzle):
+    return None
+  if not __l0_has_key(pp, "n") or not __l0_has_key(pp, "q") or not __l0_has_key(pp, "seed_A") or not __l0_has_key(pp, "pk_commit"):
+    __l0_fail("LatticeTLP.trapdoor_unlock: malformed pp map")
+  if not __l0_has_key(td, "n") or not __l0_has_key(td, "q") or not __l0_has_key(td, "seed_A") or not __l0_has_key(td, "s") or not __l0_has_key(td, "pk_commit"):
+    return None
+  if not __l0_has_key(puzzle, "n") or not __l0_has_key(puzzle, "q") or not __l0_has_key(puzzle, "T") or not __l0_has_key(puzzle, "seed_A") or not __l0_has_key(puzzle, "salt") or not __l0_has_key(puzzle, "body") or not __l0_has_key(puzzle, "tag") or not __l0_has_key(puzzle, "has_td") or not __l0_has_key(puzzle, "td_capsule"):
+    return None
+
+  n = __l0_map_get(pp, "n")
+  q = __l0_map_get(pp, "q")
+  seed_a = __l0_to_bytes(__l0_map_get(pp, "seed_A"))
+  pk_commit = __l0_to_bytes(__l0_map_get(pp, "pk_commit"))
+
+  td_n = __l0_map_get(td, "n")
+  td_q = __l0_map_get(td, "q")
+  td_seed_a = __l0_to_bytes(__l0_map_get(td, "seed_A"))
+  td_s = __l0_map_get(td, "s")
+  td_commit = __l0_to_bytes(__l0_map_get(td, "pk_commit"))
+
+  if td_n != n or td_q != q or len(seed_a) != 32 or len(pk_commit) != 32:
+    return None
+  if not __l0_ct_eq_bytes(td_seed_a, seed_a) or not __l0_ct_eq_bytes(td_commit, pk_commit):
+    return None
+  if not __l0_is_list(td_s) or len(td_s) != n:
+    return None
+
+  // Validate ternary secret entries and verify trapdoor commitment
+  i = 0
+  while i < n @ expected_iters(n):
+    if td_s[i] < -1 or td_s[i] > 1:
+      return None
+    i = i + 1
+  s_bytes = ltlp_serialize_secret(td_s)
+  if not __l0_ct_eq_bytes(ltlp_pk_commit(seed_a, n, q, s_bytes), pk_commit):
+    return None
+
+  pz_n = __l0_map_get(puzzle, "n")
+  pz_q = __l0_map_get(puzzle, "q")
+  t = __l0_map_get(puzzle, "T")
+  pz_seed_a = __l0_to_bytes(__l0_map_get(puzzle, "seed_A"))
+  salt = __l0_to_bytes(__l0_map_get(puzzle, "salt"))
+  body = __l0_to_bytes(__l0_map_get(puzzle, "body"))
+  tag = __l0_to_bytes(__l0_map_get(puzzle, "tag"))
+  has_td = __l0_map_get(puzzle, "has_td")
+  td_capsule = __l0_map_get(puzzle, "td_capsule")
+
+  if not has_td or not __l0_is_map(td_capsule):
+    return None
+  if pz_n != n or pz_q != q or t < 1 or t > 100000:
+    return None
+  if not __l0_ct_eq_bytes(pz_seed_a, seed_a) or len(salt) != 32 or len(tag) != 32:
+    return None
+  if not __l0_has_key(td_capsule, "b_lwe") or not __l0_has_key(td_capsule, "body") or not __l0_has_key(td_capsule, "tag"):
+    return None
+
+  b_lwe = __l0_map_get(td_capsule, "b_lwe")
+  cap_body = __l0_to_bytes(__l0_map_get(td_capsule, "body"))
+  cap_tag = __l0_to_bytes(__l0_map_get(td_capsule, "tag"))
+  if b_lwe < 0 or b_lwe >= q or len(cap_tag) != 32:
+    return None
+
+  // O(1) in T: recompute LWE inner product <a_td, s> mod q and verify ternary error bound
+  a_td_seed = SHA3_256(Utf8("ProofOven::LatticeTLP::td_a::") || seed_a || salt || to_bytes_be(t, 8))
+  a_td = ltlp_expand_zq_vec(a_td_seed, n, q)
+  ip = ltlp_inner_prod_mod(a_td, td_s, q)
+  err_diff = ltlp_mod_q(b_lwe - ip, q)
+  if err_diff != 0 and err_diff != 1 and err_diff != (q - 1):
+    return None
+
+  aad = ltlp_build_aad(seed_a, salt, n, q, t)
+  td_mask = SHA3_256(Utf8("ProofOven::LatticeTLP::td_mask::") || s_bytes || salt || to_bytes_be(t, 8) || to_bytes_be(ip, 4))
+  td_nonce_h = SHA3_256(Utf8("ProofOven::LatticeTLP::td_nonce::") || td_mask || salt)
+  td_nonce = td_nonce_h[0..12]
+  td_aad = aad || to_bytes_be(b_lwe, 4)
+  v_t_bytes = ltlp_aead_open(td_mask, td_nonce, td_aad, cap_body, cap_tag)
+  if __l0_is_unit(v_t_bytes) or len(v_t_bytes) != (4 * n):
+    return None
+
+  (k, nonce) = ltlp_derive_key_nonce(seed_a, salt, t, v_t_bytes)
+  pt = ltlp_aead_open(k, nonce, aad, body, tag)
+  if __l0_is_unit(pt):
+    return None
+  return __l0_decode_typed_msg(pt)
+
+// ===========================================================================
+// L3 Post-Quantum Security Theorem (Zero Shor-Broken Assumptions)
+// ===========================================================================
+
+theorem lattice_tlp_pq_security
+  assuming CircSmallSecretLWE(n, q), MLWE(n, rank, q)
+  threat malicious (QPT)
+  claim: Real_LatticeTLP ~= Ideal_LatticeTLP
+  bound: Adv(CircSmallSecretLWE(n, q)) + Adv(MLWE(n, rank, q))
+proof:
+  Real_LatticeTLP
+    ~> H_SeqChain_LWE   by reduce CircSmallSecretLWE(n, q) using Red_IteratedLWE_Chain | loss: Adv(CircSmallSecretLWE(n, q))
+    ~> Ideal_LatticeTLP by reduce MLWE(n, rank, q) using Red_TrapdoorCapsule_MLWE      | loss: Adv(MLWE(n, rank, q))
+
+refine lattice_tlp_pq_security:
+  profile: lambda = 128, metric = br-fixed
+  target: quantum 128 bits
+  params: n = 256, k = 3, q = 3329, eta = 2

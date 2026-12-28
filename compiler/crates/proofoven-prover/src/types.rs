@@ -59,6 +59,8 @@ pub struct ComplexityEstimate {
     pub regime: SecurityRegime,
     pub metric: SecurityMetric,
     pub target_bits: f64,
+    #[serde(default)]
+    pub quantum_mode: bool,
     pub overall_provable_bits: f64,
     pub tightness_gap_bits: f64,
     pub bottleneck: String,

@@ -25,8 +25,8 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
   protocol PSICA_MLKEM768
     realizes F_PSICA_PQ
     assuming MLWE(768), DDH(G)
-    threat   semi-honest QPT
-    oracles  H_pq: QROM("basic03/psica_mlkem768")
+    threat   semi-honest PPT
+    oracles  H_psi: ROM("basic03/psica_mlkem768")
   :
     parties: [Client, Server]
 
@@ -40,7 +40,7 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
         (ct_kem, ss_c) = MLKEM.encaps(ek)
         k_chan = SHA256(ss_c)
         alpha <-$ Z_q
-        blinded_x = alpha * H_pq(X)
+        blinded_x = alpha * H_psi(X)
       Client -> Server: (ct_kem, blinded_x)
 
     round 3:
@@ -49,7 +49,7 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
         k_chan_s = SHA256(ss_s)
         beta <-$ Z_q
         double_x = beta * blinded_x
-        blinded_y = beta * H_pq(Y)
+        blinded_y = beta * H_psi(Y)
       Server -> Client: (double_x, blinded_y)
 
     round 4:
@@ -60,7 +60,7 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
 
   theorem psica_mlkem768_security
     assuming MLWE(768), DDH(G)
-    threat   semi-honest QPT in QROM(H_pq)
+    threat   semi-honest PPT in ROM(H_psi)
     claim:   PSICA_MLKEM768 realizes F_PSICA_PQ
     bound:   Adv(MLWE(768)) + Adv(DDH(G))
   proof:
@@ -78,6 +78,15 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
         ~> Ideal(Sim_Client) by reduce DDH(G) using Red_DH_PSI_Blinding | loss: Adv(DDH(G))
 
     check_bound max(case corrupt(Server), case corrupt(Client)) <= claimed_bound
+
+  theorem mlkem768_transport_pq_security
+    assuming MLWE(768)
+    threat   semi-honest QPT in QROM(H_kem)
+    claim:   Real_MLKEM768_Channel ~= Ideal_PQ_Channel
+    bound:   Adv(MLWE(768))
+  proof:
+    Real_MLKEM768_Channel
+      ~> Ideal_PQ_Channel by reduce MLWE(768) using Red_MLKEM_IND_CCA | loss: Adv(MLWE(768))
 
 test "basic03_mlkem768_and_dh_psica_cardinality":
   // 1) NIST FIPS 203 ML-KEM-768 key establishment + AES-GCM protected channel

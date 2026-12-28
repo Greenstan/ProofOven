@@ -166,7 +166,7 @@ fn assert_3way_program(label: &str, src: &str, seed: u64) -> Value {
 #[test]
 fn test_phase8_embedded_modules_integrity_and_vm_compilation() {
     let mods = list_self_hosted_modules();
-    assert_eq!(mods.len(), 12, "expected all 12 Phase 8 embedded .oven modules");
+    assert_eq!(mods.len(), 13, "expected all 13 Phase 8 embedded .oven modules");
 
     for spec in mods {
         assert!(

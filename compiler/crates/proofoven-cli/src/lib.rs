@@ -582,12 +582,24 @@ enum Commands {
         /// Output path for an editorial SVG verification badge
         #[arg(long = "out-badge")]
         out_badge: Option<PathBuf>,
-        /// Enforce soundness mutation suite & Lean 4 axiom hygiene audit
+        /// Enforce soundness mutation suite, Lean 4 axiom hygiene audit, and dual Rust+Lean certification
         #[arg(long)]
         strict: bool,
-        /// Override path to `lean/` Lake workspace directory for `--strict`
+        /// Override path to `lean/` Lake workspace directory for `--strict`, `--certify-lean`, or `--certify-both`
         #[arg(long)]
         lean_root: Option<PathBuf>,
+        /// Certify L3 theorems via live Lean 4 kernel (`lake env lean`)
+        #[arg(long = "certify-lean")]
+        certify_lean: bool,
+        /// Certify L3 theorems via BOTH `proofoven-certcheck` and live Lean 4 (differential parity)
+        #[arg(long = "certify-both")]
+        certify_both: bool,
+        /// Skip Lean 4 invocation (uses pure-Rust `proofoven-certcheck` and pure-Rust mutant suite)
+        #[arg(long = "no-lean")]
+        no_lean: bool,
+        /// Emit canonical `ProofCertificateV1` JSON certificates into this directory
+        #[arg(long = "emit-certs")]
+        emit_certs: Option<PathBuf>,
     },
 }
 
@@ -1139,13 +1151,23 @@ where
             out_badge,
             strict,
             lean_root,
-        } => artifact::cmd_verify_artifact(
-            &path,
-            out_badge.as_deref(),
-            strict,
-            lean_root.as_deref(),
-            &cfg,
-        ),
+            certify_lean,
+            certify_both,
+            no_lean,
+            emit_certs,
+        } => {
+            let verify_opts = artifact::VerifyArtifactOptions {
+                out_badge: out_badge.as_deref(),
+                strict,
+                lean_root: lean_root.as_deref(),
+                certify_lean,
+                certify_both,
+                no_lean,
+                emit_certs: emit_certs.as_deref(),
+                seed,
+            };
+            artifact::cmd_verify_artifact(&path, &verify_opts, &cfg)
+        }
     }
 }
 

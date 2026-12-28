@@ -81,7 +81,7 @@ pub fn metric_label(metric: SecurityMetric) -> &'static str {
     }
 }
 
-fn is_valid_lean_root(dir: &Path) -> bool {
+pub(crate) fn is_valid_lean_root(dir: &Path) -> bool {
     dir.is_dir() && (dir.join("lakefile.toml").is_file() || dir.join("lakefile.lean").is_file())
 }
 

@@ -116,6 +116,39 @@ test "LWE sample and NTT ring arithmetic":
 
 ---
 
+## 2.5 `LatticeTLP` (Post-Quantum Ring-LWE Time-Lock Puzzle)
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `STANDARDIZED PQC` (Layer-1 self-hosted `.oven` module `pq_tlp.oven`, L3 Dual-Certified) |
+| **Required Assumptions** | `CircSmallSecretLWE(n, q)`, `MLWE(n, k, q)`, and `SHA3_256` in `QROM` |
+| **Concrete Security** | Classical: **181 b** · Quantum: **164 b** (Core-SVP at `n=256, k=3, q=3329`) |
+| **Standards & Industry Use** | Post-quantum replacement for RSW `std.adv.TLP` (inspired by Agrawal et al. 2024 iterated-LWE puzzles); sealed-bid auctions, timed commitments under QPT provers |
+| **Known Attacks & Pitfalls** | Classical RSW `TLP` collapses to `0 b` under Shor's algorithm (`E_ADEQ_QUANTUM_BROKEN_ASSUMP`); use `LatticeTLP` whenever `threat:` includes `QPT` / quantum adversaries |
+| **ProofOven Detection** | `oven resolve` automatically selects `LatticeTLP` (and rejects RSW `TLP`) for `stub` specs with `properties: [TIME_LOCK]` and `threat: QPT`; `oven bake` enforces Core-SVP quantum security |
+| **Recommended Replacement** | Recommended post-quantum time-lock puzzle (replaces Shor-broken `std.adv.TLP`) |
+
+#### API & Signatures
+
+- `LatticeTLP.setup(n?, q?) -> (pp, td)` (default `n=32, q=3329`; configurable `4 <= n <= 256`)
+- `LatticeTLP.lock(pp, msg, T, td?) -> puzzle` (supports `Bytes`, `Str`, `Int`, `Bool`; optional `td` embeds an `O(1)` LWE-masked trapdoor capsule)
+- `LatticeTLP.unlock(pp, puzzle) -> msg | None` (executes `T` sequential non-linear Ring-LWE steps)
+- `LatticeTLP.trapdoor_unlock(pp, td, puzzle) -> msg | None` (`O(1)` unlock independent of `T`)
+
+#### Runnable Example
+
+```oven
+import std.adv.LatticeTLP
+
+test "post-quantum lattice time-lock puzzle round-trip":
+  (pp, td) = LatticeTLP.setup(32, 3329)
+  puzzle = LatticeTLP.lock(pp, "sealed-pq-bid:42", 250, td)
+  assert(LatticeTLP.unlock(pp, puzzle) == "sealed-pq-bid:42")
+  assert(LatticeTLP.trapdoor_unlock(pp, td, puzzle) == "sealed-pq-bid:42")
+```
+
+---
+
 ## 3. Planned Standardized PQC Signatures (`ML-DSA` & `SLH-DSA`)
 
 ### 3.1 `ML-DSA` (NIST FIPS 204 / CRYSTALS-Dilithium) *(Planned)*

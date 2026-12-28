@@ -134,6 +134,7 @@ fn test_runtime_backed_flags_match_live_proofoven_eval_stdlib() {
         "PuncturedPRF",
         "VDF",
         "TLP",
+        "LatticeTLP",
         "PathORAM",
         "SPECK",
         "AES128",
@@ -1022,11 +1023,11 @@ fn test_monotonicity_1500_random_queries_and_sub_millisecond_latency() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Phase 8 Self-Hosted `.oven` Stdlib Provenance Coverage (39 Layer-1 Primitives)
+// 6. Phase 8 Self-Hosted `.oven` Stdlib Provenance Coverage (40 Layer-1 Primitives)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_certified_self_hosted_provenance_all_39_primitives() {
+fn test_certified_self_hosted_provenance_all_40_primitives() {
     use proofoven_ir::resolve::{certified_self_hosted_primitives, lookup_self_hosted_certified};
 
     let expected: &[(&str, &str, &str)] = &[
@@ -1071,11 +1072,13 @@ fn test_certified_self_hosted_provenance_all_39_primitives() {
         ("AES_CBC_NoMAC", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
         ("CBC_MAC", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
         ("TextbookRSA", "stdlib/legacy_modes.oven", "cbc_mac_fixed_length_prf"),
+        // Post-Quantum Lattice TLP (Layer-1 native)
+        ("LatticeTLP", "stdlib/pq_tlp.oven", "lattice_tlp_pq_security"),
     ];
 
     let catalog = certified_self_hosted_primitives();
-    assert_eq!(catalog.len(), 39);
-    assert_eq!(expected.len(), 39);
+    assert_eq!(catalog.len(), 40);
+    assert_eq!(expected.len(), 40);
 
     let mut seen = BTreeSet::new();
     for &(prim, module, theorem) in expected {
@@ -1112,4 +1115,51 @@ fn test_certified_self_hosted_provenance_all_39_primitives() {
             "Layer-0 primitive `{layer0}` must not report self_hosted_module"
         );
     }
+}
+
+#[test]
+fn test_lattice_tlp_qpt_stub_resolves_lattice_tlp_and_rejects_rsw_tlp() {
+    // 1. Direct ResolveQuery: TIME_LOCK + threat QPT must uniquely resolve LatticeTLP (rejecting RSW TLP).
+    let q = ResolveQuery::new()
+        .with_cap(CapTag::TimeLock)
+        .with_threat(ThreatLevel::Qpt);
+    let outcome = resolve_primitive(&q);
+    let names = outcome.candidate_names();
+    assert!(
+        names.contains("LatticeTLP"),
+        "expected LatticeTLP for QPT TIME_LOCK query, got: {outcome:?}"
+    );
+    assert!(
+        !names.contains("TLP"),
+        "RSW TLP is QUANTUM_BROKEN and must be rejected under QPT threat"
+    );
+    let top = &outcome.candidates()[0];
+    assert_eq!(top.name, "LatticeTLP");
+    assert_eq!(top.quantum_bits, 128);
+    assert_eq!(top.self_hosted_module.as_deref(), Some("stdlib/pq_tlp.oven"));
+
+    // 2. Full .oven program resolution: stub MyTLP with properties: [TIME_LOCK] and threat: QPT
+    let src = r#"
+level L0
+
+stub MyTLP:
+  properties: [TIME_LOCK]
+  threat: QPT
+"#;
+    let ast = parse(src).expect("stub MyTLP should parse cleanly");
+    let report = resolve_program_stubs(&ast, &ResolveOptions::default());
+    assert_eq!(report.entries.len(), 1);
+    let entry = &report.entries[0];
+    assert_eq!(entry.stub_name, "MyTLP");
+    let cands = entry.outcome.candidates();
+    assert!(
+        !cands.is_empty(),
+        "stub MyTLP (TIME_LOCK + QPT) must resolve, got: {:?}",
+        entry.outcome
+    );
+    assert_eq!(cands[0].name, "LatticeTLP");
+    assert!(
+        cands.iter().all(|c| c.name != "TLP"),
+        "RSW TLP must NOT appear for QPT stub MyTLP"
+    );
 }
