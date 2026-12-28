@@ -25,6 +25,53 @@ module EX01_RSW_TLP(secparam lambda = 128, delay_T = 250):
         recovered_bid = TLP.unlock(a, c_enc, delay_T, N)
         output UnlockedBid(recovered_bid)
 
+  assumption RSW:
+    game Real:
+      a <-$ Z_N
+      y = mod_pow(a, t_exp, N)
+      return (a, y)
+    game Ideal:
+      a <-$ Z_N
+      y <-$ Z_N
+      return (a, y)
+
+  game Real_RSW_Puzzle:
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    k <-$ Bits(lambda)
+    pad = F(k, y)
+    c_enc = pad xor m
+    return (a, c_enc)
+
+  game H_random_mask:
+    a <-$ Z_N
+    y <-$ Z_N
+    k <-$ Bits(lambda)
+    pad = F(k, y)
+    c_enc = pad xor m
+    return (a, c_enc)
+
+  game Ideal_Random_Locked_CT:
+    a <-$ Z_N
+    y <-$ Z_N
+    pad <-$ Bits(lambda)
+    c_enc = pad xor m
+    return (a, c_enc)
+
+  reduction Red_RepeatedSquaring(ch) for RSW(N, delay_T):
+    (a, y) = ch
+    k <-$ Bits(lambda)
+    pad = F(k, y)
+    c_enc = pad xor m
+    return (a, c_enc)
+
+  reduction Red_KeyDeriv(f) for PRF(SHA256):
+    a <-$ Z_N
+    y <-$ Z_N
+    pad = f(y)
+    c_enc = pad xor m
+    return (a, c_enc)
+
   theorem rsw_tlp_sequential_secrecy
     assuming RSW(N, delay_T), PRF(SHA256)
     threat   depth_bounded_parallel (depth < delay_T)

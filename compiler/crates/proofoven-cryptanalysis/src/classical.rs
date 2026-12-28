@@ -1,7 +1,7 @@
 use proofoven_ir::{BurnCause, OvenVerdict};
 use proofoven_syntax::Span;
 
-use crate::witness::{make_witness_diagnostic, AttackWitness};
+use crate::witness::{make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness};
 
 /// Standard English letter frequencies (A..=Z).
 const ENGLISH_FREQ: [f64; 26] = [
@@ -280,7 +280,11 @@ pub fn break_caesar_oracle(
         ],
         recovered_secret: Some(format!("shift={shift}")),
         observed_advantage: Some(1.0),
-        claimed_bound: Some(0.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::KnownPlaintext),
+        queries: Some(2),
+        data_bytes: Some((probe1.len() + probe2.len()) as u64),
         repair_recipe: repairs,
         diagnostic: diag,
     })
@@ -356,7 +360,11 @@ pub fn break_caesar_ciphertext(
         ],
         recovered_secret: Some(format!("shift={shift}")),
         observed_advantage: Some(1.0),
-        claimed_bound: Some(0.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::CiphertextOnly),
+        queries: Some(0),
+        data_bytes: Some(ct.len() as u64),
         repair_recipe: repairs,
         diagnostic: diag,
     })
@@ -503,7 +511,11 @@ pub fn break_vigenere_ciphertext(
         ],
         recovered_secret: Some(key_str),
         observed_advantage: Some(1.0),
-        claimed_bound: Some(0.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::CiphertextOnly),
+        queries: Some(0),
+        data_bytes: Some(ct.len() as u64),
         repair_recipe: repairs,
         diagnostic: diag,
     })
@@ -589,7 +601,11 @@ pub fn distinguish_feistel_cpa(
                 ],
                 recovered_secret: None,
                 observed_advantage: Some(1.0),
-                claimed_bound: Some(0.0),
+                claimed_bound: None,
+                goal: Some(AttackGoal::Distinguisher),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(1),
+                data_bytes: Some(16),
                 repair_recipe: repairs,
                 diagnostic: diag,
             });
@@ -657,7 +673,11 @@ pub fn distinguish_feistel_cpa(
                 ],
                 recovered_secret: None,
                 observed_advantage: Some(1.0),
-                claimed_bound: Some(0.0),
+                claimed_bound: None,
+                goal: Some(AttackGoal::Distinguisher),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(2),
+                data_bytes: Some(32),
                 repair_recipe: repairs,
                 diagnostic: diag,
             });
@@ -665,6 +685,111 @@ pub fn distinguish_feistel_cpa(
     }
 
     None
+}
+
+/// Run the 3-round Luby-Rackoff Feistel chosen-ciphertext (CCA / SPRP) distinguisher
+/// (`BRK-21-CCA`, 3 queries: 2 encryption + 1 decryption).
+///
+/// For 3-round Feistel without final swap:
+/// - Query 1: `(S1, T1) = E(L0, R0)`
+/// - Query 2: `(S2, T2) = E(L0 xor delta, R0)` (`delta != 0`)
+/// - Query 3: `(L3, R3) = D(S1, T1 xor delta)`
+/// - Invariant: `R3 == R0 xor S1 xor S2` (holds with probability 1 for 3-round Feistel,
+///   vs `2^-64` for 4-round Feistel / ideal SPRP).
+///
+/// Also supports 3-round Feistel with a final swap (`D(S1 xor delta, T1)` yields
+/// `R3 == R0 xor T1 xor T2`).
+pub fn distinguish_feistel_cca(
+    target_name: &str,
+    span: Span,
+    block_enc: impl Fn(u64, u64) -> (u64, u64),
+    block_dec: impl Fn(u64, u64) -> (u64, u64),
+) -> Option<AttackWitness> {
+    const TRIALS: usize = 3;
+    const VERIFY_TRIALS: usize = 3;
+
+    // Confirm concrete invertibility on two blocks first.
+    let inv_a = (0x1122_3344_5566_7788u64, 0x99AA_BBCC_DDEE_FF01u64);
+    let inv_b = (0xCAFE_BABE_1234_5678u64, 0xDEAD_BEEF_8765_4321u64);
+    let ct_a = block_enc(inv_a.0, inv_a.1);
+    let ct_b = block_enc(inv_b.0, inv_b.1);
+    if ct_a == inv_a || block_dec(ct_a.0, ct_a.1) != inv_a || block_dec(ct_b.0, ct_b.1) != inv_b {
+        return None;
+    }
+
+    let run_batch = |seed: u64, count: usize| -> (usize, usize) {
+        let mut st = seed;
+        let mut hits_noswap = 0usize;
+        let mut hits_swap = 0usize;
+        for _ in 0..count {
+            let l0 = next_u64(&mut st);
+            let r0 = next_u64(&mut st);
+            let mut delta = next_u64(&mut st);
+            if delta == 0 {
+                delta = 1;
+            }
+            let (s1, t1) = block_enc(l0, r0);
+            let (s2, t2) = block_enc(l0 ^ delta, r0);
+            let (_, r3_ns) = block_dec(s1, t1 ^ delta);
+            if s1 != s2 && r3_ns == (r0 ^ s1 ^ s2) {
+                hits_noswap += 1;
+            }
+            let (_, r3_sw) = block_dec(s1 ^ delta, t1);
+            if t1 != t2 && r3_sw == (r0 ^ t1 ^ t2) {
+                hits_swap += 1;
+            }
+        }
+        (hits_noswap, hits_swap)
+    };
+
+    let (ns, sw) = run_batch(0xFE15_7E13_0000_0003, TRIALS);
+    let (vns, vsw) = run_batch(0xFE15_7E13_C0FF_EE03, VERIFY_TRIALS);
+    let variant = if ns == TRIALS && vns == VERIFY_TRIALS {
+        "D(S1, T1 xor delta).R == R0 xor S1 xor S2"
+    } else if sw == TRIALS && vsw == VERIFY_TRIALS {
+        "D(S1 xor delta, T1).R == R0 xor T1 xor T2"
+    } else {
+        return None;
+    };
+
+    let summary = format!(
+        "3-round Feistel `{target_name}` broken by 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{variant}` holds with advantage 1.0."
+    );
+    let repairs = vec![
+        "Increase Feistel round count to >= 4 for CCA-SPRP security (Luby-Rackoff 1988).".to_string(),
+        "Note: 3-round Feistel remains a CPA-PRP; this distinguisher requires chosen-ciphertext (decryption oracle) access.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-21-CCA",
+        &repairs,
+    );
+
+    Some(AttackWitness {
+        attack_id: "BRK-21-CCA".to_string(),
+        attack_class: "Distinguisher".to_string(),
+        target_name: target_name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            "Verify concrete invertibility D(E(x)) == x on 2 independent blocks".to_string(),
+            format!("Run 3-query CCA distinguisher ({TRIALS} trials): `{variant}` holds in {TRIALS}/{TRIALS} trials (Adv = 1.0 vs 2^-64 for SPRP)"),
+            format!("Re-execute independent batch ({VERIFY_TRIALS} fresh trials): {VERIFY_TRIALS}/{VERIFY_TRIALS} -> VERIFIED"),
+        ],
+        recovered_secret: None,
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::Distinguisher),
+        access_model: Some(AccessModel::ChosenCiphertext),
+        queries: Some(3),
+        data_bytes: Some(48),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
 }
 
 /// Detect ECB mode (`BRK-ECB`) by querying identical blocks `M || M` and verifying `C0 == C1`.
@@ -737,7 +862,11 @@ pub fn distinguish_ecb_mode(
         ],
         recovered_secret: None,
         observed_advantage: Some(1.0),
-        claimed_bound: Some(0.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::Distinguisher),
+        access_model: Some(AccessModel::ChosenPlaintext),
+        queries: Some(1),
+        data_bytes: Some((2 * block_size) as u64),
         repair_recipe: repairs,
         diagnostic: diag,
     })

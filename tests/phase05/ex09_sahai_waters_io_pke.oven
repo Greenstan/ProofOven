@@ -29,6 +29,95 @@ module EX09_Sahai_Waters_iO_PKE(secparam lambda = 128):
         pt_out = iO.sw_pke_decrypt(sw_sk, sw_ct)
         output DecryptedSW(pt_out)
 
+  assumption iO_Security:
+    game Real:
+      r <-$ ProgSeed
+      obf = io_full(r)
+      return (r, obf)
+    game Ideal:
+      r <-$ ProgSeed
+      obf = io_punct(r)
+      return (r, obf)
+
+  assumption PRG_Sec:
+    game Real:
+      s <-$ PRGSeed
+      t = prg(s)
+      return t
+    game Ideal:
+      t <-$ Bits(256)
+      return t
+
+  assumption PuncturedPRF_Sec:
+    game Real:
+      kp <-$ PPRFKey
+      y = pprf_eval(kp, t_star)
+      return y
+    game Ideal:
+      y <-$ Bits(lambda)
+      return y
+
+  game Real_SW_PKE:
+    r <-$ ProgSeed
+    obf = io_full(r)
+    s <-$ PRGSeed
+    t = prg(s)
+    kp <-$ PPRFKey
+    y = pprf_eval(kp, t_star)
+    ct = y xor m
+    return (obf, t, ct)
+
+  game H1_punctured_prog:
+    r <-$ ProgSeed
+    obf = io_punct(r)
+    s <-$ PRGSeed
+    t = prg(s)
+    kp <-$ PPRFKey
+    y = pprf_eval(kp, t_star)
+    ct = y xor m
+    return (obf, t, ct)
+
+  game H2_prg_outside_img:
+    r <-$ ProgSeed
+    obf = io_punct(r)
+    t <-$ Bits(256)
+    kp <-$ PPRFKey
+    y = pprf_eval(kp, t_star)
+    ct = y xor m
+    return (obf, t, ct)
+
+  game Ideal_SW_Random_CT:
+    r <-$ ProgSeed
+    obf = io_punct(r)
+    t <-$ Bits(256)
+    y <-$ Bits(lambda)
+    ct = y xor m
+    return (obf, t, ct)
+
+  reduction Red_iO_PunctureAtRStar(ch) for iO_Security:
+    (r, obf) = ch
+    s <-$ PRGSeed
+    t = prg(s)
+    kp <-$ PPRFKey
+    y = pprf_eval(kp, t_star)
+    ct = y xor m
+    return (obf, t, ct)
+
+  reduction Red_PRG_HardcoreImage(t) for PRG_Sec:
+    r <-$ ProgSeed
+    obf = io_punct(r)
+    kp <-$ PPRFKey
+    y = pprf_eval(kp, t_star)
+    ct = y xor m
+    return (obf, t, ct)
+
+  reduction Red_PPRF_AtStar(y) for PuncturedPRF_Sec:
+    r <-$ ProgSeed
+    obf = io_punct(r)
+    t <-$ Bits(256)
+    ct = y xor m
+    return (obf, t, ct)
+
   theorem sahai_waters_punctured_programming_ind_cpa
     assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
     threat   chosen-plaintext adversary (PPT)

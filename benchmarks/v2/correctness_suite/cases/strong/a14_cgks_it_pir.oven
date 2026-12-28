@@ -32,6 +32,15 @@ module A14_CGKS_IT_PIR(secparam lambda = 128, db_size = 16):
       Client:
         retrieved_bit = a0 xor a1
 
+  game Real_Server_Query_View:
+    q0 <-$ Bits(16)
+    q1 = q0 xor e_idx
+    return q1
+
+  game Uniform_BitVec:
+    u <-$ Bits(16)
+    return u
+
   theorem cgks_perfect_it_privacy
     threat semi-honest (1-of-2)
     claim: Real_Server_Query_View ~= Uniform_BitVec

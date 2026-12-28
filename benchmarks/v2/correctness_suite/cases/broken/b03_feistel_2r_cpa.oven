@@ -1,5 +1,6 @@
-// Category B03: 2-Round Feistel Network (Vulnerable to Chosen-Plaintext Distinguisher)
-// Expected: oven bake / oven attack -> BURNT (BRK-21 Adv=1.0 CPA distinguisher, E_CA_ATTACK_VERIFIED)
+// Category B03: 2-Round Feistel Network (Bare Function, No Security Claim)
+// Expected: oven attack -> BURNT (BRK-21 Adv=1.0 CPA distinguisher, reexecuted_verified: true);
+//           oven bake -> NO CLAIMS (W_BAKE_NO_CLAIMS, W_UNCLAIMED_ATTACK_FOUND)
 
 level L1
 

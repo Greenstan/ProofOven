@@ -1,5 +1,6 @@
-// Category B02: Repeating-Key Vigenere Cipher (Broken Polyalphabetic Cipher)
-// Expected: oven bake / oven attack -> BURNT (BRK-20 Kasiski/IoC key recovery, E_CA_ATTACK_VERIFIED)
+// Category B02: Repeating-Key Vigenere Cipher (Bare Function, No Security Claim)
+// Expected: oven attack -> BURNT (BRK-20, reexecuted_verified: true);
+//           oven bake -> NO CLAIMS (W_BAKE_NO_CLAIMS, W_UNCLAIMED_ATTACK_FOUND)
 
 level L1
 import std.text.Alpha26

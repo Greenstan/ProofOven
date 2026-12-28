@@ -28,6 +28,39 @@ module A05_PRF_IND_CPA(secparam lambda = 128):
         pt = AES_GCM.decrypt(k_aead, r[0..12], "a05:prf-cpa", aead_ct, aead_tag)
         output pt
 
+  assumption PRF:
+    game Real:
+      k <-$ Bits(lambda)
+      y = SHA256(k || x)
+      return y
+    game Ideal:
+      y <-$ Bits(lambda)
+      return y
+
+  game Real_PRF_CPA:
+    k <-$ Bits(lambda)
+    r <-$ Bits(128)
+    mask = SHA256(k || r)
+    ct = mask xor msg
+    return (r, ct)
+
+  game H_random_fn:
+    r <-$ Bits(128)
+    mask <-$ Bits(lambda)
+    ct = mask xor msg
+    return (r, ct)
+
+  game Ideal_Random_CT:
+    r <-$ Bits(128)
+    ct <-$ Bits(lambda)
+    return (r, ct)
+
+  reduction Red_PRF_CPA(f) for PRF:
+    r <-$ Bits(128)
+    mask = f(r)
+    ct = mask xor msg
+    return (r, ct)
+
   theorem prf_ind_cpa_security
     assuming PRF
     threat   chosen-plaintext adversary (PPT)

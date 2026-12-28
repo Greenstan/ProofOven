@@ -35,6 +35,48 @@ module EX22_PPML_FHE_MPC_DP(secparam lambda = 128, queries = 4):
       Client:
         y_noisy = Paillier.decrypt(sk_p, ct_out)
 
+  assumption DCR:
+    game Real:
+      r <-$ Z_N
+      ct = paillier_enc(pk_p, x_feat, r)
+      return ct
+    game Ideal:
+      ct <-$ Z_N2
+      return ct
+
+  game Real_PPML_DP:
+    r <-$ Z_N
+    ct = paillier_enc(pk_p, x_feat, r)
+    k <-$ Bits(lambda)
+    eta = F(k, q_idx)
+    return (ct, eta)
+
+  game H_EncryptedFeatures:
+    ct <-$ Z_N2
+    k <-$ Bits(lambda)
+    eta = F(k, q_idx)
+    return (ct, eta)
+
+  game H_PRG_Noise:
+    ct <-$ Z_N2
+    eta <-$ Bits(lambda)
+    return (ct, eta)
+
+  game Ideal_DP_Inference:
+    ct <-$ Z_N2
+    eta <-$ Bits(lambda)
+    return (ct, eta)
+
+  reduction Red_PPML_Paillier(ct) for DCR(RSA4096):
+    k <-$ Bits(lambda)
+    eta = F(k, q_idx)
+    return (ct, eta)
+
+  reduction Red_PPML_NoisePRG(f) for PRF(SHA256):
+    ct <-$ Z_N2
+    eta = f(q_idx)
+    return (ct, eta)
+
   theorem ppml_sim_cdp_composition
     assuming DCR(RSA4096), PRF(SHA256)
     threat semi-honest

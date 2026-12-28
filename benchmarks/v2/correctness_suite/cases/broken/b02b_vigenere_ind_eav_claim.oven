@@ -1,0 +1,31 @@
+// Category B02b: Repeating-Key Vigenere Cipher with Explicit IND-EAV / CPA Claim
+// Expected: oven bake -> BURNT (BRK-20 1-query key recovery refutes IND-EAV / IND-CPA)
+
+level L2
+import std.text.Alpha26
+
+module B02b_VigenereIndEavClaim:
+  fn KeyGen() -> Z_26[*]:
+    return [11, 4, 12, 14, 13]
+
+  fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return [ (pt[i] + key[i % |key|]) % 26 | i in 0..|pt| ]
+
+  fn vigenere_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return [ (ct[i] + 26 - (key[i % |key|] % 26)) % 26 | i in 0..|ct| ]
+
+  game Real_Vigenere:
+    k = KeyGen()
+    ct = vigenere_enc(m, k)
+    return ct
+
+  game Ideal_Uniform:
+    ct <-$ Z_26[n]
+    return ct
+
+  theorem vigenere_ind_eav_false
+    threat IND-EAV eavesdropper (PPT)
+    claim: Real_Vigenere ~= Ideal_Uniform
+    bound: 0
+  proof:
+    Real_Vigenere ~> Ideal_Uniform by egg (otp_perfect) | loss: 0

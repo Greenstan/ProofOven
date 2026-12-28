@@ -31,7 +31,10 @@ pub use trace_equiv::{
     DistinguishKind, DistinguishingTrace, EquivBudget, EquivVerdict, Recipe, RecipeEvalError,
     RecipeTest, StaticDiffWitness, StaticEquivResult, TraceStep,
 };
-pub use witness::{AnalysisReport, AttackWitness, EpistemicHorizonReceipt};
+pub use witness::{
+    witness_refutes_claim, AccessModel, AnalysisReport, AttackGoal, AttackWitness,
+    EpistemicHorizonReceipt,
+};
 pub use targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckResult, CheckStatus,
     ConcreteAuditReport, ConcreteTarget, KeyCandidate, KeySelectionReport, SelectionPolicy,
@@ -129,23 +132,43 @@ pub fn attack_summary(report: &AnalysisReport) -> String {
     ));
     for (i, w) in report.witnesses.iter().enumerate() {
         out.push_str(&format!(
-            "\n#{}: [{} | {}] target=`{}` (reexecuted_verified={})\n",
+            "\n#{}: [{} | {}] target=`{}`\n",
             i + 1,
             w.attack_id,
             w.attack_class,
             w.target_name,
-            w.reexecuted_verified
         ));
-        out.push_str(&format!("  Code:    {}\n", w.diagnostic.code));
-        out.push_str(&format!("  Summary: {}\n", w.summary));
+        if let Some(goal) = w.goal {
+            out.push_str(&format!("  Goal:     {goal}\n"));
+        }
+        if let Some(access) = w.access_model {
+            out.push_str(&format!("  Access:   {access}\n"));
+        }
+        if let Some(q) = w.queries {
+            if let Some(bytes) = w.data_bytes {
+                out.push_str(&format!("  Queries:  {q} ({bytes} bytes)\n"));
+            } else {
+                out.push_str(&format!("  Queries:  {q}\n"));
+            }
+        }
+        out.push_str(&format!(
+            "  Verified: {}\n",
+            if w.reexecuted_verified {
+                "yes (re-executed)"
+            } else {
+                "no (static AST heuristic)"
+            }
+        ));
+        out.push_str(&format!("  Code:     {}\n", w.diagnostic.code));
+        out.push_str(&format!("  Summary:  {}\n", w.summary));
         if let Some(sec) = &w.recovered_secret {
-            out.push_str(&format!("  Secret:  {sec}\n"));
+            out.push_str(&format!("  Secret:   {sec}\n"));
         }
         if let Some(adv) = w.observed_advantage {
             if let Some(bound) = w.claimed_bound {
-                out.push_str(&format!("  Adv:     {adv:.4} (claimed bound: {bound:.4})\n"));
+                out.push_str(&format!("  Adv:      {adv:.4} (claimed bound: {bound:.4})\n"));
             } else {
-                out.push_str(&format!("  Adv:     {adv:.4}\n"));
+                out.push_str(&format!("  Adv:      {adv:.4}\n"));
             }
         }
         for step in &w.trace_steps {

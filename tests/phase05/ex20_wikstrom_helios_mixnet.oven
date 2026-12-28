@@ -43,6 +43,62 @@ module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
         M_out = c2_shuf - sk_t * c1_shuf
       Tallier -> Voter: M_out
 
+  assumption KnowledgeSoundness:
+    game Real:
+      r_zk <-$ ZkpCoins
+      pi_shuf = prove_shuf(r_zk)
+      return pi_shuf
+    game Ideal:
+      r_zk <-$ ZkpCoins
+      pi_shuf = ext_shuf(r_zk)
+      return pi_shuf
+
+  game Real_Mixnet_Shuffle:
+    r_zk <-$ ZkpCoins
+    pi_shuf = prove_shuf(r_zk)
+    a <-$ Z_q
+    b <-$ Z_q
+    pk_t = a * G
+    c1 = b * G
+    c2 = (a * b) * G + vote
+    return (pk_t, c1, c2, pi_shuf)
+
+  game H_ExtractPerm:
+    r_zk <-$ ZkpCoins
+    pi_shuf = ext_shuf(r_zk)
+    a <-$ Z_q
+    b <-$ Z_q
+    pk_t = a * G
+    c1 = b * G
+    c2 = (a * b) * G + vote
+    return (pk_t, c1, c2, pi_shuf)
+
+  game Ideal_Anonymous_Tally:
+    r_zk <-$ ZkpCoins
+    pi_shuf = ext_shuf(r_zk)
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_t = a * G
+    c1 = b * G
+    c2 = c * G + vote
+    return (pk_t, c1, c2, pi_shuf)
+
+  reduction Red_Mix_Extract(pi_shuf) for KnowledgeSoundness(SigmaBullets):
+    a <-$ Z_q
+    b <-$ Z_q
+    pk_t = a * G
+    c1 = b * G
+    c2 = (a * b) * G + vote
+    return (pk_t, c1, c2, pi_shuf)
+
+  reduction Red_Mix_Rerand(ch) for DDH(G):
+    (pk_t, c1, z) = ch
+    r_zk <-$ ZkpCoins
+    pi_shuf = ext_shuf(r_zk)
+    c2 = z + vote
+    return (pk_t, c1, c2, pi_shuf)
+
   theorem wikstrom_mixnet_privacy_verifiability
     assuming DDH(G), KnowledgeSoundness(SigmaBullets)
     threat malicious static (1-of-2, PPT)

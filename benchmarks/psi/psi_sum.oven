@@ -71,7 +71,45 @@ module PSI_SUM_Suite(secparam lambda = 128, delta = 4, v_max = 1024):
     for r in 1..=4: step round r
     expect: no_nonce_reuse, abort_on_replay(S, round = 3)
 
-  // 4. Security Lemmas & Malicious Security Theorem
+  // 4. Concrete Games, Security Lemmas & Malicious Security Theorem
+  game Real_SumRerand:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game H_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_DummySum:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamalRerand(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  reduction Extract_L(ch) for ZKP.KnowledgeSoundness:
+    (stmt, pi_L) = ch
+    return (stmt, pi_L)
+
+  reduction Extract_S(ch) for ZKP.KnowledgeSoundness:
+    (stmt, pi_S) = ch
+    return (stmt, pi_S)
+
   lemma psi_sum_ro_collision(q_H: Nat)
     bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
   proof:

@@ -38,6 +38,42 @@ module EX04_BB84_QKD(secparam lambda = 128, n_qubits = 64):
         session_key = SHA256(raw_bob || a_bases || b_bases)
         output SharedQuantumKey(session_key)
 
+  assumption NoCloning:
+    game Real:
+      raw <-$ Bits(n_qubits)
+      bases <-$ Bits(n_qubits)
+      sift = sift_key(raw, bases)
+      return (bases, sift)
+    game Ideal:
+      raw <-$ Bits(n_qubits)
+      bases <-$ Bits(n_qubits)
+      sift = min_entropy_src(raw, bases)
+      return (bases, sift)
+
+  game Real_BB84_Key:
+    raw <-$ Bits(n_qubits)
+    bases <-$ Bits(n_qubits)
+    sift = sift_key(raw, bases)
+    key = H_pa(sift, bases)
+    return (bases, key)
+
+  game H_entropic_bound:
+    raw <-$ Bits(n_qubits)
+    bases <-$ Bits(n_qubits)
+    sift = min_entropy_src(raw, bases)
+    key = H_pa(sift, bases)
+    return (bases, key)
+
+  game Ideal_Uniform_QKD_Key:
+    bases <-$ Bits(n_qubits)
+    key <-$ Bits(256)
+    return (bases, key)
+
+  reduction Red_EntropicUncertainty(ch) for NoCloning(QReg):
+    (bases, sift) = ch
+    key = H_pa(sift, bases)
+    return (bases, key)
+
   theorem bb84_finite_key_security
     assuming NoCloning(QReg)
     threat   quantum active intercept-resend (QPT)

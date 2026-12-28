@@ -149,6 +149,40 @@ fn aes_cmac_verify(key: Bytes, msg: Bytes, tag: Bytes) -> Bool:
   expected = aes_cmac_mac(k, m)
   return __l0_ct_eq_bytes(expected, t)
 
+assumption PRP(E):
+  game Real:
+    k <-$ Bits(128)
+    y = AES128.encrypt(x, k)
+    return y
+  game Ideal:
+    y = RP(x)
+    return y
+
+game Real_AES_Modes:
+  k <-$ Bits(128)
+  iv <-$ Bits(128)
+  ks = AES128.encrypt(iv, k)
+  ct = xor_bytes(m, ks)
+  return (iv, ct)
+
+game H_PRF_Switch:
+  iv <-$ Bits(128)
+  ks = RP(iv)
+  ct = xor_bytes(m, ks)
+  return (iv, ct)
+
+game Ideal_RandomStream:
+  iv <-$ Bits(128)
+  ks <-$ Bits(128)
+  ct = xor_bytes(m, ks)
+  return (iv, ct)
+
+reduction Red_PRP_To_PRF(f) for PRP(AES128):
+  iv <-$ Bits(128)
+  ks = f(iv)
+  ct = xor_bytes(m, ks)
+  return (iv, ct)
+
 theorem aes_modes_ind_cpa_security
   assuming PRP(AES128)
   threat malicious (PPT)

@@ -26,6 +26,27 @@ module A04_Feistel_4R_LubyRackoff(secparam lambda = 192):
   fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
     SHA256(x || k)[0..64]
 
+  game Real_Feistel4:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    k4 <-$ Bits(64)
+    ct = feistel_4r_enc(sha_round_fn, block, [k1, k2, k3, k4])
+    return ct
+
+  game H_ideal_rf:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    k4 <-$ Bits(64)
+    ct = feistel_4r_enc(IdealPRF, block, [k1, k2, k3, k4])
+    return ct
+
+  game Ideal_SPRP:
+    l <-$ Bits(64)
+    r <-$ Bits(64)
+    return (l, r)
+
   theorem feistel_4r_luby_rackoff_sprp
     assuming PRF
     threat   malicious CCA (PPT)

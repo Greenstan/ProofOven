@@ -173,6 +173,35 @@ fn textbook_rsa_crypt(x: Int, exp: Int, n: Int) -> Int:
 // Formal Security Theorem (Bellare-Kilian-Rogaway Fixed-Length CBC-MAC PRF)
 // ===========================================================================
 
+assumption PRP(E):
+  game Real:
+    k <-$ Bits(128)
+    y = AES128.encrypt(x, k)
+    return y
+  game Ideal:
+    y = RP(x)
+    return y
+
+game Real_CBC_MAC_FixedLen:
+  k <-$ Bits(128)
+  t1 = AES128.encrypt(m1, k)
+  tag = AES128.encrypt(xor_bytes(t1, m2), k)
+  return tag
+
+game H_PRP_Switch:
+  t1 = RP(m1)
+  tag = RP(xor_bytes(t1, m2))
+  return tag
+
+game Ideal_RandomFunc:
+  tag <-$ Bits(128)
+  return tag
+
+reduction Red_BKR94_FixedLen(f) for PRP(AES128):
+  t1 = f(m1)
+  tag = f(xor_bytes(t1, m2))
+  return tag
+
 theorem cbc_mac_fixed_length_prf
   assuming PRP(AES128)
   threat malicious (PPT)

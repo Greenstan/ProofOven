@@ -1,0 +1,67 @@
+// Category E05b: Non-Critical MD5 in Public AAD Under AES-GCM
+// MD5 is used ONLY to hash a public nonce into AES-GCM AAD, with no CRHF/ROM/PRF assumption
+// on MD5 and no verify/commit/sign/MAC depending on MD5.
+// Expected: oven bake -> Baked/Proofed with W_BROKEN_PRIMITIVE warning (NOT Burnt);
+//           oven bake --strict -> BURNT (E_BROKEN_PRIMITIVE)
+
+level L3
+import std.crypto.AES_GCM
+import std.legacy.MD5
+import std.assump.IND_CPA
+
+module E05b_MD5_NonCritical_AAD(secparam lambda = 128):
+
+  protocol ChannelMD5NonCriticalAAD
+    assuming IND_CPA(AES256_GCM)
+    threat   active network adversary (PPT)
+  :
+    parties: [Alice, Bob]
+
+    round 1:
+      Alice:
+        nonce <-$ Bits(96)
+        aad = MD5("e05b:public-aad" || nonce)
+        (ct, tag) = AES_GCM.encrypt(k_session, nonce, aad, payload)
+      Alice -> Bob: (nonce, ct, tag)
+
+    round 2:
+      Bob:
+        aad_b = MD5("e05b:public-aad" || nonce)
+        pt = AES_GCM.decrypt(k_session, nonce, aad_b, ct, tag)
+        output pt
+
+  assumption IND_CPA:
+    game Real:
+      k_session <-$ Bits(lambda)
+      nonce <-$ Bits(96)
+      aad = MD5("e05b:public-aad" || nonce)
+      ct_tag = AES_GCM.encrypt(k_session, nonce, aad, payload)
+      return (nonce, ct_tag)
+    game Ideal:
+      nonce <-$ Bits(96)
+      ct_tag <-$ Bits(256)
+      return (nonce, ct_tag)
+
+  game Real_Channel_AAD:
+    k_session <-$ Bits(lambda)
+    nonce <-$ Bits(96)
+    aad = MD5("e05b:public-aad" || nonce)
+    ct_tag = AES_GCM.encrypt(k_session, nonce, aad, payload)
+    return (nonce, ct_tag)
+
+  game Ideal_Channel_AAD:
+    nonce <-$ Bits(96)
+    ct_tag <-$ Bits(256)
+    return (nonce, ct_tag)
+
+  reduction Red_AEAD(ch) for IND_CPA(AES256_GCM):
+    return ch
+
+  theorem channel_ind_cpa_md5_aad
+    assuming IND_CPA(AES256_GCM)
+    threat   active network adversary (PPT)
+    claim:   Real_Channel_AAD ~= Ideal_Channel_AAD
+    bound:   Adv(IND_CPA(AES256_GCM))
+  proof:
+    Real_Channel_AAD
+      ~> Ideal_Channel_AAD by reduce IND_CPA(AES256_GCM) using Red_AEAD | loss: Adv(IND_CPA(AES256_GCM))

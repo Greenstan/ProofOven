@@ -28,6 +28,52 @@ module EX10_Witness_Encryption(secparam lambda = 128):
         k_we = iO.eval(obf_we, witness_w)
         output RecoveredWE(k_we)
 
+  assumption iO_Security:
+    game Real:
+      r <-$ ProgSeed
+      obf = io_we_branch(r)
+      return obf
+    game Ideal:
+      r <-$ ProgSeed
+      obf = io_we_empty(r)
+      return obf
+
+  game Real_WE_FalseStmt_m0:
+    r <-$ ProgSeed
+    obf = io_we_branch(r)
+    k <-$ Bits(lambda)
+    pad = F(k, x_stmt)
+    ct = pad xor m0
+    return (obf, ct)
+
+  game H_empty_circuit:
+    r <-$ ProgSeed
+    obf = io_we_empty(r)
+    k <-$ Bits(lambda)
+    pad = F(k, x_stmt)
+    ct = pad xor m0
+    return (obf, ct)
+
+  game Ideal_WE_FalseStmt_m1:
+    r <-$ ProgSeed
+    obf = io_we_empty(r)
+    pad <-$ Bits(lambda)
+    ct = pad xor m0
+    return (obf, ct)
+
+  reduction Red_iO_EmptyBranch(obf) for iO_Security:
+    k <-$ Bits(lambda)
+    pad = F(k, x_stmt)
+    ct = pad xor m0
+    return (obf, ct)
+
+  reduction Red_WE_KeyMask(f) for PRF(SHA256):
+    r <-$ ProgSeed
+    obf = io_we_empty(r)
+    pad = f(x_stmt)
+    ct = pad xor m0
+    return (obf, ct)
+
   theorem witness_encryption_soundness
     assuming iO_Security, PRF(SHA256)
     threat   soundness adversary for false statement (PPT)

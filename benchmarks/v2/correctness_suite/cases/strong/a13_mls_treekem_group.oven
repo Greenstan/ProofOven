@@ -40,6 +40,84 @@ module A13_MLS_TreeKEM_Group(secparam lambda = 128, group_size = 4):
       fresh_leaf <-$ Z_q
       healed_path = SHA256(fresh_leaf || member || "treekem_update")
 
+  assumption PRF:
+    game Real:
+      a <-$ Z_q
+      b <-$ Z_q
+      c <-$ Z_q
+      wrap_key = SHA256((c * G) || "hpke_wrap")
+      return (a * G, b * G, wrap_key)
+    game Ideal:
+      a <-$ Z_q
+      b <-$ Z_q
+      wrap_key <-$ Bits(lambda)
+      return (a * G, b * G, wrap_key)
+
+  assumption IND_CPA:
+    game Real:
+      wrap_key <-$ Bits(lambda)
+      ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+      return ct_path
+    game Ideal:
+      ct_path <-$ Bits(256)
+      return ct_path
+
+  game Real_MLS_TreeKEM:
+    a <-$ Z_q
+    b <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    copath_dh = (a * b) * G
+    wrap_key = SHA256(copath_dh || "hpke_wrap")
+    ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+    return (node_pk, copath_pk, ct_path)
+
+  game H_HPKE_Copath:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    copath_dh = c * G
+    wrap_key = SHA256(copath_dh || "hpke_wrap")
+    ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+    return (node_pk, copath_pk, ct_path)
+
+  game H_Path_KDF:
+    a <-$ Z_q
+    b <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    wrap_key <-$ Bits(lambda)
+    ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+    return (node_pk, copath_pk, ct_path)
+
+  game Ideal_CGKA:
+    a <-$ Z_q
+    b <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    ct_path <-$ Bits(256)
+    return (node_pk, copath_pk, ct_path)
+
+  reduction Red_TreeKEM_HPKE(ch) for DDH(G):
+    (node_pk, copath_pk, copath_dh) = ch
+    wrap_key = SHA256(copath_dh || "hpke_wrap")
+    ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+    return (node_pk, copath_pk, ct_path)
+
+  reduction Red_TreeKEM_KDF(ch) for PRF(SHA256):
+    (node_pk, copath_pk, wrap_key) = ch
+    ct_path = AES_GCM.encrypt(wrap_key, nonce, "mls:commit", path_secret)
+    return (node_pk, copath_pk, ct_path)
+
+  reduction Red_TreeKEM_AEAD(ct_path) for IND_CPA(AES256_GCM):
+    a <-$ Z_q
+    b <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    return (node_pk, copath_pk, ct_path)
+
   theorem mls_treekem_cgka_security
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat   Mobile(threshold: 1)

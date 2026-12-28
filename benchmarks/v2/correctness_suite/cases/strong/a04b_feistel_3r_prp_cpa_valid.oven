@@ -1,0 +1,76 @@
+// Category A04b: 3-Round Luby-Rackoff Feistel Network (CPA-PRP Security under PRF)
+// A 3-round Feistel network IS a CPA-secure PRP (Luby-Rackoff 1988), even though a 3-query
+// CCA distinguisher (BRK-21-CCA) exists outside the CPA threat model.
+// Expected: oven test PASS, oven bake -> BAKED (with W_ATTACK_OUTSIDE_THREAT_MODEL warning)
+
+level L3
+import std.hash.SHA256
+import std.assump.PRF
+
+module A04b_Feistel_3R_PRP_CPA_Valid(secparam lambda = 192):
+  stub IdealPRF : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF
+
+  fn feistel_3r_enc(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 3 else abort("need_3_round_keys")
+    (l, r) = block
+    for i in 0..3:
+      (l, r) = (r, l xor F(r, rkeys[i]))
+    return (l, r)
+
+  fn feistel_3r_dec(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 3 else abort("need_3_round_keys")
+    (l, r) = block
+    for step in 0..3:
+      i = 2 - step
+      (l, r) = (r xor F(l, rkeys[i]), l)
+    return (l, r)
+
+  fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
+    SHA256(x || k)[0..64]
+
+  game Real_Feistel3:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    ct = feistel_3r_enc(sha_round_fn, block, [k1, k2, k3])
+    return ct
+
+  game H_ideal_rf:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    ct = feistel_3r_enc(IdealPRF, block, [k1, k2, k3])
+    return ct
+
+  game Ideal_PRP:
+    l <-$ Bits(64)
+    r <-$ Bits(64)
+    return (l, r)
+
+  theorem feistel_3r_luby_rackoff_cpa_prp
+    assuming PRF
+    threat chosen-plaintext adversary (CPA, PPT)
+    claim: Real_Feistel3 ~= Ideal_PRP
+    bound: 3 * Adv(PRF) + q^2 / 2^(lambda + 1)
+  proof:
+    Real_Feistel3
+      ~> H_ideal_rf by hybrid r in 1..=3 using PRF | loss: 3 * Adv(PRF)
+      ~> Ideal_PRP  by stat_tvd (birthday_bound)   | loss: q^2 / 2^(lambda + 1)
+
+  refine feistel_3r_luby_rackoff_cpa_prp:
+    profile: lambda = 192, q_H = 2^20, metric = br-fixed
+    target:  classical 128 bits
+    params:  cipher = AES-192
+
+test "a04b_feistel_3r_roundtrip_and_avalanche":
+  ks = [ 0x1111222233334444:64, 0x5555666677778888:64, 0x9999aaaabbbbcccc:64 ]
+  blk1 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556677:64)
+  blk2 = (0xCAFEBABE00112233:64, 0xDEADBEEF44556676:64)
+
+  ct1 = feistel_3r_enc(sha_round_fn, blk1, ks)
+  ct2 = feistel_3r_enc(sha_round_fn, blk2, ks)
+  assert(ct1 != blk1)
+  assert(ct1 != ct2)
+  assert(feistel_3r_dec(sha_round_fn, ct1, ks) == blk1)
+  assert(feistel_3r_dec(sha_round_fn, ct2, ks) == blk2)
+  assert(feistel_3r_dec(IdealPRF, feistel_3r_enc(IdealPRF, blk1, ks), ks) == blk1)

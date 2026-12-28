@@ -1641,39 +1641,59 @@ pub fn call(
             }
             Ok(acc)
         })(),
-        "range" => (|| match pos_args.len() {
-            1 => {
-                let end = pos_args[0].as_i128()?;
-                Ok(Value::List((0..end).map(Value::Int).collect()))
-            }
-            2 => {
-                let start = pos_args[0].as_i128()?;
-                let end = pos_args[1].as_i128()?;
-                Ok(Value::List((start..end).map(Value::Int).collect()))
-            }
-            3 => {
-                let start = pos_args[0].as_i128()?;
-                let end = pos_args[1].as_i128()?;
-                let step = pos_args[2].as_i128()?;
-                if step == 0 {
-                    return Err("range step cannot be 0".to_string());
-                }
-                let mut out = Vec::new();
-                let mut cur = start;
-                if step > 0 {
-                    while cur < end {
-                        out.push(Value::Int(cur));
-                        cur += step;
+        "range" => (|| {
+            let max_len: i128 = if session.opts.max_steps > 0 {
+                (session.opts.max_steps as i128).min(1_000_000)
+            } else {
+                1_000_000
+            };
+            match pos_args.len() {
+                1 => {
+                    let end = pos_args[0].as_i128()?;
+                    if end > max_len {
+                        return Err(format!("range length {end} exceeds limit ({max_len})"));
                     }
-                } else {
-                    while cur > end {
-                        out.push(Value::Int(cur));
-                        cur += step;
-                    }
+                    Ok(Value::List((0..end).map(Value::Int).collect()))
                 }
-                Ok(Value::List(out))
+                2 => {
+                    let start = pos_args[0].as_i128()?;
+                    let end = pos_args[1].as_i128()?;
+                    let count = end.saturating_sub(start);
+                    if count > max_len {
+                        return Err(format!("range length {count} exceeds limit ({max_len})"));
+                    }
+                    Ok(Value::List((start..end).map(Value::Int).collect()))
+                }
+                3 => {
+                    let start = pos_args[0].as_i128()?;
+                    let end = pos_args[1].as_i128()?;
+                    let step = pos_args[2].as_i128()?;
+                    if step == 0 {
+                        return Err("range step cannot be 0".to_string());
+                    }
+                    let mut out = Vec::new();
+                    let mut cur = start;
+                    if step > 0 {
+                        while cur < end {
+                            if (out.len() as i128) >= max_len {
+                                return Err(format!("range length exceeds limit ({max_len})"));
+                            }
+                            out.push(Value::Int(cur));
+                            cur += step;
+                        }
+                    } else {
+                        while cur > end {
+                            if (out.len() as i128) >= max_len {
+                                return Err(format!("range length exceeds limit ({max_len})"));
+                            }
+                            out.push(Value::Int(cur));
+                            cur += step;
+                        }
+                    }
+                    Ok(Value::List(out))
+                }
+                _ => Err("range expects 1..=3 arguments".to_string()),
             }
-            _ => Err("range expects 1..=3 arguments".to_string()),
         })(),
         "abs" => (|| {
             let v = pos_args.first().ok_or("abs expects 1 argument")?;

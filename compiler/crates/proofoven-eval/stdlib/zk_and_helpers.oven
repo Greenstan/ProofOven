@@ -441,6 +441,79 @@ fn goldreich_levin_bit_eval(x, r) -> Int:
     i = i + 1
   return parity & 1
 
+assumption CRHF(H):
+  game Real:
+    leaf <-$ Digest256
+    return BLAKE3(leaf)
+  game Ideal:
+    rt <-$ Digest256
+    return rt
+
+assumption OWF(F):
+  game Real:
+    pre <-$ OwfDom
+    return (F(pre), goldreich_levin_bit_eval(pre, r_gl))
+  game Ideal:
+    pre <-$ OwfDom
+    bit <-$ Bits(1)
+    return (F(pre), bit)
+
+game Real_ZK_Merkle_GL:
+  x <-$ Z_q
+  leaf <-$ Digest256
+  pre <-$ OwfDom
+  pk = x * G
+  rt = BLAKE3(leaf)
+  img = F(pre)
+  bit = goldreich_levin_bit_eval(pre, r_gl)
+  return (pk, rt, (img, bit))
+
+game H_SigmaBullets_KS:
+  pk <-$ G
+  leaf <-$ Digest256
+  pre <-$ OwfDom
+  rt = BLAKE3(leaf)
+  img = F(pre)
+  bit = goldreich_levin_bit_eval(pre, r_gl)
+  return (pk, rt, (img, bit))
+
+game H_Merkle_Binding:
+  pk <-$ G
+  rt <-$ Digest256
+  pre <-$ OwfDom
+  img = F(pre)
+  bit = goldreich_levin_bit_eval(pre, r_gl)
+  return (pk, rt, (img, bit))
+
+game Ideal_ZK_Merkle_GL:
+  pk <-$ G
+  rt <-$ Digest256
+  pre <-$ OwfDom
+  bit <-$ Bits(1)
+  img = F(pre)
+  return (pk, rt, (img, bit))
+
+reduction Red_SigmaBullets_Forking(ch) for DLOG(G):
+  leaf <-$ Digest256
+  pre <-$ OwfDom
+  rt = BLAKE3(leaf)
+  img = F(pre)
+  bit = goldreich_levin_bit_eval(pre, r_gl)
+  return (ch, rt, (img, bit))
+
+reduction Red_Merkle_DomainSep(ch) for CRHF(BLAKE3):
+  pk <-$ G
+  pre <-$ OwfDom
+  img = F(pre)
+  bit = goldreich_levin_bit_eval(pre, r_gl)
+  return (pk, ch, (img, bit))
+
+reduction Red_GoldreichLevin_ListDec(ch) for OWF(F):
+  pk <-$ G
+  rt <-$ Digest256
+  (img, bit) = ch
+  return (pk, rt, (img, bit))
+
 theorem zk_and_helpers_security
   assuming DLOG(G), CRHF(BLAKE3), OWF(F)
   threat malicious (PPT)

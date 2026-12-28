@@ -44,6 +44,61 @@ module EX08_Mahadev_CVQC(secparam lambda = 128):
         verify len(resp) == 32 else abort("invalid_cvqc_response")
         output VerifiedQuantumComp(y_comm, chal)
 
+  assumption NTCF_HardcoreBit:
+    game Real:
+      chal <-$ Bits(1)
+      bit = ntcf_eq(y_comm, chal)
+      return (chal, bit)
+    game Ideal:
+      chal <-$ Bits(1)
+      bit = bound_eq(y_comm, chal)
+      return (chal, bit)
+
+  assumption LWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MahadevCVQC:
+    chal <-$ Bits(1)
+    bit = ntcf_eq(y_comm, chal)
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b, chal, bit)
+
+  game H_claw_binding:
+    chal <-$ Bits(1)
+    bit = bound_eq(y_comm, chal)
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b, chal, bit)
+
+  game Ideal_VerifiedBQP:
+    chal <-$ Bits(1)
+    bit = bound_eq(y_comm, chal)
+    u <-$ Z_q
+    return (A, u, chal, bit)
+
+  reduction Red_AdaptiveHardcoreBit(ch) for NTCF_HardcoreBit:
+    (chal, bit) = ch
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b, chal, bit)
+
+  reduction Red_LWE_NTCF_Trapdoor(ch) for LWE(n, q):
+    (pk_A, pk_b) = ch
+    chal <-$ Bits(1)
+    bit = bound_eq(y_comm, chal)
+    return (pk_A, pk_b, chal, bit)
+
   theorem mahadev_cvqc_soundness
     assuming LWE(n, q), NTCF_HardcoreBit
     threat   malicious quantum prover (QPT)

@@ -1,15 +1,16 @@
-// Category E05: Primitive Swap Mutant — Same channel as E03, swapping SHA256 -> MD5
-// Expected: oven bake -> BURNT (W_BROKEN_PRIMITIVE)
+// Category E05: Primitive Swap Mutant -- Security-Critical MD5 Integrity Tag & CRHF(MD5)
+// MD5 is assumed collision-resistant and verified as an integrity tag over ciphertexts.
+// Expected: oven check -> W_BROKEN_PRIMITIVE; oven bake -> BURNT (E_BROKEN_PRIMITIVE, static audit)
 
 level L3
 import std.crypto.AES_GCM
 import std.legacy.MD5
-import std.assump.IND_CPA
+import std.assump.{IND_CPA, CRHF}
 
 module E05_Channel_Swap_MD5(secparam lambda = 128):
 
   protocol BrokenChannelMD5
-    assuming IND_CPA(AES256_GCM)
+    assuming IND_CPA(AES256_GCM), CRHF(MD5)
     threat   active network adversary (PPT)
   :
     parties: [Alice, Bob]
@@ -17,12 +18,12 @@ module E05_Channel_Swap_MD5(secparam lambda = 128):
     round 1:
       Alice:
         nonce <-$ Bits(96)
-        tag_ctx = MD5("e05:channel-ctx" || nonce)
-        (ct, tag) = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
-      Alice -> Bob: (nonce, ct, tag)
+        (ct, gcm_tag) = AES_GCM.encrypt(k_session, nonce, "e05:channel-ctx", payload)
+        tag = MD5(k_session || ct)
+      Alice -> Bob: (nonce, ct, gcm_tag, tag)
 
     round 2:
       Bob:
-        tag_ctx_b = MD5("e05:channel-ctx" || nonce)
-        pt = AES_GCM.decrypt(k_session, nonce, tag_ctx_b, ct, tag)
+        verify MD5(k_session || ct) == tag else abort("bad_md5_tag")
+        pt = AES_GCM.decrypt(k_session, nonce, "e05:channel-ctx", ct, gcm_tag)
         output pt

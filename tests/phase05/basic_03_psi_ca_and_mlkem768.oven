@@ -58,6 +58,40 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
         card = |double_x inter double_y|
         output Cardinality(card)
 
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MLKEM768_Channel:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    ct_kem = encaps_mlkem(A, b, m)
+    ss = H_kem(m, ct_kem)
+    return (A, b, ct_kem, ss)
+
+  game Ideal_PQ_Channel:
+    u <-$ Z_q
+    ct_kem = encaps_mlkem(A, u, m)
+    ss = H_kem(m, ct_kem)
+    return (A, u, ct_kem, ss)
+
+  reduction Red_MLKEM_IND_CCA(ch) for MLWE(768):
+    (pk_A, pk_b) = ch
+    ct_kem = encaps_mlkem(pk_A, pk_b, m)
+    ss = H_kem(m, ct_kem)
+    return (pk_A, pk_b, ct_kem, ss)
+
+  reduction Red_DH_PSI_Blinding(ch) for DDH(G):
+    (hx, hy, hz) = ch
+    return (hx, hy, hz)
+
   theorem psica_mlkem768_security
     assuming MLWE(768), DDH(G)
     threat   semi-honest PPT in ROM(H_psi)

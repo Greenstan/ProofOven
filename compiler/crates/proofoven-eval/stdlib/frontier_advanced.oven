@@ -945,6 +945,167 @@ fn oram_access_path(bucket_size: Int, height: Int, num_leaves: Int, old_leaf: In
     level = level - 1
   return (new_pos_map, tree_updates, stash, read_val, leaf_path, len(stash))
 
+assumption DBDH(G_pair):
+  game Real:
+    alpha <-$ Z_r
+    s_abe <-$ Z_r
+    kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+    return kem
+  game Ideal:
+    kem <-$ GT
+    return kem
+
+assumption iO_Ind(C):
+  game Real:
+    salt <-$ Bits(256)
+    obf = io_obfuscate(c_real, salt)
+    return obf
+  game Ideal:
+    salt <-$ Bits(256)
+    obf = io_obfuscate(c_punct, salt)
+    return obf
+
+game Real_FrontierAdvanced:
+  sk_f <-$ Z_q
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  alpha <-$ Z_r
+  s_abe <-$ Z_r
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  frost_pk = sk_f * G
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + (s_fe * r_fe) * G)
+  abe_kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+game H_FROST_Unforgeable:
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  alpha <-$ Z_r
+  s_abe <-$ Z_r
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + (s_fe * r_fe) * G)
+  abe_kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+game H_IPFE_InnerProd:
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  alpha <-$ Z_r
+  s_abe <-$ Z_r
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  abe_kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+game H_ABE_Collusion:
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  abe_kem <-$ GT
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+game H_PPRF_Puncture:
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  abe_kem <-$ GT
+  pprf_val <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+game Ideal_FrontierAdvanced:
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  abe_kem <-$ GT
+  pprf_val <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  io_ct = io_obfuscate(c_punct, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+reduction Red_FROST_Forking(ch) for DLOG(G):
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  alpha <-$ Z_r
+  s_abe <-$ Z_r
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + (s_fe * r_fe) * G)
+  abe_kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (ch, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+reduction Red_ABDP15_DDH(ch) for DDH(G):
+  frost_pk <-$ G
+  alpha <-$ Z_r
+  s_abe <-$ Z_r
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  (h_fe, ct0_fe, z_fe) = ch
+  ipfe_ct = (h_fe, ct0_fe, x_m * G + z_fe)
+  abe_kem = BLS12_381.gt_pow(egg_base, alpha * s_abe)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+reduction Red_BSW07_Pairing(ch) for DBDH(G_pair):
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  k_ggm <-$ Bits(lambda)
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  pprf_val = F(k_ggm, x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, ch, pprf_val, io_ct)
+
+reduction Red_GGM_Hybrid(f) for PRF(GGM):
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  abe_kem <-$ GT
+  salt <-$ Bits(256)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  pprf_val = f(x_star)
+  io_ct = io_obfuscate(c_real, salt)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, io_ct)
+
+reduction Red_SW_PKE_iO(ch) for iO_Ind(C):
+  frost_pk <-$ G
+  s_fe <-$ Z_q
+  r_fe <-$ Z_q
+  z_fe <-$ Z_q
+  abe_kem <-$ GT
+  pprf_val <-$ Bits(lambda)
+  ipfe_ct = (s_fe * G, r_fe * G, x_m * G + z_fe * G)
+  return (frost_pk, ipfe_ct, abe_kem, pprf_val, ch)
+
 theorem frontier_advanced_security
   assuming DLOG(G), DDH(G), DBDH(G_pair), PRF(GGM), iO_Ind(C)
   threat malicious (PPT)

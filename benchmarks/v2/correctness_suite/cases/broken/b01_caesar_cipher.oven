@@ -1,5 +1,6 @@
-// Category B01: Caesar Shift Cipher (Broken Classical Cipher)
-// Expected: oven bake / oven attack -> BURNT (BRK-19 verified key recovery, E_CA_ATTACK_VERIFIED)
+// Category B01: Caesar Shift Cipher (Bare Function, No Security Claim)
+// Expected: oven attack -> BURNT (BRK-19, reexecuted_verified: true);
+//           oven bake -> NO CLAIMS (W_BAKE_NO_CLAIMS, W_UNCLAIMED_ATTACK_FOUND)
 
 level L1
 import std.text.Alpha26

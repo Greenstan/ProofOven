@@ -1,0 +1,27 @@
+// Category B03b: 2-Round Feistel Network with Explicit CPA-PRP Security Claim
+// Expected: oven bake -> BURNT (BRK-21 2-query CPA distinguisher refutes PRP under CPA)
+
+level L2
+
+module B03b_Feistel_2R_PRP_Claim:
+  fn feistel_2r(l: Bits(64), r: Bits(64), F) -> (Bits(64), Bits(64)):
+    for i in 0..2:
+      (l, r) = (r, l xor F(r, i))
+    return (l, r)
+
+  game Real_Feistel2:
+    ct = feistel_2r(l, r, F)
+    return ct
+
+  game Ideal_PRP:
+    l_out <-$ Bits(64)
+    r_out <-$ Bits(64)
+    return (l_out, r_out)
+
+  theorem feistel_2r_prp_false
+    assuming PRF
+    threat chosen-plaintext adversary (CPA, PPT)
+    claim: Real_Feistel2 ~= Ideal_PRP
+    bound: 2 * Adv(PRF)
+  proof:
+    Real_Feistel2 ~> Ideal_PRP by reduce PRF using Red_F2 | loss: 2 * Adv(PRF)

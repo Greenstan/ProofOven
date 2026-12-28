@@ -107,21 +107,46 @@ fn tandem_syntax_and_algorithm_executable_tests_pass() {
 
 #[test]
 fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
-    for broken in [
+    // Bare algorithm files without security claims: `oven bake` returns NoClaims (exit 0),
+    // while `oven attack` performs claim-free cryptanalysis and returns BURNT (exit 5).
+    for bare_broken in [
         "tests/phase01/algorithms/caesar.oven",
         "tests/phase01/algorithms/vigenere.oven",
         "tests/phase01/algorithms/feistel.oven",
     ] {
-        let out = run_oven(&["bake", broken, "--format", "plain"]);
+        let out = run_oven(&["bake", bare_broken, "--format", "plain"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "expected NO CLAIMS (exit 0) on bare {bare_broken}, got {:?}:\n{stdout}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("NO CLAIMS"),
+            "expected NO CLAIMS card on {bare_broken}:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("W_BAKE_NO_CLAIMS"),
+            "expected W_BAKE_NO_CLAIMS on {bare_broken}:\n{stdout}"
+        );
+    }
+
+    for broken_atk in [
+        "tests/phase01/algorithms/caesar.oven",
+        "tests/phase01/algorithms/vigenere.oven",
+        "benchmarks/v2/correctness_suite/cases/broken/b03_feistel_2r_cpa.oven",
+    ] {
+        let out = run_oven(&["attack", broken_atk, "--format", "plain"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             out.status.code(),
             Some(5),
-            "expected BURNT (exit 5) on {broken}, got {:?}:\n{stdout}",
+            "expected BURNT (exit 5) on `oven attack {broken_atk}`, got {:?}:\n{stdout}",
             out.status.code()
         );
-        assert!(stdout.contains("BURNT"), "expected BURNT card on {broken}:\n{stdout}");
-        assert!(stdout.contains("Repair Recipe"), "expected Repair Recipe on {broken}:\n{stdout}");
+        assert!(stdout.contains("BURNT"), "expected BURNT card on {broken_atk}:\n{stdout}");
+        assert!(stdout.contains("Repair Recipe"), "expected Repair Recipe on {broken_atk}:\n{stdout}");
     }
 
     let underbaked = run_oven(&["bake", "tests/phase01/large_cases/lc02_psi_suite.oven", "--format", "plain"]);

@@ -443,6 +443,10 @@ pub fn evaluate_protocol_file(
             }
         }
         OvenVerdict::Proofed => 3,
+        OvenVerdict::NoClaims => {
+            notes.push("prover: no security claims declared (NoClaims)".to_string());
+            1
+        }
         OvenVerdict::ParBaked => {
             notes.push(format!("prover: Par-Baked ({total_admits} open admit(s))"));
             2

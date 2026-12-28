@@ -2,7 +2,7 @@ use proofoven_ir::{BurnCause, OvenVerdict, TypedIr};
 use proofoven_syntax::*;
 
 use crate::proto_falsify::format_expr_compact;
-use crate::witness::{make_witness_diagnostic, AttackWitness};
+use crate::witness::{make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness};
 
 /// Exact unsigned rational `num / den` (`den > 0`) in lowest terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +240,10 @@ fn falsify_finite_bound_named(
         recovered_secret: None,
         observed_advantage: Some(tvd.as_f64()),
         claimed_bound: Some(claimed.as_f64()),
+        goal: Some(AttackGoal::SoundnessBreak),
+        access_model: Some(AccessModel::StaticAudit),
+        queries: None,
+        data_bytes: None,
         repair_recipe: repairs,
         diagnostic: diag,
     })
@@ -381,6 +385,10 @@ fn inspect_theorem(
                         recovered_secret: None,
                         observed_advantage: None,
                         claimed_bound: Some(0.0),
+                        goal: Some(AttackGoal::SoundnessBreak),
+                        access_model: Some(AccessModel::StaticAudit),
+                        queries: None,
+                        data_bytes: None,
                         repair_recipe: repairs,
                         diagnostic: diag,
                     });

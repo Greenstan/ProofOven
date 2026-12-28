@@ -284,6 +284,15 @@ fn live_lean4_verifies_three_paradigm_l3_proofs_and_warm_check_under_2s() {
     // 1) Even-Mansour (`by h_coeff` -> HopEvidence.hCoeff, 256-bit permutation for 128-bit security)
     let em_src = r#"
 level L3
+game Real_EM:
+  k <-$ Bits(256)
+  y = P(x xor k) xor k
+  return y
+
+game Ideal_PRP:
+  y <-$ Bits(256)
+  return y
+
 theorem even_mansour_l3_cert
   claim: Real_EM ~= Ideal_PRP
   bound: 2 * q_e * q_p / 2^256
@@ -312,6 +321,16 @@ proof:
     // 3) KZG Evaluation Binding (`in AGM(G)` -> HopEvidence.agm)
     let kzg_src = r#"
 level L3
+game Real_KZG:
+  tau <-$ Z_q
+  c = g^tau
+  return c
+
+game Ideal_KZG:
+  u <-$ Z_q
+  c = g^u
+  return c
+
 theorem kzg_agm_l3_cert
   assuming q_SDH(G)
   threat malicious (PPT) in AGM(G)

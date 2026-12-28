@@ -1,7 +1,7 @@
-// Category E06: Classical vs Quantum Regime — ElGamal under DDH(Curve.P256)
+// Category E06: Classical vs Quantum Regime -- ElGamal under DDH(Curve.P256)
 // Expected:
 //   oven bake           -> BAKED (128.0 b classical >= 128 b)
-//   oven bake --quantum -> BURNT (WEAK) (0.0 b quantum — Shor breaks DDH!)
+//   oven bake --quantum -> BURNT (WEAK) (0.0 b quantum -- Shor breaks DDH!)
 
 level L3
 import std.crypto.ElGamal
@@ -30,6 +30,36 @@ module E06_ElGamal_ClassicalVsQuantum(secparam lambda = 128):
       Receiver:
         pt = ElGamal.decrypt(sk, ct)
         output pt
+
+  game Real_ElGamal:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m_val * pk^b
+    return (pk, c1, c2)
+
+  game H_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m_val * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_ElGamal:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m_val * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m_val * z
+    return (pk, c1, c2)
 
   theorem elgamal_regime_test
     assuming DDH(G)

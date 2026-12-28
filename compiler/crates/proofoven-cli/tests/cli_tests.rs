@@ -183,20 +183,41 @@ fn init_check_fmt_lint_attack_sweep_trace_test_repl_and_cook_check() {
 }
 
 #[test]
-fn bake_caesar_returns_exit_5_burnt_with_brk19_and_repair() {
-    let out = run_oven(&["bake", "tests/phase01/algorithms/caesar.oven"]);
+fn bake_caesar_returns_no_claims_and_attack_returns_exit_5_burnt_with_brk19() {
+    // Bare algorithm file (no security claim): `oven bake` returns NoClaims (exit 0)
+    // with W_BAKE_NO_CLAIMS and W_UNCLAIMED_ATTACK_FOUND warnings.
+    let bake_out = run_oven(&["bake", "tests/phase01/algorithms/caesar.oven"]);
     assert_eq!(
-        out.status.code(),
-        Some(5),
-        "expected exit 5 (BURNT), got {:?}\nstdout: {}\nstderr: {}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        bake_out.status.code(),
+        Some(0),
+        "expected exit 0 (NO CLAIMS) for bare caesar.oven, got {:?}\nstdout: {}\nstderr: {}",
+        bake_out.status.code(),
+        String::from_utf8_lossy(&bake_out.stdout),
+        String::from_utf8_lossy(&bake_out.stderr)
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("BURNT"), "stdout: {stdout}");
-    assert!(stdout.contains("BRK-19"), "stdout: {stdout}");
-    assert!(stdout.contains("Repair Recipe"), "stdout: {stdout}");
+    let bake_stdout = String::from_utf8_lossy(&bake_out.stdout);
+    assert!(bake_stdout.contains("NO CLAIMS"), "stdout: {bake_stdout}");
+    assert!(bake_stdout.contains("W_BAKE_NO_CLAIMS"), "stdout: {bake_stdout}");
+    assert!(
+        bake_stdout.contains("W_UNCLAIMED_ATTACK_FOUND"),
+        "stdout: {bake_stdout}"
+    );
+    assert!(bake_stdout.contains("BRK-19"), "stdout: {bake_stdout}");
+
+    // `oven attack` performs claim-free cryptanalysis and returns exit 5 (BURNT).
+    let atk_out = run_oven(&["attack", "tests/phase01/algorithms/caesar.oven"]);
+    assert_eq!(
+        atk_out.status.code(),
+        Some(5),
+        "expected exit 5 (BURNT) from oven attack, got {:?}\nstdout: {}\nstderr: {}",
+        atk_out.status.code(),
+        String::from_utf8_lossy(&atk_out.stdout),
+        String::from_utf8_lossy(&atk_out.stderr)
+    );
+    let atk_stdout = String::from_utf8_lossy(&atk_out.stdout);
+    assert!(atk_stdout.contains("BURNT"), "stdout: {atk_stdout}");
+    assert!(atk_stdout.contains("BRK-19"), "stdout: {atk_stdout}");
+    assert!(atk_stdout.contains("Repair Recipe"), "stdout: {atk_stdout}");
 }
 
 #[test]

@@ -45,6 +45,90 @@ module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
       pk_ratchet = sk_ratchet * G
       rk_healed = SHA256(rk_prev || sk_ratchet || member)
 
+  assumption IND_CPA:
+    game Real:
+      mk <-$ Bits(256)
+      ct = aead_enc(mk, pt)
+      return ct
+    game Ideal:
+      ct <-$ Bits(256)
+      return ct
+
+  game Real_DoubleRatchet:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    dh_s = (a * b) * G
+    k <-$ Bits(lambda)
+    rk = F(k, dh_s)
+    mk <-$ Bits(256)
+    ct = aead_enc(mk, pt)
+    return (pk_a, pk_b, rk, ct)
+
+  game H_DH_Ratchet:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    dh_s = c * G
+    k <-$ Bits(lambda)
+    rk = F(k, dh_s)
+    mk <-$ Bits(256)
+    ct = aead_enc(mk, pt)
+    return (pk_a, pk_b, rk, ct)
+
+  game H_KDF_Chain:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    rk <-$ Bits(lambda)
+    mk <-$ Bits(256)
+    ct = aead_enc(mk, pt)
+    return (pk_a, pk_b, rk, ct)
+
+  game Ideal_FS_PCS_Channel:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    rk <-$ Bits(lambda)
+    ct <-$ Bits(256)
+    return (pk_a, pk_b, rk, ct)
+
+  reduction Red_DR_DH(ch) for DDH(G):
+    (pk_a, pk_b, dh_s) = ch
+    k <-$ Bits(lambda)
+    rk = F(k, dh_s)
+    mk <-$ Bits(256)
+    ct = aead_enc(mk, pt)
+    return (pk_a, pk_b, rk, ct)
+
+  reduction Red_DR_KDF(f) for PRF(SHA256):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    dh_s = c * G
+    rk = f(dh_s)
+    mk <-$ Bits(256)
+    ct = aead_enc(mk, pt)
+    return (pk_a, pk_b, rk, ct)
+
+  reduction Red_DR_AEAD(ct) for IND_CPA(AES256_GCM):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_a = a * G
+    pk_b = b * G
+    rk <-$ Bits(lambda)
+    return (pk_a, pk_b, rk, ct)
+
   theorem double_ratchet_fs_pcs
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat Mobile(threshold: 1)

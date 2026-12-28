@@ -133,6 +133,7 @@ impl RenderConfig {
         match verdict {
             OvenVerdict::Baked => self.emerald(label),
             OvenVerdict::Proofed => self.bold_rgb(label, 214, 196, 160),
+            OvenVerdict::NoClaims => self.bold_rgb(label, 148, 163, 184),
             OvenVerdict::ParBaked => self.amber(label),
             OvenVerdict::Underbaked => self.bold_rgb(label, 56, 189, 248),
             OvenVerdict::BurntWeak => self.orange(label),
@@ -145,6 +146,7 @@ impl RenderConfig {
         match verdict {
             OvenVerdict::Baked => (52, 211, 153),
             OvenVerdict::Proofed => (214, 196, 160),
+            OvenVerdict::NoClaims => (148, 163, 184),
             OvenVerdict::ParBaked => (245, 194, 66),
             OvenVerdict::Underbaked => (56, 189, 248),
             OvenVerdict::BurntWeak => (249, 115, 22),
@@ -1160,9 +1162,9 @@ pub fn render_attack_report_card(
         let w = item.primary;
         let accent = cfg.verdict_border_rgb(w.diagnostic.verdict_impact);
         let verify_badge = if w.reexecuted_verified {
-            cfg.emerald("✓ VERIFIED")
+            cfg.emerald("✓ VERIFIED (re-executed)")
         } else {
-            cfg.amber("⚠ HEURISTIC")
+            cfg.amber("⚠ HEURISTIC (static)")
         };
 
         let mut lines = Vec::new();
@@ -1181,6 +1183,26 @@ pub fn render_attack_report_card(
             &w.summary,
             106,
         ));
+
+        let mut attack_meta = Vec::new();
+        if let Some(goal) = w.goal {
+            attack_meta.push(format!("{} {goal}", cfg.dim("Goal:")));
+        }
+        if let Some(access) = w.access_model {
+            attack_meta.push(format!("{} {access}", cfg.dim("Access:")));
+        }
+        if let Some(q) = w.queries {
+            attack_meta.push(format!("{} {q}", cfg.dim("Queries:")));
+        }
+        if let Some(bytes) = w.data_bytes {
+            attack_meta.push(format!("{} {bytes}B", cfg.dim("Data:")));
+        }
+        if !attack_meta.is_empty() {
+            lines.push(format!(
+                "  {}",
+                attack_meta.join(&format!(" {} ", cfg.dim("·")))
+            ));
+        }
 
         let mut facts = vec![format!(
             "{} {}",

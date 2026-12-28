@@ -52,6 +52,36 @@ fn elgamal_decrypt(sk: Int, c1, c2, max_m: Int) -> Int:
   __l0_fail("ElGamal.decrypt: small discrete log not found in bound")
   return 0
 
+game Real_ElGamal_IND_CPA:
+  sk <-$ Z_q
+  r <-$ Z_q
+  pk = sk * G
+  c1 = r * G
+  c2 = m * G + r * pk
+  return (pk, c1, c2)
+
+game H_Blind:
+  sk <-$ Z_q
+  r <-$ Z_q
+  pk = sk * G
+  c1 = r * G
+  c2 = m * G + (sk * r) * G
+  return (pk, c1, c2)
+
+game Ideal_Uniform_Ciphertext:
+  sk <-$ Z_q
+  r <-$ Z_q
+  z <-$ Z_q
+  pk = sk * G
+  c1 = r * G
+  c2 = m * G + z * G
+  return (pk, c1, c2)
+
+reduction Red_ElGamal_DDH(ch) for DDH(G):
+  (pk, c1, shared) = ch
+  c2 = m * G + shared
+  return (pk, c1, c2)
+
 theorem elgamal_ind_cpa_ddh
   assuming DDH(G)
   threat malicious (PPT)

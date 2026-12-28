@@ -1,0 +1,56 @@
+// Category B03c: 3-Round Feistel Network Claiming SPRP under CCA (Luby-Rackoff CCA Break)
+// Expected: oven bake -> BURNT (BRK-21-CCA 3-query CCA distinguisher refutes SPRP under CCA)
+
+level L3
+import std.hash.SHA256
+import std.assump.PRF
+
+module B03c_Feistel_3R_SPRP_CCA_Burnt(secparam lambda = 192):
+  stub IdealPRF : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF
+
+  fn feistel_3r_enc(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 3 else abort("need_3_round_keys")
+    (l, r) = block
+    for i in 0..3:
+      (l, r) = (r, l xor F(r, rkeys[i]))
+    return (l, r)
+
+  fn feistel_3r_dec(F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    verify |rkeys| >= 3 else abort("need_3_round_keys")
+    (l, r) = block
+    for step in 0..3:
+      i = 2 - step
+      (l, r) = (r xor F(l, rkeys[i]), l)
+    return (l, r)
+
+  fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
+    SHA256(x || k)[0..64]
+
+  game Real_Feistel3:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    ct = feistel_3r_enc(sha_round_fn, block, [k1, k2, k3])
+    return ct
+
+  game H_ideal_rf:
+    k1 <-$ Bits(64)
+    k2 <-$ Bits(64)
+    k3 <-$ Bits(64)
+    ct = feistel_3r_enc(IdealPRF, block, [k1, k2, k3])
+    return ct
+
+  game Ideal_SPRP:
+    l <-$ Bits(64)
+    r <-$ Bits(64)
+    return (l, r)
+
+  theorem feistel_3r_sprp_cca_false
+    assuming PRF
+    threat chosen-ciphertext adversary (CCA, PPT)
+    claim: Real_Feistel3 ~= Ideal_SPRP
+    bound: 3 * Adv(PRF) + q^2 / 2^(lambda + 1)
+  proof:
+    Real_Feistel3
+      ~> H_ideal_rf by hybrid r in 1..=3 using PRF | loss: 3 * Adv(PRF)
+      ~> Ideal_SPRP by stat_tvd (birthday_bound)   | loss: q^2 / 2^(lambda + 1)

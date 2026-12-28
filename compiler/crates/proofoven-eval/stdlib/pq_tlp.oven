@@ -329,6 +329,63 @@ fn ltlp_trapdoor_unlock(pp, td, puzzle):
 // L3 Post-Quantum Security Theorem (Zero Shor-Broken Assumptions)
 // ===========================================================================
 
+assumption CircSmallSecretLWE(n, q):
+  game Real:
+    v0 <-$ ZqVec
+    return ltlp_step(seed_a, salt, v0)
+  game Ideal:
+    vt <-$ ZqVec
+    return vt
+
+assumption MLWE(n, rank, q):
+  game Real:
+    s <-$ Chi_s
+    e <-$ Chi_e
+    return ltlp_mod_q(ltlp_inner_prod_mod(a_td, s, q) + e, q)
+  game Ideal:
+    b_lwe <-$ Z_q
+    return b_lwe
+
+game Real_LatticeTLP:
+  v0 <-$ ZqVec
+  s <-$ Chi_s
+  e <-$ Chi_e
+  vt = ltlp_step(seed_a, salt, v0)
+  b_lwe = ltlp_mod_q(ltlp_inner_prod_mod(a_td, s, q) + e, q)
+  body = ltlp_aead_seal(vt, nonce, aad, msg)
+  cap = ltlp_aead_seal(b_lwe, td_nonce, td_aad, vt)
+  return (body, cap)
+
+game H_SeqChain_LWE:
+  vt <-$ ZqVec
+  s <-$ Chi_s
+  e <-$ Chi_e
+  b_lwe = ltlp_mod_q(ltlp_inner_prod_mod(a_td, s, q) + e, q)
+  body = ltlp_aead_seal(vt, nonce, aad, msg)
+  cap = ltlp_aead_seal(b_lwe, td_nonce, td_aad, vt)
+  return (body, cap)
+
+game Ideal_LatticeTLP:
+  vt <-$ ZqVec
+  b_lwe <-$ Z_q
+  body = ltlp_aead_seal(vt, nonce, aad, msg)
+  cap = ltlp_aead_seal(b_lwe, td_nonce, td_aad, vt)
+  return (body, cap)
+
+reduction Red_IteratedLWE_Chain(ch) for CircSmallSecretLWE(n, q):
+  s <-$ Chi_s
+  e <-$ Chi_e
+  b_lwe = ltlp_mod_q(ltlp_inner_prod_mod(a_td, s, q) + e, q)
+  body = ltlp_aead_seal(ch, nonce, aad, msg)
+  cap = ltlp_aead_seal(b_lwe, td_nonce, td_aad, ch)
+  return (body, cap)
+
+reduction Red_TrapdoorCapsule_MLWE(ch) for MLWE(n, rank, q):
+  vt <-$ ZqVec
+  body = ltlp_aead_seal(vt, nonce, aad, msg)
+  cap = ltlp_aead_seal(ch, td_nonce, td_aad, vt)
+  return (body, cap)
+
 theorem lattice_tlp_pq_security
   assuming CircSmallSecretLWE(n, q), MLWE(n, rank, q)
   threat malicious (QPT)

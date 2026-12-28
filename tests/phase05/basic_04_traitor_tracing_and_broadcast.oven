@@ -46,6 +46,62 @@ module TraitorTracing_Broadcast_Suite(secparam lambda = 128, users = 16):
         accused = TraitorTracing.trace_keys(pk_tt, msk_tt, pirate_keys)
         output AccusedTraitor(accused)
 
+  game Real_TT_Broadcast:
+    k <-$ Bits(lambda)
+    a <-$ Z_q
+    b <-$ Z_q
+    sk_sub = F(k, node_id)
+    ct_bc = sk_sub xor m_bc
+    pk_tt = g^a
+    c1 = g^b
+    c2 = m_tt * g^(a * b)
+    return (ct_bc, pk_tt, c1, c2)
+
+  game H_subset_cover:
+    a <-$ Z_q
+    b <-$ Z_q
+    sk_sub <-$ Bits(lambda)
+    ct_bc = sk_sub xor m_bc
+    pk_tt = g^a
+    c1 = g^b
+    c2 = m_tt * g^(a * b)
+    return (ct_bc, pk_tt, c1, c2)
+
+  game H_plbe_index_hiding:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    sk_sub <-$ Bits(lambda)
+    ct_bc = sk_sub xor m_bc
+    pk_tt = g^a
+    c1 = g^b
+    c2 = m_tt * g^c
+    return (ct_bc, pk_tt, c1, c2)
+
+  game Ideal_Revoked_And_Traceable:
+    ct_bc <-$ Bits(lambda)
+    pk_tt <-$ G
+    c1 <-$ G
+    c2 <-$ G
+    return (ct_bc, pk_tt, c1, c2)
+
+  reduction Red_CompleteSubtreeKey(f) for PRF(SHA256):
+    a <-$ Z_q
+    b <-$ Z_q
+    sk_sub = f(node_id)
+    ct_bc = sk_sub xor m_bc
+    pk_tt = g^a
+    c1 = g^b
+    c2 = m_tt * g^(a * b)
+    return (ct_bc, pk_tt, c1, c2)
+
+  reduction Red_PLBE_IndexHiding(ch) for DDH(G):
+    (pk_tt, c1, z) = ch
+    sk_sub <-$ Bits(lambda)
+    ct_bc = sk_sub xor m_bc
+    c2 = m_tt * z
+    return (ct_bc, pk_tt, c1, c2)
+
   theorem traitor_tracing_broadcast_security
     assuming DDH(G), PRF(SHA256)
     threat   malicious coalition (PPT)

@@ -34,6 +34,44 @@ module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
         acc_digest = SHA256(r || z_next || C_acc_next)
       Verifier -> Prover: (r, acc_digest)
 
+  assumption KnowledgeSoundness:
+    game Real:
+      r_zk <-$ ZkpCoins
+      pi_fold = prove_fold(r_zk)
+      return pi_fold
+    game Ideal:
+      r_zk <-$ ZkpCoins
+      pi_fold = ext_fold(r_zk)
+      return pi_fold
+
+  game Real_Nova_IVC:
+    x <-$ Z_q
+    comm = x * G
+    r_zk <-$ ZkpCoins
+    pi_fold = prove_fold(r_zk)
+    return (comm, pi_fold)
+
+  game H_PedersenBind:
+    comm <-$ G
+    r_zk <-$ ZkpCoins
+    pi_fold = prove_fold(r_zk)
+    return (comm, pi_fold)
+
+  game Ideal_IVC_Extractor:
+    comm <-$ G
+    r_zk <-$ ZkpCoins
+    pi_fold = ext_fold(r_zk)
+    return (comm, pi_fold)
+
+  reduction Red_Nova_Binding(comm) for DLOG(G):
+    r_zk <-$ ZkpCoins
+    pi_fold = prove_fold(r_zk)
+    return (comm, pi_fold)
+
+  reduction Red_Nova_IVC(pi_fold) for KnowledgeSoundness(SigmaBullets):
+    comm <-$ G
+    return (comm, pi_fold)
+
   theorem nova_ivc_folding_soundness
     assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
     threat malicious static (1-of-2, PPT)

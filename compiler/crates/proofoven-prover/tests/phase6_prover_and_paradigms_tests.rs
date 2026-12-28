@@ -264,6 +264,15 @@ fn paradigm_h_coeff_even_mansour_positive_and_broken_mutants() {
     // Positive L3 Even-Mansour H-Coefficient proof (256-bit permutation -> >=128-bit security)
     let em_ok = r#"
 level L3
+game Real_EM:
+  k <-$ Bits(256)
+  y = P(x xor k) xor k
+  return y
+
+game Ideal_PRP:
+  y <-$ Bits(256)
+  return y
+
 theorem even_mansour_hcoeff_l3
   claim: Real_EM ~= Ideal_PRP
   bound: 2 * q_e * q_p / 2^256
@@ -316,6 +325,15 @@ proof:
     // Weak/Vacuous: eps1 + eps2 >= 1 (3/4 + 1/2 = 5/4 >= 1) -> flagged as BurntWeak & clamped
     let em_vacuous = r#"
 level L3
+game Real_EM:
+  k <-$ Bits(256)
+  y = P(x xor k) xor k
+  return y
+
+game Ideal_PRP:
+  y <-$ Bits(256)
+  return y
+
 theorem em_vacuous_bound
   claim: Real_EM ~= Ideal_PRP
   bound: 5/4
@@ -411,6 +429,16 @@ fn paradigm_agm_kzg_positive_and_quantum_broken_assump_mutants() {
     // Positive L3 KZG Evaluation Binding in classical AGM(G)
     let kzg_ok = r#"
 level L3
+game Real_KZG:
+  tau <-$ Z_q
+  c = g^tau
+  return c
+
+game Ideal_KZG:
+  u <-$ Z_q
+  c = g^u
+  return c
+
 theorem kzg_eval_binding_agm_l3
   assuming q_SDH(G)
   threat malicious (PPT) in AGM(G)

@@ -1,11 +1,13 @@
 use proofoven_cryptanalysis::classical::{
     break_caesar_ciphertext, break_caesar_oracle, break_vigenere_ciphertext, caesar_decrypt,
-    caesar_encrypt, distinguish_ecb_mode, distinguish_feistel_cpa, eval_feistel,
-    vigenere_decrypt, vigenere_encrypt,
+    caesar_encrypt, distinguish_ecb_mode, distinguish_feistel_cca, distinguish_feistel_cpa,
+    eval_feistel, vigenere_decrypt, vigenere_encrypt,
 };
 use proofoven_cryptanalysis::reduction_falsify::{exact_tvd, falsify_finite_bound};
 use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
-use proofoven_cryptanalysis::{attack_summary, run_l1_falsifier};
+use proofoven_cryptanalysis::{
+    attack_summary, run_l1_falsifier, witness_refutes_claim, AccessModel, AttackGoal,
+};
 use proofoven_ir::{lower_and_check, OvenVerdict};
 use proofoven_syntax::{parse, Span};
 
@@ -449,23 +451,83 @@ fn feistel_4r(l, r, F):
   return (l, r)
 
 fn toy_ecb_encrypt(pt, k):
-  return pt
+  return AES128.encrypt(pt[0..16], k) || AES128.encrypt(pt[16..32], k)
 "#;
     let report = compile_l1(src);
     assert_eq!(report.verdict, OvenVerdict::Burnt);
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19" && w.target_name == "caesar_enc"));
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-20" && w.target_name == "vigenere_enc"));
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-21" && w.target_name == "feistel_2r"));
+
+    let w_caesar = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-19" && w.target_name == "caesar_enc")
+        .expect("caesar_enc must produce BRK-19");
+    assert!(w_caesar.reexecuted_verified);
+    assert_eq!(w_caesar.goal, Some(AttackGoal::KeyRecovery));
+    assert_eq!(w_caesar.access_model, Some(AccessModel::KnownPlaintext));
+    assert_eq!(w_caesar.queries, Some(1));
+    assert_eq!(w_caesar.observed_advantage, Some(1.0));
+    assert_eq!(w_caesar.claimed_bound, None);
+    assert_eq!(w_caesar.recovered_secret.as_deref(), Some("shift=7"));
+
+    let w_vig = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-20" && w.target_name == "vigenere_enc")
+        .expect("vigenere_enc must produce BRK-20");
+    assert!(w_vig.reexecuted_verified);
+    assert_eq!(w_vig.goal, Some(AttackGoal::KeyRecovery));
+    assert_eq!(w_vig.access_model, Some(AccessModel::ChosenPlaintext));
+    assert_eq!(w_vig.queries, Some(1));
+    assert_eq!(w_vig.data_bytes, Some(20));
+    assert_eq!(w_vig.observed_advantage, Some(1.0));
+    assert_eq!(w_vig.claimed_bound, None);
+    assert_eq!(w_vig.recovered_secret.as_deref(), Some("LEMON"));
+
+    let w_f2 = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-21" && w.target_name == "feistel_2r")
+        .expect("feistel_2r must produce BRK-21");
+    assert!(w_f2.reexecuted_verified);
+    assert_eq!(w_f2.goal, Some(AttackGoal::Distinguisher));
+    assert_eq!(w_f2.access_model, Some(AccessModel::ChosenPlaintext));
+    assert_eq!(w_f2.queries, Some(2));
+    assert_eq!(w_f2.observed_advantage, Some(1.0));
+    assert_eq!(w_f2.claimed_bound, None);
+
     assert!(!report.witnesses.iter().any(|w| w.target_name == "feistel_4r"));
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-ECB" && w.target_name == "toy_ecb_encrypt"));
-    assert!(report.witnesses.iter().all(|w| w.reexecuted_verified));
+
+    let w_ecb = report
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-ECB" && w.target_name == "toy_ecb_encrypt")
+        .expect("toy_ecb_encrypt must produce BRK-ECB");
+    assert!(w_ecb.reexecuted_verified);
+    assert_eq!(w_ecb.goal, Some(AttackGoal::Distinguisher));
+    assert_eq!(w_ecb.access_model, Some(AccessModel::ChosenPlaintext));
+    assert_eq!(w_ecb.queries, Some(1));
+    assert_eq!(w_ecb.data_bytes, Some(32));
+    assert_eq!(w_ecb.observed_advantage, Some(1.0));
+    assert_eq!(w_ecb.claimed_bound, None);
+
+    let summary_text = attack_summary(&report);
+    assert!(summary_text.contains("Goal:"));
+    assert!(summary_text.contains("Access:"));
+    assert!(summary_text.contains("Queries:"));
+    assert!(summary_text.contains("Verified: yes"));
 }
 
 #[test]
-fn unnamed_weak_ciphers_detected_structurally() {
+fn unnamed_weak_ciphers_broken_by_actual_evaluation() {
     let src = r#"
 fn mystery_a(msg, k):
   return [(ch + 7) % 26 | ch in msg]
+
+fn mystery_a_keyed(msg, k):
+  return [(ch + k) % 26 | ch in msg]
+
+fn mystery_a_fixed(msg):
+  return [(ch + 11) % 26 | ch in msg]
 
 fn mystery_b(msg, key):
   return [(msg[i] + key[i % |key|]) % 26 | i in 0..|msg|]
@@ -474,15 +536,378 @@ fn mystery_c(l, r, F):
   for i in 0..1:
     (l, r) = (r, l xor F(r, i))
   return (l, r)
+
+fn mystery_d(l, r, F):
+  for i in 0..2:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn mystery_e(pt, k):
+  return AES128.encrypt(pt[0..16], k) || AES128.encrypt(pt[16..32], k)
 "#;
     let report = compile_l1(src);
     assert_eq!(report.verdict, OvenVerdict::Burnt);
+
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19"
         && w.target_name == "mystery_a"
-        && w.recovered_secret.as_deref() == Some("shift=7")));
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-20" && w.target_name == "mystery_b"));
-    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-21" && w.target_name == "mystery_c"));
-    assert!(report.witnesses.iter().all(|w| w.reexecuted_verified));
+        && w.recovered_secret.as_deref() == Some("shift=7")
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19"
+        && w.target_name == "mystery_a_keyed"
+        && w.recovered_secret.as_deref() == Some("shift=7")
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19"
+        && w.target_name == "mystery_a_fixed"
+        && w.recovered_secret.as_deref() == Some("shift=11")
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-20"
+        && w.target_name == "mystery_b"
+        && w.recovered_secret.as_deref() == Some("LEMON")
+        && w.goal == Some(AttackGoal::KeyRecovery)
+        && w.access_model == Some(AccessModel::ChosenPlaintext)
+        && w.queries == Some(1)
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-21"
+        && w.target_name == "mystery_c"
+        && w.queries == Some(1)
+        && w.access_model == Some(AccessModel::ChosenPlaintext)
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-21"
+        && w.target_name == "mystery_d"
+        && w.queries == Some(2)
+        && w.access_model == Some(AccessModel::ChosenPlaintext)
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-ECB"
+        && w.target_name == "mystery_e"
+        && w.queries == Some(1)
+        && w.access_model == Some(AccessModel::ChosenPlaintext)
+        && w.reexecuted_verified
+        && w.claimed_bound.is_none()));
+    assert!(report.witnesses.iter().all(|w| w.reexecuted_verified && w.claimed_bound.is_none()));
+}
+
+#[test]
+fn kerckhoffs_sound_functions_with_scary_names_have_zero_false_positives() {
+    let src = r#"
+fn caesar_enc(pt, k):
+  return SHA256(pt, k)
+
+fn vigenere_enc(pt, k):
+  return SHA256(pt, k)
+
+fn feistel_2r(l, r, F):
+  return (SHA256(l, r)[0..8], SHA256(r, l)[0..8])
+
+fn aes_ecb_encrypt(pt, k):
+  return SHA256(pt, k)
+"#;
+    let report = compile_l1(src);
+    assert!(
+        report.witnesses.is_empty(),
+        "Kerckhoffs' principle violated: sound functions with scary names produced witnesses: {:?}",
+        report.witnesses
+    );
+}
+
+#[test]
+fn kerckhoffs_one_time_vigenere_named_enc_has_zero_false_positives() {
+    let src = r#"
+fn enc(pt, key):
+  verify |key| >= |pt| else abort("otp_key_too_short")
+  return [(pt[i] + key[i]) % 26 | i in 0..|pt|]
+
+fn vigenere_enc(pt, key):
+  verify |key| >= |pt| else abort("otp_key_too_short")
+  return [(pt[i] + key[i]) % 26 | i in 0..|pt|]
+"#;
+    let report = compile_l1(src);
+    assert!(
+        report.witnesses.is_empty(),
+        "One-time Vigenere enforcing |key| >= |pt| must produce 0 witnesses regardless of name: {:?}",
+        report.witnesses
+    );
+}
+
+#[test]
+fn feistel_3r_cca_distinguisher_vs_cpa_prp_and_4r_clean() {
+    let src_3r = r#"
+fn feistel_3r_enc(l, r, F):
+  for i in 0..3:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn feistel_3r_dec(l, r, F):
+  for step in 0..3:
+    i = 2 - step
+    (l, r) = (r xor F(l, i), l)
+  return (l, r)
+"#;
+    let rep_3r = compile_l1(src_3r);
+    assert_eq!(rep_3r.verdict, OvenVerdict::Burnt);
+    assert!(
+        !rep_3r.witnesses.iter().any(|w| w.attack_id == "BRK-21"),
+        "3-round Feistel must NOT trigger CPA BRK-21: {:?}",
+        rep_3r.witnesses
+    );
+    let w_cca = rep_3r
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-21-CCA")
+        .expect("3-round Feistel enc+dec pair must produce BRK-21-CCA");
+    assert_eq!(w_cca.target_name, "feistel_3r_enc");
+    assert!(w_cca.reexecuted_verified);
+    assert_eq!(w_cca.goal, Some(AttackGoal::Distinguisher));
+    assert_eq!(w_cca.access_model, Some(AccessModel::ChosenCiphertext));
+    assert_eq!(w_cca.queries, Some(3));
+    assert_eq!(w_cca.observed_advantage, Some(1.0));
+    assert_eq!(w_cca.claimed_bound, None);
+
+    // Threat-model soundness: CCA attack does NOT refute CPA / PRP, DOES refute CCA / SPRP.
+    assert!(!witness_refutes_claim(w_cca, "feistel_3r is PRP", "CPA", None));
+    assert!(!witness_refutes_claim(w_cca, "IND-CPA(feistel_3r)", "chosen-plaintext", None));
+    assert!(!witness_refutes_claim(w_cca, "IND-EAV(feistel_3r)", "passive", None));
+    assert!(witness_refutes_claim(w_cca, "feistel_3r is SPRP", "CCA", None));
+    assert!(witness_refutes_claim(w_cca, "IND-CCA2(feistel_3r)", "active", None));
+    assert!(!witness_refutes_claim(w_cca, "feistel_3r is SPRP", "CCA", Some(1.0)));
+
+    // Also test `(F, block, rkeys)` signature with renamed functions (zero name hints).
+    let src_3r_tuple = r#"
+module Box3:
+  fn alpha_fwd(F, block, rkeys):
+    (l, r) = block
+    for i in 0..3:
+      (l, r) = (r, l xor F(r, rkeys[i]))
+    return (l, r)
+
+  fn alpha_inv(F, block, rkeys):
+    (l, r) = block
+    for step in 0..3:
+      i = 2 - step
+      (l, r) = (r xor F(l, rkeys[i]), l)
+    return (l, r)
+"#;
+    let rep_3r_tuple = compile_l1(src_3r_tuple);
+    assert_eq!(rep_3r_tuple.witnesses.len(), 1);
+    assert_eq!(rep_3r_tuple.witnesses[0].attack_id, "BRK-21-CCA");
+    assert_eq!(rep_3r_tuple.witnesses[0].target_name, "alpha_fwd");
+    assert!(rep_3r_tuple.witnesses[0].reexecuted_verified);
+
+    // 4-round Feistel enc+dec MUST produce 0 witnesses!
+    let src_4r = r#"
+fn feistel_4r_enc(l, r, F):
+  for i in 0..4:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn feistel_4r_dec(l, r, F):
+  for step in 0..4:
+    i = 3 - step
+    (l, r) = (r xor F(l, i), l)
+  return (l, r)
+
+fn feistel_4r_rkeys_enc(F, block, rkeys):
+  (l, r) = block
+  for i in 0..4:
+    (l, r) = (r, l xor F(r, rkeys[i]))
+  return (l, r)
+
+fn feistel_4r_rkeys_dec(F, block, rkeys):
+  (l, r) = block
+  for step in 0..4:
+    i = 3 - step
+    (l, r) = (r xor F(l, rkeys[i]), l)
+  return (l, r)
+"#;
+    let rep_4r = compile_l1(src_4r);
+    assert!(
+        rep_4r.witnesses.is_empty(),
+        "4-round Feistel must produce 0 witnesses: {:?}",
+        rep_4r.witnesses
+    );
+
+    // Direct classical::distinguish_feistel_cca unit check (breaks 3r, spares 4r).
+    let round_fn = |x: u64, i: usize| -> u64 {
+        x.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(((i as u32) * 11 + 7) % 64)
+            ^ (i as u64).wrapping_mul(0x517C_C1B7_2722_0A95)
+    };
+    let eval_feistel_dec = |mut l: u64, mut r: u64, rounds: usize| -> (u64, u64) {
+        for step in 0..rounds {
+            let i = rounds - 1 - step;
+            let prev_r = l;
+            let prev_l = r ^ round_fn(l, i);
+            l = prev_l;
+            r = prev_r;
+        }
+        (l, r)
+    };
+    let w3_cca = distinguish_feistel_cca(
+        "feistel_3r_direct",
+        Span::default(),
+        |l, r| eval_feistel(l, r, 3, round_fn),
+        |l, r| eval_feistel_dec(l, r, 3),
+    )
+    .expect("direct 3-round Feistel CCA distinguisher must fire");
+    assert_eq!(w3_cca.attack_id, "BRK-21-CCA");
+    assert_eq!(w3_cca.access_model, Some(AccessModel::ChosenCiphertext));
+    assert_eq!(w3_cca.queries, Some(3));
+    assert!(distinguish_feistel_cca(
+        "feistel_4r_direct",
+        Span::default(),
+        |l, r| eval_feistel(l, r, 4, round_fn),
+        |l, r| eval_feistel_dec(l, r, 4),
+    )
+    .is_none());
+}
+
+#[test]
+fn decrypt_helpers_and_scalar_helpers_are_not_false_flagged() {
+    let src = r#"
+fn shift_char(c: Z_26, k: Z_26) -> Z_26:
+  (c + k) % 26
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ shift_char(c, k) | c in pt ]
+
+fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ ((c - k) + 26) % 26 | c in ct ]
+
+fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (pt[i] + key[i % |key|]) % 26 | i in 0..|pt| ]
+
+fn vigenere_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (ct[i] + 26 - (key[i % |key|] % 26)) % 26 | i in 0..|ct| ]
+"#;
+    let report = compile_l1(src);
+    let targets: Vec<(&str, &str)> = report
+        .witnesses
+        .iter()
+        .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![("BRK-19", "caesar_enc"), ("BRK-20", "vigenere_enc")],
+        "expected only encryptors to be flagged (skipping shift_char, caesar_dec, vigenere_dec)"
+    );
+}
+
+#[test]
+fn no_claims_verdict_and_witness_refutes_claim_matrix() {
+    assert_eq!(OvenVerdict::NoClaims.label(), "○ NO CLAIMS");
+    assert_eq!(OvenVerdict::NoClaims.exit_code(false), 0);
+    assert_eq!(OvenVerdict::NoClaims.exit_code(true), 2);
+
+    let rep = compile_l1(
+        r#"
+fn f1(l, r, F):
+  for i in 0..1:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn f2(l, r, F):
+  for i in 0..2:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn vig(pt, k):
+  return [(pt[i] + k[i % |k|]) % 26 | i in 0..|pt|]
+"#,
+    );
+    let w1 = rep.witnesses.iter().find(|w| w.target_name == "f1").unwrap();
+    let w2 = rep.witnesses.iter().find(|w| w.target_name == "f2").unwrap();
+    let wv = rep.witnesses.iter().find(|w| w.target_name == "vig").unwrap();
+
+    // 1-query CPA distinguisher refutes IND-EAV as well as IND-CPA / PRP / SPRP.
+    assert!(witness_refutes_claim(w1, "IND-EAV(f1)", "passive", None));
+    assert!(witness_refutes_claim(w1, "f1 is PRP", "CPA", None));
+
+    // 2-query CPA distinguisher refutes CPA/PRP/SPRP, NOT purely passive/EAV.
+    assert!(!witness_refutes_claim(w2, "IND-EAV(f2)", "passive", None));
+    assert!(witness_refutes_claim(w2, "f2 is PRP", "CPA", None));
+    assert!(witness_refutes_claim(w2, "f2 is SPRP", "CCA", None));
+
+    // KeyRecovery (even under CPA) refutes EAV, CPA, CCA, PRP, SPRP.
+    assert!(witness_refutes_claim(wv, "IND-EAV(vig)", "passive", None));
+    assert!(witness_refutes_claim(wv, "IND-CPA(vig)", "cpa", None));
+    assert!(witness_refutes_claim(wv, "IND-CCA(vig)", "cca", None));
+
+    // Advantage dominance check.
+    let mut low_adv = w1.clone();
+    low_adv.observed_advantage = Some(0.25);
+    assert!(!witness_refutes_claim(&low_adv, "IND-CPA", "cpa", Some(0.25)));
+    assert!(!witness_refutes_claim(&low_adv, "IND-CPA", "cpa", Some(0.5)));
+    assert!(witness_refutes_claim(&low_adv, "IND-CPA", "cpa", Some(0.1)));
+    low_adv.observed_advantage = Some(1e-9);
+    assert!(!witness_refutes_claim(&low_adv, "IND-CPA", "cpa", None));
+}
+
+#[test]
+fn real_repo_cipher_suite_files_honest_with_zero_false_positives() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.join("../../..");
+
+    // 1. caesar.oven -> BRK-19 ONLY on caesar_enc
+    let caesar_src = std::fs::read_to_string(repo_root.join("tests/phase01/algorithms/caesar.oven"))
+        .expect("read caesar.oven");
+    let caesar_rep = compile_l1(&caesar_src);
+    let caesar_hits: Vec<(&str, &str)> = caesar_rep
+        .witnesses
+        .iter()
+        .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
+        .collect();
+    assert_eq!(caesar_hits, vec![("BRK-19", "caesar_enc")]);
+
+    // 2. vigenere.oven -> BRK-20 ONLY on vigenere_enc (OTP functions spared!)
+    let vig_src = std::fs::read_to_string(repo_root.join("tests/phase01/algorithms/vigenere.oven"))
+        .expect("read vigenere.oven");
+    let vig_rep = compile_l1(&vig_src);
+    let vig_hits: Vec<(&str, &str)> = vig_rep
+        .witnesses
+        .iter()
+        .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
+        .collect();
+    assert_eq!(vig_hits, vec![("BRK-20", "vigenere_enc")]);
+
+    // 3. feistel.oven -> parameterized feistel_enc(rounds, ...) has 0 false positives
+    let feistel_src = std::fs::read_to_string(repo_root.join("tests/phase01/algorithms/feistel.oven"))
+        .expect("read feistel.oven");
+    let feistel_rep = compile_l1(&feistel_src);
+    assert!(
+        feistel_rep.witnesses.is_empty(),
+        "parameterized feistel.oven must not produce false positives: {:?}",
+        feistel_rep.witnesses
+    );
+
+    // 4. lc01_cipher_lab.oven -> BRK-19 on caesar_enc, BRK-20 on vigenere_enc, AES-128 & OTP clean
+    let lc01_src = std::fs::read_to_string(repo_root.join("tests/phase01/large_cases/lc01_cipher_lab.oven"))
+        .expect("read lc01_cipher_lab.oven");
+    let lc01_rep = compile_l1(&lc01_src);
+    let lc01_hits: Vec<(&str, &str)> = lc01_rep
+        .witnesses
+        .iter()
+        .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
+        .collect();
+    assert_eq!(
+        lc01_hits,
+        vec![("BRK-19", "caesar_enc"), ("BRK-20", "vigenere_enc")]
+    );
+
+    // 5. stdlib/legacy_modes.oven -> BRK-ECB ONLY on aes_block_encrypt (not decrypt or CBC!)
+    let legacy_src = std::fs::read_to_string(manifest_dir.join("../proofoven-eval/stdlib/legacy_modes.oven"))
+        .expect("read legacy_modes.oven");
+    let legacy_rep = compile_l1(&legacy_src);
+    let legacy_hits: Vec<(&str, &str)> = legacy_rep
+        .witnesses
+        .iter()
+        .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
+        .collect();
+    assert_eq!(legacy_hits, vec![("BRK-ECB", "aes_block_encrypt")]);
 }
 
 #[test]

@@ -36,6 +36,53 @@ module EX16_CDNO_DeniableEnc(secparam lambda = 128):
       Receiver:
         m_out = translucent_dec(sk, ct_vec)
 
+  game Real_Coerced_Coins:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = (a * b) * G
+    k <-$ Bits(lambda)
+    coins = F(k, slot_id)
+    return (pk, c1, c2, coins)
+
+  game H_Translucent_DDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = c * G
+    k <-$ Bits(lambda)
+    coins = F(k, slot_id)
+    return (pk, c1, c2, coins)
+
+  game Fake_Coerced_Coins:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = c * G
+    coins <-$ Bits(lambda)
+    return (pk, c1, c2, coins)
+
+  reduction Red_CDNO_Translucent(ch) for DDH(G):
+    (pk, c1, c2) = ch
+    k <-$ Bits(lambda)
+    coins = F(k, slot_id)
+    return (pk, c1, c2, coins)
+
+  reduction Red_CDNO_FakeCoins(f) for PRF(SHA256):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = c * G
+    coins = f(slot_id)
+    return (pk, c1, c2, coins)
+
   theorem cdno_sender_deniability
     assuming DDH(G), PRF(SHA256)
     threat adaptive

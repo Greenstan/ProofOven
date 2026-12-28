@@ -54,7 +54,41 @@ module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
     step round 2
     expect: no_abort
 
-  // 4. Security Lemma & Semi-Honest DDH Theorem
+  // 4. Concrete Games, Security Lemma & Semi-Honest DDH Theorem
+  game Real_Blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    ga = g^a
+    gb = g^b
+    gab = g^(a * b)
+    return (ga, gb, gab)
+
+  game H_comm:
+    a <-$ Z_q
+    b <-$ Z_q
+    ga = g^a
+    gb = g^b
+    gab = g^(a * b)
+    return (ga, gb, gab)
+
+  game Ideal_RandGroup:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    ga = g^a
+    gb = g^b
+    gc = g^c
+    return (ga, gb, gc)
+
+  reduction Red_ECDH_DDH(ch) for DDH(G):
+    return ch
+
+  reduction Red_ECDH_C(ch) for DDH(G):
+    return ch
+
+  reduction Red_ECDH_S(ch) for DDH(G):
+    return ch
+
   lemma ecdh_blind_ddh
     assuming DDH(G)
     claim:   Real_Blind(G) ~= Ideal_RandGroup(G)

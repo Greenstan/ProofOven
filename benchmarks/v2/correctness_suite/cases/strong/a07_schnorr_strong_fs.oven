@@ -31,6 +31,38 @@ module A07_Schnorr_Strong_FS(secparam lambda = 128):
         verify s * G == R + e_v * pk else abort("invalid_schnorr_fs")
         output Accept(pk, stmt)
 
+  game Real_Schnorr_Forge:
+    sk <-$ Z_q
+    pk = sk * G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+    return (pk, R, e)
+
+  game H_lazy:
+    sk <-$ Z_q
+    pk = sk * G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+    return (pk, R, e)
+
+  game H_extract:
+    pk <-$ G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+    return (pk, R, e)
+
+  game Ideal_NoForge:
+    return 0
+
+  reduction Red_Schnorr_DLOG(pk) for DLOG(G):
+    k <-$ Z_q
+    R = k * G
+    e = H_fs("a07/schnorr_strong_fs", pk, stmt, R)
+    return (pk, R, e)
+
   theorem schnorr_strong_fs_soundness
     assuming DLOG(G)
     threat   malicious static (PPT) in ROM(H_fs)

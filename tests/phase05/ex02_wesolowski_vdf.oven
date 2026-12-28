@@ -33,6 +33,59 @@ module EX02_Wesolowski_VDF(secparam lambda = 128, delay_T = 500):
         verify VDF.verify(g, y, pi, delay_T, N) else abort("invalid_wesolowski_vdf")
         output VerifiedOutput(y)
 
+  assumption AdaptiveRoot:
+    game Real:
+      l <-$ Primes
+      ok = verify_adaptive(g, l)
+      return (l, ok)
+    game Ideal:
+      l <-$ Primes
+      ok = unique_check(g, l)
+      return (l, ok)
+
+  assumption RSW:
+    game Real:
+      a <-$ Z_N
+      y = mod_pow(a, t_exp, N)
+      return (a, y)
+    game Ideal:
+      a <-$ Z_N
+      y <-$ Z_N
+      return (a, y)
+
+  game Real_WesolowskiVDF:
+    l <-$ Primes
+    ok = verify_adaptive(g, l)
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (l, ok, a, y)
+
+  game H_soundness:
+    l <-$ Primes
+    ok = unique_check(g, l)
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (l, ok, a, y)
+
+  game Ideal_UniqueSequentialVDF:
+    l <-$ Primes
+    ok = unique_check(g, l)
+    a <-$ Z_N
+    y <-$ Z_N
+    return (l, ok, a, y)
+
+  reduction Red_WesolowskiSoundness(ch) for AdaptiveRoot(N):
+    (l, ok) = ch
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (l, ok, a, y)
+
+  reduction Red_RepeatedSquaring(ch) for RSW(N, delay_T):
+    (a, y) = ch
+    l <-$ Primes
+    ok = unique_check(g, l)
+    return (l, ok, a, y)
+
   theorem wesolowski_vdf_soundness_and_sequentiality
     assuming AdaptiveRoot(N), RSW(N, delay_T)
     threat   malicious evaluator (PPT) in ROM(H_prime)

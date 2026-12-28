@@ -580,6 +580,115 @@ fn tt_trace_keys(pk, msk, keys: List):
       hi = mid
   return lo
 
+assumption AdaptiveRoot(N):
+  game Real:
+    x_vdf <-$ G_vdf
+    return mod_pow(x_vdf, exp_2t, n)
+  game Ideal:
+    y_vdf <-$ G_vdf
+    return y_vdf
+
+assumption RSW(N, T):
+  game Real:
+    a_tlp <-$ Z_N
+    return mod_pow(a_tlp, exp_2t, n)
+  game Ideal:
+    mask_tlp <-$ Z_N
+    return mask_tlp
+
+game Real_FrontierModes:
+  x_vdf <-$ G_vdf
+  a_tlp <-$ Z_N
+  t_wit <-$ Z_q
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  vdf_y = mod_pow(x_vdf, exp_2t, n)
+  tlp_ct = xor_bytes(msg_tlp, mod_pow(a_tlp, exp_2t, n))
+  adaptor_T = t_wit * G
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+game H_VDF_Soundness:
+  vdf_y <-$ G_vdf
+  a_tlp <-$ Z_N
+  t_wit <-$ Z_q
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mod_pow(a_tlp, exp_2t, n))
+  adaptor_T = t_wit * G
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+game H_TLP_Sequential:
+  vdf_y <-$ G_vdf
+  mask_tlp <-$ Z_N
+  t_wit <-$ Z_q
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mask_tlp)
+  adaptor_T = t_wit * G
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+game H_Adaptor_Extract:
+  vdf_y <-$ G_vdf
+  mask_tlp <-$ Z_N
+  adaptor_T <-$ G
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mask_tlp)
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+game Ideal_FrontierModes:
+  vdf_y <-$ G_vdf
+  mask_tlp <-$ Z_N
+  adaptor_T <-$ G
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  c_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mask_tlp)
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + c_bc * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+reduction Red_WesolowskiSoundness(ch) for AdaptiveRoot(N):
+  a_tlp <-$ Z_N
+  t_wit <-$ Z_q
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mod_pow(a_tlp, exp_2t, n))
+  adaptor_T = t_wit * G
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (ch, tlp_ct, adaptor_T, plbe_ct)
+
+reduction Red_RepeatedSquaring(ch) for RSW(N, T):
+  vdf_y <-$ G_vdf
+  t_wit <-$ Z_q
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, ch)
+  adaptor_T = t_wit * G
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
+reduction Red_AdaptorExtract(ch) for DLOG(G):
+  vdf_y <-$ G_vdf
+  mask_tlp <-$ Z_N
+  a_bc <-$ Z_q
+  b_bc <-$ Z_q
+  tlp_ct = xor_bytes(msg_tlp, mask_tlp)
+  plbe_ct = (a_bc * G, b_bc * G, m_bc * G + (a_bc * b_bc) * G)
+  return (vdf_y, tlp_ct, ch, plbe_ct)
+
+reduction Red_PLBE_Broadcast_DDH(ch) for DDH(G):
+  vdf_y <-$ G_vdf
+  mask_tlp <-$ Z_N
+  adaptor_T <-$ G
+  (pk_bc, c1_bc, z_bc) = ch
+  tlp_ct = xor_bytes(msg_tlp, mask_tlp)
+  plbe_ct = (pk_bc, c1_bc, m_bc * G + z_bc)
+  return (vdf_y, tlp_ct, adaptor_T, plbe_ct)
+
 theorem frontier_modes_security
   assuming DDH(G), DLOG(G), AdaptiveRoot(N), RSW(N, T)
   threat malicious (PPT)

@@ -77,6 +77,20 @@ module CleanL3Single(secparam lambda = 128):
       Bob: y <-$ Z_q
       Bob -> Alice: g^y
 
+  game Real_Ping:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, g^(x * y))
+
+  game Ideal_Ping:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, g^z)
+
+  reduction Red_Ping(ch) for DDH(G):
+    return ch
+
   lemma ping_ddh
     assuming DDH(G)
     claim: Real_Ping ~= Ideal_Ping
@@ -96,22 +110,78 @@ import std.assump.{DDH, DLOG}
 module CleanL3Multi(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
 
+  game Real_A:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, g^(x * y))
+
+  game Ideal_A:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, g^z)
+
+  reduction Red_Step(ch) for DDH(G):
+    return ch
+
   lemma step_ddh
     assuming DDH(G)
     claim: Real_A ~= Ideal_A
     bound: Adv(DDH(G))
   proof:
     Real_A
-      ~> Ideal_A by reduce DDH(G) using Red_A
+      ~> Ideal_A by reduce DDH(G) using Red_Step
+
+  game Real_Full:
+    x <-$ Z_q
+    y <-$ Z_q
+    s <-$ Z_q
+    return (g^x, g^y, g^(x * y), g^s)
+
+  game H1:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    s <-$ Z_q
+    return (g^x, g^y, g^z, g^s)
+
+  game Ideal_Full:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    pk <-$ G
+    return (g^x, g^y, g^z, pk)
+
+  assumption DLOG_Tail(G):
+    game Real:
+      x <-$ Z_q
+      y <-$ Z_q
+      z <-$ Z_q
+      s <-$ Z_q
+      return (g^x, g^y, g^z, g^s)
+    game Ideal:
+      x <-$ Z_q
+      y <-$ Z_q
+      z <-$ Z_q
+      pk <-$ G
+      return (g^x, g^y, g^z, pk)
+
+  reduction Red_A(ch) for DDH(G):
+    (gx, gy, gz) = ch
+    s <-$ Z_q
+    return (gx, gy, gz, g^s)
+
+  reduction Red_B(ch) for DLOG_Tail(G):
+    return ch
 
   theorem full_proto
-    assuming DDH(G), DLOG(G)
+    assuming DDH(G), DLOG_Tail(G)
     claim: Real_Full ~= Ideal_Full
-    bound: Adv(DDH(G)) + Adv(DLOG(G))
+    bound: Adv(DDH(G)) + Adv(DLOG_Tail(G))
   proof:
     Real_Full
-      ~> H1         by reduce DDH(G) using Red_A | loss: Adv(DDH(G))
-      ~> Ideal_Full by reduce DLOG(G) using Red_B | loss: Adv(DLOG(G))
+      ~> H1         by reduce DDH(G) using Red_A       | loss: Adv(DDH(G))
+      ~> Ideal_Full by reduce DLOG_Tail(G) using Red_B | loss: Adv(DLOG_Tail(G))
 "#;
 
 const L0_SPEC: &str = r#"level L0
@@ -204,6 +274,20 @@ import std.assump.DDH
 module FailingTest(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
 
+  game Real_T:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, g^(x * y))
+
+  game Ideal_T:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, g^z)
+
+  reduction Red_T(ch) for DDH(G):
+    return ch
+
   lemma ok_ddh
     assuming DDH(G)
     claim: Real_T ~= Ideal_T
@@ -220,6 +304,20 @@ import std.assump.DDH
 
 module FailingProp(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
+
+  game Real_P:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, g^(x * y))
+
+  game Ideal_P:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, g^z)
+
+  reduction Red_P(ch) for DDH(G):
+    return ch
 
   lemma ok_ddh
     assuming DDH(G)

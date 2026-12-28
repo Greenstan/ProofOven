@@ -39,6 +39,47 @@ module A10_FROST_ThresholdSchnorr(secparam lambda = 128, t = 2, n = 3):
       Verifier:
         verify FROST.verify(gpk, msg, sig) else abort("invalid_frost_sig")
 
+  assumption PRF:
+    game Real:
+      k_bind <-$ Bits(lambda)
+      rho = SHA256(k_bind || msg)
+      return rho
+    game Ideal:
+      rho <-$ Bits(lambda)
+      return rho
+
+  game Real_FROST_Sign:
+    sk <-$ Z_q
+    gpk = sk * G
+    k_bind <-$ Bits(lambda)
+    rho = SHA256(k_bind || msg)
+    sig = FROST.aggregate(comms, rho, msg)
+    return (gpk, sig)
+
+  game H_BindFactor:
+    sk <-$ Z_q
+    gpk = sk * G
+    rho <-$ Bits(lambda)
+    sig = FROST.aggregate(comms, rho, msg)
+    return (gpk, sig)
+
+  game Ideal_ThresholdSign:
+    gpk <-$ G
+    rho <-$ Bits(lambda)
+    sig = FROST.aggregate(comms, rho, msg)
+    return (gpk, sig)
+
+  reduction Red_FROST_Binding(rho) for PRF(SHA256):
+    sk <-$ Z_q
+    gpk = sk * G
+    sig = FROST.aggregate(comms, rho, msg)
+    return (gpk, sig)
+
+  reduction Red_FROST_DL(gpk) for DLOG(G):
+    rho <-$ Bits(lambda)
+    sig = FROST.aggregate(comms, rho, msg)
+    return (gpk, sig)
+
   theorem frost_euf_cma_security
     assuming DLOG(G), PRF(SHA256)
     threat   malicious static (1-of-3, PPT)

@@ -58,6 +58,42 @@ module A08_PSI_CA_Reactive(secparam lambda = 128, delta = 4, m_max = 64):
   proof:
     by stat_tvd (birthday_bound)
 
+  game Real_Rerand:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = x_elem * G + b * pk
+    return (pk, c1, c2)
+
+  game H_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = x_elem * G + (a * b) * G
+    return (pk, c1, c2)
+
+  game Ideal_DummyCt:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = x_elem * G + c * G
+    return (pk, c1, c2)
+
+  reduction Red_ElGamalRerand(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = x_elem * G + z
+    return (pk, c1, c2)
+
+  reduction Extract_L(ch) for ZKP.KnowledgeSoundness:
+    return ch
+
+  reduction Extract_S(ch) for ZKP.KnowledgeSoundness:
+    return ch
+
   lemma single_round_ddh_rerand
     assuming DDH(G)
     claim:   Real_Rerand(enc) ~= Ideal_DummyCt(enc)

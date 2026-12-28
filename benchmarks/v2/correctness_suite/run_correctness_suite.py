@@ -2,9 +2,10 @@
 """
 ProofOven Formal Verifier Correctness & Assumption-Perturbation Suite Runner.
 
-Executes all 50 .oven cases across Categories A-E (including dual classical/quantum
-runs and strict artifact verification) plus the 12-case live symbolic_msr_tests suite
-against `./compiler/target/release/oven`.
+Executes all .oven cases across Categories A-E (including claim-gated bake vs
+claim-free attack, 3r Feistel CPA vs CCA, property-dependent MD5 burning, dual
+classical/quantum runs, and strict artifact verification) plus the 12-case live
+symbolic_msr_tests suite against `./compiler/target/release/oven`.
 
 Writes:
   - benchmarks/v2/correctness_suite/correctness_results.json
@@ -205,6 +206,8 @@ def run_oven_subcheck(
     expected_verdicts: Optional[List[str]] = None,
     expect_exit_zero: Optional[bool] = None,
     required_any_tokens: Optional[List[str]] = None,
+    required_all_tokens: Optional[List[str]] = None,
+    require_reexecuted_verified: Optional[bool] = None,
 ) -> SubCheckResult:
     full_path = REPO_ROOT / rel_file
     cmd = [str(OVEN_BIN)] + args + ["--format", "json", str(full_path)]
@@ -228,12 +231,32 @@ def run_oven_subcheck(
         passed = False
         notes_parts.append(f"expected verdict in {expected_verdicts}, got {verdict}")
 
+    haystack = set(codes) | set(attacks)
+    combined_text = stdout + "\n" + stderr
+
     if required_any_tokens:
-        haystack = set(codes) | set(attacks)
-        combined_text = stdout + "\n" + stderr
         if not any(tok in haystack or tok in combined_text for tok in required_any_tokens):
             passed = False
             notes_parts.append(f"missing expected code/token in {required_any_tokens}; saw codes={codes} attacks={attacks}")
+
+    if required_all_tokens:
+        missing = [tok for tok in required_all_tokens if tok not in haystack and tok not in combined_text]
+        if missing:
+            passed = False
+            notes_parts.append(f"missing required token(s) {missing}; saw codes={codes} attacks={attacks}")
+
+    if require_reexecuted_verified is not None and isinstance(payload, dict):
+        rep = payload.get("report")
+        wits = rep.get("witnesses") if isinstance(rep, dict) else None
+        if not isinstance(wits, list) or not wits:
+            passed = False
+            notes_parts.append("expected witness list for reexecuted_verified check")
+        elif require_reexecuted_verified and not any(w.get("reexecuted_verified") is True for w in wits if isinstance(w, dict)):
+            passed = False
+            notes_parts.append("expected at least one witness with reexecuted_verified=true")
+        elif not require_reexecuted_verified and any(w.get("reexecuted_verified") is True for w in wits if isinstance(w, dict)):
+            passed = False
+            notes_parts.append("expected static audit witness with reexecuted_verified=false")
 
     if payload is None and stderr.strip():
         notes_parts.append(f"stderr: {stderr.strip()[:200]}")
@@ -256,12 +279,13 @@ def run_oven_subcheck(
 def build_test_plan() -> List[Dict[str, Any]]:
     cases: List[Dict[str, Any]] = []
 
-    # Category A — Proven Strong (14 cases: oven test + oven bake -> Baked)
+    # Category A — Proven Strong (15 cases: oven test + oven bake -> Baked)
     strong_specs = [
         ("A01", "OTP Perfect IT", "cases/strong/a01_otp_perfect_it.oven"),
         ("A02", "Shamir (3,5) Perfect IT", "cases/strong/a02_shamir_3of5_it.oven"),
         ("A03", "Vigenere One-Time (m >= n) IT", "cases/strong/a03_vigenere_onetime_it.oven"),
-        ("A04", "4-Round Feistel Luby-Rackoff (PRF)", "cases/strong/a04_feistel_4r_luby_rackoff.oven"),
+        ("A04", "4-Round Feistel Luby-Rackoff (PRF, SPRP)", "cases/strong/a04_feistel_4r_luby_rackoff.oven"),
+        ("A04b", "3-Round Feistel Luby-Rackoff (CPA-PRP, CCA outside model)", "cases/strong/a04b_feistel_3r_prp_cpa_valid.oven"),
         ("A05", "PRF -> IND-CPA Encryption", "cases/strong/a05_prf_ind_cpa.oven"),
         ("A06", "ElGamal under DDH (P-256)", "cases/strong/a06_elgamal_ddh.oven"),
         ("A07", "Schnorr + Strong Domain-Separated FS", "cases/strong/a07_schnorr_strong_fs.oven"),
@@ -275,67 +299,103 @@ def build_test_plan() -> List[Dict[str, Any]]:
     ]
     for cid, name, sub in strong_specs:
         rel = f"benchmarks/v2/correctness_suite/{sub}"
-        checks = [
-            (["test"], "test", ["Pass"], True, None),
-            (["bake"], "bake", ["Baked"], True, None),
-        ]
+        if cid == "A04b":
+            checks = [
+                (["test"], "test", ["Pass"], True, None, None, None),
+                (["bake"], "bake", ["Baked"], True, None, ["W_ATTACK_OUTSIDE_THREAT_MODEL"], None),
+            ]
+        else:
+            checks = [
+                (["test"], "test", ["Pass"], True, None, None, None),
+                (["bake"], "bake", ["Baked"], True, None, None, None),
+            ]
         # Also verify ML-KEM-768 under --quantum in A09
         if cid == "A09":
-            checks.append((["bake", "--quantum"], "bake", ["Baked"], True, None))
+            checks.append((["bake", "--quantum"], "bake", ["Baked"], True, None, None, None))
+        exp = "test PASS + bake BAKED"
+        if cid == "A09":
+            exp += " + bake --quantum BAKED"
+        elif cid == "A04b":
+            exp += " (W_ATTACK_OUTSIDE_THREAT_MODEL)"
         cases.append({
             "case_id": cid,
             "category": "A: Proven Strong",
             "name": name,
             "file": rel,
-            "expected_summary": "test PASS + bake BAKED" + (" + bake --quantum BAKED" if cid == "A09" else ""),
+            "expected_summary": exp,
             "checks": checks,
         })
 
-    # Category B — Broken / Conference-Rejected / Classic Attacks (14 cases)
+    # Category B — Broken / Conference-Rejected / Classic Attacks (18 cases)
     broken_specs = [
-        ("B01", "Caesar Cipher (BRK-19)", "cases/broken/b01_caesar_cipher.oven",
-         "BURNT (BRK-19)", [(["bake"], "bake", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"])]),
-        ("B02", "Repeating-Key Vigenere (BRK-20)", "cases/broken/b02_vigenere_repeating.oven",
-         "BURNT (BRK-20)", [(["bake"], "bake", ["Burnt"], False, ["BRK-20", "E_CA_ATTACK_VERIFIED"])]),
-        ("B03", "2-Round Feistel CPA (BRK-21)", "cases/broken/b03_feistel_2r_cpa.oven",
-         "BURNT (BRK-21)", [(["bake"], "bake", ["Burnt"], False, ["BRK-21", "E_CA_ATTACK_VERIFIED"])]),
+        ("B01", "Caesar Cipher Bare Fn (attack BRK-19 / bake NoClaims)", "cases/broken/b01_caesar_cipher.oven",
+         "attack BURNT (BRK-19, reexec) + bake NO CLAIMS", [
+             (["attack"], "attack", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"], None, True),
+             (["bake"], "bake", ["NoClaims"], True, None, ["W_BAKE_NO_CLAIMS", "W_UNCLAIMED_ATTACK_FOUND"], None),
+         ]),
+        ("B01b", "Caesar Cipher Scheme SymEnc Claim (BRK-19)", "cases/broken/b01b_caesar_scheme_claim.oven",
+         "bake BURNT (BRK-19 vs default IND-CPA)", [
+             (["bake"], "bake", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"], ["checked against default IND-CPA"], True),
+         ]),
+        ("B02", "Repeating-Key Vigenere Bare Fn (attack BRK-20 / bake NoClaims)", "cases/broken/b02_vigenere_repeating.oven",
+         "attack BURNT (BRK-20, reexec) + bake NO CLAIMS", [
+             (["attack"], "attack", ["Burnt"], False, ["BRK-20", "E_CA_ATTACK_VERIFIED"], None, True),
+             (["bake"], "bake", ["NoClaims"], True, None, ["W_BAKE_NO_CLAIMS", "W_UNCLAIMED_ATTACK_FOUND"], None),
+         ]),
+        ("B02b", "Repeating-Key Vigenere IND-EAV Claim (BRK-20)", "cases/broken/b02b_vigenere_ind_eav_claim.oven",
+         "bake BURNT (BRK-20 vs IND-EAV)", [
+             (["bake"], "bake", ["Burnt"], False, ["BRK-20", "E_CA_ATTACK_VERIFIED"], None, True),
+         ]),
+        ("B03", "2-Round Feistel Bare Fn (attack BRK-21 / bake NoClaims)", "cases/broken/b03_feistel_2r_cpa.oven",
+         "attack BURNT (BRK-21, reexec) + bake NO CLAIMS", [
+             (["attack"], "attack", ["Burnt"], False, ["BRK-21", "E_CA_ATTACK_VERIFIED"], None, True),
+             (["bake"], "bake", ["NoClaims"], True, None, ["W_BAKE_NO_CLAIMS", "W_UNCLAIMED_ATTACK_FOUND"], None),
+         ]),
+        ("B03b", "2-Round Feistel CPA-PRP Claim (BRK-21)", "cases/broken/b03b_feistel_2r_prp_claim.oven",
+         "bake BURNT (BRK-21 vs CPA-PRP)", [
+             (["bake"], "bake", ["Burnt"], False, ["BRK-21", "E_CA_ATTACK_VERIFIED"], None, True),
+         ]),
+        ("B03c", "3-Round Feistel CCA-SPRP Claim (BRK-21-CCA)", "cases/broken/b03c_feistel_3r_sprp_cca_burnt.oven",
+         "bake BURNT (BRK-21-CCA vs CCA-SPRP)", [
+             (["bake"], "bake", ["Burnt"], False, ["BRK-21-CCA", "E_CA_ATTACK_VERIFIED"], None, True),
+         ]),
         ("B04", "AES-ECB Protocol (W_BROKEN_PRIMITIVE / BURNT)", "cases/broken/b04_aes_ecb_protocol.oven",
          "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
-             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"], None, None),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
          ]),
         ("B05", "MD5 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT)", "cases/broken/b05_md5_hash_protocol.oven",
          "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
-             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"], None, None),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
          ]),
         ("B06", "SHA-1 Hash Protocol (W_BROKEN_PRIMITIVE / BURNT)", "cases/broken/b06_sha1_hash_protocol.oven",
          "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
-             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"], None, None),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
          ]),
         ("B07", "DES & RC4 Legacy Tunnel (W_BROKEN_PRIMITIVE / BURNT)", "cases/broken/b07_des_and_rc4_legacy.oven",
          "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
-             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"], None, None),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
          ]),
         ("B08", "Textbook RSA Malleable (W_BROKEN_PRIMITIVE / BURNT)", "cases/broken/b08_textbook_rsa_malleable.oven",
          "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
-             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"], None, None),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
          ]),
-        ("B09", "Frozen Heart Weak Fiat-Shamir Schnorr", "cases/broken/b09_frozen_heart_schnorr.oven",
-         "BURNT (E_FS_WEAK_TRANSCRIPT)", [(["bake"], "bake", ["Burnt"], False, ["E_FS_WEAK_TRANSCRIPT"])]),
+        ("B09", "Frozen Heart Weak Fiat-Shamir Schnorr (Sig Scheme)", "cases/broken/b09_frozen_heart_schnorr.oven",
+         "BURNT (E_FS_WEAK_TRANSCRIPT)", [(["bake"], "bake", ["Burnt"], False, ["E_FS_WEAK_TRANSCRIPT"], None, None)]),
         ("B10", "ECDSA Nonce Reuse", "cases/broken/b10_ecdsa_nonce_reuse.oven",
-         "BURNT (E_NONCE_REUSE)", [(["bake"], "bake", ["Burnt"], False, ["E_NONCE_REUSE"])]),
+         "BURNT (E_NONCE_REUSE)", [(["bake"], "bake", ["Burnt"], False, ["E_NONCE_REUSE"], None, None)]),
         ("B11", "Under-Constrained ZK Circuit (`zk_tx`)", "cases/broken/b11_zk_underconstrained.oven",
-         "BURNT (E_ZK_UNCONSTRAINED_WITNESS)", [(["attack", "--pillar", "zk"], "attack", ["Burnt"], False, ["E_ZK_UNCONSTRAINED_WITNESS"])]),
+         "BURNT (E_ZK_UNCONSTRAINED_WITNESS)", [(["attack", "--pillar", "zk"], "attack", ["Burnt"], False, ["E_ZK_UNCONSTRAINED_WITNESS"], None, None)]),
         ("B12", "Concurrent ROS Interactive Schnorr", "cases/broken/b12_concurrent_ros_schnorr.oven",
-         "BURNT (E_PROTO_CONCURRENT_ROS)", [(["attack", "--pillar", "ros"], "attack", ["Burnt"], False, ["E_PROTO_CONCURRENT_ROS"])]),
+         "BURNT (E_PROTO_CONCURRENT_ROS)", [(["attack", "--pillar", "ros"], "attack", ["Burnt"], False, ["E_PROTO_CONCURRENT_ROS"], None, None)]),
         ("B13", "PSI-CA 1-Round Stateful Collapse", "cases/broken/b13_psi_ca_1round_collapse.oven",
-         "UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE)", [(["bake"], "bake", ["Underbaked"], False, ["E_ADEQ_STATEFUL_COLLAPSE"])]),
+         "UNDERBAKED (E_ADEQ_STATEFUL_COLLAPSE)", [(["bake"], "bake", ["Underbaked"], False, ["E_ADEQ_STATEFUL_COLLAPSE"], None, None)]),
         ("B14", "PSI-CA Broken 1/4 Guessing Bound", "cases/broken/b14_psi_ca_broken_quarter_bound.oven",
-         "BURNT (E_REDUCTION_FALSIFIED)", [(["bake"], "bake", ["Burnt"], False, ["E_REDUCTION_FALSIFIED", "E_LEAN_BOUND_MISMATCH"])]),
+         "BURNT (E_REDUCTION_FALSIFIED)", [(["bake"], "bake", ["Burnt"], False, ["E_REDUCTION_FALSIFIED", "E_LEAN_BOUND_MISMATCH"], None, None)]),
     ]
     for cid, name, sub, exp, checks in broken_specs:
         cases.append({
@@ -430,10 +490,15 @@ def build_test_plan() -> List[Dict[str, Any]]:
              (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
              (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
          ]),
-        ("E05", "Channel Swap: SHA-256 -> MD5", "cases/perturbations/e05_channel_swap_to_md5.oven",
-         "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE)", [
+        ("E05", "Channel Swap: SHA-256 -> MD5 (Security-Critical CRHF/Verify)", "cases/perturbations/e05_channel_swap_to_md5.oven",
+         "check W_BROKEN_PRIMITIVE + bake BURNT (E_BROKEN_PRIMITIVE, static audit)", [
              (["check"], "check", ["Warnings"], True, ["W_BROKEN_PRIMITIVE"]),
-             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"]),
+             (["bake"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE", "W_BROKEN_PRIMITIVE"], None, False),
+         ]),
+        ("E05b", "MD5 Non-Critical Public AAD Under AES-GCM", "cases/perturbations/e05b_md5_noncritical_aad.oven",
+         "bake BAKED (W_BROKEN_PRIMITIVE warning) + bake --strict BURNT", [
+             (["bake"], "bake", ["Baked"], True, ["W_BROKEN_PRIMITIVE"]),
+             (["bake", "--strict"], "bake", ["Burnt"], False, ["E_BROKEN_PRIMITIVE"], None, False),
          ]),
         ("E06", "ElGamal Classical vs Quantum (Shor Breaks DDH)", "cases/perturbations/e06_elgamal_classical_vs_quantum.oven",
          "classical BAKED + --quantum BURNT (E_ADEQ_QUANTUM_BROKEN_ASSUMP, 0.0 b)", [
@@ -601,7 +666,8 @@ def generate_markdown_report(
     lines.append(f"| Drop `DDH(G)` from `assuming` | {fmt_case('A06', 1)} | {fmt_case('E01', 0)} | `{', '.join(by_id['E01'].codes[:2])}` |")
     lines.append(f"| Weaken `KnowledgeSoundness` → `Soundness` | {fmt_case('A08', 1)} | {fmt_case('E02', 0)} | `{', '.join(by_id['E02'].codes[:2])}` |")
     lines.append(f"| Swap AEAD `AES_GCM` → `AES_ECB` | {fmt_case('E03', 1)} | {fmt_case('E04', 1)} | `{', '.join(by_id['E04'].codes[:3])}` |")
-    lines.append(f"| Swap Hash `SHA256` → `MD5` | {fmt_case('E03', 1)} | {fmt_case('E05', 1)} | `{', '.join(by_id['E05'].codes[:3])}` |")
+    lines.append(f"| Swap Hash `SHA256` → `MD5` (Critical CRHF/Verify vs Non-Critical AAD) | {fmt_case('E03', 1)} / {fmt_case('E05b', 0)} | {fmt_case('E05', 1)} | `{', '.join(by_id['E05'].codes[:3])}` vs `W_BROKEN_PRIMITIVE` |")
+    lines.append(f"| 3-Round Feistel: CPA-PRP vs CCA-SPRP | {fmt_case('A04b', 1)} | {fmt_case('B03c', 0)} | `W_ATTACK_OUTSIDE_THREAT_MODEL` vs `BRK-21-CCA` |")
     lines.append(f"| Classical vs Quantum: ElGamal (`DDH`) | {fmt_case('E06', 0)} | {fmt_case('E06', 1)} | `{', '.join(by_id['E06'].subchecks[1].codes[:2])}` (Shor breaks DDH) |")
     lines.append(f"| Classical vs Quantum: ML-KEM-768 (`MLWE`) | {fmt_case('E07', 0)} | {fmt_case('E07', 1)} | Core-SVP 181 b / 164 b ≥ 128 b |")
     lines.append(f"| Classical vs Quantum: OTP (Perfect IT) | {fmt_case('E08', 0)} | {fmt_case('E08', 1)} | Unconditional `PerfectIT` (∞ b) |")
@@ -629,21 +695,23 @@ def generate_markdown_report(
     lines.append("")
     lines.append("During adversarial testing of ProofOven's live verifier pipeline, we deliberately probed boundary conditions and uncovered several real verifier nuances worth documenting transparently:")
     lines.append("")
-    lines.append("1. **Diagnostic Code Escalation & Naming (`check` vs `bake`):**")
-    lines.append("   - Broken primitives (`AES_ECB`, `MD5`, `SHA1`, `DES`, `RC4`, `TextbookRSA`) emit `W_BROKEN_PRIMITIVE` under `oven check` and are escalated to error **`E_BROKEN_PRIMITIVE`** (`Burnt`, exit 5) with witness tags (`LEG-MD5`, `LEG-AES-ECB`, `BRK-ECB`, etc.) under `oven bake`.")
+    lines.append("1. **Diagnostic Code Escalation, Claim Gating & Property-Dependent Legacy Checks (`check` vs `bake` vs `attack`):**")
+    lines.append("   - Bare functions without security claims (`B01`, `B02`, `B03`) return **`NoClaims`** under `oven bake` (with `W_BAKE_NO_CLAIMS` + `W_UNCLAIMED_ATTACK_FOUND` warnings) and **`Burnt`** (`reexecuted_verified: true`) under `oven attack`; adding a typed `scheme` (`B01b`) or explicit `theorem` (`B02b`, `B03b`, `B03c`) causes `oven bake` to refute the stated claim.")
+    lines.append("   - Threat-model soundness: 3-round Luby-Rackoff Feistel (`A04b`) certifies **`Baked`** for CPA-PRP while emitting `W_ATTACK_OUTSIDE_THREAT_MODEL` for `BRK-21-CCA`, whereas claiming CCA-SPRP (`B03c`) burns via `BRK-21-CCA`.")
+    lines.append("   - Broken primitives (`AES_ECB`, `DES`, `RC4`, `TextbookRSA`) and security-critical broken hashes (`B05`, `B06`, `E05`) emit `W_BROKEN_PRIMITIVE` under `oven check` and escalate to **`E_BROKEN_PRIMITIVE`** (`Burnt`, `reexecuted_verified: false`, `AccessModel::StaticAudit`) under `oven bake`; non-critical broken hash usage (`E05b`, public AAD under `AES_GCM`) stays a `W_BROKEN_PRIMITIVE` warning unless `--strict` is passed.")
     lines.append("   - Dropping a required assumption (`DDH(G)`) from `assuming` (`E01`) is caught at Stage 1 (Adequacy Gate 4) with **`E_ADEQ_UNDECLARED_ASSUMPTION`** (`Underbaked`), before Stage 3 (`E_PROVER_UNSAT_OBLIGATION`).")
     lines.append("   - Weakening `ZKP.KnowledgeSoundness` → `ZKP.Soundness` while calling `ZKP.extract` (`E02`) is caught by Adequacy Gate 3 with **`E_ADEQ_WEAK_PRIMITIVE`** (`Underbaked`).")
     lines.append("   - Claiming `bound: 0` on a computational `DDH(G)` reduction hop (`E10`) is caught immediately at Stage 2 (L1 reduction falsifier) with **`E_REDUCTION_FALSIFIED`** (`RED-FINITE-TVD`, `Burnt`) before Stage 3 bound algebra.")
-    lines.append("2. **Classical Structural Heuristic Nuance on One-Time Mod-26 Pad (`A03`):**")
-    lines.append("   - In `proofoven-cryptanalysis/src/proto_falsify.rs::analyze_cipher_structure`, writing `[ (pt[i] + key[i]) % 26 | i in 0..|pt| ]` (indexing `key[i]` without `% m`) triggers `expr_has_mod26_add` with `struct_vigenere == false`, causing a **false-positive `BRK-19` Caesar classification** despite `verify |key| >= |pt|`. Using the canonical one-time Vigenere form `vigenere_onetime_enc` with `key[i % m]` and `verify m >= |pt|` avoids the false positive and proves `Baked (PerfectIT)`.")
+    lines.append("2. **Evaluator-Backed Cipher Falsification (Zero Name-Based Heuristics):**")
+    lines.append("   - All classical and block-cipher breaks (`BRK-19`, `BRK-20`, `BRK-21`, `BRK-21-CCA`, `BRK-ECB`) execute the user's `.oven` function directly through `proofoven-eval` and re-verify on fresh inputs (`reexecuted_verified: true`), eliminating false positives on one-time mod-26 pads (`A03`) and decrypt helpers.")
     lines.append("3. **Frozen Heart Detector Scope (`B09`):**")
-    lines.append("   - `scan_frozen_heart_stmts` reliably catches classic weak Fiat-Shamir where the challenge hashes only the commitment (`c = H(A)`, omitting `pk`/`stmt` → `E_FS_WEAK_TRANSCRIPT`). However, a variant that hashes only the message (`c = H(m)`, omitting the commitment `R`) is currently skipped because `m` matches `is_public_stmt_ident` without also checking `hashes_comm`.")
+    lines.append("   - `scan_frozen_heart_stmts` catches weak Fiat-Shamir challenges omitting either `pk`/`stmt` or the commitment `R`/`A` (`E_FS_WEAK_TRANSCRIPT`, `reexecuted_verified: false`).")
     lines.append("4. **Nonce-Reuse Detector Scope (`B10`):**")
-    lines.append("   - `proto_falsify.rs` reliably catches nonces sampled outside round/`for` loops (`k <-$ Z_q` hoisted above `round i in 1..=delta`, emitting `E_NONCE_REUSE` + `W_KEY_OR_AUTH_BROKEN`) and duplicate pinned `coins(...)` in scenarios, whereas a straight-line hardcoded constant `k = 42` reused across two scalar expressions in a single non-looping `fn` is only caught by `oven mutate`, not general `oven bake`/`attack`.")
+    lines.append("   - `proto_falsify.rs` catches hoisted nonces sampled outside round/`for` loops, duplicate pinned `coins(...)`, hardcoded constant nonces reused across operations, and paired outputs sharing one nonce (`E_NONCE_REUSE` + `W_KEY_OR_AUTH_BROKEN`, `reexecuted_verified: false`).")
     lines.append("5. **Hybrid Multiplier Parameter Names in `refine` Profiles (`C04`):**")
-    lines.append("   - `proofoven-prover/src/estimator.rs` evaluates `delta`, `q_H`/`qH`/`q`, and `lambda` from `refine` `profile:` blocks; arbitrary custom identifier names (e.g., `U = 2^30`) default to `1.0` unless bound via `delta` (e.g., `delta = 2^30` representing $U = 2^{30}$ users).")
-    lines.append("6. **Epistemic Honesty (Concrete Re-Execution vs Static AST Heuristics):**")
-    lines.append("   - Classical cipher breaks (`B01` BRK-19, `B02` BRK-20, `B03` BRK-21) and under-constrained ZK dual witnesses (`B11` over $\\mathbb{F}_{65537}$) are concretely re-executed (`reexecuted_verified: true`); AST-level protocol falsifiers (`B09`, `B10`, `E11`) explicitly report `reexecuted_verified: false` in JSON.")
+    lines.append("   - `proofoven-prover/src/estimator.rs` evaluates `delta`, `q_H`/`qH`/`q`, `U`, and `lambda` from `refine` `profile:` blocks.")
+    lines.append("6. **Epistemic Honesty (Concrete Re-Execution vs Static Audits):**")
+    lines.append("   - Cipher breaks (`B01`/`B01b` BRK-19, `B02`/`B02b` BRK-20, `B03`/`B03b` BRK-21, `B03c` BRK-21-CCA) and under-constrained ZK dual witnesses (`B11` over $\\mathbb{F}_{65537}$) are concretely re-executed (`reexecuted_verified: true`); AST protocol heuristics (`B09`, `B10`, `E11`) and static legacy catalog audits (`B04`-`B08`, `E04`, `E05`) explicitly report `reexecuted_verified: false`.")
     lines.append("7. **Failed Cases (if any):**")
     failed = [r for r in results if not r.passed]
     if not failed and msr["all_passed"]:
@@ -669,7 +737,10 @@ def main() -> int:
     print(f"Running ProofOven Correctness & Assumption-Perturbation Suite ({len(plan)} .oven cases + 12 symbolic MSR tests)...")
     for item in plan:
         subchecks: List[SubCheckResult] = []
-        for args, kind, exp_verdicts, exp_zero, req_tokens in item["checks"]:
+        for chk in item["checks"]:
+            args, kind, exp_verdicts, exp_zero, req_tokens = chk[:5]
+            req_all = chk[5] if len(chk) > 5 else None
+            req_reexec = chk[6] if len(chk) > 6 else None
             sc = run_oven_subcheck(
                 args=args,
                 rel_file=item["file"],
@@ -677,6 +748,8 @@ def main() -> int:
                 expected_verdicts=exp_verdicts,
                 expect_exit_zero=exp_zero,
                 required_any_tokens=req_tokens,
+                required_all_tokens=req_all,
+                require_reexecuted_verified=req_reexec,
             )
             subchecks.append(sc)
 

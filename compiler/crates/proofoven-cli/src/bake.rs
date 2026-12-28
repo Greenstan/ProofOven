@@ -1,6 +1,6 @@
 use crate::common::{
-    emit_io_error, find_lean_root, level_name, metric_label, parse_and_lower_file, parse_level,
-    short_digest, worst_diagnostic_verdict,
+    dedup_diagnostics, emit_io_error, find_lean_root, level_name, metric_label,
+    parse_and_lower_file, parse_level, short_digest, worst_diagnostic_verdict,
 };
 use crate::estimate::render_complexity_section;
 use crate::render::{
@@ -32,14 +32,16 @@ use proofoven_cryptanalysis::targeted_oven::{
     extract_targets_from_oven, extract_targets_from_trace, load_target_document, TargetDocument,
     TraceMetaV2,
 };
+use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
 use proofoven_cryptanalysis::{
-    run_l1_falsifier, AnalysisReport, AttackWitness, EpistemicHorizonReceipt,
+    run_l1_falsifier, witness_refutes_claim, AccessModel, AnalysisReport, AttackGoal,
+    AttackWitness, EpistemicHorizonReceipt,
 };
 use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
 use proofoven_ir::{
     lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
-    PrimitiveStatus, Severity, TypedIr,
+    PrimitiveInfo, PrimitiveKind, PrimitiveStatus, Severity, TypedIr,
 };
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, check_certificate_v2,
@@ -61,9 +63,10 @@ use proofoven_solver::{
     BvResult, FpPoly, SolverBudget,
 };
 use proofoven_syntax::{
-    BinOp, Expr, Level, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl, UnaryOp,
+    BinOp, Expr, GamePatch, LambdaBody, Level, Pattern, ProofItem, ProtoStmt, SourceFile, Span,
+    Spanned, Stmt, TopDecl, TypeExpr, UnaryOp,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -105,11 +108,12 @@ fn verdict_priority(v: OvenVerdict) -> u8 {
     match v {
         OvenVerdict::Baked => 0,
         OvenVerdict::Proofed => 1,
-        OvenVerdict::ParBaked => 2,
-        OvenVerdict::BurntWeak => 3,
-        OvenVerdict::Underbaked => 4,
-        OvenVerdict::Burnt => 5,
-        OvenVerdict::Raw => 6,
+        OvenVerdict::NoClaims => 2,
+        OvenVerdict::ParBaked => 3,
+        OvenVerdict::BurntWeak => 4,
+        OvenVerdict::Underbaked => 5,
+        OvenVerdict::Burnt => 6,
+        OvenVerdict::Raw => 7,
     }
 }
 
@@ -134,9 +138,19 @@ fn certify_verdict(
     level: Level,
     lean: Option<&LeanCertResult>,
     rust_certified: bool,
+    only_default_scheme_notions: bool,
 ) -> (OvenVerdict, Option<String>) {
     if verdict != OvenVerdict::Baked {
         return (verdict, None);
+    }
+    if only_default_scheme_notions {
+        return (
+            OvenVerdict::Proofed,
+            Some(
+                "checked against default scheme notion(s); add an L3 theorem for certification"
+                    .to_string(),
+            ),
+        );
     }
     let reason = if level != Level::L3 {
         format!(
@@ -165,23 +179,512 @@ fn stage_verdict_label(verdict: OvenVerdict, certified: bool) -> &'static str {
     }
 }
 
+fn normalize_crypto_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn text_mentions_primitive(text: &str, prim_name: &str) -> bool {
+    let target_norm = normalize_crypto_token(prim_name);
+    if target_norm.is_empty() {
+        return false;
+    }
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| normalize_crypto_token(tok) == target_norm)
+}
+
+fn is_broken_hash_primitive(prim: &PrimitiveInfo) -> bool {
+    let norm = normalize_crypto_token(prim.name);
+    matches!(prim.kind, PrimitiveKind::Hash | PrimitiveKind::Checksum)
+        || matches!(norm.as_str(), "MD5" | "SHA1" | "MD4" | "CRC32")
+}
+
+fn is_strong_aead_token(name: &str) -> bool {
+    matches!(
+        normalize_crypto_token(name).as_str(),
+        "AESGCM"
+            | "AES256GCM"
+            | "AES128GCM"
+            | "AES192GCM"
+            | "AESGCMSIV"
+            | "CHACHA20POLY1305"
+            | "XCHACHA20POLY1305"
+            | "ASCON"
+            | "ASCONAEAD"
+            | "ASCON128"
+            | "ASCON128A"
+    )
+}
+
+fn is_critical_hash_callee(callee: &Expr) -> bool {
+    let label = match callee {
+        Expr::Ident(s) => s.as_str(),
+        Expr::Field { base, field } => {
+            if let Expr::Ident(b) = &base.node
+                && is_strong_aead_token(b)
+            {
+                return false;
+            }
+            field.as_str()
+        }
+        _ => return false,
+    };
+    let low = label.to_ascii_lowercase();
+    low.contains("sign")
+        || low.contains("verify")
+        || low.contains("commit")
+        || low.contains("mac")
+        || low.contains("hmac")
+        || low.contains("kdf")
+        || low.contains("auth")
+        || low == "zkpvfy"
+        || low == "prove"
+}
+
+fn callee_is_strong_aead(callee: &Expr) -> bool {
+    match callee {
+        Expr::Ident(s) => is_strong_aead_token(s),
+        Expr::Field { base, field } => {
+            is_strong_aead_token(field) || callee_is_strong_aead(&base.node)
+        }
+        _ => false,
+    }
+}
+
+fn collect_expr_idents_bake(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(name) => {
+            out.insert(name.clone());
+        }
+        Expr::Field { base, field } => {
+            out.insert(field.clone());
+            collect_expr_idents_bake(&base.node, out);
+        }
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            collect_expr_idents_bake(&callee.node, out);
+            for (_, e) in using {
+                collect_expr_idents_bake(&e.node, out);
+            }
+            for a in args {
+                collect_expr_idents_bake(&a.value.node, out);
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => collect_expr_idents_bake(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_idents_bake(&lhs.node, out);
+            collect_expr_idents_bake(&rhs.node, out);
+        }
+        Expr::Index { base, index } => {
+            collect_expr_idents_bake(&base.node, out);
+            collect_expr_idents_bake(&index.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_expr_idents_bake(&x.node, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_expr_idents_bake(&k.node, out);
+                collect_expr_idents_bake(&v.node, out);
+            }
+        }
+        Expr::ListComp {
+            elem, iter, filter, ..
+        }
+        | Expr::SetComp {
+            elem, iter, filter, ..
+        } => {
+            collect_expr_idents_bake(&elem.node, out);
+            collect_expr_idents_bake(&iter.node, out);
+            if let Some(f) = filter {
+                collect_expr_idents_bake(&f.node, out);
+            }
+        }
+        Expr::Lambda {
+            body: LambdaBody::Expr(e),
+            ..
+        } => collect_expr_idents_bake(&e.node, out),
+        Expr::Lambda {
+            body: LambdaBody::Block(stmts),
+            ..
+        } => {
+            for s in stmts {
+                collect_stmt_idents_bake(&s.node, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_idents_bake(&cond.node, out);
+            collect_expr_idents_bake(&then_expr.node, out);
+            collect_expr_idents_bake(&else_expr.node, out);
+        }
+        Expr::Realizes { proto, func } => {
+            collect_expr_idents_bake(&proto.node, out);
+            collect_expr_idents_bake(&func.node, out);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_expr_idents_bake(&construction.node, out);
+            collect_expr_idents_bake(&ideal.node, out);
+            if let Some(sim) = simulator {
+                collect_expr_idents_bake(&sim.node, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_stmt_idents_bake(stmt: &Stmt, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Assign { value, .. } => collect_expr_idents_bake(&value.node, out),
+        Stmt::Sample { dist, .. } => collect_expr_idents_bake(&dist.node, out),
+        Stmt::Recv { source, .. } => collect_expr_idents_bake(&source.node, out),
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            collect_expr_idents_bake(&cond.node, out);
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for x in xs {
+                collect_expr_idents_bake(&x.node, out);
+            }
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            collect_expr_idents_bake(&e.node, out);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            collect_expr_idents_bake(&msg.node, out);
+        }
+        Stmt::Leak(args) => {
+            for a in args {
+                collect_expr_idents_bake(&a.value.node, out);
+            }
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            collect_expr_idents_bake(&e.node, out);
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_expr_idents_bake(&iter.node, out);
+            for s in body {
+                collect_stmt_idents_bake(&s.node, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_idents_bake(&cond.node, out);
+            for s in body {
+                collect_stmt_idents_bake(&s.node, out);
+            }
+        }
+        Stmt::Loop { body } => {
+            for s in body {
+                collect_stmt_idents_bake(&s.node, out);
+            }
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_expr_idents_bake(&cond.node, out);
+            for s in then_branch {
+                collect_stmt_idents_bake(&s.node, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_stmt_idents_bake(&s.node, out);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            collect_expr_idents_bake(&scrutinee.node, out);
+            for (_, body) in arms {
+                for s in body {
+                    collect_stmt_idents_bake(&s.node, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_proto_stmts_bake<'a>(stmts: &'a [Spanned<ProtoStmt>], out: &mut Vec<&'a Stmt>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_proto_stmts_bake(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    out.push(&s.node);
+                }
+            }
+            ProtoStmt::Stmt(s) => out.push(s),
+            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
+        }
+    }
+}
+
+fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
+    match pat {
+        Pattern::Ident(name) => out.push(name.clone()),
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_names(p, out);
+            }
+        }
+        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+    }
+}
+
+fn expr_uses_prim_or_vars(expr: &Expr, prim_norm: &str, hash_vars: &BTreeSet<String>) -> bool {
+    let mut ids = BTreeSet::new();
+    collect_expr_idents_bake(expr, &mut ids);
+    ids.iter()
+        .any(|id| normalize_crypto_token(id) == prim_norm || hash_vars.contains(id))
+}
+
+fn expr_has_critical_hash_call(expr: &Expr, prim_norm: &str, hash_vars: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            if callee_is_strong_aead(&callee.node) {
+                // Using a broken hash to derive the AEAD encryption key (arg 0) is critical;
+                // passing a broken hash as public AAD (arg 2) is non-critical.
+                if let Some(key_arg) = args.first()
+                    && expr_uses_prim_or_vars(&key_arg.value.node, prim_norm, hash_vars)
+                {
+                    return true;
+                }
+            } else if is_critical_hash_callee(&callee.node)
+                && args
+                    .iter()
+                    .any(|a| expr_uses_prim_or_vars(&a.value.node, prim_norm, hash_vars))
+            {
+                return true;
+            }
+            if expr_has_critical_hash_call(&callee.node, prim_norm, hash_vars) {
+                return true;
+            }
+            for (_, e) in using {
+                if expr_has_critical_hash_call(&e.node, prim_norm, hash_vars) {
+                    return true;
+                }
+            }
+            for a in args {
+                if expr_has_critical_hash_call(&a.value.node, prim_norm, hash_vars) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_has_critical_hash_call(&expr.node, prim_norm, hash_vars),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_critical_hash_call(&lhs.node, prim_norm, hash_vars)
+                || expr_has_critical_hash_call(&rhs.node, prim_norm, hash_vars)
+        }
+        Expr::Index { base, index } => {
+            expr_has_critical_hash_call(&base.node, prim_norm, hash_vars)
+                || expr_has_critical_hash_call(&index.node, prim_norm, hash_vars)
+        }
+        Expr::Field { base, .. } => expr_has_critical_hash_call(&base.node, prim_norm, hash_vars),
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .any(|x| expr_has_critical_hash_call(&x.node, prim_norm, hash_vars)),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
+                || expr_has_critical_hash_call(&then_expr.node, prim_norm, hash_vars)
+                || expr_has_critical_hash_call(&else_expr.node, prim_norm, hash_vars)
+        }
+        _ => false,
+    }
+}
+
+fn find_protocol_body<'a>(
+    items: &'a [Spanned<TopDecl>],
+    target_name: &str,
+) -> Option<&'a [Spanned<ProtoStmt>]> {
+    for item in items {
+        match &item.node {
+            TopDecl::Protocol { name, body, .. } if name == target_name => {
+                return Some(body.as_slice());
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if let Some(found) = find_protocol_body(body, target_name) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn stmt_uses_broken_hash_critically(
+    stmt: &Stmt,
+    prim_norm: &str,
+    hash_vars: &mut BTreeSet<String>,
+) -> bool {
+    match stmt {
+        Stmt::Assign { pattern, value, .. } => {
+            if expr_has_critical_hash_call(&value.node, prim_norm, hash_vars) {
+                return true;
+            }
+            if expr_uses_prim_or_vars(&value.node, prim_norm, hash_vars) {
+                let mut names = Vec::new();
+                collect_pattern_names(pattern, &mut names);
+                hash_vars.extend(names);
+            }
+            false
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            expr_uses_prim_or_vars(&cond.node, prim_norm, hash_vars)
+                || expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
+        }
+        Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
+            expr_has_critical_hash_call(&e.node, prim_norm, hash_vars)
+        }
+        Stmt::Return(Some(e)) => expr_has_critical_hash_call(&e.node, prim_norm, hash_vars),
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => body
+            .iter()
+            .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars)),
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
+                || then_branch
+                    .iter()
+                    .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
+                || else_branch.as_ref().is_some_and(|eb| {
+                    eb.iter()
+                        .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
+                })
+        }
+        Stmt::Match { scrutinee, arms } => {
+            expr_has_critical_hash_call(&scrutinee.node, prim_norm, hash_vars)
+                || arms.iter().any(|(_, body)| {
+                    body.iter()
+                        .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Property-dependent security-criticality check for broken hash primitives
+/// (`MD5`, `SHA1`, `MD4`, `CRC32`).
+///
+/// A broken hash is security-critical if:
+/// 1. It is listed in `assuming` (or `threat` ROM/QROM) on the protocol or any theorem, OR
+/// 2. It (or a variable derived from it) is used inside a `verify`, `assert`, commitment,
+///    signature, MAC, KDF, or AEAD-key expression, OR
+/// 3. The protocol does NOT use any stronger authenticated cipher (`AES_GCM`,
+///    `ChaCha20_Poly1305`, `Ascon`) wrapping the data.
+fn is_broken_hash_security_critical(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    target_proto: &str,
+    prim_name: &str,
+) -> bool {
+    let assumed_on_proto = ir.proto_items.iter().any(|p| {
+        p.name == target_proto
+            && (p.assuming.iter().any(|a| text_mentions_primitive(a, prim_name))
+                || p.threat
+                    .as_deref()
+                    .is_some_and(|t| text_mentions_primitive(t, prim_name)))
+    });
+    if assumed_on_proto {
+        return true;
+    }
+
+    let assumed_on_theorem = ir.theorem_items.iter().any(|t| {
+        t.assuming.iter().any(|a| text_mentions_primitive(a, prim_name))
+            || t.threat
+                .as_deref()
+                .is_some_and(|th| text_mentions_primitive(th, prim_name))
+    });
+    if assumed_on_theorem {
+        return true;
+    }
+
+    let Some(proto_body) = find_protocol_body(&ast.items, target_proto) else {
+        return true;
+    };
+
+    let mut flat_stmts = Vec::new();
+    collect_proto_stmts_bake(proto_body, &mut flat_stmts);
+
+    let mut all_proto_idents = BTreeSet::new();
+    for s in &flat_stmts {
+        collect_stmt_idents_bake(s, &mut all_proto_idents);
+    }
+    let has_strong_aead = all_proto_idents.iter().any(|id| is_strong_aead_token(id));
+    if !has_strong_aead {
+        return true;
+    }
+
+    let prim_norm = normalize_crypto_token(prim_name);
+    let mut hash_vars = BTreeSet::new();
+    for s in &flat_stmts {
+        if stmt_uses_broken_hash_critically(s, &prim_norm, &mut hash_vars) {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Guardrail: if a protocol targeted by `oven bake` imports `std.classical.*` or
 /// `std.legacy.*`, or uses broken/legacy primitives (`MD5`, `SHA1`, `DES`, `RC4`,
-/// `AES_ECB`, `TextbookRSA`, `TripleDES`, `AES_CBC_NoMAC`, etc.), automatically
-/// burn it with `🔥 BURNT` (or `⚠ BURNT (WEAK)` for `TripleDES` / `AES_CBC_NoMAC`),
-/// citing the exact broken assumption and modern replacement suggestion.
+/// `AES_ECB`, `TextbookRSA`, `TripleDES`, `AES_CBC_NoMAC`, etc.), audit them
+/// honestly (`reexecuted_verified: false`, `AccessModel::StaticAudit`).
+///
+/// Broken hashes (`MD5`, `SHA1`, `MD4`, `CRC32`) burn (`E_BROKEN_PRIMITIVE`) when
+/// used in a security-critical role (assumed, verified/committed/signed/MACed, or
+/// without a stronger AEAD wrapping the data); in strictly non-critical contexts
+/// (e.g., public AAD derivation under `AES_GCM`), emit `W_BROKEN_PRIMITIVE`
+/// warning (escalated to `E_BROKEN_PRIMITIVE` under `--strict`).
 pub(crate) fn inject_legacy_primitive_protocol_witnesses(
     ast: &proofoven_syntax::SourceFile,
     ir: &proofoven_ir::TypedIr,
     analysis: &mut AnalysisReport,
+    strict: bool,
 ) {
     if ir.proto_items.is_empty() {
         return;
     }
     let default_proto = ir.proto_items[0].name.clone();
     let findings = scan_legacy_primitives(ast);
-    let mut seen: std::collections::BTreeSet<(&'static str, String)> =
-        std::collections::BTreeSet::new();
+    let mut seen: BTreeSet<(&'static str, String)> = BTreeSet::new();
 
     for f in findings {
         let applies = f.in_protocol.is_some() || f.is_import;
@@ -193,6 +696,25 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
             .clone()
             .unwrap_or_else(|| default_proto.clone());
         if !seen.insert((f.primitive.name, target.clone())) {
+            continue;
+        }
+
+        // Property-dependent burning for broken hash functions (`MD5`, `SHA1`, `MD4`, `CRC32`).
+        if f.primitive.status == PrimitiveStatus::Broken
+            && is_broken_hash_primitive(f.primitive)
+            && !is_broken_hash_security_critical(ast, ir, &target, f.primitive.name)
+            && !strict
+        {
+            let warn_msg = format!(
+                "Protocol `{target}` references broken hash `{}` ({}) only in a non-critical context (wrapped by an authenticated cipher and not assumed/verified). Recommended replacement: {}. Pass `--strict` to escalate to `E_BROKEN_PRIMITIVE`.",
+                f.primitive.name, f.context, f.primitive.replacement
+            );
+            let warn = DiagnosticEnvelope::warning("W_BROKEN_PRIMITIVE", f.span, warn_msg)
+                .with_repair(format!(
+                    "Replace `{}` with {}.",
+                    f.primitive.name, f.primitive.replacement
+                ));
+            analysis.diagnostics.push(warn);
             continue;
         }
 
@@ -251,9 +773,9 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
             attack_class: attack_class.to_string(),
             target_name: target,
             summary,
-            reexecuted_verified: true,
+            reexecuted_verified: false,
             trace_steps: vec![
-                format!("Detected `{}` via {}", f.primitive.name, f.context),
+                format!("Static catalog audit detected `{}` via {}", f.primitive.name, f.context),
                 format!("Broken assumption: {}", f.primitive.broken_assumption),
                 format!(
                     "Classical: {} | Quantum: {}",
@@ -263,12 +785,711 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
             recovered_secret: None,
             observed_advantage: Some(1.0),
             claimed_bound: None,
+            goal: Some(AttackGoal::PolicyViolation),
+            access_model: Some(AccessModel::StaticAudit),
+            queries: None,
+            data_bytes: None,
             repair_recipe: repairs,
             diagnostic: diag.clone(),
         };
         analysis.witnesses.push(witness);
         analysis.diagnostics.push(diag);
         analysis.verdict = combine_verdict(analysis.verdict, verdict_impact);
+    }
+}
+
+/// Extracted security claim from an `.oven` specification for claim-gated `oven bake`.
+#[derive(Debug, Clone)]
+pub(crate) struct ExtractedClaim {
+    pub kind: &'static str,
+    pub name: String,
+    pub claim_text: String,
+    pub threat_text: String,
+    pub numeric_bound: Option<f64>,
+    /// Optional transitive call-graph scope of function/identifier names referenced by
+    /// this claim's declared game/protocol/scheme body. `None` means unscoped (applies
+    /// to any cipher function in the specification).
+    pub scoped_targets: Option<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClaimSet {
+    pub claims: Vec<ExtractedClaim>,
+    pub checked_default_notions: Vec<String>,
+    pub has_non_scheme_claims: bool,
+}
+
+fn parse_concrete_numeric_bound(raw: &str) -> Option<f64> {
+    let mut s = raw.trim();
+    while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
+        let inner = &s[1..s.len() - 1];
+        let mut depth = 0i32;
+        let mut balanced = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if balanced && depth == 0 {
+            s = inner.trim();
+        } else {
+            break;
+        }
+    }
+    if let Ok(v) = s.parse::<f64>()
+        && v.is_finite()
+        && v >= 0.0
+    {
+        return Some(v);
+    }
+    if let Some((num_s, den_s)) = s.split_once('/')
+        && let (Ok(num), Ok(den)) = (num_s.trim().parse::<f64>(), den_s.trim().parse::<f64>())
+        && num.is_finite()
+        && den.is_finite()
+        && den > 0.0
+        && num >= 0.0
+    {
+        return Some(num / den);
+    }
+    None
+}
+
+fn default_scheme_notion(raw_kind: &str) -> Option<(&'static str, &'static str)> {
+    let head = raw_kind
+        .split(['(', '[', '<'])
+        .next()
+        .unwrap_or(raw_kind)
+        .trim();
+    let leaf = head.rsplit('.').next().unwrap_or(head).trim();
+    match leaf.to_ascii_lowercase().as_str() {
+        "symenc" | "ske" | "pke" | "aead" => {
+            Some(("IND-CPA", "chosen-plaintext adversary (CPA, PPT)"))
+        }
+        "kem" => Some(("IND-CCA", "chosen-ciphertext adversary (CCA, PPT)")),
+        "prp" | "blockcipher" => Some(("PRP", "chosen-plaintext adversary (CPA, PPT)")),
+        "sprp" => Some(("SPRP", "chosen-ciphertext adversary (CCA, PPT)")),
+        "mac" | "sig" | "signature" => Some(("EUF-CMA", "chosen-message adversary (PPT)")),
+        _ => None,
+    }
+}
+
+fn format_type_expr_short(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, .. } => path.join("."),
+        TypeExpr::Bits(_) => "Bits".to_string(),
+        TypeExpr::Word(_) => "Word".to_string(),
+        TypeExpr::Array { elem, .. } => format!("{}[*]", format_type_expr_short(elem)),
+        TypeExpr::Tuple(xs) => format!(
+            "({})",
+            xs.iter()
+                .map(format_type_expr_short)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeExpr::Fn { .. } => "Fn".to_string(),
+        TypeExpr::Circuit { .. } => "Circuit".to_string(),
+        TypeExpr::Share { inner, .. } => format!("Share<{}>", format_type_expr_short(inner)),
+    }
+}
+
+fn collect_proof_item_games_and_refs(
+    items: &[Spanned<ProofItem>],
+    game_refs: &mut BTreeMap<String, BTreeSet<String>>,
+    hop_targets: &mut BTreeSet<String>,
+) {
+    for item in items {
+        match &item.node {
+            ProofItem::Game {
+                name,
+                base,
+                patches,
+                body,
+            } => {
+                let entry = game_refs.entry(name.clone()).or_default();
+                if let Some(b) = base {
+                    collect_expr_idents_bake(&b.node, entry);
+                }
+                for p in patches {
+                    match &p.node {
+                        GamePatch::Replace {
+                            target,
+                            replacement,
+                        } => {
+                            collect_expr_idents_bake(&target.node, entry);
+                            collect_expr_idents_bake(&replacement.node, entry);
+                        }
+                        GamePatch::OnHandler { args, guard, body, .. } => {
+                            for a in args {
+                                collect_expr_idents_bake(&a.node, entry);
+                            }
+                            if let Some(g) = guard {
+                                collect_expr_idents_bake(&g.node, entry);
+                            }
+                            for s in body {
+                                collect_stmt_idents_bake(&s.node, entry);
+                            }
+                        }
+                        GamePatch::Stmt(s) => collect_stmt_idents_bake(s, entry),
+                    }
+                }
+                for s in body {
+                    collect_stmt_idents_bake(&s.node, entry);
+                }
+                hop_targets.insert(name.clone());
+            }
+            ProofItem::HopChain { start, hops } => {
+                collect_expr_idents_bake(&start.node, hop_targets);
+                for h in hops {
+                    collect_expr_idents_bake(&h.target.node, hop_targets);
+                }
+            }
+            ProofItem::Case { body, .. } => {
+                collect_proof_item_games_and_refs(body, game_refs, hop_targets);
+            }
+            _ => {}
+        }
+    }
+}
+
+struct AstScopeIndex {
+    fn_refs: BTreeMap<String, BTreeSet<String>>,
+    game_refs: BTreeMap<String, BTreeSet<String>>,
+    proto_refs: BTreeMap<String, BTreeSet<String>>,
+    zktx_refs: BTreeMap<String, BTreeSet<String>>,
+    theorem_claim_games: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl AstScopeIndex {
+    fn build(items: &[Spanned<TopDecl>]) -> Self {
+        let mut idx = Self {
+            fn_refs: BTreeMap::new(),
+            game_refs: BTreeMap::new(),
+            proto_refs: BTreeMap::new(),
+            zktx_refs: BTreeMap::new(),
+            theorem_claim_games: BTreeMap::new(),
+        };
+        idx.visit(items);
+        idx
+    }
+
+    fn visit(&mut self, items: &[Spanned<TopDecl>]) {
+        for item in items {
+            match &item.node {
+                TopDecl::Module { body, .. }
+                | TopDecl::Algebra { body, .. }
+                | TopDecl::Scheme { body, .. }
+                | TopDecl::Impl { body, .. } => self.visit(body),
+                TopDecl::Assumption { games, .. } => self.visit(games),
+                TopDecl::Fn { name, body, .. } => {
+                    let entry = self.fn_refs.entry(name.clone()).or_default();
+                    for s in body {
+                        collect_stmt_idents_bake(&s.node, entry);
+                    }
+                }
+                TopDecl::Game {
+                    name,
+                    base,
+                    patches,
+                    body,
+                    ..
+                } => {
+                    let entry = self.game_refs.entry(name.clone()).or_default();
+                    if let Some(b) = base {
+                        collect_expr_idents_bake(&b.node, entry);
+                    }
+                    for p in patches {
+                        match &p.node {
+                            GamePatch::Replace {
+                                target,
+                                replacement,
+                            } => {
+                                collect_expr_idents_bake(&target.node, entry);
+                                collect_expr_idents_bake(&replacement.node, entry);
+                            }
+                            GamePatch::OnHandler {
+                                args, guard, body, ..
+                            } => {
+                                for a in args {
+                                    collect_expr_idents_bake(&a.node, entry);
+                                }
+                                if let Some(g) = guard {
+                                    collect_expr_idents_bake(&g.node, entry);
+                                }
+                                for s in body {
+                                    collect_stmt_idents_bake(&s.node, entry);
+                                }
+                            }
+                            GamePatch::Stmt(s) => collect_stmt_idents_bake(s, entry),
+                        }
+                    }
+                    for s in body {
+                        collect_stmt_idents_bake(&s.node, entry);
+                    }
+                }
+                TopDecl::Protocol { name, body, .. } => {
+                    let mut stmts = Vec::new();
+                    collect_proto_stmts_bake(body, &mut stmts);
+                    let entry = self.proto_refs.entry(name.clone()).or_default();
+                    for s in stmts {
+                        collect_stmt_idents_bake(s, entry);
+                    }
+                }
+                TopDecl::ZkTx { name, requires, .. } => {
+                    let entry = self.zktx_refs.entry(name.clone()).or_default();
+                    for s in requires {
+                        collect_stmt_idents_bake(&s.node, entry);
+                    }
+                }
+                TopDecl::Theorem {
+                    name,
+                    headers,
+                    proof,
+                    ..
+                }
+                | TopDecl::Lemma {
+                    name,
+                    headers,
+                    proof,
+                    ..
+                } => {
+                    let mut endpoints = BTreeSet::new();
+                    if let Some(claim) = &headers.claim {
+                        collect_expr_idents_bake(&claim.node, &mut endpoints);
+                    }
+                    let mut local_games = BTreeMap::new();
+                    collect_proof_item_games_and_refs(proof, &mut local_games, &mut endpoints);
+                    for (gname, grefs) in local_games {
+                        self.game_refs.entry(gname).or_default().extend(grefs);
+                    }
+                    self.theorem_claim_games
+                        .entry(name.clone())
+                        .or_default()
+                        .extend(endpoints);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn transitive_closure(&self, seeds: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut visited = seeds.clone();
+        let mut frontier: Vec<String> = seeds.iter().cloned().collect();
+        while let Some(cur) = frontier.pop() {
+            if let Some(nexts) = self.fn_refs.get(&cur) {
+                for n in nexts {
+                    if visited.insert(n.clone()) {
+                        frontier.push(n.clone());
+                    }
+                }
+            }
+            if let Some(nexts) = self.game_refs.get(&cur) {
+                for n in nexts {
+                    if visited.insert(n.clone()) {
+                        frontier.push(n.clone());
+                    }
+                }
+            }
+        }
+        visited
+    }
+}
+
+fn collect_body_declared_fns_and_refs(body: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    for item in body {
+        match &item.node {
+            TopDecl::Fn { name, body, .. } => {
+                out.insert(name.clone());
+                for s in body {
+                    collect_stmt_idents_bake(&s.node, out);
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_body_declared_fns_and_refs(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_scheme_claims(
+    items: &[Spanned<TopDecl>],
+    scope_idx: &AstScopeIndex,
+    out: &mut ClaimSet,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module { body, .. } => collect_scheme_claims(body, scope_idx, out),
+            TopDecl::Scheme {
+                name, bounds, body, ..
+            } => {
+                let mut body_seeds = BTreeSet::new();
+                collect_body_declared_fns_and_refs(body, &mut body_seeds);
+                let scoped = if body_seeds.is_empty() {
+                    None
+                } else {
+                    Some(scope_idx.transitive_closure(&body_seeds))
+                };
+                for b in bounds {
+                    if let Some((notion, threat)) = default_scheme_notion(b) {
+                        let label = format!("checked against default {notion} (scheme {name})");
+                        if !out.checked_default_notions.contains(&label) {
+                            out.checked_default_notions.push(label);
+                        }
+                        out.claims.push(ExtractedClaim {
+                            kind: "scheme",
+                            name: name.clone(),
+                            claim_text: notion.to_string(),
+                            threat_text: threat.to_string(),
+                            numeric_bound: None,
+                            scoped_targets: scoped.clone(),
+                        });
+                    }
+                }
+                collect_scheme_claims(body, scope_idx, out);
+            }
+            TopDecl::Impl {
+                path,
+                for_ty: Some(fty),
+                body,
+                ..
+            } => {
+                if let Some(last) = path.last()
+                    && let Some((notion, threat)) = default_scheme_notion(last)
+                {
+                    let target_ty = format_type_expr_short(fty);
+                    let label = format!(
+                        "checked against default {notion} (impl {last} for {target_ty})"
+                    );
+                    if !out.checked_default_notions.contains(&label) {
+                        out.checked_default_notions.push(label);
+                    }
+                    let mut body_seeds = BTreeSet::new();
+                    collect_body_declared_fns_and_refs(body, &mut body_seeds);
+                    let scoped = if body_seeds.is_empty() {
+                        None
+                    } else {
+                        Some(scope_idx.transitive_closure(&body_seeds))
+                    };
+                    out.claims.push(ExtractedClaim {
+                        kind: "scheme",
+                        name: target_ty,
+                        claim_text: notion.to_string(),
+                        threat_text: threat.to_string(),
+                        numeric_bound: None,
+                        scoped_targets: scoped,
+                    });
+                }
+                collect_scheme_claims(body, scope_idx, out);
+            }
+            TopDecl::Impl { body, .. } => collect_scheme_claims(body, scope_idx, out),
+            _ => {}
+        }
+    }
+}
+
+/// Extract all stated security claims from an `.oven` file (`theorem`/`lemma`,
+/// `protocol`, `zk_tx`, and typed `scheme`/`impl` default notions).
+pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSet {
+    let scope_idx = AstScopeIndex::build(&ast.items);
+    let mut set = ClaimSet::default();
+
+    // 1. Explicit `theorem` / `lemma` items
+    for thm in &ir.theorem_items {
+        let claim_text = thm
+            .claim
+            .clone()
+            .unwrap_or_else(|| thm.name.clone());
+        let threat_text = thm.threat.clone().unwrap_or_default();
+        let numeric_bound = thm
+            .bound
+            .as_deref()
+            .and_then(parse_concrete_numeric_bound);
+
+        let scoped_targets = scope_idx.theorem_claim_games.get(&thm.name).and_then(|eps| {
+            let mut seeds = BTreeSet::new();
+            let mut resolved_any = false;
+            for ep in eps {
+                if let Some(grefs) = scope_idx.game_refs.get(ep) {
+                    resolved_any = true;
+                    seeds.insert(ep.clone());
+                    seeds.extend(grefs.iter().cloned());
+                }
+                if let Some(prefs) = scope_idx.proto_refs.get(ep) {
+                    resolved_any = true;
+                    seeds.insert(ep.clone());
+                    seeds.extend(prefs.iter().cloned());
+                }
+            }
+            if resolved_any {
+                Some(scope_idx.transitive_closure(&seeds))
+            } else {
+                None
+            }
+        });
+
+        set.has_non_scheme_claims = true;
+        set.claims.push(ExtractedClaim {
+            kind: "theorem",
+            name: thm.name.clone(),
+            claim_text,
+            threat_text,
+            numeric_bound,
+            scoped_targets,
+        });
+    }
+
+    // 2. `protocol` items (explicit security headers or interactive protocol declaration)
+    for proto in &ir.proto_items {
+        let mut claim_parts = Vec::new();
+        if let Some(r) = &proto.realizes {
+            claim_parts.push(format!("realizes {r}"));
+        }
+        if !proto.assuming.is_empty() {
+            claim_parts.push(proto.assuming.join(" "));
+        }
+        if !proto.requires.is_empty() {
+            claim_parts.push(proto.requires.join(" "));
+        }
+        let claim_text = if claim_parts.is_empty() {
+            format!("protocol {}", proto.name)
+        } else {
+            claim_parts.join(" ")
+        };
+        let threat_text = proto.threat.clone().unwrap_or_default();
+        let scoped_targets = scope_idx.proto_refs.get(&proto.name).map(|refs| {
+            let mut seeds = refs.clone();
+            seeds.insert(proto.name.clone());
+            scope_idx.transitive_closure(&seeds)
+        });
+
+        set.has_non_scheme_claims = true;
+        set.claims.push(ExtractedClaim {
+            kind: "protocol",
+            name: proto.name.clone(),
+            claim_text,
+            threat_text,
+            numeric_bound: None,
+            scoped_targets,
+        });
+    }
+
+    // 3. `zk_tx` items (implicit soundness claim)
+    for z in &ir.zktx_items {
+        let scoped_targets = scope_idx.zktx_refs.get(&z.name).map(|refs| {
+            let mut seeds = refs.clone();
+            seeds.insert(z.name.clone());
+            scope_idx.transitive_closure(&seeds)
+        });
+        set.has_non_scheme_claims = true;
+        set.claims.push(ExtractedClaim {
+            kind: "zk_tx",
+            name: z.name.clone(),
+            claim_text: format!("zk_tx {} soundness", z.name),
+            threat_text: "malicious prover (PPT)".to_string(),
+            numeric_bound: None,
+            scoped_targets,
+        });
+    }
+
+    // 4. `scheme` / `impl` items with recognized security-notion bounds
+    collect_scheme_claims(&ast.items, &scope_idx, &mut set);
+
+    set
+}
+
+fn is_protocol_reduction_or_legacy_witness(w: &AttackWitness) -> bool {
+    w.attack_id.starts_with("PROTO-")
+        || w.attack_id == "NONCE-REUSE"
+        || w.attack_id.starts_with("RED-")
+        || w.attack_id.starts_with("LEG-")
+        || w.attack_id.starts_with("ZK-")
+        || w.attack_id.starts_with("ROS-")
+        || matches!(
+            w.attack_class.as_str(),
+            "ReductionCounterexample" | "BrokenPrimitive" | "WeakLegacyPrimitive" | "Replay" | "NonceReuse"
+        )
+}
+
+fn claim_scopes_witness(claim: &ExtractedClaim, w: &AttackWitness) -> bool {
+    let Some(ref targets) = claim.scoped_targets else {
+        return true;
+    };
+    if targets.contains(&w.target_name) {
+        return true;
+    }
+    // For pairwise witnesses like `BRK-21-CCA`, summary names both enc and dec functions in backticks.
+    if w.attack_id == "BRK-21-CCA" {
+        let mut rest = w.summary.as_str();
+        while let Some(i) = rest.find('`') {
+            rest = &rest[i + 1..];
+            if let Some(j) = rest.find('`') {
+                let ident = &rest[..j];
+                if targets.contains(ident) {
+                    return true;
+                }
+                rest = &rest[j + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn format_unclaimed_witness_warning(
+    w: &AttackWitness,
+    file_path: &str,
+) -> DiagnosticEnvelope {
+    let goal_str = w
+        .goal
+        .map(|g| g.to_string())
+        .unwrap_or_else(|| w.attack_class.clone());
+    let access_str = w
+        .access_model
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| "Unspecified".to_string());
+    let queries_str = w
+        .queries
+        .map(|q| q.to_string())
+        .unwrap_or_else(|| "n/a".to_string());
+    let adv_str = w
+        .observed_advantage
+        .map(|a| format!("{a:.4}"))
+        .unwrap_or_else(|| "n/a".to_string());
+    let msg = format!(
+        "Unclaimed attack witness [{}] on `{}` (goal={goal_str}, access={access_str}, queries={queries_str}, observed_advantage={adv_str}): {}. Run 'oven attack {file_path}' to inspect full cryptanalysis witnesses, or declare a 'theorem' / 'scheme ...: SymEnc' claim to bake against a security notion.",
+        w.attack_id, w.target_name, w.summary
+    );
+    let mut d =
+        DiagnosticEnvelope::warning("W_UNCLAIMED_ATTACK_FOUND", w.diagnostic.primary_span, msg);
+    d.witness_artifact = Some(w.attack_id.clone());
+    d
+}
+
+/// Filter Stage 2 `analysis.witnesses` against the file's declared security claims.
+///
+/// - Protocol / reduction / legacy / ZK / ROS witnesses always apply when claims exist.
+/// - Cipher execution witnesses (`BRK-19`, `BRK-20`, `BRK-21`, `BRK-21-CCA`, `BRK-ECB`, etc.)
+///   burn ONLY if they lie within a claim's scope AND cryptographically refute that claim
+///   under `witness_refutes_claim`.
+/// - Witnesses outside the stated threat model (e.g., 3-round Feistel CCA distinguisher when
+///   the theorem only claims CPA-PRP) are demoted to informational warning
+///   `W_ATTACK_OUTSIDE_THREAT_MODEL`; witnesses on functions unrelated to any declared claim
+///   are demoted to `W_UNCLAIMED_ATTACK_FOUND`.
+pub(crate) fn gate_analysis_against_claims(
+    claims: &ClaimSet,
+    file_path: &str,
+    analysis: &mut AnalysisReport,
+) {
+    let original_witnesses = std::mem::take(&mut analysis.witnesses);
+    let mut kept_witnesses = Vec::new();
+    let mut dropped_witnesses = Vec::new();
+    let mut extra_warnings = Vec::new();
+
+    for mut w in original_witnesses {
+        if is_protocol_reduction_or_legacy_witness(&w) {
+            kept_witnesses.push(w);
+            continue;
+        }
+
+        let in_scope_claims: Vec<&ExtractedClaim> = claims
+            .claims
+            .iter()
+            .filter(|c| claim_scopes_witness(c, &w))
+            .collect();
+
+        if in_scope_claims.is_empty() {
+            extra_warnings.push(format_unclaimed_witness_warning(&w, file_path));
+            dropped_witnesses.push(w);
+            continue;
+        }
+
+        if let Some(matched) = in_scope_claims.iter().find(|c| {
+            witness_refutes_claim(&w, &c.claim_text, &c.threat_text, c.numeric_bound)
+        }) {
+            w.claimed_bound = matched.numeric_bound;
+            kept_witnesses.push(w);
+        } else {
+            let goal_str = w
+                .goal
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| w.attack_class.clone());
+            let access_str = w
+                .access_model
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "Unspecified".to_string());
+            let queries_str = w
+                .queries
+                .map(|q| q.to_string())
+                .unwrap_or_else(|| "n/a".to_string());
+            let claim_names: Vec<String> = in_scope_claims
+                .iter()
+                .map(|c| {
+                    if c.threat_text.is_empty() {
+                        format!("{} `{}`", c.kind, c.name)
+                    } else {
+                        format!("{} `{}` (threat: {})", c.kind, c.name, c.threat_text)
+                    }
+                })
+                .collect();
+            let msg = format!(
+                "Attack witness [{}] on `{}` (goal={goal_str}, access={access_str}, queries={queries_str}) lies outside the stated threat model of [{}] and does not refute the declared claim(s): {}",
+                w.attack_id,
+                w.target_name,
+                claim_names.join("; "),
+                w.summary
+            );
+            let mut d = DiagnosticEnvelope::warning(
+                "W_ATTACK_OUTSIDE_THREAT_MODEL",
+                w.diagnostic.primary_span,
+                msg,
+            );
+            d.witness_artifact = Some(w.attack_id.clone());
+            extra_warnings.push(d);
+            dropped_witnesses.push(w);
+        }
+    }
+
+    if !dropped_witnesses.is_empty() {
+        analysis.diagnostics.retain(|d| {
+            if d.severity != Severity::Error {
+                return true;
+            }
+            !dropped_witnesses.iter().any(|dw| {
+                d.code == dw.diagnostic.code
+                    && d.message == dw.diagnostic.message
+                    && d.witness_artifact == dw.diagnostic.witness_artifact
+            })
+        });
+    }
+    analysis.diagnostics.extend(extra_warnings);
+    analysis.witnesses = kept_witnesses;
+
+    // Recompute analysis.verdict strictly from remaining burning witnesses & error diagnostics.
+    let mut recomputed = if analysis.verdict == OvenVerdict::ParBaked {
+        OvenVerdict::ParBaked
+    } else {
+        OvenVerdict::Baked
+    };
+    for w in &analysis.witnesses {
+        recomputed = combine_verdict(recomputed, w.diagnostic.verdict_impact);
+    }
+    for d in &analysis.diagnostics {
+        if d.severity == Severity::Error {
+            recomputed = combine_verdict(recomputed, d.verdict_impact);
+        }
+    }
+    analysis.verdict = recomputed;
+    if analysis.witnesses.is_empty() {
+        analysis.horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
     }
 }
 
@@ -1350,9 +2571,134 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         Vec::new()
     };
 
-    // Stage 2: L1 Falsifier & Cryptanalysis
+    // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated)
     let mut analysis = run_l1_falsifier(ir);
-    inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis);
+    inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis, opts.strict);
+    let claims = extract_security_claims(&loaded.ast, ir);
+
+    // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (NEVER Burnt or Baked!)
+    if claims.claims.is_empty() {
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let final_verdict = OvenVerdict::NoClaims;
+        let exit_code = final_verdict.exit_code(opts.strict);
+
+        let mut all_diags = loaded.diagnostics.clone();
+        all_diags.extend(infoflow_diags.clone());
+        all_diags.push(
+            DiagnosticEnvelope::warning(
+                "W_BAKE_NO_CLAIMS",
+                Span::default(),
+                "No security claims, theorems, protocols, or typed schemes found to bake.",
+            )
+            .with_repair(
+                "Declare a `theorem` / `lemma`, a `protocol` with security headers, or a typed `scheme Name: SymEnc:` to bake against a security notion.",
+            )
+            .with_repair(format!(
+                "Run `oven attack {}` to inspect full cryptanalysis witnesses.",
+                loaded.path
+            )),
+        );
+        for w in &analysis.witnesses {
+            all_diags.push(format_unclaimed_witness_warning(w, &loaded.path));
+        }
+        let all_diags = dedup_diagnostics(all_diags);
+
+        if cfg.is_sarif() {
+            cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
+            return exit_code;
+        }
+        if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": exit_code == 0,
+                "stage": "no_claims",
+                "verdict": final_verdict,
+                "certification_backend": "Uncertified",
+                "uncertified_reason": "no security claims, theorems, protocols, or typed schemes found to bake",
+                "exit_code": exit_code,
+                "strict": opts.strict,
+                "file": loaded.path,
+                "level": level_name(eff_level),
+                "blake3_digest": ir.blake3_digest,
+                "proof_pure_digest": ir.proof_pure_digest,
+                "open_admits": 0,
+                "elapsed_ms": elapsed_ms,
+                "checked_default_notions": claims.checked_default_notions,
+                "unclaimed_witnesses": analysis.witnesses,
+                "diagnostics": all_diags,
+                "infoflow": infoflow_report,
+                "horizon": analysis.horizon,
+                "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
+                "suggested_primitives": suggested_primitives,
+            }));
+            return exit_code;
+        }
+
+        let header = vec![
+            format!(
+                "Target   {}  ·  Level: {}",
+                cfg.bold(&loaded.path),
+                level_name(eff_level)
+            ),
+            format!(
+                "Digest   IR {}  ·  Proof-Pure {}",
+                cfg.cyan(short_digest(&ir.blake3_digest)),
+                cfg.dim(short_digest(&ir.proof_pure_digest))
+            ),
+            format!(
+                "Status   No security claims found to bake ({} unclaimed cryptanalysis witness(es) noted as warnings).",
+                analysis.witnesses.len()
+            ),
+            format!(
+                "Hint     Run `oven attack {}` for full cryptanalysis, or declare a `theorem` / `scheme ...: SymEnc` claim.",
+                loaded.path
+            ),
+        ];
+        let mut sections = vec![header];
+        if let Some(ref w) = auto_wiring
+            && !w.banner_lines.is_empty()
+        {
+            let mut asec = vec![cfg.cyan("Auto-Resolved Stub Bindings (Pillar 6.6)")];
+            for b in &w.banner_lines {
+                asec.push(format!("  {b}"));
+            }
+            sections.push(asec);
+        }
+        if let Some(ref entries) = suggested_primitives
+            && !entries.is_empty()
+        {
+            let mut ssec = vec![cfg.bold("Suggested Primitives (Pillar 6.6)")];
+            for entry_lines in crate::resolve::format_resolve_sections(entries, cfg) {
+                ssec.extend(entry_lines);
+            }
+            sections.push(ssec);
+        }
+        let warnings: Vec<_> = all_diags
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .cloned()
+            .collect();
+        if !warnings.is_empty() && !cfg.quiet {
+            let mut wsec = vec![cfg.amber("Warnings")];
+            wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &warnings, cfg));
+            sections.push(wsec);
+        }
+        sections.push(format_horizon_lines(&analysis.horizon, cfg));
+        print!(
+            "{}",
+            render_card(
+                "ProofOven Bake — No Security Claims",
+                &format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms),
+                &sections,
+                cfg,
+                Some(cfg.verdict_border_rgb(final_verdict)),
+            )
+        );
+        return exit_code;
+    }
+
+    // Case B — Claims exist: filter cipher execution witnesses against stated claims
+    gate_analysis_against_claims(&claims, &loaded.path, &mut analysis);
+
     let has_burnt = analysis.verdict == OvenVerdict::Burnt
         || analysis
             .witnesses
@@ -1374,6 +2720,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             let mut all_diags = loaded.diagnostics.clone();
             all_diags.extend(infoflow_diags.clone());
             all_diags.extend(analysis.diagnostics.clone());
+            let all_diags = dedup_diagnostics(all_diags);
             cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
             return exit_code;
         }
@@ -1388,11 +2735,29 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "blake3_digest": ir.blake3_digest,
                 "proof_pure_digest": ir.proof_pure_digest,
                 "elapsed_ms": elapsed_ms,
+                "checked_default_notions": claims.checked_default_notions,
                 "infoflow": infoflow_report,
                 "synthesized_simulators": synthesized_sims,
                 "report": analysis,
             }));
             return exit_code;
+        }
+        if !claims.checked_default_notions.is_empty() {
+            let nsec: Vec<String> = claims
+                .checked_default_notions
+                .iter()
+                .map(|n| format!("Claims  {n}"))
+                .collect();
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Bake — Default Scheme Notions",
+                    &format!("{} notion(s)", claims.checked_default_notions.len()),
+                    &[nsec],
+                    cfg,
+                    Some((148, 163, 184)),
+                )
+            );
         }
         print!(
             "{}",
@@ -1443,7 +2808,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     );
     let mut all_diags = loaded.diagnostics.clone();
     all_diags.extend(infoflow_diags.clone());
+    all_diags.extend(analysis.diagnostics.clone());
     all_diags.extend(prover_report.diagnostics.clone());
+    all_diags = dedup_diagnostics(all_diags);
 
     let open_admits: usize = ir
         .theorem_items
@@ -1493,8 +2860,16 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
 
     // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
-    let (gated_verdict, uncertified_reason) =
-        certify_verdict(final_verdict, eff_level, lean_cert.as_ref(), rust_certified);
+    let only_default_scheme_notions = ir.theorem_items.is_empty()
+        && !claims.checked_default_notions.is_empty()
+        && !claims.has_non_scheme_claims;
+    let (gated_verdict, uncertified_reason) = certify_verdict(
+        final_verdict,
+        eff_level,
+        lean_cert.as_ref(),
+        rust_certified,
+        only_default_scheme_notions,
+    );
     let final_verdict = gated_verdict;
 
     let certification_backend: &'static str = if final_verdict == OvenVerdict::Baked {
@@ -1537,6 +2912,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "proof_pure_digest": ir.proof_pure_digest,
             "open_admits": open_admits,
             "elapsed_ms": elapsed_ms,
+            "checked_default_notions": claims.checked_default_notions,
             "diagnostics": all_diags,
             "infoflow": infoflow_report,
             "synthesized_simulators": synthesized_sims,
@@ -1554,7 +2930,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         return exit_code;
     }
 
-    let header = vec![
+    let mut header = vec![
         format!(
             "Target   {}  ·  Level: {}  ·  Metric: {}  ·  Target: {:.1} b{}",
             cfg.bold(&loaded.path),
@@ -1576,6 +2952,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             open_admits
         ),
     ];
+    for notion in &claims.checked_default_notions {
+        header.push(format!("Claims   {notion}"));
+    }
 
     let mut fine_print = vec![
         cfg.bold("5-Stage Pipeline Receipt"),

@@ -8,7 +8,7 @@
 
 use crate::symmetric_trails::{analyze_sbox, SBoxReport};
 use crate::witness::{
-    make_witness_diagnostic, AttackWitness, EpistemicHorizonReceipt,
+    make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness, EpistemicHorizonReceipt,
     ATTACK_FOUND_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
 };
 use num_bigint::BigInt;
@@ -1128,6 +1128,20 @@ fn build_witness(
         code,
         &repairs,
     );
+    let (goal, access_model) = match attack_class {
+        "KeyRecovery" => (Some(AttackGoal::KeyRecovery), Some(AccessModel::CiphertextOnly)),
+        "MessageRecovery" => (
+            Some(AttackGoal::MessageRecovery),
+            Some(AccessModel::CiphertextOnly),
+        ),
+        "Distinguisher" => (Some(AttackGoal::Distinguisher), Some(AccessModel::StaticAudit)),
+        "Forgery" => (Some(AttackGoal::Forgery), Some(AccessModel::ActiveProtocol)),
+        "KeyValidation" => (
+            Some(AttackGoal::PolicyViolation),
+            Some(AccessModel::StaticAudit),
+        ),
+        _ => (Some(AttackGoal::KeyRecovery), Some(AccessModel::CiphertextOnly)),
+    };
     AttackWitness {
         attack_id: code.to_string(),
         attack_class: attack_class.to_string(),
@@ -1138,6 +1152,10 @@ fn build_witness(
         recovered_secret: Some(recovered_secret),
         observed_advantage: None,
         claimed_bound: None,
+        goal,
+        access_model,
+        queries: None,
+        data_bytes: None,
         repair_recipe: repairs,
         diagnostic: diag,
     }

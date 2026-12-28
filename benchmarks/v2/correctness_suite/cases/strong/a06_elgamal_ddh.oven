@@ -29,6 +29,36 @@ module A06_ElGamal_DDH(secparam lambda = 128):
         pt = ElGamal.decrypt(sk, ct)
         output pt
 
+  game Real_ElGamal_CPA:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + b * pk
+    return (pk, c1, c2)
+
+  game H_dh_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + (a * b) * G
+    return (pk, c1, c2)
+
+  game Ideal_Random_CT:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m_val * G + c * G
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m_val * G + z
+    return (pk, c1, c2)
+
   theorem elgamal_ind_cpa_ddh
     assuming DDH(G)
     threat   chosen-plaintext adversary (PPT)

@@ -339,11 +339,17 @@ pub enum CheckStatus {
 }
 
 /// The problem verdict to report alongside a [`CheckStatus`], if any.
-/// Clean outcomes (`Baked`, `Proofed`, `ParBaked`) are not problems and map to
-/// `None`, which serializes as JSON `null`.
+/// Clean outcomes (`Baked`, `Proofed`, `NoClaims`, `ParBaked`) are not problems
+/// and map to `None`, which serializes as JSON `null`.
 pub fn problem_verdict(verdict: Option<OvenVerdict>) -> Option<OvenVerdict> {
     verdict.filter(|v| {
-        !matches!(v, OvenVerdict::Baked | OvenVerdict::Proofed | OvenVerdict::ParBaked)
+        !matches!(
+            v,
+            OvenVerdict::Baked
+                | OvenVerdict::Proofed
+                | OvenVerdict::NoClaims
+                | OvenVerdict::ParBaked
+        )
     })
 }
 

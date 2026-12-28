@@ -52,6 +52,27 @@ module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
         recovered = Shamir.reconstruct([sh1, sh2, sh3])
         output SecretOut(recovered)
 
+  game Real_OTP_Ciphertext:
+    pad <-$ Bits(256)
+    ct = m xor pad
+    return ct
+
+  game Ideal_Uniform_Ciphertext:
+    ct <-$ Bits(256)
+    return ct
+
+  game Real_Shamir_SubThreshold:
+    a1 <-$ Z_q
+    a2 <-$ Z_q
+    sh1 = secret + a1 + a2
+    sh2 = secret + 2 * a1 + 4 * a2
+    return (sh1, sh2)
+
+  game Ideal_Uniform_Shares:
+    sh1 <-$ Z_q
+    sh2 <-$ Z_q
+    return (sh1, sh2)
+
   lemma otp_perfect_secrecy
     claim: Real_OTP_Ciphertext ~= Ideal_Uniform_Ciphertext
     bound: 0

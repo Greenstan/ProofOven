@@ -6,6 +6,15 @@
 
 level L3
 
+game Real_EM:
+  k <-$ Bits(256)
+  y = P(x xor k) xor k
+  return y
+
+game Ideal_PRP:
+  y = Pi(x)
+  return y
+
 theorem even_mansour_hcoeff_l3
   claim: Real_EM ~= Ideal_PRP
   bound: 2 * q_e * q_p / 2^256

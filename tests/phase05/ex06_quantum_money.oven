@@ -32,6 +32,63 @@ module EX06_Quantum_Money(secparam lambda = 128, dim_n = 8):
         verify proj_out == 0 else abort("counterfeit_banknote")
         output ValidBanknote(serial)
 
+  assumption HiddenSubspace:
+    game Real:
+      sub <-$ Subspaces
+      proj = mem_oracle(sub, x)
+      return proj
+    game Ideal:
+      sub <-$ Subspaces
+      proj = ideal_proj(sub, x)
+      return proj
+
+  assumption NoCloning:
+    game Real:
+      serial <-$ Bits(128)
+      note = mint_note(serial)
+      return (serial, note)
+    game Ideal:
+      serial <-$ Bits(128)
+      note = single_copy_note(serial)
+      return (serial, note)
+
+  game Real_QuantumMoney_Forge:
+    sub <-$ Subspaces
+    proj = mem_oracle(sub, x)
+    serial <-$ Bits(128)
+    note = mint_note(serial)
+    return (serial, note, proj)
+
+  game H_subspace_oracle:
+    sub <-$ Subspaces
+    proj = ideal_proj(sub, x)
+    serial <-$ Bits(128)
+    note = mint_note(serial)
+    return (serial, note, proj)
+
+  game H_linear_no_clone:
+    sub <-$ Subspaces
+    proj = ideal_proj(sub, x)
+    serial <-$ Bits(128)
+    note = single_copy_note(serial)
+    return (serial, note, proj)
+
+  game Ideal_NoCounterfeit:
+    serial <-$ Bits(128)
+    note = single_copy_note(serial)
+    return (serial, note, 0)
+
+  reduction Red_SubspaceMembership(proj) for HiddenSubspace:
+    serial <-$ Bits(128)
+    note = mint_note(serial)
+    return (serial, note, proj)
+
+  reduction Red_UnclonableNote(ch) for NoCloning(QReg):
+    (serial, note) = ch
+    sub <-$ Subspaces
+    proj = ideal_proj(sub, x)
+    return (serial, note, proj)
+
   theorem quantum_money_unforgeability
     assuming NoCloning(QReg), HiddenSubspace
     threat   quantum counterfeiter (QPT)

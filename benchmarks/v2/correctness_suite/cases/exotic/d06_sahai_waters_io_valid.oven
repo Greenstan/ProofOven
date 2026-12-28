@@ -28,6 +28,95 @@ module D06_SahaiWaters_iO_Valid(secparam lambda = 128):
         pt_out = iO.sw_pke_decrypt(sw_sk, sw_ct)
         output DecryptedSW(pt_out)
 
+  assumption iO_Security:
+    game Real:
+      r_star <-$ Bits(lambda)
+      k <-$ Bits(lambda)
+      t_star = PRG(r_star)
+      pk_prog = iO.sw_pke_encrypt(k, t_star)
+      return (k, t_star, pk_prog)
+    game Ideal:
+      r_star <-$ Bits(lambda)
+      k <-$ Bits(lambda)
+      t_star = PRG(r_star)
+      pk_prog = PuncturedPRF.puncture(k, t_star)
+      return (k, t_star, pk_prog)
+
+  assumption PRG_Sec:
+    game Real:
+      r_star <-$ Bits(lambda)
+      t_star = PRG(r_star)
+      return t_star
+    game Ideal:
+      t_star <-$ Bits(256)
+      return t_star
+
+  assumption PuncturedPRF_Sec:
+    game Real:
+      t_star <-$ Bits(256)
+      k <-$ Bits(lambda)
+      kp = PuncturedPRF.puncture(k, t_star)
+      mask = PuncturedPRF.eval(k, t_star)
+      return (kp, t_star, mask)
+    game Ideal:
+      t_star <-$ Bits(256)
+      k <-$ Bits(lambda)
+      kp = PuncturedPRF.puncture(k, t_star)
+      mask <-$ Bits(256)
+      return (kp, t_star, mask)
+
+  game Real_SW_PKE:
+    r_star <-$ Bits(lambda)
+    k <-$ Bits(lambda)
+    t_star = PRG(r_star)
+    pk_prog = iO.sw_pke_encrypt(k, t_star)
+    mask = PuncturedPRF.eval(k, t_star)
+    ct = mask xor plaintext_msg
+    return (pk_prog, t_star, ct)
+
+  game H1_punctured_prog:
+    r_star <-$ Bits(lambda)
+    k <-$ Bits(lambda)
+    t_star = PRG(r_star)
+    kp = PuncturedPRF.puncture(k, t_star)
+    mask = PuncturedPRF.eval(k, t_star)
+    ct = mask xor plaintext_msg
+    return (kp, t_star, ct)
+
+  game H2_prg_outside_img:
+    t_star <-$ Bits(256)
+    k <-$ Bits(lambda)
+    kp = PuncturedPRF.puncture(k, t_star)
+    mask = PuncturedPRF.eval(k, t_star)
+    ct = mask xor plaintext_msg
+    return (kp, t_star, ct)
+
+  game Ideal_SW_Random_CT:
+    t_star <-$ Bits(256)
+    k <-$ Bits(lambda)
+    kp = PuncturedPRF.puncture(k, t_star)
+    mask <-$ Bits(256)
+    ct = mask xor plaintext_msg
+    return (kp, t_star, ct)
+
+  reduction Red_iO_PunctureAtRStar(ch) for iO_Security:
+    (k, t_star, pk_prog) = ch
+    mask = PuncturedPRF.eval(k, t_star)
+    ct = mask xor plaintext_msg
+    return (pk_prog, t_star, ct)
+
+  reduction Red_PRG_HardcoreImage(t_star) for PRG_Sec:
+    k <-$ Bits(lambda)
+    kp = PuncturedPRF.puncture(k, t_star)
+    mask = PuncturedPRF.eval(k, t_star)
+    ct = mask xor plaintext_msg
+    return (kp, t_star, ct)
+
+  reduction Red_PPRF_AtStar(ch) for PuncturedPRF_Sec:
+    (kp, t_star, mask) = ch
+    ct = mask xor plaintext_msg
+    return (kp, t_star, ct)
+
   theorem sahai_waters_punctured_programming_ind_cpa
     assuming iO_Security, PuncturedPRF_Sec, PRG_Sec
     threat   chosen-plaintext adversary (PPT)

@@ -24,6 +24,24 @@ fn hmac_sha256(key: Bytes, msg: Bytes) -> Bytes:
   inner = SHA256(ipad || m_raw)
   return SHA256(opad || inner)
 
+game Real_HMAC_SHA256:
+  k <-$ Bits(lambda)
+  tag = hmac_sha256(k, m)
+  return tag
+
+game H_InnerKeyed:
+  k <-$ Bits(lambda)
+  y = F(k, m)
+  return y
+
+game Ideal_RandomFunc:
+  y <-$ Bits(lambda)
+  return y
+
+reduction Red_NMAC_Bellare06(f) for PRF(SHA256):
+  y = f(m)
+  return y
+
 theorem hmac_sha256_prf_security
   assuming PRF(SHA256)
   threat malicious (PPT)

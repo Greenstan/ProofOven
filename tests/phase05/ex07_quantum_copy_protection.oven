@@ -29,6 +29,62 @@ module EX07_Quantum_Copy_Protection(secparam lambda = 128, n_qubits = 32):
         out_bits = q_measure(q_prog)
         output ProgramEval(out_bits)
 
+  assumption CosetMonogamy:
+    game Real:
+      s <-$ Bits(n_qubits)
+      c_out = coset_eval(s, x)
+      return c_out
+    game Ideal:
+      s <-$ Bits(n_qubits)
+      c_out = single_coset_eval(s, x)
+      return c_out
+
+  assumption NoCloning:
+    game Real:
+      k <-$ Bits(lambda)
+      q_st = encode_prog(k)
+      return q_st
+    game Ideal:
+      k <-$ Bits(lambda)
+      q_st = single_prog(k)
+      return q_st
+
+  game Real_CopyProtect_Piracy:
+    s <-$ Bits(n_qubits)
+    c_out = coset_eval(s, x)
+    k <-$ Bits(lambda)
+    q_st = encode_prog(k)
+    return (q_st, c_out)
+
+  game H_coset_monogamy:
+    s <-$ Bits(n_qubits)
+    c_out = single_coset_eval(s, x)
+    k <-$ Bits(lambda)
+    q_st = encode_prog(k)
+    return (q_st, c_out)
+
+  game H_unclonable_state:
+    s <-$ Bits(n_qubits)
+    c_out = single_coset_eval(s, x)
+    k <-$ Bits(lambda)
+    q_st = single_prog(k)
+    return (q_st, c_out)
+
+  game Ideal_SingleUseProgram:
+    k <-$ Bits(lambda)
+    q_st = single_prog(k)
+    return (q_st, 0)
+
+  reduction Red_SimultaneousCosetGuess(c_out) for CosetMonogamy:
+    k <-$ Bits(lambda)
+    q_st = encode_prog(k)
+    return (q_st, c_out)
+
+  reduction Red_ProgramNoCloning(q_st) for NoCloning(QReg):
+    s <-$ Bits(n_qubits)
+    c_out = single_coset_eval(s, x)
+    return (q_st, c_out)
+
   theorem quantum_copy_protection_anti_piracy
     assuming NoCloning(QReg), CosetMonogamy
     threat   quantum pirate splitter (QPT)

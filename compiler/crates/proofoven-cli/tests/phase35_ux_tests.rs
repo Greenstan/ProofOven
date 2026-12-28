@@ -41,6 +41,9 @@ fn shift_char(c: Z_26, k: Z_26) -> Z_26:
 fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
   [ shift_char(c, k) | c in pt ]
 
+fn caesar_rot13(pt: Z_26[*]) -> Z_26[*]:
+  [ (c + 13) % 26 | c in pt ]
+
 fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
   [ ((c - k) + 26) % 26 | c in ct ]
 "#;
@@ -51,14 +54,15 @@ fn caesar_deduplication_and_grouped_repairs() {
     let file = dir.join("caesar_dedup.oven");
     fs::write(&file, CAESAR_DEDUP_SRC).expect("write caesar fixture");
 
-    // 1. Direct presentation helper verification
+    // 1. Honest evaluator-backed L1 falsifier skips decrypt helper `caesar_dec` and scalar helper
+    //    `shift_char`, emitting 2 verified BRK-19 witnesses (`caesar_enc` and `caesar_rot13`).
     let ast = parse(CAESAR_DEDUP_SRC).expect("parse caesar fixture");
     let lower = lower_and_check(ast);
     let report = run_l1_falsifier(&lower.ir);
     assert_eq!(
         report.witnesses.len(),
-        3,
-        "expected 3 raw BRK-19 witnesses (shift_char, caesar_enc, caesar_dec), got: {:?}",
+        2,
+        "expected 2 verified BRK-19 witnesses (caesar_enc, caesar_rot13), got: {:?}",
         report
             .witnesses
             .iter()
@@ -67,25 +71,30 @@ fn caesar_deduplication_and_grouped_repairs() {
     );
     let dedup = deduplicate_witnesses(&report.witnesses);
     assert_eq!(
-        dedup.folded_count, 1,
-        "expected caesar_dec (shift=0) to be folded into caesar_enc"
-    );
-    assert_eq!(
         dedup.items.len(),
         2,
-        "expected 2 primary defect cards (shift_char and caesar_enc)"
+        "expected 2 primary defect cards (caesar_enc and caesar_rot13)"
     );
-    let enc_item = dedup
-        .items
-        .iter()
-        .find(|it| it.primary.target_name == "caesar_enc")
-        .expect("caesar_enc must remain a primary witness");
-    assert_eq!(enc_item.also_affected, vec!["caesar_dec".to_string()]);
     assert_eq!(
         dedup.grouped_repairs.len(),
         1,
         "identical BRK-19 repair recipes must be grouped once"
     );
+
+    // Also verify inverse-helper folding directly on a synthetic zero-key `caesar_dec` witness.
+    let mut with_inv = report.witnesses.clone();
+    let mut inv_w = report.witnesses[0].clone();
+    inv_w.target_name = "caesar_dec".to_string();
+    inv_w.recovered_secret = Some("shift=0".to_string());
+    with_inv.push(inv_w);
+    let dedup_inv = deduplicate_witnesses(&with_inv);
+    assert_eq!(dedup_inv.folded_count, 1, "expected caesar_dec (shift=0) to fold into caesar_enc");
+    let enc_item = dedup_inv
+        .items
+        .iter()
+        .find(|it| it.primary.target_name == "caesar_enc")
+        .expect("caesar_enc must remain a primary witness");
+    assert_eq!(enc_item.also_affected, vec!["caesar_dec".to_string()]);
 
     // 2. CLI end-to-end verification via `oven attack`
     let out = Command::new(oven_bin())
@@ -106,30 +115,27 @@ fn caesar_deduplication_and_grouped_repairs() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("BRK-19"), "stdout:\n{stdout}");
-    assert!(stdout.contains("VERIFIED"), "stdout:\n{stdout}");
+    assert!(stdout.contains("VERIFIED (re-executed)"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Goal:"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Access:"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Queries:"), "stdout:\n{stdout}");
     assert!(stdout.contains("Grouped Repair Recipe"), "stdout:\n{stdout}");
     assert!(
         stdout.contains("Epistemic Horizon Receipt"),
         "stdout:\n{stdout}"
     );
 
-    // Identical repair bullet must appear exactly ONCE (grouped, not repeated 3x)
-    let repair_bullet = "Replace Caesar cipher with an IND-CPA / AEAD scheme";
+    // Identical repair bullet must appear exactly ONCE (grouped, not repeated)
+    let repair_bullet = "Replace Caesar shift cipher with an IND-CPA / AEAD scheme";
     assert_eq!(
         stdout.matches(repair_bullet).count(),
         1,
         "expected grouped repair bullet to appear exactly once, got {} times:\n{stdout}",
         stdout.matches(repair_bullet).count()
     );
-
-    // Folded inverse helper `caesar_dec` noted cleanly rather than spawning Defect #3
-    assert!(
-        stdout.contains("Also affected:") && stdout.contains("caesar_dec"),
-        "expected folded caesar_dec under `Also affected:`, stdout:\n{stdout}"
-    );
     assert!(
         !stdout.contains("Defect #3"),
-        "caesar_dec should be folded rather than rendered as Defect #3:\n{stdout}"
+        "caesar_dec should not spawn Defect #3:\n{stdout}"
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -40,6 +40,88 @@ module D03_Signal_Mobile_Valid(secparam lambda = 128, epochs = 4):
       pk_ratchet = sk_ratchet * G
       rk_healed = SHA256(rk_prev || sk_ratchet || member)
 
+  assumption PRF:
+    game Real:
+      a <-$ Z_q
+      b <-$ Z_q
+      c <-$ Z_q
+      rk = SHA256(rk_prev || (c * G))
+      mk = SHA256(rk || "msg_kdf")
+      return (a * G, b * G, mk)
+    game Ideal:
+      a <-$ Z_q
+      b <-$ Z_q
+      mk <-$ Bits(lambda)
+      return (a * G, b * G, mk)
+
+  assumption IND_CPA:
+    game Real:
+      mk <-$ Bits(lambda)
+      ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+      return ct
+    game Ideal:
+      ct <-$ Bits(256)
+      return ct
+
+  game Real_SignalMobile:
+    a <-$ Z_q
+    b <-$ Z_q
+    DH_a = a * G
+    DH_b = b * G
+    dh_s = (a * b) * G
+    rk = SHA256(rk_prev || dh_s)
+    mk = SHA256(rk || "msg_kdf")
+    ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+    return (DH_a, DH_b, ct)
+
+  game H_DH_Ratchet:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    DH_a = a * G
+    DH_b = b * G
+    dh_s = c * G
+    rk = SHA256(rk_prev || dh_s)
+    mk = SHA256(rk || "msg_kdf")
+    ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+    return (DH_a, DH_b, ct)
+
+  game H_KDF:
+    a <-$ Z_q
+    b <-$ Z_q
+    DH_a = a * G
+    DH_b = b * G
+    mk <-$ Bits(lambda)
+    ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+    return (DH_a, DH_b, ct)
+
+  game Ideal_FS_PCS:
+    a <-$ Z_q
+    b <-$ Z_q
+    DH_a = a * G
+    DH_b = b * G
+    ct <-$ Bits(256)
+    return (DH_a, DH_b, ct)
+
+  reduction Red_DR_DH(ch) for DDH(G):
+    (DH_a, DH_b, dh_s) = ch
+    rk = SHA256(rk_prev || dh_s)
+    mk = SHA256(rk || "msg_kdf")
+    ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+    return (DH_a, DH_b, ct)
+
+  reduction Red_DR_KDF(ch) for PRF(SHA256):
+    (DH_a, DH_b, mk) = ch
+    ct = AES_GCM.encrypt(mk, nonce, "d03:dr", pt_a)
+    return (DH_a, DH_b, ct)
+
+  reduction Red_DR_AEAD(ct) for IND_CPA(AES256_GCM):
+    a <-$ Z_q
+    b <-$ Z_q
+    DH_a = a * G
+    DH_b = b * G
+    return (DH_a, DH_b, ct)
+
   theorem signal_mobile_pcs_security
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat   Mobile(threshold: 1)

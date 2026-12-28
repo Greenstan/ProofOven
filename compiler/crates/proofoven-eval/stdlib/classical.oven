@@ -521,6 +521,15 @@ fn rail_fence_decrypt(input, rails: Int):
 // Formal Security Theorem (Shannon Perfect Secrecy of Single-Use OTP)
 // ===========================================================================
 
+game Real_OTP_OneTime:
+  k <-$ Bits(lambda)
+  c = otp_crypt(m, k)
+  return c
+
+game Ideal_Uniform_Ciphertext:
+  c <-$ Bits(lambda)
+  return c
+
 theorem otp_perfect_secrecy
   threat unbounded passive
   claim: Real_OTP_OneTime ~= Ideal_Uniform_Ciphertext

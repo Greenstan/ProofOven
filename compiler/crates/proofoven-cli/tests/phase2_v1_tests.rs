@@ -44,6 +44,15 @@ fn bake_l3_live_lean4_certifies_psi_ca_and_otp_as_baked() {
     std::fs::write(
         &otp_file,
         r#"level L3
+game Real_OTP:
+  k <-$ BitVec
+  c = k xor m
+  return c
+
+game Ideal_Uniform:
+  u <-$ BitVec
+  return u
+
 theorem otp_perfect_secrecy
   claim: Real_OTP ~= Ideal_Uniform
   bound: 0
@@ -415,11 +424,11 @@ fn cook_to_lean_emits_valid_lean4_certificate() {
 
 #[test]
 fn format_sarif_outputs_valid_sarif_2_1_0() {
-    for (subcmd, target, expect_nonzero) in [
-        ("bake", "tests/phase01/algorithms/caesar.oven", true),
-        ("attack", "tests/phase01/algorithms/caesar.oven", true),
-        ("check", "tests/phase01/algorithms/aes128.oven", false),
-        ("lint", "tests/phase01/algorithms/aes128.oven", false),
+    for (subcmd, target, expect_nonzero, expect_results) in [
+        ("bake", "tests/phase01/algorithms/caesar.oven", false, true),
+        ("attack", "tests/phase01/algorithms/caesar.oven", true, true),
+        ("check", "tests/phase01/algorithms/aes128.oven", false, false),
+        ("lint", "tests/phase01/algorithms/aes128.oven", false, false),
     ] {
         let out = run_oven(&[subcmd, target, "--format", "sarif"]);
         if expect_nonzero {
@@ -434,7 +443,7 @@ fn format_sarif_outputs_valid_sarif_2_1_0() {
         let runs = sarif["runs"].as_array().unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0]["tool"]["driver"]["name"], "ProofOven");
-        if expect_nonzero {
+        if expect_results {
             assert!(!runs[0]["results"].as_array().unwrap().is_empty());
         }
     }

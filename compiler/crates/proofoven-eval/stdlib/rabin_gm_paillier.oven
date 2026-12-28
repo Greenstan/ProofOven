@@ -144,6 +144,55 @@ fn paillier_decrypt(n: Int, lam: Int, mu: Int, ct: Int) -> Int:
   l_val = (u - 1) / n
   return (l_val * mu) % n
 
+assumption QR(N):
+  game Real:
+    r <-$ J_N
+    return mod_pow(r, 2, n)
+  game Ideal:
+    u <-$ J_N
+    return u
+
+assumption DCR(N):
+  game Real:
+    r <-$ Z_N
+    return mod_pow(r, n, n2)
+  game Ideal:
+    u <-$ Z_N2
+    return u
+
+game Real_FactoringPKE:
+  r_qr <-$ J_N
+  r_dcr <-$ Z_N
+  ct_gm = (x_bit * mod_pow(r_qr, 2, n)) % n
+  ct_paillier = (mod_pow(g, m, n2) * mod_pow(r_dcr, n, n2)) % n2
+  return (ct_gm, ct_paillier)
+
+game H_QR_Mask:
+  u_qr <-$ J_N
+  r_dcr <-$ Z_N
+  ct_gm = (x_bit * u_qr) % n
+  ct_paillier = (mod_pow(g, m, n2) * mod_pow(r_dcr, n, n2)) % n2
+  return (ct_gm, ct_paillier)
+
+game Ideal_Uniform_CT:
+  u_qr <-$ J_N
+  u_dcr <-$ Z_N2
+  ct_gm = (x_bit * u_qr) % n
+  ct_paillier = (mod_pow(g, m, n2) * u_dcr) % n2
+  return (ct_gm, ct_paillier)
+
+reduction Red_GoldwasserMicali(ch) for QR(N):
+  r_dcr <-$ Z_N
+  ct_gm = (x_bit * ch) % n
+  ct_paillier = (mod_pow(g, m, n2) * mod_pow(r_dcr, n, n2)) % n2
+  return (ct_gm, ct_paillier)
+
+reduction Red_Paillier_DCR(ch) for DCR(N):
+  u_qr <-$ J_N
+  ct_gm = (x_bit * u_qr) % n
+  ct_paillier = (mod_pow(g, m, n2) * ch) % n2
+  return (ct_gm, ct_paillier)
+
 theorem factoring_pke_security
   assuming DCR(N), QR(N)
   threat malicious (PPT)

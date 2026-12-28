@@ -6,6 +6,18 @@
 
 level L3
 
+game Real_KZG:
+  tau <-$ Z_q
+  c = g^(poly(tau))
+  w = g^(quot(tau, z))
+  return (c, y, w)
+
+game Ideal_KZG:
+  tau <-$ Z_q
+  c = g^(poly(tau))
+  w = g^(quot(tau, z))
+  return (c, eval_poly(z), w)
+
 theorem kzg_eval_binding_agm_l3
   assuming q_SDH(G)
   threat malicious (PPT) in AGM(G)

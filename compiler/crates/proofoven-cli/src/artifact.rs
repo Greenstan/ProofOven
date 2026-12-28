@@ -1,5 +1,6 @@
 use crate::bake::{
-    certify_prover_report, inject_legacy_primitive_protocol_witnesses, Stage4CertOptions,
+    certify_prover_report, extract_security_claims, gate_analysis_against_claims,
+    inject_legacy_primitive_protocol_witnesses, Stage4CertOptions,
 };
 use crate::common::{
     build_eval_options, dedup_diagnostics, emit_io_error, is_valid_lean_root, level_name,
@@ -234,11 +235,12 @@ fn verdict_rank(v: OvenVerdict) -> u8 {
     match v {
         OvenVerdict::Baked => 0,
         OvenVerdict::Proofed => 1,
-        OvenVerdict::ParBaked => 2,
-        OvenVerdict::Underbaked => 3,
-        OvenVerdict::BurntWeak => 4,
-        OvenVerdict::Burnt => 5,
-        OvenVerdict::Raw => 6,
+        OvenVerdict::NoClaims => 2,
+        OvenVerdict::ParBaked => 3,
+        OvenVerdict::Underbaked => 4,
+        OvenVerdict::BurntWeak => 5,
+        OvenVerdict::Burnt => 6,
+        OvenVerdict::Raw => 7,
     }
 }
 
@@ -356,11 +358,25 @@ fn verify_single_oven_file(
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
-    // Stage 2: L1 Falsifier + Legacy/Broken Primitive Guardrail (shared with `oven bake`)
+    // Stage 2: L1 Falsifier + Legacy/Broken Primitive Guardrail (claim-gated, shared with `oven bake`)
     let mut analysis = run_l1_falsifier(&compiled.ir);
-    inject_legacy_primitive_protocol_witnesses(&ast, &compiled.ir, &mut analysis);
-    for w in analysis.witnesses.iter().take(3) {
-        details.push(format!("attack witness: {} ({})", w.attack_id, w.summary));
+    inject_legacy_primitive_protocol_witnesses(&ast, &compiled.ir, &mut analysis, opts.strict);
+    let claims = extract_security_claims(&ast, &compiled.ir);
+    let has_no_claims = claims.claims.is_empty();
+    if has_no_claims {
+        for w in &analysis.witnesses {
+            details.push(format!(
+                "unclaimed cryptanalysis witness (non-burning, run `oven attack`): {} ({})",
+                w.attack_id, w.target_name
+            ));
+        }
+        analysis.witnesses.clear();
+        analysis.verdict = OvenVerdict::NoClaims;
+    } else {
+        gate_analysis_against_claims(&claims, rel_posix, &mut analysis);
+        for w in analysis.witnesses.iter().take(3) {
+            details.push(format!("attack witness: {} ({})", w.attack_id, w.summary));
+        }
     }
 
     // Inline `test` and `property` execution (only when present in AST)
@@ -423,7 +439,11 @@ fn verify_single_oven_file(
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
-    let mut verdict = OvenVerdict::Baked;
+    let mut verdict = if has_no_claims {
+        OvenVerdict::NoClaims
+    } else {
+        OvenVerdict::Baked
+    };
     if !static_errors.is_empty() {
         let diag_worst = static_errors
             .iter()

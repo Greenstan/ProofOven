@@ -48,6 +48,46 @@ module EX24_ZKCP_Adaptor(secparam lambda = 128):
       Buyer:
         extracted_t = AdaptorSig.extract(pre_sig, full_sig)
 
+  assumption KnowledgeSoundness:
+    game Real:
+      r_zk <-$ ZkpCoins
+      pi_stmt = prove_stmt(r_zk)
+      return pi_stmt
+    game Ideal:
+      r_zk <-$ ZkpCoins
+      pi_stmt = ext_stmt(r_zk)
+      return pi_stmt
+
+  game Real_ZKCP_Adaptor:
+    r_zk <-$ ZkpCoins
+    pi_stmt = prove_stmt(r_zk)
+    x <-$ Z_q
+    stmt_T = x * G
+    return (stmt_T, pi_stmt)
+
+  game H_WitnessExtract:
+    r_zk <-$ ZkpCoins
+    pi_stmt = ext_stmt(r_zk)
+    x <-$ Z_q
+    stmt_T = x * G
+    return (stmt_T, pi_stmt)
+
+  game Ideal_Atomic_FairExchange:
+    r_zk <-$ ZkpCoins
+    pi_stmt = ext_stmt(r_zk)
+    stmt_T <-$ G
+    return (stmt_T, pi_stmt)
+
+  reduction Red_ZKCP_StmtPoK(pi_stmt) for KnowledgeSoundness(SigmaBullets):
+    x <-$ Z_q
+    stmt_T = x * G
+    return (stmt_T, pi_stmt)
+
+  reduction Red_ZKCP_AdaptorUnforge(stmt_T) for DLOG(G):
+    r_zk <-$ ZkpCoins
+    pi_stmt = ext_stmt(r_zk)
+    return (stmt_T, pi_stmt)
+
   theorem zkcp_adaptor_atomic_fairness
     assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
     threat malicious static (1-of-2, PPT)

@@ -38,6 +38,90 @@ module ElGamal_Schnorr_FS(secparam lambda = 128):
         verify SigmaBullets.verify("basic02/elgamal", pi_zk) else abort("invalid_sigmabullets")
         output Accept(pk, ct)
 
+  game Real_ElGamal_CPA:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + (a * b) * G
+    return (pk, c1, c2)
+
+  game H_dh_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + (a * b) * G
+    return (pk, c1, c2)
+
+  game Ideal_Random_CT:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + c * G
+    return (pk, c1, c2)
+
+  reduction Red_ElGamalDDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m + z
+    return (pk, c1, c2)
+
+  game Real_Schnorr_Forge:
+    x <-$ Z_q
+    pk = x * G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs(pk, R)
+    return (pk, R, e)
+
+  game H_fork:
+    x <-$ Z_q
+    pk = x * G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs(pk, R)
+    return (pk, R, e)
+
+  game H_extract:
+    pk <-$ G
+    k <-$ Z_q
+    R = k * G
+    e = H_fs(pk, R)
+    return (pk, R, e)
+
+  game Ideal_NoForge:
+    pk <-$ G
+    R <-$ G
+    e <-$ Z_q
+    return (pk, R, e)
+
+  reduction Red_ForkingLemma(pk) for DLOG(G):
+    k <-$ Z_q
+    R = k * G
+    e = H_fs(pk, R)
+    return (pk, R, e)
+
+  game Real_ElGamalSchnorrFS:
+    a <-$ Z_q
+    b <-$ Z_q
+    k <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + (a * b) * G
+    R = k * G
+    e = H_fs(pk, c1, c2, R)
+    return (pk, c1, c2, R, e)
+
+  game Ideal_ElGamalSchnorrFS:
+    pk <-$ G
+    c1 <-$ G
+    c2 <-$ G
+    R <-$ G
+    e <-$ Z_q
+    return (pk, c1, c2, R, e)
+
   lemma elgamal_ind_cpa
     assuming DDH(G)
     claim: Real_ElGamal_CPA ~= Ideal_Random_CT

@@ -1311,6 +1311,15 @@ mod tests {
     fn wasm_verify_cert_byte_identical_parity_with_certcheck() {
         let l3_src = r#"
 level L3
+game Real_EM:
+  k <-$ Bits(256)
+  y = P(x xor k) xor k
+  return y
+
+game Ideal_PRP:
+  y <-$ Bits(256)
+  return y
+
 theorem even_mansour_wasm
   claim: Real_EM ~= Ideal_PRP
   bound: 2 * q_e * q_p / 2^256

@@ -1,7 +1,7 @@
-// Category E08: Classical vs Quantum Regime — One-Time Pad (Information-Theoretic Perfect Secrecy)
+// Category E08: Classical vs Quantum Regime -- One-Time Pad (Information-Theoretic Perfect Secrecy)
 // Expected:
 //   oven bake           -> BAKED (PerfectIT, inf bits)
-//   oven bake --quantum -> BAKED (PerfectIT, inf bits — IT secrecy holds against unbounded quantum!)
+//   oven bake --quantum -> BAKED (PerfectIT, inf bits -- IT secrecy holds against unbounded quantum!)
 
 level L3
 import std.bytes.xor_bytes
@@ -23,6 +23,15 @@ module E08_OTP_ClassicalVsQuantum(secparam lambda = 128):
       Receiver:
         pt = xor_bytes(ct, pad)
         output pt
+
+  game Real_OTP:
+    pad <-$ Bits(256)
+    ct = pad xor msg
+    return ct
+
+  game Ideal_Uniform:
+    u <-$ Bits(256)
+    return u
 
   theorem otp_unconditional_regime_test
     threat unbounded quantum passive

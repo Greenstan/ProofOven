@@ -31,6 +31,61 @@ module EX13_GarbledRAM(secparam lambda = 128, cycles = 8):
         step_digest = SHA256(r || ct_step || tag_step)
       Evaluator -> Client: (r, step_digest)
 
+  assumption IND_CPA:
+    game Real:
+      sk <-$ Bits(256)
+      ct = aead_enc(sk, step_tbl)
+      return ct
+    game Ideal:
+      ct <-$ Bits(256)
+      return ct
+
+  game Real_WireLabels:
+    k <-$ Bits(lambda)
+    lbl = F(k, cyc)
+    sk <-$ Bits(256)
+    ct = aead_enc(sk, step_tbl)
+    return (lbl, ct)
+
+  game Ideal_RandomLabels:
+    lbl <-$ Bits(lambda)
+    sk <-$ Bits(256)
+    ct = aead_enc(sk, step_tbl)
+    return (lbl, ct)
+
+  game Real_GRAM:
+    k <-$ Bits(lambda)
+    lbl = F(k, cyc)
+    sk <-$ Bits(256)
+    ct = aead_enc(sk, step_tbl)
+    return (lbl, ct)
+
+  game H_WireLabels:
+    lbl <-$ Bits(lambda)
+    sk <-$ Bits(256)
+    ct = aead_enc(sk, step_tbl)
+    return (lbl, ct)
+
+  game H_GarbledTbl:
+    lbl <-$ Bits(lambda)
+    ct <-$ Bits(256)
+    return (lbl, ct)
+
+  game Ideal_GRAM_Sim:
+    lbl <-$ Bits(lambda)
+    ct <-$ Bits(256)
+    return (lbl, ct)
+
+  reduction Red_WirePRF(f) for PRF(SHA256):
+    lbl = f(cyc)
+    sk <-$ Bits(256)
+    ct = aead_enc(sk, step_tbl)
+    return (lbl, ct)
+
+  reduction Red_GarbleAE(ct) for IND_CPA(AES256_GCM):
+    lbl <-$ Bits(lambda)
+    return (lbl, ct)
+
   lemma gram_wire_label_prf
     assuming PRF(SHA256)
     claim: Real_WireLabels ~= Ideal_RandomLabels

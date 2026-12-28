@@ -357,7 +357,7 @@ proof:
         "expected W_PROVER_UNBOUND_GAME at L2"
     );
 
-    // Legacy L3 file without `game` blocks and without `cli_strict` -> backwards compatible (Baked)
+    // L3 file without `game` blocks MUST ALWAYS fail with E_PROVER_UNBOUND_GAME (even without cli_strict)!
     let unbound_l3_legacy = r#"
 level L3
 theorem unbound_l3_legacy
@@ -369,8 +369,17 @@ proof:
     let (_, rep_legacy) = compile_and_prove(unbound_l3_legacy, &ProverConfig::default());
     assert_eq!(
         rep_legacy.verdict,
-        OvenVerdict::Baked,
-        "legacy L3 without game decls and without cli_strict must remain Baked"
+        OvenVerdict::Underbaked,
+        "L3 without game decls must unconditionally fail with E_PROVER_UNBOUND_GAME, got: {:?}",
+        rep_legacy.diagnostics
+    );
+    assert!(
+        rep_legacy
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNBOUND_GAME"),
+        "expected E_PROVER_UNBOUND_GAME at L3 even without cli_strict, got: {:?}",
+        rep_legacy.diagnostics
     );
 
     // Same L3 file WITH `cli_strict: true` -> E_PROVER_UNBOUND_GAME (Underbaked)!

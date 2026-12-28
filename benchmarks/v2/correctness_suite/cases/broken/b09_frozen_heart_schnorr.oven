@@ -5,9 +5,10 @@
 level L2
 
 module B09_FrozenHeart_Schnorr:
-  fn schnorr_fs_weak(sk: Z_q, pk: G, g: G):
-    r <-$ Z_q
-    A = g^r
-    c = H(A)
-    z = r + c * sk
-    return (A, c, z)
+  scheme WeakSchnorrFS: Sig:
+    fn schnorr_fs_weak(sk: Z_q, pk: G, g: G):
+      r <-$ Z_q
+      A = g^r
+      c = H(A)
+      z = r + c * sk
+      return (A, c, z)

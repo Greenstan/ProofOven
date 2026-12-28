@@ -62,7 +62,7 @@ Claim lines support four indistinguishability relations so the prover can enforc
 For any indistinguishability claim (`claim: L ~= R`, `~=_c`, `~=_s`, or `===`), `oven bake` checks whether both `L` and `R` resolve to a declared `game`, `protocol`, or `simulator` in scope (including `Real(...)` and `Ideal(...)` wrappers):
 
 - **At `L0` to `L2`:** An unresolved endpoint emits the non-fatal warning `W_PROVER_UNBOUND_GAME` so proof outlines can be drafted incrementally.
-- **At `L3`:** Under `--strict`, or whenever any `game` block is declared in the module or proof, an unresolved endpoint fails with `E_PROVER_UNBOUND_GAME` (`◔ UNDERBAKED`).
+- **At `L3`:** Unresolved `claim: L ~= R` (and `~=_c`, `~=_s`, `===`) endpoints unconditionally emit `E_PROVER_UNBOUND_GAME` (`◔ UNDERBAKED`) and block `BAKED`, regardless of `--strict` or whether any `game` block is declared in the module or proof.
 
 ### `refine` Block Parameters
 
@@ -586,19 +586,69 @@ Before proof search or Lean 4 certification runs, `oven bake` enforces **six man
 
 ## 5. `oven bake` Verdicts & Exit Codes
 
-Every `oven bake` invocation terminates in one of seven deterministic verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
+Every `oven bake` invocation terminates in one of eight deterministic verdicts (consistent across terminal cards, `--format json`, `--format sarif`, and CI exit codes):
 
 | Verdict | Badge | Formal Meaning | Exit Code |
 | :--- | :--- | :--- | :---: |
 | **`BAKED`** | `✓ BAKED` | **L3 Certified Secure:** zero `admit`, Lean 4 kernel verified, `#print axioms` clean, Gate 5 non-vacuity passed, and either IT (`eps = 0` / stat `>= target`) or Computational with `lambda_prov >= target` (classical & quantum when `--quantum`) | `0` |
 | **`PROOFED`** | `◌ PROOFED` | **Runs Clean, Not Certified:** no attack, broken hop, or adequacy failure found, but the run is not an L3 bake with a verified Lean 4 certificate (L0–L2 file, `--no-lean`, or no Lean workspace). The JSON `uncertified_reason` field says why | `0` (`2` with `--strict`) |
+| **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** file compiles without errors, but declares no security claims, theorems, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions (emits `W_BAKE_NO_CLAIMS`). `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
 | **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–6 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
 | **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–6, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
 | **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |
-| **`BURNT`** | `🔥 BURNT` | **Broken Protocol or Falsified Reduction:** Independently re-executed concrete `AttackWitness`, `ReductionFalsifier` counterexample (e.g., invalid `1/4` guessing reduction), failing reduction hop, or Lean kernel rejection | `5` |
+| **`BURNT`** | `🔥 BURNT` | **Broken Claim or Falsified Reduction:** Claim-matched independently re-executed `AttackWitness`, `ReductionFalsifier` counterexample (e.g., invalid `1/4` guessing reduction), failing reduction hop, or Lean kernel rejection | `5` |
 | **`RAW`** | `✗ RAW` | **Compilation / Static Typing Error:** Syntax error, type mismatch, linear qubit cloning, constant-time violation, or `E_PROOF_IMPURE_IO` | `1` |
 
-When a protocol is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete repair recipe.
+When a protocol or claim is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete repair recipe.
+
+### 5.1 Claim-Gated `BURNT` Rule
+
+`oven bake` evaluates security strictly relative to declared claims. Plain cipher or helper files that declare no theorems, lemmas, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions return **`○ NO CLAIMS`** (`OvenVerdict::NoClaims`, exit `0` non-strict / `2` with `--strict`) with `W_BAKE_NO_CLAIMS`:
+
+- **No vacuous passes and no claimless burns:** If a file has no security claim, `oven bake` never reports `PROOFED`, `BAKED`, or `BURNT`. If the bounded falsifier discovers an attack on an unclaimed function, `oven bake` emits `W_UNCLAIMED_ATTACK_FOUND` and leaves the verdict at `○ NO CLAIMS` (use `oven attack` to run claimless cryptanalysis directly).
+- **Threat-model and bound gating:** A verified `AttackWitness` burns a declared claim (`🔥 BURNT`) only when both conditions hold:
+  1. The witness's `goal` and `access_model` fit within the claim's threat model (`KeyRecovery => MessageRecovery => Distinguisher`, while stronger oracle models such as `ChosenCiphertext` cannot refute a CPA-only or passive claim).
+  2. Its measured `observed_advantage` strictly exceeds the claim's declared `bound:`.
+- **Out-of-model attacks warn instead of burning:** When a verified attack requires a stronger access model than the stated claim (for example, the 3-query Luby-Rackoff CCA distinguisher `BRK-21-CCA` on 3-round Feistel evaluated against a CPA-only `PRP` claim), `oven bake` emits **`W_ATTACK_OUTSIDE_THREAT_MODEL`** instead of burning the claim.
+- **Property-dependent legacy hash burning:** Legacy hashes (`MD5`, `SHA1`, `CRC32`) escalate to `E_BROKEN_PRIMITIVE` (`🔥 BURNT`) when used in a security-critical role such as commitments, signatures, MACs, or theorems `assuming CRHF`/`ROM`/`PRF`. When used only in a non-critical context such as public AAD, they emit `W_BROKEN_PRIMITIVE` instead unless `--strict` is enabled.
+
+### 5.2 Optional Default `scheme` Notions
+
+To have `oven bake` check a concrete implementation against a standard security notion without writing a full game-hop theorem, annotate a `scheme` declaration with one of the built-in notion bounds:
+
+| Declaration | Default Security Notion | Threat Model Checked by `oven bake` |
+| :--- | :--- | :--- |
+| `scheme Name: SymEnc:` | Symmetric encryption (`IND-CPA`) | Chosen-plaintext adversary (`ChosenPlaintext`) |
+| `scheme Name: PRP:` | Pseudorandom permutation (`PRP`) | Chosen-plaintext forward-oracle distinguisher (`ChosenPlaintext`) |
+| `scheme Name: SPRP:` | Strong pseudorandom permutation (`SPRP`) | Chosen-ciphertext forward and inverse oracle distinguisher (`ChosenCiphertext`) |
+| `scheme Name: MAC:` | Message authentication code (`EUF-CMA`) | Chosen-message forgery adversary |
+| `scheme Name: Sig:` | Digital signature (`EUF-CMA`) | Chosen-message forgery adversary |
+| `scheme Name: KEM:` | Key encapsulation mechanism (`IND-CCA`) | Chosen-ciphertext key-indistinguishability adversary (`ChosenCiphertext`) |
+
+```oven
+// Checked automatically against IND-CPA by `oven bake` (burns via BRK-20)
+scheme RepeatingShift: SymEnc:
+  fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+
+// Under `PRP`, 3-round Feistel passes CPA checks while BRK-21-CCA emits W_ATTACK_OUTSIDE_THREAT_MODEL.
+// Changing the notion to `SPRP` includes ChosenCiphertext queries and burns 3-round Feistel via BRK-21-CCA.
+scheme Feistel3R: PRP:
+  fn f_round(x: Int, rk: Int) -> Int:
+    ((x * 0x9e3779b9) + rk) xor (x >> 7)
+
+  fn encrypt(l: Int, r: Int, rks: Int[*]) -> (Int, Int):
+    (l1, r1) = (r, l xor f_round(r, rks[0]))
+    (l2, r2) = (r1, l1 xor f_round(r1, rks[1]))
+    (r2, l2 xor f_round(r2, rks[2]))
+
+  fn decrypt(l: Int, r: Int, rks: Int[*]) -> (Int, Int):
+    (l2, r2) = (r xor f_round(l, rks[2]), l)
+    (l1, r1) = (r2 xor f_round(l2, rks[1]), l2)
+    (r1 xor f_round(l1, rks[0]), l1)
+```
+
+An untyped `scheme Name:` without a notion bound (and without any other theorem, protocol security clause, or `zk_tx` contract) still yields `○ NO CLAIMS` under `oven bake`.
 
 ---
 

@@ -40,6 +40,90 @@ module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
       fresh_leaf <-$ Z_q
       healed_path = SHA256(fresh_leaf || member || "treekem_update")
 
+  assumption IND_CPA:
+    game Real:
+      wk <-$ Bits(256)
+      ct_path = aead_enc(wk, path_secret)
+      return ct_path
+    game Ideal:
+      ct_path <-$ Bits(256)
+      return ct_path
+
+  game Real_MLS_TreeKEM:
+    a <-$ Z_q
+    b <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    dh_co = (a * b) * G
+    k <-$ Bits(lambda)
+    epoch_s = F(k, dh_co)
+    wk <-$ Bits(256)
+    ct_path = aead_enc(wk, path_secret)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  game H_HPKE_Copath:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    dh_co = c * G
+    k <-$ Bits(lambda)
+    epoch_s = F(k, dh_co)
+    wk <-$ Bits(256)
+    ct_path = aead_enc(wk, path_secret)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  game H_Path_KDF:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    epoch_s <-$ Bits(lambda)
+    wk <-$ Bits(256)
+    ct_path = aead_enc(wk, path_secret)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  game Ideal_CGKA:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    epoch_s <-$ Bits(lambda)
+    ct_path <-$ Bits(256)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  reduction Red_TreeKEM_HPKE(ch) for DDH(G):
+    (node_pk, copath_pk, dh_co) = ch
+    k <-$ Bits(lambda)
+    epoch_s = F(k, dh_co)
+    wk <-$ Bits(256)
+    ct_path = aead_enc(wk, path_secret)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  reduction Red_TreeKEM_KDF(f) for PRF(SHA256):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    dh_co = c * G
+    epoch_s = f(dh_co)
+    wk <-$ Bits(256)
+    ct_path = aead_enc(wk, path_secret)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
+  reduction Red_TreeKEM_AEAD(ct_path) for IND_CPA(AES256_GCM):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    node_pk = a * G
+    copath_pk = b * G
+    epoch_s <-$ Bits(lambda)
+    return (node_pk, copath_pk, epoch_s, ct_path)
+
   theorem mls_treekem_cgka_security
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat Mobile(threshold: 1)

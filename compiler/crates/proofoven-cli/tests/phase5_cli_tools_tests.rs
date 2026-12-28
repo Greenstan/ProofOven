@@ -65,6 +65,20 @@ module CleanArtifact(secparam lambda = 128):
       Bob: y <-$ Z_q
       Bob -> Alice: g^y
 
+  game Real_Ping:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, g^(x * y))
+
+  game Ideal_Ping:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, g^z)
+
+  reduction Red_Ping(ch) for DDH(G):
+    return ch
+
   lemma ping_ddh
     assuming DDH(G)
     claim: Real_Ping ~= Ideal_Ping

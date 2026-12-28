@@ -1,7 +1,7 @@
-// Category E07: Classical vs Quantum Regime — ML-KEM-768 under MLWE(768)
+// Category E07: Classical vs Quantum Regime -- ML-KEM-768 under MLWE(768)
 // Expected:
 //   oven bake           -> BAKED (181.0 b classical >= 128 b)
-//   oven bake --quantum -> BAKED (164.0 b quantum >= 128 b — MLWE resists quantum!)
+//   oven bake --quantum -> BAKED (164.0 b quantum >= 128 b -- MLWE resists quantum!)
 
 level L3
 import std.crypto.MLKEM
@@ -30,6 +30,32 @@ module E07_MLKEM_ClassicalVsQuantum(secparam lambda = 128):
       Responder:
         ss_r = MLKEM.decaps(dk, ct_kem)
         output ss_r
+
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MLKEM768:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    ct_ss = MLKEM.encaps((A, b))
+    return ct_ss
+
+  game Ideal_KEM:
+    u <-$ Z_q
+    ct_ss = MLKEM.encaps((A, u))
+    return ct_ss
+
+  reduction Red_MLKEM768(ek) for MLWE(768):
+    ct_ss = MLKEM.encaps(ek)
+    return ct_ss
 
   theorem mlkem768_regime_test
     assuming MLWE(768)

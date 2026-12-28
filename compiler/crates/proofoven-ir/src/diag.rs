@@ -18,6 +18,9 @@ pub enum OvenVerdict {
     /// Ran cleanly with no attack or broken hop found, but not certified
     /// (L0–L2 run, or L3 without a verified Lean 4 certificate).
     Proofed,
+    /// Ran cleanly with no attacks or errors, but the specification declares no
+    /// security theorem, lemma, or protocol realization claim to verify.
+    NoClaims,
     ParBaked,
     Underbaked,
     BurntWeak,
@@ -29,7 +32,9 @@ impl OvenVerdict {
     pub fn exit_code(self, strict: bool) -> i32 {
         match self {
             OvenVerdict::Baked => 0,
-            OvenVerdict::Proofed | OvenVerdict::ParBaked => if strict { 2 } else { 0 },
+            OvenVerdict::Proofed | OvenVerdict::NoClaims | OvenVerdict::ParBaked => {
+                if strict { 2 } else { 0 }
+            }
             OvenVerdict::Raw => 1,
             OvenVerdict::Underbaked => 3,
             OvenVerdict::BurntWeak => 4,
@@ -41,6 +46,7 @@ impl OvenVerdict {
         match self {
             OvenVerdict::Baked => "✓ BAKED",
             OvenVerdict::Proofed => "◌ PROOFED",
+            OvenVerdict::NoClaims => "○ NO CLAIMS",
             OvenVerdict::ParBaked => "◐ PAR-BAKED",
             OvenVerdict::Underbaked => "◔ UNDERBAKED",
             OvenVerdict::BurntWeak => "⚠ BURNT (WEAK)",

@@ -36,6 +36,82 @@ module EX11_IPFE_and_CP_ABE(secparam lambda = 128, vec_dim = 4):
         pt_abe = ABE.decrypt(sk_attr, ct_abe)
         output (ip_val, pt_abe)
 
+  assumption DBDH:
+    game Real:
+      x <-$ Z_r
+      y <-$ Z_r
+      z <-$ Z_r
+      gt = e_pair(g^x, g^y, z)
+      return (g^x, g^y, gt)
+    game Ideal:
+      x <-$ Z_r
+      y <-$ Z_r
+      u <-$ Z_r
+      gt = gt_base^u
+      return (g^x, g^y, gt)
+
+  game Real_IPFE_CPABE:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk_ip = g^a
+    c1 = g^b
+    c2 = m_ip * g^(a * b)
+    x <-$ Z_r
+    y <-$ Z_r
+    z <-$ Z_r
+    gt = e_pair(g^x, g^y, z)
+    ct_abe = m_abe * gt
+    return (pk_ip, c1, c2, g^x, g^y, ct_abe)
+
+  game H_ipfe_ddh:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_ip = g^a
+    c1 = g^b
+    c2 = m_ip * g^c
+    x <-$ Z_r
+    y <-$ Z_r
+    z <-$ Z_r
+    gt = e_pair(g^x, g^y, z)
+    ct_abe = m_abe * gt
+    return (pk_ip, c1, c2, g^x, g^y, ct_abe)
+
+  game Ideal_FunctionalAndPolicyLocked:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_ip = g^a
+    c1 = g^b
+    c2 = m_ip * g^c
+    x <-$ Z_r
+    y <-$ Z_r
+    u <-$ Z_r
+    gt = gt_base^u
+    ct_abe = m_abe * gt
+    return (pk_ip, c1, c2, g^x, g^y, ct_abe)
+
+  reduction Red_ABDP15_IPFE(ch) for DDH(G):
+    (pk_ip, c1, w) = ch
+    c2 = m_ip * w
+    x <-$ Z_r
+    y <-$ Z_r
+    z <-$ Z_r
+    gt = e_pair(g^x, g^y, z)
+    ct_abe = m_abe * gt
+    return (pk_ip, c1, c2, g^x, g^y, ct_abe)
+
+  reduction Red_BLS12_CPABE(ch) for DBDH(BLS12_381):
+    (gx, gy, gt) = ch
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk_ip = g^a
+    c1 = g^b
+    c2 = m_ip * g^c
+    ct_abe = m_abe * gt
+    return (pk_ip, c1, c2, gx, gy, ct_abe)
+
   theorem ipfe_cpabe_collusion_security
     assuming DDH(G), DBDH(BLS12_381)
     threat   malicious colluding decryptors (PPT)

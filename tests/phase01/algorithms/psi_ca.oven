@@ -108,7 +108,45 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
   bench "PSI-CA complexity scaling":
     bigo(PSI_CA, vary = (delta: 1..16, n: 8..128))
 
-  // 6. Reusable Lemmas + Full 3-Case Malicious Security Theorem
+  // 6. Concrete Games, Reductions, Reusable Lemmas + Full 3-Case Malicious Security Theorem
+  game Real_Rerand:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game H_blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_DummyCt:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamalRerand(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  reduction Extract_L(ch) for ZKP.KnowledgeSoundness:
+    (stmt, pi_L) = ch
+    return (stmt, pi_L)
+
+  reduction Extract_S(ch) for ZKP.KnowledgeSoundness:
+    (stmt, pi_S) = ch
+    return (stmt, pi_S)
+
   lemma ro_collision_bound(q_H: Nat)
     bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
   proof:

@@ -40,6 +40,59 @@ module EX03_Pietrzak_VDF(secparam lambda = 128, log_T = 4):
         verify mod_pow(x_next, 2^(T / 2), N) == y_next else abort("invalid_pietrzak_halving")
         output VerifiedPietrzak(y)
 
+  assumption LowOrder:
+    game Real:
+      r <-$ Z_q
+      mu = halving_step(g, r)
+      return (r, mu)
+    game Ideal:
+      r <-$ Z_q
+      mu = sound_halving(g, r)
+      return (r, mu)
+
+  assumption RSW:
+    game Real:
+      a <-$ Z_N
+      y = mod_pow(a, t_exp, N)
+      return (a, y)
+    game Ideal:
+      a <-$ Z_N
+      y <-$ Z_N
+      return (a, y)
+
+  game Real_PietrzakVDF:
+    r <-$ Z_q
+    mu = halving_step(g, r)
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (r, mu, a, y)
+
+  game H_halving_sound:
+    r <-$ Z_q
+    mu = sound_halving(g, r)
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (r, mu, a, y)
+
+  game Ideal_UniqueHalvingVDF:
+    r <-$ Z_q
+    mu = sound_halving(g, r)
+    a <-$ Z_N
+    y <-$ Z_N
+    return (r, mu, a, y)
+
+  reduction Red_PietrzakHalving(ch) for LowOrder(N):
+    (r, mu) = ch
+    a <-$ Z_N
+    y = mod_pow(a, t_exp, N)
+    return (r, mu, a, y)
+
+  reduction Red_RepeatedSquaring(ch) for RSW(N, T):
+    (a, y) = ch
+    r <-$ Z_q
+    mu = sound_halving(g, r)
+    return (r, mu, a, y)
+
   theorem pietrzak_vdf_halving_security
     assuming LowOrder(N), RSW(N, T)
     threat   malicious evaluator (PPT) in ROM(H_halve)

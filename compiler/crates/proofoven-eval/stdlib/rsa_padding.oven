@@ -183,6 +183,35 @@ fn rsa_pss_verify(n: Int, e: Int, bits: Int, msg: Bytes, sig: Bytes, salt_len: I
     valid = false
   return valid
 
+assumption RSA(N):
+  game Real:
+    seed <-$ Bits(256)
+    c = mod_pow(seed, e, n)
+    return c
+  game Ideal:
+    c <-$ Z_N
+    return c
+
+game Real_RSA_OAEP_PSS:
+  seed <-$ Bits(256)
+  c = mod_pow(seed, e, n)
+  masked = xor_bytes(db, mgf1_sha256(c, db_len))
+  return (c, masked)
+
+game H_MGF1_RO:
+  c <-$ Z_N
+  masked = xor_bytes(db, mgf1_sha256(c, db_len))
+  return (c, masked)
+
+game Ideal_CCA2_EUF_CMA:
+  c <-$ Z_N
+  masked <-$ Bits(256)
+  return (c, masked)
+
+reduction Red_FOPS_OAEP_PSS(ch) for RSA(N):
+  masked = xor_bytes(db, mgf1_sha256(ch, db_len))
+  return (ch, masked)
+
 theorem rsa_oaep_pss_security
   assuming RSA(N)
   threat malicious (PPT)

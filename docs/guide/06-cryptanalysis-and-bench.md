@@ -6,12 +6,12 @@ ProofOven pairs formal proof checking with an integrated, extensible cryptanalys
 
 ## 1. Automated Cryptanalysis (`oven attack` / `oven burn`)
 
-`oven attack` (alias `oven burn`) runs three built-in cryptanalysis pillars plus user-defined detectors against `.oven` specs:
+`oven attack` (alias `oven burn`) requires **no security claim, theorem, or protocol wrapper**. Unlike `oven bake` (which is claim-gated and returns `○ NO CLAIMS` when a file states no security claim), `oven attack` inspects `.oven` cipher functions directly by executing the user's code inside `proofoven-eval`, alongside three built-in cryptanalysis pillars and user-defined detectors:
 
 | Pillar | Flag | Built-In Attack Capabilities | Output / Certification |
 | :--- | :--- | :--- | :--- |
 | **Pillar 1: Number-Theoretic & Algebraic** | `--pillar nt` | CRT / Hastad broadcast, Coppersmith (`cuso`), Wiener / Boneh-Durfee, Pohlig-Hellman / BSGS / Pollard-$\rho$, lattice LLL/BKZ (`proofoven-lattice` + optional `flatter`/`fplll`) for ECDSA HNP & small LWE, Grobner bases (`msolve`) | Re-executed key/plaintext recovery witness (`🔥 BURNT`) |
-| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` (`--sym-mode impossible\|boomerang\|rot-xor\|division\|all`) / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, impossible-differential, 2-part BCT boomerang, rotational-XOR ARX, and bit-based division-property integral trails + classical Caesar (`BRK-19`), Vigenere (`BRK-20`), Substitution (`BRK-21`), and ECB (`BRK-ECB`) breaks | Re-executed distinguisher/key-recovery/quartet witness, Active S-box heatmap, or **Lean 4 LRAT-certified** lower bound (`--certify-lrat`) |
+| **Pillar 2: Symmetric Trail Search & `QF_BV`** | `--pillar sym` (`--sym-mode impossible\|boomerang\|rot-xor\|division\|all`) / `--pillar bv` | Compiles `BitWordIR` to MILP (`HiGHS`), SAT (`CaDiCaL`), and pure-Rust **`proofoven-solver`** (CDCL SAT with 1-UIP conflict learning, LRAT proof emission, and `QF_BV` bit-blaster) for differential, linear, impossible-differential, 2-part BCT boomerang, rotational-XOR ARX, and bit-based division-property integral trails + evaluator-backed Caesar (`BRK-19`), 1-query CPA Vigenere (`BRK-20`), 1r/2r Feistel CPA (`BRK-21`), 3r Feistel Luby-Rackoff CCA (`BRK-21-CCA`), and ECB (`BRK-ECB`) breaks | Re-executed distinguisher/key-recovery/quartet witness, Active S-box heatmap, or **Lean 4 LRAT-certified** lower bound (`--certify-lrat`) |
 | **Pillar 3: Protocol, Equiv, ZK & Concurrent ROS** | `--pillar proto` / `--pillar equiv` / `--pillar zk` / `--pillar ros` | Clean-room Horn-Clause + Stateful MSR verifier (`--pillar proto`), unbounded symbolic observational/trace equivalence with `diff(L, R)` & Partial-Order Reduction (`--pillar equiv`), **`ConcurrentRosDetector`** (`E_PROTO_CONCURRENT_ROS`), `Picus`-style **`UnderConstrainedCircuitDetector`** + **`AC4` linear-first sparse `F_p` solver** (`solve_ac4_linear_first` under `--pillar zk`), and `ReductionFalsifier` | Independently re-executed `.oventrace.jsonl` / distinguishing trace witness or concrete dual-witness counterexample (`🔥 BURNT`) |
 
 ```bash
@@ -23,6 +23,37 @@ oven attack tests/phase03b/zk_underconstrained.oven --pillar zk
 oven attack schnorr_concurrent.oven --pillar ros
 oven attack arx_round.oven --pillar bv
 ```
+
+### Evaluator-Backed Cipher Probes & Kerckhoffs' Principle
+
+`oven attack` follows Kerckhoffs' principle with **zero function-name triggers**: renaming a cipher from `vigenere_enc` or `feistel_2r` to an arbitrary identifier (`mystery_fn`) produces the same attack, and naming an unbroken cipher `feistel_2r` does not trigger a false positive.
+
+- **Direct `proofoven-eval` execution:** Candidate `.oven` functions are invoked directly inside `proofoven-eval` as black-box oracles on chosen or known inputs. Decryption helpers (such as `(ct - k) % 26`), one-time pads, and 4-round Feistel networks are distinguished behaviorally and spared.
+- **Strict verification contract:** `reexecuted_verified: true` is recorded on an `AttackWitness` only after the user's actual `.oven` function ran inside `proofoven-eval` and passed independent re-verification on fresh inputs (or exact mathematical falsification for reduction/Mode B checks).
+
+Built-in evaluator-backed symmetric and classical distinguishers:
+
+| Attack ID | Target & Algorithm | Access Model & Cost | What `proofoven-eval` Verifies |
+| :--- | :--- | :--- | :--- |
+| **`BRK-19`** | Caesar / monoalphabetic shift (`Z_26` lists or ASCII `Str`) | `KnownPlaintext` (`queries = 1`, `data_bytes = 8`), `KeyRecovery` (plus offline `CiphertextOnly` frequency recovery) | Exhaustive shift recovery across `0..26` confirmed on a fresh plaintext |
+| **`BRK-20`** | Repeating-key Vigenere / polyalphabetic cipher (`Z_26` lists or ASCII `Str`) | `ChosenPlaintext` (`queries = 1`, `data_bytes = 20` or `24`), `KeyRecovery` or `Distinguisher` (plus offline `CiphertextOnly` IoC + chi-squared) | **1-query language-agnostic CPA distinguisher:** queries a constant plaintext (`[0; 20]` or `[0; 24]`) and a non-periodic control plaintext with zero English-corpus assumptions; detects exact key periodicity (`Adv = 1.0`), recovers additive keys directly, and re-executes on fresh plaintext |
+| **`BRK-21`** | 1-round and 2-round Feistel networks (`(L, R)` tuple or block signatures) | `ChosenPlaintext` (`queries = 1`, `data_bytes = 16` for 1r; `queries = 2`, `data_bytes = 32` for 2r), `Distinguisher` | **1-round CPA:** verifies `C_L == R0` (or `C_R == R0`) across independent trials (`Adv = 1.0`). **2-round CPA:** queries pairs `(L0a, R0)` and `(L0b, R0)` with shared `R0` and verifies `(C_La xor C_Lb) == (L0a xor L0b)` (`Adv = 1.0`). 3-round and 4-round Feistel survive both CPA probes |
+| **`BRK-21-CCA`** | 3-round Feistel encryption/decryption pair (Luby-Rackoff) | `ChosenCiphertext` (`queries = 3`, `data_bytes = 48`), `Distinguisher` | **3-query Luby-Rackoff CCA distinguisher:** confirms concrete invertibility `dec(enc(x)) == x` on independent blocks, then runs 2 encryption queries `(S1, T1) = E(L0, R0)`, `(S2, T2) = E(L0 xor delta, R0)` and 1 decryption query `(L3, R3) = D(S1, T1 xor delta)` (or `D(S1 xor delta, T1)` for final-swap variants) checking `R3 == R0 xor S1 xor S2` (or `R0 xor T1 xor T2`, `Adv = 1.0`). 4-round Feistel resists both `BRK-21` and `BRK-21-CCA` |
+| **`BRK-ECB`** | Deterministic block-cipher ECB mode | `ChosenPlaintext` (`queries = 1`), `Distinguisher` | Queries repeated blocks `M \|\| M` and verifies `C0 == C1` across independent probes (`Adv = 1.0`) |
+
+### Structured `AttackWitness` Fields
+
+Every `AttackWitness` emitted in CLI reports and `--format json` carries structured cryptanalysis metadata so tools and `oven bake`'s claim-gating logic can classify each break precisely:
+
+| Field | Type / Enum Values | Meaning |
+| :--- | :--- | :--- |
+| **`goal`** | `KeyRecovery` \| `MessageRecovery` \| `Distinguisher` \| `Forgery` \| `SoundnessBreak` \| `PolicyViolation` | Cryptographic security goal broken by the witness |
+| **`access_model`** | `CiphertextOnly` \| `KnownPlaintext` \| `ChosenPlaintext` \| `ChosenCiphertext` \| `PassiveTranscript` \| `ActiveProtocol` \| `StaticAudit` | Adversarial oracle or transcript access required by the attack |
+| **`queries`** | `u64` (optional) | Number of oracle queries used per distinguishing or recovery run (for example, `1` for `BRK-20` CPA / 1r `BRK-21`, `2` for 2r `BRK-21`, `3` for `BRK-21-CCA`, `0` for offline ciphertext-only) |
+| **`data_bytes`** | `u64` (optional) | Concrete input or transcript volume in bytes consumed by the attack |
+| **`observed_advantage`** | `f64` (optional) | Measured adversarial advantage (such as `1.0`) confirmed during re-execution |
+| **`claimed_bound`** | `f64` (optional) | `None` (`null` / omitted in JSON) in claimless `oven attack` runs; populated only when matched against a stated claim's `bound:` during `oven bake` |
+| **`reexecuted_verified`** | `bool` | `true` only when the user's actual `.oven` code executed and passed independent verification on fresh inputs |
 
 ### Advanced Symmetric Trail Engines (`--pillar sym --sym-mode`)
 

@@ -1,4 +1,4 @@
-// Category E03: Primitive Swap Baseline — Authenticated Channel using AES-GCM + SHA256
+// Category E03: Primitive Swap Baseline -- Authenticated Channel using AES-GCM + SHA256
 // Expected: oven bake -> BAKED (clean baseline for E04/E05 swap comparison)
 
 level L3
@@ -26,6 +26,56 @@ module E03_Channel_AES_GCM_Valid(secparam lambda = 128):
         tag_ctx_b = SHA256("e03:channel-ctx" || nonce)
         pt = AES_GCM.decrypt(k_session, nonce, tag_ctx_b, ct, tag)
         output pt
+
+  assumption PRF:
+    game Real:
+      k_master <-$ Bits(lambda)
+      k_session = SHA256(k_master || "e03:channel-ctx")
+      return k_session
+    game Ideal:
+      k_session <-$ Bits(lambda)
+      return k_session
+
+  assumption IND_CPA:
+    game Real:
+      k_session <-$ Bits(lambda)
+      nonce <-$ Bits(96)
+      tag_ctx = SHA256("e03:channel-ctx" || nonce)
+      ct_tag = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
+      return (nonce, ct_tag)
+    game Ideal:
+      nonce <-$ Bits(96)
+      ct_tag <-$ Bits(256)
+      return (nonce, ct_tag)
+
+  game Real_Channel_GCM:
+    k_master <-$ Bits(lambda)
+    k_session = SHA256(k_master || "e03:channel-ctx")
+    nonce <-$ Bits(96)
+    tag_ctx = SHA256("e03:channel-ctx" || nonce)
+    ct_tag = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
+    return (nonce, ct_tag)
+
+  game H_kdf:
+    k_session <-$ Bits(lambda)
+    nonce <-$ Bits(96)
+    tag_ctx = SHA256("e03:channel-ctx" || nonce)
+    ct_tag = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
+    return (nonce, ct_tag)
+
+  game Ideal_SecureChannel:
+    nonce <-$ Bits(96)
+    ct_tag <-$ Bits(256)
+    return (nonce, ct_tag)
+
+  reduction Red_KDF(k_session) for PRF(SHA256):
+    nonce <-$ Bits(96)
+    tag_ctx = SHA256("e03:channel-ctx" || nonce)
+    ct_tag = AES_GCM.encrypt(k_session, nonce, tag_ctx, payload)
+    return (nonce, ct_tag)
+
+  reduction Red_AEAD(ch) for IND_CPA(AES256_GCM):
+    return ch
 
   theorem secure_channel_gcm_ind_cca
     assuming IND_CPA(AES256_GCM), PRF(SHA256)

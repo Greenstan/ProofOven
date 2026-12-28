@@ -35,6 +35,35 @@ protocol PSI
       inter_set = x_double inter y_double
       output inter_set
 
+game Real_PSI:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = beta * x_b
+  return (x_b, y_b, xy)
+
+game H_Blinded:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = (alpha * beta) * G
+  return (x_b, y_b, xy)
+
+game Ideal_PSI:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  gamma <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = gamma * G
+  return (x_b, y_b, xy)
+
+reduction Red_DH_PSI(ch) for DDH(G):
+  (x_b, y_b, xy) = ch
+  return (x_b, y_b, xy)
+
 theorem std_proto_psi_security
   assuming DDH(G)
   threat semi-honest (PPT)
@@ -74,6 +103,35 @@ protocol PSI_CA
       y_double = alpha * y_blind
       card = |x_double inter y_double|
       output card
+
+game Real_PSI_CA:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = beta * x_b
+  return (x_b, y_b, xy)
+
+game H_Permuted:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = (alpha * beta) * G
+  return (x_b, y_b, xy)
+
+game Ideal_PSI_CA:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  gamma <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = gamma * G
+  return (x_b, y_b, xy)
+
+reduction Red_DH_PSI_CA(ch) for DDH(G):
+  (x_b, y_b, xy) = ch
+  return (x_b, y_b, xy)
 
 theorem std_proto_psi_ca_security
   assuming DDH(G)
@@ -115,6 +173,61 @@ protocol PSI_SUM
     Client:
       total = Paillier.decrypt(sk_h, enc_vals)
       output total
+
+assumption DCR(N):
+  game Real:
+    r <-$ Z_N
+    rn = mod_pow(r, n, n2)
+    return rn
+  game Ideal:
+    u <-$ Z_N2
+    return u
+
+game Real_PSI_SUM:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  r_p <-$ Z_N
+  x_b = alpha * G
+  y_b = beta * G
+  xy = (alpha * beta) * G
+  enc_v = (mod_pow(g_p, v_sum, n2) * mod_pow(r_p, n, n2)) % n2
+  return (x_b, y_b, xy, enc_v)
+
+game H_Paillier:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  u_p <-$ Z_N2
+  x_b = alpha * G
+  y_b = beta * G
+  xy = (alpha * beta) * G
+  enc_v = (mod_pow(g_p, v_sum, n2) * u_p) % n2
+  return (x_b, y_b, xy, enc_v)
+
+game Ideal_PSI_SUM:
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  gamma <-$ Z_q
+  u_p <-$ Z_N2
+  x_b = alpha * G
+  y_b = beta * G
+  xy = gamma * G
+  enc_v = (mod_pow(g_p, v_sum, n2) * u_p) % n2
+  return (x_b, y_b, xy, enc_v)
+
+reduction Red_Paillier_DCR(ch) for DCR(N):
+  alpha <-$ Z_q
+  beta <-$ Z_q
+  x_b = alpha * G
+  y_b = beta * G
+  xy = (alpha * beta) * G
+  enc_v = (mod_pow(g_p, v_sum, n2) * ch) % n2
+  return (x_b, y_b, xy, enc_v)
+
+reduction Red_DH_PSI_SUM(ch) for DDH(G):
+  u_p <-$ Z_N2
+  (x_b, y_b, xy) = ch
+  enc_v = (mod_pow(g_p, v_sum, n2) * u_p) % n2
+  return (x_b, y_b, xy, enc_v)
 
 theorem std_proto_psi_sum_security
   assuming DDH(G), DCR(N)
@@ -163,6 +276,47 @@ protocol OT
       m_c = xor_bytes(e_c, k_c)
       output m_c
 
+assumption CDH(G):
+  game Real:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (a * G, b * G, H_ot((a * b) * G))
+  game Ideal:
+    a <-$ Z_q
+    b <-$ Z_q
+    k_u <-$ Bits(256)
+    return (a * G, b * G, k_u)
+
+game Real_OT:
+  a <-$ Z_q
+  b <-$ Z_q
+  A = a * G
+  B = b * G
+  e_u = xor_bytes(m_other, H_ot(a * B))
+  return (A, B, e_u)
+
+game H_Unchosen:
+  a <-$ Z_q
+  b <-$ Z_q
+  A = a * G
+  B = b * G
+  e_u = xor_bytes(m_other, H_ot((a * b) * G))
+  return (A, B, e_u)
+
+game Ideal_OT:
+  a <-$ Z_q
+  b <-$ Z_q
+  k_u <-$ Bits(256)
+  A = a * G
+  B = b * G
+  e_u = xor_bytes(m_other, k_u)
+  return (A, B, e_u)
+
+reduction Red_ChouOrlandi_CDH(ch) for CDH(G):
+  (A, B, k_u) = ch
+  e_u = xor_bytes(m_other, k_u)
+  return (A, B, e_u)
+
 theorem std_proto_ot_security
   assuming CDH(G)
   threat malicious (PPT)
@@ -200,6 +354,29 @@ protocol NSL
     Initiator:
       m3 = RSA_OAEP.encrypt(pk_B, nb)
     Initiator -> Responder: m3
+
+assumption IND_CCA2(PKE):
+  game Real:
+    nb <-$ Bits(128)
+    ct = RSA_OAEP.encrypt(pk_A, nb)
+    return ct
+  game Ideal:
+    nb_sim <-$ Bits(128)
+    ct = RSA_OAEP.encrypt(pk_A, nb_sim)
+    return ct
+
+game Real_NSL:
+  nb <-$ Bits(128)
+  m2 = RSA_OAEP.encrypt(pk_A, nb)
+  return (id_B, m2)
+
+game Ideal_MutualAuth:
+  nb_sim <-$ Bits(128)
+  m2 = RSA_OAEP.encrypt(pk_A, nb_sim)
+  return (id_B, m2)
+
+reduction Red_NSL_Lowe_CCA2(ch) for IND_CCA2(PKE):
+  return (id_B, ch)
 
 theorem std_proto_nsl_security
   assuming IND_CCA2(PKE)
@@ -246,6 +423,62 @@ protocol TLS13
       fin_c = HMAC_SHA256(hs_key_c, th_c)
       verify fin_s == fin_c else abort("tls13_finished_mismatch")
     Client -> Server: fin_c
+
+assumption PRF(H):
+  game Real:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    gx = x * G
+    gy = y * G
+    hs_key = HMAC_SHA256(z * G, th)
+    return (gx, gy, hs_key)
+  game Ideal:
+    x <-$ Z_q
+    y <-$ Z_q
+    hs_key <-$ Bits(256)
+    gx = x * G
+    gy = y * G
+    return (gx, gy, hs_key)
+
+game Real_TLS13:
+  x <-$ Z_q
+  y <-$ Z_q
+  gx = x * G
+  gy = y * G
+  hs_key = HMAC_SHA256((x * y) * G, th)
+  fin_s = HMAC_SHA256(hs_key, th)
+  return (gx, gy, fin_s)
+
+game H_DH_Key:
+  x <-$ Z_q
+  y <-$ Z_q
+  z <-$ Z_q
+  gx = x * G
+  gy = y * G
+  hs_key = HMAC_SHA256(z * G, th)
+  fin_s = HMAC_SHA256(hs_key, th)
+  return (gx, gy, fin_s)
+
+game Ideal_KeyExchange:
+  x <-$ Z_q
+  y <-$ Z_q
+  hs_key <-$ Bits(256)
+  gx = x * G
+  gy = y * G
+  fin_s = HMAC_SHA256(hs_key, th)
+  return (gx, gy, fin_s)
+
+reduction Red_TLS13_EphDH(ch) for DDH(G):
+  (gx, gy, dh_ss) = ch
+  hs_key = HMAC_SHA256(dh_ss, th)
+  fin_s = HMAC_SHA256(hs_key, th)
+  return (gx, gy, fin_s)
+
+reduction Red_TLS13_HKDF(ch) for PRF(SHA256):
+  (gx, gy, hs_key) = ch
+  fin_s = HMAC_SHA256(hs_key, th)
+  return (gx, gy, fin_s)
 
 theorem std_proto_tls13_security
   assuming DDH(G), PRF(SHA256)

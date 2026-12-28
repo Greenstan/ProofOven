@@ -26,6 +26,15 @@ fn shamir_split(secret: Int, t: Int, n: Int, p: Int) -> List:
 fn shamir_reconstruct(shares: List, p: Int) -> Int:
   return lagrange_interp(shares, 0, p)
 
+game Real_Shamir_SubThreshold:
+  r <-$ Z_q
+  share = poly_eval([secret, r], 1, p)
+  return share
+
+game Ideal_Uniform_Shares:
+  share <-$ Z_q
+  return share
+
 theorem shamir_perfect_privacy
   threat unbounded passive
   claim: Real_Shamir_SubThreshold ~= Ideal_Uniform_Shares

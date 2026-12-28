@@ -2,11 +2,12 @@
 
 ProofOven includes educational classical ciphers (`std.classical.*`) and historical broken/deprecated schemes (`std.legacy.*`) **solely for pedagogy, historical auditing, and automated cryptanalysis testing (`oven attack`)**.
 
-### Built-In Compiler Guardrails
+### Built-In Compiler Guardrails (`oven attack` vs `oven bake`)
 
-- Importing or invoking any `TOY (EDUCATIONAL)` or `BROKEN` scheme inside a `protocol` or production `module` triggers **`W_BROKEN_PRIMITIVE`** (upgraded to a hard error under `--strict` or `level L3`).
-- Importing or invoking a `LEGACY (DEPRECATED)` scheme triggers **`W_LEGACY_PRIMITIVE`** with a concrete migration recipe.
-- Running `oven attack` against these schemes automatically synthesizes and re-executes concrete key-recovery or distinguisher witnesses (`🔥 BURNT`).
+- **`oven attack` requires no claim:** Running `oven attack` against `.oven` cipher functions executes the user's code directly inside `proofoven-eval` (with zero function-name triggers) and emits independently verified key-recovery or distinguisher witnesses (`🔥 BURNT`, `reexecuted_verified: true`).
+- **`oven bake` is claim-gated:** Files that declare no security claims, theorems, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions return `○ NO CLAIMS` (`W_BAKE_NO_CLAIMS`) rather than vacuous `PROOFED`/`BAKED` or claimless `BURNT`. Any attack found without a covering claim reports `W_UNCLAIMED_ATTACK_FOUND`.
+- **Property-dependent legacy hash burning:** Importing or invoking a `TOY (EDUCATIONAL)` or `BROKEN` primitive triggers **`W_BROKEN_PRIMITIVE`** (upgraded to an error under `--strict`). Under `oven bake`, legacy hashes (`MD5`, `SHA1`, `CRC32`) escalate to **`E_BROKEN_PRIMITIVE`** (`🔥 BURNT`) when used in a security-critical role (such as commitments, signatures, MACs, or theorems `assuming CRHF`/`ROM`/`PRF`), whereas non-critical usage (such as public AAD) emits **`W_BROKEN_PRIMITIVE`** unless `--strict` is set.
+- **Legacy deprecated primitives:** Importing or invoking a `LEGACY (DEPRECATED)` scheme triggers **`W_LEGACY_PRIMITIVE`** with a concrete migration recipe (escalating to `E_LEGACY_PRIMITIVE_WEAK` / `⚠ BURNT (WEAK)` inside claimed protocols under `oven bake`).
 
 ---
 
@@ -60,7 +61,7 @@ test "Caesar educational round-trip (broken by BRK-19)":
 | **Concrete Security** | `0 b — broken` (`Vigenere`, `Affine`, `Substitution`, `Hill`) |
 | **Standards & Industry Use** | Historical / Katz-Lindell §1.2 classroom examples ONLY — NEVER use in software |
 | **Known Attacks & Pitfalls** | Kasiski/Friedman + chi-squared breaks `Vigenere`; known-plaintext linear algebra breaks `Affine` and `Hill`; frequency/hill-climbing breaks `Substitution` |
-| **ProofOven Detection** | `oven attack --pillar sym` emits **`BRK-20`** (Vigenere) and **`BRK-21`** (Substitution/Affine) with verified key recovery; `oven check` emits **`W_BROKEN_PRIMITIVE`** |
+| **ProofOven Detection** | `oven attack --pillar sym` emits **`BRK-20`** for repeating-key Vigenere (1-query language-agnostic CPA distinguisher/key recovery in `proofoven-eval`, plus offline IoC/chi-squared recovery); `oven check` emits **`W_BROKEN_PRIMITIVE`** |
 | **Recommended Replacement** | `ChaCha20` + `HMAC_SHA256` or `AES128` (in an authenticated mode) |
 
 #### API & Signatures
@@ -168,7 +169,7 @@ test "Feistel involution sanity":
 | **Concrete Security** | `0 b — broken` for collision resistance (`MD5`: seconds; `SHA1`: `< 2^63` SHAttered/Shambles; `CRC32`: trivial linear forgery) |
 | **Standards & Industry Use** | Deprecated by NIST SP 800-131A, IETF RFC 6151 / RFC 9155; forbidden for signatures, certificates, and integrity |
 | **Known Attacks & Pitfalls** | Wang et al. modular differential collisions (`MD5`), Flame malware rogue CA attack, SHAttered PDF collision (`SHA1`), linear forgery (`CRC32`), length-extension attacks |
-| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_BROKEN_PRIMITIVE`**; custom `attack_model` rules reject `MD5`/`SHA1`/`CRC32` |
+| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_BROKEN_PRIMITIVE`**; `oven bake` escalates to **`E_BROKEN_PRIMITIVE`** (`🔥 BURNT`) in security-critical roles (commitments, signatures, MACs, or `assuming CRHF`/`ROM`/`PRF`) and keeps **`W_BROKEN_PRIMITIVE`** for non-critical roles like public AAD unless `--strict` is set |
 | **Recommended Replacement** | `SHA256`, `SHA3_256`, or `BLAKE3` (and `HMAC_SHA256` for MACs) |
 
 #### API & Signatures

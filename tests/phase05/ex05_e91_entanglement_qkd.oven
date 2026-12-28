@@ -36,6 +36,75 @@ module EX05_E91_Entanglement_QKD(secparam lambda = 128):
         k_e91 = SHA256(m_a || a_angle || b_angle)
         output EntangledKey(k_e91)
 
+  assumption TsirelsonCHSH:
+    game Real:
+      a <-$ Bits(2)
+      b <-$ Bits(2)
+      s = chsh_obs(a, b)
+      return (a, b, s)
+    game Ideal:
+      a <-$ Bits(2)
+      b <-$ Bits(2)
+      s = chsh_entangled(a, b)
+      return (a, b, s)
+
+  assumption NoCloning:
+    game Real:
+      m <-$ Bits(lambda)
+      k_raw = bell_measure(m)
+      return k_raw
+    game Ideal:
+      m <-$ Bits(lambda)
+      k_raw = monogamy_src(m)
+      return k_raw
+
+  game Real_E91_Key:
+    a <-$ Bits(2)
+    b <-$ Bits(2)
+    s = chsh_obs(a, b)
+    m <-$ Bits(lambda)
+    k_raw = bell_measure(m)
+    key = H_pa(k_raw, s)
+    return (a, b, key)
+
+  game H_bell_violation:
+    a <-$ Bits(2)
+    b <-$ Bits(2)
+    s = chsh_entangled(a, b)
+    m <-$ Bits(lambda)
+    k_raw = bell_measure(m)
+    key = H_pa(k_raw, s)
+    return (a, b, key)
+
+  game H_monogamy:
+    a <-$ Bits(2)
+    b <-$ Bits(2)
+    s = chsh_entangled(a, b)
+    m <-$ Bits(lambda)
+    k_raw = monogamy_src(m)
+    key = H_pa(k_raw, s)
+    return (a, b, key)
+
+  game Ideal_Uniform_DIQKD_Key:
+    a <-$ Bits(2)
+    b <-$ Bits(2)
+    key <-$ Bits(256)
+    return (a, b, key)
+
+  reduction Red_CHSH_MinEntropy(ch) for TsirelsonCHSH:
+    (a, b, s) = ch
+    m <-$ Bits(lambda)
+    k_raw = bell_measure(m)
+    key = H_pa(k_raw, s)
+    return (a, b, key)
+
+  reduction Red_EntanglementMonogamy(k_raw) for NoCloning(BellPair):
+    a <-$ Bits(2)
+    b <-$ Bits(2)
+    s = chsh_entangled(a, b)
+    key = H_pa(k_raw, s)
+    return (a, b, key)
+
   theorem e91_device_independent_security
     assuming NoCloning(BellPair), TsirelsonCHSH
     threat   device-independent quantum eavesdropper (QPT)

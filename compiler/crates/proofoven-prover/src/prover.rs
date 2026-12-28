@@ -1343,28 +1343,25 @@ impl<'a> ProofContext<'a> {
                 rhs,
             } = &claim.node
             {
-                let has_any_game_decl = !self.top_games.is_empty() || proof_has_game_decl(proof);
                 for (side, ep) in [("left", lhs.as_ref()), ("right", rhs.as_ref())] {
                     if !self.is_defined_claim_endpoint(&ep.node, &defined_games) {
                         let ep_str = format_expr_compact(&ep.node);
                         if self.ir.level == Level::L3 || self.cfg.strict_l3 {
-                            if self.cfg.cli_strict || has_any_game_decl {
-                                has_underbaked = true;
-                                diags.push(
-                                    DiagnosticEnvelope::error(
-                                        "E_PROVER_UNBOUND_GAME",
-                                        OvenVerdict::Underbaked,
-                                        ep.span,
-                                        format!(
-                                            "claim {side} endpoint '{ep_str}' in '{name}' does not resolve to any declared game, protocol, or simulator in scope"
-                                        ),
-                                    )
-                                    .with_cause(BurnCause::CapabilityGap)
-                                    .with_repair(format!(
-                                        "Declare `game {ep_str}:` (or a matching `protocol` / `simulator`) in scope."
-                                    )),
-                                );
-                            }
+                            has_underbaked = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_UNBOUND_GAME",
+                                    OvenVerdict::Underbaked,
+                                    ep.span,
+                                    format!(
+                                        "claim {side} endpoint '{ep_str}' in '{name}' does not resolve to any declared game, protocol, or simulator in scope"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `game {ep_str}:` (or a matching `protocol` / `simulator`) in scope."
+                                )),
+                            );
                         } else {
                             diags.push(
                                 DiagnosticEnvelope::warning(
@@ -4556,21 +4553,6 @@ fn proof_has_reduce_hop(items: &[Spanned<ProofItem>]) -> bool {
     false
 }
 
-fn proof_has_game_decl(items: &[Spanned<ProofItem>]) -> bool {
-    for item in items {
-        match &item.node {
-            ProofItem::Game { .. } => return true,
-            ProofItem::Case { body, .. } => {
-                if proof_has_game_decl(body) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 fn is_it_assumption_name(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     low.starts_with("it_")
@@ -4600,17 +4582,18 @@ fn proof_contains_forking(items: &[Spanned<ProofItem>]) -> bool {
     false
 }
 
-/// Verdict precedence: Burnt > Underbaked > BurntWeak > ParBaked > Proofed > Baked.
+/// Verdict precedence: Raw > Burnt > Underbaked > BurntWeak > ParBaked > NoClaims > Proofed > Baked.
 fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     fn rank(v: OvenVerdict) -> u8 {
         match v {
             OvenVerdict::Baked => 0,
             OvenVerdict::Proofed => 1,
-            OvenVerdict::ParBaked => 2,
-            OvenVerdict::BurntWeak => 3,
-            OvenVerdict::Underbaked => 4,
-            OvenVerdict::Burnt => 5,
-            OvenVerdict::Raw => 6,
+            OvenVerdict::NoClaims => 2,
+            OvenVerdict::ParBaked => 3,
+            OvenVerdict::BurntWeak => 4,
+            OvenVerdict::Underbaked => 5,
+            OvenVerdict::Burnt => 6,
+            OvenVerdict::Raw => 7,
         }
     }
     if rank(b) > rank(a) {

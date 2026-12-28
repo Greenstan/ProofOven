@@ -35,6 +35,40 @@ module EX15_RLWE_SimplePIR(secparam lambda = 128, q = 3329, p = 16):
       Client:
         row_out = round_div(sub_mod(ans, mat_vec_mod(hint_H, s_vec, q), q), Delta, p)
 
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_SimplePIR_Query:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    qu = b + Delta
+    return (A, qu)
+
+  game H_LWE_Mask:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    qu = b + Delta
+    return (A, qu)
+
+  game Uniform_Zq_Vector:
+    u <-$ Z_q
+    qu = u + Delta
+    return (A, qu)
+
+  reduction Red_SimplePIR_MLWE(ch) for MLWE(768):
+    (pk_A, pk_b) = ch
+    qu = pk_b + Delta
+    return (pk_A, qu)
+
   theorem simplepir_rlwe_privacy
     assuming MLWE(768)
     threat semi-honest

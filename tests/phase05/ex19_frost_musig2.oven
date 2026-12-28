@@ -40,6 +40,34 @@ module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
       Verifier:
         verify FROST.verify(gpk, msg, sig) else abort("invalid_frost_sig")
 
+  game Real_FROST_Sign:
+    k <-$ Bits(lambda)
+    rho = F(k, bind_in)
+    x <-$ Z_q
+    gpk = x * G
+    return (gpk, rho)
+
+  game H_BindFactor:
+    rho <-$ Bits(lambda)
+    x <-$ Z_q
+    gpk = x * G
+    return (gpk, rho)
+
+  game Ideal_ThresholdSign:
+    rho <-$ Bits(lambda)
+    gpk <-$ G
+    return (gpk, rho)
+
+  reduction Red_FROST_Binding(f) for PRF(SHA256):
+    rho = f(bind_in)
+    x <-$ Z_q
+    gpk = x * G
+    return (gpk, rho)
+
+  reduction Red_FROST_DL(gpk) for DLOG(G):
+    rho <-$ Bits(lambda)
+    return (gpk, rho)
+
   theorem frost_euf_cma_security
     assuming DLOG(G), PRF(SHA256)
     threat malicious static (1-of-3, PPT)
