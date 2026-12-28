@@ -1,0 +1,8 @@
+// Standard RSA e-th root inversion assumption game (Spec 15 Sec. 3.3).
+// Advantage: Pr[RSA.Invert(N, e, B)]
+assumption RSA(N, e):
+  game Invert(B: adversary):
+    x <-$ Z(N)
+    y = (x ^ e) % N
+    x_hat <- B.invert(N, e, y)
+    return (x_hat ^ e) % N == y

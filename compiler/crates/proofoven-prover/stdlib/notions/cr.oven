@@ -1,0 +1,5 @@
+// Standard Hash Function Collision Resistance (CR) security notion (Spec 15 Sec. 3.3).
+// Advantage: Pr[CR(H, A)]
+game CR(H: Hash, A: adversary):
+  (m0, m1) <- A.collide()
+  return m0 != m1 and H.hash(m0) == H.hash(m1)

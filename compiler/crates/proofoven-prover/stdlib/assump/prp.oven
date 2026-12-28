@@ -1,0 +1,17 @@
+// Standard Pseudorandom Permutation (PRP) assumption games (Spec 15 Sec. 3.3).
+// Advantage: |Pr[PRP.Real(E, B)] - Pr[PRP.Ideal(E, B)]|
+// Note: Slice 2 will add inline oracle access (`with Enc[q]`).
+assumption PRP(E):
+  game Real(B: adversary):
+    k <- E.keygen()
+    x <- B.query()
+    y <- E.encrypt(k, x)
+    out <- B.distinguish(y)
+    return out
+
+  game Ideal(B: adversary):
+    P <-$ Perm(E.Block)
+    x <- B.query()
+    y = P(x)
+    out <- B.distinguish(y)
+    return out

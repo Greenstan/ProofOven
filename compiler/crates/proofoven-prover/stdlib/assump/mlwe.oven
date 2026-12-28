@@ -1,0 +1,16 @@
+// Standard Module Learning With Errors (MLWE) decisional assumption games (Spec 15 Sec. 3.3).
+// Advantage: |Pr[MLWE.Real(k, n, q, eta, B)] - Pr[MLWE.Ideal(k, n, q, eta, B)]|
+assumption MLWE(k, n, q, eta):
+  game Real(B: adversary):
+    A <-$ ModuleMatrix(k, k, n, q)
+    s <-$ CBD(k, n, eta)
+    e <-$ CBD(k, n, eta)
+    b = A * s + e
+    out <- B.distinguish(A, b)
+    return out
+
+  game Ideal(B: adversary):
+    A <-$ ModuleMatrix(k, k, n, q)
+    u <-$ ModuleVector(k, n, q)
+    out <- B.distinguish(A, u)
+    return out

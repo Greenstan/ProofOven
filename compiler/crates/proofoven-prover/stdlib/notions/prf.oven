@@ -1,0 +1,15 @@
+// Standard Pseudorandom Function (PRF) security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[PRF_Real(F, A)] - Pr[PRF_Ideal(A)]|
+// Note: Slice 2 will add inline `oracle Eval(x)` with lazy table and `with Eval[q]`.
+game PRF_Real(F: SymEnc, A: adversary):
+  k <- F.keygen()
+  x <- A.query()
+  y <- F.encrypt(k, x)
+  b <- A.distinguish(y)
+  return b
+
+game PRF_Ideal(A: adversary):
+  x <- A.query()
+  y <-$ Bits(128)
+  b <- A.distinguish(y)
+  return b

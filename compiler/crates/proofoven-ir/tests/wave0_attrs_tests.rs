@@ -395,48 +395,51 @@ protocol P_Valid:
 
 #[test]
 fn g11_phase11_reserved_attrs_emit_unimplemented_attr() {
-    let cases = [
+    // Active in Wave 4 (Phase 11 Steps 2-3): must NOT emit E_UNIMPLEMENTED_ATTR.
+    let active_cases = [
         (
             "one_way on scheme",
             "@one_way\nscheme H:\n  fn hash(m): return m\n",
-            "Phase 11 Step 2/5",
         ),
         (
             "one_way on fn",
             "@one_way\nfn hash(m): return m\n",
-            "Phase 11 Step 2/5",
         ),
         (
             "roles on fn",
             "@roles(msg = \"pt\", ct = [\"c1\", \"c2\"])\nfn encrypt(pt, k): return (pt, k)\n",
-            "Phase 11 Step 3",
         ),
         (
             "correctness 2^-128",
             "@correctness(delta = 2^-128)\nscheme LWE:\n  fn enc(m): return m\n",
-            "Phase 11 Step 3",
         ),
         (
             "correctness 1 / 1024",
             "@correctness(delta = 1 / 1024)\nscheme LWE2:\n  fn enc(m): return m\n",
-            "Phase 11 Step 3",
         ),
         (
             "auto_test",
             "@auto_test(trials = 1000)\nscheme S1:\n  fn enc(m): return m\n",
-            "Phase 11 Step 3",
         ),
         (
             "no_auto_test",
             "@no_auto_test\nscheme S2:\n  fn enc(m): return m\n",
-            "Phase 11 Step 3",
-        ),
-        (
-            "inverse",
-            "@inverse(enc)\nfn dec(c): return c\n",
-            "Phase 11 Step 5",
         ),
     ];
+    for (label, src) in active_cases {
+        let (_, diags) = check_src(src);
+        assert!(
+            !diags.iter().any(|d| d.code == "E_UNIMPLEMENTED_ATTR" || d.code == "E_UNKNOWN_ATTR" || d.code == "E_ATTR_INVALID_ARG"),
+            "active Wave 4 attr `{label}` must be accepted cleanly, got: {diags:#?}"
+        );
+    }
+
+    // Still reserved until Phase 11 Step 5: `@inverse`.
+    let cases = [(
+        "inverse",
+        "@inverse(enc)\nfn dec(c): return c\n",
+        "Phase 11 Step 5",
+    )];
 
     for (label, src, expected_step) in cases {
         let (_, diags) = check_src(src);
@@ -701,22 +704,21 @@ fn registry_metadata_invariants() {
         assert_ne!(spec.targets, AttrTarget::EMPTY);
     }
 
-    // Verify all Phase 11 reserved entries are present with Reserved status.
-    for name in [
-        "one_way",
-        "roles",
-        "correctness",
-        "auto_test",
-        "no_auto_test",
-        "inverse",
-    ] {
-        let spec = lookup_attr(name).unwrap_or_else(|| panic!("missing reserved attr `{name}`"));
+    // Verify Phase 11 Step 2-3 attrs are Active and Step 5 attr (`inverse`) remains Reserved.
+    for name in ["one_way", "roles", "correctness", "auto_test", "no_auto_test"] {
+        let spec = lookup_attr(name).unwrap_or_else(|| panic!("missing active attr `{name}`"));
         assert!(
-            matches!(spec.status, AttrStatus::Reserved { .. }),
-            "`{name}` must be Reserved, got: {:?}",
+            matches!(spec.status, AttrStatus::Active),
+            "`{name}` must be Active in Wave 4, got: {:?}",
             spec.status
         );
     }
+    let inv_spec = lookup_attr("inverse").expect("missing reserved attr `inverse`");
+    assert!(
+        matches!(inv_spec.status, AttrStatus::Reserved { .. }),
+        "`inverse` must stay Reserved until Step 5, got: {:?}",
+        inv_spec.status
+    );
 
     // Closed allow-tag set sanity.
     assert!(is_valid_allow_tag("legacy_primitive"));
@@ -833,7 +835,7 @@ fn audit_repro_fixtures_emit_expected_attr_diagnostics() {
     assert!(t13_diags.iter().any(|d| d.code == "E_ATTR_INVALID_ARG"));
     assert!(t13_diags.iter().any(|d| d.code == "E_UNKNOWN_ATTR"));
 
-    // `audit-3/t15.oven`: `@one_way` and `@inverse(a)` -> E_UNIMPLEMENTED_ATTR; `@latex` & `@allow(scheme_missing_inverse)` ok.
+    // `audit-3/t15.oven`: `@inverse(a)` -> E_UNIMPLEMENTED_ATTR; `@one_way`, `@latex` & `@allow(scheme_missing_inverse)` active.
     let t15_src =
         std::fs::read_to_string(root.join("tests/audit/audit-3/t15.oven")).expect("read t15.oven");
     let (_, t15_diags) = check_src(&t15_src);
@@ -841,7 +843,7 @@ fn audit_repro_fixtures_emit_expected_attr_diagnostics() {
         .iter()
         .filter(|d| d.code == "E_UNIMPLEMENTED_ATTR")
         .collect();
-    assert_eq!(unimpl.len(), 2, "expected 2 E_UNIMPLEMENTED_ATTR for t15.oven, got: {t15_diags:#?}");
+    assert_eq!(unimpl.len(), 1, "expected 1 E_UNIMPLEMENTED_ATTR (`@inverse`) for t15.oven, got: {t15_diags:#?}");
 
     // Scenario unknown inline bracket attribute `[seed = 1, zorp = 2]` catches `zorp` as E_UNKNOWN_ATTR.
     let sc_src = r#"

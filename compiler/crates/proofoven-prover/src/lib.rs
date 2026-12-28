@@ -6,6 +6,7 @@ pub mod estimator;
 pub mod game_lower;
 pub mod infoflow;
 pub mod mutants;
+pub mod notions_lib;
 pub mod prover;
 pub mod recurrence;
 pub mod types;
@@ -27,6 +28,10 @@ pub use game_lower::{
 };
 pub use infoflow::{check_infoflow, InfoFlowFinding, InfoFlowReport, Label};
 pub use mutants::{soundness_mutant_suite, MutantSpec};
+pub use notions_lib::{
+    lookup_std_assumption, lookup_std_notion, notions_for_scheme_kind, parse_std_assumption,
+    parse_std_notion, StdAssumptionSpec, StdNotionSpec, STD_ASSUMPTIONS_V1, STD_NOTIONS_V1,
+};
 pub use prover::{STD_ASSUMP_DDH_SRC, STD_NOTION_IND_CPA_SRC};
 pub use recurrence::{parse_and_solve, solve_master, solve_simple, MasterRecurrence, MasterSolution};
 pub use types::*;

@@ -1,0 +1,14 @@
+// Standard KEM Key Indistinguishability under Chosen-Ciphertext Attack (KEM-IND-CCA) (Spec 15 Sec. 3.3).
+// Advantage: |Pr[KEM_IND_CCA(K, A)] - 1/2|
+// Note: Slice 2 will add inline `oracle Decaps(c)` with guard `c != ct` and `with Decaps[q_D]`.
+game KEM_IND_CCA(K: KEM, A: adversary):
+  (pk, sk) <- K.keygen()
+  (ct, ss_real) <- K.encapsulate(pk)
+  ss_rand <-$ K.SharedSecret
+  b <-$ Bool
+  ss_star = if b then ss_real else ss_rand
+  c_q <- A.query_decaps(pk, ct, ss_star)
+  verify c_q != ct
+  ss_q <- K.decapsulate(sk, c_q)
+  b2 <- A.distinguish(pk, ct, ss_star, ss_q)
+  return b2 == b

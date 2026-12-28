@@ -1,0 +1,8 @@
+// Standard PKE One-Wayness under Chosen-Plaintext Attack (OW-CPA) (Spec 15 Sec. 3.3).
+// Advantage: Pr[OW_CPA(S, A)]
+game OW_CPA(S: PKE, A: adversary):
+  (pk, sk) <- S.keygen()
+  m <-$ S.Message
+  c <- S.encrypt(pk, m)
+  m_hat <- A.invert(pk, c)
+  return m_hat == m

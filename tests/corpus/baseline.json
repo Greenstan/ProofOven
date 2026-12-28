@@ -1533,7 +1533,9 @@
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": [
-          "W_IMPL_IGNORED"
+          "W_IMPL_IGNORED",
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
         ]
       },
       "tests/audit/audit-3/t20.oven": {
@@ -1604,7 +1606,9 @@
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": [
-          "W_IMPL_IGNORED"
+          "W_IMPL_IGNORED",
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
         ]
       },
       "tests/audit/audit-3/t27.oven": {
@@ -3336,7 +3340,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "benchmarks/v2/correctness_suite/cases/broken/b02_vigenere_repeating.oven": {
         "error_codes": [],
@@ -3445,7 +3451,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_UNUSED_PARAM"
+        ]
       },
       "benchmarks/v2/correctness_suite/cases/broken/b10_ecdsa_nonce_reuse.oven": {
         "error_codes": [],
@@ -4058,7 +4066,9 @@
         "status": "fail",
         "tag": "oven",
         "verdict": "Raw",
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
       },
       "docs/guide/03-protocols-and-scenarios.md#block01": {
         "error_codes": [],
@@ -4319,14 +4329,20 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block13": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_SCHEME_ROLE_AMBIGUOUS",
+          "E_SCHEME_SHAPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
+        "status": "fail",
         "tag": "oven",
-        "verdict": null,
-        "warning_codes": []
+        "verdict": "Raw",
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block01": {
         "error_codes": [],
@@ -6410,13 +6426,15 @@
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#KEM": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_SCHEME_KIND_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
+        "status": "fail",
         "tag": "fragment",
-        "verdict": null,
+        "verdict": "Raw",
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Lattice": {
@@ -6430,19 +6448,6 @@
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#MAC": {
-        "error_codes": [
-          "E_SCHEME_INVALID_MEMBER",
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 2,
-        "status": "fail",
-        "tag": "fragment",
-        "verdict": "Raw",
-        "warning_codes": []
-      },
-      "website/src/lib/keyword-reference.ts#PKE": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -6450,16 +6455,29 @@
         "status": "ok",
         "tag": "fragment",
         "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "website/src/lib/keyword-reference.ts#PKE": {
+        "error_codes": [
+          "E_SCHEME_KIND_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "tag": "fragment",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Sig": {
         "error_codes": [
-          "E_SCHEME_INVALID_MEMBER",
-          "E_SYN_UNEXPECTED_TOKEN"
+          "E_SCHEME_KIND_MISMATCH"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 2,
+        "parse_error_count": 0,
         "status": "fail",
         "tag": "fragment",
         "verdict": "Raw",
@@ -6473,7 +6491,10 @@
         "status": "ok",
         "tag": "fragment",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "website/src/lib/keyword-reference.ts#abort": {
         "error_codes": [
@@ -7083,7 +7104,10 @@
         "status": "ok",
         "tag": "fragment",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "website/src/lib/keyword-reference.ts#key": {
         "error_codes": [],
@@ -7597,7 +7621,10 @@
         "status": "ok",
         "tag": "fragment",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "website/src/lib/keyword-reference.ts#secparam": {
         "error_codes": [],
@@ -8046,8 +8073,8 @@
       },
       "docs": {
         "checked": 129,
-        "failed": 9,
-        "ok": 120,
+        "failed": 10,
+        "ok": 119,
         "planned": 0,
         "total": 129
       },
@@ -8081,15 +8108,15 @@
       },
       "website": {
         "checked": 160,
-        "failed": 20,
-        "ok": 140,
+        "failed": 21,
+        "ok": 139,
         "planned": 0,
         "total": 160
       }
     },
     "checked": 806,
-    "failed": 155,
-    "ok": 651,
+    "failed": 157,
+    "ok": 649,
     "planned": 19,
     "total": 825
   }

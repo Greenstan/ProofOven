@@ -86,6 +86,9 @@ pub struct EvalOptions {
     pub redact_secrets: bool,
     #[serde(default)]
     pub trace_into_primitives: bool,
+    /// Default property trial count (wired from `ProofOven.kitchen` `exec.property_trials`, TOOL-01).
+    #[serde(default)]
+    pub default_property_trials: Option<usize>,
 }
 
 impl EvalOptions {
@@ -117,6 +120,7 @@ impl Default for EvalOptions {
             random_inputs: false,
             redact_secrets: false,
             trace_into_primitives: false,
+            default_property_trials: None,
         }
     }
 }

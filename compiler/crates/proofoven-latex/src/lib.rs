@@ -697,6 +697,7 @@ mod tests {
                 declared_cost: Some("O(delta * n)".to_string()),
                 matches_declared: true,
             }],
+            schemes: Vec::new(),
             stripped_non_semantic_count: 0,
             ast: SourceFile {
                 items: vec![sp(proto)],
@@ -871,6 +872,7 @@ mod tests {
             theorem_items: Vec::new(),
             effects: Vec::new(),
             bigo_estimates: Vec::new(),
+            schemes: Vec::new(),
             stripped_non_semantic_count: 0,
             ast: SourceFile {
                 items: vec![sp(three_party)],

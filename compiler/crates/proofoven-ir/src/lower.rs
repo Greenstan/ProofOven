@@ -25,6 +25,8 @@ pub fn lower_ast(ast: SourceFile) -> TypedIr {
         ctx.effects.into_iter().collect()
     };
 
+    let schemes = crate::schemes::analyze_all_schemes(&ast);
+
     TypedIr {
         blake3_digest,
         proof_pure_digest,
@@ -37,6 +39,7 @@ pub fn lower_ast(ast: SourceFile) -> TypedIr {
         effects,
         bigo_estimates: Vec::new(),
         stripped_non_semantic_count,
+        schemes,
         ast,
     }
 }

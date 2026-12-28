@@ -1,4 +1,4 @@
-// Standard PKE IND-CPA security notion (Spec 15 §3.2-3.3).
+// Standard PKE IND-CPA security notion (Spec 15 Sec. 3.2-3.3).
 // Advantage: |Pr[IND_CPA(S, A)] - 1/2|
 game IND_CPA(S: PKE, A: adversary):
   (pk, sk) <- S.keygen()

@@ -1,10 +1,16 @@
 use crate::eval::{BenchDef, EvalSession, TestDef};
-use crate::stdlib::dist;
+use crate::stdlib::{self, dist};
 use crate::value::{BenchOutcome, EvalOptions, SweepReport, TestOutcome, Value};
+use num_bigint::{BigInt, Sign};
+use proofoven_ir::schemes::{
+    analyze_all_schemes, InferredRoles, SchemeInfo, SchemeKind, SchemeMethodInfo,
+};
+use proofoven_ir::type_canon::{CanonType, ModSpec};
 use proofoven_syntax::{CallArg, Expr, SourceFile, Spanned, Stmt};
+use rand::{Rng, RngCore};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use web_time::Instant;
 
 pub fn execute_tests(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<TestOutcome>, String> {
@@ -18,7 +24,23 @@ pub fn execute_tests(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<TestOutc
             .wrapping_add((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         outcomes.push(run_single_test(&base, td, seed));
     }
+    let (auto_outcomes, _untestable_notes) = run_scheme_auto_properties(&base, ast, &opts);
+    outcomes.extend(auto_outcomes);
     Ok(outcomes)
+}
+
+/// Execute auto-generated scheme correctness properties for all testable schemes in `ast`
+/// (Spec 13 Step 3, §6.1–6.3; Spec 14 G04/G05/G10/EVL-07/TOOL-01).
+///
+/// Returns `(outcomes, untestable_notes)` where `untestable_notes` carries
+/// `W_SCHEME_ROUNDTRIP_UNTESTABLE` diagnostic messages for skipped schemes.
+pub fn execute_scheme_auto_properties(
+    ast: &SourceFile,
+    opts: EvalOptions,
+) -> Result<(Vec<TestOutcome>, Vec<String>), String> {
+    let mut base = EvalSession::new(opts.clone());
+    base.load_file(ast)?;
+    Ok(run_scheme_auto_properties(&base, ast, &opts))
 }
 
 fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
@@ -180,6 +202,946 @@ fn shrink_counterexample(
     }
     let parts: Vec<String> = best.iter().map(|v| v.to_display_string()).collect();
     format!("[{}]", parts.join(", "))
+}
+
+// ===========================================================================
+// Auto-Generated Scheme Correctness Properties (Spec 13 Step 3, §6.1–6.3)
+// ===========================================================================
+
+fn run_scheme_auto_properties(
+    base: &EvalSession,
+    ast: &SourceFile,
+    opts: &EvalOptions,
+) -> (Vec<TestOutcome>, Vec<String>) {
+    let schemes = analyze_all_schemes(ast);
+    let mut outcomes = Vec::new();
+    let mut untestable_notes = Vec::new();
+
+    for (s_idx, scheme) in schemes.iter().enumerate() {
+        let Some(kind) = scheme.effective_kind else {
+            continue;
+        };
+        if scheme.no_auto_test {
+            continue;
+        }
+        // Skip schemes with blocking static contract errors.
+        if scheme.contract_diags.iter().any(|d| d.is_error) {
+            continue;
+        }
+        let scheme_seed = opts
+            .seed
+            .wrapping_add(((s_idx as u64) + 1).wrapping_mul(0x517C_C1B7_2722_0A95));
+        match run_single_scheme_auto_property(base, scheme, kind, opts, scheme_seed) {
+            SchemeAutoResult::Outcome(outcome) => outcomes.push(outcome),
+            SchemeAutoResult::SkipUntestable(note) => untestable_notes.push(note),
+            SchemeAutoResult::SkipSilent => {}
+        }
+    }
+
+    (outcomes, untestable_notes)
+}
+
+enum SchemeAutoResult {
+    Outcome(TestOutcome),
+    SkipUntestable(String),
+    SkipSilent,
+}
+
+fn find_method_by_role<'a>(
+    scheme: &'a SchemeInfo,
+    role: &str,
+) -> Option<&'a SchemeMethodInfo> {
+    scheme
+        .methods
+        .iter()
+        .find(|m| m.role_key.as_deref() == Some(role))
+}
+
+fn resolve_symbolic_modulus(sym: &str, session: &EvalSession) -> Option<BigInt> {
+    match session.lookup_var(sym)? {
+        Value::Int(k) if k > 0 => Some(BigInt::from(k)),
+        Value::BigInt(b) if b > BigInt::from(0) => Some(b),
+        _ => None,
+    }
+}
+
+fn can_sample_canon_type(ty: &CanonType, session: &EvalSession) -> bool {
+    match ty {
+        CanonType::Int
+        | CanonType::Nat
+        | CanonType::Bool
+        | CanonType::Byte
+        | CanonType::Bytes
+        | CanonType::Str
+        | CanonType::Unit
+        | CanonType::Bits(None)
+        | CanonType::Word(None) => true,
+        CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) => *w > 0 && *w <= 65_536,
+        CanonType::ZMod(ModSpec::Const(n)) | CanonType::Field(ModSpec::Const(n)) => *n > 0,
+        CanonType::ZMod(ModSpec::Symbolic(sym)) | CanonType::Field(ModSpec::Symbolic(sym)) => {
+            resolve_symbolic_modulus(sym, session).is_some()
+        }
+        CanonType::Array(elem, Some(len)) => *len <= 4096 && can_sample_canon_type(elem, session),
+        CanonType::Array(elem, None) => can_sample_canon_type(elem, session),
+        CanonType::Tuple(elems) => elems.iter().all(|e| can_sample_canon_type(e, session)),
+        _ => false,
+    }
+}
+
+fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value, String> {
+    match ty {
+        CanonType::ZMod(ModSpec::Const(n)) | CanonType::Field(ModSpec::Const(n)) => {
+            if *n == 0 {
+                return Err("cannot sample from modulus 0".to_string());
+            }
+            let modulus = BigInt::from(*n);
+            let val = dist::sample_bigint_below(&modulus, session);
+            Ok(Value::ModInt { val, modulus })
+        }
+        CanonType::ZMod(ModSpec::Symbolic(sym)) | CanonType::Field(ModSpec::Symbolic(sym)) => {
+            let modulus = resolve_symbolic_modulus(sym, session)
+                .ok_or_else(|| format!("uninstantiated symbolic modulus `{sym}`"))?;
+            let val = dist::sample_bigint_below(&modulus, session);
+            Ok(Value::ModInt { val, modulus })
+        }
+        CanonType::Byte | CanonType::Bits(Some(8)) => Ok(Value::Byte(session.rng.r#gen::<u8>())),
+        CanonType::Bits(Some(w)) => {
+            let bits = *w as usize;
+            let nbytes = (bits + 7) / 8;
+            let mut buf = vec![0u8; nbytes];
+            session.rng.fill_bytes(&mut buf);
+            let rem = bits % 8;
+            if rem != 0 && !buf.is_empty() {
+                buf[0] &= (1u8 << rem) - 1;
+            }
+            Ok(Value::Bytes(buf))
+        }
+        CanonType::Bits(None) => {
+            let mut buf = vec![0u8; 16];
+            session.rng.fill_bytes(&mut buf);
+            Ok(Value::Bytes(buf))
+        }
+        CanonType::Word(Some(w)) => {
+            let bits = *w as usize;
+            let nbytes = (bits + 7) / 8;
+            let mut buf = vec![0u8; nbytes];
+            session.rng.fill_bytes(&mut buf);
+            let rem = bits % 8;
+            if rem != 0 && !buf.is_empty() {
+                buf[0] &= (1u8 << rem) - 1;
+            }
+            Ok(stdlib::bigint_to_value(BigInt::from_bytes_be(
+                Sign::Plus,
+                &buf,
+            )))
+        }
+        CanonType::Word(None) => Ok(Value::Int(session.rng.next_u64() as i128)),
+        CanonType::Bytes => {
+            let len = (session.rng.next_u32() as usize % 32) + 1;
+            let mut buf = vec![0u8; len];
+            session.rng.fill_bytes(&mut buf);
+            Ok(Value::Bytes(buf))
+        }
+        CanonType::Array(elem, Some(len)) => {
+            let n = *len as usize;
+            let mut out = Vec::with_capacity(n);
+            for _ in 0..n {
+                out.push(sample_canon_type(elem, session)?);
+            }
+            Ok(Value::List(out))
+        }
+        CanonType::Array(elem, None) => {
+            let n = (session.rng.next_u32() as usize % 16) + 1;
+            let mut out = Vec::with_capacity(n);
+            for _ in 0..n {
+                out.push(sample_canon_type(elem, session)?);
+            }
+            Ok(Value::List(out))
+        }
+        CanonType::Bool => Ok(Value::Bool(session.rng.r#gen::<bool>())),
+        CanonType::Nat | CanonType::Int => Ok(Value::Int((session.rng.next_u64() % 1024) as i128)),
+        CanonType::Str => {
+            let n = (session.rng.next_u32() as usize % 16) + 1;
+            let mut s = String::with_capacity(n);
+            for _ in 0..n {
+                let ch = (b'a' + (session.rng.next_u32() % 26) as u8) as char;
+                s.push(ch);
+            }
+            Ok(Value::Str(s))
+        }
+        CanonType::Tuple(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for elem in elems {
+                out.push(sample_canon_type(elem, session)?);
+            }
+            Ok(Value::Tuple(out))
+        }
+        CanonType::Unit => Ok(Value::Unit),
+        other => Err(format!("cannot sample from abstract/untyped domain `{other}`")),
+    }
+}
+
+fn check_params_sampleable(
+    scheme: &SchemeInfo,
+    method: &SchemeMethodInfo,
+    skip_names: &[&str],
+    session: &EvalSession,
+) -> Result<(), String> {
+    for p in &method.params {
+        if p.has_default || skip_names.contains(&p.name.as_str()) {
+            continue;
+        }
+        if !can_sample_canon_type(&p.canon_ty, session) {
+            return Err(format!(
+                "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` method `{}` parameter `{}: {}` has untyped or abstract domain (skipped auto-correctness check)",
+                scheme.qualified_name, method.name, p.name, p.canon_ty
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn sample_missing_params(
+    method: &SchemeMethodInfo,
+    bindings: &mut BTreeMap<String, Value>,
+    trace_vars: &mut Vec<(String, Value)>,
+    session: &mut EvalSession,
+) -> Result<(), String> {
+    for p in &method.params {
+        if p.has_default || bindings.contains_key(&p.name) {
+            continue;
+        }
+        let val = sample_canon_type(&p.canon_ty, session)?;
+        bindings.insert(p.name.clone(), val.clone());
+        trace_vars.push((p.name.clone(), val));
+    }
+    Ok(())
+}
+
+fn build_method_args(
+    method: &SchemeMethodInfo,
+    bindings: &BTreeMap<String, Value>,
+) -> Result<Vec<Value>, String> {
+    let last_needed = method
+        .params
+        .iter()
+        .rposition(|p| !p.has_default || bindings.contains_key(&p.name));
+    let Some(last_idx) = last_needed else {
+        return Ok(Vec::new());
+    };
+    let mut args = Vec::with_capacity(last_idx + 1);
+    for p in &method.params[..=last_idx] {
+        let v = bindings
+            .get(&p.name)
+            .ok_or_else(|| format!("missing bound argument `{}` for `{}`", p.name, method.name))?;
+        args.push(v.clone());
+    }
+    Ok(args)
+}
+
+fn bind_output_into_params(
+    out_val: &Value,
+    param_names: &[String],
+    bindings: &mut BTreeMap<String, Value>,
+) -> Result<(), String> {
+    if param_names.is_empty() {
+        return Err("partner method has no parameter bound for output".to_string());
+    }
+    if param_names.len() == 1 {
+        bindings.insert(param_names[0].clone(), out_val.clone());
+        return Ok(());
+    }
+    match out_val {
+        Value::Tuple(elems) if elems.len() == param_names.len() => {
+            for (name, elem) in param_names.iter().zip(elems.iter()) {
+                bindings.insert(name.clone(), elem.clone());
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "expected {}-tuple for destructured parameters ({}), got {} ({})",
+            param_names.len(),
+            param_names.join(", "),
+            other.to_display_string(),
+            other.type_name()
+        )),
+    }
+}
+
+fn call_scheme_method(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    method: &SchemeMethodInfo,
+    bindings: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
+    let args = build_method_args(method, bindings)?;
+    let qname = format!("{}.{}", scheme.qualified_name, method.name);
+    session.call_fn(&qname, args)
+}
+
+fn check_hash_fixed_width(ret_ty: &CanonType, digest: &Value) -> Result<(), String> {
+    match ret_ty {
+        CanonType::Bits(Some(bits)) => {
+            let expected_bytes = ((*bits as usize) + 7) / 8;
+            let ok = match digest {
+                Value::Byte(_) => *bits == 8,
+                Value::Bytes(bs) => bs.len() == expected_bytes,
+                Value::List(xs) => xs.len() == expected_bytes,
+                _ => false,
+            };
+            if !ok {
+                return Err(format!(
+                    "hash output width mismatch: expected {expected_bytes} byte(s) for {ret_ty}, got {} ({})",
+                    digest.to_display_string(),
+                    digest.type_name()
+                ));
+            }
+            Ok(())
+        }
+        CanonType::Array(elem, Some(len)) if elem.is_byte_like() => {
+            let expected = *len as usize;
+            let ok = match digest {
+                Value::Bytes(bs) => bs.len() == expected,
+                Value::List(xs) => xs.len() == expected,
+                _ => false,
+            };
+            if !ok {
+                return Err(format!(
+                    "hash output length mismatch: expected {expected} byte(s) for {ret_ty}, got {} ({})",
+                    digest.to_display_string(),
+                    digest.type_name()
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn collect_verify_aux_params(
+    verify: &SchemeMethodInfo,
+    excluded: &[&str],
+    fallback: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = verify
+        .params
+        .iter()
+        .filter(|p| !p.has_default && !excluded.contains(&p.name.as_str()))
+        .map(|p| p.name.clone())
+        .collect();
+    if out.is_empty() {
+        if let Some(fb) = fallback {
+            out.push(fb.to_string());
+        }
+    }
+    out
+}
+
+fn format_bound_trace(trace_vars: &[(String, Value)]) -> String {
+    trace_vars
+        .iter()
+        .map(|(k, v)| format!("{k} = {}", v.to_display_string()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn run_single_scheme_auto_property(
+    base: &EvalSession,
+    scheme: &SchemeInfo,
+    kind: SchemeKind,
+    opts: &EvalOptions,
+    scheme_seed: u64,
+) -> SchemeAutoResult {
+    let Some(roles) = scheme.roles.as_ref() else {
+        return SchemeAutoResult::SkipUntestable(format!(
+            "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` ({kind}) has unresolved parameter roles",
+            scheme.qualified_name
+        ));
+    };
+
+    // Check required partner methods exist, are non-alias (skip `decrypt = encrypt^-1` etc.),
+    // are callable in `base`, and have sampleable input parameter types.
+    let precheck = precheck_scheme_testability(base, scheme, kind, roles);
+    if let Err(skip_res) = precheck {
+        return skip_res;
+    }
+
+    // Precedence (TOOL-01): @auto_test(trials) > kitchen.exec.property_trials > default 256
+    let trials = scheme
+        .auto_test_trials
+        .or(opts.default_property_trials)
+        .unwrap_or(256)
+        .max(1);
+
+    let prop_name = format!("{}: {} correctness (auto)", scheme.qualified_name, kind.name());
+    let delta_opt = scheme
+        .correctness_delta_f64()
+        .map(|d| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 });
+
+    let start = Instant::now();
+    let mut session = base.fork_with_seed(scheme_seed);
+    session.suppress_logs = true;
+
+    let mut failures = 0usize;
+    let mut first_failure: Option<(usize, u64, String, String)> = None;
+
+    for t in 0..trials {
+        let trial_seed = scheme_seed.wrapping_add((t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        session.reset_for_trial(trial_seed);
+
+        let mut trace_vars: Vec<(String, Value)> = Vec::new();
+        let trial_res = run_scheme_trial(&mut session, scheme, kind, roles, &mut trace_vars);
+
+        if let Err(reason) = trial_res {
+            let bound = format_bound_trace(&trace_vars);
+            if delta_opt.is_none() {
+                let err_msg = format!(
+                    "E_SCHEME_ROUNDTRIP_FAILED: {} round-trip check failed on trial {} (--seed 0x{trial_seed:016x}): {reason} | {bound}",
+                    scheme.qualified_name,
+                    t + 1
+                );
+                return SchemeAutoResult::Outcome(TestOutcome {
+                    name: prop_name,
+                    is_property: true,
+                    trials: t + 1,
+                    passed: false,
+                    error: Some(err_msg),
+                    shrunk_counterexample: Some(format!("--seed 0x{trial_seed:016x} | {bound}")),
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    prints: Vec::new(),
+                    logs: Vec::new(),
+                });
+            }
+            failures += 1;
+            if first_failure.is_none() {
+                first_failure = Some((t + 1, trial_seed, reason, bound));
+            }
+        }
+    }
+
+    let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(delta) = delta_opt {
+        let n = trials as f64;
+        let rate = (failures as f64) / n;
+        let threshold = delta + 3.0 * (delta * (1.0 - delta) / n).sqrt();
+        if rate > threshold {
+            let (first_t, first_seed, first_reason, first_bound) = first_failure
+                .unwrap_or_else(|| (1, scheme_seed, "failure rate exceeded".to_string(), String::new()));
+            let err_msg = format!(
+                "E_SCHEME_ROUNDTRIP_FAILED: {} empirical failure rate {:.4} ({failures}/{trials}) exceeds @correctness(delta = {:.6}) + 3σ bound {:.4}; first failure on trial {first_t} (--seed 0x{first_seed:016x}): {first_reason} | {first_bound}",
+                scheme.qualified_name, rate, delta, threshold
+            );
+            return SchemeAutoResult::Outcome(TestOutcome {
+                name: prop_name,
+                is_property: true,
+                trials,
+                passed: false,
+                error: Some(err_msg),
+                shrunk_counterexample: Some(format!("--seed 0x{first_seed:016x} | {first_bound}")),
+                duration_ms,
+                prints: Vec::new(),
+                logs: Vec::new(),
+            });
+        }
+        let mut prints = Vec::new();
+        if delta < 1e-6 && failures == 0 {
+            prints.push(format!(
+                "0 failures observed in {trials} trials (delta = {delta:.3e} not empirically measured at tiny scale)"
+            ));
+        } else if failures > 0 {
+            prints.push(format!(
+                "{failures}/{trials} failures ({rate:.4}) within @correctness(delta = {delta:.6}) + 3σ bound ({threshold:.4})"
+            ));
+        }
+        return SchemeAutoResult::Outcome(TestOutcome {
+            name: prop_name,
+            is_property: true,
+            trials,
+            passed: true,
+            error: None,
+            shrunk_counterexample: None,
+            duration_ms,
+            prints,
+            logs: Vec::new(),
+        });
+    }
+
+    SchemeAutoResult::Outcome(TestOutcome {
+        name: prop_name,
+        is_property: true,
+        trials,
+        passed: true,
+        error: None,
+        shrunk_counterexample: None,
+        duration_ms,
+        prints: Vec::new(),
+        logs: Vec::new(),
+    })
+}
+
+fn require_callable_method<'a>(
+    base: &EvalSession,
+    scheme: &'a SchemeInfo,
+    role: &str,
+) -> Result<&'a SchemeMethodInfo, SchemeAutoResult> {
+    let Some(m) = find_method_by_role(scheme, role) else {
+        return Err(SchemeAutoResult::SkipSilent);
+    };
+    if m.is_alias {
+        return Err(SchemeAutoResult::SkipUntestable(format!(
+            "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` method `{}` is a scheme alias (skipped auto-correctness check)",
+            scheme.qualified_name, m.name
+        )));
+    }
+    let qname = format!("{}.{}", scheme.qualified_name, m.name);
+    if !base.has_callable(&qname) {
+        return Err(SchemeAutoResult::SkipUntestable(format!(
+            "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` method `{}` is not callable at runtime",
+            scheme.qualified_name, m.name
+        )));
+    }
+    Ok(m)
+}
+
+fn precheck_scheme_testability(
+    base: &EvalSession,
+    scheme: &SchemeInfo,
+    kind: SchemeKind,
+    roles: &InferredRoles,
+) -> Result<(), SchemeAutoResult> {
+    let map_untestable = |e: String| SchemeAutoResult::SkipUntestable(e);
+    match kind {
+        SchemeKind::SymEnc | SchemeKind::BlockCipher => {
+            let enc = require_callable_method(base, scheme, "encrypt")?;
+            let _dec = require_callable_method(base, scheme, "decrypt")?;
+            if roles.msg.is_none() || roles.ct.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` missing msg/ct roles",
+                    scheme.qualified_name
+                )));
+            }
+            let kg = find_method_by_role(scheme, "keygen").filter(|m| {
+                !m.is_alias && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+            });
+            let mut skip: Vec<&str> = Vec::new();
+            if let Some(kg_m) = kg {
+                check_params_sampleable(scheme, kg_m, &[], base).map_err(map_untestable)?;
+                if let Some(ref k_name) = roles.key {
+                    skip.push(k_name.as_str());
+                }
+            }
+            check_params_sampleable(scheme, enc, &skip, base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::PKE => {
+            let kg = require_callable_method(base, scheme, "keygen")?;
+            let enc = require_callable_method(base, scheme, "encrypt")?;
+            let _dec = require_callable_method(base, scheme, "decrypt")?;
+            let (Some(pk_name), Some(_sk_name), Some(_msg_name)) =
+                (roles.pk.as_deref(), roles.sk.as_deref(), roles.msg.as_deref())
+            else {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (PKE) missing pk/sk/msg roles",
+                    scheme.qualified_name
+                )));
+            };
+            if roles.ct.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (PKE) missing ct role",
+                    scheme.qualified_name
+                )));
+            }
+            check_params_sampleable(scheme, kg, &[], base).map_err(map_untestable)?;
+            check_params_sampleable(scheme, enc, &[pk_name], base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::KEM => {
+            let kg = require_callable_method(base, scheme, "keygen")?;
+            let encaps = require_callable_method(base, scheme, "encapsulate")?;
+            let _decaps = require_callable_method(base, scheme, "decapsulate")?;
+            let (Some(pk_name), Some(_sk_name)) = (roles.pk.as_deref(), roles.sk.as_deref()) else {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (KEM) missing pk/sk roles",
+                    scheme.qualified_name
+                )));
+            };
+            if roles.ct.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (KEM) missing ct role",
+                    scheme.qualified_name
+                )));
+            }
+            check_params_sampleable(scheme, kg, &[], base).map_err(map_untestable)?;
+            check_params_sampleable(scheme, encaps, &[pk_name], base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::Sig => {
+            let kg = require_callable_method(base, scheme, "keygen")?;
+            let sign = require_callable_method(base, scheme, "sign")?;
+            let verify = require_callable_method(base, scheme, "verify")?;
+            let (Some(pk_name), Some(sk_name)) = (roles.pk.as_deref(), roles.sk.as_deref()) else {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Sig) missing pk/sk roles",
+                    scheme.qualified_name
+                )));
+            };
+            let mut excluded: Vec<&str> = vec![pk_name];
+            for s in &roles.shared {
+                excluded.push(s.as_str());
+            }
+            if let Some(m) = roles.msg.as_deref() {
+                excluded.push(m);
+            }
+            let sig_params = collect_verify_aux_params(verify, &excluded, roles.sig.as_deref());
+            if sig_params.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Sig) missing sig parameter in verify",
+                    scheme.qualified_name
+                )));
+            }
+            check_params_sampleable(scheme, kg, &[], base).map_err(map_untestable)?;
+            check_params_sampleable(scheme, sign, &[sk_name], base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::MAC => {
+            let tag_fn = require_callable_method(base, scheme, "tag")?;
+            let verify = require_callable_method(base, scheme, "verify")?;
+            let kg = find_method_by_role(scheme, "keygen").filter(|m| {
+                !m.is_alias && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+            });
+            let mut skip: Vec<&str> = Vec::new();
+            if let Some(kg_m) = kg {
+                check_params_sampleable(scheme, kg_m, &[], base).map_err(map_untestable)?;
+                if let Some(ref k_name) = roles.key {
+                    skip.push(k_name.as_str());
+                }
+            }
+            let mut excluded: Vec<&str> = roles.shared.iter().map(String::as_str).collect();
+            if let Some(k) = roles.key.as_deref() {
+                excluded.push(k);
+            }
+            if let Some(m) = roles.msg.as_deref() {
+                excluded.push(m);
+            }
+            let tag_params = collect_verify_aux_params(verify, &excluded, roles.tag.as_deref());
+            if tag_params.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (MAC) missing tag parameter in verify",
+                    scheme.qualified_name
+                )));
+            }
+            check_params_sampleable(scheme, tag_fn, &skip, base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::Hash => {
+            let hash_fn = require_callable_method(base, scheme, "hash")?;
+            check_params_sampleable(scheme, hash_fn, &[], base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::Codec => {
+            let enc = require_callable_method(base, scheme, "encode")?;
+            let _dec = require_callable_method(base, scheme, "decode")?;
+            if roles.msg.is_none() || roles.ct.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Codec) missing input/encoded roles",
+                    scheme.qualified_name
+                )));
+            }
+            check_params_sampleable(scheme, enc, &[], base).map_err(map_untestable)?;
+            Ok(())
+        }
+    }
+}
+
+fn destructure_pair(val: Value, label: &str) -> Result<(Value, Value), String> {
+    match val {
+        Value::Tuple(mut elems) if elems.len() == 2 => {
+            let second = elems.pop().unwrap();
+            let first = elems.pop().unwrap();
+            Ok((first, second))
+        }
+        other => Err(format!(
+            "{label} must return a 2-tuple, got {} ({})",
+            other.to_display_string(),
+            other.type_name()
+        )),
+    }
+}
+
+fn run_scheme_trial(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    kind: SchemeKind,
+    roles: &InferredRoles,
+    trace_vars: &mut Vec<(String, Value)>,
+) -> Result<(), String> {
+    let mut bindings: BTreeMap<String, Value> = BTreeMap::new();
+
+    match kind {
+        SchemeKind::SymEnc | SchemeKind::BlockCipher => {
+            let enc = find_method_by_role(scheme, "encrypt").ok_or("missing encrypt")?;
+            let dec = find_method_by_role(scheme, "decrypt").ok_or("missing decrypt")?;
+            let msg_name = roles.msg.as_deref().ok_or("missing msg role")?;
+
+            if let (Some(kg), Some(k_name)) = (
+                find_method_by_role(scheme, "keygen").filter(|m| {
+                    !m.is_alias
+                        && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+                }),
+                roles.key.as_deref(),
+            ) {
+                let mut kg_bindings = BTreeMap::new();
+                sample_missing_params(kg, &mut kg_bindings, trace_vars, session)?;
+                let k = call_scheme_method(session, scheme, kg, &kg_bindings)?;
+                bindings.insert(k_name.to_string(), k.clone());
+                trace_vars.push((k_name.to_string(), k));
+            }
+
+            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            let m = bindings
+                .get(msg_name)
+                .cloned()
+                .ok_or_else(|| format!("missing sampled message `{msg_name}`"))?;
+
+            let ct = call_scheme_method(session, scheme, enc, &bindings)?;
+            trace_vars.push(("ct".to_string(), ct.clone()));
+
+            let mut dec_bindings = bindings.clone();
+            bind_output_into_params(&ct, &roles.ct, &mut dec_bindings)?;
+            let out = call_scheme_method(session, scheme, dec, &dec_bindings)?;
+            trace_vars.push(("out".to_string(), out.clone()));
+
+            if !stdlib::values_strict_equal(&out, &m) {
+                return Err(format!(
+                    "decrypt(encrypt(m)) != m: expected {} ({}), got {} ({})",
+                    m.to_display_string(),
+                    m.type_name(),
+                    out.to_display_string(),
+                    out.type_name()
+                ));
+            }
+            Ok(())
+        }
+        SchemeKind::PKE => {
+            let kg = find_method_by_role(scheme, "keygen").ok_or("missing keygen")?;
+            let enc = find_method_by_role(scheme, "encrypt").ok_or("missing encrypt")?;
+            let dec = find_method_by_role(scheme, "decrypt").ok_or("missing decrypt")?;
+            let pk_name = roles.pk.as_deref().ok_or("missing pk role")?;
+            let sk_name = roles.sk.as_deref().ok_or("missing sk role")?;
+            let msg_name = roles.msg.as_deref().ok_or("missing msg role")?;
+
+            let mut kg_bindings = BTreeMap::new();
+            sample_missing_params(kg, &mut kg_bindings, trace_vars, session)?;
+            let kg_val = call_scheme_method(session, scheme, kg, &kg_bindings)?;
+            let (pk, sk) = destructure_pair(kg_val, "keygen()")?;
+            bindings.insert(pk_name.to_string(), pk.clone());
+            bindings.insert(sk_name.to_string(), sk.clone());
+            trace_vars.push((pk_name.to_string(), pk));
+            trace_vars.push((sk_name.to_string(), sk));
+
+            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            let m = bindings
+                .get(msg_name)
+                .cloned()
+                .ok_or_else(|| format!("missing sampled message `{msg_name}`"))?;
+
+            let ct = call_scheme_method(session, scheme, enc, &bindings)?;
+            trace_vars.push(("ct".to_string(), ct.clone()));
+
+            let mut dec_bindings = bindings.clone();
+            bind_output_into_params(&ct, &roles.ct, &mut dec_bindings)?;
+            let out = call_scheme_method(session, scheme, dec, &dec_bindings)?;
+            trace_vars.push(("out".to_string(), out.clone()));
+
+            if !stdlib::values_strict_equal(&out, &m) {
+                return Err(format!(
+                    "decrypt(sk, encrypt(pk, m)) != m: expected {} ({}), got {} ({})",
+                    m.to_display_string(),
+                    m.type_name(),
+                    out.to_display_string(),
+                    out.type_name()
+                ));
+            }
+            Ok(())
+        }
+        SchemeKind::KEM => {
+            let kg = find_method_by_role(scheme, "keygen").ok_or("missing keygen")?;
+            let encaps = find_method_by_role(scheme, "encapsulate").ok_or("missing encapsulate")?;
+            let decaps = find_method_by_role(scheme, "decapsulate").ok_or("missing decapsulate")?;
+            let pk_name = roles.pk.as_deref().ok_or("missing pk role")?;
+            let sk_name = roles.sk.as_deref().ok_or("missing sk role")?;
+
+            let mut kg_bindings = BTreeMap::new();
+            sample_missing_params(kg, &mut kg_bindings, trace_vars, session)?;
+            let kg_val = call_scheme_method(session, scheme, kg, &kg_bindings)?;
+            let (pk, sk) = destructure_pair(kg_val, "keygen()")?;
+            bindings.insert(pk_name.to_string(), pk.clone());
+            bindings.insert(sk_name.to_string(), sk.clone());
+            trace_vars.push((pk_name.to_string(), pk));
+            trace_vars.push((sk_name.to_string(), sk));
+
+            sample_missing_params(encaps, &mut bindings, trace_vars, session)?;
+            let encaps_val = call_scheme_method(session, scheme, encaps, &bindings)?;
+            let (ct, ss) = destructure_pair(encaps_val, "encapsulate(pk)")?;
+            trace_vars.push(("ct".to_string(), ct.clone()));
+            trace_vars.push(("ss".to_string(), ss.clone()));
+
+            let mut decaps_bindings = bindings.clone();
+            bind_output_into_params(&ct, &roles.ct, &mut decaps_bindings)?;
+            let ss2 = call_scheme_method(session, scheme, decaps, &decaps_bindings)?;
+            trace_vars.push(("ss2".to_string(), ss2.clone()));
+
+            if !stdlib::values_strict_equal(&ss2, &ss) {
+                return Err(format!(
+                    "decapsulate(sk, ct) != ss: expected {} ({}), got {} ({})",
+                    ss.to_display_string(),
+                    ss.type_name(),
+                    ss2.to_display_string(),
+                    ss2.type_name()
+                ));
+            }
+            Ok(())
+        }
+        SchemeKind::Sig => {
+            let kg = find_method_by_role(scheme, "keygen").ok_or("missing keygen")?;
+            let sign = find_method_by_role(scheme, "sign").ok_or("missing sign")?;
+            let verify = find_method_by_role(scheme, "verify").ok_or("missing verify")?;
+            let pk_name = roles.pk.as_deref().ok_or("missing pk role")?;
+            let sk_name = roles.sk.as_deref().ok_or("missing sk role")?;
+
+            let mut kg_bindings = BTreeMap::new();
+            sample_missing_params(kg, &mut kg_bindings, trace_vars, session)?;
+            let kg_val = call_scheme_method(session, scheme, kg, &kg_bindings)?;
+            let (pk, sk) = destructure_pair(kg_val, "keygen()")?;
+            bindings.insert(pk_name.to_string(), pk.clone());
+            bindings.insert(sk_name.to_string(), sk.clone());
+            trace_vars.push((pk_name.to_string(), pk));
+            trace_vars.push((sk_name.to_string(), sk));
+
+            sample_missing_params(sign, &mut bindings, trace_vars, session)?;
+            let sig = call_scheme_method(session, scheme, sign, &bindings)?;
+            trace_vars.push(("sig".to_string(), sig.clone()));
+
+            let mut excluded: Vec<&str> = vec![pk_name];
+            for s in &roles.shared {
+                excluded.push(s.as_str());
+            }
+            if let Some(m) = roles.msg.as_deref() {
+                excluded.push(m);
+            }
+            let sig_params = collect_verify_aux_params(verify, &excluded, roles.sig.as_deref());
+            let mut verify_bindings = bindings.clone();
+            bind_output_into_params(&sig, &sig_params, &mut verify_bindings)?;
+
+            let ok = call_scheme_method(session, scheme, verify, &verify_bindings)?;
+            trace_vars.push(("ok".to_string(), ok.clone()));
+
+            if !stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                return Err(format!(
+                    "verify(pk, m, sign(sk, m)) != true: got {} ({})",
+                    ok.to_display_string(),
+                    ok.type_name()
+                ));
+            }
+            Ok(())
+        }
+        SchemeKind::MAC => {
+            let tag_fn = find_method_by_role(scheme, "tag").ok_or("missing tag")?;
+            let verify = find_method_by_role(scheme, "verify").ok_or("missing verify")?;
+
+            if let (Some(kg), Some(k_name)) = (
+                find_method_by_role(scheme, "keygen").filter(|m| {
+                    !m.is_alias
+                        && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+                }),
+                roles.key.as_deref(),
+            ) {
+                let mut kg_bindings = BTreeMap::new();
+                sample_missing_params(kg, &mut kg_bindings, trace_vars, session)?;
+                let k = call_scheme_method(session, scheme, kg, &kg_bindings)?;
+                bindings.insert(k_name.to_string(), k.clone());
+                trace_vars.push((k_name.to_string(), k));
+            }
+
+            sample_missing_params(tag_fn, &mut bindings, trace_vars, session)?;
+            let t = call_scheme_method(session, scheme, tag_fn, &bindings)?;
+            trace_vars.push(("tag".to_string(), t.clone()));
+
+            let mut excluded: Vec<&str> = roles.shared.iter().map(String::as_str).collect();
+            if let Some(k) = roles.key.as_deref() {
+                excluded.push(k);
+            }
+            if let Some(m) = roles.msg.as_deref() {
+                excluded.push(m);
+            }
+            let tag_params = collect_verify_aux_params(verify, &excluded, roles.tag.as_deref());
+            let mut verify_bindings = bindings.clone();
+            bind_output_into_params(&t, &tag_params, &mut verify_bindings)?;
+
+            let ok = call_scheme_method(session, scheme, verify, &verify_bindings)?;
+            trace_vars.push(("ok".to_string(), ok.clone()));
+
+            if !stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                return Err(format!(
+                    "verify(k, m, tag(k, m)) != true: got {} ({})",
+                    ok.to_display_string(),
+                    ok.type_name()
+                ));
+            }
+            Ok(())
+        }
+        SchemeKind::Hash => {
+            let hash_fn = find_method_by_role(scheme, "hash").ok_or("missing hash")?;
+            sample_missing_params(hash_fn, &mut bindings, trace_vars, session)?;
+            let h1 = call_scheme_method(session, scheme, hash_fn, &bindings)?;
+            let h2 = call_scheme_method(session, scheme, hash_fn, &bindings)?;
+            trace_vars.push(("h1".to_string(), h1.clone()));
+            trace_vars.push(("h2".to_string(), h2.clone()));
+
+            if !stdlib::values_strict_equal(&h1, &h2) {
+                return Err(format!(
+                    "non-deterministic hash: h1 = {} ({}) != h2 = {} ({})",
+                    h1.to_display_string(),
+                    h1.type_name(),
+                    h2.to_display_string(),
+                    h2.type_name()
+                ));
+            }
+            check_hash_fixed_width(&hash_fn.canon_ret, &h1)?;
+            Ok(())
+        }
+        SchemeKind::Codec => {
+            let enc = find_method_by_role(scheme, "encode").ok_or("missing encode")?;
+            let dec = find_method_by_role(scheme, "decode").ok_or("missing decode")?;
+            let msg_name = roles.msg.as_deref().ok_or("missing input role")?;
+
+            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            let x = bindings
+                .get(msg_name)
+                .cloned()
+                .ok_or_else(|| format!("missing sampled input `{msg_name}`"))?;
+
+            let encoded = call_scheme_method(session, scheme, enc, &bindings)?;
+            trace_vars.push(("encoded".to_string(), encoded.clone()));
+
+            let mut dec_bindings = bindings.clone();
+            bind_output_into_params(&encoded, &roles.ct, &mut dec_bindings)?;
+            let out = call_scheme_method(session, scheme, dec, &dec_bindings)?;
+            trace_vars.push(("out".to_string(), out.clone()));
+
+            if !stdlib::values_strict_equal(&out, &x) {
+                return Err(format!(
+                    "decode(encode(x)) != x: expected {} ({}), got {} ({})",
+                    x.to_display_string(),
+                    x.type_name(),
+                    out.to_display_string(),
+                    out.type_name()
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 pub fn execute_benches(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<BenchOutcome>, String> {

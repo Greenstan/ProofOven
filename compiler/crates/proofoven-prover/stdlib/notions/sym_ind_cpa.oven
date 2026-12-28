@@ -1,0 +1,10 @@
+// Standard Symmetric-Key IND-CPA security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[Sym_IND_CPA(S, A)] - 1/2|
+// Note: Slice 2 will add inline `oracle Enc(m)` with bounded queries (`with Enc[q_E]`).
+game Sym_IND_CPA(S: SymEnc, A: adversary):
+  k <- S.keygen()
+  (m0, m1) <- A.choose()
+  b <-$ Bool
+  c <- S.encrypt(k, if b then m1 else m0)
+  b2 <- A.guess(c)
+  return b2 == b

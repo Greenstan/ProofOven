@@ -232,19 +232,23 @@ fn parse_and_lower_file_with_level(
     })
 }
 
-/// Never render `(warning · ✓ BAKED)` on diagnostic banners when the bake itself is not
-/// V3-certified `✓ BAKED` (prevents false `✓ BAKED` appearances on `BURNT`/`UNDERBAKED`/`PROOFED`
-/// runs, e.g. `W_PROVER_UNLINKED_GAMES` warnings).
+/// Never render `(warning · ✓ BAKED)` (or a higher verdict badge than the actual bake verdict)
+/// on diagnostic banners when the bake itself is not V3-certified `✓ BAKED`.
 fn sanitize_diags_for_display(
     diags: &[DiagnosticEnvelope],
-    certified_baked: bool,
+    effective_verdict: OvenVerdict,
 ) -> Vec<DiagnosticEnvelope> {
+    let cap = if effective_verdict == OvenVerdict::Baked {
+        OvenVerdict::Baked
+    } else {
+        effective_verdict
+    };
     diags
         .iter()
         .cloned()
         .map(|mut d| {
-            if d.verdict_impact == OvenVerdict::Baked && !certified_baked {
-                d.verdict_impact = OvenVerdict::Proofed;
+            if d.verdict_impact == OvenVerdict::Baked && cap != OvenVerdict::Baked {
+                d.verdict_impact = cap;
             }
             d
         })
@@ -2927,7 +2931,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 ),
                 "Status  Pillar 6.6 `--auto-resolve` blocked.".to_string(),
             ]];
-            let display_diags = sanitize_diags_for_display(&wiring.diagnostics, false);
+            let display_diags = sanitize_diags_for_display(&wiring.diagnostics, worst);
             sections.push(render_diagnostics(
                 &loaded.path,
                 &loaded.source,
@@ -3016,7 +3020,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             ),
             format!("Status  {stage_msg}"),
         ]];
-        let display_diags = sanitize_diags_for_display(&loaded.diagnostics, false);
+        let display_diags = sanitize_diags_for_display(&loaded.diagnostics, worst);
         sections.push(render_diagnostics(
             &loaded.path,
             &loaded.source,
@@ -3061,10 +3065,92 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated)
     let mut analysis = run_l1_falsifier(ir);
     inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis, opts.strict);
+
+    // Spec 13 Step 3 / Wave 4 Stage B: L1+ Scheme Auto-Correctness Falsifier Integration.
+    // Runs randomized strict-equality round-trip checks on concrete testable schemes;
+    // skips abstract proof-only schemes (e.g. `G.Elem` in `elgamal_ind_cpa_v3.oven`) cleanly.
+    let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
+    let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
+    if eff_level >= Level::L1 && !ir.schemes.is_empty() {
+        let mut eval_opts = EvalOptions::default();
+        eval_opts.base_dir = file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.display().to_string());
+        if let Ok((auto_outcomes, _untestable_notes)) =
+            proofoven_eval::runner::execute_scheme_auto_properties(&loaded.ast, eval_opts)
+        {
+            for outcome in auto_outcomes {
+                if !outcome.passed {
+                    let scheme_prefix = outcome
+                        .name
+                        .split(':')
+                        .next()
+                        .unwrap_or(&outcome.name)
+                        .trim();
+                    let span = ir
+                        .schemes
+                        .iter()
+                        .find(|s| s.qualified_name == scheme_prefix || s.name == scheme_prefix)
+                        .map(|s| s.span)
+                        .unwrap_or_default();
+                    let err_msg = outcome.error.clone().unwrap_or_else(|| {
+                        format!(
+                            "E_SCHEME_ROUNDTRIP_FAILED: scheme `{scheme_prefix}` failed auto-correctness check"
+                        )
+                    });
+                    let mut trace_steps = vec![format!(
+                        "Executed auto-generated scheme correctness property `{}` ({} trial(s))",
+                        outcome.name, outcome.trials
+                    )];
+                    if let Some(ref ce) = outcome.shrunk_counterexample {
+                        trace_steps.push(format!("Concrete counterexample: {ce}"));
+                    }
+                    let repairs = vec![
+                        format!(
+                            "Fix the round-trip mismatch in `{scheme_prefix}` and re-run `oven test {}`.",
+                            loaded.path
+                        ),
+                    ];
+                    let mut diag = DiagnosticEnvelope::error(
+                        "E_SCHEME_ROUNDTRIP_FAILED",
+                        OvenVerdict::Burnt,
+                        span,
+                        err_msg.clone(),
+                    )
+                    .with_cause(BurnCause::AttackWitness);
+                    for tip in &repairs {
+                        diag = diag.with_repair(tip.clone());
+                    }
+                    let witness = AttackWitness {
+                        attack_id: "E_SCHEME_ROUNDTRIP_FAILED".to_string(),
+                        attack_class: "SchemeCorrectnessFailure".to_string(),
+                        target_name: scheme_prefix.to_string(),
+                        summary: err_msg,
+                        reexecuted_verified: true,
+                        trace_steps,
+                        recovered_secret: outcome.shrunk_counterexample.clone(),
+                        observed_advantage: Some(1.0),
+                        claimed_bound: Some(0.0),
+                        goal: Some(AttackGoal::SoundnessBreak),
+                        access_model: Some(AccessModel::ChosenPlaintext),
+                        queries: Some(outcome.trials as u64),
+                        data_bytes: None,
+                        repair_recipe: repairs,
+                        diagnostic: diag.clone(),
+                    };
+                    roundtrip_diags.push(diag);
+                    roundtrip_witnesses.push(witness);
+                }
+            }
+        }
+    }
+
     let claims = extract_security_claims(&loaded.ast, ir);
 
-    // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (NEVER Burnt or Baked!)
-    if claims.claims.is_empty() {
+    // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (unless a scheme failed
+    // concrete round-trip correctness, which unconditionally burns with `E_SCHEME_ROUNDTRIP_FAILED`).
+    if claims.claims.is_empty() && roundtrip_witnesses.is_empty() {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         let final_verdict = OvenVerdict::NoClaims;
         let exit_code = final_verdict.exit_code(opts.strict);
@@ -3166,7 +3252,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .collect();
         if !warnings.is_empty() && !cfg.quiet {
             let mut wsec = vec![cfg.amber("Warnings")];
-            let display_warnings = sanitize_diags_for_display(&warnings, false);
+            let display_warnings = sanitize_diags_for_display(&warnings, final_verdict);
             wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_warnings, cfg));
             sections.push(wsec);
         }
@@ -3186,6 +3272,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     // Case B — Claims exist: filter cipher execution witnesses against stated claims
     gate_analysis_against_claims(&claims, &loaded.path, &mut analysis);
+
+    // Concrete scheme round-trip correctness failures unconditionally burn (never claim-gated).
+    if !roundtrip_witnesses.is_empty() {
+        analysis.witnesses.extend(roundtrip_witnesses);
+        analysis.diagnostics.extend(roundtrip_diags);
+        analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+    }
 
     let has_burnt = analysis.verdict == OvenVerdict::Burnt
         || analysis
@@ -3224,6 +3317,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "proof_pure_digest": ir.proof_pure_digest,
                 "elapsed_ms": elapsed_ms,
                 "checked_default_notions": claims.checked_default_notions,
+                "diagnostics": analysis.diagnostics,
                 "infoflow": infoflow_report,
                 "synthesized_simulators": synthesized_sims,
                 "report": analysis,
@@ -3662,7 +3756,6 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         sections.push(csec);
     }
 
-    let certified_baked = final_verdict == OvenVerdict::Baked;
     let errs: Vec<_> = all_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -3670,7 +3763,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
     if !errs.is_empty() {
         let mut esec = vec![cfg.crimson("Diagnostics")];
-        let display_errs = sanitize_diags_for_display(&errs, certified_baked);
+        let display_errs = sanitize_diags_for_display(&errs, final_verdict);
         esec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_errs, cfg));
         sections.push(esec);
     }
@@ -3682,7 +3775,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
     if !warnings.is_empty() && !cfg.quiet {
         let mut wsec = vec![cfg.amber("Warnings")];
-        let display_warnings = sanitize_diags_for_display(&warnings, certified_baked);
+        let display_warnings = sanitize_diags_for_display(&warnings, final_verdict);
         wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_warnings, cfg));
         sections.push(wsec);
     }

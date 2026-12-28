@@ -1,0 +1,8 @@
+// Standard Computational Diffie-Hellman (CDH) assumption game (Spec 15 Sec. 3.3).
+// Advantage: Pr[CDH.Solve(G, B)]
+assumption CDH(G):
+  game Solve(B: adversary):
+    a <-$ G.Scalar
+    b <-$ G.Scalar
+    z <- B.solve(G.g ^ a, G.g ^ b)
+    return z == G.g ^ (a * b)

@@ -1,0 +1,11 @@
+// Standard Existential Unforgeability under Chosen-Message Attack (EUF-CMA) (Spec 15 Sec. 3.3).
+// Advantage: Pr[EUF_CMA(S, A)]
+// Note: Slice 2 will add inline `oracle Tag(m)` logging `m` into `Q` with `with Tag[q_T]`.
+game EUF_CMA(S: MAC, A: adversary):
+  k <- S.keygen()
+  Q = {}
+  m_q <- A.query()
+  Q = Q union {m_q}
+  t_q <- S.tag(k, m_q)
+  (m, t) <- A.forge(t_q)
+  return S.verify(k, m, t) and not (m in Q)

@@ -1,0 +1,16 @@
+// Standard Learning With Errors (LWE) decisional assumption games (Spec 15 Sec. 3.3).
+// Advantage: |Pr[LWE.Real(n, q, chi, B)] - Pr[LWE.Ideal(n, q, chi, B)]|
+assumption LWE(n, q, chi):
+  game Real(B: adversary):
+    A <-$ Matrix(n, n, Z(q))
+    s <-$ Vector(n, Z(q))
+    e <-$ chi
+    b = A * s + e
+    out <- B.distinguish(A, b)
+    return out
+
+  game Ideal(B: adversary):
+    A <-$ Matrix(n, n, Z(q))
+    u <-$ Vector(n, Z(q))
+    out <- B.distinguish(A, u)
+    return out

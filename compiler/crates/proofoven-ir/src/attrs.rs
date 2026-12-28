@@ -383,49 +383,39 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
         arg_schema: AttrArgSchema::NonNegativeInt,
         summary: "Deterministic RNG seed for a scenario (`[seed = 0xC0FFEE]`).",
     },
-    // -- Phase 11 Reserved Attributes (Spec 13 §3.3, Spec 14 G11) --
+    // -- Phase 11 Scheme Attributes (Active in Wave 4 Steps 2-3; @inverse reserved until Step 5) --
     AttrSpec {
         name: "one_way",
         targets: AttrTarget::SCHEME.or(AttrTarget::FN),
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 2/5",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Mark a scheme or function as intentionally one-way (suppresses missing-inverse warnings and forbids ^-1).",
     },
     AttrSpec {
         name: "roles",
         targets: AttrTarget::FN,
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 3",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::Roles,
         summary: "Explicitly bind parameter/output roles for scheme correctness testing (e.g. @roles(msg = \"pt\", ct = [\"c1\", \"c2\"])).",
     },
     AttrSpec {
         name: "correctness",
         targets: AttrTarget::SCHEME,
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 3",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::CorrectnessDelta,
         summary: "Declare a probabilistic decryption failure bound delta as an exact positive rational (e.g. @correctness(delta = 2^-128)).",
     },
     AttrSpec {
         name: "auto_test",
         targets: AttrTarget::SCHEME,
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 3",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::AutoTestTrials,
         summary: "Override the trial count for auto-generated scheme correctness properties (e.g. @auto_test(trials = 1000)).",
     },
     AttrSpec {
         name: "no_auto_test",
         targets: AttrTarget::SCHEME,
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 3",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Disable auto-generated scheme correctness properties for this scheme.",
     },

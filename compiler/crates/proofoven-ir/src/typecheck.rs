@@ -207,6 +207,10 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     //      E_CALL_NON_CALLABLE)
     check_schemes_impls_and_calls(ir, &mut diags);
 
+    // 21. Wave 4 Scheme kind inference, contract verification, role inference, and body warnings
+    //     (Spec 13 §4, §5 Step 2, §6.2; Spec 14 J.7-8; Spec 15 §3.3)
+    emit_scheme_contract_diagnostics(ir, &mut diags);
+
     diags
 }
 
@@ -11080,5 +11084,39 @@ fn check_calls_in_expr(
         | Expr::Bits { .. }
         | Expr::HexBytes(_)
         | Expr::Ident(_) => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 21. Wave 4 Scheme Contract & Body Diagnostics (from `ir.schemes`)
+// ---------------------------------------------------------------------------
+
+fn emit_scheme_contract_diagnostics(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
+    for scheme in &ir.schemes {
+        for finding in scheme
+            .contract_diags
+            .iter()
+            .chain(scheme.body_warnings.iter())
+        {
+            let mut env = if finding.is_error {
+                DiagnosticEnvelope::error(
+                    finding.code.clone(),
+                    OvenVerdict::Raw,
+                    finding.span,
+                    finding.message.clone(),
+                )
+                .with_cause(BurnCause::SyntaxOrTypeError)
+            } else {
+                DiagnosticEnvelope::warning(
+                    finding.code.clone(),
+                    finding.span,
+                    finding.message.clone(),
+                )
+            };
+            if !finding.repair.is_empty() {
+                env = env.with_repair(finding.repair.clone());
+            }
+            diags.push(env);
+        }
     }
 }

@@ -644,6 +644,8 @@ A kind can support more than one notion. `BlockCipher` covers both `PRP` (forwar
 scheme RepeatingShift is SymEnc:
   fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
     [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+  fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (ct[i] + 26 - key[i % len(key)]) % 26 | i in 0..len(ct) ]
 
 // Checked against PRP: 3-round Feistel passes the CPA checks, and the
 // 3-query CCA distinguisher BRK-21-CCA is reported as W_ATTACK_OUTSIDE_THREAT_MODEL.

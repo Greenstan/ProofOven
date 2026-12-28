@@ -1,0 +1,16 @@
+// Standard Pseudorandom Permutation (PRP) security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[PRP_Real(E, A)] - Pr[PRP_Ideal(A)]|
+// Note: Slice 2 will add inline `oracle Enc(x)` with lazy permutation table and `with Enc[q]`.
+game PRP_Real(E: BlockCipher, A: adversary):
+  k <- E.keygen()
+  x <- A.query()
+  y <- E.encrypt(k, x)
+  b <- A.distinguish(y)
+  return b
+
+game PRP_Ideal(A: adversary):
+  P <-$ Perm(Bits(128))
+  x <- A.query()
+  y = P(x)
+  b <- A.distinguish(y)
+  return b

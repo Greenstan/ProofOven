@@ -603,6 +603,7 @@ check()
 #[test]
 fn test_tests_and_properties_inside_scheme_and_module_execute() {
     let src = r#"
+@no_auto_test
 scheme Shift26(n: Nat = 26):
   fn helper(x: Int) -> Int:
     x % n

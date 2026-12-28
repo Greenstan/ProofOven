@@ -8,8 +8,30 @@ use proofoven_syntax::{
     UnaryOp,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Write};
+
+const CODE_ACTION_KIND_REFACTOR_REWRITE: &str = "refactor.rewrite";
+const CODE_ACTION_KIND_QUICKFIX: &str = "quickfix";
+
+const SCHEME_ROLE_SUFFIXES: &[(&str, &str)] = &[
+    ("_encrypt", "encrypt"),
+    ("_decrypt", "decrypt"),
+    ("_encapsulate", "encapsulate"),
+    ("_decapsulate", "decapsulate"),
+    ("_keygen", "keygen"),
+    ("_verify", "verify"),
+    ("_encode", "encode"),
+    ("_decode", "decode"),
+    ("_encaps", "encapsulate"),
+    ("_decaps", "decapsulate"),
+    ("_sign", "sign"),
+    ("_enc", "encrypt"),
+    ("_dec", "decrypt"),
+    ("_gen", "keygen"),
+    ("_tag", "tag"),
+    ("_mac", "tag"),
+];
 
 const SYMBOL_MODULE: u32 = 2;
 const SYMBOL_CLASS: u32 = 5;
@@ -1328,6 +1350,642 @@ fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize) -> Vec<Va
     hints
 }
 
+fn split_scheme_partner_name(name: &str) -> Option<(String, String, &'static str, &'static str)> {
+    let lower = name.to_ascii_lowercase();
+    for &(suffix, canonical) in SCHEME_ROLE_SUFFIXES {
+        if lower.ends_with(suffix) && name.len() > suffix.len() {
+            let raw_prefix = &name[..name.len() - suffix.len()];
+            let trimmed_prefix = raw_prefix.trim_end_matches('_');
+            if trimmed_prefix.is_empty()
+                || !trimmed_prefix.chars().any(|c| c.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+            return Some((
+                trimmed_prefix.to_ascii_lowercase(),
+                trimmed_prefix.to_string(),
+                canonical,
+                &suffix[1..],
+            ));
+        }
+    }
+    None
+}
+
+fn prefix_to_pascal_case(prefix: &str) -> String {
+    let mut out = String::new();
+    for seg in prefix.split('_').filter(|s| !s.is_empty()) {
+        let mut chars = seg.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            let rest: String = chars.collect();
+            let all_upper = rest.chars().any(|c| c.is_ascii_alphabetic())
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || !c.is_ascii_alphabetic());
+            if all_upper {
+                out.push_str(&rest.to_ascii_lowercase());
+            } else {
+                out.push_str(&rest);
+            }
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        format!("Scheme{out}")
+    } else {
+        out
+    }
+}
+
+fn line_start_of(source: &str, offset: usize) -> usize {
+    source[..offset.min(source.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0)
+}
+
+/// Computes the exact byte range `[effective_start, effective_end)` and leading indentation
+/// of a top-level declaration, trimming trailing blank lines, partial dedent indentation,
+/// and outer-indented comments that the lexer's `Dedent` span may have absorbed.
+fn decl_effective_byte_range(source: &str, span: Span) -> (usize, usize, String) {
+    let start_off = span.start.min(source.len());
+    let raw_end = span.end.max(start_off).min(source.len());
+    let line_start = line_start_of(source, start_off);
+    let prefix = &source[line_start..start_off];
+    let (effective_start, base_indent) = if prefix.bytes().all(|b| b == b' ' || b == b'\t') {
+        (line_start, prefix.to_string())
+    } else {
+        (start_off, String::new())
+    };
+
+    let mut end = raw_end;
+    while end > start_off {
+        if source.as_bytes()[end - 1] == b'\n' {
+            end -= 1;
+            if end > start_off && source.as_bytes()[end - 1] == b'\r' {
+                end -= 1;
+            }
+            continue;
+        }
+        let last_line_start = source[effective_start..end]
+            .rfind('\n')
+            .map(|i| effective_start + i + 1)
+            .unwrap_or(effective_start);
+        if last_line_start <= line_start {
+            break;
+        }
+        let line_text = &source[last_line_start..end];
+        let trimmed = line_text.trim();
+        let indent_len = line_text.len() - line_text.trim_start_matches([' ', '\t']).len();
+        let is_outer_comment = indent_len <= base_indent.len()
+            && (trimmed.starts_with("//")
+                || (trimmed.starts_with("/*") && trimmed.ends_with("*/")));
+        if trimmed.is_empty() || is_outer_comment {
+            end = last_line_start;
+        } else {
+            break;
+        }
+    }
+    while end > start_off && source.as_bytes()[end - 1] == b'\r' {
+        end -= 1;
+    }
+
+    (effective_start, end, base_indent)
+}
+
+fn trim_blank_edge_lines(slice: &str) -> Option<&str> {
+    let mut start = 0usize;
+    let mut found_start = false;
+    let mut pos = 0usize;
+    for raw_line in slice.split_inclusive('\n') {
+        if !raw_line.trim().is_empty() {
+            start = pos;
+            found_start = true;
+            break;
+        }
+        pos += raw_line.len();
+    }
+    if !found_start {
+        return None;
+    }
+
+    let mut end = slice.len();
+    while end > start {
+        if slice.as_bytes()[end - 1] == b'\n' {
+            end -= 1;
+            if end > start && slice.as_bytes()[end - 1] == b'\r' {
+                end -= 1;
+            }
+            continue;
+        }
+        let line_start = slice[start..end]
+            .rfind('\n')
+            .map(|i| start + i + 1)
+            .unwrap_or(start);
+        if slice[line_start..end].trim().is_empty() {
+            end = line_start;
+        } else {
+            break;
+        }
+    }
+    if end > start {
+        Some(&slice[start..end])
+    } else {
+        None
+    }
+}
+
+fn replace_body_sibling_refs(body: &str, renames: &[(&str, &str)]) -> String {
+    if renames.is_empty() {
+        return body.to_string();
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut in_line_comment = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            out.push(b as char);
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push_str(&body[i..i + 2]);
+                i += 2;
+                continue;
+            }
+            let ch = body[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_line_comment = true;
+            out.push_str("//");
+            i += 2;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let ident_start = i;
+            let mut ident_end = i + 1;
+            while ident_end < bytes.len() && is_ident_byte(bytes[ident_end]) {
+                ident_end += 1;
+            }
+            let ident = &body[ident_start..ident_end];
+            let preceded_by_dot = ident_start > 0 && bytes[ident_start - 1] == b'.';
+            if !preceded_by_dot
+                && let Some(&(_, replacement)) = renames.iter().find(|&&(from, _)| from == ident)
+            {
+                out.push_str(replacement);
+            } else {
+                out.push_str(ident);
+            }
+            i = ident_end;
+            continue;
+        }
+        let ch = body[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn rewrite_fn_as_scheme_method(
+    fn_slice: &str,
+    old_name: &str,
+    new_name: &str,
+    renames: &[(&str, &str)],
+) -> String {
+    // Skip leading blank lines, `@attr` lines, and `//` comment lines to find the `fn` header.
+    let mut scan = 0usize;
+    while scan < fn_slice.len() {
+        let rest = &fn_slice[scan..];
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with('@') || trimmed.starts_with("//") || trimmed.starts_with('\n') || trimmed.starts_with('\r') {
+            if let Some(nl) = rest.find('\n') {
+                scan += nl + 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let mut renamed = fn_slice.to_string();
+    let header_rest = &fn_slice[scan..];
+    let ws_len = header_rest.len() - header_rest.trim_start_matches([' ', '\t']).len();
+    let after_ws = &header_rest[ws_len..];
+    if let Some(after_fn) = after_ws.strip_prefix("fn") {
+        let sep_len = after_fn.len() - after_fn.trim_start_matches([' ', '\t']).len();
+        if sep_len > 0 {
+            let name_offset = scan + ws_len + 2 + sep_len;
+            if fn_slice[name_offset..].starts_with(old_name) {
+                let name_end = name_offset + old_name.len();
+                let boundary_ok =
+                    name_end == fn_slice.len() || !is_ident_byte(fn_slice.as_bytes()[name_end]);
+                if boundary_ok {
+                    let body_rewritten = replace_body_sibling_refs(&fn_slice[name_end..], renames);
+                    renamed = format!("{}{new_name}{body_rewritten}", &fn_slice[..name_offset]);
+                }
+            }
+        }
+    }
+
+    renamed
+        .split('\n')
+        .map(|line| {
+            let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+            if line_no_cr.trim().is_empty() {
+                String::new()
+            } else {
+                format!("  {line_no_cr}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn code_action_kind_matches_filter(kind: &str, only: Option<&[String]>) -> bool {
+    match only {
+        None | Some([]) => true,
+        Some(filters) => filters
+            .iter()
+            .any(|req| kind == req || kind.starts_with(&format!("{req}."))),
+    }
+}
+
+struct PartnerFnInfo<'a> {
+    name: &'a str,
+    original_prefix: String,
+    canonical_role: &'static str,
+    raw_suffix: &'static str,
+    eff_start: usize,
+    eff_end: usize,
+    start_line: usize,
+    end_line: usize,
+    base_indent: String,
+}
+
+fn collect_partner_group_actions(
+    uri: &str,
+    source: &str,
+    decls: &[Spanned<TopDecl>],
+    req_start_line: usize,
+    req_end_line: usize,
+    out: &mut Vec<Value>,
+) {
+    let mut group_order: Vec<String> = Vec::new();
+    let mut groups: BTreeMap<String, Vec<PartnerFnInfo<'_>>> = BTreeMap::new();
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Fn { name, .. } => {
+                if let Some((prefix_key, original_prefix, canonical_role, raw_suffix)) =
+                    split_scheme_partner_name(name)
+                {
+                    let (eff_start, eff_end, base_indent) =
+                        decl_effective_byte_range(source, decl.span);
+                    let (start_line, _) = offset_to_lsp_pos(source, eff_start);
+                    let (end_line, _) = offset_to_lsp_pos(source, eff_end);
+                    if !groups.contains_key(&prefix_key) {
+                        group_order.push(prefix_key.clone());
+                    }
+                    groups.entry(prefix_key).or_default().push(PartnerFnInfo {
+                        name: name.as_str(),
+                        original_prefix,
+                        canonical_role,
+                        raw_suffix,
+                        eff_start,
+                        eff_end,
+                        start_line,
+                        end_line,
+                        base_indent,
+                    });
+                }
+            }
+            TopDecl::Module { body, .. } => {
+                collect_partner_group_actions(uri, source, body, req_start_line, req_end_line, out);
+            }
+            _ => {}
+        }
+    }
+
+    for prefix_key in group_order {
+        let Some(mut members) = groups.remove(&prefix_key) else {
+            continue;
+        };
+        if members.len() < 2 {
+            continue;
+        }
+        let distinct_roles: BTreeSet<&str> = members.iter().map(|m| m.canonical_role).collect();
+        if distinct_roles.len() < 2 {
+            continue;
+        }
+        members.sort_by_key(|m| m.eff_start);
+
+        let overlaps_request = members
+            .iter()
+            .any(|m| req_start_line <= m.end_line && req_end_line >= m.start_line);
+        if !overlaps_request {
+            continue;
+        }
+
+        let pascal_name = prefix_to_pascal_case(&members[0].original_prefix);
+        let mut used_names: BTreeSet<&str> = BTreeSet::new();
+        let mut method_names: Vec<&str> = Vec::with_capacity(members.len());
+        for m in &members {
+            let preferred =
+                if proofoven_syntax::keywords::lookup_hard_keyword(m.canonical_role).is_some() {
+                    if m.canonical_role == "verify" {
+                        if distinct_roles.contains("sign") {
+                            "verify_sig"
+                        } else if distinct_roles.contains("tag") {
+                            "verify_tag"
+                        } else {
+                            "vrfy"
+                        }
+                    } else if proofoven_syntax::keywords::lookup_hard_keyword(m.raw_suffix)
+                        .is_none()
+                    {
+                        m.raw_suffix
+                    } else {
+                        m.name
+                    }
+                } else {
+                    m.canonical_role
+                };
+            let chosen = if used_names.insert(preferred) {
+                preferred
+            } else if proofoven_syntax::keywords::lookup_hard_keyword(m.raw_suffix).is_none()
+                && used_names.insert(m.raw_suffix)
+            {
+                m.raw_suffix
+            } else {
+                m.name
+            };
+            method_names.push(chosen);
+        }
+
+        let renames: Vec<(&str, &str)> = members
+            .iter()
+            .zip(method_names.iter())
+            .map(|(m, &new_name)| (m.name, new_name))
+            .collect();
+
+        let first_start = members.first().unwrap().eff_start;
+        let last_end = members.last().unwrap().eff_end;
+        let base_indent = &members[0].base_indent;
+
+        let mut new_text = format!("{base_indent}scheme {pascal_name}:");
+        for (m, &method_name) in members.iter().zip(method_names.iter()) {
+            let fn_slice = &source[m.eff_start..m.eff_end];
+            let rewritten = rewrite_fn_as_scheme_method(fn_slice, m.name, method_name, &renames);
+            new_text.push('\n');
+            new_text.push_str(&rewritten);
+        }
+
+        // Preserve any non-whitespace interleaved declarations or comments between non-contiguous partners.
+        for pair in members.windows(2) {
+            if pair[0].eff_end < pair[1].eff_start
+                && let Some(gap) = source.get(pair[0].eff_end..pair[1].eff_start)
+                && let Some(preserved) = trim_blank_edge_lines(gap)
+            {
+                new_text.push_str("\n\n");
+                new_text.push_str(preserved);
+            }
+        }
+
+        let edit_start = offset_to_lsp_pos(source, first_start);
+        let edit_end = offset_to_lsp_pos(source, last_end);
+        out.push(json!({
+            "title": format!("Group into `scheme {pascal_name}`"),
+            "kind": CODE_ACTION_KIND_REFACTOR_REWRITE,
+            "edit": {
+                "changes": {
+                    uri: [{
+                        "range": bounds_to_range_json(edit_start, edit_end),
+                        "newText": new_text,
+                    }]
+                }
+            }
+        }));
+    }
+}
+
+fn find_impl_header_edit_range(source: &str, span: Span, eff_end: usize) -> Option<(usize, usize, char)> {
+    let mut scan = span.start.min(eff_end);
+    while scan < eff_end {
+        let rest = &source[scan..eff_end];
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with('@') || trimmed.starts_with("//") || trimmed.starts_with('\n') || trimmed.starts_with('\r') {
+            if let Some(nl) = rest.find('\n') {
+                scan += nl + 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let rest = &source[scan..eff_end];
+    let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    let impl_start = scan + ws_len;
+    let after_ws = &source[impl_start..eff_end];
+    if !after_ws.starts_with("impl") {
+        return None;
+    }
+    let after_kw = impl_start + 4;
+    if after_kw < eff_end && is_ident_byte(source.as_bytes()[after_kw]) {
+        return None;
+    }
+
+    let bytes = source.as_bytes();
+    let mut i = after_kw;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_str = false;
+    while i < eff_end {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < eff_end {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b':' | b'{' if paren_depth == 0 && bracket_depth == 0 => {
+                return Some((impl_start, i, b as char));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn format_impl_to_scheme_header(path: &[String], for_ty: Option<&TypeExpr>, opener: char) -> String {
+    let mut header = if let Some(TypeExpr::Named { path: for_path, .. }) = for_ty
+        && let Some(target_name) = for_path.last()
+    {
+        if path.len() == 1 && proofoven_syntax::keywords::is_scheme_kind(&path[0]) {
+            format!("scheme {target_name} is {}", path[0])
+        } else {
+            format!("scheme {target_name}")
+        }
+    } else if let Some(target_name) = path.last() {
+        format!("scheme {target_name}")
+    } else {
+        "scheme Unnamed".to_string()
+    };
+
+    if opener == '{' {
+        header.push(' ');
+    }
+    header
+}
+
+fn collect_impl_quickfix_actions(
+    uri: &str,
+    source: &str,
+    decls: &[Spanned<TopDecl>],
+    doc_diagnostics: &[Value],
+    req_start_line: usize,
+    req_end_line: usize,
+    out: &mut Vec<Value>,
+) {
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Impl {
+                path, for_ty, body, ..
+            } => {
+                let (eff_start, eff_end, _) = decl_effective_byte_range(source, decl.span);
+                let (start_line, _) = offset_to_lsp_pos(source, eff_start);
+                let (end_line, _) = offset_to_lsp_pos(source, eff_end);
+                if req_start_line <= end_line && req_end_line >= start_line {
+                    if let Some((header_start, header_end, opener)) =
+                        find_impl_header_edit_range(source, decl.span, eff_end)
+                    {
+                        let replacement =
+                            format_impl_to_scheme_header(path, for_ty.as_ref(), opener);
+                        let edit_start = offset_to_lsp_pos(source, header_start);
+                        let edit_end = offset_to_lsp_pos(source, header_end);
+                        let matching_diags: Vec<Value> = doc_diagnostics
+                            .iter()
+                            .filter(|d| {
+                                d.get("code").and_then(Value::as_str) == Some("W_IMPL_IGNORED")
+                                    && d.pointer("/range/start/line")
+                                        .and_then(Value::as_u64)
+                                        .is_some_and(|l| {
+                                            let line = l as usize;
+                                            line >= start_line && line <= end_line
+                                        })
+                            })
+                            .cloned()
+                            .collect();
+
+                        let mut action = json!({
+                            "title": "Convert `impl` block to `scheme`",
+                            "kind": CODE_ACTION_KIND_QUICKFIX,
+                            "isPreferred": true,
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": bounds_to_range_json(edit_start, edit_end),
+                                        "newText": replacement,
+                                    }]
+                                }
+                            }
+                        });
+                        if !matching_diags.is_empty() {
+                            action["diagnostics"] = Value::Array(matching_diags);
+                        }
+                        out.push(action);
+                    }
+                }
+                collect_impl_quickfix_actions(
+                    uri,
+                    source,
+                    body,
+                    doc_diagnostics,
+                    req_start_line,
+                    req_end_line,
+                    out,
+                );
+            }
+            TopDecl::Module { body, .. } | TopDecl::Algebra { body, .. } => {
+                collect_impl_quickfix_actions(
+                    uri,
+                    source,
+                    body,
+                    doc_diagnostics,
+                    req_start_line,
+                    req_end_line,
+                    out,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn collect_code_actions(
+    uri: &str,
+    source: &str,
+    ast: &SourceFile,
+    doc_diagnostics: &[Value],
+    req_start_line: usize,
+    req_end_line: usize,
+    only_kinds: Option<&[String]>,
+) -> Vec<Value> {
+    let mut actions = Vec::new();
+    if code_action_kind_matches_filter(CODE_ACTION_KIND_REFACTOR_REWRITE, only_kinds) {
+        collect_partner_group_actions(
+            uri,
+            source,
+            &ast.items,
+            req_start_line,
+            req_end_line,
+            &mut actions,
+        );
+    }
+    if code_action_kind_matches_filter(CODE_ACTION_KIND_QUICKFIX, only_kinds) {
+        collect_impl_quickfix_actions(
+            uri,
+            source,
+            &ast.items,
+            doc_diagnostics,
+            req_start_line,
+            req_end_line,
+            &mut actions,
+        );
+    }
+    actions
+}
+
 fn collect_code_lenses(uri: &str, text: &str) -> Vec<Value> {
     let mut lenses = Vec::new();
     for (line_idx, line) in text.lines().enumerate() {
@@ -1412,6 +2070,12 @@ impl LspState {
                             "inlayHintProvider": true,
                             "codeLensProvider": {
                                 "resolveProvider": false,
+                            },
+                            "codeActionProvider": {
+                                "codeActionKinds": [
+                                    CODE_ACTION_KIND_REFACTOR_REWRITE,
+                                    CODE_ACTION_KIND_QUICKFIX,
+                                ],
                             },
                         },
                         "serverInfo": {
@@ -1601,6 +2265,59 @@ impl LspState {
                     "jsonrpc": "2.0",
                     "id": id.unwrap_or(Value::Null),
                     "result": lenses,
+                });
+                (vec![resp], None)
+            }
+            "textDocument/codeAction" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let start_line = msg
+                    .pointer("/params/range/start/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let end_line = msg
+                    .pointer("/params/range/end/line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(start_line);
+                let (req_start_line, req_end_line) = if start_line <= end_line {
+                    (start_line, end_line)
+                } else {
+                    (end_line, start_line)
+                };
+                let only_kinds: Option<Vec<String>> = msg
+                    .pointer("/params/context/only")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    });
+
+                let actions = self
+                    .cache
+                    .get(uri)
+                    .and_then(|doc| {
+                        let ast = doc.ast.as_ref()?;
+                        Some(collect_code_actions(
+                            uri,
+                            &doc.text,
+                            ast,
+                            &doc.diagnostics,
+                            req_start_line,
+                            req_end_line,
+                            only_kinds.as_deref(),
+                        ))
+                    })
+                    .unwrap_or_default();
+
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": actions,
                 });
                 (vec![resp], None)
             }

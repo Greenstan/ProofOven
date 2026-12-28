@@ -1,0 +1,6 @@
+// Standard Commitment Binding security notion (Spec 15 Sec. 3.3).
+// Advantage: Pr[Binding(C, A)]
+game Binding(C: Commit, A: adversary):
+  pp <- C.setup()
+  (com, m0, r0, m1, r1) <- A.open_two(pp)
+  return m0 != m1 and C.verify(pp, com, m0, r0) and C.verify(pp, com, m1, r1)

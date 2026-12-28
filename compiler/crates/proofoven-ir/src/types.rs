@@ -144,6 +144,8 @@ pub struct TypedIr {
     pub effects: Vec<Effect>,
     pub bigo_estimates: Vec<BigOEstimate>,
     pub stripped_non_semantic_count: usize,
+    #[serde(default)]
+    pub schemes: Vec<crate::schemes::SchemeInfo>,
     pub ast: SourceFile,
 }
 

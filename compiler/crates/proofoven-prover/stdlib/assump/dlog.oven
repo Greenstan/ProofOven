@@ -1,0 +1,7 @@
+// Standard Discrete Logarithm (DLOG) assumption game (Spec 15 Sec. 3.3).
+// Advantage: Pr[DLOG.Solve(G, B)]
+assumption DLOG(G):
+  game Solve(B: adversary):
+    x <-$ G.Scalar
+    x_hat <- B.solve(G.g ^ x)
+    return x_hat == x

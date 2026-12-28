@@ -33,6 +33,7 @@ fn make_ir(level: Level, protos: Vec<ProtoItem>, theorems: Vec<TheoremItem>) -> 
         theorem_items: theorems,
         effects: Vec::new(),
         bigo_estimates: Vec::new(),
+        schemes: Vec::new(),
         stripped_non_semantic_count: 0,
         ast: SourceFile {
             items: Vec::new(),

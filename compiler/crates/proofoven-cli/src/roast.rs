@@ -1426,6 +1426,69 @@ pub fn cmd_bench(
     0
 }
 
+/// Resolve `exec.property_trials` (with optional profile override) from the nearest
+/// `ProofOven.kitchen` manifest for `file` (`TOOL-01`).
+///
+/// Precedence: `@auto_test(trials)` > `kitchen.exec.property_trials` > default `256`.
+/// Returns `None` when no manifest explicitly configures `property_trials`.
+fn resolve_kitchen_property_trials(
+    file: &Path,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+) -> Option<usize> {
+    let extract_from_manifest = |manifest_path: &Path| -> Option<usize> {
+        let raw = fs::read_to_string(manifest_path).ok()?;
+        let manifest = crate::kitchen::KitchenManifest::parse_toml(&raw).ok()?;
+        let prof_trials = resolved
+            .profile_name
+            .as_deref()
+            .and_then(|p| manifest.profile.get(p))
+            .and_then(|p| p.property_trials);
+        prof_trials.or(manifest.exec.property_trials)
+    };
+
+    // 1. Walk ancestors of `file` first so a file inside a workspace with its own
+    //    `ProofOven.kitchen` picks up that workspace's `exec.property_trials` even when
+    //    `oven test <path>` is invoked from another directory.
+    let start_dir = if file.is_absolute() {
+        file.parent().map(PathBuf::from)
+    } else {
+        std::env::current_dir()
+            .ok()
+            .map(|cwd| cwd.join(file))
+            .and_then(|p| p.parent().map(PathBuf::from))
+    };
+    if let Some(mut cur) = start_dir {
+        loop {
+            let candidate = cur.join("ProofOven.kitchen");
+            if candidate.is_file() {
+                return extract_from_manifest(&candidate);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+
+    // 2. Fallback to the CLI-discovered `manifest_dir` (e.g. `--manifest` or cwd manifest).
+    if let Some(dir) = manifest_dir {
+        let candidate = dir.join("ProofOven.kitchen");
+        if candidate.is_file() {
+            if let Some(n) = extract_from_manifest(&candidate) {
+                return Some(n);
+            }
+        }
+        if resolved.property_trials != ResolvedConfig::default().property_trials {
+            return Some(resolved.property_trials);
+        }
+    }
+
+    if resolved.property_trials != ResolvedConfig::default().property_trials {
+        return Some(resolved.property_trials);
+    }
+    None
+}
+
 pub fn cmd_test(
     files: &[PathBuf],
     seed: Option<&str>,
@@ -1495,6 +1558,7 @@ pub fn cmd_test(
             failed += 1;
             continue;
         }
+        opts.default_property_trials = resolve_kitchen_property_trials(path, resolved, manifest_dir);
         match run_tests(&ast, opts) {
             Ok(outcomes) => {
                 for o in outcomes {

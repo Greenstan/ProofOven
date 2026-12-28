@@ -9,6 +9,7 @@ pub mod lower;
 pub mod names;
 pub mod primitives;
 pub mod resolve;
+pub mod schemes;
 pub mod threat;
 pub mod type_canon;
 pub mod typecheck;

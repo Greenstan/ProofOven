@@ -1,0 +1,20 @@
+// Standard Strong Pseudorandom Permutation (SPRP) security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[SPRP_Real(E, A)] - Pr[SPRP_Ideal(A)]|
+// Note: Slice 2 will add inline `oracle Enc(x)` and `oracle Dec(y)` with `with Enc[q], Dec[q]`.
+game SPRP_Real(E: BlockCipher, A: adversary):
+  k <- E.keygen()
+  x <- A.query_enc()
+  y <- E.encrypt(k, x)
+  y2 <- A.query_dec(y)
+  x2 <- E.decrypt(k, y2)
+  b <- A.distinguish(y, x2)
+  return b
+
+game SPRP_Ideal(A: adversary):
+  P <-$ Perm(Bits(128))
+  x <- A.query_enc()
+  y = P(x)
+  y2 <- A.query_dec(y)
+  x2 = (P^-1)(y2)
+  b <- A.distinguish(y, x2)
+  return b

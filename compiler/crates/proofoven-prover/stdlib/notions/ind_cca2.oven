@@ -1,0 +1,15 @@
+// Standard PKE IND-CCA2 security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[IND_CCA2(S, A)] - 1/2|
+// Note: Slice 2 will add inline `oracle Dec(c)` with guard `c != c_star` and `with Dec[q_D]`.
+game IND_CCA2(S: PKE, A: adversary):
+  (pk, sk) <- S.keygen()
+  c_pre <- A.query_dec_pre(pk)
+  m_pre <- S.decrypt(sk, c_pre)
+  (m0, m1) <- A.choose(pk, m_pre)
+  b <-$ Bool
+  c_star <- S.encrypt(pk, if b then m1 else m0)
+  c_post <- A.query_dec_post(c_star)
+  verify c_post != c_star
+  m_post <- S.decrypt(sk, c_post)
+  b2 <- A.guess(c_star, m_post)
+  return b2 == b

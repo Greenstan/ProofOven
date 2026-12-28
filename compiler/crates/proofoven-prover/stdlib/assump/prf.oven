@@ -1,0 +1,16 @@
+// Standard Pseudorandom Function (PRF) assumption games (Spec 15 Sec. 3.3).
+// Advantage: |Pr[PRF.Real(F, B)] - Pr[PRF.Ideal(F, B)]|
+// Note: Slice 2 will add inline oracle access (`with Eval[q]`).
+assumption PRF(F):
+  game Real(B: adversary):
+    k <- F.keygen()
+    x <- B.query()
+    y <- F.eval(k, x)
+    out <- B.distinguish(y)
+    return out
+
+  game Ideal(B: adversary):
+    x <- B.query()
+    y <-$ F.Output
+    out <- B.distinguish(y)
+    return out

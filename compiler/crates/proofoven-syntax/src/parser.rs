@@ -1609,6 +1609,32 @@ impl<'a> Parser<'a> {
             return self.parse_fn_decl(attrs, start);
         }
 
+        // Shorthand `verify(...) -> Bool:` method head inside a `scheme` (Sig/MAC contract).
+        if matches!(self.peek().kind, TokenKind::Verify)
+            && matches!(self.peek_at(1).kind, TokenKind::LParen)
+        {
+            self.advance(); // 'verify'
+            let params = self.parse_param_list();
+            let ret = if self.eat(&TokenKind::Arrow).is_some() {
+                Some(self.parse_type())
+            } else {
+                None
+            };
+            let body = self.parse_stmt_block();
+            return Some(Spanned::new(
+                TopDecl::Fn {
+                    attrs,
+                    name: "verify".to_string(),
+                    params,
+                    ret,
+                    cost: None,
+                    decreases: None,
+                    body,
+                },
+                start.merge(self.prev_span()),
+            ));
+        }
+
         if let TokenKind::Ident(kw) = self.peek().kind.clone() {
             match kw.as_str() {
                 "const"
@@ -4107,7 +4133,12 @@ impl<'a> Parser<'a> {
 
     fn parse_fn_decl(&mut self, mut attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'fn'
-        let name = self.expect_ident("function name")?.node;
+        let name = if matches!(self.peek().kind, TokenKind::Verify) {
+            self.advance();
+            "verify".to_string()
+        } else {
+            self.expect_ident("function name")?.node
+        };
         let params = if self.check(&TokenKind::LParen) {
             self.parse_param_list()
         } else {

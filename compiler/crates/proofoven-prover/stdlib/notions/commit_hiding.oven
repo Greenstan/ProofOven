@@ -1,0 +1,9 @@
+// Standard Commitment Hiding security notion (Spec 15 Sec. 3.3).
+// Advantage: |Pr[Hiding(C, A)] - 1/2|
+game Hiding(C: Commit, A: adversary):
+  pp <- C.setup()
+  (m0, m1) <- A.choose(pp)
+  b <-$ Bool
+  (com, open) <- C.commit(pp, if b then m1 else m0)
+  b2 <- A.guess(com)
+  return b2 == b

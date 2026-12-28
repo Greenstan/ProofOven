@@ -1,0 +1,11 @@
+// Standard Strong Existential Unforgeability under Chosen-Message Attack (sUF-CMA) (Spec 15 Sec. 3.3).
+// Advantage: Pr[sUF_CMA(S, A)]
+// Note: Slice 2 will add inline `oracle Sign(m)` logging `(m, sig)` into `Q` with `with Sign[q_S]`.
+game sUF_CMA(S: Sig, A: adversary):
+  (pk, sk) <- S.keygen()
+  Q = {}
+  m_q <- A.query(pk)
+  sig_q <- S.sign(sk, m_q)
+  Q = Q union {(m_q, sig_q)}
+  (m, sig) <- A.forge(pk, sig_q)
+  return S.verify(pk, m, sig) and not ((m, sig) in Q)
