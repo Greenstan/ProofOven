@@ -2180,6 +2180,7 @@ impl EvalSession {
                     "unknown Matrix field '{other}'"
                 ))),
             },
+            Value::Lattice(lat) => stdlib::lattice::get_field(&lat, field).map_err(ControlFlow::Error),
             Value::Map(m) => {
                 if let Some(v) = m.get(field) {
                     return Ok(v.clone());
@@ -2397,6 +2398,23 @@ impl EvalSession {
                 // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
                 if let Some(Value::Str(target)) = m.get("__call") {
                     return stdlib::call_builtin(target, &pos_args, &named_args, self);
+                }
+                // Bound method on Value::Lattice (e.g., L.lll(delta = 0.99), L.cvp(t))
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "LatticeMethod") {
+                    let method = m
+                        .get("__method")
+                        .and_then(|v| v.as_str().ok())
+                        .ok_or("invalid LatticeMethod: missing __method")?;
+                    let Some(Value::Lattice(lat)) = m.get("__self") else {
+                        return Err("invalid LatticeMethod: missing __self Lattice".to_string());
+                    };
+                    return stdlib::lattice::call_method(
+                        lat,
+                        method,
+                        &pos_args,
+                        &named_args,
+                        self,
+                    );
                 }
                 // First-class GF(2^n) field constructor: F(x)
                 if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
@@ -5006,6 +5024,28 @@ pub(crate) fn eval_bin_in(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> 
             Ok(Value::Bool(m.contains_key(&k)))
         }
         Value::Str(hay) => Ok(Value::Bool(hay.contains(lv.as_str().map_err(ControlFlow::Error)?))),
+        Value::Lattice(lat) => {
+            let elems = match lv {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(ControlFlow::Error(format!(
+                        "'in' Lattice expects integer List/Tuple on LHS, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            if elems.len() != lat.dim {
+                return Ok(Value::Bool(false));
+            }
+            let mut vec = Vec::with_capacity(elems.len());
+            for x in elems {
+                match value_to_bigint(x) {
+                    Ok(bi) => vec.push(bi),
+                    Err(_) => return Ok(Value::Bool(false)),
+                }
+            }
+            Ok(Value::Bool(proofoven_lattice::contains(&lat.rows(), &vec)))
+        }
         other => Err(ControlFlow::Error(format!("'in' unsupported for RHS {}", other.type_name()))),
     }
 }

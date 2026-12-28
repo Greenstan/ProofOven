@@ -237,6 +237,58 @@ test "RSA-OAEP, RSA-PSS & SPECK-128/128":
 `,
   },
   {
+    id: 'lattice-reduction-ntru',
+    name: 'Lattices: LLL/BKZ, q-ary SIS & Toy NTRU',
+    tagline: 'First-class std.lattice.Lattice with HNF equality, v in L, q-ary SIS, and BKZ-20 NTRU recovery',
+    defaultCmd: 'roast',
+    code: `import std.lattice.Lattice
+
+fn norm_sq(v: Int[*]) -> Int:
+  sum([ x * x | x in v ])
+
+test "LLL/BKZ, HNF equality, q-ary SIS, and toy NTRU recovery":
+  // 1. LLL reduction, unimodular transform, HNF equality, and membership
+  L = Lattice([
+    [1, 1, 1],
+    [-1, 0, 2],
+    [3, 5, 6]
+  ])
+  (L_red, U) = L.lll_with_transform(delta = 0.99)
+  assert(L_red.is_lll_reduced(0.99))
+  assert(L == L_red)
+  assert(U * L.basis == L_red.basis)
+  assert(L_red.basis[0] in L)
+  assert(not ([1, 0, 0] in L))
+
+  // 2. q-ary SIS short vector via Lattice.q_ary_perp + LLL
+  q_sis = 97
+  A = [
+    [12, 35, 71, 4, 53],
+    [29, 14, 63, 88, 17]
+  ]
+  L_sis = Lattice.q_ary_perp(A, q_sis)
+  x = L_sis.lll().basis[0]
+  assert(x in L_sis and norm_sq(x) > 0)
+  for r in 0..len(A):
+    acc = 0
+    for c in 0..len(x):
+      acc += A[r][c] * x[c]
+    assert(acc % q_sis == 0)
+
+  // 3. Toy NTRU key recovery (N = 7, q = 127) via BKZ-20
+  q_ntru = 127
+  h = [2, 55, 98, 51, 116, 107, 16]
+  L_ntru = Lattice.ntru(h, q_ntru)
+  L_ntru_red = L_ntru.bkz(20)
+  assert(L_ntru == L_ntru_red)
+  v = L_ntru_red.basis[0]
+  assert(v in L_ntru and norm_sq(v) == 7)
+
+  print("SIS short vector:", x, "norm^2 =", norm_sq(x))
+  print("NTRU recovered (f, g):", v, "norm^2 =", norm_sq(v))
+`,
+  },
+  {
     id: 'frost-traitor',
     name: 'FROST Threshold Sig & Traitor Tracing',
     tagline: 'RFC 9591 2-of-3 FROST Schnorr signatures & PLBE black-box TraitorTracing (std.adv.*)',

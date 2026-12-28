@@ -133,6 +133,33 @@ oven attack --from-trace reuse.oventrace.jsonl --format json
 oven attack candidates.json --select-key --format json
 ```
 
+### Scripting Custom Lattice Attacks in `.oven`
+
+Alongside automated `oven attack --pillar nt`, you can script custom lattice attacks directly in `.oven` using `std.lattice.Lattice` builders (`Lattice.ntru`, `Lattice.hnp`, `Lattice.knapsack`, `Lattice.kannan`, `Lattice.q_ary_perp`, `Lattice.q_ary_image`) paired with `.lll()`, `.bkz(block_size)`, `.svp()`, and `.cvp()` / `.cvp_exact()`. See [Lattices & Reduction (`std.lattice.Lattice`)](../stdlib/lattices.md) for the full API.
+
+```oven
+import std.lattice.Lattice
+
+test "Custom lattice attack scripts: NTRU, knapsack, Kannan CVP, and HNP":
+  // 1. Toy NTRU key recovery (N = 7, q = 127)
+  L_ntru = Lattice.ntru([2, 55, 98, 51, 116, 107, 16], 127).bkz(20)
+  v_ntru = L_ntru.basis[0]
+  assert(sum([ x * x | x in v_ntru ]) == 7)
+
+  // 2. Low-density subset-sum / knapsack attack
+  L_ks = Lattice.knapsack([3, 7, 15, 31, 63], 49).lll()
+  assert(L_ks.is_lll_reduced())
+
+  // 3. Kannan CVP-to-SVP embedding
+  B = Lattice([[10, 0], [0, 10]])
+  L_emb = Lattice.kannan(B, [11, 19], 1).lll()
+  assert(L_emb.dim == 3)
+
+  // 4. Hidden Number Problem lattice construction from leaked-MSB samples
+  L_hnp = Lattice.hnp(257, [(17, 42, 4), (91, 113, 4), (205, 19, 4)]).lll()
+  assert(L_hnp.modulus == 257)
+```
+
 ---
 
 ## 2. User-Defined `detector` & `attack_model` Plugins

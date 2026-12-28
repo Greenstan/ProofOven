@@ -109,7 +109,7 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation — never bi
 | **6** | `&` | Left | Bitwise AND |
 | **5** | `xor`, `^^` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
 | **4** | `\|` | Left | Bitwise OR (bit exprs) / hybrid assumption OR (`assuming DDH \| MLWE`) |
-| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons, set subset (`<=`), set membership (`in`), indistinguishability |
+| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons (including basis-independent `L1 == L2` on `Lattice`), set subset (`<=`), set/lattice membership (`x in S`, `v in L`), indistinguishability |
 | **2** | `and`, `&&` | Left | Logical AND |
 | **1** | `or` | Left | Logical OR |
 | **0.5** | `\|>` | Left | Dataflow pipe (`x \|> f`, `x \|> g(a, b)`, `x \|> xor(k)`) |
@@ -127,7 +127,7 @@ Literals infer their numeric, field, or bitvector type from context — eliminat
 | :--- | :--- | :--- |
 | **Integers & Modular Rings** | `Nat`, `Int`, `Z_26`, `Z_q`, `Z(n)`, `Z_p^*`, `F_p` | `0`, `1`, `0x63`, `3329` infer width/modulus from surrounding type; `Z(n)` creates a modular ring |
 | **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0^lambda`); `hex"0011 22_33"` / `HEX"..."` byte literals |
-| **Extension & Poly Rings** | `GF(2^k, poly)`, `PolyRing(Z_q, X^256 + 1)` | Integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus |
+| **Extension, Poly & Lattice Types** | `GF(2^k, poly)`, `PolyRing(Z_q, X^256 + 1)`, `Matrix(F, rows)`, `Lattice(rows)` | Integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; exact `BigInt` lattices via `std.lattice.Lattice` with `L1 == L2` (HNF) and `v in L` |
 | **Reals & Probabilities** | `Real`, `Rat`, `Float`, `FixedPoint` | Exact rationals (`1/4`, `2^-128`) for bounds & TVD |
 | **Collections & Records** | `T[n]`, `T[*]`, `Set(T)`, `Map(K, V)`, `struct`, `enum` | Fixed-length arrays, dynamic lists, finite sets, maps |
 | **Quantum & Secret Types** | `Qubit`, `QReg(n)`, `Share(T, t)`, `Circuit(A -> B)` | Linear ownership inferred automatically for `Qubit`/`QReg` |

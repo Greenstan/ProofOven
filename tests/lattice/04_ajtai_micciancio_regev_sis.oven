@@ -1,0 +1,84 @@
+// Paper Test 04: Ajtai (STOC 1996) & Micciancio-Regev (FOCS 2004 / SICOMP 2007)
+// Short Integer Solution (SIS) Collision Finding in Lambda_q^perp(A)
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+
+fn ajtai_hash(A: List, x: List, q: Int) -> List:
+  k = len(A)
+  n = len(x)
+  out = []
+  for i in 0..k:
+    acc = 0
+    for j in 0..n:
+      acc = acc + A[i][j] * x[j]
+    out = push(out, acc % q)
+  return out
+
+fn vec_norm_sq(v: List) -> Int:
+  acc = 0
+  for i in 0..len(v):
+    acc = acc + v[i] * v[i]
+  return acc
+
+test "Ajtai (1996) / Micciancio-Regev SIS short vector and hash collision via LLL":
+  k = 4
+  n = 12
+  q = 257
+  beta = 16
+  beta_sq = beta * beta
+
+  // Deterministic k x n public hash matrix A in Z_q^{k x n}
+  A = []
+  state = 98765
+  for i in 0..k:
+    row = []
+    for j in 0..n:
+      state = (state * 1103515245 + 12345) % 2147483648
+      row = push(row, (state / 65536) % q)
+    A = push(A, row)
+
+  // Construct exact q-ary orthogonal lattice Lambda_q^perp(A) = { x in Z^n : A*x == 0 mod q }
+  L_perp = Lattice.q_ary_perp(A, q)
+  assert(L_perp.rank == n && L_perp.dim == n)
+  assert(L_perp.modulus == q)
+
+  // LLL reduction preserves exact lattice (HNF equality) and satisfies Lovasz condition
+  L_red = L_perp.lll()
+  assert(L_red == L_perp)
+  assert(L_red.is_lll_reduced())
+
+  // Pick shortest nonzero row x from reduced basis
+  B = L_red.basis
+  best_idx = -1
+  best_nsq = 0
+  for r in 0..len(B):
+    nsq = vec_norm_sq(B[r])
+    if nsq > 0 and (best_idx == -1 or nsq < best_nsq):
+      best_idx = r
+      best_nsq = nsq
+
+  assert(best_idx >= 0)
+  x = B[best_idx]
+
+  // Verify SIS solution properties: x in Lambda_q^perp(A), A*x == 0 (mod q), 0 < ||x||_2^2 < beta^2
+  assert(x in L_perp)
+  zero_k = [0, 0, 0, 0]
+  assert(ajtai_hash(A, x, q) == zero_k)
+  assert(best_nsq > 0 && best_nsq < beta_sq)
+
+  // Split x = x1 - x2 into two distinct non-negative short preimages colliding under f_A
+  x1 = []
+  x2 = []
+  for j in 0..n:
+    if x[j] >= 0:
+      x1 = push(x1, x[j])
+      x2 = push(x2, 0)
+    else:
+      x1 = push(x1, 0)
+      x2 = push(x2, -x[j])
+
+  assert(x1 != x2)
+  assert(vec_norm_sq(x1) + vec_norm_sq(x2) == best_nsq)
+  assert(ajtai_hash(A, x1, q) == ajtai_hash(A, x2, q))

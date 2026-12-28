@@ -47,6 +47,7 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
     items: [
       { title: 'Master Security Matrix', route: '/stdlib', badge: 'Matrix' },
       { title: 'Math & Algebra', route: '/stdlib/math-and-algebra' },
+      { title: 'Lattices & Reduction', route: '/stdlib/lattices' },
       { title: 'Bytes & Codecs', route: '/stdlib/bytes-and-codecs' },
       { title: 'Distributions & RNG', route: '/stdlib/distributions-and-rng' },
       { title: 'Hashing & MACs', route: '/stdlib/hashing-and-macs' },

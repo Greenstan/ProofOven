@@ -804,6 +804,16 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     maxLines: 95,
   },
   {
+    id: 'std_lattice',
+    title: 'std.lattice.Lattice (Integer Lattices, LLL/BKZ & Sampling)',
+    layer: 'rust-l0',
+    repoPath: 'compiler/crates/proofoven-eval/src/stdlib/lattice.rs',
+    moduleNotes: 'Exact BigInt Lattice namespace, q-ary/NTRU/HNP/knapsack/Kannan builders, 17 reduction/geometry/sampling methods, and HNF equality',
+    startMatch: /^pub fn lattice_namespace\(/,
+    endMatch: /^pub fn lattice_basis_to_matrix\(/,
+    maxLines: 110,
+  },
+  {
     id: 'std_dist',
     title: 'std.dist (Cryptographic Distributions)',
     layer: 'rust-l0',
@@ -976,6 +986,7 @@ export function resolveMatrixImplId(primitive: string, importPath: string): stri
   // Layer-0 Rust matches (check more specific composite names before inner curve names)
   if (/\bSigmaBullets\b/.test(p)) return 'SigmaBullets'
   if (/\bstd\.math\b/.test(p)) return 'std_math'
+  if (/\bstd\.lattice\b|\bLattice\b/.test(p) || /\bstd\.lattice\b/.test(imp)) return 'std_lattice'
   if (/\bstd\.linalg\b|\bstd\.poly\b/.test(p)) return 'std_poly'
   if (/\bstd\.bytes\b/.test(p)) return 'std_bytes'
   if (/\bstd\.io\b/.test(p)) return 'std_io'
@@ -1083,6 +1094,9 @@ export function resolveHeadingImplId(headingText: string, sourceRelPath: string)
   if (/\bRC4\b|\bECB\b|\bTextbookRSA\b/.test(h)) return 'RC4'
 
   if (/\bstd\.math\b/.test(h)) return 'std_math'
+  if (sourceRelPath === 'stdlib/lattices.md' || /\bstd\.lattice\b|\bLattice\b/.test(h)) {
+    return 'std_lattice'
+  }
   if (/\bGF\(2\^n\)/.test(h)) return 'GF2n'
   if (/\bstd\.linalg\b/.test(h)) return 'std_linalg'
   if (/\bstd\.poly\b/.test(h)) return 'std_poly'

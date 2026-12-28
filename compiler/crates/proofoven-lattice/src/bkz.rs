@@ -1,103 +1,152 @@
-use crate::lll::{compute_gso, lll_reduce};
+use crate::lll::{lll_reduce_with_transform_budget, ScaledGso};
+use crate::structure::mat_mul_bigint;
 use num_bigint::BigInt;
-use num_traits::{ToPrimitive, Zero};
+use num_integer::Integer;
+use num_traits::Zero;
 
-/// Bounded Schnorr-Euchner enumeration over a projected block `[j..=k]`.
-/// Returns integer coefficients `coeffs` (length `block_len`) of a shorter
-/// non-zero projected vector if one exists with strictly smaller norm than `b_star[j]`.
+/// Default per-block enumeration node budget (lower on `wasm32` to keep UI responsive).
+#[cfg(target_arch = "wasm32")]
+pub const DEFAULT_BKZ_MAX_NODES: usize = 15_000;
+
+/// Default per-block enumeration node budget on native targets.
+#[cfg(not(target_arch = "wasm32"))]
+pub const DEFAULT_BKZ_MAX_NODES: usize = 50_000;
+
+/// Bounded Schnorr-Euchner enumeration over a projected block `[j..=k]` with
+/// symmetry pruning (highest-index non-zero coefficient `> 0`).
+/// Returns `(Option<coeffs>, budget_hit)`.
 fn enumerate_block(
-    mu: &[Vec<f64>],
-    norm_sq: &[f64],
+    gso: &ScaledGso,
     j: usize,
     k: usize,
     max_nodes: usize,
-) -> Option<Vec<i64>> {
+) -> (Option<Vec<i64>>, bool) {
     let m = k - j + 1;
-    if m <= 1 || norm_sq[j] <= 1e-300 {
-        return None;
+    if m <= 1 || gso.is_zero[j] {
+        return (None, false);
     }
 
-    let mut best_norm = norm_sq[j] * 0.999_999;
+    // Build local mu and relative squared norms ||b*_{j+t}||^2 / ||b*_j||^2
+    let mut mu_local = vec![vec![0.0f64; m]; m];
+    let mut rel_norm_sq = vec![0.0f64; m];
+    for t in 0..m {
+        rel_norm_sq[t] = gso.norm_sq_ratio(j + t, j);
+        for s in 0..t {
+            mu_local[t][s] = gso.mu_f64(j + t, j + s);
+        }
+    }
+
+    let mut best_norm = 0.999_999f64;
     let mut best_coeffs: Option<Vec<i64>> = None;
     let mut nodes: usize = 0;
-
+    let mut budget_hit = false;
     let mut coeffs = vec![0i64; m];
+
     #[allow(clippy::too_many_arguments)]
     fn dfs(
         level: isize,
         m: usize,
-        j: usize,
         mu: &[Vec<f64>],
-        norm_sq: &[f64],
+        rel_norm_sq: &[f64],
         partial_norm: f64,
+        nonzero_seen: bool,
         coeffs: &mut [i64],
         best_norm: &mut f64,
         best_coeffs: &mut Option<Vec<i64>>,
         nodes: &mut usize,
         max_nodes: usize,
+        budget_hit: &mut bool,
     ) {
         if *nodes >= max_nodes {
+            *budget_hit = true;
             return;
         }
         *nodes += 1;
 
         if level < 0 {
-            if partial_norm < *best_norm && coeffs.iter().any(|&c| c != 0) {
-                *best_norm = partial_norm;
-                *best_coeffs = Some(coeffs.to_vec());
+            if nonzero_seen && partial_norm < *best_norm {
+                // Skip trivial ±e_0 (whose norm is 1.0, already >= best_norm, guard anyway)
+                let is_trivial = coeffs[0].abs() == 1 && coeffs[1..].iter().all(|&c| c == 0);
+                if !is_trivial {
+                    *best_norm = partial_norm;
+                    *best_coeffs = Some(coeffs.to_vec());
+                }
             }
             return;
         }
 
         let idx = level as usize;
-        let row = j + idx;
-        let bnorm = norm_sq[row];
-        if bnorm <= 1e-300 {
+        let bnorm = rel_norm_sq[idx];
+        if !bnorm.is_finite() || bnorm <= 1e-300 {
             return;
         }
+
         let mut center = 0.0f64;
         for t in (idx + 1)..m {
-            center -= (coeffs[t] as f64) * mu[j + t][row];
+            if coeffs[t] != 0 {
+                center -= (coeffs[t] as f64) * mu[t][idx];
+            }
         }
         let remain = *best_norm - partial_norm;
         if remain <= 0.0 {
             return;
         }
-        let radius = (remain / bnorm).sqrt();
-        let lo = (center - radius).ceil() as i64;
-        let hi = (center + radius).floor() as i64;
-        let c0 = center.round() as i64;
 
-        // Visit integers in Schnorr-Euchner zig-zag order around c0
-        let span = (hi - lo).clamp(0, 64);
-        for step in 0..=span {
+        let radius = (remain / bnorm).sqrt();
+        let mut lo_f = (center - radius).ceil();
+        let hi_f = (center + radius).floor();
+        if !nonzero_seen {
+            // Symmetry pruning: first non-zero coefficient must be > 0
+            lo_f = lo_f.max(0.0);
+        }
+        if lo_f > hi_f {
+            return;
+        }
+
+        let lo = lo_f.clamp(-1e12, 1e12) as i64;
+        let hi = hi_f.clamp(-1e12, 1e12) as i64;
+        let c0 = center.round().clamp(lo as f64, hi as f64) as i64;
+        let first_dir: i64 = if center >= (c0 as f64) { 1 } else { -1 };
+        let max_d = (hi - c0).max(c0 - lo);
+
+        for step in 0..=(2 * max_d) {
+            if *nodes >= max_nodes {
+                *budget_hit = true;
+                break;
+            }
             let cand = if step == 0 {
                 c0
             } else {
                 let d = (step + 1) / 2;
-                if step % 2 == 1 { c0 + d } else { c0 - d }
+                if step % 2 == 1 {
+                    c0 + first_dir * d
+                } else {
+                    c0 - first_dir * d
+                }
             };
             if cand < lo || cand > hi {
                 continue;
             }
             let diff = (cand as f64) - center;
             let new_norm = partial_norm + diff * diff * bnorm;
-            if new_norm < *best_norm {
-                coeffs[idx] = cand;
-                dfs(
-                    level - 1,
-                    m,
-                    j,
-                    mu,
-                    norm_sq,
-                    new_norm,
-                    coeffs,
-                    best_norm,
-                    best_coeffs,
-                    nodes,
-                    max_nodes,
-                );
+            if new_norm >= *best_norm {
+                break;
             }
+            coeffs[idx] = cand;
+            dfs(
+                level - 1,
+                m,
+                mu,
+                rel_norm_sq,
+                new_norm,
+                nonzero_seen || cand != 0,
+                coeffs,
+                best_norm,
+                best_coeffs,
+                nodes,
+                max_nodes,
+                budget_hit,
+            );
         }
         coeffs[idx] = 0;
     }
@@ -105,85 +154,140 @@ fn enumerate_block(
     dfs(
         (m as isize) - 1,
         m,
-        j,
-        mu,
-        norm_sq,
+        &mu_local,
+        &rel_norm_sq,
         0.0,
+        false,
         &mut coeffs,
         &mut best_norm,
         &mut best_coeffs,
         &mut nodes,
         max_nodes,
+        &mut budget_hit,
     );
-    best_coeffs
+
+    (best_coeffs, budget_hit)
 }
 
-/// Clean-room BKZ-`block_size` lattice reduction (block sizes `<= 20`) with
-/// bounded enumeration and LLL re-reduction after each insertion.
-pub fn bkz_reduce(basis: &[Vec<BigInt>], block_size: usize, max_tours: usize) -> Vec<Vec<BigInt>> {
-    let mut b = lll_reduce(basis, 0.99);
+/// Clean-room BKZ-`block_size` lattice reduction (supporting block sizes up to `40`)
+/// returning `(B_red, U, budget_hit)` where `U` is an exact `m x m` unimodular matrix
+/// satisfying `U * basis == B_red` and `|det(U)| == 1`.
+///
+/// Every enumerated vector is divided by the `gcd` of its coefficients so it is primitive
+/// before insertion, and `U` is tracked through the augmented `(n+1) x d` LLL step so
+/// unimodularity is preserved identically across every tour.
+pub fn bkz_reduce_with_transform(
+    basis: &[Vec<BigInt>],
+    block_size: usize,
+    max_tours: usize,
+    max_nodes: usize,
+) -> (Vec<Vec<BigInt>>, Vec<Vec<BigInt>>, bool) {
+    let (mut b, mut u, mut budget_hit) = lll_reduce_with_transform_budget(basis, 0.99, 200_000);
     let n = b.len();
-    let beta = block_size.clamp(2, 20);
-    if n <= 2 || beta <= 2 {
-        return b;
+    let beta = block_size.clamp(2, 40);
+    if n <= 2 || beta <= 2 || max_tours == 0 {
+        return (b, u, budget_hit);
     }
     let d = b[0].len();
-    let tours = max_tours.clamp(1, 32);
+    let tours = max_tours.min(64);
+    let node_cap = max_nodes.max(1);
 
-    for _ in 0..tours {
+    let mut last_tour_improved = false;
+    for _tour in 0..tours {
         let mut improved = false;
         for j in 0..(n - 1) {
             let k = (j + beta - 1).min(n - 1);
-            let max_bits = b
-                .iter()
-                .flat_map(|r| r.iter())
-                .map(|x| x.bits())
-                .max()
-                .unwrap_or(0);
-            let shift: u64 = max_bits.saturating_sub(400);
-            let bf: Vec<Vec<f64>> = b
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|x| {
-                            if shift == 0 {
-                                x.to_f64().unwrap_or(0.0)
-                            } else {
-                                (x >> shift).to_f64().unwrap_or(0.0)
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            let (mu, norm_sq, _) = compute_gso(&bf);
+            let gso = ScaledGso::compute(&b);
+            let (opt_coeffs, enum_hit) = enumerate_block(&gso, j, k, node_cap);
+            if enum_hit {
+                budget_hit = true;
+            }
 
-            if let Some(coeffs) = enumerate_block(&mu, &norm_sq, j, k, 25_000) {
-                // Build combined vector v = sum coeffs[t] * b[j + t]
+            if let Some(mut coeffs) = opt_coeffs {
+                // Make enumerated combination primitive by dividing by gcd of coefficients
+                let mut g = 0i64;
+                for &c in &coeffs {
+                    if c != 0 {
+                        g = g.gcd(&c.abs());
+                    }
+                }
+                if g > 1 {
+                    for c in &mut coeffs {
+                        *c /= g;
+                    }
+                }
+                if coeffs[0].abs() == 1 && coeffs[1..].iter().all(|&c| c == 0) {
+                    continue;
+                }
+
+                // Build v = sum_t coeffs[t] * b[j + t] and matching u_v = sum_t coeffs[t] * u[j + t]
                 let mut v = vec![BigInt::zero(); d];
+                let mut u_v = vec![BigInt::zero(); n];
                 for (t, &c) in coeffs.iter().enumerate() {
                     if c != 0 {
                         let cb = BigInt::from(c);
                         for l in 0..d {
                             v[l] += &cb * &b[j + t][l];
                         }
+                        for l in 0..n {
+                            u_v[l] += &cb * &u[j + t][l];
+                        }
                     }
                 }
-                if v.iter().any(|x| !x.is_zero()) {
-                    // Insert v before position j, reduce with LLL, drop zero row
-                    b.insert(j, v);
-                    b = lll_reduce(&b, 0.99);
-                    b.retain(|row| row.iter().any(|x| !x.is_zero()));
-                    while b.len() > n {
-                        b.pop();
+                if v.iter().all(|x| x.is_zero()) {
+                    continue;
+                }
+
+                // Insert v at position j in both b_aug and u_aug, run LLL with transform,
+                // then drop the single dependent zero row from both B and U.
+                let mut b_aug = b.clone();
+                let mut u_aug = u.clone();
+                b_aug.insert(j, v);
+                u_aug.insert(j, u_v);
+
+                let (b_lll, u_lll, lll_hit) =
+                    lll_reduce_with_transform_budget(&b_aug, 0.99, 200_000);
+                if lll_hit {
+                    budget_hit = true;
+                }
+
+                // Drop exactly one zero row (the newly introduced linear dependency)
+                if let Some(zero_pos) = b_lll
+                    .iter()
+                    .position(|row| row.iter().all(|x| x.is_zero()))
+                {
+                    let u_comb = mat_mul_bigint(&u_lll, &u_aug);
+                    let mut b_next = Vec::with_capacity(n);
+                    let mut u_next = Vec::with_capacity(n);
+                    for (idx, (brow, urow)) in b_lll.into_iter().zip(u_comb).enumerate() {
+                        if idx != zero_pos {
+                            b_next.push(brow);
+                            u_next.push(urow);
+                        }
                     }
-                    improved = true;
+                    if b_next.len() == n {
+                        b = b_next;
+                        u = u_next;
+                        improved = true;
+                    }
                 }
             }
         }
+        last_tour_improved = improved;
         if !improved {
             break;
         }
     }
 
-    b
+    if last_tour_improved {
+        budget_hit = true;
+    }
+
+    (b, u, budget_hit)
+}
+
+/// Clean-room BKZ-`block_size` lattice reduction (supporting block sizes up to `40`)
+/// with bounded enumeration and LLL re-reduction after each insertion.
+pub fn bkz_reduce(basis: &[Vec<BigInt>], block_size: usize, max_tours: usize) -> Vec<Vec<BigInt>> {
+    bkz_reduce_with_transform(basis, block_size, max_tours, DEFAULT_BKZ_MAX_NODES).0
 }

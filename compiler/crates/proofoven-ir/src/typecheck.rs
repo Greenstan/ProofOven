@@ -1072,6 +1072,19 @@ fn check_constant_time_decls(decls: &[&Spanned<TopDecl>], diags: &mut Vec<Diagno
     }
 }
 
+fn is_lattice_vartime_method(name: &str) -> bool {
+    matches!(
+        name,
+        "lll"
+            | "lll_with_transform"
+            | "bkz"
+            | "bkz_with_transform"
+            | "svp"
+            | "cvp_exact"
+            | "hnf"
+    )
+}
+
 fn expr_uses_secret(
     expr: &Expr,
     state: &SecretState,
@@ -1099,6 +1112,11 @@ fn expr_uses_secret(
                         }
                     }
                     return None;
+                }
+            }
+            if let Expr::Field { base, .. } = &callee.node {
+                if let Some(s) = expr_uses_secret(&base.node, state, summaries) {
+                    return Some(s);
                 }
             }
             for a in args {
@@ -1271,6 +1289,54 @@ fn check_ct_expr(
             check_ct_expr(fn_name, &rhs.node, rhs.span, state, fn_map, summaries, checked_calls, diags);
         }
         Expr::Call { callee, using, args } => {
+            // Variable-time lattice reduction / SVP / CVP / HNF operations on secret-tainted
+            // receivers or arguments are forbidden inside @constant_time functions.
+            let lattice_op: Option<(String, Option<String>)> = match &callee.node {
+                Expr::Field { base, field } if is_lattice_vartime_method(field) => {
+                    let sec = expr_uses_secret(&base.node, state, summaries)
+                        .or_else(|| {
+                            args.iter()
+                                .find_map(|a| expr_uses_secret(&a.value.node, state, summaries))
+                        })
+                        .or_else(|| {
+                            using
+                                .iter()
+                                .find_map(|(_, u)| expr_uses_secret(&u.node, state, summaries))
+                        });
+                    let op_label = match &base.node {
+                        Expr::Ident(owner) if owner == "Lattice" => format!("Lattice.{field}()"),
+                        _ => format!(".{field}()"),
+                    };
+                    Some((op_label, sec))
+                }
+                Expr::Ident(name) if is_lattice_vartime_method(name) => {
+                    let sec = args
+                        .iter()
+                        .find_map(|a| expr_uses_secret(&a.value.node, state, summaries))
+                        .or_else(|| {
+                            using
+                                .iter()
+                                .find_map(|(_, u)| expr_uses_secret(&u.node, state, summaries))
+                        });
+                    Some((format!("{name}()"), sec))
+                }
+                _ => None,
+            };
+            if let Some((op_label, Some(sec))) = lattice_op {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_SECRET_VARTIME_OP",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "secret value '{sec}' used in variable-time lattice operation '{op_label}' inside [constant_time] fn '{fn_name}' without declassify"
+                        ),
+                    )
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair("Lattice reduction (LLL/BKZ/HNF) and exact SVP/CVP enumeration are inherently data-dependent variable-time operations whose iteration counts and branch decisions leak secret basis or target geometry. Run lattice reduction only on public data, move it outside @constant_time, or explicitly wrap the operand with declassify(...)."),
+                );
+            }
+
             check_ct_expr(fn_name, &callee.node, callee.span, state, fn_map, summaries, checked_calls, diags);
             for (_, u) in using {
                 check_ct_expr(fn_name, &u.node, u.span, state, fn_map, summaries, checked_calls, diags);

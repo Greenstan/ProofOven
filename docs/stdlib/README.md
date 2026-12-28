@@ -11,7 +11,7 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)]`, `wasm32`-compatible layers:
 
 1. **Layer 0: Safe Rust Cryptographic Kernels (`compiler/crates/proofoven-eval/src/stdlib/`)**
-   Constant-time, performance-critical low-level primitives and runtime foundations implemented directly in safe Rust (33 viewer entries): `SHA256` / `SHA256_trace`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `RandomOracle`, `AES128` / `AES128_trace`, `AES_GCM`, `ChaCha20` / `ChaCha20_trace`, `ChaCha20_Poly1305`, `SPECK`, `Ascon`, `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `MLKEM`, `NTT_trace`, low-level legacy byte/block kernels (`DES`, `RC4`, `MD5`, `SHA1`, `CRC32`), plus math, algebra, distribution, and codec foundations (`std.math`, `GF(2^n)`, `std.linalg`, `std.poly`, `std.dist`, `std.bytes`, `std.text`, `std.io`).
+   Constant-time, performance-critical low-level primitives and runtime foundations implemented directly in safe Rust (34 viewer entries): `SHA256` / `SHA256_trace`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `RandomOracle`, `AES128` / `AES128_trace`, `AES_GCM`, `ChaCha20` / `ChaCha20_trace`, `ChaCha20_Poly1305`, `SPECK`, `Ascon`, `P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `MLKEM`, `NTT_trace`, low-level legacy byte/block kernels (`DES`, `RC4`, `MD5`, `SHA1`, `CRC32`), plus math, algebra, lattice, distribution, and codec foundations (`std.math`, `GF(2^n)`, `std.linalg`, `std.poly`, `std.lattice.Lattice`, `std.dist`, `std.bytes`, `std.text`, `std.io`).
 2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`, 13 modules / 48 viewer entries)**
    Higher-level modes, public-key constructions, ZKP and helper primitives, all 12 frontier schemes (including post-quantum `LatticeTLP`), classical ciphers, legacy mode wrappers, and canonical protocol templates written directly in ProofOven (`.oven`) and embedded at compile time across 13 modules:
    - `hmac_sha256.oven`: `HMAC_SHA256`
@@ -40,6 +40,7 @@ Clicking **View Code / View Implementation** on any primitive card on the docume
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`std.math` / `GF(2^n)` / `Z(n)`** (`totient`, `find_generator`) | `std.math` | `SECURE` | Algebraic building block (exact) | None (mathematical utility) | NIST/RFC field & modular arithmetic | [math-and-algebra.md](math-and-algebra.md) |
 | **`std.linalg` / `std.poly` (`ntt`/`intt`/`NTT_trace`)** | `std.linalg`, `std.poly` | `SECURE` | Algebraic building block (exact) | None (mathematical utility) | AES MDS, Shamir, FIPS 203 NTT | [math-and-algebra.md](math-and-algebra.md) |
+| **`std.lattice.Lattice`** (`lll`, `bkz`, `hnf`, `svp`/`cvp`, `q_ary_*`, `ntru`, `sample_gaussian`) | `std.lattice.Lattice` | `SECURE` *(var-time analysis/sampling)* | Exact `BigInt` lattice algebra | None (SVP/CVP/SIS/LWE parameter-dependent) | LLL/BKZ reduction, q-ary/NTRU/HNP builders, GPV sampling | [lattices.md](lattices.md) |
 | **Set Algebra (`-`, `<=`, `xor`, `inter`, `union`)** | Built-in `Set(T)` | `SECURE` | Exact finite-set semantics | None | PSI, functionalities, trace specs | [math-and-algebra.md](math-and-algebra.md) |
 | **`std.bytes` / `std.text` / `hex"..."`** | `std.bytes`, `std.text` | `SECURE` | Deterministic encoding | None (canonical framing) | RFC/NIST KATs, Fiat-Shamir framing | [bytes-and-codecs.md](bytes-and-codecs.md) |
 | **`std.io`** *(sandboxed)* | `std.io` | `SECURE` *(test/exec only)* | N/A (blocked in proofs: `E_PROOF_IMPURE_IO`) | None | NIST ACVP / Wycheproof vector I/O | [bytes-and-codecs.md](bytes-and-codecs.md) |
@@ -123,6 +124,7 @@ All 11 frontier primitives in `std.adv.*` ship as Layer-1 self-hosted `.oven` mo
 ```oven
 import std.math.{crt, egcd, mod_inv, mod_pow, is_prime, gcd, lcm, totient, is_primitive_root, find_generator, GF, Z}
 import std.linalg.{Matrix, transpose, mat_mul, det, inv, rref}
+import std.lattice.Lattice
 import std.poly.{poly_eval, lagrange_interp, ntt, intt, NTT_trace}
 import std.bytes.{to_bytes_be, from_bytes_be, chunks, reshape, flatten, rotl, rotr, transcript_encode}
 import std.text.{Alpha26, Hex, Utf8}

@@ -1,0 +1,206 @@
+// Paper Test 02: Hoffstein-Pipher-Silverman (NTRU, ANTS 1998)
+// & Coppersmith-Shamir Lattice Key-Recovery Attack (EUROCRYPT 1997)
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.math.mod_inv
+
+fn poly_zero(n: Int) -> List:
+  out = []
+  for i in 0..n:
+    out = push(out, 0)
+  return out
+
+fn poly_mod(a: List, q: Int) -> List:
+  out = []
+  for i in 0..len(a):
+    out = push(out, a[i] % q)
+  return out
+
+fn poly_center(a: List, q: Int) -> List:
+  half = q / 2
+  out = []
+  for i in 0..len(a):
+    v = a[i] % q
+    if v > half:
+      v = v - q
+    out = push(out, v)
+  return out
+
+fn poly_add_mod(a: List, b: List, q: Int) -> List:
+  out = []
+  for i in 0..len(a):
+    out = push(out, (a[i] + b[i]) % q)
+  return out
+
+fn poly_sub_mod(a: List, b: List, q: Int) -> List:
+  out = []
+  for i in 0..len(a):
+    out = push(out, (a[i] - b[i]) % q)
+  return out
+
+fn poly_scale_mod(a: List, s: Int, q: Int) -> List:
+  out = []
+  for i in 0..len(a):
+    out = push(out, (a[i] * s) % q)
+  return out
+
+// Cyclic convolution in Z_q[x] / (x^N - 1)
+fn poly_mul_mod(a: List, b: List, q: Int) -> List:
+  n = len(a)
+  out = poly_zero(n)
+  for i in 0..n:
+    if a[i] != 0:
+      for j in 0..n:
+        idx = (i + j) % n
+        out[idx] = (out[idx] + a[i] * b[j]) % q
+  return out
+
+// Exact cyclic inverse in Z_p[x] / (x^N - 1) for prime p via Gaussian elimination
+fn poly_inv_mod_prime(f: List, p: Int) -> List:
+  n = len(f)
+  // Augmented matrix [C(f) | e_0] where (C(f) * g)_j = (f * g)_j
+  mat = []
+  for j in 0..n:
+    row = []
+    for i in 0..n:
+      k = (j - i) % n
+      row = push(row, f[k] % p)
+    if j == 0:
+      row = push(row, 1)
+    else:
+      row = push(row, 0)
+    mat = push(mat, row)
+
+  for col in 0..n:
+    piv = -1
+    for r in col..n:
+      if piv == -1 && mat[r][col] != 0:
+        piv = r
+    if piv == -1:
+      return []
+    if piv != col:
+      tmp = mat[col]
+      mat[col] = mat[piv]
+      mat[piv] = tmp
+    inv_p = mod_inv(mat[col][col], p)
+    piv_r = mat[col]
+    for c in col..(n + 1):
+      piv_r[c] = (piv_r[c] * inv_p) % p
+    mat[col] = piv_r
+    for r in 0..n:
+      if r != col and mat[r][col] != 0:
+        cur_r = mat[r]
+        fac = cur_r[col]
+        for c in col..(n + 1):
+          cur_r[c] = (cur_r[c] - fac * piv_r[c]) % p
+        mat[r] = cur_r
+
+  inv = []
+  for i in 0..n:
+    inv = push(inv, mat[i][n])
+  return inv
+
+// Hensel lift inverse from Z_2[x]/(x^N - 1) to Z_{2^k}[x]/(x^N - 1)
+fn poly_inv_mod_pow2(f: List, q: Int) -> List:
+  inv = poly_inv_mod_prime(f, 2)
+  assert(len(inv) == len(f))
+  mod_cur = 2
+  while mod_cur < q:
+    next_mod = mod_cur * mod_cur
+    if next_mod > q:
+      next_mod = q
+    // Newton-Hensel step: inv' = inv * (2 - f * inv) mod next_mod
+    prod = poly_mul_mod(f, inv, next_mod)
+    two_minus = poly_zero(len(f))
+    for i in 0..len(f):
+      if i == 0:
+        two_minus[i] = (2 - prod[i]) % next_mod
+      else:
+        two_minus[i] = (-prod[i]) % next_mod
+    inv = poly_mul_mod(inv, two_minus, next_mod)
+    mod_cur = next_mod
+  return inv
+
+fn ntru_encrypt(h: List, r: List, m: List, p: Int, q: Int) -> List:
+  // HPS98 encryption: e = p * r * h + m (mod q)
+  prh = poly_scale_mod(poly_mul_mod(r, h, q), p, q)
+  return poly_add_mod(prh, m, q)
+
+fn ntru_decrypt(f: List, fp: List, e: List, p: Int, q: Int) -> List:
+  // a = center_mod(f * e, q), m = center_mod(f_p * a, p)
+  a = poly_center(poly_mul_mod(f, e, q), q)
+  return poly_center(poly_mul_mod(fp, a, p), p)
+
+fn vec_norm_sq(v: List) -> Int:
+  acc = 0
+  for i in 0..len(v):
+    acc = acc + v[i] * v[i]
+  return acc
+
+test "NTRU HPS98 (N=11, q=128, p=3) honest scheme and Coppersmith-Shamir BKZ-20 key recovery":
+  N = 11
+  q = 128
+  p = 3
+
+  // Small ternary private key (f, g) with f invertible mod q=128 and mod p=3
+  f = [1, -1, 1, 0, -1, 1, 0, 1, -1, 0, 0]
+  g = [0, 1, -1, 0, 1, 0, -1, 0, 0, 1, 0]
+
+  fq = poly_inv_mod_pow2(f, q)
+  fp = poly_inv_mod_prime(f, p)
+  assert(len(fq) == N && len(fp) == N)
+
+  // Verify exact ring inverses: f * fq == 1 (mod q) and f * fp == 1 (mod p)
+  one_poly = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert(poly_mul_mod(f, fq, q) == one_poly)
+  assert(poly_mul_mod(f, fp, p) == one_poly)
+
+  // Public key h = f_q * g (mod q) so f * h == g (mod q) in Z[x]/(x^N - 1)
+  h = poly_mul_mod(fq, g, q)
+  assert(poly_mul_mod(f, h, q) == poly_mod(g, q))
+
+  // 1. Honest encryption and decryption
+  m = [1, 0, -1, 1, 1, 0, -1, 0, 1, -1, 0]
+  r_blind = [0, 1, 0, -1, 0, 0, 1, 0, -1, 0, 0]
+  ct = ntru_encrypt(h, r_blind, m, p, q)
+  m_dec = ntru_decrypt(f, fp, ct, p, q)
+  assert(m_dec == m)
+
+  // 2. Coppersmith-Shamir (1997) NTRU lattice attack using ONLY (h, q, p, ct)
+  L = Lattice.ntru(h, q)
+  assert(L.rank == 2 * N && L.dim == 2 * N)
+  assert(L.modulus == q)
+
+  L_red = L.bkz(20)
+  assert(L_red == L)
+  assert(L_red.is_lll_reduced())
+
+  // Scan reduced basis rows (u, v) for a short nonzero vector with u * h == v (mod q)
+  // Any cyclic rotation/sign +-(x^k * f, x^k * g) decrypts ct identically!
+  B = L_red.basis
+  target_nsq = vec_norm_sq(f) + vec_norm_sq(g)
+  found_key = false
+  m_recovered = []
+  for row_idx in 0..len(B):
+    row = B[row_idx]
+    nsq = vec_norm_sq(row)
+    if nsq > 0 && nsq <= target_nsq && !found_key:
+      u = []
+      v = []
+      for i in 0..N:
+        u = push(u, row[i])
+        v = push(v, row[N + i])
+      // Verify NTRU lattice relation u * h == v (mod q)
+      uh = poly_mul_mod(u, h, q)
+      if uh == poly_mod(v, q):
+        u_p = poly_inv_mod_prime(u, p)
+        if len(u_p) == N:
+          cand_m = ntru_decrypt(u, u_p, ct, p, q)
+          if cand_m == m:
+            found_key = true
+            m_recovered = cand_m
+
+  assert(found_key)
+  assert(m_recovered == m)

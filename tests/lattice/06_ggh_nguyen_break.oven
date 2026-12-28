@@ -1,0 +1,184 @@
+// Paper Test 06: Goldreich-Goldwasser-Halevi (CRYPTO 1997)
+// & Nguyen's Break of the GGH Cryptosystem (CRYPTO 1999)
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.math.mod_inv
+import std.linalg.{Matrix, det, mat_mul}
+
+fn vec_mat_mul(v: List, B: List) -> List:
+  n = len(v)
+  out = []
+  for j in 0..n:
+    acc = 0
+    for i in 0..n:
+      acc = acc + v[i] * B[i][j]
+    out = push(out, acc)
+  return out
+
+// Solve x * B == y (mod p) for prime p via Gaussian elimination on B^T * x^T = y^T
+fn solve_left_mod_prime(y: List, B: List, p: Int) -> List:
+  n = len(y)
+  mat = []
+  for j in 0..n:
+    row = []
+    for i in 0..n:
+      row = push(row, B[i][j] % p)
+    row = push(row, y[j] % p)
+    mat = push(mat, row)
+
+  for col in 0..n:
+    piv = -1
+    for r in col..n:
+      if piv == -1 && mat[r][col] != 0:
+        piv = r
+    assert(piv != -1)
+    if piv != col:
+      tmp = mat[col]
+      mat[col] = mat[piv]
+      mat[piv] = tmp
+    inv_p = mod_inv(mat[col][col], p)
+    prow = mat[col]
+    for c in col..(n + 1):
+      prow[c] = (prow[c] * inv_p) % p
+    mat[col] = prow
+    for r in 0..n:
+      if r != col and mat[r][col] != 0:
+        crow = mat[r]
+        fac = crow[col]
+        for c in col..(n + 1):
+          crow[c] = (crow[c] - fac * prow[c]) % p
+        mat[r] = crow
+
+  x = []
+  for i in 0..n:
+    x = push(x, mat[i][n])
+  return x
+
+// Exact integer recovery of small plaintext m from lattice point v = m * B
+fn recover_msg_from_lattice_point(v: List, B: List) -> List:
+  p = 1000000007
+  half = p / 2
+  x_mod = solve_left_mod_prime(v, B, p)
+  m = []
+  for i in 0..len(x_mod):
+    val = x_mod[i]
+    if val > half:
+      val = val - p
+    m = push(m, val)
+  assert(vec_mat_mul(m, B) == v)
+  return m
+
+// Build a deterministic unimodular n x n matrix U (|det(U)| == 1) via elementary shears
+fn build_unimodular(n: Int) -> List:
+  U = []
+  for i in 0..n:
+    row = []
+    for j in 0..n:
+      if i == j:
+        row = push(row, 1)
+      else:
+        row = push(row, 0)
+    U = push(U, row)
+
+  state = 424242
+  for step in 0..32:
+    state = (state * 1103515245 + 12345) % 2147483648
+    i = (state / 65536) % n
+    state = (state * 1103515245 + 12345) % 2147483648
+    j = (state / 65536) % (n - 1)
+    if j >= i:
+      j = j + 1
+    state = (state * 1103515245 + 12345) % 2147483648
+    c = ((state / 65536) % 5) - 2
+    if c == 0:
+      c = 1
+    row_i = U[i]
+    row_j = U[j]
+    for l in 0..n:
+      row_i[l] = row_i[l] + c * row_j[l]
+    U[i] = row_i
+
+  return U
+
+test "GGH (CRYPTO 1997) honest CVP decryption, BKZ-20 break, and Nguyen (CRYPTO 1999) mod-2 leakage":
+  n = 10
+
+  // 1. Nearly orthogonal private good basis L_good (odd diagonal 21, small even off-diagonals
+  //    so det(B_good) is odd and B_bad is invertible mod 2 as in Nguyen's CRYPTO 1999 paper)
+  B_good = []
+  for i in 0..n:
+    row = []
+    for j in 0..n:
+      if i == j:
+        row = push(row, 21)
+      else:
+        if j == i + 1:
+          row = push(row, 2)
+        else:
+          if i == j + 1:
+            row = push(row, -2)
+          else:
+            row = push(row, 0)
+    B_good = push(B_good, row)
+
+  L_good = Lattice(B_good)
+  assert(L_good.rank == n && L_good.dim == n)
+
+  // 2. Scramble with unimodular matrix U (|det(U)| == 1) to obtain public bad basis L_bad
+  U = build_unimodular(n)
+  assert(abs(det(Matrix(U))) == 1)
+  B_bad_mat = mat_mul(Matrix(U), L_good.basis)
+  L_bad = Lattice(B_bad_mat)
+
+  // Exact HNF equality proves L_bad and L_good span the exact same lattice
+  assert(L_bad == L_good)
+  assert(L_bad.det_sq() == L_good.det_sq())
+  assert(L_bad.orthogonality_defect() > L_good.orthogonality_defect())
+
+  // Convert public basis to nested list for vector-matrix operations
+  B_bad = []
+  for i in 0..n:
+    B_bad = push(B_bad, L_bad.basis[i])
+
+  // 3. GGH97 encryption: ct = m * B_bad + e, where e_i in {-sigma, +sigma} with sigma = 3
+  sigma = 3
+  m = [3, -2, 5, 1, -4, 2, 0, -3, 4, -1]
+  e = [3, -3, 3, 3, -3, -3, 3, -3, 3, -3]
+  mB = vec_mat_mul(m, B_bad)
+  ct = []
+  for j in 0..n:
+    ct = push(ct, mB[j] + e[j])
+
+  // 4. Honest decryption using private good basis L_good via Babai nearest plane
+  v_honest = L_good.cvp(ct)
+  assert(v_honest in L_good)
+  assert(v_honest == mB)
+  m_honest = recover_msg_from_lattice_point(v_honest, B_bad)
+  assert(m_honest == m)
+
+  // 5. Adversary break using ONLY public (L_bad, ct): BKZ-20 + Babai CVP
+  L_rec = L_bad.bkz(20)
+  assert(L_rec == L_bad)
+  v_att = L_rec.cvp(ct)
+  assert(v_att in L_bad)
+  assert(v_att == mB)
+  m_att = recover_msg_from_lattice_point(v_att, B_bad)
+  assert(m_att == m)
+
+  // 6. Nguyen (CRYPTO 1999) mod-2 leakage property:
+  //    Because e_i in {-sigma, +sigma} with odd sigma = 3, e_i == 1 (mod 2) for all i,
+  //    so (ct - [sigma, ..., sigma]) == m * B_bad (mod 2*sigma) and in particular mod 2.
+  //    Solving linear system mod 2 leaks the EXACT parity of every plaintext coordinate!
+  ct_shifted = []
+  for j in 0..n:
+    ct_shifted = push(ct_shifted, (ct[j] - sigma) % 2)
+  m_mod2 = solve_left_mod_prime(ct_shifted, B_bad, 2)
+  for i in 0..n:
+    assert(m_mod2[i] == m[i] % 2)
+
+  // Confirm Nguyen's error-halving identity: (ct - s_vec - m_mod2 * B_bad) is divisible by 2
+  m2B = vec_mat_mul(m_mod2, B_bad)
+  for j in 0..n:
+    assert((ct[j] - sigma - m2B[j]) % 2 == 0)

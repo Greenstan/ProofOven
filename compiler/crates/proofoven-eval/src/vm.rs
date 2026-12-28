@@ -161,6 +161,7 @@ pub enum BuiltinDispatch {
     Push2,
     TextBytes,
     Math,
+    Lattice,
     Dist,
     Crypto,
     Frontier,
@@ -420,6 +421,7 @@ fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatc
     }
     if let Some((prefix, _)) = builtin.split_once('.') {
         return match prefix {
+            "Lattice" => BuiltinDispatch::Lattice,
             "Alpha26" | "Hex" | "Utf8" | "io" => BuiltinDispatch::TextBytes,
             "AES128"
             | "AES_GCM"
@@ -567,6 +569,7 @@ fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatc
         "SHA256_trace" | "AES128_trace" | "ChaCha20_trace" | "NTT_trace" => {
             BuiltinDispatch::TracePrimitives
         }
+        "Lattice" => BuiltinDispatch::Lattice,
         _ => BuiltinDispatch::Generic,
     }
 }
@@ -583,6 +586,7 @@ fn dispatch_stdlib_builtin(
         BuiltinDispatch::Math | BuiltinDispatch::Len1 | BuiltinDispatch::Push2 => {
             stdlib::math::call(builtin, args, &[], session)
         }
+        BuiltinDispatch::Lattice => stdlib::lattice::call(builtin, args, &[], session),
         BuiltinDispatch::TextBytes | BuiltinDispatch::XorBytes2 => {
             stdlib::text_bytes::call(builtin, args, &[], session)
         }
@@ -616,7 +620,11 @@ fn with_value_ref<R>(v: &VmVal, f: impl FnOnce(&Value) -> R) -> R {
 #[inline]
 fn is_heavy_to_clone(v: &Value) -> bool {
     match v {
-        Value::Map(_) | Value::Matrix { .. } | Value::BigInt(_) | Value::ModInt { .. } => true,
+        Value::Map(_)
+        | Value::Matrix { .. }
+        | Value::Lattice(_)
+        | Value::BigInt(_)
+        | Value::ModInt { .. } => true,
         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => !xs.is_empty(),
         Value::Bytes(bs) => bs.len() >= 32,
         Value::Str(s) => s.len() >= 32,
@@ -2405,6 +2413,16 @@ fn invoke_borrowed_value(
             if let Some(Value::Str(target)) = m.get("__call") {
                 return stdlib::call_builtin(target, arg_buf, &[], session);
             }
+            if matches!(m.get("__type"), Some(Value::Str(t)) if t == "LatticeMethod") {
+                let method = m
+                    .get("__method")
+                    .and_then(|v| v.as_str().ok())
+                    .ok_or("invalid LatticeMethod: missing __method")?;
+                let Some(Value::Lattice(lat)) = m.get("__self") else {
+                    return Err("invalid LatticeMethod: missing __self Lattice".to_string());
+                };
+                return stdlib::lattice::call_method(lat, method, arg_buf, &[], session);
+            }
             if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
                 let arg = arg_buf
                     .first()
@@ -2471,6 +2489,9 @@ fn eval_field_borrowed(base: &Value, field: &str) -> Option<Result<VmVal, String
             "cols" => Ok(VmVal::from_i128(*cols as i128)),
             other => Err(format!("unknown Matrix field '{other}'")),
         }),
+        Value::Lattice(lat) => {
+            Some(stdlib::lattice::get_field(lat, field).map(VmVal::from_value))
+        }
         Value::Map(m) => {
             if let Some(v) = m.get(field) {
                 return Some(Ok(VmVal::from_value_ref(v)));

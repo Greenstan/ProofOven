@@ -172,6 +172,7 @@ const TYPE_WORDS = new Set([
   'FixedPoint',
   'Field',
   'Matrix',
+  'Lattice',
   'Qubit',
   'QReg',
   'Share',

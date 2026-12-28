@@ -63,7 +63,7 @@ const TOOLS: ToolSpec[] = [
     accent: '#E05A47',
     Icon: RoastIcon,
     description:
-      'Run standalone crypto math, ciphers, and multi-party protocols on a memory-safe Rust VM with deterministic seeded replays, live OS entropy, and per-party transcript views.',
+      'Run standalone crypto math (GF(2^n), Matrix, and first-class Lattice bases with LLL/BKZ), ciphers, and multi-party protocols on a memory-safe Rust VM with deterministic seeded replays, live OS entropy, and per-party transcript views.',
     commands: [
       'oven roast psi_ca.oven --seed 0xC0FFEE',
       "oven eval caesar.oven 'caesar_enc(pt, 3)'",
@@ -192,7 +192,7 @@ const TOOLS: ToolSpec[] = [
     listItems: [
       { tag: '--pillar proto', text: 'Tier-0 Horn-Clause + Stateful MSR symbolic engine (unbounded-session secrecy, injective agreement & replay)' },
       { tag: '--pillar equiv', text: 'Unbounded symbolic observational/trace equivalence (diff bi-processes, POR & witness re-execution)' },
-      { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE' },
+      { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE (plus scriptable std.lattice.Lattice builders)' },
       { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/CFRAC/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, common-modulus RSA, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, DLP, BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
       { tag: '--pillar sym', text: 'HiGHS MILP & CaDiCaL SAT differential/linear trails plus --sym-mode impossible|boomerang|rot-xor|division|all' },
       { tag: '--pillar bv', text: 'Pure-Rust CDCL SAT solver with LRAT proofs and bit-vector bit-blasting' },

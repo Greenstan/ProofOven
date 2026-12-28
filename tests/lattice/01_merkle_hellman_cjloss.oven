@@ -1,0 +1,100 @@
+// Paper Test 01: Lagarias-Odlyzko (JACM 1985) & CJLOSS (EUROCRYPT 1991 / JC 1992)
+// Attack on the Merkle-Hellman Superincreasing Knapsack Cryptosystem (1978)
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.math.{gcd, mod_inv}
+
+fn mh_keygen(n: Int) -> Tuple:
+  // Build a genuine superincreasing private sequence w_i > sum_{j < i} w_j
+  w = []
+  running_sum = 0
+  cur = 3
+  for i in 0..n:
+    assert(cur > running_sum)
+    w = push(w, cur)
+    running_sum = running_sum + cur
+    cur = running_sum + 2 + i * 3
+
+  // Modulus q > sum(w)
+  q = running_sum + 1009
+  // Multiplier r coprime to q
+  r = 1000003
+  while gcd(r, q) != 1:
+    r = r + 2
+  r_inv = mod_inv(r, q)
+  assert((r * r_inv) % q == 1)
+
+  // Public knapsack weights a_i = (r * w_i) mod q
+  pub_w = []
+  for i in 0..n:
+    pub_w = push(pub_w, (r * w[i]) % q)
+
+  return (w, q, r, r_inv, pub_w)
+
+fn mh_encrypt(pub_w: List, msg: List) -> Int:
+  acc = 0
+  for i in 0..len(msg):
+    acc = acc + msg[i] * pub_w[i]
+  return acc
+
+fn mh_decrypt(w: List, q: Int, r_inv: Int, ct: Int) -> List:
+  n = len(w)
+  s = (ct * r_inv) % q
+  bits = []
+  for i in 0..n:
+    bits = push(bits, 0)
+  idx = n - 1
+  while idx >= 0:
+    if s >= w[idx]:
+      bits[idx] = 1
+      s = s - w[idx]
+    idx = idx - 1
+  assert(s == 0)
+  return bits
+
+fn cjloss_attack(pub_w: List, ct: Int) -> List:
+  n = len(pub_w)
+  L = Lattice.knapsack(pub_w, ct)
+  assert(L.rank == n + 1 && L.dim == n + 1)
+
+  // BKZ-20 reduction finds the short +-1 CJLOSS target vector (2*m_i - 1, ..., 0)
+  L_red = L.bkz(20)
+  assert(L_red == L)
+  assert(L_red.is_lll_reduced())
+
+  B = L_red.basis
+  for r in 0..len(B):
+    row = B[r]
+    if row[n] == 0:
+      all_pm1 = true
+      for j in 0..n:
+        if row[j] != 1 && row[j] != -1:
+          all_pm1 = false
+      if all_pm1:
+        // Check both sign orientations: +row and -row
+        for sgn in [1, -1]:
+          cand = []
+          for j in 0..n:
+            if row[j] * sgn == 1:
+              cand = push(cand, 1)
+            else:
+              cand = push(cand, 0)
+          if mh_encrypt(pub_w, cand) == ct:
+            return cand
+  return []
+
+test "Merkle-Hellman (1978) honest encryption/decryption and CJLOSS (1992) BKZ-20 break":
+  n = 16
+  (w, q, r, r_inv, pub_w) = mh_keygen(n)
+  msg = [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1]
+
+  // 1. Honest encryption and decryption round-trip
+  ct = mh_encrypt(pub_w, msg)
+  dec = mh_decrypt(w, q, r_inv, ct)
+  assert(dec == msg)
+
+  // 2. Adversary knows ONLY (pub_w, ct) and recovers exact bitstring msg via CJLOSS + BKZ-20
+  recovered = cjloss_attack(pub_w, ct)
+  assert(recovered == msg)

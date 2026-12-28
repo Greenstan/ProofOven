@@ -1,0 +1,90 @@
+// Paper Test 09: Gama & Nguyen (EUROCRYPT 2008) Predicting Lattice Reduction
+// & Goldstein-Mayer (2003) / Darmstadt SVP Challenge Random Lattices
+// 100% Keyboard ASCII ProofOven L1 Executable Experiment
+
+level L1
+import std.lattice.Lattice
+import std.math.is_prime
+
+// Construct a Goldstein-Mayer random lattice of dimension n and prime determinant q:
+//   Row 0:        [q,   0, 0, ..., 0]
+//   Row i (1..n): [a_i, 0, ..., 1 (at col i), ..., 0]
+fn goldstein_mayer_lattice(n: Int, q: Int, seed: Int) -> Lattice:
+  assert(is_prime(q))
+  B = []
+  row0 = [q]
+  for j in 1..n:
+    row0 = push(row0, 0)
+  B = push(B, row0)
+
+  state = seed
+  for i in 1..n:
+    // Deterministic LCG generating full-range a_i in 1..q-1
+    state = (state * 6364136223846793005 + 1442695040888963407) % (2^62)
+    a_i = (state % (q - 1)) + 1
+    row = [a_i]
+    for j in 1..n:
+      if j == i:
+        row = push(row, 1)
+      else:
+        row = push(row, 0)
+    B = push(B, row)
+
+  return Lattice(B)
+
+test "Gama-Nguyen (EUROCRYPT 2008) RHF and orthogonality defect on Goldstein-Mayer dim=20":
+  q = 10000000019
+  L = goldstein_mayer_lattice(20, q, 20080513)
+  assert(L.rank == 20 && L.dim == 20)
+  assert(L.det_sq() == q * q)
+
+  L_lll = L.lll()
+  L_bkz = L.bkz(20, 6)
+
+  // Exact lattice equivalence (HNF) and determinant invariance
+  assert(L_lll == L)
+  assert(L_bkz == L)
+  assert(L_lll.is_lll_reduced())
+  assert(L_bkz.is_lll_reduced())
+  assert(L_lll.det_sq() == q * q)
+  assert(L_bkz.det_sq() == q * q)
+
+  // Gama-Nguyen (2008) empirical Root Hermite Factor (LLL ~ 1.021, BKZ-20 <= LLL)
+  rhf_lll = L_lll.rhf()
+  rhf_bkz = L_bkz.rhf()
+  assert(rhf_lll > 0.9 && rhf_lll <= 1.035)
+  assert(rhf_bkz > 0.9 && rhf_bkz <= rhf_lll + 0.000001)
+
+  // Reduction dramatically lowers orthogonality defect
+  od_raw = L.orthogonality_defect()
+  od_lll = L_lll.orthogonality_defect()
+  od_bkz = L_bkz.orthogonality_defect()
+  assert(od_lll <= od_raw)
+  assert(od_bkz <= od_raw)
+
+test "Gama-Nguyen (EUROCRYPT 2008) RHF and orthogonality defect on Goldstein-Mayer dim=28":
+  q = 10000000019
+  L = goldstein_mayer_lattice(28, q, 20080528)
+  assert(L.rank == 28 && L.dim == 28)
+  assert(L.det_sq() == q * q)
+
+  L_lll = L.lll()
+  L_bkz = L.bkz(20, 6)
+
+  assert(L_lll == L)
+  assert(L_bkz == L)
+  assert(L_lll.is_lll_reduced())
+  assert(L_bkz.is_lll_reduced())
+  assert(L_lll.det_sq() == q * q)
+  assert(L_bkz.det_sq() == q * q)
+
+  rhf_lll = L_lll.rhf()
+  rhf_bkz = L_bkz.rhf()
+  assert(rhf_lll > 0.9 && rhf_lll <= 1.035)
+  assert(rhf_bkz > 0.9 && rhf_bkz <= rhf_lll + 0.000001)
+
+  od_raw = L.orthogonality_defect()
+  od_lll = L_lll.orthogonality_defect()
+  od_bkz = L_bkz.orthogonality_defect()
+  assert(od_lll <= od_raw)
+  assert(od_bkz <= od_raw)

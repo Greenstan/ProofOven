@@ -1,0 +1,94 @@
+// Paper Test 07: Boneh-Venkatesan (CRYPTO 1996) Hidden Number Problem (HNP)
+// & Nguyen-Shparlinski (JC 2002) / Minerva Biased-Nonce ECDSA Key Recovery on NIST P-256
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.ec.P256
+import std.crypto.SHA256
+import std.bytes.from_bytes_be
+import std.math.mod_inv
+import std.text.Utf8
+
+test "Boneh-Venkatesan (1996) & Minerva biased-nonce P-256 ECDSA recovery via Lattice.hnp + BKZ-20":
+  G = P256.G
+  q = P256.order()
+
+  // 256-bit P-256 signing keypair (sk, pk = sk * G)
+  sk = from_bytes_be(SHA256(Utf8("proofoven-minerva-p256-secret-key"))) % q
+  assert(sk > 0)
+  pk = G * sk
+  assert(P256.is_on_curve(pk))
+
+  // Minerva / biased-nonce leak: ell = 16 leading zero MSBs in each 256-bit nonce k_i
+  // Across d = 24 signatures: 24 * 16 = 384 leaked bits >> 256-bit secret key
+  ell = 16
+  d = 24
+  nonce_bound = 2^(256 - ell)
+
+  samples = []
+  for i in 0..d:
+    // Biased ephemeral nonce 1 <= k_i < 2^(256 - 16)
+    seed_k = SHA256(Utf8("minerva-nonce-" + str(i)))
+    k_i = from_bytes_be(seed_k) % nonce_bound
+    if k_i == 0:
+      k_i = 1
+    assert(k_i > 0 && k_i < nonce_bound)
+
+    // Ephemeral curve point R_i = k_i * G and NIST FIPS 186-4 ECDSA x-coordinate r_i = R_i.x mod q
+    R_i = G * k_i
+    assert(P256.is_on_curve(R_i))
+    r_i = R_i.x % q
+    assert(r_i > 0)
+
+    // Message digest h_i and ECDSA signature scalar s_i = k_i^-1 * (h_i + r_i * sk) mod q
+    h_i = from_bytes_be(SHA256(Utf8("minerva-transaction-" + str(i)))) % q
+    k_inv = mod_inv(k_i, q)
+    s_i = (k_inv * (h_i + r_i * sk)) % q
+    assert(s_i > 0)
+
+    // Honest ECDSA verification: (h_i * s_i^-1)*G + (r_i * s_i^-1)*pk == R_i
+    s_inv = mod_inv(s_i, q)
+    u1 = (h_i * s_inv) % q
+    u2 = (r_i * s_inv) % q
+    assert(G * u1 + pk * u2 == R_i)
+
+    // HNP linear congruence: k_i == t_i * sk + u_i (mod q) with k_i < 2^(256 - ell)
+    t_i = (s_inv * r_i) % q
+    u_i = (s_inv * h_i) % q
+    assert((t_i * sk + u_i) % q == k_i)
+    samples = push(samples, (t_i, u_i, ell))
+
+  // Build Kannan-embedded (d+2)-dimensional HNP lattice and reduce via BKZ-20
+  L = Lattice.hnp(q, samples)
+  assert(L.rank == d + 2 && L.dim == d + 2)
+  assert(L.modulus == q)
+
+  L_red = L.bkz(20, 4)
+  assert(L_red.is_lll_reduced())
+
+  // Extract recovered private key from short vector with embedding coordinate +-2*q
+  B = L_red.basis
+  target_emb = 2 * q
+  found = false
+  sk_rec = 0
+  for row_idx in 0..len(B):
+    row = B[row_idx]
+    emb = row[d + 1]
+    if (emb == target_emb or emb == -target_emb) and (not found):
+      sgn = 1
+      if emb == -target_emb:
+        sgn = -1
+      cand = ((row[d] * sgn) / 2) % q
+      if cand > 0 && G * cand == pk:
+        sk_rec = cand
+        found = true
+      else:
+        cand_neg = (q - cand) % q
+        if cand_neg > 0 && G * cand_neg == pk:
+          sk_rec = cand_neg
+          found = true
+
+  assert(found)
+  assert(sk_rec == sk)
+  assert(G * sk_rec == pk)

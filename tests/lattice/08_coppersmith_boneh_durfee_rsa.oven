@@ -1,0 +1,252 @@
+// Paper Test 08: Coppersmith (EUROCRYPT 1996) Stereotyped Message Attack (e = 3)
+// & Wiener (1990) / Boneh-Durfee (EUROCRYPT 1999) Small-d RSA Lattice Attack
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.math.{gcd, is_prime, mod_inv, mod_pow}
+
+fn next_prime_mod3_eq2(start: Int) -> Int:
+  cand = start
+  if cand % 2 == 0:
+    cand = cand + 1
+  while !(is_prime(cand) && cand % 3 == 2):
+    cand = cand + 2
+  return cand
+
+fn isqrt(n: Int) -> Int:
+  if n <= 1:
+    return n
+  x = n
+  y = (x + 1) / 2
+  while y < x:
+    x = y
+    y = (x + n / x) / 2
+  return x
+
+// Polynomial helpers over Z[x], represented as [c_0, c_1, ..., c_d]
+fn poly_trim(p: List) -> List:
+  last = len(p) - 1
+  while last > 0 && p[last] == 0:
+    last = last - 1
+  out = []
+  for i in 0..(last + 1):
+    out = push(out, p[i])
+  return out
+
+fn poly_mul_z(a: List, b: List) -> List:
+  deg = len(a) + len(b) - 1
+  out = []
+  for i in 0..deg:
+    out = push(out, 0)
+  for i in 0..len(a):
+    for j in 0..len(b):
+      out[i + j] = out[i + j] + a[i] * b[j]
+  return poly_trim(out)
+
+fn poly_eval_z(p: List, x: Int) -> Int:
+  acc = 0
+  idx = len(p) - 1
+  while idx >= 0:
+    acc = acc * x + p[idx]
+    idx = idx - 1
+  return acc
+
+fn poly_primitive(p: List) -> List:
+  q = poly_trim(p)
+  g = 0
+  for i in 0..len(q):
+    if q[i] != 0:
+      g = gcd(g, abs(q[i]))
+  if g <= 1:
+    return q
+  out = []
+  for i in 0..len(q):
+    out = push(out, q[i] / g)
+  return out
+
+// Exact pseudo-remainder of a(x) divided by b(x) over Z[x]
+fn poly_prem_z(a_in: List, b_in: List) -> List:
+  a = poly_trim(a_in)
+  b = poly_trim(b_in)
+  db = len(b) - 1
+  if db == 0:
+    return [0]
+  lc_b = b[db]
+  while len(a) - 1 >= db && !(len(a) == 1 && a[0] == 0):
+    da = len(a) - 1
+    shift = da - db
+    lc_a = a[da]
+    g = gcd(abs(lc_a), abs(lc_b))
+    mul_a = lc_b / g
+    mul_b = lc_a / g
+    for i in 0..len(a):
+      a[i] = a[i] * mul_a
+    for j in 0..(db + 1):
+      a[j + shift] = a[j + shift] - mul_b * b[j]
+    a = poly_primitive(a)
+  return a
+
+// Primitive polynomial GCD in Z[x]
+fn poly_gcd_z(a_in: List, b_in: List) -> List:
+  a = poly_primitive(a_in)
+  b = poly_primitive(b_in)
+  while !(len(b) == 1 && b[0] == 0):
+    r = poly_prem_z(a, b)
+    a = b
+    b = r
+  return poly_primitive(a)
+
+fn row_norm_sq(row: List) -> Int:
+  acc = 0
+  for i in 0..len(row):
+    acc = acc + row[i] * row[i]
+  return acc
+
+test "Part A: Coppersmith (EUROCRYPT 1996) Howgrave-Graham e=3 stereotyped message attack":
+  // 128-bit RSA modulus N = p * q with gcd(3, phi(N)) == 1
+  p = next_prime_mod3_eq2(2^63 + 1001)
+  q = next_prime_mod3_eq2(2^63 + 500001)
+  N = p * q
+  phi = (p - 1) * (q - 1)
+  e = 3
+  assert(gcd(e, phi) == 1)
+  d_rsa = mod_inv(e, phi)
+
+  // Message m = M_known + x0 with small unknown x0 < X = 2^24 < N^(1/4) ~ 2^32
+  X = 2^24
+  M_known = 123456789012345678901234567890 * X
+  assert(M_known + X < N)
+  x0_true = 11223344
+  m = M_known + x0_true
+
+  // Honest RSA encryption and decryption
+  c = mod_pow(m, e, N)
+  assert(mod_pow(c, d_rsa, N) == m)
+
+  // Monic polynomial f(x) = (M_known + x)^3 - c (mod N) = a0 + a1*x + a2*x^2 + x^3
+  a0 = (mod_pow(M_known, 3, N) - c) % N
+  a1 = (3 * mod_pow(M_known, 2, N)) % N
+  a2 = (3 * M_known) % N
+  f = [a0, a1, a2, 1]
+  f2 = poly_mul_z(f, f)
+
+  // Howgrave-Graham shift lattice B (m_param = 2, t = 2, dim = 8) modulo N^2
+  dim = 8
+  N2 = N * N
+  X_pows = [1]
+  for i in 1..dim:
+    X_pows = push(X_pows, X_pows[i - 1] * X)
+
+  B = []
+  // Shifts j = 0, 1, 2: x^j * N^2
+  for j in 0..3:
+    row = []
+    for col in 0..dim:
+      if col == j:
+        row = push(row, N2 * X_pows[col])
+      else:
+        row = push(row, 0)
+    B = push(B, row)
+
+  // Shifts j = 0, 1, 2: x^j * N * f(x)
+  for j in 0..3:
+    row = []
+    for col in 0..dim:
+      row = push(row, 0)
+    for k in 0..len(f):
+      row[j + k] = N * f[k] * X_pows[j + k]
+    B = push(B, row)
+
+  // Shifts j = 0, 1: x^j * f(x)^2
+  for j in 0..2:
+    row = []
+    for col in 0..dim:
+      row = push(row, 0)
+    for k in 0..len(f2):
+      row[j + k] = f2[k] * X_pows[j + k]
+    B = push(B, row)
+
+  L = Lattice(B)
+  assert(L.rank == dim && L.dim == dim)
+  L_red = L.lll()
+  assert(L_red == L)
+  assert(L_red.is_lll_reduced())
+
+  // Extract all reduced rows satisfying Howgrave-Graham bound: ||g(xX)||_2 < N^2 / sqrt(dim)
+  // i.e. row_norm_sq * dim < N^4
+  N4 = N2 * N2
+  short_polys = []
+  RB = L_red.basis
+  for r in 0..len(RB):
+    row = RB[r]
+    nsq = row_norm_sq(row)
+    if nsq > 0 && nsq * dim < N4:
+      poly = []
+      for col in 0..dim:
+        assert(row[col] % X_pows[col] == 0)
+        poly = push(poly, row[col] / X_pows[col])
+      short_polys = push(short_polys, poly_primitive(poly))
+
+  assert(len(short_polys) >= 2)
+
+  // Exact integer root extraction via polynomial GCD of two Howgrave-Graham vectors
+  g_gcd = poly_gcd_z(short_polys[0], short_polys[1])
+  assert(len(g_gcd) == 2)
+  assert(g_gcd[0] % g_gcd[1] == 0)
+  x0_rec = -(g_gcd[0] / g_gcd[1])
+
+  assert(poly_eval_z(short_polys[0], x0_rec) == 0)
+  assert(x0_rec == x0_true)
+  assert(mod_pow(M_known + x0_rec, 3, N) == c)
+
+test "Part B: Small-d RSA (Wiener / Boneh-Durfee) lattice recovery of (d, phi(N))":
+  p = next_prime_mod3_eq2(2^63 + 7001)
+  q = next_prime_mod3_eq2(2^63 + 900001)
+  N = p * q
+  phi = (p - 1) * (q - 1)
+
+  // Small private exponent d < N^(1/4) ~ 2^32 (26-bit d)
+  d_true = 47281931
+  while gcd(d_true, phi) != 1:
+    d_true = d_true + 2
+  e = mod_inv(d_true, phi)
+  assert((e * d_true) % phi == 1)
+
+  // Honest RSA encryption/decryption check
+  pt = 314159265358979323
+  ct = mod_pow(pt, e, N)
+  assert(mod_pow(ct, d_true, N) == pt)
+
+  // Build 2D Wiener / Boneh-Durfee lattice [[e, W], [N, 0]] with W = floor(sqrt(N))
+  // Target vector d*[e, W] - k*[N, 0] = [1 - k*(p + q - 1), d*W] is short when d < N^(1/4)
+  W = isqrt(N)
+  L_wd = Lattice([[e, W], [N, 0]])
+  L_red = L_wd.lll()
+  assert(L_red == L_wd)
+  assert(L_red.is_lll_reduced())
+
+  // Extract (d_rec, phi_rec) from reduced basis rows and verify (e * d_rec) % phi_rec == 1
+  RB = L_red.basis
+  found = false
+  d_rec = 0
+  phi_rec = 0
+  for r in 0..len(RB):
+    row = RB[r]
+    if row[1] != 0 && !found:
+      d_cand = abs(row[1]) / W
+      if d_cand > 0:
+        ed_minus_1 = e * d_cand - 1
+        k_cand = (ed_minus_1 + N / 2) / N
+        if k_cand > 0 && ed_minus_1 % k_cand == 0:
+          phi_cand = ed_minus_1 / k_cand
+          if phi_cand > 0 && phi_cand < N && (e * d_cand) % phi_cand == 1:
+            if mod_pow(ct, d_cand, N) == pt:
+              d_rec = d_cand
+              phi_rec = phi_cand
+              found = true
+
+  assert(found)
+  assert(d_rec == d_true)
+  assert(phi_rec == phi)
+  assert((e * d_rec) % phi_rec == 1)

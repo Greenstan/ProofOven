@@ -122,6 +122,56 @@ impl Default for EvalOptions {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ReductionState {
+    None,
+    Lll(f64),
+    Bkz(usize),
+    Hnf,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LatticeVal {
+    pub rank: usize,             // m (number of linearly independent basis rows)
+    pub dim: usize,              // n (ambient dimension, m <= n)
+    pub basis: Vec<BigInt>,      // row-major m x n exact integer basis
+    pub modulus: Option<BigInt>, // optional q-ary tag (Lambda_q / Lambda_q^perp)
+    pub reduced: ReductionState,
+}
+
+impl LatticeVal {
+    pub fn rows(&self) -> Vec<Vec<BigInt>> {
+        if self.rank == 0 || self.dim == 0 {
+            return Vec::new();
+        }
+        self.basis
+            .chunks_exact(self.dim)
+            .take(self.rank)
+            .map(|r| r.to_vec())
+            .collect()
+    }
+
+    pub fn from_rows(
+        rows: Vec<Vec<BigInt>>,
+        modulus: Option<BigInt>,
+        reduced: ReductionState,
+    ) -> Self {
+        let rank = rows.len();
+        let dim = rows.first().map_or(0, Vec::len);
+        let mut basis = Vec::with_capacity(rank * dim);
+        for row in rows {
+            basis.extend(row);
+        }
+        Self {
+            rank,
+            dim,
+            basis,
+            modulus,
+            reduced,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Unit,
     Bool(bool),
@@ -146,6 +196,7 @@ pub enum Value {
         cols: usize,
         data: Vec<Value>,
     },
+    Lattice(Box<LatticeVal>),
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Set(Vec<Value>),
@@ -235,6 +286,7 @@ impl Value {
             Value::GfElem { .. } => "GfElem",
             Value::ModInt { .. } => "ModInt",
             Value::Matrix { .. } => "Matrix",
+            Value::Lattice(_) => "Lattice",
             Value::List(_) => "List",
             Value::Tuple(_) => "Tuple",
             Value::Set(_) => "Set",
@@ -294,6 +346,19 @@ impl fmt::Display for Value {
                     write!(f, "]")?;
                 }
                 write!(f, "]")
+            }
+            Value::Lattice(l) => {
+                write!(f, "Lattice(rank={}, dim={}", l.rank, l.dim)?;
+                if let Some(q) = &l.modulus {
+                    write!(f, ", q={q}")?;
+                }
+                match l.reduced {
+                    ReductionState::None => {}
+                    ReductionState::Lll(d) => write!(f, ", LLL({d})")?,
+                    ReductionState::Bkz(b) => write!(f, ", BKZ({b})")?,
+                    ReductionState::Hnf => write!(f, ", HNF")?,
+                }
+                write!(f, ")")
             }
             Value::List(xs) => {
                 write!(f, "[")?;

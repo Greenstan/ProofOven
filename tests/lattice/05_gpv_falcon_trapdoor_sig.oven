@@ -1,0 +1,223 @@
+// Paper Test 05: Gentry-Peikert-Vaikuntanathan (STOC 2008)
+// & Micciancio-Peikert (EUROCRYPT 2012) / NIST FN-DSA (Falcon) Hash-and-Sign Trapdoor
+// 100% Keyboard ASCII ProofOven L1 Executable Protocol
+
+level L1
+import std.lattice.Lattice
+import std.crypto.SHA256
+import std.bytes.from_bytes_be
+import std.text.Utf8
+
+fn mat_vec_mod(A: List, x: List, q: Int) -> List:
+  k = len(A)
+  n = len(x)
+  out = []
+  for i in 0..k:
+    acc = 0
+    for j in 0..n:
+      acc = acc + A[i][j] * x[j]
+    out = push(out, acc % q)
+  return out
+
+fn vec_norm_sq(v: List) -> Int:
+  acc = 0
+  for i in 0..len(v):
+    acc = acc + v[i] * v[i]
+  return acc
+
+fn bits_decomp(val: Int, num_bits: Int) -> List:
+  v = val
+  out = []
+  for b in 0..num_bits:
+    out = push(out, v % 2)
+    v = v / 2
+  return out
+
+fn hash_to_syndrome(msg: Bytes, k: Int, q: Int) -> List:
+  digest = SHA256(msg)
+  h_int = from_bytes_be(digest)
+  u = []
+  for i in 0..k:
+    u = push(u, h_int % q)
+    h_int = h_int / q
+  return u
+
+// Construct Micciancio-Peikert gadget trapdoor (A, T, R) for q = 2^l, k rows, n = m_bar + k*l cols:
+//   A = [A_bar | G - A_bar * R] mod q
+//   T = [[I_{m_bar} - W * R^T, -W], [S * R^T, S]]  (exact full-rank short basis of Lambda_q^perp(A))
+fn gpv_keygen() -> Tuple:
+  k = 2
+  l = 6
+  q = 64
+  m_bar = 4
+  m_g = k * l
+  n = m_bar + m_g
+
+  // Gadget matrix G = diag(g, g) where g = [1, 2, 4, 8, 16, 32]
+  G = []
+  for i in 0..k:
+    row = []
+    for j in 0..m_g:
+      row = push(row, 0)
+    pow2 = 1
+    for b in 0..l:
+      row[i * l + b] = pow2
+      pow2 = pow2 * 2
+    G = push(G, row)
+
+  // Public A_bar (k x m_bar)
+  A_bar = [
+    [13, 27, 41, 55],
+    [19, 34, 51, 7]
+  ]
+
+  // Small ternary trapdoor matrix R (m_bar x m_g) with entries in {-1, 0, 1}
+  R = [
+    [ 1,  0, -1,  1,  0,  1, -1,  0,  1,  0, -1,  1],
+    [-1,  1,  0, -1,  1,  0,  0,  1, -1,  1,  0, -1],
+    [ 0, -1,  1,  0, -1,  1,  1, -1,  0,  1, -1,  0],
+    [ 1,  1,  0, -1,  0, -1,  1,  0,  1, -1,  1,  0]
+  ]
+
+  // A_right = (G - A_bar * R) mod q
+  A = []
+  for i in 0..k:
+    row = []
+    for j in 0..m_bar:
+      row = push(row, A_bar[i][j] % q)
+    for j in 0..m_g:
+      acc = 0
+      for t in 0..m_bar:
+        acc = acc + A_bar[i][t] * R[t][j]
+      row = push(row, (G[i][j] - acc) % q)
+    A = push(A, row)
+
+  // Exact short basis S (m_g x m_g) of Lambda_q^perp(G):
+  // block-diagonal with bidiagonal rows [2, -1, 0, ...], ..., [0, ..., 2]
+  S = []
+  for i in 0..m_g:
+    row = []
+    for j in 0..m_g:
+      row = push(row, 0)
+    row[i] = 2
+    if (i % l) < l - 1:
+      row[i + 1] = -1
+    S = push(S, row)
+
+  // Binary decomposition W (m_bar x m_g) such that G * W^T == A_bar
+  W = []
+  for j in 0..m_bar:
+    row = []
+    for i in 0..k:
+      bits = bits_decomp(A_bar[i][j] % q, l)
+      for b in 0..l:
+        row = push(row, bits[b])
+    W = push(W, row)
+
+  // Assemble full-rank short trapdoor basis T (n x n) of Lambda_q^perp(A)
+  T_rows = []
+  // Top m_bar rows: [I_{m_bar} - W * R^T | -W]
+  for i in 0..m_bar:
+    row = []
+    for j in 0..m_bar:
+      dot = 0
+      for t in 0..m_g:
+        dot = dot + W[i][t] * R[j][t]
+      if i == j:
+        row = push(row, 1 - dot)
+      else:
+        row = push(row, -dot)
+    for j in 0..m_g:
+      row = push(row, -W[i][j])
+    T_rows = push(T_rows, row)
+
+  // Bottom m_g rows: [S * R^T | S]
+  for i in 0..m_g:
+    row = []
+    for j in 0..m_bar:
+      dot = 0
+      for t in 0..m_g:
+        dot = dot + S[i][t] * R[j][t]
+      row = push(row, dot)
+    for j in 0..m_g:
+      row = push(row, S[i][j])
+    T_rows = push(T_rows, row)
+
+  T = Lattice(T_rows)
+  return (A, T, R, k, l, q, m_bar, m_g)
+
+// Compute coset representative c with A * c == u (mod q) using gadget inversion + R
+fn gpv_coset_center(R: List, u: List, k: Int, l: Int, q: Int, m_bar: Int, m_g: Int) -> List:
+  u_bits = []
+  for i in 0..k:
+    bits = bits_decomp(u[i] % q, l)
+    for b in 0..l:
+      u_bits = push(u_bits, bits[b])
+  c = []
+  for j in 0..m_bar:
+    acc = 0
+    for t in 0..m_g:
+      acc = acc + R[j][t] * u_bits[t]
+    c = push(c, acc)
+  for t in 0..m_g:
+    c = push(c, u_bits[t])
+  return c
+
+fn gpv_sign(A: List, T: Lattice, R: List, msg: Bytes, sigma: Float, k: Int, l: Int, q: Int, m_bar: Int, m_g: Int) -> Tuple:
+  u = hash_to_syndrome(msg, k, q)
+  c = gpv_coset_center(R, u, k, l, q, m_bar, m_g)
+  assert(mat_vec_mod(A, c, q) == u)
+
+  // Klein / GPV discrete Gaussian lattice sampling: v <- D_{Lambda_q^perp(A), sigma, c}
+  v = T.sample_gaussian(c, sigma)
+  assert(v in T)
+
+  // Signature sig = c - v lies in the coset A * sig == u (mod q) with spherical Gaussian distribution
+  sig = []
+  for i in 0..len(c):
+    sig = push(sig, c[i] - v[i])
+  return (sig, v, u)
+
+fn gpv_verify(A: List, msg: Bytes, sig: List, bound_sq: Int, k: Int, q: Int) -> Bool:
+  u = hash_to_syndrome(msg, k, q)
+  if mat_vec_mod(A, sig, q) != u:
+    return false
+  nsq = vec_norm_sq(sig)
+  return nsq > 0 && nsq < bound_sq
+
+test "GPV (STOC 2008) / Falcon hash-and-sign trapdoor sampling and verification":
+  (A, T, R, k, l, q, m_bar, m_g) = gpv_keygen()
+  n = m_bar + m_g
+
+  // 1. Verify T is an exact full-rank trapdoor basis of Lambda_q^perp(A) (A * T^T == 0 mod q)
+  L_perp = Lattice.q_ary_perp(A, q)
+  assert(T == L_perp)
+  assert(T.det_sq() == (q^k) * (q^k))
+  TB = T.basis
+  zero_k = [0, 0]
+  for r in 0..n:
+    assert(mat_vec_mod(A, TB[r], q) == zero_k)
+
+  // 2. Hash message with SHA256, sample Gaussian preimage, verify shortness & syndrome
+  sigma = 12.0
+  // Tail bound: (3 * sigma)^2 * n = 1296 * 16 = 20736 (actual ||sig||^2 ~ sigma^2 * n ~ 2304)
+  bound_sq = 25000
+  msg = Utf8("GPV-2008 / NIST FN-DSA Falcon trapdoor signature test message")
+  (sig, v, u) = gpv_sign(A, T, R, msg, sigma, k, l, q, m_bar, m_g)
+
+  assert(v in T)
+  assert(v in L_perp)
+  assert(mat_vec_mod(A, sig, q) == u)
+  assert(vec_norm_sq(sig) < bound_sq)
+  assert(gpv_verify(A, msg, sig, bound_sq, k, q))
+
+  // 3. Tampered message is rejected
+  bad_msg = Utf8("Tampered message with different SHA256 syndrome")
+  assert(!gpv_verify(A, bad_msg, sig, bound_sq, k, q))
+
+  // 4. Second signature on same message is also valid, short, and randomized
+  (sig2, v2, u2) = gpv_sign(A, T, R, msg, sigma, k, l, q, m_bar, m_g)
+  assert(v2 in T)
+  assert(u2 == u)
+  assert(gpv_verify(A, msg, sig2, bound_sq, k, q))
+  assert(sig2 != sig)

@@ -1,0 +1,159 @@
+// Paper Test 03: Regev (STOC 2005) Learning With Errors (LWE)
+// & Bai-Galbraith Primal / Kannan Embedding Attack (2014)
+// 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
+
+level L1
+import std.lattice.Lattice
+import std.math.mod_inv
+
+fn mat_vec_mod(A: List, s: List, q: Int) -> List:
+  m = len(A)
+  n = len(s)
+  out = []
+  for i in 0..m:
+    acc = 0
+    for j in 0..n:
+      acc = acc + A[i][j] * s[j]
+    out = push(out, acc % q)
+  return out
+
+// Solve A * s == y (mod q) for prime q using Gaussian elimination
+fn solve_linear_mod_prime(A: List, y: List, q: Int) -> List:
+  m = len(A)
+  n = len(A[0])
+  mat = []
+  for i in 0..m:
+    row = []
+    for j in 0..n:
+      row = push(row, A[i][j] % q)
+    row = push(row, y[i] % q)
+    mat = push(mat, row)
+
+  piv_row = 0
+  for col in 0..n:
+    found = -1
+    for r in piv_row..m:
+      if found == -1 && mat[r][col] != 0:
+        found = r
+    assert(found != -1)
+    if found != piv_row:
+      tmp = mat[piv_row]
+      mat[piv_row] = mat[found]
+      mat[found] = tmp
+    inv_p = mod_inv(mat[piv_row][col], q)
+    prow = mat[piv_row]
+    for c in col..(n + 1):
+      prow[c] = (prow[c] * inv_p) % q
+    mat[piv_row] = prow
+    for r in 0..m:
+      if r != piv_row and mat[r][col] != 0:
+        crow = mat[r]
+        fac = crow[col]
+        for c in col..(n + 1):
+          crow[c] = (crow[c] - fac * prow[c]) % q
+        mat[r] = crow
+    piv_row = piv_row + 1
+
+  s = []
+  for i in 0..n:
+    s = push(s, mat[i][n])
+  return s
+
+fn regev_encrypt_bit(A: List, b: List, subset: List, bit: Int, q: Int) -> Tuple:
+  n = len(A[0])
+  a_ct = []
+  for j in 0..n:
+    a_ct = push(a_ct, 0)
+  b_ct = 0
+  for i in 0..len(subset):
+    if subset[i] == 1:
+      for j in 0..n:
+        a_ct[j] = (a_ct[j] + A[i][j]) % q
+      b_ct = (b_ct + b[i]) % q
+  b_ct = (b_ct + bit * (q / 2)) % q
+  return (a_ct, b_ct)
+
+fn regev_decrypt_bit(s: List, a_ct: List, b_ct: Int, q: Int) -> Int:
+  inner = 0
+  for j in 0..len(s):
+    inner = inner + a_ct[j] * s[j]
+  diff = (b_ct - inner) % q
+  // Closer to q/2 => 1, closer to 0 => 0
+  if diff > q / 4 && diff < (3 * q) / 4:
+    return 1
+  return 0
+
+test "Regev (2005) LWE encryption and Bai-Galbraith (2014) Primal/Kannan BKZ-20 attack":
+  n = 6
+  m = 16
+  q = 257
+
+  // Deterministic pseudo-random public matrix A in Z_q^{m x n}
+  A = []
+  state = 1337
+  for i in 0..m:
+    row = []
+    for j in 0..n:
+      state = (state * 1103515245 + 12345) % 2147483648
+      row = push(row, (state / 65536) % q)
+    A = push(A, row)
+
+  // Secret vector s_true in Z_q^n and small error e_true in {-1, 0, 1}^m
+  s_true = [42, 117, 203, 19, 88, 241]
+  e_true = [1, -1, 0, 1, 0, -1, 1, 0, -1, 1, 0, -1, 1, -1, 0, 1]
+
+  // LWE samples: b = A * s_true + e_true (mod q)
+  As = mat_vec_mod(A, s_true, q)
+  b = []
+  for i in 0..m:
+    b = push(b, (As[i] + e_true[i]) % q)
+
+  // 1. Verify honest Regev PKE encryption/decryption for bits 0 and 1
+  subset = [1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1]
+  (a0, b0) = regev_encrypt_bit(A, b, subset, 0, q)
+  (a1, b1) = regev_encrypt_bit(A, b, subset, 1, q)
+  assert(regev_decrypt_bit(s_true, a0, b0, q) == 0)
+  assert(regev_decrypt_bit(s_true, a1, b1, q) == 1)
+
+  // 2. Bai-Galbraith Primal/Kannan attack using ONLY public (A, b, q)
+  L = Lattice.q_ary_image(A, q)
+  assert(L.rank == m && L.dim == m)
+  assert(As in L)
+
+  K = Lattice.kannan(L, b, 1)
+  assert(K.rank == m + 1 && K.dim == m + 1)
+
+  K_red = K.bkz(20)
+  assert(K_red == K)
+  assert(K_red.is_lll_reduced())
+
+  // Locate short embedding vector (+-e_rec, +-1)
+  B = K_red.basis
+  found_err = false
+  e_rec = []
+  for r in 0..len(B):
+    row = B[r]
+    if (row[m] == 1 or row[m] == -1) and (not found_err):
+      sgn = row[m]
+      cand_e = []
+      max_abs = 0
+      for i in 0..m:
+        val = row[i] * sgn
+        cand_e = push(cand_e, val)
+        if abs(val) > max_abs:
+          max_abs = abs(val)
+      if max_abs <= 2:
+        e_rec = cand_e
+        found_err = true
+
+  assert(found_err)
+  assert(e_rec == e_true)
+
+  // Recover exact secret s from b - e_rec == A * s (mod q)
+  y_rec = []
+  for i in 0..m:
+    y_rec = push(y_rec, (b[i] - e_rec[i]) % q)
+  s_rec = solve_linear_mod_prime(A, y_rec, q)
+
+  assert(s_rec == s_true)
+  assert(regev_decrypt_bit(s_rec, a1, b1, q) == 1)

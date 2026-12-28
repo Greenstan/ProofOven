@@ -1134,6 +1134,138 @@ fn normal_fn(table, s: Secret(Byte)):
     );
 }
 
+#[test]
+fn constant_time_lattice_vartime_ops_guardrail() {
+    // 1. `@constant_time fn bad(secret_B): return Lattice(secret_B).lll()` and `B: Secret(Matrix)`
+    //    must emit E_TYPE_SECRET_VARTIME_OP with a lattice-specific repair hint.
+    let bad_lll_src = r#"
+@constant_time
+fn bad_named(secret_B):
+  return Lattice(secret_B).lll()
+
+@constant_time
+fn bad_typed(B: Secret(Matrix)):
+  return Lattice(B).lll()
+"#;
+    let ast_lll = proofoven_syntax::parse(bad_lll_src).expect("parse bad_lll_src");
+    let res_lll = lower_and_check(ast_lll);
+    let lll_diags: Vec<_> = res_lll
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_VARTIME_OP")
+        .collect();
+    assert_eq!(
+        lll_diags.len(),
+        2,
+        "expected 2 E_TYPE_SECRET_VARTIME_OP diagnostics for Lattice(B).lll(), got: {:?}",
+        res_lll.diagnostics
+    );
+    for d in &lll_diags {
+        let repair = d.repair_recipe.join(" ");
+        assert!(
+            repair.contains("Lattice reduction") && repair.contains("variable-time"),
+            "expected clear lattice variable-time repair hint, got: {:?}",
+            d.repair_recipe
+        );
+    }
+
+    // 2. `@constant_time fn bad_svp(secret_L: Lattice)` and `L: Secret(Lattice)` calling `.svp()`
+    //    must emit E_TYPE_SECRET_VARTIME_OP.
+    let bad_svp_src = r#"
+@constant_time
+fn bad_svp_named(secret_L: Lattice):
+  return secret_L.svp()
+
+@constant_time
+fn bad_svp_typed(L: Secret(Lattice)):
+  return L.svp()
+"#;
+    let ast_svp = proofoven_syntax::parse(bad_svp_src).expect("parse bad_svp_src");
+    let res_svp = lower_and_check(ast_svp);
+    let svp_diags: Vec<_> = res_svp
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_VARTIME_OP")
+        .collect();
+    assert_eq!(
+        svp_diags.len(),
+        2,
+        "expected 2 E_TYPE_SECRET_VARTIME_OP diagnostics for L.svp(), got: {:?}",
+        res_svp.diagnostics
+    );
+
+    // 3. All 7 lattice variable-time methods (method syntax, module syntax `Lattice.*`, and
+    //    secret argument to public lattice receiver) emit E_TYPE_SECRET_VARTIME_OP.
+    let all_methods_src = r#"
+@constant_time
+fn bad_all(L: Secret(Lattice), pub_L: Lattice, t: Secret(Vec), B: Secret(Matrix)):
+  let a = L.lll()
+  let b = L.lll_with_transform()
+  let c = L.bkz(20)
+  let d = L.bkz_with_transform(20)
+  let e = L.svp()
+  let f = pub_L.cvp_exact(t)
+  let g = L.hnf()
+  let h = Lattice.lll(B)
+  let i = Lattice.bkz(B, 20)
+  let j = Lattice.svp(B)
+  let k = Lattice.cvp_exact(pub_L, t)
+  return (a, b, c, d, e, f, g, h, i, j, k)
+"#;
+    let ast_all = proofoven_syntax::parse(all_methods_src).expect("parse all_methods_src");
+    let res_all = lower_and_check(ast_all);
+    let all_diags: Vec<_> = res_all
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_TYPE_SECRET_VARTIME_OP")
+        .collect();
+    assert_eq!(
+        all_diags.len(),
+        11,
+        "expected 11 E_TYPE_SECRET_VARTIME_OP diagnostics across all lattice methods/module calls, got: {:?}",
+        res_all.diagnostics
+    );
+
+    // 4. `declassify(...)` and public `L: Lattice` inside `@constant_time` produce 0 errors.
+    let ct_public_src = r#"
+@constant_time
+fn ok_ct_lattice(pub_L: Lattice, sec_L: Secret(Lattice), sec_B: Secret(Matrix)):
+  let r1 = pub_L.lll()
+  let r2 = declassify(sec_L).svp()
+  let r3 = Lattice(declassify(sec_B)).bkz(20)
+  let r4 = Lattice.lll(declassify(sec_B))
+  return (r1, r2, r3, r4)
+"#;
+    let ast_ct_pub = proofoven_syntax::parse(ct_public_src).expect("parse ct_public_src");
+    let res_ct_pub = lower_and_check(ast_ct_pub);
+    assert!(
+        res_ct_pub.diagnostics.is_empty(),
+        "public or declassified Lattice calls inside @constant_time must pass with 0 diagnostics, got: {:?}",
+        res_ct_pub.diagnostics
+    );
+
+    // 5. Non-@constant_time functions using `L: Lattice` and `.lll()` / `.bkz(20)` / `.svp()`
+    //    pass `lower_and_check` cleanly with 0 errors.
+    let non_ct_lattice_src = r#"
+fn analyze_lattice(L: Lattice, B):
+  let r1 = L.lll()
+  let r2 = L.bkz(20)
+  let r3 = L.svp()
+  let r4 = L.cvp_exact(B)
+  let r5 = L.hnf()
+  let r6 = Lattice(B).lll_with_transform()
+  let r7 = Lattice(B).bkz_with_transform(20)
+  return (r1, r2, r3, r4, r5, r6, r7)
+"#;
+    let ast_non_ct_lat = proofoven_syntax::parse(non_ct_lattice_src).expect("parse non_ct_lattice_src");
+    let res_non_ct_lat = lower_and_check(ast_non_ct_lat);
+    assert!(
+        res_non_ct_lat.diagnostics.is_empty(),
+        "non-@constant_time functions using L: Lattice and .lll()/.bkz(20)/.svp() must pass cleanly with 0 errors, got: {:?}",
+        res_non_ct_lat.diagnostics
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 8. Dynamic Cohorts, Mobile Corruption & OnHeal Hooks
 // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ export const Route = createFileRoute('/')({
 const FEATURES = [
   {
     title: 'ASCII Math Syntax',
-    body: 'Write ciphers, finite fields GF(2^n), Z(n), ZKP circuits, and multi-round protocols in plain ASCII with optional LSP prettification.',
+    body: 'Write ciphers, finite fields GF(2^n), Z(n), Matrix, first-class Lattice bases, ZKP circuits, and multi-round protocols in plain ASCII with optional LSP prettification.',
     link: '/guide/01-syntax-and-basics',
   },
   {

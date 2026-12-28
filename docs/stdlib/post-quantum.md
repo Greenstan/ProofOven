@@ -63,6 +63,8 @@ test "FIPS 203 ML-KEM-768 (default), ML-KEM-512, and implicit rejection":
 - [Bos et al. — CRYSTALS-Kyber: A CCA-Secure Module-Lattice-Based KEM (ePrint 2017/634)](https://eprint.iacr.org/2017/634)
 - [Hofheinz, Hövelmanns & Kiltz — A Modular Analysis of the Fujisaki-Okamoto Transformation (ePrint 2017/604)](https://eprint.iacr.org/2017/604)
 
+To inspect the underlying q-ary lattices of ML-KEM/LWE instances directly in `.oven` (`Lattice.q_ary_perp`, `Lattice.q_ary_image`, `lll`, `bkz`, `sample_gaussian`), see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
+
 ---
 
 ## 2. `LWE` / `MLWE` Building Blocks (`std.poly.ntt`, `std.dist.cbd`, `std.assump.LWE`/`MLWE`)
@@ -84,6 +86,7 @@ test "FIPS 203 ML-KEM-768 (default), ML-KEM-512, and implicit rejection":
 - `cbd(eta: Nat) -> Int` — Centered Binomial Distribution noise in `[-eta, +eta]` (ML-KEM uses `eta = 2` or `3`)
 - `discrete_gauss(sigma: Float) -> Int` — zero-centered discrete Gaussian noise with width `sigma`
 - `assuming LWE(n, q, sigma)` / `assuming MLWE(k, n, q, eta)` — typed theorem-level lattice assumptions (`n` dimension/ring degree, `k` module rank, `q` modulus, `sigma`/`eta` noise)
+- `Lattice.q_ary_perp(A, q)`, `Lattice.q_ary_image(A, q)`, `T.sample_gaussian(center, sigma)`: first-class q-ary lattice construction, LLL/BKZ reduction, and Klein/GPV discrete Gaussian sampling in [lattices.md](lattices.md)
 
 #### Runnable Example
 
@@ -146,6 +149,8 @@ test "post-quantum lattice time-lock puzzle round-trip":
   assert(LatticeTLP.unlock(pp, puzzle) == "sealed-pq-bid:42")
   assert(LatticeTLP.trapdoor_unlock(pp, td, puzzle) == "sealed-pq-bid:42")
 ```
+
+For direct lattice basis reduction, q-ary SIS/LWE lattice construction (`Lattice.q_ary_perp`, `Lattice.q_ary_image`), and Klein/GPV trapdoor sampling (`sample_gaussian`), see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
 
 ---
 

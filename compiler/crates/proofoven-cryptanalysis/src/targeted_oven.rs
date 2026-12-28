@@ -187,6 +187,27 @@ pub fn value_to_json(v: &Value) -> JsonValue {
             }
             JsonValue::Array(out)
         }
+        Value::Lattice(lat) => {
+            let rows: Vec<JsonValue> = lat
+                .rows()
+                .into_iter()
+                .map(|r| {
+                    JsonValue::Array(
+                        r.into_iter()
+                            .map(|x| JsonValue::String(x.to_string()))
+                            .collect(),
+                    )
+                })
+                .collect();
+            let mut obj = serde_json::Map::new();
+            obj.insert("rank".to_string(), serde_json::json!(lat.rank));
+            obj.insert("dim".to_string(), serde_json::json!(lat.dim));
+            if let Some(q) = &lat.modulus {
+                obj.insert("modulus".to_string(), JsonValue::String(q.to_string()));
+            }
+            obj.insert("basis".to_string(), JsonValue::Array(rows));
+            JsonValue::Object(obj)
+        }
         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
             JsonValue::Array(xs.iter().map(value_to_json).collect())
         }

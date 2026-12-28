@@ -151,6 +151,8 @@ test "AES MixColumns MDS matrix & modular matrix inverse":
 
 - [Daemen & Rijmen — The Design of Rijndael (AES MDS Diffusion Layer)](https://link.springer.com/book/10.1007/978-3-662-60769-5)
 
+For exact integer lattice bases, LLL/BKZ reduction, HNF canonicalization, SVP/CVP solvers, cryptographic lattice builders (`q_ary_perp`, `ntru`, `hnp`), and Klein/GPV discrete Gaussian sampling, see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
+
 ---
 
 ## 4. Polynomials & NTT (`std.poly`)

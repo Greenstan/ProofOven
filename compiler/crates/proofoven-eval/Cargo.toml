@@ -12,6 +12,7 @@ gpu-wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:naga"]
 [dependencies]
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }
+proofoven-lattice = { path = "../proofoven-lattice" }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

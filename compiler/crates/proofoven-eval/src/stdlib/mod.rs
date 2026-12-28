@@ -1,6 +1,7 @@
 pub mod crypto;
 pub mod dist;
 pub mod frontier;
+pub mod lattice;
 pub mod legacy;
 pub mod math;
 pub mod meta;
@@ -148,6 +149,18 @@ pub fn value_to_bytes_compact(v: &Value) -> Result<Vec<u8>, String> {
             let mut out = Vec::new();
             for x in data {
                 out.extend_from_slice(&value_to_bytes_compact(x)?);
+            }
+            Ok(out)
+        }
+        Value::Lattice(lat) => {
+            let mut out = Vec::new();
+            for x in &lat.basis {
+                if x.is_zero() {
+                    out.push(0);
+                } else {
+                    let (_, bs) = x.abs().to_bytes_be();
+                    out.extend_from_slice(&bs);
+                }
             }
             Ok(out)
         }
@@ -299,6 +312,11 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
                 && d1.len() == d2.len()
                 && d1.iter().zip(d2.iter()).all(|(u, v)| values_equal(u, v))
         }
+        (Value::Lattice(a), Value::Lattice(b)) => {
+            a.dim == b.dim
+                && a.rank == b.rank
+                && proofoven_lattice::lattices_equal(&a.rows(), &b.rows())
+        }
         (
             Value::Matrix {
                 rows, cols, data, ..
@@ -429,6 +447,22 @@ pub fn value_key_string(v: &Value) -> String {
         Value::ModInt { val, modulus } => format!("zm:{modulus}:{val}"),
         Value::Bool(b) => format!("b:{b}"),
         Value::Bytes(bs) => format!("x:{}", text_bytes::hex_encode(bs)),
+        Value::Lattice(lat) => {
+            let h = proofoven_lattice::hnf(&lat.rows());
+            let mut s = format!("lat:{}:{}:", lat.rank, lat.dim);
+            for (r, row) in h.iter().enumerate() {
+                if r > 0 {
+                    s.push(';');
+                }
+                for (c, x) in row.iter().enumerate() {
+                    if c > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&x.to_string());
+                }
+            }
+            s
+        }
         _ => v.to_display_string(),
     }
 }
@@ -541,6 +575,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         env.insert(name.to_string(), make_builtin_fn(name));
     }
     env.insert("empty_set".to_string(), Value::Set(Vec::new()));
+    env.insert("Lattice".to_string(), lattice::lattice_namespace());
 
     // Distributions
     for name in [
@@ -906,6 +941,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 ),
             ),
             ("proto", self_hosted::std_proto_namespace()),
+            ("lattice", lattice::std_lattice_namespace()),
             ("classical", self_hosted::classical_namespace()),
             ("legacy", self_hosted::legacy_namespace()),
             ("io", text_bytes::io_namespace()),
@@ -977,6 +1013,9 @@ pub fn call_builtin(
         return res;
     }
     if let Some(res) = math::call(canonical, pos_args, named_args, session) {
+        return res;
+    }
+    if let Some(res) = lattice::call(canonical, pos_args, named_args, session) {
         return res;
     }
     if let Some(res) = dist::call(canonical, pos_args, named_args, session) {
