@@ -16,6 +16,23 @@ export interface TocHeading {
   level: 2 | 3
 }
 
+export type ImplLayer = 'oven-l1' | 'rust-l0'
+
+export interface StdlibImplementation {
+  id: string
+  title: string
+  layer: ImplLayer
+  layerLabel: string
+  lang: 'oven' | 'rust'
+  repoPath: string
+  startLine: number
+  endLine: number
+  code: string
+  html: string
+  certifiedL3?: boolean
+  moduleNotes?: string
+}
+
 export interface SecurityProfileData {
   status: SecurityStatusKind
   statusRaw: string
@@ -30,6 +47,7 @@ export interface SecurityProfileData {
   attacksHtml: string
   detectionHtml: string
   replacementHtml: string
+  implId?: string
 }
 
 export interface FurtherReadingItem {
@@ -68,6 +86,8 @@ export interface SecurityMatrixRow {
   standards: string
   guideRoute: string
   guideLabel: string
+  implId?: string
+  implLayer?: ImplLayer
 }
 
 export interface DiagnosticRow {
@@ -100,4 +120,5 @@ export interface ProofOvenDocsBundle {
   diagnostics: DiagnosticRow[]
   searchEntries: SearchEntry[]
   homeSnippets: Record<string, { lang: string; code: string; html: string }>
+  stdlibImplementations: Record<string, StdlibImplementation>
 }

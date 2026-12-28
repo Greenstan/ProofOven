@@ -20,6 +20,7 @@ import {
   StudioIcon,
   TestIcon,
   TraceIcon,
+  VerifyCertIcon,
 } from './ToolIcons'
 
 interface BarRow {
@@ -118,23 +119,51 @@ const TOOLS: ToolSpec[] = [
     accent: '#0D9488',
     Icon: BakeIcon,
     description:
-      'Check security games from L0 sketches up to L3 zero-sorry Lean 4 certificates. Backed by 152/152 Lean-verified rewrite rules, zero-TCB CryptoExpr replay, H-Coefficient, indifferentiability, AGM/GGM, PRHL presampling and SampleNTT, Layer-2 DensitySem, AsyncUC, Adequacy Gates 1-6, and 20/20 soundness mutants.',
+      'Check security games from L0 sketches up to L3 certified proofs. Defaults to the sub-millisecond pure-Rust proofoven-certcheck kernel with opt-in --certify-lean and --certify-both 1-to-1 differential parity, backed by 152/152 verified rewrite rules, H-Coefficient, AGM/GGM, PRHL, Layer-2 DensitySem, AsyncUC, Adequacy Gates 1-6, and 20/20 soundness mutants.',
     commands: [
-      'oven bake psi_ca.oven --level L2 --synthesize-sim',
-      'oven bake hybrid_kem.oven --level L3 --quantum',
+      'oven bake psi_ca.oven --level L3',
+      'oven bake hybrid_kem.oven --level L3 --quantum --certify-both',
       'oven bake app.oven --strict --format sarif',
     ],
     docsRoute: '/guide/05-proofs-and-baking',
     docsLabel: 'Proofs & baking',
-    panelTitle: 'Formal verdicts & Lean 4 kernel guarantees',
+    panelTitle: 'Formal verdicts & L3 kernel guarantees',
     panelSubtitle: '152/152 rewrite rules, 20/20 soundness mutants, zero sorry, clean axioms',
     panelKind: 'verdicts',
     listItems: [
-      { tag: '✓ BAKED (0)', text: 'Zero admits, Lean 4 kernel verified, clean axioms, and proven bits meet target' },
+      { tag: '✓ BAKED (0)', text: 'Zero admits, L3 kernel verified (Rust default or Lean 4), clean axioms, and proven bits meet target' },
       { tag: '◐ PAR-BAKED (0/2)', text: 'Valid proof outline passing all soundness checks with open admit steps' },
       { tag: '◔ UNDERBAKED (3)', text: 'Blocked by a soundness check or a missing hardness assumption' },
       { tag: '⚠ BURNT (4)', text: 'Proof holds, but concrete classical or quantum security is below target' },
-      { tag: '🔥 BURNT (5)', text: 'Verified attack witness found, falsified reduction, or Lean kernel rejection' },
+      { tag: '🔥 BURNT (5)', text: 'Verified attack witness found, falsified reduction, or certificate kernel rejection' },
+    ],
+  },
+  {
+    id: 'verify-cert',
+    cmd: 'oven verify-cert',
+    shortName: 'verify-cert',
+    role: 'Sub-Millisecond L3 Certificate Checker',
+    group: 'Core',
+    status: 'AVAILABLE',
+    accent: '#10B981',
+    Icon: VerifyCertIcon,
+    description:
+      'Independently verify ProofOven L3 proof certificates (ProofCertV1) using the default pure-Rust proofoven-certcheck micro-kernel (39 µs kernel, ~11 ms CLI) with zero Lean 4 runtime required. Opt into --certify-lean for external Lean 4 checking or --certify-both for 1-to-1 differential parity.',
+    commands: [
+      'oven verify-cert cert.json',
+      'oven bake psi_ca.oven --level L3 --certify-lean',
+      'oven bake psi_ca.oven --level L3 --certify-both',
+    ],
+    docsRoute: '/guide/05-proofs-and-baking',
+    docsLabel: 'Certificate checker',
+    panelTitle: 'Kernel latency & dual-backend parity',
+    panelSubtitle: 'Default Rust micro-kernel vs external Lean 4 kernel on identical ProofCertV1 receipts',
+    panelKind: 'list',
+    listItems: [
+      { tag: '39 µs kernel', text: 'Default pure-Rust proofoven-certcheck validates 152/152 rewrite rules, bindings, and loss bounds with #![forbid(unsafe_code)]' },
+      { tag: '~11 ms CLI', text: 'End-to-end oven verify-cert execution with zero toolchain installation or .olean warmup' },
+      { tag: '--certify-lean', text: 'Opt-in Lean 4 kernel checking via @pack/lean for independent external certification' },
+      { tag: '--certify-both', text: 'Cross-checks Rust and Lean 4 kernels in lockstep and asserts 1-to-1 verdict parity' },
     ],
   },
   {

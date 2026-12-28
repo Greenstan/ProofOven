@@ -250,3 +250,27 @@ export function tokenizeOven(source: string): OvenToken[] {
 
   return tokens
 }
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/**
+ * Render `.oven` source code to build-time syntax-highlighted HTML using the
+ * exact ProofOven token classes (`.po-tok-*`) styled for both light and dark themes.
+ */
+export function highlightOvenCode(source: string): string {
+  const tokens = tokenizeOven(source)
+  const inner = tokens
+    .map((tok) => {
+      const escaped = escapeHtml(tok.text)
+      if (tok.kind === 'plain') return escaped
+      return `<span class="po-tok-${tok.kind}">${escaped}</span>`
+    })
+    .join('')
+  return `<pre class="shiki po-oven-code"><code>${inner}</code></pre>`
+}

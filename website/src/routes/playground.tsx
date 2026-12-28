@@ -153,9 +153,20 @@ function PlaygroundPage() {
     }
   }, [])
 
-  // Load code from URL hash (#code=...) on mount
+  // Load code from sessionStorage handoff (e.g. Stdlib Implementation Viewer) or URL hash (#code=...) on mount
   useEffect(() => {
     if (typeof window === 'undefined') return
+    try {
+      const imported = sessionStorage.getItem('po_playground_import')
+      if (imported) {
+        sessionStorage.removeItem('po_playground_import')
+        setCode(imported)
+        setPresetId('custom')
+        return
+      }
+    } catch {
+      // ignore storage errors
+    }
     const decoded = decodeCodeFromHash(window.location.hash)
     if (decoded) {
       setCode(decoded)

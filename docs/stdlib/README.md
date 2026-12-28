@@ -2,7 +2,20 @@
 
 Every primitive, utility, and protocol in ProofOven's standard library is documented with a standardized **Security & Industry Profile Card** covering its security classification, hardness assumptions, concrete classical & quantum bit-security, real-world standards, known attacks/pitfalls, ProofOven diagnostics, and recommended migration targets — followed by exact `API & Signatures` and a runnable 100%-ASCII `.oven` example.
 
-> **Concrete `#![forbid(unsafe_code)]` Stdlib:** Every executable primitive in ProofOven's standard library — including `BLS12_381` Type-3 pairings and `SigmaBullets` Ristretto255 Schnorr + Bulletproofs-style IPA — is backed by a concrete, safe Rust implementation with **zero symbolic mocks remaining**, paired with **120/120 Lean-verified rewrite rules** in the certifying prover.
+> **2-Layer Hybrid `#![forbid(unsafe_code)]` Stdlib:** Every executable primitive in ProofOven's standard library (including `BLS12_381` Type-3 pairings and `SigmaBullets` Ristretto255 Schnorr + Bulletproofs-style IPA) is backed by either a concrete, safe Layer-0 Rust kernel or an embedded Layer-1 self-hosted `.oven` module with **zero symbolic mocks remaining**, paired with **152/152 Lean-verified rewrite rules** in the certifying prover.
+
+---
+
+## 2-Layer Hybrid Stdlib Architecture
+
+ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)]`, `wasm32`-compatible layers:
+
+1. **Layer 0: Safe Rust Cryptographic Kernels (`compiler/crates/proofoven-eval/src/stdlib/`)**
+   Constant-time, performance-critical low-level primitives implemented directly in safe Rust: `P256`, `Ristretto255`, `BLS12_381`, `MLKEM`, `AES128`, `AES_GCM`, `ChaCha20`, `SHA256`, `SHA3_256`, `BLAKE3`, `Poseidon2`, `SPECK`, and `Ascon`.
+2. **Layer 1: Embedded Self-Hosted `.oven` Stdlib (`compiler/crates/proofoven-eval/stdlib/*.oven`)**
+   Higher-level modes, public-key constructions, frontier schemes, and protocol templates written directly in ProofOven (`.oven`) and embedded at compile time: `HMAC_SHA256`, `AES_CTR` / `AES_OFB` / `AES_CFB` / `AES_CMAC`, `Shamir`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `RSA_OAEP`, `RSA_PSS`, `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`, plus canonical protocol templates `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`. Every Layer-1 module is verified across **12,298 1-to-1 Rust parity checks** and **8/8 L3 `--certify-both` certifications**.
+
+Clicking **View Code / View Implementation** on any primitive card on the documentation site opens the exact underlying `.oven` or Rust implementation directly.
 
 ---
 
@@ -102,6 +115,7 @@ import std.crypto.{AES128, AES_GCM, ChaCha20, ChaCha20_Poly1305, AES_CMAC, AES_C
 import std.pk.{RSA_OAEP, RSA_PSS}
 import std.ec.{P256, Ristretto255, BLS12_381, batch_ec_mul}
 import std.adv.{TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, iO, VDF, TLP, FROST, AdaptorSig, PathORAM}
+import std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13} // Self-hosted Layer-1 L3 protocol templates
 import std.io                                   // Test/script harnesses ONLY (E_PROOF_IMPURE_IO in proofs)
 import std.assump.{DDH, DLOG, IND_CPA, ZK, KS, LWE, MLWE, SIS, iO}
 import std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP, RailFence} // Emits W_BROKEN_PRIMITIVE in protocols

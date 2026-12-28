@@ -473,3 +473,41 @@ export function ResolveIcon({ className = 'h-12 w-12', ...props }: IconProps) {
     </svg>
   )
 }
+
+export function VerifyCertIcon({ className = 'h-12 w-12', ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 64 64" fill="none" className={className} {...props}>
+      {/* Shield body */}
+      <path
+        d="M32 7 L52 15 V31 C52 44.5, 43.5 53.5, 32 57 C20.5 53.5, 12 44.5, 12 31 V15 L32 7 Z"
+        fill="#A7F3D0"
+        stroke={INK}
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      {/* Inner emerald plate */}
+      <path
+        d="M32 14 L45.5 19.5 V31 C45.5 40.5, 39.5 47.2, 32 50 C24.5 47.2, 18.5 40.5, 18.5 31 V19.5 L32 14 Z"
+        fill="#34D399"
+        stroke={INK}
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+      />
+      {/* Crisp verification checkmark */}
+      <path
+        d="M24.5 31.5 L29.8 36.8 L40 25.5"
+        stroke="#FFF7ED"
+        strokeWidth="4.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M24.5 31.5 L29.8 36.8 L40 25.5"
+        stroke={INK}
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

@@ -12,7 +12,7 @@ note: In baking _proofing_ is the process of letting the dough rise a bit before
 
 ## Master Specification & Module Plans
 
-Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the execution roadmap **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Phases 0–6 shipped; Phases 7–8 planned).
+Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the execution roadmap **[`specs/ROADMAP.md`](specs/ROADMAP.md)** (Phases 0–8 shipped; Phase 9 planned).
 
 | Module | Directory & Plans |
 | :--- | :--- |
@@ -26,6 +26,7 @@ Start with the master specification **[`specs/SPEC.md`](specs/SPEC.md)** and the
 | **08. Verification, Benchmarks & Exotic Test Suite** | [`specs/08-verification-and-test-suite/plan.md`](specs/08-verification-and-test-suite/plan.md) · [`benchmark-and-exotic-matrix.md`](specs/08-verification-and-test-suite/benchmark-and-exotic-matrix.md) |
 | **09. Phase 6: Foundational Depth & Performance** | [`specs/09-phase6-foundational-depth-and-performance/plan.md`](specs/09-phase6-foundational-depth-and-performance/plan.md) |
 | **10. Phase 8: Self-Hosted Certified Stdlib** | [`specs/10-phase8-self-hosted-verified-stdlib/plan.md`](specs/10-phase8-self-hosted-verified-stdlib/plan.md) |
+| **11. Phase 9: VM/AOT Optimizations & Cryptanalysis** | [`specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md`](specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md) |
 
 ## Documentation & Guides
 
@@ -50,15 +51,15 @@ ProofOven's documentation is split into **four tracks** and powers the static si
 ## Repository Layout
 
 - `assets/`: Brand logo (`logo.svg`, `logo-dark.svg`) and standalone icon (`icon.svg`).
-- `compiler/`: 13-crate Rust workspace (`syntax`, `ir` + `oven resolve` property-directed primitive resolver, `eval` + Bytecode VM, `rewrite` + 152 `egg` rules, `solver` CDCL/LRAT/`QF_BV`/`AC4` linear-first `QF_FF`, `estimators`, `lattice`, `prover` with direct game-AST lowering & 20/20 soundness mutants, `lean-bridge`, `cryptanalysis` with Horn/MSR, `trace_equiv` `--pillar equiv`, & Phase 6 symmetric trail engines, `latex`, `cli` `oven`, and `proofoven-wasm`).
+- `compiler/`: 14-crate Rust workspace (`syntax`, `ir` + `oven resolve` property-directed primitive resolver, `eval` + Bytecode VM + Phase 8 embedded Layer-1 self-hosted `.oven` stdlib with 12,298 1-to-1 Rust parity checks and 8/8 L3 `--certify-both` certifications, `rewrite` + 152 `egg` rules, `solver` CDCL/LRAT/`QF_BV`/`AC4` linear-first `QF_FF`, `estimators`, `lattice`, `prover` with direct game-AST lowering & 20/20 soundness mutants, `certcheck` independent `#![forbid(unsafe_code)]` `wasm32`-clean L3 verifier with zero internal `proofoven-*` deps, `39 µs` kernel check, 1-to-1 Lean 4 differential parity across 304 all-152-rule checks + 77 corpus certs, default in `oven bake` with opt-in `--certify-lean` / `--certify-both` and standalone `oven verify-cert`, `lean-bridge`, `cryptanalysis` with Horn/MSR, `trace_equiv` `--pillar equiv`, & Phase 6 symmetric trail engines, `latex`, `cli` `oven`, and `proofoven-wasm`).
 - `lean/`: Lean 4.16.0 certifying core across 6 libraries (`ProofOven.Kernel` with zero-TCB `CryptoExpr` replay, `PRHL` presampling/`SampleNTT`, `HCoeff`, `Indiff`, `Agm`, and `AsyncUC`; `ProofOven.Metatheory` with 152/152 `RewriteSoundness`; `ProofOven.Interop`; `ProofOven.Measure`; `ProofOven.Quantum`; and `ProofOven.DensitySem`), with zero `sorry` and compile-time `AxiomAudit`.
 - `studio/`: Tauri 2 desktop workbench (`oven studio`) with interactive protocol flow diagrams, 2-way CST-synced composer, and AES S-box heatmap.
 - `website/`: Static documentation site and client-side WASM playground built with TanStack Start, TanStack Router, TanStack Table, Bun, and Shiki.
 - `docs/`: 4-track modular documentation (`guide/`, `stdlib/`, `cli/`, `reference/`).
-- `specs/`: Master specification (`SPEC.md`), prioritized roadmap (`ROADMAP.md`), and 10 modular engineering plans (Phases 0–8).
+- `specs/`: Master specification (`SPEC.md`), prioritized roadmap (`ROADMAP.md`), and 11 modular engineering plans (Phases 0–9).
 - `research/`: Curated reference papers on e-graphs, Lean 4 game-hopping, ZK circuit verification, Jasmin/HACL\*, and symbolic protocol analysis.
 - `editors/`: Syntax highlighting and icon themes for VS Code, Neovim, and Git (`bat` / `git-delta` + `.gitattributes` for GitHub).
-- `tests/`: Phases 0–6 test corpus covering language, protocols, algorithms, ergonomics, ZK/ROS, cryptanalysis, the 24-protocol Exotic Completeness Suite (`EX-01`..`EX-24`), and Phase 6 fixtures (`tests/phase06/` for direct game-AST lowering, `--pillar equiv` RFID unlinkability, L3 `h_coeff`/`indiff`/`AGM` proofs, and `oven resolve` stubs).
+- `tests/`: Phases 0–8 test corpus backed by **657 release tests** covering language, protocols, algorithms, ergonomics, ZK/ROS, cryptanalysis, the 24-protocol Exotic Completeness Suite (`EX-01`..`EX-24`), Phase 6 fixtures (`tests/phase06/` for direct game-AST lowering, `--pillar equiv` RFID unlinkability, L3 `h_coeff`/`indiff`/`AGM` proofs, and `oven resolve` stubs), Phase 7 `proofoven-certcheck` differential parity, and Phase 8 self-hosted `.oven` stdlib parity & mutant fixtures (`tests/phase08/`).
 - `benchmarks/`: Benchmarks v2 (`v2/` with `B1`–`B10` sweeps and 50-case correctness suite), plus `psi/`, `symmetric/`, `phase01_cross_tool/`, and `phase04_cross_tool/`.
 - `ProofOven.kitchen`: Project manifest (`.kitchen` TOML-syntax config).
 

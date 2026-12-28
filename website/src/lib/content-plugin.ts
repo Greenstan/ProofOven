@@ -19,10 +19,16 @@ import type {
   SecurityMatrixRow,
   SecurityProfileData,
   SecurityStatusKind,
+  StdlibImplementation,
   QuantumStatusKind,
   TocHeading,
   TrackId,
 } from './docs-types'
+import {
+  extractAllStdlibImplementations,
+  resolveHeadingImplId,
+  resolveMatrixImplId,
+} from './stdlib-sources.ts'
 
 const VIRTUAL_MODULE_ID = 'virtual:proofoven-docs'
 const RESOLVED_VIRTUAL_ID = '\0' + VIRTUAL_MODULE_ID
@@ -304,6 +310,7 @@ async function compileMarkdownToBlocks(
   sourceRelPath: string,
   basePath: string,
   highlighter: Highlighter,
+  stdlibImplementations: Record<string, StdlibImplementation>,
 ): Promise<{
   title: string
   description: string
@@ -373,8 +380,13 @@ async function compileMarkdownToBlocks(
   }
 
   let i = startIdx
+  let lastHeadingText = ''
   while (i < lines.length) {
     const line = lines[i]
+    const headingLineMatch = line.match(/^#{2,3}\s+(.+)$/)
+    if (headingLineMatch) {
+      lastHeadingText = headingLineMatch[1].replace(/[`*]/g, '').trim()
+    }
 
     // 1. Fenced code blocks -> Shiki at build time
     const fenceMatch = line.match(/^```([a-zA-Z0-9_-]*)\s*$/)
@@ -407,13 +419,14 @@ async function compileMarkdownToBlocks(
       continue
     }
 
-    // 2. Standardized 7-row Security & Industry Profile Card table
+    // 2. Standardized Security & Industry Profile Card table (7 or 8 rows)
     if (
       line.trim().startsWith('|') &&
       i + 2 < lines.length &&
       isTableSeparator(lines[i + 1]) &&
       /Attribute/i.test(line) &&
-      /Security Status/i.test(lines[i + 2])
+      (/Security Status/i.test(lines[i + 2]) ||
+        (i + 3 < lines.length && /Security Status/i.test(lines[i + 3])))
     ) {
       await flushBuffer()
       const tableLines: string[] = []
@@ -446,6 +459,12 @@ async function compileMarkdownToBlocks(
         return linkDiags ? enhanceInlineLinks(unwrapped, basePath) : unwrapped
       }
 
+      const candidateImplId = resolveHeadingImplId(lastHeadingText, normalizedRel)
+      const implId =
+        candidateImplId && Object.prototype.hasOwnProperty.call(stdlibImplementations, candidateImplId)
+          ? candidateImplId
+          : undefined
+
       const cardData: SecurityProfileData = {
         status: statusKind,
         statusRaw: stripMarkdown(statusCell),
@@ -456,10 +475,11 @@ async function compileMarkdownToBlocks(
         classicalSummary,
         quantumSummary,
         quantumStatus,
-        standardsHtml: await renderCell(rows.get('standards & industry use') || '—'),
-        attacksHtml: await renderCell(rows.get('known attacks & pitfalls') || '—', true),
-        detectionHtml: await renderCell(rows.get('proofoven detection') || '—', true),
-        replacementHtml: await renderCell(rows.get('recommended replacement') || '—'),
+        standardsHtml: await renderCell(rows.get('standards & industry use') || 'N/A'),
+        attacksHtml: await renderCell(rows.get('known attacks & pitfalls') || 'N/A', true),
+        detectionHtml: await renderCell(rows.get('proofoven detection') || 'N/A', true),
+        replacementHtml: await renderCell(rows.get('recommended replacement') || 'N/A'),
+        implId,
       }
       blocks.push({ type: 'security-profile', data: cardData })
       continue
@@ -581,6 +601,7 @@ function mapShikiLang(raw: string, highlighter: Highlighter): string {
 async function parseSecurityMatrix(
   rawMd: string,
   basePath: string,
+  stdlibImplementations: Record<string, StdlibImplementation>,
 ): Promise<SecurityMatrixRow[]> {
   const lines = rawMd.replace(/\r\n/g, '\n').split('\n')
   const rows: SecurityMatrixRow[] = []
@@ -620,11 +641,19 @@ async function parseSecurityMatrix(
         await renderMarkdownFragment(primCol, 'stdlib/README.md', basePath)
       ).replace(/^<p>([\s\S]*)<\/p>\s*$/, '$1')
 
+      const primitiveClean = stripMarkdown(primCol)
+      const importClean = stripMarkdown(impCol)
+      const candidateImplId = resolveMatrixImplId(
+        primCol.replace(/[`*]/g, '').trim(),
+        impCol.replace(/[`*]/g, '').trim(),
+      )
+      const resolvedImpl = candidateImplId ? stdlibImplementations[candidateImplId] : undefined
+
       rows.push({
         id: `sec-${idx++}`,
-        primitive: stripMarkdown(primCol),
+        primitive: primitiveClean,
         primitiveHtml,
-        importPath: stripMarkdown(impCol),
+        importPath: importClean,
         status,
         statusRaw: statusClean,
         securityBits: bitsClean,
@@ -633,6 +662,8 @@ async function parseSecurityMatrix(
         standards: stripMarkdown(stdCol),
         guideRoute,
         guideLabel,
+        implId: resolvedImpl?.id,
+        implLayer: resolvedImpl?.layer,
       })
     }
   }
@@ -814,6 +845,9 @@ export function proofOvenDocsPlugin(options: {
 
   const buildBundle = async (): Promise<ProofOvenDocsBundle> => {
     const highlighter = await getHighlighter()
+    const repoRoot = path.resolve(options.docsDir, '..')
+    const stdlibImplementations = extractAllStdlibImplementations(repoRoot, highlighter)
+
     const files = collectMarkdownFiles(options.docsDir, options.docsDir)
     const docsByRoute: Record<string, CompiledDoc> = {}
     const allRoutes: string[] = []
@@ -825,7 +859,13 @@ export function proofOvenDocsPlugin(options: {
     for (const relPath of files) {
       const fullPath = path.join(options.docsDir, relPath)
       const raw = fs.readFileSync(fullPath, 'utf8')
-      const compiled = await compileMarkdownToBlocks(raw, relPath, options.basePath, highlighter)
+      const compiled = await compileMarkdownToBlocks(
+        raw,
+        relPath,
+        options.basePath,
+        highlighter,
+        stdlibImplementations,
+      )
 
       docsByRoute[compiled.route] = {
         route: compiled.route,
@@ -841,7 +881,7 @@ export function proofOvenDocsPlugin(options: {
       searchEntries.push(...compiled.searchEntries)
 
       if (relPath === 'stdlib/README.md') {
-        securityMatrix = await parseSecurityMatrix(raw, options.basePath)
+        securityMatrix = await parseSecurityMatrix(raw, options.basePath, stdlibImplementations)
       }
       if (relPath === 'reference/diagnostics.md') {
         diagnostics = await parseDiagnostics(raw, options.basePath)
@@ -872,6 +912,7 @@ export function proofOvenDocsPlugin(options: {
       diagnostics,
       searchEntries,
       homeSnippets,
+      stdlibImplementations,
     }
   }
 
@@ -889,9 +930,18 @@ export function proofOvenDocsPlugin(options: {
       return `export const docsBundle = ${JSON.stringify(cachedBundle)};\nexport default docsBundle;\n`
     },
     configureServer(server) {
+      const repoRoot = path.resolve(options.docsDir, '..')
+      const ovenStdlibDir = path.join(repoRoot, 'compiler/crates/proofoven-eval/stdlib')
+      const rustStdlibDir = path.join(repoRoot, 'compiler/crates/proofoven-eval/src/stdlib')
       server.watcher.add(options.docsDir)
+      if (fs.existsSync(ovenStdlibDir)) server.watcher.add(ovenStdlibDir)
+      if (fs.existsSync(rustStdlibDir)) server.watcher.add(rustStdlibDir)
       server.watcher.on('change', (file) => {
-        if (file.startsWith(options.docsDir)) {
+        if (
+          file.startsWith(options.docsDir) ||
+          file.startsWith(ovenStdlibDir) ||
+          file.startsWith(rustStdlibDir)
+        ) {
           cachedBundle = null
           const mod = server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_ID)
           if (mod) {
