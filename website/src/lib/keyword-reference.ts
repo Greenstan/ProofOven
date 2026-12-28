@@ -1093,6 +1093,21 @@ theorem shift_cpa
     guidePath: '/guide/02-functions-and-pipelines',
     guideLabel: 'Functions & pipelines',
   },
+  BlockCipher: {
+    name: 'BlockCipher',
+    kind: 'contextual',
+    category: 'Declarations',
+    summary: 'Built-in scheme kind for keyed permutations (encrypt, decrypt). Its notions are PRP (chosen-plaintext) and SPRP (chosen-ciphertext).',
+    whenToUse:
+      'Write scheme S is BlockCipher: for a block cipher or Feistel network. oven bake checks it against PRP by default.',
+    example: `scheme Feistel3R is BlockCipher:
+  fn encrypt(k: Int, x: Int) -> Int:
+    return x xor k
+  fn decrypt(k: Int, y: Int) -> Int:
+    return y xor k`,
+    guidePath: '/guide/05-proofs-and-baking',
+    guideLabel: 'Proofs & baking',
+  },
 
   // ── Additional Contextual Clause & DSL Keywords (TOOL-20) ───────────────────
   cohort: {

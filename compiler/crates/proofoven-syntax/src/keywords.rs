@@ -309,6 +309,7 @@ pub const SCHEME_KINDS: &[&str] = &[
     "MAC",
     "Hash",
     "Codec",
+    "BlockCipher",
 ];
 
 /// Look up a hard keyword specification by lexeme.

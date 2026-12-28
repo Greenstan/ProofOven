@@ -207,7 +207,7 @@
           "beginCaptures": { "1": { "name": "keyword.control.oven" } },
           "end": "(?=$|//|:|\\{)",
           "patterns": [
-            { "name": "support.type.scheme-kind.oven", "match": "\\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec)\\b" }
+            { "name": "support.type.scheme-kind.oven", "match": "\\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec|BlockCipher)\\b" }
           ]
         },
         { "include": "#paren-group" }

@@ -242,7 +242,7 @@ const STRATEGIES = new Set([
 
 const MODEL_WORDS = new Set(['ROM', 'QROM', 'AGM', 'GGM', 'LazyRO'])
 
-const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec'])
+const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec', 'BlockCipher'])
 
 const SHORTHAND_EXCLUDED = new Set([
   'if',

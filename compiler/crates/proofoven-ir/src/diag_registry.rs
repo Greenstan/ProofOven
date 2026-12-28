@@ -513,7 +513,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         emitter_crate: "proofoven-ir",
         status: DiagnosticStatus::Active,
         meaning: "A `scheme` header names an unrecognized cryptographic kind in `is <Kind>` or legacy `: <Kind>`",
-        recommended_fix: "Use a built-in scheme kind (`SymEnc`, `PKE`, `KEM`, `Sig`, `MAC`, `Hash`, or `Codec`)",
+        recommended_fix: "Use a built-in scheme kind (`SymEnc`, `PKE`, `KEM`, `Sig`, `MAC`, `Hash`, `Codec`, or `BlockCipher`)",
     },
     DiagnosticSpec {
         code: "E_SCHEME_INVALID_MEMBER",

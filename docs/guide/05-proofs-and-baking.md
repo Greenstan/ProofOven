@@ -627,26 +627,27 @@ Wave 1' enforces six fail-closed invariants across `proofoven-ir`, `proofoven-pr
 
 ### 5.2 Optional Default `scheme` Notions
 
-To have `oven bake` check a concrete implementation against a standard security notion without writing a full game-hop theorem, annotate a `scheme` declaration with one of the built-in notion bounds:
+To have `oven bake` check a concrete implementation against a standard security notion without writing a full game-hop theorem, declare the scheme's kind with `is`. Each kind has a default notion:
 
 | Declaration | Default Security Notion | Threat Model Checked by `oven bake` |
 | :--- | :--- | :--- |
-| `scheme Name: SymEnc:` | Symmetric encryption (`IND-CPA`) | Chosen-plaintext adversary (`ChosenPlaintext`) |
-| `scheme Name: PRP:` | Pseudorandom permutation (`PRP`) | Chosen-plaintext forward-oracle distinguisher (`ChosenPlaintext`) |
-| `scheme Name: SPRP:` | Strong pseudorandom permutation (`SPRP`) | Chosen-ciphertext forward and inverse oracle distinguisher (`ChosenCiphertext`) |
-| `scheme Name: MAC:` | Message authentication code (`EUF-CMA`) | Chosen-message forgery adversary |
-| `scheme Name: Sig:` | Digital signature (`EUF-CMA`) | Chosen-message forgery adversary |
-| `scheme Name: KEM:` | Key encapsulation mechanism (`IND-CCA`) | Chosen-ciphertext key-indistinguishability adversary (`ChosenCiphertext`) |
+| `scheme Name is SymEnc:` | Symmetric encryption (`IND-CPA`) | Chosen-plaintext adversary (`ChosenPlaintext`) |
+| `scheme Name is BlockCipher:` | Pseudorandom permutation (`PRP`) | Chosen-plaintext forward-oracle distinguisher (`ChosenPlaintext`) |
+| `scheme Name is MAC:` | Message authentication code (`EUF-CMA`) | Chosen-message forgery adversary |
+| `scheme Name is Sig:` | Digital signature (`EUF-CMA`) | Chosen-message forgery adversary |
+| `scheme Name is KEM:` | Key encapsulation mechanism (`IND-CCA`) | Chosen-ciphertext key-indistinguishability adversary (`ChosenCiphertext`) |
+
+A kind can support more than one notion. `BlockCipher` covers both `PRP` (forward oracle only) and `SPRP` (forward and inverse oracles). Choosing the stronger notion explicitly, with `claim: Feistel3R is SPRP`, arrives with notion claims in a later release. Until then a `BlockCipher` is checked against `PRP`, and an attack that needs inverse queries is reported as `W_ATTACK_OUTSIDE_THREAT_MODEL` rather than burning. `PRP` and `SPRP` are notions, not kinds, so `scheme X: PRP:` is rejected with `E_SCHEME_UNKNOWN_KIND`.
 
 ```oven
 // Checked automatically against IND-CPA by `oven bake` (burns via BRK-20)
-scheme RepeatingShift: SymEnc:
+scheme RepeatingShift is SymEnc:
   fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
     [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
 
-// Under `PRP`, 3-round Feistel passes CPA checks while BRK-21-CCA emits W_ATTACK_OUTSIDE_THREAT_MODEL.
-// Changing the notion to `SPRP` includes ChosenCiphertext queries and burns 3-round Feistel via BRK-21-CCA.
-scheme Feistel3R: PRP:
+// Checked against PRP: 3-round Feistel passes the CPA checks, and the
+// 3-query CCA distinguisher BRK-21-CCA is reported as W_ATTACK_OUTSIDE_THREAT_MODEL.
+scheme Feistel3R is BlockCipher:
   fn f_round(x: Int, rk: Int) -> Int:
     ((x * 0x9e3779b9) + rk) xor (x >> 7)
 
@@ -661,7 +662,7 @@ scheme Feistel3R: PRP:
     (r1 xor f_round(l1, rks[0]), l1)
 ```
 
-An untyped `scheme Name:` without a notion bound (and without any other theorem, protocol security clause, or `zk_tx` contract) still yields `○ NO CLAIMS` under `oven bake`.
+An untyped `scheme Name:` without a kind (and without any other theorem, protocol security clause, or `zk_tx` contract) still yields `○ NO CLAIMS` under `oven bake`.
 
 ---
 

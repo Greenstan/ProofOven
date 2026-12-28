@@ -4319,15 +4319,13 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block13": {
-        "error_codes": [
-          "E_SCHEME_UNKNOWN_KIND"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 1,
-        "status": "fail",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block01": {
@@ -6372,6 +6370,16 @@
       }
     },
     "website": {
+      "website/src/lib/keyword-reference.ts#BlockCipher": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
+        "warning_codes": []
+      },
       "website/src/lib/keyword-reference.ts#Codec": {
         "error_codes": [],
         "exit_code": 0,
@@ -8031,8 +8039,8 @@
       },
       "docs": {
         "checked": 129,
-        "failed": 10,
-        "ok": 119,
+        "failed": 9,
+        "ok": 120,
         "planned": 0,
         "total": 129
       },
@@ -8065,17 +8073,17 @@
         "total": 103
       },
       "website": {
-        "checked": 159,
+        "checked": 160,
         "failed": 21,
-        "ok": 138,
+        "ok": 139,
         "planned": 0,
-        "total": 159
+        "total": 160
       }
     },
-    "checked": 804,
-    "failed": 157,
-    "ok": 647,
+    "checked": 805,
+    "failed": 156,
+    "ok": 649,
     "planned": 19,
-    "total": 823
+    "total": 824
   }
 }

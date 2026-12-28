@@ -10222,7 +10222,7 @@ struct CallCheckScope {
 }
 
 const VALID_SCHEME_KIND_SUGGESTIONS: &[&str] = &[
-    "SymEnc", "PKE", "KEM", "Sig", "MAC", "Hash", "Codec", "Aead",
+    "SymEnc", "PKE", "KEM", "Sig", "MAC", "Hash", "Codec", "BlockCipher", "Aead",
 ];
 
 fn is_valid_scheme_kind(kind: &str) -> bool {

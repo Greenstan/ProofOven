@@ -213,7 +213,7 @@ describe('J.7-6 canonical keywords, TOOL-20, and contextual `is` (Spec 13 + Spec
       expect(KEYWORD_REFERENCE[kw]?.kind).toBe('contextual')
     }
 
-    for (const kind of ['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec']) {
+    for (const kind of ['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec', 'BlockCipher']) {
       const toks = tokenizeOven(`scheme S is ${kind}:`).filter((t) => t.text.trim() !== '')
       expect(toks.find((t) => t.text === kind)).toEqual({ kind: 'type', text: kind })
       expect(KEYWORD_REFERENCE[kind]?.kind).toBe('contextual')

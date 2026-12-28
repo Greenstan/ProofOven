@@ -230,7 +230,7 @@ contexts:
     - meta_scope: meta.scheme.oven
     - match: '(?=$|//|:|\{)'
       pop: true
-    - match: '\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec)\b'
+    - match: '\b(SymEnc|PKE|KEM|Sig|MAC|Hash|Codec|BlockCipher)\b'
       scope: support.type.scheme-kind.oven
 
   # reduction Red_X(ch) for DDH(G): contextual declaration keyword + reduction name + target assumption

@@ -253,7 +253,7 @@ fn tool20_contextual_keywords_is_rules_operator_words_and_scheme_kinds() {
     for op in ["and", "or", "not", "xor", "inter", "union", "tensor", "after", "clmul"] {
         assert!(is_operator_word(op), "missing operator word {op}");
     }
-    for kind in ["SymEnc", "PKE", "KEM", "Sig", "MAC", "Hash", "Codec"] {
+    for kind in ["SymEnc", "PKE", "KEM", "Sig", "MAC", "Hash", "Codec", "BlockCipher"] {
         assert!(is_scheme_kind(kind), "missing scheme kind {kind}");
         assert_eq!(
             keyword_or_ident(kind),

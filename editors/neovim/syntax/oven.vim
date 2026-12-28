@@ -93,7 +93,7 @@ syn region ovenReductionDecl keepend matchgroup=ovenDecl start=/\<reduction\>\ze
 
 " ---- `scheme MyShift(n: Nat = 26) is SymEnc + MAC:` -----------------------------------------------------
 syn match ovenTypeDeclName /\%(\<scheme\s\+\)\@<=\h\w*/ contained
-syn match ovenType /\<\(SymEnc\|PKE\|KEM\|Sig\|MAC\|Hash\|Codec\)\>/ contained
+syn match ovenType /\<\(SymEnc\|PKE\|KEM\|Sig\|MAC\|Hash\|Codec\|BlockCipher\)\>/ contained
 syn region ovenSchemeIs matchgroup=ovenKeyword start=/\<is\>/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contained contains=ovenType
 syn region ovenSchemeDecl matchgroup=ovenDecl start=/\<scheme\>\ze\s\+\h/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contains=ovenTypeDeclName,ovenParen,ovenSchemeIs
 

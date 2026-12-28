@@ -2709,7 +2709,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "No security claims, theorems, protocols, or typed schemes found to bake.",
             )
             .with_repair(
-                "Declare a `theorem` / `lemma`, a `protocol` with security headers, or a typed `scheme Name: SymEnc:` to bake against a security notion.",
+                "Declare a `theorem` / `lemma`, a `protocol` with security headers, or a typed `scheme Name is SymEnc:` to bake against a security notion.",
             )
             .with_repair(format!(
                 "Run `oven attack {}` to inspect full cryptanalysis witnesses.",
