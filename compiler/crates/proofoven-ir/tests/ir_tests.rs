@@ -1883,3 +1883,438 @@ protocol SymThreshold
         None
     );
 }
+
+// ---------------------------------------------------------------------------
+// Static Safety Upgrades: Linear Loops/Closures, Exhaustive Match,
+// Dropped Verify, Refine Targets/Thresholds, Cross-Party Scoping & Wire Arity,
+// and Sink-Based Affine Nonce Freshness.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn static_safety_linear_quantum_loop_and_closure_capture() {
+    // 1. Consuming outer linear Qubit inside a `for` loop -> E_TYPE_LINEAR_USE_AFTER_MOVE
+    let loop_bad = r#"
+fn bad_loop(q: Qubit):
+  for i in 0..4:
+    m = measure(q)
+"#;
+    let res_loop = lower_and_check(proofoven_syntax::parse(loop_bad).expect("parse loop_bad"));
+    assert!(
+        codes(&res_loop.diagnostics).contains(&"E_TYPE_LINEAR_USE_AFTER_MOVE"),
+        "consuming outer Qubit in for loop must fail, got: {:?}",
+        res_loop.diagnostics
+    );
+
+    // 2. Consuming outer linear Qubit inside a protocol `round r in 1..4:` -> E_TYPE_LINEAR_USE_AFTER_MOVE
+    let proto_loop_bad = r#"
+protocol BadLoopQubit:
+  parties: [Alice, Bob]
+  round 0:
+    Alice:
+      q = qalloc(1)
+  round r in 1..4:
+    Alice -> Bob: q
+"#;
+    let res_ploop =
+        lower_and_check(proofoven_syntax::parse(proto_loop_bad).expect("parse proto_loop_bad"));
+    assert!(
+        codes(&res_ploop.diagnostics).contains(&"E_TYPE_LINEAR_USE_AFTER_MOVE"),
+        "sending outer Qubit inside LoopRound must fail, got: {:?}",
+        res_ploop.diagnostics
+    );
+
+    // 3. Capturing outer linear Qubit inside a closure -> E_TYPE_LINEAR_USE_AFTER_MOVE
+    let closure_bad = r#"
+fn bad_closure(q: Qubit):
+  f = (x: Int) => measure(q)
+  return f
+"#;
+    let res_clos =
+        lower_and_check(proofoven_syntax::parse(closure_bad).expect("parse closure_bad"));
+    assert!(
+        codes(&res_clos.diagnostics).contains(&"E_TYPE_LINEAR_USE_AFTER_MOVE"),
+        "capturing outer Qubit inside closure must fail, got: {:?}",
+        res_clos.diagnostics
+    );
+
+    // 4. Positive cases: fresh allocation per iteration, in-place unitary `q = H(q)` in loop,
+    //    and a closure taking its own linear parameter -> 0 linear errors.
+    let ok_src = r#"
+fn good_quantum(q: Qubit):
+  for i in 0..4:
+    q = H(q)
+    fresh = qalloc(1)
+    m = measure(fresh)
+  f = (p: Qubit) => measure(p)
+  final_m = measure(q)
+  return final_m
+"#;
+    let res_ok = lower_and_check(proofoven_syntax::parse(ok_src).expect("parse ok_src"));
+    assert!(
+        !codes(&res_ok.diagnostics).contains(&"E_TYPE_LINEAR_USE_AFTER_MOVE"),
+        "valid loop allocation, unitary update, and linear lambda param should pass, got: {:?}",
+        res_ok.diagnostics
+    );
+}
+
+#[test]
+fn static_safety_match_exhaustiveness_and_dropped_verify() {
+    // 1. Non-exhaustive enum match -> E_TYPE_NON_EXHAUSTIVE_MATCH
+    let non_exh = r#"
+enum MsgKind:
+  Hello
+  KeyShare
+  Finish
+
+fn handle(m: MsgKind) -> Int:
+  match m:
+    MsgKind.Hello => 1
+    MsgKind.KeyShare => 2
+"#;
+    let res_ne = lower_and_check(proofoven_syntax::parse(non_exh).expect("parse non_exh"));
+    assert!(
+        codes(&res_ne.diagnostics).contains(&"E_TYPE_NON_EXHAUSTIVE_MATCH"),
+        "expected E_TYPE_NON_EXHAUSTIVE_MATCH, got: {:?}",
+        res_ne.diagnostics
+    );
+    assert!(
+        res_ne.diagnostics.iter().any(|d| d.message.contains("MsgKind.Finish")),
+        "expected missing variant MsgKind.Finish in message, got: {:?}",
+        res_ne.diagnostics
+    );
+
+    // 2. Exhaustive match and wildcard catch-all -> pass
+    let exh_ok = r#"
+enum MsgKind:
+  Hello
+  KeyShare
+  Finish
+
+fn handle_all(m: MsgKind) -> Int:
+  match m:
+    MsgKind.Hello => 1
+    MsgKind.KeyShare => 2
+    MsgKind.Finish => 3
+
+fn handle_wild(m: MsgKind) -> Int:
+  match m:
+    MsgKind.Hello => 1
+    _ => 0
+"#;
+    let res_ok = lower_and_check(proofoven_syntax::parse(exh_ok).expect("parse exh_ok"));
+    assert!(
+        !codes(&res_ok.diagnostics).contains(&"E_TYPE_NON_EXHAUSTIVE_MATCH"),
+        "exhaustive and wildcard matches should pass, got: {:?}",
+        res_ok.diagnostics
+    );
+
+    // 3. Dropped verify* call: W_DROPPED_VERIFY at L1, E_DROPPED_VERIFY at L2/L3
+    let drop_l1 = r#"level L1
+fn bad_check(pk, msg, sig):
+  Ed25519.verify(pk, msg, sig)
+  return true
+"#;
+    let res_d1 = lower_and_check(proofoven_syntax::parse(drop_l1).expect("parse drop_l1"));
+    assert!(
+        codes(&res_d1.diagnostics).contains(&"W_DROPPED_VERIFY"),
+        "expected W_DROPPED_VERIFY at L1, got: {:?}",
+        res_d1.diagnostics
+    );
+
+    let drop_l3 = r#"level L3
+fn bad_check_l3(pk, msg, sig):
+  verify_sig(pk, msg, sig)
+  return true
+"#;
+    let res_d3 = lower_and_check(proofoven_syntax::parse(drop_l3).expect("parse drop_l3"));
+    assert!(
+        codes(&res_d3.diagnostics).contains(&"E_DROPPED_VERIFY"),
+        "expected E_DROPPED_VERIFY at L3, got: {:?}",
+        res_d3.diagnostics
+    );
+
+    // 4. Checked, bound, tail-returned, and Unit-returning local verify helpers -> pass
+    let verify_ok = r#"level L3
+fn verify_local_helper(x: Int):
+  verify x > 0 else abort("nonpos")
+
+fn good_checks(pk, msg, sig) -> Bool:
+  verify Ed25519.verify(pk, msg, sig) else abort("bad_sig")
+  ok = verify_sig(pk, msg, sig)
+  verify ok else abort("bad_sig_2")
+  verify_local_helper(5)
+  Ed25519.verify(pk, msg, sig)
+"#;
+    let res_vok = lower_and_check(proofoven_syntax::parse(verify_ok).expect("parse verify_ok"));
+    assert!(
+        !codes(&res_vok.diagnostics).contains(&"E_DROPPED_VERIFY")
+            && !codes(&res_vok.diagnostics).contains(&"W_DROPPED_VERIFY"),
+        "checked, bound, unit-helper, and tail-return verify calls should pass, got: {:?}",
+        res_vok.diagnostics
+    );
+}
+
+#[test]
+fn static_safety_refine_target_and_threshold_validation() {
+    // 1. Unknown refine target -> E_REFINE_UNKNOWN_TARGET
+    let bad_target = r#"level L2
+theorem real_thm
+  claim: A ~= B
+  bound: 0
+proof:
+  by egg (refl)
+
+refine typo_thm:
+  target: classical 128 bits
+"#;
+    let res_bt = lower_and_check(proofoven_syntax::parse(bad_target).expect("parse bad_target"));
+    assert!(
+        codes(&res_bt.diagnostics).contains(&"E_REFINE_UNKNOWN_TARGET"),
+        "expected E_REFINE_UNKNOWN_TARGET, got: {:?}",
+        res_bt.diagnostics
+    );
+
+    // 2. Threshold t > n -> E_REFINE_INVALID_THRESHOLD
+    let bad_thresh = r#"level L2
+theorem thresh_thm
+  claim: A ~= B
+  bound: 0
+proof:
+  by egg (refl)
+
+refine thresh_thm:
+  profile: t = 5, n = 3
+  target: classical 128 bits
+"#;
+    let res_bth = lower_and_check(proofoven_syntax::parse(bad_thresh).expect("parse bad_thresh"));
+    assert!(
+        codes(&res_bth.diagnostics).contains(&"E_REFINE_INVALID_THRESHOLD"),
+        "expected E_REFINE_INVALID_THRESHOLD for t=5 > n=3, got: {:?}",
+        res_bth.diagnostics
+    );
+
+    // 3. Threshold = 0 -> E_REFINE_INVALID_THRESHOLD
+    let zero_thresh = r#"level L2
+theorem zero_thm
+  claim: A ~= B
+  bound: 0
+proof:
+  by egg (refl)
+
+refine zero_thm:
+  profile: threshold = 0, n = 5
+"#;
+    let res_zth =
+        lower_and_check(proofoven_syntax::parse(zero_thresh).expect("parse zero_thresh"));
+    assert!(
+        codes(&res_zth.diagnostics).contains(&"E_REFINE_INVALID_THRESHOLD"),
+        "expected E_REFINE_INVALID_THRESHOLD for threshold=0, got: {:?}",
+        res_zth.diagnostics
+    );
+
+    // 4. Valid threshold and lattice plaintext modulus `t = 65537, n = 4096, q = 12289` -> pass
+    let ok_ref = r#"level L2
+theorem good_thresh
+  claim: A ~= B
+  bound: 0
+proof:
+  by egg (refl)
+
+theorem good_bfv
+  claim: C ~= D
+  bound: 0
+proof:
+  by egg (refl)
+
+refine good_thresh:
+  profile: t = 2, n = 3
+  target: classical 128 bits
+
+refine good_bfv:
+  params: n = 4096, q = 12289, t = 65537
+  target: quantum 128 bits
+"#;
+    let res_ok = lower_and_check(proofoven_syntax::parse(ok_ref).expect("parse ok_ref"));
+    assert!(
+        !codes(&res_ok.diagnostics).contains(&"E_REFINE_UNKNOWN_TARGET")
+            && !codes(&res_ok.diagnostics).contains(&"E_REFINE_INVALID_THRESHOLD"),
+        "valid threshold and lattice refine blocks should pass, got: {:?}",
+        res_ok.diagnostics
+    );
+}
+
+#[test]
+fn static_safety_cross_party_scoping_and_wire_arity() {
+    // 1. Bob reads Alice's private secret `a` without receiving it -> E_TYPE_CROSS_PARTY_READ
+    let leak_src = r#"level L2
+protocol BadSecretLeak:
+  parties: [Alice, Bob]
+  round 1:
+    Alice:
+      a <-$ Z_q
+      A = g^a
+    Alice -> Bob: A
+  round 2:
+    Bob:
+      y = a + 1
+      output y
+"#;
+    let res_leak = lower_and_check(proofoven_syntax::parse(leak_src).expect("parse leak_src"));
+    assert!(
+        codes(&res_leak.diagnostics).contains(&"E_TYPE_CROSS_PARTY_READ"),
+        "expected E_TYPE_CROSS_PARTY_READ when Bob reads Alice's private `a`, got: {:?}",
+        res_leak.diagnostics
+    );
+
+    // 2. Wire arity mismatch on explicit `recv` -> E_TYPE_WIRE_ARITY_MISMATCH
+    let arity_bad = r#"level L2
+protocol BadWireArity:
+  parties: [Alice, Bob]
+  round 1:
+    Alice:
+      x = 1
+      y = 2
+    Alice -> Bob: (x, y)
+  round 2:
+    Bob:
+      (a, b, c) <- recv Alice
+      output a
+"#;
+    let res_ar = lower_and_check(proofoven_syntax::parse(arity_bad).expect("parse arity_bad"));
+    assert!(
+        codes(&res_ar.diagnostics).contains(&"E_TYPE_WIRE_ARITY_MISMATCH"),
+        "expected E_TYPE_WIRE_ARITY_MISMATCH for 2-tuple sent vs 3-tuple recv, got: {:?}",
+        res_ar.diagnostics
+    );
+
+    // 3. Valid protocol: shared setup, transmitted vars, verbatim wire expr `g^a`,
+    //    matching recv tuple, single-var recv, algorithmic `<- gen()`, and free inputs -> pass
+    let valid_proto = r#"level L2
+protocol GoodProtocol:
+  parties: [Alice, Bob]
+  shared_pad <-$ Bits(256)
+  round 1:
+    Alice:
+      a <-$ Z_q
+      (u, v) <- gen_pair()
+      ct = xor_bytes(msg_in, shared_pad)
+    Alice -> Bob: (g^a, ct)
+  round 2:
+    Bob:
+      (ga_rx, ct_rx) <- recv Alice
+      tag = H(g^a)
+      pt = xor_bytes(ct_rx, shared_pad)
+      output (pt, tag)
+"#;
+    let res_vp = lower_and_check(proofoven_syntax::parse(valid_proto).expect("parse valid_proto"));
+    assert!(
+        !codes(&res_vp.diagnostics).contains(&"E_TYPE_CROSS_PARTY_READ")
+            && !codes(&res_vp.diagnostics).contains(&"E_TYPE_WIRE_ARITY_MISMATCH"),
+        "valid protocol with shared setup, verbatim g^a, matching recv, and gen_pair should pass, got: {:?}",
+        res_vp.diagnostics
+    );
+}
+
+#[test]
+fn static_safety_affine_nonce_freshness() {
+    // 1. AES-GCM nonce reuse across two encryptions -> E_TYPE_NONCE_REUSE
+    let aead_bad = r#"level L2
+fn bad_aead(key, m1, m2):
+  iv <-$ Bits(96)
+  c1 = AES_GCM.encrypt(key, iv, "aad", m1)
+  c2 = AES_GCM.encrypt(key, iv, "aad", m2)
+  return (c1, c2)
+"#;
+    let res_aead = lower_and_check(proofoven_syntax::parse(aead_bad).expect("parse aead_bad"));
+    assert!(
+        codes(&res_aead.diagnostics).contains(&"E_TYPE_NONCE_REUSE"),
+        "expected E_TYPE_NONCE_REUSE on repeated AES_GCM nonce, got: {:?}",
+        res_aead.diagnostics
+    );
+
+    // 2. ECDSA signing nonce reuse -> E_TYPE_NONCE_REUSE
+    let sign_bad = r#"level L2
+fn bad_ecdsa(sk, m1, m2):
+  r <-$ Z_q
+  s1 = ecdsa_sign(sk, m1, r)
+  s2 = ecdsa_sign(sk, m2, r)
+  return (s1, s2)
+"#;
+    let res_sign = lower_and_check(proofoven_syntax::parse(sign_bad).expect("parse sign_bad"));
+    assert!(
+        codes(&res_sign.diagnostics).contains(&"E_TYPE_NONCE_REUSE"),
+        "expected E_TYPE_NONCE_REUSE on repeated signing nonce, got: {:?}",
+        res_sign.diagnostics
+    );
+
+    // 3. OTP two-time pad -> E_TYPE_NONCE_REUSE
+    let otp_bad = r#"level L2
+fn two_time_pad(m1, m2):
+  pad <-$ Bits(256)
+  c1 = xor_bytes(m1, pad)
+  c2 = xor_bytes(m2, pad)
+  return (c1, c2)
+"#;
+    let res_otp = lower_and_check(proofoven_syntax::parse(otp_bad).expect("parse otp_bad"));
+    assert!(
+        codes(&res_otp.diagnostics).contains(&"E_TYPE_NONCE_REUSE"),
+        "expected E_TYPE_NONCE_REUSE on two-time pad, got: {:?}",
+        res_otp.diagnostics
+    );
+
+    // 4. Nonce sampled outside loop and consumed inside loop -> E_TYPE_NONCE_REUSE
+    let loop_bad = r#"level L2
+fn loop_nonce_reuse(key, msgs):
+  nonce <-$ Bits(96)
+  for m in msgs:
+    c = AES_GCM.encrypt(key, nonce, "aad", m)
+"#;
+    let res_loop = lower_and_check(proofoven_syntax::parse(loop_bad).expect("parse loop_bad"));
+    assert!(
+        codes(&res_loop.diagnostics).contains(&"E_TYPE_NONCE_REUSE"),
+        "expected E_TYPE_NONCE_REUSE for nonce sampled outside loop, got: {:?}",
+        res_loop.diagnostics
+    );
+
+    // 5. Anti-false-positive suite:
+    //    - fresh nonce per loop iteration
+    //    - same secret key reused with fresh nonces in AES_GCM and AES_CTR
+    //    - OTP encrypt + decrypt with same pad
+    //    - Even-Mansour key whitening `P(x xor k) xor k`
+    //    - Schnorr reading `r` in both `A = g^r` and `z = r + c * sk`
+    let ok_src = r#"level L2
+fn safe_patterns(m1, m2, msgs, sk, c):
+  key <-$ Bits(128)
+  iv1 <-$ Bits(96)
+  iv2 <-$ Bits(96)
+  c1 = AES_GCM.encrypt(key, iv1, "aad", m1)
+  c2 = AES_GCM.encrypt(key, iv2, "aad", m2)
+
+  ctr_iv1 <-$ Bits(128)
+  ctr_iv2 <-$ Bits(128)
+  t1 = AES_CTR.encrypt(m1, key, ctr_iv1)
+  t2 = AES_CTR.encrypt(m2, key, ctr_iv2)
+
+  for m in msgs:
+    fresh_iv <-$ Bits(96)
+    cm = AES_GCM.encrypt(key, fresh_iv, "aad", m)
+
+  pad <-$ Bits(256)
+  ct = xor_bytes(m1, pad)
+  pt = xor_bytes(ct, pad)
+
+  em_k <-$ Bits(256)
+  y = P(m1 xor em_k) xor em_k
+
+  r <-$ Z_q
+  A = g^r
+  z = r + c * sk
+  return (c1, c2, t1, t2, pt, y, A, z)
+"#;
+    let res_ok = lower_and_check(proofoven_syntax::parse(ok_src).expect("parse ok_src"));
+    assert!(
+        !codes(&res_ok.diagnostics).contains(&"E_TYPE_NONCE_REUSE"),
+        "valid key reuse, fresh loop nonces, OTP decrypt, Even-Mansour, and Schnorr must have 0 E_TYPE_NONCE_REUSE, got: {:?}",
+        res_ok.diagnostics
+    );
+}

@@ -601,7 +601,7 @@ pub fn render_stmt_cryptocode(stmt: &Stmt, depth: usize) -> Vec<String> {
                 render_expr(&dist.node)
             )]
         }
-        Stmt::Recv { pattern, source } => {
+        Stmt::Recv { pattern, source, .. } => {
             vec![format!(
                 r"{ind}{} \gets \mathsf{{recv}}({})",
                 render_pattern(pattern),

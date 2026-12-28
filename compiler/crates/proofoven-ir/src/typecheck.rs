@@ -158,6 +158,21 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 10. Linear Qubit / QReg / Note no-cloning static check: E_TYPE_LINEAR_USE_AFTER_MOVE
     check_linear_quantum_decls(&all_decls, &mut diags);
 
+    // 11. Exhaustive enum match check (E_TYPE_NON_EXHAUSTIVE_MATCH) and
+    //     non-dropped verify* expression check (W_DROPPED_VERIFY / E_DROPPED_VERIFY)
+    check_match_exhaustiveness_and_dropped_verify(ir, &all_decls, &mut diags);
+
+    // 12. Refine target symbol and threshold sanity validation
+    //     (E_REFINE_UNKNOWN_TARGET, E_REFINE_INVALID_THRESHOLD)
+    check_refine_targets_and_thresholds(&all_decls, &mut diags);
+
+    // 13. Cross-party private variable scoping (E_TYPE_CROSS_PARTY_READ)
+    //     and explicit recv wire tuple arity checking (E_TYPE_WIRE_ARITY_MISMATCH)
+    check_cross_party_and_wire_arity(&all_decls, &mut diags);
+
+    // 14. Sink-based affine freshness for `<-$` nonces (E_TYPE_NONCE_REUSE)
+    check_nonce_freshness_decls(&all_decls, &mut diags);
+
     diags
 }
 
@@ -3638,10 +3653,51 @@ fn check_linear_proto(
                     }
                 }
             }
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => {
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
                 check_linear_proto(body, shared_env, party_envs, diags);
+            }
+            ProtoStmt::LoopRound { body, .. } => {
+                let outer_shared_live: BTreeSet<String> = shared_env
+                    .vars
+                    .iter()
+                    .filter_map(|(k, v)| matches!(v, LinearStatus::Live).then(|| k.clone()))
+                    .collect();
+                let outer_party_live: BTreeMap<String, BTreeSet<String>> = party_envs
+                    .iter()
+                    .map(|(p, env)| {
+                        let live = env
+                            .vars
+                            .iter()
+                            .filter_map(|(k, v)| matches!(v, LinearStatus::Live).then(|| k.clone()))
+                            .collect();
+                        (p.clone(), live)
+                    })
+                    .collect();
+                check_linear_proto(body, shared_env, party_envs, diags);
+                for v in &outer_shared_live {
+                    if let Some(LinearStatus::Consumed(sp)) = shared_env.vars.get(v) {
+                        emit_linear_use_after_move(
+                            v,
+                            *sp,
+                            "linear quantum value from outer scope cannot be consumed inside a repeatable loop round",
+                            diags,
+                        );
+                    }
+                }
+                for (p, live_set) in &outer_party_live {
+                    if let Some(penv) = party_envs.get(p) {
+                        for v in live_set {
+                            if let Some(LinearStatus::Consumed(sp)) = penv.vars.get(v) {
+                                emit_linear_use_after_move(
+                                    v,
+                                    *sp,
+                                    "linear quantum value from outer scope cannot be consumed inside a repeatable loop round",
+                                    diags,
+                                );
+                            }
+                        }
+                    }
+                }
             }
             ProtoStmt::PartyBlock { party, body } => {
                 let env = party_envs
@@ -3829,8 +3885,23 @@ fn check_linear_stmt(
             for (v, sp) in &used {
                 env.mark_consumed(v, *sp);
             }
+            let outer_live: BTreeSet<String> = env
+                .vars
+                .iter()
+                .filter_map(|(k, v)| matches!(v, LinearStatus::Live).then(|| k.clone()))
+                .collect();
             let mut body_env = env.clone();
             check_linear_stmts(body, &mut body_env, diags);
+            for v in &outer_live {
+                if let Some(LinearStatus::Consumed(sp)) = body_env.vars.get(v) {
+                    emit_linear_use_after_move(
+                        v,
+                        *sp,
+                        "linear quantum value from outer scope cannot be consumed inside a repeatable loop",
+                        diags,
+                    );
+                }
+            }
             env.merge_consumed_from(&body_env);
         }
         Stmt::While { cond, body, .. } => {
@@ -3840,13 +3911,43 @@ fn check_linear_stmt(
             for (v, sp) in &used {
                 env.mark_consumed(v, *sp);
             }
+            let outer_live: BTreeSet<String> = env
+                .vars
+                .iter()
+                .filter_map(|(k, v)| matches!(v, LinearStatus::Live).then(|| k.clone()))
+                .collect();
             let mut body_env = env.clone();
             check_linear_stmts(body, &mut body_env, diags);
+            for v in &outer_live {
+                if let Some(LinearStatus::Consumed(sp)) = body_env.vars.get(v) {
+                    emit_linear_use_after_move(
+                        v,
+                        *sp,
+                        "linear quantum value from outer scope cannot be consumed inside a repeatable loop",
+                        diags,
+                    );
+                }
+            }
             env.merge_consumed_from(&body_env);
         }
         Stmt::Loop { body } => {
+            let outer_live: BTreeSet<String> = env
+                .vars
+                .iter()
+                .filter_map(|(k, v)| matches!(v, LinearStatus::Live).then(|| k.clone()))
+                .collect();
             let mut body_env = env.clone();
             check_linear_stmts(body, &mut body_env, diags);
+            for v in &outer_live {
+                if let Some(LinearStatus::Consumed(sp)) = body_env.vars.get(v) {
+                    emit_linear_use_after_move(
+                        v,
+                        *sp,
+                        "linear quantum value from outer scope cannot be consumed inside a repeatable loop",
+                        diags,
+                    );
+                }
+            }
             env.merge_consumed_from(&body_env);
         }
         _ => {}
@@ -4041,7 +4142,22 @@ fn check_linear_expr(
             );
         }
         Expr::Lambda { params, body } => {
-            let mut local = env.clone();
+            let mut shadowed: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
+            let mut captured = Vec::new();
+            collect_lambda_free_idents(body, &mut shadowed, &mut captured);
+            let mut reported = BTreeSet::new();
+            for (id, use_span) in captured {
+                if env.vars.contains_key(&id) && reported.insert(id.clone()) {
+                    emit_linear_use_after_move(
+                        &id,
+                        use_span,
+                        "linear quantum value from outer scope cannot be captured inside a closure",
+                        diags,
+                    );
+                }
+            }
+
+            let mut local = LinearEnv::default();
             for p in params {
                 if p.ty.as_ref().is_some_and(is_linear_type) {
                     local.declare_live(p.name.clone());
@@ -4057,6 +4173,2030 @@ fn check_linear_expr(
                 }
                 LambdaBody::Block(stmts) => check_linear_stmts(stmts, &mut local, diags),
             }
+        }
+        _ => {}
+    }
+}
+
+fn collect_lambda_free_idents(
+    body: &LambdaBody,
+    shadowed: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    match body {
+        LambdaBody::Expr(e) => collect_expr_free_idents(&e.node, e.span, shadowed, out),
+        LambdaBody::Block(stmts) => collect_stmts_free_idents(stmts, shadowed, out),
+    }
+}
+
+fn collect_stmts_free_idents(
+    stmts: &[Spanned<Stmt>],
+    shadowed: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    let mut local_shadow = shadowed.clone();
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, value, .. } => {
+                collect_expr_free_idents(&value.node, value.span, &local_shadow, out);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                local_shadow.extend(bound);
+            }
+            Stmt::Sample { pattern, dist } => {
+                collect_expr_free_idents(&dist.node, dist.span, &local_shadow, out);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                local_shadow.extend(bound);
+            }
+            Stmt::Recv { pattern, source, .. } => {
+                collect_expr_free_idents(&source.node, source.span, &local_shadow, out);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                local_shadow.extend(bound);
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                collect_expr_free_idents(&cond.node, cond.span, &local_shadow, out);
+            }
+            Stmt::Send { msg, .. }
+            | Stmt::Deliver { msg, .. }
+            | Stmt::Output(msg)
+            | Stmt::Yield(msg)
+            | Stmt::Expr(msg) => {
+                collect_expr_free_idents(&msg.node, msg.span, &local_shadow, out);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                collect_expr_free_idents(&e.node, e.span, &local_shadow, out);
+            }
+            Stmt::Print(es) | Stmt::Log(es) => {
+                for e in es {
+                    collect_expr_free_idents(&e.node, e.span, &local_shadow, out);
+                }
+            }
+            Stmt::If { cond, then_branch, else_branch } => {
+                collect_expr_free_idents(&cond.node, cond.span, &local_shadow, out);
+                collect_stmts_free_idents(then_branch, &mut local_shadow, out);
+                if let Some(eb) = else_branch {
+                    collect_stmts_free_idents(eb, &mut local_shadow, out);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                collect_expr_free_idents(&scrutinee.node, scrutinee.span, &local_shadow, out);
+                for (pat, body) in arms {
+                    let mut arm_shadow = local_shadow.clone();
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pat, &mut bound);
+                    arm_shadow.extend(bound);
+                    collect_stmts_free_idents(body, &mut arm_shadow, out);
+                }
+            }
+            Stmt::For { var, iter, body, .. } => {
+                collect_expr_free_idents(&iter.node, iter.span, &local_shadow, out);
+                let mut loop_shadow = local_shadow.clone();
+                let mut bound = Vec::new();
+                collect_pattern_idents(var, &mut bound);
+                loop_shadow.extend(bound);
+                collect_stmts_free_idents(body, &mut loop_shadow, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_free_idents(&cond.node, cond.span, &local_shadow, out);
+                collect_stmts_free_idents(body, &mut local_shadow, out);
+            }
+            Stmt::Loop { body } => {
+                collect_stmts_free_idents(body, &mut local_shadow, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_expr_free_idents(
+    expr: &Expr,
+    span: Span,
+    shadowed: &BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            if !shadowed.contains(name) {
+                out.push((name.clone(), span));
+            }
+        }
+        Expr::Call { callee, using, args } => {
+            collect_expr_free_idents(&callee.node, callee.span, shadowed, out);
+            for (_, e) in using {
+                collect_expr_free_idents(&e.node, e.span, shadowed, out);
+            }
+            for a in args {
+                collect_expr_free_idents(&a.value.node, a.value.span, shadowed, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_free_idents(&lhs.node, lhs.span, shadowed, out);
+            collect_expr_free_idents(&rhs.node, rhs.span, shadowed, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            collect_expr_free_idents(&inner.node, inner.span, shadowed, out);
+        }
+        Expr::Field { base, .. } => {
+            collect_expr_free_idents(&base.node, base.span, shadowed, out);
+        }
+        Expr::Index { base, index } => {
+            collect_expr_free_idents(&base.node, base.span, shadowed, out);
+            collect_expr_free_idents(&index.node, index.span, shadowed, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_expr_free_idents(&base.node, base.span, shadowed, out);
+            if let Some(s) = start {
+                collect_expr_free_idents(&s.node, s.span, shadowed, out);
+            }
+            if let Some(e) = end {
+                collect_expr_free_idents(&e.node, e.span, shadowed, out);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_expr_free_idents(&x.node, x.span, shadowed, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                collect_expr_free_idents(&k.node, k.span, shadowed, out);
+                collect_expr_free_idents(&v.node, v.span, shadowed, out);
+            }
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            collect_expr_free_idents(&cond.node, cond.span, shadowed, out);
+            collect_expr_free_idents(&then_expr.node, then_expr.span, shadowed, out);
+            collect_expr_free_idents(&else_expr.node, else_expr.span, shadowed, out);
+        }
+        Expr::Range { start, end, .. } => {
+            collect_expr_free_idents(&start.node, start.span, shadowed, out);
+            collect_expr_free_idents(&end.node, end.span, shadowed, out);
+        }
+        Expr::ListComp { elem, var, iter, filter }
+        | Expr::SetComp { elem, var, iter, filter } => {
+            collect_expr_free_idents(&iter.node, iter.span, shadowed, out);
+            let mut inner_shadow = shadowed.clone();
+            let mut bound = Vec::new();
+            collect_pattern_idents(var, &mut bound);
+            inner_shadow.extend(bound);
+            collect_expr_free_idents(&elem.node, elem.span, &inner_shadow, out);
+            if let Some(f) = filter {
+                collect_expr_free_idents(&f.node, f.span, &inner_shadow, out);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_shadow = shadowed.clone();
+            for p in params {
+                inner_shadow.insert(p.name.clone());
+            }
+            collect_lambda_free_idents(body, &mut inner_shadow, out);
+        }
+        _ => {}
+    }
+}
+
+// ===========================================================================
+// 11. Match Exhaustiveness on Enums & Non-Dropped verify* Checks
+// ===========================================================================
+
+struct EnumCheckCtx {
+    level: Level,
+    enums: BTreeMap<String, Vec<String>>,
+    variant_to_enums: BTreeMap<String, Vec<String>>,
+    unit_fns: BTreeSet<String>,
+}
+
+fn type_expr_enum_name(ty: &TypeExpr) -> Option<&str> {
+    match ty {
+        TypeExpr::Named { path, .. } => path.last().map(String::as_str),
+        _ => None,
+    }
+}
+
+fn is_unit_type(ty: &Option<TypeExpr>) -> bool {
+    match ty {
+        None => true,
+        Some(TypeExpr::Named { path, .. }) => {
+            path.last().is_some_and(|t| t == "Unit" || t == "Void")
+        }
+        Some(TypeExpr::Tuple(xs)) if xs.is_empty() => true,
+        _ => false,
+    }
+}
+
+fn is_verify_result_fn_name(name: &str) -> bool {
+    matches!(
+        name,
+        "verify"
+            | "verify_sig"
+            | "verify_signature"
+            | "verify_proof"
+            | "verify_zkp"
+            | "verify_mac"
+            | "verify_tag"
+            | "verify_cert"
+            | "verify_cert_chain"
+            | "verify_open"
+            | "verify_opening"
+            | "verify_commitment"
+            | "verify_transcript"
+            | "check_sig"
+            | "check_proof"
+            | "zkpVfy"
+            | "zkp_vfy"
+            | "decaps_verify"
+    ) || name.starts_with("verify_")
+        || name.ends_with("_verify")
+}
+
+fn check_match_exhaustiveness_and_dropped_verify(
+    ir: &TypedIr,
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut variant_to_enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unit_fns: BTreeSet<String> = BTreeSet::new();
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Enum { name, variants, .. } => {
+                let vnames: Vec<String> = variants.iter().map(|(v, _)| v.clone()).collect();
+                for v in &vnames {
+                    variant_to_enums.entry(v.clone()).or_default().push(name.clone());
+                }
+                enums.insert(name.clone(), vnames);
+            }
+            TopDecl::Fn { name, ret, .. } => {
+                if is_unit_type(ret) {
+                    unit_fns.insert(name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = EnumCheckCtx {
+        level: ir.level,
+        enums,
+        variant_to_enums,
+        unit_fns,
+    };
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Fn { params, ret, body, .. } => {
+                let mut var_enums = BTreeMap::new();
+                for p in params {
+                    if let Some(ty) = &p.ty {
+                        if let Some(en) = type_expr_enum_name(ty) {
+                            if ctx.enums.contains_key(en) {
+                                var_enums.insert(p.name.clone(), en.to_string());
+                            }
+                        }
+                    }
+                }
+                let allow_tail_expr = !is_unit_type(ret);
+                check_stmts_match_and_verify(body, &ctx, &mut var_enums, allow_tail_expr, diags);
+            }
+            TopDecl::Protocol { params, body, .. }
+            | TopDecl::Functionality { params, body, .. } => {
+                let mut var_enums = BTreeMap::new();
+                for p in params {
+                    if let Some(ty) = &p.ty {
+                        if let Some(en) = type_expr_enum_name(ty) {
+                            if ctx.enums.contains_key(en) {
+                                var_enums.insert(p.name.clone(), en.to_string());
+                            }
+                        }
+                    }
+                }
+                check_proto_match_and_verify(body, &ctx, &mut var_enums, diags);
+            }
+            TopDecl::Game { params, patches, body, .. } => {
+                let mut var_enums = BTreeMap::new();
+                for p in params {
+                    if let Some(ty) = &p.ty {
+                        if let Some(en) = type_expr_enum_name(ty) {
+                            if ctx.enums.contains_key(en) {
+                                var_enums.insert(p.name.clone(), en.to_string());
+                            }
+                        }
+                    }
+                }
+                for patch in patches {
+                    match &patch.node {
+                        GamePatch::OnHandler { body: hb, .. } => {
+                            let mut hvars = var_enums.clone();
+                            check_stmts_match_and_verify(hb, &ctx, &mut hvars, false, diags);
+                        }
+                        GamePatch::Stmt(s) => {
+                            let slice = [Spanned::new(s.clone(), patch.span)];
+                            check_stmts_match_and_verify(&slice, &ctx, &mut var_enums, false, diags);
+                        }
+                        _ => {}
+                    }
+                }
+                check_stmts_match_and_verify(body, &ctx, &mut var_enums, false, diags);
+            }
+            TopDecl::Reduction { params, body, .. } => {
+                let mut var_enums = BTreeMap::new();
+                for p in params {
+                    if let Some(ty) = &p.ty {
+                        if let Some(en) = type_expr_enum_name(ty) {
+                            if ctx.enums.contains_key(en) {
+                                var_enums.insert(p.name.clone(), en.to_string());
+                            }
+                        }
+                    }
+                }
+                check_stmts_match_and_verify(body, &ctx, &mut var_enums, false, diags);
+            }
+            TopDecl::Simulator { body, .. }
+            | TopDecl::Oracle { body, .. }
+            | TopDecl::Stub { body, .. }
+            | TopDecl::Test { body, .. }
+            | TopDecl::Property { body, .. } => {
+                let mut var_enums = BTreeMap::new();
+                check_stmts_match_and_verify(body, &ctx, &mut var_enums, false, diags);
+            }
+            TopDecl::Stmt(s) => {
+                let mut var_enums = BTreeMap::new();
+                let slice = [Spanned::new(s.clone(), decl.span)];
+                check_stmts_match_and_verify(&slice, &ctx, &mut var_enums, false, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_proto_match_and_verify(
+    stmts: &[Spanned<ProtoStmt>],
+    ctx: &EnumCheckCtx,
+    var_enums: &mut BTreeMap<String, String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                check_proto_match_and_verify(body, ctx, var_enums, diags);
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                let mut local = var_enums.clone();
+                check_stmts_match_and_verify(body, ctx, &mut local, false, diags);
+            }
+            ProtoStmt::Stmt(s) => {
+                let slice = [Spanned::new(s.clone(), item.span)];
+                check_stmts_match_and_verify(&slice, ctx, var_enums, false, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_stmts_match_and_verify(
+    stmts: &[Spanned<Stmt>],
+    ctx: &EnumCheckCtx,
+    var_enums: &mut BTreeMap<String, String>,
+    allow_tail_expr: bool,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let last_idx = stmts.len().saturating_sub(1);
+    for (idx, s) in stmts.iter().enumerate() {
+        let is_tail = allow_tail_expr && idx == last_idx;
+        match &s.node {
+            Stmt::Assign { pattern, ty, value } => {
+                if let Pattern::Ident(name) = pattern {
+                    if let Some(en) = ty.as_ref().and_then(type_expr_enum_name) {
+                        if ctx.enums.contains_key(en) {
+                            var_enums.insert(name.clone(), en.to_string());
+                        }
+                    } else if let Expr::Field { base, field } = &value.node {
+                        if let Expr::Ident(b) = &base.node {
+                            if ctx
+                                .enums
+                                .get(b)
+                                .is_some_and(|vs| vs.iter().any(|v| v == field))
+                            {
+                                var_enums.insert(name.clone(), b.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Expr(e) if !is_tail => {
+                if let Expr::Call { callee, .. } = &e.node {
+                    let leaf_opt = match &callee.node {
+                        Expr::Ident(name) => {
+                            if ctx.unit_fns.contains(name) {
+                                None
+                            } else {
+                                Some(name.as_str())
+                            }
+                        }
+                        Expr::Field { field, .. } => Some(field.as_str()),
+                        _ => None,
+                    };
+                    if let Some(leaf) = leaf_opt {
+                        if is_verify_result_fn_name(leaf) {
+                            let call_str = format_expr(&e.node);
+                            let msg = format!(
+                                "verification call '{call_str}' discards its boolean result; a failed check will silently continue"
+                            );
+                            let repair = format!(
+                                "Check the verification result explicitly: `verify {call_str} else abort(\"verification_failed\")` or bind it with `ok = {call_str}`."
+                            );
+                            if matches!(ctx.level, Level::L2 | Level::L3) {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_DROPPED_VERIFY",
+                                        OvenVerdict::Underbaked,
+                                        e.span,
+                                        msg,
+                                    )
+                                    .with_cause(BurnCause::SyntaxOrTypeError)
+                                    .with_repair(repair),
+                                );
+                            } else {
+                                diags.push(
+                                    DiagnosticEnvelope::warning("W_DROPPED_VERIFY", e.span, msg)
+                                        .with_repair(repair),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                check_match_exhaustiveness(scrutinee, arms, s.span, ctx, var_enums, diags);
+                for (_, arm_body) in arms {
+                    let mut arm_vars = var_enums.clone();
+                    check_stmts_match_and_verify(arm_body, ctx, &mut arm_vars, is_tail, diags);
+                }
+            }
+            Stmt::If { then_branch, else_branch, .. } => {
+                let mut tv = var_enums.clone();
+                check_stmts_match_and_verify(then_branch, ctx, &mut tv, is_tail, diags);
+                if let Some(eb) = else_branch {
+                    let mut ev = var_enums.clone();
+                    check_stmts_match_and_verify(eb, ctx, &mut ev, is_tail, diags);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                let mut lv = var_enums.clone();
+                check_stmts_match_and_verify(body, ctx, &mut lv, false, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_match_exhaustiveness(
+    scrutinee: &Spanned<Expr>,
+    arms: &[(Pattern, Vec<Spanned<Stmt>>)],
+    stmt_span: Span,
+    ctx: &EnumCheckCtx,
+    var_enums: &BTreeMap<String, String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if ctx.enums.is_empty() {
+        return;
+    }
+
+    // 1. Infer enum type from scrutinee variable type, or from enum-qualified patterns in arms.
+    let mut target_enum: Option<&str> = None;
+    if let Expr::Ident(v) = &scrutinee.node {
+        if let Some(en) = var_enums.get(v) {
+            target_enum = Some(en.as_str());
+        }
+    }
+    if target_enum.is_none() {
+        for (pat, _) in arms {
+            match pat {
+                Pattern::Field { base, .. } if ctx.enums.contains_key(base) => {
+                    target_enum = Some(base.as_str());
+                    break;
+                }
+                Pattern::Constructor { name, .. } => {
+                    if let Some((base, _)) = name.split_once('.') {
+                        if ctx.enums.contains_key(base) {
+                            target_enum = Some(base);
+                            break;
+                        }
+                    } else if let Some(cands) = ctx.variant_to_enums.get(name) {
+                        if cands.len() == 1 {
+                            target_enum = Some(cands[0].as_str());
+                            break;
+                        }
+                    }
+                }
+                Pattern::Ident(name) => {
+                    if let Some(cands) = ctx.variant_to_enums.get(name) {
+                        if cands.len() == 1 {
+                            target_enum = Some(cands[0].as_str());
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let Some(enum_name) = target_enum else {
+        return;
+    };
+    let Some(all_variants) = ctx.enums.get(enum_name) else {
+        return;
+    };
+
+    let mut has_catch_all = false;
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+
+    for (pat, _) in arms {
+        match pat {
+            Pattern::Wildcard => {
+                has_catch_all = true;
+            }
+            Pattern::Field { base, field } if base == enum_name => {
+                covered.insert(field.clone());
+            }
+            Pattern::Constructor { name, .. } => {
+                if let Some((base, var)) = name.split_once('.') {
+                    if base == enum_name {
+                        covered.insert(var.to_string());
+                    }
+                } else if all_variants.iter().any(|v| v == name) {
+                    covered.insert(name.clone());
+                }
+            }
+            Pattern::Ident(id) => {
+                if all_variants.iter().any(|v| v == id) {
+                    covered.insert(id.clone());
+                } else {
+                    has_catch_all = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if has_catch_all {
+        return;
+    }
+
+    let missing: Vec<&str> = all_variants
+        .iter()
+        .filter(|v| !covered.contains(v.as_str()))
+        .map(String::as_str)
+        .collect();
+
+    if !missing.is_empty() {
+        let missing_list = missing
+            .iter()
+            .map(|v| format!("{enum_name}.{v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_NON_EXHAUSTIVE_MATCH",
+                OvenVerdict::Raw,
+                stmt_span,
+                format!(
+                    "non-exhaustive match on enum '{enum_name}': missing arm(s) for {missing_list}"
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Add match arm(s) for {missing_list} or add a catch-all `_ => ...` arm."
+            )),
+        );
+    }
+}
+
+// ===========================================================================
+// 12. Refine Target Symbol & Threshold Sanity Validation
+// ===========================================================================
+
+fn eval_small_int_expr(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Int(n) => Some(*n as i64),
+        Expr::Unary { op: UnaryOp::Neg, expr } => eval_small_int_expr(&expr.node).map(|v| -v),
+        _ => None,
+    }
+}
+
+fn parse_refine_kv_pairs(text: &str, out: &mut BTreeMap<String, String>) {
+    for part in text.split(',') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                out.insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+}
+
+fn parse_signed_i64(s: &str) -> Option<i64> {
+    let cleaned = s.trim().replace('_', "");
+    cleaned.parse::<i64>().ok()
+}
+
+fn check_refine_threshold_stmts(
+    target: &str,
+    stmts: &[Spanned<Stmt>],
+    default_n: Option<i64>,
+    fallback_span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut kv: BTreeMap<String, String> = BTreeMap::new();
+    let mut kv_spans: BTreeMap<String, Span> = BTreeMap::new();
+
+    for s in stmts {
+        let Stmt::Assign { pattern: Pattern::Ident(key), value, .. } = &s.node else {
+            continue;
+        };
+        match key.as_str() {
+            "profile" | "params" => {
+                let text = match &value.node {
+                    Expr::Str(t) => t.clone(),
+                    other => format_expr(other),
+                };
+                let mut local = BTreeMap::new();
+                parse_refine_kv_pairs(&text, &mut local);
+                for (k, v) in local {
+                    kv_spans.insert(k.clone(), s.span);
+                    kv.insert(k, v);
+                }
+            }
+            other => {
+                let val_str = match &value.node {
+                    Expr::Str(t) => t.clone(),
+                    _ => {
+                        if let Some(n) = eval_small_int_expr(&value.node) {
+                            n.to_string()
+                        } else {
+                            format_expr(&value.node)
+                        }
+                    }
+                };
+                kv_spans.insert(other.to_string(), s.span);
+                kv.insert(other.to_string(), val_str);
+            }
+        }
+    }
+
+    // Lattice parameter blocks use `q` (and sometimes `t` for plaintext modulus in BFV/BGV),
+    // so treat bare `t` as a threshold only when lattice modulus `q` is not set.
+    let is_lattice_block = kv.contains_key("q") || kv.contains_key("eta") || kv.contains_key("sigma");
+    let thresh_key = if kv.contains_key("threshold") {
+        Some("threshold")
+    } else if !is_lattice_block && kv.contains_key("t") {
+        Some("t")
+    } else {
+        None
+    };
+
+    let Some(tk) = thresh_key else {
+        return;
+    };
+    let Some(t_val) = kv.get(tk).and_then(|v| parse_signed_i64(v)) else {
+        return;
+    };
+    let span = kv_spans.get(tk).copied().unwrap_or(fallback_span);
+
+    let n_val = ["n", "parties", "signers", "total"]
+        .iter()
+        .find_map(|k| kv.get(*k).and_then(|v| parse_signed_i64(v)))
+        .or(default_n);
+
+    if t_val < 1 {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_REFINE_INVALID_THRESHOLD",
+                OvenVerdict::Underbaked,
+                span,
+                format!(
+                    "refine '{target}' has invalid threshold {tk} = {t_val}: threshold must be at least 1"
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair("Set threshold `t` (or `threshold`) to an integer satisfying `1 <= t <= n`."),
+        );
+    } else if let Some(n) = n_val {
+        if n < 1 || t_val > n {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_REFINE_INVALID_THRESHOLD",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "refine '{target}' has invalid threshold {tk} = {t_val} for n = {n}: requires 1 <= {tk} <= n"
+                    ),
+                )
+                .with_cause(BurnCause::SyntaxOrTypeError)
+                .with_repair(format!(
+                    "Ensure threshold satisfies `1 <= {tk} <= n` (e.g. lower `{tk}` to at most {n} or increase `n` to at least {t_val})."
+                )),
+            );
+        }
+    }
+}
+
+fn check_refine_targets_and_thresholds(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut known_targets: BTreeSet<String> = BTreeSet::new();
+    let mut default_n: Option<i64> = None;
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Theorem { name, .. }
+            | TopDecl::Lemma { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::Functionality { name, .. }
+            | TopDecl::Scheme { name, .. }
+            | TopDecl::Game { name, .. }
+            | TopDecl::Simulator { name, .. } => {
+                known_targets.insert(name.clone());
+            }
+            TopDecl::Module { name, params, .. } => {
+                known_targets.insert(name.clone());
+                for p in params {
+                    if matches!(p.name.as_str(), "n" | "parties" | "signers" | "total") {
+                        if let Some(def) = &p.default {
+                            if let Some(val) = eval_small_int_expr(&def.node) {
+                                default_n = Some(val);
+                            }
+                        }
+                    }
+                }
+            }
+            TopDecl::Import(items) => {
+                for it in items {
+                    if let Some(alias) = &it.alias {
+                        known_targets.insert(alias.clone());
+                    } else if !it.group.is_empty() {
+                        for g in &it.group {
+                            known_targets.insert(g.clone());
+                        }
+                    } else if let Some(last) = it.path.last() {
+                        known_targets.insert(last.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Refine { target, body } => {
+                let resolved = known_targets.contains(target)
+                    || target
+                        .rsplit_once('.')
+                        .is_some_and(|(_, suffix)| known_targets.contains(suffix));
+                if !resolved {
+                    let suggestion = if known_targets.is_empty() {
+                        "Declare a matching `theorem`, `lemma`, `protocol`, or `scheme` before refining it."
+                            .to_string()
+                    } else {
+                        let sample: Vec<&str> =
+                            known_targets.iter().take(6).map(String::as_str).collect();
+                        format!(
+                            "Check spelling of '{target}'; declared target symbols in scope include: {}.",
+                            sample.join(", ")
+                        )
+                    };
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_REFINE_UNKNOWN_TARGET",
+                            OvenVerdict::Underbaked,
+                            decl.span,
+                            format!(
+                                "refine block targets unknown symbol '{target}' (no matching theorem, lemma, protocol, scheme, or module in scope)"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(suggestion),
+                    );
+                }
+                check_refine_threshold_stmts(target, body, default_n, decl.span, diags);
+            }
+            TopDecl::Theorem { name, refine, .. } if !refine.is_empty() => {
+                check_refine_threshold_stmts(name, refine, default_n, decl.span, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ===========================================================================
+// 13. Cross-Party Private Variable Scoping & Wire Tuple Arity Checking
+// ===========================================================================
+
+struct CrossPartyState {
+    protocol_name: String,
+    global_names: BTreeSet<String>,
+    shared_vars: BTreeSet<String>,
+    /// Variables visible to each party (bound locally by that party or received over a wire).
+    party_visible: BTreeMap<String, BTreeSet<String>>,
+    /// Canonical wire expressions received by each party (e.g. `g ^ a` from `L -> S: g^a`),
+    /// allowing the receiver to reference the exact transmitted expression without exposing `a`.
+    party_visible_exprs: BTreeMap<String, BTreeSet<String>>,
+    /// Variables bound inside a party block (maps var -> (owner_party, def_span)).
+    party_private_defs: BTreeMap<String, (String, Span)>,
+    /// Tuple arity of variables bound to tuple literals within each party.
+    party_tuple_arities: BTreeMap<(String, String), usize>,
+    /// Last wire tuple arity sent on a directed edge `(from, to)`.
+    last_wire_arity: BTreeMap<(String, String), (usize, Span)>,
+    /// Last wire tuple arity sent to receiver `to` from any sender.
+    last_wire_to: BTreeMap<String, (String, usize, Span)>,
+    /// Deduplicate cross-party read diagnostics per (reader_party, var).
+    reported_reads: BTreeSet<(String, String)>,
+}
+
+fn collect_transmitted_expr_forms(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_transmitted_expr_forms(&x.node, out);
+            }
+        }
+        Expr::Ident(_) => {}
+        other => {
+            out.insert(format_expr(other));
+        }
+    }
+}
+
+fn check_party_expr_reads(
+    party: &str,
+    expr: &Expr,
+    span: Span,
+    state: &mut CrossPartyState,
+    lexical_shadow: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // If this entire sub-expression was transmitted verbatim to `party` (e.g. `L -> S: g^a`),
+    // allow referencing that wire value without exposing its internal secret components.
+    if !matches!(expr, Expr::Ident(_)) {
+        if let Some(exprs) = state.party_visible_exprs.get(party) {
+            if !exprs.is_empty() && exprs.contains(&format_expr(expr)) {
+                return;
+            }
+        }
+    }
+    match expr {
+        Expr::Ident(name) => {
+            state.check_party_read(party, name, span, lexical_shadow, diags);
+        }
+        Expr::Call { callee, using, args } => {
+            check_party_expr_reads(party, &callee.node, callee.span, state, lexical_shadow, diags);
+            for (_, e) in using {
+                check_party_expr_reads(party, &e.node, e.span, state, lexical_shadow, diags);
+            }
+            for a in args {
+                check_party_expr_reads(party, &a.value.node, a.value.span, state, lexical_shadow, diags);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_party_expr_reads(party, &lhs.node, lhs.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &rhs.node, rhs.span, state, lexical_shadow, diags);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            check_party_expr_reads(party, &inner.node, inner.span, state, lexical_shadow, diags);
+        }
+        Expr::Field { base, .. } => {
+            check_party_expr_reads(party, &base.node, base.span, state, lexical_shadow, diags);
+        }
+        Expr::Index { base, index } => {
+            check_party_expr_reads(party, &base.node, base.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &index.node, index.span, state, lexical_shadow, diags);
+        }
+        Expr::Slice { base, start, end } => {
+            check_party_expr_reads(party, &base.node, base.span, state, lexical_shadow, diags);
+            if let Some(s) = start {
+                check_party_expr_reads(party, &s.node, s.span, state, lexical_shadow, diags);
+            }
+            if let Some(e) = end {
+                check_party_expr_reads(party, &e.node, e.span, state, lexical_shadow, diags);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_party_expr_reads(party, &x.node, x.span, state, lexical_shadow, diags);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                check_party_expr_reads(party, &k.node, k.span, state, lexical_shadow, diags);
+                check_party_expr_reads(party, &v.node, v.span, state, lexical_shadow, diags);
+            }
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            check_party_expr_reads(party, &cond.node, cond.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &then_expr.node, then_expr.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &else_expr.node, else_expr.span, state, lexical_shadow, diags);
+        }
+        Expr::Range { start, end, .. } => {
+            check_party_expr_reads(party, &start.node, start.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &end.node, end.span, state, lexical_shadow, diags);
+        }
+        Expr::ListComp { elem, var, iter, filter }
+        | Expr::SetComp { elem, var, iter, filter } => {
+            check_party_expr_reads(party, &iter.node, iter.span, state, lexical_shadow, diags);
+            let mut inner_shadow = lexical_shadow.clone();
+            let mut bound = Vec::new();
+            collect_pattern_idents(var, &mut bound);
+            inner_shadow.extend(bound);
+            check_party_expr_reads(party, &elem.node, elem.span, state, &inner_shadow, diags);
+            if let Some(f) = filter {
+                check_party_expr_reads(party, &f.node, f.span, state, &inner_shadow, diags);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_shadow = lexical_shadow.clone();
+            for p in params {
+                inner_shadow.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    check_party_expr_reads(party, &e.node, e.span, state, &inner_shadow, diags);
+                }
+                LambdaBody::Block(stmts) => {
+                    check_cross_party_stmts(party, stmts, state, &mut inner_shadow, diags);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl CrossPartyState {
+    fn record_party_def(&mut self, party: &str, var: String, span: Span) {
+        self.party_visible
+            .entry(party.to_string())
+            .or_default()
+            .insert(var.clone());
+        if !self.shared_vars.contains(&var) {
+            self.party_private_defs
+                .entry(var)
+                .or_insert_with(|| (party.to_string(), span));
+        }
+    }
+
+    fn check_party_read(
+        &mut self,
+        party: &str,
+        var: &str,
+        span: Span,
+        lexical_shadow: &BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        if lexical_shadow.contains(var)
+            || self.global_names.contains(var)
+            || self.shared_vars.contains(var)
+        {
+            return;
+        }
+        if self
+            .party_visible
+            .get(party)
+            .is_some_and(|set| set.contains(var))
+        {
+            return;
+        }
+        if let Some((owner, _)) = self.party_private_defs.get(var) {
+            if owner != party
+                && self
+                    .reported_reads
+                    .insert((party.to_string(), var.to_string()))
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_CROSS_PARTY_READ",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "protocol '{}': party '{}' reads variable '{}' which is private to party '{}' and was never transmitted to '{}'",
+                            self.protocol_name, party, var, owner, party
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Transmit '{var}' explicitly with `{owner} -> {party}: {var}` (or move shared setup such as pre-shared keys out of `{owner}:` into protocol-level setup/state)."
+                    )),
+                );
+            }
+        }
+    }
+}
+
+fn collect_transmitted_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(id) => {
+            out.insert(id.clone());
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_transmitted_idents(&x.node, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (_, v) in entries {
+                collect_transmitted_idents(&v.node, out);
+            }
+        }
+        Expr::Index { base, .. } => {
+            if let Expr::Ident(id) = &base.node {
+                out.insert(id.clone());
+            }
+        }
+        Expr::Field { base, .. } => {
+            if let Expr::Ident(id) = &base.node {
+                out.insert(id.clone());
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            // Message wrapper / constructor tags like `Msg(a, b)` or `Cipher(c)` propagate their
+            // direct arguments, whereas cryptographic functions (H, Enc, Sign, etc.) do NOT
+            // expose their secret inputs.
+            if let Expr::Ident(name) = &callee.node {
+                let is_msg_ctor = name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && !matches!(
+                        name.as_str(),
+                        "H" | "Hash"
+                            | "SHA256"
+                            | "SHA3"
+                            | "SHA3_256"
+                            | "BLAKE3"
+                            | "Poseidon2"
+                            | "PRF"
+                            | "MAC"
+                            | "HMAC"
+                            | "Enc"
+                            | "AEAD"
+                            | "Sign"
+                            | "Commit"
+                            | "Prove"
+                            | "ZKP"
+                            | "Encaps"
+                            | "HashToCurve"
+                    );
+                if is_msg_ctor {
+                    for a in args {
+                        collect_transmitted_idents(&a.value.node, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_wire_arity(
+    expr: &Expr,
+    sender: &str,
+    tuple_arities: &BTreeMap<(String, String), usize>,
+) -> usize {
+    match expr {
+        Expr::Tuple(xs) => xs.len(),
+        Expr::Ident(id) => tuple_arities
+            .get(&(sender.to_string(), id.clone()))
+            .copied()
+            .unwrap_or(1),
+        _ => 1,
+    }
+}
+
+fn check_cross_party_and_wire_arity(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut global_names: BTreeSet<String> = BTreeSet::new();
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Const { name, .. }
+            | TopDecl::Fn { name, .. }
+            | TopDecl::Algebra { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::Enum { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::Functionality { name, .. }
+            | TopDecl::Oracle { name, .. }
+            | TopDecl::Stub { name, .. }
+            | TopDecl::Scheme { name, .. }
+            | TopDecl::Assumption { name, .. }
+            | TopDecl::TypeAlias { name, .. }
+            | TopDecl::SBox { name, .. }
+            | TopDecl::Game { name, .. }
+            | TopDecl::Simulator { name, .. }
+            | TopDecl::Reduction { name, .. } => {
+                global_names.insert(name.clone());
+            }
+            TopDecl::Module { name, params, .. } => {
+                global_names.insert(name.clone());
+                for p in params {
+                    global_names.insert(p.name.clone());
+                }
+            }
+            TopDecl::Import(items) => {
+                for it in items {
+                    if let Some(alias) = &it.alias {
+                        global_names.insert(alias.clone());
+                    } else if !it.group.is_empty() {
+                        for g in &it.group {
+                            global_names.insert(g.clone());
+                        }
+                    } else if let Some(last) = it.path.last() {
+                        global_names.insert(last.clone());
+                    }
+                }
+            }
+            TopDecl::Stmt(Stmt::Assign { pattern, .. } | Stmt::Sample { pattern, .. }) => {
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                global_names.extend(bound);
+            }
+            _ => {}
+        }
+    }
+
+    for decl in decls {
+        let TopDecl::Protocol { name, params, parties, body, .. } = &decl.node else {
+            continue;
+        };
+        let mut shared_vars: BTreeSet<String> = BTreeSet::new();
+        for p in params {
+            shared_vars.insert(p.name.clone());
+        }
+        for p in parties {
+            shared_vars.insert(p.clone());
+        }
+        // Pre-collect protocol-level `state:` fields so they are visible across all rounds.
+        collect_proto_state_fields(body, &mut shared_vars);
+
+        let mut state = CrossPartyState {
+            protocol_name: name.clone(),
+            global_names: global_names.clone(),
+            shared_vars,
+            party_visible: BTreeMap::new(),
+            party_visible_exprs: BTreeMap::new(),
+            party_private_defs: BTreeMap::new(),
+            party_tuple_arities: BTreeMap::new(),
+            last_wire_arity: BTreeMap::new(),
+            last_wire_to: BTreeMap::new(),
+            reported_reads: BTreeSet::new(),
+        };
+
+        check_cross_party_proto_stmts(body, &mut state, diags);
+    }
+}
+
+fn collect_proto_state_fields(stmts: &[Spanned<ProtoStmt>], shared: &mut BTreeSet<String>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(fields) => {
+                for (name, _) in fields {
+                    shared.insert(name.clone());
+                }
+            }
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                collect_proto_state_fields(body, shared);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_cross_party_proto_stmts(
+    stmts: &[Spanned<ProtoStmt>],
+    state: &mut CrossPartyState,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(fields) => {
+                for (name, _) in fields {
+                    state.shared_vars.insert(name.clone());
+                }
+            }
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                check_cross_party_proto_stmts(body, state, diags);
+            }
+            ProtoStmt::LoopRound { var, body, .. } => {
+                state.shared_vars.insert(var.clone());
+                check_cross_party_proto_stmts(body, state, diags);
+            }
+            ProtoStmt::PartyBlock { party, body } => {
+                let mut lexical = BTreeSet::new();
+                check_cross_party_stmts(party, body, state, &mut lexical, diags);
+            }
+            ProtoStmt::SendArrow { from, to, msg } => {
+                // Sender reads `msg` in its own visibility scope.
+                let lexical = BTreeSet::new();
+                check_party_expr_reads(from, &msg.node, msg.span, state, &lexical, diags);
+                // Propagate directly transmitted identifiers and canonical wire expressions to `to`.
+                let mut tx_idents = BTreeSet::new();
+                collect_transmitted_idents(&msg.node, &mut tx_idents);
+                let to_vis = state.party_visible.entry(to.clone()).or_default();
+                for id in tx_idents {
+                    to_vis.insert(id);
+                }
+                let mut tx_exprs = BTreeSet::new();
+                collect_transmitted_expr_forms(&msg.node, &mut tx_exprs);
+                if !tx_exprs.is_empty() {
+                    state
+                        .party_visible_exprs
+                        .entry(to.clone())
+                        .or_default()
+                        .extend(tx_exprs);
+                }
+                // Record wire tuple arity for `(from, to)`.
+                let arity = expr_wire_arity(&msg.node, from, &state.party_tuple_arities);
+                state
+                    .last_wire_arity
+                    .insert((from.clone(), to.clone()), (arity, msg.span));
+                state
+                    .last_wire_to
+                    .insert(to.clone(), (from.clone(), arity, msg.span));
+            }
+            ProtoStmt::OnHandler { .. } => {
+                // Reactive handlers have their own event scope.
+            }
+            ProtoStmt::Stmt(s) => {
+                // Protocol-level statement outside any PartyBlock defines shared setup bindings.
+                match s {
+                    Stmt::Assign { pattern, .. }
+                    | Stmt::Sample { pattern, .. }
+                    | Stmt::Recv { pattern, .. } => {
+                        let mut bound = Vec::new();
+                        collect_pattern_idents(pattern, &mut bound);
+                        for v in bound {
+                            state.shared_vars.insert(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn check_cross_party_stmts(
+    party: &str,
+    stmts: &[Spanned<Stmt>],
+    state: &mut CrossPartyState,
+    lexical_shadow: &mut BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, value, .. } => {
+                check_party_expr_reads(party, &value.node, value.span, state, lexical_shadow, diags);
+                if let Pattern::Ident(name) = pattern {
+                    if let Expr::Tuple(xs) = &value.node {
+                        state
+                            .party_tuple_arities
+                            .insert((party.to_string(), name.clone()), xs.len());
+                    } else {
+                        state
+                            .party_tuple_arities
+                            .remove(&(party.to_string(), name.clone()));
+                    }
+                }
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for v in bound {
+                    state.record_party_def(party, v, s.span);
+                }
+            }
+            Stmt::Sample { pattern, dist } => {
+                check_party_expr_reads(party, &dist.node, dist.span, state, lexical_shadow, diags);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for v in bound {
+                    state.record_party_def(party, v, s.span);
+                }
+            }
+            Stmt::Recv { pattern, source, from_recv } => {
+                if !from_recv {
+                    check_party_expr_reads(
+                        party,
+                        &source.node,
+                        source.span,
+                        state,
+                        lexical_shadow,
+                        diags,
+                    );
+                } else {
+                    // Explicit `recv`: validate tuple destructuring arity against the last wire send.
+                    let recv_arity = match pattern {
+                        Pattern::Tuple(pats) => pats.len(),
+                        _ => 1,
+                    };
+                    if recv_arity > 1 {
+                        let sender_name = match &source.node {
+                            Expr::Ident(id) => Some(id.as_str()),
+                            Expr::Str(s) => Some(s.as_str()),
+                            _ => None,
+                        };
+                        let matched_wire = sender_name
+                            .and_then(|src| {
+                                state
+                                    .last_wire_arity
+                                    .get(&(src.to_string(), party.to_string()))
+                                    .map(|(arity, sp)| (src.to_string(), *arity, *sp))
+                            })
+                            .or_else(|| state.last_wire_to.get(party).cloned());
+                        if let Some((from_party, sent_arity, _)) = matched_wire {
+                            if sent_arity != recv_arity {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_TYPE_WIRE_ARITY_MISMATCH",
+                                        OvenVerdict::Raw,
+                                        s.span,
+                                        format!(
+                                            "protocol '{}': party '{}' destructures {recv_arity} tuple elements on `recv`, but '{}' sent {sent_arity} element(s)",
+                                            state.protocol_name, party, from_party
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::SyntaxOrTypeError)
+                                    .with_repair(format!(
+                                        "Match the `recv` tuple pattern in '{party}' to the {sent_arity}-element wire message sent by '{from_party}'."
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for v in bound {
+                    state.record_party_def(party, v, s.span);
+                }
+            }
+            Stmt::Send { msg, to } => {
+                check_party_expr_reads(party, &msg.node, msg.span, state, lexical_shadow, diags);
+                let mut tx_idents = BTreeSet::new();
+                collect_transmitted_idents(&msg.node, &mut tx_idents);
+                let to_vis = state.party_visible.entry(to.clone()).or_default();
+                for id in tx_idents {
+                    to_vis.insert(id);
+                }
+                let mut tx_exprs = BTreeSet::new();
+                collect_transmitted_expr_forms(&msg.node, &mut tx_exprs);
+                if !tx_exprs.is_empty() {
+                    state
+                        .party_visible_exprs
+                        .entry(to.clone())
+                        .or_default()
+                        .extend(tx_exprs);
+                }
+                let arity = expr_wire_arity(&msg.node, party, &state.party_tuple_arities);
+                state
+                    .last_wire_arity
+                    .insert((party.to_string(), to.clone()), (arity, msg.span));
+                state
+                    .last_wire_to
+                    .insert(to.clone(), (party.to_string(), arity, msg.span));
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                check_party_expr_reads(party, &cond.node, cond.span, state, lexical_shadow, diags);
+            }
+            Stmt::Deliver { msg, .. }
+            | Stmt::Output(msg)
+            | Stmt::Yield(msg)
+            | Stmt::Expr(msg) => {
+                check_party_expr_reads(party, &msg.node, msg.span, state, lexical_shadow, diags);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                check_party_expr_reads(party, &e.node, e.span, state, lexical_shadow, diags);
+            }
+            Stmt::Print(es) | Stmt::Log(es) => {
+                for e in es {
+                    check_party_expr_reads(party, &e.node, e.span, state, lexical_shadow, diags);
+                }
+            }
+            Stmt::If { cond, then_branch, else_branch } => {
+                check_party_expr_reads(party, &cond.node, cond.span, state, lexical_shadow, diags);
+                let mut then_lex = lexical_shadow.clone();
+                check_cross_party_stmts(party, then_branch, state, &mut then_lex, diags);
+                if let Some(eb) = else_branch {
+                    let mut else_lex = lexical_shadow.clone();
+                    check_cross_party_stmts(party, eb, state, &mut else_lex, diags);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                check_party_expr_reads(
+                    party,
+                    &scrutinee.node,
+                    scrutinee.span,
+                    state,
+                    lexical_shadow,
+                    diags,
+                );
+                for (pat, body) in arms {
+                    let mut arm_lex = lexical_shadow.clone();
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pat, &mut bound);
+                    arm_lex.extend(bound);
+                    check_cross_party_stmts(party, body, state, &mut arm_lex, diags);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                check_party_expr_reads(party, &iter.node, iter.span, state, lexical_shadow, diags);
+                let mut loop_lex = lexical_shadow.clone();
+                let mut bound = Vec::new();
+                collect_pattern_idents(var, &mut bound);
+                loop_lex.extend(bound);
+                check_cross_party_stmts(party, body, state, &mut loop_lex, diags);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_party_expr_reads(party, &cond.node, cond.span, state, lexical_shadow, diags);
+                let mut loop_lex = lexical_shadow.clone();
+                check_cross_party_stmts(party, body, state, &mut loop_lex, diags);
+            }
+            Stmt::Loop { body } => {
+                let mut loop_lex = lexical_shadow.clone();
+                check_cross_party_stmts(party, body, state, &mut loop_lex, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ===========================================================================
+// 14. Sink-Based Affine Freshness for `<-$` Nonces (E_TYPE_NONCE_REUSE)
+// ===========================================================================
+
+#[derive(Debug, Clone)]
+struct NonceSampleInfo {
+    loop_depth: usize,
+    /// Nonce/randomness sink calls that consumed this sampled variable: (span, description).
+    sink_uses: Vec<(Span, String)>,
+    /// Distinct plaintext expressions masked by this pad via `xor` / `xor_bytes`.
+    otp_plaintexts: Vec<(Span, String)>,
+    /// Ciphertext variables produced by masking with this pad (so decrypting them is allowed).
+    otp_ciphertexts: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct NonceEnv {
+    samples: BTreeMap<String, NonceSampleInfo>,
+}
+
+impl NonceEnv {
+    fn register_sample(&mut self, var: String, loop_depth: usize) {
+        self.samples.insert(
+            var,
+            NonceSampleInfo {
+                loop_depth,
+                sink_uses: Vec::new(),
+                otp_plaintexts: Vec::new(),
+                otp_ciphertexts: BTreeSet::new(),
+            },
+        );
+    }
+
+    fn invalidate(&mut self, var: &str) {
+        self.samples.remove(var);
+    }
+
+    fn merge_branches(&mut self, a: &NonceEnv, b: &NonceEnv) {
+        // Keep the union of recorded uses so a subsequent use after an `if` that already
+        // consumed the nonce in either branch is caught, while mutually exclusive branches
+        // checked from cloned envs do not conflict with each other.
+        for (k, info) in &mut self.samples {
+            let mut seen_sinks: BTreeSet<String> =
+                info.sink_uses.iter().map(|(_, s)| s.clone()).collect();
+            let mut seen_pts: BTreeSet<String> =
+                info.otp_plaintexts.iter().map(|(_, s)| s.clone()).collect();
+            for br in [a, b] {
+                if let Some(bi) = br.samples.get(k) {
+                    for (sp, desc) in &bi.sink_uses {
+                        if seen_sinks.insert(desc.clone()) {
+                            info.sink_uses.push((*sp, desc.clone()));
+                        }
+                    }
+                    for (sp, pt) in &bi.otp_plaintexts {
+                        if seen_pts.insert(pt.clone()) {
+                            info.otp_plaintexts.push((*sp, pt.clone()));
+                        }
+                    }
+                    info.otp_ciphertexts.extend(bi.otp_ciphertexts.iter().cloned());
+                }
+            }
+        }
+    }
+}
+
+fn check_nonce_freshness_decls(decls: &[&Spanned<TopDecl>], diags: &mut Vec<DiagnosticEnvelope>) {
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Fn { body, .. }
+            | TopDecl::Reduction { body, .. }
+            | TopDecl::Simulator { body, .. }
+            | TopDecl::Oracle { body, .. } => {
+                let mut env = NonceEnv::default();
+                check_nonce_stmts(body, 0, &mut env, diags);
+            }
+            TopDecl::Protocol { body, .. } | TopDecl::Functionality { body, .. } => {
+                let mut env = NonceEnv::default();
+                check_nonce_proto(body, 0, &mut env, diags);
+            }
+            TopDecl::Game { patches, body, .. } => {
+                let mut env = NonceEnv::default();
+                for p in patches {
+                    match &p.node {
+                        GamePatch::OnHandler { body: hb, .. } => {
+                            let mut henv = env.clone();
+                            check_nonce_stmts(hb, 0, &mut henv, diags);
+                        }
+                        GamePatch::Stmt(s) => {
+                            let slice = [Spanned::new(s.clone(), p.span)];
+                            check_nonce_stmts(&slice, 0, &mut env, diags);
+                        }
+                        _ => {}
+                    }
+                }
+                check_nonce_stmts(body, 0, &mut env, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_nonce_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    loop_depth: usize,
+    env: &mut NonceEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                check_nonce_proto(body, loop_depth, env, diags);
+            }
+            ProtoStmt::LoopRound { body, .. } => {
+                check_nonce_proto(body, loop_depth + 1, env, diags);
+            }
+            ProtoStmt::PartyBlock { body, .. } => {
+                check_nonce_stmts(body, loop_depth, env, diags);
+            }
+            ProtoStmt::OnHandler { body, .. } => {
+                let mut henv = env.clone();
+                check_nonce_stmts(body, loop_depth, &mut henv, diags);
+            }
+            ProtoStmt::Stmt(s) => {
+                let slice = [Spanned::new(s.clone(), item.span)];
+                check_nonce_stmts(&slice, loop_depth, env, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_nonce_stmts(
+    stmts: &[Spanned<Stmt>],
+    loop_depth: usize,
+    env: &mut NonceEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Sample { pattern, dist } => {
+                check_nonce_expr(&dist.node, dist.span, None, loop_depth, env, diags);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for v in bound {
+                    env.register_sample(v, loop_depth);
+                }
+            }
+            Stmt::Assign { pattern, value, .. } => {
+                let lhs_ident = match pattern {
+                    Pattern::Ident(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                check_nonce_expr(&value.node, value.span, lhs_ident, loop_depth, env, diags);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                let is_inline_sample = matches!(value.node, Expr::InlineSample(_));
+                for v in bound {
+                    if is_inline_sample {
+                        env.register_sample(v, loop_depth);
+                    } else {
+                        env.invalidate(&v);
+                    }
+                }
+            }
+            Stmt::Recv { pattern, source, .. } => {
+                check_nonce_expr(&source.node, source.span, None, loop_depth, env, diags);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for v in bound {
+                    env.invalidate(&v);
+                }
+            }
+            Stmt::Send { msg, .. }
+            | Stmt::Deliver { msg, .. }
+            | Stmt::Output(msg)
+            | Stmt::Yield(msg)
+            | Stmt::Expr(msg) => {
+                check_nonce_expr(&msg.node, msg.span, None, loop_depth, env, diags);
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                check_nonce_expr(&cond.node, cond.span, None, loop_depth, env, diags);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                check_nonce_expr(&e.node, e.span, None, loop_depth, env, diags);
+            }
+            Stmt::If { cond, then_branch, else_branch } => {
+                check_nonce_expr(&cond.node, cond.span, None, loop_depth, env, diags);
+                let mut then_env = env.clone();
+                check_nonce_stmts(then_branch, loop_depth, &mut then_env, diags);
+                let mut else_env = env.clone();
+                if let Some(eb) = else_branch {
+                    check_nonce_stmts(eb, loop_depth, &mut else_env, diags);
+                }
+                env.merge_branches(&then_env, &else_env);
+            }
+            Stmt::Match { scrutinee, arms } => {
+                check_nonce_expr(&scrutinee.node, scrutinee.span, None, loop_depth, env, diags);
+                let mut merged = env.clone();
+                for (_, arm_body) in arms {
+                    let mut arm_env = env.clone();
+                    check_nonce_stmts(arm_body, loop_depth, &mut arm_env, diags);
+                    merged.merge_branches(&arm_env, env);
+                }
+                *env = merged;
+            }
+            Stmt::For { iter, body, .. } => {
+                check_nonce_expr(&iter.node, iter.span, None, loop_depth, env, diags);
+                check_nonce_stmts(body, loop_depth + 1, env, diags);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_nonce_expr(&cond.node, cond.span, None, loop_depth, env, diags);
+                check_nonce_stmts(body, loop_depth + 1, env, diags);
+            }
+            Stmt::Loop { body } => {
+                check_nonce_stmts(body, loop_depth + 1, env, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn emit_nonce_reuse(
+    var: &str,
+    span: Span,
+    reason: String,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    diags.push(
+        DiagnosticEnvelope::error(
+            "E_TYPE_NONCE_REUSE",
+            OvenVerdict::Burnt,
+            span,
+            format!("affine nonce freshness violation on '{var}': {reason}"),
+        )
+        .with_cause(BurnCause::AttackWitness)
+        .with_repair(format!(
+            "Sample a fresh independent randomness value via `{var} <-$ ...` inside the loop or before each encryption/signature/masking call."
+        )),
+    );
+}
+
+fn consume_nonce_arg(
+    var: &str,
+    use_span: Span,
+    sink_desc: &str,
+    loop_depth: usize,
+    env: &mut NonceEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(info) = env.samples.get_mut(var) else {
+        return;
+    };
+    if loop_depth > info.loop_depth {
+        emit_nonce_reuse(
+            var,
+            use_span,
+            format!(
+                "randomness sampled outside a loop is reused as the nonce/randomness argument in '{sink_desc}' inside the loop"
+            ),
+            diags,
+        );
+    } else if let Some((_, prev_sink)) = info.sink_uses.first() {
+        emit_nonce_reuse(
+            var,
+            use_span,
+            format!(
+                "randomness sampled via `<-$` is reused in '{sink_desc}' (already consumed by '{prev_sink}')"
+            ),
+            diags,
+        );
+    }
+    info.sink_uses.push((use_span, sink_desc.to_string()));
+}
+
+fn consume_otp_mask(
+    pad_var: &str,
+    other_expr: &Expr,
+    lhs_ident: Option<&str>,
+    use_span: Span,
+    sink_desc: &str,
+    loop_depth: usize,
+    env: &mut NonceEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(info) = env.samples.get_mut(pad_var) else {
+        return;
+    };
+    // Decrypting a ciphertext previously produced with this pad is NOT two-time-pad reuse.
+    if let Expr::Ident(other_id) = other_expr {
+        if info.otp_ciphertexts.contains(other_id) {
+            return;
+        }
+    }
+    // Single-expression key whitening (e.g. Even-Mansour `P(x xor k) xor k`) references the key
+    // inside `other_expr` itself and is NOT encrypting two independent plaintexts with one pad.
+    let mut other_idents = BTreeSet::new();
+    collect_expr_idents(other_expr, &mut other_idents);
+    if other_idents.contains(pad_var) {
+        return;
+    }
+    let other_repr = format_expr(other_expr);
+    if loop_depth > info.loop_depth {
+        emit_nonce_reuse(
+            pad_var,
+            use_span,
+            format!(
+                "one-time pad sampled outside a loop is reused in '{sink_desc}' inside the loop"
+            ),
+            diags,
+        );
+    } else if let Some((_, prev_pt)) = info.otp_plaintexts.first() {
+        if prev_pt != &other_repr {
+            emit_nonce_reuse(
+                pad_var,
+                use_span,
+                format!(
+                    "one-time pad sampled via `<-$` masks two distinct values ('{prev_pt}' and '{other_repr}') in '{sink_desc}'"
+                ),
+                diags,
+            );
+        }
+    }
+    info.otp_plaintexts.push((use_span, other_repr));
+    if let Some(ct_name) = lhs_ident {
+        info.otp_ciphertexts.insert(ct_name.to_string());
+    }
+}
+
+fn select_nonce_arg_expr<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Spanned<Expr>, String)> {
+    let (receiver_opt, leaf) = match callee {
+        Expr::Field { base, field } => {
+            let recv = match &base.node {
+                Expr::Ident(id) => Some(id.as_str()),
+                Expr::Field { field: f, .. } => Some(f.as_str()),
+                _ => None,
+            };
+            (recv, field.as_str())
+        }
+        Expr::Ident(name) => (None, name.as_str()),
+        _ => return None,
+    };
+
+    let leaf_lower = leaf.to_ascii_lowercase();
+    let recv_lower = receiver_opt.map(|r| r.to_ascii_lowercase());
+    let sink_name = match receiver_opt {
+        Some(r) => format!("{r}.{leaf}"),
+        None => leaf.to_string(),
+    };
+
+    // 1. Encryption / AEAD sinks
+    let is_enc = matches!(
+        leaf_lower.as_str(),
+        "encrypt"
+            | "enc"
+            | "seal"
+            | "aead_enc"
+            | "aead_encrypt"
+            | "aes_gcm_enc"
+            | "aes_ctr_enc"
+            | "chacha20_encrypt"
+            | "chacha20_poly1305_encrypt"
+            | "ascon_encrypt"
+            | "salsa20_encrypt"
+    );
+    if is_enc {
+        // Prefer explicitly named nonce/iv/rand parameter.
+        for a in args {
+            if let Some(name) = &a.name {
+                let nl = name.to_ascii_lowercase();
+                if matches!(nl.as_str(), "nonce" | "iv" | "n" | "r" | "rand" | "randomness") {
+                    return Some((&a.value, sink_name));
+                }
+            }
+        }
+        // Skip multi-arg PKE/ABE/Broadcast schemes whose arguments are (pk, policy/set, pt)
+        // with internal randomness rather than an explicit caller-supplied nonce.
+        let is_no_explicit_nonce = recv_lower.as_deref().is_some_and(|r| {
+            r.contains("broadcast")
+                || r == "abe"
+                || r.contains("traitor")
+                || r == "ipfe"
+        });
+        if is_no_explicit_nonce {
+            return None;
+        }
+        // ProofOven stdlib block-cipher modes take (pt, key, iv) -> arg 2 is IV/nonce!
+        let is_pt_key_iv = recv_lower.as_deref().is_some_and(|r| {
+            r.contains("aes_ctr")
+                || r.contains("aes_cbc")
+                || r.contains("aes_cfb")
+                || r.contains("aes_ofb")
+        });
+        if is_pt_key_iv {
+            if args.len() >= 3 {
+                return Some((&args[2].value, sink_name));
+            }
+            return None;
+        }
+        let is_pke = recv_lower.as_deref().is_some_and(|r| {
+            r.contains("elgamal")
+                || r.contains("paillier")
+                || r.contains("rsa")
+                || r.contains("pke")
+                || r.contains("kyber")
+                || r.contains("mlkem")
+                || r.contains("lwe")
+        });
+        if is_pke {
+            if args.len() >= 3 {
+                return Some((&args[2].value, sink_name));
+            }
+            return None;
+        }
+        // Symmetric AEAD / stream encryption: (key, nonce, [aad,] plaintext)
+        if args.len() >= 3 {
+            return Some((&args[1].value, sink_name));
+        }
+        return None;
+    }
+
+    // 2. Signature / pre-sign sinks
+    let is_sign = matches!(
+        leaf_lower.as_str(),
+        "sign" | "sign_with_nonce" | "ecdsa_sign" | "schnorr_sign" | "dsa_sign" | "pre_sign"
+    );
+    if is_sign {
+        for a in args {
+            if let Some(name) = &a.name {
+                let nl = name.to_ascii_lowercase();
+                if matches!(nl.as_str(), "k" | "nonce" | "r" | "rand" | "randomness") {
+                    return Some((&a.value, sink_name));
+                }
+            }
+        }
+        if args.len() >= 3 {
+            return Some((&args[2].value, sink_name));
+        }
+        return None;
+    }
+
+    // 3. Commitment sinks: commit(msg, r)
+    if matches!(leaf_lower.as_str(), "commit" | "pedersen_commit") {
+        for a in args {
+            if let Some(name) = &a.name {
+                let nl = name.to_ascii_lowercase();
+                if matches!(nl.as_str(), "r" | "rand" | "blind" | "opening" | "nonce") {
+                    return Some((&a.value, sink_name));
+                }
+            }
+        }
+        if args.len() >= 2 {
+            return Some((&args[1].value, sink_name));
+        }
+        return None;
+    }
+
+    None
+}
+
+fn check_nonce_expr(
+    expr: &Expr,
+    span: Span,
+    lhs_ident: Option<&str>,
+    loop_depth: usize,
+    env: &mut NonceEnv,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            // Recurse into sub-expressions first.
+            check_nonce_expr(&callee.node, callee.span, None, loop_depth, env, diags);
+            for (_, e) in using {
+                check_nonce_expr(&e.node, e.span, None, loop_depth, env, diags);
+            }
+            for a in args {
+                check_nonce_expr(&a.value.node, a.value.span, None, loop_depth, env, diags);
+            }
+
+            // Check OTP `xor_bytes(a, b)` masking.
+            if callee_base_name(&callee.node) == Some("xor_bytes") && args.len() == 2 {
+                let a0 = &args[0].value;
+                let a1 = &args[1].value;
+                if let Expr::Ident(id0) = &a0.node {
+                    if env.samples.contains_key(id0) {
+                        consume_otp_mask(
+                            id0, &a1.node, lhs_ident, span, "xor_bytes", loop_depth, env, diags,
+                        );
+                    }
+                }
+                if let Expr::Ident(id1) = &a1.node {
+                    if env.samples.contains_key(id1) {
+                        consume_otp_mask(
+                            id1, &a0.node, lhs_ident, span, "xor_bytes", loop_depth, env, diags,
+                        );
+                    }
+                }
+                return;
+            }
+
+            // Check encryption / AEAD / signing / commitment nonce argument.
+            if let Some((nonce_arg, sink_desc)) = select_nonce_arg_expr(&callee.node, args) {
+                if let Expr::Ident(var) = &nonce_arg.node {
+                    consume_nonce_arg(var, nonce_arg.span, &sink_desc, loop_depth, env, diags);
+                }
+            }
+        }
+        Expr::Binary { op: BinOp::Xor, lhs, rhs } => {
+            check_nonce_expr(&lhs.node, lhs.span, None, loop_depth, env, diags);
+            check_nonce_expr(&rhs.node, rhs.span, None, loop_depth, env, diags);
+            if let Expr::Ident(id0) = &lhs.node {
+                if env.samples.contains_key(id0) {
+                    consume_otp_mask(id0, &rhs.node, lhs_ident, span, "xor", loop_depth, env, diags);
+                }
+            }
+            if let Expr::Ident(id1) = &rhs.node {
+                if env.samples.contains_key(id1) {
+                    consume_otp_mask(id1, &lhs.node, lhs_ident, span, "xor", loop_depth, env, diags);
+                }
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_nonce_expr(&lhs.node, lhs.span, None, loop_depth, env, diags);
+            check_nonce_expr(&rhs.node, rhs.span, None, loop_depth, env, diags);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            check_nonce_expr(&inner.node, inner.span, None, loop_depth, env, diags);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                check_nonce_expr(&x.node, x.span, None, loop_depth, env, diags);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                check_nonce_expr(&k.node, k.span, None, loop_depth, env, diags);
+                check_nonce_expr(&v.node, v.span, None, loop_depth, env, diags);
+            }
+        }
+        Expr::Field { base, .. } => {
+            check_nonce_expr(&base.node, base.span, None, loop_depth, env, diags);
+        }
+        Expr::Index { base, index } => {
+            check_nonce_expr(&base.node, base.span, None, loop_depth, env, diags);
+            check_nonce_expr(&index.node, index.span, None, loop_depth, env, diags);
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            check_nonce_expr(&cond.node, cond.span, None, loop_depth, env, diags);
+            let mut te = env.clone();
+            check_nonce_expr(&then_expr.node, then_expr.span, lhs_ident, loop_depth, &mut te, diags);
+            let mut ee = env.clone();
+            check_nonce_expr(&else_expr.node, else_expr.span, lhs_ident, loop_depth, &mut ee, diags);
+            env.merge_branches(&te, &ee);
         }
         _ => {}
     }

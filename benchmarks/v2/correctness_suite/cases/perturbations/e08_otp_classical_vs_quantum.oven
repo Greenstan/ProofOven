@@ -12,10 +12,10 @@ module E08_OTP_ClassicalVsQuantum(secparam lambda = 128):
     threat unbounded quantum passive
   :
     parties: [Sender, Receiver]
+    pad <-$ Bits(256)
 
     round 1:
       Sender:
-        pad <-$ Bits(256)
         ct = xor_bytes(msg, pad)
       Sender -> Receiver: ct
 

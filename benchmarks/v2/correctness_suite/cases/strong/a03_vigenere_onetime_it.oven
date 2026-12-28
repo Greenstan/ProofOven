@@ -27,10 +27,10 @@ module A03_Vigenere_OneTime_IT(secparam lambda = 128):
     threat   unbounded passive
   :
     parties: [Alice, Bob]
+    pad <-$ Z_26[n]
 
     round 1:
       Alice:
-        pad <-$ Z_26[n]
         ct = vigenere_onetime_enc(pt, pad)
       Alice -> Bob: ct
 

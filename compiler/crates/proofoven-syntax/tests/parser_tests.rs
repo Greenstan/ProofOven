@@ -2224,6 +2224,70 @@ y = reduction(1)
     let _ = must_parse(&f1);
 }
 
+#[test]
+fn test_unsupported_quantifier_error_forall_and_exists() {
+    let src_forall = r#"
+theorem bad_quant
+  claim: forall x: P(x) == Q(x)
+proof:
+  by egg (refl)
+"#;
+    let errs = parse(src_forall).expect_err("forall in claim should fail");
+    assert!(
+        errs.iter().any(|e| e.code == "E_SYN_UNSUPPORTED_QUANTIFIER"),
+        "expected E_SYN_UNSUPPORTED_QUANTIFIER, got: {errs:?}"
+    );
+    assert!(
+        errs.iter()
+            .find(|e| e.code == "E_SYN_UNSUPPORTED_QUANTIFIER")
+            .and_then(|e| e.hint.as_deref())
+            .is_some_and(|h| h.contains("lemma") || h.contains("theorem")),
+        "expected helpful hint pointing to parameterized lemma/theorem, got: {errs:?}"
+    );
+
+    let src_exists = "assert(exists y: y > 0)\n";
+    let errs2 = parse(src_exists).expect_err("exists in assert should fail");
+    assert!(
+        errs2.iter().any(|e| e.code == "E_SYN_UNSUPPORTED_QUANTIFIER"),
+        "expected E_SYN_UNSUPPORTED_QUANTIFIER for exists, got: {errs2:?}"
+    );
+
+    let src_unicode = "x = ∀ a: a == a\n";
+    let errs3 = parse(src_unicode).expect_err("unicode forall should fail");
+    assert!(
+        errs3.iter().any(|e| e.code == "E_SYN_UNSUPPORTED_QUANTIFIER"),
+        "expected E_SYN_UNSUPPORTED_QUANTIFIER for unicode ∀, got: {errs3:?}"
+    );
+}
+
+#[test]
+fn test_stmt_recv_from_recv_flag() {
+    let src = r#"
+fn demo():
+  (a, b) <- recv Alice
+  let c <- recv Bob
+  (x, y) <- gen_pair()
+"#;
+    let sf = must_parse(src);
+    let TopDecl::Fn { body, .. } = &sf.items[0].node else {
+        panic!("expected Fn");
+    };
+    assert_eq!(body.len(), 3);
+    match &body[0].node {
+        Stmt::Recv { from_recv, .. } => assert!(*from_recv, "expected from_recv=true"),
+        other => panic!("expected Stmt::Recv, got {other:?}"),
+    }
+    match &body[1].node {
+        Stmt::Recv { from_recv, .. } => assert!(*from_recv, "expected from_recv=true on let"),
+        other => panic!("expected Stmt::Recv, got {other:?}"),
+    }
+    match &body[2].node {
+        Stmt::Recv { from_recv, .. } => assert!(!*from_recv, "expected from_recv=false for gen_pair"),
+        other => panic!("expected Stmt::Recv, got {other:?}"),
+    }
+}
+
+
 
 
 

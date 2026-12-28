@@ -3719,7 +3719,7 @@ impl<'a> ProofContext<'a> {
                 collect_pattern_idents(pattern, &mut bound);
                 local_bound.extend(bound);
             }
-            Stmt::Recv { pattern, source } => {
+            Stmt::Recv { pattern, source, .. } => {
                 self.check_expr_secret_escape(
                     &source.node,
                     source.span,

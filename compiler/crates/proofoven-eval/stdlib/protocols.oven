@@ -345,14 +345,17 @@ protocol NSL
 
   round 2:
     Responder:
+      (na_rx, id_A_rx) = RSA_OAEP.decrypt(sk_B, m1)
       nb <-$ Bits(128)
       // Lowe fix: include Responder identity id_B inside the encrypted second message
-      m2 = RSA_OAEP.encrypt(pk_A, na || nb || id_B)
+      m2 = RSA_OAEP.encrypt(pk_A, na_rx || nb || id_B)
     Responder -> Initiator: m2
 
   round 3:
     Initiator:
-      m3 = RSA_OAEP.encrypt(pk_B, nb)
+      (na_check, nb_rx, id_B_rx) = RSA_OAEP.decrypt(sk_A, m2)
+      verify na_check == na else abort("nsl_nonce_mismatch")
+      m3 = RSA_OAEP.encrypt(pk_B, nb_rx)
     Initiator -> Responder: m3
 
 assumption IND_CCA2(PKE):

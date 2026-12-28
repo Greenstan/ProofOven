@@ -224,8 +224,18 @@ impl<'a> Parser<'a> {
     }
 
     fn error_at(&mut self, span: Span, message: String, hint: Option<String>) {
+        self.error_code_at("E_SYN_UNEXPECTED_TOKEN", span, message, hint);
+    }
+
+    fn error_code_at(
+        &mut self,
+        code: &str,
+        span: Span,
+        message: String,
+        hint: Option<String>,
+    ) {
         self.errors.push(ParseError {
-            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+            code: code.to_string(),
             message,
             span,
             hint,
@@ -4678,10 +4688,14 @@ impl<'a> Parser<'a> {
             )
         } else if self.eat(&TokenKind::LeftArrow).is_some() {
             let pattern = expr_to_pattern(lhs.node);
-            self.eat(&TokenKind::Recv);
+            let from_recv = self.eat(&TokenKind::Recv).is_some();
             let source = self.parse_expr();
             Spanned::new(
-                Stmt::Recv { pattern, source },
+                Stmt::Recv {
+                    pattern,
+                    source,
+                    from_recv,
+                },
                 start.merge(self.prev_span()),
             )
         } else if self.check(&TokenKind::Colon) && self.looks_like_typed_assign() {
@@ -4750,10 +4764,14 @@ impl<'a> Parser<'a> {
             );
         }
         if self.eat(&TokenKind::LeftArrow).is_some() {
-            self.eat(&TokenKind::Recv);
+            let from_recv = self.eat(&TokenKind::Recv).is_some();
             let source = self.parse_expr();
             return Spanned::new(
-                Stmt::Recv { pattern, source },
+                Stmt::Recv {
+                    pattern,
+                    source,
+                    from_recv,
+                },
                 start.merge(self.prev_span()),
             );
         }
@@ -5508,6 +5526,39 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket => self.parse_list_or_comp(),
             TokenKind::LBrace => self.parse_brace_expr(),
+            TokenKind::Forall | TokenKind::Exists => {
+                let kw = if matches!(tok.kind, TokenKind::Forall) {
+                    "forall"
+                } else {
+                    "exists"
+                };
+                self.advance();
+                self.error_code_at(
+                    "E_SYN_UNSUPPORTED_QUANTIFIER",
+                    tok.span,
+                    format!(
+                        "quantifier '{kw}' is reserved and not yet supported inside expressions or claim headers"
+                    ),
+                    Some(
+                        "Express universally quantified claims using parameterized lemma/theorem arguments (e.g. `lemma foo(x: T): claim: ...`) or a `property` block."
+                            .to_string(),
+                    ),
+                );
+                while !self.is_eof()
+                    && !matches!(
+                        self.peek().kind,
+                        TokenKind::Newline
+                            | TokenKind::Semicolon
+                            | TokenKind::Dedent
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                            | TokenKind::RBrace
+                    )
+                {
+                    self.advance();
+                }
+                Spanned::new(Expr::Ident("<error>".to_string()), tok.span)
+            }
             _ => {
                 self.advance();
                 self.error_at(

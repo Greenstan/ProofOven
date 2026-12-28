@@ -3114,7 +3114,7 @@ fn collect_stmt_all_idents(stmt: &Stmt, out: &mut BTreeSet<String>) {
             out.extend(ps);
             collect_expr_idents(&dist.node, out);
         }
-        Stmt::Recv { pattern, source } => {
+        Stmt::Recv { pattern, source, .. } => {
             let mut ps = Vec::new();
             collect_pattern_idents(pattern, &mut ps);
             out.extend(ps);

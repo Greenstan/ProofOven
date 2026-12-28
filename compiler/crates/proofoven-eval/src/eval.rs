@@ -1164,7 +1164,7 @@ impl EvalSession {
                 Ok(val)
             }
             Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
-            Stmt::Recv { pattern, source } => {
+            Stmt::Recv { pattern, source, .. } => {
                 let val = self.eval_expr_cf(source)?;
                 self.bind_pattern_assign(pattern, val.clone())?;
                 Ok(val)

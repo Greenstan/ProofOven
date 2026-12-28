@@ -21,10 +21,10 @@ module A01_OTP_PerfectIT(secparam lambda = 128):
     threat   unbounded passive
   :
     parties: [Sender, Receiver]
+    pad <-$ Bits(256)
 
     round 1:
       Sender:
-        pad <-$ Bits(256)
         ct = xor_bytes(msg, pad)
       Sender -> Receiver: ct
 

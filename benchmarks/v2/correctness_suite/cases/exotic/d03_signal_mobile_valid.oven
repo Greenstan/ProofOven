@@ -30,7 +30,10 @@ module D03_Signal_Mobile_Valid(secparam lambda = 128, epochs = 4):
       Bob:
         verify r == last_round + 1 else abort("replay")
         last_round = r
-        pt_b = AES_GCM.decrypt(mk_a, r, "d03:dr", ct_a, tag_a)
+        dh_b = b_prev * DH_a
+        rk_b = SHA256(rk_prev || dh_b || r || "root_kdf")
+        mk_b = SHA256(rk_b || r || "msg_kdf")[0..16]
+        pt_b = AES_GCM.decrypt(mk_b, r, "d03:dr", ct_a, tag_a)
         b_r <-$ Z_q
         DH_b_next = b_r * G
       Bob -> Alice: (r, DH_b_next)

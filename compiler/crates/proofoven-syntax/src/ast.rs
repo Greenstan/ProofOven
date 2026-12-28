@@ -606,6 +606,8 @@ pub enum Stmt {
     Recv {
         pattern: Pattern,
         source: Spanned<Expr>,
+        #[serde(default)]
+        from_recv: bool,
     },
     Verify {
         cond: Spanned<Expr>,

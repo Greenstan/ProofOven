@@ -48,10 +48,10 @@ protocol HybridThresholdSettlement(delta: Nat)
     Client -> Gateway: (ct_tx, tag_tx, nonce, pi_tx, Client)
     Gateway:
       verify SigmaBullets.verify(tx_stmt, pi_tx) else abort("invalid_tx_zkp")
-      pt_tx = AES_GCM.decrypt(k_sess, nonce, Client, ct_tx, tag_tx)
-    Gateway -> Committee: (pt_tx, pi_tx, Client, Gateway)
+    Gateway -> Committee: (ct_tx, tag_tx, nonce, pi_tx, Client, Gateway)
     Committee:
       verify SigmaBullets.verify(tx_stmt, pi_tx) else abort("committee_zkp_fail")
+      pt_tx = AES_GCM.decrypt(k_sess, nonce, Client, ct_tx, tag_tx)
       sig_share = SHA256(sk_c || pt_tx || Committee)
     Committee -> Verifier: (sig_share, pt_tx, pi_tx, Committee)
 

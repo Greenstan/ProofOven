@@ -25,12 +25,12 @@ module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
     threat   unbounded passive (t_corr < threshold)
   :
     parties: [Dealer, S1, S2, S3, Reconstructor]
+    pad1 <-$ Bits(256)
+    pad2 <-$ Bits(256)
+    pad3 <-$ Bits(256)
 
     round 1:
       Dealer:
-        pad1 <-$ Bits(256)
-        pad2 <-$ Bits(256)
-        pad3 <-$ Bits(256)
         shares = Shamir.split(secret, 3, 5)
         ct1 = xor_bytes(shares[0], pad1)
         ct2 = xor_bytes(shares[1], pad2)

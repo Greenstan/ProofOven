@@ -2618,7 +2618,7 @@ fn collect_syntax_stmts_all_idents(stmts: &[Spanned<Stmt>], out: &mut BTreeSet<S
                 collect_syntax_pattern_idents(pattern, out);
                 collect_syntax_expr_idents(&dist.node, out);
             }
-            Stmt::Recv { pattern, source } => {
+            Stmt::Recv { pattern, source, .. } => {
                 collect_syntax_pattern_idents(pattern, out);
                 collect_syntax_expr_idents(&source.node, out);
             }

@@ -24,5 +24,6 @@ module D04_Signal_Missing_OnHeal_Mutant(secparam lambda = 128):
 
     round 2:
       Bob:
-        pt1_b = AES_GCM.decrypt(mk1, nonce1, "d04:broken", ct1, tag1)
+        mk1_b = SHA256(rk0 || DH_a1)[0..16]
+        pt1_b = AES_GCM.decrypt(mk1_b, nonce1, "d04:broken", ct1, tag1)
       Bob -> Alice: pt1_b
