@@ -227,7 +227,6 @@ fn test_diagnostic_registry_uniqueness_and_invariants() {
     // Verify all unemitted reserved Phase 11, Spec 14, Spec 15, and pending codes are marked `Reserved`.
     let required_reserved = [
         "E_ADEQ_QROM_CLASSICAL_INSPECT",
-        "E_LEAN_TERMINATION_UNPROVED",
         "E_SCHEME_UNKNOWN_KIND",
         "E_SCHEME_INVALID_MEMBER",
         "E_SCHEME_DUPLICATE_METHOD",

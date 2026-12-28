@@ -57,17 +57,18 @@ assert(std.crypto.Ascon.open(k16, n16, "", ct2, tag2) == Utf8("hello"))
 let b = SPECK.encrypt(k16, n16)
 assert(std.crypto.SPECK.decrypt(k16, b) == n16)
 
+// STD-13: small toy RSA keys require explicit allow_insecure_bits=true opt-in
 // RFC 8017 OAEP-SHA256 overhead is 2*32 + 2 = 66 bytes (528 bits), so use 768-bit key here
-let (pk_o, sk_o) = std.pk.RSA_OAEP.keygen(768)
+let (pk_o, sk_o) = std.pk.RSA_OAEP.keygen(768, allow_insecure_bits = true)
 let c_o = RSA_OAEP.encrypt(pk_o, "oaep-ok")
 assert(std.pk.RSA_OAEP.decrypt(sk_o, c_o) == Utf8("oaep-ok"))
 
 // 512-bit RSA_PSS works with salt_len <= 30 (e.g. salt_len = 16); default salt_len=32 needs >= 529 bits
-let (pk_p512, sk_p512) = std.pk.RSA_PSS.keygen(512)
+let (pk_p512, sk_p512) = std.pk.RSA_PSS.keygen(512, allow_insecure_bits = true)
 let sig_p512 = RSA_PSS.sign(sk_p512, "pss-512-ok", 16)
 assert(std.pk.RSA_PSS.verify(pk_p512, "pss-512-ok", sig_p512, 16))
 
-let (pk_p, sk_p) = std.pk.RSA_PSS.keygen(768)
+let (pk_p, sk_p) = std.pk.RSA_PSS.keygen(768, allow_insecure_bits = true)
 let sig_p = RSA_PSS.sign(sk_p, "pss-ok")
 assert(std.pk.RSA_PSS.verify(pk_p, "pss-ok", sig_p))
 
@@ -98,8 +99,9 @@ true
 #[test]
 fn test_rsa_oaep_keygen_speed_and_key_structure() {
     let t0 = Instant::now();
+    // STD-13: 512-bit toy key requires explicit allow_insecure_bits=true opt-in
     let src512 = r#"
-let (pk, sk) = RSA_OAEP.keygen(512)
+let (pk, sk) = RSA_OAEP.keygen(512, allow_insecure_bits = true)
 assert(pk.bits == 512)
 assert(pk.e == 65537)
 assert(sk.bits == 512)
@@ -115,31 +117,37 @@ true
     let ms512 = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = Instant::now();
-    let src1024 = r#"
+    // STD-13: Default RSA_OAEP.keygen() produces a >= 2048-bit key
+    let src_default = r#"
 let (pk, sk) = RSA_OAEP.keygen()
-assert(pk.bits == 1024)
-assert(sk.bits == 1024)
+assert(pk.bits == 2048)
+assert(sk.bits == 2048)
 assert(sk.p * sk.q == sk.n)
 let phi = (sk.p - 1) * (sk.q - 1)
 assert((sk.e * sk.d) % phi == 1)
 true
 "#;
-    assert_eq!(eval_val(src1024, EvalOptions::default()), Value::Bool(true));
-    let ms1024 = t1.elapsed().as_secs_f64() * 1000.0;
-    println!("RSA keygen timing: 512-bit = {ms512:.2} ms, 1024-bit = {ms1024:.2} ms");
+    assert_eq!(eval_val(src_default, EvalOptions::default()), Value::Bool(true));
+    let ms2048 = t1.elapsed().as_secs_f64() * 1000.0;
+    println!("RSA keygen timing: 512-bit = {ms512:.2} ms, 2048-bit default = {ms2048:.2} ms");
 
-    // Out-of-range bits must fail cleanly
-    let bad_small = parse_ok("RSA_OAEP.keygen(256)");
+    // STD-13: Weak sizes (< 2048) fail closed by default, and sizes > 4096 fail cleanly
+    let bad_512 = parse_ok("RSA_OAEP.keygen(512)");
+    assert!(roast_file(&bad_512, EvalOptions::default()).is_err());
+    let bad_1024 = parse_ok("RSA_OAEP.keygen(1024)");
+    assert!(roast_file(&bad_1024, EvalOptions::default()).is_err());
+    let bad_small = parse_ok("RSA_OAEP.keygen(256, allow_insecure_bits = true)");
     assert!(roast_file(&bad_small, EvalOptions::default()).is_err());
-    let bad_large = parse_ok("RSA_OAEP.keygen(4096)");
+    let bad_large = parse_ok("RSA_OAEP.keygen(8192)");
     assert!(roast_file(&bad_large, EvalOptions::default()).is_err());
 }
 
 #[test]
 fn test_rsa_oaep_roundtrip_labels_ind_cpa_and_cca_tampering() {
     let src = r#"
-test "RSA-OAEP default 1024-bit round-trip, labels, and IND-CPA":
-  let (pk, sk) = RSA_OAEP.keygen(1024)
+test "RSA-OAEP 1024-bit round-trip, labels, and IND-CPA":
+  // STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit unit test
+  let (pk, sk) = RSA_OAEP.keygen(1024, allow_insecure_bits = true)
   let msg = Utf8("ProofOven RFC 8017 OAEP-SHA256 secret")
 
   // Empty/default label round-trip
@@ -166,8 +174,9 @@ test "RSA-OAEP default 1024-bit round-trip, labels, and IND-CPA":
   assert(RSA_OAEP.decrypt(sk, ct_lbl, "wrong-label") == None)
 
 test "RSA-OAEP CCA2 tamper resistance (no padding oracle leak)":
-  let (pk, sk) = RSA_OAEP.keygen(1024)
-  let (pk2, sk2) = RSA_OAEP.keygen(1024)
+  // STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit unit test
+  let (pk, sk) = RSA_OAEP.keygen(1024, allow_insecure_bits = true)
+  let (pk2, sk2) = RSA_OAEP.keygen(1024, allow_insecure_bits = true)
   let msg = Utf8("tamper test")
   let ct = RSA_OAEP.encrypt(pk, msg, "hdr")
 
@@ -204,7 +213,8 @@ test "RSA-OAEP CCA2 tamper resistance (no padding oracle leak)":
     // Message exceeding k - 2*hLen - 2 = 128 - 66 = 62 bytes on 1024-bit key must fail cleanly
     let too_long = parse_ok(
         r#"
-let (pk, sk) = RSA_OAEP.keygen(1024)
+// STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit unit test
+let (pk, sk) = RSA_OAEP.keygen(1024, allow_insecure_bits = true)
 let msg63 = "012345678901234567890123456789012345678901234567890123456789012"
 RSA_OAEP.encrypt(pk, msg63)
 "#,
@@ -233,7 +243,8 @@ fn test_mgf1_sha256_and_oaep_deterministic_kat() {
     // Verify deterministic OAEP encryption matches RFC 8017 §7.1.1 bit-for-bit with fixed seed
     // Use a 1024-bit RSA key from eval, encrypt with fixed seed, and verify decrypt via eval!
     let src = r#"
-let (pk, sk) = RSA_OAEP.keygen(1024)
+// STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit KAT
+let (pk, sk) = RSA_OAEP.keygen(1024, allow_insecure_bits = true)
 (pk.n, pk.e, sk.d)
 "#;
     let Value::Tuple(parts) = eval_val(src, EvalOptions { seed: 42, ..Default::default() }) else {
@@ -260,7 +271,8 @@ let (pk, sk) = RSA_OAEP.keygen(1024)
 fn test_rsa_pss_sign_verify_salt_and_forgery_resistance() {
     let src = r#"
 test "RSA-PSS sign/verify round-trip, randomized salt, and salt_len=0":
-  let (pk, sk) = RSA_PSS.keygen(1024)
+  // STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit unit test
+  let (pk, sk) = RSA_PSS.keygen(1024, allow_insecure_bits = true)
   let msg = Utf8("ProofOven RFC 8017 RSASSA-PSS-SHA256")
 
   // Default salt_len = 32 -> probabilistic signatures, both valid
@@ -301,8 +313,9 @@ test "RSA-PSS sign/verify round-trip, randomized salt, and salt_len=0":
   assert(em_bytes[0] < 128)
 
 test "RSA-PSS rejects tampered messages, signatures, and keys":
-  let (pk, sk) = RSA_PSS.keygen(1024)
-  let (pk2, sk2) = RSA_PSS.keygen(1024)
+  // STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit unit test
+  let (pk, sk) = RSA_PSS.keygen(1024, allow_insecure_bits = true)
+  let (pk2, sk2) = RSA_PSS.keygen(1024, allow_insecure_bits = true)
   let msg = Utf8("authentic document")
   let sig = RSA_PSS.sign(sk, msg)
 

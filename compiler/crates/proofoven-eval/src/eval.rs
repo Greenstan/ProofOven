@@ -2832,18 +2832,32 @@ impl EvalSession {
             }
         }
 
-        // Default keys for threshold ElGamal protocols if not explicitly supplied
-        if self.lookup_var("pk").is_none() {
+        // Default keys for threshold ElGamal protocols if not explicitly supplied as protocol inputs:
+        // check the protocol's own local frame (not outer global variables like a prior Schnorr `pk`)
+        // so `sk_s`, `sk_l`, and `pk = (sk_s + sk_l) * g` are always cryptographically consistent.
+        let local_has = |scopes: &[BTreeMap<String, Value>], name: &str| {
+            scopes.last().is_some_and(|frame| frame.contains_key(name))
+        };
+        if !local_has(&self.scopes, "sk_s") {
+            self.define_local("sk_s".to_string(), Value::Int(1));
+        }
+        if !local_has(&self.scopes, "sk_l") {
+            self.define_local("sk_l".to_string(), Value::Int(1));
+        }
+        if !local_has(&self.scopes, "pk") {
             let g = self
                 .lookup_var("g")
                 .unwrap_or_else(|| crypto::curve_generator("Ristretto255"));
-            self.define_local("pk".to_string(), g);
-        }
-        if self.lookup_var("sk_s").is_none() {
-            self.define_local("sk_s".to_string(), Value::Int(1));
-        }
-        if self.lookup_var("sk_l").is_none() {
-            self.define_local("sk_l".to_string(), Value::Int(1));
+            let sk_sum = match (self.lookup_var("sk_s"), self.lookup_var("sk_l")) {
+                (Some(a), Some(b)) => {
+                    let va = crate::stdlib::value_to_bigint(&a).unwrap_or_else(|_| 1.into());
+                    let vb = crate::stdlib::value_to_bigint(&b).unwrap_or_else(|_| 1.into());
+                    va + vb
+                }
+                _ => 2.into(),
+            };
+            let pk = crypto::ec_scalar_mul(&g, &sk_sum).unwrap_or(g);
+            self.define_local("pk".to_string(), pk);
         }
         if self.lookup_var("ZKP").is_none() {
             self.define_local(

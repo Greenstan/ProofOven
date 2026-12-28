@@ -1057,21 +1057,33 @@ fn test_phase8b_parity_sigma_bullets_and_zkp() {
     let v2 = assert_3way_call("zkp_verify_2arg", "ZKP.verify", &[stmt.clone(), p2.clone()], 1).unwrap();
     assert_eq!(v2, Value::Bool(true));
 
+    // STD-05: ZKP.sim_prove performs witness-free HVZK simulation taking (tag, stmt, pk).
+    let pk_bytes = match &p2 {
+        Value::Map(m) => m.get("public_key").cloned().unwrap(),
+        _ => unreachable!(),
+    };
     let p_sim = assert_3way_call(
         "zkp_sim_prove_3arg",
         "ZKP.sim_prove",
-        &[Value::Str("custom-tag".into()), stmt.clone(), wit.clone()],
+        &[Value::Str("custom-tag".into()), stmt.clone(), pk_bytes],
         1,
     )
     .unwrap();
+    if let Value::Map(sm) = &p_sim {
+        assert_eq!(sm.get("simulated"), Some(&Value::Bool(true)));
+        assert_eq!(sm.get("tag"), Some(&Value::Str("custom-tag".into())));
+    } else {
+        panic!("ZKP.sim_prove must return a ZKProof map");
+    }
+    // Non-interactive Fiat-Shamir ZKP.verify must reject unprogrammed HVZK simulated proofs.
     let v_sim = assert_3way_call(
-        "zkp_verify_3arg",
+        "zkp_verify_3arg_sim_rejected",
         "ZKP.verify",
         &[Value::Str("custom-tag".into()), stmt.clone(), p_sim],
         1,
     )
     .unwrap();
-    assert_eq!(v_sim, Value::Bool(true));
+    assert_eq!(v_sim, Value::Bool(false));
     checks += 4;
 
     // 8b. SigmaBullets.prove / verify (valid + wrong tag + wrong stmt + tampered fields)

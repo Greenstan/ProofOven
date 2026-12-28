@@ -174,14 +174,22 @@ fn missing_lean_toolchain_leaves_bake_uncertified_not_burnt() {
             .expect("failed to run oven")
     };
 
-    // Default `oven bake` (no --certify-lean) certifies cleanly via pure-Rust `proofoven-certcheck`
+    // Default `oven bake` (no --certify-lean) structurally checks cleanly via pure-Rust `proofoven-certcheck`
     // even when Lean is absent from PATH.
+    // Wave 1' (Spec 15 F1): V1/V2 structural checks return Proofed / Uncertified until V3 semantic certs land.
     let def_out = run(&[]);
     assert_eq!(def_out.status.code(), Some(0), "stdout: {}", plain(&def_out));
     let def_j = json(&def_out);
     assert_eq!(def_j["level"], "L3");
-    assert_eq!(def_j["verdict"], "Baked");
-    assert_eq!(def_j["certification_backend"], "Rust-Checked (proofoven-certcheck)");
+    assert_eq!(def_j["verdict"], "Proofed");
+    assert_eq!(def_j["v3_semantic_certified"], false);
+    assert_eq!(def_j["certification_backend"], "Uncertified");
+    assert!(
+        def_j["rust_certs"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(|c| c["accepted"] == true)),
+        "expected accepted rust_certs in {def_j}"
+    );
 
     // Explicit `--certify-lean` with missing Lean toolchain stays Proofed (not Burnt).
     let out = run(&["--certify-lean"]);

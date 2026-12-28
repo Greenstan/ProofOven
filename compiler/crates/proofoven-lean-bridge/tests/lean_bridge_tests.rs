@@ -103,6 +103,7 @@ fn make_report(
             admit_count,
             complexity: None,
             diagnostics: Vec::new(),
+            linkage_note: None,
         }],
         diagnostics: Vec::new(),
     }

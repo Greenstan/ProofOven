@@ -289,6 +289,8 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
       leak(round_sizes = (|gamma|, |X_r|))
       deliver(L, RoundCard(round_idx, card_r))
 
+  // STD-06: Use real ThresholdExp 2-of-2 exponential ElGamal with explicit arguments
+  // (no ambient session variable lookups for InitSet / Y / r).
   protocol PSI_CA(ZKP: SigmaBullets)
     realizes F_PSI_CA
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
@@ -297,7 +299,7 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
     oracles  H: ROM("psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
-    state: last_round = 0, acc = enc.zero()
+    state: last_round = 0, acc = enc.zero(), sk_s = 11, sk_l = 17, pk = (11 + 17) * G.G
 
     round r in 1..=delta:
       L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
@@ -307,21 +309,24 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
 
       S: verify r == last_round + 1                    else abort("replay")
          verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
-         w = H(r, C_r)
-         acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
+         _w = H(r, C_r)
+         delta_ct = enc.rerand_mul(pk, C_r, InitSet)
+         acc = enc.hom_add(acc, delta_ct)
          last_round = r
-         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, delta_ct, "psi_ca/s")
          log("S.respond", r)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+      L: verify enc.verify_partial_dec(d_r, pi_S, "psi_ca/s") else abort("bad_zkp_s")
          card = enc.combine_dlog_small(sk_l, d_r, m_max)
          log("L.card", r, card)
          output RoundCard(r, card)
 
   test "concrete SHA256 vs ideal RandomOracle stub":
-    s_set = { 0x01, 0x02, 0x03 }
-    l_upd = [ { 0x02, 0x99 }, { 0x01, 0x03 } ]
+    // Universe U = [0x01, 0x02, 0x03, 0x99]; S holds {0x01, 0x02, 0x03} -> indicator [1, 1, 1, 0]
+    s_set = [ 1, 1, 1, 0 ]
+    // Round 1: {0x02, 0x99} -> [0, 1, 0, 1] (intersection = 1); Round 2: {0x01, 0x03} -> [1, 0, 1, 0] (intersection = 2)
+    l_upd = [ [ 0, 1, 0, 1 ], [ 1, 0, 1, 0 ] ]
     res_real = PSI_CA(ZKP = SigmaBullets.Default)(using H = SHA256)(S.InitSet = s_set, L.RoundUpdate = l_upd)
     res_stub = PSI_CA(ZKP = SigmaBullets.Default)(using H = H_ideal)(S.InitSet = s_set, L.RoundUpdate = l_upd)
     assert(res_real.L.output == res_stub.L.output, "concrete and stub outputs must agree")

@@ -55,6 +55,9 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: cargo build --release --bin oven
 
+      - name: Spec 15 soundness must-fail regression suite
+        run: bash specs/15-semantic-core-and-security-notions/tools/run_must_fail.sh compiler/target/release/oven
+
       - name: Verify corpus sweep against committed baseline
         run: python3 scripts/corpus_sweep.py --check-baseline
 

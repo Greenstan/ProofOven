@@ -1,0 +1,24 @@
+// Category F01 (Spec 14 PRF-01): L3 theorem with empty proof and non-identical endpoints.
+// Expected: must NEVER be Baked (fails closed as Underbaked with E_PROVER_EMPTY_PROOF).
+
+level L3
+module F01_EmptyProofL3(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Secure:
+    b <-$ Bits(1)
+    return b
+
+  game Ideal_Secure:
+    return 1
+
+  theorem unproved_l3_claim
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_Secure ~=_c Ideal_Secure
+    bound:   Adv(DDH(G))
+
+  refine unproved_l3_claim:
+    profile: lambda = 128, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256

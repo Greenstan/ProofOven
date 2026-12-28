@@ -1,6 +1,7 @@
 use crate::common::{
     dedup_diagnostics, emit_io_error, find_lean_root, level_name, metric_label,
-    parse_and_lower_file, parse_level, short_digest, worst_diagnostic_verdict,
+    parse_and_lower_file, parse_file_only, parse_level, short_digest, worst_diagnostic_verdict,
+    LoadedFile,
 };
 use crate::estimate::render_complexity_section;
 use crate::render::{
@@ -128,17 +129,23 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
 /// Final certification gate for `oven bake`.
 ///
 /// Earlier stages use `Baked` to mean "no obstruction found". A user-facing
-/// `✓ BAKED` additionally requires an L3 run certified either by a verified
-/// Lean 4 certificate (with clean `#print axioms`) or via `--certify-rust`
-/// (`proofoven-certcheck`) / `--certify-both` (1-to-1 differential parity);
-/// otherwise the verdict becomes `◌ PROOFED` and the reason is returned.
-/// Non-`Baked` verdicts pass through.
+/// `✓ BAKED` additionally requires:
+///   1. an L3 run,
+///   2. a verified V3 semantic certificate (`v3_semantic_certified == true`), and
+///   3. a verified Lean 4 certificate (with clean `#print axioms`) or certified Rust checker
+///      parity once V3 lands.
+///
+/// Until Spec 15 Slice 1 (V3 semantic Core certificates) lands, `v3_semantic_certified` is
+/// `false` and `oven bake` MUST NOT award `OvenVerdict::Baked` for V1/V2 certificates —
+/// clean L3 runs downgrade to `OvenVerdict::Proofed` (`◌ PROOFED`).
+/// Non-`Baked` verdicts pass through unchanged.
 fn certify_verdict(
     verdict: OvenVerdict,
     level: Level,
     lean: Option<&LeanCertResult>,
     rust_certified: bool,
     only_default_scheme_notions: bool,
+    v3_semantic_certified: bool,
 ) -> (OvenVerdict, Option<String>) {
     if verdict != OvenVerdict::Baked {
         return (verdict, None);
@@ -157,6 +164,13 @@ fn certify_verdict(
             "{} run; certification requires L3 and a verified certificate",
             level_name(level)
         )
+    } else if !v3_semantic_certified {
+        if lean.is_some_and(|c| !c.verified || !c.axiom_audit_clean) {
+            "Lean 4 certificate did not verify cleanly".to_string()
+        } else {
+            "structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"
+                .to_string()
+        }
     } else if rust_certified {
         return (OvenVerdict::Baked, None);
     } else {
@@ -167,6 +181,100 @@ fn certify_verdict(
         }
     };
     (OvenVerdict::Proofed, Some(reason))
+}
+
+/// Lower and statically check an `.oven` AST while applying Spec 15 F6 level enforcement:
+/// `--level Lk` (or a kitchen profile level) applies the FULL rule set of `Lk` BEFORE
+/// `typecheck::check_types`, `adequacy::check_adequacy`, `bigo`, and `prover` run.
+/// A requested/kitchen level can raise but never lower a file's declared level.
+pub(crate) fn lower_and_check_with_level(
+    ast: SourceFile,
+    requested_level: Option<Level>,
+) -> proofoven_ir::CompileResult {
+    let mut ir = proofoven_ir::lower::lower_ast(ast);
+    if let Some(req) = requested_level
+        && req > ir.level
+    {
+        ir.level = req;
+    }
+
+    let mut diagnostics = Vec::new();
+    diagnostics.extend(proofoven_ir::typecheck::check_types(&ir));
+    diagnostics.extend(proofoven_ir::adequacy::check_adequacy(&ir));
+    let (estimates, bigo_diags) = proofoven_ir::bigo::analyze_bigo_with_diagnostics(&ir);
+    ir.bigo_estimates = estimates;
+    diagnostics.extend(bigo_diags);
+
+    proofoven_ir::CompileResult { ir, diagnostics }
+}
+
+fn parse_and_lower_file_with_level(
+    path: &Path,
+    requested_level: Option<Level>,
+    cfg: &RenderConfig,
+) -> Result<LoadedFile, i32> {
+    let start = Instant::now();
+    let (display, source, ast) = parse_file_only(path, cfg)?;
+    let compiled = lower_and_check_with_level(ast.clone(), requested_level);
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    Ok(LoadedFile {
+        path: display,
+        source,
+        ast,
+        ir: compiled.ir,
+        diagnostics: compiled.diagnostics,
+        elapsed_ms,
+    })
+}
+
+/// Never render `(warning · ✓ BAKED)` on diagnostic banners when the bake itself is not
+/// V3-certified `✓ BAKED` (prevents false `✓ BAKED` appearances on `BURNT`/`UNDERBAKED`/`PROOFED`
+/// runs, e.g. `W_PROVER_UNLINKED_GAMES` warnings).
+fn sanitize_diags_for_display(
+    diags: &[DiagnosticEnvelope],
+    certified_baked: bool,
+) -> Vec<DiagnosticEnvelope> {
+    diags
+        .iter()
+        .cloned()
+        .map(|mut d| {
+            if d.verdict_impact == OvenVerdict::Baked && !certified_baked {
+                d.verdict_impact = OvenVerdict::Proofed;
+            }
+            d
+        })
+        .collect()
+}
+
+/// Extract a theorem's linkage note if present (either directly on `TheoremProofReport.linkage_note`
+/// or via a `W_PROVER_UNLINKED_GAMES` diagnostic).
+fn theorem_linkage_note(
+    thm: &proofoven_prover::TheoremProofReport,
+    prover_diags: &[DiagnosticEnvelope],
+    total_theorems: usize,
+) -> Option<String> {
+    if let Some(note) = thm
+        .linkage_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(note.to_string());
+    }
+    if let Some(d) = thm
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "W_PROVER_UNLINKED_GAMES")
+    {
+        return Some(d.message.clone());
+    }
+    prover_diags
+        .iter()
+        .find(|d| {
+            d.code == "W_PROVER_UNLINKED_GAMES"
+                && (d.message.contains(&thm.theorem_name) || total_theorems == 1)
+        })
+        .map(|d| d.message.clone())
 }
 
 /// Label for an intermediate stage verdict shown inside the bake card. A stage
@@ -2382,13 +2490,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         None => None,
     };
 
-    // Stage 1: Pre-Heat (Parse + lower_and_check + Adequacy Gate)
-    let mut loaded = match parse_and_lower_file(file, cfg) {
+    // Stage 1: Pre-Heat (Parse + level-enforced lower_and_check + Adequacy Gate + Plugin Schema)
+    let mut loaded = match parse_and_lower_file_with_level(file, requested_level, cfg) {
         Ok(l) => l,
         Err(code) => return code,
     };
+    loaded
+        .diagnostics
+        .extend(DetectorRegistry::validate_oven_plugins(&loaded.ast));
+    loaded.diagnostics = dedup_diagnostics(loaded.diagnostics);
     let ir = &loaded.ir;
-    let eff_level = requested_level.unwrap_or(ir.level);
+    let eff_level = ir.level;
     let stem = file
         .file_stem()
         .and_then(|s| s.to_str())
@@ -2442,10 +2554,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 ),
                 "Status  Pillar 6.6 `--auto-resolve` blocked.".to_string(),
             ]];
+            let display_diags = sanitize_diags_for_display(&wiring.diagnostics, false);
             sections.push(render_diagnostics(
                 &loaded.path,
                 &loaded.source,
-                &wiring.diagnostics,
+                &display_diags,
                 cfg,
             ));
             print!(
@@ -2530,10 +2643,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             ),
             format!("Status  {stage_msg}"),
         ]];
+        let display_diags = sanitize_diags_for_display(&loaded.diagnostics, false);
         sections.push(render_diagnostics(
             &loaded.path,
             &loaded.source,
-            &loaded.diagnostics,
+            &display_diags,
             cfg,
         ));
         print!(
@@ -2679,7 +2793,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .collect();
         if !warnings.is_empty() && !cfg.quiet {
             let mut wsec = vec![cfg.amber("Warnings")];
-            wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &warnings, cfg));
+            let display_warnings = sanitize_diags_for_display(&warnings, false);
+            wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_warnings, cfg));
             sections.push(wsec);
         }
         sections.push(format_horizon_lines(&analysis.horizon, cfg));
@@ -2787,14 +2902,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
 
     // Stage 3: Game-Hop Prover & Bound Algebra
-    // Enforce L3 admit ban strictly when the source file itself declares `level L3`;
-    // Phase 1 files declared at L0/L1/L2 keep PAR-BAKED (exit 2 under --strict) even
-    // when invoked with `--profile camera-ready`.
+    // Spec 15 F6: enforce full L3 rules whenever effective level (file or `--level L3`) is L3.
     let prover_cfg = ProverConfig {
         target_bits: opts.target_bits,
         metric: opts.metric,
         quantum: opts.quantum,
-        strict_l3: ir.level == Level::L3,
+        strict_l3: eff_level == Level::L3,
         cli_strict: opts.strict,
     };
     let prover_report = prove_ir(ir, &prover_cfg);
@@ -2860,6 +2973,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
 
     // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
+    // Spec 15 F1: `v3_semantic_certified` remains `false` until Slice 1 (V3 semantic Core
+    // certificates) lands, so V1/V2 certificates never award `✓ BAKED`.
+    let v3_semantic_certified = false;
     let only_default_scheme_notions = ir.theorem_items.is_empty()
         && !claims.checked_default_notions.is_empty()
         && !claims.has_non_scheme_claims;
@@ -2869,8 +2985,36 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         lean_cert.as_ref(),
         rust_certified,
         only_default_scheme_notions,
+        v3_semantic_certified,
     );
     let final_verdict = gated_verdict;
+
+    let mut linkage_notes: Vec<serde_json::Value> = Vec::new();
+    for thm in &prover_report.theorems {
+        if let Some(note) = theorem_linkage_note(
+            thm,
+            &prover_report.diagnostics,
+            prover_report.theorems.len(),
+        ) {
+            linkage_notes.push(serde_json::json!({
+                "theorem": thm.theorem_name,
+                "note": note,
+            }));
+        }
+    }
+    if linkage_notes.is_empty() {
+        for d in &all_diags {
+            if d.code == "W_PROVER_UNLINKED_GAMES" {
+                linkage_notes.push(serde_json::json!({
+                    "theorem": serde_json::Value::Null,
+                    "note": d.message,
+                }));
+            }
+        }
+    }
+    let first_linkage_note: Option<String> = linkage_notes
+        .first()
+        .and_then(|v| v.get("note").and_then(|n| n.as_str()).map(str::to_string));
 
     let certification_backend: &'static str = if final_verdict == OvenVerdict::Baked {
         stage4.cert_backend
@@ -2900,7 +3044,10 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "verdict": final_verdict,
             "certification_backend": certification_backend,
             "cert_schema_version": stage4.cert_schema_version,
+            "v3_semantic_certified": v3_semantic_certified,
             "uncertified_reason": uncertified_reason,
+            "linkage_note": first_linkage_note,
+            "linkage_notes": linkage_notes,
             "exit_code": exit_code,
             "strict": opts.strict,
             "file": loaded.path,
@@ -3003,6 +3150,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     "bound INVALID"
                 }
             ));
+            if let Some(note) = theorem_linkage_note(
+                thm,
+                &prover_report.diagnostics,
+                prover_report.theorems.len(),
+            ) {
+                fine_print.push(format!("    Linkage: {note}"));
+            }
             for hop in &thm.hops {
                 fine_print.push(format!(
                     "    {} {} ~> {} by {} | loss: {}",
@@ -3069,6 +3223,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         sections.push(csec);
     }
 
+    let certified_baked = final_verdict == OvenVerdict::Baked;
     let errs: Vec<_> = all_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -3076,7 +3231,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
     if !errs.is_empty() {
         let mut esec = vec![cfg.crimson("Diagnostics")];
-        esec.extend(render_diagnostics(&loaded.path, &loaded.source, &errs, cfg));
+        let display_errs = sanitize_diags_for_display(&errs, certified_baked);
+        esec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_errs, cfg));
         sections.push(esec);
     }
 
@@ -3087,7 +3243,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .collect();
     if !warnings.is_empty() && !cfg.quiet {
         let mut wsec = vec![cfg.amber("Warnings")];
-        wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &warnings, cfg));
+        let display_warnings = sanitize_diags_for_display(&warnings, certified_baked);
+        wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_warnings, cfg));
         sections.push(wsec);
     }
 
@@ -3358,17 +3515,27 @@ fn format_plugin_finding_lines(findings: &[PluginFinding], cfg: &RenderConfig) -
         findings.len()
     ))];
     for (i, f) in findings.iter().enumerate() {
-        let code_fmt = if f.severity.eq_ignore_ascii_case("error") {
+        let sev_low = f.severity.trim().to_ascii_lowercase();
+        let code_fmt = if matches!(sev_low.as_str(), "error" | "critical" | "burnt") {
             cfg.crimson(&f.code)
-        } else {
+        } else if matches!(sev_low.as_str(), "warning" | "warn") {
             cfg.amber(&f.code)
+        } else {
+            cfg.cyan(&f.code)
+        };
+        let verify_tag = if f.reexecuted_verified {
+            "re-executed"
+        } else {
+            "static"
         };
         lines.push(format!(
-            "  #{}: [{} | {} | {}] target=`{}` — {}",
+            "  #{}: [{} | {} | {} | {} | {}] target=`{}` — {}",
             i + 1,
             code_fmt,
+            f.severity,
             f.strategy_id,
             f.pillar,
+            verify_tag,
             cfg.cyan(&f.target),
             f.message
         ));
@@ -3378,6 +3545,211 @@ fn format_plugin_finding_lines(findings: &[PluginFinding], cfg: &RenderConfig) -
         if let Some(ref h) = f.repair_hint {
             lines.push(format!("    Repair  : {h}"));
         }
+    }
+    lines
+}
+
+fn extract_user_sboxes_from_ast(ast: &SourceFile) -> Vec<(String, Vec<u8>)> {
+    let mut decls = Vec::new();
+    collect_ac4_top_decls(&ast.items, &mut decls);
+    let mut out = Vec::new();
+    for decl in decls {
+        if let TopDecl::SBox {
+            name,
+            table: Some(entries),
+            ..
+        } = &decl.node
+        {
+            let mut table = Vec::with_capacity(entries.len());
+            let mut valid = true;
+            for e in entries {
+                if let Expr::Int(v) = e.node
+                    && (0..=255).contains(&v)
+                {
+                    table.push(v as u8);
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid && table.len().is_power_of_two() && table.len() >= 4 {
+                out.push((name.clone(), table));
+            }
+        }
+    }
+    out
+}
+
+fn extract_concrete_targets_for_file(
+    path: &Path,
+    ast: &SourceFile,
+    seed_raw: Option<&str>,
+) -> Vec<ConcreteTarget> {
+    let seed = crate::common::parse_seed(seed_raw).unwrap_or_else(|_| EvalOptions::default().seed);
+    let base_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string());
+    let opts = EvalOptions {
+        seed,
+        base_dir,
+        ..EvalOptions::default()
+    };
+    let mut targets = extract_targets_from_oven(ast, opts, None, &BTreeMap::new())
+        .map(|ex| ex.targets)
+        .unwrap_or_default();
+
+    for (name, table) in extract_user_sboxes_from_ast(ast) {
+        let already = targets.iter().any(|t| {
+            matches!(t, ConcreteTarget::CustomSBox(sb) if sb.name == name)
+        });
+        if !already {
+            targets.push(ConcreteTarget::CustomSBox(
+                proofoven_cryptanalysis::targeted::CustomSBoxTarget {
+                    label: Some(name.clone()),
+                    name,
+                    table,
+                    rounds: None,
+                    branch_number: None,
+                },
+            ));
+        }
+    }
+    targets
+}
+
+fn is_nt_concrete_target(target: &ConcreteTarget) -> bool {
+    matches!(
+        target,
+        ConcreteTarget::RsaKey(_)
+            | ConcreteTarget::RsaBroadcast(_)
+            | ConcreteTarget::RsaCommonModulus(_)
+            | ConcreteTarget::RsaModuli(_)
+            | ConcreteTarget::DiscreteLog(_)
+            | ConcreteTarget::EcdsaHnp(_)
+            | ConcreteTarget::SmallLwe(_)
+    )
+}
+
+fn file_has_bv_targets(ast: &SourceFile) -> bool {
+    let mut decls = Vec::new();
+    collect_ac4_top_decls(&ast.items, &mut decls);
+    decls.iter().any(|decl| match &decl.node {
+        TopDecl::ZkTx { .. } => true,
+        TopDecl::Fn { attrs, .. } => attrs.iter().any(|a| {
+            matches!(
+                a.name.to_ascii_lowercase().as_str(),
+                "circuit" | "zk" | "r1cs" | "plonk" | "zk_circuit" | "bv" | "bitvec"
+            )
+        }),
+        _ => false,
+    })
+}
+
+fn filter_sym_l1_report(mut report: AnalysisReport, file_path: &str) -> AnalysisReport {
+    report.witnesses.retain(|w| w.attack_id.starts_with("BRK-"));
+    report.diagnostics = report
+        .witnesses
+        .iter()
+        .map(|w| w.diagnostic.clone())
+        .collect();
+    if report.witnesses.is_empty() {
+        report.verdict = OvenVerdict::Baked;
+        report.horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
+        report.horizon.horizon_bounds = format!("no concrete sym targets found in {file_path}");
+    } else {
+        let has_burnt = report
+            .witnesses
+            .iter()
+            .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt);
+        report.verdict = if has_burnt {
+            OvenVerdict::Burnt
+        } else {
+            OvenVerdict::BurntWeak
+        };
+    }
+    report
+}
+
+fn run_user_sym_engines(
+    mode: &str,
+    user_sboxes: &[(String, Vec<u8>)],
+) -> Result<Option<SymEnginesReport>, String> {
+    if user_sboxes.is_empty() {
+        return Ok(None);
+    }
+    let mut impossible_diffs = Vec::new();
+    let mut boomerangs = Vec::new();
+    let rotational_xors = Vec::new();
+    let mut division_properties = Vec::new();
+
+    let run_impossible = matches!(mode, "impossible" | "impossible-diff" | "all");
+    let run_boomerang = matches!(mode, "boomerang" | "bct" | "all");
+    let run_division = matches!(mode, "division" | "integral" | "all");
+
+    for (name, table) in user_sboxes {
+        if table.as_slice() == AES_SBOX.as_slice() {
+            if run_impossible {
+                impossible_diffs.push(find_impossible_differential(ImpossibleDiffCipher::Aes {
+                    rounds: 4,
+                })?);
+            }
+            if run_boomerang {
+                boomerangs.push(analyze_boomerang_bct(BoomerangCipher::Aes {
+                    upper_rounds: 2,
+                    lower_rounds: 2,
+                })?);
+            }
+            if run_division {
+                division_properties.push(search_division_property(DivisionCipher::Aes {
+                    rounds: 3,
+                    active_bytes: 1,
+                })?);
+            }
+        } else if table.len() == 16 && run_boomerang {
+            boomerangs.push(analyze_boomerang_bct(BoomerangCipher::ToySpn16 {
+                name: name.clone(),
+                sbox: table.clone(),
+                upper_rounds: 1,
+                lower_rounds: 1,
+            })?);
+        }
+    }
+
+    if impossible_diffs.is_empty()
+        && boomerangs.is_empty()
+        && rotational_xors.is_empty()
+        && division_properties.is_empty()
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(SymEnginesReport {
+        mode: mode.to_string(),
+        impossible_diffs,
+        boomerangs,
+        rotational_xors,
+        division_properties,
+    }))
+}
+
+fn format_user_sbox_lines(sboxes: &[SBoxReport], cfg: &RenderConfig) -> Vec<String> {
+    let mut lines = vec![cfg.bold(&format!(
+        "User-Declared S-Box Analysis ({})",
+        sboxes.len()
+    ))];
+    for sbox in sboxes {
+        lines.push(format!(
+            "  S-Box      : {} ({}-bit, {} entries, bijective={})",
+            cfg.cyan(&sbox.name),
+            sbox.bits,
+            sbox.size,
+            sbox.is_bijective
+        ));
+        lines.push(format!(
+            "  Metrics    : max_DDT={}  ·  max_LAT={}  ·  max_BCT={}  ·  alg_degree={}",
+            sbox.max_ddt, sbox.max_lat, sbox.max_bct, sbox.algebraic_degree_est
+        ));
     }
     lines
 }
@@ -4522,6 +4894,55 @@ pub fn cmd_attack(
         None => None,
     };
 
+    // TOOL-02: Validate all `detector` and `attack_model` plugin schemas up front.
+    if let Some(ref l) = loaded {
+        let schema_diags = DetectorRegistry::validate_oven_plugins(&l.ast);
+        if !schema_diags.is_empty() {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let exit_code = OvenVerdict::Raw.exit_code(false);
+            if cfg.is_sarif() {
+                cfg.print_json(&build_sarif("attack", &l.path, &l.source, &schema_diags));
+                return exit_code;
+            }
+            if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": false,
+                    "verdict": OvenVerdict::Raw,
+                    "file": l.path,
+                    "pillar": pillar_norm,
+                    "plugin": plugin,
+                    "elapsed_ms": elapsed_ms,
+                    "exit_code": exit_code,
+                    "diagnostics": schema_diags,
+                }));
+                return exit_code;
+            }
+            let sections = vec![
+                vec![
+                    format!("Target  {}", cfg.bold(&l.path)),
+                    "Status  Invalid `detector` / `attack_model` plugin schema (E_PLUGIN_INVALID_SCHEMA)."
+                        .to_string(),
+                ],
+                render_diagnostics(&l.path, &l.source, &schema_diags, cfg),
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Attack — Invalid Plugin Schema",
+                    &format!(
+                        "{} [{:.0}ms]",
+                        cfg.verdict_badge(OvenVerdict::Raw),
+                        elapsed_ms
+                    ),
+                    &sections,
+                    cfg,
+                    Some(cfg.verdict_border_rgb(OvenVerdict::Raw)),
+                )
+            );
+            return exit_code;
+        }
+    }
+
     let equiv_results: Option<Vec<TraceEquivItemReport>> = if run_equiv {
         let Some(ref l) = loaded else {
             emit_io_error(
@@ -4559,7 +4980,9 @@ pub fn cmd_attack(
         None
     };
 
-    let ac4_reports: Vec<Ac4CircuitReport> = if run_ac4 {
+    let ac4_reports: Vec<Ac4CircuitReport> = if run_ac4
+        || (run_bv && loaded.as_ref().is_some_and(|l| file_has_bv_targets(&l.ast)))
+    {
         loaded
             .as_ref()
             .map(|l| run_ac4_zk_audit(&l.ast))
@@ -4568,20 +4991,100 @@ pub fn cmd_attack(
         Vec::new()
     };
 
+    // TOOL-03: Extract real targets from `<file.oven>` instead of auditing hardcoded toy probes.
+    let mut horizon_notes: Vec<String> = Vec::new();
+    let user_sboxes: Vec<(String, Vec<u8>)> = loaded
+        .as_ref()
+        .map(|l| extract_user_sboxes_from_ast(&l.ast))
+        .unwrap_or_default();
+    let user_sbox_reports: Vec<SBoxReport> = if loaded.is_some() && run_sym {
+        user_sboxes
+            .iter()
+            .map(|(name, table)| analyze_sbox(name, table))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let extracted_file_targets: Vec<ConcreteTarget> = if let (Some(path), Some(l)) = (file, &loaded)
+        && (run_nt || run_sym)
+    {
+        extract_concrete_targets_for_file(path, &l.ast, seed)
+    } else {
+        Vec::new()
+    };
+
+    let mut file_audit_targets: Vec<ConcreteTarget> = Vec::new();
+    if let Some(ref l) = loaded {
+        if run_nt {
+            let nt_only: Vec<ConcreteTarget> = extracted_file_targets
+                .iter()
+                .filter(|t| is_nt_concrete_target(t))
+                .cloned()
+                .collect();
+            if nt_only.is_empty() && matches!(pillar_norm.as_str(), "nt" | "number-theory") {
+                horizon_notes.push(format!("no concrete nt targets found in {}", l.path));
+            }
+            file_audit_targets.extend(nt_only);
+        }
+        if run_sym {
+            let sbox_only: Vec<ConcreteTarget> = extracted_file_targets
+                .iter()
+                .filter(|t| matches!(t, ConcreteTarget::CustomSBox(_)))
+                .cloned()
+                .collect();
+            file_audit_targets.extend(sbox_only);
+        }
+    }
+
+    let file_concrete_audit: Option<ConcreteAuditReport> = if !file_audit_targets.is_empty() {
+        let mut budget = AttackBudget::default();
+        let policy = AuditPolicy::default();
+        Some(audit_targets(&file_audit_targets, &policy, &mut budget))
+    } else {
+        None
+    };
+
     let sym_engines_report: Option<SymEnginesReport> = if let Some(ref sm) = sym_mode_norm {
-        match run_sym_engines(sm) {
-            Ok(rep) => Some(rep),
-            Err(e) => {
-                emit_io_error(sm, &e, cfg);
-                return 1;
+        if let Some(ref l) = loaded {
+            match run_user_sym_engines(sm, &user_sboxes) {
+                Ok(Some(rep)) => Some(rep),
+                Ok(None) => {
+                    horizon_notes.push(format!(
+                        "no matching symmetric cipher/sbox targets for --sym-mode {sm} found in {}",
+                        l.path
+                    ));
+                    None
+                }
+                Err(e) => {
+                    emit_io_error(sm, &e, cfg);
+                    return 1;
+                }
+            }
+        } else {
+            match run_sym_engines(sm) {
+                Ok(rep) => Some(rep),
+                Err(e) => {
+                    emit_io_error(sm, &e, cfg);
+                    return 1;
+                }
             }
         }
     } else {
         None
     };
 
+    // TOOL-03: Also run classical/Feistel/ECB evaluator probing on `--pillar sym` so
+    // `caesar.oven --pillar sym` finds BRK-19 instead of returning `report: None`.
+    let run_sym_l1 = loaded.is_some()
+        && plugin.is_none()
+        && matches!(pillar_norm.as_str(), "sym" | "symmetric");
     let report = if run_l1_proto {
         loaded.as_ref().map(|l| run_l1_falsifier(&l.ir))
+    } else if run_sym_l1 {
+        loaded
+            .as_ref()
+            .map(|l| filter_sym_l1_report(run_l1_falsifier(&l.ir), &l.path))
     } else {
         None
     };
@@ -4597,6 +5100,11 @@ pub fn cmd_attack(
                     match pillar_norm.as_str() {
                         "zk" => Some("zk"),
                         "proto" | "protocol" => Some("protocol"),
+                        "sym" | "symmetric" => Some("symmetric"),
+                        "nt" | "number-theory" => Some("nt"),
+                        "bv" | "bitvector" => Some("bv"),
+                        "ros" => Some("ros"),
+                        "reduction" => Some("reduction"),
                         _ => None,
                     }
                 };
@@ -4615,38 +5123,98 @@ pub fn cmd_attack(
         None
     };
 
+    // TOOL-03: Only run standalone self-check BV probe when NO user file is provided.
     let bv_probe = if run_bv {
-        Some(run_bv_audit_probe())
-    } else {
-        None
-    };
-
-    let sym_result = if run_sym {
-        let sbox = analyze_sbox("AES", &AES_SBOX);
-        let cert = certify_aes_4round_active_sboxes();
-        // Also verify render_active_sbox_heatmap directly on the 4x16 AES grid
-        let mut grid = vec![vec![false; 16]; 4];
-        for b in grid[0].iter_mut().take(4) {
-            *b = true;
-        }
-        grid[1][0] = true;
-        for b in grid[2].iter_mut().take(4) {
-            *b = true;
-        }
-        for b in grid[3].iter_mut() {
-            *b = true;
-        }
-        let heatmap = if cert.heatmap.is_empty() {
-            render_active_sbox_heatmap(&grid)
+        if let Some(ref l) = loaded {
+            if !file_has_bv_targets(&l.ast) {
+                horizon_notes.push(format!("no concrete bv targets found in {}", l.path));
+            }
+            None
         } else {
-            cert.heatmap.clone()
-        };
-        Some((sbox, cert, heatmap))
+            Some(run_bv_audit_probe())
+        }
     } else {
         None
     };
 
-    let nt_probe = if run_nt {
+    // TOOL-03: Never fabricate hardcoded AES S-box / LRAT results for unrelated user files.
+    let sym_result = if run_sym {
+        if let Some(ref l) = loaded {
+            if let Some((name, table)) = user_sboxes
+                .iter()
+                .find(|(_, tbl)| tbl.as_slice() == AES_SBOX.as_slice())
+            {
+                let sbox = analyze_sbox(name, table);
+                let cert = certify_aes_4round_active_sboxes();
+                let mut grid = vec![vec![false; 16]; 4];
+                for b in grid[0].iter_mut().take(4) {
+                    *b = true;
+                }
+                grid[1][0] = true;
+                for b in grid[2].iter_mut().take(4) {
+                    *b = true;
+                }
+                for b in grid[3].iter_mut() {
+                    *b = true;
+                }
+                let heatmap = if cert.heatmap.is_empty() {
+                    render_active_sbox_heatmap(&grid)
+                } else {
+                    cert.heatmap.clone()
+                };
+                Some((sbox, cert, heatmap))
+            } else {
+                if certify_lrat {
+                    if user_sboxes.is_empty() {
+                        horizon_notes.push(format!(
+                            "no sbox declarations found in {}; nothing to certify with --certify-lrat",
+                            l.path
+                        ));
+                    } else {
+                        horizon_notes.push(format!(
+                            "analyzed {} user-declared sbox(es) in {}; 4-round AES Wide Trail LRAT applies only to the AES S-box",
+                            user_sboxes.len(),
+                            l.path
+                        ));
+                    }
+                }
+                let has_sym_witness = report.as_ref().is_some_and(|r| !r.witnesses.is_empty());
+                if matches!(pillar_norm.as_str(), "sym" | "symmetric")
+                    && !has_sym_witness
+                    && user_sboxes.is_empty()
+                {
+                    horizon_notes.push(format!("no concrete sym targets found in {}", l.path));
+                }
+                None
+            }
+        } else {
+            let sbox = analyze_sbox("AES", &AES_SBOX);
+            let cert = certify_aes_4round_active_sboxes();
+            // Also verify render_active_sbox_heatmap directly on the 4x16 AES grid
+            let mut grid = vec![vec![false; 16]; 4];
+            for b in grid[0].iter_mut().take(4) {
+                *b = true;
+            }
+            grid[1][0] = true;
+            for b in grid[2].iter_mut().take(4) {
+                *b = true;
+            }
+            for b in grid[3].iter_mut() {
+                *b = true;
+            }
+            let heatmap = if cert.heatmap.is_empty() {
+                render_active_sbox_heatmap(&grid)
+            } else {
+                cert.heatmap.clone()
+            };
+            Some((sbox, cert, heatmap))
+        }
+    } else {
+        None
+    };
+
+    // TOOL-03: Never run hardcoded N=90581 / m=42 / p=1019 probe when auditing a user file.
+    let nt_probe = if run_nt && loaded.is_none() {
         Some(run_nt_audit_probe())
     } else {
         None
@@ -4656,9 +5224,24 @@ pub fn cmd_attack(
     let has_l1_burnt = report
         .as_ref()
         .is_some_and(|r| !r.witnesses.is_empty() || r.verdict == OvenVerdict::Burnt);
-    let has_plugin_findings = plugin_report
-        .as_ref()
-        .is_some_and(|pr| !pr.findings.is_empty());
+    // TOOL-02: Only plugin findings with severity `error` (or critical/burnt) cause exit 5;
+    // `warning` / `info` findings are reported without failing with exit 5.
+    let has_plugin_errors = plugin_report.as_ref().is_some_and(|pr| {
+        pr.findings.iter().any(|f| {
+            matches!(
+                f.severity.trim().to_ascii_lowercase().as_str(),
+                "error" | "critical" | "burnt"
+            )
+        })
+    });
+    let has_plugin_warnings = plugin_report.as_ref().is_some_and(|pr| {
+        pr.findings.iter().any(|f| {
+            matches!(
+                f.severity.trim().to_ascii_lowercase().as_str(),
+                "warning" | "warn" | "info"
+            )
+        })
+    });
     let has_equiv_distinguished = equiv_results
         .as_ref()
         .is_some_and(|evs| evs.iter().any(|e| e.status == "distinguished"));
@@ -4668,16 +5251,40 @@ pub fn cmd_attack(
     let bv_failed = bv_probe
         .as_ref()
         .is_some_and(|b| !b.unsat_verified || !b.sat_verified);
+    let concrete_exit = file_concrete_audit
+        .as_ref()
+        .map(concrete_exit_code)
+        .unwrap_or(0);
+    let has_concrete_burnt = concrete_exit == 5;
+    let has_concrete_weak = concrete_exit == 4;
     let exit_code = if has_l1_burnt
-        || has_plugin_findings
+        || has_plugin_errors
         || has_equiv_distinguished
         || has_ac4_findings
         || bv_failed
+        || has_concrete_burnt
     {
         OvenVerdict::Burnt.exit_code(false)
+    } else if has_concrete_weak {
+        OvenVerdict::BurntWeak.exit_code(false)
     } else {
         0
     };
+
+    let pillar_horizon: Option<EpistemicHorizonReceipt> =
+        if report.is_none() && plugin_report.is_none() && !horizon_notes.is_empty() {
+            Some(EpistemicHorizonReceipt {
+                verdict_label: NO_ATTACK_VERDICT_LABEL.to_string(),
+                searched_attacks: vec![format!("pillar `{pillar_norm}` target extraction")],
+                horizon_bounds: horizon_notes.join("; "),
+                unmodeled_classes: vec![
+                    "Targets not declared in the input `.oven` file are not synthesized or probed."
+                        .to_string(),
+                ],
+            })
+        } else {
+            None
+        };
 
     if tui && !cfg.is_json() && !cfg.is_sarif() {
         let target_label = loaded
@@ -4737,8 +5344,12 @@ pub fn cmd_attack(
                 "lrat_cert": cert,
                 "heatmap": heatmap,
             })),
+            "user_sboxes": if user_sbox_reports.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&user_sbox_reports).unwrap_or(serde_json::Value::Null) },
             "sym_engines": sym_engines_report,
             "number_theory": nt_probe,
+            "concrete_audit": file_concrete_audit,
+            "horizon_notes": horizon_notes,
+            "horizon": pillar_horizon,
         }));
         return exit_code;
     }
@@ -4752,6 +5363,7 @@ pub fn cmd_attack(
     if has_l1_burnt
         && !has_non_l1_plugin_findings
         && !certify_lrat
+        && file_concrete_audit.is_none()
         && let (Some(l), Some(r)) = (&loaded, &report)
     {
         print!(
@@ -4773,15 +5385,29 @@ pub fn cmd_attack(
         let result_label = if let Some(ref pr) = plugin_report {
             if pr.findings.is_empty() {
                 cfg.emerald(&pr.epistemic_horizon.verdict_label)
-            } else {
+            } else if has_plugin_errors {
                 cfg.crimson(&format!(
                     "{} ({} finding(s))",
                     pr.epistemic_horizon.verdict_label,
                     pr.findings.len()
                 ))
+            } else {
+                cfg.amber(&format!(
+                    "{} ({} warning(s))",
+                    pr.epistemic_horizon.verdict_label,
+                    pr.findings.len()
+                ))
+            }
+        } else if let Some(ref ca) = file_concrete_audit {
+            match ca.verdict {
+                OvenVerdict::Burnt => cfg.crimson(&ca.horizon.verdict_label),
+                OvenVerdict::BurntWeak => cfg.orange("WEAK KEY / POLICY WARNING"),
+                _ => cfg.emerald(&ca.horizon.verdict_label),
             }
         } else if let Some(ref r) = report {
             cfg.emerald(&r.horizon.verdict_label)
+        } else if let Some(ref h) = pillar_horizon {
+            cfg.emerald(&h.verdict_label)
         } else {
             cfg.emerald("AUDIT COMPLETE")
         };
@@ -4823,6 +5449,8 @@ pub fn cmd_attack(
     }
     if let Some((ref sbox, ref cert, ref heatmap)) = sym_result {
         sections.push(format_sym_audit_lines(sbox, cert, heatmap, cfg));
+    } else if !user_sbox_reports.is_empty() {
+        sections.push(format_user_sbox_lines(&user_sbox_reports, cfg));
     }
     if let Some(ref sym_eng) = sym_engines_report {
         sections.push(format_sym_engines_lines(sym_eng, cfg));
@@ -4830,21 +5458,44 @@ pub fn cmd_attack(
     if let Some(ref probe) = nt_probe {
         sections.push(format_nt_audit_lines(probe, cfg));
     }
+    if let Some(ref ca) = file_concrete_audit {
+        sections.push(render_concrete_report_lines(ca, cfg));
+    }
+    if !horizon_notes.is_empty() {
+        let mut nsec = vec![cfg.bold("Horizon Notes")];
+        for n in &horizon_notes {
+            nsec.push(format!("  • {n}"));
+        }
+        sections.push(nsec);
+    }
     if let Some(ref pr) = plugin_report {
         sections.push(format_horizon_lines(&pr.epistemic_horizon, cfg));
     } else if let Some(ref r) = report {
         sections.push(format_horizon_lines(&r.horizon, cfg));
+    } else if let Some(ref h) = pillar_horizon {
+        sections.push(format_horizon_lines(h, cfg));
     }
 
     let (badge, border_rgb) = if has_l1_burnt
-        || has_plugin_findings
+        || has_plugin_errors
         || has_equiv_distinguished
         || has_ac4_findings
         || bv_failed
+        || has_concrete_burnt
     {
         (
             format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if has_concrete_weak {
+        (
+            format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
+            cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
+        )
+    } else if has_plugin_warnings {
+        (
+            format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
         )
     } else if equiv_results.is_some() {
         (
@@ -4856,7 +5507,7 @@ pub fn cmd_attack(
             format!("QF_BV + LRAT VERIFIED [{:.0}ms]", elapsed_ms),
             (52, 211, 153),
         )
-    } else if certify_lrat {
+    } else if certify_lrat && sym_result.is_some() {
         (
             format!("LRAT CERTIFIED [{:.0}ms]", elapsed_ms),
             (52, 211, 153),

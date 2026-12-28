@@ -100,6 +100,25 @@ fn parse_emitted_v2_certs(raw: &str) -> Vec<ProofCertificateV2> {
     }
 }
 
+const HONEST_V2_PRHL_SPEC: &str = r#"level L3
+module Honest_V2_Prhl:
+  game G0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+
+  game G1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+
+  theorem swap_equiv
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+
 #[test]
 fn gate1_all_12_easycrypt_specs_bake_v2_dual_and_verify_cert_offline() {
     let root = repo_root();
@@ -126,11 +145,10 @@ fn gate1_all_12_easycrypt_specs_bake_v2_dual_and_verify_cert_offline() {
         );
     }
 
-    for (idx, spec) in GATE1_SPECS.iter().enumerate() {
-        let cert_path = dir.join(format!("ec_{idx:02}.cert.v2.json"));
-        let cert_str = cert_path.to_str().unwrap();
-
-        // 1) `oven bake <file> --level L3 --cert-v2 --certify-both --emit-cert <tmp.cert.json> --format json`
+    // Wave 1' (Spec 15 F3 & Spec 14 PRF-17): All 12 legacy EC specs use unchecked tactics
+    // (hinted egg, stat_tvd, bad_event, hybrid, forking, indiff, h_coeff, agm) and MUST fail closed
+    // at L3 as Underbaked (exit 3, E_PROVER_UNCHECKED_TACTIC) rather than fabricating V2 certs.
+    for spec in GATE1_SPECS {
         let bake_out = run_oven(
             &root,
             &[
@@ -140,109 +158,123 @@ fn gate1_all_12_easycrypt_specs_bake_v2_dual_and_verify_cert_offline() {
                 "L3",
                 "--cert-v2",
                 "--certify-both",
-                "--emit-cert",
-                cert_str,
                 "--format",
                 "json",
             ],
         );
         assert_eq!(
             bake_out.status.code(),
-            Some(0),
-            "[{spec}] oven bake --cert-v2 --certify-both failed:\nstdout:\n{}\nstderr:\n{}",
+            Some(3),
+            "[{spec}] expected F3 Underbaked (exit 3):\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&bake_out.stdout),
             String::from_utf8_lossy(&bake_out.stderr)
         );
         let bj = parse_json(&bake_out);
-        assert_eq!(bj["ok"], true, "[{spec}] expected ok=true: {bj}");
-        assert_eq!(bj["verdict"], "Baked", "[{spec}] expected Baked: {bj}");
-        assert_eq!(bj["open_admits"], 0, "[{spec}] expected 0 admits: {bj}");
-        assert_eq!(
-            bj["cert_schema_version"], 2,
-            "[{spec}] expected cert_schema_version=2: {bj}"
-        );
-        assert_eq!(
-            bj["certification_backend"], "Dual-Certified (Rust + Lean 4)",
-            "[{spec}] expected Dual-Certified backend: {bj}"
-        );
-
-        let diffs = bj["differential_certs"]
-            .as_array()
-            .unwrap_or_else(|| panic!("[{spec}] missing differential_certs: {bj}"));
+        assert_eq!(bj["verdict"], "Underbaked", "[{spec}] expected Underbaked: {bj}");
+        assert_eq!(bj["cert_schema_version"], 2, "[{spec}] expected cert_schema_version=2: {bj}");
         assert!(
-            !diffs.is_empty(),
-            "[{spec}] differential_certs must be non-empty"
-        );
-        for d in diffs {
-            assert_eq!(d["rust_ok"], true, "[{spec}] rust_ok must be true: {d}");
-            assert_eq!(d["lean_ok"], true, "[{spec}] lean_ok must be true: {d}");
-            assert_eq!(
-                d["agreed"], true,
-                "[{spec}] 0 divergences required (agreed=true): {d}"
-            );
-        }
-
-        // 2) Assert emitted `<tmp.cert.json>` parses as `schema_version == 2`
-        assert!(cert_path.is_file(), "[{spec}] emitted V2 cert missing");
-        let raw_cert = fs::read_to_string(&cert_path).expect("read emitted V2 cert");
-        let parsed_certs = parse_emitted_v2_certs(&raw_cert);
-        assert!(
-            !parsed_certs.is_empty(),
-            "[{spec}] parsed V2 certs must be non-empty"
-        );
-        for cert in &parsed_certs {
-            assert_eq!(
-                cert.schema_version, 2,
-                "[{spec}] expected schema_version == 2"
-            );
-            assert!(!cert.games.is_empty(), "[{spec}] V2 cert must carry GameIr table");
-        }
-
-        // 3) Offline `oven verify-cert <tmp.cert.json> --source <file> --both --format json`
-        let vc_out = run_oven(
-            &root,
-            &[
-                "verify-cert",
-                cert_str,
-                "--source",
-                spec,
-                "--both",
-                "--format",
-                "json",
-            ],
-        );
-        assert_eq!(
-            vc_out.status.code(),
-            Some(0),
-            "[{spec}] offline verify-cert --source --both failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&vc_out.stdout),
-            String::from_utf8_lossy(&vc_out.stderr)
-        );
-        let vj = parse_json(&vc_out);
-        assert_eq!(vj["ok"], true, "[{spec}] verify-cert ok=true: {vj}");
-        assert_eq!(vj["accepted"], true, "[{spec}] verify-cert accepted=true: {vj}");
-        assert_eq!(
-            vj["schema_version"], 2,
-            "[{spec}] verify-cert schema_version=2: {vj}"
-        );
-        assert_eq!(vj["rust_ok"], true, "[{spec}] verify-cert rust_ok=true: {vj}");
-        assert_eq!(vj["lean_ok"], true, "[{spec}] verify-cert lean_ok=true: {vj}");
-        assert_eq!(vj["agreed"], true, "[{spec}] verify-cert agreed=true: {vj}");
-        assert_eq!(
-            vj["source_bound"], true,
-            "[{spec}] verify-cert source_bound=true: {vj}"
-        );
-        assert_eq!(
-            vj["source_matched"], true,
-            "[{spec}] verify-cert source_matched=true: {vj}"
+            bj["diagnostics"]
+                .as_array()
+                .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+            "[{spec}] expected E_PROVER_UNCHECKED_TACTIC: {bj}"
         );
     }
+
+    // Non-fabricated ProgramEquiv V2 spec: end-to-end `--cert-v2 --certify-both --emit-cert`
+    // + offline `verify-cert --source --both` with 100% Rust<->Lean parity.
+    // Wave 1' (Spec 15 F1): clean L3 V2 cert returns Proofed (exit 0), Baked reserved for V3.
+    let honest_spec = dir.join("honest_v2_prhl.oven");
+    fs::write(&honest_spec, HONEST_V2_PRHL_SPEC).unwrap();
+    let cert_path = dir.join("honest_v2_prhl.cert.v2.json");
+    let cert_str = cert_path.to_str().unwrap();
+    let honest_str = honest_spec.to_str().unwrap();
+
+    let bake_out = run_oven(
+        &root,
+        &[
+            "bake",
+            honest_str,
+            "--level",
+            "L3",
+            "--cert-v2",
+            "--certify-both",
+            "--emit-cert",
+            cert_str,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        bake_out.status.code(),
+        Some(0),
+        "honest V2 ProgramEquiv bake failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake_out.stdout),
+        String::from_utf8_lossy(&bake_out.stderr)
+    );
+    let bj = parse_json(&bake_out);
+    assert_eq!(bj["ok"], true, "expected ok=true: {bj}");
+    assert_eq!(bj["verdict"], "Proofed", "expected Proofed (Spec 15 F1): {bj}");
+    assert_eq!(bj["v3_semantic_certified"], false);
+    assert_eq!(bj["open_admits"], 0, "expected 0 admits: {bj}");
+    assert_eq!(bj["cert_schema_version"], 2, "expected cert_schema_version=2: {bj}");
+
+    let diffs = bj["differential_certs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing differential_certs: {bj}"));
+    assert!(!diffs.is_empty(), "differential_certs must be non-empty");
+    for d in diffs {
+        assert_eq!(d["rust_ok"], true, "rust_ok must be true: {d}");
+        assert_eq!(d["lean_ok"], true, "lean_ok must be true: {d}");
+        assert_eq!(d["agreed"], true, "0 divergences required (agreed=true): {d}");
+    }
+
+    assert!(cert_path.is_file(), "emitted V2 cert missing");
+    let raw_cert = fs::read_to_string(&cert_path).expect("read emitted V2 cert");
+    let parsed_certs = parse_emitted_v2_certs(&raw_cert);
+    assert!(!parsed_certs.is_empty(), "parsed V2 certs must be non-empty");
+    for cert in &parsed_certs {
+        assert_eq!(cert.schema_version, 2, "expected schema_version == 2");
+        assert!(!cert.games.is_empty(), "V2 cert must carry GameIr table");
+    }
+
+    let vc_out = run_oven(
+        &root,
+        &[
+            "verify-cert",
+            cert_str,
+            "--source",
+            honest_str,
+            "--both",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        vc_out.status.code(),
+        Some(0),
+        "offline verify-cert --source --both failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&vc_out.stdout),
+        String::from_utf8_lossy(&vc_out.stderr)
+    );
+    let vj = parse_json(&vc_out);
+    assert_eq!(vj["ok"], true, "verify-cert ok=true: {vj}");
+    assert_eq!(vj["accepted"], true, "verify-cert accepted=true: {vj}");
+    assert_eq!(vj["schema_version"], 2, "verify-cert schema_version=2: {vj}");
+    assert_eq!(vj["rust_ok"], true, "verify-cert rust_ok=true: {vj}");
+    assert_eq!(vj["lean_ok"], true, "verify-cert lean_ok=true: {vj}");
+    assert_eq!(vj["agreed"], true, "verify-cert agreed=true: {vj}");
+    assert_eq!(vj["source_bound"], true, "verify-cert source_bound=true: {vj}");
+    assert_eq!(vj["source_matched"], true, "verify-cert source_matched=true: {vj}");
 }
 
 #[test]
 fn bake_cert_v2_rust_lean_and_plain_receipt_display_v2_metadata() {
     let root = repo_root();
-    let spec = "tests/phase10_v2/ec01_otp_perfect_secrecy.oven";
+    let work_dir = temp_dir("v2_meta_work");
+    let _work_guard = DirGuard(work_dir.clone());
+    let spec_path = work_dir.join("honest_v2_meta.oven");
+    fs::write(&spec_path, HONEST_V2_PRHL_SPEC).unwrap();
+    let spec = spec_path.to_str().unwrap();
 
     // Pure-Rust `--cert-v2 --certify-rust` (works even without Lean on PATH)
     let empty_home = temp_dir("v2_no_lean_home");
@@ -277,9 +309,10 @@ fn bake_cert_v2_rust_lean_and_plain_receipt_display_v2_metadata() {
             && rust_txt.contains("GameIr + pRHL"),
         "expected V2 kernel metadata in plain receipt:\n{rust_txt}"
     );
+    // Wave 1' (Spec 15 F1): clean L3 V2 receipt shows ◌ PROOFED until V3 semantic certs land.
     assert!(
-        rust_txt.contains("✓ BAKED"),
-        "expected ✓ BAKED in plain receipt:\n{rust_txt}"
+        rust_txt.contains("◌ PROOFED"),
+        "expected ◌ PROOFED in plain receipt (Spec 15 F1):\n{rust_txt}"
     );
 
     // Live Lean 4 `--cert-v2 --certify-lean`
@@ -305,9 +338,10 @@ fn bake_cert_v2_rust_lean_and_plain_receipt_display_v2_metadata() {
     );
     let lj = parse_json(&lean_out);
     assert_eq!(lj["ok"], true);
-    assert_eq!(lj["verdict"], "Baked");
+    assert_eq!(lj["verdict"], "Proofed");
+    assert_eq!(lj["v3_semantic_certified"], false);
     assert_eq!(lj["cert_schema_version"], 2);
-    assert_eq!(lj["certification_backend"], "Lean-Certified (Lean 4)");
+    assert_eq!(lj["certification_backend"], "Uncertified");
     assert_eq!(lj["lean_cert"]["verified"], true);
     assert_eq!(lj["lean_cert"]["axiom_audit_clean"], true);
 }
@@ -318,11 +352,14 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
     let dir = temp_dir("v2_tamper");
     let _guard = DirGuard(dir.clone());
 
-    let spec = "tests/phase10_v2/ec05_fo_mlkem_ind_cca2.oven";
-    let cert_path = dir.join("ec05.cert.v2.json");
+    // Wave 1' (Spec 15 F3 & Spec 14 PRF-17): emit a real non-fabricated V2 cert from HONEST_V2_PRHL_SPEC
+    // and verify all adversarial offline tampering attacks are rejected with 100% Rust<->Lean parity.
+    let spec_path = dir.join("honest_v2_tamper.oven");
+    fs::write(&spec_path, HONEST_V2_PRHL_SPEC).unwrap();
+    let spec = spec_path.to_str().unwrap();
+    let cert_path = dir.join("honest.cert.v2.json");
     let cert_str = cert_path.to_str().unwrap();
 
-    // Emit valid V2 certificate for EC05 (FO / ML-KEM-768: BadEventV2 + StatisticalV2)
     let emit_out = run_oven(
         &root,
         &[
@@ -349,8 +386,8 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
     let emitted_certs = parse_emitted_v2_certs(&raw_cert);
     let base_cert: ProofCertificateV2 = emitted_certs
         .into_iter()
-        .find(|c| c.theorem_name == "fo_mlkem768_ind_cca2")
-        .expect("EC05 emitted V2 certs must include fo_mlkem768_ind_cca2");
+        .find(|c| c.theorem_name == "swap_equiv")
+        .expect("emitted V2 certs must include swap_equiv");
     let single_cert_raw = serde_json::to_string_pretty(&base_cert).unwrap();
 
     // 1) Tamper `proof_pure_digest` -> MUST fail with exit 3 (`E_CERT_PURE_DIGEST_MISMATCH`)
@@ -410,23 +447,20 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
         assert_eq!(j["agreed"], true);
     }
 
-    // 3) Flip `bad_flag` in a `BadEventV2` hop and reseal -> MUST fail with exit 3 under `--both`!
+    // 3) Drop pRHL steps from a `ProgramEquiv` hop and reseal -> MUST fail with exit 3 under `--both`!
     {
         let mut c = base_cert.clone();
-        let mut flipped = false;
+        let mut stripped = false;
         for hop in &mut c.hops {
-            if let HopEvidenceV2::BadEventV2 {
-                ref mut bad_flag, ..
-            } = hop.evidence
-            {
-                *bad_flag = "forged_nonexistent_bad_flag".to_string();
-                flipped = true;
+            if let HopEvidenceV2::ProgramEquiv { ref mut steps } = hop.evidence {
+                steps.clear();
+                stripped = true;
                 break;
             }
         }
-        assert!(flipped, "EC05 must contain a BadEventV2 hop");
+        assert!(stripped, "honest V2 cert must contain a ProgramEquiv hop");
         c.seal_pure_digest();
-        let p = dir.join("tampered_bad_flag.v2.json");
+        let p = dir.join("tampered_prhl_steps.v2.json");
         fs::write(&p, serde_json::to_string_pretty(&c).unwrap()).unwrap();
         let out = run_oven(
             &root,
@@ -435,7 +469,7 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
         assert_eq!(
             out.status.code(),
             Some(3),
-            "flipped bad_flag must exit 3:\n{}",
+            "stripped ProgramEquiv steps must exit 3:\n{}",
             String::from_utf8_lossy(&out.stdout)
         );
         let j = parse_json(&out);
@@ -472,7 +506,8 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
     }
 
     // 5) Inject duplicate JSON key into V2 cert (both single-object and array) -> MUST fail with exit 3 (`E_CERT_DUPLICATE_JSON_KEY`)!
-    for (tag, src_json) in [("single", &single_cert_raw), ("array", &raw_cert)] {
+    let array_cert_raw = serde_json::to_string_pretty(&vec![base_cert.clone()]).unwrap();
+    for (tag, src_json) in [("single", &single_cert_raw), ("array", &array_cert_raw)] {
         let dup_json = src_json.replacen(
             "\"schema_version\": 2,",
             "\"schema_version\": 2,\n  \"schema_version\": 2,",
@@ -499,10 +534,10 @@ fn adversarial_offline_tampering_on_emitted_v2_cert_and_source_binding() {
 
     // 6) Flip 1 byte in a copy of the `.oven` source -> `verify-cert --source` MUST fail with `E_CERT_SOURCE_MISMATCH`!
     {
-        let orig_src = fs::read_to_string(root.join(spec)).unwrap();
-        let modified_src = orig_src.replace("lambda = 128", "lambda = 129");
+        let orig_src = fs::read_to_string(&spec_path).unwrap();
+        let modified_src = orig_src.replace("Bits(128)", "Bits(256)");
         assert_ne!(orig_src, modified_src);
-        let mod_oven = dir.join("ec05_modified.oven");
+        let mod_oven = dir.join("honest_v2_modified.oven");
         fs::write(&mod_oven, modified_src).unwrap();
 
         let out = run_oven(

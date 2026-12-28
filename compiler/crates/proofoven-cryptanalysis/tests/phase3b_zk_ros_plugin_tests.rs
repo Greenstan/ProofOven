@@ -1,8 +1,9 @@
 use proofoven_cryptanalysis::plugin_registry::{
     AttackStrategy, DetectorRegistry, PluginFinding,
 };
+use proofoven_cryptanalysis::plugin_registry::STATIC_FINDING_VERDICT_LABEL;
 use proofoven_cryptanalysis::witness::{
-    ATTACK_FOUND_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
+    NO_ATTACK_VERDICT_LABEL,
 };
 use proofoven_cryptanalysis::zk_detectors::{
     ConcurrentRosDetector, UnderConstrainedCircuitDetector, DEFAULT_ZK_PRIME,
@@ -240,9 +241,10 @@ attack_model LegacyEcbAttack on SymIR:
     let report = registry.run_filtered(&ast, &ir, None, None);
     assert!(report.executed_strategies.contains(&"WeakSecParamCheck".to_string()));
     assert!(report.executed_strategies.contains(&"LegacyEcbAttack".to_string()));
+    // TOOL-02: static declarative plugin rules must NOT be labeled "ATTACK FOUND & RE-EXECUTED WITHIN MODEL".
     assert_eq!(
         report.epistemic_horizon.verdict_label,
-        ATTACK_FOUND_VERDICT_LABEL
+        STATIC_FINDING_VERDICT_LABEL
     );
     assert!(report
         .epistemic_horizon

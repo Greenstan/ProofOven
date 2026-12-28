@@ -1,13 +1,19 @@
 {
   "schema": "ProofOvenCorrectnessSuiteV2",
-  "generated_utc": "2026-12-28T11:50:41.251110+00:00",
+  "generated_utc": "2026-12-28T13:41:46.408241+00:00",
   "oven_binary": "/home/jaffer/work/personal/ProofOven/compiler/target/release/oven",
-  "total_elapsed_ms": 58880.03,
+  "total_elapsed_ms": 49885.09,
   "summary": {
-    "oven_cases_total": 56,
-    "oven_cases_passed": 56,
-    "subchecks_total": 93,
-    "subchecks_passed": 93,
+    "oven_cases_total": 69,
+    "oven_cases_passed": 69,
+    "subchecks_total": 106,
+    "subchecks_passed": 106,
+    "rebaselined_total": 24,
+    "rebaselined_f1": 5,
+    "rebaselined_f3": 14,
+    "rebaselined_f2_f3": 5,
+    "category_f_total": 13,
+    "category_f_passed": 13,
     "symbolic_msr_total": 12,
     "symbolic_msr_passed": 12
   },
@@ -17,18 +23,21 @@
       "category": "A: Proven Strong",
       "name": "OTP Perfect IT",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a01_otp_perfect_it.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
       "lean_verified": null,
-      "elapsed_ms": 42.29,
+      "elapsed_ms": 32.6,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (otp_perfect, rw_otp_mask_elim) and realizes claim awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -36,7 +45,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 18.37,
+          "elapsed_ms": 14.51,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -44,13 +53,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 23.92,
+          "elapsed_ms": 18.09,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -63,18 +73,21 @@
       "category": "A: Proven Strong",
       "name": "Shamir (3,5) Perfect IT",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a02_shamir_3of5_it.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
       "lean_verified": null,
-      "elapsed_ms": 32.27,
+      "elapsed_ms": 29.61,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg, stat_tvd (vandermonde_uniform_poly), and realizes claim awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -82,7 +95,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 15.88,
+          "elapsed_ms": 12.69,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -90,13 +103,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 16.39,
+          "elapsed_ms": 16.92,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -109,18 +123,21 @@
       "category": "A: Proven Strong",
       "name": "Vigenere One-Time (m >= n) IT",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a03_vigenere_onetime_it.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
       "lean_verified": null,
-      "elapsed_ms": 54.18,
+      "elapsed_ms": 33.8,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (vigenere_otp, otp_perfect) and realizes claim awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -128,7 +145,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 15.52,
+          "elapsed_ms": 10.08,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -136,13 +153,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 38.66,
+          "elapsed_ms": 23.72,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -155,16 +173,21 @@
       "category": "A: Proven Strong",
       "name": "4-Round Feistel Luby-Rackoff (PRF, SPRP)",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a04_feistel_4r_luby_rackoff.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
       "attacks": [],
       "bits": "153.0 b",
       "lean_verified": null,
-      "elapsed_ms": 35.53,
+      "elapsed_ms": 25.71,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hybrid and stat_tvd (birthday_bound) awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -172,7 +195,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 10.29,
+          "elapsed_ms": 10.83,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -180,11 +203,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
           "attacks": [],
-          "elapsed_ms": 25.24,
+          "elapsed_ms": 14.88,
           "bits": "153.0 b",
           "lean_verified": null,
           "passed": true,
@@ -197,18 +223,442 @@
       "category": "A: Proven Strong",
       "name": "3-Round Feistel Luby-Rackoff (CPA-PRP, CCA outside model)",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a04b_feistel_3r_prp_cpa_valid.oven",
-      "expected_summary": "test PASS + bake BAKED (W_ATTACK_OUTSIDE_THREAT_MODEL)",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3) (W_ATTACK_OUTSIDE_THREAT_MODEL)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "W_ATTACK_OUTSIDE_THREAT_MODEL"
+        "W_ATTACK_OUTSIDE_THREAT_MODEL",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "153.0 b",
       "lean_verified": null,
-      "elapsed_ms": 27.02,
+      "elapsed_ms": 32.57,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hybrid and stat_tvd (birthday_bound) awaiting Core soundness porting; honestly fails closed as Underbaked while preserving W_ATTACK_OUTSIDE_THREAT_MODEL.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 12.83,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_ATTACK_OUTSIDE_THREAT_MODEL",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 19.74,
+          "bits": "153.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A05",
+      "category": "A: Proven Strong",
+      "name": "PRF -> IND-CPA Encryption",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a05_prf_ind_cpa.oven",
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 30.52,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (otp_perfect) awaiting Core soundness porting; honestly fails closed as Underbaked.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 13.56,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 16.96,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A06",
+      "category": "A: Proven Strong",
+      "name": "ElGamal under DDH (P-256)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a06_elgamal_ddh.oven",
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 79.83,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (group_exp_comm, bijective_reparam) awaiting Core soundness porting; honestly fails closed as Underbaked.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 16.65,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 63.18,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A07",
+      "category": "A: Proven Strong",
+      "name": "Schnorr + Strong Domain-Separated FS",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a07_schnorr_strong_fs.oven",
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "192.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 22.43,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (rw_ro_lazy_eager) and stat_tvd (fiat_shamir_soundness_error) awaiting Core soundness porting; honestly fails closed as Underbaked.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 11.27,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 11.16,
+          "bits": "192.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A08",
+      "category": "A: Proven Strong",
+      "name": "Reactive PSI-CA (DDH + KnowledgeSoundness)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a08_psi_ca_reactive.oven",
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_PROVER_UNCHECKED_TACTIC",
+        "E_PROVER_UNPROVED_LEMMA"
+      ],
+      "attacks": [],
+      "bits": "176.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 67.34,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses stat_tvd, hinted egg, opaque reduce (ZKP.KnowledgeSoundness), hybrid, and realizes claim awaiting Core soundness porting (and PRF-22 flags unproved helper lemmas); honestly fails closed as Underbaked.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 14.61,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_UNCHECKED_TACTIC",
+            "E_PROVER_UNPROVED_LEMMA"
+          ],
+          "attacks": [],
+          "elapsed_ms": 52.73,
+          "bits": "176.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A09",
+      "category": "A: Proven Strong",
+      "name": "ML-KEM-768 FO QROM (MLWE, PQ-Safe)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a09_mlkem768_fo_qrom.oven",
+      "expected_summary": "test PASS + bake UNDERBAKED (F3) + bake --quantum UNDERBAKED",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_PROVER_UNCHECKED_TACTIC",
+        "E_PROVER_MISSING_CORRUPT_CASE"
+      ],
+      "attacks": [],
+      "bits": "164.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 37.25,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3/F5) Uses hinted egg, opaque reduce (MLWE), and realizes claim awaiting Core soundness porting (plus F5 missing corrupt case); honestly fails closed as Underbaked (classical & --quantum).",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 9.9,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_UNCHECKED_TACTIC",
+            "E_PROVER_MISSING_CORRUPT_CASE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 14.31,
+          "bits": "164.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake --quantum",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_UNCHECKED_TACTIC",
+            "E_PROVER_MISSING_CORRUPT_CASE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 13.04,
+          "bits": "164.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A10",
+      "category": "A: Proven Strong",
+      "name": "FROST 2-Round Threshold Schnorr",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a10_frost_threshold_schnorr.oven",
+      "expected_summary": "test PASS + bake BURNT (F2/F3)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 29.33,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F2/F3",
+      "rebaseline_reason": "(F2/F3) Spec 15 F2 effect_bind lowering for FROST.aggregate prevents silent call reordering and triggers E_PROVER_REDUCTION_ENDPOINT_MISMATCH (CryptoLang operator gap) on Red_FROST_DL until Core Slice 1 lands; honestly fails closed as Burnt.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 18.04,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+          ],
+          "attacks": [],
+          "elapsed_ms": 11.29,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A11",
+      "category": "A: Proven Strong",
+      "name": "PLBE Traitor Tracing + NNL01 BroadcastEnc",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a11_traitor_tracing_broadcast.oven",
+      "expected_summary": "test PASS + bake BURNT (F2/F3)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 53.5,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F2/F3",
+      "rebaseline_reason": "(F2/F3) Spec 15 F2 effect_bind lowering for BroadcastEnc.encrypt triggers E_PROVER_REDUCTION_ENDPOINT_MISMATCH on Red_PLBE_IndexHiding, plus F3 hinted egg (bijective_reparam); honestly fails closed as Burnt.",
+      "subchecks": [
+        {
+          "command": "oven test",
+          "exit_code": 0,
+          "verdict": "Pass",
+          "codes": [],
+          "attacks": [],
+          "elapsed_ms": 34.05,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        },
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 19.45,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "A12",
+      "category": "A: Proven Strong",
+      "name": "Signal Double Ratchet (Mobile + on_heal)",
+      "file": "benchmarks/v2/correctness_suite/cases/strong/a12_signal_double_ratchet_pcs.oven",
+      "expected_summary": "test PASS + bake BURNT (F2/F3)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 25.02,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "F2/F3",
+      "rebaseline_reason": "(F2/F3) Spec 15 F2 effect_bind lowering for AES_GCM.encrypt/SHA256 triggers E_PROVER_REDUCTION_ENDPOINT_MISMATCH (CryptoLang operator gap) on Red_DR_* until Core Slice 1 lands; honestly fails closed as Burnt.",
       "subchecks": [
         {
           "command": "oven test",
@@ -224,365 +674,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 5,
+          "verdict": "Burnt",
           "codes": [
-            "W_ATTACK_OUTSIDE_THREAT_MODEL"
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
           ],
           "attacks": [],
-          "elapsed_ms": 16.43,
-          "bits": "153.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A05",
-      "category": "A: Proven Strong",
-      "name": "PRF -> IND-CPA Encryption",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a05_prf_ind_cpa.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
-      ],
-      "attacks": [],
-      "bits": "128.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 29.86,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 9.12,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
-          ],
-          "attacks": [],
-          "elapsed_ms": 20.74,
-          "bits": "128.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A06",
-      "category": "A: Proven Strong",
-      "name": "ElGamal under DDH (P-256)",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a06_elgamal_ddh.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "128.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 61.66,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 11.95,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 49.71,
-          "bits": "128.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A07",
-      "category": "A: Proven Strong",
-      "name": "Schnorr + Strong Domain-Separated FS",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a07_schnorr_strong_fs.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "192.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 28.72,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 10.51,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 18.21,
-          "bits": "192.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A08",
-      "category": "A: Proven Strong",
-      "name": "Reactive PSI-CA (DDH + KnowledgeSoundness)",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a08_psi_ca_reactive.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "176.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 83.16,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 25.19,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 57.97,
-          "bits": "176.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A09",
-      "category": "A: Proven Strong",
-      "name": "ML-KEM-768 FO QROM (MLWE, PQ-Safe)",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a09_mlkem768_fo_qrom.oven",
-      "expected_summary": "test PASS + bake BAKED + bake --quantum BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "164.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 44.51,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 10.51,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 21.31,
-          "bits": "164.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake --quantum",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 12.69,
-          "bits": "164.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A10",
-      "category": "A: Proven Strong",
-      "name": "FROST 2-Round Threshold Schnorr",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a10_frost_threshold_schnorr.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "128.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 40.16,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 20.1,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 20.06,
-          "bits": "128.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A11",
-      "category": "A: Proven Strong",
-      "name": "PLBE Traitor Tracing + NNL01 BroadcastEnc",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a11_traitor_tracing_broadcast.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "128.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 56.64,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 38.86,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 17.78,
-          "bits": "128.0 b",
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        }
-      ]
-    },
-    {
-      "case_id": "A12",
-      "category": "A: Proven Strong",
-      "name": "Signal Double Ratchet (Mobile + on_heal)",
-      "file": "benchmarks/v2/correctness_suite/cases/strong/a12_signal_double_ratchet_pcs.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
-      "attacks": [],
-      "bits": "128.0 b",
-      "lean_verified": null,
-      "elapsed_ms": 37.95,
-      "passed": true,
-      "failure_reason": "",
-      "subchecks": [
-        {
-          "command": "oven test",
-          "exit_code": 0,
-          "verdict": "Pass",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 11.84,
-          "bits": null,
-          "lean_verified": null,
-          "passed": true,
-          "notes": ""
-        },
-        {
-          "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
-          "attacks": [],
-          "elapsed_ms": 26.11,
+          "elapsed_ms": 14.43,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -595,16 +694,21 @@
       "category": "A: Proven Strong",
       "name": "MLS TreeKEM Group (cohort + on_heal)",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a13_mls_treekem_group.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
+      "expected_summary": "test PASS + bake BURNT (F2/F3)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+      ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 26.58,
+      "elapsed_ms": 26.39,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F2/F3",
+      "rebaseline_reason": "(F2/F3) Spec 15 F2 effect_bind lowering for AES_GCM.encrypt/SHA256 triggers E_PROVER_REDUCTION_ENDPOINT_MISMATCH (CryptoLang operator gap) on Red_TreeKEM_* until Core Slice 1 lands; honestly fails closed as Burnt.",
       "subchecks": [
         {
           "command": "oven test",
@@ -612,7 +716,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 11.61,
+          "elapsed_ms": 9.61,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -620,11 +724,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+          ],
           "attacks": [],
-          "elapsed_ms": 14.97,
+          "elapsed_ms": 16.78,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -637,18 +744,22 @@
       "category": "A: Proven Strong",
       "name": "CGKS 2-Server Information-Theoretic PIR",
       "file": "benchmarks/v2/correctness_suite/cases/strong/a14_cgks_it_pir.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
       "lean_verified": null,
-      "elapsed_ms": 24.83,
+      "elapsed_ms": 28.2,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (rw_otp_mask_elim) awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -656,7 +767,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 11.21,
+          "elapsed_ms": 12.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -664,13 +775,15 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 13.62,
+          "elapsed_ms": 15.28,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -697,9 +810,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 31.04,
+      "elapsed_ms": 23.39,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven attack",
@@ -712,7 +827,7 @@
             "protocol_falsifier",
             "BRK-19"
           ],
-          "elapsed_ms": 19.89,
+          "elapsed_ms": 11.96,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -727,7 +842,7 @@
             "W_UNCLAIMED_ATTACK_FOUND"
           ],
           "attacks": [],
-          "elapsed_ms": 11.15,
+          "elapsed_ms": 11.43,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -751,9 +866,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 11.38,
+      "elapsed_ms": 9.78,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -765,7 +882,7 @@
           "attacks": [
             "BRK-19"
           ],
-          "elapsed_ms": 11.38,
+          "elapsed_ms": 9.78,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -792,9 +909,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 26.17,
+      "elapsed_ms": 21.56,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven attack",
@@ -807,7 +926,7 @@
             "protocol_falsifier",
             "BRK-20"
           ],
-          "elapsed_ms": 15.12,
+          "elapsed_ms": 11.91,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -822,7 +941,7 @@
             "W_UNCLAIMED_ATTACK_FOUND"
           ],
           "attacks": [],
-          "elapsed_ms": 11.05,
+          "elapsed_ms": 9.65,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -846,9 +965,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 16.61,
+      "elapsed_ms": 11.96,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -860,7 +981,7 @@
           "attacks": [
             "BRK-20"
           ],
-          "elapsed_ms": 16.61,
+          "elapsed_ms": 11.96,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -887,9 +1008,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 20.71,
+      "elapsed_ms": 15.46,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven attack",
@@ -902,7 +1025,7 @@
             "protocol_falsifier",
             "BRK-21"
           ],
-          "elapsed_ms": 12.56,
+          "elapsed_ms": 8.59,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -917,7 +1040,7 @@
             "W_UNCLAIMED_ATTACK_FOUND"
           ],
           "attacks": [],
-          "elapsed_ms": 8.15,
+          "elapsed_ms": 6.87,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -941,9 +1064,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.03,
+      "elapsed_ms": 8.71,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -955,7 +1080,7 @@
           "attacks": [
             "BRK-21"
           ],
-          "elapsed_ms": 8.03,
+          "elapsed_ms": 8.71,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -979,9 +1104,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 21.6,
+      "elapsed_ms": 13.46,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -993,7 +1120,7 @@
           "attacks": [
             "BRK-21-CCA"
           ],
-          "elapsed_ms": 21.6,
+          "elapsed_ms": 13.46,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1018,9 +1145,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 18.64,
+      "elapsed_ms": 13.97,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -1030,7 +1159,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 10.94,
+          "elapsed_ms": 6.36,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1046,7 +1175,7 @@
           "attacks": [
             "LEG-AES-ECB"
           ],
-          "elapsed_ms": 7.7,
+          "elapsed_ms": 7.61,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1071,9 +1200,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 21.86,
+      "elapsed_ms": 13.97,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -1083,7 +1214,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 10.59,
+          "elapsed_ms": 6.53,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1099,7 +1230,7 @@
           "attacks": [
             "LEG-MD5"
           ],
-          "elapsed_ms": 11.27,
+          "elapsed_ms": 7.44,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1124,9 +1255,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 22.53,
+      "elapsed_ms": 14.93,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -1136,7 +1269,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 11.03,
+          "elapsed_ms": 7.97,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1152,7 +1285,7 @@
           "attacks": [
             "LEG-SHA1"
           ],
-          "elapsed_ms": 11.5,
+          "elapsed_ms": 6.96,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1178,9 +1311,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 23.54,
+      "elapsed_ms": 12.77,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -1190,7 +1325,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 11.25,
+          "elapsed_ms": 6.28,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1207,7 +1342,7 @@
             "LEG-DES",
             "LEG-RC4"
           ],
-          "elapsed_ms": 12.29,
+          "elapsed_ms": 6.49,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1232,9 +1367,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 20.85,
+      "elapsed_ms": 14.07,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -1244,7 +1381,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 10.55,
+          "elapsed_ms": 6.07,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1260,7 +1397,7 @@
           "attacks": [
             "LEG-TEXTBOOKRSA"
           ],
-          "elapsed_ms": 10.3,
+          "elapsed_ms": 8.0,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1284,9 +1421,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.04,
+      "elapsed_ms": 6.92,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1298,7 +1437,7 @@
           "attacks": [
             "PROTO-FROZEN-HEART"
           ],
-          "elapsed_ms": 9.04,
+          "elapsed_ms": 6.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1323,9 +1462,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.9,
+      "elapsed_ms": 6.48,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1338,7 +1479,7 @@
           "attacks": [
             "NONCE-REUSE"
           ],
-          "elapsed_ms": 8.9,
+          "elapsed_ms": 6.48,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1365,9 +1506,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.56,
+      "elapsed_ms": 6.41,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven attack --pillar zk",
@@ -1382,7 +1525,7 @@
           "attacks": [
             "under_constrained_zk"
           ],
-          "elapsed_ms": 8.56,
+          "elapsed_ms": 6.41,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1406,9 +1549,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.84,
+      "elapsed_ms": 6.4,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven attack --pillar ros",
@@ -1420,7 +1565,7 @@
           "attacks": [
             "concurrent_ros"
           ],
-          "elapsed_ms": 8.84,
+          "elapsed_ms": 6.4,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1443,9 +1588,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.44,
+      "elapsed_ms": 6.2,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1456,7 +1603,7 @@
             "W_ADEQ_MISSING_PARTIES"
           ],
           "attacks": [],
-          "elapsed_ms": 8.44,
+          "elapsed_ms": 6.2,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1480,9 +1627,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.32,
+      "elapsed_ms": 6.1,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1494,7 +1643,7 @@
           "attacks": [
             "RED-PSI-QUARTER"
           ],
-          "elapsed_ms": 8.32,
+          "elapsed_ms": 6.1,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1511,28 +1660,34 @@
       "actual_verdict": "BurntWeak",
       "exit_code": 4,
       "codes": [
+        "W_PROVER_UNLINKED_GAMES",
         "W_PROVER_OPAQUE_REDUCTION",
+        "W_PROVER_UNCHECKED_TACTIC",
         "W_PROVER_UNBOUND_GAME",
         "E_COMPLEX_BELOW_TARGET"
       ],
       "attacks": [],
       "bits": "80.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.43,
+      "elapsed_ms": 7.16,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
           "exit_code": 4,
           "verdict": "BurntWeak",
           "codes": [
+            "W_PROVER_UNLINKED_GAMES",
             "W_PROVER_OPAQUE_REDUCTION",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME",
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 9.43,
+          "elapsed_ms": 7.16,
           "bits": "80.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1549,28 +1704,34 @@
       "actual_verdict": "BurntWeak",
       "exit_code": 4,
       "codes": [
+        "W_PROVER_UNLINKED_GAMES",
         "W_PROVER_OPAQUE_REDUCTION",
+        "W_PROVER_UNCHECKED_TACTIC",
         "W_PROVER_UNBOUND_GAME",
         "E_COMPLEX_BELOW_TARGET"
       ],
       "attacks": [],
       "bits": "96.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.86,
+      "elapsed_ms": 7.45,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
           "exit_code": 4,
           "verdict": "BurntWeak",
           "codes": [
+            "W_PROVER_UNLINKED_GAMES",
             "W_PROVER_OPAQUE_REDUCTION",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME",
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 9.86,
+          "elapsed_ms": 7.45,
           "bits": "96.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1587,26 +1748,32 @@
       "actual_verdict": "BurntWeak",
       "exit_code": 4,
       "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "W_PROVER_UNCHECKED_TACTIC",
         "W_PROVER_UNBOUND_GAME",
         "E_COMPLEX_TIGHTNESS_COLLAPSE"
       ],
       "attacks": [],
       "bits": "56.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.67,
+      "elapsed_ms": 9.13,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
           "exit_code": 4,
           "verdict": "BurntWeak",
           "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME",
             "E_COMPLEX_TIGHTNESS_COLLAPSE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.67,
+          "elapsed_ms": 9.13,
           "bits": "56.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1624,15 +1791,20 @@
       "exit_code": 4,
       "codes": [
         "W_PROVER_OPAQUE_REDUCTION",
+        "W_PROVER_UNCHECKED_TACTIC",
         "W_PROVER_UNBOUND_GAME",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNPROVED_LEMMA",
         "E_COMPLEX_TIGHTNESS_COLLAPSE"
       ],
       "attacks": [],
       "bits": "98.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.86,
+      "elapsed_ms": 9.79,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1640,11 +1812,14 @@
           "verdict": "BurntWeak",
           "codes": [
             "W_PROVER_OPAQUE_REDUCTION",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNPROVED_LEMMA",
             "E_COMPLEX_TIGHTNESS_COLLAPSE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.86,
+          "elapsed_ms": 9.79,
           "bits": "98.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1657,18 +1832,22 @@
       "category": "D: Exotic & Mutants",
       "name": "BB84 QKD Valid (Linear QReg)",
       "file": "benchmarks/v2/correctness_suite/cases/exotic/d01_bb84_qkd_valid.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "test PASS + bake UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 25.77,
+      "elapsed_ms": 22.25,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses stat_tvd (leftover_hash_lemma) awaiting Core soundness porting; honestly fails closed as Underbaked.",
       "subchecks": [
         {
           "command": "oven test",
@@ -1676,7 +1855,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 12.75,
+          "elapsed_ms": 9.76,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1684,13 +1863,15 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 13.02,
+          "elapsed_ms": 12.49,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1712,9 +1893,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.52,
+      "elapsed_ms": 7.58,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1724,7 +1907,7 @@
             "E_TYPE_LINEAR_USE_AFTER_MOVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.52,
+          "elapsed_ms": 7.58,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1737,16 +1920,21 @@
       "category": "D: Exotic & Mutants",
       "name": "Signal Mobile Valid (with on_heal)",
       "file": "benchmarks/v2/correctness_suite/cases/exotic/d03_signal_mobile_valid.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
-      "codes": [],
+      "expected_summary": "test PASS + bake BURNT (F2/F3)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+      ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 32.92,
+      "elapsed_ms": 31.1,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F2/F3",
+      "rebaseline_reason": "(F2/F3) Spec 15 F2 effect_bind lowering for AES_GCM.encrypt/SHA256 triggers E_PROVER_REDUCTION_ENDPOINT_MISMATCH (CryptoLang operator gap) on Red_DR_* until Core Slice 1 lands; honestly fails closed as Burnt.",
       "subchecks": [
         {
           "command": "oven test",
@@ -1754,7 +1942,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 13.82,
+          "elapsed_ms": 15.59,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1762,11 +1950,14 @@
         },
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REDUCTION_ENDPOINT_MISMATCH"
+          ],
           "attacks": [],
-          "elapsed_ms": 19.1,
+          "elapsed_ms": 15.51,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1788,9 +1979,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.57,
+      "elapsed_ms": 7.11,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1800,7 +1993,7 @@
             "E_ADEQ_MOBILE_MISSING_ON_HEAL"
           ],
           "attacks": [],
-          "elapsed_ms": 9.57,
+          "elapsed_ms": 7.11,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1813,18 +2006,21 @@
       "category": "D: Exotic & Mutants",
       "name": "Wesolowski (2019) VDF Valid",
       "file": "benchmarks/v2/correctness_suite/cases/exotic/d05_wesolowski_vdf_valid.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
+      "expected_summary": "test PASS + bake PROOFED (F1)",
+      "actual_verdict": "Proofed",
       "exit_code": 0,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES"
       ],
       "attacks": [],
       "bits": "132.0 b",
       "lean_verified": null,
-      "elapsed_ms": 39.16,
+      "elapsed_ms": 25.49,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F1",
+      "rebaseline_reason": "(F1) Structurally clean & mechanically verified, capped at Proofed until Spec 15 Slice 1 V3 semantic certificates land.",
       "subchecks": [
         {
           "command": "oven test",
@@ -1832,7 +2028,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 21.58,
+          "elapsed_ms": 15.32,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1841,12 +2037,13 @@
         {
           "command": "oven bake",
           "exit_code": 0,
-          "verdict": "Baked",
+          "verdict": "Proofed",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES"
           ],
           "attacks": [],
-          "elapsed_ms": 17.58,
+          "elapsed_ms": 10.17,
           "bits": "132.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1859,16 +2056,20 @@
       "category": "D: Exotic & Mutants",
       "name": "Sahai-Waters (2014) iO -> PKE Valid",
       "file": "benchmarks/v2/correctness_suite/cases/exotic/d06_sahai_waters_io_valid.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
+      "expected_summary": "test PASS + bake PROOFED (F1)",
+      "actual_verdict": "Proofed",
       "exit_code": 0,
-      "codes": [],
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES"
+      ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 40.1,
+      "elapsed_ms": 37.19,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F1",
+      "rebaseline_reason": "(F1) Structurally clean & mechanically verified, capped at Proofed until Spec 15 Slice 1 V3 semantic certificates land.",
       "subchecks": [
         {
           "command": "oven test",
@@ -1876,7 +2077,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 23.61,
+          "elapsed_ms": 16.78,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1885,10 +2086,12 @@
         {
           "command": "oven bake",
           "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "verdict": "Proofed",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES"
+          ],
           "attacks": [],
-          "elapsed_ms": 16.49,
+          "elapsed_ms": 20.41,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1910,9 +2113,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.59,
+      "elapsed_ms": 7.11,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1922,7 +2127,7 @@
             "E_ADEQ_UNDECLARED_ASSUMPTION"
           ],
           "attacks": [],
-          "elapsed_ms": 9.59,
+          "elapsed_ms": 7.11,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1944,9 +2149,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 11.51,
+      "elapsed_ms": 14.59,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -1956,7 +2163,7 @@
             "E_ADEQ_WEAK_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 11.51,
+          "elapsed_ms": 14.59,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1969,18 +2176,21 @@
       "category": "E: Assumption Perturbations",
       "name": "Secure Channel Baseline (AES-GCM + SHA-256)",
       "file": "benchmarks/v2/correctness_suite/cases/perturbations/e03_channel_aes_gcm_valid.oven",
-      "expected_summary": "test PASS + bake BAKED",
-      "actual_verdict": "Baked",
+      "expected_summary": "test PASS + bake PROOFED (F1)",
+      "actual_verdict": "Proofed",
       "exit_code": 0,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES"
       ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 27.43,
+      "elapsed_ms": 30.53,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F1",
+      "rebaseline_reason": "(F1) Structurally clean & mechanically verified, capped at Proofed until Spec 15 Slice 1 V3 semantic certificates land.",
       "subchecks": [
         {
           "command": "oven test",
@@ -1988,7 +2198,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 13.24,
+          "elapsed_ms": 9.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1997,12 +2207,13 @@
         {
           "command": "oven bake",
           "exit_code": 0,
-          "verdict": "Baked",
+          "verdict": "Proofed",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES"
           ],
           "attacks": [],
-          "elapsed_ms": 14.19,
+          "elapsed_ms": 20.61,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2027,9 +2238,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 21.45,
+      "elapsed_ms": 14.83,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -2039,7 +2252,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.6,
+          "elapsed_ms": 7.69,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2055,7 +2268,7 @@
           "attacks": [
             "LEG-AES-ECB"
           ],
-          "elapsed_ms": 11.85,
+          "elapsed_ms": 7.14,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2080,9 +2293,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 22.56,
+      "elapsed_ms": 14.5,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -2092,7 +2307,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 12.17,
+          "elapsed_ms": 7.15,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2108,7 +2323,7 @@
           "attacks": [
             "LEG-MD5"
           ],
-          "elapsed_ms": 10.39,
+          "elapsed_ms": 7.35,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2121,12 +2336,13 @@
       "category": "E: Assumption Perturbations",
       "name": "MD5 Non-Critical Public AAD Under AES-GCM",
       "file": "benchmarks/v2/correctness_suite/cases/perturbations/e05b_md5_noncritical_aad.oven",
-      "expected_summary": "bake BAKED (W_BROKEN_PRIMITIVE warning) + bake --strict BURNT",
+      "expected_summary": "bake PROOFED (F1, W_BROKEN_PRIMITIVE) + bake --strict BURNT",
       "actual_verdict": "Burnt",
       "exit_code": 5,
       "codes": [
         "W_BROKEN_PRIMITIVE",
         "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES",
         "E_BROKEN_PRIMITIVE"
       ],
       "attacks": [
@@ -2134,20 +2350,23 @@
       ],
       "bits": "256.0 b",
       "lean_verified": null,
-      "elapsed_ms": 27.66,
+      "elapsed_ms": 17.79,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F1",
+      "rebaseline_reason": "(F1) Structurally clean & mechanically verified under non-critical MD5 AAD, capped at Proofed until Spec 15 Slice 1 V3 semantic certificates land (--strict still Burnt).",
       "subchecks": [
         {
           "command": "oven bake",
           "exit_code": 0,
-          "verdict": "Baked",
+          "verdict": "Proofed",
           "codes": [
             "W_BROKEN_PRIMITIVE",
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES"
           ],
           "attacks": [],
-          "elapsed_ms": 15.91,
+          "elapsed_ms": 9.6,
           "bits": "256.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2163,7 +2382,7 @@
           "attacks": [
             "LEG-MD5"
           ],
-          "elapsed_ms": 11.75,
+          "elapsed_ms": 8.19,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2176,27 +2395,34 @@
       "category": "E: Assumption Perturbations",
       "name": "ElGamal Classical vs Quantum (Shor Breaks DDH)",
       "file": "benchmarks/v2/correctness_suite/cases/perturbations/e06_elgamal_classical_vs_quantum.oven",
-      "expected_summary": "classical BAKED + --quantum BURNT (E_ADEQ_QUANTUM_BROKEN_ASSUMP, 0.0 b)",
+      "expected_summary": "classical UNDERBAKED (F3) + --quantum BURNT (E_ADEQ_QUANTUM_BROKEN_ASSUMP, 0.0 b)",
       "actual_verdict": "Burnt",
       "exit_code": 5,
       "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC",
         "E_ADEQ_QUANTUM_BROKEN_ASSUMP",
         "E_COMPLEX_BELOW_TARGET"
       ],
       "attacks": [],
       "bits": "0.0 b",
       "lean_verified": null,
-      "elapsed_ms": 49.01,
+      "elapsed_ms": 31.4,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Classical ElGamal uses hinted egg (group_exp_comm, bijective_reparam) awaiting Core soundness porting and fails closed as Underbaked; --quantum still burns via Shor (E_ADEQ_QUANTUM_BROKEN_ASSUMP).",
       "subchecks": [
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
           "attacks": [],
-          "elapsed_ms": 25.84,
+          "elapsed_ms": 15.68,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2207,11 +2433,13 @@
           "exit_code": 5,
           "verdict": "Burnt",
           "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC",
             "E_ADEQ_QUANTUM_BROKEN_ASSUMP",
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 23.17,
+          "elapsed_ms": 15.72,
           "bits": "0.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2224,24 +2452,30 @@
       "category": "E: Assumption Perturbations",
       "name": "ML-KEM-768 Classical vs Quantum (MLWE Resists)",
       "file": "benchmarks/v2/correctness_suite/cases/perturbations/e07_mlkem_classical_vs_quantum.oven",
-      "expected_summary": "classical BAKED + --quantum BAKED (164.0 b)",
-      "actual_verdict": "Baked",
+      "expected_summary": "classical PROOFED (F1) + --quantum PROOFED (F1, 164.0 b)",
+      "actual_verdict": "Proofed",
       "exit_code": 0,
-      "codes": [],
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES"
+      ],
       "attacks": [],
       "bits": "164.0 b",
       "lean_verified": null,
-      "elapsed_ms": 26.59,
+      "elapsed_ms": 23.6,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F1",
+      "rebaseline_reason": "(F1) Structurally clean & mechanically verified under both classical and --quantum regimes, capped at Proofed until Spec 15 Slice 1 V3 semantic certificates land.",
       "subchecks": [
         {
           "command": "oven bake",
           "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "verdict": "Proofed",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES"
+          ],
           "attacks": [],
-          "elapsed_ms": 13.36,
+          "elapsed_ms": 9.44,
           "bits": "164.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2250,10 +2484,12 @@
         {
           "command": "oven bake --quantum",
           "exit_code": 0,
-          "verdict": "Baked",
-          "codes": [],
+          "verdict": "Proofed",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES"
+          ],
           "attacks": [],
-          "elapsed_ms": 13.23,
+          "elapsed_ms": 14.16,
           "bits": "164.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2266,28 +2502,34 @@
       "category": "E: Assumption Perturbations",
       "name": "OTP Classical vs Quantum (Perfect IT Resists)",
       "file": "benchmarks/v2/correctness_suite/cases/perturbations/e08_otp_classical_vs_quantum.oven",
-      "expected_summary": "classical BAKED + --quantum BAKED (inf b)",
-      "actual_verdict": "Baked",
-      "exit_code": 0,
+      "expected_summary": "classical UNDERBAKED (F3) + --quantum UNDERBAKED (F3)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
       "codes": [
-        "E_INFOFLOW_SECRET_LEAK"
+        "E_INFOFLOW_SECRET_LEAK",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
       "lean_verified": null,
-      "elapsed_ms": 35.71,
+      "elapsed_ms": 23.38,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "F3",
+      "rebaseline_reason": "(F3) Uses hinted egg (rw_otp_mask_elim, otp_perfect) awaiting Core soundness porting; honestly fails closed as Underbaked under both classical and --quantum regimes.",
       "subchecks": [
         {
           "command": "oven bake",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 17.88,
+          "elapsed_ms": 11.91,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -2295,13 +2537,15 @@
         },
         {
           "command": "oven bake --quantum",
-          "exit_code": 0,
-          "verdict": "Baked",
+          "exit_code": 3,
+          "verdict": "Underbaked",
           "codes": [
-            "E_INFOFLOW_SECRET_LEAK"
+            "E_INFOFLOW_SECRET_LEAK",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
           ],
           "attacks": [],
-          "elapsed_ms": 17.83,
+          "elapsed_ms": 11.47,
           "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
@@ -2319,15 +2563,19 @@
       "exit_code": 1,
       "codes": [
         "W_ADMIT_HOP",
+        "W_PROVER_UNLINKED_GAMES",
         "W_PROVER_OPAQUE_REDUCTION",
+        "W_PROVER_UNCHECKED_TACTIC",
         "W_PROVER_UNBOUND_GAME"
       ],
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 7849.49,
+      "elapsed_ms": 7185.81,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -2335,11 +2583,13 @@
           "verdict": "ParBaked",
           "codes": [
             "W_ADMIT_HOP",
+            "W_PROVER_UNLINKED_GAMES",
             "W_PROVER_OPAQUE_REDUCTION",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME"
           ],
           "attacks": [],
-          "elapsed_ms": 12.49,
+          "elapsed_ms": 12.67,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2351,11 +2601,13 @@
           "verdict": "ParBaked",
           "codes": [
             "W_ADMIT_HOP",
+            "W_PROVER_UNLINKED_GAMES",
             "W_PROVER_OPAQUE_REDUCTION",
+            "W_PROVER_UNCHECKED_TACTIC",
             "W_PROVER_UNBOUND_GAME"
           ],
           "attacks": [],
-          "elapsed_ms": 12.16,
+          "elapsed_ms": 9.82,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2367,7 +2619,7 @@
           "verdict": "ParBaked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 7824.84,
+          "elapsed_ms": 7163.32,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2391,9 +2643,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 7.53,
+      "elapsed_ms": 8.08,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -2405,7 +2659,7 @@
           "attacks": [
             "RED-FINITE-TVD"
           ],
-          "elapsed_ms": 7.53,
+          "elapsed_ms": 8.08,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2429,9 +2683,11 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 46.38,
+      "elapsed_ms": 45.81,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven bake",
@@ -2443,7 +2699,7 @@
           "attacks": [
             "PROTO-REPLAY"
           ],
-          "elapsed_ms": 46.38,
+          "elapsed_ms": 45.81,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2465,9 +2721,11 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 6.86,
+      "elapsed_ms": 12.07,
       "passed": true,
       "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
       "subchecks": [
         {
           "command": "oven check",
@@ -2477,8 +2735,502 @@
             "W_AN_ENC_WITHOUT_MAC"
           ],
           "attacks": [],
-          "elapsed_ms": 6.86,
+          "elapsed_ms": 12.07,
           "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F01",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-01: Game 1 ~=_s Game 0 (Unchecked stat_tvd)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf01_one_equals_zero.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_UNCHECKED_TACTIC)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "256.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 7.64,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 7.64,
+          "bits": "256.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F02",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-02: ElGamal Protocol Leaks Secret Key",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf02_elgamal_leaks_sk.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_UNCHECKED_TACTIC, W_PROVER_UNLINKED_GAMES)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 46.76,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 46.76,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F03",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-03: ElGamal Protocol Sends Plaintext on Wire",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf03_elgamal_plaintext.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_UNCHECKED_TACTIC, W_PROVER_UNLINKED_GAMES)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 48.12,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 48.12,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F04",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-04: One-Time Pad Without Pad",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf04_otp_without_pad.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_UNCHECKED_TACTIC)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_PROVER_UNCHECKED_TACTIC"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 25.36,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_UNCHECKED_TACTIC"
+          ],
+          "attacks": [],
+          "elapsed_ms": 25.36,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F05",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-05: PSI-CA Missing corrupt(S) Case (F5)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf05_psica_missing_case.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_MISSING_CORRUPT_CASE)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_PROVER_UNCHECKED_TACTIC",
+        "E_PROVER_UNPROVED_LEMMA",
+        "E_PROVER_MISSING_CORRUPT_CASE"
+      ],
+      "attacks": [],
+      "bits": "176.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 91.75,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_UNCHECKED_TACTIC",
+            "E_PROVER_UNPROVED_LEMMA",
+            "E_PROVER_MISSING_CORRUPT_CASE"
+          ],
+          "attacks": [],
+          "elapsed_ms": 91.75,
+          "bits": "176.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F06",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-06: Merge Two Randomized Adversary Calls (F2)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf06_merge_adversary_calls.oven",
+      "expected_summary": "NEVER BAKED -> BURNT (E_PROVER_REWRITE_FAIL)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REWRITE_FAIL"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 13.25,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REWRITE_FAIL"
+          ],
+          "attacks": [],
+          "elapsed_ms": 13.25,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F07",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-07: Reorder Stateful Adversary Calls (F2)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf07_reorder_adversary_calls.oven",
+      "expected_summary": "NEVER BAKED -> BURNT (E_PROVER_REWRITE_FAIL)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_REWRITE_FAIL"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 14.12,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_REWRITE_FAIL"
+          ],
+          "attacks": [],
+          "elapsed_ms": 14.12,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F08",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-08: Typos, Undefined Names & Unknown Parties (F6)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf08_typos_and_undefined.oven",
+      "expected_summary": "NEVER BAKED -> RAW (E_THREAT_INVALID, E_ADEQ_UNKNOWN_PARTY)",
+      "actual_verdict": "Raw",
+      "exit_code": 1,
+      "codes": [
+        "E_ADEQ_UNKNOWN_PARTY",
+        "E_THREAT_INVALID"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 11.6,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 1,
+          "verdict": "Raw",
+          "codes": [
+            "E_ADEQ_UNKNOWN_PARTY",
+            "E_THREAT_INVALID"
+          ],
+          "attacks": [],
+          "elapsed_ms": 11.6,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F09",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "MF-09: Nonsense Threat `threat banana` (F6)",
+      "file": "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf09_threat_nonsense.oven",
+      "expected_summary": "NEVER BAKED -> RAW (E_THREAT_INVALID)",
+      "actual_verdict": "Raw",
+      "exit_code": 1,
+      "codes": [
+        "E_THREAT_INVALID"
+      ],
+      "attacks": [],
+      "bits": null,
+      "lean_verified": null,
+      "elapsed_ms": 12.27,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 1,
+          "verdict": "Raw",
+          "codes": [
+            "E_THREAT_INVALID"
+          ],
+          "attacks": [],
+          "elapsed_ms": 12.27,
+          "bits": null,
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F10",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "PRF-01: L3 Theorem with Empty Proof",
+      "file": "benchmarks/v2/correctness_suite/cases/must_not_bake/f01_empty_proof_l3.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_EMPTY_PROOF)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_EMPTY_PROOF"
+      ],
+      "attacks": [],
+      "bits": "128.0 b",
+      "lean_verified": null,
+      "elapsed_ms": 12.95,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_EMPTY_PROOF"
+          ],
+          "attacks": [],
+          "elapsed_ms": 12.95,
+          "bits": "128.0 b",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F11",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "PRF-03: Statistical `~=_s` with `requires DDH(G)`",
+      "file": "benchmarks/v2/correctness_suite/cases/must_not_bake/f02_stat_requires_ddh.oven",
+      "expected_summary": "NEVER BAKED -> BURNT (E_PROVER_STAT_COMPUTATIONAL_ASSUMP)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_STAT_COMPUTATIONAL_ASSUMP"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 13.22,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_STAT_COMPUTATIONAL_ASSUMP"
+          ],
+          "attacks": [],
+          "elapsed_ms": 13.22,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F12",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "PRF-04: False `check_bound max(1, 2) <= 0`",
+      "file": "benchmarks/v2/correctness_suite/cases/must_not_bake/f03_check_bound_false.oven",
+      "expected_summary": "NEVER BAKED -> BURNT (E_PROVER_CHECK_BOUND_FAILED)",
+      "actual_verdict": "Burnt",
+      "exit_code": 5,
+      "codes": [
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_CHECK_BOUND_FAILED"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 12.87,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 5,
+          "verdict": "Burnt",
+          "codes": [
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_CHECK_BOUND_FAILED"
+          ],
+          "attacks": [],
+          "elapsed_ms": 12.87,
+          "bits": "inf (PerfectIT)",
+          "lean_verified": null,
+          "passed": true,
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "case_id": "F13",
+      "category": "F: Must Not Bake (Spec 14 \u00a7K.4-3 / Spec 15 \u00a70)",
+      "name": "PRF-22: L3 Theorem Citing Unproved Lemma",
+      "file": "benchmarks/v2/correctness_suite/cases/must_not_bake/f04_unproved_lemma.oven",
+      "expected_summary": "NEVER BAKED -> UNDERBAKED (E_PROVER_UNPROVED_LEMMA)",
+      "actual_verdict": "Underbaked",
+      "exit_code": 3,
+      "codes": [
+        "E_PROVER_EMPTY_PROOF",
+        "W_PROVER_UNLINKED_GAMES",
+        "E_PROVER_UNPROVED_LEMMA"
+      ],
+      "attacks": [],
+      "bits": "inf (PerfectIT)",
+      "lean_verified": null,
+      "elapsed_ms": 12.26,
+      "passed": true,
+      "failure_reason": "",
+      "rebaseline_tag": "",
+      "rebaseline_reason": "",
+      "subchecks": [
+        {
+          "command": "oven bake",
+          "exit_code": 3,
+          "verdict": "Underbaked",
+          "codes": [
+            "E_PROVER_EMPTY_PROOF",
+            "W_PROVER_UNLINKED_GAMES",
+            "E_PROVER_UNPROVED_LEMMA"
+          ],
+          "attacks": [],
+          "elapsed_ms": 12.26,
+          "bits": "inf (PerfectIT)",
           "lean_verified": null,
           "passed": true,
           "notes": ""
@@ -2489,7 +3241,7 @@
   "symbolic_msr": {
     "command": "cargo test --manifest-path compiler/Cargo.toml --release -p proofoven-cryptanalysis --test symbolic_msr_tests",
     "exit_code": 0,
-    "elapsed_ms": 49596.77,
+    "elapsed_ms": 41173.99,
     "total": 12,
     "passed_count": 12,
     "all_passed": true,

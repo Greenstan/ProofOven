@@ -3427,9 +3427,11 @@ impl<'a> Parser<'a> {
             None
         };
         // Optional `decreases Expr`
-        if self.eat_kw("decreases").is_some() {
-            let _ = self.parse_expr();
-        }
+        let decreases = if self.eat_kw("decreases").is_some() {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
         let body = self.parse_stmt_block();
         Some(Spanned::new(
             TopDecl::Fn {
@@ -3438,6 +3440,7 @@ impl<'a> Parser<'a> {
                 params,
                 ret,
                 cost,
+                decreases,
                 body,
             },
             start.merge(self.prev_span()),

@@ -27,8 +27,9 @@ Implemented concretely over prime-order `Ristretto255` under `#![forbid(unsafe_c
   - `SigmaBullets.pedersen_commit(value: Int, blinding: Int) -> Ristretto255.Point` — additively homomorphic Pedersen commitment `value * G + blinding * H` over `Ristretto255` with nothing-up-my-sleeve `H`
   - `SigmaBullets.prove_ipa(a: Int[*], b: Int[*]) -> IPAProof` — logarithmic-round inner-product argument for power-of-two vectors `a`, `b`; returns map `{n, commitment, L, R, a_final, b_final, inner_product}` with `len(L) == len(R) == log2(n)`
   - `SigmaBullets.verify_ipa(ipa_proof) -> Bool` / `SigmaBullets.verify_ipa(commitment, ipa_proof) -> Bool` — verifies the Fiat-Shamir IPA folding transcript and rejects any tampered `commitment`, `L[i]`, `R[i]`, `a_final`, or `b_final`
-- **Simulator-Only Interfaces:**
-  - `ZKP.extract(proof)` / `ZKP.sim_prove(domain_tag, stmt)` *(gated by `KnowledgeSoundness` & `HVZK`)*
+- **Special-Soundness Extraction & HVZK Simulation (`STD-05`, gated by `KnowledgeSoundness` & `HVZK`):**
+  - `ZKP.extract(stmt, proof1, proof2) -> Int` (and 4-arg `ZKP.extract(tag, stmt, proof1, proof2) -> Int`) : real 2-transcript Schnorr rewinding extractor over `Ristretto255`. Verifies that `proof1` and `proof2` share the exact same commitment `R` and use distinct challenges `c1 != c2`, then recovers the witness `x = (z1 - z2) * (c1 - c2)^-1 mod l`. Accepts shorthand `{ "R", "c", "z" }` transcripts (with `stmt = pk`) or canonical `ZKProof` maps; rejects single-argument calls, mismatched commitments, or equal challenges with an error
+  - `ZKP.sim_prove(stmt, pk) -> SimulatedProof` (and 3-arg `ZKP.sim_prove(tag, stmt, pk) -> SimulatedProof`) : witness-free Honest-Verifier Zero-Knowledge (HVZK) simulator taking only `stmt` and the `Ristretto255` public key `pk` (never a secret witness). Samples uniform `(c, z)` and sets `R = z * G - c * pk` so `z * G == R + c * pk` holds identically, marks `simulated: true`, and is rejected by sound Fiat-Shamir `ZKP.verify` unless the Random Oracle is programmed
 
 | Parameter | Type | Notes |
 | :--- | :--- | :--- |

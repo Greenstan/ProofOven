@@ -433,6 +433,9 @@ fn gate1_corpus_differential_equivalence() {
 
         let va_tier = va_json["badge_tier"].as_str().unwrap_or("");
         let va_ok = va_json["ok"].as_bool().unwrap_or(false);
+        if va_tier == "Gold / Certified" {
+            gold_count += 1;
+        }
 
         if matches!(bake_verdict, "Raw" | "Underbaked" | "Burnt" | "BurntWeak") || !tests_ok {
             assert!(
@@ -441,15 +444,17 @@ fn gate1_corpus_differential_equivalence() {
                 file.display()
             );
             failed_count += 1;
-        } else if bake_verdict == "Baked" && bake_level == "L3" && bake_theorems >= 1 {
+        } else if bake_verdict == "Proofed" && bake_level == "L3" && bake_theorems >= 1 {
+            // Wave 1' (Spec 15 F1): clean L3 V1/V2 specs return Proofed and award
+            // Silver / Functional ("Structurally Checked (V3 Pending)"), NEVER Gold / Certified.
             assert_eq!(
                 va_code, 0,
-                "Gate 1 MISMATCH on {}: expected Gold exit 0, got {va_code}\n{va_json}",
+                "Gate 1 MISMATCH on {}: expected Silver exit 0, got {va_code}\n{va_json}",
                 file.display()
             );
             assert_eq!(
-                va_tier, "Gold / Certified",
-                "Gate 1 MISMATCH on {}: expected Gold / Certified, got {va_tier}\n{va_json}",
+                va_tier, "Silver / Functional",
+                "Gate 1 MISMATCH on {}: expected Silver / Functional (Spec 15 F1), got {va_tier}\n{va_json}",
                 file.display()
             );
             assert!(
@@ -459,7 +464,7 @@ fn gate1_corpus_differential_equivalence() {
             );
             assert_eq!(va_json["certificates_failed"].as_u64(), Some(0));
             assert_eq!(va_json["tests_failed"].as_u64(), Some(0));
-            gold_count += 1;
+            silver_count += 1;
         } else {
             assert_eq!(
                 va_code, 0,
@@ -479,8 +484,10 @@ fn gate1_corpus_differential_equivalence() {
         "[Gate 1] Verified {} corpus files with 100% differential parity (Gold={gold_count}, Silver={silver_count}, Failed={failed_count})",
         corpus.len()
     );
-    assert!(gold_count >= 20, "expected >= 20 Gold files across corpus");
-    assert!(failed_count >= 15, "expected >= 15 Failed files across broken/weak suite");
+    // Wave 1' (Spec 15 F1/F3): Gold / Certified is reserved strictly for V3 semantic certificates (Slice 1).
+    assert_eq!(gold_count, 0, "Spec 15 F1: V1/V2 corpus must award 0 Gold files");
+    assert!(silver_count >= 9, "expected >= 9 Silver files across corpus, got {silver_count}");
+    assert!(failed_count >= 15, "expected >= 15 Failed files across broken/weak/unchecked suite");
 }
 
 /// Gate 2: Adversarial anti-forgery & tier-inflation suite.
@@ -491,10 +498,12 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     let _guard = DirGuard(dir.clone());
 
     // 1. L0 / L1 / L2 / L3-0-theorems -> ALL must be Silver / Functional (NEVER Gold!)
+    // Wave 1' (Spec 15 F3): `l2.oven` uses an opaque reduction without game definitions, so at L2
+    // it emits W_PROVER_UNCHECKED_TACTIC -> Par-Baked (still Silver / Functional, never Gold).
     for (name, src, expected_svg_substr) in [
         ("l0.oven", L0_SPEC, "L0 Executable"),
         ("l1.oven", L1_SPEC, "L1 Executable"),
-        ("l2.oven", L2_WITH_THEOREM, "L2 Executable"),
+        ("l2.oven", L2_WITH_THEOREM, "Par-Baked"),
         ("l3_exec.oven", L3_ZERO_THEOREMS, "L3 Executable"),
     ] {
         let p = dir.join(name);
@@ -661,7 +670,9 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     );
     assert_eq!(nl_code, 0, "--strict --no-lean failed: {nl_json}");
     assert_eq!(nl_json["ok"], true);
-    assert_eq!(nl_json["badge_tier"], "Gold / Certified");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 awards Silver / Functional (Structurally Checked, V3 Pending).
+    assert_eq!(nl_json["badge_tier"], "Silver / Functional");
+    assert_eq!(nl_json["cert_backend"], "Structurally Checked (V3 Pending)");
     assert_eq!(nl_json["no_lean"], true);
     assert_eq!(nl_json["strict_audit"]["passed"], true);
     assert_eq!(nl_json["strict_audit"]["lean_skipped"], true);
@@ -669,8 +680,7 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     assert_eq!(nl_json["strict_audit"]["mutants_killed"], 22);
     assert_eq!(nl_json["strict_audit"]["mutation_kill_rate"], 100.0);
     let nl_svg_text = fs::read_to_string(&no_lean_svg).unwrap();
-    assert!(nl_svg_text.contains("ProofOven Verified · L3 Certified"));
-    assert!(nl_svg_text.contains("no-lean"));
+    assert!(nl_svg_text.contains("ProofOven Functional · L3 Structurally Checked (V3 Pending)"));
 
     // 9. Tampered emitted certificate -> rejected by `oven verify-cert`
     let certs_dir = dir.join("emitted_certs");
@@ -739,7 +749,9 @@ fn gate3_offline_reverification_roundtrip() {
         ],
     );
     assert_eq!(code, 0, "verify-artifact --emit-certs failed: {json}");
-    assert_eq!(json["badge_tier"], "Gold / Certified");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 awards Silver / Functional (reverts to Gold in Slice 1).
+    assert_eq!(json["badge_tier"], "Silver / Functional");
+    assert_eq!(json["cert_backend"], "Structurally Checked (V3 Pending)");
     let orig_blake3 = json["artifact_blake3"].as_str().unwrap().to_string();
     assert!(json["files"][0]["cert_blake3"].as_str().is_some());
 
@@ -859,8 +871,9 @@ fn gate4_shared_mutant_suite_and_lean_audit_parity() {
     );
     assert_eq!(va_code, 0, "verify-artifact --strict failed: {va_json}");
     assert_eq!(va_json["ok"], true);
-    assert_eq!(va_json["badge_tier"], "Gold / Certified");
-    assert_eq!(va_json["cert_backend"], "Dual-Certified (Rust + Lean 4)");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 awards Silver / Functional (Structurally Checked, V3 Pending).
+    assert_eq!(va_json["badge_tier"], "Silver / Functional");
+    assert_eq!(va_json["cert_backend"], "Structurally Checked (V3 Pending)");
 
     let sa = &va_json["strict_audit"];
     assert_eq!(sa["passed"], true);
@@ -874,8 +887,8 @@ fn gate4_shared_mutant_suite_and_lean_audit_parity() {
 
     let svg_text = fs::read_to_string(&svg_path).unwrap();
     assert!(
-        svg_text.contains("ProofOven Verified · L3 Certified (Rust+Lean4)"),
-        "expected Rust+Lean4 Gold SVG, got:\n{svg_text}"
+        svg_text.contains("ProofOven Functional · L3 Structurally Checked (V3 Pending)"),
+        "expected Structurally Checked (V3 Pending) Silver SVG (Spec 15 F1), got:\n{svg_text}"
     );
 
     // Confirm 1-to-1 parity with `oven mutate --suite soundness`
@@ -1056,7 +1069,8 @@ fn gate6_performance_budgets() {
     let wall_single_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let inner_single_ms = j_single["elapsed_ms"].as_f64().unwrap_or(9999.0);
     assert_eq!(c_single, 0);
-    assert_eq!(j_single["badge_tier"], "Gold / Certified");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 awards Silver / Functional; reverts to Gold / Certified in Slice 1.
+    assert_eq!(j_single["badge_tier"], "Silver / Functional");
     eprintln!(
         "[Gate 6] Single L3 file: inner={inner_single_ms:.2} ms, wall={wall_single_ms:.2} ms"
     );
@@ -1083,9 +1097,10 @@ fn gate6_performance_budgets() {
         j_std["files_checked"].as_u64().unwrap_or(0) >= 12,
         "expected >= 12 stdlib files, got: {j_std}"
     );
+    // Wave 1' (Spec 15 F3): 4 verified-reduction stdlib modules certify cleanly; 8 fail-closed on unchecked tactics.
     assert!(
-        j_std["certificates_verified"].as_u64().unwrap_or(0) >= 10,
-        "expected >= 10 certified stdlib theorems, got: {j_std}"
+        j_std["certificates_verified"].as_u64().unwrap_or(0) >= 4,
+        "expected >= 4 certified stdlib theorems under Wave 1' F3, got: {j_std}"
     );
     eprintln!(
         "[Gate 6] Full stdlib ({} files, {} theorems, {} certified, tier={}): inner={inner_std_ms:.2} ms, wall={wall_std_ms:.2} ms",
@@ -1118,7 +1133,8 @@ fn gate6_performance_budgets() {
     let wall_mg_ms = t2.elapsed().as_secs_f64() * 1000.0;
     let inner_mg_ms = j_mg["elapsed_ms"].as_f64().unwrap_or(9999.0);
     assert_eq!(c_mg, 0, "multi-gold dir failed: {j_mg}");
-    assert_eq!(j_mg["badge_tier"], "Gold / Certified");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 awards Silver / Functional; reverts to Gold / Certified in Slice 1.
+    assert_eq!(j_mg["badge_tier"], "Silver / Functional");
     assert_eq!(j_mg["files_checked"], 12);
     assert_eq!(j_mg["certificates_verified"], 12);
     eprintln!(

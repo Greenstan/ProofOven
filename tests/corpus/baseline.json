@@ -1926,6 +1926,7 @@
       },
       "tests/audit/audit-4/mob.oven": {
         "error_codes": [
+          "E_ADEQ_THREAT_PARTY_COUNT",
           "E_COHORT_THRESHOLD_EXCEEDS_SIZE"
         ],
         "exit_code": 3,
@@ -2033,13 +2034,14 @@
       },
       "tests/audit/audit-4/t1.oven": {
         "error_codes": [
-          "E_ADEQ_UNKNOWN_PARTY"
+          "E_ADEQ_UNKNOWN_PARTY",
+          "E_THREAT_INVALID"
         ],
-        "exit_code": 3,
+        "exit_code": 1,
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "verdict": "Underbaked",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/t10.oven": {
@@ -2072,12 +2074,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-4/t3.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_THREAT_INVALID"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/t4.oven": {
@@ -2134,21 +2138,25 @@
         "warning_codes": []
       },
       "tests/audit/audit-4/t9.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_THREAT_INVALID"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/th.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_THREAT_INVALID"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/z1.oven": {
@@ -2544,12 +2552,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-5/t_sloppy.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_THREAT_INVALID"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": [
           "W_UNUSED_ASSUMPTION"
         ]
@@ -2927,12 +2937,14 @@
         "warning_codes": []
       },
       "tests/audit/verify/dec.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_LEAN_TERMINATION_UNPROVED"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "tests/audit/verify/inv.oven": {
@@ -3428,6 +3440,42 @@
         "warning_codes": []
       },
       "benchmarks/v2/correctness_suite/cases/exotic/d06_sahai_waters_io_valid.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v2/correctness_suite/cases/must_not_bake/f01_empty_proof_l3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v2/correctness_suite/cases/must_not_bake/f02_stat_requires_ddh.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v2/correctness_suite/cases/must_not_bake/f03_check_bound_false.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v2/correctness_suite/cases/must_not_bake/f04_unproved_lemma.oven": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -4888,6 +4936,16 @@
         "warning_codes": []
       },
       "docs/stdlib/public-key-and-ec.md#block10": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/stdlib/public-key-and-ec.md#block11": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -7819,24 +7877,24 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 62,
-        "ok": 258,
+        "failed": 67,
+        "ok": 253,
         "planned": 0,
         "total": 320
       },
       "benchmarks": {
-        "checked": 75,
+        "checked": 79,
         "failed": 5,
-        "ok": 70,
+        "ok": 74,
         "planned": 0,
-        "total": 75
+        "total": 79
       },
       "docs": {
-        "checked": 127,
+        "checked": 128,
         "failed": 3,
-        "ok": 124,
+        "ok": 125,
         "planned": 0,
-        "total": 127
+        "total": 128
       },
       "editors": {
         "checked": 1,
@@ -7874,10 +7932,10 @@
         "total": 159
       }
     },
-    "checked": 798,
-    "failed": 93,
+    "checked": 803,
+    "failed": 98,
     "ok": 705,
     "planned": 19,
-    "total": 817
+    "total": 822
   }
 }

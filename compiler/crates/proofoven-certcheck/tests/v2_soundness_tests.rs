@@ -992,6 +992,8 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
     }
 
     // 12. LeanWitnessV2 (live_verified: true)
+    // Spec 14 PRF-18: offline pure-Rust `check_certificate_v2` MUST reject self-asserted
+    // `LeanWitnessV2 { live_verified: true }` because no live Lean kernel check ran.
     {
         let g0 = simple_game("G0", vec![GameStmt::Return { expr: c0() }]);
         let g1 = simple_game("G1", vec![GameStmt::Return { expr: c0() }]);
@@ -1009,7 +1011,15 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             RatBound::zero(),
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(
+            !res.accepted,
+            "Spec 14 PRF-18: offline check_certificate_v2 must reject self-asserted LeanWitnessV2"
+        );
+        assert_eq!(
+            res.diagnostic_code.as_deref(),
+            Some("E_CERT_V2_LEAN_WITNESS_UNVERIFIED")
+        );
     }
 }
 

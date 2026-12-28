@@ -107,9 +107,10 @@ fn find_named<'a>(named_args: &'a [(String, Value)], key: &str) -> Option<&'a Va
 // 1 & 2. RSA Keygen, MGF1-SHA256, RSA-OAEP (RFC 8017 §7.1), RSA-PSS (§8.1/§9.1)
 // ===========================================================================
 
-const RSA_DEFAULT_BITS: usize = 1024;
-const RSA_MIN_BITS: usize = 512;
-const RSA_MAX_BITS: usize = 3072;
+const RSA_DEFAULT_BITS: usize = 2048;
+const RSA_MIN_BITS: usize = 2048;
+const RSA_INSECURE_MIN_BITS: usize = 512;
+const RSA_MAX_BITS: usize = 4096;
 const RSA_PUBLIC_E: u64 = 65537;
 const SHA256_LEN: usize = 32;
 
@@ -270,10 +271,30 @@ fn generate_rsa_prime<R: RngCore>(rng: &mut R, bits: usize) -> BigInt {
 }
 
 pub fn rsa_keygen<R: RngCore>(bits: usize, rng: &mut R) -> Result<Value, String> {
-    if !(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits) {
+    rsa_keygen_checked(bits, false, rng)
+}
+
+pub fn rsa_keygen_checked<R: RngCore>(
+    bits: usize,
+    allow_insecure_bits: bool,
+    rng: &mut R,
+) -> Result<Value, String> {
+    if bits > RSA_MAX_BITS {
         return Err(format!(
-            "RSA keygen requires bits in {RSA_MIN_BITS}..={RSA_MAX_BITS}, got {bits}"
+            "RSA modulus size must be at most {RSA_MAX_BITS} bits (got {bits})"
         ));
+    }
+    if bits < RSA_MIN_BITS {
+        if !allow_insecure_bits {
+            return Err(format!(
+                "RSA modulus size must be at least {RSA_MIN_BITS} bits (got {bits}); pass allow_insecure_bits=true only for toy/educational demos"
+            ));
+        }
+        if bits < RSA_INSECURE_MIN_BITS {
+            return Err(format!(
+                "RSA modulus size must be at least {RSA_INSECURE_MIN_BITS} bits even with allow_insecure_bits=true (got {bits})"
+            ));
+        }
     }
     let e = BigInt::from(RSA_PUBLIC_E);
     let p_bits = bits / 2;
@@ -1128,7 +1149,11 @@ pub fn call(
             } else {
                 RSA_DEFAULT_BITS
             };
-            rsa_keygen(bits, &mut session.rng)
+            let allow_insecure_bits = match find_named(named_args, "allow_insecure_bits") {
+                Some(v) => v.as_bool()?,
+                None => false,
+            };
+            rsa_keygen_checked(bits, allow_insecure_bits, &mut session.rng)
         })(),
 
         // --- RSA_OAEP ---

@@ -1,6 +1,6 @@
 //! Open-world `.oven` `detector` / `attack_model` & `AttackStrategy` plugin registry.
 
-use proofoven_ir::TypedIr;
+use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
 use proofoven_syntax::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -14,6 +14,11 @@ use crate::zk_detectors::{
     collect_top_decls, ConcurrentRosDetector, UnderConstrainedCircuitDetector,
 };
 
+/// Honest verdict label when only static policy/pattern plugin findings (not concretely
+/// re-executed attacks) were detected.
+pub const STATIC_FINDING_VERDICT_LABEL: &str =
+    "STATIC POLICY / PATTERN FINDING(S) DETECTED (NOT RE-EXECUTED)";
+
 /// Unified finding emitted by any built-in or user-defined `AttackStrategy`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginFinding {
@@ -25,6 +30,10 @@ pub struct PluginFinding {
     pub message: String,
     pub witness: Option<String>,
     pub repair_hint: Option<String>,
+    /// `true` ONLY when an attack or counterexample was concretely re-executed /
+    /// solver-verified; static AST/config/substring pattern checks MUST set `false`.
+    #[serde(default)]
+    pub reexecuted_verified: bool,
 }
 
 /// Complete audit report returned by `DetectorRegistry::run_filtered`.
@@ -93,12 +102,13 @@ impl DetectorRegistry {
         self.strategies.iter().map(|s| s.id()).collect()
     }
 
-    /// Scan `TopDecl::Detector` and `TopDecl::AttackModel` declarations in a parsed `.oven`
-    /// `SourceFile` and dynamically register them as executable `AttackStrategy` plugins.
-    /// Returns the number of `.oven` plugins loaded.
-    pub fn load_oven_plugins(&mut self, source: &SourceFile) -> usize {
+    /// Validate all `TopDecl::Detector` and `TopDecl::AttackModel` declarations in a parsed
+    /// `.oven` `SourceFile` against the closed plugin schema.
+    /// Emits `E_PLUGIN_INVALID_SCHEMA` (`OvenVerdict::Raw`) on any unknown key, invalid value
+    /// type, invalid severity, or missing/unknown `on <ir_layer>` target.
+    pub fn validate_oven_plugins(source: &SourceFile) -> Vec<DiagnosticEnvelope> {
         let decls = collect_top_decls(&source.items);
-        let mut loaded = 0usize;
+        let mut diags = Vec::new();
 
         for decl in decls {
             match &decl.node {
@@ -108,9 +118,11 @@ impl DetectorRegistry {
                     body,
                     ..
                 } => {
-                    let plugin = compile_oven_plugin(name, ir_layer, body, false);
-                    self.register_strategy(Box::new(plugin));
-                    loaded += 1;
+                    if let Err(errs) =
+                        compile_oven_plugin_checked(name, ir_layer, body, decl.span, false)
+                    {
+                        diags.extend(errs);
+                    }
                 }
                 TopDecl::AttackModel {
                     name,
@@ -118,15 +130,68 @@ impl DetectorRegistry {
                     body,
                     ..
                 } => {
-                    let plugin = compile_oven_plugin(name, ir_layer, body, true);
-                    self.register_strategy(Box::new(plugin));
-                    loaded += 1;
+                    if let Err(errs) =
+                        compile_oven_plugin_checked(name, ir_layer, body, decl.span, true)
+                    {
+                        diags.extend(errs);
+                    }
                 }
                 _ => {}
             }
         }
 
-        loaded
+        diags
+    }
+
+    /// Scan `TopDecl::Detector` and `TopDecl::AttackModel` declarations in a parsed `.oven`
+    /// `SourceFile`, validate them against the closed plugin schema, and dynamically register
+    /// all valid plugins. Returns `(loaded_count, schema_diagnostics)`.
+    pub fn load_oven_plugins_checked(
+        &mut self,
+        source: &SourceFile,
+    ) -> (usize, Vec<DiagnosticEnvelope>) {
+        let decls = collect_top_decls(&source.items);
+        let mut loaded = 0usize;
+        let mut diags = Vec::new();
+
+        for decl in decls {
+            match &decl.node {
+                TopDecl::Detector {
+                    name,
+                    ir_layer,
+                    body,
+                    ..
+                } => match compile_oven_plugin_checked(name, ir_layer, body, decl.span, false) {
+                    Ok(plugin) => {
+                        self.register_strategy(Box::new(plugin));
+                        loaded += 1;
+                    }
+                    Err(errs) => diags.extend(errs),
+                },
+                TopDecl::AttackModel {
+                    name,
+                    ir_layer,
+                    body,
+                    ..
+                } => match compile_oven_plugin_checked(name, ir_layer, body, decl.span, true) {
+                    Ok(plugin) => {
+                        self.register_strategy(Box::new(plugin));
+                        loaded += 1;
+                    }
+                    Err(errs) => diags.extend(errs),
+                },
+                _ => {}
+            }
+        }
+
+        (loaded, diags)
+    }
+
+    /// Scan `TopDecl::Detector` and `TopDecl::AttackModel` declarations in a parsed `.oven`
+    /// `SourceFile` and dynamically register all schema-valid plugins.
+    /// Returns the number of `.oven` plugins loaded.
+    pub fn load_oven_plugins(&mut self, source: &SourceFile) -> usize {
+        self.load_oven_plugins_checked(source).0
     }
 
     /// Execute registered strategies filtered optionally by `pillar` and/or `plugin_id`,
@@ -144,7 +209,11 @@ impl DetectorRegistry {
 
         for strategy in &self.strategies {
             if let Some(p) = pillar {
-                if !strategy.pillar().eq_ignore_ascii_case(p) {
+                let p_canon = validate_plugin_layer(p).unwrap_or(p);
+                if !strategy.pillar().eq_ignore_ascii_case("all")
+                    && !strategy.pillar().eq_ignore_ascii_case(p)
+                    && !strategy.pillar().eq_ignore_ascii_case(p_canon)
+                {
                     continue;
                 }
             }
@@ -163,9 +232,12 @@ impl DetectorRegistry {
             findings.extend(strategy.run(source, ir));
         }
 
+        let has_reexecuted = findings.iter().any(|f| f.reexecuted_verified);
         let has_findings = !findings.is_empty();
-        let verdict_label = if has_findings {
+        let verdict_label = if has_reexecuted {
             ATTACK_FOUND_VERDICT_LABEL.to_string()
+        } else if has_findings {
+            STATIC_FINDING_VERDICT_LABEL.to_string()
         } else {
             NO_ATTACK_VERDICT_LABEL.to_string()
         };
@@ -237,15 +309,20 @@ impl AttackStrategy for UnderConstrainedZkStrategy {
         UnderConstrainedCircuitDetector::new()
             .analyze(source, ir)
             .into_iter()
-            .map(|f| PluginFinding {
-                strategy_id: self.id().to_string(),
-                pillar: self.pillar().to_string(),
-                code: f.code,
-                severity: f.severity,
-                target: f.target,
-                message: f.message,
-                witness: f.counterexample,
-                repair_hint: Some(f.repair_hint),
+            .map(|f| {
+                let verified = f.severity.eq_ignore_ascii_case("error")
+                    && f.counterexample.is_some();
+                PluginFinding {
+                    strategy_id: self.id().to_string(),
+                    pillar: self.pillar().to_string(),
+                    code: f.code,
+                    severity: f.severity,
+                    target: f.target,
+                    message: f.message,
+                    witness: f.counterexample,
+                    repair_hint: Some(f.repair_hint),
+                    reexecuted_verified: verified,
+                }
             })
             .collect()
     }
@@ -279,6 +356,7 @@ impl AttackStrategy for ConcurrentRosStrategy {
                 message: f.message,
                 witness: Some(f.concurrency_evidence),
                 repair_hint: Some(f.repair_hint),
+                reexecuted_verified: false,
             })
             .collect()
     }
@@ -356,6 +434,7 @@ impl AttackStrategy for WideTrailAesStrategy {
                                 "Use a bijective S-box with low differential uniformity (e.g., AES max_ddt=4, PRESENT/SKINNY max_ddt=4) and algebraic degree >= 2."
                                     .to_string(),
                             ),
+                            reexecuted_verified: false,
                         });
                     }
                 }
@@ -407,6 +486,7 @@ impl AttackStrategy for ProtocolFalsifierStrategy {
                 } else {
                     Some(w.repair_recipe.join("; "))
                 },
+                reexecuted_verified: w.reexecuted_verified,
             })
             .collect()
     }
@@ -434,21 +514,90 @@ struct OvenDeclarativeStrategy {
     severity: String,
     custom_message: Option<String>,
     repair_hint: Option<String>,
+    target_filter: Option<String>,
+    enabled: bool,
     rules: Vec<DeclarativeRule>,
 }
 
-fn compile_oven_plugin(
+/// Validate a plugin `on <ir_layer>` or `pillar` string against the closed layer enum.
+/// Returns the canonical pillar name if valid, or `None` if empty or unknown.
+pub fn validate_plugin_layer(ir_layer: &str) -> Option<&'static str> {
+    match ir_layer.trim().to_ascii_lowercase().as_str() {
+        "proto" | "protocol" | "protoir" => Some("protocol"),
+        "sym" | "symmetric" | "symir" | "bitwordir" => Some("symmetric"),
+        "nt" | "number_theory" | "number-theory" => Some("nt"),
+        "alglatqir" | "lattice" => Some("lattice"),
+        "zk" | "zkir" | "circuit" | "circuitir" => Some("zk"),
+        "bv" | "bitvec" | "bitvector" => Some("bv"),
+        "ros" => Some("ros"),
+        "reduction" => Some("reduction"),
+        "all" => Some("all"),
+        _ => None,
+    }
+}
+
+fn validate_plugin_severity(sev: &str) -> Option<&'static str> {
+    match sev.trim().to_ascii_lowercase().as_str() {
+        "error" => Some("error"),
+        "warning" => Some("warning"),
+        "info" => Some("info"),
+        _ => None,
+    }
+}
+
+fn schema_error(span: Span, msg: impl Into<String>) -> DiagnosticEnvelope {
+    DiagnosticEnvelope::error(
+        "E_PLUGIN_INVALID_SCHEMA",
+        OvenVerdict::Raw,
+        span,
+        msg,
+    )
+    .with_cause(BurnCause::SyntaxOrTypeError)
+    .with_repair(
+        "Use valid plugin schema keys (`code`, `severity`, `repair_hint`, `require_verify`, \
+         `require_replay_guard`, `min_secparam`, `forbid_admit`, `forbid`, `message`, `id`, \
+         `name`, `description`, `strategy`, `target`, `enabled`), closed severity \
+         (`error` | `warning` | `info`), and a valid `on <layer>` target (`proto`, `sym`, `nt`, \
+         `zk`, `bv`, `ros`, `reduction`, `all`, `ProtoIR`, `SymIR`, `ZkIR`, etc.).",
+    )
+}
+
+fn compile_oven_plugin_checked(
     name: &str,
     ir_layer: &str,
     body: &[Spanned<Stmt>],
+    decl_span: Span,
     is_attack_model: bool,
-) -> OvenDeclarativeStrategy {
+) -> Result<OvenDeclarativeStrategy, Vec<DiagnosticEnvelope>> {
     let kind_label = if is_attack_model {
         "attack_model"
     } else {
         "detector"
     };
-    let mut pillar = layer_to_pillar(ir_layer);
+    let mut errors: Vec<DiagnosticEnvelope> = Vec::new();
+
+    let mut pillar = match validate_plugin_layer(ir_layer) {
+        Some(canon) => canon.to_string(),
+        None => {
+            let layer_desc = if ir_layer.trim().is_empty() {
+                "missing `on <ir_layer>` target (empty layer)".to_string()
+            } else {
+                format!("unknown `on <ir_layer>` target `{ir_layer}`")
+            };
+            errors.push(schema_error(
+                decl_span,
+                format!(
+                    "{kind_label} `{name}` has {layer_desc}; expected one of: \
+                     proto, protocol, sym, symmetric, nt, number_theory, zk, circuit, bv, bitvec, \
+                     ros, reduction, all (or ProtoIR, SymIR, BitWordIR, AlgLatQIR, ZkIR, CircuitIR)"
+                ),
+            ));
+            String::new()
+        }
+    };
+
+    let mut id = name.to_string();
+    let mut description = format!("User-defined `.oven` {kind_label} `{name}` on {ir_layer}");
     let mut code = format!(
         "{}_{}",
         if is_attack_model { "E_ATK" } else { "E_DET" },
@@ -461,6 +610,8 @@ fn compile_oven_plugin(
     };
     let mut custom_message: Option<String> = None;
     let mut repair_hint: Option<String> = None;
+    let mut target_filter: Option<String> = None;
+    let mut enabled = true;
     let mut rules: Vec<DeclarativeRule> = Vec::new();
     let mut forbid_patterns: Vec<String> = Vec::new();
 
@@ -473,112 +624,247 @@ fn compile_oven_plugin(
             } => {
                 let k = key.to_ascii_lowercase();
                 match k.as_str() {
-                    "code" => {
-                        if let Expr::Str(s) = &value.node {
-                            code = s.clone();
-                        }
-                    }
-                    "severity" => {
-                        if let Expr::Str(s) = &value.node {
-                            severity = s.to_ascii_lowercase();
-                        }
-                    }
-                    "pillar" => {
-                        if let Expr::Str(s) = &value.node {
-                            pillar = s.to_ascii_lowercase();
-                        }
-                    }
-                    "message" => {
-                        if let Expr::Str(s) = &value.node {
-                            custom_message = Some(s.clone());
-                        }
-                    }
-                    "repair" | "repair_hint" => {
-                        if let Expr::Str(s) = &value.node {
-                            repair_hint = Some(s.clone());
-                        }
-                    }
-                    "require_verify" | "forbid_missing_verify" => {
-                        if matches!(value.node, Expr::Bool(true)) {
-                            rules.push(DeclarativeRule::RequireVerify);
-                        }
-                    }
-                    "require_replay_guard" => {
-                        if matches!(value.node, Expr::Bool(true)) {
-                            rules.push(DeclarativeRule::RequireReplayGuard);
-                        }
-                    }
-                    "forbid_admit" => {
-                        if matches!(value.node, Expr::Bool(true)) {
-                            rules.push(DeclarativeRule::ForbidAdmit);
-                        }
-                    }
-                    "min_secparam" => {
-                        if let Expr::Int(n) = value.node {
-                            rules.push(DeclarativeRule::MinSecParam(n));
-                        }
-                    }
-                    "forbid" | "disallow" | "pattern" | "match_pattern" | "disallowed_mode" => {
-                        extract_string_list(&value.node, &mut forbid_patterns);
-                    }
-                    "match_rule" | "rule" => {
-                        if let Expr::Str(r) = &value.node {
-                            match r.to_ascii_lowercase().as_str() {
-                                "missing_verify" => rules.push(DeclarativeRule::RequireVerify),
-                                "missing_replay_guard" => {
-                                    rules.push(DeclarativeRule::RequireReplayGuard)
-                                }
-                                "admit" => rules.push(DeclarativeRule::ForbidAdmit),
-                                other => forbid_patterns.push(other.to_string()),
+                    "id" => match &value.node {
+                        Expr::Str(s) if !s.trim().is_empty() => id = s.clone(),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `id` must be a non-empty string"
+                            ),
+                        )),
+                    },
+                    "name" => match &value.node {
+                        Expr::Str(s) if !s.trim().is_empty() => {
+                            if id == name {
+                                id = s.clone();
                             }
                         }
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `name` must be a non-empty string"
+                            ),
+                        )),
+                    },
+                    "description" => match &value.node {
+                        Expr::Str(s) => description = s.clone(),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `description` must be a string"
+                            ),
+                        )),
+                    },
+                    "code" => match &value.node {
+                        Expr::Str(s) if !s.trim().is_empty() => code = s.clone(),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `code` must be a non-empty string"
+                            ),
+                        )),
+                    },
+                    "severity" => match &value.node {
+                        Expr::Str(s) => match validate_plugin_severity(s) {
+                            Some(canon) => severity = canon.to_string(),
+                            None => errors.push(schema_error(
+                                stmt.span,
+                                format!(
+                                    "{kind_label} `{name}`: invalid `severity` value `{s}`; \
+                                     expected one of \"error\", \"warning\", \"info\""
+                                ),
+                            )),
+                        },
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `severity` must be a string in \
+                                 {{\"error\", \"warning\", \"info\"}}"
+                            ),
+                        )),
+                    },
+                    "pillar" => match &value.node {
+                        Expr::Str(s) => match validate_plugin_layer(s) {
+                            Some(canon) => pillar = canon.to_string(),
+                            None => errors.push(schema_error(
+                                stmt.span,
+                                format!(
+                                    "{kind_label} `{name}`: invalid `pillar` value `{s}`"
+                                ),
+                            )),
+                        },
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `pillar` must be a valid layer string"
+                            ),
+                        )),
+                    },
+                    "message" => match &value.node {
+                        Expr::Str(s) => custom_message = Some(s.clone()),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `message` must be a string"),
+                        )),
+                    },
+                    "repair" | "repair_hint" => match &value.node {
+                        Expr::Str(s) => repair_hint = Some(s.clone()),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `{key}` must be a string"),
+                        )),
+                    },
+                    "strategy" => match &value.node {
+                        Expr::Str(_) => {}
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `strategy` must be a string"),
+                        )),
+                    },
+                    "target" => match &value.node {
+                        Expr::Str(s) if !s.trim().is_empty() => target_filter = Some(s.clone()),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `target` must be a non-empty string"
+                            ),
+                        )),
+                    },
+                    "enabled" => match value.node {
+                        Expr::Bool(b) => enabled = b,
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `enabled` must be a boolean"),
+                        )),
+                    },
+                    "require_verify" | "forbid_missing_verify" => match value.node {
+                        Expr::Bool(true) => rules.push(DeclarativeRule::RequireVerify),
+                        Expr::Bool(false) => {}
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `{key}` must be a boolean"),
+                        )),
+                    },
+                    "require_replay_guard" => match value.node {
+                        Expr::Bool(true) => rules.push(DeclarativeRule::RequireReplayGuard),
+                        Expr::Bool(false) => {}
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `require_replay_guard` must be a boolean"
+                            ),
+                        )),
+                    },
+                    "forbid_admit" => match value.node {
+                        Expr::Bool(true) => rules.push(DeclarativeRule::ForbidAdmit),
+                        Expr::Bool(false) => {}
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `forbid_admit` must be a boolean"
+                            ),
+                        )),
+                    },
+                    "min_secparam" => match value.node {
+                        Expr::Int(n) if n >= 0 => rules.push(DeclarativeRule::MinSecParam(n)),
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: key `min_secparam` must be a non-negative integer"
+                            ),
+                        )),
+                    },
+                    "forbid" | "disallow" | "pattern" | "match_pattern" | "disallowed_mode" => {
+                        if let Err(msg) = extract_string_list_strict(&value.node, &mut forbid_patterns) {
+                            errors.push(schema_error(
+                                stmt.span,
+                                format!("{kind_label} `{name}`: key `{key}` {msg}"),
+                            ));
+                        }
                     }
-                    _ => {}
+                    "match_rule" | "rule" => match &value.node {
+                        Expr::Str(r) => match r.to_ascii_lowercase().as_str() {
+                            "missing_verify" => rules.push(DeclarativeRule::RequireVerify),
+                            "missing_replay_guard" => {
+                                rules.push(DeclarativeRule::RequireReplayGuard)
+                            }
+                            "admit" => rules.push(DeclarativeRule::ForbidAdmit),
+                            other => forbid_patterns.push(other.to_string()),
+                        },
+                        _ => errors.push(schema_error(
+                            stmt.span,
+                            format!("{kind_label} `{name}`: key `{key}` must be a string"),
+                        )),
+                    },
+                    _ => {
+                        errors.push(schema_error(
+                            stmt.span,
+                            format!(
+                                "{kind_label} `{name}`: unknown schema key `{key}`"
+                            ),
+                        ));
+                    }
                 }
             }
             Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } | Stmt::Expr(cond) => {
-                parse_declarative_cond(&cond.node, &mut rules, &mut forbid_patterns);
+                if !parse_declarative_cond(&cond.node, &mut rules, &mut forbid_patterns) {
+                    errors.push(schema_error(
+                        stmt.span,
+                        format!(
+                            "{kind_label} `{name}`: unsupported statement in plugin body"
+                        ),
+                    ));
+                }
             }
-            _ => {}
+            _ => {
+                errors.push(schema_error(
+                    stmt.span,
+                    format!(
+                        "{kind_label} `{name}`: unsupported statement in plugin body"
+                    ),
+                ));
+            }
         }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     if !forbid_patterns.is_empty() {
         rules.push(DeclarativeRule::ForbidPatterns(forbid_patterns));
     }
 
-    OvenDeclarativeStrategy {
-        id: name.to_string(),
+    Ok(OvenDeclarativeStrategy {
+        id,
         pillar,
-        description: format!("User-defined `.oven` {kind_label} `{name}` on {ir_layer}"),
+        description,
         code,
         severity,
         custom_message,
         repair_hint,
+        target_filter,
+        enabled,
         rules,
-    }
+    })
 }
 
-fn layer_to_pillar(ir_layer: &str) -> String {
-    match ir_layer.to_ascii_lowercase().as_str() {
-        "protoir" | "proto" | "protocol" => "protocol".to_string(),
-        "zkir" | "circuitir" | "zk" => "zk".to_string(),
-        "bitwordir" | "symir" | "symmetric" => "symmetric".to_string(),
-        "alglatqir" | "lattice" => "lattice".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn extract_string_list(expr: &Expr, out: &mut Vec<String>) {
+fn extract_string_list_strict(expr: &Expr, out: &mut Vec<String>) -> Result<(), &'static str> {
     match expr {
-        Expr::Str(s) => out.push(s.clone()),
-        Expr::Ident(s) => out.push(s.clone()),
+        Expr::Str(s) => {
+            out.push(s.clone());
+            Ok(())
+        }
         Expr::List(es) | Expr::Tuple(es) | Expr::Set(es) => {
             for e in es {
-                extract_string_list(&e.node, out);
+                match &e.node {
+                    Expr::Str(s) => out.push(s.clone()),
+                    _ => return Err("must be a string or list of strings"),
+                }
             }
+            Ok(())
         }
-        _ => {}
+        _ => Err("must be a string or list of strings"),
     }
 }
 
@@ -586,24 +872,29 @@ fn parse_declarative_cond(
     expr: &Expr,
     rules: &mut Vec<DeclarativeRule>,
     forbid_patterns: &mut Vec<String>,
-) {
+) -> bool {
     match expr {
         Expr::Binary {
             op: BinOp::Ge | BinOp::Gt,
             lhs,
             rhs,
         } => {
-            if let (Expr::Ident(id), Expr::Int(n)) = (&lhs.node, &rhs.node) {
-                if id.eq_ignore_ascii_case("secparam") || id.eq_ignore_ascii_case("lambda") {
-                    rules.push(DeclarativeRule::MinSecParam(*n));
-                }
+            if let (Expr::Ident(id), Expr::Int(n)) = (&lhs.node, &rhs.node)
+                && (id.eq_ignore_ascii_case("secparam") || id.eq_ignore_ascii_case("lambda"))
+                && *n >= 0
+            {
+                rules.push(DeclarativeRule::MinSecParam(*n));
+                return true;
             }
+            false
         }
         Expr::Ident(id) if id.eq_ignore_ascii_case("has_verify") => {
             rules.push(DeclarativeRule::RequireVerify);
+            true
         }
         Expr::Ident(id) if id.eq_ignore_ascii_case("has_replay_guard") => {
             rules.push(DeclarativeRule::RequireReplayGuard);
+            true
         }
         Expr::Call { callee, args, .. } => {
             let cname = match &callee.node {
@@ -612,13 +903,19 @@ fn parse_declarative_cond(
             };
             if matches!(cname.as_str(), "forbid" | "disallow" | "flag_pattern") {
                 for a in args {
-                    extract_string_list(&a.value.node, forbid_patterns);
+                    if extract_string_list_strict(&a.value.node, forbid_patterns).is_err() {
+                        return false;
+                    }
                 }
+                !args.is_empty()
             } else if cname == "require_verify" {
                 rules.push(DeclarativeRule::RequireVerify);
+                true
+            } else {
+                false
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -636,6 +933,9 @@ impl AttackStrategy for OvenDeclarativeStrategy {
     }
 
     fn run(&self, source: &SourceFile, ir: &TypedIr) -> Vec<PluginFinding> {
+        if !self.enabled {
+            return Vec::new();
+        }
         let mut findings = Vec::new();
         let items = if source.items.is_empty() {
             &ir.ast.items
@@ -665,6 +965,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                 repair_hint: self.repair_hint.clone().or_else(|| {
                                     Some("Add a dominating `verify ... else abort(...)` check.".to_string())
                                 }),
+                                reexecuted_verified: false,
                             });
                         }
                     }
@@ -691,6 +992,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                 repair_hint: self.repair_hint.clone().or_else(|| {
                                     Some("Track monotonic round/session state and verify freshness.".to_string())
                                 }),
+                                reexecuted_verified: false,
                             });
                         }
                     }
@@ -720,6 +1022,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                         repair_hint: self.repair_hint.clone().or_else(|| {
                                             Some(format!("Increase `{name}` to at least {min_bits} bits."))
                                         }),
+                                        reexecuted_verified: false,
                                     });
                                 }
                             }
@@ -745,6 +1048,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                 repair_hint: self.repair_hint.clone().or_else(|| {
                                     Some("Replace `admit` with a completed proof hop or reduction.".to_string())
                                 }),
+                                reexecuted_verified: false,
                             });
                         }
                     }
@@ -782,6 +1086,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                         repair_hint: self.repair_hint.clone().or_else(|| {
                                             Some(format!("Replace `{pat}` with an approved IND-CPA/AEAD or collision-resistant primitive."))
                                         }),
+                                        reexecuted_verified: false,
                                     });
                                 }
                             }
@@ -789,6 +1094,10 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                     }
                 }
             }
+        }
+
+        if let Some(ref tf) = self.target_filter {
+            findings.retain(|f| f.target.eq_ignore_ascii_case(tf));
         }
 
         findings

@@ -1,0 +1,26 @@
+// Category F04 (Spec 14 PRF-22): L3 theorem citing an unproved lemma.
+// Expected: must NEVER be Baked (fails closed as Underbaked with E_PROVER_UNPROVED_LEMMA).
+
+level L3
+module F04_UnprovedLemma(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  lemma helper_unproved
+    threat unbounded passive
+    claim: G0 ~=_s G1
+    bound: 0
+
+  theorem cites_unproved_lemma
+    threat unbounded passive
+    claim: G0 ~=_s G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg (helper_unproved) | loss: 0

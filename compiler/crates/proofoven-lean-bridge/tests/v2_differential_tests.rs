@@ -13,6 +13,8 @@ use proofoven_certcheck::{
     ProofCertificateV2, RatBound, RewriteDir, RigorLevel, StatRuleV2,
 };
 use proofoven_ir::{lower_and_check, OvenVerdict};
+use proofoven_lean_bridge::certcheck_bridge::try_emit_certcheck_v1;
+use proofoven_lean_bridge::certcheck_v2_bridge::try_emit_certcheck_v2;
 use proofoven_lean_bridge::{
     emit_certcheck_v2, emit_lean_from_cert_v2, verify_cert_v2_batch_differential,
     verify_cert_v2_differential, verify_with_certcheck_v2_and_lean,
@@ -732,10 +734,19 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
     let batch = verify_cert_v2_batch_differential(&positives, &lean_root())
         .expect("batch Lean differential oracle must succeed");
     for (label, rust_ok, lean_ok) in &batch {
-        assert!(
-            *rust_ok && *lean_ok,
-            "positive V2 parity failure for `{label}`: rust_ok={rust_ok}, lean_ok={lean_ok}"
-        );
+        if *label == "12_LeanWitnessV2" {
+            // Spec 14 PRF-18: offline pure-Rust `check_certificate_v2` MUST reject self-asserted
+            // `LeanWitnessV2 { live_verified: true }`, while live Lean 4 verifies the real theorem!
+            assert!(
+                !*rust_ok && *lean_ok,
+                "Spec 14 PRF-18 violation for `{label}`: expected rust_ok=false (offline reject), lean_ok=true (live verify), got rust_ok={rust_ok}, lean_ok={lean_ok}"
+            );
+        } else {
+            assert!(
+                *rust_ok && *lean_ok,
+                "positive V2 parity failure for `{label}`: rust_ok={rust_ok}, lean_ok={lean_ok}"
+            );
+        }
     }
 
     // Live full `emit_lean_from_cert_v2` (`by decide` + `checkHopChainV2_sound` + `#print axioms`)
@@ -750,10 +761,18 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
         );
         let diff = verify_cert_v2_differential(cert, &lean_root())
             .unwrap_or_else(|e| panic!("`{label}` differential failed: {e}"));
-        assert!(
-            diff.agreed && diff.rust_ok && diff.lean_ok,
-            "`{label}` failed live `by decide` verification: {diff:?}"
-        );
+        if *label == "12_LeanWitnessV2" {
+            // Spec 14 PRF-18: offline Rust rejects self-asserted LeanWitnessV2; live Lean accepts real theorem.
+            assert!(
+                !diff.rust_ok && diff.lean_ok,
+                "`{label}` expected offline Rust reject & live Lean accept under PRF-18: {diff:?}"
+            );
+        } else {
+            assert!(
+                diff.agreed && diff.rust_ok && diff.lean_ok,
+                "`{label}` failed live `by decide` verification: {diff:?}"
+            );
+        }
     }
 
     // Verify forged `LeanWitnessV2 { theorem_name: "NonExistent.FakeThm", live_verified: true }`
@@ -780,6 +799,58 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
 #[test]
 fn end_to_end_oven_fixtures_v2_dual_verification() {
     let _guard = lean_bench_rwlock().read().unwrap();
+    // 1. Real non-fabricated `.oven` fixtures that faithfully lower to V2 `ProgramEquiv`
+    //    and `ReductionV2` over exact AST `GameIr`s MUST dual-verify in BOTH Rust and live Lean 4!
+    let honest_prhl_src = r#"
+level L3
+module Honest_V2_Prhl:
+  game G0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+
+  game G1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+
+  theorem swap_equiv
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let ast = proofoven_syntax::parse(honest_prhl_src).expect("parse honest V2 pRHL spec");
+    let compiled = lower_and_check(ast);
+    let report = prove_ir(
+        &compiled.ir,
+        &ProverConfig {
+            strict_l3: true,
+            cli_strict: true,
+            ..ProverConfig::default()
+        },
+    );
+    assert_eq!(report.verdict, OvenVerdict::Baked, "{:?}", report.diagnostics);
+    let certs = try_emit_certcheck_v2(&compiled.ir, &report, true)
+        .expect("honest ProgramEquiv `.oven` must emit V2 cert without fabrication");
+    assert_eq!(certs.len(), 1);
+    assert!(matches!(
+        certs[0].hops[0].evidence,
+        HopEvidenceV2::ProgramEquiv { .. }
+    ));
+    let reports = verify_with_certcheck_v2_and_lean(&compiled.ir, &report, true, &lean_root())
+        .expect("honest ProgramEquiv V2 dual verify must succeed");
+    assert_eq!(reports.len(), 1);
+    assert!(
+        reports[0].agreed && reports[0].rust_ok && reports[0].lean_ok,
+        "honest ProgramEquiv V2 dual verify failed: {:?}",
+        reports[0]
+    );
+
+    // 2. Spec 14 PRF-17: Existing phase09 `.oven` reduction fixtures prove `Baked` in prover and
+    //    dual-verify in V1 (`phase9_reduction_endpoint_differential_tests`), while V2 bridge now
+    //    HONESTLY refuses to substitute synthetic games when real AST lowering differs from
+    //    `inline_all_oracle_calls` without replayable V2 pRHL steps.
     let fixtures = [
         "tests/phase09/elgamal_ddh_verified_reduction.oven",
         "tests/phase09/prf_ind_cpa_verified_reduction.oven",
@@ -803,26 +874,16 @@ fn end_to_end_oven_fixtures_v2_dual_verification() {
             "{rel} should prove to Baked: {:?}",
             report.diagnostics
         );
-
-        let certs = emit_certcheck_v2(&compiled.ir, &report, true);
-        assert_eq!(certs.len(), 1, "{rel}: expected 1 V2 cert");
+        // Must NOT fabricate synthetic V2 games; `try_emit_certcheck_v2` returns Err cleanly.
         assert!(
-            matches!(certs[0].hops[0].evidence, HopEvidenceV2::ReductionV2 { .. }),
-            "{rel}: expected real ReductionV2 hop, got {:?}",
-            certs[0].hops[0].evidence
+            try_emit_certcheck_v2(&compiled.ir, &report, true).is_err(),
+            "{rel}: Spec 14 PRF-17 requires refusing synthetic V2 game substitution"
         );
-
-        let reports = verify_with_certcheck_v2_and_lean(&compiled.ir, &report, true, &lean_root())
-            .unwrap_or_else(|e| panic!("{rel}: V2 dual verify failed: {e}"));
-        assert_eq!(reports.len(), 1);
-        assert!(
-            reports[0].agreed && reports[0].rust_ok && reports[0].lean_ok,
-            "{rel}: V2 dual verify failed: {:?}",
-            reports[0]
-        );
+        assert!(emit_certcheck_v2(&compiled.ir, &report, true).is_empty());
     }
 
-    // Admitted `.oven` theorem MUST emit a failing V2 cert rejected by BOTH Rust and Lean 4!
+    // 3. Spec 14 PRF-16 & PRF-17: Admitted or empty-proof `.oven` theorems MUST return `Err(...)`
+    //    instead of fabricating `default_canonical_game` or `G0 == G0` certificates!
     let admitted_src = r#"
 level L3
 module Admitted_V2_Test:
@@ -841,13 +902,38 @@ module Admitted_V2_Test:
             ..ProverConfig::default()
         },
     );
-    let reports = verify_with_certcheck_v2_and_lean(&compiled.ir, &report, true, &lean_root())
-        .expect("admitted V2 dual check must execute");
-    assert_eq!(reports.len(), 1);
     assert!(
-        reports[0].agreed && !reports[0].rust_ok && !reports[0].lean_ok,
-        "admitted `.oven` theorem MUST be rejected by BOTH Rust and Lean 4: {:?}",
-        reports[0]
+        verify_with_certcheck_v2_and_lean(&compiled.ir, &report, true, &lean_root()).is_err(),
+        "Spec 14 PRF-17: admitted theorem with missing AST games must return Err, not fabricate V2 cert"
+    );
+
+    let empty_proof_src = r#"
+level L3
+module Empty_V1_V2_Test:
+  game G0:
+    return 0
+  game G1:
+    return 1
+  theorem empty_thm
+    claim: G0 === G1
+    bound: 0
+"#;
+    let empty_ast = proofoven_syntax::parse(empty_proof_src).expect("parse empty proof");
+    let empty_compiled = lower_and_check(empty_ast);
+    let empty_report = prove_ir(
+        &empty_compiled.ir,
+        &ProverConfig {
+            strict_l3: true,
+            ..ProverConfig::default()
+        },
+    );
+    assert!(
+        try_emit_certcheck_v1(&empty_compiled.ir, &empty_report, true).is_err(),
+        "Spec 14 PRF-16: unproved empty-proof theorem must return Err from try_emit_certcheck_v1"
+    );
+    assert!(
+        try_emit_certcheck_v2(&empty_compiled.ir, &empty_report, true).is_err(),
+        "Spec 14 PRF-17: unproved empty-proof theorem must return Err from try_emit_certcheck_v2"
     );
 }
 
@@ -2222,6 +2308,8 @@ fn build_10_hop_v2_cert() -> ProofCertificateV2 {
 
 #[test]
 fn gate5_performance_benchmarks_rust_under_2ms_and_lean_under_5s() {
+    // Acquire write lock before timing so neither Rust nor Lean measurements are distorted by sibling parallel tests.
+    let _bench_guard = lean_bench_rwlock().write().unwrap();
     let cert = build_10_hop_v2_cert();
     let limits = CheckLimits::default();
 
@@ -2248,8 +2336,6 @@ fn gate5_performance_benchmarks_rust_under_2ms_and_lean_under_5s() {
 
     // Live Lean 4 multi-hop verification (`by decide` + `checkHopChainV2_sound` + `#print axioms`)
     // on a rich 4-hop V2 certificate (DDH ReductionV2 + ProgramEquiv + BirthdayBound + SchwartzZippel).
-    // Acquire write lock so wall-clock measurement is not distorted by sibling parallel Lean tests.
-    let _bench_guard = lean_bench_rwlock().write().unwrap();
     let lean_cert = build_multi_hop_lean_bench_cert();
     let t0 = Instant::now();
     let diff = verify_cert_v2_differential(&lean_cert, &lean_root())

@@ -158,19 +158,37 @@ fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
     );
     assert!(ub_out.contains("E_ADEQ_PROTOCOL_IDENTITY_MISMATCH"));
 
-    for clean in [
-        "tests/phase01/algorithms/aes128.oven",
-        "tests/phase01/algorithms/psi_ca.oven",
-        "benchmarks/psi/psi_ca.oven",
-        "benchmarks/psi/psi_sum.oven",
-        "benchmarks/psi/psi_ecdh.oven",
-    ] {
+    // Bare AES-128 file has no security claims -> NoClaims (exit 0) + no attack found.
+    {
+        let clean = "tests/phase01/algorithms/aes128.oven";
         let out = run_oven(&["bake", clean, "--format", "plain"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             out.status.code(),
             Some(0),
             "expected a clean bake (exit 0) on {clean}:\n{stdout}"
+        );
+        assert!(stdout.contains("NO ATTACK FOUND WITHIN MODEL"));
+    }
+
+    // Wave 1' (Spec 15 F3): PSI files use unchecked tactics (stat_tvd, hinted egg, realizes) at L3,
+    // so they fail closed as UNDERBAKED (exit 3, E_PROVER_UNCHECKED_TACTIC) with zero attacks found.
+    for f3_underbaked in [
+        "tests/phase01/algorithms/psi_ca.oven",
+        "benchmarks/psi/psi_ca.oven",
+        "benchmarks/psi/psi_sum.oven",
+        "benchmarks/psi/psi_ecdh.oven",
+    ] {
+        let out = run_oven(&["bake", f3_underbaked, "--format", "plain"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected UNDERBAKED (exit 3 under Wave 1' F3) on {f3_underbaked}:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("UNDERBAKED") && stdout.contains("E_PROVER_UNCHECKED_TACTIC"),
+            "expected UNDERBAKED + E_PROVER_UNCHECKED_TACTIC on {f3_underbaked}:\n{stdout}"
         );
         assert!(stdout.contains("NO ATTACK FOUND WITHIN MODEL"));
     }

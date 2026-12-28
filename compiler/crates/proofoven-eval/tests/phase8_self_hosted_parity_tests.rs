@@ -1015,12 +1015,16 @@ fn test_phase8_parity_rsa_oaep_and_pss() {
         seed: 8017,
         ..Default::default()
     });
-    let Value::Tuple(kp1) = call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut s).unwrap()
+    // STD-13: explicit allow_insecure_bits=true opt-in for fast 768-bit parity test keys
+    let allow_toy = [("allow_insecure_bits".to_string(), Value::Bool(true))];
+    let Value::Tuple(kp1) =
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut s).unwrap()
     else {
         unreachable!()
     };
     let (pk1, sk1) = (kp1[0].clone(), kp1[1].clone());
-    let Value::Tuple(kp2) = call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut s).unwrap()
+    let Value::Tuple(kp2) =
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut s).unwrap()
     else {
         unreachable!()
     };
@@ -1575,8 +1579,10 @@ fn test_phase8_timing_comparison_self_hosted_vs_rust_ref() {
     let msg32 = Value::Bytes(vec![0x55u8; 32]);
 
     let mut prep = EvalSession::new(EvalOptions { seed: 42, ..Default::default() });
+    // STD-13: explicit allow_insecure_bits=true opt-in for fast 1024-bit parity benchmark key
+    let allow_toy = [("allow_insecure_bits".to_string(), Value::Bool(true))];
     let Value::Tuple(rsa_kp) =
-        call_builtin("RSA_OAEP.keygen", &[Value::Int(1024)], &[], &mut prep).unwrap()
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(1024)], &allow_toy, &mut prep).unwrap()
     else {
         unreachable!()
     };

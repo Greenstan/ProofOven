@@ -23,11 +23,12 @@ ProofOven provides exact arbitrary-precision integer number theory, finite exten
 - `mod_inv(a: Int, n: Int) -> Int` — modular multiplicative inverse `a^-1 mod n` (requires `gcd(a, n) == 1`)
 - `mod_pow(base: Int, exp: Int, n: Int) -> Int` — fast square-and-multiply `base^exp mod n` (supports negative `exp` when `gcd(base, n) == 1`)
 - `crt(remainders: Int[*], moduli: Int[*]) -> Int` — Chinese Remainder Theorem solver (requires pairwise coprime `moduli` and `len(remainders) == len(moduli)`)
-- `is_prime(n: Int) -> Bool` — deterministic / Baillie-PSW primality test
-- `totient(n: Int) -> Int` — Euler's totient function $\varphi(n)$ for $n \ge 1$
-- `is_primitive_root(g: Int, p: Int) -> Bool` — returns `true` iff `g` generates $\mathbb{Z}_p^*$ ($p \ge 2$)
-- `find_generator(p: Int) -> Int` — returns the smallest primitive root modulo prime $p \ge 2$
-- `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`, `min(a, b)`, `max(a, b)`
+- `is_prime(n: Int) -> Bool` : Baillie-PSW primality test (`STD-02`: strong base-2 Miller-Rabin combined with a Lucas probable-prime check over arbitrary-precision `BigInt`), rejecting strong pseudoprimes to bases 2..37/2..41 (such as `318665857834031151167461`), Carmichael numbers, and perfect squares
+- `totient(n: Int) -> Int` : Euler's totient function $\varphi(n)$ for $n \ge 1$
+- `is_primitive_root(g: Int, p: Int) -> Bool` : returns `true` iff `g` generates $\mathbb{Z}_p^*$ ($p \ge 2$)
+- `find_generator(p: Int) -> Int` : returns the smallest primitive root modulo prime $p \ge 2$
+- `min(a, b, ...)` / `min(xs)`, `max(a, b, ...)` / `max(xs)` : exact arbitrary-precision `BigInt` comparison (`STD-03`) with no 53-bit IEEE-754 `f64` truncation (falls back to float comparison when float operands are supplied)
+- `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`
 
 #### Runnable Examples (CRT, Extended GCD, Totient & Primitive Roots)
 
@@ -122,12 +123,13 @@ test "GF(2^8) and Z(n) arithmetic":
 
 #### API & Signatures
 
-- `Matrix(F, rows_data)` — constructs a typed matrix over field/ring `F`
-- `A * B`, `M * v`, `mat_mul(A, B)` — matrix-matrix and matrix-vector multiplication over `F`
-- `transpose(A)` (or `A.T`) — matrix transpose
-- `det(A)` — exact determinant over `F`
-- `inv(A)` — exact matrix inverse over `F`
-- `rref(A)` — reduced row-echelon form over `F`
+- `Matrix(F, rows_data)` : constructs a typed matrix over field/ring `F`
+- `A * B`, `M * v`, `mat_mul(A, B, p?)` : matrix-matrix and matrix-vector multiplication over `F` or modulo `p`
+- `transpose(A)` (or `A.T`) : matrix transpose
+- `det(A, p?)` : exact determinant over `F` or modulo `p`
+- `inv(A, p?)` : exact matrix inverse over `F` or modulo `p`
+- `rref(A, p?)` : reduced row-echelon form over `F` or modulo `p`
+- **Modulus validation (`STD-07`):** Passing a modulus `p <= 0` to `det`, `inv`, `rref`, or `mat_mul` returns a clean runtime error (`modulus must be positive`) instead of panicking.
 
 #### Runnable Example
 
@@ -169,9 +171,9 @@ For exact integer lattice bases, LLL/BKZ reduction, HNF canonicalization, SVP/CV
 
 #### API & Signatures
 
-- `poly_eval(coeffs: Int[*], x: Int, p?: Int) -> Int` — evaluates `coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ... (mod p)` (constant term **first**; `p` defaults to 256-bit field prime)
-- `lagrange_interp(points: (Int, Int)[*]) -> Int[*]` — **1-arg form:** returns interpolated polynomial coefficients `[c_0, c_1, ...]`
-- `lagrange_interp(points: (Int, Int)[*], x: Int, p?: Int) -> Int` — **2- or 3-arg form:** evaluates the unique interpolating polynomial directly at `x` (modulo optional prime `p`)
+- `poly_eval(coeffs: Int[*], x: Int, p?: Int) -> Int` : evaluates `coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ... (mod p)` (constant term **first**; `p` defaults to 256-bit field prime). Rejects `p <= 0` with a clean error (`modulus must be positive`, `STD-07`)
+- `lagrange_interp(points: (Int, Int)[*]) -> Int[*]` : **1-arg form:** returns interpolated polynomial coefficients `[c_0, c_1, ...]`
+- `lagrange_interp(points: (Int, Int)[*], x: Int, p?: Int) -> Int` : **2- or 3-arg form:** evaluates the unique interpolating polynomial directly at `x` (modulo optional prime `p`; rejects `p <= 0` with `modulus must be positive`, `STD-07`)
 - `ntt(v: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — forward Number Theoretic Transform over `Z_3329`
 - `intt(v_hat: Int[*], device = "auto" | "cpu" | "gpu") -> Int[*]` — inverse NTT over `Z_3329`
 - `NTT_trace(poly: Int[*]) -> Map` — step-by-step Cooley-Tukey DIT NTT trace over `Z_3329` for power-of-2 length in `{2, 4, 8, 16, 32, 64, 128, 256}`; returns `{"result": Int[*], "bit_reversed": Int[*], "stages": Int[*][*]}` where `"result"` matches `ntt(poly)` bit-for-bit

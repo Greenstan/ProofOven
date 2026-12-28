@@ -124,6 +124,21 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
 
     let dir = temp_dir("certify_both_all12");
     let mut total_certs = 0usize;
+    let mut f3_underbaked_count = 0usize;
+    let mut prf04_mismatch_count = 0usize;
+
+    // Wave 1' (Spec 15 F1/F3 & Spec 14 PRF-04/07):
+    // - 4 stdlib modules have mechanically verified reductions -> Proofed (exit 0) + 100% Rust<->Lean cert parity.
+    // - 8 stdlib modules use unchecked tactics (hinted egg, stat_tvd, hybrid, etc.) -> fail-closed Underbaked (exit 3, E_PROVER_UNCHECKED_TACTIC).
+    // - 1 stdlib module (`frontier_advanced.oven`) fails closed on uninterpreted `BLS12_381_gt_pow` `effect_bind` -> Burnt (exit 5, E_PROVER_REDUCTION_ENDPOINT_MISMATCH).
+    let verified_modules: BTreeSet<&str> = [
+        "frontier_modes.oven",
+        "pq_tlp.oven",
+        "rabin_gm_paillier.oven",
+        "zk_and_helpers.oven",
+    ]
+    .into_iter()
+    .collect();
 
     for spec in modules {
         let rel_path = format!("compiler/crates/proofoven-eval/stdlib/{}", spec.file_name);
@@ -154,6 +169,43 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
             "--format",
             "json",
         ]);
+        let j = parse_json(&out);
+
+        if spec.file_name == "frontier_advanced.oven" {
+            // Wave 1' (Spec 14 PRF-04/07): uninterpreted `BLS12_381_gt_pow` effect_bind fails closed.
+            assert_eq!(out.status.code(), Some(5), "frontier_advanced.oven: {j}");
+            assert_eq!(j["verdict"], "Burnt");
+            assert!(
+                j["diagnostics"].as_array().is_some_and(|ds| ds
+                    .iter()
+                    .any(|d| d["code"] == "E_PROVER_REDUCTION_ENDPOINT_MISMATCH")),
+                "expected E_PROVER_REDUCTION_ENDPOINT_MISMATCH on frontier_advanced.oven: {j}"
+            );
+            prf04_mismatch_count += 1;
+            continue;
+        }
+
+        if !verified_modules.contains(spec.file_name) {
+            // Wave 1' (Spec 15 F3): unchecked tactics fail closed as Underbaked (exit 3).
+            assert_eq!(
+                out.status.code(),
+                Some(3),
+                "expected F3 Underbaked (exit 3) on {}\nstdout:\n{}",
+                spec.file_name,
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert_eq!(j["verdict"], "Underbaked", "{}: {j}", spec.file_name);
+            assert!(
+                j["diagnostics"]
+                    .as_array()
+                    .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+                "{}: expected E_PROVER_UNCHECKED_TACTIC: {j}",
+                spec.file_name
+            );
+            f3_underbaked_count += 1;
+            continue;
+        }
+
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -163,15 +215,15 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        let j = parse_json(&out);
         assert_eq!(
             j["ok"], true,
             "{}: expected ok=true, got {}",
             spec.file_name, j
         );
+        // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns Proofed.
         assert_eq!(
-            j["verdict"], "Baked",
-            "{}: expected verdict=Baked, got {}",
+            j["verdict"], "Proofed",
+            "{}: expected verdict=Proofed, got {}",
             spec.file_name, j["verdict"]
         );
         assert_eq!(
@@ -278,16 +330,17 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
         total_certs += certs.len();
     }
 
-    // 12 single-theorem modules + 6 protocol theorems in protocols.oven = 18 certificates
-    assert_eq!(
-        total_certs, 18,
-        "expected 18 total L3 certificates across 13 modules"
-    );
+    // Wave 1' (Spec 15 F1/F3): 4 verified-reduction modules emit 4 dual-checked L3 certs;
+    // 8 modules fail closed with E_PROVER_UNCHECKED_TACTIC; 1 fails closed on effect_bind mismatch.
+    assert_eq!(total_certs, 4, "expected 4 verified L3 stdlib certs under Wave 1' F3");
+    assert_eq!(f3_underbaked_count, 8, "expected 8 F3-underbaked stdlib modules");
+    assert_eq!(prf04_mismatch_count, 1, "expected 1 PRF-04 effect_bind mismatch module");
 
-    // Also verify human-readable output displays the `✓ BAKED` badge cleanly (fast --certify-rust)
+    // Also verify human-readable output displays the `◌ PROOFED` badge cleanly (fast --certify-rust)
+    // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert displays `PROOFED`.
     let human_out = run_oven(&[
         "bake",
-        "compiler/crates/proofoven-eval/stdlib/hmac_sha256.oven",
+        "compiler/crates/proofoven-eval/stdlib/zk_and_helpers.oven",
         "--level",
         "L3",
         "--certify-rust",
@@ -295,8 +348,8 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
     assert_eq!(human_out.status.code(), Some(0));
     let human_stdout = String::from_utf8_lossy(&human_out.stdout);
     assert!(
-        human_stdout.contains("BAKED"),
-        "expected BAKED badge in human output:\n{human_stdout}"
+        human_stdout.contains("PROOFED"),
+        "expected PROOFED badge in human output (Spec 15 F1):\n{human_stdout}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

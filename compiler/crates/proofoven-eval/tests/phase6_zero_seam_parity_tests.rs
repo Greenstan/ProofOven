@@ -900,8 +900,9 @@ fn ascon_hash_op(msg: Bytes) -> Bytes:
 #[test]
 fn parity_ast_vm_rsa_oaep_and_rsa_pss() {
     let src = r#"
-fn oaep_keygen_768() -> (Any, Any):
-  return RSA_OAEP.keygen(768)
+fn oaep_keygen_2048() -> (Any, Any):
+  // STD-13: RSA minimum/default modulus size is 2048 bits
+  return RSA_OAEP.keygen(2048)
 
 fn oaep_rt(pk: Any, sk: Any, msg: Bytes, label: Bytes) -> (Bytes, Any, Bool):
   let ct = RSA_OAEP.encrypt(pk, msg, label)
@@ -925,18 +926,18 @@ fn pss_verify_raw(pk: Any, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
     let mut rng = SplitMix64::new(0x6305_EEEE);
 
     let kp = h
-        .call_and_assert_parity("rsa_keygen_768", "oaep_keygen_768", vec![], 42)
+        .call_and_assert_parity("rsa_keygen_2048", "oaep_keygen_2048", vec![], 42)
         .unwrap();
     let Value::Tuple(kp_items) = kp else {
         panic!("expected (pk, sk)");
     };
     let (pk, sk) = (kp_items[0].clone(), kp_items[1].clone());
 
-    // OAEP: empty msg, 1-byte, max msg (96 - 66 = 30 bytes), wrong label, corrupted ct, truncated ct
+    // OAEP: empty msg, 1-byte, max msg (256 - 66 = 190 bytes), wrong label, corrupted ct, truncated ct
     let oaep_cases = [
         (vec![], vec![]),
         (vec![0x00], b"lbl".to_vec()),
-        (vec![0xFF; 30], b"max-len-label".to_vec()),
+        (vec![0xFF; 190], b"max-len-label".to_vec()),
     ];
     for (idx, (msg, label)) in oaep_cases.iter().enumerate() {
         let v = h
@@ -989,7 +990,7 @@ fn pss_verify_raw(pk: Any, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
         assert_eq!(bad_pad, Value::Unit);
     }
 
-    // Oversized OAEP message (31 bytes > max 30 for 768-bit key) -> identical Err
+    // Oversized OAEP message (191 bytes > max 190 for 2048-bit key) -> identical Err
     assert!(h
         .call_and_assert_parity(
             "oaep_oversized",
@@ -997,7 +998,7 @@ fn pss_verify_raw(pk: Any, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
             vec![
                 pk.clone(),
                 sk.clone(),
-                Value::Bytes(vec![0xAA; 31]),
+                Value::Bytes(vec![0xAA; 191]),
                 Value::Bytes(vec![]),
             ],
             350,
@@ -1005,7 +1006,7 @@ fn pss_verify_raw(pk: Any, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
         .is_err());
 
     // Truncated / empty / oversized ciphertext -> identical Unit (None)
-    for bad_len in [0usize, 1, 65, 95, 97] {
+    for bad_len in [0usize, 1, 65, 255, 257] {
         let rej = h
             .call_and_assert_parity(
                 &format!("oaep_bad_ct_len_{bad_len}"),

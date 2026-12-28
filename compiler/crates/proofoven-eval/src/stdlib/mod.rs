@@ -625,6 +625,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("ChaCha20".to_string(), crypto::chacha20_namespace());
     env.insert("MLKEM".to_string(), crypto::mlkem_namespace());
     env.insert("P256".to_string(), crypto::p256_namespace());
+    env.insert("P384".to_string(), crypto::p384_namespace());
     env.insert("Ristretto255".to_string(), crypto::ristretto255_namespace());
     env.insert("BLS12_381".to_string(), crypto::bls12_381_namespace());
     env.insert("PrimeOrderGroup".to_string(), crypto::p256_namespace());
@@ -686,7 +687,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
     env.insert("Curve".to_string(), make_namespace("Curve", vec![
         ("P256", crypto::p256_namespace()),
-        ("P384", crypto::p256_namespace()),
+        ("P384", crypto::p384_namespace()),
         ("Ristretto255", crypto::ristretto255_namespace()),
         ("BLS12_381", crypto::bls12_381_namespace()),
     ]));
@@ -890,6 +891,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                     "std.ec",
                     vec![
                         ("P256", crypto::p256_namespace()),
+                        ("P384", crypto::p384_namespace()),
                         ("Ristretto255", crypto::ristretto255_namespace()),
                         ("BLS12_381", crypto::bls12_381_namespace()),
                         ("batch_ec_mul", make_builtin_fn("batch_ec_mul")),

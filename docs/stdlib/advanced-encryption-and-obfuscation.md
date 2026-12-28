@@ -199,13 +199,13 @@ test "ABE BSW07 threshold CP-ABE & collusion resistance":
 - `PuncturedPRF.puncture(k, x_star) -> k_punct` *(returns 128 sibling copath nodes hiding `F(k, x_star)`)*
 - `PuncturedPRF.eval_punctured(k_punct, x) -> Bytes(32) | ()` *(matches `eval(k, x)` for all `x != x_star`; returns `()` at `x == x_star`)*
 
-**`iO` (Executable Model & Sahai–Waters `iO` -> PKE):**
+**`iO` (Executable Model & Sahai-Waters `iO` -> PKE):**
 - `iO.obfuscate(tag, table_or_spec) -> obf` *(salted obfuscated lookup representation for finite circuit tables/maps)*
 - `iO.eval(obf, x) -> val | ()` *(evaluates an obfuscated circuit or raw table/spec on input `x`)*
 - `iO.check_equiv(c0, c1, domain) -> Bool` *(verifies `eval(c0, x) == eval(c1, x)` for every `x` in `domain`)*
-- `iO.sw_pke_keygen() -> (pk, sk)` *(Sahai–Waters punctured-PRF public-key encryption keygen)*
-- `iO.sw_pke_encrypt(pk, msg) -> ct` *(encrypts via PRG tag `t = PRG(r)` and `PuncturedPRF.eval`)*
-- `iO.sw_pke_decrypt(sk, ct) -> msg | ()` *(decrypts using the master punctured-PRF key `sk`)*
+- `iO.sw_pke_keygen() -> (pk, sk)` *(Sahai-Waters punctured-PRF public-key encryption keygen, `STD-04`: `pk` contains only an opaque `obf_handle` referencing an evaluator-managed obfuscated PRF program, with zero `sk.prf_key` bytes or `__obf_prf_key` field leaked into `pk`; bit-exact 3-way parity across VM, AST, and Rust reference modes)*
+- `iO.sw_pke_encrypt(pk, msg) -> ct` *(evaluates the opaque `obf_handle` on fresh randomness `r` to derive PRG tag `t` and one-time AEAD key; rejects forged or unknown handles cleanly)*
+- `iO.sw_pke_decrypt(sk, ct) -> msg | ()` *(decrypts using the master punctured-PRF key `sk.prf_key`; passing `pk` in place of `sk` fails cleanly)*
 
 #### Runnable Example
 

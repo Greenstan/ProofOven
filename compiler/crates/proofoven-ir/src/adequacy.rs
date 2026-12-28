@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
-    callee_base_name, collect_all_top_decls, collect_expr_idents, collect_used_parties,
-    format_expr, is_quantum_text, lower_protocol_irs, parse_corruption_threshold, root_ident,
+    callee_base_name, collect_all_top_decls, collect_expr_idents, collect_stmts_idents,
+    collect_used_parties, extract_cohorts, format_expr, is_quantum_text, lower_protocol_irs,
+    parse_corruption_threshold, root_ident,
 };
+use crate::threat::{parse_structured_threat, ThreatThreshold};
 use crate::types::{CorruptionMode, ProtoItem, TypedIr};
 
 /// Run Model Adequacy Gates 1–5 on `TypedIr`.
@@ -1287,13 +1289,241 @@ fn body_has_cohorts(stmts: &[Spanned<ProtoStmt>]) -> bool {
     })
 }
 
+fn collect_checked_party_uses(
+    body: &[Spanned<ProtoStmt>],
+    allowed: &BTreeSet<String>,
+) -> Vec<(String, Span)> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let all_allowed_upper = !allowed.is_empty()
+        && allowed
+            .iter()
+            .all(|p| p.bytes().next().is_some_and(|b| b.is_ascii_uppercase()));
+    collect_checked_party_uses_proto(body, allowed, all_allowed_upper, &mut seen, &mut out);
+    out
+}
+
+fn push_checked_party(
+    name: &str,
+    span: Span,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    if !name.is_empty() && seen.insert(name.to_string()) {
+        out.push((name.to_string(), span));
+    }
+}
+
+fn is_formal_handler_param(
+    ident: &str,
+    trigger: &str,
+    guard: Option<&Spanned<Expr>>,
+    body: &[Spanned<Stmt>],
+    allowed: &BTreeSet<String>,
+    all_allowed_upper: bool,
+) -> bool {
+    if allowed.contains(ident) {
+        return false;
+    }
+    let starts_lower = ident
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase());
+    if !starts_lower {
+        return false;
+    }
+    let mut body_idents = BTreeSet::new();
+    if let Some(g) = guard {
+        collect_expr_idents(&g.node, &mut body_idents);
+    }
+    collect_stmts_idents(body, &mut body_idents);
+    let used_in_body = body_idents.contains(ident);
+
+    if trigger == "heal" {
+        // `on_heal(member):` / `on_heal(v):` binds a formal party variable when lowercase.
+        all_allowed_upper || used_in_body
+    } else if trigger == "corrupt" {
+        // `on corrupt(p): ... p ...` is only treated as a formal binding when actually bound and
+        // used as a variable while all declared party labels are uppercase.
+        all_allowed_upper && used_in_body
+    } else {
+        false
+    }
+}
+
+fn collect_checked_party_uses_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    allowed: &BTreeSet<String>,
+    all_allowed_upper: bool,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::State(_) => {}
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                collect_checked_party_uses_proto(body, allowed, all_allowed_upper, seen, out);
+            }
+            ProtoStmt::PartyBlock { party, body } => {
+                push_checked_party(party, item.span, seen, out);
+                collect_checked_party_uses_stmts(body, seen, out);
+            }
+            ProtoStmt::SendArrow { from, to, .. } => {
+                push_checked_party(from, item.span, seen, out);
+                push_checked_party(to, item.span, seen, out);
+            }
+            ProtoStmt::OnHandler {
+                trigger,
+                args,
+                guard,
+                body,
+            } => {
+                if trigger == "cohort" {
+                    continue;
+                }
+                match trigger.as_str() {
+                    "input" | "recv" => {
+                        if let Some(first) = args.first() {
+                            if let Expr::Ident(p) = &first.node {
+                                push_checked_party(p, first.span, seen, out);
+                            }
+                        }
+                    }
+                    "corrupt" | "heal" => {
+                        for arg in args {
+                            if let Expr::Ident(p) = &arg.node {
+                                if !is_formal_handler_param(
+                                    p,
+                                    trigger.as_str(),
+                                    guard.as_ref(),
+                                    body,
+                                    allowed,
+                                    all_allowed_upper,
+                                ) {
+                                    push_checked_party(p, arg.span, seen, out);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                collect_checked_party_uses_stmts(body, seen, out);
+            }
+            ProtoStmt::Stmt(s) => {
+                collect_checked_party_uses_single_stmt(s, item.span, seen, out);
+            }
+        }
+    }
+}
+
+fn collect_checked_party_uses_stmts(
+    stmts: &[Spanned<Stmt>],
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    for s in stmts {
+        collect_checked_party_uses_single_stmt(&s.node, s.span, seen, out);
+    }
+}
+
+fn collect_checked_party_uses_single_stmt(
+    stmt: &Stmt,
+    span: Span,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    match stmt {
+        Stmt::Deliver { party, .. } => push_checked_party(party, span, seen, out),
+        Stmt::Send { to, .. } => push_checked_party(to, span, seen, out),
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            collect_checked_party_uses_stmts(body, seen, out);
+        }
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_checked_party_uses_stmts(then_branch, seen, out);
+            if let Some(eb) = else_branch {
+                collect_checked_party_uses_stmts(eb, seen, out);
+            }
+        }
+        Stmt::Match { arms, .. } => {
+            for (_, body) in arms {
+                collect_checked_party_uses_stmts(body, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_threat_clause(
+    kind: &str,
+    name: &str,
+    threat_str: &str,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) -> Option<crate::threat::ParsedThreat> {
+    match parse_structured_threat(threat_str) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            let mut d = DiagnosticEnvelope::error(
+                "E_THREAT_INVALID",
+                OvenVerdict::Raw,
+                span,
+                format!(
+                    "{kind} '{name}' has invalid threat clause '{threat_str}': {}",
+                    err.message
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError);
+            if let Some(sug) = &err.suggestion {
+                if let Some(bad) = &err.bad_token {
+                    d = d.with_repair(format!(
+                        "Replace '{bad}' with '{sug}', or use valid structured threat tokens (e.g. `malicious static (1-of-2, PPT) in ROM(H)`)."
+                    ));
+                } else {
+                    d = d.with_repair(format!("Did you mean '{sug}'?"));
+                }
+            } else {
+                d = d.with_repair(
+                    "Use valid structured threat tokens (e.g. `semi-honest (1-of-2, PPT)`, `malicious static (1-of-2, PPT) in ROM(H)`, `Mobile(threshold: 1)`, or `label \"...\"`).",
+                );
+            }
+            diags.push(d);
+            None
+        }
+    }
+}
+
 fn gate7_party_declarations(
     ir: &TypedIr,
     decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
-    // 1. Collect declared parties from every Functionality and reject empty `parties:`
-    //    unless the functionality declares a dynamic `cohort`.
+    // 0. Structured threat model validation on every Theorem and Lemma (PRO-01, PRF-09, F6).
+    //    (Protocol threats are validated below alongside threshold/capacity checks.)
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Theorem { name, headers, .. } => {
+                if let Some(threat_str) = &headers.threat {
+                    validate_threat_clause("theorem", name, threat_str, decl.span, diags);
+                }
+            }
+            TopDecl::Lemma { name, headers, .. } => {
+                if let Some(threat_str) = &headers.threat {
+                    validate_threat_clause("lemma", name, threat_str, decl.span, diags);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 1. Collect declared parties from every Functionality, reject empty `parties:`
+    //    unless the functionality declares a dynamic `cohort`, and validate all party
+    //    labels referenced in functionality handlers / `deliver` / arrows (PRO-04).
     let mut func_parties: BTreeMap<&str, (&[String], Span)> = BTreeMap::new();
     for decl in decls {
         if let TopDecl::Functionality {
@@ -1303,7 +1533,8 @@ fn gate7_party_declarations(
             ..
         } = &decl.node
         {
-            let has_cohorts = body_has_cohorts(body);
+            let func_cohorts = extract_cohorts(body);
+            let has_cohorts = !func_cohorts.is_empty() || body_has_cohorts(body);
             if parties.is_empty() && !has_cohorts {
                 diags.push(
                     DiagnosticEnvelope::error(
@@ -1320,13 +1551,47 @@ fn gate7_party_declarations(
                     )),
                 );
             }
+            if !parties.is_empty() {
+                let mut func_allowed: BTreeSet<String> = BTreeSet::new();
+                let mut func_allowed_ordered: Vec<String> = Vec::new();
+                for p in parties {
+                    if func_allowed.insert(p.clone()) {
+                        func_allowed_ordered.push(p.clone());
+                    }
+                }
+                for c in &func_cohorts {
+                    if func_allowed.insert(c.name.clone()) {
+                        func_allowed_ordered.push(c.name.clone());
+                    }
+                }
+                let valid_list = func_allowed_ordered.join(", ");
+                for (used_party, use_span) in collect_checked_party_uses(body, &func_allowed) {
+                    if !func_allowed.contains(&used_party) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_UNKNOWN_PARTY",
+                                OvenVerdict::Underbaked,
+                                use_span,
+                                format!(
+                                    "functionality '{name}' references undeclared party '{used_party}' (valid parties declared by functionality '{name}': [{valid_list}])"
+                                ),
+                            )
+                            .with_cause(BurnCause::AdequacyCollapse)
+                            .with_repair(format!(
+                                "Replace '{used_party}' with one of the declared parties ({valid_list}), or add '{used_party}' to `parties:`."
+                            )),
+                        );
+                    }
+                }
+            }
             func_parties.insert(name.as_str(), (parties.as_slice(), decl.span));
         }
     }
 
     let proto_irs = lower_protocol_irs(&ir.ast);
 
-    // 2. Validate every Protocol against declared / inherited parties and `t-of-n` threat counts.
+    // 2. Validate every Protocol against declared / inherited parties, structured threat
+    //    grammar, Mobile(threshold: k) bounds, and `t-of-n` threat counts.
     let mut proto_ir_idx = 0usize;
     for decl in decls {
         let TopDecl::Protocol {
@@ -1440,9 +1705,10 @@ fn gate7_party_declarations(
             );
         }
 
-        // 2b. Validate every party label used in protocol body against `allowed`.
+        // 2b. Validate every party label used in protocol body (including `on corrupt` / `on heal`)
+        //     against `allowed`.
         if !allowed.is_empty() {
-            let used = collect_used_parties(body);
+            let used = collect_checked_party_uses(body, &allowed);
             let valid_list = allowed_ordered.join(", ");
             for (used_party, use_span) in used {
                 if !allowed.contains(&used_party) {
@@ -1464,9 +1730,81 @@ fn gate7_party_declarations(
             }
         }
 
-        // 2c. Validate concrete `t-of-n` corruption thresholds in `threat`.
+        // Compute total static + concrete cohort capacity for threshold bounds checks.
+        let capacity: Option<usize> = if !allowed.is_empty() || !cohorts.is_empty() {
+            let static_count = allowed
+                .iter()
+                .filter(|p| !cohort_names.contains(*p))
+                .count();
+            let mut cap = Some(static_count);
+            for c in cohorts {
+                match (cap, c.size_const) {
+                    (Some(acc), Some(sz)) => {
+                        cap = acc.checked_add(sz as usize);
+                    }
+                    _ => {
+                        cap = None;
+                    }
+                }
+            }
+            cap
+        } else {
+            None
+        };
+
+        // 2c. Validate structured threat grammar, `Mobile(threshold: k)`, and concrete `t-of-n`.
         if let Some(threat_str) = threat {
-            if let Some((t, n)) = parse_corruption_threshold(threat_str) {
+            let parsed = validate_threat_clause("protocol", name, threat_str, decl.span, diags);
+
+            // Mobile(threshold: k) bounds check (PRO-01)
+            if let Some(ref p) = parsed {
+                if let Some(k) = p.mobile_threshold {
+                    if k == 0 {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_ADEQ_THREAT_PARTY_COUNT",
+                                OvenVerdict::Underbaked,
+                                decl.span,
+                                format!(
+                                    "protocol '{name}' declares Mobile corruption threshold 0 in threat '{threat_str}' (requires threshold >= 1)"
+                                ),
+                            )
+                            .with_cause(BurnCause::AdequacyCollapse)
+                            .with_repair(format!(
+                                "Set `Mobile(threshold: k)` in protocol '{name}' with k >= 1."
+                            )),
+                        );
+                    } else if let Some(cap) = capacity {
+                        if cap > 0 && k > cap {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_ADEQ_THREAT_PARTY_COUNT",
+                                    OvenVerdict::Underbaked,
+                                    decl.span,
+                                    format!(
+                                        "protocol '{name}' declares Mobile corruption threshold {k} in threat '{threat_str}' which exceeds its total party/cohort capacity {cap}"
+                                    ),
+                                )
+                                .with_cause(BurnCause::AdequacyCollapse)
+                                .with_repair(format!(
+                                    "Lower the Mobile threshold to at most {cap} (e.g. `Mobile(threshold: {})`) or increase declared party/cohort capacity.",
+                                    cap
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let concrete_t_of_n = parsed
+                .as_ref()
+                .and_then(|p| match &p.threshold {
+                    Some(ThreatThreshold::Concrete { corrupt, total }) => Some((*corrupt, *total)),
+                    _ => None,
+                })
+                .or_else(|| parse_corruption_threshold(threat_str));
+
+            if let Some((t, n)) = concrete_t_of_n {
                 if n == 0 || t > n {
                     diags.push(
                         DiagnosticEnvelope::error(
@@ -1483,21 +1821,6 @@ fn gate7_party_declarations(
                         )),
                     );
                 } else if !allowed.is_empty() {
-                    let static_count = allowed
-                        .iter()
-                        .filter(|p| !cohort_names.contains(*p))
-                        .count();
-                    let mut capacity = Some(static_count);
-                    for c in cohorts {
-                        match (capacity, c.size_const) {
-                            (Some(acc), Some(sz)) => {
-                                capacity = acc.checked_add(sz as usize);
-                            }
-                            _ => {
-                                capacity = None;
-                            }
-                        }
-                    }
                     if let Some(cap) = capacity {
                         if n > cap {
                             let valid_list = allowed_ordered.join(", ");

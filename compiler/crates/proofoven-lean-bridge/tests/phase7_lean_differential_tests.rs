@@ -281,26 +281,67 @@ fn differential_parity_valid_real_oven_protocols_and_speedup_benchmark() {
 
     let mut valid_cases: Vec<(String, ProofCertificateV1, bool)> = Vec::new();
 
-    // Real `.oven` protocol files directly from the repository:
-    let repo_files: &[(&str, &str)] = &[
+    // Mechanically verified L3 `.oven` fixtures directly from the repository:
+    let verified_repo_files: &[(&str, &str)] = &[
+        (
+            "ElGamal_DDH_Verified_Reduction",
+            "tests/phase09/elgamal_ddh_verified_reduction.oven",
+        ),
+        (
+            "PRF_IND_CPA_Verified_Reduction",
+            "tests/phase09/prf_ind_cpa_verified_reduction.oven",
+        ),
+        ("FROST_MuSig2", "tests/phase05/ex19_frost_musig2.oven"),
+    ];
+
+    for (label, rel_path) in verified_repo_files {
+        let full = repo_root().join(rel_path);
+        let src = std::fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+        let certs = compile_oven_to_certs(label, &src);
+        let cert = certs.last().unwrap().clone();
+        valid_cases.push(((*label).to_string(), cert, true));
+    }
+
+    // Spec 15 F3: Legacy unchecked-tactic L3 fixtures (`egg(hints)`, `stat_tvd`, `h_coeff`, `indiff`,
+    // `agm`, `forking`, `hybrid`, `realizes`) now fail closed (`Underbaked`, `E_PROVER_UNCHECKED_TACTIC`)
+    // instead of falsely baking at L3.
+    let unchecked_repo_files: &[(&str, &str)] = &[
         ("OTP_Shamir_IT", "tests/phase05/basic_01_otp_shamir_it.oven"),
         ("ElGamal_Schnorr_FS", "tests/phase05/basic_02_elgamal_schnorr_fs.oven"),
         ("PSICA_MLKEM768", "tests/phase05/basic_03_psi_ca_and_mlkem768.oven"),
         ("EvenMansour_HCoeff", "tests/phase06/p65_paradigms/even_mansour_hcoeff.oven"),
         ("Sponge_Keccak_Indiff", "tests/phase06/p65_paradigms/sponge_keccak_indiff.oven"),
         ("KZG_AGM", "tests/phase06/p65_paradigms/kzg_eval_agm.oven"),
-        ("FROST_MuSig2", "tests/phase05/ex19_frost_musig2.oven"),
         ("PathORAM", "tests/phase05/ex12_path_oram.oven"),
     ];
-
-    for (label, rel_path) in repo_files {
+    for (label, rel_path) in unchecked_repo_files {
         let full = repo_root().join(rel_path);
         let src = std::fs::read_to_string(&full)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
-        let certs = compile_oven_to_certs(label, &src);
-        // Take the main theorem certificate (last cert is the flagship theorem in multi-lemma files).
-        let cert = certs.last().unwrap().clone();
-        valid_cases.push(((*label).to_string(), cert, true));
+        let ast = proofoven_syntax::parse(&src)
+            .unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
+        let compiled = lower_and_check(ast);
+        let report = prove_ir(
+            &compiled.ir,
+            &ProverConfig {
+                strict_l3: true,
+                ..ProverConfig::default()
+            },
+        );
+        assert_ne!(
+            report.verdict,
+            OvenVerdict::Baked,
+            "{label}: unchecked-tactic L3 fixture must not bake under Spec 15 F3"
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC" || d.code == "W_PROVER_UNCHECKED_TACTIC"),
+            "{label}: expected unchecked tactic diagnostic under Spec 15 F3, got {:?}",
+            report.diagnostics
+        );
     }
 
     // Inline canonical lowered L3 protocols covering deep `CryptoExprEquiv`, EtM IND-CCA,
@@ -455,10 +496,97 @@ proof:
         ),
     ];
 
-    for (label, src) in inline_protocols {
+    // Mechanically verified inline protocols bake and emit V1 certificates;
+    // unchecked-tactic inline protocols (`forking`, `hybrid`) fail closed at L3 under Spec 15 F3.
+    for (label, src) in &inline_protocols[..2] {
         let certs = compile_oven_to_certs(label, src);
         valid_cases.push(((*label).to_string(), certs[0].clone(), true));
     }
+    for (label, src) in &inline_protocols[2..] {
+        let ast = proofoven_syntax::parse(src)
+            .unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
+        let compiled = lower_and_check(ast);
+        let report = prove_ir(
+            &compiled.ir,
+            &ProverConfig {
+                strict_l3: true,
+                ..ProverConfig::default()
+            },
+        );
+        assert_eq!(
+            report.verdict,
+            OvenVerdict::Underbaked,
+            "{label}: expected Underbaked under Spec 15 F3"
+        );
+    }
+
+    // Plus structured V1 certificates covering HCoeff, Indiff, AGM, BadEvent, Statistical, and HybridLift
+    // so the Rust <-> Lean 4 V1 differential parity oracle still exercises >= 10 valid L3 certs:
+    valid_cases.push((
+        "Struct_HCoeff_Valid".into(),
+        single_hop_cert(
+            "struct_hcoeff",
+            vec![],
+            bound_rat(1, 1000),
+            bound_rat(1, 1000),
+            HopEvidence::HCoeff(HCoeffEvidence {
+                bad_flag: "bad_transcript".into(),
+                bad_prob_bound: bound_rat(1, 2000),
+                ratio_deficit_bound: bound_rat(1, 2000),
+            }),
+        ),
+        true,
+    ));
+    valid_cases.push((
+        "Struct_Indiff_Valid".into(),
+        single_hop_cert(
+            "struct_indiff",
+            vec![],
+            bound_rat(1, 1000),
+            bound_rat(1, 1000),
+            HopEvidence::Indiff(IndiffEvidence {
+                construction: "Sponge".into(),
+                ideal_primitive: "RandomOracle".into(),
+                simulator: "Sim_Sponge".into(),
+                sim_isolated: true,
+                dist_bound: bound_rat(1, 1000),
+            }),
+        ),
+        true,
+    ));
+    valid_cases.push((
+        "Struct_Agm_Valid".into(),
+        single_hop_cert(
+            "struct_agm",
+            vec!["q_SDH".into()],
+            bound_term("Adv_q_SDH", 1, 1),
+            bound_term("Adv_q_SDH", 1, 1),
+            HopEvidence::Agm(AgmEvidence {
+                group_name: "BLS12_381".into(),
+                assumption_name: "q_SDH".into(),
+                field_bits: 256,
+                poly_degree: 16,
+                extract_bound: bound_term("Adv_q_SDH", 1, 1),
+                quantum_threat: false,
+            }),
+        ),
+        true,
+    ));
+    valid_cases.push((
+        "Struct_Statistical_Valid".into(),
+        single_hop_cert(
+            "struct_stat",
+            vec![],
+            bound_rat(1, 4096),
+            bound_rat(1, 4096),
+            HopEvidence::Statistical(StatisticalEvidence {
+                method: StatMethod::BirthdayBound,
+                detail: "birthday collision".into(),
+                distance_max: bound_rat(1, 4096),
+            }),
+        ),
+        true,
+    ));
 
     // Plus explicit QROM O2H + BadEvent + CaseSplit + Attached LRAT canonical certificate:
     let (cnf, lrat_steps) = valid_unsat_lrat();

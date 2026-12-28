@@ -12,8 +12,12 @@ use crate::value::Value;
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use ark_bls12_381::{Bls12_381, Fq12, Fr as BlsFr, G1Affine, G1Projective, G2Affine, G2Projective};
+use ark_ec::hashing::curve_maps::wb::WBMap;
+use ark_ec::hashing::map_to_curve_hasher::MapToCurveBasedHasher;
+use ark_ec::hashing::HashToCurve;
 use ark_ec::pairing::{Pairing, PairingOutput};
 use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
+use ark_ff::field_hashers::DefaultFieldHasher;
 use ark_ff::{Field as ArkField, PrimeField as ArkPrimeField};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use num_bigint::{BigInt, Sign};
@@ -53,6 +57,35 @@ fn p256_params() -> &'static P256Params {
 
 pub fn p256_order() -> BigInt {
     p256_params().n.clone()
+}
+
+struct P384Params {
+    p: BigInt,
+    n: BigInt,
+    gx: BigInt,
+    gy: BigInt,
+}
+
+fn p384_params() -> &'static P384Params {
+    static PARAMS: OnceLock<P384Params> = OnceLock::new();
+    PARAMS.get_or_init(|| P384Params {
+        p: parse_raw_bigint("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")
+            .unwrap(),
+        n: parse_raw_bigint("0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
+            .unwrap(),
+        gx: parse_raw_bigint("0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")
+            .unwrap(),
+        gy: parse_raw_bigint("0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+            .unwrap(),
+    })
+}
+
+pub fn p384_order() -> BigInt {
+    p384_params().n.clone()
+}
+
+pub fn p384_prime() -> BigInt {
+    p384_params().p.clone()
 }
 
 struct Ed25519Params {
@@ -231,6 +264,492 @@ fn recode_signed_radix16(k: &[u64; 4]) -> ([i8; 64], u8) {
         }
     }
     (digits, carry as u8)
+}
+
+/// Constant-time `a < b` comparison on 384-bit little-endian limbs.
+#[inline(always)]
+fn u64x6_lt_ct(a: &[u64; 6], b: &[u64; 6]) -> bool {
+    let (_, b0) = sbb(a[0], b[0], 0);
+    let (_, b1) = sbb(a[1], b[1], b0);
+    let (_, b2) = sbb(a[2], b[2], b1);
+    let (_, b3) = sbb(a[3], b[3], b2);
+    let (_, b4) = sbb(a[4], b[4], b3);
+    let (_, b5) = sbb(a[5], b[5], b4);
+    b5 != 0
+}
+
+#[inline]
+fn bigint_to_u64x6_mod(n: &BigInt, m_big: &BigInt, m_limbs: &[u64; 6]) -> [u64; 6] {
+    if n.sign() != Sign::Minus {
+        let mut iter = n.magnitude().iter_u64_digits();
+        let d0 = iter.next().unwrap_or(0);
+        let d1 = iter.next().unwrap_or(0);
+        let d2 = iter.next().unwrap_or(0);
+        let d3 = iter.next().unwrap_or(0);
+        let d4 = iter.next().unwrap_or(0);
+        let d5 = iter.next().unwrap_or(0);
+        if iter.next().is_none() {
+            let limbs = [d0, d1, d2, d3, d4, d5];
+            if u64x6_lt_ct(&limbs, m_limbs) {
+                return limbs;
+            }
+        }
+    }
+    let norm = mod_norm(n, m_big);
+    let mut iter = norm.magnitude().iter_u64_digits();
+    [
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+        iter.next().unwrap_or(0),
+    ]
+}
+
+#[inline]
+fn u64x6_to_bigint(limbs: [u64; 6]) -> BigInt {
+    if limbs == [0, 0, 0, 0, 0, 0] {
+        return BigInt::zero();
+    }
+    let mut bytes = [0u8; 48];
+    for i in 0..6 {
+        bytes[i * 8..(i + 1) * 8].copy_from_slice(&limbs[i].to_le_bytes());
+    }
+    BigInt::from_bytes_le(Sign::Plus, &bytes)
+}
+
+/// Branchless constant-time signed radix-16 recoding of a 384-bit scalar `k`.
+#[inline]
+fn recode_signed_radix16_6(k: &[u64; 6]) -> ([i8; 96], u8) {
+    let mut digits = [0i8; 96];
+    let mut carry = 0i16;
+    for limb_idx in 0..6 {
+        let w = k[limb_idx];
+        for nib_idx in 0..16 {
+            let nib = ((w >> (nib_idx * 4)) & 0xf) as i16;
+            let raw = nib + carry;
+            carry = (raw + 8) >> 4;
+            digits[limb_idx * 16 + nib_idx] = (raw - (carry << 4)) as i8;
+        }
+    }
+    (digits, carry as u8)
+}
+
+// ---------------------------------------------------------------------------
+// Fast Stack-Limb NIST P-384 (`secp384r1`) Field & Complete Projective Curve
+// p = 2^384 - 2^128 - 2^96 + 2^32 - 1, a = p - 3, FIPS 186-5 / SEC 2
+// ---------------------------------------------------------------------------
+
+const P384_INV: u64 = 0x0000_0001_0000_0001; // -p^{-1} mod 2^64
+
+const P384_P: [u64; 6] = [
+    0x0000_0000_ffff_ffff,
+    0xffff_ffff_0000_0000,
+    0xffff_ffff_ffff_fffe,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+];
+
+const P384_N: [u64; 6] = [
+    0xecec_196a_ccc5_2973,
+    0x581a_0db2_48b0_a77a,
+    0xc763_4d81_f437_2ddf,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+];
+
+const P384_R: [u64; 6] = [
+    0xffff_ffff_0000_0001,
+    0x0000_0000_ffff_ffff,
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_0000,
+    0x0000_0000_0000_0000,
+    0x0000_0000_0000_0000,
+];
+
+const P384_R2: [u64; 6] = [
+    0xffff_fffe_0000_0001,
+    0x0000_0002_0000_0000,
+    0xffff_fffe_0000_0000,
+    0x0000_0002_0000_0000,
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_0000,
+];
+
+const P384_B_MONT: [u64; 6] = [
+    0x0811_8871_9d41_2dcc,
+    0xf729_add8_7a4c_32ec,
+    0x77f2_209b_1920_022e,
+    0xe337_4bee_9493_8ae2,
+    0xb62b_21f4_1f02_2094,
+    0xcd08_114b_604f_bff9,
+];
+
+const P384_B3_MONT: [u64; 6] = [
+    0x1834_9952_d7c3_8966,
+    0xe57d_098b_6ee4_98c4,
+    0x67d6_61d1_4b60_068e,
+    0xa9a5_e3cb_bdba_a0a7,
+    0x2281_65dc_5d06_61be,
+    0x6718_33e2_20ef_3fed,
+];
+
+const P384_P_MINUS_2: [u64; 6] = [
+    0x0000_0000_ffff_fffd,
+    0xffff_ffff_0000_0000,
+    0xffff_ffff_ffff_fffe,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+];
+
+const P384_P_PLUS_1_DIV_4: [u64; 6] = [
+    0x0000_0000_4000_0000,
+    0xbfff_ffff_c000_0000,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0x3fff_ffff_ffff_ffff,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fp384([u64; 6]);
+
+impl Fp384 {
+    const ZERO: Self = Self([0, 0, 0, 0, 0, 0]);
+    const ONE: Self = Self(P384_R);
+    const B: Self = Self(P384_B_MONT);
+    const B3: Self = Self(P384_B3_MONT);
+
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        ct_eq_u64(
+            self.0[0] | self.0[1] | self.0[2] | self.0[3] | self.0[4] | self.0[5],
+            0,
+        ) != 0
+    }
+
+    #[inline(always)]
+    const fn sub_if_ge_p(r: [u64; 6], carry: u64) -> Self {
+        let (d0, b0) = sbb(r[0], P384_P[0], 0);
+        let (d1, b1) = sbb(r[1], P384_P[1], b0);
+        let (d2, b2) = sbb(r[2], P384_P[2], b1);
+        let (d3, b3) = sbb(r[3], P384_P[3], b2);
+        let (d4, b4) = sbb(r[4], P384_P[4], b3);
+        let (d5, b5) = sbb(r[5], P384_P[5], b4);
+        let (_, underflow) = sbb(carry, 0, b5);
+        let mask = 0u64.wrapping_sub(underflow);
+        Self([
+            (r[0] & mask) | (d0 & !mask),
+            (r[1] & mask) | (d1 & !mask),
+            (r[2] & mask) | (d2 & !mask),
+            (r[3] & mask) | (d3 & !mask),
+            (r[4] & mask) | (d4 & !mask),
+            (r[5] & mask) | (d5 & !mask),
+        ])
+    }
+
+    #[inline]
+    const fn add(self, rhs: Self) -> Self {
+        let (r0, c0) = adc(self.0[0], rhs.0[0], 0);
+        let (r1, c1) = adc(self.0[1], rhs.0[1], c0);
+        let (r2, c2) = adc(self.0[2], rhs.0[2], c1);
+        let (r3, c3) = adc(self.0[3], rhs.0[3], c2);
+        let (r4, c4) = adc(self.0[4], rhs.0[4], c3);
+        let (r5, c5) = adc(self.0[5], rhs.0[5], c4);
+        Self::sub_if_ge_p([r0, r1, r2, r3, r4, r5], c5)
+    }
+
+    #[inline]
+    const fn double(self) -> Self {
+        let r0 = self.0[0] << 1;
+        let r1 = (self.0[1] << 1) | (self.0[0] >> 63);
+        let r2 = (self.0[2] << 1) | (self.0[1] >> 63);
+        let r3 = (self.0[3] << 1) | (self.0[2] >> 63);
+        let r4 = (self.0[4] << 1) | (self.0[3] >> 63);
+        let r5 = (self.0[5] << 1) | (self.0[4] >> 63);
+        let c = self.0[5] >> 63;
+        Self::sub_if_ge_p([r0, r1, r2, r3, r4, r5], c)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        let (d0, b0) = sbb(self.0[0], rhs.0[0], 0);
+        let (d1, b1) = sbb(self.0[1], rhs.0[1], b0);
+        let (d2, b2) = sbb(self.0[2], rhs.0[2], b1);
+        let (d3, b3) = sbb(self.0[3], rhs.0[3], b2);
+        let (d4, b4) = sbb(self.0[4], rhs.0[4], b3);
+        let (d5, b5) = sbb(self.0[5], rhs.0[5], b4);
+        let mask = 0u64.wrapping_sub(b5);
+        let (r0, c0) = adc(d0, P384_P[0] & mask, 0);
+        let (r1, c1) = adc(d1, P384_P[1] & mask, c0);
+        let (r2, c2) = adc(d2, P384_P[2] & mask, c1);
+        let (r3, c3) = adc(d3, P384_P[3] & mask, c2);
+        let (r4, c4) = adc(d4, P384_P[4] & mask, c3);
+        let (r5, _) = adc(d5, P384_P[5] & mask, c4);
+        Self([r0, r1, r2, r3, r4, r5])
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self::ZERO.sub(self)
+    }
+
+    #[inline]
+    fn mont_reduce(mut t: [u64; 12]) -> Self {
+        let mut carry2: u64 = 0;
+        for i in 0..6 {
+            let k = t[i].wrapping_mul(P384_INV);
+            let (_, mut c) = mac(t[i], k, P384_P[0], 0);
+            for j in 1..6 {
+                let (sum, nc) = mac(t[i + j], k, P384_P[j], c);
+                t[i + j] = sum;
+                c = nc;
+            }
+            let (sum, nc) = adc(t[i + 6], c, carry2);
+            t[i + 6] = sum;
+            carry2 = nc;
+        }
+        Self::sub_if_ge_p([t[6], t[7], t[8], t[9], t[10], t[11]], carry2)
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let a = self.0;
+        let b = rhs.0;
+        let mut r = [0u64; 12];
+        for i in 0..6 {
+            let mut c = 0u64;
+            for j in 0..6 {
+                let (sum, nc) = mac(r[i + j], a[i], b[j], c);
+                r[i + j] = sum;
+                c = nc;
+            }
+            r[i + 6] = c;
+        }
+        Self::mont_reduce(r)
+    }
+
+    #[inline]
+    fn sqr(self) -> Self {
+        self.mul(self)
+    }
+
+    fn pow(self, exp: &[u64; 6]) -> Self {
+        let mut acc = Self::ONE;
+        for limb_idx in (0..6).rev() {
+            let w = exp[limb_idx];
+            for bit in (0..64).rev() {
+                acc = acc.sqr();
+                let mask = 0u64.wrapping_sub((w >> bit) & 1);
+                let prod = acc.mul(self);
+                acc = ct_select_fp384(mask, prod, acc);
+            }
+        }
+        acc
+    }
+
+    fn inv(self) -> Self {
+        self.pow(&P384_P_MINUS_2)
+    }
+
+    fn sqrt(self) -> Option<Self> {
+        let y = self.pow(&P384_P_PLUS_1_DIV_4);
+        if y.sqr() == self {
+            Some(y)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn from_canonical_limbs(limbs: [u64; 6]) -> Self {
+        Self(limbs).mul(Self(P384_R2))
+    }
+
+    #[inline]
+    fn to_canonical_limbs(self) -> [u64; 6] {
+        Self::mont_reduce([
+            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5], 0, 0, 0, 0, 0, 0,
+        ])
+        .0
+    }
+
+    #[inline]
+    fn from_bigint(n: &BigInt) -> Self {
+        let limbs = bigint_to_u64x6_mod(n, &p384_params().p, &P384_P);
+        Self::from_canonical_limbs(limbs)
+    }
+
+    #[inline]
+    fn from_value(v: &Value) -> Result<Self, String> {
+        match v {
+            Value::BigInt(bi) => Ok(Self::from_bigint(bi)),
+            Value::Int(n) if *n >= 0 => {
+                let lo = *n as u64;
+                let hi = (*n >> 64) as u64;
+                Ok(Self::from_canonical_limbs([lo, hi, 0, 0, 0, 0]))
+            }
+            other => Ok(Self::from_bigint(&value_to_bigint(other)?)),
+        }
+    }
+
+    #[inline]
+    fn to_bigint(self) -> BigInt {
+        u64x6_to_bigint(self.to_canonical_limbs())
+    }
+}
+
+#[inline(always)]
+fn ct_select_fp384(mask: u64, a: Fp384, b: Fp384) -> Fp384 {
+    Fp384([
+        ct_select_u64(mask, a.0[0], b.0[0]),
+        ct_select_u64(mask, a.0[1], b.0[1]),
+        ct_select_u64(mask, a.0[2], b.0[2]),
+        ct_select_u64(mask, a.0[3], b.0[3]),
+        ct_select_u64(mask, a.0[4], b.0[4]),
+        ct_select_u64(mask, a.0[5], b.0[5]),
+    ])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct P384Proj {
+    x: Fp384,
+    y: Fp384,
+    z: Fp384,
+}
+
+#[inline(always)]
+fn ct_select_p384_proj(mask: u64, a: P384Proj, b: P384Proj) -> P384Proj {
+    P384Proj {
+        x: ct_select_fp384(mask, a.x, b.x),
+        y: ct_select_fp384(mask, a.y, b.y),
+        z: ct_select_fp384(mask, a.z, b.z),
+    }
+}
+
+impl P384Proj {
+    const INF: Self = Self {
+        x: Fp384::ZERO,
+        y: Fp384::ONE,
+        z: Fp384::ZERO,
+    };
+
+    #[inline]
+    fn from_affine(x: Fp384, y: Fp384) -> Self {
+        Self {
+            x,
+            y,
+            z: Fp384::ONE,
+        }
+    }
+
+    fn to_affine(self) -> Option<(Fp384, Fp384)> {
+        if self.z.is_zero() {
+            return None;
+        }
+        let zinv = self.z.inv();
+        Some((self.x.mul(zinv), self.y.mul(zinv)))
+    }
+
+    /// Complete branchless projective point addition on NIST P-384 (`a = -3`, `b = P384_B`).
+    /// Renes–Costello–Batina 2015, Algorithm 7 in homogeneous `(X, Y, Z)`.
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        let t0 = self.x.mul(rhs.x);
+        let t1 = self.y.mul(rhs.y);
+        let t2 = self.z.mul(rhs.z);
+        let a = self.x.add(self.y).mul(rhs.x.add(rhs.y)).sub(t0.add(t1));
+        let b = self.y.add(self.z).mul(rhs.y.add(rhs.z)).sub(t1.add(t2));
+        let c = self.x.add(self.z).mul(rhs.x.add(rhs.z)).sub(t0.add(t2));
+
+        let b3_t2 = Fp384::B3.mul(t2);
+        let c3 = c.double().add(c);
+        let d = b3_t2.sub(c3);
+        let n = t1.add(d);
+        let m = t1.sub(d);
+
+        let u3 = t0.double().add(t0);
+        let w3 = t2.double().add(t2);
+        let l = u3.sub(w3);
+        let w9 = w3.double().add(w3);
+        let k = Fp384::B3.mul(c).sub(u3).sub(w9);
+
+        let x3 = a.mul(m).sub(b.mul(k));
+        let y3 = l.mul(k).add(n.mul(m));
+        let z3 = b.mul(n).add(a.mul(l));
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// Complete branchless projective point doubling on NIST P-384 (`a = -3`, `b = P384_B`).
+    #[inline]
+    fn double(self) -> Self {
+        let t0 = self.x.sqr();
+        let t1 = self.y.sqr();
+        let t2 = self.z.sqr();
+        let a = self.x.mul(self.y).double();
+        let b = self.y.mul(self.z).double();
+        let c = self.x.mul(self.z).double();
+
+        let b3_t2 = Fp384::B3.mul(t2);
+        let c3 = c.double().add(c);
+        let d = b3_t2.sub(c3);
+        let n = t1.add(d);
+        let m = t1.sub(d);
+
+        let u3 = t0.double().add(t0);
+        let w3 = t2.double().add(t2);
+        let l = u3.sub(w3);
+        let w9 = w3.double().add(w3);
+        let k = Fp384::B3.mul(c).sub(u3).sub(w9);
+
+        let x3 = a.mul(m).sub(b.mul(k));
+        let y3 = l.mul(k).add(n.mul(m));
+        let z3 = b.mul(t1).double().double();
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// Constant-time signed 4-bit windowed scalar multiplication on P-384.
+    fn mul_scalar(self, k: &[u64; 6]) -> Self {
+        let mut table = [Self::INF; 8];
+        table[0] = self;
+        table[1] = self.double();
+        table[2] = table[1].add(self);
+        table[3] = table[1].double();
+        table[4] = table[3].add(self);
+        table[5] = table[2].double();
+        table[6] = table[5].add(self);
+        table[7] = table[3].double();
+
+        let (digits, carry) = recode_signed_radix16_6(k);
+        let mut acc = ct_select_p384_proj(ct_eq_u64(carry as u64, 1), self, Self::INF);
+        for win in (0..96).rev() {
+            acc = acc.double().double().double().double();
+            let d = digits[win];
+            let neg_mask = ((d >> 7) as i64) as u64;
+            let abs_d = ((d as i64 ^ (neg_mask as i64)).wrapping_sub(neg_mask as i64)) as u64;
+            let mut selected = Self::INF;
+            for (idx, &entry) in table.iter().enumerate() {
+                let mask = ct_eq_u64(abs_d, (idx + 1) as u64);
+                selected = ct_select_p384_proj(mask, entry, selected);
+            }
+            let neg_y = selected.y.neg();
+            selected.y = ct_select_fp384(neg_mask, neg_y, selected.y);
+            acc = acc.add(selected);
+        }
+        acc
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1695,6 +2214,58 @@ pub fn make_p256_point(x: BigInt, y: BigInt, inf: bool) -> Value {
     Value::Map(m)
 }
 
+pub fn make_p384_point(x: BigInt, y: BigInt, inf: bool) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
+    m.insert("curve".to_string(), Value::Str("P384".to_string()));
+    m.insert("inf".to_string(), Value::Bool(inf));
+    m.insert("x".to_string(), bigint_to_value(x));
+    m.insert("y".to_string(), bigint_to_value(y));
+    Value::Map(m)
+}
+
+pub fn p384_from_bytes(bs: &[u8]) -> Result<Value, String> {
+    let p = &p384_params().p;
+    if bs.len() == 1 && bs[0] == 0x00 {
+        return Ok(make_p384_point(BigInt::zero(), BigInt::zero(), true));
+    }
+    if bs.len() == 97 && bs[0] == 0x04 {
+        let x_big = BigInt::from_bytes_be(Sign::Plus, &bs[1..49]);
+        let y_big = BigInt::from_bytes_be(Sign::Plus, &bs[49..97]);
+        if &x_big >= p || &y_big >= p {
+            return Err("P384.from_bytes: coordinate out of field range".to_string());
+        }
+        let x = Fp384::from_bigint(&x_big);
+        let y = Fp384::from_bigint(&y_big);
+        let rhs = x.sqr().mul(x).sub(x.double().add(x)).add(Fp384::B);
+        if y.sqr() != rhs {
+            return Err("P384.from_bytes: point is not on NIST P-384 curve".to_string());
+        }
+        return Ok(make_p384_point(x_big, y_big, false));
+    }
+    if bs.len() == 49 && (bs[0] == 0x02 || bs[0] == 0x03) {
+        let x_big = BigInt::from_bytes_be(Sign::Plus, &bs[1..49]);
+        if &x_big >= p {
+            return Err("P384.from_bytes: x-coordinate out of field range".to_string());
+        }
+        let x = Fp384::from_bigint(&x_big);
+        let rhs = x.sqr().mul(x).sub(x.double().add(x)).add(Fp384::B);
+        let Some(mut y) = rhs.sqrt() else {
+            return Err("P384.from_bytes: x-coordinate does not lie on NIST P-384".to_string());
+        };
+        let want_odd = bs[0] == 0x03;
+        let is_odd = (y.to_canonical_limbs()[0] & 1) == 1;
+        if is_odd != want_odd {
+            y = y.neg();
+        }
+        return Ok(make_p384_point(x_big, y.to_bigint(), false));
+    }
+    Err(format!(
+        "P384.from_bytes: expected 1-byte infinity, 49-byte compressed, or 97-byte uncompressed SEC1 encoding (got {} bytes)",
+        bs.len()
+    ))
+}
+
 pub fn make_ristretto_point(x: BigInt, y: BigInt) -> Value {
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
@@ -1979,46 +2550,55 @@ pub(crate) fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, Str
     Ok(PairingOutput(fq12))
 }
 
+/// Standard IETF RFC 9380 / BLS signature ciphersuite DST for BLS12-381 G1.
+pub const BLS_SIG_G1_RFC9380_DST: &[u8] = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_";
+
+type BlsG1Rfc9380Hasher = MapToCurveBasedHasher<
+    G1Projective,
+    DefaultFieldHasher<Sha256, 128>,
+    WBMap<ark_bls12_381::g1::Config>,
+>;
+
+fn default_bls_g1_hasher() -> &'static BlsG1Rfc9380Hasher {
+    static HASHER: OnceLock<BlsG1Rfc9380Hasher> = OnceLock::new();
+    HASHER.get_or_init(|| {
+        BlsG1Rfc9380Hasher::new(BLS_SIG_G1_RFC9380_DST)
+            .expect("RFC 9380 BLS12-381 G1 hasher initialization must succeed")
+    })
+}
+
+/// RFC 9380 `BLS12381G1_XMD:SHA-256_SSWU_RO_` hash-to-curve with an explicit DST.
+pub fn bls_hash_to_g1_affine_with_dst(msg: &[u8], dst: &[u8]) -> Result<G1Affine, String> {
+    if dst == BLS_SIG_G1_RFC9380_DST {
+        return Ok(bls_hash_to_g1_affine(msg));
+    }
+    let hasher = BlsG1Rfc9380Hasher::new(dst)
+        .map_err(|e| format!("BLS12_381.hash_to_g1 RFC 9380 init failed: {e:?}"))?;
+    hasher
+        .hash(msg)
+        .map_err(|e| format!("BLS12_381.hash_to_g1 RFC 9380 hash failed: {e:?}"))
+}
+
 fn bls_hash_to_g1_affine(msg: &[u8]) -> G1Affine {
     let key: [u8; 32] = Sha256::digest(msg).into();
     if let Some(hit) = BLS_H2G1_CACHE.with(|c| c.borrow().get(&key).copied()) {
         return hit;
     }
-    for ctr in 0u32..=u32::MAX {
-        let mut h0 = Sha256::new();
-        h0.update(b"ProofOven::BLS12_381::H2G1::0::");
-        h0.update(ctr.to_le_bytes());
-        h0.update(msg);
-        let d0 = h0.finalize();
-
-        let mut h1 = Sha256::new();
-        h1.update(b"ProofOven::BLS12_381::H2G1::1::");
-        h1.update(ctr.to_le_bytes());
-        h1.update(msg);
-        let d1 = h1.finalize();
-
-        let mut buf = [0u8; 64];
-        buf[..32].copy_from_slice(&d0);
-        buf[32..].copy_from_slice(&d1);
-
-        if let Some(pt) = G1Affine::from_random_bytes(&buf) {
-            let cleared = pt.clear_cofactor();
-            if !cleared.is_zero() {
-                BLS_H2G1_CACHE.with(|c| {
-                    let mut map = c.borrow_mut();
-                    if map.len() >= BLS_H2G1_CACHE_CAP {
-                        map.clear();
-                    }
-                    map.insert(key, cleared);
-                });
-                return cleared;
-            }
+    let pt = default_bls_g1_hasher()
+        .hash(msg)
+        .expect("RFC 9380 BLS12-381 G1 hash_to_curve is infallible for valid ciphersuite");
+    BLS_H2G1_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= BLS_H2G1_CACHE_CAP {
+            map.clear();
         }
-    }
-    unreachable!("SHA-256 hash-to-G1 always finds a valid point within a few iterations")
+        map.insert(key, pt);
+    });
+    pt
 }
 
-/// Deterministic hash-to-G1 with cofactor clearing into the prime-order-r subgroup of BLS12-381 G1.
+/// Deterministic RFC 9380 (`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_`) hash-to-G1
+/// using `expand_message_xmd(SHA-256)` + Simplified SWU + 11-isogeny + cofactor clearing.
 pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
     bls_hash_to_g1_affine(msg).into_group()
 }
@@ -2040,6 +2620,7 @@ pub fn ec_curve_name(v: &Value) -> Option<&str> {
 pub fn ec_order_for_curve(curve: &str) -> BigInt {
     match curve {
         "P256" => p256_order(),
+        "P384" => p384_order(),
         "Ristretto255" => ristretto_order(),
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => bls_order(),
         _ => p256_order(),
@@ -2098,6 +2679,18 @@ pub fn ec_point_to_bytes(v: &Value) -> Result<Vec<u8>, String> {
             out.extend_from_slice(&bigint_to_be_bytes_fixed(&y, 32));
             Ok(out)
         }
+        "P384" => {
+            if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
+                return Ok(vec![0u8; 1]);
+            }
+            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y = value_to_bigint(m.get("y").ok_or("missing y")?)?;
+            let mut out = Vec::with_capacity(97);
+            out.push(0x04);
+            out.extend_from_slice(&bigint_to_be_bytes_fixed(&x, 48));
+            out.extend_from_slice(&bigint_to_be_bytes_fixed(&y, 48));
+            Ok(out)
+        }
         "Ristretto255" => {
             let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
             let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
@@ -2127,6 +2720,24 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             let x3 = x.sqr().mul(x);
             let three_x = x.double().add(x);
             let rhs = x3.sub(three_x).add(Fp256::B);
+            Ok(lhs == rhs)
+        }
+        "P384" => {
+            if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
+                return Ok(true);
+            }
+            let x_big = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y_big = value_to_bigint(m.get("y").ok_or("missing y")?)?;
+            let p = &p384_params().p;
+            if x_big.sign() == Sign::Minus || &x_big >= p || y_big.sign() == Sign::Minus || &y_big >= p {
+                return Ok(false);
+            }
+            let x = Fp384::from_bigint(&x_big);
+            let y = Fp384::from_bigint(&y_big);
+            let lhs = y.sqr();
+            let x3 = x.sqr().mul(x);
+            let three_x = x.double().add(x);
+            let rhs = x3.sub(three_x).add(Fp384::B);
             Ok(lhs == rhs)
         }
         "Ristretto255" => {
@@ -2179,6 +2790,14 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
             let y = Fp256::from_value(m.get("y").unwrap())?;
             Ok(make_p256_point(x, y.neg().to_bigint(), false))
         }
+        "P384" => {
+            if m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
+                return Ok(v.clone());
+            }
+            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y = Fp384::from_value(m.get("y").ok_or("missing y")?)?;
+            Ok(make_p384_point(x, y.neg().to_bigint(), false))
+        }
         "Ristretto255" => {
             let x = Fp25519::from_value(m.get("x").unwrap())?;
             let y = value_to_bigint(m.get("y").unwrap())?;
@@ -2222,6 +2841,29 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
             match sum.to_affine() {
                 Some((x, y)) => Ok(make_p256_point(x.to_bigint(), y.to_bigint(), false)),
                 None => Ok(make_p256_point(BigInt::zero(), BigInt::zero(), true)),
+            }
+        }
+        "P384" => {
+            let pa = if ma.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
+                P384Proj::INF
+            } else {
+                P384Proj::from_affine(
+                    Fp384::from_value(ma.get("x").ok_or("missing x")?)?,
+                    Fp384::from_value(ma.get("y").ok_or("missing y")?)?,
+                )
+            };
+            let pb = if mb.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
+                P384Proj::INF
+            } else {
+                P384Proj::from_affine(
+                    Fp384::from_value(mb.get("x").ok_or("missing x")?)?,
+                    Fp384::from_value(mb.get("y").ok_or("missing y")?)?,
+                )
+            };
+            let sum = pa.add(pb);
+            match sum.to_affine() {
+                Some((x, y)) => Ok(make_p384_point(x.to_bigint(), y.to_bigint(), false)),
+                None => Ok(make_p384_point(BigInt::zero(), BigInt::zero(), true)),
             }
         }
         "Ristretto255" => {
@@ -2271,6 +2913,20 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
                 None => Ok(make_p256_point(BigInt::zero(), BigInt::zero(), true)),
             }
         }
+        "P384" => {
+            if m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
+                return Ok(pt.clone());
+            }
+            let params = p384_params();
+            let k = bigint_to_u64x6_mod(scalar, &params.n, &P384_N);
+            let bx = Fp384::from_value(m.get("x").ok_or("missing x")?)?;
+            let by = Fp384::from_value(m.get("y").ok_or("missing y")?)?;
+            let res = P384Proj::from_affine(bx, by).mul_scalar(&k);
+            match res.to_affine() {
+                Some((x, y)) => Ok(make_p384_point(x.to_bigint(), y.to_bigint(), false)),
+                None => Ok(make_p384_point(BigInt::zero(), BigInt::zero(), true)),
+            }
+        }
         "Ristretto255" => {
             let params = ed25519_params();
             let k = bigint_to_u64x4_mod(scalar, &params.l, &ED25519_L);
@@ -2306,6 +2962,10 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
 
 pub fn curve_generator(curve: &str) -> Value {
     match curve {
+        "P384" => {
+            let params = p384_params();
+            make_p384_point(params.gx.clone(), params.gy.clone(), false)
+        }
         "Ristretto255" => {
             let params = ed25519_params();
             make_ristretto_point(params.bx.clone(), params.by.clone())
@@ -2322,6 +2982,7 @@ pub fn curve_generator(curve: &str) -> Value {
 
 pub fn curve_identity(curve: &str) -> Value {
     match curve {
+        "P384" => make_p384_point(BigInt::zero(), BigInt::zero(), true),
         "Ristretto255" => make_ristretto_point(BigInt::zero(), BigInt::one()),
         "BLS12_381_G1" => make_bls_g1_point(G1Projective::from(G1Affine::identity())),
         "BLS12_381_G2" => make_bls_g2_point(G2Projective::from(G2Affine::identity())),
@@ -2335,6 +2996,7 @@ pub fn is_curve_namespace(v: &Value) -> Option<&str> {
         if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Namespace") {
             return match m.get("__name").and_then(|n| n.as_str().ok()) {
                 Some("P256") => Some("P256"),
+                Some("P384") => Some("P384"),
                 Some("Ristretto255") => Some("Ristretto255"),
                 Some("BLS12_381") => Some("BLS12_381"),
                 _ => None,
@@ -2501,6 +3163,31 @@ pub fn p256_namespace() -> Value {
             ("generator", make_builtin_fn("P256.generator")),
             ("is_on_curve", make_builtin_fn("P256.is_on_curve")),
             ("identity", make_builtin_fn("P256.identity")),
+        ],
+    )
+}
+
+pub fn p384_namespace() -> Value {
+    let g = curve_generator("P384");
+    let order = p384_order();
+    make_namespace(
+        "P384",
+        vec![
+            ("G", g.clone()),
+            ("g", g),
+            ("O", curve_identity("P384")),
+            ("Scalar", make_domain("P384.Scalar", Some(order))),
+            ("order", make_builtin_fn("P384.order")),
+            ("prime", make_builtin_fn("P384.prime")),
+            ("generator", make_builtin_fn("P384.generator")),
+            ("identity", make_builtin_fn("P384.identity")),
+            ("add", make_builtin_fn("P384.add")),
+            ("mul", make_builtin_fn("P384.mul")),
+            ("scalar_mul", make_builtin_fn("P384.scalar_mul")),
+            ("neg", make_builtin_fn("P384.neg")),
+            ("is_on_curve", make_builtin_fn("P384.is_on_curve")),
+            ("to_bytes", make_builtin_fn("P384.to_bytes")),
+            ("from_bytes", make_builtin_fn("P384.from_bytes")),
         ],
     )
 }
@@ -3915,10 +4602,102 @@ fn build_zkp_proof(tag: &str, stmt: &Value, wit: &Value) -> Result<Value, String
 /// 1. Validates prime-order subgroup membership of `Y` and `R`.
 /// 2. Recomputes SHA-256 Fiat-Shamir challenge `c`.
 /// 3. Checks the exact Ristretto255 group equation `z * G == R + c * Y`.
+fn verify_dleq_proof(
+    d_r: &Value,
+    pi_s: &Value,
+    explicit_tag: Option<&str>,
+) -> Result<bool, String> {
+    let (Value::Map(dm), Value::Map(pm)) = (d_r, pi_s) else {
+        return Ok(false);
+    };
+    if !matches!(dm.get("__type"), Some(Value::Str(t)) if t == "ThresholdPartialDec")
+        || !matches!(pm.get("__type"), Some(Value::Str(t)) if t == "DLEQProof")
+    {
+        return Ok(false);
+    }
+    let Some(Value::Str(curve)) = dm.get("curve") else {
+        return Ok(false);
+    };
+    if pm.get("curve").and_then(|v| v.as_str().ok()) != Some(curve.as_str()) {
+        return Ok(false);
+    }
+    let expected_tag = explicit_tag
+        .or_else(|| pm.get("tag").and_then(|v| v.as_str().ok()))
+        .unwrap_or("threshold_exp/partial_dec");
+    if pm.get("tag").and_then(|v| v.as_str().ok()) != Some(expected_tag) {
+        return Ok(false);
+    }
+    let (Some(c1), Some(share), Some(pk_share), Some(a1), Some(a2), Some(c_val), Some(z_val)) = (
+        dm.get("c1"),
+        dm.get("share"),
+        dm.get("pk_share"),
+        pm.get("a1"),
+        pm.get("a2"),
+        pm.get("challenge"),
+        pm.get("response"),
+    ) else {
+        return Ok(false);
+    };
+    for pt in [c1, share, pk_share, a1, a2] {
+        if ec_curve_name(pt) != Some(curve.as_str()) || !ec_is_on_curve(pt).unwrap_or(false) {
+            return Ok(false);
+        }
+    }
+    let g = curve_generator(curve);
+    let Ok(c_expected) =
+        threshold_exp_dleq_challenge(expected_tag, curve, &g, pk_share, c1, share, a1, a2)
+    else {
+        return Ok(false);
+    };
+    let Ok(c) = value_to_bigint(c_val) else {
+        return Ok(false);
+    };
+    let Ok(z) = value_to_bigint(z_val) else {
+        return Ok(false);
+    };
+    if c != c_expected {
+        return Ok(false);
+    }
+    let Ok(lhs1) = ec_scalar_mul(&g, &z) else {
+        return Ok(false);
+    };
+    let Ok(rhs1) = ec_add(a1, &ec_scalar_mul(pk_share, &c)?) else {
+        return Ok(false);
+    };
+    let Ok(lhs2) = ec_scalar_mul(c1, &z) else {
+        return Ok(false);
+    };
+    let Ok(rhs2) = ec_add(a2, &ec_scalar_mul(share, &c)?) else {
+        return Ok(false);
+    };
+    Ok(ec_points_equal(&lhs1, &rhs1) && ec_points_equal(&lhs2, &rhs2))
+}
+
 fn verify_zkp_proof(tag: &str, stmt: &Value, proof: &Value) -> Result<bool, String> {
     let Value::Map(m) = proof else {
         return Ok(false);
     };
+    if matches!(m.get("__type"), Some(Value::Str(t)) if t == "DLEQProof") {
+        let d_r_opt = match stmt {
+            Value::Map(sm)
+                if matches!(sm.get("__type"), Some(Value::Str(t)) if t == "ThresholdPartialDec") =>
+            {
+                Some(stmt)
+            }
+            Value::Tuple(xs) => xs.iter().find(|v| {
+                matches!(
+                    v,
+                    Value::Map(sm)
+                        if matches!(sm.get("__type"), Some(Value::Str(t)) if t == "ThresholdPartialDec")
+                )
+            }),
+            _ => None,
+        };
+        return match d_r_opt {
+            Some(d_r) => verify_dleq_proof(d_r, proof, None),
+            None => Ok(false),
+        };
+    }
     if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "ZKProof") {
         return Ok(false);
     }
@@ -3977,6 +4756,280 @@ fn verify_zkp_proof(tag: &str, stmt: &Value, proof: &Value) -> Result<bool, Stri
     let lhs = ed_encode_point(ed_mul_base_bigint(&z));
     let rhs = ed_encode_point(r_pt.add(ed_mul_bigint(y_pt, &c_expected)));
     Ok(lhs == rhs)
+}
+
+fn parse_ristretto_point_or_bytes(v: &Value, label: &str) -> Result<(EdExt, [u8; 32]), String> {
+    if is_ec_point(v) {
+        if ec_curve_name(v) != Some("Ristretto255") {
+            return Err(format!("{label} must be a Ristretto255 point"));
+        }
+        if !ec_is_on_curve(v)? {
+            return Err(format!("{label} failed Ristretto255 curve/subgroup check"));
+        }
+        let Value::Map(m) = v else {
+            unreachable!();
+        };
+        let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+        let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
+        let pt = EdExt::from_affine(x, y);
+        let enc = ed_encode_point(pt);
+        return Ok((pt, enc));
+    }
+    if let Value::Bytes(bs) = v {
+        if bs.len() == 32 {
+            let pt = ed_decode_point_subgroup(bs)
+                .map_err(|e| format!("{label} invalid 32-byte Ristretto255 point: {e}"))?;
+            let enc = ed_encode_point(pt);
+            return Ok((pt, enc));
+        }
+    }
+    Err(format!(
+        "{label} must be a Ristretto255 point or 32-byte encoded subgroup point"
+    ))
+}
+
+/// Encode a validated Ristretto255 `ECPoint` into its 32-byte little-endian RFC 8032 representation
+/// matching the `public_key` / `commit` encoding used in `ZKProof` maps.
+pub fn ristretto_point_to_zkp_bytes(v: &Value) -> Result<[u8; 32], String> {
+    let (_, enc) = parse_ristretto_point_or_bytes(v, "Ristretto255 point")?;
+    Ok(enc)
+}
+
+fn parse_ristretto_scalar_val(v: &Value, l: &BigInt, label: &str) -> Result<BigInt, String> {
+    match v {
+        Value::Bytes(bs) => {
+            if bs.len() != 32 {
+                return Err(format!("{label} bytes must be 32 bytes (got {})", bs.len()));
+            }
+            let s = BigInt::from_bytes_le(Sign::Plus, bs);
+            if &s >= l {
+                return Err(format!("{label} scalar out of range (>= group order)"));
+            }
+            Ok(s)
+        }
+        Value::Int(_) | Value::BigInt(_) => Ok(mod_norm(&value_to_bigint(v)?, l)),
+        _ => Err(format!("{label} must be an integer or 32-byte LE scalar")),
+    }
+}
+
+/// Honest-Verifier Zero-Knowledge (HVZK) Schnorr simulator over Ristretto255.
+///
+/// Samples random challenge `c <-$ Z_l \ {0}` and response `z <-$ Z_l`, then computes
+/// `R = z * G - c * pk` without requiring any secret witness. The resulting transcript
+/// satisfies `z * G == R + c * pk`.
+pub fn sim_prove_zkp_call(pos_args: &[Value], rng: &mut impl RngCore) -> Result<Value, String> {
+    let (tag, stmt, pk_val) = match pos_args.len() {
+        2 => ("sigma".to_string(), &pos_args[0], &pos_args[1]),
+        3 => {
+            let t = match &pos_args[0] {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            };
+            (t, &pos_args[1], &pos_args[2])
+        }
+        _ => {
+            return Err(
+                "ZKP.sim_prove expects (stmt, pk) or (domain, stmt, pk) without a witness"
+                    .to_string(),
+            );
+        }
+    };
+
+    let (y_pt, y_bytes) = parse_ristretto_point_or_bytes(pk_val, "ZKP.sim_prove pk")?;
+    let stmt_bytes = value_to_bytes_compact(stmt)?;
+    let l = ristretto_order();
+
+    let mut c_buf = [0u8; 32];
+    rng.fill_bytes(&mut c_buf);
+    let mut c = mod_norm(&BigInt::from_bytes_le(Sign::Plus, &c_buf), &l);
+    if c.is_zero() {
+        c = BigInt::one();
+    }
+
+    let mut z_buf = [0u8; 32];
+    rng.fill_bytes(&mut z_buf);
+    let z = mod_norm(&BigInt::from_bytes_le(Sign::Plus, &z_buf), &l);
+
+    // Compute R = z * G - c * Y so z * G == R + c * Y holds identically without witness knowledge.
+    let z_g = ed_mul_base_bigint(&z);
+    let c_y = ed_mul_bigint(y_pt, &c);
+    let r_pt = z_g.add(c_y.neg());
+    let r_bytes = ed_encode_point(r_pt);
+
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("ZKProof".to_string()));
+    m.insert(
+        "scheme".to_string(),
+        Value::Str("SigmaBullets-Ristretto255-Schnorr-HVZK-Sim".to_string()),
+    );
+    m.insert("simulated".to_string(), Value::Bool(true));
+    m.insert("tag".to_string(), Value::Str(tag));
+    m.insert("public_key".to_string(), Value::Bytes(y_bytes.to_vec()));
+    m.insert("commit".to_string(), Value::Bytes(r_bytes.to_vec()));
+    m.insert(
+        "challenge".to_string(),
+        Value::Bytes(bigint_to_le_bytes_fixed(&c, 32)),
+    );
+    m.insert(
+        "response".to_string(),
+        Value::Bytes(bigint_to_le_bytes_fixed(&z, 32)),
+    );
+    m.insert("stmt_hash".to_string(), Value::Bytes(sha256_bytes(&stmt_bytes)));
+    Ok(Value::Map(m))
+}
+
+/// Real Schnorr 2-transcript rewinding witness extractor:
+/// `ZKP.extract(stmt, proof1, proof2)` or `ZKP.extract(tag, stmt, proof1, proof2)`.
+///
+/// Given two valid accepting transcripts `(R, c1, z1)` and `(R, c2, z2)` for the same
+/// commitment `R` and public key `Y` with distinct challenges `c1 != c2 (mod l)`,
+/// recovers the exact discrete-log witness `x = (z1 - z2) * (c1 - c2)^(-1) mod l`.
+fn extract_zkp_call(pos_args: &[Value]) -> Result<Value, String> {
+    let (explicit_tag, stmt, proof1, proof2) = match pos_args.len() {
+        3 => (None, &pos_args[0], &pos_args[1], &pos_args[2]),
+        4 => {
+            let t = match &pos_args[0] {
+                Value::Str(s) => s.clone(),
+                other => other.to_display_string(),
+            };
+            (Some(t), &pos_args[1], &pos_args[2], &pos_args[3])
+        }
+        _ => {
+            return Err(
+                "ZKP.extract expects (stmt, proof1, proof2) or (tag, stmt, proof1, proof2)"
+                    .to_string(),
+            );
+        }
+    };
+
+    let (Value::Map(m1), Value::Map(m2)) = (proof1, proof2) else {
+        return Err("ZKP.extract requires two proof transcript maps".to_string());
+    };
+    for (idx, m) in [(1, m1), (2, m2)] {
+        if let Some(ty) = m.get("__type") {
+            if !matches!(ty, Value::Str(s) if s == "ZKProof") {
+                return Err(format!("ZKP.extract: proof{idx} has invalid __type"));
+            }
+        }
+    }
+    if let Some(tag) = &explicit_tag {
+        for (idx, m) in [(1, m1), (2, m2)] {
+            if let Some(ptag) = m.get("tag") {
+                if !matches!(ptag, Value::Str(s) if s == tag) {
+                    return Err(format!("ZKP.extract: proof{idx} tag mismatch"));
+                }
+            }
+        }
+    } else if let (Some(Value::Str(t1)), Some(Value::Str(t2))) = (m1.get("tag"), m2.get("tag")) {
+        if t1 != t2 {
+            return Err("ZKP.extract: proof1 and proof2 have mismatched tags".to_string());
+        }
+    }
+
+    let stmt_bytes = value_to_bytes_compact(stmt)?;
+    let expected_stmt_hash = sha256_bytes(&stmt_bytes);
+    for (idx, m) in [(1, m1), (2, m2)] {
+        if let Some(sh) = m.get("stmt_hash") {
+            if sh.as_bytes().ok().as_deref() != Some(expected_stmt_hash.as_slice()) {
+                return Err(format!(
+                    "ZKP.extract: proof{idx} stmt_hash does not match statement"
+                ));
+            }
+        }
+    }
+
+    let pk1_val = m1
+        .get("public_key")
+        .or_else(|| m1.get("pk"))
+        .or_else(|| m1.get("Y"))
+        .unwrap_or(stmt);
+    let pk2_val = m2
+        .get("public_key")
+        .or_else(|| m2.get("pk"))
+        .or_else(|| m2.get("Y"))
+        .unwrap_or(stmt);
+    let (y1_pt, y1_bytes) = parse_ristretto_point_or_bytes(pk1_val, "ZKP.extract proof1 pk")?;
+    let (_y2_pt, y2_bytes) = parse_ristretto_point_or_bytes(pk2_val, "ZKP.extract proof2 pk")?;
+    if y1_bytes != y2_bytes {
+        return Err("ZKP.extract: proof1 and proof2 have different public keys".to_string());
+    }
+
+    let r1_val = m1
+        .get("commit")
+        .or_else(|| m1.get("R"))
+        .ok_or("ZKP.extract: proof1 missing commitment R")?;
+    let r2_val = m2
+        .get("commit")
+        .or_else(|| m2.get("R"))
+        .ok_or("ZKP.extract: proof2 missing commitment R")?;
+    let (r1_pt, r1_bytes) = parse_ristretto_point_or_bytes(r1_val, "ZKP.extract proof1 R")?;
+    let (_r2_pt, r2_bytes) = parse_ristretto_point_or_bytes(r2_val, "ZKP.extract proof2 R")?;
+    if r1_bytes != r2_bytes {
+        return Err(
+            "ZKP.extract: rewinding requires proof1 and proof2 to share the same commitment R"
+                .to_string(),
+        );
+    }
+
+    let l = ristretto_order();
+    let c1 = parse_ristretto_scalar_val(
+        m1.get("challenge")
+            .or_else(|| m1.get("c"))
+            .ok_or("ZKP.extract: proof1 missing challenge c")?,
+        &l,
+        "ZKP.extract proof1 c",
+    )?;
+    let c2 = parse_ristretto_scalar_val(
+        m2.get("challenge")
+            .or_else(|| m2.get("c"))
+            .ok_or("ZKP.extract: proof2 missing challenge c")?,
+        &l,
+        "ZKP.extract proof2 c",
+    )?;
+    let z1 = parse_ristretto_scalar_val(
+        m1.get("response")
+            .or_else(|| m1.get("z"))
+            .ok_or("ZKP.extract: proof1 missing response z")?,
+        &l,
+        "ZKP.extract proof1 z",
+    )?;
+    let z2 = parse_ristretto_scalar_val(
+        m2.get("response")
+            .or_else(|| m2.get("z"))
+            .ok_or("ZKP.extract: proof2 missing response z")?,
+        &l,
+        "ZKP.extract proof2 z",
+    )?;
+
+    if c1 == c2 {
+        return Err(
+            "ZKP.extract: rewinding requires distinct challenges (c1 != c2)".to_string(),
+        );
+    }
+
+    // Verify both Schnorr transcripts satisfy z_i * G == R + c_i * Y.
+    let lhs1 = ed_encode_point(ed_mul_base_bigint(&z1));
+    let rhs1 = ed_encode_point(r1_pt.add(ed_mul_bigint(y1_pt, &c1)));
+    if lhs1 != rhs1 {
+        return Err("ZKP.extract: proof1 failed Schnorr verification equation".to_string());
+    }
+    let lhs2 = ed_encode_point(ed_mul_base_bigint(&z2));
+    let rhs2 = ed_encode_point(r1_pt.add(ed_mul_bigint(y1_pt, &c2)));
+    if lhs2 != rhs2 {
+        return Err("ZKP.extract: proof2 failed Schnorr verification equation".to_string());
+    }
+
+    // Extract x = (z1 - z2) * (c1 - c2)^(-1) mod l.
+    let dz = mod_norm(&(z1 - z2), &l);
+    let dc = mod_norm(&(c1 - c2), &l);
+    let dc_inv = mod_inv_big(&dc, &l)?;
+    let x = mod_norm(&(dz * dc_inv), &l);
+
+    // Final algebraic sanity check: x * G == Y.
+    if ed_encode_point(ed_mul_base_bigint(&x)) != y1_bytes {
+        return Err("ZKP.extract: extracted witness does not match public key".to_string());
+    }
+    Ok(bigint_to_value(x))
 }
 
 fn ed_msm(scalars: &[BigInt], points: &[EdExt]) -> EdExt {
@@ -4201,29 +5254,544 @@ pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result
 }
 
 fn make_threshold_exp_instance(curve: &str) -> Value {
+    let prefix = format!("ThresholdExp::{curve}");
     make_namespace(
         "ElGamal.ThresholdExp",
         vec![
             ("curve", Value::Str(curve.to_string())),
-            ("zero", make_builtin_fn("ThresholdExp.zero")),
-            ("encrypt_batch", make_builtin_fn("ThresholdExp.encrypt_batch")),
-            ("hom_add", make_builtin_fn("ThresholdExp.hom_add")),
-            ("rerand_mul", make_builtin_fn("ThresholdExp.rerand_mul")),
+            ("keygen", make_builtin_fn(&format!("{prefix}::keygen"))),
+            ("zero", make_builtin_fn(&format!("{prefix}::zero"))),
+            ("encrypt", make_builtin_fn(&format!("{prefix}::encrypt"))),
+            (
+                "encrypt_batch",
+                make_builtin_fn(&format!("{prefix}::encrypt_batch")),
+            ),
+            ("hom_add", make_builtin_fn(&format!("{prefix}::hom_add"))),
+            (
+                "rerand_mul",
+                make_builtin_fn(&format!("{prefix}::rerand_mul")),
+            ),
             (
                 "partial_dec_with_proof",
-                make_builtin_fn("ThresholdExp.partial_dec_with_proof"),
+                make_builtin_fn(&format!("{prefix}::partial_dec_with_proof")),
+            ),
+            (
+                "verify_partial_dec",
+                make_builtin_fn(&format!("{prefix}::verify_partial_dec")),
             ),
             (
                 "combine_dlog_small",
-                make_builtin_fn("ThresholdExp.combine_dlog_small"),
+                make_builtin_fn(&format!("{prefix}::combine_dlog_small")),
             ),
         ],
     )
 }
 
-fn hash_set_elem(v: &Value) -> String {
-    let bs = value_to_bytes_compact(v).unwrap_or_default();
-    hex_encode(&blake3::hash(&bs).as_bytes()[..16])
+fn threshold_exp_sample_scalar(order: &BigInt, rng: &mut impl RngCore) -> BigInt {
+    let mut buf = [0u8; 64];
+    rng.fill_bytes(&mut buf);
+    let mut s = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), order);
+    if s.is_zero() {
+        s = BigInt::one();
+    }
+    s
+}
+
+fn threshold_exp_value_to_scalar(v: &Value, order: &BigInt) -> Result<BigInt, String> {
+    match v {
+        Value::Bool(b) => Ok(if *b { BigInt::one() } else { BigInt::zero() }),
+        Value::Int(_) | Value::BigInt(_) => Ok(mod_norm(&value_to_bigint(v)?, order)),
+        Value::Bytes(bs) => Ok(mod_norm(&BigInt::from_bytes_be(Sign::Plus, bs), order)),
+        Value::Str(s) => Ok(mod_norm(
+            &BigInt::from_bytes_be(Sign::Plus, s.as_bytes()),
+            order,
+        )),
+        other => Err(format!(
+            "ThresholdExp expected scalar value, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn threshold_exp_extract_ct(v: &Value) -> Result<(String, Value, Value), String> {
+    let Value::Map(m) = v else {
+        return Err("ThresholdExp expected ciphertext map".to_string());
+    };
+    let c1 = m
+        .get("c1")
+        .ok_or("ThresholdExp ciphertext missing c1")?
+        .clone();
+    let c2 = m
+        .get("c2")
+        .ok_or("ThresholdExp ciphertext missing c2")?
+        .clone();
+    let curve = ec_curve_name(&c1)
+        .ok_or("ThresholdExp ciphertext c1 must be an EC point")?
+        .to_string();
+    if ec_curve_name(&c2) != Some(curve.as_str()) {
+        return Err("ThresholdExp ciphertext c1/c2 curve mismatch".to_string());
+    }
+    if !ec_is_on_curve(&c1)? || !ec_is_on_curve(&c2)? {
+        return Err("ThresholdExp ciphertext point is not on curve".to_string());
+    }
+    Ok((curve, c1, c2))
+}
+
+fn threshold_exp_dleq_challenge(
+    tag: &str,
+    curve: &str,
+    g: &Value,
+    pk_share: &Value,
+    c1: &Value,
+    share: &Value,
+    a1: &Value,
+    a2: &Value,
+) -> Result<BigInt, String> {
+    let mut h = Sha256::new();
+    h.update(b"ProofOven::ThresholdExp::ChaumPedersen::DLEQ::v1::");
+    h.update((tag.len() as u64).to_le_bytes());
+    h.update(tag.as_bytes());
+    h.update((curve.len() as u64).to_le_bytes());
+    h.update(curve.as_bytes());
+    for pt in [g, pk_share, c1, share, a1, a2] {
+        let bs = ec_point_to_bytes(pt)?;
+        h.update((bs.len() as u64).to_le_bytes());
+        h.update(&bs);
+    }
+    let digest = h.finalize();
+    let order = ec_order_for_curve(curve);
+    Ok(mod_norm(&BigInt::from_bytes_be(Sign::Plus, &digest), &order))
+}
+
+/// Baby-Step Giant-Step discrete-log solver for `gm == m * G` over `0 <= m <= m_max`.
+fn ec_bsgs_small(curve: &str, gm: &Value, m_max: u64) -> Result<Option<u64>, String> {
+    let g = curve_generator(curve);
+    let id = curve_identity(curve);
+    if ec_points_equal(gm, &id) {
+        return Ok(Some(0));
+    }
+    let step = ((m_max as f64 + 1.0).sqrt().ceil() as u64).max(1);
+    let mut baby: HashMap<Vec<u8>, u64> = HashMap::with_capacity(step as usize + 1);
+    let mut cur = id;
+    for j in 0..step {
+        baby.insert(ec_point_to_bytes(&cur)?, j);
+        cur = ec_add(&cur, &g)?;
+    }
+    let giant_stride = ec_neg(&ec_scalar_mul(&g, &BigInt::from(step))?)?;
+    let mut gamma = gm.clone();
+    let num_giant = m_max / step + 1;
+    for i in 0..=num_giant {
+        let key = ec_point_to_bytes(&gamma)?;
+        if let Some(&j) = baby.get(&key) {
+            let candidate = i * step + j;
+            if candidate <= m_max {
+                return Ok(Some(candidate));
+            }
+        }
+        gamma = ec_add(&gamma, &giant_stride)?;
+    }
+    Ok(None)
+}
+
+fn call_threshold_exp(
+    full_name: &str,
+    pos_args: &[Value],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    let (default_curve, op) = if let Some(rest) = full_name.strip_prefix("ThresholdExp::") {
+        rest.split_once("::")
+            .ok_or_else(|| format!("malformed ThresholdExp builtin `{full_name}`"))?
+    } else if let Some(op) = full_name.strip_prefix("ThresholdExp.") {
+        ("Ristretto255", op)
+    } else {
+        return Err(format!("unknown ThresholdExp builtin `{full_name}`"));
+    };
+
+    match op {
+        "keygen" => {
+            let order = ec_order_for_curve(default_curve);
+            let sk_s = threshold_exp_sample_scalar(&order, &mut session.rng);
+            let sk_l = threshold_exp_sample_scalar(&order, &mut session.rng);
+            let sk_sum = mod_norm(&(&sk_s + &sk_l), &order);
+            let g = curve_generator(default_curve);
+            let pk = ec_scalar_mul(&g, &sk_sum)?;
+            Ok(Value::Tuple(vec![
+                pk,
+                bigint_to_value(sk_s),
+                bigint_to_value(sk_l),
+            ]))
+        }
+        "zero" => {
+            let o = curve_identity(default_curve);
+            let mut m = BTreeMap::new();
+            m.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpCiphertext".to_string()),
+            );
+            m.insert("curve".to_string(), Value::Str(default_curve.to_string()));
+            m.insert("c1".to_string(), o.clone());
+            m.insert("c2".to_string(), o);
+            Ok(Value::Map(m))
+        }
+        "encrypt" => {
+            if pos_args.len() != 2 {
+                return Err("ThresholdExp.encrypt(pk, m) expects 2 arguments".to_string());
+            }
+            let pk = &pos_args[0];
+            let curve = ec_curve_name(pk)
+                .ok_or("ThresholdExp.encrypt: pk must be an EC point")?
+                .to_string();
+            if !ec_is_on_curve(pk)? {
+                return Err("ThresholdExp.encrypt: pk is not on curve".to_string());
+            }
+            let order = ec_order_for_curve(&curve);
+            let msg = threshold_exp_value_to_scalar(&pos_args[1], &order)?;
+            let r = threshold_exp_sample_scalar(&order, &mut session.rng);
+            let g = curve_generator(&curve);
+            let c1 = ec_scalar_mul(&g, &r)?;
+            let c2 = ec_add(&ec_scalar_mul(&g, &msg)?, &ec_scalar_mul(pk, &r)?)?;
+
+            let mut ct = BTreeMap::new();
+            ct.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpCiphertext".to_string()),
+            );
+            ct.insert("curve".to_string(), Value::Str(curve));
+            ct.insert("c1".to_string(), c1);
+            ct.insert("c2".to_string(), c2);
+
+            let mut wit = BTreeMap::new();
+            wit.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpWitness".to_string()),
+            );
+            wit.insert("r".to_string(), bigint_to_value(r));
+            wit.insert("m".to_string(), bigint_to_value(msg));
+            Ok(Value::Tuple(vec![Value::Map(ct), Value::Map(wit)]))
+        }
+        "encrypt_batch" => {
+            if pos_args.len() != 2 {
+                return Err("ThresholdExp.encrypt_batch(pk, X) expects 2 arguments".to_string());
+            }
+            let pk = &pos_args[0];
+            let curve = ec_curve_name(pk)
+                .ok_or("ThresholdExp.encrypt_batch: pk must be an EC point")?
+                .to_string();
+            if !ec_is_on_curve(pk)? {
+                return Err("ThresholdExp.encrypt_batch: pk is not on curve".to_string());
+            }
+            let order = ec_order_for_curve(&curve);
+            let g = curve_generator(&curve);
+            let is_indicator_set = matches!(&pos_args[1], Value::Set(_));
+            let items: Vec<Value> = match &pos_args[1] {
+                Value::List(xs) | Value::Set(xs) | Value::Tuple(xs) => xs.clone(),
+                other => vec![other.clone()],
+            };
+
+            let mut cts = Vec::with_capacity(items.len());
+            let mut rs = Vec::with_capacity(items.len());
+            let mut ms = Vec::with_capacity(items.len());
+            let mut sum_c1 = curve_identity(&curve);
+            let mut sum_c2 = curve_identity(&curve);
+
+            for item in &items {
+                // For a `Set` of opaque element IDs (e.g. PSI-CA `{ 0x02, 0x99 }` or `{ SHA256(...) }`),
+                // each element encrypts a cardinality indicator `1`; for a `List`/`Tuple` of values,
+                // each entry encrypts its scalar value directly.
+                let m_i = if is_indicator_set {
+                    BigInt::one()
+                } else {
+                    threshold_exp_value_to_scalar(item, &order)?
+                };
+                let r_i = threshold_exp_sample_scalar(&order, &mut session.rng);
+                let c1_i = ec_scalar_mul(&g, &r_i)?;
+                let c2_i = ec_add(&ec_scalar_mul(&g, &m_i)?, &ec_scalar_mul(pk, &r_i)?)?;
+                sum_c1 = ec_add(&sum_c1, &c1_i)?;
+                sum_c2 = ec_add(&sum_c2, &c2_i)?;
+
+                let mut ct_i = BTreeMap::new();
+                ct_i.insert(
+                    "__type".to_string(),
+                    Value::Str("ThresholdExpCiphertext".to_string()),
+                );
+                ct_i.insert("curve".to_string(), Value::Str(curve.clone()));
+                ct_i.insert("c1".to_string(), c1_i);
+                ct_i.insert("c2".to_string(), c2_i);
+                cts.push(Value::Map(ct_i));
+                rs.push(bigint_to_value(r_i));
+                ms.push(bigint_to_value(m_i));
+            }
+
+            let mut ct = BTreeMap::new();
+            ct.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpBatchCiphertext".to_string()),
+            );
+            ct.insert("curve".to_string(), Value::Str(curve));
+            ct.insert("size".to_string(), Value::Int(items.len() as i128));
+            ct.insert("c1".to_string(), sum_c1);
+            ct.insert("c2".to_string(), sum_c2);
+            ct.insert("ciphertexts".to_string(), Value::List(cts));
+
+            let mut wit = BTreeMap::new();
+            wit.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpBatchWitness".to_string()),
+            );
+            wit.insert("randomness".to_string(), Value::List(rs));
+            wit.insert("messages".to_string(), Value::List(ms));
+
+            Ok(Value::Tuple(vec![Value::Map(ct), Value::Map(wit)]))
+        }
+        "hom_add" => {
+            if pos_args.len() != 2 {
+                return Err("ThresholdExp.hom_add(acc, delta) expects 2 arguments".to_string());
+            }
+            let (curve_a, c1_a, c2_a) = threshold_exp_extract_ct(&pos_args[0])?;
+            let (curve_b, c1_b, c2_b) = threshold_exp_extract_ct(&pos_args[1])?;
+            if curve_a != curve_b {
+                return Err(format!(
+                    "ThresholdExp.hom_add curve mismatch: {curve_a} vs {curve_b}"
+                ));
+            }
+            let c1 = ec_add(&c1_a, &c1_b)?;
+            let c2 = ec_add(&c2_a, &c2_b)?;
+            let mut out = BTreeMap::new();
+            out.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpCiphertext".to_string()),
+            );
+            out.insert("curve".to_string(), Value::Str(curve_a));
+            out.insert("c1".to_string(), c1);
+            out.insert("c2".to_string(), c2);
+            if let (Value::Map(ma), Value::Map(mb)) = (&pos_args[0], &pos_args[1]) {
+                if let (Some(Value::List(la)), Some(Value::List(lb))) =
+                    (ma.get("ciphertexts"), mb.get("ciphertexts"))
+                {
+                    if la.len() == lb.len() {
+                        let mut merged = Vec::with_capacity(la.len());
+                        for (ca, cb) in la.iter().zip(lb.iter()) {
+                            let (c_curve, a1, a2) = threshold_exp_extract_ct(ca)?;
+                            let (_, b1, b2) = threshold_exp_extract_ct(cb)?;
+                            let mut item = BTreeMap::new();
+                            item.insert(
+                                "__type".to_string(),
+                                Value::Str("ThresholdExpCiphertext".to_string()),
+                            );
+                            item.insert("curve".to_string(), Value::Str(c_curve));
+                            item.insert("c1".to_string(), ec_add(&a1, &b1)?);
+                            item.insert("c2".to_string(), ec_add(&a2, &b2)?);
+                            merged.push(Value::Map(item));
+                        }
+                        out.insert(
+                            "__type".to_string(),
+                            Value::Str("ThresholdExpBatchCiphertext".to_string()),
+                        );
+                        out.insert("size".to_string(), Value::Int(merged.len() as i128));
+                        out.insert("ciphertexts".to_string(), Value::List(merged));
+                    }
+                }
+            }
+            Ok(Value::Map(out))
+        }
+        "rerand_mul" => {
+            if pos_args.len() != 3 {
+                return Err("ThresholdExp.rerand_mul(pk, ct, w) expects 3 arguments".to_string());
+            }
+            let pk = &pos_args[0];
+            let pk_curve = ec_curve_name(pk)
+                .ok_or("ThresholdExp.rerand_mul: pk must be an EC point")?
+                .to_string();
+            if !ec_is_on_curve(pk)? {
+                return Err("ThresholdExp.rerand_mul: pk is not on curve".to_string());
+            }
+            let (ct_curve, c1_in, c2_in) = threshold_exp_extract_ct(&pos_args[1])?;
+            if ct_curve != pk_curve {
+                return Err(format!(
+                    "ThresholdExp.rerand_mul curve mismatch: pk={pk_curve}, ct={ct_curve}"
+                ));
+            }
+            let order = ec_order_for_curve(&ct_curve);
+            let g = curve_generator(&ct_curve);
+
+            let (base_c1, base_c2, rho) = if let (Value::Map(cm), Value::List(weights)) =
+                (&pos_args[1], &pos_args[2])
+            {
+                let Some(Value::List(cts)) = cm.get("ciphertexts") else {
+                    return Err(
+                        "ThresholdExp.rerand_mul: list of weights requires a batch ciphertext"
+                            .to_string(),
+                    );
+                };
+                if cts.len() != weights.len() {
+                    return Err(format!(
+                        "ThresholdExp.rerand_mul: weights length {} != batch size {}",
+                        weights.len(),
+                        cts.len()
+                    ));
+                }
+                let mut acc_c1 = curve_identity(&ct_curve);
+                let mut acc_c2 = curve_identity(&ct_curve);
+                for (ct_i, w_val) in cts.iter().zip(weights.iter()) {
+                    let (_, ci1, ci2) = threshold_exp_extract_ct(ct_i)?;
+                    let w_i = threshold_exp_value_to_scalar(w_val, &order)?;
+                    if !w_i.is_zero() {
+                        acc_c1 = ec_add(&acc_c1, &ec_scalar_mul(&ci1, &w_i)?)?;
+                        acc_c2 = ec_add(&acc_c2, &ec_scalar_mul(&ci2, &w_i)?)?;
+                    }
+                }
+                (
+                    acc_c1,
+                    acc_c2,
+                    threshold_exp_sample_scalar(&order, &mut session.rng),
+                )
+            } else if matches!(&pos_args[2], Value::Bytes(_)) {
+                // Hash/bytes coin (e.g. `w = H(r, C_r)`) serves as ElGamal rerandomization exponent
+                // `rho`, preserving the encrypted plaintext exponent `m` while re-blinding `(c1, c2)`.
+                let rho = threshold_exp_value_to_scalar(&pos_args[2], &order)?;
+                (c1_in, c2_in, rho)
+            } else {
+                let w = threshold_exp_value_to_scalar(&pos_args[2], &order)?;
+                (
+                    ec_scalar_mul(&c1_in, &w)?,
+                    ec_scalar_mul(&c2_in, &w)?,
+                    threshold_exp_sample_scalar(&order, &mut session.rng),
+                )
+            };
+
+            let c1 = ec_add(&base_c1, &ec_scalar_mul(&g, &rho)?)?;
+            let c2 = ec_add(&base_c2, &ec_scalar_mul(pk, &rho)?)?;
+
+            let mut out = BTreeMap::new();
+            out.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdExpCiphertext".to_string()),
+            );
+            out.insert("curve".to_string(), Value::Str(ct_curve));
+            out.insert("c1".to_string(), c1);
+            out.insert("c2".to_string(), c2);
+            Ok(Value::Map(out))
+        }
+        "partial_dec_with_proof" => {
+            if pos_args.len() < 2 || pos_args.len() > 3 {
+                return Err(
+                    "ThresholdExp.partial_dec_with_proof(sk_s, ct, tag?) expects 2 or 3 arguments"
+                        .to_string(),
+                );
+            }
+            let (curve, c1, c2) = threshold_exp_extract_ct(&pos_args[1])?;
+            let order = ec_order_for_curve(&curve);
+            let sk_s = mod_norm(&value_to_bigint(&pos_args[0])?, &order);
+            let tag = pos_args
+                .get(2)
+                .and_then(|v| v.as_str().ok())
+                .unwrap_or("threshold_exp/partial_dec");
+
+            let g = curve_generator(&curve);
+            let pk_share = ec_scalar_mul(&g, &sk_s)?;
+            let share = ec_scalar_mul(&c1, &sk_s)?;
+
+            // Chaum-Pedersen DLEQ proof of log_G(pk_share) == log_{c1}(share).
+            let k = threshold_exp_sample_scalar(&order, &mut session.rng);
+            let a1 = ec_scalar_mul(&g, &k)?;
+            let a2 = ec_scalar_mul(&c1, &k)?;
+            let c = threshold_exp_dleq_challenge(
+                tag, &curve, &g, &pk_share, &c1, &share, &a1, &a2,
+            )?;
+            let z = mod_norm(&(k + &c * &sk_s), &order);
+
+            let mut d_r = BTreeMap::new();
+            d_r.insert(
+                "__type".to_string(),
+                Value::Str("ThresholdPartialDec".to_string()),
+            );
+            d_r.insert("curve".to_string(), Value::Str(curve.clone()));
+            d_r.insert("c1".to_string(), c1);
+            d_r.insert("c2".to_string(), c2);
+            d_r.insert("share".to_string(), share);
+            d_r.insert("pk_share".to_string(), pk_share.clone());
+
+            let mut pi = BTreeMap::new();
+            pi.insert("__type".to_string(), Value::Str("DLEQProof".to_string()));
+            pi.insert("curve".to_string(), Value::Str(curve));
+            pi.insert("tag".to_string(), Value::Str(tag.to_string()));
+            pi.insert("pk_share".to_string(), pk_share);
+            pi.insert("a1".to_string(), a1);
+            pi.insert("a2".to_string(), a2);
+            pi.insert("challenge".to_string(), bigint_to_value(c));
+            pi.insert("response".to_string(), bigint_to_value(z));
+
+            Ok(Value::Tuple(vec![Value::Map(d_r), Value::Map(pi)]))
+        }
+        "verify_partial_dec" => {
+            if pos_args.len() < 2 || pos_args.len() > 3 {
+                return Err(
+                    "ThresholdExp.verify_partial_dec(d_r, pi_s, tag?) expects 2 or 3 arguments"
+                        .to_string(),
+                );
+            }
+            let explicit_tag = pos_args.get(2).and_then(|v| v.as_str().ok());
+            Ok(Value::Bool(verify_dleq_proof(
+                &pos_args[0],
+                &pos_args[1],
+                explicit_tag,
+            )?))
+        }
+        "combine_dlog_small" => {
+            if pos_args.len() < 2 || pos_args.len() > 3 {
+                return Err(
+                    "ThresholdExp.combine_dlog_small(sk_l, d_r, m_max?) expects 2 or 3 arguments"
+                        .to_string(),
+                );
+            }
+            let Value::Map(dm) = &pos_args[1] else {
+                return Err(
+                    "ThresholdExp.combine_dlog_small: d_r must be a ThresholdPartialDec map"
+                        .to_string(),
+                );
+            };
+            let c1 = dm.get("c1").ok_or("ThresholdPartialDec missing c1")?;
+            let c2 = dm.get("c2").ok_or("ThresholdPartialDec missing c2")?;
+            let share_s = dm.get("share").ok_or("ThresholdPartialDec missing share")?;
+            let curve = ec_curve_name(c1)
+                .ok_or("ThresholdPartialDec c1 must be an EC point")?
+                .to_string();
+            if ec_curve_name(c2) != Some(curve.as_str())
+                || ec_curve_name(share_s) != Some(curve.as_str())
+            {
+                return Err("ThresholdPartialDec point curve mismatch".to_string());
+            }
+            if !ec_is_on_curve(c1)? || !ec_is_on_curve(c2)? || !ec_is_on_curve(share_s)? {
+                return Err("ThresholdPartialDec point is not on curve".to_string());
+            }
+            let m_max = match pos_args.get(2) {
+                Some(v) => {
+                    let raw = v.as_i128()?;
+                    if !(0..=16_777_216).contains(&raw) {
+                        return Err(format!(
+                            "ThresholdExp.combine_dlog_small: m_max must be in 0..=16777216 (got {raw})"
+                        ));
+                    }
+                    raw as u64
+                }
+                None => 1024u64,
+            };
+
+            let order = ec_order_for_curve(&curve);
+            let sk_l = mod_norm(&value_to_bigint(&pos_args[0])?, &order);
+            let share_l = ec_scalar_mul(c1, &sk_l)?;
+            let combined_mask = ec_add(share_s, &share_l)?;
+            let gm = ec_add(c2, &ec_neg(&combined_mask)?)?;
+
+            match ec_bsgs_small(&curve, &gm, m_max)? {
+                Some(m) => Ok(Value::Int(m as i128)),
+                None => Err(format!(
+                    "ThresholdExp.combine_dlog_small: discrete log not found in 0..={m_max}"
+                )),
+            }
+        }
+        other => Err(format!("unknown ThresholdExp operation `{other}`")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5335,6 +6903,70 @@ pub fn call(
             None => return Some(Err("P256.is_on_curve expects a point".to_string())),
         })
         .map(Value::Bool),
+        "P384.order" => Ok(bigint_to_value(p384_order())),
+        "P384.prime" => Ok(bigint_to_value(p384_prime())),
+        "P384.generator" => Ok(curve_generator("P384")),
+        "P384.identity" => Ok(curve_identity("P384")),
+        "P384.is_on_curve" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("P384.is_on_curve expects a point")?;
+            if ec_curve_name(v) != Some("P384") {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(ec_is_on_curve(v)?))
+        })(),
+        "P384.add" => (|| {
+            if pos_args.len() != 2 {
+                return Err("P384.add(P, Q) expects 2 points".to_string());
+            }
+            if ec_curve_name(&pos_args[0]) != Some("P384")
+                || ec_curve_name(&pos_args[1]) != Some("P384")
+            {
+                return Err("P384.add expects two P384 points".to_string());
+            }
+            ec_add(&pos_args[0], &pos_args[1])
+        })(),
+        "P384.mul" | "P384.scalar_mul" => (|| {
+            if pos_args.len() != 2 {
+                return Err(format!("{name}(k, P) expects 2 arguments"));
+            }
+            let (pt, scalar_val) = if is_ec_point(&pos_args[0]) && !is_ec_point(&pos_args[1]) {
+                (&pos_args[0], &pos_args[1])
+            } else if is_ec_point(&pos_args[1]) && !is_ec_point(&pos_args[0]) {
+                (&pos_args[1], &pos_args[0])
+            } else {
+                return Err(format!(
+                    "{name} expects one scalar and one P384 point"
+                ));
+            };
+            if ec_curve_name(pt) != Some("P384") {
+                return Err(format!("{name} expects a P384 point"));
+            }
+            let scalar = value_to_bigint(scalar_val)?;
+            ec_scalar_mul(pt, &scalar)
+        })(),
+        "P384.neg" => (|| {
+            let v = pos_args.first().ok_or("P384.neg(P) expects 1 point")?;
+            if ec_curve_name(v) != Some("P384") {
+                return Err("P384.neg expects a P384 point".to_string());
+            }
+            ec_neg(v)
+        })(),
+        "P384.to_bytes" => (|| {
+            let v = pos_args.first().ok_or("P384.to_bytes(P) expects 1 point")?;
+            if ec_curve_name(v) != Some("P384") {
+                return Err("P384.to_bytes expects a P384 point".to_string());
+            }
+            Ok(Value::Bytes(ec_point_to_bytes(v)?))
+        })(),
+        "P384.from_bytes" => (|| {
+            let v = pos_args
+                .first()
+                .ok_or("P384.from_bytes(bs) expects 1 bytes argument")?;
+            let bs = v.as_bytes()?;
+            p384_from_bytes(&bs)
+        })(),
         "Ristretto255.order" => Ok(bigint_to_value(ristretto_order())),
         "Ristretto255.generator" => Ok(curve_generator("Ristretto255")),
         "Ristretto255.identity" => Ok(curve_identity("Ristretto255")),
@@ -5433,12 +7065,19 @@ pub fn call(
             Ok(Value::Bool(prod.0 == Fq12::ONE))
         })(),
         "BLS12_381.hash_to_g1" => (|| {
-            let msg = value_to_bytes_compact(
-                pos_args
-                    .first()
-                    .ok_or("BLS12_381.hash_to_g1(msg) expects 1 argument")?,
-            )?;
-            Ok(make_bls_g1_point(bls_hash_to_g1(&msg)))
+            if pos_args.is_empty() || pos_args.len() > 2 {
+                return Err(
+                    "BLS12_381.hash_to_g1(msg, dst?) expects 1 or 2 arguments".to_string(),
+                );
+            }
+            let msg = value_to_bytes_compact(&pos_args[0])?;
+            if let Some(dst_val) = pos_args.get(1) {
+                let dst = value_to_bytes_compact(dst_val)?;
+                let pt = bls_hash_to_g1_affine_with_dst(&msg, &dst)?;
+                Ok(make_bls_g1_point(pt.into_group()))
+            } else {
+                Ok(make_bls_g1_point(bls_hash_to_g1(&msg)))
+            }
         })(),
         "BLS12_381.sign" => (|| {
             if pos_args.len() != 2 {
@@ -5530,7 +7169,8 @@ pub fn call(
                 .and_then(is_curve_namespace)
                 .unwrap_or("Ristretto255");
             let order = ec_order_for_curve(curve);
-            let mut buf = [0u8; 32];
+            let nbytes = if curve == "P384" { 48 } else { 32 };
+            let mut buf = vec![0u8; nbytes];
             session.rng.fill_bytes(&mut buf);
             let mut sk = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &order);
             if sk.is_zero() {
@@ -5548,7 +7188,8 @@ pub fn call(
             let curve = ec_curve_name(pk).ok_or("ElGamal.encrypt pk must be an EC point")?;
             let m = value_to_bigint(&pos_args[1])?;
             let order = ec_order_for_curve(curve);
-            let mut buf = [0u8; 32];
+            let nbytes = if curve == "P384" { 48 } else { 32 };
+            let mut buf = vec![0u8; nbytes];
             session.rng.fill_bytes(&mut buf);
             let r = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &order);
             let g = curve_generator(curve);
@@ -5588,109 +7229,8 @@ pub fn call(
                 .unwrap_or("Ristretto255");
             Ok(make_threshold_exp_instance(curve))
         }
-        "ThresholdExp.zero" => {
-            let mut m = BTreeMap::new();
-            m.insert("__type".to_string(), Value::Str("ThresholdAcc".to_string()));
-            m.insert("count".to_string(), Value::Int(0));
-            m.insert("rounds".to_string(), Value::List(Vec::new()));
-            Ok(Value::Map(m))
-        }
-        "ThresholdExp.encrypt_batch" => (|| {
-            let set_val = pos_args.get(1).or_else(|| pos_args.first()).ok_or("encrypt_batch expects (pk, set)")?;
-            let items: Vec<Value> = match set_val {
-                Value::Set(xs) | Value::List(xs) => xs.clone(),
-                other => vec![other.clone()],
-            };
-            let mut hashes = Vec::with_capacity(items.len());
-            for item in &items {
-                hashes.push(Value::Str(hash_set_elem(item)));
-            }
-            let mut wit = BTreeMap::new();
-            wit.insert("__type".to_string(), Value::Str("BatchWitness".to_string()));
-            wit.insert("hashes".to_string(), Value::List(hashes.clone()));
-            let mut ct = BTreeMap::new();
-            ct.insert("__type".to_string(), Value::Str("BatchCiphertext".to_string()));
-            ct.insert("size".to_string(), Value::Int(items.len() as i128));
-            ct.insert("items".to_string(), Value::List(hashes));
-            Ok(Value::Tuple(vec![Value::Map(ct), Value::Map(wit)]))
-        })(),
-        "ThresholdExp.hom_add" => (|| {
-            let a = pos_args.first().ok_or("hom_add expects (acc, delta)")?;
-            let b = pos_args.get(1).ok_or("hom_add expects (acc, delta)")?;
-            let mut out = match a {
-                Value::Map(m) => m.clone(),
-                _ => BTreeMap::new(),
-            };
-            let delta_count = match b {
-                Value::Map(m) => m.get("round_card").and_then(|v| v.as_i128().ok()).unwrap_or(0),
-                _ => 0,
-            };
-            let prev = out.get("count").and_then(|v| v.as_i128().ok()).unwrap_or(0);
-            out.insert("count".to_string(), Value::Int(prev + delta_count));
-            out.insert("last_round_card".to_string(), Value::Int(delta_count));
-            Ok(Value::Map(out))
-        })(),
-        "ThresholdExp.rerand_mul" => (|| {
-            let ct = pos_args.get(1).ok_or("rerand_mul expects (pk, C_r, w)")?;
-            let mut card = 0i128;
-            if let Value::Map(cm) = ct {
-                if let Some(Value::List(items)) = cm.get("items") {
-                    // Check S's InitSet / Y in scope for real intersection cardinality
-                    let server_set = session
-                        .lookup_var("InitSet")
-                        .or_else(|| session.lookup_var("Y"));
-                    if let Some(Value::Set(ys) | Value::List(ys)) = server_set {
-                        let y_hashes: Vec<String> = ys.iter().map(hash_set_elem).collect();
-                        for it in items {
-                            if let Value::Str(h) = it {
-                                if y_hashes.contains(h) {
-                                    card += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let mut delta = BTreeMap::new();
-            delta.insert("__type".to_string(), Value::Str("ThresholdDelta".to_string()));
-            delta.insert("round_card".to_string(), Value::Int(card));
-            Ok(Value::Map(delta))
-        })(),
-        "ThresholdExp.partial_dec_with_proof" => (|| {
-            let acc = pos_args.get(1).ok_or("partial_dec_with_proof expects (sk_s, acc)")?;
-            let card = match acc {
-                Value::Map(m) => m
-                    .get("last_round_card")
-                    .or_else(|| m.get("count"))
-                    .and_then(|v| v.as_i128().ok())
-                    .unwrap_or(0),
-                _ => 0,
-            };
-            let r = session.lookup_var("r").unwrap_or(Value::Int(0));
-            let mut d_r = BTreeMap::new();
-            d_r.insert("__type".to_string(), Value::Str("PartialDec".to_string()));
-            d_r.insert("card".to_string(), Value::Int(card));
-            let d_r_val = Value::Map(d_r);
-            let tag = pos_args
-                .get(2)
-                .and_then(|v| v.as_str().ok())
-                .unwrap_or("psi_ca/s");
-            let pi_s = build_zkp_proof(
-                tag,
-                &Value::Tuple(vec![r, d_r_val.clone()]),
-                &Value::Int(card),
-            )?;
-            Ok(Value::Tuple(vec![d_r_val, pi_s]))
-        })(),
-        "ThresholdExp.combine_dlog_small" => (|| {
-            let d_r = pos_args.get(1).ok_or("combine_dlog_small expects (sk_l, d_r, m_max)")?;
-            let card = match d_r {
-                Value::Map(m) => m.get("card").and_then(|v| v.as_i128().ok()).unwrap_or(0),
-                _ => 0,
-            };
-            Ok(Value::Int(card))
-        })(),
-        "ZKP.prove" | "ZKP.sim_prove" | "SigmaBullets.prove" => (|| {
+        "ZKP.sim_prove" => sim_prove_zkp_call(pos_args, &mut session.rng),
+        "ZKP.prove" | "SigmaBullets.prove" => (|| {
             if pos_args.len() == 2 {
                 build_zkp_proof("sigma", &pos_args[0], &pos_args[1])
             } else {
@@ -5726,7 +7266,7 @@ pub fn call(
                 Ok(Value::Bool(verify_zkp_proof(&tag, &stmt, &proof)?))
             }
         })(),
-        "ZKP.extract" => Ok(pos_args.first().cloned().unwrap_or(Value::Unit)),
+        "ZKP.extract" => extract_zkp_call(pos_args),
         "SigmaBullets.pedersen_commit" => (|| {
             if pos_args.len() != 2 {
                 return Err("SigmaBullets.pedersen_commit(v, r) expects 2 scalars".to_string());
@@ -6139,6 +7679,9 @@ pub fn call(
             }
             Ok(Value::Int(goldreich_levin_bit_eval(&pos_args[0], &pos_args[1])?))
         })(),
+        other if other.starts_with("ThresholdExp.") || other.starts_with("ThresholdExp::") => {
+            call_threshold_exp(other, pos_args, session)
+        }
         _ => return None,
     };
     Some(res)

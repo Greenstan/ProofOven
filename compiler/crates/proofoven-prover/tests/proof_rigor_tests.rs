@@ -109,7 +109,8 @@ module SecParamOk(secparam lambda = 128):
     params: G = Curve.P256
 "#;
     let (_, rep_sp) = compile_and_prove(src_secparam, &ProverConfig::default());
-    assert_eq!(rep_sp.verdict, OvenVerdict::Baked, "diags: {:?}", rep_sp.diagnostics);
+    // Spec 15 F3: L2 opaque `by reduce` yields ParBaked while algebra param checks remain clean.
+    assert_eq!(rep_sp.verdict, OvenVerdict::ParBaked, "diags: {:?}", rep_sp.diagnostics);
     assert!(!rep_sp.diagnostics.iter().any(|d| d.code == "W_ALGEBRA_AMBIGUOUS_PARAM"));
     assert!(!rep_sp.diagnostics.iter().any(|d| d.code == "E_REFINE_PARAM_MISMATCH"));
 
@@ -127,7 +128,7 @@ module LambdaIdent(secparam lambda = 128):
     Real_EG ~> Ideal_EG by reduce DDH(G) using Red_EG | loss: Adv(DDH(G))
 "#;
     let (_, rep_li) = compile_and_prove(src_lambda_ident, &ProverConfig::default());
-    assert_eq!(rep_li.verdict, OvenVerdict::Baked);
+    assert_eq!(rep_li.verdict, OvenVerdict::ParBaked);
     assert!(
         !rep_li.diagnostics.iter().any(|d| d.code == "W_ALGEBRA_AMBIGUOUS_PARAM"),
         "PrimeOrderGroup(lambda) must NOT trigger W_ALGEBRA_AMBIGUOUS_PARAM"
@@ -291,7 +292,8 @@ proof:
   Real_R ~> Ideal_R by renyi (alpha = 2) | loss: q^2 / 2^256
 "#;
     let (_, rep_sok) = compile_and_prove(stat_ok, &ProverConfig::default());
-    assert_eq!(rep_sok.verdict, OvenVerdict::Baked, "diags: {:?}", rep_sok.diagnostics);
+    // Spec 15 F3: L2 `stat_tvd` / `renyi` pass structural checks and yield ParBaked until Core porting lands.
+    assert_eq!(rep_sok.verdict, OvenVerdict::ParBaked, "diags: {:?}", rep_sok.diagnostics);
 
     // 5. Negative `~=_s` with computational assumption -> E_PROVER_STAT_COMPUTATIONAL_ASSUMP (Burnt)
     let stat_comp_assump = r#"
@@ -322,7 +324,8 @@ proof:
   Real_C ~> Ideal_C by reduce DDH(G) using Red_C | loss: Adv(DDH(G))
 "#;
     let (_, rep_cu) = compile_and_prove(comp_unbounded, &ProverConfig::default());
-    assert_eq!(rep_cu.verdict, OvenVerdict::Baked);
+    // Spec 15 F3: L2 opaque `by reduce` yields ParBaked while `W_PROVER_COMP_UNBOUNDED_THREAT` still fires.
+    assert_eq!(rep_cu.verdict, OvenVerdict::ParBaked);
     assert!(
         rep_cu
             .diagnostics
@@ -348,7 +351,8 @@ proof:
   Ghost_Real ~> Ghost_Ideal by egg (otp_perfect)
 "#;
     let (_, rep_l2) = compile_and_prove(unbound_l2, &ProverConfig::default());
-    assert_eq!(rep_l2.verdict, OvenVerdict::Baked);
+    // Spec 15 F3: L2 `by egg (otp_perfect)` without concrete games yields ParBaked with W_PROVER_UNBOUND_GAME.
+    assert_eq!(rep_l2.verdict, OvenVerdict::ParBaked);
     assert!(
         rep_l2
             .diagnostics
@@ -440,12 +444,21 @@ proof:
   Real(MyProto) ~> Ideal(Sim_P) by egg (otp_perfect)
 "#;
     let (_, rep_ps) = compile_and_prove(defined_proto_sim, &strict_cfg);
-    assert_eq!(
-        rep_ps.verdict,
-        OvenVerdict::Baked,
-        "Real(MyProto) and Ideal(Sim_P) must resolve under cli_strict: {:?}",
+    // Endpoints `Real(MyProto)` and `Ideal(Sim_P)` resolve cleanly (no E_PROVER_UNBOUND_GAME),
+    // while Spec 15 F3 flags the unchecked `by egg (otp_perfect)` hint at L3 as Underbaked.
+    assert!(
+        !rep_ps
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNBOUND_GAME"),
+        "Real(MyProto) and Ideal(Sim_P) must resolve under cli_strict without E_PROVER_UNBOUND_GAME: {:?}",
         rep_ps.diagnostics
     );
+    assert_eq!(rep_ps.verdict, OvenVerdict::Underbaked);
+    assert!(rep_ps
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
 }
 
 // ============================================================================
@@ -909,7 +922,8 @@ proof:
   Real_X ~> Ideal_X by reduce DDH(G) using MissingRed | loss: Adv(DDH(G))
 "#;
     let (_, rep_op_l2) = compile_and_prove(opaque_l2, &ProverConfig::default());
-    assert_eq!(rep_op_l2.verdict, OvenVerdict::Baked);
+    // Spec 15 F3: L2 opaque reduction yields ParBaked with W_PROVER_OPAQUE_REDUCTION + W_PROVER_UNCHECKED_TACTIC.
+    assert_eq!(rep_op_l2.verdict, OvenVerdict::ParBaked);
     assert!(rep_op_l2
         .diagnostics
         .iter()

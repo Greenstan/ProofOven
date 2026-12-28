@@ -40,7 +40,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 // ===========================================================================
 // Namespace Constructors (`std.adv.*` and top-level globals)
@@ -1763,16 +1763,67 @@ fn io_check_equiv(c0: &Value, c1: &Value, domain: &Value) -> Result<Value, Strin
     Ok(Value::Bool(true))
 }
 
-/// Sahai–Waters (2014) PKE helper built from Punctured PRF + PRG + iO program handle.
+/// Process-wide opaque evaluator table for Sahai–Waters iO PKE obfuscated programs.
+///
+/// Maps a one-way SHA-256 handle (`obf_handle`) stored in `SW_PKE_PK` to the private PRF key
+/// held strictly inside the opaque obfuscated evaluator. Public keys therefore never contain
+/// `sk.prf_key`, and the evaluator only exposes the Sahai–Waters program `r -> (PRG(r), F(k, PRG(r)))`
+/// (never raw `k` or arbitrary-tag PRF evaluation).
+fn sw_pke_obf_table() -> &'static Mutex<HashMap<[u8; 32], [u8; 32]>> {
+    static TABLE: OnceLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn sw_pke_register_obf_program(k: &[u8; 32]) -> [u8; 32] {
+    let handle = sha256_chunks(&[b"ProofOven::SW-PKE::obf_handle::", k]);
+    let mut guard = sw_pke_obf_table().lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(handle, *k);
+    handle
+}
+
+pub(crate) fn sw_pke_has_obf_program(handle: &[u8]) -> Result<[u8; 32], String> {
+    if handle.len() != 32 {
+        return Err("invalid SW_PKE_PK key".to_string());
+    }
+    let mut h = [0u8; 32];
+    h.copy_from_slice(handle);
+    let guard = sw_pke_obf_table().lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.contains_key(&h) {
+        return Err("invalid SW_PKE_PK key".to_string());
+    }
+    Ok(h)
+}
+
+pub(crate) fn sw_pke_eval_obf_program(handle: &[u8; 32], r: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
+    if r.len() != 16 {
+        return Err("SW-PKE obfuscated program expects 16-byte PRG seed".to_string());
+    }
+    let k = {
+        let guard = sw_pke_obf_table().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(handle)
+            .copied()
+            .ok_or_else(|| "invalid SW_PKE_PK key".to_string())?
+    };
+    // Expanding PRG: 128-bit seed r -> 256-bit tag t = PRG(r), then pad_key = PPRF(k, path(t)).
+    let t = sha256_chunks(&[b"ProofOven::SW-PKE::PRG::", r]);
+    let t_val = Value::Bytes(t.to_vec());
+    let path = ggm_path_bytes(&t_val)?;
+    let pad_key = pprf_eval_raw(&k, &path);
+    Ok((t, pad_key))
+}
+
+/// Sahai–Waters (2014) PKE helper built from Punctured PRF + PRG + opaque iO program handle.
 fn io_sw_pke_keygen(rng: &mut impl RngCore) -> Value {
     let mut k = [0u8; 32];
     rng.fill_bytes(&mut k);
     let pk_commit = sha256_chunks(&[b"ProofOven::SW-PKE::pk::", &k]);
+    let obf_handle = sw_pke_register_obf_program(&k);
 
     let mut pk = BTreeMap::new();
     pk.insert("__type".to_string(), Value::Str("SW_PKE_PK".to_string()));
     pk.insert("pk_commit".to_string(), Value::Bytes(pk_commit.to_vec()));
-    pk.insert("__obf_prf_key".to_string(), Value::Bytes(k.to_vec()));
+    pk.insert("obf_handle".to_string(), Value::Bytes(obf_handle.to_vec()));
 
     let mut sk = BTreeMap::new();
     sk.insert("__type".to_string(), Value::Str("SW_PKE_SK".to_string()));
@@ -1785,23 +1836,16 @@ fn io_sw_pke_encrypt(pk: &Value, msg: &Value, rng: &mut impl RngCore) -> Result<
     let Value::Map(pm) = pk else {
         return Err("iO.sw_pke_encrypt expects pk from iO.sw_pke_keygen".to_string());
     };
-    let k_vec = pm
-        .get("__obf_prf_key")
-        .ok_or("SW_PKE_PK missing obfuscated PRF program")?
+    let handle_vec = pm
+        .get("obf_handle")
+        .ok_or("SW_PKE_PK missing obfuscated PRF program handle")?
         .as_bytes()?;
-    if k_vec.len() != 32 {
-        return Err("invalid SW_PKE_PK key".to_string());
-    }
-    let mut k = [0u8; 32];
-    k.copy_from_slice(&k_vec);
+    let handle = sw_pke_has_obf_program(&handle_vec)?;
 
     let mut r = [0u8; 16];
     rng.fill_bytes(&mut r);
-    // Expanding PRG: 128-bit seed r -> 256-bit tag t = PRG(r)
-    let t = sha256_chunks(&[b"ProofOven::SW-PKE::PRG::", &r]);
+    let (t, pad_key) = sw_pke_eval_obf_program(&handle, &r)?;
     let t_val = Value::Bytes(t.to_vec());
-    let path = ggm_path_bytes(&t_val)?;
-    let pad_key = pprf_eval_raw(&k, &path);
 
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&t[..12]);

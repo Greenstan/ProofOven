@@ -48,10 +48,37 @@ fn parse_json(out: &Output) -> serde_json::Value {
 #[test]
 fn bake_certify_rust_verifies_l3_without_lean_install() {
     let empty_home = temp_dir("no_lean_home");
-    let out = Command::new(env!("CARGO_BIN_EXE_oven"))
+    // Wave 1' (Spec 15 F3): `even_mansour_hcoeff.oven` uses unchecked `h_coeff` tactic,
+    // so it fails closed at L3 as Underbaked (exit 3) with E_PROVER_UNCHECKED_TACTIC.
+    let f3_out = Command::new(env!("CARGO_BIN_EXE_oven"))
         .args([
             "bake",
             "tests/phase06/p65_paradigms/even_mansour_hcoeff.oven",
+            "--certify-rust",
+            "--format",
+            "json",
+        ])
+        .current_dir(repo_root())
+        .env("PATH", "")
+        .env("HOME", &empty_home)
+        .output()
+        .expect("failed to execute oven");
+    assert_eq!(f3_out.status.code(), Some(3));
+    let f3_j = parse_json(&f3_out);
+    assert_eq!(f3_j["verdict"], "Underbaked");
+    assert!(
+        f3_j["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+        "expected E_PROVER_UNCHECKED_TACTIC in {f3_j}"
+    );
+
+    // Verified-reduction L3 spec certifies via pure-Rust proofoven-certcheck with zero Lean install.
+    // Wave 1' (Spec 15 F1): structurally checked V1 returns Proofed (exit 0) until V3 lands.
+    let out = Command::new(env!("CARGO_BIN_EXE_oven"))
+        .args([
+            "bake",
+            "tests/phase09/elgamal_ddh_verified_reduction.oven",
             "--certify-rust",
             "--format",
             "json",
@@ -71,7 +98,8 @@ fn bake_certify_rust_verifies_l3_without_lean_install() {
     );
     let j = parse_json(&out);
     assert_eq!(j["ok"], true);
-    assert_eq!(j["verdict"], "Baked");
+    assert_eq!(j["verdict"], "Proofed");
+    assert_eq!(j["v3_semantic_certified"], false);
     assert_eq!(j["level"], "L3");
     assert!(j["lean_cert"].is_null(), "--certify-rust must not invoke Lean");
     let rust_certs = j["rust_certs"].as_array().expect("rust_certs array");
@@ -82,13 +110,32 @@ fn bake_certify_rust_verifies_l3_without_lean_install() {
 #[test]
 fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     let dir = temp_dir("both_and_verify");
-    let cert_path = dir.join("kzg_agm.cert.json");
+    let cert_path = dir.join("elgamal_ddh.cert.json");
     let cert_str = cert_path.to_str().unwrap();
 
-    // 1) `oven bake --certify-both --emit-cert <path.json>`
-    let out = run_oven(&[
+    // Wave 1' (Spec 15 F3): `kzg_eval_agm.oven` uses unchecked `agm` tactic -> Underbaked (exit 3).
+    let agm_out = run_oven(&[
         "bake",
         "tests/phase06/p65_paradigms/kzg_eval_agm.oven",
+        "--certify-both",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(agm_out.status.code(), Some(3));
+    let agm_j = parse_json(&agm_out);
+    assert_eq!(agm_j["verdict"], "Underbaked");
+    assert!(
+        agm_j["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+        "expected E_PROVER_UNCHECKED_TACTIC on kzg_eval_agm.oven: {agm_j}"
+    );
+
+    // 1) `oven bake --certify-both --emit-cert <path.json>` on verified-reduction L3 spec
+    // Wave 1' (Spec 15 F1): returns Proofed (exit 0) with 100% Rust<->Lean differential parity.
+    let out = run_oven(&[
+        "bake",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
         "--certify-both",
         "--emit-cert",
         cert_str,
@@ -104,7 +151,7 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     );
     let j = parse_json(&out);
     assert_eq!(j["ok"], true);
-    assert_eq!(j["verdict"], "Baked");
+    assert_eq!(j["verdict"], "Proofed");
     let diffs = j["differential_certs"]
         .as_array()
         .expect("differential_certs");
@@ -189,11 +236,12 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
 #[test]
 fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_weakened_claim() {
     let dir = temp_dir("source_binding");
-    let src_rel = "tests/phase06/p65_paradigms/kzg_eval_agm.oven";
-    let cert_path = dir.join("kzg_agm_bound.cert.json");
+    // Wave 1' (Spec 15 F3): use verified-reduction L3 fixture (kzg_eval_agm uses unchecked `agm` tactic).
+    let src_rel = "tests/phase09/elgamal_ddh_verified_reduction.oven";
+    let cert_path = dir.join("elgamal_ddh_bound.cert.json");
     let cert_str = cert_path.to_str().unwrap();
 
-    // 1) Emit canonical ProofCertificateV1 for kzg_eval_agm.oven
+    // 1) Emit canonical ProofCertificateV1 for elgamal_ddh_verified_reduction.oven
     let emit_out = run_oven(&[
         "bake",
         src_rel,
@@ -248,9 +296,9 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
 
     // 3) Modified `.oven` source file MUST be rejected with `E_CERT_SOURCE_MISMATCH`
     let orig_src = std::fs::read_to_string(repo_root().join(src_rel)).unwrap();
-    let modified_src = orig_src.replace("deg = 16", "deg = 32");
+    let modified_src = orig_src.replace("lambda = 128", "lambda = 192");
     assert_ne!(orig_src, modified_src);
-    let modified_oven_path = dir.join("kzg_eval_agm_modified.oven");
+    let modified_oven_path = dir.join("elgamal_ddh_modified.oven");
     std::fs::write(&modified_oven_path, &modified_src).unwrap();
 
     let mod_out = run_oven(&[
@@ -355,9 +403,12 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
 
 #[test]
 fn bake_honest_receipt_labels_distinguish_rust_lean_and_dual_backends() {
-    let spec = "tests/phase06/p65_paradigms/even_mansour_hcoeff.oven";
+    // Wave 1' (Spec 15 F1/F3): use verified-reduction L3 fixture (even_mansour_hcoeff uses unchecked `h_coeff`).
+    // Plain Stage 4 receipt distinguishes Rust-Checked / Lean-Certified / Dual-Certified, while JSON
+    // `verdict == "Proofed"` and `certification_backend == "Uncertified"` until V3 semantic certs land.
+    let spec = "tests/phase09/elgamal_ddh_verified_reduction.oven";
 
-    // 1) `--certify-rust` -> `Rust-Checked (proofoven-certcheck)`
+    // 1) `--certify-rust` -> plain Stage 4 says `Rust-Checked (proofoven-certcheck)`
     let rust_plain = run_oven(&["bake", spec, "--certify-rust", "--format", "plain"]);
     assert_eq!(rust_plain.status.code(), Some(0));
     let rust_txt = String::from_utf8_lossy(&rust_plain.stdout);
@@ -369,12 +420,13 @@ fn bake_honest_receipt_labels_distinguish_rust_lean_and_dual_backends() {
 
     let rust_json = run_oven(&["bake", spec, "--certify-rust", "--format", "json"]);
     assert_eq!(rust_json.status.code(), Some(0));
-    assert_eq!(
-        parse_json(&rust_json)["certification_backend"],
-        "Rust-Checked (proofoven-certcheck)"
-    );
+    let rj = parse_json(&rust_json);
+    assert_eq!(rj["verdict"], "Proofed");
+    assert_eq!(rj["certification_backend"], "Uncertified");
+    assert!(rj["rust_certs"].as_array().is_some_and(|a| a.len() == 1 && a[0]["accepted"] == true));
+    assert!(rj["lean_cert"].is_null());
 
-    // 2) `--certify-lean` -> `Lean-Certified (Lean 4)`
+    // 2) `--certify-lean` -> plain Stage 4 says `Lean-Certified (Lean 4)`
     let lean_plain = run_oven(&["bake", spec, "--certify-lean", "--format", "plain"]);
     assert_eq!(lean_plain.status.code(), Some(0));
     let lean_txt = String::from_utf8_lossy(&lean_plain.stdout);
@@ -386,12 +438,12 @@ fn bake_honest_receipt_labels_distinguish_rust_lean_and_dual_backends() {
 
     let lean_json = run_oven(&["bake", spec, "--certify-lean", "--format", "json"]);
     assert_eq!(lean_json.status.code(), Some(0));
-    assert_eq!(
-        parse_json(&lean_json)["certification_backend"],
-        "Lean-Certified (Lean 4)"
-    );
+    let lj = parse_json(&lean_json);
+    assert_eq!(lj["verdict"], "Proofed");
+    assert_eq!(lj["certification_backend"], "Uncertified");
+    assert_eq!(lj["lean_cert"]["verified"], true);
 
-    // 3) `--certify-both` -> `Dual-Certified (Rust + Lean 4)`
+    // 3) `--certify-both` -> plain Stage 4 says `Dual-Certified (Rust + Lean 4)`
     let both_plain = run_oven(&["bake", spec, "--certify-both", "--format", "plain"]);
     assert_eq!(both_plain.status.code(), Some(0));
     let both_txt = String::from_utf8_lossy(&both_plain.stdout);
@@ -402,8 +454,8 @@ fn bake_honest_receipt_labels_distinguish_rust_lean_and_dual_backends() {
 
     let both_json = run_oven(&["bake", spec, "--certify-both", "--format", "json"]);
     assert_eq!(both_json.status.code(), Some(0));
-    assert_eq!(
-        parse_json(&both_json)["certification_backend"],
-        "Dual-Certified (Rust + Lean 4)"
-    );
+    let bj = parse_json(&both_json);
+    assert_eq!(bj["verdict"], "Proofed");
+    assert_eq!(bj["certification_backend"], "Uncertified");
+    assert!(bj["differential_certs"].as_array().is_some_and(|a| a.len() == 1 && a[0]["agreed"] == true));
 }

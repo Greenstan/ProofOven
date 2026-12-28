@@ -12,7 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proofoven_rewrite::{EggBudget, EquivOutcome, RewriteProofTrace, RewriteStep};
-use proofoven_syntax::{BinOp, CallArg, Expr, LambdaBody, Param, Pattern, Span, Spanned, Stmt, TopDecl, UnaryOp};
+use proofoven_syntax::{
+    BinOp, CallArg, Expr, GamePatch, LambdaBody, Param, Pattern, Span, Spanned, Stmt, TopDecl,
+    UnaryOp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::types::ReductionEndpointTraceIR;
@@ -337,7 +340,14 @@ impl DeepCryptoExpr {
             DeepCryptoExpr::BinOp(_, l, r) => l.has_free_var(x) || r.has_free_var(x),
             DeepCryptoExpr::LetBind(y, r, b) => r.has_free_var(x) || (y != x && b.has_free_var(x)),
             DeepCryptoExpr::Sample(y, _, b) => y != x && b.has_free_var(x),
-            DeepCryptoExpr::App(_, args) => args.iter().any(|a| a.has_free_var(x)),
+            DeepCryptoExpr::App(f, args) => {
+                if f == "effect_bind" && args.len() == 3 {
+                    if let DeepCryptoExpr::Var(y) = &args[0] {
+                        return args[1].has_free_var(x) || (y != x && args[2].has_free_var(x));
+                    }
+                }
+                args.iter().any(|a| a.has_free_var(x))
+            }
         }
     }
 
@@ -387,6 +397,20 @@ impl DeepCryptoExpr {
                 }
             }
             DeepCryptoExpr::App(f, args) => {
+                if f == "effect_bind" && args.len() == 3 {
+                    if let DeepCryptoExpr::Var(y) = &args[0] {
+                        let rhs2 = args[1].subst_var(x, repl);
+                        let body2 = if y == x {
+                            args[2].clone()
+                        } else {
+                            args[2].subst_var(x, repl)
+                        };
+                        return DeepCryptoExpr::App(
+                            f.clone(),
+                            vec![args[0].clone(), rhs2, body2],
+                        );
+                    }
+                }
                 DeepCryptoExpr::App(f.clone(), args.iter().map(|a| a.subst_var(x, repl)).collect())
             }
         }
@@ -726,6 +750,11 @@ pub enum CanonStmt {
         var: String,
         dist: CanonExpr,
     },
+    /// Effectful randomized/adversary/oracle call (`x <- f(...)`): NEVER CSE'd, reordered, or dead-eliminated.
+    Recv {
+        var: String,
+        source: CanonExpr,
+    },
     Return(Option<CanonExpr>),
     Verify {
         cond: CanonExpr,
@@ -927,6 +956,14 @@ pub fn lower_syntax_stmts(stmts: &[Spanned<Stmt>]) -> Vec<CanonStmt> {
                     dist: lower_syntax_expr(&dist.node),
                 });
             }
+            Stmt::Recv {
+                pattern, source, ..
+            } => {
+                out.push(CanonStmt::Recv {
+                    var: pattern_primary_name(pattern),
+                    source: lower_syntax_expr(&source.node),
+                });
+            }
             Stmt::Return(e) => {
                 out.push(CanonStmt::Return(e.as_ref().map(|x| lower_syntax_expr(&x.node))));
             }
@@ -998,23 +1035,56 @@ pub fn lower_syntax_stmts(stmts: &[Spanned<Stmt>]) -> Vec<CanonStmt> {
 // 4. ProofFrog-Style Idempotent Canonicalization Passes
 // ============================================================================
 
-/// Returns `true` if `expr` is side-effect-free (no oracle/state mutation calls).
-fn is_pure_expr(expr: &CanonExpr) -> bool {
+/// Returns `true` if `expr` is side-effect-free (no adversary, oracle, randomized, or stateful calls).
+/// Spec 15 F2: Any call whose receiver is a game parameter (`A.guess`, `A.first`, `A.second`, `A(...)`),
+/// any dotted method call on an object/adversary/oracle (except pure field projections `field.*` and
+/// deterministic math/byte namespaces), or any oracle/randomized call is EFFECTFUL.
+fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSet<String>) -> bool {
     match expr {
         CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => true,
-        CanonExpr::Unary { expr, .. } => is_pure_expr(expr),
-        CanonExpr::Binary { lhs, rhs, .. } => is_pure_expr(lhs) && is_pure_expr(rhs),
-        CanonExpr::Tuple(xs) => xs.iter().all(is_pure_expr),
+        CanonExpr::Unary { expr, .. } => is_pure_expr_with_params(expr, effect_params),
+        CanonExpr::Binary { lhs, rhs, .. } => {
+            is_pure_expr_with_params(lhs, effect_params)
+                && is_pure_expr_with_params(rhs, effect_params)
+        }
+        CanonExpr::Tuple(xs) => xs
+            .iter()
+            .all(|x| is_pure_expr_with_params(x, effect_params)),
         CanonExpr::IfExpr {
             cond,
             then_expr,
             else_expr,
-        } => is_pure_expr(cond) && is_pure_expr(then_expr) && is_pure_expr(else_expr),
+        } => {
+            is_pure_expr_with_params(cond, effect_params)
+                && is_pure_expr_with_params(then_expr, effect_params)
+                && is_pure_expr_with_params(else_expr, effect_params)
+        }
         CanonExpr::Lambda { .. } => true,
         CanonExpr::Call { callee, args } => {
+            if effect_params.contains(callee) {
+                return false;
+            }
+            if let Some((recv, _method)) = callee.split_once('.') {
+                if effect_params.contains(recv) {
+                    return false;
+                }
+                // `Expr::Field { base, field }` lowers to `Call { callee: "field.<f>", args: [base] }`.
+                // Known pure namespaces remain pure; all other object/adversary/oracle method calls
+                // (e.g. `A.guess`, `A.first`, `A.second`, `O.query`, `RO.eval`, `Adv.run`) are EFFECTFUL.
+                let pure_namespace = matches!(
+                    recv,
+                    "field" | "math" | "Bytes" | "Bits" | "Utf8" | "Int" | "ZMod" | "Curve"
+                );
+                if !pure_namespace {
+                    return false;
+                }
+            }
             let low = callee.to_ascii_lowercase();
             let effectful = low.starts_with("oracle")
                 || low.starts_with("ro.")
+                || low.starts_with("__on_")
+                || low.starts_with("adv_")
+                || low == "adv"
                 || low.contains("reprogram")
                 || low.contains("query")
                 || low.contains("send")
@@ -1023,18 +1093,33 @@ fn is_pure_expr(expr: &CanonExpr) -> bool {
                 || low.contains("sample_inline")
                 || low.contains("write")
                 || low.contains("put")
-                || low.contains("update");
-            !effectful && args.iter().all(is_pure_expr)
+                || low.contains("update")
+                || low.contains("recv")
+                || low.contains("random")
+                || low.contains("rand_")
+                || low == "rand";
+            !effectful
+                && args
+                    .iter()
+                    .all(|a| is_pure_expr_with_params(a, effect_params))
         }
     }
 }
 
-/// Normalize expressions: double negation, boolean identities, commutative operand sorting,
-/// and constant `IfExpr` folding.
+/// Normalize expressions: double negation, boolean identities, commutative operand sorting
+/// (ONLY on pure sub-expressions so effectful calls are never reordered!), and constant `IfExpr` folding.
 pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
+    let empty = BTreeSet::new();
+    normalize_canon_expr_with_params(expr, &empty)
+}
+
+fn normalize_canon_expr_with_params(
+    expr: &CanonExpr,
+    effect_params: &BTreeSet<String>,
+) -> CanonExpr {
     match expr {
         CanonExpr::Unary { op, expr: inner } => {
-            let e = normalize_canon_expr(inner);
+            let e = normalize_canon_expr_with_params(inner, effect_params);
             match (*op, e) {
                 (CanonUnaryOp::Not, CanonExpr::Bool(b)) => CanonExpr::Bool(!b),
                 (
@@ -1051,11 +1136,14 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
                         lhs,
                         rhs,
                     },
-                ) => normalize_canon_expr(&CanonExpr::Binary {
-                    op: CanonBinOp::Ne,
-                    lhs,
-                    rhs,
-                }),
+                ) => normalize_canon_expr_with_params(
+                    &CanonExpr::Binary {
+                        op: CanonBinOp::Ne,
+                        lhs,
+                        rhs,
+                    },
+                    effect_params,
+                ),
                 (
                     CanonUnaryOp::Not,
                     CanonExpr::Binary {
@@ -1063,11 +1151,14 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
                         lhs,
                         rhs,
                     },
-                ) => normalize_canon_expr(&CanonExpr::Binary {
-                    op: CanonBinOp::Eq,
-                    lhs,
-                    rhs,
-                }),
+                ) => normalize_canon_expr_with_params(
+                    &CanonExpr::Binary {
+                        op: CanonBinOp::Eq,
+                        lhs,
+                        rhs,
+                    },
+                    effect_params,
+                ),
                 (
                     CanonUnaryOp::Neg,
                     CanonExpr::Unary {
@@ -1089,9 +1180,13 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
             }
         }
         CanonExpr::Binary { op, lhs, rhs } => {
-            let mut l = normalize_canon_expr(lhs);
-            let mut r = normalize_canon_expr(rhs);
-            if op.is_commutative() && l > r {
+            let mut l = normalize_canon_expr_with_params(lhs, effect_params);
+            let mut r = normalize_canon_expr_with_params(rhs, effect_params);
+            if op.is_commutative()
+                && is_pure_expr_with_params(&l, effect_params)
+                && is_pure_expr_with_params(&r, effect_params)
+                && l > r
+            {
                 std::mem::swap(&mut l, &mut r);
             }
             CanonExpr::Binary {
@@ -1102,17 +1197,24 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
         }
         CanonExpr::Call { callee, args } => CanonExpr::Call {
             callee: callee.clone(),
-            args: args.iter().map(normalize_canon_expr).collect(),
+            args: args
+                .iter()
+                .map(|a| normalize_canon_expr_with_params(a, effect_params))
+                .collect(),
         },
-        CanonExpr::Tuple(xs) => CanonExpr::Tuple(xs.iter().map(normalize_canon_expr).collect()),
+        CanonExpr::Tuple(xs) => CanonExpr::Tuple(
+            xs.iter()
+                .map(|x| normalize_canon_expr_with_params(x, effect_params))
+                .collect(),
+        ),
         CanonExpr::IfExpr {
             cond,
             then_expr,
             else_expr,
         } => {
-            let c = normalize_canon_expr(cond);
-            let t = normalize_canon_expr(then_expr);
-            let e = normalize_canon_expr(else_expr);
+            let c = normalize_canon_expr_with_params(cond, effect_params);
+            let t = normalize_canon_expr_with_params(then_expr, effect_params);
+            let e = normalize_canon_expr_with_params(else_expr, effect_params);
             match c {
                 CanonExpr::Bool(true) => t,
                 CanonExpr::Bool(false) => e,
@@ -1125,7 +1227,7 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
                     else_expr: Box::new(t),
                 },
                 other => {
-                    if t == e && is_pure_expr(&other) {
+                    if t == e && is_pure_expr_with_params(&other, effect_params) {
                         t
                     } else {
                         CanonExpr::IfExpr {
@@ -1139,30 +1241,37 @@ pub fn normalize_canon_expr(expr: &CanonExpr) -> CanonExpr {
         }
         CanonExpr::Lambda { params, body } => CanonExpr::Lambda {
             params: params.clone(),
-            body: Box::new(normalize_canon_expr(body)),
+            body: Box::new(normalize_canon_expr_with_params(body, effect_params)),
         },
         atom => atom.clone(),
     }
 }
 
 /// Branch normalization pass over statements.
-fn normalize_branches(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
+fn normalize_branches(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) -> Vec<CanonStmt> {
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
         match s {
             CanonStmt::Assign { var, rhs } => out.push(CanonStmt::Assign {
                 var: var.clone(),
-                rhs: normalize_canon_expr(rhs),
+                rhs: normalize_canon_expr_with_params(rhs, effect_params),
             }),
             CanonStmt::Sample { var, dist } => out.push(CanonStmt::Sample {
                 var: var.clone(),
-                dist: normalize_canon_expr(dist),
+                dist: normalize_canon_expr_with_params(dist, effect_params),
+            }),
+            CanonStmt::Recv { var, source } => out.push(CanonStmt::Recv {
+                var: var.clone(),
+                source: normalize_canon_expr_with_params(source, effect_params),
             }),
             CanonStmt::Return(e) => {
-                out.push(CanonStmt::Return(e.as_ref().map(normalize_canon_expr)));
+                out.push(CanonStmt::Return(
+                    e.as_ref()
+                        .map(|ex| normalize_canon_expr_with_params(ex, effect_params)),
+                ));
             }
             CanonStmt::Verify { cond, abort_msg } => out.push(CanonStmt::Verify {
-                cond: normalize_canon_expr(cond),
+                cond: normalize_canon_expr_with_params(cond, effect_params),
                 abort_msg: abort_msg.clone(),
             }),
             CanonStmt::If {
@@ -1170,9 +1279,9 @@ fn normalize_branches(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
                 then_branch,
                 else_branch,
             } => {
-                let c = normalize_canon_expr(cond);
-                let tb = normalize_branches(then_branch);
-                let eb = normalize_branches(else_branch);
+                let c = normalize_canon_expr_with_params(cond, effect_params);
+                let tb = normalize_branches(then_branch, effect_params);
+                let eb = normalize_branches(else_branch, effect_params);
                 match c {
                     CanonExpr::Bool(true) => out.extend(tb),
                     CanonExpr::Bool(false) => out.extend(eb),
@@ -1187,9 +1296,12 @@ fn normalize_branches(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
                         });
                     }
                     other => {
-                        if tb == eb && is_pure_expr(&other) {
+                        if tb == eb && is_pure_expr_with_params(&other, effect_params) {
                             out.extend(tb);
-                        } else if tb.is_empty() && eb.is_empty() && is_pure_expr(&other) {
+                        } else if tb.is_empty()
+                            && eb.is_empty()
+                            && is_pure_expr_with_params(&other, effect_params)
+                        {
                             // Dead pure empty branch eliminated
                         } else {
                             out.push(CanonStmt::If {
@@ -1203,25 +1315,27 @@ fn normalize_branches(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
             }
             CanonStmt::For { var, iter, body } => out.push(CanonStmt::For {
                 var: var.clone(),
-                iter: normalize_canon_expr(iter),
-                body: normalize_branches(body),
+                iter: normalize_canon_expr_with_params(iter, effect_params),
+                body: normalize_branches(body, effect_params),
             }),
             CanonStmt::While {
                 cond,
                 expected_iters,
                 body,
             } => out.push(CanonStmt::While {
-                cond: normalize_canon_expr(cond),
-                expected_iters: expected_iters.as_ref().map(normalize_canon_expr),
-                body: normalize_branches(body),
+                cond: normalize_canon_expr_with_params(cond, effect_params),
+                expected_iters: expected_iters
+                    .as_ref()
+                    .map(|ex| normalize_canon_expr_with_params(ex, effect_params)),
+                body: normalize_branches(body, effect_params),
             }),
             CanonStmt::Send { to, msg } => out.push(CanonStmt::Send {
                 to: to.clone(),
-                msg: normalize_canon_expr(msg),
+                msg: normalize_canon_expr_with_params(msg, effect_params),
             }),
             CanonStmt::EffectExpr(e) => {
-                let ne = normalize_canon_expr(e);
-                if !is_pure_expr(&ne) {
+                let ne = normalize_canon_expr_with_params(e, effect_params);
+                if !is_pure_expr_with_params(&ne, effect_params) {
                     out.push(CanonStmt::EffectExpr(ne));
                 }
             }
@@ -1267,15 +1381,19 @@ fn collect_canon_expr_vars(expr: &CanonExpr, out: &mut BTreeSet<String>) {
 }
 
 /// Backward liveness pass eliminating dead pure local assignments (`x = pure_rhs` where `x` is
-/// never read afterwards).
-fn eliminate_dead_assigns(stmts: &[CanonStmt], live_out: &BTreeSet<String>) -> Vec<CanonStmt> {
+/// never read afterwards). Effectful calls (`Assign` with effectful RHS or `Recv`) are NEVER eliminated!
+fn eliminate_dead_assigns(
+    stmts: &[CanonStmt],
+    live_out: &BTreeSet<String>,
+    effect_params: &BTreeSet<String>,
+) -> Vec<CanonStmt> {
     let mut live = live_out.clone();
     let mut rev_out = Vec::with_capacity(stmts.len());
 
     for s in stmts.iter().rev() {
         match s {
             CanonStmt::Assign { var, rhs } => {
-                if !live.contains(var) && is_pure_expr(rhs) {
+                if !live.contains(var) && is_pure_expr_with_params(rhs, effect_params) {
                     // Dead pure local assignment eliminated!
                     continue;
                 }
@@ -1286,6 +1404,12 @@ fn eliminate_dead_assigns(stmts: &[CanonStmt], live_out: &BTreeSet<String>) -> V
             CanonStmt::Sample { var, dist } => {
                 live.remove(var);
                 collect_canon_expr_vars(dist, &mut live);
+                rev_out.push(s.clone());
+            }
+            CanonStmt::Recv { var, source } => {
+                // Effectful call (`<-`): NEVER dead-code-eliminated!
+                live.remove(var);
+                collect_canon_expr_vars(source, &mut live);
                 rev_out.push(s.clone());
             }
             CanonStmt::Return(e) => {
@@ -1312,8 +1436,8 @@ fn eliminate_dead_assigns(stmts: &[CanonStmt], live_out: &BTreeSet<String>) -> V
                 then_branch,
                 else_branch,
             } => {
-                let tb = eliminate_dead_assigns(then_branch, &live);
-                let eb = eliminate_dead_assigns(else_branch, &live);
+                let tb = eliminate_dead_assigns(then_branch, &live, effect_params);
+                let eb = eliminate_dead_assigns(else_branch, &live, effect_params);
                 let mut live_t = live.clone();
                 collect_stmt_list_reads(&tb, &mut live_t);
                 let mut live_e = live.clone();
@@ -1329,7 +1453,7 @@ fn eliminate_dead_assigns(stmts: &[CanonStmt], live_out: &BTreeSet<String>) -> V
             CanonStmt::For { var, iter, body } => {
                 let mut body_live = live.clone();
                 collect_stmt_list_reads(body, &mut body_live);
-                let nb = eliminate_dead_assigns(body, &body_live);
+                let nb = eliminate_dead_assigns(body, &body_live, effect_params);
                 collect_stmt_list_reads(&nb, &mut live);
                 live.remove(var);
                 collect_canon_expr_vars(iter, &mut live);
@@ -1347,7 +1471,7 @@ fn eliminate_dead_assigns(stmts: &[CanonStmt], live_out: &BTreeSet<String>) -> V
                 let mut body_live = live.clone();
                 collect_canon_expr_vars(cond, &mut body_live);
                 collect_stmt_list_reads(body, &mut body_live);
-                let nb = eliminate_dead_assigns(body, &body_live);
+                let nb = eliminate_dead_assigns(body, &body_live, effect_params);
                 collect_stmt_list_reads(&nb, &mut live);
                 collect_canon_expr_vars(cond, &mut live);
                 if let Some(ei) = expected_iters {
@@ -1376,6 +1500,10 @@ fn collect_stmt_list_reads(stmts: &[CanonStmt], live: &mut BTreeSet<String>) {
             CanonStmt::Sample { var, dist } => {
                 live.remove(var);
                 collect_canon_expr_vars(dist, live);
+            }
+            CanonStmt::Recv { var, source } => {
+                live.remove(var);
+                collect_canon_expr_vars(source, live);
             }
             CanonStmt::Return(e) => {
                 if let Some(ex) = e {
@@ -1425,6 +1553,10 @@ fn collect_free_vars_stmts(stmts: &[CanonStmt], bound: &BTreeSet<String>, free: 
             }
             CanonStmt::Sample { var, dist } => {
                 collect_free_vars_expr(dist, &local_bound, free);
+                local_bound.insert(var.clone());
+            }
+            CanonStmt::Recv { var, source } => {
+                collect_free_vars_expr(source, &local_bound, free);
                 local_bound.insert(var.clone());
             }
             CanonStmt::Return(e) => {
@@ -1596,6 +1728,15 @@ fn alpha_rename_stmts(
                     dist: ndist,
                 });
             }
+            CanonStmt::Recv { var, source } => {
+                let nsrc = alpha_rename_expr(source, env, st);
+                let fresh = st.fresh();
+                env.insert(var.clone(), fresh.clone());
+                out.push(CanonStmt::Recv {
+                    var: fresh,
+                    source: nsrc,
+                });
+            }
             CanonStmt::Return(e) => {
                 out.push(CanonStmt::Return(
                     e.as_ref().map(|ex| alpha_rename_expr(ex, env, st)),
@@ -1677,11 +1818,19 @@ fn alpha_rename_block(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
     alpha_rename_stmts(stmts, &mut env, &mut st)
 }
 
-/// Structural sort key for a commutable pure statement (`Sample` or `Assign`), ignoring binder name.
-fn commutable_stmt_key(stmt: &CanonStmt) -> Option<(u8, &CanonExpr, &str)> {
+/// Structural sort key for a commutable pure statement (`Sample` or pure `Assign`), ignoring binder name.
+/// Effectful calls (`Recv` or `Assign` with effectful RHS) return `None` and NEVER commute!
+fn commutable_stmt_key<'a>(
+    stmt: &'a CanonStmt,
+    effect_params: &BTreeSet<String>,
+) -> Option<(u8, &'a CanonExpr, &'a str)> {
     match stmt {
-        CanonStmt::Sample { var, dist } if is_pure_expr(dist) => Some((0, dist, var.as_str())),
-        CanonStmt::Assign { var, rhs } if is_pure_expr(rhs) => Some((1, rhs, var.as_str())),
+        CanonStmt::Sample { var, dist } if is_pure_expr_with_params(dist, effect_params) => {
+            Some((0, dist, var.as_str()))
+        }
+        CanonStmt::Assign { var, rhs } if is_pure_expr_with_params(rhs, effect_params) => {
+            Some((1, rhs, var.as_str()))
+        }
         _ => None,
     }
 }
@@ -1691,14 +1840,17 @@ fn stmt_reads(stmt: &CanonStmt) -> BTreeSet<String> {
     match stmt {
         CanonStmt::Assign { rhs, .. } => collect_canon_expr_vars(rhs, &mut reads),
         CanonStmt::Sample { dist, .. } => collect_canon_expr_vars(dist, &mut reads),
+        CanonStmt::Recv { source, .. } => collect_canon_expr_vars(source, &mut reads),
         _ => {}
     }
     reads
 }
 
-fn can_commute_adjacent(a: &CanonStmt, b: &CanonStmt) -> bool {
-    let (Some((_, _, wa)), Some((_, _, wb))) = (commutable_stmt_key(a), commutable_stmt_key(b))
-    else {
+fn can_commute_adjacent(a: &CanonStmt, b: &CanonStmt, effect_params: &BTreeSet<String>) -> bool {
+    let (Some((_, _, wa)), Some((_, _, wb))) = (
+        commutable_stmt_key(a, effect_params),
+        commutable_stmt_key(b, effect_params),
+    ) else {
         return false;
     };
     if wa == wb {
@@ -1710,8 +1862,12 @@ fn can_commute_adjacent(a: &CanonStmt, b: &CanonStmt) -> bool {
 }
 
 /// Independent-statement commuting pass: insertion-sorts adjacent independent pure
-/// `Sample` / `Assign` statements by `(kind, rhs_expr)` while preserving all data dependencies.
-fn commute_independent_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
+/// `Sample` / `Assign` statements by `(kind, rhs_expr)` while preserving all data dependencies
+/// and NEVER reordering any effectful statement.
+fn commute_independent_stmts(
+    stmts: &[CanonStmt],
+    effect_params: &BTreeSet<String>,
+) -> Vec<CanonStmt> {
     let mut out: Vec<CanonStmt> = stmts
         .iter()
         .map(|s| match s {
@@ -1721,13 +1877,13 @@ fn commute_independent_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
                 else_branch,
             } => CanonStmt::If {
                 cond: cond.clone(),
-                then_branch: commute_independent_stmts(then_branch),
-                else_branch: commute_independent_stmts(else_branch),
+                then_branch: commute_independent_stmts(then_branch, effect_params),
+                else_branch: commute_independent_stmts(else_branch, effect_params),
             },
             CanonStmt::For { var, iter, body } => CanonStmt::For {
                 var: var.clone(),
                 iter: iter.clone(),
-                body: commute_independent_stmts(body),
+                body: commute_independent_stmts(body, effect_params),
             },
             CanonStmt::While {
                 cond,
@@ -1736,7 +1892,7 @@ fn commute_independent_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
             } => CanonStmt::While {
                 cond: cond.clone(),
                 expected_iters: expected_iters.clone(),
-                body: commute_independent_stmts(body),
+                body: commute_independent_stmts(body, effect_params),
             },
             other => other.clone(),
         })
@@ -1744,10 +1900,11 @@ fn commute_independent_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
 
     for i in 1..out.len() {
         let mut j = i;
-        while j > 0 && can_commute_adjacent(&out[j - 1], &out[j]) {
-            let (Some((k1, e1, _)), Some((k2, e2, _))) =
-                (commutable_stmt_key(&out[j - 1]), commutable_stmt_key(&out[j]))
-            else {
+        while j > 0 && can_commute_adjacent(&out[j - 1], &out[j], effect_params) {
+            let (Some((k1, e1, _)), Some((k2, e2, _))) = (
+                commutable_stmt_key(&out[j - 1], effect_params),
+                commutable_stmt_key(&out[j], effect_params),
+            ) else {
                 break;
             };
             if (k2, e2) < (k1, e1) {
@@ -1764,16 +1921,24 @@ fn commute_independent_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
 /// Fixed-point ProofFrog-style canonicalizer over `CanonStmt` lists.
 /// Guaranteed idempotent: `canonicalize_canon_stmts(&canonicalize_canon_stmts(s)) == canonicalize_canon_stmts(s)`.
 pub fn canonicalize_canon_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
+    let empty = BTreeSet::new();
+    canonicalize_canon_stmts_with_params(stmts, &empty)
+}
+
+pub fn canonicalize_canon_stmts_with_params(
+    stmts: &[CanonStmt],
+    effect_params: &BTreeSet<String>,
+) -> Vec<CanonStmt> {
     let mut cur = stmts.to_vec();
     let empty_live = BTreeSet::new();
     for _ in 0..32 {
         let prev = cur.clone();
-        cur = normalize_branches(&cur);
-        cur = eliminate_dead_assigns(&cur, &empty_live);
+        cur = normalize_branches(&cur, effect_params);
+        cur = eliminate_dead_assigns(&cur, &empty_live, effect_params);
         cur = alpha_rename_block(&cur);
-        cur = commute_independent_stmts(&cur);
+        cur = commute_independent_stmts(&cur, effect_params);
         cur = alpha_rename_block(&cur);
-        cur = normalize_branches(&cur);
+        cur = normalize_branches(&cur, effect_params);
         if cur == prev {
             break;
         }
@@ -1785,6 +1950,14 @@ pub fn canonicalize_canon_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
 pub fn canonicalize_game_stmts(stmts: &[Spanned<Stmt>]) -> Vec<CanonStmt> {
     let lowered = lower_syntax_stmts(stmts);
     canonicalize_canon_stmts(&lowered)
+}
+
+pub fn canonicalize_game_stmts_with_params(
+    stmts: &[Spanned<Stmt>],
+    effect_params: &BTreeSet<String>,
+) -> Vec<CanonStmt> {
+    let lowered = lower_syntax_stmts(stmts);
+    canonicalize_canon_stmts_with_params(&lowered, effect_params)
 }
 
 /// Canonicalize and lower a named `.oven` `game` declaration into `CanonGame`.
@@ -1961,13 +2134,22 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
 /// Lower a canonicalized statement sequence directly into a nested deep `CryptoExpr` AST.
 /// Pure `Assign` bindings that inline cleanly into a `Sample` body are substituted when
 /// matching Lean `CryptoExpr` canonical rule patterns (e.g., `k <-$ BitVec; c = k ^ m; return c`
-/// -> `.sample "k" "BitVec" (.binOp .xor (.var "k") (.var "m"))`), while general bindings emit
-/// `.letBind`.
+/// -> `.sample "k" "BitVec" (.binOp .xor (.var "k") (.var "m"))`), while effectful bindings
+/// (`Recv` or effectful `Assign`) emit opaque `effect_bind` frames that are NEVER CSE'd,
+/// reordered, or dead-code-eliminated.
 pub fn lower_canon_stmts_to_crypto_expr(stmts: &[CanonStmt]) -> DeepCryptoExpr {
-    lower_canon_stmts_rec(stmts)
+    let empty = BTreeSet::new();
+    lower_canon_stmts_rec(stmts, &empty)
 }
 
-fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
+pub fn lower_canon_stmts_to_crypto_expr_with_params(
+    stmts: &[CanonStmt],
+    effect_params: &BTreeSet<String>,
+) -> DeepCryptoExpr {
+    lower_canon_stmts_rec(stmts, effect_params)
+}
+
+fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) -> DeepCryptoExpr {
     let Some((first, rest)) = stmts.split_first() else {
         return DeepCryptoExpr::Const(DeepCryptoConst::Zero);
     };
@@ -1978,24 +2160,39 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
             .unwrap_or(DeepCryptoExpr::Const(DeepCryptoConst::Zero)),
         CanonStmt::Assign { var, rhs } => {
             let r = lower_canon_expr_to_crypto_expr(rhs);
-            let b = lower_canon_stmts_rec(rest);
+            let b = lower_canon_stmts_rec(rest, effect_params);
+            if !is_pure_expr_with_params(rhs, effect_params) {
+                // Spec 15 F2: Effectful calls MUST NEVER be CSE-inlined, reordered, or dropped!
+                return DeepCryptoExpr::App(
+                    "effect_bind".to_string(),
+                    vec![DeepCryptoExpr::Var(var.clone()), r, b],
+                );
+            }
             // Inline single-use (or small bounded-use) pure local assignments so OTP/DDH/ElGamal
             // expressions lower directly to the canonical `CryptoExpr` form.
             let uses = count_var_uses(&b, var);
-            if is_pure_expr(rhs) && (uses <= 1 || (uses <= 4 && deep_expr_size(&r) <= 8)) {
+            if uses <= 1 || (uses <= 4 && deep_expr_size(&r) <= 8) {
                 b.subst_var(var, &r)
             } else {
                 DeepCryptoExpr::LetBind(var.clone(), Box::new(r), Box::new(b))
             }
         }
+        CanonStmt::Recv { var, source } => {
+            let r = lower_canon_expr_to_crypto_expr(source);
+            let b = lower_canon_stmts_rec(rest, effect_params);
+            DeepCryptoExpr::App(
+                "effect_bind".to_string(),
+                vec![DeepCryptoExpr::Var(var.clone()), r, b],
+            )
+        }
         CanonStmt::Sample { var, dist } => {
             let dist_name = normalize_canon_dist(dist);
-            let b = lower_canon_stmts_rec(rest);
+            let b = lower_canon_stmts_rec(rest, effect_params);
             DeepCryptoExpr::Sample(var.clone(), dist_name, Box::new(b))
         }
         CanonStmt::Verify { cond, .. } => {
             let c = lower_canon_expr_to_crypto_expr(cond);
-            let b = lower_canon_stmts_rec(rest);
+            let b = lower_canon_stmts_rec(rest, effect_params);
             DeepCryptoExpr::App("verify".to_string(), vec![c, b])
         }
         CanonStmt::If {
@@ -2004,34 +2201,43 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
             else_branch,
         } => {
             let c = lower_canon_expr_to_crypto_expr(cond);
-            let t = lower_canon_stmts_rec(then_branch);
-            let e = lower_canon_stmts_rec(else_branch);
+            let t = lower_canon_stmts_rec(then_branch, effect_params);
+            let e = lower_canon_stmts_rec(else_branch, effect_params);
             let branch_expr = DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
             if rest.is_empty() {
                 branch_expr
             } else {
-                DeepCryptoExpr::App("seq".to_string(), vec![branch_expr, lower_canon_stmts_rec(rest)])
+                DeepCryptoExpr::App(
+                    "seq".to_string(),
+                    vec![branch_expr, lower_canon_stmts_rec(rest, effect_params)],
+                )
             }
         }
         CanonStmt::For { var, iter, body } => {
             let it = lower_canon_expr_to_crypto_expr(iter);
-            let bd = lower_canon_stmts_rec(body);
+            let bd = lower_canon_stmts_rec(body, effect_params);
             let loop_expr =
                 DeepCryptoExpr::App("for".to_string(), vec![DeepCryptoExpr::Var(var.clone()), it, bd]);
             if rest.is_empty() {
                 loop_expr
             } else {
-                DeepCryptoExpr::App("seq".to_string(), vec![loop_expr, lower_canon_stmts_rec(rest)])
+                DeepCryptoExpr::App(
+                    "seq".to_string(),
+                    vec![loop_expr, lower_canon_stmts_rec(rest, effect_params)],
+                )
             }
         }
         CanonStmt::While { cond, body, .. } => {
             let c = lower_canon_expr_to_crypto_expr(cond);
-            let bd = lower_canon_stmts_rec(body);
+            let bd = lower_canon_stmts_rec(body, effect_params);
             let loop_expr = DeepCryptoExpr::App("while".to_string(), vec![c, bd]);
             if rest.is_empty() {
                 loop_expr
             } else {
-                DeepCryptoExpr::App("seq".to_string(), vec![loop_expr, lower_canon_stmts_rec(rest)])
+                DeepCryptoExpr::App(
+                    "seq".to_string(),
+                    vec![loop_expr, lower_canon_stmts_rec(rest, effect_params)],
+                )
             }
         }
         CanonStmt::Send { to, msg } => {
@@ -2043,7 +2249,10 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
             if rest.is_empty() {
                 send_expr
             } else {
-                DeepCryptoExpr::App("seq".to_string(), vec![send_expr, lower_canon_stmts_rec(rest)])
+                DeepCryptoExpr::App(
+                    "seq".to_string(),
+                    vec![send_expr, lower_canon_stmts_rec(rest, effect_params)],
+                )
             }
         }
         CanonStmt::EffectExpr(e) => {
@@ -2051,7 +2260,10 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt]) -> DeepCryptoExpr {
             if rest.is_empty() {
                 ex
             } else {
-                DeepCryptoExpr::App("seq".to_string(), vec![ex, lower_canon_stmts_rec(rest)])
+                DeepCryptoExpr::App(
+                    "seq".to_string(),
+                    vec![ex, lower_canon_stmts_rec(rest, effect_params)],
+                )
             }
         }
     }
@@ -2098,7 +2310,19 @@ fn count_var_uses(e: &DeepCryptoExpr, var: &str) -> usize {
                 count_var_uses(b, var)
             }
         }
-        DeepCryptoExpr::App(_, args) => args.iter().map(|a| count_var_uses(a, var)).sum(),
+        DeepCryptoExpr::App(f, args) => {
+            if f == "effect_bind" && args.len() == 3 {
+                if let DeepCryptoExpr::Var(y) = &args[0] {
+                    return count_var_uses(&args[1], var)
+                        + if y == var {
+                            0
+                        } else {
+                            count_var_uses(&args[2], var)
+                        };
+                }
+            }
+            args.iter().map(|a| count_var_uses(a, var)).sum()
+        }
     }
 }
 
@@ -2248,10 +2472,28 @@ pub fn check_adjacent_games_equiv(
     g1: &[Spanned<Stmt>],
     g2: &[Spanned<Stmt>],
 ) -> GameEquivResult {
-    let c1 = canonicalize_game_stmts(g1);
-    let c2 = canonicalize_game_stmts(g2);
-    let e1 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_to_crypto_expr(&c1));
-    let e2 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_to_crypto_expr(&c2));
+    check_adjacent_games_equiv_with_params(g1, &[], g2, &[])
+}
+
+/// Parameter-aware semantic equivalence checker (Spec 15 F2): treats all calls targeting
+/// game parameters (`A.guess`, `A.first`, `A.second`, `A(...)`), oracle calls, and `<-` calls
+/// as opaque side-effectful operations that are never CSE-merged, reordered, or dead-eliminated.
+pub fn check_adjacent_games_equiv_with_params(
+    g1: &[Spanned<Stmt>],
+    p1: &[String],
+    g2: &[Spanned<Stmt>],
+    p2: &[String],
+) -> GameEquivResult {
+    let eff1: BTreeSet<String> = p1.iter().cloned().collect();
+    let eff2: BTreeSet<String> = p2.iter().cloned().collect();
+    let c1 = canonicalize_game_stmts_with_params(g1, &eff1);
+    let c2 = canonicalize_game_stmts_with_params(g2, &eff2);
+    let e1 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_to_crypto_expr_with_params(
+        &c1, &eff1,
+    ));
+    let e2 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_to_crypto_expr_with_params(
+        &c2, &eff2,
+    ));
 
     if c1 == c2 || e1 == e2 {
         return GameEquivResult::CanonIdentical {
@@ -2382,6 +2624,566 @@ pub fn collect_game_bodies<'a>(decls: &[&'a Spanned<TopDecl>]) -> BTreeMap<Strin
         }
     }
     map
+}
+
+// ============================================================================
+// 5a. PRF-13 — Resolved Games & `game H2 = H1 with:` Patch Application
+// ============================================================================
+
+/// A game declaration whose transitive `base` inheritance and `with:` patches
+/// have already been applied to produce concrete AST statements and parameters.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedGame {
+    pub params: Vec<String>,
+    pub body: Vec<Spanned<Stmt>>,
+}
+
+/// Structural AST expression equality ignoring source spans.
+pub fn expr_eq_ignore_span(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Int(x), Expr::Int(y)) => x == y,
+        (Expr::BigInt(x), Expr::BigInt(y)) => x == y,
+        (Expr::Float(x), Expr::Float(y)) => x.to_bits() == y.to_bits(),
+        (Expr::Bool(x), Expr::Bool(y)) => x == y,
+        (Expr::Str(x), Expr::Str(y)) => x == y,
+        (Expr::Bits { raw: x, .. }, Expr::Bits { raw: y, .. }) => x == y,
+        (Expr::HexBytes(x), Expr::HexBytes(y)) => x == y,
+        (Expr::Ident(x), Expr::Ident(y)) => x == y,
+        (
+            Expr::Unary { op: o1, expr: e1 },
+            Expr::Unary { op: o2, expr: e2 },
+        ) => o1 == o2 && expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            Expr::Binary {
+                op: o1,
+                lhs: l1,
+                rhs: r1,
+            },
+            Expr::Binary {
+                op: o2,
+                lhs: l2,
+                rhs: r2,
+            },
+        ) => {
+            o1 == o2
+                && expr_eq_ignore_span(&l1.node, &l2.node)
+                && expr_eq_ignore_span(&r1.node, &r2.node)
+        }
+        (
+            Expr::Call {
+                callee: c1,
+                args: a1,
+                ..
+            },
+            Expr::Call {
+                callee: c2,
+                args: a2,
+                ..
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| x.name == y.name && expr_eq_ignore_span(&x.value.node, &y.value.node))
+        }
+        (
+            Expr::Field {
+                base: b1,
+                field: f1,
+            },
+            Expr::Field {
+                base: b2,
+                field: f2,
+            },
+        ) => f1 == f2 && expr_eq_ignore_span(&b1.node, &b2.node),
+        (
+            Expr::Index {
+                base: b1,
+                index: i1,
+            },
+            Expr::Index {
+                base: b2,
+                index: i2,
+            },
+        ) => expr_eq_ignore_span(&b1.node, &b2.node) && expr_eq_ignore_span(&i1.node, &i2.node),
+        (Expr::Tuple(x), Expr::Tuple(y))
+        | (Expr::List(x), Expr::List(y))
+        | (Expr::Set(x), Expr::Set(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(ex, ey)| expr_eq_ignore_span(&ex.node, &ey.node))
+        }
+        (
+            Expr::Range {
+                start: s1,
+                end: e1,
+                inclusive: i1,
+            },
+            Expr::Range {
+                start: s2,
+                end: e2,
+                inclusive: i2,
+            },
+        ) => {
+            i1 == i2
+                && expr_eq_ignore_span(&s1.node, &s2.node)
+                && expr_eq_ignore_span(&e1.node, &e2.node)
+        }
+        (
+            Expr::IfExpr {
+                cond: c1,
+                then_expr: t1,
+                else_expr: e1,
+            },
+            Expr::IfExpr {
+                cond: c2,
+                then_expr: t2,
+                else_expr: e2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && expr_eq_ignore_span(&t1.node, &t2.node)
+                && expr_eq_ignore_span(&e1.node, &e2.node)
+        }
+        (Expr::InlineSample(x), Expr::InlineSample(y))
+        | (Expr::Card(x), Expr::Card(y))
+        | (Expr::Prob(x), Expr::Prob(y)) => expr_eq_ignore_span(&x.node, &y.node),
+        (
+            Expr::Realizes {
+                proto: p1,
+                func: f1,
+            },
+            Expr::Realizes {
+                proto: p2,
+                func: f2,
+            },
+        ) => expr_eq_ignore_span(&p1.node, &p2.node) && expr_eq_ignore_span(&f1.node, &f2.node),
+        _ => false,
+    }
+}
+
+/// Structurally replace every subexpression matching `target` (ignoring spans) with `replacement`.
+pub fn replace_expr_in_expr(
+    expr: &Spanned<Expr>,
+    target: &Expr,
+    replacement: &Spanned<Expr>,
+) -> Spanned<Expr> {
+    if expr_eq_ignore_span(&expr.node, target) {
+        return Spanned::new(replacement.node.clone(), expr.span);
+    }
+    let node = match &expr.node {
+        Expr::Unary { op, expr: inner } => Expr::Unary {
+            op: *op,
+            expr: Box::new(replace_expr_in_expr(inner, target, replacement)),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: Box::new(replace_expr_in_expr(lhs, target, replacement)),
+            rhs: Box::new(replace_expr_in_expr(rhs, target, replacement)),
+        },
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => Expr::Call {
+            callee: Box::new(replace_expr_in_expr(callee, target, replacement)),
+            using: using
+                .iter()
+                .map(|(k, v)| (k.clone(), replace_expr_in_expr(v, target, replacement)))
+                .collect(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: replace_expr_in_expr(&a.value, target, replacement),
+                })
+                .collect(),
+        },
+        Expr::Field { base, field } => Expr::Field {
+            base: Box::new(replace_expr_in_expr(base, target, replacement)),
+            field: field.clone(),
+        },
+        Expr::Index { base, index } => Expr::Index {
+            base: Box::new(replace_expr_in_expr(base, target, replacement)),
+            index: Box::new(replace_expr_in_expr(index, target, replacement)),
+        },
+        Expr::Slice { base, start, end } => Expr::Slice {
+            base: Box::new(replace_expr_in_expr(base, target, replacement)),
+            start: start
+                .as_ref()
+                .map(|s| Box::new(replace_expr_in_expr(s, target, replacement))),
+            end: end
+                .as_ref()
+                .map(|e| Box::new(replace_expr_in_expr(e, target, replacement))),
+        },
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => Expr::Range {
+            start: Box::new(replace_expr_in_expr(start, target, replacement)),
+            end: Box::new(replace_expr_in_expr(end, target, replacement)),
+            inclusive: *inclusive,
+        },
+        Expr::Tuple(xs) => Expr::Tuple(
+            xs.iter()
+                .map(|x| replace_expr_in_expr(x, target, replacement))
+                .collect(),
+        ),
+        Expr::List(xs) => Expr::List(
+            xs.iter()
+                .map(|x| replace_expr_in_expr(x, target, replacement))
+                .collect(),
+        ),
+        Expr::Set(xs) => Expr::Set(
+            xs.iter()
+                .map(|x| replace_expr_in_expr(x, target, replacement))
+                .collect(),
+        ),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        replace_expr_in_expr(k, target, replacement),
+                        replace_expr_in_expr(v, target, replacement),
+                    )
+                })
+                .collect(),
+        ),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => Expr::IfExpr {
+            cond: Box::new(replace_expr_in_expr(cond, target, replacement)),
+            then_expr: Box::new(replace_expr_in_expr(then_expr, target, replacement)),
+            else_expr: Box::new(replace_expr_in_expr(else_expr, target, replacement)),
+        },
+        Expr::InlineSample(inner) => {
+            Expr::InlineSample(Box::new(replace_expr_in_expr(inner, target, replacement)))
+        }
+        Expr::Card(inner) => Expr::Card(Box::new(replace_expr_in_expr(inner, target, replacement))),
+        Expr::Prob(inner) => Expr::Prob(Box::new(replace_expr_in_expr(inner, target, replacement))),
+        Expr::Lambda { params, body } => {
+            let new_body = match body {
+                LambdaBody::Expr(e) => {
+                    LambdaBody::Expr(Box::new(replace_expr_in_expr(e, target, replacement)))
+                }
+                LambdaBody::Block(bs) => {
+                    LambdaBody::Block(replace_expr_in_stmts(bs, target, replacement))
+                }
+            };
+            Expr::Lambda {
+                params: params.clone(),
+                body: new_body,
+            }
+        }
+        other => other.clone(),
+    };
+    Spanned::new(node, expr.span)
+}
+
+/// Structurally replace expressions matching `target` throughout a statement slice.
+pub fn replace_expr_in_stmts(
+    stmts: &[Spanned<Stmt>],
+    target: &Expr,
+    replacement: &Spanned<Expr>,
+) -> Vec<Spanned<Stmt>> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        let new_node = match &s.node {
+            Stmt::Assign { pattern, ty, value } => Stmt::Assign {
+                pattern: pattern.clone(),
+                ty: ty.clone(),
+                value: replace_expr_in_expr(value, target, replacement),
+            },
+            Stmt::Sample { pattern, dist } => Stmt::Sample {
+                pattern: pattern.clone(),
+                dist: replace_expr_in_expr(dist, target, replacement),
+            },
+            Stmt::Recv {
+                pattern,
+                source,
+                from_recv,
+            } => Stmt::Recv {
+                pattern: pattern.clone(),
+                source: replace_expr_in_expr(source, target, replacement),
+                from_recv: *from_recv,
+            },
+            Stmt::Return(e) => {
+                Stmt::Return(e.as_ref().map(|ex| replace_expr_in_expr(ex, target, replacement)))
+            }
+            Stmt::Output(e) => Stmt::Output(replace_expr_in_expr(e, target, replacement)),
+            Stmt::Yield(e) => Stmt::Yield(replace_expr_in_expr(e, target, replacement)),
+            Stmt::Expr(e) => Stmt::Expr(replace_expr_in_expr(e, target, replacement)),
+            Stmt::Verify { cond, abort_msg } => Stmt::Verify {
+                cond: replace_expr_in_expr(cond, target, replacement),
+                abort_msg: abort_msg.clone(),
+            },
+            Stmt::Assert { cond, msg } => Stmt::Assert {
+                cond: replace_expr_in_expr(cond, target, replacement),
+                msg: msg.clone(),
+            },
+            Stmt::Send { msg, to } => Stmt::Send {
+                msg: replace_expr_in_expr(msg, target, replacement),
+                to: to.clone(),
+            },
+            Stmt::Deliver { party, msg } => Stmt::Deliver {
+                party: party.clone(),
+                msg: replace_expr_in_expr(msg, target, replacement),
+            },
+            Stmt::Leak(args) => Stmt::Leak(
+                args.iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: replace_expr_in_expr(&a.value, target, replacement),
+                    })
+                    .collect(),
+            ),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => Stmt::If {
+                cond: replace_expr_in_expr(cond, target, replacement),
+                then_branch: replace_expr_in_stmts(then_branch, target, replacement),
+                else_branch: else_branch
+                    .as_ref()
+                    .map(|eb| replace_expr_in_stmts(eb, target, replacement)),
+            },
+            Stmt::For { var, iter, body } => Stmt::For {
+                var: var.clone(),
+                iter: replace_expr_in_expr(iter, target, replacement),
+                body: replace_expr_in_stmts(body, target, replacement),
+            },
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => Stmt::While {
+                cond: replace_expr_in_expr(cond, target, replacement),
+                expected_iters: expected_iters
+                    .as_ref()
+                    .map(|ei| replace_expr_in_expr(ei, target, replacement)),
+                body: replace_expr_in_stmts(body, target, replacement),
+            },
+            Stmt::Loop { body } => Stmt::Loop {
+                body: replace_expr_in_stmts(body, target, replacement),
+            },
+            Stmt::Match { scrutinee, arms } => Stmt::Match {
+                scrutinee: replace_expr_in_expr(scrutinee, target, replacement),
+                arms: arms
+                    .iter()
+                    .map(|(pat, ab)| (pat.clone(), replace_expr_in_stmts(ab, target, replacement)))
+                    .collect(),
+            },
+            other => other.clone(),
+        };
+        out.push(Spanned::new(new_node, s.span));
+    }
+    out
+}
+
+fn insert_stmt_preserving_return(stmts: &mut Vec<Spanned<Stmt>>, new_stmt: Spanned<Stmt>) {
+    if matches!(new_stmt.node, Stmt::Return(_)) {
+        if matches!(stmts.last().map(|s| &s.node), Some(Stmt::Return(_))) {
+            *stmts.last_mut().unwrap() = new_stmt;
+        } else {
+            stmts.push(new_stmt);
+        }
+    } else if matches!(stmts.last().map(|s| &s.node), Some(Stmt::Return(_))) {
+        let idx = stmts.len() - 1;
+        stmts.insert(idx, new_stmt);
+    } else {
+        stmts.push(new_stmt);
+    }
+}
+
+/// Apply `GamePatch` entries and any extra body statements on top of `base_stmts` (Spec 14 PRF-13).
+pub fn apply_game_patches(
+    base_stmts: &[Spanned<Stmt>],
+    patches: &[Spanned<GamePatch>],
+    extra_body: &[Spanned<Stmt>],
+) -> Vec<Spanned<Stmt>> {
+    let mut stmts = base_stmts.to_vec();
+    for patch in patches {
+        match &patch.node {
+            GamePatch::Replace {
+                target,
+                replacement,
+            } => {
+                stmts = replace_expr_in_stmts(&stmts, &target.node, replacement);
+            }
+            GamePatch::Stmt(s) => {
+                insert_stmt_preserving_return(&mut stmts, Spanned::new(s.clone(), patch.span));
+            }
+            GamePatch::OnHandler {
+                trigger,
+                args,
+                guard,
+                body,
+            } => {
+                let marker = Spanned::new(
+                    Stmt::Expr(Spanned::new(
+                        Expr::Call {
+                            callee: Box::new(Spanned::new(
+                                Expr::Ident(format!("__on_{trigger}")),
+                                patch.span,
+                            )),
+                            using: Vec::new(),
+                            args: args
+                                .iter()
+                                .map(|a| CallArg {
+                                    name: None,
+                                    value: a.clone(),
+                                })
+                                .collect(),
+                        },
+                        patch.span,
+                    )),
+                    patch.span,
+                );
+                insert_stmt_preserving_return(&mut stmts, marker);
+                if let Some(g) = guard {
+                    insert_stmt_preserving_return(
+                        &mut stmts,
+                        Spanned::new(
+                            Stmt::If {
+                                cond: g.clone(),
+                                then_branch: body.clone(),
+                                else_branch: None,
+                            },
+                            patch.span,
+                        ),
+                    );
+                } else {
+                    for bs in body {
+                        insert_stmt_preserving_return(&mut stmts, bs.clone());
+                    }
+                }
+            }
+        }
+    }
+    for s in extra_body {
+        stmts.push(s.clone());
+    }
+    stmts
+}
+
+fn extract_base_game_name(base: &Expr) -> Option<String> {
+    match base {
+        Expr::Ident(s) => Some(s.clone()),
+        Expr::Call { callee, .. } => match &callee.node {
+            Expr::Ident(s) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve all `TopDecl::Game` declarations transitively, applying `base` inheritance and
+/// `with:` patches (`Replace`, `Stmt`, `OnHandler`) cleanly before lowering (Spec 14 PRF-13).
+pub fn collect_resolved_games(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, ResolvedGame> {
+    struct RawGame<'a> {
+        params: Vec<String>,
+        base: Option<&'a Spanned<Expr>>,
+        patches: &'a [Spanned<GamePatch>],
+        body: &'a [Spanned<Stmt>],
+    }
+
+    let mut raw: BTreeMap<String, RawGame<'_>> = BTreeMap::new();
+    for d in decls {
+        if let TopDecl::Game {
+            name,
+            params,
+            base,
+            patches,
+            body,
+            ..
+        } = &d.node
+        {
+            raw.insert(
+                name.clone(),
+                RawGame {
+                    params: params.iter().map(|p| p.name.clone()).collect(),
+                    base: base.as_ref(),
+                    patches: patches.as_slice(),
+                    body: body.as_slice(),
+                },
+            );
+        }
+    }
+
+    fn resolve_rec(
+        name: &str,
+        raw: &BTreeMap<String, RawGame<'_>>,
+        cache: &mut BTreeMap<String, ResolvedGame>,
+        visiting: &mut BTreeSet<String>,
+    ) -> ResolvedGame {
+        if let Some(existing) = cache.get(name) {
+            return existing.clone();
+        }
+        let Some(rg) = raw.get(name) else {
+            return ResolvedGame::default();
+        };
+        if !visiting.insert(name.to_string()) {
+            return ResolvedGame {
+                params: rg.params.clone(),
+                body: rg.body.to_vec(),
+            };
+        }
+        let (base_params, base_stmts) = rg
+            .base
+            .and_then(|b| extract_base_game_name(&b.node))
+            .filter(|bn| raw.contains_key(bn))
+            .map(|bn| {
+                let res = resolve_rec(&bn, raw, cache, visiting);
+                (res.params, res.body)
+            })
+            .unwrap_or_default();
+        visiting.remove(name);
+
+        let params = if rg.params.is_empty() {
+            base_params
+        } else {
+            rg.params.clone()
+        };
+        let body = apply_game_patches(&base_stmts, rg.patches, rg.body);
+        let resolved = ResolvedGame { params, body };
+        cache.insert(name.to_string(), resolved.clone());
+        resolved
+    }
+
+    let mut cache = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
+    let names: Vec<String> = raw.keys().cloned().collect();
+    for name in names {
+        resolve_rec(&name, &raw, &mut cache, &mut visiting);
+    }
+    cache
+}
+
+/// Resolve a proof-local `ProofItem::Game` (`game H2 = H1 with: ...`) against already-resolved games.
+pub fn resolve_local_game(
+    base: Option<&Spanned<Expr>>,
+    patches: &[Spanned<GamePatch>],
+    body: &[Spanned<Stmt>],
+    known_games: &BTreeMap<String, ResolvedGame>,
+) -> ResolvedGame {
+    let (params, base_stmts) = base
+        .and_then(|b| extract_base_game_name(&b.node))
+        .and_then(|bn| known_games.get(&bn))
+        .map(|g| (g.params.clone(), g.body.clone()))
+        .unwrap_or_default();
+    let resolved_body = apply_game_patches(&base_stmts, patches, body);
+    ResolvedGame {
+        params,
+        body: resolved_body,
+    }
 }
 
 // ============================================================================

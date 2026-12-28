@@ -1,0 +1,22 @@
+// Category F03 (Spec 14 PRF-04): False `check_bound max(1, 2) <= 0`.
+// Expected: must NEVER be Baked (fails closed as Burnt with E_PROVER_CHECK_BOUND_FAILED).
+
+level L3
+module F03_CheckBoundFalse(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem false_check_bound
+    threat unbounded passive
+    claim: G0 ~=_s G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+    check_bound max(1, 2) <= 0

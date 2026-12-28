@@ -1535,7 +1535,7 @@ pub fn validate_hop_v2(
 
         HopEvidenceV2::LeanWitnessV2 {
             theorem_name,
-            live_verified,
+            live_verified: _,
         } => {
             if theorem_name.trim().is_empty() {
                 return Err(RejectReason::InvalidLeanWitness {
@@ -1543,13 +1543,13 @@ pub fn validate_hop_v2(
                     detail: "LeanWitnessV2 theorem_name must be non-empty".to_string(),
                 });
             }
-            if !*live_verified {
-                return Err(RejectReason::LeanWitnessUnverified {
-                    hop_index,
-                    theorem_name: theorem_name.clone(),
-                });
-            }
-            Ok(())
+            // Spec 14 PRF-18: Offline pure-Rust `proofoven-certcheck` cannot audit
+            // Lean 4 theorem definitions or axiom cones, so self-asserted
+            // `live_verified: true` MUST fail closed here.
+            Err(RejectReason::LeanWitnessUnverified {
+                hop_index,
+                theorem_name: theorem_name.clone(),
+            })
         }
     }
 }

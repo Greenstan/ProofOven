@@ -69,6 +69,7 @@ fn proof_pure_digest_invariant_under_non_semantic_additions() {
         params: vec![param("x", None)],
         ret: None,
         cost: None,
+        decreases: None,
         body: vec![sp(Stmt::Return(Some(sp(Expr::Binary {
             op: BinOp::Add,
             lhs: Box::new(ident("x")),
@@ -87,6 +88,7 @@ fn proof_pure_digest_invariant_under_non_semantic_additions() {
         params: vec![param("x", None)],
         ret: None,
         cost: None,
+        decreases: None,
         body: vec![
             sp_at(Stmt::Print(vec![sp(Expr::Str("debug".to_string()))]), 2),
             sp_at(Stmt::Log(vec![ident("x")]), 3),
@@ -261,6 +263,7 @@ fn impure_io_blocked_in_protocol_and_theorem_fn_but_allowed_in_test_bench_toplev
             params: Vec::new(),
             ret: None,
             cost: None,
+            decreases: None,
             body: vec![sp(Stmt::Expr(std_io_call))],
         }),
         sp(TopDecl::Theorem {
@@ -304,6 +307,7 @@ fn ambiguous_xor_on_bits_vs_exponentiation() {
         params: vec![param("g", None), param("a", None)],
         ret: None,
         cost: None,
+        decreases: None,
         body: vec![
             // Valid: g^a
             sp(Stmt::Expr(sp(Expr::Binary {
@@ -336,6 +340,7 @@ fn secret_branch_detected_unless_declassified() {
         params: vec![param("sk", None)],
         ret: None,
         cost: None,
+        decreases: None,
         body: vec![sp(Stmt::If {
             cond: sp(Expr::Binary {
                 op: BinOp::Eq,
@@ -354,6 +359,7 @@ fn secret_branch_detected_unless_declassified() {
         params: vec![param("sk", None)],
         ret: None,
         cost: None,
+        decreases: None,
         body: vec![sp(Stmt::If {
             cond: call(ident("declassify"), vec![ident("sk")]),
             then_branch: vec![sp(Stmt::Return(Some(sp(Expr::Int(1)))))],
@@ -411,6 +417,7 @@ fn gpu_fallback_warning_on_stateful_while_and_send_arrow() {
             params: Vec::new(),
             ret: None,
             cost: None,
+            decreases: None,
             body: vec![sp(Stmt::While {
                 cond: sp(Expr::Bool(true)),
                 expected_iters: None,
@@ -633,6 +640,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             params: Vec::new(),
             ret: None,
             cost: Some("O(1)".to_string()),
+            decreases: None,
             body: vec![sp(Stmt::Return(Some(sp(Expr::Int(42)))))],
         }),
         // O(n) with mismatching declared O(1)
@@ -642,6 +650,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             params: vec![param("n", None)],
             ret: None,
             cost: Some("@ Cost { time: O(1) }".to_string()),
+            decreases: None,
             body: vec![sp(Stmt::For {
                 var: Pattern::Ident("i".to_string()),
                 iter: range(ident("n")),
@@ -655,6 +664,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             params: vec![param("n", None)],
             ret: None,
             cost: Some("O(n^2)".to_string()),
+            decreases: None,
             body: vec![sp(Stmt::For {
                 var: Pattern::Ident("i".to_string()),
                 iter: range(ident("n")),

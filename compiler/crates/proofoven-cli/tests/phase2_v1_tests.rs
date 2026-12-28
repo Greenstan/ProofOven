@@ -62,44 +62,35 @@ proof:
     )
     .unwrap();
 
-    // 1. Flagship PSI-CA at L3 with live Lean 4 certification (--certify-lean)
+    // 1. Flagship PSI-CA at L3:
+    // Wave 1' (Spec 15 F3): psi_ca.oven uses unchecked tactics (stat_tvd, hinted egg, realizes),
+    // so it fails closed at L3 as Underbaked (exit 3) with E_PROVER_UNCHECKED_TACTIC.
     let psi_ca_out = run_oven(&[
         "bake",
         "benchmarks/psi/psi_ca.oven",
         "--certify-lean",
-        "--export-lean",
-        export_dir.to_str().unwrap(),
         "--format",
         "json",
     ]);
     assert_eq!(
         psi_ca_out.status.code(),
-        Some(0),
+        Some(3),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&psi_ca_out.stdout),
         String::from_utf8_lossy(&psi_ca_out.stderr)
     );
     let psi_ca_json: serde_json::Value =
         serde_json::from_slice(&psi_ca_out.stdout).expect("valid JSON");
-    assert_eq!(psi_ca_json["verdict"], "Baked");
-    assert_eq!(psi_ca_json["lean_cert"]["verified"], true);
-    assert_eq!(psi_ca_json["lean_cert"]["axiom_audit_clean"], true);
-    assert!(export_dir.join("psi_ca.lean").is_file());
+    assert_eq!(psi_ca_json["verdict"], "Underbaked");
+    assert!(
+        psi_ca_json["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+        "expected E_PROVER_UNCHECKED_TACTIC on psi_ca.oven: {psi_ca_json}"
+    );
 
-    // Verify human-readable rich output shows ✓ BAKED badge under --certify-lean
-    let psi_ca_plain = run_oven(&[
-        "bake",
-        "benchmarks/psi/psi_ca.oven",
-        "--certify-lean",
-        "--format",
-        "plain",
-    ]);
-    assert_eq!(psi_ca_plain.status.code(), Some(0));
-    let plain_stdout = String::from_utf8_lossy(&psi_ca_plain.stdout);
-    assert!(plain_stdout.contains("BAKED"), "stdout: {plain_stdout}");
-    assert!(plain_stdout.contains("Live Lean 4 kernel verified"), "stdout: {plain_stdout}");
-
-    // 2. OTP Perfect-IT L3 theorem with live Lean 4 certification (--certify-lean)
+    // 2. OTP hinted-egg L3 theorem:
+    // Wave 1' (Spec 15 F3): hinted `by egg (rw_otp_mask_elim, otp_perfect)` fails closed as Underbaked (exit 3).
     let otp_out = run_oven(&[
         "bake",
         otp_file.to_str().unwrap(),
@@ -109,15 +100,60 @@ proof:
     ]);
     assert_eq!(
         otp_out.status.code(),
-        Some(0),
+        Some(3),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&otp_out.stdout),
         String::from_utf8_lossy(&otp_out.stderr)
     );
     let otp_json: serde_json::Value = serde_json::from_slice(&otp_out.stdout).expect("valid JSON");
-    assert_eq!(otp_json["verdict"], "Baked");
-    assert_eq!(otp_json["lean_cert"]["verified"], true);
-    assert_eq!(otp_json["lean_cert"]["axiom_audit_clean"], true);
+    assert_eq!(otp_json["verdict"], "Underbaked");
+    assert!(
+        otp_json["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+        "expected E_PROVER_UNCHECKED_TACTIC on hinted egg OTP: {otp_json}"
+    );
+
+    // 3. Verified-reduction L3 theorem with live Lean 4 certification (--certify-lean --export-lean):
+    // Wave 1' (Spec 15 F1): structurally checked via live Lean 4 -> Proofed (exit 0), Baked reserved for V3.
+    let eg_out = run_oven(&[
+        "bake",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
+        "--certify-lean",
+        "--export-lean",
+        export_dir.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        eg_out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&eg_out.stdout),
+        String::from_utf8_lossy(&eg_out.stderr)
+    );
+    let eg_json: serde_json::Value = serde_json::from_slice(&eg_out.stdout).expect("valid JSON");
+    assert_eq!(eg_json["verdict"], "Proofed");
+    assert_eq!(eg_json["v3_semantic_certified"], false);
+    assert_eq!(eg_json["lean_cert"]["verified"], true);
+    assert_eq!(eg_json["lean_cert"]["axiom_audit_clean"], true);
+    assert!(export_dir.join("elgamal_ddh_verified_reduction.lean").is_file());
+
+    // Verify human-readable rich output shows ◌ PROOFED badge and live Lean 4 verification line
+    let eg_plain = run_oven(&[
+        "bake",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
+        "--certify-lean",
+        "--format",
+        "plain",
+    ]);
+    assert_eq!(eg_plain.status.code(), Some(0));
+    let plain_stdout = String::from_utf8_lossy(&eg_plain.stdout);
+    assert!(plain_stdout.contains("PROOFED"), "stdout: {plain_stdout}");
+    assert!(
+        plain_stdout.contains("Live Lean 4 kernel verified"),
+        "stdout: {plain_stdout}"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -391,9 +427,32 @@ fn cook_to_lean_emits_valid_lean4_certificate() {
     let tmp = make_temp_dir("cook_lean");
     let lean_dir = tmp.join("lean_out");
 
-    let out = run_oven(&[
+    // Wave 1' (Spec 15 F3): psi_ca.oven has unchecked tactics (admit-equivalent at L3),
+    // so Lean `isStrictL3Valid` MUST reject it under `--verify`.
+    let psi_out = run_oven(&[
         "cook",
         "benchmarks/psi/psi_ca.oven",
+        "--to",
+        "lean",
+        "--out",
+        lean_dir.to_str().unwrap(),
+        "--verify",
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        psi_out.status.code(),
+        Some(0),
+        "psi_ca.oven with F3 unchecked tactics must fail Lean strict L3 verify:\n{}",
+        String::from_utf8_lossy(&psi_out.stdout)
+    );
+    let psi_json: serde_json::Value = serde_json::from_slice(&psi_out.stdout).unwrap();
+    assert_eq!(psi_json["ok"], false);
+
+    // Verified-reduction L3 spec emits a valid Lean 4 certificate that passes `--verify`.
+    let out = run_oven(&[
+        "cook",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
         "--to",
         "lean",
         "--out",
@@ -413,7 +472,7 @@ fn cook_to_lean_emits_valid_lean4_certificate() {
     assert_eq!(json["ok"], true);
     assert_eq!(json["verified"], true);
 
-    let cert_file = lean_dir.join("psi_ca.lean");
+    let cert_file = lean_dir.join("elgamal_ddh_verified_reduction.lean");
     assert!(cert_file.is_file());
     let cert_text = std::fs::read_to_string(&cert_file).unwrap();
     assert!(cert_text.contains("ProofCertificateV1 String"));

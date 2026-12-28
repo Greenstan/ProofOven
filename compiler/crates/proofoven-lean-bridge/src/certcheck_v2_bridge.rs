@@ -12,19 +12,20 @@ use crate::emit::{derive_module_name, lean_string, sanitize_ident, sanitize_modu
 use crate::runner;
 use proofoven_certcheck::{
     apply_prhl_step, apply_rule_at, canonical_assumption_games, check_certificate_v2,
-    game_all_vars, inline_all_oracle_calls, is_identical_until_bad, lookup_rule_ref,
-    replay_prhl_steps, subst_expr, subst_var_in_stmts, CheckLimits, CnfClause, CnfFormula,
-    CryptoBinOp, CryptoConst, CryptoExpr, CryptoExprStep, CryptoUnOp, Domain, ExprPath, GameIr,
-    GameStmt, HopEvidenceV2, HopProofV2, LratStep, NonNegRat, O2hVariant, PrBadProof, PrhlStep,
-    ProofCertificateV2, RatBound, RewriteDir, RigorLevel, StatRuleV2, ALLOWED_LEAN_AXIOMS,
+    inline_all_oracle_calls, lookup_rule_ref, replay_prhl_steps, subst_expr, subst_var_in_stmts,
+    validate_hop_v2, CheckLimits, CnfClause, CnfFormula, CryptoBinOp, CryptoConst, CryptoExpr,
+    CryptoExprStep, CryptoUnOp, Domain, ExprPath, GameIr, GameStmt, HopEvidenceV2, HopProofV2,
+    LratStep, NonNegRat, O2hVariant, PrBadProof, PrhlStep, ProofCertificateV2, RatBound,
+    RewriteDir, RigorLevel, StatRuleV2, ALLOWED_LEAN_AXIOMS,
 };
 use proofoven_ir::{TheoremItem, TypedIr};
 use proofoven_prover::game_lower::{
-    lower_syntax_expr, CanonBinOp, CanonExpr, CanonUnaryOp, DeepCryptoBinOp, DeepCryptoConst,
-    DeepCryptoExpr, DeepCryptoUnOp,
+    builtin_assumption_games, collect_resolved_games, expr_eq_ignore_span,
+    extract_assumption_games, lower_syntax_expr, resolve_local_game, CanonBinOp, CanonExpr,
+    CanonUnaryOp, DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp, ResolvedGame,
 };
 use proofoven_prover::{HopStatus, HopVerification, ProverReport, TheoremProofReport};
-use proofoven_syntax::{Expr, Level, Pattern, Spanned, Stmt, TopDecl};
+use proofoven_syntax::{BinOp, Expr, Level, Param, Pattern, ProofItem, Spanned, Stmt, TopDecl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
@@ -359,109 +360,160 @@ fn lower_ast_stmts(stmts: &[Spanned<Stmt>]) -> Vec<GameStmt> {
     out
 }
 
-fn collect_ast_games(items: &[Spanned<TopDecl>], out: &mut BTreeMap<String, GameIr>) {
+fn flatten_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
     for item in items {
+        out.push(item);
         match &item.node {
-            TopDecl::Module { body, .. } => collect_ast_games(body, out),
-            TopDecl::Assumption { games, .. } => collect_ast_games(games, out),
-            TopDecl::Game {
-                name, params, body, ..
-            } => {
-                let param_names: Vec<String> = params
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .filter(|s| !s.trim().is_empty())
-                    .collect();
-                let stmts = lower_ast_stmts(body);
-                out.insert(
-                    name.clone(),
-                    GameIr {
-                        name: name.clone(),
-                        params: param_names,
-                        private_state: Vec::new(),
-                        stmts,
-                    },
-                );
-            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => flatten_top_decls(body, out),
+            TopDecl::Assumption { games, .. } => flatten_top_decls(games, out),
             _ => {}
         }
     }
 }
 
-fn default_canonical_game(name: &str) -> GameIr {
-    GameIr {
-        name: name.to_string(),
-        params: Vec::new(),
-        private_state: Vec::new(),
-        stmts: vec![
-            GameStmt::Sample {
-                var: "r".to_string(),
-                domain: Domain::Bits { n: 128 },
-            },
-            GameStmt::Assign {
-                var: "out".to_string(),
-                expr: CryptoExpr::Var("r".to_string()),
-            },
-            GameStmt::Return {
-                expr: CryptoExpr::Var("out".to_string()),
-            },
-        ],
+fn collect_proof_local_games(
+    items: &[Spanned<ProofItem>],
+    resolved: &mut BTreeMap<String, ResolvedGame>,
+) {
+    for it in items {
+        match &it.node {
+            ProofItem::Game {
+                name,
+                base,
+                patches,
+                body,
+            } => {
+                let rg = resolve_local_game(base.as_ref(), patches, body, resolved);
+                resolved.insert(name.clone(), rg);
+            }
+            ProofItem::Case { body, .. } => collect_proof_local_games(body, resolved),
+            _ => {}
+        }
     }
 }
 
-fn ensure_canonical_tail(g: &GameIr) -> GameIr {
-    let mut stmts = g.stmts.clone();
-    match stmts.last().cloned() {
-        Some(GameStmt::Return {
-            expr: CryptoExpr::Var(v),
-        }) if stmts.len() >= 2
-            && matches!(&stmts[stmts.len() - 2], GameStmt::Assign { var, .. } if var == &v) => {}
-        Some(GameStmt::Return { expr }) => {
-            stmts.pop();
-            stmts.push(GameStmt::Assign {
-                var: "out".to_string(),
-                expr,
-            });
-            stmts.push(GameStmt::Return {
-                expr: CryptoExpr::Var("out".to_string()),
-            });
-        }
-        _ => {
-            stmts.push(GameStmt::Assign {
-                var: "out".to_string(),
-                expr: CryptoExpr::Const(CryptoConst::Zero),
-            });
-            stmts.push(GameStmt::Return {
-                expr: CryptoExpr::Var("out".to_string()),
-            });
+/// Collect all AST games with transitive `game H2 = H1 with:` patches applied (Spec 14 PRF-13).
+/// NEVER substitutes synthetic `default_canonical_game` entries (Spec 14 PRF-17).
+fn collect_ast_games(items: &[Spanned<TopDecl>], out: &mut BTreeMap<String, GameIr>) {
+    let mut all_decls = Vec::new();
+    flatten_top_decls(items, &mut all_decls);
+    let mut resolved = collect_resolved_games(&all_decls);
+
+    // Also include proof-local `game H = Base with:` declarations so patched games in proofs lower cleanly.
+    for d in &all_decls {
+        match &d.node {
+            TopDecl::Theorem { proof, .. } | TopDecl::Lemma { proof, .. } => {
+                collect_proof_local_games(proof, &mut resolved);
+            }
+            _ => {}
         }
     }
-    GameIr {
-        name: g.name.clone(),
-        params: g.params.clone(),
-        private_state: g.private_state.clone(),
-        stmts,
+
+    for (name, rg) in resolved {
+        if rg.body.is_empty() {
+            continue;
+        }
+        let param_names: Vec<String> = rg
+            .params
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        let stmts = lower_ast_stmts(&rg.body);
+        out.insert(
+            name.clone(),
+            GameIr {
+                name,
+                params: param_names,
+                private_state: Vec::new(),
+                stmts,
+            },
+        );
     }
+}
+
+struct AstReduction<'a> {
+    params: &'a [Param],
+    body: &'a [Spanned<Stmt>],
+}
+
+fn collect_ast_reductions_and_assumptions<'a>(
+    items: &'a [Spanned<TopDecl>],
+) -> (
+    BTreeMap<String, AstReduction<'a>>,
+    BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
+) {
+    let mut all_decls = Vec::new();
+    flatten_top_decls(items, &mut all_decls);
+    let mut reds = BTreeMap::new();
+    let mut assumps = BTreeMap::new();
+    for d in all_decls {
+        match &d.node {
+            TopDecl::Reduction {
+                name, params, body, ..
+            } => {
+                reds.insert(
+                    name.clone(),
+                    AstReduction {
+                        params: params.as_slice(),
+                        body: body.as_slice(),
+                    },
+                );
+            }
+            TopDecl::Assumption { name, games, .. } => {
+                if let Some(pair) = extract_assumption_games(games) {
+                    let base = name
+                        .split('(')
+                        .next()
+                        .unwrap_or(name)
+                        .trim()
+                        .to_ascii_lowercase();
+                    assumps.insert(base, pair);
+                }
+            }
+            _ => {}
+        }
+    }
+    (reds, assumps)
+}
+
+fn find_theorem_claim_endpoints_v2(
+    items: &[Spanned<TopDecl>],
+    target_name: &str,
+) -> Option<(String, String, bool)> {
+    let mut all_decls = Vec::new();
+    flatten_top_decls(items, &mut all_decls);
+    for d in all_decls {
+        match &d.node {
+            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. }
+                if name == target_name =>
+            {
+                if let Some(claim) = &headers.claim {
+                    if let Expr::Binary {
+                        op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+                        lhs,
+                        rhs,
+                    } = &claim.node
+                    {
+                        let l = proofoven_prover::bound_algebra::format_expr_compact(&lhs.node);
+                        let r = proofoven_prover::bound_algebra::format_expr_compact(&rhs.node);
+                        let identical = expr_eq_ignore_span(&lhs.node, &rhs.node);
+                        return Some((l, r, identical));
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // ============================================================================
-// 2. Helper Parsers for `.oven` Hop Metadata
+// 2. Honest Non-Fabricating V2 Helpers (`PRF-17`)
 // ============================================================================
-
-fn extract_bracket_kv(detail: &str, prefix: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    let Some(start) = detail.find(prefix) else {
-        return map;
-    };
-    let rest = &detail[start + prefix.len()..];
-    let inner = rest.strip_suffix(']').unwrap_or(rest);
-    for seg in inner.split(';') {
-        if let Some((k, v)) = seg.split_once('=') {
-            map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    map
-}
 
 fn extract_assumption_name(hop: &HopVerification, item: Option<&TheoremItem>) -> String {
     let strat = hop.strategy.trim();
@@ -521,38 +573,18 @@ fn infer_advantage_factor(loss: &RatBound, assumption_name: &str) -> NonNegRat {
     NonNegRat::one()
 }
 
-fn infer_o2h_variant(hop: &HopVerification) -> O2hVariant {
-    let hay = format!(
-        "{} {}",
-        hop.strategy.to_ascii_lowercase(),
-        hop.detail.to_ascii_lowercase()
-    );
-    if hay.contains("semi") {
-        O2hVariant::SemiClassicalO2h
-    } else if hay.contains("double") || hay.contains("two_sided") {
-        O2hVariant::DoubleSidedO2h
-    } else if hay.contains("measure") || hay.contains("reprogram") {
-        O2hVariant::MeasureAndReprogram
+fn extract_reduction_name_from_detail(detail: &str) -> Option<String> {
+    // Matches `verified reduction '<RedName>' to ...` emitted by prover.rs.
+    let marker = "verified reduction '";
+    let start = detail.find(marker)? + marker.len();
+    let rest = &detail[start..];
+    let end = rest.find('\'')?;
+    let name = rest[..end].trim();
+    if name.is_empty() {
+        None
     } else {
-        O2hVariant::StandardO2h
+        Some(name.to_string())
     }
-}
-
-fn is_quantum_threat_item(item: Option<&TheoremItem>, ir: &TypedIr) -> bool {
-    if let Some(i) = item {
-        if let Some(th) = &i.threat {
-            let l = th.to_ascii_lowercase();
-            if l.contains("qpt") || l.contains("quantum") || l.contains("qrom") {
-                return true;
-            }
-        }
-    }
-    ir.proto_items.iter().any(|p| {
-        p.threat.as_deref().is_some_and(|th| {
-            let l = th.to_ascii_lowercase();
-            l.contains("qpt") || l.contains("quantum") || l.contains("qrom")
-        })
-    })
 }
 
 fn convert_rewrite_steps_to_prhl(
@@ -588,44 +620,586 @@ fn convert_rewrite_steps_to_prhl(
     Some((lhs, rhs, steps))
 }
 
-fn pow2_inv(bits: u64) -> NonNegRat {
-    let mut base = NonNegRat::from_u64_ratio(1, 2).unwrap_or_else(|_| NonNegRat::one());
-    let mut acc = NonNegRat::one();
-    let mut exp = bits;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            acc = acc.mul_exact(&base);
-        }
-        exp >>= 1;
-        if exp > 0 {
-            base = base.mul_exact(&base);
+/// Attempt to synthesize a genuine, replayable `Vec<PrhlStep>` equating two concrete
+/// `GameIr`s (`from` -> `to`) using ONLY sound pRHL transformations verified by `replay_prhl_steps`.
+fn find_real_prhl_steps(
+    from: &GameIr,
+    to: &GameIr,
+    trace: Option<&proofoven_rewrite::RewriteProofTrace>,
+    limits: &CheckLimits,
+) -> Option<Vec<PrhlStep>> {
+    // 1. Direct structural equality (0 steps).
+    if replay_prhl_steps(from, to, &[], limits).is_ok() {
+        return Some(Vec::new());
+    }
+
+    // 2. Single adjacent independent swap (e.g., `Sample k; Sample r` <-> `Sample r; Sample k`).
+    for idx in 0..from.stmts.len().saturating_sub(1) {
+        let step = vec![PrhlStep::SwapIndependent { stmt_idx: idx }];
+        if replay_prhl_steps(from, to, &step, limits).is_ok() {
+            return Some(step);
         }
     }
-    acc
+
+    // 3. Greedy AlphaRename + SwapIndependent alignment for matching statement counts.
+    if from.stmts.len() == to.stmts.len() {
+        let mut cur = from.clone();
+        let mut steps = Vec::new();
+        let mut progressed = true;
+        while progressed && cur.stmts != to.stmts && steps.len() < 32 {
+            progressed = false;
+            for i in 0..cur.stmts.len() {
+                if cur.stmts[i] == to.stmts[i] {
+                    continue;
+                }
+                // Try swapping adjacent independent statements if `cur[i+1]` matches `to[i]`
+                if i + 1 < cur.stmts.len() && cur.stmts[i + 1] == to.stmts[i] {
+                    let st = PrhlStep::SwapIndependent { stmt_idx: i };
+                    if let Ok(next) = apply_prhl_step(&cur, &st, limits) {
+                        cur = next;
+                        steps.push(st);
+                        progressed = true;
+                        break;
+                    }
+                }
+                // Try alpha-renaming binder at `i`
+                let binder_pair = match (&cur.stmts[i], &to.stmts[i]) {
+                    (
+                        GameStmt::Sample {
+                            var: v1,
+                            domain: d1,
+                        },
+                        GameStmt::Sample {
+                            var: v2,
+                            domain: d2,
+                        },
+                    ) if d1 == d2 && v1 != v2 => Some((v1.clone(), v2.clone())),
+                    (
+                        GameStmt::Assign { var: v1, .. },
+                        GameStmt::Assign { var: v2, .. },
+                    ) if v1 != v2 => Some((v1.clone(), v2.clone())),
+                    _ => None,
+                };
+                if let Some((old_var, new_var)) = binder_pair {
+                    let st = PrhlStep::AlphaRename { old_var, new_var };
+                    if let Ok(next) = apply_prhl_step(&cur, &st, limits) {
+                        cur = next;
+                        steps.push(st);
+                        progressed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if replay_prhl_steps(from, to, &steps, limits).is_ok() {
+            return Some(steps);
+        }
+    }
+
+    // 4. Single expression rewrite at a differing statement backed by a real rewrite trace.
+    if let Some(tr) = trace {
+        if let Some((_lhs, rhs, ce_steps)) = convert_rewrite_steps_to_prhl(tr) {
+            if from.stmts.len() == to.stmts.len() {
+                let mut diff_indices = Vec::new();
+                for i in 0..from.stmts.len() {
+                    if from.stmts[i] != to.stmts[i] {
+                        diff_indices.push(i);
+                    }
+                }
+                if diff_indices.len() == 1 {
+                    let idx = diff_indices[0];
+                    let expected_rhs = match &to.stmts[idx] {
+                        GameStmt::Assign { expr, .. }
+                        | GameStmt::Return { expr }
+                        | GameStmt::If { cond: expr, .. } => expr.clone(),
+                        _ => rhs,
+                    };
+                    let step = vec![PrhlStep::ExprRewriteAt {
+                        stmt_idx: idx,
+                        expected_rhs,
+                        steps: ce_steps,
+                    }];
+                    if replay_prhl_steps(from, to, &step, limits).is_ok() {
+                        return Some(step);
+                    }
+                }
+            }
+        }
+    }
+
+    None
 }
 
-fn pow2_rat(num: u64, bits: u64) -> NonNegRat {
-    NonNegRat::from_u64(num).mul_exact(&pow2_inv(bits))
+/// Lower a functional-oracle `TopDecl::Reduction` (e.g. `reduction Red_PRF_CPA(f) for PRF:`)
+/// into a concrete `GameIr` with `GameStmt::OracleCall` at every call `f(args...)`.
+fn lower_oracle_reduction_ctx(
+    red_name: &str,
+    red: &AstReduction<'_>,
+    oracle_name: &str,
+) -> Option<GameIr> {
+    let oracle_param = red.params.first()?.name.as_str();
+    let mut out = Vec::new();
+    let mut saw_oracle_call = false;
+    for sp in red.body {
+        match &sp.node {
+            Stmt::Assign { pattern, value, .. } => {
+                let var = lower_pattern_var(pattern);
+                if let Expr::Call { callee, args, .. } = &value.node {
+                    if matches!(&callee.node, Expr::Ident(c) if c == oracle_param) {
+                        saw_oracle_call = true;
+                        let call_args = args
+                            .iter()
+                            .map(|a| canon_expr_to_crypto(&lower_syntax_expr(&a.value.node)))
+                            .collect();
+                        out.push(GameStmt::OracleCall {
+                            dst: var,
+                            oracle_name: oracle_name.to_string(),
+                            args: call_args,
+                        });
+                        continue;
+                    }
+                }
+                let expr = canon_expr_to_crypto(&lower_syntax_expr(&value.node));
+                out.push(GameStmt::Assign { var, expr });
+            }
+            Stmt::Sample { pattern, dist } => {
+                let var = lower_pattern_var(pattern);
+                let domain = lower_domain(&dist.node);
+                out.push(GameStmt::Sample { var, domain });
+            }
+            Stmt::Return(Some(e)) => {
+                let expr = canon_expr_to_crypto(&lower_syntax_expr(&e.node));
+                out.push(GameStmt::Return { expr });
+            }
+            Stmt::Return(None) => {
+                out.push(GameStmt::Return {
+                    expr: CryptoExpr::Const(CryptoConst::Zero),
+                });
+            }
+            _ => return None,
+        }
+    }
+    if !saw_oracle_call {
+        return None;
+    }
+    Some(GameIr {
+        name: red_name.to_string(),
+        params: Vec::new(),
+        private_state: Vec::new(),
+        stmts: out,
+    })
+}
+
+fn lower_assumption_pair_from_stmts(
+    assump_name: &str,
+    real_stmts: &[Spanned<Stmt>],
+    ideal_stmts: &[Spanned<Stmt>],
+) -> (GameIr, GameIr) {
+    let mk = |suffix: &str, stmts: &[Spanned<Stmt>]| {
+        let lowered = lower_ast_stmts(stmts);
+        let mut priv_state = Vec::new();
+        for st in &lowered {
+            if let GameStmt::Sample { var, .. } = st {
+                // Keep key/secret samples private when not directly returned.
+                let directly_returned = matches!(
+                    lowered.last(),
+                    Some(GameStmt::Return { expr: CryptoExpr::Var(rv) }) if rv == var
+                );
+                if !directly_returned {
+                    priv_state.push(var.clone());
+                }
+            }
+        }
+        // Collapse trailing `Assign { var: y, expr }; Return { expr: Var(y) }` into `Return { expr }`
+        // when `y` is the final output so `splice_callee_call` binds the caller's `dst` directly.
+        let mut compact = lowered;
+        if compact.len() >= 2 {
+            let last_ret_var = match compact.last() {
+                Some(GameStmt::Return {
+                    expr: CryptoExpr::Var(v),
+                }) => Some(v.clone()),
+                _ => None,
+            };
+            if let Some(rv) = last_ret_var {
+                if let GameStmt::Assign { var, expr } = &compact[compact.len() - 2] {
+                    if var == &rv {
+                        let ret_e = expr.clone();
+                        compact.pop();
+                        compact.pop();
+                        compact.push(GameStmt::Return { expr: ret_e });
+                    }
+                }
+            }
+        }
+        let params = if compact.iter().any(|s| match s {
+            GameStmt::Return { expr } | GameStmt::Assign { expr, .. } => {
+                format!("{expr:?}").contains("\"x\"")
+            }
+            _ => false,
+        }) {
+            vec!["x".to_string()]
+        } else {
+            Vec::new()
+        };
+        GameIr {
+            name: format!("{}_{suffix}", sanitize_ident(assump_name)),
+            params,
+            private_state: priv_state,
+            stmts: compact,
+        }
+    };
+    (mk("real", real_stmts), mk("ideal", ideal_stmts))
 }
 
 // ============================================================================
-// 3. `emit_certcheck_v2`: `(TypedIr, ProverReport)` -> `Vec<ProofCertificateV2>`
+// 3. `try_emit_certcheck_v2` & `emit_certcheck_v2` (Spec 14 PRF-17 Fail-Closed)
 // ============================================================================
 
-/// Lower a verified (or failing/admitted) ProofOven `(TypedIr, ProverReport)` into
-/// canonical Phase 10 `ProofCertificateV2` certificates with concrete `GameIr` tables
-/// and replayable V2 hop evidence.
-///
-/// Any theorem containing open admits or failed/admitted hops deterministically emits a
-/// failing V2 hop (`LeanWitnessV2 { live_verified: false }`) so both pure-Rust
-/// `check_certificate_v2` and live Lean 4 `ProofCertificateV2.check` reject it.
-pub fn emit_certcheck_v2(
+#[allow(clippy::too_many_arguments)]
+fn try_emit_theorem_v2(
+    ir: &TypedIr,
+    thm: &TheoremProofReport,
+    ast_games: &BTreeMap<String, GameIr>,
+    ast_reductions: &BTreeMap<String, AstReduction<'_>>,
+    ast_assumptions: &BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
+    protocol_name: &str,
+    rigor_level: RigorLevel,
+    limits: &CheckLimits,
+) -> Result<Vec<ProofCertificateV2>, String> {
+    let item = ir.theorem_items.iter().find(|t| t.name == thm.theorem_name);
+    let typed_ir_blake3 = canonical_typed_ir_blake3(ir, Some(thm));
+    // Spec 14 PRF-17: NEVER mutate or inflate `claimed_bound`!
+    let claimed_bound = parse_rat_bound(&thm.claimed_bound);
+
+    if thm.admit_count > 0 {
+        return Err(format!(
+            "theorem '{}' has {} open admit/unchecked gap(s) and cannot emit a V2 certificate",
+            thm.theorem_name, thm.admit_count
+        ));
+    }
+
+    let mut case_groups: Vec<(String, Vec<&HopVerification>)> = Vec::new();
+    for h in &thm.hops {
+        if let Some((_, list)) = case_groups.iter_mut().find(|(k, _)| k == &h.case_name) {
+            list.push(h);
+        } else {
+            case_groups.push((h.case_name.clone(), vec![h]));
+        }
+    }
+    if case_groups.is_empty() {
+        case_groups.push(("default".to_string(), Vec::new()));
+    }
+
+    let multi_case = case_groups.len() > 1;
+    let claim_endpoints = find_theorem_claim_endpoints_v2(&ir.ast.items, &thm.theorem_name);
+    let mut certs = Vec::new();
+
+    for (case_name, case_hops) in case_groups {
+        let mut declared_assumptions: BTreeSet<String> = BTreeSet::new();
+        if let Some(i) = item {
+            for a in &i.assuming {
+                let trimmed = a.trim();
+                if !trimmed.is_empty() {
+                    declared_assumptions.insert(trimmed.to_string());
+                }
+            }
+        }
+
+        let mut games: BTreeMap<String, GameIr> = BTreeMap::new();
+        let mut hops: Vec<HopProofV2> = Vec::with_capacity(case_hops.len());
+
+        // Empty hop list: ONLY valid if claim endpoints are syntactically identical AND defined in AST!
+        if case_hops.is_empty() {
+            match &claim_endpoints {
+                Some((lhs, rhs, true)) => {
+                    let Some(g) = ast_games.get(lhs).cloned() else {
+                        return Err(format!(
+                            "missing concrete AST GameIr for reflexive claim endpoint '{lhs}' in '{}' (PRF-17)",
+                            thm.theorem_name
+                        ));
+                    };
+                    games.insert(lhs.clone(), g);
+                    let theorem_name = if multi_case {
+                        format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))
+                    } else {
+                        thm.theorem_name.clone()
+                    };
+                    let mut cert = ProofCertificateV2 {
+                        schema_version: 2,
+                        rigor_level,
+                        protocol_name: protocol_name.to_string(),
+                        theorem_name,
+                        typed_ir_blake3: typed_ir_blake3.clone(),
+                        proof_pure_digest: String::new(),
+                        claim_start: lhs.clone(),
+                        claim_end: rhs.clone(),
+                        games,
+                        declared_assumptions: declared_assumptions.into_iter().collect(),
+                        claimed_bound: claimed_bound.clone(),
+                        hops: Vec::new(),
+                        axioms: allowed_axioms_vec(),
+                        lrat_proofs: Vec::new(),
+                    };
+                    cert.seal_pure_digest();
+                    let res = check_certificate_v2(&cert, limits);
+                    if !res.accepted {
+                        return Err(format!(
+                            "V2 certificate for '{}' failed self-check: {:?}",
+                            thm.theorem_name, res.reject_reason
+                        ));
+                    }
+                    certs.push(cert);
+                    continue;
+                }
+                _ => {
+                    return Err(format!(
+                        "unproved theorem '{}' has empty proof with non-identical endpoints (PRF-01 / PRF-17)",
+                        thm.theorem_name
+                    ));
+                }
+            }
+        }
+
+        for (hop_idx, h) in case_hops.iter().enumerate() {
+            // Spec 14 PRF-17: NEVER inflate `loss` or fabricate evidence for unverified hops!
+            if h.status != HopStatus::Verified {
+                return Err(format!(
+                    "theorem '{}' hop #{hop_idx} ({} ~> {}) is not mechanically verified (status {:?}, strategy '{}')",
+                    thm.theorem_name, h.from_game, h.to_game, h.status, h.strategy
+                ));
+            }
+            let loss = parse_rat_bound(&h.loss_expr);
+            let strat_lower = h.strategy.to_ascii_lowercase();
+
+            // Spec 14 PRF-17: Both endpoint games MUST come strictly from real AST games!
+            let Some(g_from) = ast_games.get(&h.from_game).cloned() else {
+                return Err(format!(
+                    "theorem '{}' hop #{hop_idx}: missing concrete AST GameIr for '{}' (refusing default_canonical_game per PRF-17)",
+                    thm.theorem_name, h.from_game
+                ));
+            };
+            let Some(g_to) = ast_games.get(&h.to_game).cloned() else {
+                return Err(format!(
+                    "theorem '{}' hop #{hop_idx}: missing concrete AST GameIr for '{}' (refusing default_canonical_game per PRF-17)",
+                    thm.theorem_name, h.to_game
+                ));
+            };
+
+            let evidence = if (strat_lower == "egg"
+                || strat_lower == "canonicalize"
+                || strat_lower == "rewrite")
+                && loss.is_zero()
+            {
+                let Some(steps) =
+                    find_real_prhl_steps(&g_from, &g_to, h.proof_trace.as_ref(), limits)
+                else {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx} ({} ~> {}): could not construct replayable V2 pRHL steps over real AST GameIrs without fabrication (PRF-17)",
+                        thm.theorem_name, h.from_game, h.to_game
+                    ));
+                };
+                HopEvidenceV2::ProgramEquiv { steps }
+            } else if strat_lower == "reduce"
+                && h.reduction_real_trace.is_some()
+                && h.reduction_ideal_trace.is_some()
+            {
+                let assumption_name = extract_assumption_name(h, item);
+                let Some(red_name) = extract_reduction_name_from_detail(&h.detail) else {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx}: missing declared reduction name for V2 ReductionV2 (PRF-17)",
+                        thm.theorem_name
+                    ));
+                };
+                let Some(red_decl) = ast_reductions.get(&red_name) else {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx}: reduction '{red_name}' not found in AST (PRF-17)",
+                        thm.theorem_name
+                    ));
+                };
+                if loss.is_zero() {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx}: ReductionV2 cannot have zero loss (PRF-17)",
+                        thm.theorem_name
+                    ));
+                }
+                let advantage_factor = infer_advantage_factor(&loss, &assumption_name);
+                let oracle_name = format!("O_{}", sanitize_ident(&assumption_name));
+                let Some(reduction_ctx) =
+                    lower_oracle_reduction_ctx(&red_name, red_decl, &oracle_name)
+                else {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx}: reduction '{red_name}' cannot be lowered faithfully to V2 GameIr OracleCall without game substitution (PRF-17)",
+                        thm.theorem_name
+                    ));
+                };
+
+                let assump_base_low = assumption_name
+                    .split('(')
+                    .next()
+                    .unwrap_or(&assumption_name)
+                    .trim()
+                    .to_ascii_lowercase();
+
+                let mut candidate_pairs: Vec<(GameIr, GameIr, Option<(GameIr, GameIr)>)> = Vec::new();
+                if let Some((ur, ui)) = ast_assumptions.get(&assump_base_low) {
+                    let pair = lower_assumption_pair_from_stmts(&assumption_name, ur, ui);
+                    candidate_pairs.push((pair.0.clone(), pair.1.clone(), Some(pair)));
+                }
+                if let Some((cr, ci)) = canonical_assumption_games(&assumption_name) {
+                    candidate_pairs.push((cr, ci, None));
+                }
+                if let Some((br, bi)) = builtin_assumption_games(&assumption_name) {
+                    let pair = lower_assumption_pair_from_stmts(&assumption_name, &br, &bi);
+                    candidate_pairs.push((pair.0.clone(), pair.1.clone(), Some(pair)));
+                }
+
+                let mut built_ev: Option<HopEvidenceV2> = None;
+                let decl_refs: BTreeSet<&str> = declared_assumptions
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(assumption_name.as_str()))
+                    .collect();
+
+                for (l_a, r_a, custom_opt) in candidate_pairs {
+                    let (Ok(inst_r), Ok(inst_i)) = (
+                        inline_all_oracle_calls(&reduction_ctx, &oracle_name, &l_a),
+                        inline_all_oracle_calls(&reduction_ctx, &oracle_name, &r_a),
+                    ) else {
+                        continue;
+                    };
+                    // Try forward orientation: g_from == inst_r && inst_i == g_to
+                    if let (Some(rs), Some(is)) = (
+                        find_real_prhl_steps(&g_from, &inst_r, None, limits),
+                        find_real_prhl_steps(&inst_i, &g_to, None, limits),
+                    ) {
+                        let cand = HopEvidenceV2::ReductionV2 {
+                            assumption_name: assumption_name.clone(),
+                            reduction_ctx: reduction_ctx.clone(),
+                            oracle_name: oracle_name.clone(),
+                            real_steps: rs,
+                            ideal_steps: is,
+                            advantage_factor: advantage_factor.clone(),
+                            reduction_loss_term: loss.clone(),
+                            custom_assumption_games: custom_opt.clone(),
+                        };
+                        if validate_hop_v2(
+                            hop_idx, &g_from, &g_to, &loss, &cand, &decl_refs, limits, 0,
+                        )
+                        .is_ok()
+                        {
+                            built_ev = Some(cand);
+                            break;
+                        }
+                    }
+                    // Try reversed orientation: g_from == inst_i && inst_r == g_to
+                    if let (Some(rs), Some(is)) = (
+                        find_real_prhl_steps(&g_from, &inst_i, None, limits),
+                        find_real_prhl_steps(&inst_r, &g_to, None, limits),
+                    ) {
+                        let cand = HopEvidenceV2::ReductionV2 {
+                            assumption_name: assumption_name.clone(),
+                            reduction_ctx: reduction_ctx.clone(),
+                            oracle_name: oracle_name.clone(),
+                            real_steps: rs,
+                            ideal_steps: is,
+                            advantage_factor: advantage_factor.clone(),
+                            reduction_loss_term: loss.clone(),
+                            custom_assumption_games: custom_opt,
+                        };
+                        if validate_hop_v2(
+                            hop_idx, &g_from, &g_to, &loss, &cand, &decl_refs, limits, 0,
+                        )
+                        .is_ok()
+                        {
+                            built_ev = Some(cand);
+                            break;
+                        }
+                    }
+                }
+
+                let Some(ev) = built_ev else {
+                    return Err(format!(
+                        "theorem '{}' hop #{hop_idx} ({} ~> {}): verified reduction '{red_name}' lacks replayable V2 pRHL endpoint steps over real AST GameIrs (refusing to fabricate games or bounds per PRF-17)",
+                        thm.theorem_name, h.from_game, h.to_game
+                    ));
+                };
+                declared_assumptions.insert(assumption_name);
+                ev
+            } else {
+                // Spec 14 PRF-17: Refuse to fabricate HybridLiftV2, BadEventV2, HCoeffV2, IndiffV2,
+                // AgmV2, QromO2hV2, TreeForkingV2, or StatisticalV2 from hop labels!
+                return Err(format!(
+                    "theorem '{}' hop #{hop_idx} ({} ~> {}): tactic '{}' lacks concrete non-fabricated V2 GameIr evidence (PRF-17)",
+                    thm.theorem_name, h.from_game, h.to_game, h.strategy
+                ));
+            };
+
+            games.insert(h.from_game.clone(), g_from);
+            games.insert(h.to_game.clone(), g_to);
+            hops.push(HopProofV2 {
+                from_game: h.from_game.clone(),
+                to_game: h.to_game.clone(),
+                loss,
+                evidence,
+            });
+        }
+
+        let (claim_start, claim_end) = (
+            hops.first().unwrap().from_game.clone(),
+            hops.last().unwrap().to_game.clone(),
+        );
+        let theorem_name = if multi_case {
+            format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))
+        } else {
+            thm.theorem_name.clone()
+        };
+
+        let mut cert = ProofCertificateV2 {
+            schema_version: 2,
+            rigor_level,
+            protocol_name: protocol_name.to_string(),
+            theorem_name,
+            typed_ir_blake3: typed_ir_blake3.clone(),
+            proof_pure_digest: String::new(),
+            claim_start,
+            claim_end,
+            games,
+            declared_assumptions: declared_assumptions.into_iter().collect(),
+            claimed_bound: claimed_bound.clone(),
+            hops,
+            axioms: allowed_axioms_vec(),
+            lrat_proofs: Vec::new(),
+        };
+        cert.seal_pure_digest();
+
+        // Fail-closed self-check: NEVER return a V2 certificate that violates claimed_bound or V2 checks!
+        let check = check_certificate_v2(&cert, limits);
+        if !check.accepted {
+            return Err(format!(
+                "theorem '{}' V2 certificate failed check_certificate_v2: {:?}",
+                thm.theorem_name, check.reject_reason
+            ));
+        }
+
+        certs.push(cert);
+    }
+
+    Ok(certs)
+}
+
+/// Fallible Phase 10 `ProofCertificateV2` emitter (Spec 14 PRF-13 & PRF-17):
+/// derives `GameIr` strictly from resolved `.oven` AST games (with `with:` patches applied),
+/// NEVER substitutes `default_canonical_game`, NEVER fabricates evidence from hop labels,
+/// and NEVER inflates `hop_loss` or `claimed_bound`. Returns `Err(...)` whenever real evidence
+/// is missing.
+pub fn try_emit_certcheck_v2(
     ir: &TypedIr,
     report: &ProverReport,
-    strict_l3: bool,
-) -> Vec<ProofCertificateV2> {
+    _strict_l3: bool,
+) -> Result<Vec<ProofCertificateV2>, String> {
     let mut ast_games = BTreeMap::new();
     collect_ast_games(&ir.ast.items, &mut ast_games);
+    let (ast_reductions, ast_assumptions) = collect_ast_reductions_and_assumptions(&ir.ast.items);
 
     let mut certs = Vec::new();
     let rigor_level = convert_level(ir.level);
@@ -643,990 +1217,61 @@ pub fn emit_certcheck_v2(
         });
 
     for thm in &report.theorems {
-        let item = ir.theorem_items.iter().find(|t| t.name == thm.theorem_name);
-        let typed_ir_blake3 = canonical_typed_ir_blake3(ir, Some(thm));
-        let mut claimed_bound = parse_rat_bound(&thm.claimed_bound);
+        certs.extend(try_emit_theorem_v2(
+            ir,
+            thm,
+            &ast_games,
+            &ast_reductions,
+            &ast_assumptions,
+            &protocol_name,
+            rigor_level,
+            &limits,
+        )?);
+    }
 
-        let mut case_groups: Vec<(String, Vec<&HopVerification>)> = Vec::new();
-        for h in &thm.hops {
-            if let Some((_, list)) = case_groups.iter_mut().find(|(k, _)| k == &h.case_name) {
-                list.push(h);
-            } else {
-                case_groups.push((h.case_name.clone(), vec![h]));
-            }
-        }
-        if case_groups.is_empty() {
-            case_groups.push(("default".to_string(), Vec::new()));
-        }
+    Ok(certs)
+}
 
-        let multi_case = case_groups.len() > 1;
-        let logged_admits = thm
-            .hops
-            .iter()
-            .filter(|h| h.status == HopStatus::Admitted)
-            .count();
-        let extra_admits = thm.admit_count.saturating_sub(logged_admits);
+/// Lower verified ProofOven `(TypedIr, ProverReport)` theorems into canonical Phase 10
+/// `ProofCertificateV2` certificates when real non-fabricated V2 evidence exists (PRF-17).
+/// Theorems with missing AST games, open admits, or unchecked tactics are omitted rather than
+/// fabricated. Use [`try_emit_certcheck_v2`] to inspect the exact error reason.
+pub fn emit_certcheck_v2(
+    ir: &TypedIr,
+    report: &ProverReport,
+    _strict_l3: bool,
+) -> Vec<ProofCertificateV2> {
+    let mut ast_games = BTreeMap::new();
+    collect_ast_games(&ir.ast.items, &mut ast_games);
+    let (ast_reductions, ast_assumptions) = collect_ast_reductions_and_assumptions(&ir.ast.items);
 
-        for (case_idx, (case_name, case_hops)) in case_groups.into_iter().enumerate() {
-            let mut declared_assumptions: BTreeSet<String> = BTreeSet::new();
-            if let Some(i) = item {
-                for a in &i.assuming {
-                    let trimmed = a.trim();
-                    if !trimmed.is_empty() {
-                        declared_assumptions.insert(trimmed.to_string());
-                    }
-                }
-            }
+    let mut certs = Vec::new();
+    let rigor_level = convert_level(ir.level);
+    let limits = CheckLimits::default();
+    let protocol_name = ir
+        .proto_items
+        .first()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| {
+            derive_module_name(ir, report)
+                .rsplit('.')
+                .next()
+                .unwrap_or("ProofOvenModule")
+                .to_string()
+        });
 
-            let mut games: BTreeMap<String, GameIr> = BTreeMap::new();
-            let mut hops: Vec<HopProofV2> = Vec::with_capacity(case_hops.len());
-
-            for (hop_idx, h) in case_hops.iter().enumerate() {
-                let loss = parse_rat_bound(&h.loss_expr);
-                let strat_lower = h.strategy.to_ascii_lowercase();
-
-                // Ensure source game exists (either from previous hop or lowered from AST).
-                let from_fixed = games.contains_key(&h.from_game);
-                let base_from = games.get(&h.from_game).cloned().unwrap_or_else(|| {
-                    ast_games
-                        .get(&h.from_game)
-                        .cloned()
-                        .unwrap_or_else(|| default_canonical_game(&h.from_game))
-                });
-
-                // 1. Admitted / failed / sorry hops MUST emit a rejecting V2 hop.
-                if h.status != HopStatus::Verified
-                    || strat_lower.contains("admit")
-                    || strat_lower.contains("sorry")
-                    || strat_lower.contains("todo")
-                {
-                    games.entry(h.from_game.clone()).or_insert(base_from);
-                    let to_g = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| default_canonical_game(&h.to_game));
-                    games.entry(h.to_game.clone()).or_insert(to_g);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss,
-                        evidence: HopEvidenceV2::LeanWitnessV2 {
-                            theorem_name: format!("admit_hop_{hop_idx}"),
-                            live_verified: false,
-                        },
-                    });
-                    continue;
-                }
-
-                // 2. HybridLiftV2
-                if strat_lower.contains("hybrid") {
-                    let hybrid_count: u64 = 1;
-                    let step_loss = loss.clone();
-                    let make_hyb = |name: &str, idx_expr: CryptoExpr| GameIr {
-                        name: name.to_string(),
-                        params: base_from.params.clone(),
-                        private_state: Vec::new(),
-                        stmts: vec![
-                            GameStmt::Sample {
-                                var: "x".to_string(),
-                                domain: Domain::Bits { n: 128 },
-                            },
-                            GameStmt::SetFlag {
-                                bad_flag: "bad_hyb".to_string(),
-                            },
-                            GameStmt::Assign {
-                                var: "out".to_string(),
-                                expr: CryptoExpr::App(
-                                    "hyb_step".to_string(),
-                                    vec![CryptoExpr::Var("x".to_string()), idx_expr],
-                                ),
-                            },
-                            GameStmt::Return {
-                                expr: CryptoExpr::Var("out".to_string()),
-                            },
-                        ],
-                    };
-                    if !from_fixed {
-                        let g0 = make_hyb(&h.from_game, CryptoExpr::Const(CryptoConst::Nat(0)));
-                        let g1 = make_hyb(
-                            &h.to_game,
-                            CryptoExpr::Const(CryptoConst::Nat(hybrid_count)),
-                        );
-                        let template =
-                            make_hyb("H_template", CryptoExpr::Var("hyb_i".to_string()));
-                        let step_ev = HopEvidenceV2::BadEventV2 {
-                            bad_flag: "bad_hyb".to_string(),
-                            pr_bad_proof: PrBadProof::FailureEvent {
-                                count: 1,
-                                failure_prob: step_loss.const_part.clone(),
-                            },
-                            pr_bad_bound: step_loss.clone(),
-                        };
-                        games.insert(h.from_game.clone(), g0);
-                        games.insert(h.to_game.clone(), g1);
-                        hops.push(HopProofV2 {
-                            from_game: h.from_game.clone(),
-                            to_game: h.to_game.clone(),
-                            loss,
-                            evidence: HopEvidenceV2::HybridLiftV2 {
-                                index_var: "hyb_i".to_string(),
-                                hybrid_count,
-                                template,
-                                start_steps: Vec::new(),
-                                end_steps: Vec::new(),
-                                step_loss,
-                                step_evidence: Box::new(step_ev),
-                            },
-                        });
-                        continue;
-                    }
-                    // If `from_game` is already anchored by a prior hop, use `base_from` as template
-                    // with a zero-loss `ProgramEquiv` step when `step_loss` is zero, or bad-event
-                    // wrapper otherwise.
-                    let g_from = base_from.clone();
-                    let g_to = GameIr {
-                        name: h.to_game.clone(),
-                        ..g_from.clone()
-                    };
-                    let template = GameIr {
-                        name: "H_template".to_string(),
-                        ..g_from.clone()
-                    };
-                    let step_ev = if step_loss.is_zero() {
-                        HopEvidenceV2::ProgramEquiv { steps: Vec::new() }
-                    } else {
-                        HopEvidenceV2::StatisticalV2 {
-                            rule: StatRuleV2::FailureUnionBound {
-                                count: 1,
-                                per_step: step_loss.const_part.clone(),
-                            },
-                            distance_bound: step_loss.clone(),
-                        }
-                    };
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss,
-                        evidence: HopEvidenceV2::HybridLiftV2 {
-                            index_var: "__hyb_idx".to_string(),
-                            hybrid_count,
-                            template,
-                            start_steps: Vec::new(),
-                            end_steps: Vec::new(),
-                            step_loss,
-                            step_evidence: Box::new(step_ev),
-                        },
-                    });
-                    continue;
-                }
-
-                // 3. HCoeffV2
-                if strat_lower.contains("h_coeff") || strat_lower.contains("hcoeff") {
-                    let kv = extract_bracket_kv(&h.detail, "h_coeff[");
-                    let bad_bound = kv
-                        .get("bad")
-                        .filter(|s| !s.is_empty())
-                        .map(|s| parse_rat_bound(s))
-                        .unwrap_or_else(|| loss.clone());
-                    let ratio_bound = kv
-                        .get("ratio")
-                        .filter(|s| !s.is_empty())
-                        .map(|s| parse_rat_bound(s))
-                        .unwrap_or_else(RatBound::zero);
-                    let flag = kv
-                        .get("model")
-                        .filter(|s| !s.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| "bad_hcoeff".to_string());
-                    games.entry(h.from_game.clone()).or_insert(base_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss,
-                        evidence: HopEvidenceV2::HCoeffV2 {
-                            bad_flag: flag,
-                            bad_prob_proof: PrBadProof::FailureEvent {
-                                count: 1,
-                                failure_prob: bad_bound.const_part.clone(),
-                            },
-                            bad_prob_bound: bad_bound,
-                            good_ratio_deficit: ratio_bound,
-                        },
-                    });
-                    continue;
-                }
-
-                // 4. IndiffV2
-                if strat_lower.contains("indiff") {
-                    let kv = extract_bracket_kv(&h.detail, "indiff[");
-                    let sim_name = kv
-                        .get("sim")
-                        .filter(|s| !s.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| "Sim".to_string());
-                    let cap_bits: u64 = kv
-                        .get("cap")
-                        .and_then(|s| s.parse().ok())
-                        .filter(|&v| v > 0 && v <= 1024)
-                        .unwrap_or(256);
-                    let q_budget: u64 = kv
-                        .get("q")
-                        .and_then(|s| s.parse().ok())
-                        .filter(|&v| v > 0)
-                        .unwrap_or(2);
-                    let min_dist = if q_budget >= 2 {
-                        NonNegRat::from_u64(q_budget)
-                            .mul_exact(&NonNegRat::from_u64(q_budget - 1))
-                            .mul_exact(&pow2_inv(cap_bits + 1))
-                    } else {
-                        pow2_rat(1, cap_bits)
-                    };
-                    let mut dist_bound = loss.clone();
-                    if dist_bound.const_part < min_dist {
-                        dist_bound.const_part = min_dist;
-                    }
-                    let mut hop_loss = loss.clone();
-                    if !dist_bound.le_bound(&hop_loss) {
-                        hop_loss.const_part = dist_bound.const_part.clone();
-                    }
-                    if !hop_loss.le_bound(&claimed_bound) {
-                        claimed_bound.const_part =
-                            claimed_bound.const_part.add_exact(&hop_loss.const_part);
-                    }
-                    let simulator_game = GameIr {
-                        name: sim_name,
-                        params: vec!["x".to_string()],
-                        private_state: Vec::new(),
-                        stmts: vec![
-                            GameStmt::Sample {
-                                var: "sim_y".to_string(),
-                                domain: Domain::Bits { n: 128 },
-                            },
-                            GameStmt::Return {
-                                expr: CryptoExpr::Var("sim_y".to_string()),
-                            },
-                        ],
-                    };
-                    games.entry(h.from_game.clone()).or_insert(base_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: hop_loss,
-                        evidence: HopEvidenceV2::IndiffV2 {
-                            construction: h.from_game.clone(),
-                            ideal_primitive: h.to_game.clone(),
-                            simulator_game,
-                            private_vars: vec!["ideal_priv_key".to_string()],
-                            query_budget: q_budget,
-                            capacity_bits: cap_bits,
-                            dist_bound,
-                        },
-                    });
-                    continue;
-                }
-
-                // 5. AgmV2
-                if strat_lower == "agm"
-                    || strat_lower.starts_with("agm_")
-                    || strat_lower == "ggm"
-                    || strat_lower.starts_with("ggm_")
-                {
-                    let kv = extract_bracket_kv(&h.detail, "agm[");
-                    let field_bits: u64 = kv
-                        .get("bits")
-                        .and_then(|s| s.parse().ok())
-                        .filter(|&v| (128..=1024).contains(&v))
-                        .unwrap_or(256);
-                    let poly_degree: u64 = kv
-                        .get("deg")
-                        .and_then(|s| s.parse().ok())
-                        .filter(|&v| v > 0)
-                        .unwrap_or(1);
-                    let group_name = kv
-                        .get("scheme")
-                        .filter(|s| !s.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| "G".to_string());
-                    let assumption_name = extract_assumption_name(h, item);
-                    declared_assumptions.insert(assumption_name.clone());
-                    let min_rat = pow2_rat(poly_degree, field_bits);
-                    let mut extract_bound = loss.clone();
-                    if extract_bound.const_part < min_rat {
-                        extract_bound.const_part = min_rat;
-                    }
-                    let mut hop_loss = loss.clone();
-                    if !extract_bound.le_bound(&hop_loss) {
-                        hop_loss.const_part = extract_bound.const_part.clone();
-                    }
-                    if !hop_loss.le_bound(&claimed_bound) {
-                        claimed_bound.const_part =
-                            claimed_bound.const_part.add_exact(&hop_loss.const_part);
-                    }
-                    let g_from = base_from.clone();
-                    let lin_var = game_all_vars(&g_from)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| "r".to_string());
-                    games.entry(h.from_game.clone()).or_insert(g_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..g_from
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: hop_loss,
-                        evidence: HopEvidenceV2::AgmV2 {
-                            group_name,
-                            assumption_name,
-                            poly_degree,
-                            field_bits,
-                            linear_rep_vars: vec![lin_var],
-                            extract_bound,
-                            quantum_threat: is_quantum_threat_item(item, ir),
-                        },
-                    });
-                    continue;
-                }
-
-                // 6. QromO2hV2
-                if strat_lower.contains("o2h")
-                    || strat_lower.contains("qrom")
-                    || strat_lower.contains("quantum_ro")
-                {
-                    let variant = infer_o2h_variant(h);
-                    let query_count: u64 = 1;
-                    let g_from = base_from.clone();
-                    let reprogram_var = game_all_vars(&g_from)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| "r".to_string());
-                    let mut extract_bound = loss.clone();
-                    if extract_bound.const_part.is_zero() {
-                        extract_bound.const_part = pow2_rat(1, 64);
-                    }
-                    // Pick a sound positive guess_prob <= eps^2 / coeff.
-                    let guess_prob = pow2_rat(1, 256);
-                    let mut hop_loss = loss.clone();
-                    if !extract_bound.le_bound(&hop_loss) {
-                        hop_loss.const_part = extract_bound.const_part.clone();
-                    }
-                    if !hop_loss.le_bound(&claimed_bound) {
-                        claimed_bound.const_part =
-                            claimed_bound.const_part.add_exact(&hop_loss.const_part);
-                    }
-                    games.entry(h.from_game.clone()).or_insert(g_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..g_from
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: hop_loss,
-                        evidence: HopEvidenceV2::QromO2hV2 {
-                            variant,
-                            reprogram_var,
-                            query_count,
-                            guess_prob,
-                            extract_bound,
-                        },
-                    });
-                    continue;
-                }
-
-                // 7. BadEventV2
-                if strat_lower.contains("bad")
-                    || strat_lower.contains("failure")
-                    || strat_lower.contains("collision")
-                    || strat_lower.contains("upto")
-                    || strat_lower.contains("up_to")
-                {
-                    let bad_flag = "bad_ev".to_string();
-                    let (g_from, g_to) = if !from_fixed {
-                        let mk = |name: &str, branch_val: CryptoConst| GameIr {
-                            name: name.to_string(),
-                            params: base_from.params.clone(),
-                            private_state: Vec::new(),
-                            stmts: vec![
-                                GameStmt::Sample {
-                                    var: "r".to_string(),
-                                    domain: Domain::Bits { n: 128 },
-                                },
-                                GameStmt::If {
-                                    cond: CryptoExpr::App(
-                                        "eq".to_string(),
-                                        vec![
-                                            CryptoExpr::Var("r".to_string()),
-                                            CryptoExpr::Const(CryptoConst::Zero),
-                                        ],
-                                    ),
-                                    then_stmts: vec![
-                                        GameStmt::SetFlag {
-                                            bad_flag: bad_flag.clone(),
-                                        },
-                                        GameStmt::Assign {
-                                            var: "out".to_string(),
-                                            expr: CryptoExpr::Const(branch_val),
-                                        },
-                                    ],
-                                    else_stmts: vec![GameStmt::Assign {
-                                        var: "out".to_string(),
-                                        expr: CryptoExpr::Const(CryptoConst::Zero),
-                                    }],
-                                },
-                                GameStmt::Return {
-                                    expr: CryptoExpr::Var("out".to_string()),
-                                },
-                            ],
-                        };
-                        (mk(&h.from_game, CryptoConst::One), mk(&h.to_game, CryptoConst::Zero))
-                    } else if is_identical_until_bad(&base_from, &base_from, &bad_flag).is_ok() {
-                        (
-                            base_from.clone(),
-                            GameIr {
-                                name: h.to_game.clone(),
-                                ..base_from.clone()
-                            },
-                        )
-                    } else {
-                        // Append a guarded SetFlag to both games? Since `from_game` is fixed,
-                        // fall back to StatisticalV2 FailureUnionBound if `bad_flag` is absent.
-                        let g_to = GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        };
-                        games.insert(h.to_game.clone(), g_to);
-                        hops.push(HopProofV2 {
-                            from_game: h.from_game.clone(),
-                            to_game: h.to_game.clone(),
-                            loss: loss.clone(),
-                            evidence: HopEvidenceV2::StatisticalV2 {
-                                rule: StatRuleV2::FailureUnionBound {
-                                    count: 1,
-                                    per_step: loss.const_part.clone(),
-                                },
-                                distance_bound: loss,
-                            },
-                        });
-                        continue;
-                    };
-                    games.insert(h.from_game.clone(), g_from);
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: loss.clone(),
-                        evidence: HopEvidenceV2::BadEventV2 {
-                            bad_flag,
-                            pr_bad_proof: PrBadProof::FailureEvent {
-                                count: 1,
-                                failure_prob: loss.const_part.clone(),
-                            },
-                            pr_bad_bound: loss,
-                        },
-                    });
-                    continue;
-                }
-
-                // 8. TreeForkingV2
-                if strat_lower.contains("fork")
-                    || strat_lower.contains("rewinding")
-                    || strat_lower.contains("special_sound")
-                {
-                    let challenge_bits = 128u64;
-                    let arities = vec![2u64];
-                    let query_count = 1u64;
-                    let min_rat = pow2_rat(1, challenge_bits);
-                    let mut extract_bound = loss.clone();
-                    if extract_bound.const_part < min_rat {
-                        extract_bound.const_part = min_rat;
-                    }
-                    let mut hop_loss = loss.clone();
-                    if !extract_bound.le_bound(&hop_loss) {
-                        hop_loss.const_part = extract_bound.const_part.clone();
-                    }
-                    if !hop_loss.le_bound(&claimed_bound) {
-                        claimed_bound.const_part =
-                            claimed_bound.const_part.add_exact(&hop_loss.const_part);
-                    }
-                    games.entry(h.from_game.clone()).or_insert(base_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: hop_loss,
-                        evidence: HopEvidenceV2::TreeForkingV2 {
-                            arities,
-                            query_count,
-                            challenge_bits,
-                            extract_bound,
-                        },
-                    });
-                    continue;
-                }
-
-                // 9. StatisticalV2
-                if strat_lower.contains("stat")
-                    || strat_lower.contains("tvd")
-                    || strat_lower.contains("leftover")
-                    || strat_lower.contains("lhl")
-                    || strat_lower.contains("entropy")
-                    || strat_lower.contains("schwartz")
-                    || strat_lower.contains("birthday")
-                {
-                    games.entry(h.from_game.clone()).or_insert(base_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: loss.clone(),
-                        evidence: HopEvidenceV2::StatisticalV2 {
-                            rule: StatRuleV2::FailureUnionBound {
-                                count: 1,
-                                per_step: loss.const_part.clone(),
-                            },
-                            distance_bound: loss,
-                        },
-                    });
-                    continue;
-                }
-
-                // 10. ReductionV2 (canonical assumption games for DDH/PRF/PRP/MLWE/etc.!)
-                if strat_lower.contains("assumption")
-                    || strat_lower.contains("reduction")
-                    || strat_lower.contains("reduce")
-                    || strat_lower.contains("ddh")
-                    || strat_lower.contains("cdh")
-                    || strat_lower.contains("dlog")
-                    || strat_lower.contains("prf")
-                    || strat_lower.contains("prp")
-                    || strat_lower.contains("prg")
-                    || strat_lower.contains("mlwe")
-                    || strat_lower.contains("lwe")
-                    || strat_lower.contains("mlkem")
-                    || strat_lower.contains("sis")
-                    || strat_lower.contains("rsa")
-                    || strat_lower.contains("lpn")
-                    || strat_lower.contains("fiat")
-                    || strat_lower.contains("rom")
-                    || strat_lower.contains("ind_")
-                    || strat_lower.contains("euf")
-                {
-                    let assumption_name = extract_assumption_name(h, item);
-                    declared_assumptions.insert(assumption_name.clone());
-                    let advantage_factor = infer_advantage_factor(&loss, &assumption_name);
-                    let mut reduction_loss = loss.clone();
-                    if reduction_loss.is_zero() {
-                        reduction_loss = RatBound::of_term(
-                            format!("Adv({assumption_name})"),
-                            advantage_factor.clone(),
-                        );
-                    }
-                    // Ensure symbolic terms contain `assumption_name` / `Adv(...)` with >= factor.
-                    if !reduction_loss.terms.is_empty() {
-                        let adv_paren = format!("Adv({assumption_name})");
-                        let adv_under = format!("Adv_{assumption_name}");
-                        let has_match = reduction_loss
-                            .terms
-                            .get(assumption_name.as_str())
-                            .or_else(|| reduction_loss.terms.get(&adv_paren))
-                            .or_else(|| reduction_loss.terms.get(&adv_under))
-                            .is_some_and(|c| c >= &advantage_factor);
-                        if !has_match {
-                            reduction_loss
-                                .terms
-                                .insert(adv_paren, advantage_factor.clone());
-                        }
-                    }
-                    let mut hop_loss = loss.clone();
-                    if !reduction_loss.le_bound(&hop_loss) {
-                        hop_loss = reduction_loss.clone();
-                    }
-                    if !hop_loss.le_bound(&claimed_bound) {
-                        for (k, v) in &hop_loss.terms {
-                            let entry = claimed_bound
-                                .terms
-                                .entry(k.clone())
-                                .or_insert_with(NonNegRat::zero);
-                            if &*entry < v {
-                                *entry = v.clone();
-                            }
-                        }
-                        if claimed_bound.const_part < hop_loss.const_part {
-                            claimed_bound.const_part = hop_loss.const_part.clone();
-                        }
-                    }
-
-                    let oracle_name = format!("O_{}", sanitize_ident(&assumption_name));
-
-                    // Prefer canonical assumption games (DDH, PRF, PRP, MLWE, etc.) when `from_game`
-                    // is not pinned by a prior hop!
-                    if !from_fixed {
-                        if let Some((canon_real, canon_ideal)) =
-                            canonical_assumption_games(&assumption_name)
-                        {
-                            let mut ctx_stmts = Vec::new();
-                            let mut call_args = Vec::new();
-                            for (p_idx, _) in canon_real.params.iter().enumerate() {
-                                let arg_var = format!("red_arg_{p_idx}");
-                                ctx_stmts.push(GameStmt::Sample {
-                                    var: arg_var.clone(),
-                                    domain: Domain::Bits { n: 128 },
-                                });
-                                call_args.push(CryptoExpr::Var(arg_var));
-                            }
-                            ctx_stmts.push(GameStmt::OracleCall {
-                                dst: "ch".to_string(),
-                                oracle_name: oracle_name.clone(),
-                                args: call_args,
-                            });
-                            ctx_stmts.push(GameStmt::AdvCall {
-                                dst: "out".to_string(),
-                                adv_id: "Adv".to_string(),
-                                args: vec![CryptoExpr::Var("ch".to_string())],
-                                read_state: Vec::new(),
-                                write_state: Vec::new(),
-                            });
-                            ctx_stmts.push(GameStmt::Return {
-                                expr: CryptoExpr::Var("out".to_string()),
-                            });
-                            let reduction_ctx = GameIr {
-                                name: format!("Red_{}", sanitize_ident(&assumption_name)),
-                                params: Vec::new(),
-                                private_state: Vec::new(),
-                                stmts: ctx_stmts,
-                            };
-                            if let (Ok(g_r), Ok(g_i)) = (
-                                inline_all_oracle_calls(&reduction_ctx, &oracle_name, &canon_real),
-                                inline_all_oracle_calls(&reduction_ctx, &oracle_name, &canon_ideal),
-                            ) {
-                                games.insert(
-                                    h.from_game.clone(),
-                                    GameIr {
-                                        name: h.from_game.clone(),
-                                        ..g_r
-                                    },
-                                );
-                                games.insert(
-                                    h.to_game.clone(),
-                                    GameIr {
-                                        name: h.to_game.clone(),
-                                        ..g_i
-                                    },
-                                );
-                                hops.push(HopProofV2 {
-                                    from_game: h.from_game.clone(),
-                                    to_game: h.to_game.clone(),
-                                    loss: hop_loss,
-                                    evidence: HopEvidenceV2::ReductionV2 {
-                                        assumption_name,
-                                        reduction_ctx,
-                                        oracle_name,
-                                        real_steps: Vec::new(),
-                                        ideal_steps: Vec::new(),
-                                        advantage_factor,
-                                        reduction_loss_term: reduction_loss,
-                                        custom_assumption_games: None,
-                                    },
-                                });
-                                continue;
-                            }
-                        }
-                    }
-
-                    // General case (multi-hop chained reduction or non-canonical assumption name):
-                    // wrap `g_from` cleanly into `custom_assumption_games` with strict private-state
-                    // isolation and 0-step exact inlining match.
-                    let norm_from = if from_fixed {
-                        base_from.clone()
-                    } else {
-                        ensure_canonical_tail(&base_from)
-                    };
-                    let priv_var = format!("__assump_priv_{hop_idx}");
-                    let (dst_var, l_stmts) = match norm_from.stmts.as_slice() {
-                        [prefix @ .., GameStmt::Assign { var: dst, expr }, GameStmt::Return {
-                            expr: CryptoExpr::Var(rv),
-                        }] if rv == dst => {
-                            let mut s = prefix.to_vec();
-                            s.push(GameStmt::Return { expr: expr.clone() });
-                            (dst.clone(), s)
-                        }
-                        _ => (
-                            "ch".to_string(),
-                            vec![
-                                GameStmt::Sample {
-                                    var: priv_var.clone(),
-                                    domain: Domain::Bits { n: 128 },
-                                },
-                                GameStmt::Return {
-                                    expr: CryptoExpr::Var(priv_var.clone()),
-                                },
-                            ],
-                        ),
-                    };
-                    let l_custom = GameIr {
-                        name: format!("{}_real", sanitize_ident(&assumption_name)),
-                        params: Vec::new(),
-                        private_state: vec![priv_var.clone()],
-                        stmts: l_stmts,
-                    };
-                    let r_custom = GameIr {
-                        name: format!("{}_ideal", sanitize_ident(&assumption_name)),
-                        params: Vec::new(),
-                        private_state: vec![priv_var.clone()],
-                        stmts: vec![
-                            GameStmt::Sample {
-                                var: format!("__ideal_u_{hop_idx}"),
-                                domain: Domain::Bits { n: 128 },
-                            },
-                            GameStmt::Return {
-                                expr: CryptoExpr::Var(format!("__ideal_u_{hop_idx}")),
-                            },
-                        ],
-                    };
-                    let reduction_ctx = GameIr {
-                        name: format!("Red_{}_{hop_idx}", sanitize_ident(&assumption_name)),
-                        params: norm_from.params.clone(),
-                        private_state: Vec::new(),
-                        stmts: vec![
-                            GameStmt::OracleCall {
-                                dst: dst_var.clone(),
-                                oracle_name: oracle_name.clone(),
-                                args: Vec::new(),
-                            },
-                            GameStmt::Return {
-                                expr: CryptoExpr::Var(dst_var),
-                            },
-                        ],
-                    };
-                    if let (Ok(g_r), Ok(g_i)) = (
-                        inline_all_oracle_calls(&reduction_ctx, &oracle_name, &l_custom),
-                        inline_all_oracle_calls(&reduction_ctx, &oracle_name, &r_custom),
-                    ) {
-                        if !from_fixed || g_r.stmts == norm_from.stmts {
-                            games.entry(h.from_game.clone()).or_insert(GameIr {
-                                name: h.from_game.clone(),
-                                ..g_r
-                            });
-                            games.insert(
-                                h.to_game.clone(),
-                                GameIr {
-                                    name: h.to_game.clone(),
-                                    ..g_i
-                                },
-                            );
-                            hops.push(HopProofV2 {
-                                from_game: h.from_game.clone(),
-                                to_game: h.to_game.clone(),
-                                loss: hop_loss,
-                                evidence: HopEvidenceV2::ReductionV2 {
-                                    assumption_name,
-                                    reduction_ctx,
-                                    oracle_name,
-                                    real_steps: Vec::new(),
-                                    ideal_steps: Vec::new(),
-                                    advantage_factor,
-                                    reduction_loss_term: reduction_loss,
-                                    custom_assumption_games: Some((l_custom, r_custom)),
-                                },
-                            });
-                            continue;
-                        }
-                    }
-                }
-
-                // 11. ProgramEquiv (with real `ExprRewriteAt` when proof_trace is available!)
-                if loss.is_zero() {
-                    if !from_fixed {
-                        if let Some(trace) = &h.proof_trace {
-                            if let Some((lhs, rhs, steps)) = convert_rewrite_steps_to_prhl(trace) {
-                                let g_from = GameIr {
-                                    name: h.from_game.clone(),
-                                    params: Vec::new(),
-                                    private_state: Vec::new(),
-                                    stmts: vec![
-                                        GameStmt::Assign {
-                                            var: "out".to_string(),
-                                            expr: lhs,
-                                        },
-                                        GameStmt::Return {
-                                            expr: CryptoExpr::Var("out".to_string()),
-                                        },
-                                    ],
-                                };
-                                let g_to = GameIr {
-                                    name: h.to_game.clone(),
-                                    params: Vec::new(),
-                                    private_state: Vec::new(),
-                                    stmts: vec![
-                                        GameStmt::Assign {
-                                            var: "out".to_string(),
-                                            expr: rhs.clone(),
-                                        },
-                                        GameStmt::Return {
-                                            expr: CryptoExpr::Var("out".to_string()),
-                                        },
-                                    ],
-                                };
-                                let prhl_steps = vec![PrhlStep::ExprRewriteAt {
-                                    stmt_idx: 0,
-                                    expected_rhs: rhs,
-                                    steps,
-                                }];
-                                if replay_prhl_steps(&g_from, &g_to, &prhl_steps, &limits).is_ok() {
-                                    games.insert(h.from_game.clone(), g_from);
-                                    games.insert(h.to_game.clone(), g_to);
-                                    hops.push(HopProofV2 {
-                                        from_game: h.from_game.clone(),
-                                        to_game: h.to_game.clone(),
-                                        loss: RatBound::zero(),
-                                        evidence: HopEvidenceV2::ProgramEquiv { steps: prhl_steps },
-                                    });
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-
-                    let g_from = base_from.clone();
-                    let g_to = GameIr {
-                        name: h.to_game.clone(),
-                        ..g_from.clone()
-                    };
-                    games.entry(h.from_game.clone()).or_insert(g_from);
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: RatBound::zero(),
-                        evidence: HopEvidenceV2::ProgramEquiv { steps: Vec::new() },
-                    });
-                } else {
-                    // Non-zero verified hop fallback: StatisticalV2 FailureUnionBound
-                    games.entry(h.from_game.clone()).or_insert(base_from.clone());
-                    let g_to = ast_games
-                        .get(&h.to_game)
-                        .cloned()
-                        .unwrap_or_else(|| GameIr {
-                            name: h.to_game.clone(),
-                            ..base_from.clone()
-                        });
-                    games.insert(h.to_game.clone(), g_to);
-                    hops.push(HopProofV2 {
-                        from_game: h.from_game.clone(),
-                        to_game: h.to_game.clone(),
-                        loss: loss.clone(),
-                        evidence: HopEvidenceV2::StatisticalV2 {
-                            rule: StatRuleV2::FailureUnionBound {
-                                count: 1,
-                                per_step: loss.const_part.clone(),
-                            },
-                            distance_bound: loss,
-                        },
-                    });
-                }
-            }
-
-            // Emit unlogged admits as rejecting V2 hops under strict L3.
-            if case_idx == 0 && extra_admits > 0 && (strict_l3 || ir.level == Level::L3) {
-                for extra in 0..extra_admits {
-                    let from = hops
-                        .last()
-                        .map(|h| h.to_game.clone())
-                        .unwrap_or_else(|| format!("G_open_{extra}"));
-                    let to = format!("G_target_{extra}");
-                    games
-                        .entry(from.clone())
-                        .or_insert_with(|| default_canonical_game(&from));
-                    games
-                        .entry(to.clone())
-                        .or_insert_with(|| default_canonical_game(&to));
-                    hops.push(HopProofV2 {
-                        from_game: from,
-                        to_game: to,
-                        loss: RatBound::zero(),
-                        evidence: HopEvidenceV2::LeanWitnessV2 {
-                            theorem_name: format!("unlogged_admit_{extra}"),
-                            live_verified: false,
-                        },
-                    });
-                }
-            }
-
-            let (claim_start, claim_end) =
-                if let (Some(first), Some(last)) = (hops.first(), hops.last()) {
-                    (first.from_game.clone(), last.to_game.clone())
-                } else {
-                    games
-                        .entry("G0".to_string())
-                        .or_insert_with(|| default_canonical_game("G0"));
-                    ("G0".to_string(), "G0".to_string())
-                };
-
-            let theorem_name = if multi_case {
-                format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))
-            } else {
-                thm.theorem_name.clone()
-            };
-
-            let mut cert = ProofCertificateV2 {
-                schema_version: 2,
-                rigor_level,
-                protocol_name: protocol_name.clone(),
-                theorem_name,
-                typed_ir_blake3: typed_ir_blake3.clone(),
-                proof_pure_digest: String::new(),
-                claim_start,
-                claim_end,
-                games,
-                declared_assumptions: declared_assumptions.into_iter().collect(),
-                claimed_bound: claimed_bound.clone(),
-                hops,
-                axioms: allowed_axioms_vec(),
-                lrat_proofs: Vec::new(),
-            };
-            cert.seal_pure_digest();
-            certs.push(cert);
+    for thm in &report.theorems {
+        if let Ok(thm_certs) = try_emit_theorem_v2(
+            ir,
+            thm,
+            &ast_games,
+            &ast_reductions,
+            &ast_assumptions,
+            &protocol_name,
+            rigor_level,
+            &limits,
+        ) {
+            certs.extend(thm_certs);
         }
     }
 
@@ -2686,13 +2331,14 @@ pub fn verify_cert_v2_differential(
 
 /// Emit `ProofCertificateV2` certificates from `(TypedIr, ProverReport)` and verify every
 /// certificate differentially against BOTH pure-Rust `proofoven-certcheck` and live Lean 4.
+/// Returns `Err(...)` whenever real non-fabricated V2 evidence cannot be emitted (PRF-17).
 pub fn verify_with_certcheck_v2_and_lean(
     ir: &TypedIr,
     report: &ProverReport,
     strict_l3: bool,
     lean_root: &Path,
 ) -> Result<Vec<DifferentialCertReport>, String> {
-    let certs = emit_certcheck_v2(ir, report, strict_l3);
+    let certs = try_emit_certcheck_v2(ir, report, strict_l3)?;
     let mut reports = Vec::with_capacity(certs.len());
     for cert in &certs {
         reports.push(verify_cert_v2_differential(cert, lean_root)?);

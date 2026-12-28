@@ -196,15 +196,21 @@ fn bake_on_claimed_broken_cases_burns_with_verified_witnesses() {
 fn feistel_3r_cpa_prp_certifies_baked_with_outside_threat_model_warning() {
     let path = "benchmarks/v2/correctness_suite/cases/strong/a04b_feistel_3r_prp_cpa_valid.oven";
     let out = run_oven(&["bake", path, "--format", "json"]);
+    // Wave 1' (Spec 15 F3): a04b uses unchecked tactics (fail-closed Underbaked / exit 3 at L3),
+    // while still reporting W_ATTACK_OUTSIDE_THREAT_MODEL for BRK-21-CCA without burning.
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "a04b CPA-PRP 3r Feistel must pass bake:\n{}",
+        Some(3),
+        "a04b CPA-PRP 3r Feistel must fail-closed Underbaked under F3 (not Burnt):\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
     let j = parse_json(&out);
-    assert_eq!(j["verdict"], "Baked", "a04b: {j}");
+    assert_eq!(j["verdict"], "Underbaked", "a04b: {j}");
     let diags = j["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        diags.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC"),
+        "expected E_PROVER_UNCHECKED_TACTIC on a04b in {diags:?}"
+    );
     assert!(
         diags.iter().any(|d| {
             d["code"] == "W_ATTACK_OUTSIDE_THREAT_MODEL"
@@ -256,7 +262,9 @@ fn property_dependent_md5_critical_burns_static_while_noncritical_aad_warns() {
     );
     let e05b_j = parse_json(&e05b_out);
     assert_ne!(e05b_j["verdict"], "Burnt", "e05b must not burn: {e05b_j}");
-    assert_eq!(e05b_j["verdict"], "Baked", "e05b: {e05b_j}");
+    // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns Proofed (Baked reserved for V3).
+    assert_eq!(e05b_j["verdict"], "Proofed", "e05b: {e05b_j}");
+    assert_eq!(e05b_j["v3_semantic_certified"], false);
     let diags = e05b_j["diagnostics"].as_array().expect("diagnostics");
     assert!(
         diags

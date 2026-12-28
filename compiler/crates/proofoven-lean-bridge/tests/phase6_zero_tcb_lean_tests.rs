@@ -255,7 +255,9 @@ proof:
         ),
     ];
 
-    for (label, src) in protocols {
+    // Mechanically verified L3 protocols (`by egg`, `by canonicalize`, `by reduce` with concrete games + reduction)
+    // continue to bake at L3 and verify live in Lean 4 with zero-TCB `.cryptoExprEquiv`.
+    for (label, src) in &protocols[..3] {
         let (_, res) = compile_prove_and_verify_lean(label, src);
         assert!(
             res.lean_source.contains("checkCryptoExprHopChain"),
@@ -268,6 +270,30 @@ proof:
         assert!(
             !res.lean_source.contains(".rewriteEquiv"),
             "{label}: zero-TCB cert must NOT emit legacy string .rewriteEquiv"
+        );
+    }
+
+    // Spec 15 F3: `by forking` and `by hybrid` are unchecked tactics until Core soundness porting lands,
+    // so Schnorr_FS_Lowered and PSI_CA_L3 now fail closed at L3 to `Underbaked` (`E_PROVER_UNCHECKED_TACTIC`).
+    for (label, src) in &protocols[3..] {
+        let ast = proofoven_syntax::parse(src)
+            .unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
+        let compiled = lower_and_check(ast);
+        let report = prove_ir(&compiled.ir, &ProverConfig::default());
+        assert_eq!(
+            report.verdict,
+            OvenVerdict::Underbaked,
+            "{label}: expected Underbaked under Spec 15 F3, got {:?}; diags: {:?}",
+            report.verdict,
+            report.diagnostics
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"),
+            "{label}: expected E_PROVER_UNCHECKED_TACTIC, got {:?}",
+            report.diagnostics
         );
     }
 }
@@ -299,12 +325,6 @@ theorem even_mansour_l3_cert
 proof:
   Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256
 "#;
-    let (_, em_res) = compile_prove_and_verify_lean("EvenMansour_HCoeff", em_src);
-    assert!(em_res.lean_source.contains(".hCoeff {"));
-    assert!(em_res.lean_source.contains("badTranscriptBound :="));
-    assert!(em_res.lean_source.contains("goodRatioDeficit :="));
-
-    // 2) Sponge / Keccak (`indiff` -> HopEvidence.indiff)
     let sponge_src = r#"
 level L3
 theorem sponge_keccak_l3_cert
@@ -313,12 +333,7 @@ theorem sponge_keccak_l3_cert
 proof:
   Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: q^2 / 2^256
 "#;
-    let (_, sp_res) = compile_prove_and_verify_lean("Sponge_Indiff", sponge_src);
-    assert!(sp_res.lean_source.contains(".indiff {"));
-    assert!(sp_res.lean_source.contains("simulatorName := \"Sim_Sponge\""));
-    assert!(sp_res.lean_source.contains("capacityBits := 256"));
 
-    // 3) KZG Evaluation Binding (`in AGM(G)` -> HopEvidence.agm)
     let kzg_src = r#"
 level L3
 game Real_KZG:
@@ -339,17 +354,65 @@ theorem kzg_agm_l3_cert
 proof:
   Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))
 "#;
-    let (_, kzg_res) = compile_prove_and_verify_lean("KZG_AGM", kzg_src);
-    assert!(kzg_res.lean_source.contains(".agm {"));
-    assert!(kzg_res.lean_source.contains("groupOrderBits := 256"));
-    assert!(kzg_res.lean_source.contains("polyDegree := 16"));
 
-    // Measure warm uncached Lean 4 kernel check latency on KZG_AGM (must be < 2.0 s).
+    // Spec 15 F3: `by h_coeff`, `by indiff`, and `by agm` are unchecked tactics at L3 until
+    // Core soundness porting lands, so all three now fail closed to `Underbaked`
+    // (`E_PROVER_UNCHECKED_TACTIC`) rather than falsely baking at L3.
+    for (label, src, expected_detail) in [
+        ("EvenMansour_HCoeff", em_src, "h_coeff["),
+        ("Sponge_Indiff", sponge_src, "indiff[sim=Sim_Sponge"),
+        ("KZG_AGM", kzg_src, "agm[bits=256"),
+    ] {
+        let ast = proofoven_syntax::parse(src)
+            .unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
+        let compiled = lower_and_check(ast);
+        let report = prove_ir(&compiled.ir, &ProverConfig::default());
+        assert_eq!(
+            report.verdict,
+            OvenVerdict::Underbaked,
+            "{label}: expected Underbaked under Spec 15 F3, got {:?}; diags: {:?}",
+            report.verdict,
+            report.diagnostics
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"),
+            "{label}: expected E_PROVER_UNCHECKED_TACTIC, got {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.theorems[0].hops[0].detail.contains(expected_detail),
+            "{label}: expected detail containing '{expected_detail}', got '{}'",
+            report.theorems[0].hops[0].detail
+        );
+    }
+
+    // Measure warm uncached Lean 4 kernel check latency on a mechanically verified L3 proof (< 2.0 s).
+    let otp_verified_src = r#"
+level L3
+game Real_OTP_Bench:
+  k <-$ BitVec
+  c = k xor m
+  return c
+
+game Ideal_OTP_Bench:
+  u <-$ BitVec
+  return u
+
+theorem otp_warm_bench
+  claim: Real_OTP_Bench === Ideal_OTP_Bench
+  bound: 0
+proof:
+  Real_OTP_Bench ~> Ideal_OTP_Bench by egg
+"#;
+    let (_, bench_res) = compile_prove_and_verify_lean("OTP_WarmBench", otp_verified_src);
     clear_cache();
     let t0 = Instant::now();
     let warm_res = verify_lean_source(
-        "ProofOven.Cert.KzgAgmWarmBench",
-        &kzg_res.lean_source,
+        "ProofOven.Cert.OtpWarmBench",
+        &bench_res.lean_source,
         &lean_root(),
     )
     .expect("warm Lean check should succeed");
@@ -461,6 +524,7 @@ fn live_lean4_rejects_tampered_crypto_expr_and_paradigm_certificates() {
             admit_count: 0,
             complexity: None,
             diagnostics: Vec::new(),
+            linkage_note: None,
         }],
         diagnostics: Vec::new(),
     };

@@ -310,6 +310,8 @@ pub enum TopDecl {
         params: Vec<Param>,
         ret: Option<TypeExpr>,
         cost: Option<String>,
+        #[serde(default)]
+        decreases: Option<Spanned<Expr>>,
         body: Vec<Spanned<Stmt>>,
     },
     Sketch {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
+use proofoven_ir::{parse_corruption_threshold, BurnCause, DiagnosticEnvelope, OvenVerdict, TypedIr};
 use proofoven_rewrite::{EggBudget, EquivOutcome};
 use proofoven_syntax::{
     parse_threat_models, BinOp, Expr, GamePatch, HopStrategy, IdealizedModel, LambdaBody, Level,
@@ -9,14 +9,15 @@ use proofoven_syntax::{
 
 use crate::bound_algebra::{
     canonical_assump_name, extract_hybrid_multiplier, format_expr_compact, parse_bound_ast,
-    parse_bound_str, BoundExpr, SymCoeff,
+    parse_bound_str, BoundExpr, ExactRat, SymCoeff,
 };
 use crate::estimator::{
     curve_order_bits, estimate_theorem, is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
-    check_adjacent_games_equiv, check_reduction_hop, collect_game_bodies, extract_assumption_games,
-    GameEquivResult, ReductionCheckResult,
+    check_adjacent_games_equiv_with_params, check_reduction_hop, collect_resolved_games,
+    expr_eq_ignore_span, extract_assumption_games, resolve_local_game, GameEquivResult,
+    ReductionCheckResult, ResolvedGame,
 };
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
@@ -355,9 +356,10 @@ struct ProofContext<'a> {
     ir: &'a TypedIr,
     cfg: &'a ProverConfig,
     lemma_bounds: BTreeMap<String, BoundExpr>,
+    declared_lemmas: BTreeSet<String>,
     known_decls: BTreeSet<String>,
     top_games: BTreeSet<String>,
-    game_bodies: BTreeMap<String, &'a [Spanned<Stmt>]>,
+    resolved_games: BTreeMap<String, ResolvedGame>,
     reductions: BTreeMap<String, ReductionDecl<'a>>,
     assumption_games: BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
     defined_protocols: BTreeSet<String>,
@@ -365,6 +367,9 @@ struct ProofContext<'a> {
     defined_modules: BTreeSet<String>,
     defined_schemes: BTreeSet<String>,
     protocol_threats: BTreeMap<String, String>,
+    protocol_assumptions: BTreeMap<String, Vec<String>>,
+    functionality_parties: BTreeMap<String, Vec<String>>,
+    protocol_parties: BTreeMap<String, Vec<String>>,
     simulators: BTreeMap<String, (Span, &'a [Spanned<Stmt>])>,
     refine_map: BTreeMap<String, RefineProfile>,
     all_decls: Vec<&'a Spanned<TopDecl>>,
@@ -376,55 +381,105 @@ struct ProofContext<'a> {
 
 pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
     let ctx = ProofContext::build(ir, cfg);
-    let mut theorems = Vec::new();
     let mut all_diags = Vec::new();
     let mut overall_verdict = OvenVerdict::Baked;
     let mut checked_simulators = BTreeSet::new();
 
+    // PRF-15: Validate every `TopDecl::Reduction` has a `for <Assumption>` clause and non-empty body.
     for decl in &ctx.all_decls {
-        match &decl.node {
-            TopDecl::Lemma {
+        if let TopDecl::Reduction {
+            name,
+            assumption,
+            body,
+            ..
+        } = &decl.node
+        {
+            if assumption.is_none() || body.is_empty() {
+                let reason = if assumption.is_none() && body.is_empty() {
+                    "missing `for <Assumption>` target and empty reduction body"
+                } else if assumption.is_none() {
+                    "missing `for <Assumption>` target"
+                } else {
+                    "empty reduction body"
+                };
+                overall_verdict = combine_verdict(overall_verdict, OvenVerdict::Underbaked);
+                all_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_INVALID_REDUCTION",
+                        OvenVerdict::Underbaked,
+                        decl.span,
+                        format!("reduction '{name}' is invalid: {reason}"),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(format!(
+                        "Specify `reduction {name}(ch) for <Assumption>:` with a non-empty body."
+                    )),
+                );
+            }
+        }
+    }
+
+    // PRF-22: Two-pass verification — verify all `TopDecl::Lemma` declarations first so theorems
+    // (in any source order) know whether every cited lemma was actually proved without gaps/admits.
+    let mut ordered_reports: Vec<Option<TheoremProofReport>> = vec![None; ctx.all_decls.len()];
+    let mut lemma_proved: BTreeMap<String, bool> = BTreeMap::new();
+    let mut lemma_verdicts: BTreeMap<String, OvenVerdict> = BTreeMap::new();
+
+    for (idx, decl) in ctx.all_decls.iter().enumerate() {
+        if let TopDecl::Lemma {
+            name,
+            headers,
+            proof,
+            ..
+        } = &decl.node
+        {
+            let report = ctx.verify_decl(
                 name,
+                true,
                 headers,
                 proof,
-                ..
-            } => {
-                let report = ctx.verify_decl(
-                    name,
-                    true,
-                    headers,
-                    proof,
-                    &[],
-                    decl.span,
-                    &mut checked_simulators,
-                );
-                overall_verdict = combine_verdict(overall_verdict, report.verdict);
-                all_diags.extend(report.diagnostics.clone());
-                theorems.push(report);
-            }
-            TopDecl::Theorem {
+                &[],
+                decl.span,
+                &lemma_proved,
+                &lemma_verdicts,
+                &mut checked_simulators,
+            );
+            let proved_ok = report.verdict == OvenVerdict::Baked && report.admit_count == 0;
+            lemma_proved.insert(name.clone(), proved_ok);
+            lemma_verdicts.insert(name.clone(), report.verdict);
+            overall_verdict = combine_verdict(overall_verdict, report.verdict);
+            all_diags.extend(report.diagnostics.clone());
+            ordered_reports[idx] = Some(report);
+        }
+    }
+
+    for (idx, decl) in ctx.all_decls.iter().enumerate() {
+        if let TopDecl::Theorem {
+            name,
+            headers,
+            proof,
+            refine,
+            ..
+        } = &decl.node
+        {
+            let report = ctx.verify_decl(
                 name,
+                false,
                 headers,
                 proof,
                 refine,
-                ..
-            } => {
-                let report = ctx.verify_decl(
-                    name,
-                    false,
-                    headers,
-                    proof,
-                    refine,
-                    decl.span,
-                    &mut checked_simulators,
-                );
-                overall_verdict = combine_verdict(overall_verdict, report.verdict);
-                all_diags.extend(report.diagnostics.clone());
-                theorems.push(report);
-            }
-            _ => {}
+                decl.span,
+                &lemma_proved,
+                &lemma_verdicts,
+                &mut checked_simulators,
+            );
+            overall_verdict = combine_verdict(overall_verdict, report.verdict);
+            all_diags.extend(report.diagnostics.clone());
+            ordered_reports[idx] = Some(report);
         }
     }
+
+    let theorems: Vec<TheoremProofReport> = ordered_reports.into_iter().flatten().collect();
 
     // Also inspect any standalone `simulator` declarations not referenced by a `case corrupt(...)`.
     for (sim_name, (sim_span, sim_body)) in &ctx.simulators {
@@ -535,9 +590,11 @@ impl<'a> ProofContext<'a> {
         collect_decls(&ir.ast.items, &mut all_decls);
 
         let mut lemma_bounds = BTreeMap::new();
+        let mut declared_lemmas = BTreeSet::new();
         let mut known_decls = BTreeSet::new();
         let mut top_games = BTreeSet::new();
-        let game_bodies = collect_game_bodies(&all_decls);
+        // PRF-13: Resolve `game H2 = H1 with:` patches transitively before lowering!
+        let resolved_games = collect_resolved_games(&all_decls);
         let mut reductions = BTreeMap::new();
         let mut assumption_games = BTreeMap::new();
         let mut defined_protocols = BTreeSet::new();
@@ -545,6 +602,9 @@ impl<'a> ProofContext<'a> {
         let mut defined_modules = BTreeSet::new();
         let mut defined_schemes = BTreeSet::new();
         let mut protocol_threats = BTreeMap::new();
+        let mut protocol_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut functionality_parties: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut protocol_parties_raw: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
         let mut simulators = BTreeMap::new();
         let mut refine_map = BTreeMap::new();
         let mut has_file_rom_or_fs = false;
@@ -573,7 +633,16 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                 }
-                TopDecl::Lemma { name, headers, .. } | TopDecl::Theorem { name, headers, .. } => {
+                TopDecl::Lemma { name, headers, .. } => {
+                    known_decls.insert(name.clone());
+                    declared_lemmas.insert(name.clone());
+                    if let Some(b) = &headers.bound {
+                        lemma_bounds.insert(name.clone(), parse_bound_ast(&b.node));
+                    } else {
+                        lemma_bounds.insert(name.clone(), BoundExpr::zero());
+                    }
+                }
+                TopDecl::Theorem { name, headers, .. } => {
                     known_decls.insert(name.clone());
                     if let Some(b) = &headers.bound {
                         lemma_bounds.insert(name.clone(), parse_bound_ast(&b.node));
@@ -620,8 +689,11 @@ impl<'a> ProofContext<'a> {
                 }
                 TopDecl::Protocol {
                     name,
+                    parties,
+                    realizes,
                     oracles,
                     requires,
+                    assuming,
                     threat,
                     ..
                 } => {
@@ -630,6 +702,16 @@ impl<'a> ProofContext<'a> {
                     if let Some(t) = threat {
                         protocol_threats.insert(name.clone(), t.clone());
                     }
+                    let mut p_assumps = Vec::new();
+                    for a in assuming.iter().chain(requires.iter()) {
+                        p_assumps.push(canonical_assump_name(&format_expr_compact(&a.node)));
+                    }
+                    protocol_assumptions.insert(name.clone(), p_assumps);
+                    let realizes_name = realizes.as_ref().map(|r| {
+                        let s = format_expr_compact(&r.node);
+                        s.split('(').next().unwrap_or(&s).trim().to_string()
+                    });
+                    protocol_parties_raw.push((name.clone(), parties.clone(), realizes_name));
                     for (oname, oexpr) in oracles {
                         if mentions_rom_or_fs(oname)
                             || mentions_rom_or_fs(&format_expr_compact(&oexpr.node))
@@ -655,9 +737,10 @@ impl<'a> ProofContext<'a> {
                         assumption_games.insert(base, pair);
                     }
                 }
-                TopDecl::Functionality { name, .. } => {
+                TopDecl::Functionality { name, parties, .. } => {
                     known_decls.insert(name.clone());
                     defined_functionalities.insert(name.clone());
+                    functionality_parties.insert(name.clone(), parties.clone());
                 }
                 TopDecl::Refine { target, body } => {
                     refine_map.insert(
@@ -667,6 +750,22 @@ impl<'a> ProofContext<'a> {
                 }
                 _ => {}
             }
+        }
+
+        // Resolve protocol parties (explicit `parties:` or inherited from `realizes F`).
+        let mut protocol_parties = BTreeMap::new();
+        for (pname, explicit_parties, realizes_func) in protocol_parties_raw {
+            let effective = if !explicit_parties.is_empty() {
+                explicit_parties
+            } else if let Some(fname) = realizes_func {
+                functionality_parties
+                    .get(&fname)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            protocol_parties.insert(pname, effective);
         }
 
         let rewrite_rule_ids = proofoven_rewrite::rule_manifest()
@@ -679,9 +778,10 @@ impl<'a> ProofContext<'a> {
             ir,
             cfg,
             lemma_bounds,
+            declared_lemmas,
             known_decls,
             top_games,
-            game_bodies,
+            resolved_games,
             reductions,
             assumption_games,
             defined_protocols,
@@ -689,6 +789,9 @@ impl<'a> ProofContext<'a> {
             defined_modules,
             defined_schemes,
             protocol_threats,
+            protocol_assumptions,
+            functionality_parties,
+            protocol_parties,
             simulators,
             refine_map,
             all_decls,
@@ -958,6 +1061,8 @@ impl<'a> ProofContext<'a> {
         proof: &'a [Spanned<ProofItem>],
         inline_refine: &[Spanned<Stmt>],
         span: Span,
+        lemma_proved: &BTreeMap<String, bool>,
+        lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
     ) -> TheoremProofReport {
         let mut diags = Vec::new();
@@ -1122,11 +1227,53 @@ impl<'a> ProofContext<'a> {
             collect_claim_anchors(&claim.node, &mut claim_anchors);
         }
 
+        // Spec 15 F4: Linkage label for theorems over free-standing games only.
+        let mut linkage_note: Option<String> = None;
+        if !is_lemma {
+            if let Some(claim) = &headers.claim {
+                if let Expr::Binary {
+                    op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+                    lhs,
+                    rhs,
+                } = &claim.node
+                {
+                    let mut ep_idents = BTreeSet::new();
+                    collect_expr_idents(&lhs.node, &mut ep_idents);
+                    collect_expr_idents(&rhs.node, &mut ep_idents);
+                    let linked_to_artifact = ep_idents.iter().any(|id| {
+                        self.defined_schemes.contains(id)
+                            || self.defined_protocols.contains(id)
+                            || self.defined_functionalities.contains(id)
+                    });
+                    if !linked_to_artifact {
+                        let lhs_s = format_expr_compact(&lhs.node);
+                        let rhs_s = format_expr_compact(&rhs.node);
+                        let note = format!(
+                            "about free-standing games ({lhs_s}, {rhs_s}) only; not linked to any scheme or protocol"
+                        );
+                        linkage_note = Some(note.clone());
+                        diags.push(
+                            DiagnosticEnvelope::warning(
+                                "W_PROVER_UNLINKED_GAMES",
+                                claim.span,
+                                format!("theorem '{name}' is {note}"),
+                            )
+                            .with_repair("Link the theorem to a declared scheme or protocol (`claim: P realizes F` or `claim: S is <Notion>`)."),
+                        );
+                    }
+                }
+            }
+        }
+
         let mut case_bounds: Vec<BoundExpr> = Vec::new();
+        let mut case_bound_map: BTreeMap<String, BoundExpr> = BTreeMap::new();
+        let mut pending_check_bounds: Vec<(Span, &'a Spanned<Expr>, &'a Spanned<Expr>)> = Vec::new();
+        let mut covered_corrupt_parties: BTreeSet<String> = BTreeSet::new();
+        let mut has_corrupt_case_branch = false;
         let mut top_bound = BoundExpr::zero();
         let mut saw_case = false;
         let mut defined_games: BTreeSet<String> = self.top_games.clone();
-        let mut local_game_bodies: BTreeMap<String, &'a [Spanned<Stmt>]> = BTreeMap::new();
+        let mut local_games: BTreeMap<String, ResolvedGame> = self.resolved_games.clone();
         let empty_corrupted = BTreeSet::new();
 
         for item in proof {
@@ -1143,6 +1290,10 @@ impl<'a> ProofContext<'a> {
                         || kind.eq_ignore_ascii_case("malicious")
                         || kind.eq_ignore_ascii_case("sim");
                     let corrupted_parties: BTreeSet<String> = if is_corrupt_case {
+                        has_corrupt_case_branch = true;
+                        for p in parties {
+                            covered_corrupt_parties.insert(p.trim().to_string());
+                        }
                         parties.iter().cloned().collect()
                     } else {
                         BTreeSet::new()
@@ -1189,18 +1340,24 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         &mut defined_games,
-                        &mut local_game_bodies,
+                        &mut local_games,
                         &mut case_local_bound,
                         &mut case_sum,
                         &mut hops,
+                        &mut pending_check_bounds,
+                        &mut covered_corrupt_parties,
+                        &mut has_corrupt_case_branch,
                         &mut admit_count,
                         &mut has_failure,
                         &mut has_underbaked,
                         &mut has_weak_hop,
                         &mut has_forking,
+                        lemma_proved,
+                        lemma_verdicts,
                         checked_simulators,
                         &mut diags,
                     );
+                    case_bound_map.insert(normalize_case_key(kind, parties), case_sum.clone());
                     case_bounds.push(case_sum);
                 }
                 _ => {
@@ -1215,15 +1372,20 @@ impl<'a> ProofContext<'a> {
                         &assumption_cone,
                         &claim_anchors,
                         &mut defined_games,
-                        &mut local_game_bodies,
+                        &mut local_games,
                         &mut top_local_bound,
                         &mut top_bound,
                         &mut hops,
+                        &mut pending_check_bounds,
+                        &mut covered_corrupt_parties,
+                        &mut has_corrupt_case_branch,
                         &mut admit_count,
                         &mut has_failure,
                         &mut has_underbaked,
                         &mut has_weak_hop,
                         &mut has_forking,
+                        lemma_proved,
+                        lemma_verdicts,
                         checked_simulators,
                         &mut diags,
                     );
@@ -1243,6 +1405,151 @@ impl<'a> ProofContext<'a> {
             .as_ref()
             .map(BoundExpr::format_canonical)
             .unwrap_or_else(|| "0".to_string());
+
+        let is_l3 = self.ir.level == Level::L3 || self.cfg.strict_l3;
+
+        // Spec 14 PRF-01: Reject unproved theorems/lemmas with empty proof and non-identical endpoints.
+        if hops.is_empty() && !claim_is_syntactically_reflexive(headers.claim.as_ref()) {
+            if is_l3 {
+                has_underbaked = true;
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_EMPTY_PROOF",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "{} '{}' has an empty proof block with non-identical claim endpoints",
+                            if is_lemma { "lemma" } else { "theorem" },
+                            name
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Provide a complete proof hop chain connecting the claim endpoints, or bake at L2 while drafting."),
+                );
+            } else {
+                // At L2 and below, mark PAR-BAKED (never BAKED for an empty proof).
+                admit_count += 1;
+            }
+        }
+
+        // Spec 15 F5: Corruption-case coverage derived from `threat` for `P realizes F`.
+        if let Some(claim) = &headers.claim {
+            if let Expr::Realizes { proto, func } = &claim.node {
+                let proto_compact = format_expr_compact(&proto.node);
+                let proto_name = proto_compact
+                    .split('(')
+                    .next()
+                    .unwrap_or(&proto_compact)
+                    .trim();
+                let func_compact = format_expr_compact(&func.node);
+                let func_name = func_compact
+                    .split('(')
+                    .next()
+                    .unwrap_or(&func_compact)
+                    .trim();
+
+                let parties = self
+                    .protocol_parties
+                    .get(proto_name)
+                    .filter(|ps| !ps.is_empty())
+                    .or_else(|| {
+                        self.functionality_parties
+                            .get(func_name)
+                            .filter(|ps| !ps.is_empty())
+                    });
+                let threat_str = headers
+                    .threat
+                    .as_deref()
+                    .or_else(|| self.protocol_threats.get(proto_name).map(String::as_str));
+
+                if let (Some(party_list), Some(t_str)) = (parties, threat_str) {
+                    let requires_corrupt_coverage = match parse_corruption_threshold(t_str) {
+                        Some((t, _n)) => t >= 1,
+                        None => {
+                            let low = t_str.to_ascii_lowercase();
+                            low.contains("malicious")
+                                || low.contains("semi-honest")
+                                || low.contains("semihonest")
+                                || low.contains("covert")
+                                || low.contains("byzantine")
+                                || low.contains("active")
+                                || low.contains("adaptive")
+                                || low.contains("mobile")
+                        }
+                    };
+                    if requires_corrupt_coverage
+                        && has_corrupt_case_branch
+                        && !covered_corrupt_parties.contains("*")
+                        && !covered_corrupt_parties.contains("all")
+                    {
+                        let missing: Vec<&str> = party_list
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|p| !covered_corrupt_parties.contains(*p))
+                            .collect();
+                        if !missing.is_empty() {
+                            let msg = format!(
+                                "simulation theorem '{name}' ({proto_name} realizes {func_name}) is missing required `case corrupt(...)` branch(es) for party/parties: {} under threat '{t_str}'",
+                                missing.join(", ")
+                            );
+                            if is_l3 {
+                                has_underbaked = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_MISSING_CORRUPT_CASE",
+                                        OvenVerdict::Underbaked,
+                                        claim.span,
+                                        msg,
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair(format!(
+                                        "Add `case corrupt({}) using Sim_{}:` to cover all corruptible parties.",
+                                        missing[0], missing[0]
+                                    )),
+                                );
+                            } else {
+                                admit_count += 1;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_MISSING_CORRUPT_CASE",
+                                        OvenVerdict::ParBaked,
+                                        claim.span,
+                                        msg,
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair(format!(
+                                        "Add `case corrupt({}) using Sim_{}:` to cover all corruptible parties.",
+                                        missing[0], missing[0]
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Spec 15 F3 / PRF-14: `realizes` and `indiff` claims currently lack a Core simulator
+        // soundness verifier (Slice 3), so fail closed as an explicit `admit`-equivalent gap
+        // when no harder `Burnt` error already fired.
+        if let Some(claim) = &headers.claim {
+            let unchecked_claim_label = match &claim.node {
+                Expr::Realizes { .. } => Some("claim `realizes`"),
+                Expr::Indiff { .. } => Some("claim `indiff`"),
+                _ => None,
+            };
+            if let Some(label) = unchecked_claim_label {
+                if !has_failure {
+                    self.record_unchecked_tactic_gap(
+                        label,
+                        claim.span,
+                        &mut admit_count,
+                        &mut has_underbaked,
+                        &mut diags,
+                    );
+                }
+            }
+        }
 
         // Step 2 — Typed indistinguishability operator semantic enforcement (`===`, `~=_s`, `~=_c`).
         if let Some(claim) = &headers.claim {
@@ -1277,14 +1584,28 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                     BinOp::IndistStat => {
-                        let comp_assumps: Vec<String> = assuming_only
-                            .iter()
+                        // Spec 14 PRF-03: Check BOTH `headers.assuming` AND `headers.requires`,
+                        // plus `requires`/`assuming` of any protocol linked by the claim!
+                        let mut all_stat_assumps: Vec<String> = assumption_cone.clone();
+                        let mut claim_idents = BTreeSet::new();
+                        collect_expr_idents(&claim.node, &mut claim_idents);
+                        for cid in claim_idents {
+                            if let Some(passumps) = self.protocol_assumptions.get(&cid) {
+                                all_stat_assumps.extend(passumps.iter().cloned());
+                            }
+                        }
+                        let comp_assumps: Vec<String> = all_stat_assumps
+                            .into_iter()
                             .filter(|a| !is_it_assumption_name(a))
-                            .cloned()
                             .collect();
                         let claimed_has_adv =
                             claimed_expr.as_ref().is_some_and(|b| !b.adv_terms.is_empty());
-                        if !comp_assumps.is_empty() || has_reduce || claimed_has_adv {
+                        let summed_has_adv = !summed_bound.adv_terms.is_empty();
+                        if !comp_assumps.is_empty()
+                            || has_reduce
+                            || claimed_has_adv
+                            || summed_has_adv
+                        {
                             has_failure = true;
                             let detail = if !comp_assumps.is_empty() {
                                 format!(
@@ -1346,7 +1667,7 @@ impl<'a> ProofContext<'a> {
                 for (side, ep) in [("left", lhs.as_ref()), ("right", rhs.as_ref())] {
                     if !self.is_defined_claim_endpoint(&ep.node, &defined_games) {
                         let ep_str = format_expr_compact(&ep.node);
-                        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+                        if is_l3 {
                             has_underbaked = true;
                             diags.push(
                                 DiagnosticEnvelope::error(
@@ -1397,6 +1718,66 @@ impl<'a> ProofContext<'a> {
                         )
                         .with_cause(BurnCause::BoundFalsified)
                         .with_repair("Adjust the theorem bound header to include every hop's assumption term and hybrid multiplier."),
+                    );
+                }
+            }
+        }
+
+        // Spec 14 PRF-04: Evaluate EVERY `check_bound lhs <= rhs` using exact `BoundExpr`
+        // comparison, including `max(...)`, `case corrupt(X)`, and `claimed_bound`!
+        let claimed_for_cb = claimed_expr
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(BoundExpr::zero);
+        for (cb_span, cb_lhs, cb_rhs) in pending_check_bounds {
+            let eval_l = eval_check_bound_expr(
+                &cb_lhs.node,
+                &case_bound_map,
+                &claimed_for_cb,
+                &summed_bound,
+            );
+            let eval_r = eval_check_bound_expr(
+                &cb_rhs.node,
+                &case_bound_map,
+                &claimed_for_cb,
+                &summed_bound,
+            );
+            match (eval_l, eval_r) {
+                (Ok(lb), Ok(rb)) => {
+                    let mms = lb.check_le(&rb);
+                    if !mms.is_empty() {
+                        bound_algebra_valid = false;
+                        has_failure = true;
+                        for mm in mms {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_CHECK_BOUND_FAILED",
+                                    OvenVerdict::Burnt,
+                                    cb_span,
+                                    format!(
+                                        "check_bound `{} <= {}` failed: {}",
+                                        lb.format_canonical(),
+                                        rb.format_canonical(),
+                                        mm.message()
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair("Fix the proof hops or theorem `bound:` so the `check_bound` inequality holds."),
+                            );
+                        }
+                    }
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    bound_algebra_valid = false;
+                    has_failure = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_CHECK_BOUND_FAILED",
+                            OvenVerdict::Burnt,
+                            cb_span,
+                            format!("check_bound evaluation failed: {err}"),
+                        )
+                        .with_cause(BurnCause::BoundFalsified),
                     );
                 }
             }
@@ -1589,7 +1970,101 @@ impl<'a> ProofContext<'a> {
             hops,
             admit_count,
             complexity,
+            linkage_note,
             diagnostics: diags,
+        }
+    }
+
+    fn record_unchecked_tactic_gap(
+        &self,
+        tactic_desc: &str,
+        span: Span,
+        admit_count: &mut usize,
+        has_underbaked: &mut bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        *admit_count += 1;
+        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+            *has_underbaked = true;
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_UNCHECKED_TACTIC",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "unchecked tactic/claim '{tactic_desc}' is not mechanically verified against Core game IR at L3 (fail-closed as admit-equivalent gap until Core soundness porting lands)"
+                    ),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair("Replace with mechanically verified `by egg` (no unverified hints) or `by reduce <Assump> using <DeclaredReduction>`, or bake at L2 (PAR-BAKED) until Core soundness porting lands."),
+            );
+        } else {
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_PROVER_UNCHECKED_TACTIC",
+                    span,
+                    format!(
+                        "unchecked tactic/claim '{tactic_desc}' is not mechanically verified against Core game IR (L2 PAR-BAKED gap until Core soundness porting lands)"
+                    ),
+                )
+                .with_repair("Keep at L2 as an explicit gap or replace with a mechanically checked `by egg` / `by reduce ... using <DeclaredReduction>` step."),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_cited_lemma_proved(
+        &self,
+        lem_name: &str,
+        span: Span,
+        lemma_proved: &BTreeMap<String, bool>,
+        lemma_verdicts: &BTreeMap<String, OvenVerdict>,
+        status: &mut HopStatus,
+        admit_count: &mut usize,
+        has_underbaked: &mut bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        if !self.declared_lemmas.contains(lem_name) {
+            return;
+        }
+        if lemma_proved.get(lem_name).copied().unwrap_or(false) {
+            return;
+        }
+        let lv = lemma_verdicts
+            .get(lem_name)
+            .copied()
+            .unwrap_or(OvenVerdict::Underbaked);
+        if *status == HopStatus::Verified {
+            *status = HopStatus::Admitted;
+        }
+        *admit_count += 1;
+        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+            *has_underbaked = true;
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_UNPROVED_LEMMA",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "hop references unproved lemma '{lem_name}' (lemma verdict: {lv:?})"
+                    ),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair(format!("Complete the proof of `lemma {lem_name}` before citing it at L3.")),
+            );
+        } else {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_UNPROVED_LEMMA",
+                    OvenVerdict::ParBaked,
+                    span,
+                    format!(
+                        "hop references unproved lemma '{lem_name}' (lemma verdict: {lv:?})"
+                    ),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair(format!("Complete the proof of `lemma {lem_name}`.")),
+            );
         }
     }
 
@@ -1605,15 +2080,20 @@ impl<'a> ProofContext<'a> {
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         defined_games: &mut BTreeSet<String>,
-        local_game_bodies: &mut BTreeMap<String, &'a [Spanned<Stmt>]>,
+        local_games: &mut BTreeMap<String, ResolvedGame>,
         local_bound: &mut BTreeSet<String>,
         accum_bound: &mut BoundExpr,
         hops: &mut Vec<HopVerification>,
+        pending_check_bounds: &mut Vec<(Span, &'a Spanned<Expr>, &'a Spanned<Expr>)>,
+        covered_corrupt_parties: &mut BTreeSet<String>,
+        has_corrupt_case_branch: &mut bool,
         admit_count: &mut usize,
         has_failure: &mut bool,
         has_underbaked: &mut bool,
         has_weak: &mut bool,
         has_forking: &mut bool,
+        lemma_proved: &BTreeMap<String, bool>,
+        lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) {
@@ -1621,12 +2101,14 @@ impl<'a> ProofContext<'a> {
             match &item.node {
                 ProofItem::Game {
                     name,
+                    base,
                     patches,
                     body,
-                    ..
                 } => {
                     defined_games.insert(name.clone());
-                    local_game_bodies.insert(name.clone(), body.as_slice());
+                    // PRF-13: Apply `game H2 = H1 with:` patches for proof-local games too!
+                    let resolved = resolve_local_game(base.as_ref(), patches, body, local_games);
+                    local_games.insert(name.clone(), resolved);
                     if is_corrupt_case {
                         for patch in patches {
                             self.check_game_patch_secret_escape(
@@ -1673,12 +2155,14 @@ impl<'a> ProofContext<'a> {
                             assumption_cone,
                             claim_anchors,
                             defined_games,
-                            local_game_bodies,
+                            local_games,
                             admit_count,
                             has_failure,
                             has_underbaked,
                             has_weak,
                             has_forking,
+                            lemma_proved,
+                            lemma_verdicts,
                             checked_simulators,
                             diags,
                         );
@@ -1704,12 +2188,14 @@ impl<'a> ProofContext<'a> {
                         assumption_cone,
                         claim_anchors,
                         defined_games,
-                        local_game_bodies,
+                        local_games,
                         admit_count,
                         has_failure,
                         has_underbaked,
                         has_weak,
                         has_forking,
+                        lemma_proved,
+                        lemma_verdicts,
                         checked_simulators,
                         diags,
                     );
@@ -1717,24 +2203,8 @@ impl<'a> ProofContext<'a> {
                     hops.push(hop);
                 }
                 ProofItem::CheckBound { lhs, rhs } => {
-                    let lhs_s = format_expr_compact(&lhs.node);
-                    let rhs_s = format_expr_compact(&rhs.node);
-                    if rhs_s != "claimed_bound" && lhs_s != "max" && !lhs_s.starts_with("max(") {
-                        let lb = parse_bound_ast(&lhs.node);
-                        let rb = parse_bound_ast(&rhs.node);
-                        for mm in lb.check_le(&rb) {
-                            *has_failure = true;
-                            diags.push(
-                                DiagnosticEnvelope::error(
-                                    mm.diagnostic_code(),
-                                    OvenVerdict::Burnt,
-                                    item.span,
-                                    format!("check_bound failed: {}", mm.message()),
-                                )
-                                .with_cause(BurnCause::BoundFalsified),
-                            );
-                        }
-                    }
+                    // Defer evaluation until all cases & summed/claimed bounds are computed (PRF-04).
+                    pending_check_bounds.push((item.span, lhs, rhs));
                 }
                 ProofItem::Stmt(stmt) => {
                     if is_corrupt_case {
@@ -1761,10 +2231,24 @@ impl<'a> ProofContext<'a> {
                         );
                     }
                 }
-                ProofItem::Case { body, .. } => {
+                ProofItem::Case {
+                    kind,
+                    parties,
+                    body,
+                    ..
+                } => {
+                    let nested_corrupt = kind.eq_ignore_ascii_case("corrupt")
+                        || kind.eq_ignore_ascii_case("malicious")
+                        || kind.eq_ignore_ascii_case("sim");
+                    if nested_corrupt {
+                        *has_corrupt_case_branch = true;
+                        for p in parties {
+                            covered_corrupt_parties.insert(p.trim().to_string());
+                        }
+                    }
                     self.eval_proof_items(
                         case_name,
-                        is_corrupt_case,
+                        is_corrupt_case || nested_corrupt,
                         corrupted_parties,
                         headers,
                         body,
@@ -1772,15 +2256,20 @@ impl<'a> ProofContext<'a> {
                         assumption_cone,
                         claim_anchors,
                         defined_games,
-                        local_game_bodies,
+                        local_games,
                         local_bound,
                         accum_bound,
                         hops,
+                        pending_check_bounds,
+                        covered_corrupt_parties,
+                        has_corrupt_case_branch,
                         admit_count,
                         has_failure,
                         has_underbaked,
                         has_weak,
                         has_forking,
+                        lemma_proved,
+                        lemma_verdicts,
                         checked_simulators,
                         diags,
                     );
@@ -1806,22 +2295,60 @@ impl<'a> ProofContext<'a> {
         assumption_cone: &[String],
         claim_anchors: &BTreeSet<String>,
         defined_games: &BTreeSet<String>,
-        local_game_bodies: &BTreeMap<String, &'a [Spanned<Stmt>]>,
+        local_games: &BTreeMap<String, ResolvedGame>,
         admit_count: &mut usize,
         has_failure: &mut bool,
         has_underbaked: &mut bool,
         has_weak: &mut bool,
         has_forking: &mut bool,
+        lemma_proved: &BTreeMap<String, bool>,
+        lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) -> (HopVerification, BoundExpr) {
         let kind = strategy.kind.as_str();
         let mut status = HopStatus::Verified;
+        let mut mechanically_verified = false;
         let mut proof_trace = None;
         let mut reduction_real_trace: Option<ReductionEndpointTraceIR> = None;
         let mut reduction_ideal_trace: Option<ReductionEndpointTraceIR> = None;
         let mut detail = String::new();
         let mut hop_loss = explicit_loss.clone().unwrap_or_else(BoundExpr::zero);
+
+        // PRF-22: Check if any strategy argument or detail cites a declared `lemma` that was not proved.
+        let mut cited_lemmas_checked: BTreeSet<String> = BTreeSet::new();
+        for arg in &strategy.args {
+            let txt = expr_string_or_compact(&arg.node);
+            let base = txt.split('(').next().unwrap_or(&txt).trim().to_string();
+            if self.declared_lemmas.contains(&base) && cited_lemmas_checked.insert(base.clone()) {
+                self.check_cited_lemma_proved(
+                    &base,
+                    arg.span,
+                    lemma_proved,
+                    lemma_verdicts,
+                    &mut status,
+                    admit_count,
+                    has_underbaked,
+                    diags,
+                );
+            }
+        }
+        let detail_base = canonical_assump_name(&strategy.detail);
+        if !detail_base.is_empty()
+            && self.declared_lemmas.contains(&detail_base)
+            && cited_lemmas_checked.insert(detail_base.clone())
+        {
+            self.check_cited_lemma_proved(
+                &detail_base,
+                span,
+                lemma_proved,
+                lemma_verdicts,
+                &mut status,
+                admit_count,
+                has_underbaked,
+                diags,
+            );
+        }
 
         match kind {
             "egg" | "rewrite" | "canonicalize" => {
@@ -1893,24 +2420,22 @@ impl<'a> ProofContext<'a> {
                 // When both `from_game` and `to_game` are concrete `.oven` `game` ASTs in scope
                 // and no explicit S-expr rewrite args (or `canonicalize`/`auto`/`game_equiv`) are given,
                 // canonicalize and lower directly into `CryptoExpr` + `proofoven-rewrite`!
-                let wants_direct_game_lower = kind == "canonicalize"
-                    || strategy.args.is_empty()
+                let wants_direct_game_lower = strategy.args.is_empty()
                     || (strategy.args.len() == 1
                         && matches!(
                             expr_string_or_compact(&strategy.args[0].node).as_str(),
                             "canonicalize" | "auto" | "game_equiv" | "game_lower"
                         ));
                 if wants_direct_game_lower {
-                    let g_from = local_game_bodies
-                        .get(from_game)
-                        .or_else(|| self.game_bodies.get(from_game))
-                        .copied();
-                    let g_to = local_game_bodies
-                        .get(to_game)
-                        .or_else(|| self.game_bodies.get(to_game))
-                        .copied();
-                    if let (Some(stmts_from), Some(stmts_to)) = (g_from, g_to) {
-                        match check_adjacent_games_equiv(stmts_from, stmts_to) {
+                    let g_from = local_games.get(from_game);
+                    let g_to = local_games.get(to_game);
+                    if let (Some(rf), Some(rt)) = (g_from, g_to) {
+                        match check_adjacent_games_equiv_with_params(
+                            &rf.body,
+                            &rf.params,
+                            &rt.body,
+                            &rt.params,
+                        ) {
                             GameEquivResult::CanonIdentical { lhs_expr, .. } => {
                                 if status == HopStatus::Verified {
                                     detail = format!(
@@ -1995,11 +2520,14 @@ impl<'a> ProofContext<'a> {
                     }
                 }
 
-                // 4. Two S-expression arguments: MUST pass `proofoven_rewrite::prove_equiv` + `replay_trace`.
+                // 4. Two S-expression arguments: MUST pass `proofoven_rewrite::prove_equiv` + `replay_trace`
+                //    (still falls through to Spec 15 F3 because standalone S-exprs are not bound to the endpoint game ASTs).
+                let mut handled_sexpr = false;
                 if strategy.args.len() == 2 {
                     let a0 = expr_string_or_compact(&strategy.args[0].node);
                     let a1 = expr_string_or_compact(&strategy.args[1].node);
                     if a0.starts_with('(') || a1.starts_with('(') {
+                        handled_sexpr = true;
                         match proofoven_rewrite::prove_equiv(&a0, &a1, EggBudget::default()) {
                             EquivOutcome::Proved(trace) => {
                                 if let Err(e) = proofoven_rewrite::replay_trace(&trace) {
@@ -2057,26 +2585,13 @@ impl<'a> ProofContext<'a> {
                                 ));
                             }
                         }
-                        return (
-                            HopVerification {
-                                case_name: case_name.to_string(),
-                                from_game: from_game.to_string(),
-                                to_game: to_game.to_string(),
-                                strategy: kind.to_string(),
-                                loss_expr: hop_loss.format_canonical(),
-                                status,
-                                proof_trace,
-                                reduction_real_trace: None,
-                                reduction_ideal_trace: None,
-                                detail,
-                            },
-                            hop_loss,
-                        );
                     }
                 }
 
                 // 5. High-level `.oven` rewrite hint verification (NO blind whitelist!).
-                if strategy.args.is_empty() {
+                if handled_sexpr {
+                    // Already validated S-expr pair above; falls through to F3 check below.
+                } else if strategy.args.is_empty() {
                     status = HopStatus::Failed;
                     *has_failure = true;
                     detail = format!("hop '{from_game} ~> {to_game}' via {kind} has no rewrite rule or S-expression obligation");
@@ -2332,15 +2847,13 @@ impl<'a> ProofContext<'a> {
                         let raw = format_expr_compact(&a.node);
                         raw.split('(').next().unwrap_or(&raw).trim().to_string()
                     });
-                    let g_from = local_game_bodies
+                    let g_from = local_games
                         .get(from_game)
-                        .or_else(|| self.game_bodies.get(from_game))
-                        .copied()
+                        .map(|g| g.body.as_slice())
                         .filter(|b| !b.is_empty());
-                    let g_to = local_game_bodies
+                    let g_to = local_games
                         .get(to_game)
-                        .or_else(|| self.game_bodies.get(to_game))
-                        .copied()
+                        .map(|g| g.body.as_slice())
                         .filter(|b| !b.is_empty());
                     let both_endpoints_are_defined_games = g_from.is_some() && g_to.is_some();
 
@@ -2348,7 +2861,26 @@ impl<'a> ProofContext<'a> {
                         .as_deref()
                         .and_then(|rn| self.reductions.get(rn).map(|rd| (rn, rd)))
                     {
-                        if let Some(red_assump_expr) = rdecl.assumption {
+                        // PRF-15: Reject reductions missing `for <Assumption>` or with empty body!
+                        if rdecl.assumption.is_none() || rdecl.body.is_empty() {
+                            status = HopStatus::Failed;
+                            *has_underbaked = true;
+                            detail = format!(
+                                "reduction '{rname}' is invalid (missing `for <Assumption>` or empty body)"
+                            );
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_INVALID_REDUCTION",
+                                    OvenVerdict::Underbaked,
+                                    span,
+                                    detail.clone(),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `reduction {rname}(ch) for {target_assump}:` with a non-empty body."
+                                )),
+                            );
+                        } else if let Some(red_assump_expr) = rdecl.assumption {
                             let red_assump = canonical_assump_name(&format_expr_compact(
                                 &red_assump_expr.node,
                             ));
@@ -2400,6 +2932,7 @@ impl<'a> ProofContext<'a> {
                                         ideal_trace,
                                         swapped,
                                     } => {
+                                        mechanically_verified = true;
                                         reduction_real_trace = Some(real_trace);
                                         reduction_ideal_trace = Some(ideal_trace);
                                         detail = format!(
@@ -3181,28 +3714,35 @@ impl<'a> ProofContext<'a> {
                     }
                 }
 
-                // Clamp / flag vacuous H-Coefficient bound `eps1 + eps2 >= 1` as weak (`BurntWeak`).
+                // Clamp / flag vacuous H-Coefficient bound `eps1 + eps2 >= 1` as weak (`BurntWeak`)
+                // using exact arbitrary-precision rational arithmetic (PRF-19).
                 let concrete_prob_sum = {
-                    let from_parts = bad_bound_opt
+                    let b_part = bad_bound_opt
                         .as_ref()
-                        .map(|b| b.constant)
-                        .unwrap_or(0.0)
-                        + ratio_bound_opt
-                            .as_ref()
-                            .map(|r| r.constant)
-                            .unwrap_or(0.0);
-                    hop_loss.constant.max(from_parts)
+                        .map(|b| b.exact_constant.clone())
+                        .unwrap_or_else(ExactRat::zero);
+                    let r_part = ratio_bound_opt
+                        .as_ref()
+                        .map(|r| r.exact_constant.clone())
+                        .unwrap_or_else(ExactRat::zero);
+                    let from_parts = b_part.add(&r_part);
+                    if hop_loss.exact_constant >= from_parts {
+                        hop_loss.exact_constant.clone()
+                    } else {
+                        from_parts
+                    }
                 };
-                if status == HopStatus::Verified && concrete_prob_sum >= 1.0 - 1e-12 {
+                if status == HopStatus::Verified && concrete_prob_sum >= ExactRat::one() {
                     *has_weak = true;
-                    hop_loss.constant = hop_loss.constant.min(1.0);
+                    hop_loss.clamp_constant_to_one();
                     diags.push(
                         DiagnosticEnvelope::error(
                             "W_HCOEFF_VACUOUS_BOUND",
                             OvenVerdict::BurntWeak,
                             span,
                             format!(
-                                "h_coeff bound eps1 + eps2 = {concrete_prob_sum:.4} >= 1.0 is vacuous (clamped to 1.0)"
+                                "h_coeff bound eps1 + eps2 = {} >= 1 is vacuous (clamped to 1)",
+                                concrete_prob_sum.format_exact()
                             ),
                         )
                         .with_cause(BurnCause::WeakBitSecurity)
@@ -3480,6 +4020,33 @@ impl<'a> ProofContext<'a> {
                     format!("hop '{from_game} ~> {to_game}' uses unknown strategy '{other}'"),
                 ));
             }
+        }
+
+        // Spec 15 F3 (PRF-11a..j): Any tactic whose precondition was NOT mechanically verified
+        // against concrete game IR endpoints (and which did not already trigger a harder error
+        // or explicit `admit`) fails closed as an `admit`-equivalent gap!
+        if status == HopStatus::Verified && !mechanically_verified {
+            status = HopStatus::Admitted;
+            let tactic_label = if strategy.args.is_empty() && strategy.detail.trim().is_empty() {
+                format!("by {kind} ({from_game} ~> {to_game})")
+            } else if !strategy.detail.trim().is_empty() {
+                format!("by {kind} ({}) on {from_game} ~> {to_game}", strategy.detail.trim())
+            } else {
+                let args_s = strategy
+                    .args
+                    .iter()
+                    .map(|a| format_expr_compact(&a.node))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("by {kind} ({args_s}) on {from_game} ~> {to_game}")
+            };
+            self.record_unchecked_tactic_gap(
+                &tactic_label,
+                span,
+                admit_count,
+                has_underbaked,
+                diags,
+            );
         }
 
         (
@@ -4778,4 +5345,94 @@ fn has_pq_hybrid_guard(theorem_name: &str, headers: &TheoremHeaders) -> bool {
         || hay.contains("lattice_tlp")
         || hay.contains("pq_tlp");
     has_hybrid && has_pq_assump
+}
+
+fn normalize_case_key(kind: &str, parties: &[String]) -> String {
+    let args = parties
+        .iter()
+        .map(|p| p.trim())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("case_{}({args})", kind.to_ascii_lowercase())
+}
+
+fn claim_is_syntactically_reflexive(claim: Option<&Spanned<Expr>>) -> bool {
+    let Some(c) = claim else {
+        return false;
+    };
+    match &c.node {
+        Expr::Binary {
+            op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+            lhs,
+            rhs,
+        } => expr_eq_ignore_span(&lhs.node, &rhs.node),
+        _ => false,
+    }
+}
+
+/// Evaluate a `check_bound` expression recursively using exact `BoundExpr` arithmetic,
+/// resolving `claimed_bound`, `summed_bound`, `max(...)`, and `case <kind>(<parties>)` references.
+fn eval_check_bound_expr(
+    expr: &Expr,
+    case_bounds: &BTreeMap<String, BoundExpr>,
+    claimed: &BoundExpr,
+    summed: &BoundExpr,
+) -> Result<BoundExpr, String> {
+    match expr {
+        Expr::Ident(id) if id == "claimed_bound" => Ok(claimed.clone()),
+        Expr::Ident(id) if id == "summed_bound" => Ok(summed.clone()),
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_check_bound_expr(&lhs.node, case_bounds, claimed, summed)?;
+            let r = eval_check_bound_expr(&rhs.node, case_bounds, claimed, summed)?;
+            Ok(l.add(&r))
+        }
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_check_bound_expr(&lhs.node, case_bounds, claimed, summed)?;
+            let r = eval_check_bound_expr(&rhs.node, case_bounds, claimed, summed)?;
+            Ok(l.add(&r.negate()))
+        }
+        Expr::Call { callee, args, .. } => {
+            let cname = format_expr_compact(&callee.node);
+            if cname.eq_ignore_ascii_case("max") {
+                if args.is_empty() {
+                    return Ok(BoundExpr::zero());
+                }
+                let mut evaluated = Vec::with_capacity(args.len());
+                for a in args {
+                    evaluated.push(eval_check_bound_expr(
+                        &a.value.node,
+                        case_bounds,
+                        claimed,
+                        summed,
+                    )?);
+                }
+                return Ok(BoundExpr::max_all(&evaluated));
+            }
+            if cname.to_ascii_lowercase().starts_with("case_") {
+                let party_args = args
+                    .iter()
+                    .map(|a| format_expr_compact(&a.value.node).trim().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let key = format!("{}({party_args})", cname.to_ascii_lowercase());
+                if let Some(b) = case_bounds.get(&key) {
+                    return Ok(b.clone());
+                }
+                return Err(format!(
+                    "unknown proof case '{key}' referenced in `check_bound` (available: {:?})",
+                    case_bounds.keys().collect::<Vec<_>>()
+                ));
+            }
+            Ok(parse_bound_ast(expr))
+        }
+        _ => Ok(parse_bound_ast(expr)),
+    }
 }

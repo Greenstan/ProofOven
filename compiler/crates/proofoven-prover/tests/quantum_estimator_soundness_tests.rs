@@ -305,11 +305,12 @@ proof:
 "#;
 
     // 1. Plain `prove_ir` (cfg.quantum == false, auto-propagated from `threat: malicious (QPT)`)
+    // Spec 15 F3: L2 opaque `by reduce` hops yield `ParBaked` (not `Baked`) while quantum Core-SVP estimates stay >= 128b.
     let (_, rep_plain) = compile_and_prove(src, &ProverConfig::default());
     assert_eq!(
         rep_plain.verdict,
-        OvenVerdict::Baked,
-        "all lattice QPT theorems must bake: {:?}",
+        OvenVerdict::ParBaked,
+        "all lattice QPT L2 theorems must pass adequacy (ParBaked under F3): {:?}",
         rep_plain.diagnostics
     );
 
@@ -321,8 +322,8 @@ proof:
     let (_, rep_q) = compile_and_prove(src, &q_cfg);
     assert_eq!(
         rep_q.verdict,
-        OvenVerdict::Baked,
-        "all lattice --quantum theorems must bake: {:?}",
+        OvenVerdict::ParBaked,
+        "all lattice --quantum L2 theorems must pass adequacy (ParBaked under F3): {:?}",
         rep_q.diagnostics
     );
 
@@ -335,7 +336,7 @@ proof:
             "lattice_tlp_qpt_thm",
         ] {
             let thm = find_thm(report, name);
-            assert_eq!(thm.verdict, OvenVerdict::Baked, "{name}: {:?}", thm.diagnostics);
+            assert_eq!(thm.verdict, OvenVerdict::ParBaked, "{name}: {:?}", thm.diagnostics);
             let est = thm.complexity.as_ref().unwrap();
             assert!(est.quantum_mode, "{name} must have quantum_mode=true");
             assert!(
@@ -429,7 +430,8 @@ refine rsw_cheat_attempt:
 
     let strong = find_thm(&rep, "sis_custom_strong");
     let weak = find_thm(&rep, "sis_custom_weak");
-    assert_eq!(strong.verdict, OvenVerdict::Baked, "{:?}", strong.diagnostics);
+    // Spec 15 F3: L2 opaque reductions yield ParBaked (never BurntWeak when >= 128b).
+    assert_eq!(strong.verdict, OvenVerdict::ParBaked, "{:?}", strong.diagnostics);
     assert_eq!(weak.verdict, OvenVerdict::BurntWeak, "{:?}", weak.diagnostics);
     let strong_est = strong.complexity.as_ref().unwrap();
     let weak_est = weak.complexity.as_ref().unwrap();
@@ -443,13 +445,13 @@ refine rsw_cheat_attempt:
     assert!(weak_est.components[0].estimator.contains("SIS-CoreSVP(n=256,k=1"));
 
     let ntcf = find_thm(&rep, "ntcf_custom_preset");
-    assert_eq!(ntcf.verdict, OvenVerdict::Baked, "{:?}", ntcf.diagnostics);
+    assert_eq!(ntcf.verdict, OvenVerdict::ParBaked, "{:?}", ntcf.diagnostics);
     let ntcf_est = ntcf.complexity.as_ref().unwrap();
     assert!((ntcf_est.overall_provable_bits - 232.0).abs() <= 0.5, "{ntcf_est:?}");
     assert!(ntcf_est.components[0].estimator.contains("ML-KEM-1024"));
 
     let lwe = find_thm(&rep, "lwe_inline_override");
-    assert_eq!(lwe.verdict, OvenVerdict::Baked, "{:?}", lwe.diagnostics);
+    assert_eq!(lwe.verdict, OvenVerdict::ParBaked, "{:?}", lwe.diagnostics);
     let lwe_est = lwe.complexity.as_ref().unwrap();
     assert!(lwe_est.overall_provable_bits >= 128.0, "{lwe_est:?}");
     assert!(
@@ -546,7 +548,8 @@ refine benign_names_no_shor_false_positive:
     assert!((e128.overall_provable_bits - 64.0).abs() <= 0.2, "{e128:?}");
 
     let t256 = find_thm(&rep, "sym_256_passes_under_qpt");
-    assert_eq!(t256.verdict, OvenVerdict::Baked, "{:?}", t256.diagnostics);
+    // Spec 15 F3: L2 opaque reductions yield ParBaked (while passing quantum adequacy).
+    assert_eq!(t256.verdict, OvenVerdict::ParBaked, "{:?}", t256.diagnostics);
     let e256 = t256.complexity.as_ref().unwrap();
     assert!(e256.quantum_mode);
     assert!((e256.overall_provable_bits - 128.0).abs() <= 0.2, "{e256:?}");
@@ -558,7 +561,7 @@ refine benign_names_no_shor_false_positive:
     assert!((eproto.overall_provable_bits - 64.0).abs() <= 0.2, "{eproto:?}");
 
     let tbenign = find_thm(&rep, "benign_names_no_shor_false_positive");
-    assert_eq!(tbenign.verdict, OvenVerdict::Baked, "{:?}", tbenign.diagnostics);
+    assert_eq!(tbenign.verdict, OvenVerdict::ParBaked, "{:?}", tbenign.diagnostics);
     assert!(
         !tbenign
             .diagnostics
@@ -616,14 +619,15 @@ refine rsw_3072_classical_ok:
     let (_, rep) = compile_and_prove(src, &ProverConfig::default());
 
     let hyb = find_thm(&rep, "x25519_mlkem_hybrid_kem");
-    assert_eq!(hyb.verdict, OvenVerdict::Baked, "{:?}", hyb.diagnostics);
+    // Spec 15 F3: L2 opaque reductions yield ParBaked (not Burnt / BurntWeak).
+    assert_eq!(hyb.verdict, OvenVerdict::ParBaked, "{:?}", hyb.diagnostics);
     assert!(!hyb
         .diagnostics
         .iter()
         .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP"));
 
     let rsw_c = find_thm(&rep, "rsw_3072_classical_ok");
-    assert_eq!(rsw_c.verdict, OvenVerdict::Baked, "{:?}", rsw_c.diagnostics);
+    assert_eq!(rsw_c.verdict, OvenVerdict::ParBaked, "{:?}", rsw_c.diagnostics);
     let est_c = rsw_c.complexity.as_ref().unwrap();
     assert!(!est_c.quantum_mode);
     assert!(est_c.overall_provable_bits >= 128.0, "{est_c:?}");
@@ -706,26 +710,27 @@ refine dir_mldsa_and_lwe256:
         .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP"));
 
     let gnfs = find_thm(&rep, "dir_gnfs_3072");
-    assert_eq!(gnfs.verdict, OvenVerdict::Baked, "{:?}", gnfs.diagnostics);
+    // Spec 15 F3: L2 opaque reductions yield ParBaked while estimator overrides stay exact.
+    assert_eq!(gnfs.verdict, OvenVerdict::ParBaked, "{:?}", gnfs.diagnostics);
     let gnfs_est = gnfs.complexity.as_ref().unwrap();
     assert!(gnfs_est.overall_provable_bits >= 128.0);
     assert_eq!(gnfs_est.components[0].estimator, "GNFS(3072)");
 
     let prho = find_thm(&rep, "dir_pollard_p384");
-    assert_eq!(prho.verdict, OvenVerdict::Baked, "{:?}", prho.diagnostics);
+    assert_eq!(prho.verdict, OvenVerdict::ParBaked, "{:?}", prho.diagnostics);
     let prho_est = prho.complexity.as_ref().unwrap();
     assert!((prho_est.overall_provable_bits - 192.0).abs() <= 0.2);
     assert_eq!(prho_est.components[0].estimator, "PollardRho/GGM(P-384)");
 
     let grov = find_thm(&rep, "dir_grover_256");
-    assert_eq!(grov.verdict, OvenVerdict::Baked, "{:?}", grov.diagnostics);
+    assert_eq!(grov.verdict, OvenVerdict::ParBaked, "{:?}", grov.diagnostics);
     let grov_est = grov.complexity.as_ref().unwrap();
     assert!(grov_est.quantum_mode);
     assert!((grov_est.overall_provable_bits - 128.0).abs() <= 0.2);
     assert!(grov_est.components[0].estimator.contains("256-bit"));
 
     let pq = find_thm(&rep, "dir_mldsa_and_lwe256");
-    assert_eq!(pq.verdict, OvenVerdict::Baked, "{:?}", pq.diagnostics);
+    assert_eq!(pq.verdict, OvenVerdict::ParBaked, "{:?}", pq.diagnostics);
     let pq_est = pq.complexity.as_ref().unwrap();
     assert!(pq_est.quantum_mode);
     assert!(pq_est.overall_provable_bits >= 128.0, "{pq_est:?}");

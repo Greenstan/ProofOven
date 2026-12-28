@@ -1,4 +1,4 @@
-# Public-Key & Elliptic Curves (`P256`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`, `RSA_OAEP`, `RSA_PSS`)
+# Public-Key & Elliptic Curves (`P256`, `P384`, `Ristretto255`, `BLS12_381`, `batch_ec_mul`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `goldreich_levin_bit`, `RSA_OAEP`, `RSA_PSS`)
 
 Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar multiplication, ElGamal encryption, factoring/QR/DCR public-key primitives (`Rabin`, `GoldwasserMicali`, `Paillier`), the Goldreich-Levin hard-core predicate, and concrete `#![forbid(unsafe_code)]` RFC 8017 `RSA_OAEP` and `RSA_PSS` primitives.
 
@@ -47,9 +47,55 @@ test "P-256 ECDH, curve validation, and group laws":
 
 #### Further Reading
 
-- [NIST FIPS 186-5 — Digital Signature Standard (DSS)](https://csrc.nist.gov/pubs/fips/186-5/final)
-- [SEC 2 — Recommended Elliptic Curve Domain Parameters (secp256r1)](https://www.secg.org/sec2-v2.pdf)
-- [SafeCurves — Choosing Safe Curves for Elliptic-Curve Cryptography](https://safecurves.cr.yp.to/)
+- [NIST FIPS 186-5: Digital Signature Standard (DSS)](https://csrc.nist.gov/pubs/fips/186-5/final)
+- [SEC 2: Recommended Elliptic Curve Domain Parameters (secp256r1)](https://www.secg.org/sec2-v2.pdf)
+- [SafeCurves: Choosing Safe Curves for Elliptic-Curve Cryptography](https://safecurves.cr.yp.to/)
+
+---
+
+## 1b. `P384` / `Curve.P384` (NIST P-384 / secp384r1)
+
+Implemented concretely in pure Rust (`#![forbid(unsafe_code)]`, `STD-01`) over the FIPS 186-5 / SEC 2 `secp384r1` curve (`p = 2^384 - 2^128 - 2^96 + 2^32 - 1`), wired identically under `P384`, `Curve.P384`, and `std.ec.P384`.
+
+| Attribute | Details |
+| :--- | :--- |
+| **Security Status** | `SECURE` *(pure-Rust `secp384r1`; classical 192 b; quantum-broken by Shor)* |
+| **Required Assumptions** | `DLOG(P384)`, `CDH(P384)`, `DDH(P384)` |
+| **Concrete Security** | 192 b classical (Pollard-rho ECDLP) · **0 b quantum** (Shor) |
+| **Standards & Industry Use** | NIST FIPS 186-5, SEC 2 (`secp384r1`), CNSA 1.0, TLS 1.3; high-margin classical curve for non-tight multi-round hybrid reductions (`U` users or `delta` rounds) |
+| **Known Attacks & Pitfalls** | Off-curve points must be rejected on deserialization (`P384.from_bytes` enforces on-curve validation); vulnerable to Shor's algorithm |
+| **ProofOven Detection** | `oven bake --quantum` rejects standalone `DDH(P384)`/`DLOG(P384)` with **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`** |
+| **Recommended Replacement** | Recommended high-margin classical NIST curve; migrate to `MLKEM` (or hybrid `DDH(P384) \| MLWE`) for post-quantum security |
+
+#### API & Signatures
+
+- `P384.G` (alias `P384.generator()`, `Curve.P384.generator()`, `std.ec.P384.generator()`) : canonical `secp384r1` base point
+- `P384.O` (alias `P384.identity()`, `Curve.P384.identity()`) : point at infinity (additive identity)
+- `P384.prime() -> Int` : base field prime `p`
+- `P384.order() -> Int` : prime subgroup order `n`
+- `P384.is_on_curve(P) -> Bool` : validates that `P` is a valid `secp384r1` point (rejects points from other curves such as `P256.G`)
+- `P384.add(P, Q)`, `P384.neg(P)`, `P384.mul(s, P)`, `P384.scalar_mul(P, s)` plus infix `P + Q`, `P - Q`, `s * P`, `P * s`, `-P`
+- `P384.to_bytes(P) -> Byte[*]` : SEC1 encoding (97-byte uncompressed `0x04 || x || y`, or 1-byte `0x00` for infinity)
+- `P384.from_bytes(bs: Byte[*]) -> Point` : decodes uncompressed (97-byte), compressed (49-byte `0x02`/`0x03`), or infinity (1-byte `0x00`) SEC1 encodings and rejects off-curve bytes
+
+#### Runnable Example (NIST P-384 Group Laws & SEC1 Serialization)
+
+```oven
+import std.ec.P384
+
+test "P-384 secp384r1 group laws and SEC1 roundtrip":
+  G = Curve.P384.generator()
+  O = Curve.P384.identity()
+  n = Curve.P384.order()
+
+  assert(G == P384.G and P384.is_on_curve(G))
+  assert(!P384.is_on_curve(P256.G))
+  assert(n * G == O)
+  assert(G + G == 2 * G)
+
+  bs = P384.to_bytes(G)
+  assert(len(bs) == 97 and P384.from_bytes(bs) == G)
+```
 
 ---
 
@@ -126,9 +172,9 @@ Implemented concretely via `ark-bls12-381` under `#![forbid(unsafe_code)]` (zero
 - **Type-III Pairings & BLS Short Signatures:**
   - `BLS12_381.pair(P: G1, Q: G2) -> GT` (alias `BLS12_381.pairing(P, Q)`) — computes asymmetric Type-III bilinear pairing `e(P, Q)`
   - `BLS12_381.pairing_check(P1: G1, Q1: G2, P2: G1, Q2: G2) -> Bool` — checks `e(P1, Q1) == e(P2, Q2)` in one call
-  - `BLS12_381.hash_to_g1(msg: Str | Byte[*]) -> G1` — domain-separated hash-to-`G1`
-  - `BLS12_381.sign(sk: Int, msg: Str | Byte[*]) -> G1` — computes BLS signature `sig = sk * hash_to_g1(msg)`
-  - `BLS12_381.verify(pk: G2, msg: Str | Byte[*], sig: G1) -> Bool` — rejects identity `pk` and invalid subgroup encodings, then verifies `e(sig, G2) == e(hash_to_g1(msg), pk)`
+  - `BLS12_381.hash_to_g1(msg: Str | Byte[*], dst?: Str | Byte[*]) -> G1` : RFC 9380 `hash_to_curve` using `expand_message_xmd(SHA-256)`, Simplified SWU mapping, 11-isogeny, and cofactor clearing into prime-order `G1` (`STD-20`). Defaults to the IETF BLS signature DST `"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_"`, and accepts an optional custom `dst` matching RFC 9380 Appendix J.9.1 test vectors
+  - `BLS12_381.sign(sk: Int, msg: Str | Byte[*]) -> G1` : computes BLS signature `sig = sk * hash_to_g1(msg)`
+  - `BLS12_381.verify(pk: G2, msg: Str | Byte[*], sig: G1) -> Bool` : rejects identity `pk` and invalid subgroup encodings, then verifies `e(sig, G2) == e(hash_to_g1(msg), pk)`
 
 | Parameter | Type | Notes |
 | :--- | :--- | :--- |
@@ -233,7 +279,13 @@ test "Batch EC scalar multiplication across curves":
 - `ElGamal.keygen(curve?) -> (sk, pk)` — generates `(secret_scalar, public_point)`; `curve` defaults to `Ristretto255` (or pass `P256`)
 - `ElGamal.encrypt(pk, m: Int) -> (c1, c2)` — exponential ElGamal ciphertext `(g^r, g^m * pk^r)`
 - `ElGamal.decrypt(sk, ct, max_m?) -> Int` — decrypts `(c1, c2)` by small discrete-log search in `0..=max_m` (`max_m` defaults to `256`)
-- `ElGamal.ThresholdExp(curve?)` — threshold additive-in-exponent ElGamal instance (`zero`, `hom_add`, `rerand_mul`, `partial_dec_with_proof`, `combine_dlog_small`)
+- `ElGamal.ThresholdExp(curve?, threshold?)` : real cryptographic threshold additive-in-exponent ElGamal (`STD-06`) supporting `Ristretto255` (default), `P256`, and `Curve.P384` with zero ambient variable coupling:
+  - `enc.keygen() -> (pk, sk_s, sk_l)` : additive 2-of-2 secret key shares with joint public key `pk = (sk_s + sk_l) * G`
+  - `enc.zero()`, `enc.encrypt(pk, m) -> (ct, wit)`, `enc.encrypt_batch(pk, vec) -> (batch_ct, wit)`
+  - `enc.hom_add(ct1, ct2)`, `enc.rerand_mul(pk, ct_or_batch, scalar_or_weights)` : real curve re-randomization, scalar scaling, and homomorphic inner products
+  - `enc.partial_dec_with_proof(sk_share, ct, domain_tag?) -> (d_r, pi)` : partial decryption paired with a Chaum-Pedersen DLEQ proof bound to `domain_tag`
+  - `enc.verify_partial_dec(d_r, pi, domain_tag?) -> Bool` : verifies the Chaum-Pedersen DLEQ proof and domain tag
+  - `enc.combine_dlog_small(sk_other, d_r, m_max?) -> Int` : combines the second key share and recovers small plaintexts via Baby-Step Giant-Step (BSGS) discrete-log search in `0..=m_max` (returns an error cleanly if outside `0..=m_max`)
 
 | Parameter | Function | Default / Notes |
 | :--- | :--- | :--- |
@@ -453,7 +505,7 @@ Implemented concretely in pure Rust under `#![forbid(unsafe_code)]` (with `MGF1-
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `SECURE` *(concrete `#![forbid(unsafe_code)]` RFC 8017; `>= 3072`-bit modulus required for 128-bit production security; quantum-broken by Shor)* |
+| **Security Status** | `SECURE` *(concrete `#![forbid(unsafe_code)]` RFC 8017; minimum & default `2048`-bit modulus up to `4096` bits; `>= 3072`-bit recommended for 128-bit production security; quantum-broken by Shor)* |
 | **Required Assumptions** | `RSA(N)` + `ROM` (`MGF1-SHA256`) |
 | **Concrete Security** | 112 b (2048 b, legacy transition), 128 b (3072 b), 140 b (4096 b) classical (GNFS) · **0 b quantum** (Shor) |
 | **Standards & Industry Use** | RFC 8017 (PKCS#1 v2.2), NIST SP 800-56B / FIPS 186-5; TLS certificates, S/MIME, code signing, key transport |
@@ -464,14 +516,14 @@ Implemented concretely in pure Rust under `#![forbid(unsafe_code)]` (with `MGF1-
 #### API & Signatures
 
 **`std.pk.RSA_OAEP` (RFC 8017 §7.1 RSAES-OAEP with SHA-256 / MGF1-SHA256):**
-- `RSA_OAEP.keygen(bits?: Nat) -> (pk, sk)` — generates an RSA keypair (`bits` optional; defaults to a fast test/interactive modulus size; use `>= 2048`/`3072` for production bit-security)
-- `RSA_OAEP.encrypt(pk, msg: Byte[*] | Str, label?: Byte[*] | Str) -> Byte[*]` — randomized OAEP encryption bound to optional `label` (defaults to empty bytes `""`)
-- `RSA_OAEP.decrypt(sk, ct: Byte[*], label?: Byte[*] | Str) -> Byte[*] | None` — decrypts and verifies OAEP padding & label hash; returns `None` on invalid padding, tampered ciphertext, or mismatched label
+- `RSA_OAEP.keygen(bits?: Nat, allow_insecure_bits?: Bool) -> (pk, sk)` : generates an RSA keypair (`STD-13`). Defaults to `2048` bits and accepts `2048..=4096` bits. Any request with `bits < 2048` fails closed with an error unless `allow_insecure_bits = true` is passed explicitly (which permits toy moduli down to `512` bits for demos/tests; `< 512` and `> 4096` are always rejected)
+- `RSA_OAEP.encrypt(pk, msg: Byte[*] | Str, label?: Byte[*] | Str) -> Byte[*]` : randomized OAEP encryption bound to optional `label` (defaults to empty bytes `""`)
+- `RSA_OAEP.decrypt(sk, ct: Byte[*], label?: Byte[*] | Str) -> Byte[*] | None` : decrypts and verifies OAEP padding & label hash; returns `None` on invalid padding, tampered ciphertext, or mismatched label
 
 **`std.pk.RSA_PSS` (RFC 8017 §8.1 RSASSA-PSS with SHA-256 / MGF1-SHA256):**
-- `RSA_PSS.keygen(bits?: Nat) -> (pk, sk)` — generates an RSA signing keypair (`bits` optional)
-- `RSA_PSS.sign(sk, msg: Byte[*] | Str, salt_len?: Nat) -> Byte[*]` — probabilistic PSS signature (optional `salt_len`, defaults to SHA-256 digest length `32`)
-- `RSA_PSS.verify(pk, msg: Byte[*] | Str, sig: Byte[*], salt_len?: Nat) -> Bool` — verifies the PSS signature against `(pk, msg, salt_len?)`
+- `RSA_PSS.keygen(bits?: Nat, allow_insecure_bits?: Bool) -> (pk, sk)` : generates an RSA signing keypair using the same `STD-13` bounds (default & minimum `2048` bits, maximum `4096` bits; `< 2048` requires explicit `allow_insecure_bits = true`, minimum `512` bits)
+- `RSA_PSS.sign(sk, msg: Byte[*] | Str, salt_len?: Nat) -> Byte[*]` : probabilistic PSS signature (optional `salt_len`, defaults to SHA-256 digest length `32`)
+- `RSA_PSS.verify(pk, msg: Byte[*] | Str, sig: Byte[*], salt_len?: Nat) -> Bool` : verifies the PSS signature against `(pk, msg, salt_len?)`
 
 #### Runnable Example (Randomized `RSA_OAEP` + Label Binding & `RSA_PSS` Signatures)
 

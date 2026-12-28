@@ -1,19 +1,19 @@
 # 05. Security Proofs & Baking (`oven bake`)
 
-ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file to a **Lean 4 kernel-certified, concrete bit-security proof (`L3`)**. You do not rewrite the protocol into a separate prover language, and the compiler blocks common modeling shortcuts before certification runs.
+ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file through structured security proofs (`L3`) checked by `proofoven-certcheck` and the optional Lean 4 kernel. Under Wave 1' fail-closed semantics (Spec 15 F1-F6), the compiler rejects modeling shortcuts, validates `threat` clauses against a closed grammar, treats tactics without a mechanically checked Core soundness lemma as `admit`-equivalent, and reserves `✓ BAKED` for V3 semantic certificates (Spec 15 Slice 1).
 
 ---
 
 ## 1. Progressive Formalization Levels (`L0` to `L3`)
 
-Declare a file's rigor level with `level L0`..`level L3` (or override on the command line via `oven bake --level L3`):
+Declare a file's rigor level with `level L0`..`level L3` (or override on the command line via `oven bake --level L3`, which enforces the full `L3` rule set even on `L0`-`L2` files):
 
 | Level | Name | Permitted Constructs | What `oven bake` Checks |
 | :---: | :--- | :--- | :--- |
 | **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`) |
-| **L1** | **Runnable** | Concrete algebras/params, `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
-| **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)`, `by lean(...)` | Adequacy Gates 1–6, structural proof & bound ledger -> **`◐ PAR-BAKED`** if any `admit` remains, **`🔥 BURNT`** on broken hops |
-| **L3** | **Certified** | Zero `sketch`, zero `admit`, zero `sorry`, concrete `refine` bounds, proven termination | Independent pure-Rust `proofoven-certcheck` by default (`--certify-rust`), or live Lean 4 kernel (`--certify-lean` / `--certify-both`) + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** or **`⚠ BURNT (WEAK)`** |
+| **L1** | **Runnable** | Concrete algebras/params, structured `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
+| **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)` | Adequacy Gates 1-6, structural proof & exact rational bound ledger -> **`◐ PAR-BAKED`** if any `admit` or unchecked tactic remains (`W_PROVER_UNCHECKED_TACTIC`), **`🔥 BURNT`** on broken hops |
+| **L3** | **Strict / Certified** | Zero `sketch`, zero `admit`, zero unchecked tactics, concrete `refine` bounds, proven termination | Full `L3` rules + `proofoven-certcheck` (`--certify-rust`) or Lean 4 (`--certify-lean` / `--certify-both`) + `#print axioms` audit + concrete bit-security -> currently **`◌ PROOFED`** when structurally clean (`✓ BAKED` is reserved for V3 semantic certificates), **`◔ UNDERBAKED`** on any unchecked tactic or adequacy gap, **`⚠ BURNT (WEAK)`** when `lambda_prov < target` |
 
 ---
 
@@ -25,26 +25,28 @@ Five constructs structure multi-hop proofs inside `.oven`:
 2. **Incremental game diffs (`game H2 = H1 with:`):** Express each hybrid game as a short diff (`replace ... by ...` or `on recv(...)`) instead of duplicating the protocol.
 3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`):** Cover completeness and every corruption pattern in one theorem.
 4. **Inline `~>` hop chains with `| loss:`:** Chain adjacent games with an explicit proof strategy and an explicit advantage loss per hop.
-5. **Bound ledger & concrete `refine`:** `check_bound` verifies the summed hop losses against the theorem's `bound:` claim, then `refine` instantiates concrete groups/lattices and checks provable bit-security against `target:`.
+5. **Exact rational bound ledger & concrete `refine`:** Bound arithmetic uses exact arbitrary-precision rational polynomials (`PRF-19`), and `check_bound` evaluates the declared inequality against the summed hop losses (`PRF-04`). Then `refine` instantiates concrete groups/lattices and checks provable bit-security against `target:`.
 
 ### Proof Strategies (`by <tactic>`)
 
-| Strategy | Syntax & Arguments | When to Use |
-| :--- | :--- | :--- |
-| **`egg`** / **`canonicalize`** | `by egg (rule1, ...)` / `by canonicalize` | Algebraic or game-AST equivalence discharged by direct canonicalization and `proofoven-rewrite` equality saturation (152 Lean-verified rules) with zero-TCB `CryptoExpr` replay |
-| **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Computational game hop reduced to a declared assumption via reduction `RedName` |
-| **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
-| **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Identical-until-bad coupling (`prhl_identical_until_bad`); charges `Pr[flag]` via `bound_lemma` |
-| **`h_coeff`** | `by h_coeff (bad: eps2, ratio: eps1) \| loss: eps1 + eps2` | Patarin's H-Coefficient technique separating bad transcripts (`Pr[Bad] <= eps2`) and good-transcript interpolation ratio (`1 - eps1`) |
-| **`indiff`** | `by indiff (Sim, c = 256, q = 1024) \| loss: q^2 / 2^c` | Maurer-Renner-Holenstein indifferentiability with explicit simulator and length-extension checking |
-| **`agm`** / **`ggm`** | `by agm (Assump, bits = 256, deg = 16) \| loss: ...` | Algebraic/Generic Group Model extraction paired with `in AGM(G)` or `in GGM(G)` threat modifier |
-| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Statistical indistinguishability (perfect secrecy, birthday bounds, leftover hash lemma, lattice Rényi divergence) |
-| **`qrom_o2h`** | `by qrom_o2h (punctured_set) \| loss: 2 * q_H * sqrt(p)` | Quantum Random Oracle One-Way-to-Hiding reprogramming bound under `QPT` |
-| **`forking`** / **`tree_forking`** | `by forking (Assump)` / `by tree_forking (k)` | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols, multi-signatures, and Bulletproofs |
-| **`induct`** | `by induct r in 1..=delta` | Inductive invariant across stateful reactive rounds or recursive IVC folding |
-| **`sim_synth`** | `by sim_synth` | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
-| **`admit`** | `by admit("TODO: reason")` | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
-| **`lean`** | `by lean("ProofOven.MyCustomTheorem")` | Escape hatch pointing to a hand-proved Lean 4 theorem audited by `oven audit-axioms` |
+Under Wave 1' fail-closed semantics (Spec 15 F3), only tactics backed by a mechanically checked Core soundness step pass `L3` without a gap. All other tactics below are parsed and structurally validated, but fail closed as `admit`-equivalent (`◔ UNDERBAKED` with `E_PROVER_UNCHECKED_TACTIC` at `L3`, `◐ PAR-BAKED` with `W_PROVER_UNCHECKED_TACTIC` at `L2`) until their Core soundness lemmas land in Spec 15 slices.
+
+| Strategy | Syntax & Arguments | Wave 1' Status | When to Use |
+| :--- | :--- | :--- | :--- |
+| **`canonicalize`** / unhinted **`egg`** | `by canonicalize` / `by egg` | Checked (`CryptoExpr` replay) | Algebraic or game-AST equivalence discharged by direct canonicalization and `proofoven-rewrite` equality saturation (152 Lean-verified rules) with zero-TCB `CryptoExpr` replay |
+| hinted **`egg`** | `by egg (rule1, ...)` | Fail-closed (`admit`-equivalent) | Named rule hints without a Core step lemma emit `E_PROVER_UNCHECKED_TACTIC` (`L3`) / `W_PROVER_UNCHECKED_TACTIC` (`L2`) |
+| **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Checked for declared `reduction` blocks; opaque `reduce` fails closed | Computational game hop reduced to a declared assumption; verifiable `reduction` blocks check both endpoints, while opaque `using RedName` fails closed |
+| **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Fail-closed (`admit`-equivalent) | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
+| **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Fail-closed (`admit`-equivalent) | Identical-until-bad coupling (`prhl_identical_until_bad`); charges `Pr[flag]` via `bound_lemma` |
+| **`h_coeff`** | `by h_coeff (bad: eps2, ratio: eps1) \| loss: eps1 + eps2` | Fail-closed (`admit`-equivalent) | Patarin's H-Coefficient technique separating bad transcripts (`Pr[Bad] <= eps2`) and good-transcript interpolation ratio (`1 - eps1`) |
+| **`indiff`** | `by indiff (Sim, c = 256, q = 1024) \| loss: q^2 / 2^c` | Fail-closed (`admit`-equivalent) | Maurer-Renner-Holenstein indifferentiability with explicit simulator and length-extension checking |
+| **`agm`** / **`ggm`** | `by agm (Assump, bits = 256, deg = 16) \| loss: ...` | Fail-closed (`admit`-equivalent) | Algebraic/Generic Group Model extraction paired with `in AGM(G)` or `in GGM(G)` threat modifier |
+| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | Fail-closed (`admit`-equivalent) | Statistical indistinguishability (perfect secrecy, birthday bounds, leftover hash lemma, lattice Rényi divergence) |
+| **`forking`** | `by forking (Assump)` | Fail-closed (`admit`-equivalent) | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols and multi-signatures |
+| **`sim_synth`** | `by sim_synth` | Fail-closed (`admit`-equivalent) | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
+| **`admit`** | `by admit("TODO: reason")` | Open gap | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
+
+> **Planned Tactics (Not Yet Implemented, `PRF-12`):** `qrom_o2h`, `tree_forking`, `induct`, and `lean` are not implemented in the current prover parser/checker and are deferred to later Spec 15 slices. While supporting Lean modules (`ProofOven.DensitySem`, `ProofOven.Kernel.TreeForking`, `ProofOven.Quantum`) exist in the repository, these four `.oven` tactic keywords cannot be invoked today.
 
 ### Typed Indistinguishability Operators (`~=`, `~=_c`, `~=_s`, `===`)
 
@@ -92,10 +94,10 @@ ProofOven supports eleven cryptographic proof paradigms out of the box. Choose t
 | Proof Method | Claim / Entry Point | Typical Targets |
 | :--- | :--- | :--- |
 | **3.1 Game-Based (IND / Hybrid / Identical-Until-Bad)** | `claim: Real ~= Ideal` + `game H2 = H1 with:` | IND-CPA, IND-CCA, PRF/PRP, multi-user encryption, key indistinguishability |
-| **3.2 Proof by Reduction & Rewinding** | `by reduce Assump using Red`, `by forking`, `by tree_forking` | ElGamal (`DDH`), Schnorr/Fiat-Shamir (`DLOG`), FROST, Bulletproofs |
+| **3.2 Proof by Reduction & Rewinding** | `by reduce Assump using Red`, `by forking` | ElGamal (`DDH`), Schnorr/Fiat-Shamir (`DLOG`), FROST, Bulletproofs |
 | **3.3 Simulation-Based & UC (`realizes`)** | `functionality F`, `simulator Sim`, `claim: Pi realizes F` | ZK, MPC, PSI/PSI-CA, Path ORAM, stateful reactive protocols |
 | **3.4 Information-Theoretic, Statistical & DP** | `bound: 0`, `by stat_tvd`, `by renyi`, `ProofOven.Measure` | OTP, Shamir secret sharing, birthday/LHL bounds, lattice noise flooding, DP |
-| **3.5 Post-Quantum & QROM** | `--quantum`, `QROM`, `by qrom_o2h`, `DDH \| MLWE` | ML-KEM (Fujisaki-Okamoto), hybrid KEMs, BB84 QKD |
+| **3.5 Post-Quantum & QROM** | `--quantum`, `QROM`, `DDH \| MLWE` | ML-KEM (Fujisaki-Okamoto), hybrid KEMs, BB84 QKD |
 | **3.6 Symbolic / Dolev-Yao (Horn & MSR)** | `oven attack --pillar proto` / `symbolic_msr` | Secrecy, authentication, injective agreement, replay in unbounded sessions |
 | **3.7 Symmetric Provable Resistance** | `oven attack --pillar sym --certify-lrat` / `--sym-mode` | Active S-box lower bounds, impossible differentials, boomerangs, division property |
 | **3.8 H-Coefficient Method (`by h_coeff`)** | `by h_coeff (bad: ..., ratio: ...)` | Even-Mansour, Feistel, AEAD/MAC modes (`GCM`, `OCB`, `CBC-MAC`), Sponge |
@@ -166,15 +168,15 @@ module MultiUser_PKE(secparam lambda = 128):
     params:  G = Curve.P256   // 128 b - 30 b = 98 b -> flags BURNT (WEAK)! Use Curve.P384 to pass.
 ```
 
-Running `oven bake` on `Curve.P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`** (`E_COMPLEX_TIGHTNESS_COLLAPSE`) because the 30-bit hybrid loss drops provable security from 128 bits to 98 bits. Switching `params: G = Curve.P384` (192 bits - 30 bits = 162 bits >= 128 bits) turns the verdict to **`✓ BAKED`**.
+Running `oven bake` on `Curve.P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`** (`E_COMPLEX_TIGHTNESS_COLLAPSE`) because the 30-bit hybrid loss drops provable security from 128 bits to 98 bits. Switching `params: G = Curve.P384` (192 bits - 30 bits = 162 bits >= 128 bits) clears the bit-security failure (leaving `◐ PAR-BAKED` at `L2` because `by hybrid` currently fails closed with `W_PROVER_UNCHECKED_TACTIC`).
 
 #### Identical-Until-Bad (`by bad_event`)
 
-For games that behave identically unless a failure event fires (such as a Random Oracle collision or invalid extraction), patch the game with `game H2 = H1 with:` to set a boolean flag, then apply `by bad_event(flag) using bound_lemma | loss: eps`. In Lean 4, this corresponds to `prhl_identical_until_bad` and emits a typed `BadEventEvidence` record.
+For games that behave identically unless a failure event fires (such as a Random Oracle collision or invalid extraction), patch the game with `game H2 = H1 with:` to set a boolean flag, then apply `by bad_event(flag) using bound_lemma | loss: eps`. In Lean 4, this corresponds to `prhl_identical_until_bad` and emits a typed `BadEventEvidence` record. Under Wave 1' fail-closed semantics, `by bad_event` behaves as `admit`-equivalent (`W_PROVER_UNCHECKED_TACTIC` at `L2`, `E_PROVER_UNCHECKED_TACTIC` at `L3`) until its Core soundness lemma lands.
 
 ---
 
-### 3.2 Proof by Reduction & Rewinding (`reduce`, `forking`, `tree_forking`)
+### 3.2 Proof by Reduction & Rewinding (`reduce`, `forking`)
 
 A reduction step (`by reduce Assump using RedName | loss: ...`) shows that any adversary distinguishing two games can be wrapped by `RedName` to break a declared hardness assumption (`DDH`, `DLOG`, `PRF`, `MLWE`, `ZKP.KnowledgeSoundness`).
 
@@ -274,7 +276,7 @@ How `oven bake` checks a verifiable `reduction` hop:
 
 **Built-in checks on reductions:**
 - **Declaration & cone hygiene (Gate 4):** Every assumption referenced in `by reduce` or `by forking` must appear in the theorem's `assuming ...` or `requires ...` header (`E_ADEQ_UNDECLARED_ASSUMPTION`).
-- **ROM requirement for forking:** `by forking` / `by tree_forking` requires a declared `ROM` (`E_PROVER_FORKING_REQUIRES_ROM`) and is backed by `ProofOven.Kernel.TreeForking` (AFK21 / BN06).
+- **ROM requirement for forking:** `by forking` requires a declared `ROM` (`E_PROVER_FORKING_REQUIRES_ROM`) and is paired with `ProofOven.Kernel.TreeForking` (AFK21 / BN06); under Wave 1' fail-closed rules, `by forking` behaves as `admit`-equivalent until its Core extraction lemma is wired into V3 certificates. (`by tree_forking` is planned and not yet implemented in the prover.)
 - **Automated `ReductionFalsifier`:** Before certifying, `oven bake` checks for broken guessing reductions (such as claiming `Adv(B) = (1/4) * Adv(A)` when wrong-guess branches do not cancel) and halts with **`🔥 BURNT`** (`E_REDUCTION_FALSIFIED`). See [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md).
 
 ---
@@ -381,7 +383,7 @@ For protocols composed inside larger systems or run concurrently across `m` sess
 
 Unconditional and statistical security proofs hold even against computationally unbounded adversaries (`threat unbounded passive (...)`).
 
-- **Perfect secrecy (`bound: 0`):** Use `by stat_tvd (shannon_otp_uniform)` or `by stat_tvd (vandermonde_uniform_poly)` with `loss: 0`. `oven bake` certifies IT protocols as **`✓ BAKED`** without requiring a computational assumption or `refine` parameter sweep.
+- **Perfect secrecy (`bound: 0`):** Use `by stat_tvd (shannon_otp_uniform)` or `by stat_tvd (vandermonde_uniform_poly)` with `loss: 0`. IT proofs do not require a computational assumption or `refine` parameter sweep; under Wave 1' fail-closed rules, `by stat_tvd` and `by renyi` emit `W_PROVER_UNCHECKED_TACTIC` (`L2`) / `E_PROVER_UNCHECKED_TACTIC` (`L3`) until their Core statistical soundness lemmas are ported.
 - **Statistical distance (`by stat_tvd`):** Covers birthday collision bounds, Leftover Hash Lemma, Schwartz-Zippel, Lagrange interpolation, and noise smearing. Emits a typed `StatisticalEvidence` payload checked in `HopProof.lean`.
 - **Rényi divergence (`by renyi (alpha = 2)`):** Used in lattice/FHE proofs (such as Falcon or noise-flooding) where Rényi divergence gives tighter concrete parameters than raw TVD.
 - **Differential Privacy (`ProofOven.Measure`):** Isolated Tier-B measure library supporting basic/advanced DP composition and CKKS approximate-arithmetic noise bounds (see `tests/phase05/ex22_ppml_fhe_mpc_dp.oven`).
@@ -419,13 +421,13 @@ module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
 
 ---
 
-### 3.5 Post-Quantum & QROM Proofs (`--quantum`, `qrom_o2h`, Hybrid Combiners)
+### 3.5 Post-Quantum & QROM Proofs (`--quantum`, QROM Hygiene, Hybrid Combiners)
 
 Pass `--quantum` (or declare `threat ... (QPT) in QROM(H)`) to enable post-quantum proof rules:
 
 1. **Quantum-broken assumption rejection (Gate 4):** Standalone `DDH`, `DLOG`, `RSA`, or `Factoring` under `--quantum` fails immediately with **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`**. Migrate to lattice/hash assumptions (`MLWE`, `MSIS`, `LWE`, `CRHF`) or combine classical + PQ assumptions with the **`|`** disjunction combiner (`assuming DDH(G) | MLWE(3, 256, 3329, 2)`).
 2. **QROM oracle hygiene (Gate 3):** Classical `ROM` under `QPT` fails with `E_ADEQ_QUANTUM_RO_MISMATCH`, and inspecting `RO.query_list` in `QROM` fails with `E_ADEQ_QROM_CLASSICAL_INSPECT` (since quantum superposition queries cannot be classically recorded).
-3. **One-Way-to-Hiding (`by qrom_o2h`):** Supports standard O2H, Semi-Classical O2H, Double-Sided O2H, and Measure-and-Reprogram (`QromO2hEvidence`), discharged axiom-free in Layer-2 `ProofOven.DensitySem`.
+3. **One-Way-to-Hiding (planned tactic):** Layer-2 `ProofOven.DensitySem` mechanizes Semi-Classical O2H and Unruh O2H in Lean 4, while the `.oven` `by qrom_o2h` tactic itself is planned and not yet implemented in the prover (`PRF-12`).
 4. **Linear quantum no-cloning:** `Qubit` and `QReg` variables are linearly typed; cloning or double-measuring a quantum register is rejected at compile time with `E_TYPE_LINEAR_USE_AFTER_MOVE`.
 
 #### Example: NIST FIPS 203 ML-KEM-768 in QROM
@@ -590,16 +592,27 @@ Every `oven bake` invocation terminates in one of eight deterministic verdicts (
 
 | Verdict | Badge | Formal Meaning | Exit Code |
 | :--- | :--- | :--- | :---: |
-| **`BAKED`** | `✓ BAKED` | **L3 Certified Secure:** zero `admit`, Lean 4 kernel verified, `#print axioms` clean, Gate 5 non-vacuity passed, and either IT (`eps = 0` / stat `>= target`) or Computational with `lambda_prov >= target` (classical & quantum when `--quantum`) | `0` |
-| **`PROOFED`** | `◌ PROOFED` | **Runs Clean, Not Certified:** no attack, broken hop, or adequacy failure found, but the run is not an L3 bake with a verified Lean 4 certificate (L0–L2 file, `--no-lean`, or no Lean workspace). The JSON `uncertified_reason` field says why | `0` (`2` with `--strict`) |
-| **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** file compiles without errors, but declares no security claims, theorems, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions (emits `W_BAKE_NO_CLAIMS`). `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
-| **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1–6 passed, checked hops & bound algebra valid, zero attacks found, but `>= 1` open `admit` remains | `0` (`2` with `--strict`) |
-| **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model or Budget Exhausted:** Blocked by Adequacy Gates 1–6, missing assumption, or solver budget timeout (`Inconclusive`) | `3` |
+| **`BAKED`** | `✓ BAKED` | **V3 Semantic Certificate (Reserved, Spec 15 F1):** Reserved for V3 semantic Core certificates (Spec 15 Slice 1) with zero `admit`, zero unchecked tactics, verified semantic kernel proof, clean `#print axioms`, Gate 5 non-vacuity, and `lambda_prov >= target`. Not emitted until Spec 15 Slice 1 lands | `0` |
+| **`PROOFED`** | `◌ PROOFED` | **Structurally Clean, Not V3-Certified:** Current best verdict for structurally clean `L3` runs (and clean `L0`-`L2` runs with no open gaps). No attack, broken hop, unchecked tactic, or adequacy failure was found; JSON `uncertified_reason` reports `"structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"` on clean L3 runs | `0` (`2` with `--strict`) |
+| **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** File compiles without errors, but declares no security claims, theorems, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions (emits `W_BAKE_NO_CLAIMS`). `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
+| **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1-6 passed, checked hops & exact rational bound algebra valid, zero attacks found, but `>= 1` open `admit` or unchecked tactic (`W_PROVER_UNCHECKED_TACTIC`) remains | `0` (`2` with `--strict`) |
+| **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model, Unchecked Tactic at L3, or Budget Exhausted:** Blocked by Adequacy Gates 1-6, unchecked tactics at `L3` (`E_PROVER_UNCHECKED_TACTIC`), missing assumption, invalid threat (`E_THREAT_INVALID`), or solver budget timeout (`Inconclusive`) | `3` |
 | **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |
 | **`BURNT`** | `🔥 BURNT` | **Broken Claim or Falsified Reduction:** Claim-matched independently re-executed `AttackWitness`, `ReductionFalsifier` counterexample (e.g., invalid `1/4` guessing reduction), failing reduction hop, or Lean kernel rejection | `5` |
 | **`RAW`** | `✗ RAW` | **Compilation / Static Typing Error:** Syntax error, type mismatch, linear qubit cloning, constant-time violation, or `E_PROOF_IMPURE_IO` | `1` |
 
 When a protocol or claim is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints a **Burnt Forensics** report showing the exact failing game-hop edge, the root cause (capability gap, secret escape, falsified inequality, or attack witness), a one-line `oven trace ... --tui` replay command, and a concrete repair recipe.
+
+### 5.3 Wave 1' Fail-Closed Prover Semantics (Spec 15 F1-F6)
+
+Wave 1' enforces six fail-closed invariants across `proofoven-ir`, `proofoven-prover`, and `oven bake` so unproven steps are never silently certified:
+
+1. **`✓ BAKED` reserved for V3 semantic certificates (F1):** Structurally clean `L3` proofs (even with `--certify-lean` or `--certify-both`) currently return **`◌ PROOFED`** with `uncertified_reason` noting that the file is structurally checked and V3 semantic certificates are pending Spec 15 Slice 1.
+2. **Effectful game lowering (F2):** `game_lower` treats adversary calls, oracle calls, and randomized sampling as observable effects, prohibiting common subexpression elimination, reordering, or dead-code elimination across them.
+3. **Unchecked tactics fail closed as `admit`-equivalent (F3):** Tactics lacking a mechanically checked Core soundness lemma (`bad_event`, `h_coeff`, `indiff`, `agm`/`ggm`, `stat_tvd`/`renyi`, `forking`, `hybrid`, `sim_synth`, hinted `egg`, opaque `reduce`, and `realizes`/`indiff` claims without verified simulator proofs) emit **`E_PROVER_UNCHECKED_TACTIC`** (`◔ UNDERBAKED`) at `L3` and **`W_PROVER_UNCHECKED_TACTIC`** (`◐ PAR-BAKED`) at `L2`.
+4. **Unlinked game theorems flagged explicitly (F4):** Free-standing `theorem` declarations over abstract `game` blocks that are not linked to a declared `scheme` or `protocol` emit **`W_PROVER_UNLINKED_GAMES`** so reviewers can see immediately that the games are standalone.
+5. **Structured `threat` grammar & corruption coverage (F5, F6):** `threat` clauses on `protocol`, `theorem`, and `lemma` declarations are validated against a closed structured grammar covering corruption modes (`semi-honest`, `malicious`, `covert`, `byzantine`, `mobile`, `chosen-plaintext`, `chosen-ciphertext`, `chosen-message`, etc.), adaptivity (`static`, `adaptive`, `mobile`), adversary class (`PPT`, `QPT`, `unbounded`), thresholds, idealized models (`in ROM(...)`, `QROM(...)`, `AGM(...)`, `GGM(...)`), and optional quoted `label "..."` notes. Unknown, misspelled, malformed, or contradictory tokens fail with **`E_THREAT_INVALID`** (with did-you-mean hints), and required corruption cases are derived directly from the parsed threat.
+6. **Full `--level L3` enforcement & exact rational bound algebra (F6, `PRF-04`, `PRF-19`):** Passing `--level L3` enforces the full `L3` rule set even on `L0`-`L2` source files. Advantage bounds and `check_bound` checks are evaluated using exact arbitrary-precision rational polynomial algebra (`ExactRat` / `BoundPoly`) rather than floating-point approximation or string comparison.
 
 ### 5.1 Claim-Gated `BURNT` Rule
 

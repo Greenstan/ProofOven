@@ -1,0 +1,22 @@
+// Category F02 (Spec 14 PRF-03): Statistical claim `~=_s` with `requires DDH(G)`.
+// Expected: must NEVER be Baked (fails closed as Burnt with E_PROVER_STAT_COMPUTATIONAL_ASSUMP).
+
+level L3
+module F02_StatRequiresDDH(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem stat_bypass_via_requires
+    requires DDH(G)
+    threat   unbounded passive
+    claim:   G0 ~=_s G1
+    bound:   0
+  proof:
+    G0 ~> G1 by egg | loss: 0

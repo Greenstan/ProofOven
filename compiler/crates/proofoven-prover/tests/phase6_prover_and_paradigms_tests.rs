@@ -237,22 +237,36 @@ refine schnorr_fs_lowered:
   params: G = Curve.P521
 "#;
     let (_, sch_rep) = compile_and_prove(schnorr_src, &ProverConfig::default());
+    // Spec 15 F3: `by forking` is an unchecked tactic until Core soundness porting lands,
+    // so L3 fails closed to `Underbaked` (`E_PROVER_UNCHECKED_TACTIC`), while the preceding
+    // `by canonicalize` hop remains mechanically verified.
     assert_eq!(
         sch_rep.verdict,
-        OvenVerdict::Baked,
-        "Schnorr/FS failed: {:?}",
+        OvenVerdict::Underbaked,
+        "Schnorr/FS expected Underbaked under Spec 15 F3: {:?}",
         sch_rep.diagnostics
     );
+    assert!(sch_rep
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
+    let sch_thm = find_thm(&sch_rep, "schnorr_fs_lowered");
+    assert_eq!(sch_thm.hops[0].status, HopStatus::Verified);
 
-    // 5) PSI-CA — flagship benchmark
+    // 5) PSI-CA — flagship benchmark (Spec 15 F3: `realizes` + unchecked tactics fail closed at L3)
     let psi_ca_src = include_str!("../../../../benchmarks/psi/psi_ca.oven");
     let (_, psi_rep) = compile_and_prove(psi_ca_src, &ProverConfig::default());
     assert_eq!(
         psi_rep.verdict,
-        OvenVerdict::Baked,
-        "PSI-CA failed: {:?}",
+        OvenVerdict::Underbaked,
+        "PSI-CA expected Underbaked under Spec 15 F3: {:?}",
         psi_rep.diagnostics
     );
+    assert!(psi_rep
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
+    assert!(find_thm(&psi_rep, "psi_ca_malicious_security").bound_algebra_valid);
 }
 
 // ============================================================================
@@ -280,14 +294,20 @@ proof:
   Real_EM ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256
 "#;
     let (_, rep) = compile_and_prove(em_ok, &ProverConfig::default());
+    // Spec 15 F3: `by h_coeff` runs structural checks then fails closed at L3 (`Underbaked`)
+    // until Core soundness porting lands.
     assert_eq!(
         rep.verdict,
-        OvenVerdict::Baked,
-        "Even-Mansour H-Coeff should be Baked: {:?}",
+        OvenVerdict::Underbaked,
+        "Even-Mansour H-Coeff expected Underbaked under Spec 15 F3: {:?}",
         rep.diagnostics
     );
+    assert!(rep
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
     let thm = find_thm(&rep, "even_mansour_hcoeff_l3");
-    assert_eq!(thm.hops[0].status, HopStatus::Verified);
+    assert_eq!(thm.hops[0].status, HopStatus::Admitted);
     assert!(thm.hops[0].detail.contains("h_coeff["));
 
     // Negative 1: Omit bad-transcript probability (`MUT-HCOEFF-OMIT-BAD`)
@@ -341,10 +361,11 @@ proof:
   Real_EM ~> Ideal_PRP by h_coeff (bad: 3/4, ratio: 1/2) | loss: 5/4
 "#;
     let (_, rep_vac) = compile_and_prove(em_vacuous, &ProverConfig::default());
+    // Spec 15 F3: `W_HCOEFF_VACUOUS_BOUND` still fires, while L3 unchecked-tactic gate yields `Underbaked`.
     assert_eq!(
         rep_vac.verdict,
-        OvenVerdict::BurntWeak,
-        "eps1 + eps2 >= 1 must be flagged BurntWeak: {:?}",
+        OvenVerdict::Underbaked,
+        "eps1 + eps2 >= 1 at L3 yields Underbaked with W_HCOEFF_VACUOUS_BOUND: {:?}",
         rep_vac.diagnostics
     );
     assert!(rep_vac
@@ -365,14 +386,19 @@ proof:
   Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: q^2 / 2^256
 "#;
     let (_, rep) = compile_and_prove(sponge_ok, &ProverConfig::default());
+    // Spec 15 F3: `by indiff` and `indiff` claims fail closed at L3 (`Underbaked`) until Core porting lands.
     assert_eq!(
         rep.verdict,
-        OvenVerdict::Baked,
-        "Sponge/Keccak indiff should be Baked: {:?}",
+        OvenVerdict::Underbaked,
+        "Sponge/Keccak indiff expected Underbaked under Spec 15 F3: {:?}",
         rep.diagnostics
     );
+    assert!(rep
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
     let thm = find_thm(&rep, "sponge_keccak_indiff_l3");
-    assert_eq!(thm.hops[0].status, HopStatus::Verified);
+    assert_eq!(thm.hops[0].status, HopStatus::Admitted);
     assert!(thm.hops[0].detail.contains("indiff[sim=Sim_Sponge"));
 
     // Negative 1: Plain un-chopped Merkle-Damgard (`MUT-INDIFF-UNCOOKED-MD`)
@@ -448,14 +474,19 @@ proof:
   Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))
 "#;
     let (_, rep_ok) = compile_and_prove(kzg_ok, &ProverConfig::default());
+    // Spec 15 F3: `by agm` runs structural checks then fails closed at L3 (`Underbaked`) until Core porting lands.
     assert_eq!(
         rep_ok.verdict,
-        OvenVerdict::Baked,
-        "KZG in classical AGM(G) should be Baked: {:?}",
+        OvenVerdict::Underbaked,
+        "KZG in classical AGM(G) expected Underbaked under Spec 15 F3: {:?}",
         rep_ok.diagnostics
     );
+    assert!(rep_ok
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
     let thm = find_thm(&rep_ok, "kzg_eval_binding_agm_l3");
-    assert_eq!(thm.hops[0].status, HopStatus::Verified);
+    assert_eq!(thm.hops[0].status, HopStatus::Admitted);
     assert!(thm.hops[0].detail.contains("agm[bits=256"));
 
     // Negative 1: Same classical AGM(G) theorem checked under `--quantum` MUST trigger

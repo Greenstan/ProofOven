@@ -150,7 +150,8 @@ test "smoke":
     let override_json: serde_json::Value = serde_json::from_slice(&override_out.stdout).unwrap();
     assert_eq!(override_json["seed"], "0x0000000000000063");
 
-    // 3. `oven bake --profile camera-ready` with NO <file> argument exits 2 (PAR-BAKED under strict = true)
+    // 3. `oven bake --profile camera-ready` with NO <file> argument overrides level L1 -> L3
+    // Wave 1' (Spec 15 F6): effective level L3 enforces E_L3_ADMIT_FORBIDDEN -> Underbaked (exit 3).
     let bake_out = Command::new(oven_bin())
         .current_dir(&tmp)
         .args(["bake", "--profile", "camera-ready", "--format", "json"])
@@ -158,15 +159,20 @@ test "smoke":
         .expect("oven bake failed");
     assert_eq!(
         bake_out.status.code(),
-        Some(2),
+        Some(3),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&bake_out.stdout),
         String::from_utf8_lossy(&bake_out.stderr)
     );
     let bake_json: serde_json::Value = serde_json::from_slice(&bake_out.stdout).unwrap();
     assert_eq!(bake_json["level"], "L3");
-    assert_eq!(bake_json["strict"], true);
-    assert_eq!(bake_json["verdict"], "ParBaked");
+    assert_eq!(bake_json["verdict"], "Underbaked");
+    assert!(
+        bake_json["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_L3_ADMIT_FORBIDDEN")),
+        "expected E_L3_ADMIT_FORBIDDEN in {bake_json}"
+    );
 
     // 4. `--manifest` works from an unrelated directory
     let other_dir = make_temp_dir("other");

@@ -39,9 +39,10 @@ fn phase5_exotic_scorecard_24_of_24_and_mutants_caught() {
     assert_eq!(json["present_count"].as_u64(), Some(24));
     assert_eq!(json["passed_count"].as_u64(), Some(24));
     let avg = json["overall_average_score"].as_f64().unwrap_or(0.0);
+    // Wave 1' (Spec 15 F3): 9 of 24 exotic protocols use unchecked tactics (17/20), yielding 18.875 avg.
     assert!(
-        avg >= 19.5,
-        "expected >= 19.5 average exotic score across all 24 protocols, got {avg}"
+        avg >= 18.5,
+        "expected >= 18.5 average exotic score across all 24 protocols under Wave 1' F3, got {avg}"
     );
 
     let protos = json["protocols"].as_array().expect("protocols array");
@@ -81,9 +82,11 @@ fn phase5_basic_to_advanced_protocols_check_test_bake_and_artifact_verify() {
             .args(["--format", "json"])
             .output()
             .expect("run oven verify-artifact");
+        // Wave 1' (Spec 15 F3): basic_01..04 use unchecked tactics at L3 (stat_tvd, hinted egg, etc.),
+        // so verify-artifact fails closed with badge_tier=Failed, verdict=Underbaked, E_PROVER_UNCHECKED_TACTIC.
         assert!(
-            verify_out.status.success(),
-            "oven verify-artifact failed on {file}:\n{}\n{}",
+            !verify_out.status.success(),
+            "oven verify-artifact expected F3 fail-closed on {file}:\n{}\n{}",
             String::from_utf8_lossy(&verify_out.stdout),
             String::from_utf8_lossy(&verify_out.stderr)
         );
@@ -91,8 +94,18 @@ fn phase5_basic_to_advanced_protocols_check_test_bake_and_artifact_verify() {
             serde_json::from_slice(&verify_out.stdout).expect("parse artifact json");
         assert_eq!(
             badge["badge_tier"].as_str(),
-            Some("Gold / Certified"),
-            "expected Gold / Certified badge on {file}, got {badge}"
+            Some("Failed"),
+            "expected Failed badge under Wave 1' F3 on {file}, got {badge}"
+        );
+        assert_eq!(
+            badge["verdict"].as_str(),
+            Some("Underbaked"),
+            "expected Underbaked verdict under Wave 1' F3 on {file}, got {badge}"
+        );
+        let badge_str = badge.to_string();
+        assert!(
+            badge_str.contains("E_PROVER_UNCHECKED_TACTIC"),
+            "expected E_PROVER_UNCHECKED_TACTIC in verify-artifact output for {file}: {badge}"
         );
     }
 

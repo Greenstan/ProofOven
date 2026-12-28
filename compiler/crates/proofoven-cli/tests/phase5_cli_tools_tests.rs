@@ -399,17 +399,20 @@ fn verify_artifact_gold_silver_burnt_and_svg_badge() {
         serde_json::from_slice(&gold_out.stdout).expect("parse gold JSON");
     assert_eq!(gold_json["schema"], "ArtifactBadgeV1");
     assert_eq!(gold_json["ok"], true);
-    assert_eq!(gold_json["badge_tier"], "Gold / Certified");
+    // Wave 1' (Spec 15 F1): clean L3 V1/V2 artifacts award Silver / Functional
+    // ("Structurally Checked (V3 Pending)") until V3 semantic certificates land in Slice 1.
+    assert_eq!(gold_json["badge_tier"], "Silver / Functional");
+    assert_eq!(gold_json["cert_backend"], "Structurally Checked (V3 Pending)");
     assert_eq!(gold_json["rigor_level"], "L3");
     assert_eq!(gold_json["open_admits"], 0);
     assert_eq!(gold_json["kitchen_manifest_included"], true);
     let short_hash = gold_json["short_blake3"].as_str().expect("short_blake3");
     assert_eq!(short_hash.len(), 12);
 
-    assert!(gold_svg.is_file(), "gold SVG badge should be written");
+    assert!(gold_svg.is_file(), "clean L3 SVG badge should be written");
     let svg_text = fs::read_to_string(&gold_svg).unwrap();
     assert!(svg_text.contains("<svg") && svg_text.contains("</svg>"));
-    assert!(svg_text.contains("ProofOven Verified · L3 Certified"));
+    assert!(svg_text.contains("ProofOven Functional · L3 Structurally Checked (V3 Pending)"));
     assert!(svg_text.contains(&format!("BLAKE3:{short_hash}")));
 
     // 2. Silver / Functional (Par-Baked with open admit_hop)

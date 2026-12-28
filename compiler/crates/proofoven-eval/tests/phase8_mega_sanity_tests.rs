@@ -561,13 +561,15 @@ fn mega_sanity_10000_plus_randomized_differential_parity() {
         seed: 8017_2026,
         ..Default::default()
     });
+    // STD-13: explicit allow_insecure_bits=true opt-in for fast 768-bit parity test keys
+    let allow_toy = [("allow_insecure_bits".to_string(), Value::Bool(true))];
     let Value::Tuple(kp1) =
-        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut prep).unwrap()
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut prep).unwrap()
     else {
         unreachable!()
     };
     let Value::Tuple(kp2) =
-        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut prep).unwrap()
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut prep).unwrap()
     else {
         unreachable!()
     };
@@ -1275,8 +1277,10 @@ fn mega_sanity_8_threads_concurrent_stdlib_and_determinism_stress() {
         seed: 0x7777,
         ..Default::default()
     });
+    // STD-13: explicit allow_insecure_bits=true opt-in for fast 768-bit stress test key
+    let allow_toy = [("allow_insecure_bits".to_string(), Value::Bool(true))];
     let Value::Tuple(rsa_kp) =
-        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut prep).unwrap()
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut prep).unwrap()
     else {
         unreachable!()
     };
@@ -1584,8 +1588,10 @@ fn mega_sanity_500_plus_error_semantics_parity_stress() {
     }
 
     // 6) RSA-OAEP & RSA-PSS malformed padding, truncated/oversized ciphertexts, bad salt len (100 calls)
+    // STD-13: explicit allow_insecure_bits=true opt-in for fast 768-bit stress test key
+    let allow_toy = [("allow_insecure_bits".to_string(), Value::Bool(true))];
     let Value::Tuple(rsa_kp) =
-        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &[], &mut prep).unwrap()
+        call_builtin("RSA_OAEP.keygen", &[Value::Int(768)], &allow_toy, &mut prep).unwrap()
     else {
         unreachable!()
     };

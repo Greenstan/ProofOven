@@ -1,15 +1,18 @@
 use crate::bake::{
     certify_prover_report, extract_security_claims, gate_analysis_against_claims,
-    inject_legacy_primitive_protocol_witnesses, Stage4CertOptions,
+    inject_legacy_primitive_protocol_witnesses, lower_and_check_with_level, Stage4CertOptions,
 };
 use crate::common::{
     build_eval_options, dedup_diagnostics, emit_io_error, is_valid_lean_root, level_name,
+    parse_level,
 };
+use crate::kitchen::KitchenManifest;
 use crate::mutate::run_soundness_mutant_suite;
 use crate::render::{render_card, RenderConfig};
+use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
 use proofoven_cryptanalysis::run_l1_falsifier;
 use proofoven_eval::EvalOptions;
-use proofoven_ir::{check_adequacy, lower_and_check, OvenVerdict, Severity};
+use proofoven_ir::{check_adequacy, OvenVerdict, Severity};
 use proofoven_lean_bridge::audit_axioms_and_bijection;
 use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::{Level, Spanned, TopDecl};
@@ -135,6 +138,7 @@ fn format_badge_status_text(
     open_admits: usize,
     verdict: OvenVerdict,
     short_blake3: &str,
+    structurally_checked_l3: bool,
 ) -> String {
     match badge_tier {
         "Gold / Certified" => {
@@ -146,6 +150,10 @@ fn format_badge_status_text(
         "Silver / Functional" => {
             if open_admits > 0 || verdict == OvenVerdict::ParBaked {
                 format!("ProofOven Functional · Par-Baked · BLAKE3:{short_blake3}")
+            } else if structurally_checked_l3 {
+                format!(
+                    "ProofOven Functional · {rigor_level} Structurally Checked (V3 Pending) · BLAKE3:{short_blake3}"
+                )
             } else {
                 format!(
                     "ProofOven Functional · {rigor_level} Executable · BLAKE3:{short_blake3}"
@@ -158,15 +166,20 @@ fn format_badge_status_text(
 
 /// Render an editorial charcoal-and-hearth SVG conference verification badge.
 pub fn render_verification_badge_svg(badge: &ArtifactBadgeV1) -> String {
-    let status_text = format_badge_status_text(
-        &badge.badge_tier,
-        &badge.rigor_level,
-        &badge.cert_backend,
-        badge.no_lean,
-        badge.open_admits,
-        badge.verdict,
-        &badge.short_blake3,
-    );
+    let status_text = if !badge.badge_label.is_empty() {
+        badge.badge_label.clone()
+    } else {
+        format_badge_status_text(
+            &badge.badge_tier,
+            &badge.rigor_level,
+            &badge.cert_backend,
+            badge.no_lean,
+            badge.open_admits,
+            badge.verdict,
+            &badge.short_blake3,
+            false,
+        )
+    };
     let (accent, seal_bg, seal_mark) = match badge.badge_tier.as_str() {
         "Gold / Certified" => ("#c9964a", "#252017", "✓"),
         "Silver / Functional" => ("#8c99ad", "#1c212b", "◐"),
@@ -309,6 +322,7 @@ fn verify_single_oven_file(
     rel_posix: &str,
     source: &str,
     cert_mode: ArtifactCertMode,
+    min_level: Option<Level>,
     opts: &VerifyArtifactOptions<'_>,
 ) -> Result<(Level, ArtifactFileReport), (String, String)> {
     let file_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
@@ -345,10 +359,19 @@ fn verify_single_oven_file(
         }
     };
 
-    // Stage 1: Lower, typecheck, and Model Adequacy Gate
-    let compiled = lower_and_check(ast.clone());
+    // Stage 1: Level-enforced lower, typecheck, Model Adequacy Gate, and plugin schema validation
+    let compiled = lower_and_check_with_level(ast.clone(), min_level);
     let mut static_diags = compiled.diagnostics;
     static_diags.extend(check_adequacy(&compiled.ir));
+    static_diags.extend(DetectorRegistry::validate_oven_plugins(&ast));
+    if opts.strict && matches!(compiled.ir.level, Level::L2 | Level::L3) {
+        for d in &mut static_diags {
+            if d.code == "W_ADEQ_MISSING_PARTIES" {
+                d.severity = Severity::Error;
+                d.verdict_impact = OvenVerdict::Underbaked;
+            }
+        }
+    }
     let static_diags = dedup_diagnostics(static_diags);
     let static_errors: Vec<_> = static_diags
         .iter()
@@ -417,6 +440,7 @@ fn verify_single_oven_file(
     // Stage 3: Game-Hop Prover & Bound Algebra
     let prover_cfg = ProverConfig {
         strict_l3: compiled.ir.level == Level::L3,
+        cli_strict: opts.strict,
         ..ProverConfig::default()
     };
     let prover_report = prove_ir(&compiled.ir, &prover_cfg);
@@ -552,6 +576,16 @@ fn verify_single_oven_file(
         )
     {
         verdict = OvenVerdict::Raw;
+    }
+
+    // Spec 15 F1: `Baked` is reserved for V3 semantic certificates (currently pending Slice 1).
+    let v3_semantic_certified = false;
+    if verdict == OvenVerdict::Baked && !v3_semantic_certified {
+        verdict = OvenVerdict::Proofed;
+        details.push(
+            "structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"
+                .to_string(),
+        );
     }
 
     Ok((
@@ -731,9 +765,17 @@ pub fn cmd_verify_artifact(
     // Read all files up front and compute deterministic, path-normalized BLAKE3 digest
     let mut hash_items: Vec<(String, Vec<u8>)> = Vec::new();
     let mut kitchen_included = false;
+    let mut kitchen_min_level: Option<Level> = None;
     if let Some(ref kp) = kitchen_path {
         match fs::read(kp) {
             Ok(bytes) => {
+                if let Ok(raw_toml) = std::str::from_utf8(&bytes)
+                    && let Ok(manifest) = KitchenManifest::parse_toml(raw_toml)
+                    && let Some(ref lvl_raw) = manifest.project.level
+                    && let Ok(lvl) = parse_level(lvl_raw)
+                {
+                    kitchen_min_level = Some(lvl);
+                }
                 hash_items.push(("ProofOven.kitchen".to_string(), bytes));
                 kitchen_included = true;
             }
@@ -799,8 +841,14 @@ pub fn cmd_verify_artifact(
     let mut certificates_failed = 0usize;
 
     for (rel_posix, file_path, source) in &oven_sources {
-        let (lvl, rep) = match verify_single_oven_file(file_path, rel_posix, source, cert_mode, opts)
-        {
+        let (lvl, rep) = match verify_single_oven_file(
+            file_path,
+            rel_posix,
+            source,
+            cert_mode,
+            kitchen_min_level,
+            opts,
+        ) {
             Ok(pair) => pair,
             Err((err_target, err_msg)) => {
                 emit_io_error(&err_target, &err_msg, cfg);
@@ -848,14 +896,21 @@ pub fn cmd_verify_artifact(
         f.theorems == 0 || (f.certificates_verified >= f.theorems && f.certificates_failed == 0)
     });
 
-    let is_gold = !is_failed
+    // Spec 15 F1: `Gold / Certified` (`L3 Certified`) is strictly reserved for V3 semantic
+    // certificates. Flip `v3_semantic_certified` only once a real V3 Lean semantic proof verifies.
+    let v3_semantic_certified = false;
+    let structurally_checked_l3 = !is_failed
         && open_admits == 0
-        && overall_verdict == OvenVerdict::Baked
+        && matches!(overall_verdict, OvenVerdict::Baked | OvenVerdict::Proofed)
         && all_files_l3
         && total_theorems >= 1
         && certificates_verified >= total_theorems
         && certificates_failed == 0
         && all_theorem_files_certified;
+
+    let is_gold = v3_semantic_certified
+        && overall_verdict == OvenVerdict::Baked
+        && structurally_checked_l3;
 
     let cert_backend = if total_theorems == 0 {
         "None".to_string()
@@ -865,6 +920,8 @@ pub fn cmd_verify_artifact(
             ArtifactCertMode::LeanOnly => "Lean-Certified (Lean 4)".to_string(),
             ArtifactCertMode::RustOnly => "Rust-Checked (proofoven-certcheck)".to_string(),
         }
+    } else if structurally_checked_l3 {
+        "Structurally Checked (V3 Pending)".to_string()
     } else {
         "Uncertified".to_string()
     };
@@ -890,6 +947,7 @@ pub fn cmd_verify_artifact(
         open_admits,
         overall_verdict,
         &short_blake3,
+        structurally_checked_l3,
     );
 
     let mut receipt = ArtifactBadgeV1 {

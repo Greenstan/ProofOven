@@ -813,15 +813,14 @@ fn io_check_equiv(c0, c1, domain) -> Bool:
 fn io_sw_pke_keygen() -> Tuple:
   k = __l0_rand_bytes(32)
   pk_commit = SHA256(Utf8("ProofOven::SW-PKE::pk::") || k)
-  pk = { "__type": "SW_PKE_PK", "pk_commit": pk_commit, "__obf_prf_key": k }
+  obf_handle = __l0_sw_pke_register_obf(k)
+  pk = { "__type": "SW_PKE_PK", "pk_commit": pk_commit, "obf_handle": obf_handle }
   sk = { "__type": "SW_PKE_SK", "prf_key": k }
   return (pk, sk)
 
-fn io_sw_pke_encrypt_unpacked(k: Bytes, msg) -> Map:
+fn io_sw_pke_encrypt_unpacked(obf_handle: Bytes, msg) -> Map:
   r = __l0_rand_bytes(16)
-  t = __l0_sha256_2(Utf8("ProofOven::SW-PKE::PRG::"), r)
-  path = ggm_path_bytes(t)
-  pad_key = pprf_eval_raw(k, path)
+  (t, pad_key) = __l0_sw_pke_eval_obf(obf_handle, r)
   nonce = t[0..12]
   encoded_msg = __l0_encode_typed_msg(msg)
   (body, mac_tag) = frontier_aead_seal(pad_key, nonce, Utf8("SW-PKE-v1"), t, encoded_msg)

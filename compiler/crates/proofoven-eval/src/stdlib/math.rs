@@ -96,14 +96,77 @@ pub fn crt_big(pairs: &[(BigInt, BigInt)]) -> Result<BigInt, String> {
     Ok(x)
 }
 
-/// Deterministic Miller-Rabin for all u64 (and strong probable prime test with 12 fixed bases for larger BigInts).
+/// Ensure a modular-arithmetic modulus is strictly positive (`p > 0`).
+#[inline]
+fn require_positive_modulus(p: &BigInt) -> Result<(), String> {
+    if !p.is_positive() {
+        return Err("modulus must be positive (> 0)".to_string());
+    }
+    Ok(())
+}
+
+/// Exact Jacobi symbol `(a / n)` for arbitrary signed `a` and positive odd `n`.
+fn jacobi_symbol(a: &BigInt, n: &BigInt) -> i8 {
+    if n.is_one() {
+        return 1;
+    }
+    let mut a = mod_norm(a, n);
+    let mut n = n.clone();
+    let mut result: i8 = 1;
+    while !a.is_zero() {
+        if let Some(tz) = a.trailing_zeros() {
+            if tz > 0 {
+                a >>= tz;
+                if tz & 1 == 1 {
+                    let n_mod_8 = n.to_u32_digits().1.first().copied().unwrap_or(0) & 7;
+                    if n_mod_8 == 3 || n_mod_8 == 5 {
+                        result = -result;
+                    }
+                }
+            }
+        }
+        let a_mod_4 = a.to_u32_digits().1.first().copied().unwrap_or(0) & 3;
+        let n_mod_4 = n.to_u32_digits().1.first().copied().unwrap_or(0) & 3;
+        if a_mod_4 == 3 && n_mod_4 == 3 {
+            result = -result;
+        }
+        let rem = n % &a;
+        n = a;
+        a = rem;
+    }
+    if n.is_one() {
+        result
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn div2_mod_odd(x: BigInt, n: &BigInt) -> BigInt {
+    let r = mod_norm(&x, n);
+    if r.is_odd() {
+        (r + n) >> 1
+    } else {
+        r >> 1
+    }
+}
+
+/// Baillie-PSW primality test:
+/// 1. Trial division by small primes up to 97,
+/// 2. Strong Miller-Rabin probable prime test to base 2,
+/// 3. Perfect-square rejection,
+/// 4. Selfridge Method A parameter selection `(D, P = 1, Q = (1 - D) / 4)`,
+/// 5. Strong Lucas probable prime test.
 pub fn is_prime_big(n: &BigInt) -> bool {
-    let two = BigInt::from(2);
+    let two = BigInt::from(2u8);
     if n < &two {
         return false;
     }
-    let small_primes: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
-    for p in small_primes {
+    const SMALL_PRIMES: [u64; 25] = [
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83,
+        89, 97,
+    ];
+    for p in SMALL_PRIMES {
         let bp = BigInt::from(p);
         if n == &bp {
             return true;
@@ -112,24 +175,18 @@ pub fn is_prime_big(n: &BigInt) -> bool {
             return false;
         }
     }
-    let n_minus_1: BigInt = n - BigInt::one();
-    let mut d = n_minus_1.clone();
-    let mut s = 0usize;
-    while d.is_even() {
-        d >>= 1;
-        s += 1;
+    if *n < BigInt::from(101u64 * 101u64) {
+        return true;
     }
-    for a in small_primes {
-        let ba = BigInt::from(a);
-        if ba >= *n {
-            break;
-        }
-        let mut x = ba.modpow(&d, n);
-        if x.is_one() || x == n_minus_1 {
-            continue;
-        }
+
+    // Step 2: Strong Miller-Rabin probable prime test to base 2.
+    let n_minus_1: BigInt = n - BigInt::one();
+    let s_mr = n_minus_1.trailing_zeros().unwrap_or(0) as usize;
+    let d_mr: BigInt = &n_minus_1 >> s_mr;
+    let mut x = two.modpow(&d_mr, n);
+    if !x.is_one() && x != n_minus_1 {
         let mut composite = true;
-        for _ in 0..(s - 1) {
+        for _ in 1..s_mr {
             x = (&x * &x) % n;
             if x == n_minus_1 {
                 composite = false;
@@ -140,7 +197,83 @@ pub fn is_prime_big(n: &BigInt) -> bool {
             return false;
         }
     }
-    true
+
+    // Step 3: Perfect-square check (guarantees Selfridge Method A terminates).
+    let root = n.sqrt();
+    if &root * &root == *n {
+        return false;
+    }
+
+    // Step 4: Selfridge Method A — find first D in 5, -7, 9, -11, 13, -15, ... with (D / n) == -1.
+    let mut abs_d: i64 = 5;
+    let mut sign: i64 = 1;
+    let d_val: i64 = loop {
+        let cand = sign * abs_d;
+        let cand_big = BigInt::from(cand);
+        let j = jacobi_symbol(&cand_big, n);
+        if j == -1 {
+            break cand;
+        }
+        if j == 0 {
+            let g = BigInt::from(abs_d).gcd(n);
+            if g > BigInt::one() && &g < n {
+                return false;
+            }
+        }
+        abs_d += 2;
+        sign = -sign;
+    };
+
+    // Step 5: Strong Lucas probable prime test with P = 1, Q = (1 - D) / 4.
+    let q_val: i64 = (1 - d_val) / 4;
+    let d_big = BigInt::from(d_val);
+    let q_big = BigInt::from(q_val);
+    let g_q = q_big.abs().gcd(n);
+    if g_q > BigInt::one() && &g_q < n {
+        return false;
+    }
+
+    let n_plus_1: BigInt = n + BigInt::one();
+    let s_luc = n_plus_1.trailing_zeros().unwrap_or(0) as usize;
+    let d_luc: BigInt = &n_plus_1 >> s_luc;
+
+    let d_mod = mod_norm(&d_big, n);
+    let q_mod = mod_norm(&q_big, n);
+
+    let mut u = BigInt::one();
+    let mut v = BigInt::one(); // P = 1
+    let mut qk = q_mod.clone();
+
+    let bit_len = d_luc.bits();
+    for bit_idx in (0..bit_len.saturating_sub(1)).rev() {
+        let u2 = mod_norm(&(&u * &v), n);
+        let v2 = mod_norm(&(&v * &v - (&qk << 1)), n);
+        let qk2 = mod_norm(&(&qk * &qk), n);
+        u = u2;
+        v = v2;
+        qk = qk2;
+
+        if d_luc.bit(bit_idx) {
+            let u_next = div2_mod_odd(&u + &v, n);
+            let v_next = div2_mod_odd(&d_mod * &u + &v, n);
+            let qk_next = mod_norm(&(&qk * &q_mod), n);
+            u = u_next;
+            v = v_next;
+            qk = qk_next;
+        }
+    }
+
+    if u.is_zero() || v.is_zero() {
+        return true;
+    }
+    for _ in 1..s_luc {
+        v = mod_norm(&(&v * &v - (&qk << 1)), n);
+        if v.is_zero() {
+            return true;
+        }
+        qk = mod_norm(&(&qk * &qk), n);
+    }
+    false
 }
 
 fn pollard_rho_step(n: &BigInt) -> Option<BigInt> {
@@ -494,6 +627,7 @@ pub fn coerce_to_gf(v: &Value, deg: u8, poly: u64) -> Result<Value, String> {
 }
 
 pub fn coerce_to_mod_int(v: &Value, modulus: &BigInt) -> Result<Value, String> {
+    require_positive_modulus(modulus)?;
     let x = value_to_bigint(v)?;
     Ok(Value::ModInt {
         val: mod_norm(&x, modulus),
@@ -863,6 +997,9 @@ fn mat_mul_big(
     b: &[Vec<BigInt>],
     modulus: Option<&BigInt>,
 ) -> Result<Vec<Vec<BigInt>>, String> {
+    if let Some(p) = modulus {
+        require_positive_modulus(p)?;
+    }
     let rows = a.len();
     if rows == 0 || b.is_empty() {
         return Ok(Vec::new());
@@ -887,6 +1024,7 @@ fn mat_mul_big(
 }
 
 fn rref_mod(mut m: Vec<Vec<BigInt>>, p: &BigInt) -> Result<(Vec<Vec<BigInt>>, BigInt), String> {
+    require_positive_modulus(p)?;
     let rows = m.len();
     if rows == 0 {
         return Ok((m, BigInt::one()));
@@ -953,6 +1091,7 @@ pub fn poly_eval_mod(coeffs: &[BigInt], x: &BigInt, p: &BigInt) -> BigInt {
 
 /// Returns the Lagrange interpolating polynomial coefficients (ascending degree) mod `p`.
 pub fn lagrange_interp_coeffs(points: &[(BigInt, BigInt)], p: &BigInt) -> Result<Vec<BigInt>, String> {
+    require_positive_modulus(p)?;
     let k = points.len();
     if k == 0 {
         return Ok(vec![BigInt::zero()]);
@@ -984,6 +1123,7 @@ pub fn lagrange_interp_coeffs(points: &[(BigInt, BigInt)], p: &BigInt) -> Result
 }
 
 pub fn lagrange_interp_at(points: &[(BigInt, BigInt)], x: &BigInt, p: &BigInt) -> Result<BigInt, String> {
+    require_positive_modulus(p)?;
     let mut total = BigInt::zero();
     for i in 0..points.len() {
         let (ref xi, ref yi) = points[i];
@@ -1704,57 +1844,58 @@ pub fn call(
                 other => Err(format!("abs unsupported for {}", other.type_name())),
             }
         })(),
-        "min" => (|| {
-            if pos_args.len() == 1 {
+        "min" | "max" => (|| {
+            let is_max = name == "max";
+            let items: &[Value] = if pos_args.len() == 1 {
                 if let Value::List(xs) = &pos_args[0] {
                     if xs.is_empty() {
-                        return Err("min of empty list".to_string());
+                        return Err(format!("{name} of empty list"));
                     }
-                    let mut best = xs[0].clone();
-                    for x in &xs[1..] {
-                        if value_to_f64(x)? < value_to_f64(&best)? {
-                            best = x.clone();
-                        }
+                    xs.as_slice()
+                } else {
+                    return Err(format!("{name} expects at least 2 args or a list"));
+                }
+            } else {
+                if pos_args.len() < 2 {
+                    return Err(format!("{name} expects at least 2 args or a list"));
+                }
+                pos_args
+            };
+
+            // Use exact BigInt comparison whenever all elements are exact integers (Int/BigInt),
+            // avoiding 53-bit f64 precision loss. Fall back to f64 only when floats/other numerics appear.
+            if items
+                .iter()
+                .all(|v| matches!(v, Value::Int(_) | Value::BigInt(_)))
+            {
+                let mut best_idx = 0usize;
+                let mut best_big = value_to_bigint(&items[0])?;
+                for (i, x) in items.iter().enumerate().skip(1) {
+                    let cur = value_to_bigint(x)?;
+                    let better = if is_max {
+                        cur > best_big
+                    } else {
+                        cur < best_big
+                    };
+                    if better {
+                        best_idx = i;
+                        best_big = cur;
                     }
-                    return Ok(best);
+                }
+                return Ok(items[best_idx].clone());
+            }
+
+            let mut best_idx = 0usize;
+            let mut best_f = value_to_f64(&items[0])?;
+            for (i, x) in items.iter().enumerate().skip(1) {
+                let cur = value_to_f64(x)?;
+                let better = if is_max { cur > best_f } else { cur < best_f };
+                if better {
+                    best_idx = i;
+                    best_f = cur;
                 }
             }
-            if pos_args.len() < 2 {
-                return Err("min expects at least 2 args or a list".to_string());
-            }
-            let mut best = pos_args[0].clone();
-            for x in &pos_args[1..] {
-                if value_to_f64(x)? < value_to_f64(&best)? {
-                    best = x.clone();
-                }
-            }
-            Ok(best)
-        })(),
-        "max" => (|| {
-            if pos_args.len() == 1 {
-                if let Value::List(xs) = &pos_args[0] {
-                    if xs.is_empty() {
-                        return Err("max of empty list".to_string());
-                    }
-                    let mut best = xs[0].clone();
-                    for x in &xs[1..] {
-                        if value_to_f64(x)? > value_to_f64(&best)? {
-                            best = x.clone();
-                        }
-                    }
-                    return Ok(best);
-                }
-            }
-            if pos_args.len() < 2 {
-                return Err("max expects at least 2 args or a list".to_string());
-            }
-            let mut best = pos_args[0].clone();
-            for x in &pos_args[1..] {
-                if value_to_f64(x)? > value_to_f64(&best)? {
-                    best = x.clone();
-                }
-            }
-            Ok(best)
+            Ok(items[best_idx].clone())
         })(),
         "gf_mul" => (|| {
             if pos_args.len() != 2 {
@@ -1784,8 +1925,9 @@ pub fn call(
         "det" => (|| {
             let target = pos_args.first().ok_or("det(M, p?) expects matrix")?;
             if let Some(p_arg) = pos_args.get(1) {
-                let m = read_matrix_big(target)?;
                 let p = value_to_bigint(p_arg)?;
+                require_positive_modulus(&p)?;
+                let m = read_matrix_big(target)?;
                 let (_, d) = rref_mod(m, &p)?;
                 return Ok(bigint_to_value(d));
             }
@@ -1833,6 +1975,7 @@ pub fn call(
                         return Ok(Value::GfElem { val: 1, deg, poly });
                     }
                     if let Some(modulus) = extract_mod_ring_desc(fd) {
+                        require_positive_modulus(&modulus)?;
                         return Ok(Value::ModInt {
                             val: mod_norm(&BigInt::one(), &modulus),
                             modulus,
@@ -1874,6 +2017,7 @@ pub fn call(
                     })
                 });
             if let Some(modulus) = mod_info {
+                require_positive_modulus(&modulus)?;
                 let mut bm = vec![vec![BigInt::zero(); cols]; rows];
                 for r in 0..rows {
                     for c in 0..cols {
@@ -1915,6 +2059,7 @@ pub fn call(
                 .map(value_to_bigint)
                 .transpose()?
                 .unwrap_or_else(default_field_prime);
+            require_positive_modulus(&p)?;
             let mut aug = Vec::with_capacity(n);
             for i in 0..n {
                 let mut row = m[i].clone();
@@ -1949,6 +2094,7 @@ pub fn call(
                 .map(value_to_bigint)
                 .transpose()?
                 .unwrap_or_else(default_field_prime);
+            require_positive_modulus(&p)?;
             Ok(bigint_to_value(poly_eval_mod(&coeffs, &x, &p)))
         })(),
         "lagrange_interp" => (|| {

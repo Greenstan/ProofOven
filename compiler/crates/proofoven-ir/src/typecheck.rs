@@ -177,6 +177,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 14. Sink-based affine freshness for `<-$` nonces (E_TYPE_NONCE_REUSE)
     check_nonce_freshness_decls(&all_decls, &mut diags);
 
+    // 15. Termination `decreases` measure validation (DCL-22, E_LEAN_TERMINATION_UNPROVED)
+    check_decreases_measures(ir, &all_decls, &mut diags);
+
     diags
 }
 
@@ -6162,5 +6165,992 @@ fn check_nonce_expr(
             env.merge_branches(&te, &ee);
         }
         _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 15. Termination `decreases` Measure Validation (DCL-22)
+//     - E_LEAN_TERMINATION_UNPROVED
+// ---------------------------------------------------------------------------
+
+struct RecursiveCallSite {
+    span: Span,
+    resolved_args: Vec<(Option<String>, Expr)>,
+}
+
+fn check_decreases_measures(
+    ir: &TypedIr,
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for decl in decls {
+        let TopDecl::Fn {
+            name,
+            params,
+            decreases,
+            body,
+            ..
+        } = &decl.node
+        else {
+            continue;
+        };
+
+        let param_names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let param_set: BTreeSet<&str> = param_names.iter().copied().collect();
+
+        let mut local_defs: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut calls: Vec<RecursiveCallSite> = Vec::new();
+        collect_direct_recursive_calls(name, body, &mut local_defs, &mut calls);
+
+        match decreases {
+            Some(measure_expr) => {
+                // 1. Validate that every free variable identifier in `decreases` is a declared parameter.
+                let mut measure_vars = BTreeSet::new();
+                collect_measure_var_idents(&measure_expr.node, &mut measure_vars);
+
+                let unknown_vars: Vec<String> = measure_vars
+                    .iter()
+                    .filter(|v| !param_set.contains(v.as_str()))
+                    .cloned()
+                    .collect();
+
+                if !unknown_vars.is_empty() {
+                    let valid_params = if param_names.is_empty() {
+                        "<none>".to_string()
+                    } else {
+                        param_names.join(", ")
+                    };
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_LEAN_TERMINATION_UNPROVED",
+                            OvenVerdict::Underbaked,
+                            measure_expr.span,
+                            format!(
+                                "function '{name}' declares `decreases {}` referencing undeclared identifier(s) [{}] (parameters: [{valid_params}])",
+                                format_expr(&measure_expr.node),
+                                unknown_vars.join(", ")
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Specify a `decreases` measure using only parameter(s) of '{name}' ({valid_params})."
+                        )),
+                    );
+                    continue;
+                }
+
+                // 2. If the function is directly recursive, every recursive call must strictly decrease
+                //    the declared measure.
+                if !calls.is_empty() {
+                    if measure_vars.is_empty() {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_LEAN_TERMINATION_UNPROVED",
+                                OvenVerdict::Underbaked,
+                                measure_expr.span,
+                                format!(
+                                    "recursive function '{name}' declares constant `decreases {}` which cannot strictly decrease on recursive calls",
+                                    format_expr(&measure_expr.node)
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair(format!(
+                                "Specify a parameter-dependent `decreases` measure for '{name}'."
+                            )),
+                        );
+                        continue;
+                    }
+
+                    for call in &calls {
+                        if !measure_strictly_decreases(
+                            &measure_expr.node,
+                            &param_names,
+                            &call.resolved_args,
+                        ) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_LEAN_TERMINATION_UNPROVED",
+                                    OvenVerdict::Underbaked,
+                                    call.span,
+                                    format!(
+                                        "recursive call to '{name}' does not strictly decrease declared measure `decreases {}`",
+                                        format_expr(&measure_expr.node)
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Pass a strictly smaller argument for `{}` on every recursive call to '{name}' (e.g. `n - 1`, `n / 2`, `a % b`, or `xs[1..]`).",
+                                    format_expr(&measure_expr.node)
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                // At L3, directly recursive functions require an explicit `decreases` measure.
+                if ir.level == Level::L3 && !calls.is_empty() {
+                    let hint_param = param_names.first().copied().unwrap_or("n");
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_LEAN_TERMINATION_UNPROVED",
+                            OvenVerdict::Underbaked,
+                            decl.span,
+                            format!(
+                                "directly recursive function '{name}' lacks a `decreases` termination measure required at level L3"
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Add a `decreases` measure to '{name}' (e.g. `fn {name}(...) decreases {hint_param}:`) whose measure strictly decreases on every recursive call."
+                        )),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn is_pure_measure_callee(name: &str) -> bool {
+    matches!(
+        name,
+        "len" | "abs" | "size" | "card" | "min" | "max" | "bit_len" | "bitlen" | "log2"
+    )
+}
+
+fn collect_measure_var_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(s) => {
+            out.insert(s.clone());
+        }
+        Expr::Call { callee, using, args } => {
+            let skip_callee = matches!(&callee.node, Expr::Ident(c) if is_pure_measure_callee(c));
+            if !skip_callee {
+                collect_measure_var_idents(&callee.node, out);
+            }
+            for (_, e) in using {
+                collect_measure_var_idents(&e.node, out);
+            }
+            for a in args {
+                collect_measure_var_idents(&a.value.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_measure_var_idents(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_measure_var_idents(&base.node, out);
+            collect_measure_var_idents(&index.node, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_measure_var_idents(&base.node, out);
+            if let Some(s) = start {
+                collect_measure_var_idents(&s.node, out);
+            }
+            if let Some(e) = end {
+                collect_measure_var_idents(&e.node, out);
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => collect_measure_var_idents(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_measure_var_idents(&lhs.node, out);
+            collect_measure_var_idents(&rhs.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_measure_var_idents(&x.node, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_measure_var_idents(&cond.node, out);
+            collect_measure_var_idents(&then_expr.node, out);
+            collect_measure_var_idents(&else_expr.node, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_direct_recursive_calls(
+    fn_name: &str,
+    stmts: &[Spanned<Stmt>],
+    local_defs: &mut BTreeMap<String, Expr>,
+    out: &mut Vec<RecursiveCallSite>,
+) {
+    for stmt in stmts {
+        match &stmt.node {
+            Stmt::Assign { pattern, value, .. } => {
+                collect_direct_recursive_calls_expr(
+                    fn_name,
+                    &value.node,
+                    value.span,
+                    local_defs,
+                    out,
+                );
+                let resolved_val = substitute_locals(&value.node, local_defs, 4);
+                match pattern {
+                    Pattern::Ident(var) => {
+                        local_defs.insert(var.clone(), resolved_val);
+                    }
+                    other => {
+                        let mut bound = Vec::new();
+                        collect_pattern_idents(other, &mut bound);
+                        for b in bound {
+                            local_defs.remove(&b);
+                        }
+                    }
+                }
+            }
+            Stmt::Sample { pattern, dist } => {
+                collect_direct_recursive_calls_expr(fn_name, &dist.node, dist.span, local_defs, out);
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    local_defs.remove(&b);
+                }
+            }
+            Stmt::Recv { pattern, source, .. } => {
+                collect_direct_recursive_calls_expr(
+                    fn_name,
+                    &source.node,
+                    source.span,
+                    local_defs,
+                    out,
+                );
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    local_defs.remove(&b);
+                }
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+            }
+            Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                collect_direct_recursive_calls_expr(fn_name, &msg.node, msg.span, local_defs, out);
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+            }
+            Stmt::Print(xs) | Stmt::Log(xs) => {
+                for x in xs {
+                    collect_direct_recursive_calls_expr(fn_name, &x.node, x.span, local_defs, out);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                collect_direct_recursive_calls_expr(fn_name, &iter.node, iter.span, local_defs, out);
+                let mut loop_defs = local_defs.clone();
+                let mut bound = Vec::new();
+                collect_pattern_idents(var, &mut bound);
+                for b in bound {
+                    loop_defs.remove(&b);
+                }
+                invalidate_mutated_locals(body, &mut loop_defs);
+                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                invalidate_mutated_locals(body, local_defs);
+            }
+            Stmt::While { cond, body, .. } => {
+                invalidate_mutated_locals(body, local_defs);
+                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+                let mut loop_defs = local_defs.clone();
+                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                invalidate_mutated_locals(body, local_defs);
+            }
+            Stmt::Loop { body } => {
+                invalidate_mutated_locals(body, local_defs);
+                let mut loop_defs = local_defs.clone();
+                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                invalidate_mutated_locals(body, local_defs);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+                let mut then_defs = local_defs.clone();
+                collect_direct_recursive_calls(fn_name, then_branch, &mut then_defs, out);
+                if let Some(eb) = else_branch {
+                    let mut else_defs = local_defs.clone();
+                    collect_direct_recursive_calls(fn_name, eb, &mut else_defs, out);
+                    local_defs.retain(|k, v| {
+                        then_defs.get(k) == Some(v) && else_defs.get(k) == Some(v)
+                    });
+                } else {
+                    invalidate_mutated_locals(then_branch, local_defs);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                collect_direct_recursive_calls_expr(
+                    fn_name,
+                    &scrutinee.node,
+                    scrutinee.span,
+                    local_defs,
+                    out,
+                );
+                for (pat, arm_body) in arms {
+                    let mut arm_defs = local_defs.clone();
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pat, &mut bound);
+                    for b in bound {
+                        arm_defs.remove(&b);
+                    }
+                    collect_direct_recursive_calls(fn_name, arm_body, &mut arm_defs, out);
+                    invalidate_mutated_locals(arm_body, local_defs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn invalidate_mutated_locals(stmts: &[Spanned<Stmt>], defs: &mut BTreeMap<String, Expr>) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, .. }
+            | Stmt::Sample { pattern, .. }
+            | Stmt::Recv { pattern, .. } => {
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    defs.remove(&b);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                invalidate_mutated_locals(body, defs);
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                invalidate_mutated_locals(then_branch, defs);
+                if let Some(eb) = else_branch {
+                    invalidate_mutated_locals(eb, defs);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, b) in arms {
+                    invalidate_mutated_locals(b, defs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_direct_recursive_calls_expr(
+    fn_name: &str,
+    expr: &Expr,
+    span: Span,
+    local_defs: &BTreeMap<String, Expr>,
+    out: &mut Vec<RecursiveCallSite>,
+) {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            if matches!(&callee.node, Expr::Ident(c) if c == fn_name) {
+                let resolved_args = args
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.name.clone(),
+                            substitute_locals(&a.value.node, local_defs, 4),
+                        )
+                    })
+                    .collect();
+                out.push(RecursiveCallSite {
+                    span,
+                    resolved_args,
+                });
+            }
+            collect_direct_recursive_calls_expr(fn_name, &callee.node, callee.span, local_defs, out);
+            for (_, e) in using {
+                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+            }
+            for a in args {
+                collect_direct_recursive_calls_expr(
+                    fn_name,
+                    &a.value.node,
+                    a.value.span,
+                    local_defs,
+                    out,
+                );
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_direct_recursive_calls_expr(fn_name, &lhs.node, lhs.span, local_defs, out);
+            collect_direct_recursive_calls_expr(fn_name, &rhs.node, rhs.span, local_defs, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner) => {
+            collect_direct_recursive_calls_expr(fn_name, &inner.node, inner.span, local_defs, out);
+        }
+        Expr::Field { base, .. } => {
+            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
+        }
+        Expr::Index { base, index } => {
+            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
+            collect_direct_recursive_calls_expr(fn_name, &index.node, index.span, local_defs, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
+            if let Some(s) = start {
+                collect_direct_recursive_calls_expr(fn_name, &s.node, s.span, local_defs, out);
+            }
+            if let Some(e) = end {
+                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_direct_recursive_calls_expr(fn_name, &x.node, x.span, local_defs, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_direct_recursive_calls_expr(fn_name, &k.node, k.span, local_defs, out);
+                collect_direct_recursive_calls_expr(fn_name, &v.node, v.span, local_defs, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+            collect_direct_recursive_calls_expr(
+                fn_name,
+                &then_expr.node,
+                then_expr.span,
+                local_defs,
+                out,
+            );
+            collect_direct_recursive_calls_expr(
+                fn_name,
+                &else_expr.node,
+                else_expr.span,
+                local_defs,
+                out,
+            );
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_defs = local_defs.clone();
+            for p in params {
+                inner_defs.remove(&p.name);
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    collect_direct_recursive_calls_expr(
+                        fn_name,
+                        &e.node,
+                        e.span,
+                        &inner_defs,
+                        out,
+                    );
+                }
+                LambdaBody::Block(stmts) => {
+                    collect_direct_recursive_calls(fn_name, stmts, &mut inner_defs, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn substitute_locals(expr: &Expr, defs: &BTreeMap<String, Expr>, depth: usize) -> Expr {
+    if depth == 0 || defs.is_empty() {
+        return expr.clone();
+    }
+    match expr {
+        Expr::Ident(name) => match defs.get(name) {
+            Some(bound) => substitute_locals(bound, defs, depth - 1),
+            None => expr.clone(),
+        },
+        Expr::Unary { op, expr: inner } => Expr::Unary {
+            op: *op,
+            expr: Box::new(Spanned::new(
+                substitute_locals(&inner.node, defs, depth),
+                inner.span,
+            )),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: Box::new(Spanned::new(
+                substitute_locals(&lhs.node, defs, depth),
+                lhs.span,
+            )),
+            rhs: Box::new(Spanned::new(
+                substitute_locals(&rhs.node, defs, depth),
+                rhs.span,
+            )),
+        },
+        Expr::Call { callee, using, args } => Expr::Call {
+            callee: Box::new(Spanned::new(
+                substitute_locals(&callee.node, defs, depth),
+                callee.span,
+            )),
+            using: using
+                .iter()
+                .map(|(k, e)| (k.clone(), Spanned::new(substitute_locals(&e.node, defs, depth), e.span)))
+                .collect(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: Spanned::new(
+                        substitute_locals(&a.value.node, defs, depth),
+                        a.value.span,
+                    ),
+                })
+                .collect(),
+        },
+        Expr::Slice { base, start, end } => Expr::Slice {
+            base: Box::new(Spanned::new(
+                substitute_locals(&base.node, defs, depth),
+                base.span,
+            )),
+            start: start.as_ref().map(|s| {
+                Box::new(Spanned::new(
+                    substitute_locals(&s.node, defs, depth),
+                    s.span,
+                ))
+            }),
+            end: end.as_ref().map(|e| {
+                Box::new(Spanned::new(
+                    substitute_locals(&e.node, defs, depth),
+                    e.span,
+                ))
+            }),
+        },
+        Expr::Field { base, field } => Expr::Field {
+            base: Box::new(Spanned::new(
+                substitute_locals(&base.node, defs, depth),
+                base.span,
+            )),
+            field: field.clone(),
+        },
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => Expr::IfExpr {
+            cond: Box::new(Spanned::new(
+                substitute_locals(&cond.node, defs, depth),
+                cond.span,
+            )),
+            then_expr: Box::new(Spanned::new(
+                substitute_locals(&then_expr.node, defs, depth),
+                then_expr.span,
+            )),
+            else_expr: Box::new(Spanned::new(
+                substitute_locals(&else_expr.node, defs, depth),
+                else_expr.span,
+            )),
+        },
+        other => other.clone(),
+    }
+}
+
+fn call_arg_for_param<'a>(
+    param_name: &str,
+    param_names: &[&str],
+    call_args: &'a [(Option<String>, Expr)],
+) -> Option<&'a Expr> {
+    if let Some((_, expr)) = call_args
+        .iter()
+        .find(|(n, _)| n.as_deref() == Some(param_name))
+    {
+        return Some(expr);
+    }
+    let idx = param_names.iter().position(|&p| p == param_name)?;
+    call_args.get(idx).map(|(_, e)| e)
+}
+
+fn eval_const_i128(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => eval_const_i128(&inner.node)?.checked_neg(),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_i128(&lhs.node)?;
+            let r = eval_const_i128(&rhs.node)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div if r != 0 => l.checked_div(r),
+                BinOp::Mod if r != 0 => l.checked_rem(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn measure_strictly_decreases(
+    measure: &Expr,
+    param_names: &[&str],
+    call_args: &[(Option<String>, Expr)],
+) -> bool {
+    match measure {
+        // Lexicographic tuple measure: `decreases (a, b, ...)`
+        Expr::Tuple(elems) => {
+            for elem in elems {
+                if measure_strictly_decreases(&elem.node, param_names, call_args) {
+                    return true;
+                }
+                if !measure_stays_unchanged(&elem.node, param_names, call_args) {
+                    return false;
+                }
+            }
+            false
+        }
+        // Simple parameter measure: `decreases n`
+        Expr::Ident(p) => {
+            let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
+                return false;
+            };
+            expr_strictly_smaller_than_var(arg, p)
+        }
+        // Length measure: `decreases len(xs)` / `decreases |xs|` / `decreases xs.len`
+        Expr::Call { callee, args, .. }
+            if matches!(
+                callee_base_name(&callee.node),
+                Some("len" | "size" | "card" | "bit_len" | "bitlen")
+            ) && args.len() == 1 =>
+        {
+            if let Expr::Ident(p) = &args[0].value.node {
+                let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
+                    return false;
+                };
+                expr_strictly_smaller_collection(arg, p)
+            } else {
+                false
+            }
+        }
+        Expr::Card(inner) => {
+            if let Expr::Ident(p) = &inner.node {
+                let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
+                    return false;
+                };
+                expr_strictly_smaller_collection(arg, p)
+            } else {
+                false
+            }
+        }
+        Expr::Field { base, field } if field == "len" || field == "length" => {
+            if let Expr::Ident(p) = &base.node {
+                let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
+                    return false;
+                };
+                expr_strictly_smaller_collection(arg, p)
+            } else {
+                false
+            }
+        }
+        // Difference measure: `decreases hi - lo` or `decreases len(xs) - i`
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args);
+            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args);
+            let rhs_inc = measure_strictly_increases(&rhs.node, param_names, call_args);
+            let rhs_geq = rhs_inc || measure_stays_unchanged(&rhs.node, param_names, call_args);
+            (lhs_dec && rhs_geq) || (lhs_leq && rhs_inc)
+        }
+        // Sum measure: `decreases a + b`
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args);
+            let rhs_dec = measure_strictly_decreases(&rhs.node, param_names, call_args);
+            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args);
+            let rhs_leq = rhs_dec || measure_stays_leq(&rhs.node, param_names, call_args);
+            (lhs_dec && rhs_leq) || (lhs_leq && rhs_dec)
+        }
+        _ => false,
+    }
+}
+
+fn measure_stays_unchanged(
+    measure: &Expr,
+    param_names: &[&str],
+    call_args: &[(Option<String>, Expr)],
+) -> bool {
+    match measure {
+        Expr::Ident(p) => call_arg_for_param(p, param_names, call_args)
+            .is_some_and(|arg| matches!(arg, Expr::Ident(v) if v == p)),
+        Expr::Call { callee, args, .. }
+            if matches!(
+                callee_base_name(&callee.node),
+                Some("len" | "size" | "card" | "bit_len" | "bitlen")
+            ) && args.len() == 1 =>
+        {
+            measure_stays_unchanged(&args[0].value.node, param_names, call_args)
+        }
+        Expr::Card(inner) | Expr::Field { base: inner, .. } => {
+            measure_stays_unchanged(&inner.node, param_names, call_args)
+        }
+        _ => false,
+    }
+}
+
+fn measure_stays_leq(
+    measure: &Expr,
+    param_names: &[&str],
+    call_args: &[(Option<String>, Expr)],
+) -> bool {
+    if measure_stays_unchanged(measure, param_names, call_args)
+        || measure_strictly_decreases(measure, param_names, call_args)
+    {
+        return true;
+    }
+    if let Expr::Ident(p) = measure {
+        if let Some(arg) = call_arg_for_param(p, param_names, call_args) {
+            return expr_leq_var(arg, p);
+        }
+    }
+    false
+}
+
+fn measure_strictly_increases(
+    measure: &Expr,
+    param_names: &[&str],
+    call_args: &[(Option<String>, Expr)],
+) -> bool {
+    let Expr::Ident(p) = measure else {
+        return false;
+    };
+    let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
+        return false;
+    };
+    expr_strictly_greater_than_var(arg, p)
+}
+
+fn expr_leq_var(expr: &Expr, var: &str) -> bool {
+    if matches!(expr, Expr::Ident(v) if v == var) {
+        return true;
+    }
+    if expr_strictly_smaller_than_var(expr, var) {
+        return true;
+    }
+    match expr {
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0),
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1),
+        Expr::Binary {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0),
+        _ => false,
+    }
+}
+
+fn expr_strictly_smaller_than_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        // Subtraction: `var - k` with `k >= 1` (or `smaller - k` with `k >= 0`)
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            if let Some(k) = eval_const_i128(&rhs.node) {
+                if k >= 1 && expr_leq_var(&lhs.node, var) {
+                    return true;
+                }
+                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                    return true;
+                }
+            }
+            false
+        }
+        // Division: `var / k` with `k >= 2` (or `smaller / k` with `k >= 1`)
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            if let Some(k) = eval_const_i128(&rhs.node) {
+                if k >= 2 && expr_leq_var(&lhs.node, var) {
+                    return true;
+                }
+                if k >= 1 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                    return true;
+                }
+            }
+            false
+        }
+        // Bit shift right: `var >> k` with `k >= 1`
+        Expr::Binary {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+        } => {
+            if let Some(k) = eval_const_i128(&rhs.node) {
+                if k >= 1 && expr_leq_var(&lhs.node, var) {
+                    return true;
+                }
+                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                    return true;
+                }
+            }
+            false
+        }
+        // Remainder / Euclidean GCD: `a % var` is strictly `< var` for `var > 0`
+        Expr::Binary {
+            op: BinOp::Mod,
+            rhs,
+            ..
+        } => expr_leq_var(&rhs.node, var),
+        // Conditional expression: strictly smaller iff both branches strictly decrease
+        Expr::IfExpr {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_strictly_smaller_than_var(&then_expr.node, var)
+                && expr_strictly_smaller_than_var(&else_expr.node, var)
+        }
+        // Collection shrinking when parameter itself is used as measure (`decreases xs`)
+        other => expr_strictly_smaller_collection(other, var),
+    }
+}
+
+fn expr_strictly_smaller_collection(expr: &Expr, var: &str) -> bool {
+    match expr {
+        // Slice: `xs[1..]`, `xs[k..]` (k >= 1), `xs[..len(xs) - 1]`, `xs[0..len(xs) - k]`
+        Expr::Slice { base, start, end } if matches!(&base.node, Expr::Ident(v) if v == var) => {
+            let start_advances = start
+                .as_ref()
+                .and_then(|s| eval_const_i128(&s.node))
+                .is_some_and(|k| k >= 1);
+            let end_shrinks = end
+                .as_ref()
+                .is_some_and(|e| expr_strictly_smaller_than_len_of(&e.node, var));
+            start_advances || end_shrinks
+        }
+        // `tail(xs)`, `rest(xs)`, `pop(xs)`, `drop(xs, k>=1)`, `xs.tail()`, `xs.rest()`
+        Expr::Call { callee, args, .. } => {
+            match &callee.node {
+                Expr::Ident(fn_name) => match fn_name.as_str() {
+                    "tail" | "rest" | "init" | "pop" => {
+                        args.first()
+                            .is_some_and(|a| matches!(&a.value.node, Expr::Ident(v) if v == var))
+                    }
+                    "drop" | "skip" => {
+                        args.len() >= 2
+                            && matches!(&args[0].value.node, Expr::Ident(v) if v == var)
+                            && eval_const_i128(&args[1].value.node).is_some_and(|k| k >= 1)
+                    }
+                    _ => false,
+                },
+                Expr::Field { base, field }
+                    if matches!(&base.node, Expr::Ident(v) if v == var) =>
+                {
+                    matches!(field.as_str(), "tail" | "rest" | "init" | "pop")
+                        || (matches!(field.as_str(), "drop" | "skip")
+                            && args
+                                .first()
+                                .and_then(|a| eval_const_i128(&a.value.node))
+                                .is_some_and(|k| k >= 1))
+                }
+                _ => false,
+            }
+        }
+        Expr::IfExpr {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_strictly_smaller_collection(&then_expr.node, var)
+                && expr_strictly_smaller_collection(&else_expr.node, var)
+        }
+        _ => false,
+    }
+}
+
+fn is_len_of_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. }
+            if matches!(callee_base_name(&callee.node), Some("len" | "size" | "card"))
+                && args.len() == 1 =>
+        {
+            matches!(&args[0].value.node, Expr::Ident(v) if v == var)
+        }
+        Expr::Card(inner) => matches!(&inner.node, Expr::Ident(v) if v == var),
+        Expr::Field { base, field } if field == "len" || field == "length" => {
+            matches!(&base.node, Expr::Ident(v) if v == var)
+        }
+        _ => false,
+    }
+}
+
+fn expr_strictly_smaller_than_len_of(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => is_len_of_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1),
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => is_len_of_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 2),
+        Expr::Binary {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+        } => is_len_of_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1),
+        _ => false,
+    }
+}
+
+fn expr_strictly_greater_than_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let lhs_is_var = matches!(&lhs.node, Expr::Ident(v) if v == var)
+                || expr_strictly_greater_than_var(&lhs.node, var);
+            let rhs_is_var = matches!(&rhs.node, Expr::Ident(v) if v == var)
+                || expr_strictly_greater_than_var(&rhs.node, var);
+            (lhs_is_var && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1))
+                || (rhs_is_var && eval_const_i128(&lhs.node).is_some_and(|k| k >= 1))
+        }
+        Expr::IfExpr {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_strictly_greater_than_var(&then_expr.node, var)
+                && expr_strictly_greater_than_var(&else_expr.node, var)
+        }
+        _ => false,
     }
 }

@@ -238,13 +238,23 @@ fn bake_synthesize_sim_for_psi_ca_benchmark() {
         "json",
     ]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "oven bake --synthesize-sim failed; stderr={}\nstdout={stdout}",
+    // Wave 1' (Spec 15 F3): psi_ca.oven uses unchecked tactics (Underbaked / exit 3 at L3),
+    // while `--synthesize-sim` still runs and emits synthesized simulator candidates.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "oven bake --synthesize-sim expected F3 exit 3 (Underbaked); stderr={}\nstdout={stdout}",
         String::from_utf8_lossy(&out.stderr)
     );
     let json: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|e| panic!("invalid JSON: {e}\n{stdout}"));
+    assert_eq!(json["verdict"], "Underbaked");
+    assert!(
+        json["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+        "expected E_PROVER_UNCHECKED_TACTIC in {json}"
+    );
     let sims = json["synthesized_simulators"]
         .as_array()
         .expect("synthesized_simulators array");

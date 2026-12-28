@@ -425,6 +425,8 @@ const L0_HELPER_NAMES: &[&str] = &[
     "__l0_sha256_2",
     "__l0_ggm_chain",
     "__l0_lwe_seq_chain",
+    "__l0_sw_pke_register_obf",
+    "__l0_sw_pke_eval_obf",
 ];
 
 impl CompiledStdModule {
@@ -1363,8 +1365,11 @@ fn extract_rsa_sk_fields(
 fn curve_name_from_arg(v: Option<&Value>) -> &'static str {
     if let Some(Value::Map(m)) = v {
         if let Some(Value::Str(name)) = m.get("__name") {
-            if name == "P256" || name == "P384" {
+            if name == "P256" {
                 return "P256";
+            }
+            if name == "P384" {
+                return "P384";
             }
         }
     }
@@ -2486,17 +2491,15 @@ pub fn call(
             let Value::Map(pkm) = &pos_args[0] else {
                 return Err("iO.sw_pke_encrypt expects pk from iO.sw_pke_keygen".to_string());
             };
-            let k = pkm
-                .get("__obf_prf_key")
+            let handle_vec = pkm
+                .get("obf_handle")
                 .ok_or("invalid SW_PKE_PK key")?
                 .as_bytes()?;
-            if k.len() != 32 {
-                return Err("invalid SW_PKE_PK key".to_string());
-            }
+            let handle = crate::stdlib::frontier::sw_pke_has_obf_program(&handle_vec)?;
             invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,
                 "io_sw_pke_encrypt_unpacked",
-                vec![Value::Bytes(k), pos_args[1].clone()],
+                vec![Value::Bytes(handle.to_vec()), pos_args[1].clone()],
                 session,
             )
         })(),
@@ -2702,7 +2705,8 @@ pub fn call(
         })(),
 
         // --- 10. SigmaBullets, ZKP, Merkle & Goldreich-Levin (`zk_and_helpers.oven`) ---
-        "ZKP.prove" | "ZKP.sim_prove" | "SigmaBullets.prove" => (|| {
+        "ZKP.sim_prove" => crypto::sim_prove_zkp_call(pos_args, &mut session.rng),
+        "ZKP.prove" | "SigmaBullets.prove" => (|| {
             let (tag, stmt, wit) = if pos_args.len() == 2 {
                 (
                     Value::Str("sigma".to_string()),
@@ -2742,6 +2746,15 @@ pub fn call(
                 let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
                 (Value::Str(tag), stmt, proof)
             };
+            // STD-06: Chaum-Pedersen DLEQ proofs emitted by `ThresholdExp.partial_dec_with_proof`
+            // are verified directly by Layer-0 `crypto::call("ZKP.verify", ...)`.
+            if matches!(
+                &proof,
+                Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "DLEQProof")
+            ) {
+                return super::crypto::call("ZKP.verify", pos_args, named_args, session)
+                    .unwrap_or(Ok(Value::Bool(false)));
+            }
             invoke_self_hosted_fn(
                 MOD_ZK_HELPERS,
                 "sigma_verify",
@@ -4171,6 +4184,32 @@ pub fn call_l0_helper(
                 }
             }
             Ok(Value::Bytes(out))
+        })(),
+        "__l0_sw_pke_register_obf" => (|| {
+            if pos_args.len() != 1 {
+                return Err("__l0_sw_pke_register_obf(k_32) expects 1 arg".to_string());
+            }
+            let k_vec = pos_args[0].as_bytes()?;
+            if k_vec.len() != 32 {
+                return Err("__l0_sw_pke_register_obf expects 32-byte key".to_string());
+            }
+            let mut k = [0u8; 32];
+            k.copy_from_slice(&k_vec);
+            let handle = crate::stdlib::frontier::sw_pke_register_obf_program(&k);
+            Ok(Value::Bytes(handle.to_vec()))
+        })(),
+        "__l0_sw_pke_eval_obf" => (|| {
+            if pos_args.len() != 2 {
+                return Err("__l0_sw_pke_eval_obf(handle_32, r_16) expects 2 args".to_string());
+            }
+            let handle_vec = pos_args[0].as_bytes()?;
+            let handle = crate::stdlib::frontier::sw_pke_has_obf_program(&handle_vec)?;
+            let r_vec = pos_args[1].as_bytes()?;
+            let (t, pad_key) = crate::stdlib::frontier::sw_pke_eval_obf_program(&handle, &r_vec)?;
+            Ok(Value::Tuple(vec![
+                Value::Bytes(t.to_vec()),
+                Value::Bytes(pad_key.to_vec()),
+            ]))
         })(),
         "__l0_sha256_2" => (|| {
             if pos_args.len() != 2 {

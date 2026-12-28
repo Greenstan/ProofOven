@@ -49,11 +49,12 @@ fn audit_default_rust_certcheck_vs_explicit_lean_and_both_and_no_lean() {
     let def_ms = t0.elapsed().as_millis();
     assert_eq!(def_out.status.code(), Some(0));
     let def_j = parse_json(&def_out);
-    assert_eq!(def_j["verdict"], "Baked");
-    assert_eq!(
-        def_j["certification_backend"],
-        "Rust-Checked (proofoven-certcheck)"
-    );
+    // Wave 1' (Spec 15 F1): clean L3 with V1/V2 cert returns Proofed & Uncertified until V3 lands.
+    assert_eq!(def_j["verdict"], "Proofed");
+    assert_eq!(def_j["v3_semantic_certified"], false);
+    assert_eq!(def_j["certification_backend"], "Uncertified");
+    let rust_certs = def_j["rust_certs"].as_array().expect("rust_certs");
+    assert!(!rust_certs.is_empty() && rust_certs.iter().all(|c| c["accepted"] == true));
     assert!(def_j["lean_cert"].is_null());
     assert!(def_ms < 2_000, "default Rust bake should be fast, got {def_ms}ms");
 
@@ -61,8 +62,9 @@ fn audit_default_rust_certcheck_vs_explicit_lean_and_both_and_no_lean() {
     let lean_out = run_oven(&["bake", target, "--certify-lean", "--format", "json"]);
     assert_eq!(lean_out.status.code(), Some(0));
     let lean_j = parse_json(&lean_out);
-    assert_eq!(lean_j["verdict"], "Baked");
-    assert_eq!(lean_j["certification_backend"], "Lean-Certified (Lean 4)");
+    // Wave 1' (Spec 15 F1): structurally checked via Lean 4 -> Proofed until V3 semantic certs.
+    assert_eq!(lean_j["verdict"], "Proofed");
+    assert_eq!(lean_j["certification_backend"], "Uncertified");
     assert_eq!(lean_j["lean_cert"]["verified"], true);
     assert_eq!(lean_j["lean_cert"]["axiom_audit_clean"], true);
 
@@ -70,8 +72,9 @@ fn audit_default_rust_certcheck_vs_explicit_lean_and_both_and_no_lean() {
     let both_out = run_oven(&["bake", target, "--certify-both", "--format", "json"]);
     assert_eq!(both_out.status.code(), Some(0));
     let both_j = parse_json(&both_out);
-    assert_eq!(both_j["verdict"], "Baked");
-    assert_eq!(both_j["certification_backend"], "Dual-Certified (Rust + Lean 4)");
+    // Wave 1' (Spec 15 F1): dual-checked -> Proofed with full Rust<->Lean parity in differential_certs.
+    assert_eq!(both_j["verdict"], "Proofed");
+    assert_eq!(both_j["certification_backend"], "Uncertified");
     let diffs = both_j["differential_certs"]
         .as_array()
         .expect("differential_certs");
@@ -88,24 +91,43 @@ fn audit_default_rust_certcheck_vs_explicit_lean_and_both_and_no_lean() {
 
 #[test]
 fn audit_all_phase6_l3_fixtures_pass_default_rust_and_certify_both() {
-    let valid_fixtures = [
-        "tests/phase06/p61_kernel_lowering/elgamal_game_lowering.oven",
+    // Verified-reduction fixture: passes default Rust and --certify-both with Proofed (Spec 15 F1).
+    let verified_fixture = "tests/phase06/p61_kernel_lowering/elgamal_game_lowering.oven";
+    {
+        let def_out = run_oven(&["bake", verified_fixture, "--level", "L3", "--format", "json"]);
+        assert_eq!(def_out.status.code(), Some(0), "default bake failed on {verified_fixture}");
+        let dj = parse_json(&def_out);
+        // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns Proofed.
+        assert_eq!(dj["verdict"], "Proofed", "default bake verdict on {verified_fixture}");
+        assert_eq!(dj["certification_backend"], "Uncertified");
+        assert!(dj["rust_certs"].as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|c| c["accepted"] == true)));
+
+        let both_out = run_oven(&["bake", verified_fixture, "--level", "L3", "--certify-both", "--format", "json"]);
+        assert_eq!(both_out.status.code(), Some(0), "--certify-both failed on {verified_fixture}");
+        let bj = parse_json(&both_out);
+        assert_eq!(bj["verdict"], "Proofed", "--certify-both verdict on {verified_fixture}");
+        assert_eq!(bj["certification_backend"], "Uncertified");
+        assert!(bj["differential_certs"].as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|d| d["agreed"] == true && d["rust_ok"] == true && d["lean_ok"] == true)));
+    }
+
+    // Wave 1' (Spec 15 F3): Paradigm fixtures using unchecked tactics (h_coeff, indiff, agm)
+    // fail closed at L3 as Underbaked (exit 3) with E_PROVER_UNCHECKED_TACTIC until Core soundness lands.
+    let unchecked_paradigm_fixtures = [
         "tests/phase06/p65_paradigms/even_mansour_hcoeff.oven",
         "tests/phase06/p65_paradigms/sponge_keccak_indiff.oven",
         "tests/phase06/p65_paradigms/kzg_eval_agm.oven",
     ];
-    for fixture in valid_fixtures {
+    for fixture in unchecked_paradigm_fixtures {
         let def_out = run_oven(&["bake", fixture, "--level", "L3", "--format", "json"]);
-        assert_eq!(def_out.status.code(), Some(0), "default bake failed on {fixture}");
+        assert_eq!(def_out.status.code(), Some(3), "expected F3 fail-closed exit 3 on {fixture}");
         let dj = parse_json(&def_out);
-        assert_eq!(dj["verdict"], "Baked", "default bake verdict on {fixture}");
-        assert_eq!(dj["certification_backend"], "Rust-Checked (proofoven-certcheck)");
-
-        let both_out = run_oven(&["bake", fixture, "--level", "L3", "--certify-both", "--format", "json"]);
-        assert_eq!(both_out.status.code(), Some(0), "--certify-both failed on {fixture}");
-        let bj = parse_json(&both_out);
-        assert_eq!(bj["verdict"], "Baked", "--certify-both verdict on {fixture}");
-        assert_eq!(bj["certification_backend"], "Dual-Certified (Rust + Lean 4)");
+        assert_eq!(dj["verdict"], "Underbaked", "expected F3 Underbaked on {fixture}");
+        assert!(
+            dj["diagnostics"]
+                .as_array()
+                .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_PROVER_UNCHECKED_TACTIC")),
+            "expected E_PROVER_UNCHECKED_TACTIC on {fixture}: {dj}"
+        );
     }
 
     // Broken mutant must still burn under default Rust mode.
@@ -212,5 +234,6 @@ fn audit_exotic_scorecard_24_of_24_passes_on_experimental() {
     let avg = j["overall_average_score"].as_f64().unwrap_or(0.0);
     assert_eq!(total, 24, "unexpected scorecard JSON: {j}");
     assert_eq!(passed, 24, "unexpected scorecard JSON: {j}");
-    assert!(avg >= 19.5, "expected avg >= 19.5, got {avg}");
+    // Wave 1' (Spec 15 F3): 9 of 24 exotic protocols use unchecked tactics (17/20), yielding 18.875 avg.
+    assert!(avg >= 18.5, "expected avg >= 18.5 under Wave 1' F3, got {avg}");
 }

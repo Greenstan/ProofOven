@@ -73,7 +73,9 @@ fn elgamal_ddh_verified_reduction_dual_certifies_and_verify_cert_both_passes() {
     let _guard = DirGuard(dir.clone());
     let cert_path = dir.join("elgamal_cert.json");
 
-    // 1. Plain output check: `✓ BAKED` and exit 0 with `--certify-both --strict --emit-cert`
+    // 1. Plain output check:
+    // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns `◌ PROOFED` (exit 2 under `--strict`),
+    // while still running Dual-Certified Stage 4 and emitting the full reduction certificate.
     let plain_out = run_oven(
         &root,
         &[
@@ -91,12 +93,12 @@ fn elgamal_ddh_verified_reduction_dual_certifies_and_verify_cert_both_passes() {
     let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
     assert_eq!(
         plain_out.status.code(),
-        Some(0),
-        "expected exit 0 for ElGamal verified reduction:\nstdout:\n{plain_stdout}\nstderr:\n{plain_stderr}"
+        Some(2),
+        "expected exit 2 (Proofed under --strict per Spec 15 F1) for ElGamal verified reduction:\nstdout:\n{plain_stdout}\nstderr:\n{plain_stderr}"
     );
     assert!(
-        plain_stdout.contains("✓ BAKED"),
-        "expected ✓ BAKED in plain output:\n{plain_stdout}"
+        plain_stdout.contains("◌ PROOFED"),
+        "expected ◌ PROOFED in plain output (Spec 15 F1):\n{plain_stdout}"
     );
     assert!(
         plain_stdout.contains("Dual-Certified (Rust + Lean 4)"),
@@ -161,14 +163,15 @@ fn prf_ind_cpa_verified_reduction_dual_certifies_strict() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
+    // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns `◌ PROOFED` (exit 2 under `--strict`).
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "expected exit 0 for PRF verified reduction:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        Some(2),
+        "expected exit 2 (Proofed under --strict per Spec 15 F1) for PRF verified reduction:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("✓ BAKED"),
-        "expected ✓ BAKED in plain output:\n{stdout}"
+        stdout.contains("◌ PROOFED"),
+        "expected ◌ PROOFED in plain output (Spec 15 F1):\n{stdout}"
     );
     assert!(
         stdout.contains("Dual-Certified (Rust + Lean 4)"),

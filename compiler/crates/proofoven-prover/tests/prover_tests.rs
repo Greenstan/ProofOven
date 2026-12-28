@@ -102,10 +102,11 @@ proof:
   Real_VigOTP ~> Ideal_Uniform by egg (vigenere_otp, otp_perfect)
 "#;
     let (_, report) = compile_and_prove(src, &ProverConfig::default());
-    assert_eq!(report.verdict, OvenVerdict::Baked, "diags: {:?}", report.diagnostics);
+    // Spec 15 F3: L2 `by egg (hints)` without concrete games is an unchecked tactic -> ParBaked.
+    assert_eq!(report.verdict, OvenVerdict::ParBaked, "diags: {:?}", report.diagnostics);
     for name in ["otp_perfect_secrecy", "shamir_threshold_secrecy", "vigenere_onetime_secrecy"] {
         let thm = find_theorem(&report, name);
-        assert_eq!(thm.verdict, OvenVerdict::Baked);
+        assert_eq!(thm.verdict, OvenVerdict::ParBaked);
         assert_eq!(thm.regime, SecurityRegime::PerfectIT);
         assert!(thm.bound_algebra_valid);
         assert_eq!(thm.summed_hop_bound, "0");
@@ -178,11 +179,12 @@ module CompSuite(secparam lambda = 128, delta = 16):
     params: G = Curve.P521
 "#;
     let (_, report) = compile_and_prove(src, &ProverConfig::default());
-    assert_eq!(report.verdict, OvenVerdict::Baked, "diags: {:?}", report.diagnostics);
+    // Spec 15 F3: L2 unchecked tactics (opaque reduce, hybrid, stat_tvd, forking, egg hints) -> ParBaked.
+    assert_eq!(report.verdict, OvenVerdict::ParBaked, "diags: {:?}", report.diagnostics);
 
     for name in ["prf_ind_cpa", "feistel_3r_4r_prp", "elgamal_ddh_cpa", "schnorr_fs_euf_cma"] {
         let thm = find_theorem(&report, name);
-        assert_eq!(thm.verdict, OvenVerdict::Baked, "theorem {name} failed: {:?}", thm.diagnostics);
+        assert_eq!(thm.verdict, OvenVerdict::ParBaked, "theorem {name} failed: {:?}", thm.diagnostics);
         assert!(thm.bound_algebra_valid, "theorem {name} bound invalid");
         assert_eq!(thm.regime, SecurityRegime::Computational);
     }
@@ -200,7 +202,10 @@ fn flagship_psi_ca_file_proves_baked() {
     let (_, report) = compile_and_prove(psi_ca_src, &ProverConfig::default());
     let thm = find_theorem(&report, "psi_ca_malicious_security");
     assert!(thm.bound_algebra_valid, "PSI-CA bound invalid: {:?}", thm.diagnostics);
-    assert_eq!(thm.verdict, OvenVerdict::Baked, "PSI-CA diags: {:?}", thm.diagnostics);
+    // Spec 15 F3: PSI-CA uses `realizes` + unchecked tactics (`hybrid`, `bad_event`, `egg (hints)`),
+    // so at L3 it fails closed to `Underbaked` while bound algebra and complexity estimates stay intact.
+    assert_eq!(thm.verdict, OvenVerdict::Underbaked, "PSI-CA diags: {:?}", thm.diagnostics);
+    assert!(thm.diagnostics.iter().any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
     assert_eq!(thm.regime, SecurityRegime::Computational);
     let est = thm.complexity.as_ref().unwrap();
     assert!(est.overall_provable_bits >= 128.0, "expected >= 128b on P-384, got {est:?}");
@@ -223,7 +228,9 @@ proof:
   Real ~> Ideal by egg ("(xor a a)", "0")
 "#;
     let (_, report) = compile_and_prove(src, &ProverConfig::default());
-    assert_eq!(report.verdict, OvenVerdict::Baked, "diags: {:?}", report.diagnostics);
+    // Spec 15 F3: standalone S-expr hints not tied to endpoint games yield ParBaked at L2,
+    // while still invoking `proofoven-rewrite` and attaching the verified `RewriteProofTrace`.
+    assert_eq!(report.verdict, OvenVerdict::ParBaked, "diags: {:?}", report.diagnostics);
     let thm = find_theorem(&report, "xor_self_zero");
     assert!(thm.hops[0].proof_trace.is_some(), "expected attached RewriteProofTrace");
 }
@@ -462,7 +469,8 @@ refine safe_p384:
     assert!(c_est.param_fix_suggestions.iter().any(|s| s.contains("P-384")));
 
     let s = find_theorem(&report, "safe_p384");
-    assert_eq!(s.verdict, OvenVerdict::Baked);
+    // Spec 15 F3: L2 `by hybrid` yields ParBaked rather than Baked, without BurntWeak tightness collapse.
+    assert_eq!(s.verdict, OvenVerdict::ParBaked);
     let s_est = s.complexity.as_ref().unwrap();
     assert!((s_est.overall_provable_bits - 182.0).abs() <= 0.2, "got {s_est:?}");
 
@@ -871,7 +879,8 @@ proof:
     assert!(rep.diagnostics.iter().any(|d| d.code == "E_L3_ADMIT_FORBIDDEN"));
     assert_ne!(rep.theorems[0].hops[0].status, HopStatus::Verified);
 
-    // Ensure PSI-ECDH and PSI-SUM benchmarks also remain Baked.
+    // Spec 15 F3: PSI-ECDH and PSI-SUM benchmarks at L3 use `realizes` + unchecked tactics,
+    // so they now fail closed to `Underbaked` (`E_PROVER_UNCHECKED_TACTIC`) until Core porting lands.
     for (label, src) in [
         ("psi_ecdh", include_str!("../../../../benchmarks/psi/psi_ecdh.oven")),
         ("psi_sum", include_str!("../../../../benchmarks/psi/psi_sum.oven")),
@@ -879,9 +888,13 @@ proof:
         let (_, brep) = compile_and_prove(src, &ProverConfig::default());
         assert_eq!(
             brep.verdict,
-            OvenVerdict::Baked,
-            "{label} should prove Baked, diags: {:?}",
+            OvenVerdict::Underbaked,
+            "{label} expected Underbaked under Spec 15 F3, diags: {:?}",
             brep.diagnostics
         );
+        assert!(brep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"));
     }
 }

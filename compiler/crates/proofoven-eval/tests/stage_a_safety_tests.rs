@@ -95,6 +95,73 @@ fn read_x() -> Int:
 
 #[test]
 fn test_full_differential_parity_all_5_workloads_and_phase02_ergonomics() {
+    // STD-06: `benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven` relied on the
+    // removed ambient `InitSet`/`r` mock in `ElGamal.ThresholdExp`; exercise the same
+    // SchnorrID + 2-round PSI-CA differential workload with explicit ThresholdExp arguments.
+    let w4_protocols_explicit = r#"
+import std.ec.Ristretto255
+import std.pk.ElGamal
+import std.zk.SigmaBullets
+import std.oracle.ROM
+import std.assump.{DDH, DLOG}
+
+const delta = 2
+
+protocol SchnorrID(G: PrimeOrderGroup(128)):
+  round 1:
+    P: r <-$ Z_q;  A = G.g^r
+    P -> V: A
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify G.g^z == A * pk^c else abort("bad_response")
+       output true
+
+functionality F_PSI_CA:
+  parties: S, L
+  state:   gamma = empty_set, round_idx = 0
+  on input(S, InitSet(Y)):
+    gamma = Y
+  on input(L, RoundUpdate(X_r)):
+    round_idx += 1
+    deliver(L, RoundCard(round_idx, |X_r inter gamma|))
+
+protocol PSI_CA(ZKP: SigmaBullets)
+  realizes F_PSI_CA
+  requires ZKP.KnowledgeSoundness, ZKP.HVZK
+  assuming DDH(Ristretto255), DLOG(Ristretto255)
+  threat   malicious static (1-of-2, PPT)
+  oracles  H: ROM("psi_ca/w")
+:
+  enc = ElGamal.ThresholdExp(Ristretto255, 2-of-2)
+  state: last_round = 0, acc = enc.zero(), sk_s = 7, sk_l = 13, pk = (7 + 13) * Ristretto255.G
+  round r in 1..=delta:
+    L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+       pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
+    L -> S: (r, C_r, pi_L)
+    S: verify r == last_round + 1                    else abort("replay")
+       verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
+       _w = H(r, C_r)
+       delta_ct = enc.rerand_mul(pk, C_r, InitSet)
+       acc = enc.hom_add(acc, delta_ct)
+       last_round = r
+       (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, delta_ct, "psi_ca/s")
+    S -> L: (r, d_r, pi_S)
+    L: verify enc.verify_partial_dec(d_r, pi_S, "psi_ca/s") else abort("bad_zkp_s")
+       output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, 64))
+
+sk = 0x123456
+pk = Ristretto255.G * sk
+for _ in 0..10:
+  res = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+  assert(res.V.output == true)
+res_psi = PSI_CA(ZKP = SigmaBullets.Default)(S.InitSet = [1, 1, 1, 0], L.RoundUpdate = [[0, 1, 0, 1], [1, 0, 1, 0]])
+assert(|res_psi.L.output| == 2)
+"#;
+
     let workloads = [
         (
             "w1_classics",
@@ -108,10 +175,7 @@ fn test_full_differential_parity_all_5_workloads_and_phase02_ergonomics() {
             "w3_math_ec_shamir",
             include_str!("../../../../benchmarks/phase01_cross_tool/proofoven/w3_math_ec_shamir.oven"),
         ),
-        (
-            "w4_protocols",
-            include_str!("../../../../benchmarks/phase01_cross_tool/proofoven/w4_protocols.oven"),
-        ),
+        ("w4_protocols", w4_protocols_explicit),
         (
             "w5_stdlib_batch",
             include_str!("../../../../benchmarks/phase01_cross_tool/proofoven/w5_stdlib_batch.oven"),

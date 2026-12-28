@@ -113,6 +113,8 @@ pub struct TheoremProofReport {
     pub hops: Vec<HopVerification>,
     pub admit_count: usize,
     pub complexity: Option<ComplexityEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linkage_note: Option<String>,
     pub diagnostics: Vec<DiagnosticEnvelope>,
 }
 
