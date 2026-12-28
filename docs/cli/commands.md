@@ -142,16 +142,21 @@ Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in s
 oven bake <file.oven> \
   [--level L1|L2|L3] [--scenario <id|all>] \
   [--target-bits <N>] [--metric br-fixed|mw-workfactor] [--quantum] \
+  [--certify-rust | --certify-lean | --certify-both] [--emit-cert <path.json>] \
   [--synthesize-sim] [--auto-resolve] [--suggest-primitives] \
   [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] \
   [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
 ```
 
-Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Lean 4 certification. Emits deterministic verdicts (`✓ BAKED` exit `0` — L3 with a verified Lean 4 certificate only, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
+Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1–6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Stage 4 L3 certification. By default, L3 certification uses the independent, zero-shared-code pure-Rust **`proofoven-certcheck`** verifier (`~11 ms` end-to-end, no Lean install required, labeled `Rust-Checked (proofoven-certcheck)`). Pass **`--certify-lean`** to verify through the live Lean 4 kernel (`lake env lean`, labeled `Lean-Certified (Lean 4)`), or **`--certify-both`** to run both and assert 100% differential agreement (`Dual-Certified (Rust + Lean 4)`). Emits deterministic verdicts (`✓ BAKED` exit `0`, `◌ PROOFED` exit `0`/`2` — clean but uncertified, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
 
 | Flag | Example | What It Controls |
 | :--- | :--- | :--- |
-| `--level L1\|L2\|L3` | `--level L3` | Overrides file's `level` header (`L3` forbids `admit` and requires full Lean 4 kernel check) |
+| `--level L1\|L2\|L3` | `--level L3` | Overrides file's `level` header (`L3` forbids `admit` and runs Stage 4 certification) |
+| `--certify-rust` | `--certify-rust` | **Default:** verify L3 certificates via pure-Rust `proofoven-certcheck` (`Rust-Checked`, `< 1 ms` check, zero Lean install needed) |
+| `--certify-lean` | `--certify-lean` | Verify L3 certificates via live Lean 4 kernel (`lake env lean`, `Lean-Certified`) |
+| `--certify-both` | `--certify-both` | Verify via BOTH `proofoven-certcheck` and live Lean 4, enforcing 1-to-1 parity (`E_CERTCHECK_LEAN_DIVERGENCE` on any mismatch) |
+| `--emit-cert <path>` | `--emit-cert out.cert.json` | Writes the canonical `ProofCertificateV1` JSON file to disk for standalone `oven verify-cert` checking |
 | `--target-bits <N>` | `--target-bits 128` | Minimum required provable bit-security (triggers `⚠ BURNT (WEAK)` if below target) |
 | `--quantum` | `--quantum` | Enables post-quantum threat checks (`QROM`, rejects standalone `DDH`/`DLOG`/`RSA` without hybrid `\|`) |
 | `--synthesize-sim` | `--synthesize-sim` | Invokes CEGIS simulator synthesis for `claim: Pi realizes F` when no `simulator` block is written |
@@ -161,12 +166,21 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
 
 ```bash
-# Fast L2 outline check with automatic simulator synthesis
-oven bake psi_ca.oven --level L2 --synthesize-sim
+# Default L3 bake (fast pure-Rust proofoven-certcheck, no Lean install required)
+oven bake psi_ca.oven --level L3
 
-# Full L3 strict CI certification targeting 128-bit post-quantum security
-oven bake hybrid_kem.oven --level L3 --target-bits 128 --quantum --strict --format sarif
+# Live Lean 4 kernel certification or dual Rust + Lean 4 differential check
+oven bake hybrid_kem.oven --level L3 --certify-lean --target-bits 128 --quantum --strict
+oven bake hybrid_kem.oven --level L3 --certify-both --emit-cert hybrid_kem.cert.json
 ```
+
+### `oven verify-cert` — Standalone Certificate Verifier
+
+```bash
+oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--both] [--json]
+```
+
+Independently checks a canonical `ProofCertificateV1` JSON file via `proofoven-certcheck` (enforcing strict RFC 8259 duplicate-key rejection, `deny_unknown_fields`, 152-rule `CryptoExpr` replay, exact `RatBound` dominance, and LRAT proofs). Pass `--source <file.oven>` to verify the certificate's `typed_ir_blake3`, theorem name, assumptions, and claimed bound directly against the `.oven` source (`E_CERT_SOURCE_MISMATCH`), and `--both` to verify 1-to-1 parity against live Lean 4.
 
 ### `oven attack` (alias `oven burn`) — Dedicated Cryptanalysis
 

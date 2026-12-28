@@ -586,7 +586,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let mut lean_stage_note: String;
 
     let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
-    let certify_rust_only = opts.certify_rust && !certify_both;
+    let certify_lean_only = opts.certify_lean && !certify_both;
+    // Default L3 certification uses independent pure-Rust `proofoven-certcheck`
+    // unless the user explicitly selects `--certify-lean`, `--certify-both`, or `--no-lean`.
+    let certify_rust_only =
+        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
 
     // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
     let canonical_certs: Vec<ProofCertificateV1> =
@@ -780,7 +784,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
                 lean_stage_note = "--certify-both failed: Lean 4 workspace (`lean/`) not found".to_string();
             }
-        } else if eff_level == Level::L3 && (!opts.no_lean || opts.certify_lean) && prover_report.verdict == OvenVerdict::Baked {
+        } else if eff_level == Level::L3 && certify_lean_only && prover_report.verdict == OvenVerdict::Baked {
             if let Some(ref root) = lean_root {
                 match verify_with_lean(ir, &prover_report, root) {
                     Ok(res) => {

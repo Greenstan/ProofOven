@@ -53,10 +53,11 @@ proof:
     )
     .unwrap();
 
-    // 1. Flagship PSI-CA at L3 with live Lean 4 certification
+    // 1. Flagship PSI-CA at L3 with live Lean 4 certification (--certify-lean)
     let psi_ca_out = run_oven(&[
         "bake",
         "benchmarks/psi/psi_ca.oven",
+        "--certify-lean",
         "--export-lean",
         export_dir.to_str().unwrap(),
         "--format",
@@ -76,10 +77,11 @@ proof:
     assert_eq!(psi_ca_json["lean_cert"]["axiom_audit_clean"], true);
     assert!(export_dir.join("psi_ca.lean").is_file());
 
-    // Verify human-readable rich output shows ✓ BAKED badge
+    // Verify human-readable rich output shows ✓ BAKED badge under --certify-lean
     let psi_ca_plain = run_oven(&[
         "bake",
         "benchmarks/psi/psi_ca.oven",
+        "--certify-lean",
         "--format",
         "plain",
     ]);
@@ -88,10 +90,11 @@ proof:
     assert!(plain_stdout.contains("BAKED"), "stdout: {plain_stdout}");
     assert!(plain_stdout.contains("Live Lean 4 kernel verified"), "stdout: {plain_stdout}");
 
-    // 2. OTP Perfect-IT L3 theorem with live Lean 4 certification
+    // 2. OTP Perfect-IT L3 theorem with live Lean 4 certification (--certify-lean)
     let otp_out = run_oven(&[
         "bake",
         otp_file.to_str().unwrap(),
+        "--certify-lean",
         "--format",
         "json",
     ]);

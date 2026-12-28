@@ -13,7 +13,7 @@ Declare a file's rigor level with `level L0`..`level L3` (or override on the com
 | **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`) |
 | **L1** | **Runnable** | Concrete algebras/params, `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
 | **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)`, `by lean(...)` | Adequacy Gates 1–6, structural proof & bound ledger -> **`◐ PAR-BAKED`** if any `admit` remains, **`🔥 BURNT`** on broken hops |
-| **L3** | **Certified** | Zero `sketch`, zero `admit`, zero `sorry`, concrete `refine` bounds, proven termination | Full Lean 4 kernel certificate + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** or **`⚠ BURNT (WEAK)`** |
+| **L3** | **Certified** | Zero `sketch`, zero `admit`, zero `sorry`, concrete `refine` bounds, proven termination | Independent pure-Rust `proofoven-certcheck` by default (`--certify-rust`), or live Lean 4 kernel (`--certify-lean` / `--certify-both`) + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** or **`⚠ BURNT (WEAK)`** |
 
 ---
 

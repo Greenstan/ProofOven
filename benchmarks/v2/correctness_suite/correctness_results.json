@@ -1,8 +1,8 @@
 {
   "schema": "ProofOvenCorrectnessSuiteV2",
-  "generated_utc": "2026-12-27T18:52:41.765116+00:00",
+  "generated_utc": "2026-12-28T04:49:27.821023+00:00",
   "oven_binary": "/home/jaffer/work/personal/ProofOven/compiler/target/release/oven",
-  "total_elapsed_ms": 65522.14,
+  "total_elapsed_ms": 50575.18,
   "summary": {
     "oven_cases_total": 50,
     "oven_cases_passed": 50,
@@ -25,8 +25,8 @@
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
-      "lean_verified": true,
-      "elapsed_ms": 2240.43,
+      "lean_verified": null,
+      "elapsed_ms": 30.48,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -36,7 +36,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.84,
+          "elapsed_ms": 12.05,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -50,9 +50,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 2225.59,
+          "elapsed_ms": 18.43,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -71,8 +71,8 @@
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
-      "lean_verified": true,
-      "elapsed_ms": 1892.5,
+      "lean_verified": null,
+      "elapsed_ms": 34.77,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -82,7 +82,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.3,
+          "elapsed_ms": 12.49,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -96,9 +96,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1878.2,
+          "elapsed_ms": 22.28,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -117,8 +117,8 @@
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
-      "lean_verified": true,
-      "elapsed_ms": 1610.86,
+      "lean_verified": null,
+      "elapsed_ms": 40.83,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -128,7 +128,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.32,
+          "elapsed_ms": 17.46,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -142,9 +142,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1596.54,
+          "elapsed_ms": 23.37,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -161,8 +161,8 @@
       "codes": [],
       "attacks": [],
       "bits": "153.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1100.15,
+      "lean_verified": null,
+      "elapsed_ms": 27.7,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -172,7 +172,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 15.01,
+          "elapsed_ms": 17.98,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -184,9 +184,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1085.14,
+          "elapsed_ms": 9.72,
           "bits": "153.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -205,8 +205,8 @@
       ],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1851.38,
+      "lean_verified": null,
+      "elapsed_ms": 30.84,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -216,7 +216,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.16,
+          "elapsed_ms": 10.83,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -230,9 +230,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1837.22,
+          "elapsed_ms": 20.01,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -249,8 +249,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1607.68,
+      "lean_verified": null,
+      "elapsed_ms": 32.03,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -260,7 +260,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 19.08,
+          "elapsed_ms": 14.27,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -272,9 +272,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1588.6,
+          "elapsed_ms": 17.76,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -291,8 +291,8 @@
       "codes": [],
       "attacks": [],
       "bits": "192.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1483.33,
+      "lean_verified": null,
+      "elapsed_ms": 23.21,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -302,7 +302,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 15.5,
+          "elapsed_ms": 12.54,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -314,9 +314,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1467.83,
+          "elapsed_ms": 10.67,
           "bits": "192.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -333,8 +333,8 @@
       "codes": [],
       "attacks": [],
       "bits": "176.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 2240.41,
+      "lean_verified": null,
+      "elapsed_ms": 38.36,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -344,7 +344,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 19.32,
+          "elapsed_ms": 14.06,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -356,9 +356,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 2221.09,
+          "elapsed_ms": 24.3,
           "bits": "176.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -375,8 +375,8 @@
       "codes": [],
       "attacks": [],
       "bits": "164.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 3503.88,
+      "lean_verified": null,
+      "elapsed_ms": 45.7,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -386,7 +386,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 9.86,
+          "elapsed_ms": 11.78,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -398,9 +398,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1594.54,
+          "elapsed_ms": 20.35,
           "bits": "164.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         },
@@ -410,9 +410,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1899.48,
+          "elapsed_ms": 13.57,
           "bits": "164.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -429,8 +429,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1370.09,
+      "lean_verified": null,
+      "elapsed_ms": 26.58,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -440,7 +440,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 26.29,
+          "elapsed_ms": 14.88,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -452,9 +452,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1343.8,
+          "elapsed_ms": 11.7,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -471,8 +471,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1739.36,
+      "lean_verified": null,
+      "elapsed_ms": 59.4,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -482,7 +482,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 49.27,
+          "elapsed_ms": 44.1,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -494,9 +494,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1690.09,
+          "elapsed_ms": 15.3,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -513,8 +513,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1181.2,
+      "lean_verified": null,
+      "elapsed_ms": 29.84,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -524,7 +524,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 10.17,
+          "elapsed_ms": 12.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -536,9 +536,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1171.03,
+          "elapsed_ms": 16.92,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -555,8 +555,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1571.99,
+      "lean_verified": null,
+      "elapsed_ms": 23.2,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -566,7 +566,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 10.13,
+          "elapsed_ms": 12.38,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -578,9 +578,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1561.86,
+          "elapsed_ms": 10.82,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -599,8 +599,8 @@
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
-      "lean_verified": true,
-      "elapsed_ms": 1296.22,
+      "lean_verified": null,
+      "elapsed_ms": 22.32,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -610,7 +610,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 15.74,
+          "elapsed_ms": 11.95,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -624,9 +624,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1280.48,
+          "elapsed_ms": 10.37,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -648,7 +648,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.35,
+      "elapsed_ms": 13.02,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -662,7 +662,7 @@
           "attacks": [
             "BRK-19"
           ],
-          "elapsed_ms": 9.35,
+          "elapsed_ms": 13.02,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -686,7 +686,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.14,
+      "elapsed_ms": 8.51,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -700,7 +700,7 @@
           "attacks": [
             "BRK-20"
           ],
-          "elapsed_ms": 9.14,
+          "elapsed_ms": 8.51,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -724,7 +724,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.99,
+      "elapsed_ms": 8.32,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -738,7 +738,7 @@
           "attacks": [
             "BRK-21"
           ],
-          "elapsed_ms": 8.99,
+          "elapsed_ms": 8.32,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -763,7 +763,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 17.5,
+      "elapsed_ms": 15.61,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -775,7 +775,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.84,
+          "elapsed_ms": 8.0,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -791,7 +791,7 @@
           "attacks": [
             "LEG-AES-ECB"
           ],
-          "elapsed_ms": 8.66,
+          "elapsed_ms": 7.61,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -816,7 +816,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 17.57,
+      "elapsed_ms": 19.4,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -828,7 +828,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.81,
+          "elapsed_ms": 8.0,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -844,7 +844,7 @@
           "attacks": [
             "LEG-MD5"
           ],
-          "elapsed_ms": 8.76,
+          "elapsed_ms": 11.4,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -869,7 +869,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 17.2,
+      "elapsed_ms": 15.45,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -881,7 +881,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.56,
+          "elapsed_ms": 7.81,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -897,7 +897,7 @@
           "attacks": [
             "LEG-SHA1"
           ],
-          "elapsed_ms": 8.64,
+          "elapsed_ms": 7.64,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -923,7 +923,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 17.9,
+      "elapsed_ms": 15.67,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -935,7 +935,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.84,
+          "elapsed_ms": 7.93,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -952,7 +952,7 @@
             "LEG-DES",
             "LEG-RC4"
           ],
-          "elapsed_ms": 9.06,
+          "elapsed_ms": 7.74,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -977,7 +977,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 18.21,
+      "elapsed_ms": 15.41,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -989,7 +989,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.72,
+          "elapsed_ms": 7.78,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1005,7 +1005,7 @@
           "attacks": [
             "LEG-TEXTBOOKRSA"
           ],
-          "elapsed_ms": 9.49,
+          "elapsed_ms": 7.63,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1029,7 +1029,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 10.24,
+      "elapsed_ms": 8.2,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1043,7 +1043,7 @@
           "attacks": [
             "PROTO-FROZEN-HEART"
           ],
-          "elapsed_ms": 10.24,
+          "elapsed_ms": 8.2,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1068,7 +1068,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.06,
+      "elapsed_ms": 8.28,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1083,7 +1083,7 @@
           "attacks": [
             "NONCE-REUSE"
           ],
-          "elapsed_ms": 9.06,
+          "elapsed_ms": 8.28,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1110,7 +1110,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.43,
+      "elapsed_ms": 8.01,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1127,7 +1127,7 @@
           "attacks": [
             "under_constrained_zk"
           ],
-          "elapsed_ms": 8.43,
+          "elapsed_ms": 8.01,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1151,7 +1151,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.88,
+      "elapsed_ms": 7.95,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1165,7 +1165,7 @@
           "attacks": [
             "concurrent_ros"
           ],
-          "elapsed_ms": 8.88,
+          "elapsed_ms": 7.95,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1187,7 +1187,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.6,
+      "elapsed_ms": 8.13,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1199,7 +1199,7 @@
             "E_ADEQ_STATEFUL_COLLAPSE"
           ],
           "attacks": [],
-          "elapsed_ms": 8.6,
+          "elapsed_ms": 8.13,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1223,7 +1223,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 8.76,
+      "elapsed_ms": 12.22,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1237,7 +1237,7 @@
           "attacks": [
             "RED-PSI-QUARTER"
           ],
-          "elapsed_ms": 8.76,
+          "elapsed_ms": 12.22,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1259,7 +1259,7 @@
       "attacks": [],
       "bits": "80.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.39,
+      "elapsed_ms": 8.87,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1271,7 +1271,7 @@
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 9.39,
+          "elapsed_ms": 8.87,
           "bits": "80.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1293,7 +1293,7 @@
       "attacks": [],
       "bits": "96.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.11,
+      "elapsed_ms": 8.87,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1305,7 +1305,7 @@
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 9.11,
+          "elapsed_ms": 8.87,
           "bits": "96.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1327,7 +1327,7 @@
       "attacks": [],
       "bits": "56.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.19,
+      "elapsed_ms": 8.78,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1339,7 +1339,7 @@
             "E_COMPLEX_TIGHTNESS_COLLAPSE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.19,
+          "elapsed_ms": 8.78,
           "bits": "56.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1361,7 +1361,7 @@
       "attacks": [],
       "bits": "98.0 b",
       "lean_verified": null,
-      "elapsed_ms": 9.49,
+      "elapsed_ms": 13.23,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1373,7 +1373,7 @@
             "E_COMPLEX_TIGHTNESS_COLLAPSE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.49,
+          "elapsed_ms": 13.23,
           "bits": "98.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1394,8 +1394,8 @@
       ],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1514.86,
+      "lean_verified": null,
+      "elapsed_ms": 26.98,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1405,7 +1405,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 13.32,
+          "elapsed_ms": 17.06,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1419,9 +1419,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1501.54,
+          "elapsed_ms": 9.92,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1441,7 +1441,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.82,
+      "elapsed_ms": 7.92,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1453,7 +1453,7 @@
             "E_TYPE_LINEAR_USE_AFTER_MOVE"
           ],
           "attacks": [],
-          "elapsed_ms": 9.82,
+          "elapsed_ms": 7.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1472,8 +1472,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1581.67,
+      "lean_verified": null,
+      "elapsed_ms": 22.42,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1483,7 +1483,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.76,
+          "elapsed_ms": 12.06,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1495,9 +1495,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1566.91,
+          "elapsed_ms": 10.36,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1517,7 +1517,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 9.48,
+      "elapsed_ms": 7.93,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1529,7 +1529,7 @@
             "E_ADEQ_MOBILE_MISSING_ON_HEAL"
           ],
           "attacks": [],
-          "elapsed_ms": 9.48,
+          "elapsed_ms": 7.93,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1550,8 +1550,8 @@
       ],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1540.85,
+      "lean_verified": null,
+      "elapsed_ms": 27.5,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1561,7 +1561,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 16.31,
+          "elapsed_ms": 17.56,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1575,9 +1575,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1524.54,
+          "elapsed_ms": 9.94,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1594,8 +1594,8 @@
       "codes": [],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1554.91,
+      "lean_verified": null,
+      "elapsed_ms": 32.97,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1605,7 +1605,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.43,
+          "elapsed_ms": 18.22,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1617,9 +1617,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1540.48,
+          "elapsed_ms": 14.75,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1639,7 +1639,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 11.73,
+      "elapsed_ms": 11.84,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1651,7 +1651,7 @@
             "E_ADEQ_UNDECLARED_ASSUMPTION"
           ],
           "attacks": [],
-          "elapsed_ms": 11.73,
+          "elapsed_ms": 11.84,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1673,7 +1673,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 10.93,
+      "elapsed_ms": 14.46,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1685,7 +1685,7 @@
             "E_ADEQ_WEAK_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 10.93,
+          "elapsed_ms": 14.46,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1706,8 +1706,8 @@
       ],
       "attacks": [],
       "bits": "128.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1338.11,
+      "lean_verified": null,
+      "elapsed_ms": 30.92,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1717,7 +1717,7 @@
           "verdict": "Pass",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 14.66,
+          "elapsed_ms": 16.8,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1731,9 +1731,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1323.45,
+          "elapsed_ms": 14.12,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1758,7 +1758,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 14.16,
+      "elapsed_ms": 19.67,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1770,7 +1770,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 7.4,
+          "elapsed_ms": 11.58,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1788,7 +1788,7 @@
             "BRK-ECB",
             "LEG-AES-ECB"
           ],
-          "elapsed_ms": 6.76,
+          "elapsed_ms": 8.09,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1813,7 +1813,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 16.38,
+      "elapsed_ms": 23.53,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1825,7 +1825,7 @@
             "W_BROKEN_PRIMITIVE"
           ],
           "attacks": [],
-          "elapsed_ms": 6.64,
+          "elapsed_ms": 11.85,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1841,7 +1841,7 @@
           "attacks": [
             "LEG-MD5"
           ],
-          "elapsed_ms": 9.74,
+          "elapsed_ms": 11.68,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -1862,8 +1862,8 @@
       ],
       "attacks": [],
       "bits": "0.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 1585.44,
+      "lean_verified": null,
+      "elapsed_ms": 34.61,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1873,9 +1873,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1567.83,
+          "elapsed_ms": 17.11,
           "bits": "128.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         },
@@ -1887,7 +1887,7 @@
             "E_COMPLEX_BELOW_TARGET"
           ],
           "attacks": [],
-          "elapsed_ms": 17.61,
+          "elapsed_ms": 17.5,
           "bits": "0.0 b",
           "lean_verified": null,
           "passed": true,
@@ -1906,8 +1906,8 @@
       "codes": [],
       "attacks": [],
       "bits": "164.0 b",
-      "lean_verified": true,
-      "elapsed_ms": 2743.6,
+      "lean_verified": null,
+      "elapsed_ms": 27.35,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1917,9 +1917,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1400.8,
+          "elapsed_ms": 13.86,
           "bits": "181.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         },
@@ -1929,9 +1929,9 @@
           "verdict": "Baked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 1342.8,
+          "elapsed_ms": 13.49,
           "bits": "164.0 b",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1950,8 +1950,8 @@
       ],
       "attacks": [],
       "bits": "inf (PerfectIT)",
-      "lean_verified": true,
-      "elapsed_ms": 3404.62,
+      "lean_verified": null,
+      "elapsed_ms": 32.61,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -1963,9 +1963,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1612.65,
+          "elapsed_ms": 19.79,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         },
@@ -1977,9 +1977,9 @@
             "E_INFOFLOW_SECRET_LEAK"
           ],
           "attacks": [],
-          "elapsed_ms": 1791.97,
+          "elapsed_ms": 12.82,
           "bits": "inf (PerfectIT)",
-          "lean_verified": true,
+          "lean_verified": null,
           "passed": true,
           "notes": ""
         }
@@ -1999,7 +1999,7 @@
       "attacks": [],
       "bits": "128.0 b",
       "lean_verified": null,
-      "elapsed_ms": 5127.6,
+      "elapsed_ms": 5848.56,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -2011,7 +2011,7 @@
             "W_ADMIT_HOP"
           ],
           "attacks": [],
-          "elapsed_ms": 10.58,
+          "elapsed_ms": 9.37,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2025,7 +2025,7 @@
             "W_ADMIT_HOP"
           ],
           "attacks": [],
-          "elapsed_ms": 9.92,
+          "elapsed_ms": 8.53,
           "bits": "128.0 b",
           "lean_verified": null,
           "passed": true,
@@ -2037,7 +2037,7 @@
           "verdict": "ParBaked",
           "codes": [],
           "attacks": [],
-          "elapsed_ms": 5107.1,
+          "elapsed_ms": 5830.66,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2061,7 +2061,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 10.4,
+      "elapsed_ms": 11.73,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -2075,7 +2075,7 @@
           "attacks": [
             "RED-FINITE-TVD"
           ],
-          "elapsed_ms": 10.4,
+          "elapsed_ms": 11.73,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2099,7 +2099,7 @@
       ],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 48.0,
+      "elapsed_ms": 36.51,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -2113,7 +2113,7 @@
           "attacks": [
             "PROTO-REPLAY"
           ],
-          "elapsed_ms": 48.0,
+          "elapsed_ms": 36.51,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2135,7 +2135,7 @@
       "attacks": [],
       "bits": null,
       "lean_verified": null,
-      "elapsed_ms": 5.84,
+      "elapsed_ms": 6.92,
       "passed": true,
       "failure_reason": "",
       "subchecks": [
@@ -2147,7 +2147,7 @@
             "W_AN_ENC_WITHOUT_MAC"
           ],
           "attacks": [],
-          "elapsed_ms": 5.84,
+          "elapsed_ms": 6.92,
           "bits": null,
           "lean_verified": null,
           "passed": true,
@@ -2159,7 +2159,7 @@
   "symbolic_msr": {
     "command": "cargo test --manifest-path compiler/Cargo.toml --release -p proofoven-cryptanalysis --test symbolic_msr_tests",
     "exit_code": 0,
-    "elapsed_ms": 20075.94,
+    "elapsed_ms": 43662.49,
     "total": 12,
     "passed_count": 12,
     "all_passed": true,

@@ -322,7 +322,7 @@ enum Commands {
         /// Export emitted Lean 4 ProofCertificateV1 into this directory
         #[arg(long)]
         export_lean: Option<PathBuf>,
-        /// Skip live Lean 4 kernel verification (fast unit mode)
+        /// Skip Stage 4 certificate verification (fast uncertified mode; reports ◌ PROOFED)
         #[arg(long)]
         no_lean: bool,
         /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
@@ -334,10 +334,10 @@ enum Commands {
         /// Display ranked primitive suggestions for constrained `stub` declarations
         #[arg(long = "suggest-primitives")]
         suggest_primitives: bool,
-        /// Verify L3 certificates using pure-Rust `proofoven-certcheck` (sub-millisecond, no Lean required)
+        /// Verify L3 certificates using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required)
         #[arg(long = "certify-rust")]
         certify_rust: bool,
-        /// Verify L3 certificates using live `lake env lean` (default when Lean is present)
+        /// Verify L3 certificates using live Lean 4 kernel (`lake env lean`)
         #[arg(long = "certify-lean")]
         certify_lean: bool,
         /// Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement
