@@ -112,6 +112,9 @@ inductive CExpr where
   | letIn (name : String) (value : CExpr) (body : CExpr)
   | modAdd (a b : CExpr) (q : Nat)
   | modSub (a b : CExpr) (q : Nat)
+  | rotList (left : Bool) (list amount : CExpr)
+  | reverseList (e : CExpr)
+  | natList (xs : List Nat)
   | err
   deriving Repr, DecidableEq
 
@@ -259,6 +262,16 @@ def evalExpr (env : String → CVal) : CExpr → CVal
     match evalExpr env a, evalExpr env b with
     | .nat x, .nat y => if q == 0 then .err else .nat ((x + q - (y % q)) % q)
     | _, _ => .err
+  | .rotList left list amount =>
+    match evalExpr env list, evalExpr env amount with
+    | .list xs, .nat k =>
+      .list (if left then List.rotateLeft xs k else List.rotateRight xs k)
+    | _, _ => .err
+  | .reverseList e =>
+    match evalExpr env e with
+    | .list xs => .list xs.reverse
+    | _ => .err
+  | .natList xs => .list (xs.map CVal.nat)
   | .err => .err
 
 def evalMethod (m : CCMethod) (args : List CVal) : CVal :=
@@ -761,6 +774,22 @@ def CorrectObligation (s : CCScheme) : Prop :=
   | .symEnc | .blockCipher | .codec => SymObligation s
   | .pke | .kem => True
 
+inductive DerivedRule where
+  | xorScalar (other : CExpr)
+  | xorList (other : CExpr)
+  | addMod (q : Nat) (other : CExpr) (lhsData : Bool)
+  | subMod (q : Nat) (other : CExpr) (lhsData : Bool)
+  | mapList (inner : DerivedRule)
+  | rotList (left : Bool) (amount : CExpr)
+  | reverseList
+  | permute (perm inv : List Nat)
+  | sbox (table invTable : List Nat)
+  | feistel (f : CExpr)
+  | swapPair
+  | loop (values : List Nat) (var : String) (body : List DerivedRule)
+  | unsupported
+  deriving Repr
+
 inductive CorrectProof where
   | exhaustive
   | xorScalar
@@ -769,7 +798,8 @@ inductive CorrectProof where
   | addModScalar (q : Nat)
   | addModListScalarKey (q : Nat)
   | addModZipKey (q : Nat)
-  deriving Repr, DecidableEq
+  | derived (rules : List DerivedRule)
+  deriving Repr
 
 def CORRECT_MAX_EXHAUSTIVE : Nat := 100000
 
@@ -827,6 +857,323 @@ def msgListNat (s : CCScheme) : Bool := domainIsListNat s.msgDomain
 def msgListBelow (q : Nat) (s : CCScheme) : Bool :=
   domainListBelow q s.msgDomain
 
+def lookupEnvDom (env : List (String × CDomain)) (name : String) : Option CDomain :=
+  match env with
+  | [] => none
+  | (n, d) :: rest => if n == name then some d else lookupEnvDom rest name
+
+def pow2Exp (b : Nat) : Option Nat :=
+  (List.range 129).find? (fun e => (2 ^ e == b))
+
+theorem pow2Exp_sound {b e : Nat} (h : pow2Exp b = some e) : b = 2 ^ e := by
+  unfold pow2Exp at h
+  have hp := List.find?_some h
+  simp only [beq_iff_eq] at hp
+  exact hp.symm
+
+def exprDomain (env : List (String × CDomain)) : CExpr → Option CDomain
+  | .var n => lookupEnvDom env n
+  | .natLit _ => some .anyNat
+  | .boolLit _ => some .bool
+  | .pair a b =>
+    match exprDomain env a, exprDomain env b with
+    | some da, some db => some (.pair da db)
+    | _, _ => none
+  | .fst e =>
+    match exprDomain env e with
+    | some (.pair a _) => some a
+    | _ => none
+  | .snd e =>
+    match exprDomain env e with
+    | some (.pair _ b) => some b
+    | _ => none
+  | .listNil => some (.listOf .anyNat (some 0))
+  | .listCons h t =>
+    match exprDomain env h, exprDomain env t with
+    | some dh, some (.listOf elem (some n)) =>
+      if domainNatOnly dh && domainNatOnly elem then
+        some (.listOf .anyNat (some (n + 1)))
+      else none
+    | _, _ => none
+  | .len e =>
+    match exprDomain env e with
+    | some (.listOf _ _) => some .anyNat
+    | _ => none
+  | .index base idx =>
+    match exprDomain env base with
+    | some (.listOf elem (some len)) =>
+      match idx with
+      | .natLit i => if i < len then some elem else none
+      | .var n =>
+        match lookupEnvDom env n with
+        | some (.nat bound) => if bound ≤ len then some elem else none
+        | _ => none
+      | _ => none
+    | _ => none
+  | .add a b | .sub a b | .mul a b | .xor a b | .bitAnd a b | .bitOr a b
+  | .shl a b | .shr a b =>
+    match exprDomain env a, exprDomain env b with
+    | some da, some db => if domainNatOnly da && domainNatOnly db then some .anyNat else none
+    | _, _ => none
+  | .mod a b =>
+    match b with
+    | .natLit q =>
+      match exprDomain env a with
+      | some da => if q > 0 && domainNatOnly da then some (.nat q) else none
+      | none => none
+    | _ => none
+  | .modAdd a b q | .modSub a b q =>
+    if q == 0 then none
+    else
+      match exprDomain env a, exprDomain env b with
+      | some da, some db =>
+        if domainNatOnly da && domainNatOnly db then some (.nat q) else none
+      | _, _ => none
+  | .eq a b =>
+    match exprDomain env a, exprDomain env b with
+    | some _, some _ => some .bool
+    | _, _ => none
+  | .lt a b | .le a b =>
+    match exprDomain env a, exprDomain env b with
+    | some da, some db =>
+      if domainNatOnly da && domainNatOnly db then some .bool else none
+    | _, _ => none
+  | .bnot e =>
+    match exprDomain env e with
+    | some .bool => some .bool
+    | _ => none
+  | .band a b | .bor a b =>
+    match exprDomain env a, exprDomain env b with
+    | some .bool, some .bool => some .bool
+    | _, _ => none
+  | .ite c t f =>
+    match exprDomain env c, exprDomain env t, exprDomain env f with
+    | some .bool, some dt, some df => if dt == df then some dt else none
+    | _, _, _ => none
+  | .letIn n value body =>
+    match exprDomain env value with
+    | some dv => exprDomain ((n, dv) :: env) body
+    | none => none
+  | _ => none
+
+def packInv16 : List Nat → Nat
+  | [] => 0
+  | v :: rest => v + 65536 * packInv16 rest
+
+def sboxCheckAux (invLen : Nat) (packed : Nat) : List Nat → Nat → Bool
+  | [], _ => true
+  | v :: rest, i =>
+    decide (v < invLen) && (((packed >>> (16 * v)) % 65536) == i) &&
+      sboxCheckAux invLen packed rest (i + 1)
+
+def sboxValid (table invTable : List Nat) : Bool :=
+  table.length == invTable.length &&
+  decide (table.length ≤ 65536) &&
+  invTable.all (fun w => decide (w < 65536)) &&
+  sboxCheckAux invTable.length (packInv16 invTable) table 0
+
+def permValid (perm inv : List Nat) : Bool :=
+  perm.length == inv.length &&
+  perm.all (fun x => x < perm.length) &&
+  inv.all (fun x => x < perm.length) &&
+  (List.range perm.length).all (fun i =>
+    perm.getD (inv.getD i 0) 0 == i)
+
+def checkDerivedRule (keyDomain : CDomain) (extraEnv : List (String × CDomain))
+    (dom : CDomain) (rule : DerivedRule) : Option CDomain :=
+  let env := ("k", keyDomain) :: extraEnv
+  match rule with
+  | .xorScalar other =>
+    if !domainNatOnly dom then none
+    else match exprDomain env other with
+      | some od =>
+        if !domainNatOnly od then none
+        else match dom, od with
+          | .nat x, .nat y =>
+            if x == y && (pow2Exp x).isSome then some (.nat x) else none
+          | .anyNat, .anyNat => some .anyNat
+          | _, _ => none
+      | none => none
+  | .xorList other =>
+    match dom with
+    | .listOf elem (some len) =>
+      match exprDomain env other with
+      | some (.listOf oe (some olen)) =>
+        if olen != len then none
+        else match elem, oe with
+          | .nat x, .nat y =>
+            if x == y && (pow2Exp x).isSome then some (.listOf (.nat x) (some len)) else none
+          | .anyNat, .anyNat => some (.listOf .anyNat (some len))
+          | _, _ => none
+      | _ => none
+    | _ => none
+  | .addMod q other _ | .subMod q other _ =>
+    if q == 0 || !domainNatBelow q dom then none
+    else match exprDomain env other with
+      | some od => if domainNatOnly od then some (.nat q) else none
+      | none => none
+  | .mapList inner =>
+    match dom with
+    | .listOf elem len =>
+      match checkDerivedRule keyDomain extraEnv elem inner with
+      | some out => some (.listOf out len)
+      | none => none
+    | _ => none
+  | .rotList _ amount =>
+    match exprDomain env amount with
+    | some ad =>
+      if !domainNatOnly ad then none
+      else match dom with
+        | .listOf _ _ => some dom
+        | _ => none
+    | none => none
+  | .reverseList =>
+    match dom with
+    | .listOf _ _ => some dom
+    | _ => none
+  | .permute perm inv =>
+    if !permValid perm inv then none
+    else match dom with
+    | .listOf elem (some len) =>
+      if len == perm.length then some (.listOf elem (some len)) else none
+    | _ => none
+  | .sbox table invTable =>
+    if !sboxValid table invTable then none
+    else match dom with
+    | .nat b => if b == table.length then some (.nat b) else none
+    | _ => none
+  | .feistel f =>
+    match dom with
+    | .pair a b =>
+      if !domainNatOnly a || !domainNatOnly b then none
+      else match exprDomain (("__x", .anyNat) :: env) f with
+        | some fd => if domainNatOnly fd then some (.pair .anyNat .anyNat) else none
+        | none => none
+    | _ => none
+  | .swapPair =>
+    match dom with
+    | .pair a b => some (.pair b a)
+    | _ => none
+  | .loop _ _ _ => none
+  | .unsupported => none
+
+def checkDerivedRules (keyDomain : CDomain) (rules : List DerivedRule)
+    (dom : CDomain) : Option CDomain :=
+  match rules with
+  | [] => some dom
+  | r :: rest =>
+    match checkDerivedRule keyDomain [] dom r with
+    | some d' => checkDerivedRules keyDomain rest d'
+    | none => none
+
+def listNatsExpr (ns : List Nat) : CExpr := .natList ns
+
+def appRuleFwd (rule : DerivedRule) (x : CExpr) : CExpr :=
+  match rule with
+  | .xorScalar other => .xor x other
+  | .xorList other =>
+    .zipMap "x" "y" x other (.xor (.var "x") (.var "y"))
+  | .addMod q other _ => .modAdd other x q
+  | .subMod q other lhs =>
+    if lhs then .modSub x other q else .modSub other x q
+  | .mapList inner =>
+    .mapList "x" x (appRuleFwd inner (.var "x"))
+  | .rotList left amount => .rotList left x amount
+  | .reverseList => .reverseList x
+  | .permute perm _ =>
+    .letIn "__s" x
+      (.mapRange "__i" (.len (.var "__s"))
+        (.index (.var "__s") (.index (listNatsExpr perm) (.var "__i"))))
+  | .sbox table _ => .index (listNatsExpr table) x
+  | .feistel f =>
+    .pair (.snd x)
+      (.xor (.fst x) (.letIn "__x" (.snd x) f))
+  | .swapPair =>
+    .pair (.snd x) (.fst x)
+  | .loop _ _ _ | .unsupported => .err
+
+def appRuleInv (rule : DerivedRule) (x : CExpr) : CExpr :=
+  match rule with
+  | .xorScalar _ | .xorList _ => appRuleFwd rule x
+  | .addMod q other _ => .modSub x other q
+  | .subMod q other lhs =>
+    if lhs then .modAdd x other q else .modSub other x q
+  | .mapList inner =>
+    .mapList "x" x (appRuleInv inner (.var "x"))
+  | .rotList left amount => .rotList (!left) x amount
+  | .reverseList => .reverseList x
+  | .permute _ inv =>
+    .letIn "__s" x
+      (.mapRange "__i" (.len (.var "__s"))
+        (.index (.var "__s") (.index (listNatsExpr inv) (.var "__i"))))
+  | .sbox _ invTable => .index (listNatsExpr invTable) x
+  | .feistel f =>
+    .pair (.xor (.snd x) (.letIn "__x" (.fst x) f)) (.fst x)
+  | .swapPair => appRuleFwd rule x
+  | .loop _ _ _ | .unsupported => .err
+
+def normalizeCExpr : CExpr → CExpr
+  | .var n => .var n
+  | .natLit n => .natLit n
+  | .boolLit b => .boolLit b
+  | .pair a b => .pair (normalizeCExpr a) (normalizeCExpr b)
+  | .fst e =>
+    match normalizeCExpr e with
+    | .pair a _ => a
+    | ne => .fst ne
+  | .snd e =>
+    match normalizeCExpr e with
+    | .pair _ b => b
+    | ne => .snd ne
+  | .listNil => .listNil
+  | .listCons a b => .listCons (normalizeCExpr a) (normalizeCExpr b)
+  | .mapList v l body => .mapList v (normalizeCExpr l) (normalizeCExpr body)
+  | .mapRange v bound body => .mapRange v (normalizeCExpr bound) (normalizeCExpr body)
+  | .zipMap va vb la lb body =>
+    .zipMap va vb (normalizeCExpr la) (normalizeCExpr lb) (normalizeCExpr body)
+  | .len e => .len (normalizeCExpr e)
+  | .index a b => .index (normalizeCExpr a) (normalizeCExpr b)
+  | .add a b => .add (normalizeCExpr a) (normalizeCExpr b)
+  | .sub a b => .sub (normalizeCExpr a) (normalizeCExpr b)
+  | .mul a b => .mul (normalizeCExpr a) (normalizeCExpr b)
+  | .mod a b => .mod (normalizeCExpr a) (normalizeCExpr b)
+  | .xor a b => .xor (normalizeCExpr a) (normalizeCExpr b)
+  | .bitAnd a b => .bitAnd (normalizeCExpr a) (normalizeCExpr b)
+  | .bitOr a b => .bitOr (normalizeCExpr a) (normalizeCExpr b)
+  | .shl a b => .shl (normalizeCExpr a) (normalizeCExpr b)
+  | .shr a b => .shr (normalizeCExpr a) (normalizeCExpr b)
+  | .eq a b => .eq (normalizeCExpr a) (normalizeCExpr b)
+  | .lt a b => .lt (normalizeCExpr a) (normalizeCExpr b)
+  | .le a b => .le (normalizeCExpr a) (normalizeCExpr b)
+  | .bnot e => .bnot (normalizeCExpr e)
+  | .band a b => .band (normalizeCExpr a) (normalizeCExpr b)
+  | .bor a b => .bor (normalizeCExpr a) (normalizeCExpr b)
+  | .ite c t f => .ite (normalizeCExpr c) (normalizeCExpr t) (normalizeCExpr f)
+  | .letIn n value body => .letIn n (normalizeCExpr value) (normalizeCExpr body)
+  | .modAdd a b q => .modAdd (normalizeCExpr a) (normalizeCExpr b) q
+  | .modSub a b q => .modSub (normalizeCExpr a) (normalizeCExpr b) q
+  | .rotList left list amount =>
+    .rotList left (normalizeCExpr list) (normalizeCExpr amount)
+  | .reverseList e => .reverseList (normalizeCExpr e)
+  | .natList xs => .natList xs
+  | .err => .err
+
+def composeDerivedFwd (rules : List DerivedRule) (input : CExpr) : CExpr :=
+  rules.reverse.foldl (fun acc r => appRuleFwd r acc) input
+
+def composeDerivedInv (rules : List DerivedRule) (input : CExpr) : CExpr :=
+  rules.foldl (fun acc r => appRuleInv r acc) input
+
+def checkDerivedProof (s : CCScheme) (rules : List DerivedRule) : Bool :=
+  kindOk s && paramsOk s && noPre s &&
+  (match checkDerivedRules s.keyDomain rules.reverse s.msgDomain with
+   | some _ => true
+   | none => false) &&
+  decide (normalizeCExpr s.encrypt.body =
+    normalizeCExpr (composeDerivedFwd rules (.var "m"))) &&
+  decide (normalizeCExpr s.decrypt.body =
+    normalizeCExpr (composeDerivedInv rules (.var "c")))
+
 def checkProof (s : CCScheme) : CorrectProof → Bool
   | .exhaustive => kindOk s && exhaustiveCheck s
   | .xorScalar =>
@@ -857,6 +1204,7 @@ def checkProof (s : CCScheme) : CorrectProof → Bool
       .zipMap "x" "y" (.var "m") (.var "k") (.modAdd (.var "x") (.var "y") q)) &&
     decide (s.decrypt.body =
       .zipMap "x" "y" (.var "c") (.var "k") (.modSub (.var "x") (.var "y") q))
+  | .derived rules => checkDerivedProof s rules
 
 
 /-! ## 6. Domain Extraction Lemmas for Algebraic Proofs -/
@@ -1575,6 +1923,3017 @@ theorem checkProof_addModZipKey_sound (s : CCScheme) (q : Nat)
   rw [hdec]
   simp [addZip_subZip_cancel q hqpos xs ys hlen hxs hys]
 
+/-! ## 8b. Derived-rule Expression Domain Soundness and Environment Agreement -/
+
+def EnvConsistent (envDom : List (String × CDomain)) (varEnv : String → CVal) : Prop :=
+  ∀ name d, lookupEnvDom envDom name = some d → domainHolds d (varEnv name)
+
+theorem list_getD_eq_getElem {α : Type} (l : List α) (i : Nat) (d : α)
+    (h : i < l.length) : l.getD i d = l[i] := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]
+  rfl
+
+set_option maxHeartbeats 1000000 in
+theorem exprDomain_sound :
+    ∀ (e : CExpr) (envDom : List (String × CDomain)) (varEnv : String → CVal),
+      EnvConsistent envDom varEnv → ∀ d,
+      exprDomain envDom e = some d → domainHolds d (evalExpr varEnv e) := by
+  intro e
+  induction e with
+  | var n =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    exact hcons n d h
+  | natLit n =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain, Option.some.injEq] at h
+    subst h
+    exact ⟨n, rfl⟩
+  | boolLit b =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain, Option.some.injEq] at h
+    subst h
+    exact ⟨b, rfl⟩
+  | pair a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        exact ⟨evalExpr varEnv a, evalExpr varEnv b, rfl,
+          iha envDom varEnv hcons da ha, ihb envDom varEnv hcons db hb⟩
+  | fst e ih =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      simp only [he] at h
+      cases de with
+      | pair a b =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have hv := ih envDom varEnv hcons (.pair a b) he
+        rcases hv with ⟨x, y, hpair, hx, hy⟩
+        simp only [evalExpr, hpair]
+        exact hx
+      | _ => cases h
+  | snd e ih =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      simp only [he] at h
+      cases de with
+      | pair a b =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have hv := ih envDom varEnv hcons (.pair a b) he
+        rcases hv with ⟨x, y, hpair, hx, hy⟩
+        simp only [evalExpr, hpair]
+        exact hy
+      | _ => cases h
+  | listNil =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain, Option.some.injEq] at h
+    subst h
+    exact ⟨[], rfl, rfl, by intro x hx; simp at hx⟩
+  | listCons hd tl ihh iht =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases hh : exprDomain envDom hd with
+    | none => simp only [hh] at h; cases h
+    | some dh =>
+      cases ht : exprDomain envDom tl with
+      | none => simp only [hh, ht] at h; cases h
+      | some dt =>
+        cases dt with
+        | listOf elem len =>
+          cases len with
+          | none => simp only [hh, ht] at h; cases h
+          | some n =>
+            simp only [hh, ht] at h
+            by_cases hcond : (domainNatOnly dh && domainNatOnly elem) = true
+            · rw [if_pos hcond] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              have hdval := ihh envDom varEnv hcons dh hh
+              have hhonly : domainNatOnly dh = true := (Bool.and_eq_true _ _ |>.mp hcond).1
+              have heonly : domainNatOnly elem = true := (Bool.and_eq_true _ _ |>.mp hcond).2
+              have htail := iht envDom varEnv hcons (.listOf elem (some n)) ht
+              rcases htail with ⟨xs, hxs, hlen, hmem⟩
+              rcases domainNatOnly_sound hhonly (evalExpr varEnv hd) hdval with ⟨m, hm⟩
+              simp only [evalExpr, hm, hxs]
+              refine ⟨CVal.nat m :: xs, rfl, ?_, ?_⟩
+              · simp [hlen]
+              · intro x hx
+                simp only [List.mem_cons] at hx
+                rcases hx with rfl | hx
+                · exact ⟨m, rfl⟩
+                · exact domainNatOnly_sound heonly x (hmem x hx)
+            · simp only [if_neg hcond] at h; cases h
+        | _ => simp only [hh, ht] at h; cases h
+  | len e ih =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      simp only [he] at h
+      cases de with
+      | listOf elem len =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have hv := ih envDom varEnv hcons (.listOf elem len) he
+        rcases domainListElem_sound hv with ⟨xs, hxs, _, _⟩
+        simp only [evalExpr, hxs]
+        exact ⟨xs.length, rfl⟩
+      | _ => cases h
+  | index base idx ihb ihi =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases hb : exprDomain envDom base with
+    | none => simp only [hb] at h; cases h
+    | some db =>
+      cases db with
+      | listOf elem len =>
+        cases len with
+        | none => simp only [exprDomain, hb] at h; cases h
+        | some n =>
+          cases idx with
+          | natLit i =>
+            simp only [exprDomain, hb] at h
+            by_cases hi : i < n
+            · rw [if_pos hi] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              have hv := ihb envDom varEnv hcons (.listOf elem (some n)) hb
+              rcases hv with ⟨xs, hxs, hlen, hmem⟩
+              simp only [evalExpr, hxs]
+              have hlen' : i < xs.length := by omega
+              rw [list_getD_eq_getElem xs i .err hlen']
+              exact hmem xs[i] (List.getElem_mem hlen')
+            · simp only [if_neg hi] at h; cases h
+          | var nm =>
+            cases hlook : lookupEnvDom envDom nm with
+            | none => simp only [exprDomain, hb, hlook] at h; cases h
+            | some idom =>
+              cases idom with
+              | nat bound =>
+                simp only [exprDomain, hb, hlook] at h
+                by_cases hle : bound ≤ n
+                · rw [if_pos hle] at h
+                  simp only [Option.some.injEq] at h
+                  subst h
+                  have hv := ihb envDom varEnv hcons (.listOf elem (some n)) hb
+                  rcases hv with ⟨xs, hxs, hlen, hmem⟩
+                  have hd := hcons nm (.nat bound) hlook
+                  rcases hd with ⟨m, hm, hmlt⟩
+                  simp only [evalExpr, hxs, hm]
+                  change domainHolds elem (xs.getD m CVal.err)
+                  have hlen' : m < xs.length := by omega
+                  rw [list_getD_eq_getElem xs m .err hlen']
+                  exact hmem xs[m] (List.getElem_mem hlen')
+                · simp only [if_neg hle] at h; cases h
+              | _ => simp only [exprDomain, hb, hlook] at h; cases h
+          | _ => simp only [exprDomain, hb] at h; cases h
+      | _ => simp only [exprDomain, hb] at h; cases h
+  | add a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x + y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | sub a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x - y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | mul a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x * y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | mod a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases b with
+    | natLit q =>
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        simp only [ha] at h
+        by_cases hcond : (q > 0 && domainNatOnly da) = true
+        · rw [if_pos hcond] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have hq : q > 0 := by
+            have hdec := (Bool.and_eq_true _ _ |>.mp hcond).1
+            simpa using hdec
+          have hda : domainNatOnly da = true := (Bool.and_eq_true _ _ |>.mp hcond).2
+          rcases domainNatOnly_sound hda (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          simp only [evalExpr]
+          rw [hx]
+          have hq0 : (q == 0) = false := by simp; omega
+          simp only [hq0, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨x % q, rfl, Nat.mod_lt x hq⟩
+        · simp only [if_neg hcond] at h; cases h
+    | _ => cases h
+  | xor a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x ^^^ y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | bitAnd a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x &&& y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | bitOr a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x ||| y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | shl a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x <<< y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | shr a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x >>> y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | eq a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        exact ⟨_, rfl⟩
+  | lt a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x < y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | le a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          have han := (Bool.and_eq_true _ _ |>.mp hc).1
+          have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+          rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+          rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+          simp only [evalExpr]
+          rw [hx, hy]
+          exact ⟨x ≤ y, rfl⟩
+        · simp only [if_neg hc] at h; cases h
+  | bnot e ih =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      simp only [he] at h
+      cases de with
+      | bool =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have hv := ih envDom varEnv hcons .bool he
+        rcases hv with ⟨b, hb⟩
+        simp only [evalExpr, hb]
+        exact ⟨!b, rfl⟩
+      | _ => cases h
+  | band a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        cases da with
+        | bool =>
+          cases db with
+          | bool =>
+            simp only [exprDomain, ha, hb] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            have hva := iha envDom varEnv hcons .bool ha
+            have hvb := ihb envDom varEnv hcons .bool hb
+            rcases hva with ⟨ba, hba⟩
+            rcases hvb with ⟨bb, hbb⟩
+            simp only [evalExpr, hba, hbb]
+            exact ⟨ba && bb, rfl⟩
+          | _ => simp only [exprDomain, ha, hb] at h; cases h
+        | _ => simp only [exprDomain, ha, hb] at h; cases h
+  | bor a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        cases da with
+        | bool =>
+          cases db with
+          | bool =>
+            simp only [exprDomain, ha, hb] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            have hva := iha envDom varEnv hcons .bool ha
+            have hvb := ihb envDom varEnv hcons .bool hb
+            rcases hva with ⟨ba, hba⟩
+            rcases hvb with ⟨bb, hbb⟩
+            simp only [evalExpr, hba, hbb]
+            exact ⟨ba || bb, rfl⟩
+          | _ => simp only [exprDomain, ha, hb] at h; cases h
+        | _ => simp only [exprDomain, ha, hb] at h; cases h
+  | ite c t f ihc iht ihf =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases hc : exprDomain envDom c with
+    | none => simp only [hc] at h; cases h
+    | some dc =>
+      cases ht : exprDomain envDom t with
+      | none => simp only [hc, ht] at h; cases h
+      | some dt =>
+        cases hf : exprDomain envDom f with
+        | none => simp only [hc, ht, hf] at h; cases h
+        | some df =>
+          cases dc with
+          | bool =>
+            simp only [exprDomain, hc, ht, hf] at h
+            by_cases heq : (dt == df) = true
+            · rw [if_pos heq] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              have hdtf : dt = df := beq_iff_eq.mp heq
+              have hvc := ihc envDom varEnv hcons .bool hc
+              rcases hvc with ⟨bc, hbc⟩
+              cases bc with
+              | true =>
+                simp only [evalExpr, hbc]
+                exact iht envDom varEnv hcons dt ht
+              | false =>
+                simp only [evalExpr, hbc]
+                rw [hdtf]
+                exact ihf envDom varEnv hcons df hf
+            · simp only [if_neg heq] at h; cases h
+          | _ => simp only [exprDomain, hc, ht, hf] at h; cases h
+  | letIn nm value body ihv ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases hv : exprDomain envDom value with
+    | none => simp only [hv] at h; cases h
+    | some dv =>
+      simp only [hv] at h
+      have hvaldom := ihv envDom varEnv hcons dv hv
+      have hcons2 : EnvConsistent ((nm, dv) :: envDom)
+          (envSet varEnv nm (evalExpr varEnv value)) := by
+        intro name dname hlook
+        by_cases hnm : nm = name
+        · subst hnm
+          simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+          subst hlook
+          rw [envSet_eq]
+          exact hvaldom
+        · have hlook2 : lookupEnvDom envDom name = some dname := by
+            simp only [lookupEnvDom] at hlook
+            have hbeq : (nm == name) = false := by
+              simp; exact hnm
+            rw [hbeq] at hlook
+            simpa using hlook
+          have hd := hcons name dname hlook2
+          have hne : name ≠ nm := fun he => hnm he.symm
+          rwa [envSet_ne varEnv nm name _ hne]
+      have hbody := ihb ((nm, dv) :: envDom)
+        (envSet varEnv nm (evalExpr varEnv value)) hcons2 d h
+      simpa only [evalExpr] using hbody
+  | modAdd a b q iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    by_cases hq : (q == 0) = true
+    · simp only [if_pos hq] at h; cases h
+    · rw [if_neg hq] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            have hqpos : 0 < q := by simp at hq; omega
+            have han := (Bool.and_eq_true _ _ |>.mp hc).1
+            have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+            rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+            rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+            simp only [evalExpr]
+            rw [hx, hy]
+            have hq0b : (q == 0) = false := by simp; omega
+            simp only [hq0b, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨(x + y) % q, rfl, Nat.mod_lt (x + y) hqpos⟩
+          · simp only [if_neg hc] at h; cases h
+  | modSub a b q iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    by_cases hq : (q == 0) = true
+    · simp only [if_pos hq] at h; cases h
+    · rw [if_neg hq] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            have hqpos : 0 < q := by simp at hq; omega
+            have han := (Bool.and_eq_true _ _ |>.mp hc).1
+            have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+            rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+            rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+            simp only [evalExpr]
+            rw [hx, hy]
+            have hq0b : (q == 0) = false := by simp; omega
+            simp only [hq0b, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨(x + q - (y % q)) % q, rfl, Nat.mod_lt _ hqpos⟩
+          · simp only [if_neg hc] at h; cases h
+  | mapList v list body ihl ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | mapRange v bound body ihb ihbody =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | zipMap va vb la lb body ihla ihlb ihbody =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | rotList left list amount ihl iha =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | natList xs =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | reverseList e ih =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+  | err =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    cases h
+
+def EnvAgree (envDom : List (String × CDomain)) (env1 env2 : String → CVal) : Prop :=
+  ∀ name d, lookupEnvDom envDom name = some d → env1 name = env2 name
+
+set_option maxHeartbeats 1000000 in
+theorem exprDomain_agree :
+    ∀ (e : CExpr) (envDom : List (String × CDomain)) (env1 env2 : String → CVal),
+      EnvAgree envDom env1 env2 → ∀ d,
+      exprDomain envDom e = some d → evalExpr env1 e = evalExpr env2 e := by
+  intro e
+  induction e with
+  | var n =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    exact hagree n d h
+  | natLit n =>
+    intro envDom env1 env2 hagree d h
+    rfl
+  | boolLit b =>
+    intro envDom env1 env2 hagree d h
+    rfl
+  | pair a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+  | fst e ih =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      cases de with
+      | pair a b =>
+        simp only [exprDomain, he, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [ih envDom env1 env2 hagree (.pair a b) he]
+      | _ => simp only [exprDomain, he] at h; cases h
+  | snd e ih =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      cases de with
+      | pair a b =>
+        simp only [exprDomain, he, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [ih envDom env1 env2 hagree (.pair a b) he]
+      | _ => simp only [exprDomain, he] at h; cases h
+  | listNil =>
+    intro envDom env1 env2 hagree d h
+    rfl
+  | listCons hd tl ihh iht =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases hh : exprDomain envDom hd with
+    | none => simp only [hh] at h; cases h
+    | some dh =>
+      cases ht : exprDomain envDom tl with
+      | none => simp only [hh, ht] at h; cases h
+      | some dt =>
+        cases dt with
+        | listOf elem len =>
+          cases len with
+          | none => simp only [exprDomain, hh, ht] at h; cases h
+          | some n =>
+            simp only [exprDomain, hh, ht] at h
+            by_cases hc : (domainNatOnly dh && domainNatOnly elem) = true
+            · rw [if_pos hc] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              simp only [evalExpr]
+              rw [ihh envDom env1 env2 hagree dh hh, iht envDom env1 env2 hagree (.listOf elem (some n)) ht]
+            · rw [if_neg hc] at h; cases h
+        | _ => simp only [exprDomain, hh, ht] at h; cases h
+  | len e ih =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      cases de with
+      | listOf elem len =>
+        simp only [exprDomain, he, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [ih envDom env1 env2 hagree (.listOf elem len) he]
+      | _ => simp only [exprDomain, he] at h; cases h
+  | index base idx ihb ihi =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases hb : exprDomain envDom base with
+    | none => simp only [hb] at h; cases h
+    | some db =>
+      cases db with
+      | listOf elem len =>
+        cases len with
+        | none => simp only [exprDomain, hb] at h; cases h
+        | some n =>
+          cases idx with
+          | natLit i =>
+            simp only [exprDomain, hb] at h
+            by_cases hi : i < n
+            · rw [if_pos hi] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              simp only [evalExpr]
+              rw [ihb envDom env1 env2 hagree (.listOf elem (some n)) hb]
+            · rw [if_neg hi] at h; cases h
+          | var nm =>
+            cases hlook : lookupEnvDom envDom nm with
+            | none => simp only [exprDomain, hb, hlook] at h; cases h
+            | some idom =>
+              cases idom with
+              | nat bound =>
+                simp only [exprDomain, hb, hlook] at h
+                by_cases hle : bound ≤ n
+                · rw [if_pos hle] at h
+                  simp only [Option.some.injEq] at h
+                  subst h
+                  simp only [evalExpr]
+                  rw [ihb envDom env1 env2 hagree (.listOf elem (some n)) hb]
+                  have hnm := hagree nm (.nat bound) hlook
+                  simp only [hnm]
+                · rw [if_neg hle] at h; cases h
+              | _ => simp only [exprDomain, hb, hlook] at h; cases h
+          | _ => simp only [exprDomain, hb] at h; cases h
+      | _ => simp only [exprDomain, hb] at h; cases h
+  | add a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | sub a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | mul a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | mod a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases b with
+    | natLit q =>
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        simp only [exprDomain, ha] at h
+        by_cases hc : (q > 0 && domainNatOnly da) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha]
+        · rw [if_neg hc] at h; cases h
+    | _ => simp only [exprDomain] at h; cases h
+  | xor a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | bitAnd a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | bitOr a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | shl a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | shr a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | eq a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+  | lt a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | le a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        simp only [exprDomain, ha, hb] at h
+        by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+        · rw [if_pos hc] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [evalExpr]
+          rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+        · rw [if_neg hc] at h; cases h
+  | bnot e ih =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases he : exprDomain envDom e with
+    | none => simp only [he] at h; cases h
+    | some de =>
+      cases de with
+      | bool =>
+        simp only [exprDomain, he, Option.some.injEq] at h
+        subst h
+        simp only [evalExpr]
+        rw [ih envDom env1 env2 hagree .bool he]
+      | _ => simp only [exprDomain, he] at h; cases h
+  | band a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        cases da with
+        | bool =>
+          cases db with
+          | bool =>
+            simp only [exprDomain, ha, hb, Option.some.injEq] at h
+            subst h
+            simp only [evalExpr]
+            rw [iha envDom env1 env2 hagree .bool ha, ihb envDom env1 env2 hagree .bool hb]
+          | _ => simp only [exprDomain, ha, hb] at h; cases h
+        | _ => simp only [exprDomain, ha, hb] at h; cases h
+  | bor a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases ha : exprDomain envDom a with
+    | none => simp only [ha] at h; cases h
+    | some da =>
+      cases hb : exprDomain envDom b with
+      | none => simp only [ha, hb] at h; cases h
+      | some db =>
+        cases da with
+        | bool =>
+          cases db with
+          | bool =>
+            simp only [exprDomain, ha, hb, Option.some.injEq] at h
+            subst h
+            simp only [evalExpr]
+            rw [iha envDom env1 env2 hagree .bool ha, ihb envDom env1 env2 hagree .bool hb]
+          | _ => simp only [exprDomain, ha, hb] at h; cases h
+        | _ => simp only [exprDomain, ha, hb] at h; cases h
+  | ite c t f ihc iht ihf =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases hc : exprDomain envDom c with
+    | none => simp only [hc] at h; cases h
+    | some dc =>
+      cases ht : exprDomain envDom t with
+      | none => simp only [hc, ht] at h; cases h
+      | some dt =>
+        cases hf : exprDomain envDom f with
+        | none => simp only [hc, ht, hf] at h; cases h
+        | some df =>
+          cases dc with
+          | bool =>
+            simp only [exprDomain, hc, ht, hf] at h
+            by_cases heq : (dt == df) = true
+            · rw [if_pos heq] at h
+              simp only [Option.some.injEq] at h
+              subst h
+              have heqc : evalExpr env1 c = evalExpr env2 c :=
+                ihc envDom env1 env2 hagree .bool hc
+              have heqt := iht envDom env1 env2 hagree dt ht
+              have heqf := ihf envDom env1 env2 hagree df hf
+              simp only [evalExpr]
+              rw [heqc, heqt, heqf]
+            · rw [if_neg heq] at h; cases h
+          | _ => simp only [exprDomain, hc, ht, hf] at h; cases h
+  | letIn nm value body ihv ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases hv : exprDomain envDom value with
+    | none => simp only [hv] at h; cases h
+    | some dv =>
+      simp only [exprDomain, hv] at h
+      have hval := ihv envDom env1 env2 hagree dv hv
+      have hagree2 : EnvAgree ((nm, dv) :: envDom)
+          (envSet env1 nm (evalExpr env1 value))
+          (envSet env2 nm (evalExpr env2 value)) := by
+        intro name dname hlook
+        by_cases hnm : nm = name
+        · subst hnm
+          simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+          subst hlook
+          rw [envSet_eq, envSet_eq, hval]
+        · have hlook2 : lookupEnvDom envDom name = some dname := by
+            simp only [lookupEnvDom] at hlook
+            have hbeq : (nm == name) = false := by
+              simp; exact hnm
+            rw [hbeq] at hlook
+            simpa using hlook
+          have hne : name ≠ nm := fun he => hnm he.symm
+          rw [envSet_ne env1 nm name _ hne, envSet_ne env2 nm name _ hne]
+          exact hagree name dname hlook2
+      have hbody := ihb ((nm, dv) :: envDom)
+        (envSet env1 nm (evalExpr env1 value))
+        (envSet env2 nm (evalExpr env2 value)) hagree2 d h
+      simpa only [evalExpr] using hbody
+  | modAdd a b q iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    by_cases hq : (q == 0) = true
+    · rw [if_pos hq] at h; cases h
+    · rw [if_neg hq] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [exprDomain, ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            simp only [evalExpr]
+            rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+          · rw [if_neg hc] at h; cases h
+  | modSub a b q iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    by_cases hq : (q == 0) = true
+    · rw [if_pos hq] at h; cases h
+    · rw [if_neg hq] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [exprDomain, ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            simp only [evalExpr]
+            rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+          · rw [if_neg hc] at h; cases h
+  | rotList left list amount ihl iha =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | natList xs =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | reverseList e ih =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | mapList v list body ihl ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | mapRange v bound body ihb ihbody =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | zipMap va vb la lb body ihla ihlb ihbody =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+  | err =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    cases h
+
+/-! ## 8c. Derived Inverse Rule Soundness -/
+
+
+
+def cvFst : CVal → CVal
+  | .pair a _ => a
+  | _ => .err
+
+def cvSnd : CVal → CVal
+  | .pair _ b => b
+  | _ => .err
+
+def cvModAdd (q : Nat) : CVal → CVal → CVal
+  | .nat x, .nat y => if q == 0 then .err else .nat ((x + y) % q)
+  | _, _ => .err
+
+def cvModSub (q : Nat) : CVal → CVal → CVal
+  | .nat x, .nat y => if q == 0 then .err else .nat ((x + q - (y % q)) % q)
+  | _, _ => .err
+
+def permIndexVal (perm : List Nat) (i : Nat) : CVal :=
+  match perm[i]? with
+  | .some p => .nat p
+  | .none => .err
+
+def indexVal (xs : List CVal) (idx : CVal) : CVal :=
+  match idx with
+  | .nat n => xs.getD n .err
+  | _ => .err
+
+def permuteVal (xs : List CVal) (perm : List Nat) : List CVal :=
+  (List.range xs.length).map (fun i => indexVal xs (permIndexVal perm i))
+
+def sboxEntry (table : List Nat) (n : Nat) : CVal :=
+  match table[n]? with
+  | .some v => .nat v
+  | .none => .err
+
+def evalFeistelF (env : String → CVal) (f : CExpr) (_v r : CVal) : CVal :=
+  evalExpr (envSet env "__x" r) f
+
+def ruleFwdVal (env : String → CVal) : DerivedRule → CVal → CVal
+  | .xorScalar other, v => xorPair v (evalExpr env other)
+  | .xorList other, v =>
+    match v, evalExpr env other with
+    | .list xs, .list ys => .list (List.zipWith xorPair xs ys)
+    | _, _ => .err
+  | .addMod q other _, v => cvModAdd q (evalExpr env other) v
+  | .subMod q other lhs, v =>
+    if lhs then cvModSub q v (evalExpr env other) else cvModSub q (evalExpr env other) v
+  | .mapList inner, v =>
+    match v with
+    | .list xs => .list (xs.map (fun x => ruleFwdVal (envSet env "x" x) inner x))
+    | _ => .err
+  | .rotList left amount, v =>
+    match v, evalExpr env amount with
+    | .list xs, .nat k => .list (if left then List.rotateLeft xs k else List.rotateRight xs k)
+    | _, _ => .err
+  | .reverseList, v =>
+    match v with
+    | .list xs => .list xs.reverse
+    | _ => .err
+  | .permute perm _ , v =>
+    match v with
+    | .list xs => .list (permuteVal xs perm)
+    | _ => .err
+  | .sbox table _ , v =>
+    match v with
+    | .nat n => sboxEntry table n
+    | _ => .err
+  | .feistel f, v => .pair (cvSnd v) (xorPair (cvFst v) (evalFeistelF env f v (cvSnd v)))
+  | .swapPair, v => .pair (cvSnd v) (cvFst v)
+  | .loop _ _ _, _ => .err
+  | .unsupported, _ => .err
+
+def ruleInvVal (env : String → CVal) : DerivedRule → CVal → CVal
+  | .xorScalar other, v => xorPair v (evalExpr env other)
+  | .xorList other, v =>
+    match v, evalExpr env other with
+    | .list xs, .list ys => .list (List.zipWith xorPair xs ys)
+    | _, _ => .err
+  | .addMod q other _, v => cvModSub q v (evalExpr env other)
+  | .subMod q other lhs, v =>
+    if lhs then cvModAdd q v (evalExpr env other) else cvModSub q (evalExpr env other) v
+  | .mapList inner, v =>
+    match v with
+    | .list xs => .list (xs.map (fun x => ruleInvVal (envSet env "x" x) inner x))
+    | _ => .err
+  | .rotList left amount, v =>
+    match v, evalExpr env amount with
+    | .list xs, .nat k => .list (if left then List.rotateRight xs k else List.rotateLeft xs k)
+    | _, _ => .err
+  | .reverseList, v =>
+    match v with
+    | .list xs => .list xs.reverse
+    | _ => .err
+  | .permute _ inv, v =>
+    match v with
+    | .list xs => .list (permuteVal xs inv)
+    | _ => .err
+  | .sbox _ invTable, v =>
+    match v with
+    | .nat n => sboxEntry invTable n
+    | _ => .err
+  | .feistel f, v => .pair (xorPair (cvSnd v) (evalFeistelF env f v (cvFst v))) (cvFst v)
+  | .swapPair, v => .pair (cvSnd v) (cvFst v)
+  | .loop _ _ _, _ => .err
+  | .unsupported, _ => .err
+
+theorem eval_listNatsExpr (env : String → CVal) (ns : List Nat) :
+    evalExpr env (listNatsExpr ns) = .list (ns.map CVal.nat) := rfl
+
+theorem getD_map_nat (ns : List Nat) (i : Nat) :
+    (ns.map CVal.nat).getD i CVal.err =
+      match ns[i]? with
+      | some v => CVal.nat v
+      | none => CVal.err := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_map]
+  cases h : ns[i]? <;> rfl
+
+
+theorem eval_permute_body (env : String → CVal) (perm : List Nat) (xs : List CVal) (i : Nat) :
+    evalExpr (envSet (envSet env "__s" (.list xs)) "__i" (.nat i))
+      (.index (.var "__s") (.index (listNatsExpr perm) (.var "__i"))) =
+    indexVal xs (permIndexVal perm i) := by
+  simp only [evalExpr]
+  rw [envSet_ne (envSet env "__s" (.list xs)) "__i" "__s" (.nat i) (by decide)]
+  rw [envSet_eq]
+  rw [envSet_eq]
+  simp only [eval_listNatsExpr, getD_map_nat, indexVal, permIndexVal]
+  cases perm[i]? <;> rfl
+
+theorem eval_permute_expr (env : String → CVal) (perm inv : List Nat) (x : CExpr) :
+    evalExpr env (appRuleFwd (.permute perm inv) x) =
+      match evalExpr env x with
+      | .list xs => .list (permuteVal xs perm)
+      | _ => .err := by
+  simp only [appRuleFwd, evalExpr]
+  cases hx : evalExpr env x with
+  | list xs =>
+    simp only [envSet_eq] at *
+    apply congrArg CVal.list
+    apply List.map_congr_left
+    intro i hi
+    exact eval_permute_body env perm xs i
+  | nat _ => simp only [envSet_eq, eval_listNatsExpr]
+  | bool _ => simp only [envSet_eq, eval_listNatsExpr]
+  | pair _ _ => simp only [envSet_eq, eval_listNatsExpr]
+  | err => simp only [envSet_eq, eval_listNatsExpr]
+
+theorem evalExpr_appRuleFwd : (rule : DerivedRule) → (env : String → CVal) → (x : CExpr) →
+    evalExpr env (appRuleFwd rule x) = ruleFwdVal env rule (evalExpr env x)
+  | .xorScalar other => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    rfl
+  | .xorList other => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    cases hx : evalExpr env x with
+    | list xs =>
+      cases ho : evalExpr env other with
+      | list ys =>
+        apply congrArg CVal.list
+        apply zipWith_fun_congr
+        intro a b
+        cases a <;> cases b <;> simp [evalExpr, envSet, xorPair]
+      | nat _ => rfl
+      | bool _ => rfl
+      | pair _ _ => rfl
+      | err => rfl
+    | nat _ => rfl
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | err => rfl
+  | .addMod q other lhs => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    rfl
+  | .subMod q other lhs => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    cases lhs <;> rfl
+  | .mapList inner => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    cases hx : evalExpr env x with
+    | list xs =>
+      apply congrArg CVal.list
+      apply List.map_congr_left
+      intro y _
+      have h := evalExpr_appRuleFwd inner (envSet env "x" y) (.var "x")
+      simp only [evalExpr, envSet_eq] at h
+      exact h
+    | nat _ => rfl
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | err => rfl
+  | .rotList left amount => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+  | .reverseList => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+  | .permute perm inv => fun env x => by
+    simpa only [ruleFwdVal] using eval_permute_expr env perm inv x
+  | .sbox table invTable => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr]
+    cases hx : evalExpr env x with
+    | nat n =>
+      simp only [evalExpr, eval_listNatsExpr, getD_map_nat]
+      rfl
+    | bool _ => simp only [evalExpr, eval_listNatsExpr]
+    | pair _ _ => simp only [evalExpr, eval_listNatsExpr]
+    | list _ => simp only [evalExpr, eval_listNatsExpr]
+    | err => simp only [evalExpr, eval_listNatsExpr]
+  | .feistel f => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr, cvFst, cvSnd]
+    cases evalExpr env x <;> rfl
+  | .swapPair => fun env x => by
+    simp only [appRuleFwd, ruleFwdVal, evalExpr, cvFst, cvSnd]
+  | .loop values var body => fun env x => rfl
+  | .unsupported => fun env x => rfl
+
+theorem evalExpr_appRuleInv : (rule : DerivedRule) → (env : String → CVal) → (x : CExpr) →
+    evalExpr env (appRuleInv rule x) = ruleInvVal env rule (evalExpr env x)
+  | .xorScalar other => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.xorScalar other) env x)
+  | .xorList other => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.xorList other) env x)
+  | .addMod q other lhs => fun env x => by
+    simp only [appRuleInv, ruleInvVal, evalExpr]
+    rfl
+  | .subMod q other lhs => fun env x => by
+    simp only [appRuleInv, ruleInvVal, evalExpr]
+    cases lhs <;> rfl
+  | .mapList inner => fun env x => by
+    simp only [appRuleInv, ruleInvVal, evalExpr]
+    cases hx : evalExpr env x with
+    | list xs =>
+      apply congrArg CVal.list
+      apply List.map_congr_left
+      intro y _
+      have h := evalExpr_appRuleInv inner (envSet env "x" y) (.var "x")
+      simp only [evalExpr, envSet_eq] at h
+      exact h
+    | nat _ => rfl
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | err => rfl
+  | .rotList left amount => fun env x => by
+    cases left with
+    | true =>
+      simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+        (evalExpr_appRuleFwd (.rotList false amount) env x)
+    | false =>
+      simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+        (evalExpr_appRuleFwd (.rotList true amount) env x)
+  | .reverseList => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.reverseList) env x)
+  | .permute perm inv => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.permute inv perm) env x)
+  | .sbox table invTable => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.sbox invTable table) env x)
+  | .feistel f => fun env x => by
+    simp only [appRuleInv, ruleInvVal, evalExpr, cvFst, cvSnd]
+    cases evalExpr env x <;> rfl
+  | .swapPair => fun env x => by
+    simpa only [appRuleInv, ruleInvVal, ruleFwdVal] using
+      (evalExpr_appRuleFwd (.swapPair) env x)
+  | .loop values var body => fun env x => rfl
+  | .unsupported => fun env x => rfl
+
+/-! ## Cancellation helpers -/
+
+theorem rotateLeft_length {α : Type} (xs : List α) (k : Nat) :
+    (List.rotateLeft xs k).length = xs.length := by
+  unfold List.rotateLeft
+  by_cases h : xs.length ≤ 1
+  · simp [h]
+  · simp only [h, ↓reduceIte]
+    rw [List.length_append, List.length_drop, List.length_take]
+    have hlt : k % xs.length ≤ xs.length := Nat.le_of_lt (Nat.mod_lt k (by omega))
+    omega
+
+theorem rotateRight_length {α : Type} (xs : List α) (k : Nat) :
+    (List.rotateRight xs k).length = xs.length := by
+  unfold List.rotateRight
+  by_cases h : xs.length ≤ 1
+  · simp [h]
+  · simp only [h, ↓reduceIte]
+    rw [List.length_append, List.length_drop, List.length_take]
+    have hlt : xs.length - k % xs.length ≤ xs.length := Nat.sub_le _ _
+    omega
+
+theorem mem_rotateLeft {α : Type} {x : α} (xs : List α) (k : Nat)
+    (h : x ∈ List.rotateLeft xs k) : x ∈ xs := by
+  unfold List.rotateLeft at h
+  by_cases hlen : xs.length ≤ 1
+  · simpa [hlen] using h
+  · simp only [hlen, ↓reduceIte] at h
+    rcases List.mem_append.mp h with h | h
+    · exact List.mem_of_mem_drop h
+    · exact List.mem_of_mem_take h
+
+theorem mem_rotateRight {α : Type} {x : α} (xs : List α) (k : Nat)
+    (h : x ∈ List.rotateRight xs k) : x ∈ xs := by
+  unfold List.rotateRight at h
+  by_cases hlen : xs.length ≤ 1
+  · simpa [hlen] using h
+  · simp only [hlen, ↓reduceIte] at h
+    rcases List.mem_append.mp h with h | h
+    · exact List.mem_of_mem_drop h
+    · exact List.mem_of_mem_take h
+
+theorem rotateLeft_eq_of_gt_one {α : Type} (xs : List α) (k : Nat) (h : 1 < xs.length) :
+    List.rotateLeft xs k = List.drop (k % xs.length) xs ++ List.take (k % xs.length) xs := by
+  unfold List.rotateLeft
+  have : ¬ xs.length ≤ 1 := by omega
+  simp [this]
+
+theorem rotateRight_eq_of_gt_one {α : Type} (xs : List α) (k : Nat) (h : 1 < xs.length) :
+    List.rotateRight xs k =
+      List.drop (xs.length - k % xs.length) xs ++ List.take (xs.length - k % xs.length) xs := by
+  unfold List.rotateRight
+  have : ¬ xs.length ≤ 1 := by omega
+  simp [this]
+
+theorem rotateLeft_rotateRight_cancel {α : Type} (xs : List α) (k : Nat) :
+    List.rotateLeft (List.rotateRight xs k) k = xs := by
+  by_cases hlen : xs.length ≤ 1
+  · unfold List.rotateLeft List.rotateRight
+    simp [hlen]
+  · have hgt : 1 < xs.length := by omega
+    rw [rotateRight_eq_of_gt_one xs k hgt]
+    let n := xs.length
+    let r := k % n
+    have hn : 0 < n := by omega
+    have hr : r < n := Nat.mod_lt k hn
+    let A := List.drop (n - r) xs
+    let B := List.take (n - r) xs
+    have hA_len : A.length = r := by
+      dsimp [A]
+      rw [List.length_drop]
+      omega
+    have hlen_y : (A ++ B).length = n := by
+      dsimp [A, B]
+      rw [List.length_append, List.length_drop, List.length_take]
+      omega
+    have hgt_y : 1 < (A ++ B).length := by omega
+    rw [rotateLeft_eq_of_gt_one (A ++ B) k hgt_y, hlen_y]
+    change List.drop (k % n) (A ++ B) ++ List.take (k % n) (A ++ B) = xs
+    have hk : k % n = r := rfl
+    rw [hk]
+    have hdrop : List.drop r (A ++ B) = B := by
+      have hrew : r = A.length := hA_len.symm
+      rw [hrew]
+      exact List.drop_left A B
+    have htake : List.take r (A ++ B) = A := by
+      have hrew : r = A.length := hA_len.symm
+      rw [hrew]
+      exact List.take_left A B
+    rw [hdrop, htake]
+    dsimp [A, B]
+    exact List.take_append_drop (n - r) xs
+
+theorem rotateRight_rotateLeft_cancel {α : Type} (xs : List α) (k : Nat) :
+    List.rotateRight (List.rotateLeft xs k) k = xs := by
+  by_cases hlen : xs.length ≤ 1
+  · unfold List.rotateLeft List.rotateRight
+    simp [hlen]
+  · have hgt : 1 < xs.length := by omega
+    rw [rotateLeft_eq_of_gt_one xs k hgt]
+    let n := xs.length
+    let r := k % n
+    have hn : 0 < n := by omega
+    have hr : r < n := Nat.mod_lt k hn
+    let A := List.drop r xs
+    let B := List.take r xs
+    have hA_len : A.length = n - r := by
+      dsimp [A]
+      rw [List.length_drop]
+    have hlen_y : (A ++ B).length = n := by
+      dsimp [A, B]
+      rw [List.length_append, List.length_drop, List.length_take]
+      omega
+    have hgt_y : 1 < (A ++ B).length := by omega
+    rw [rotateRight_eq_of_gt_one (A ++ B) k hgt_y, hlen_y]
+    change List.drop (n - k % n) (A ++ B) ++ List.take (n - k % n) (A ++ B) = xs
+    have hk : n - k % n = n - r := rfl
+    rw [hk]
+    have hdrop : List.drop (n - r) (A ++ B) = B := by
+      have hrew : n - r = A.length := hA_len.symm
+      rw [hrew]
+      exact List.drop_left A B
+    have htake : List.take (n - r) (A ++ B) = A := by
+      have hrew : n - r = A.length := hA_len.symm
+      rw [hrew]
+      exact List.take_left A B
+    rw [hdrop, htake]
+    dsimp [A, B]
+    exact List.take_append_drop r xs
+
+theorem list_getD_eq_getElem' {α : Type} (l : List α) (i : Nat) (d : α)
+    (h : i < l.length) : l.getD i d = l[i] := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]
+  rfl
+
+theorem length_zipWith_eq {α β γ : Type} (f : α → β → γ) (xs : List α) (ys : List β)
+    (h : xs.length = ys.length) :
+    (List.zipWith f xs ys).length = xs.length := by
+  rw [List.length_zipWith, h, Nat.min_self]
+
+theorem mem_zipWith_of_lengths {α β γ : Type} {f : α → β → γ} {xs : List α} {ys : List β}
+    {z : γ} (h : z ∈ List.zipWith f xs ys) :
+    ∃ x y, x ∈ xs ∧ y ∈ ys ∧ z = f x y := by
+  rw [List.mem_iff_getElem] at h
+  rcases h with ⟨i, hi, rfl⟩
+  rw [List.getElem_zipWith] at *
+  rw [List.length_zipWith] at hi
+  have hix : i < xs.length := by
+    have := Nat.min_le_left xs.length ys.length
+    omega
+  have hiy : i < ys.length := by
+    have := Nat.min_le_right xs.length ys.length
+    omega
+  exact ⟨xs[i], ys[i], List.getElem_mem hix, List.getElem_mem hiy, rfl⟩
+
+theorem map_fwd_inv (xs : List CVal) (f g : CVal → CVal)
+    (h : ∀ x, x ∈ xs → g (f x) = x) : (xs.map f).map g = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map, List.cons.injEq]
+    constructor
+    · exact h x (by simp)
+    · apply ih
+      intro y hy
+      exact h y (by simp [hy])
+
+theorem permuteVal_length (xs : List CVal) (p : List Nat) :
+    (permuteVal xs p).length = xs.length := by
+  simp only [permuteVal, List.length_map, List.length_range]
+
+theorem permuteVal_mem {xs : List CVal} {p : List Nat} {z : CVal}
+    (h : z ∈ permuteVal xs p) :
+    ∃ i, i < xs.length ∧ z = indexVal xs (permIndexVal p i) := by
+  simp only [permuteVal] at h
+  rw [List.mem_map] at h
+  rcases h with ⟨i, hi, rfl⟩
+  exact ⟨i, List.mem_range.mp hi, rfl⟩
+
+theorem permValid_length {p inv : List Nat} (h : permValid p inv = true) :
+    p.length = inv.length := by
+  simp only [permValid, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.1
+
+theorem permValid_perm_lt {p inv : List Nat} (h : permValid p inv = true) :
+    ∀ x ∈ p, x < p.length := by
+  simp only [permValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
+  intro x hx
+  have hx' := h.1.1.2 x hx
+  simpa using hx'
+
+theorem permValid_inv_lt {p inv : List Nat} (h : permValid p inv = true) :
+    ∀ x ∈ inv, x < p.length := by
+  simp only [permValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
+  intro x hx
+  have hx' := h.1.2 x hx
+  simpa using hx'
+
+theorem permValid_comp {p inv : List Nat} (h : permValid p inv = true) :
+    ∀ i, i < p.length → p.getD (inv.getD i 0) 0 = i := by
+  simp only [permValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
+  intro i hi
+  have := h.2 i (List.mem_range.mpr hi)
+  simpa [beq_iff_eq] using this
+
+theorem permuteVal_cancel (xs : List CVal) (p inv : List Nat)
+    (hp : permValid p inv = true) (hlen : xs.length = p.length) :
+    permuteVal (permuteVal xs p) inv = xs := by
+  have hinvlen : inv.length = p.length := (permValid_length hp).symm
+  have hlen' : (permuteVal xs p).length = inv.length := by
+    rw [permuteVal_length, hlen, hinvlen]
+  apply List.ext_getElem
+  · rw [permuteVal_length, permuteVal_length]
+  · intro i hi1 hi2
+    have hi_xs : i < xs.length := by simpa [permuteVal_length] using hi1
+    have hi_inv : i < inv.length := by rw [hinvlen, ← hlen]; exact hi_xs
+    have hi_perm : i < p.length := by rw [← hlen]; exact hi_xs
+    have hinv_lt : inv[i] < p.length := permValid_inv_lt hp (inv[i]) (List.getElem_mem hi_inv)
+    have hinv_getD : inv.getD i 0 = inv[i] :=
+      list_getD_eq_getElem' inv i 0 hi_inv
+    have hlhs : (permuteVal (permuteVal xs p) inv)[i] =
+        indexVal (permuteVal xs p) (permIndexVal inv i) := by
+      change ((List.range (permuteVal xs p).length).map
+        (fun j => indexVal (permuteVal xs p) (permIndexVal inv j)))[i] = _
+      rw [List.getElem_map, List.getElem_range _ (by rw [List.length_range, hlen']; exact hi_inv)]
+    have hpiv : permIndexVal inv i = .nat inv[i] := by
+      simp only [permIndexVal]
+      rw [List.getElem?_eq_getElem hi_inv]
+    rw [hlhs, hpiv]
+    simp only [indexVal]
+    have hi_pv : inv[i] < (permuteVal xs p).length := by
+      rw [permuteVal_length, hlen]; exact hinv_lt
+    rw [list_getD_eq_getElem' _ _ _ hi_pv]
+    have hinv_xs : inv[i] < xs.length := by rw [hlen]; exact hinv_lt
+    have hmid : (permuteVal xs p)[inv[i]] = indexVal xs (permIndexVal p inv[i]) := by
+      change ((List.range xs.length).map (fun j => indexVal xs (permIndexVal p j)))[inv[i]] = _
+      rw [List.getElem_map, List.getElem_range _ (by simpa [List.length_range] using hinv_xs)]
+    rw [hmid]
+    have hpiv2 : permIndexVal p inv[i] = .nat (p.getD inv[i] 0) := by
+      have hpinv : inv[i] < p.length := hinv_lt
+      simp only [permIndexVal]
+      rw [List.getElem?_eq_getElem hpinv]
+      simp only
+      congr 1
+      exact (list_getD_eq_getElem' p inv[i] 0 hpinv).symm
+    rw [hpiv2]
+    simp only [indexVal]
+    have hpcomp := permValid_comp hp i hi_perm
+    rw [hinv_getD] at hpcomp
+    rw [hpcomp]
+    exact list_getD_eq_getElem' xs i .err hi_xs
+
+theorem packInv16_lookup (xs : List Nat) (hbound : ∀ w, w ∈ xs → w < 65536) :
+    ∀ (i : Nat), i < xs.length →
+      ((packInv16 xs >>> (16 * i)) % 65536) = xs.getD i 0 := by
+  induction xs with
+  | nil => intro i hi; cases hi
+  | cons x xs ih =>
+    intro i hi
+    cases i with
+    | zero =>
+      simp only [packInv16, Nat.shiftRight_zero, Nat.mul_zero, List.getD_cons_zero]
+      have hxlt : x < 65536 := hbound x (by simp)
+      rw [Nat.mul_comm 65536 (packInv16 xs)]
+      rw [Nat.add_mul_mod_self_right]
+      exact Nat.mod_eq_of_lt hxlt
+    | succ i =>
+      have hi' : i < xs.length := by simpa using hi
+      have hxlt : x < 65536 := hbound x (by simp)
+      have hbound' : ∀ w, w ∈ xs → w < 65536 := by
+        intro w hw; exact hbound w (by simp [hw])
+      have hshift : 16 * (i + 1) = 16 + 16 * i := by omega
+      simp only [packInv16]
+      rw [hshift, Nat.shiftRight_add]
+      have hdiv : (x + 65536 * packInv16 xs) >>> 16 = packInv16 xs := by
+        rw [Nat.shiftRight_eq_div_pow]
+        rw [show (2 : Nat) ^ 16 = 65536 from rfl]
+        rw [Nat.mul_comm 65536 (packInv16 xs)]
+        rw [Nat.add_mul_div_right x (packInv16 xs) (by decide : 0 < 65536)]
+        have : x / 65536 = 0 := Nat.div_eq_of_lt hxlt
+        rw [this, Nat.zero_add]
+      rw [hdiv]
+      rw [ih hbound' i hi']
+      simp only [List.getD_cons_succ]
+
+theorem sboxCheckAux_sound {invLen packed : Nat} :
+    ∀ (t : List Nat) (idx : Nat),
+      sboxCheckAux invLen packed t idx = true →
+      ∀ j, j < t.length →
+        t.getD j 0 < invLen ∧
+        ((packed >>> (16 * t.getD j 0)) % 65536) = idx + j := by
+  intro t
+  induction t with
+  | nil => intro idx h j hj; cases hj
+  | cons v rest ih =>
+    intro idx h j hj
+    simp only [sboxCheckAux, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+    rcases h with ⟨⟨hvlt, hbyte⟩, hrest⟩
+    cases j with
+    | zero =>
+      simp only [List.getD_cons_zero, List.length_cons] at *
+      exact ⟨hvlt, hbyte⟩
+    | succ j =>
+      have hj' : j < rest.length := by simpa using hj
+      have hrec := ih (idx + 1) hrest j hj'
+      constructor
+      · simpa only [List.getD_cons_succ] using hrec.1
+      · simpa only [List.getD_cons_succ, Nat.add_assoc, Nat.add_comm 1 j] using hrec.2
+
+theorem sboxValid_length {t inv : List Nat} (h : sboxValid t inv = true) :
+    t.length = inv.length := by
+  simp only [sboxValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1
+
+theorem sboxValid_lt {t inv : List Nat} (h : sboxValid t inv = true) :
+    ∀ i, i < t.length → t.getD i 0 < t.length := by
+  simp only [sboxValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨hlen, _⟩, _⟩, haux⟩
+  intro i hi
+  have haux' : sboxCheckAux inv.length (packInv16 inv) t 0 = true := haux
+  have hs := sboxCheckAux_sound t 0 haux' i hi
+  rw [hlen]
+  exact hs.1
+
+theorem sboxValid_inv {t inv : List Nat} (h : sboxValid t inv = true) :
+    ∀ i, i < t.length → inv.getD (t.getD i 0) 0 = i := by
+  simp only [sboxValid, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨hlen, _⟩, hinvbound⟩, haux⟩
+  intro i hi
+  have hs := sboxCheckAux_sound t 0 haux i hi
+  have hvlt : t.getD i 0 < inv.length := hs.1
+  have hlook := packInv16_lookup inv hinvbound (t.getD i 0) hvlt
+  have hbyte : ((packInv16 inv >>> (16 * t.getD i 0)) % 65536) = i := by
+    simpa using hs.2
+  rw [hlook] at hbyte
+  exact hbyte
+
+
+def feistelEnv (env : String → CVal) (_v r : CVal) : String → CVal :=
+  envSet env "__x" r
+
+theorem evalFeistelF_eq (env : String → CVal) (f : CExpr) (v r : CVal) :
+    evalFeistelF env f v r = evalExpr (feistelEnv env v r) f := rfl
+
+theorem feistelEnv_k (env : String → CVal) (v r : CVal) :
+    feistelEnv env v r "k" = env "k" := by
+  unfold feistelEnv
+  rw [envSet_ne _ "__x" "k" _ (by decide)]
+
+theorem feistelEnv_x (env : String → CVal) (v r : CVal) :
+    feistelEnv env v r "__x" = r := by
+  unfold feistelEnv
+  rw [envSet_eq]
+
+theorem envConsistent_key {keyDomain : CDomain} {keyVal : CVal} {env : String → CVal}
+    (hk : env "k" = keyVal) (hd : domainHolds keyDomain keyVal) :
+    EnvConsistent [("k", keyDomain)] env := by
+  intro name d hlook
+  by_cases hname : name = "k"
+  · subst hname
+    simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+    subst hlook
+    simpa [hk] using hd
+  · have hbeq : ("k" == name) = false := by
+      simp; intro h; exact hname h.symm
+    simp only [lookupEnvDom, hbeq, Bool.false_eq_true, ↓reduceIte] at hlook
+    cases hlook
+
+theorem envAgree_key (keyDomain : CDomain) {envF envI : String → CVal}
+    (hk : envF "k" = envI "k") :
+    EnvAgree [("k", keyDomain)] envF envI := by
+  intro name d hlook
+  by_cases hname : name = "k"
+  · subst hname
+    simpa [hk]
+  · have hbeq : ("k" == name) = false := by
+      simp; intro h; exact hname h.symm
+    simp only [lookupEnvDom, hbeq, Bool.false_eq_true, ↓reduceIte] at hlook
+    cases hlook
+
+theorem envConsistent_feistel (keyDomain : CDomain) {keyVal : CVal} {envF : String → CVal}
+    (hkF : envF "k" = keyVal) (hkdom : domainHolds keyDomain keyVal)
+    (v r : CVal) (hr : domainHolds .anyNat r) :
+    EnvConsistent [("__x", .anyNat), ("k", keyDomain)] (feistelEnv envF v r) := by
+  intro name d hlook
+  by_cases hx : name = "__x"
+  · subst hx
+    simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+    subst hlook
+    rw [feistelEnv_x]
+    exact hr
+  · have hbeq : ("__x" == name) = false := by
+      simp; intro h; exact hx h.symm
+    simp only [lookupEnvDom, hbeq, Bool.false_eq_true, ↓reduceIte] at hlook
+    by_cases hk : name = "k"
+    · subst hk
+      simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+      subst hlook
+      rw [feistelEnv_k, hkF]
+      exact hkdom
+    · have hbeq2 : ("k" == name) = false := by
+        simp; intro h; exact hk h.symm
+      simp only [lookupEnvDom, hbeq2, Bool.false_eq_true, ↓reduceIte] at hlook
+      cases hlook
+
+theorem envAgree_feistel (keyDomain : CDomain) {keyVal : CVal} {envF envI : String → CVal}
+    (hkF : envF "k" = keyVal) (hkI : envI "k" = keyVal)
+    (v w r : CVal) :
+    EnvAgree [("__x", .anyNat), ("k", keyDomain)]
+      (feistelEnv envF v r) (feistelEnv envI w r) := by
+  intro name d hlook
+  by_cases hx : name = "__x"
+  · subst hx
+    simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+    subst hlook
+    rw [feistelEnv_x, feistelEnv_x]
+  · have hbeq : ("__x" == name) = false := by
+      simp; intro h; exact hx h.symm
+    simp only [lookupEnvDom, hbeq, Bool.false_eq_true, ↓reduceIte] at hlook
+    by_cases hk : name = "k"
+    · subst hk
+      simp only [lookupEnvDom, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlook
+      subst hlook
+      rw [feistelEnv_k, feistelEnv_k]
+      exact hkF.trans hkI.symm
+    · have hbeq2 : ("k" == name) = false := by
+        simp; intro h; exact hk h.symm
+      simp only [lookupEnvDom, hbeq2, Bool.false_eq_true, ↓reduceIte] at hlook
+      cases hlook
+
+theorem nat_mod_sub_add_cancel (q n k : Nat) (hq : 0 < q) (hn : n < q) :
+    (((n + q - (k % q)) % q) + k) % q = n := by
+  have hrlt : k % q < q := Nat.mod_lt k hq
+  have hkmod : (n + q - k % q) % q = if n < k % q then n + q - k % q else n - k % q := by
+    by_cases h : n < k % q
+    · rw [if_pos h]
+      have hlt : n + q - k % q < q := by omega
+      exact Nat.mod_eq_of_lt hlt
+    · rw [if_neg h]
+      have hge : n + q - k % q = (n - k % q) + q := by omega
+      rw [hge, Nat.add_mod_right]
+      have hlt : n - k % q < q := by omega
+      exact Nat.mod_eq_of_lt hlt
+  have hstep : (((n + q - k % q) % q) + k) % q =
+      (((n + q - k % q) % q) + k % q) % q := by
+    exact (Nat.add_mod_mod ((n + q - k % q) % q) k q).symm
+  rw [hstep, hkmod]
+  by_cases h : n < k % q
+  · rw [if_pos h]
+    have heq : n + q - k % q + k % q = n + q := by omega
+    rw [heq, Nat.add_mod_right]
+    exact Nat.mod_eq_of_lt hn
+  · rw [if_neg h]
+    have heq : n - k % q + k % q = n := by omega
+    rw [heq]
+    exact Nat.mod_eq_of_lt hn
+
+theorem nat_mod_sub_sub_cancel (q n k : Nat) (hq : 0 < q) (hn : n < q) :
+    (k + q - ((k + q - n) % q)) % q = n := by
+  have hrlt : (k + q - n) % q < q := Nat.mod_lt _ hq
+  have hkn : k + q = (k + q - n) + n := by omega
+  have hrle : (k + q - n) % q ≤ (k + q - n) := Nat.mod_le _ _
+  have hsub : k + q - ((k + q - n) % q) =
+      ((k + q - n) - ((k + q - n) % q)) + n := by omega
+  rw [hsub]
+  have hdecomp : q * ((k + q - n) / q) + ((k + q - n) % q) = k + q - n :=
+    Nat.div_add_mod (k + q - n) q
+  have hrawsub : (k + q - n) - ((k + q - n) % q) = q * ((k + q - n) / q) := by omega
+  rw [hrawsub]
+  have hmulmod : (q * ((k + q - n) / q)) % q = 0 :=
+    Nat.mul_mod_right q ((k + q - n) / q)
+  rw [Nat.add_mod, hmulmod, Nat.zero_add, Nat.mod_mod]
+  exact Nat.mod_eq_of_lt hn
+
+theorem sboxEntry_nat {t : List Nat} {n : Nat} (h : n < t.length) :
+    sboxEntry t n = .nat t[n] := by
+  simp only [sboxEntry]
+  rw [List.getElem?_eq_getElem h]
+
+theorem domainHolds_pair_nat {a b : CDomain} {v : CVal}
+    (h : domainHolds (.pair a b) v) : ∃ x y, v = .pair x y ∧ domainHolds a x ∧ domainHolds b y := h
+
+theorem domainHolds_list_nat {elem : CDomain} {len : Option Nat} {v : CVal}
+    (h : domainHolds (.listOf elem len) v) :
+    ∃ xs, v = .list xs ∧ (match len with | some n => xs.length = n | none => True) ∧
+      ∀ x, x ∈ xs → domainHolds elem x := domainListElem_sound h
+
+theorem natOnly_call {d : CDomain} (h : domainNatOnly d = true) {v : CVal}
+    (hv : domainHolds d v) : ∃ n, v = .nat n := domainNatOnly_sound h v hv
+
+theorem natBelow_call {q : Nat} {d : CDomain} (h : domainNatBelow q d = true) {v : CVal}
+    (hv : domainHolds d v) : ∃ n, v = .nat n ∧ n < q := domainNatBelow_sound h v hv
+
+
+theorem hlen_clean3 {len : Option Nat} {xs : List CVal} {a b c : Prop}
+    (h : match len, a, b, c with
+      | some n, _, _, _ => xs.length = n
+      | none, _, _, _ => True) :
+    match len with | some n => xs.length = n | none => True := by
+  cases len <;> simpa using h
+
+theorem listOfDom_reverse {elem : CDomain} {len : Option Nat} {xs : List CVal}
+    (hlen : match len with | some n => xs.length = n | none => True)
+    (hmem : ∀ x, x ∈ xs → domainHolds elem x) :
+    domainHolds (.listOf elem len) (.list xs.reverse) := by
+  cases len with
+  | none =>
+    refine ⟨xs.reverse, rfl, ?_⟩
+    intro x hx
+    exact hmem x ((List.mem_reverse).mp hx)
+  | some n =>
+    refine ⟨xs.reverse, rfl, ?_, ?_⟩
+    · rw [List.length_reverse]
+      exact hlen
+    · intro x hx
+      exact hmem x ((List.mem_reverse).mp hx)
+
+theorem listOfDom_rotate {elem : CDomain} {len : Option Nat} {xs : List CVal}
+    (hlen : match len with | some n => xs.length = n | none => True)
+    (hmem : ∀ x, x ∈ xs → domainHolds elem x) (left : Bool) (m : Nat) :
+    domainHolds (.listOf elem len)
+      (.list (if left then List.rotateLeft xs m else List.rotateRight xs m)) := by
+  cases hleft : left with
+  | true =>
+    simp only [Bool.true_eq_false, ↓reduceIte]
+    cases len with
+    | none =>
+      refine ⟨List.rotateLeft xs m, rfl, ?_⟩
+      intro x hx
+      exact hmem x (mem_rotateLeft xs m hx)
+    | some n =>
+      refine ⟨List.rotateLeft xs m, rfl, ?_, ?_⟩
+      · rw [rotateLeft_length]
+        exact hlen
+      · intro x hx
+        exact hmem x (mem_rotateLeft xs m hx)
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases len with
+    | none =>
+      refine ⟨List.rotateRight xs m, rfl, ?_⟩
+      intro x hx
+      exact hmem x (mem_rotateRight xs m hx)
+    | some n =>
+      refine ⟨List.rotateRight xs m, rfl, ?_, ?_⟩
+      · rw [rotateRight_length]
+        exact hlen
+      · intro x hx
+        exact hmem x (mem_rotateRight xs m hx)
+
+theorem checkDerivedRule_cancel :
+    (rule : DerivedRule) → (keyDomain : CDomain) → (dom dom' : CDomain) →
+      checkDerivedRule keyDomain [] dom rule = some dom' →
+      (keyVal : CVal) → domainHolds keyDomain keyVal →
+      (envF envI : String → CVal) → envF "k" = keyVal → envI "k" = keyVal →
+      (v : CVal) → domainHolds dom v →
+      domainHolds dom' (ruleFwdVal envF rule v) ∧
+        ruleInvVal envI rule (ruleFwdVal envF rule v) = v
+  | .xorScalar other => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    have henvF := envConsistent_key hkF hkdom
+    have henvAgree : EnvAgree [("k", keyDomain)] envF envI :=
+      envAgree_key keyDomain (by rw [hkF, hkI])
+    cases dom with
+    | nat x =>
+      cases hother : exprDomain [("k", keyDomain)] other with
+      | none => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+      | some od =>
+        cases od with
+        | nat y =>
+          simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck
+          by_cases hcond : (x == y && (pow2Exp x).isSome) = true
+          · simp only [hcond, ↓reduceIte, Option.some.injEq] at hcheck
+            rw [← hcheck]
+            have hxy : x = y := beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hcond).1
+            have hpows : (pow2Exp x).isSome = true := (Bool.and_eq_true _ _ |>.mp hcond).2
+            cases hp : pow2Exp x with
+            | none => simp [hp] at hpows
+            | some e =>
+              have hxpow : x = 2 ^ e := pow2Exp_sound hp
+              rcases hv with ⟨n, rfl, hn⟩
+              have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF (.nat y) hother
+              rcases hotherdom with ⟨m, hm, hmlt⟩
+              have hotherI : evalExpr envI other = .nat m := by
+                rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree (.nat y) hother]
+                exact hm
+              constructor
+              · simp only [ruleFwdVal, hm, xorPair]
+                refine ⟨n ^^^ m, rfl, ?_⟩
+                rw [hxpow]
+                have hn2 : n < 2 ^ e := by rw [← hxpow]; exact hn
+                have hm2 : m < 2 ^ e := by
+                  rw [← hxpow, hxy]
+                  exact hmlt
+                exact Nat.xor_lt_two_pow hn2 hm2
+              · simp only [ruleFwdVal, ruleInvVal, hm, hotherI, xorPair, nat_xor_cancel]
+          · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | bool => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | pair _ _ => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | listOf _ _ => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | anyNat => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+    | anyNat =>
+      cases hother : exprDomain [("k", keyDomain)] other with
+      | none => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+      | some od =>
+        cases od with
+        | anyNat =>
+          simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck
+          simp only [Option.some.injEq] at hcheck
+          rw [← hcheck]
+          rcases hv with ⟨n, rfl⟩
+          have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF .anyNat hother
+          rcases hotherdom with ⟨m, hm⟩
+          have hotherI : evalExpr envI other = .nat m := by
+            rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree .anyNat hother]
+            exact hm
+          constructor
+          · simp only [ruleFwdVal, hm, xorPair]
+            exact ⟨n ^^^ m, rfl⟩
+          · simp only [ruleFwdVal, ruleInvVal, hm, hotherI, xorPair, nat_xor_cancel]
+        | nat _ => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | bool => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | pair _ _ => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+        | listOf _ _ => simp only [checkDerivedRule, domainNatOnly, hother, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+    | bool => simp only [checkDerivedRule, domainNatOnly, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+    | pair _ _ => simp only [checkDerivedRule, domainNatOnly, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+    | listOf _ _ => simp only [checkDerivedRule, domainNatOnly, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+  | .xorList other => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    have henvF := envConsistent_key hkF hkdom
+    have henvAgree : EnvAgree [("k", keyDomain)] envF envI :=
+      envAgree_key keyDomain (by rw [hkF, hkI])
+    cases dom with
+    | listOf elem len =>
+      cases len with
+      | none => simp [checkDerivedRule] at hcheck
+      | some len =>
+        cases hother : exprDomain [("k", keyDomain)] other with
+        | none => simp [checkDerivedRule, hother] at hcheck
+        | some od =>
+          cases od with
+          | listOf oe olen =>
+            cases olen with
+            | none => simp [checkDerivedRule, hother] at hcheck
+            | some olen =>
+              by_cases hle : olen = len
+              · have hne : (olen != len) = false := by simp [hle]
+                cases elem with
+                | nat x =>
+                  cases oe with
+                  | nat y =>
+                    simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck
+                    by_cases hcond : (x == y && (pow2Exp x).isSome) = true
+                    · simp only [hcond, ↓reduceIte, Option.some.injEq] at hcheck
+                      rw [← hcheck]
+                      have hxy : x = y := beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hcond).1
+                      have hpows : (pow2Exp x).isSome = true := (Bool.and_eq_true _ _ |>.mp hcond).2
+                      cases hp : pow2Exp x with
+                      | none => simp [hp] at hpows
+                      | some e =>
+                        have hxpow : x = 2 ^ e := pow2Exp_sound hp
+                        rcases hv with ⟨xs, rfl, hxlen, hxmem⟩
+                        have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF ((.listOf (.nat y) (some olen))) hother
+                        rcases hotherdom with ⟨ys, hys, hylen, hymem⟩
+                        have hylen' : ys.length = len := by rw [hylen, hle]
+                        have hxy_len : xs.length = ys.length := by rw [hxlen, hylen']
+                        have hotherI : evalExpr envI other = .list ys := by
+                          rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree ((.listOf (.nat y) (some olen))) hother]
+                          exact hys
+                        have hxnat : ∀ a, a ∈ xs → ∃ n, a = .nat n := by
+                          intro a ha
+                          rcases hxmem a ha with ⟨na, hna, _⟩
+                          exact ⟨na, hna⟩
+                        have hynat : ∀ b, b ∈ ys → ∃ n, b = .nat n := by
+                          intro b hb
+                          rcases hymem b hb with ⟨nb, hnb, _⟩
+                          exact ⟨nb, hnb⟩
+                        constructor
+                        · simp only [ruleFwdVal, hys]
+                          refine ⟨List.zipWith xorPair xs ys, rfl, ?_, ?_⟩
+                          · rw [length_zipWith_eq xorPair xs ys hxy_len, hxlen]
+                          · intro z hz
+                            rcases mem_zipWith_of_lengths hz with ⟨a, b, ha, hb, rfl⟩
+                            rcases hxmem a ha with ⟨na, hna, hnalt⟩
+                            rcases hymem b hb with ⟨nb, hnb, hnblt⟩
+                            rw [hna, hnb]
+                            simp only [xorPair]
+                            refine ⟨na ^^^ nb, rfl, ?_⟩
+                            rw [hxpow]
+                            have hna2 : na < 2 ^ e := by rw [← hxpow]; exact hnalt
+                            have hnb2 : nb < 2 ^ e := by
+                              have : nb < y := hnblt
+                              rw [← hxpow, hxy]
+                              exact this
+                            exact Nat.xor_lt_two_pow hna2 hnb2
+                        · simp only [ruleFwdVal, ruleInvVal, hys, hotherI]
+                          rw [xorZip_invol xs ys hxy_len hxnat hynat]
+                    · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | bool => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | pair _ _ => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | listOf _ _ => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | anyNat => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                | anyNat =>
+                  cases oe with
+                  | anyNat =>
+                    simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hcheck
+                    rw [← hcheck]
+                    rcases hv with ⟨xs, rfl, hxlen, hxmem⟩
+                    have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF (.listOf .anyNat (some olen)) hother
+                    rcases hotherdom with ⟨ys, hys, hylen, hymem⟩
+                    have hylen' : ys.length = len := by rw [hylen, hle]
+                    have hxy_len : xs.length = ys.length := by rw [hxlen, hylen']
+                    have hotherI : evalExpr envI other = .list ys := by
+                      rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree (.listOf .anyNat (some olen)) hother]
+                      exact hys
+                    have hxnat : ∀ a, a ∈ xs → ∃ n, a = .nat n := by
+                      intro a ha
+                      rcases hxmem a ha with ⟨na, hna⟩
+                      exact ⟨na, hna⟩
+                    have hynat : ∀ b, b ∈ ys → ∃ n, b = .nat n := by
+                      intro b hb
+                      rcases hymem b hb with ⟨nb, hnb⟩
+                      exact ⟨nb, hnb⟩
+                    constructor
+                    · simp only [ruleFwdVal, hys]
+                      refine ⟨List.zipWith xorPair xs ys, rfl, ?_, ?_⟩
+                      · rw [length_zipWith_eq xorPair xs ys hxy_len, hxlen]
+                      · intro z hz
+                        rcases mem_zipWith_of_lengths hz with ⟨a, b, ha, hb, rfl⟩
+                        rcases hxmem a ha with ⟨na, hna⟩
+                        rcases hymem b hb with ⟨nb, hnb⟩
+                        rw [hna, hnb]
+                        simp only [xorPair]
+                        exact ⟨na ^^^ nb, rfl⟩
+                    · simp only [ruleFwdVal, ruleInvVal, hys, hotherI]
+                      rw [xorZip_invol xs ys hxy_len hxnat hynat]
+                  | nat _ => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | bool => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | pair _ _ => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                  | listOf _ _ => simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+                | bool =>
+                  cases oe <;> (simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck)
+                | pair _ _ =>
+                  cases oe <;> (simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck)
+                | listOf _ _ =>
+                  cases oe <;> (simp only [checkDerivedRule, hother, hne, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck)
+              · have hne : (olen != len) = true := by simp [hle]
+                simp only [checkDerivedRule, hother, hne, ↓reduceIte] at hcheck
+                cases hcheck
+          | nat _ => simp [checkDerivedRule, hother] at hcheck
+          | bool => simp [checkDerivedRule, hother] at hcheck
+          | pair _ _ => simp [checkDerivedRule, hother] at hcheck
+          | anyNat => simp [checkDerivedRule, hother] at hcheck
+    | nat _ => simp [checkDerivedRule] at hcheck
+    | bool => simp [checkDerivedRule] at hcheck
+    | pair _ _ => simp [checkDerivedRule] at hcheck
+    | anyNat => simp [checkDerivedRule] at hcheck
+  | .addMod q other lhs => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    have henvF := envConsistent_key hkF hkdom
+    have henvAgree : EnvAgree [("k", keyDomain)] envF envI :=
+      envAgree_key keyDomain (by rw [hkF, hkI])
+    cases dom with
+    | nat bound =>
+      simp only [checkDerivedRule] at hcheck
+      by_cases hq0 : (q == 0) = true
+      · simp only [hq0, Bool.true_or, ↓reduceIte] at hcheck; cases hcheck
+      have hq0f : (q == 0) = false := by cases h : (q == 0) <;> simp_all
+      have hqne : q ≠ 0 := by intro hq; subst hq; simp at hq0f
+      have hqpos : 0 < q := Nat.pos_of_ne_zero hqne
+      by_cases hbel : domainNatBelow q (.nat bound) = true
+      · have hcondf : (q == 0 || !domainNatBelow q (.nat bound)) = false := by
+          simp [hq0f, hbel]
+        simp only [hcondf, Bool.false_eq_true, ↓reduceIte] at hcheck
+        cases hother : exprDomain [("k", keyDomain)] other with
+        | none => simp only [hother] at hcheck; cases hcheck
+        | some od =>
+          simp only [hother] at hcheck
+          by_cases hd : domainNatOnly od = true
+          · simp only [hd, ↓reduceIte, Option.some.injEq] at hcheck
+            rw [← hcheck]
+            rcases domainNatBelow_sound hbel v hv with ⟨n, rfl, hn⟩
+            have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF od hother
+            rcases domainNatOnly_sound hd (evalExpr envF other) hotherdom with ⟨m, hm⟩
+            have hotherI : evalExpr envI other = .nat m := by
+              rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree od hother]
+              exact hm
+            constructor
+            · simp only [ruleFwdVal, hm, cvModAdd, hq0f, Bool.false_eq_true, ↓reduceIte]
+              exact ⟨(m + n) % q, rfl, Nat.mod_lt (m + n) hqpos⟩
+            · simp only [ruleFwdVal, ruleInvVal, hm, hotherI, cvModAdd, cvModSub, hq0f, Bool.false_eq_true, ↓reduceIte]
+              rw [Nat.add_comm m n]
+              rw [nat_mod_add_sub q n m hqpos hn]
+          · simp only [hd, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+      · have hbelf : domainNatBelow q (.nat bound) = false := by cases h : domainNatBelow q (.nat bound) <;> simp_all
+        simp [hbelf] at hcheck
+    | anyNat => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | bool => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | pair _ _ => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | listOf _ _ => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+  | .subMod q other lhs => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    have henvF := envConsistent_key hkF hkdom
+    have henvAgree : EnvAgree [("k", keyDomain)] envF envI :=
+      envAgree_key keyDomain (by rw [hkF, hkI])
+    cases dom with
+    | nat bound =>
+      simp only [checkDerivedRule] at hcheck
+      by_cases hq0 : (q == 0) = true
+      · simp only [hq0, Bool.true_or, ↓reduceIte] at hcheck; cases hcheck
+      have hq0f : (q == 0) = false := by cases h : (q == 0) <;> simp_all
+      have hqne : q ≠ 0 := by intro hq; subst hq; simp at hq0f
+      have hqpos : 0 < q := Nat.pos_of_ne_zero hqne
+      by_cases hbel : domainNatBelow q (.nat bound) = true
+      · have hcondf : (q == 0 || !domainNatBelow q (.nat bound)) = false := by
+          simp [hq0f, hbel]
+        simp only [hcondf, Bool.false_eq_true, ↓reduceIte] at hcheck
+        cases hother : exprDomain [("k", keyDomain)] other with
+        | none => simp only [hother] at hcheck; cases hcheck
+        | some od =>
+          simp only [hother] at hcheck
+          by_cases hd : domainNatOnly od = true
+          · simp only [hd, ↓reduceIte, Option.some.injEq] at hcheck
+            rw [← hcheck]
+            rcases domainNatBelow_sound hbel v hv with ⟨n, rfl, hn⟩
+            have hotherdom := exprDomain_sound other [("k", keyDomain)] envF henvF od hother
+            rcases domainNatOnly_sound hd (evalExpr envF other) hotherdom with ⟨m, hm⟩
+            have hotherI : evalExpr envI other = .nat m := by
+              rw [← exprDomain_agree other [("k", keyDomain)] envF envI henvAgree od hother]
+              exact hm
+            cases lhs with
+            | true =>
+              constructor
+              · simp only [ruleFwdVal, hm, cvModSub, hq0f, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨(n + q - m % q) % q, rfl, Nat.mod_lt _ hqpos⟩
+              · simp only [ruleFwdVal, ruleInvVal, hm, hotherI, cvModSub, cvModAdd, hq0f, Bool.false_eq_true, ↓reduceIte]
+                rw [nat_mod_sub_add_cancel q n m hqpos hn]
+            | false =>
+              constructor
+              · simp only [ruleFwdVal, hm, cvModSub, hq0f, Bool.false_eq_true, ↓reduceIte]
+                rw [Nat.mod_eq_of_lt hn]
+                exact ⟨(m + q - n) % q, rfl, Nat.mod_lt _ hqpos⟩
+              · simp only [ruleFwdVal, ruleInvVal, hm, hotherI, cvModSub, hq0f, Bool.false_eq_true, ↓reduceIte]
+                rw [Nat.mod_eq_of_lt hn]
+                have hwlt : (m + q - n) % q < q := Nat.mod_lt _ hqpos
+                rw [Nat.mod_eq_of_lt hwlt]
+                rw [nat_mod_sub_sub_cancel q n m hqpos hn]
+          · simp only [hd, Bool.false_eq_true, ↓reduceIte] at hcheck; cases hcheck
+      · have hbelf : domainNatBelow q (.nat bound) = false := by cases h : domainNatBelow q (.nat bound) <;> simp_all
+        simp [hbelf] at hcheck
+    | anyNat => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | bool => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | pair _ _ => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+    | listOf _ _ => simp only [checkDerivedRule, domainNatBelow, Bool.not_false, Bool.or_true, ↓reduceIte] at hcheck; cases hcheck
+  | .mapList inner => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    cases dom with
+    | listOf elem len =>
+      cases hinner : checkDerivedRule keyDomain [] elem inner with
+      | none => simp [checkDerivedRule, hinner] at hcheck
+      | some out =>
+        simp [checkDerivedRule, hinner] at hcheck
+        rw [← hcheck]
+        cases len with
+        | none =>
+          rcases hv with ⟨xs, rfl, hmem⟩
+          have hmemfwd : ∀ x, x ∈ xs →
+              domainHolds out (ruleFwdVal (envSet envF "x" x) inner x) := by
+            intro x hx
+            have hkFv : envSet envF "x" x "k" = keyVal := by
+              rw [envSet_ne envF "x" "k" x (by decide), hkF]
+            have hkIv : envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x) "k" = keyVal := by
+              rw [envSet_ne envI "x" "k" _ (by decide), hkI]
+            exact (checkDerivedRule_cancel inner keyDomain elem out hinner keyVal hkdom
+              (envSet envF "x" x)
+              (envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x))
+              hkFv hkIv x (hmem x hx)).1
+          have hmap := map_fwd_inv xs
+            (fun x => ruleFwdVal (envSet envF "x" x) inner x)
+            (fun y => ruleInvVal (envSet envI "x" y) inner y)
+            (by
+              intro x hx
+              have hkFv : envSet envF "x" x "k" = keyVal := by
+                rw [envSet_ne envF "x" "k" x (by decide), hkF]
+              have hkIv : envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x) "k" = keyVal := by
+                rw [envSet_ne envI "x" "k" _ (by decide), hkI]
+              exact (checkDerivedRule_cancel inner keyDomain elem out hinner keyVal hkdom
+                (envSet envF "x" x)
+                (envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x))
+                hkFv hkIv x (hmem x hx)).2)
+          constructor
+          · simp only [ruleFwdVal]
+            refine ⟨xs.map (fun x => ruleFwdVal (envSet envF "x" x) inner x), rfl, ?_⟩
+            intro y hy
+            rw [List.mem_map] at hy
+            rcases hy with ⟨x, hx, rfl⟩
+            exact hmemfwd x hx
+          · simp only [ruleFwdVal, ruleInvVal]
+            exact congrArg CVal.list hmap
+        | some n =>
+          rcases hv with ⟨xs, rfl, hlen, hmem⟩
+          have hmemfwd : ∀ x, x ∈ xs →
+              domainHolds out (ruleFwdVal (envSet envF "x" x) inner x) := by
+            intro x hx
+            have hkFv : envSet envF "x" x "k" = keyVal := by
+              rw [envSet_ne envF "x" "k" x (by decide), hkF]
+            have hkIv : envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x) "k" = keyVal := by
+              rw [envSet_ne envI "x" "k" _ (by decide), hkI]
+            exact (checkDerivedRule_cancel inner keyDomain elem out hinner keyVal hkdom
+              (envSet envF "x" x)
+              (envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x))
+              hkFv hkIv x (hmem x hx)).1
+          have hmap := map_fwd_inv xs
+            (fun x => ruleFwdVal (envSet envF "x" x) inner x)
+            (fun y => ruleInvVal (envSet envI "x" y) inner y)
+            (by
+              intro x hx
+              have hkFv : envSet envF "x" x "k" = keyVal := by
+                rw [envSet_ne envF "x" "k" x (by decide), hkF]
+              have hkIv : envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x) "k" = keyVal := by
+                rw [envSet_ne envI "x" "k" _ (by decide), hkI]
+              exact (checkDerivedRule_cancel inner keyDomain elem out hinner keyVal hkdom
+                (envSet envF "x" x)
+                (envSet envI "x" (ruleFwdVal (envSet envF "x" x) inner x))
+                hkFv hkIv x (hmem x hx)).2)
+          constructor
+          · simp only [ruleFwdVal]
+            refine ⟨xs.map (fun x => ruleFwdVal (envSet envF "x" x) inner x), rfl, ?_, ?_⟩
+            · rw [List.length_map]
+              exact hlen
+            · intro y hy
+              rw [List.mem_map] at hy
+              rcases hy with ⟨x, hx, rfl⟩
+              exact hmemfwd x hx
+          · simp only [ruleFwdVal, ruleInvVal]
+            exact congrArg CVal.list hmap
+    | nat _ => simp [checkDerivedRule] at hcheck
+    | bool => simp [checkDerivedRule] at hcheck
+    | pair _ _ => simp [checkDerivedRule] at hcheck
+    | anyNat => simp [checkDerivedRule] at hcheck
+  | .rotList left amount => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    have henvF := envConsistent_key hkF hkdom
+    have henvAgree : EnvAgree [("k", keyDomain)] envF envI :=
+      envAgree_key keyDomain (by rw [hkF, hkI])
+    cases dom with
+    | listOf elem len =>
+      cases hother : exprDomain [("k", keyDomain)] amount with
+      | none => simp [checkDerivedRule, hother] at hcheck
+      | some ad =>
+        by_cases hd : domainNatOnly ad = true
+        · simp [checkDerivedRule, hother, hd] at hcheck
+          rw [← hcheck]
+          have had := exprDomain_sound amount [("k", keyDomain)] envF henvF ad hother
+          rcases domainNatOnly_sound hd (evalExpr envF amount) had with ⟨m, hm⟩
+          have hotherI : evalExpr envI amount = .nat m := by
+            rw [← exprDomain_agree amount [("k", keyDomain)] envF envI henvAgree ad hother]
+            exact hm
+          cases len with
+          | none =>
+            rcases hv with ⟨xs, rfl, hmem⟩
+            constructor
+            · simp only [ruleFwdVal, hm]
+              refine ⟨if left then List.rotateLeft xs m else List.rotateRight xs m, rfl, ?_⟩
+              intro x hx
+              cases left with
+              | true =>
+                simp only [Bool.true_eq_false, ↓reduceIte] at hx
+                exact hmem x (mem_rotateLeft xs m hx)
+              | false =>
+                simp only [Bool.false_eq_true, ↓reduceIte] at hx
+                exact hmem x (mem_rotateRight xs m hx)
+            · simp only [ruleFwdVal, ruleInvVal, hm, hotherI]
+              cases left with
+              | true => exact congrArg CVal.list (rotateRight_rotateLeft_cancel xs m)
+              | false => exact congrArg CVal.list (rotateLeft_rotateRight_cancel xs m)
+          | some n =>
+            rcases hv with ⟨xs, rfl, hlen, hmem⟩
+            constructor
+            · simp only [ruleFwdVal, hm]
+              refine ⟨if left then List.rotateLeft xs m else List.rotateRight xs m, rfl, ?_, ?_⟩
+              · cases left with
+                | true =>
+                  simp only [Bool.true_eq_false, ↓reduceIte]
+                  rw [rotateLeft_length]
+                  exact hlen
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte]
+                  rw [rotateRight_length]
+                  exact hlen
+              · intro x hx
+                cases left with
+                | true =>
+                  simp only [Bool.true_eq_false, ↓reduceIte] at hx
+                  exact hmem x (mem_rotateLeft xs m hx)
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte] at hx
+                  exact hmem x (mem_rotateRight xs m hx)
+            · simp only [ruleFwdVal, ruleInvVal, hm, hotherI]
+              cases left with
+              | true => exact congrArg CVal.list (rotateRight_rotateLeft_cancel xs m)
+              | false => exact congrArg CVal.list (rotateLeft_rotateRight_cancel xs m)
+        · have hdf : domainNatOnly ad = false := by cases h : domainNatOnly ad <;> simp_all
+          simp [checkDerivedRule, hother, hdf] at hcheck
+    | nat _ =>
+      cases hother : exprDomain [("k", keyDomain)] amount with
+      | none => simp [checkDerivedRule, hother] at hcheck
+      | some ad =>
+        by_cases hd : domainNatOnly ad = true
+        · simp [checkDerivedRule, hother, hd] at hcheck
+        · have hdf : domainNatOnly ad = false := by cases h : domainNatOnly ad <;> simp_all
+          simp [checkDerivedRule, hother, hdf] at hcheck
+    | bool =>
+      cases hother : exprDomain [("k", keyDomain)] amount with
+      | none => simp [checkDerivedRule, hother] at hcheck
+      | some ad =>
+        by_cases hd : domainNatOnly ad = true
+        · simp [checkDerivedRule, hother, hd] at hcheck
+        · have hdf : domainNatOnly ad = false := by cases h : domainNatOnly ad <;> simp_all
+          simp [checkDerivedRule, hother, hdf] at hcheck
+    | pair _ _ =>
+      cases hother : exprDomain [("k", keyDomain)] amount with
+      | none => simp [checkDerivedRule, hother] at hcheck
+      | some ad =>
+        by_cases hd : domainNatOnly ad = true
+        · simp [checkDerivedRule, hother, hd] at hcheck
+        · have hdf : domainNatOnly ad = false := by cases h : domainNatOnly ad <;> simp_all
+          simp [checkDerivedRule, hother, hdf] at hcheck
+    | anyNat =>
+      cases hother : exprDomain [("k", keyDomain)] amount with
+      | none => simp [checkDerivedRule, hother] at hcheck
+      | some ad =>
+        by_cases hd : domainNatOnly ad = true
+        · simp [checkDerivedRule, hother, hd] at hcheck
+        · have hdf : domainNatOnly ad = false := by cases h : domainNatOnly ad <;> simp_all
+          simp [checkDerivedRule, hother, hdf] at hcheck
+  | .reverseList => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    cases dom with
+    | listOf elem len =>
+      cases len with
+      | none =>
+        simp only [checkDerivedRule, Option.some.injEq] at hcheck
+        rw [← hcheck]
+        rcases hv with ⟨xs, rfl, hmem⟩
+        constructor
+        · simp only [ruleFwdVal]
+          refine ⟨xs.reverse, rfl, ?_⟩
+          intro x hx
+          exact hmem x ((List.mem_reverse).mp hx)
+        · simp only [ruleFwdVal, ruleInvVal, List.reverse_reverse]
+      | some n =>
+        simp only [checkDerivedRule, Option.some.injEq] at hcheck
+        rw [← hcheck]
+        rcases hv with ⟨xs, rfl, hlen, hmem⟩
+        constructor
+        · simp only [ruleFwdVal]
+          refine ⟨xs.reverse, rfl, ?_, ?_⟩
+          · rw [List.length_reverse]
+            exact hlen
+          · intro x hx
+            exact hmem x ((List.mem_reverse).mp hx)
+        · simp only [ruleFwdVal, ruleInvVal, List.reverse_reverse]
+    | nat _ => simp [checkDerivedRule] at hcheck
+    | bool => simp [checkDerivedRule] at hcheck
+    | pair _ _ => simp [checkDerivedRule] at hcheck
+    | anyNat => simp [checkDerivedRule] at hcheck
+  | .permute perm inv => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    cases dom with
+    | listOf elem len =>
+      cases len with
+      | none =>
+        by_cases hp : permValid perm inv = true <;> simp [checkDerivedRule, hp] at hcheck
+      | some len =>
+        by_cases hp : permValid perm inv = true
+        · by_cases hle : len = perm.length
+          · have hbeq : (len == perm.length) = true := by simp [hle]
+            simp [checkDerivedRule, hp, hbeq] at hcheck
+            rw [← hcheck]
+            rcases hv with ⟨xs, rfl, hlen, hmem⟩
+            have hlen_perm : xs.length = perm.length := hlen.trans hle
+            constructor
+            · simp only [ruleFwdVal]
+              refine ⟨permuteVal xs perm, rfl, ?_, ?_⟩
+              · rw [permuteVal_length]
+                exact hlen
+              · intro z hz
+                rcases permuteVal_mem hz with ⟨i, hi, rfl⟩
+                have hi_perm : i < perm.length := by rw [← hlen_perm]; exact hi
+                have hp_lt : perm[i] < perm.length :=
+                  permValid_perm_lt hp (perm[i]) (List.getElem_mem hi_perm)
+                have hpg : perm.getD i 0 = perm[i] :=
+                  list_getD_eq_getElem' perm i 0 hi_perm
+                have hp_xs : perm.getD i 0 < xs.length := by
+                  rw [hpg, hlen_perm]
+                  exact hp_lt
+                have hpiv : permIndexVal perm i = .nat (perm.getD i 0) := by
+                  simp only [permIndexVal]
+                  rw [List.getElem?_eq_getElem hi_perm]
+                  simp only
+                  congr 1
+                  exact (list_getD_eq_getElem' perm i 0 hi_perm).symm
+                simp only [hpiv, indexVal]
+                rw [list_getD_eq_getElem' xs (perm.getD i 0) .err hp_xs]
+                exact hmem xs[perm.getD i 0] (List.getElem_mem hp_xs)
+            · simp only [ruleFwdVal, ruleInvVal]
+              rw [permuteVal_cancel xs perm inv hp hlen_perm]
+          · have hbeq : (len == perm.length) = false := by simp [hle]
+            simp [checkDerivedRule, hp, hbeq] at hcheck
+        · have hpf : permValid perm inv = false := by cases h : permValid perm inv <;> simp_all
+          simp [checkDerivedRule, hpf] at hcheck
+    | nat _ => simp [checkDerivedRule] at hcheck
+    | bool => simp [checkDerivedRule] at hcheck
+    | pair _ _ => simp [checkDerivedRule] at hcheck
+    | anyNat => simp [checkDerivedRule] at hcheck
+  | .sbox table invTable => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    by_cases hs : sboxValid table invTable = true
+    · cases dom with
+      | nat b =>
+        by_cases hb : b = table.length
+        · have hbeq : (b == table.length) = true := by simp [hb]
+          simp [checkDerivedRule, hs, hbeq] at hcheck
+          rw [← hcheck]
+          rcases hv with ⟨n, rfl, hn⟩
+          have hlt : n < table.length := by rw [← hb]; exact hn
+          have hentry : sboxEntry table n = .nat table[n] := sboxEntry_nat hlt
+          have htabget : table.getD n 0 = table[n] := list_getD_eq_getElem' table n 0 hlt
+          have htablt : table[n] < table.length := by
+            have := sboxValid_lt hs n hlt
+            rwa [htabget] at this
+          constructor
+          · simp only [ruleFwdVal, hentry]
+            exact ⟨table[n], rfl, by rw [hb]; exact htablt⟩
+          · have hlen_tab : table.length = invTable.length := sboxValid_length hs
+            have hlt_inv : table[n] < invTable.length := by rw [← hlen_tab]; exact htablt
+            have hinvget : invTable.getD table[n] 0 = invTable[table[n]] :=
+              list_getD_eq_getElem' invTable table[n] 0 hlt_inv
+            have hinv : invTable[table[n]] = n := by
+              have h := sboxValid_inv hs n hlt
+              rw [htabget, hinvget] at h
+              exact h
+            simp only [ruleFwdVal, ruleInvVal, hentry]
+            rw [sboxEntry_nat hlt_inv]
+            rw [hinv]
+        · have hbeq : (b == table.length) = false := by simp [hb]
+          simp [checkDerivedRule, hs, hbeq] at hcheck
+      | bool => simp [checkDerivedRule, hs] at hcheck
+      | pair _ _ => simp [checkDerivedRule, hs] at hcheck
+      | listOf _ _ => simp [checkDerivedRule, hs] at hcheck
+      | anyNat => simp [checkDerivedRule, hs] at hcheck
+    · have hsf : sboxValid table invTable = false := by cases h : sboxValid table invTable <;> simp_all
+      have hnone : checkDerivedRule keyDomain [] dom (.sbox table invTable) = none := by
+        unfold checkDerivedRule
+        dsimp only
+        rw [hsf]
+        simp
+      rw [hnone] at hcheck
+      cases hcheck
+  | .feistel f => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    cases dom with
+    | pair a b =>
+      by_cases hda : domainNatOnly a = true
+      · by_cases hdb : domainNatOnly b = true
+        · cases hother : exprDomain [("__x", .anyNat), ("k", keyDomain)] f with
+          | none =>
+            unfold checkDerivedRule at hcheck
+            dsimp only at hcheck
+            simp [hda, hdb, hother] at hcheck
+          | some fd =>
+            by_cases hfd : domainNatOnly fd = true
+            · unfold checkDerivedRule at hcheck
+              dsimp only at hcheck
+              simp [hda, hdb, hother, hfd] at hcheck
+              rw [← hcheck]
+              rcases domainHolds_pair_nat hv with ⟨l, r, rfl, hl, hr⟩
+              rcases domainNatOnly_sound hda l hl with ⟨nl, rfl⟩
+              rcases domainNatOnly_sound hdb r hr with ⟨nr, rfl⟩
+              have hr_any : domainHolds .anyNat (.nat nr) := ⟨nr, rfl⟩
+              have henvFf : EnvConsistent [("__x", .anyNat), ("k", keyDomain)]
+                  (feistelEnv envF (.pair (.nat nl) (.nat nr)) (.nat nr)) :=
+                envConsistent_feistel keyDomain hkF hkdom (.pair (.nat nl) (.nat nr)) (.nat nr) hr_any
+              have hfddom := exprDomain_sound f [("__x", .anyNat), ("k", keyDomain)]
+                (feistelEnv envF (.pair (.nat nl) (.nat nr)) (.nat nr)) henvFf fd hother
+              rcases domainNatOnly_sound hfd (evalExpr (feistelEnv envF (.pair (.nat nl) (.nat nr)) (.nat nr)) f) hfddom with ⟨mf, hmf⟩
+              have hfwdEval : evalFeistelF envF f (.pair (.nat nl) (.nat nr)) (.nat nr) = .nat mf := by
+                rw [evalFeistelF_eq]
+                exact hmf
+              constructor
+              · change domainHolds (.pair .anyNat .anyNat)
+                    (ruleFwdVal envF (.feistel f) (.pair (.nat nl) (.nat nr)))
+                simp only [ruleFwdVal, cvFst, cvSnd, hfwdEval, xorPair]
+                exact ⟨.nat nr, .nat (nl ^^^ mf), rfl, ⟨nr, rfl⟩, ⟨nl ^^^ mf, rfl⟩⟩
+              · have hw : ruleFwdVal envF (.feistel f) (.pair (.nat nl) (.nat nr)) =
+                    .pair (.nat nr) (.nat (nl ^^^ mf)) := by
+                  simp only [ruleFwdVal, cvFst, cvSnd, hfwdEval, xorPair]
+                rw [hw]
+                have hagree := envAgree_feistel keyDomain hkF hkI
+                  (.pair (.nat nl) (.nat nr)) (.pair (.nat nr) (.nat (nl ^^^ mf))) (.nat nr)
+                have hEqF := exprDomain_agree f [("__x", .anyNat), ("k", keyDomain)]
+                  (feistelEnv envF (.pair (.nat nl) (.nat nr)) (.nat nr))
+                  (feistelEnv envI (.pair (.nat nr) (.nat (nl ^^^ mf))) (.nat nr))
+                  hagree fd hother
+                have hfInv : evalFeistelF envI f (.pair (.nat nr) (.nat (nl ^^^ mf))) (.nat nr) = .nat mf := by
+                  rw [evalFeistelF_eq, ← hEqF]
+                  exact hmf
+                simp only [ruleInvVal, cvFst, cvSnd, hfInv, xorPair, nat_xor_cancel]
+            · have hfdf : domainNatOnly fd = false := by cases h : domainNatOnly fd <;> simp_all
+              unfold checkDerivedRule at hcheck
+              dsimp only at hcheck
+              simp [hda, hdb, hother, hfdf] at hcheck
+        · have hdbf : domainNatOnly b = false := by cases h : domainNatOnly b <;> simp_all
+          unfold checkDerivedRule at hcheck
+          dsimp only at hcheck
+          simp [hda, hdbf] at hcheck
+      · have hdaf : domainNatOnly a = false := by cases h : domainNatOnly a <;> simp_all
+        unfold checkDerivedRule at hcheck
+        dsimp only at hcheck
+        simp [hdaf] at hcheck
+    | nat _ =>
+      unfold checkDerivedRule at hcheck
+      dsimp only at hcheck
+      cases hcheck
+    | bool =>
+      unfold checkDerivedRule at hcheck
+      dsimp only at hcheck
+      cases hcheck
+    | listOf _ _ =>
+      unfold checkDerivedRule at hcheck
+      dsimp only at hcheck
+      cases hcheck
+    | anyNat =>
+      unfold checkDerivedRule at hcheck
+      dsimp only at hcheck
+      cases hcheck
+  | .swapPair => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    cases dom with
+    | pair a b =>
+      simp only [checkDerivedRule, Option.some.injEq] at hcheck
+      rw [← hcheck]
+      rcases hv with ⟨x, y, rfl, hx, hy⟩
+      constructor
+      · simp only [ruleFwdVal, cvSnd, cvFst]
+        exact ⟨y, x, rfl, hy, hx⟩
+      · simp only [ruleFwdVal, ruleInvVal, cvSnd, cvFst]
+    | nat _ => simp [checkDerivedRule] at hcheck
+    | bool => simp [checkDerivedRule] at hcheck
+    | listOf _ _ => simp [checkDerivedRule] at hcheck
+    | anyNat => simp [checkDerivedRule] at hcheck
+  | .loop values var body => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    simp only [checkDerivedRule] at hcheck
+    cases hcheck
+  | .unsupported => fun keyDomain dom dom' hcheck keyVal hkdom envF envI hkF hkI v hv => by
+    simp only [checkDerivedRule] at hcheck
+    cases hcheck
+
+theorem domainHolds_not_err {d : CDomain} {v : CVal} (h : domainHolds d v) : v ≠ .err := by
+  cases d with
+  | nat bound => rcases h with ⟨n, rfl, _⟩; intro he; cases he
+  | bool => rcases h with ⟨b, rfl⟩; intro he; cases he
+  | pair a b => rcases domainHolds_pair_nat h with ⟨x, y, rfl, _, _⟩; intro he; cases he
+  | listOf elem len => rcases domainListElem_sound h with ⟨xs, rfl, _, _⟩; intro he; cases he
+  | anyNat => rcases h with ⟨n, rfl⟩; intro he; cases he
+
+theorem checkDerivedRules_cancel (keyDomain : CDomain) :
+    (rules : List DerivedRule) → (dom dom' : CDomain) →
+      checkDerivedRules keyDomain rules dom = some dom' →
+      (keyVal : CVal) → domainHolds keyDomain keyVal →
+      (envF envI : String → CVal) → envF "k" = keyVal → envI "k" = keyVal →
+      (v : CVal) → domainHolds dom v →
+      domainHolds dom'
+        (rules.foldl (fun acc r => ruleFwdVal envF r acc) v) ∧
+      rules.reverse.foldl (fun acc r => ruleInvVal envI r acc)
+        (rules.foldl (fun acc r => ruleFwdVal envF r acc) v) = v
+  | [], dom, dom', hcheck, keyVal, hkdom, envF, envI, hkF, hkI, v, hv => by
+    simp only [checkDerivedRules, Option.some.injEq] at hcheck
+    rw [← hcheck]
+    exact ⟨hv, rfl⟩
+  | r :: rest, dom, dom', hcheck, keyVal, hkdom, envF, envI, hkF, hkI, v, hv => by
+    simp only [checkDerivedRules] at hcheck
+    cases hstep : checkDerivedRule keyDomain [] dom r with
+    | none => simp only [hstep] at hcheck; cases hcheck
+    | some mid =>
+      simp only [hstep] at hcheck
+      have hsingle := checkDerivedRule_cancel r keyDomain dom mid hstep keyVal hkdom
+        envF envI hkF hkI v hv
+      have hrest := checkDerivedRules_cancel keyDomain rest mid dom' hcheck keyVal hkdom
+        envF envI hkF hkI (ruleFwdVal envF r v) hsingle.1
+      constructor
+      · exact hrest.1
+      · rw [List.reverse_cons, List.foldl_append]
+        have hinner : List.foldl (fun acc x => ruleInvVal envI x acc)
+            ((r :: rest).foldl (fun acc x => ruleFwdVal envF x acc) v)
+            rest.reverse =
+            ruleFwdVal envF r v := by
+          change List.foldl (fun acc x => ruleInvVal envI x acc)
+            (rest.foldl (fun acc x => ruleFwdVal envF x acc) (ruleFwdVal envF r v))
+            rest.reverse = ruleFwdVal envF r v
+          exact hrest.2
+        rw [hinner]
+        change ruleInvVal envI r (ruleFwdVal envF r v) = v
+        exact hsingle.2
+
+theorem evalExpr_foldl_appRuleFwd (env : String → CVal) :
+    (rules : List DerivedRule) → (x : CExpr) →
+      evalExpr env (rules.foldl (fun acc r => appRuleFwd r acc) x) =
+      rules.foldl (fun acc r => ruleFwdVal env r acc) (evalExpr env x)
+  | [], x => rfl
+  | r :: rest, x => by
+    simp only [List.foldl_cons]
+    rw [evalExpr_foldl_appRuleFwd env rest (appRuleFwd r x)]
+    rw [evalExpr_appRuleFwd r env x]
+
+theorem evalExpr_foldl_appRuleInv (env : String → CVal) :
+    (rules : List DerivedRule) → (x : CExpr) →
+      evalExpr env (rules.foldl (fun acc r => appRuleInv r acc) x) =
+      rules.foldl (fun acc r => ruleInvVal env r acc) (evalExpr env x)
+  | [], x => rfl
+  | r :: rest, x => by
+    simp only [List.foldl_cons]
+    rw [evalExpr_foldl_appRuleInv env rest (appRuleInv r x)]
+    rw [evalExpr_appRuleInv r env x]
+
+theorem match_self_of_ne_err (m : CVal) :
+    m ≠ .err → (match m with | .err => False | out => out = m) := by
+  cases m with
+  | err => intro h; exact h rfl
+  | nat _ => intro _; rfl
+  | bool _ => intro _; rfl
+  | pair _ _ => intro _; rfl
+  | list _ => intro _; rfl
+
+theorem normalizeCExpr_sound (e : CExpr) (env : String → CVal) :
+    evalExpr env (normalizeCExpr e) = evalExpr env e := by
+  induction e generalizing env with
+  | var n => rfl
+  | natLit n => rfl
+  | boolLit b => rfl
+  | pair a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | fst e ih =>
+    simp only [normalizeCExpr]
+    cases h : normalizeCExpr e with
+    | pair a b =>
+      have he : evalExpr env e = .pair (evalExpr env a) (evalExpr env b) := by
+        have := ih env
+        rw [h] at this
+        exact this.symm
+      simp only [h, evalExpr, he]
+    | _ =>
+      have hieq := ih env
+      rw [h] at hieq
+      simp only [h, evalExpr]
+      rw [← hieq]
+      rfl
+  | snd e ih =>
+    simp only [normalizeCExpr]
+    cases h : normalizeCExpr e with
+    | pair a b =>
+      have he : evalExpr env e = .pair (evalExpr env a) (evalExpr env b) := by
+        have := ih env
+        rw [h] at this
+        exact this.symm
+      simp only [h, evalExpr, he]
+    | _ =>
+      have hieq := ih env
+      rw [h] at hieq
+      simp only [h, evalExpr]
+      rw [← hieq]
+      rfl
+  | listNil => rfl
+  | listCons a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | mapList v l body ihl ihb =>
+    simp only [normalizeCExpr, evalExpr]
+    rw [ihl env]
+    cases evalExpr env l with
+    | list xs =>
+      apply congrArg CVal.list
+      apply List.map_congr_left
+      intro x _
+      exact ihb (envSet env v x)
+    | nat _ => rfl
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | err => rfl
+  | mapRange v bound body ihbound ihbody =>
+    simp only [normalizeCExpr, evalExpr]
+    rw [ihbound env]
+    cases evalExpr env bound with
+    | nat n =>
+      apply congrArg CVal.list
+      apply List.map_congr_left
+      intro i _
+      exact ihbody (envSet env v (.nat i))
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | list _ => rfl
+    | err => rfl
+  | zipMap va vb la lb body ihla ihlb ihbody =>
+    simp only [normalizeCExpr, evalExpr]
+    rw [ihla env, ihlb env]
+    cases evalExpr env la with
+    | list xs =>
+      cases evalExpr env lb with
+      | list ys =>
+        apply congrArg CVal.list
+        apply zipWith_fun_congr
+        intro x y
+        exact ihbody (envSet (envSet env va x) vb y)
+      | nat _ => rfl
+      | bool _ => rfl
+      | pair _ _ => rfl
+      | err => rfl
+    | nat _ => rfl
+    | bool _ => rfl
+    | pair _ _ => rfl
+    | err => rfl
+  | len e ih =>
+    simp only [normalizeCExpr, evalExpr]
+    rw [ih env]
+  | index a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | add a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | sub a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | mul a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | mod a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | xor a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | bitAnd a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | bitOr a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | shl a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | shr a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | eq a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | lt a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | le a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | bnot e ih =>
+    simp only [normalizeCExpr, evalExpr, ih env]
+  | band a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | bor a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | ite c t f ihc iht ihf =>
+    simp only [normalizeCExpr, evalExpr, ihc env, iht env, ihf env]
+  | letIn n value body ihv ihb =>
+    simp only [normalizeCExpr, evalExpr]
+    rw [ihv env]
+    exact ihb _
+  | modAdd a b q iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | modSub a b q iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | rotList left list amount ihl iha =>
+    simp only [normalizeCExpr, evalExpr, ihl env, iha env]
+  | reverseList e ih =>
+    simp only [normalizeCExpr, evalExpr, ih env]
+  | natList xs => rfl
+  | err => rfl
+
+theorem checkDerivedProof_sym_sound (s : CCScheme) (rules : List DerivedRule)
+    (_hkind : kindOk s = true) (hparams : paramsOk s = true) (hnoPre : noPre s = true)
+    (hdom : (match checkDerivedRules s.keyDomain rules.reverse s.msgDomain with
+      | some _ => true
+      | none => false) = true)
+    (henc : normalizeCExpr s.encrypt.body =
+      normalizeCExpr (composeDerivedFwd rules (.var "m")))
+    (hdec : normalizeCExpr s.decrypt.body =
+      normalizeCExpr (composeDerivedInv rules (.var "c"))) :
+    SymObligation s := by
+  simp only [paramsOk, Bool.and_eq_true, beq_iff_eq] at hparams
+  rcases hparams with ⟨hparamsEnc, hparamsDec⟩
+  simp only [noPre, Bool.and_eq_true, beq_iff_eq] at hnoPre
+  rcases hnoPre with ⟨hnoPreEnc, hnoPreDec⟩
+  cases hcheck : checkDerivedRules s.keyDomain rules.reverse s.msgDomain with
+  | none =>
+    simp only [hcheck] at hdom
+    cases hdom
+  | some outDom =>
+    intro k hkdom m hmdom hpreE
+    let envMk : String → CVal := envSet (envSet (fun _ => .err) "m" m) "k" k
+    have hkMk : envMk "k" = k := by
+      dsimp only [envMk]
+      rw [envSet_eq]
+    have hmMk : envMk "m" = m := by
+      dsimp only [envMk]
+      rw [envSet_ne _ "k" "m" _ (by decide), envSet_eq]
+    have hfold : ∃ c, c = rules.reverse.foldl (fun acc r => ruleFwdVal envMk r acc) m :=
+      ⟨_, rfl⟩
+    rcases hfold with ⟨cVal, hcVal⟩
+    let envCk : String → CVal := envSet (envSet (fun _ => .err) "c" cVal) "k" k
+    have hkCk : envCk "k" = k := by
+      dsimp only [envCk]
+      rw [envSet_eq]
+    have hcCk : envCk "c" = cVal := by
+      dsimp only [envCk]
+      rw [envSet_ne _ "k" "c" _ (by decide), envSet_eq]
+    have hcancel := checkDerivedRules_cancel s.keyDomain rules.reverse s.msgDomain outDom
+      hcheck k hkdom envMk envCk hkMk hkCk m hmdom
+    have hdomC : domainHolds outDom cVal := by
+      rw [hcVal]
+      exact hcancel.1
+    have hcancelInv : rules.reverse.reverse.foldl (fun acc r => ruleInvVal envCk r acc) cVal = m := by
+      rw [hcVal]
+      exact hcancel.2
+    rw [List.reverse_reverse] at hcancelInv
+    have hbodyEnc : evalExpr envMk s.encrypt.body =
+        evalExpr envMk (composeDerivedFwd rules (.var "m")) := by
+      rw [← normalizeCExpr_sound s.encrypt.body envMk,
+          ← normalizeCExpr_sound (composeDerivedFwd rules (.var "m")) envMk]
+      rw [henc]
+    have hbodyDec : evalExpr envCk s.decrypt.body =
+        evalExpr envCk (composeDerivedInv rules (.var "c")) := by
+      rw [← normalizeCExpr_sound s.decrypt.body envCk,
+          ← normalizeCExpr_sound (composeDerivedInv rules (.var "c")) envCk]
+      rw [hdec]
+    have hEncEq : evalMethod s.encrypt [m, k] = cVal := by
+      unfold evalMethod
+      rw [hparamsEnc, bind_mk2]
+      change evalExpr envMk s.encrypt.body = cVal
+      rw [hbodyEnc]
+      unfold composeDerivedFwd
+      rw [evalExpr_foldl_appRuleFwd]
+      simp only [evalExpr, envSet_ne _ "k" "m" _ (by decide), envSet_eq]
+      exact hcVal.symm
+    have hDecEq : evalMethod s.decrypt [cVal, k] = m := by
+      unfold evalMethod
+      rw [hparamsDec, bind_c2]
+      change evalExpr envCk s.decrypt.body = m
+      rw [hbodyDec]
+      unfold composeDerivedInv
+      rw [evalExpr_foldl_appRuleInv]
+      simp only [evalExpr, envSet_ne _ "k" "c" _ (by decide), envSet_eq]
+      exact hcancelInv
+    rw [hEncEq]
+    cases cVal with
+    | err => exact domainHolds_not_err hdomC rfl
+    | nat n =>
+      intro hpreD
+      rw [hDecEq]
+      exact match_self_of_ne_err m (domainHolds_not_err hmdom)
+    | bool b =>
+      intro hpreD
+      rw [hDecEq]
+      exact match_self_of_ne_err m (domainHolds_not_err hmdom)
+    | pair x y =>
+      intro hpreD
+      rw [hDecEq]
+      exact match_self_of_ne_err m (domainHolds_not_err hmdom)
+    | list xs =>
+      intro hpreD
+      rw [hDecEq]
+      exact match_self_of_ne_err m (domainHolds_not_err hmdom)
+
+theorem checkDerivedProof_sound (s : CCScheme) (rules : List DerivedRule)
+    (h : checkDerivedProof s rules = true) : CorrectObligation s := by
+  unfold checkDerivedProof at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨hkind, hparams⟩, hnoPre⟩, hdom⟩, henc⟩, hdec⟩
+  cases hk : s.kind with
+  | pke => simp [kindOk, hk] at hkind
+  | kem => simp [kindOk, hk] at hkind
+  | symEnc =>
+    simp only [CorrectObligation, hk]
+    exact checkDerivedProof_sym_sound s rules hkind hparams hnoPre hdom henc hdec
+  | blockCipher =>
+    simp only [CorrectObligation, hk]
+    exact checkDerivedProof_sym_sound s rules hkind hparams hnoPre hdom henc hdec
+  | codec =>
+    simp only [CorrectObligation, hk]
+    exact checkDerivedProof_sym_sound s rules hkind hparams hnoPre hdom henc hdec
+
 theorem checkProof_sound (s : CCScheme) (p : CorrectProof)
     (h : checkProof s p = true) : CorrectObligation s := by
   cases p with
@@ -1587,3 +4946,4 @@ theorem checkProof_sound (s : CCScheme) (p : CorrectProof)
   | addModScalar q => exact checkProof_addModScalar_sound s q h
   | addModListScalarKey q => exact checkProof_addModListScalarKey_sound s q h
   | addModZipKey q => exact checkProof_addModZipKey_sound s q h
+  | derived rules => exact checkDerivedProof_sound s rules h

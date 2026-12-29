@@ -1,0 +1,9 @@
+// Spec 13 Step 7 (Wave 7): invertible scalar bit-rotate has no derived kernel
+// lemma yet, so the L3 derived-decrypt path must fail closed.
+level L3
+
+scheme DerivedRotBitsUnsupported is SymEnc:
+  fn encrypt(pt: Bits(64), k: Bits(64)) -> Bits(64):
+    rotl(pt xor k, 7)
+
+  decrypt = encrypt^-1

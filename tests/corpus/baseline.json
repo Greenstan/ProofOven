@@ -7135,6 +7135,61 @@
           "W_SCHEME_DETERMINISTIC_ENCRYPT"
         ]
       },
+      "tests/phase11_wave7/derived/derived_caesar.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_feistel.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave7/derived/derived_mul_unsupported.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_rotbits_unsupported.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_toy_spn.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
       "tests/phase11_wave7/l2_xor_otp_symenc.oven": {
         "error_codes": [],
         "exit_code": 0,
@@ -8928,11 +8983,11 @@
         "total": 13
       },
       "tests": {
-        "checked": 172,
+        "checked": 177,
         "failed": 8,
-        "ok": 164,
+        "ok": 169,
         "planned": 0,
-        "total": 172
+        "total": 177
       },
       "website": {
         "checked": 161,
@@ -8942,10 +8997,10 @@
         "total": 161
       }
     },
-    "checked": 882,
+    "checked": 887,
     "failed": 167,
-    "ok": 715,
+    "ok": 720,
     "planned": 20,
-    "total": 902
+    "total": 907
   }
 }

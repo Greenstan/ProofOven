@@ -79,7 +79,29 @@ pub enum CExpr {
     LetIn { name: String, value: Box<CExpr>, body: Box<CExpr> },
     ModAdd(Box<CExpr>, Box<CExpr>, u64),
     ModSub(Box<CExpr>, Box<CExpr>, u64),
+    RotList { left: bool, list: Box<CExpr>, amount: Box<CExpr> },
+    ReverseList(Box<CExpr>),
+    NatList(Vec<u64>),
     Err,
+}
+
+/// Per-step Tier C inverse derivation rule (Spec 13 §7.3 → Step 7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum DerivedRule {
+    XorScalar { other: CExpr },
+    XorList { other: CExpr },
+    AddMod { q: u64, other: CExpr, lhs_data: bool },
+    SubMod { q: u64, other: CExpr, lhs_data: bool },
+    MapList { inner: Box<DerivedRule> },
+    RotList { left: bool, amount: CExpr },
+    ReverseList,
+    Permute { perm: Vec<u64>, inv: Vec<u64> },
+    Sbox { table: Vec<u64>, inv_table: Vec<u64> },
+    Feistel { f: CExpr },
+    SwapPair,
+    Loop { values: Vec<u64>, var: String, body: Vec<DerivedRule> },
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +154,7 @@ pub enum CorrectProof {
     AddModScalar(u64),
     AddModListScalarKey(u64),
     AddModZipKey(u64),
+    Derived { rules: Vec<DerivedRule> },
 }
 impl CorrectProof {
     pub fn kind_label(&self) -> &'static str {
@@ -143,6 +166,7 @@ impl CorrectProof {
             CorrectProof::AddModScalar(_) => "add_mod_scalar",
             CorrectProof::AddModListScalarKey(_) => "add_mod_list_scalar_key",
             CorrectProof::AddModZipKey(_) => "add_mod_zip_key",
+            CorrectProof::Derived { .. } => "derived_steps",
         }
     }
 }
@@ -426,6 +450,37 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
             }
             _ => CVal::Err,
         },
+        CExpr::NatList(xs) => CVal::List(xs.iter().map(|&n| CVal::Nat(n as u128)).collect()),
+        CExpr::RotList { left, list, amount } => {
+            match (eval_c_expr(env, list), eval_c_expr(env, amount)) {
+                (CVal::List(xs), CVal::Nat(k)) => {
+                    if xs.len() <= 1 {
+                        CVal::List(xs)
+                    } else {
+                        let len = xs.len() as u128;
+                        let rem = (k % len) as usize;
+                        if *left {
+                            let mut out = xs[rem..].to_vec();
+                            out.extend_from_slice(&xs[..rem]);
+                            CVal::List(out)
+                        } else {
+                            let n = xs.len() - rem;
+                            let mut out = xs[n..].to_vec();
+                            out.extend_from_slice(&xs[..n]);
+                            CVal::List(out)
+                        }
+                    }
+                }
+                _ => CVal::Err,
+            }
+        }
+        CExpr::ReverseList(e) => match eval_c_expr(env, e) {
+            CVal::List(mut xs) => {
+                xs.reverse();
+                CVal::List(xs)
+            }
+            _ => CVal::Err,
+        },
         CExpr::Err => CVal::Err,
     }
 }
@@ -651,6 +706,786 @@ fn exhaustive_check(s: &CCScheme) -> bool {
         .all(|k| ms.iter().all(|m| check_pair_exhaustive(s, k, m)))
 }
 
+fn is_pow2_exp(mut b: u64) -> Option<u32> {
+    if b == 0 {
+        return None;
+    }
+    let mut e = 0u32;
+    while b > 1 {
+        if b % 2 != 0 {
+            return None;
+        }
+        b /= 2;
+        e += 1;
+    }
+    Some(e)
+}
+
+fn same_pow2_domain(a: &CDomain, b: &CDomain) -> Option<CDomain> {
+    match (a, b) {
+        (CDomain::Nat(x), CDomain::Nat(y))
+            if x == y && is_pow2_exp(*x).is_some() =>
+        {
+            Some(CDomain::Nat(*x))
+        }
+        (CDomain::AnyNat, CDomain::AnyNat) => Some(CDomain::AnyNat),
+        _ => None,
+    }
+}
+
+fn env_lookup<'a>(env: &'a [(String, CDomain)], name: &str) -> Option<&'a CDomain> {
+    env.iter().find(|(n, _)| n == name).map(|(_, d)| d)
+}
+
+fn expr_domain(env: &[(String, CDomain)], expr: &CExpr) -> Option<CDomain> {
+    match expr {
+        CExpr::Var(n) => env_lookup(env, n).cloned(),
+        CExpr::NatLit(_) => Some(CDomain::AnyNat),
+        CExpr::BoolLit(_) => Some(CDomain::Bool),
+        CExpr::Pair(a, b) => Some(CDomain::Pair(
+            Box::new(expr_domain(env, a)?),
+            Box::new(expr_domain(env, b)?),
+        )),
+        CExpr::Fst(a) => match expr_domain(env, a)? {
+            CDomain::Pair(x, _) => Some(*x),
+            _ => None,
+        },
+        CExpr::Snd(a) => match expr_domain(env, a)? {
+            CDomain::Pair(_, y) => Some(*y),
+            _ => None,
+        },
+        CExpr::ListNil => Some(CDomain::ListOf(Box::new(CDomain::AnyNat), Some(0))),
+        CExpr::ListCons(h, t) => {
+            let dh = expr_domain(env, h)?;
+            let dt = expr_domain(env, t)?;
+            if !domain_nat_only(&dh) {
+                return None;
+            }
+            match dt {
+                CDomain::ListOf(elem, Some(n)) if domain_nat_only(&elem) => {
+                    Some(CDomain::ListOf(Box::new(CDomain::AnyNat), Some(n + 1)))
+                }
+                _ => None,
+            }
+        }
+        CExpr::Len(e) => match expr_domain(env, e)? {
+            CDomain::ListOf(_, _) => Some(CDomain::AnyNat),
+            _ => None,
+        },
+        CExpr::Index(base, idx) => {
+            let base_dom = expr_domain(env, base)?;
+            match base_dom {
+                CDomain::ListOf(elem, Some(len)) => match idx.as_ref() {
+                    CExpr::NatLit(i) if *i < len => Some(*elem),
+                    CExpr::Var(n) => match env_lookup(env, n)? {
+                        CDomain::Nat(bound) if *bound <= len => Some(*elem),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        CExpr::Add(a, b)
+        | CExpr::Sub(a, b)
+        | CExpr::Mul(a, b)
+        | CExpr::Xor(a, b)
+        | CExpr::BitAnd(a, b)
+        | CExpr::BitOr(a, b)
+        | CExpr::Shl(a, b)
+        | CExpr::Shr(a, b) => {
+            let da = expr_domain(env, a)?;
+            let db = expr_domain(env, b)?;
+            if domain_nat_only(&da) && domain_nat_only(&db) {
+                Some(CDomain::AnyNat)
+            } else {
+                None
+            }
+        }
+        CExpr::Mod(a, b) => {
+            let da = expr_domain(env, a)?;
+            let q = match b.as_ref() {
+                CExpr::NatLit(q) if *q > 0 => *q,
+                _ => return None,
+            };
+            if domain_nat_only(&da) {
+                Some(CDomain::Nat(q))
+            } else {
+                None
+            }
+        }
+        CExpr::ModAdd(a, b, q) | CExpr::ModSub(a, b, q) => {
+            if *q == 0 {
+                return None;
+            }
+            let da = expr_domain(env, a)?;
+            let db = expr_domain(env, b)?;
+            if domain_nat_only(&da) && domain_nat_only(&db) {
+                Some(CDomain::Nat(*q))
+            } else {
+                None
+            }
+        }
+        CExpr::Eq(a, b) => {
+            let _ = (expr_domain(env, a)?, expr_domain(env, b)?);
+            Some(CDomain::Bool)
+        }
+        CExpr::Lt(a, b) | CExpr::Le(a, b) => {
+            let da = expr_domain(env, a)?;
+            let db = expr_domain(env, b)?;
+            if domain_nat_only(&da) && domain_nat_only(&db) {
+                Some(CDomain::Bool)
+            } else {
+                None
+            }
+        }
+        CExpr::Ite(c, t, f) => {
+            if !matches!(expr_domain(env, c)?, CDomain::Bool) {
+                return None;
+            }
+            let dt = expr_domain(env, t)?;
+            let df = expr_domain(env, f)?;
+            if dt == df {
+                Some(dt)
+            } else {
+                None
+            }
+        }
+        CExpr::LetIn { name, value, body } => {
+            let dv = expr_domain(env, value)?;
+            let mut env2 = env.to_vec();
+            env2.insert(0, (name.clone(), dv));
+            expr_domain(&env2, body)
+        }
+        _ => None,
+    }
+}
+
+fn sbox_valid(table: &[u64], inv_table: &[u64]) -> bool {
+    if table.len() != inv_table.len() {
+        return false;
+    }
+    if table.len() > 65_536 || inv_table.iter().any(|&w| w >= 65_536) {
+        return false;
+    }
+    let n = table.len() as u64;
+    for (i, &v) in table.iter().enumerate() {
+        if v >= n {
+            return false;
+        }
+        if inv_table.get(v as usize).copied() != Some(i as u64) {
+            return false;
+        }
+    }
+    true
+}
+
+fn perm_valid(perm: &[u64], inv: &[u64]) -> bool {
+    if perm.len() != inv.len() {
+        return false;
+    }
+    let n = perm.len() as u64;
+    if perm.iter().any(|&x| x >= n) || inv.iter().any(|&x| x >= n) {
+        return false;
+    }
+    for i in 0..perm.len() {
+        let j = inv[i] as usize;
+        if perm.get(j).copied() != Some(i as u64) {
+            return false;
+        }
+    }
+    true
+}
+
+fn check_derived_rule(
+    key_domain: &CDomain,
+    extra_env: &[(String, CDomain)],
+    dom: &CDomain,
+    rule: &DerivedRule,
+) -> Option<CDomain> {
+    let mut env = vec![("k".to_string(), key_domain.clone())];
+    env.extend_from_slice(extra_env);
+    match rule {
+        DerivedRule::XorScalar { other } => {
+            if !domain_nat_only(dom) {
+                return None;
+            }
+            let od = expr_domain(&env, other)?;
+            if !domain_nat_only(&od) {
+                return None;
+            }
+            same_pow2_domain(dom, &od)
+        }
+        DerivedRule::XorList { other } => match dom {
+            CDomain::ListOf(elem, Some(len)) => {
+                let od = expr_domain(&env, other)?;
+                match od {
+                    CDomain::ListOf(oe, Some(olen)) if olen == *len => {
+                        let out = same_pow2_domain(elem, &oe)?;
+                        Some(CDomain::ListOf(Box::new(out), Some(*len)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        DerivedRule::AddMod { q, other, .. } | DerivedRule::SubMod { q, other, .. } => {
+            if *q == 0 || !domain_nat_below(*q, dom) {
+                return None;
+            }
+            let od = expr_domain(&env, other)?;
+            if !domain_nat_only(&od) {
+                return None;
+            }
+            Some(CDomain::Nat(*q))
+        }
+        DerivedRule::MapList { inner } => match dom {
+            CDomain::ListOf(elem, len) => {
+                let out = check_derived_rule(key_domain, extra_env, elem, inner)?;
+                Some(CDomain::ListOf(Box::new(out), *len))
+            }
+            _ => None,
+        },
+        DerivedRule::RotList { amount, .. } => {
+            let ad = expr_domain(&env, amount)?;
+            if !domain_nat_only(&ad) {
+                return None;
+            }
+            match dom {
+                CDomain::ListOf(_, _) => Some(dom.clone()),
+                _ => None,
+            }
+        }
+        DerivedRule::ReverseList => match dom {
+            CDomain::ListOf(_, _) => Some(dom.clone()),
+            _ => None,
+        },
+        DerivedRule::Permute { perm, inv } => {
+            if !perm_valid(perm, inv) {
+                return None;
+            }
+            match dom {
+                CDomain::ListOf(elem, Some(len)) if *len == perm.len() as u64 => {
+                    Some(CDomain::ListOf(elem.clone(), Some(*len)))
+                }
+                _ => None,
+            }
+        }
+        DerivedRule::Sbox { table, inv_table } => {
+            if !sbox_valid(table, inv_table) {
+                return None;
+            }
+            match dom {
+                CDomain::Nat(b) if *b == table.len() as u64 => Some(CDomain::Nat(*b)),
+                _ => None,
+            }
+        }
+        DerivedRule::Feistel { f } => match dom {
+            CDomain::Pair(a, b) if domain_nat_only(a) && domain_nat_only(b) => {
+                let mut fenv = env.clone();
+                fenv.push(("__x".to_string(), CDomain::AnyNat));
+                let fd = expr_domain(&fenv, f)?;
+                if !domain_nat_only(&fd) {
+                    return None;
+                }
+                Some(CDomain::Pair(
+                    Box::new(CDomain::AnyNat),
+                    Box::new(CDomain::AnyNat),
+                ))
+            }
+            _ => None,
+        },
+        DerivedRule::SwapPair => match dom {
+            CDomain::Pair(a, b) => {
+                let _ = (domain_nat_only(a), domain_nat_only(b));
+                Some(CDomain::Pair(b.clone(), a.clone()))
+            }
+            _ => None,
+        },
+        DerivedRule::Loop { .. } | DerivedRule::Unsupported => None,
+    }
+}
+
+fn check_derived_rules(
+    key_domain: &CDomain,
+    rules_fwd: &[DerivedRule],
+    mut dom: CDomain,
+) -> Option<CDomain> {
+    for r in rules_fwd {
+        dom = check_derived_rule(key_domain, &[], &dom, r)?;
+    }
+    Some(dom)
+}
+
+fn var(name: &str) -> CExpr {
+    CExpr::Var(name.to_string())
+}
+fn list_nats_expr(xs: &[u64]) -> CExpr {
+    CExpr::NatList(xs.to_vec())
+}
+fn subst_expr_var(expr: &CExpr, name: &str, repl: &CExpr) -> CExpr {
+    match expr {
+        CExpr::Var(n) if n == name => repl.clone(),
+        CExpr::Var(_) | CExpr::NatLit(_) | CExpr::BoolLit(_) | CExpr::ListNil
+        | CExpr::NatList(_) | CExpr::Err => expr.clone(),
+        CExpr::Pair(a, b) => CExpr::Pair(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Fst(a) => CExpr::Fst(Box::new(subst_expr_var(a, name, repl))),
+        CExpr::Snd(a) => CExpr::Snd(Box::new(subst_expr_var(a, name, repl))),
+        CExpr::ListCons(a, b) => CExpr::ListCons(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::MapList { var: v, list, body } => {
+            let list2 = subst_expr_var(list, name, repl);
+            let body2 = if v == name {
+                (**body).clone()
+            } else {
+                subst_expr_var(body, name, repl)
+            };
+            CExpr::MapList {
+                var: v.clone(),
+                list: Box::new(list2),
+                body: Box::new(body2),
+            }
+        }
+        CExpr::MapRange { var: v, bound, body } => {
+            let bound2 = subst_expr_var(bound, name, repl);
+            let body2 = if v == name {
+                (**body).clone()
+            } else {
+                subst_expr_var(body, name, repl)
+            };
+            CExpr::MapRange {
+                var: v.clone(),
+                bound: Box::new(bound2),
+                body: Box::new(body2),
+            }
+        }
+        CExpr::ZipMap {
+            var_a,
+            var_b,
+            list_a,
+            list_b,
+            body,
+        } => {
+            let la = subst_expr_var(list_a, name, repl);
+            let lb = subst_expr_var(list_b, name, repl);
+            let body2 = if var_a == name || var_b == name {
+                (**body).clone()
+            } else {
+                subst_expr_var(body, name, repl)
+            };
+            CExpr::ZipMap {
+                var_a: var_a.clone(),
+                var_b: var_b.clone(),
+                list_a: Box::new(la),
+                list_b: Box::new(lb),
+                body: Box::new(body2),
+            }
+        }
+        CExpr::Len(a) => CExpr::Len(Box::new(subst_expr_var(a, name, repl))),
+        CExpr::Index(a, b) => CExpr::Index(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Add(a, b) => CExpr::Add(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Sub(a, b) => CExpr::Sub(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Mul(a, b) => CExpr::Mul(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Mod(a, b) => CExpr::Mod(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Xor(a, b) => CExpr::Xor(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::BitAnd(a, b) => CExpr::BitAnd(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::BitOr(a, b) => CExpr::BitOr(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Shl(a, b) => CExpr::Shl(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Shr(a, b) => CExpr::Shr(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Eq(a, b) => CExpr::Eq(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Lt(a, b) => CExpr::Lt(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Le(a, b) => CExpr::Le(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::BNot(a) => CExpr::BNot(Box::new(subst_expr_var(a, name, repl))),
+        CExpr::BAnd(a, b) => CExpr::BAnd(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::BOr(a, b) => CExpr::BOr(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+        ),
+        CExpr::Ite(c, t, f) => CExpr::Ite(
+            Box::new(subst_expr_var(c, name, repl)),
+            Box::new(subst_expr_var(t, name, repl)),
+            Box::new(subst_expr_var(f, name, repl)),
+        ),
+        CExpr::LetIn { name: v, value, body } => {
+            let value2 = subst_expr_var(value, name, repl);
+            let body2 = if v == name {
+                (**body).clone()
+            } else {
+                subst_expr_var(body, name, repl)
+            };
+            CExpr::LetIn {
+                name: v.clone(),
+                value: Box::new(value2),
+                body: Box::new(body2),
+            }
+        }
+        CExpr::ModAdd(a, b, q) => CExpr::ModAdd(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+            *q,
+        ),
+        CExpr::ModSub(a, b, q) => CExpr::ModSub(
+            Box::new(subst_expr_var(a, name, repl)),
+            Box::new(subst_expr_var(b, name, repl)),
+            *q,
+        ),
+        CExpr::RotList { left, list, amount } => CExpr::RotList {
+            left: *left,
+            list: Box::new(subst_expr_var(list, name, repl)),
+            amount: Box::new(subst_expr_var(amount, name, repl)),
+        },
+        CExpr::ReverseList(a) => CExpr::ReverseList(Box::new(subst_expr_var(a, name, repl))),
+    }
+}
+
+fn subst_rule_var(rule: &DerivedRule, name: &str, repl: &CExpr) -> DerivedRule {
+    match rule {
+        DerivedRule::XorScalar { other } => DerivedRule::XorScalar {
+            other: subst_expr_var(other, name, repl),
+        },
+        DerivedRule::XorList { other } => DerivedRule::XorList {
+            other: subst_expr_var(other, name, repl),
+        },
+        DerivedRule::AddMod { q, other, lhs_data } => DerivedRule::AddMod {
+            q: *q,
+            other: subst_expr_var(other, name, repl),
+            lhs_data: *lhs_data,
+        },
+        DerivedRule::SubMod { q, other, lhs_data } => DerivedRule::SubMod {
+            q: *q,
+            other: subst_expr_var(other, name, repl),
+            lhs_data: *lhs_data,
+        },
+        DerivedRule::MapList { inner } => DerivedRule::MapList {
+            inner: Box::new(subst_rule_var(inner, name, repl)),
+        },
+        DerivedRule::RotList { left, amount } => DerivedRule::RotList {
+            left: *left,
+            amount: subst_expr_var(amount, name, repl),
+        },
+        DerivedRule::ReverseList => DerivedRule::ReverseList,
+        DerivedRule::Permute { perm, inv } => DerivedRule::Permute {
+            perm: perm.clone(),
+            inv: inv.clone(),
+        },
+        DerivedRule::Sbox { table, inv_table } => DerivedRule::Sbox {
+            table: table.clone(),
+            inv_table: inv_table.clone(),
+        },
+        DerivedRule::Feistel { f } => DerivedRule::Feistel {
+            f: subst_expr_var(f, name, repl),
+        },
+        DerivedRule::SwapPair => DerivedRule::SwapPair,
+        DerivedRule::Loop { values, var, body } => DerivedRule::Loop {
+            values: values.clone(),
+            var: var.clone(),
+            body: if var == name {
+                body.clone()
+            } else {
+                body.iter()
+                    .map(|r| subst_rule_var(r, name, repl))
+                    .collect()
+            },
+        },
+        DerivedRule::Unsupported => DerivedRule::Unsupported,
+    }
+}
+
+fn flatten_rule(rule: &DerivedRule) -> Vec<DerivedRule> {
+    match rule {
+        DerivedRule::Loop { values, var, body } => {
+            let mut out = Vec::new();
+            for &v in values.iter().rev() {
+                for br in body {
+                    let inst = subst_rule_var(br, var, &CExpr::NatLit(v));
+                    out.extend(flatten_rule(&inst));
+                }
+            }
+            out
+        }
+        _ => vec![rule.clone()],
+    }
+}
+
+pub fn flatten_derived_rules(rules: &[DerivedRule]) -> Vec<DerivedRule> {
+    rules.iter().flat_map(flatten_rule).collect()
+}
+
+fn app_rule_fwd(rule: &DerivedRule, x: CExpr) -> CExpr {
+    match rule {
+        DerivedRule::XorScalar { other } => CExpr::Xor(Box::new(x), Box::new(other.clone())),
+        DerivedRule::XorList { other } => CExpr::ZipMap {
+            var_a: "x".to_string(),
+            var_b: "y".to_string(),
+            list_a: Box::new(x),
+            list_b: Box::new(other.clone()),
+            body: Box::new(CExpr::Xor(Box::new(var("x")), Box::new(var("y")))),
+        },
+        DerivedRule::AddMod { q, other, .. } => CExpr::ModAdd(
+            Box::new(other.clone()),
+            Box::new(x),
+            *q,
+        ),
+        DerivedRule::SubMod { q, other, lhs_data } => {
+            if *lhs_data {
+                CExpr::ModSub(Box::new(x), Box::new(other.clone()), *q)
+            } else {
+                CExpr::ModSub(Box::new(other.clone()), Box::new(x), *q)
+            }
+        }
+        DerivedRule::MapList { inner } => CExpr::MapList {
+            var: "x".to_string(),
+            list: Box::new(x),
+            body: Box::new(app_rule_fwd(inner, var("x"))),
+        },
+        DerivedRule::RotList { left, amount } => CExpr::RotList {
+            left: *left,
+            list: Box::new(x),
+            amount: Box::new(amount.clone()),
+        },
+        DerivedRule::ReverseList => CExpr::ReverseList(Box::new(x)),
+        DerivedRule::Permute { perm, .. } => CExpr::LetIn {
+            name: "__s".to_string(),
+            value: Box::new(x),
+            body: Box::new(CExpr::MapRange {
+                var: "__i".to_string(),
+                bound: Box::new(CExpr::Len(Box::new(var("__s")))),
+                body: Box::new(CExpr::Index(
+                    Box::new(var("__s")),
+                    Box::new(CExpr::Index(
+                        Box::new(list_nats_expr(perm)),
+                        Box::new(var("__i")),
+                    )),
+                )),
+            }),
+        },
+        DerivedRule::Sbox { table, .. } => CExpr::Index(
+            Box::new(list_nats_expr(table)),
+            Box::new(x),
+        ),
+        DerivedRule::Feistel { f } => CExpr::Pair(
+            Box::new(CExpr::Snd(Box::new(x.clone()))),
+            Box::new(CExpr::Xor(
+                Box::new(CExpr::Fst(Box::new(x.clone()))),
+                Box::new(CExpr::LetIn {
+                    name: "__x".to_string(),
+                    value: Box::new(CExpr::Snd(Box::new(x))),
+                    body: Box::new(f.clone()),
+                }),
+            )),
+        ),
+        DerivedRule::SwapPair => CExpr::Pair(
+            Box::new(CExpr::Snd(Box::new(x.clone()))),
+            Box::new(CExpr::Fst(Box::new(x))),
+        ),
+        DerivedRule::Loop { .. } | DerivedRule::Unsupported => CExpr::Err,
+    }
+}
+
+fn app_rule_inv(rule: &DerivedRule, x: CExpr) -> CExpr {
+    match rule {
+        DerivedRule::XorScalar { .. } | DerivedRule::XorList { .. } => {
+            app_rule_fwd(rule, x)
+        }
+        DerivedRule::AddMod { q, other, .. } => {
+            CExpr::ModSub(Box::new(x), Box::new(other.clone()), *q)
+        }
+        DerivedRule::SubMod { q, other, lhs_data } => {
+            if *lhs_data {
+                CExpr::ModAdd(Box::new(x), Box::new(other.clone()), *q)
+            } else {
+                CExpr::ModSub(Box::new(other.clone()), Box::new(x), *q)
+            }
+        }
+        DerivedRule::MapList { inner } => CExpr::MapList {
+            var: "x".to_string(),
+            list: Box::new(x),
+            body: Box::new(app_rule_inv(inner, var("x"))),
+        },
+        DerivedRule::RotList { left, amount } => CExpr::RotList {
+            left: !*left,
+            list: Box::new(x),
+            amount: Box::new(amount.clone()),
+        },
+        DerivedRule::ReverseList => CExpr::ReverseList(Box::new(x)),
+        DerivedRule::Permute { inv, .. } => CExpr::LetIn {
+            name: "__s".to_string(),
+            value: Box::new(x),
+            body: Box::new(CExpr::MapRange {
+                var: "__i".to_string(),
+                bound: Box::new(CExpr::Len(Box::new(var("__s")))),
+                body: Box::new(CExpr::Index(
+                    Box::new(var("__s")),
+                    Box::new(CExpr::Index(
+                        Box::new(list_nats_expr(inv)),
+                        Box::new(var("__i")),
+                    )),
+                )),
+            }),
+        },
+        DerivedRule::Sbox { inv_table, .. } => CExpr::Index(
+            Box::new(list_nats_expr(inv_table)),
+            Box::new(x),
+        ),
+        DerivedRule::Feistel { f } => CExpr::Pair(
+            Box::new(CExpr::Xor(
+                Box::new(CExpr::Snd(Box::new(x.clone()))),
+                Box::new(CExpr::LetIn {
+                    name: "__x".to_string(),
+                    value: Box::new(CExpr::Fst(Box::new(x.clone()))),
+                    body: Box::new(f.clone()),
+                }),
+            )),
+            Box::new(CExpr::Fst(Box::new(x))),
+        ),
+        DerivedRule::SwapPair => app_rule_fwd(rule, x),
+        DerivedRule::Loop { .. } | DerivedRule::Unsupported => CExpr::Err,
+    }
+}
+
+
+pub fn normalize_c_expr(e: &CExpr) -> CExpr {
+    fn n(e: &CExpr) -> CExpr {
+        match e {
+            CExpr::Var(_) | CExpr::NatLit(_) | CExpr::BoolLit(_) | CExpr::ListNil
+            | CExpr::NatList(_) | CExpr::Err => e.clone(),
+            CExpr::Pair(a, b) => CExpr::Pair(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Fst(a) => {
+                let na = n(a);
+                match na {
+                    CExpr::Pair(x, _) => *x,
+                    other => CExpr::Fst(Box::new(other)),
+                }
+            }
+            CExpr::Snd(a) => {
+                let na = n(a);
+                match na {
+                    CExpr::Pair(_, y) => *y,
+                    other => CExpr::Snd(Box::new(other)),
+                }
+            }
+            CExpr::ListCons(a, b) => CExpr::ListCons(Box::new(n(a)), Box::new(n(b))),
+            CExpr::MapList { var, list, body } => CExpr::MapList {
+                var: var.clone(),
+                list: Box::new(n(list)),
+                body: Box::new(n(body)),
+            },
+            CExpr::MapRange { var, bound, body } => CExpr::MapRange {
+                var: var.clone(),
+                bound: Box::new(n(bound)),
+                body: Box::new(n(body)),
+            },
+            CExpr::ZipMap { var_a, var_b, list_a, list_b, body } => CExpr::ZipMap {
+                var_a: var_a.clone(),
+                var_b: var_b.clone(),
+                list_a: Box::new(n(list_a)),
+                list_b: Box::new(n(list_b)),
+                body: Box::new(n(body)),
+            },
+            CExpr::Len(a) => CExpr::Len(Box::new(n(a))),
+            CExpr::Index(a, b) => CExpr::Index(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Add(a, b) => CExpr::Add(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Sub(a, b) => CExpr::Sub(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Mul(a, b) => CExpr::Mul(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Mod(a, b) => CExpr::Mod(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Xor(a, b) => CExpr::Xor(Box::new(n(a)), Box::new(n(b))),
+            CExpr::BitAnd(a, b) => CExpr::BitAnd(Box::new(n(a)), Box::new(n(b))),
+            CExpr::BitOr(a, b) => CExpr::BitOr(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Shl(a, b) => CExpr::Shl(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Shr(a, b) => CExpr::Shr(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Eq(a, b) => CExpr::Eq(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Lt(a, b) => CExpr::Lt(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Le(a, b) => CExpr::Le(Box::new(n(a)), Box::new(n(b))),
+            CExpr::BNot(a) => CExpr::BNot(Box::new(n(a))),
+            CExpr::BAnd(a, b) => CExpr::BAnd(Box::new(n(a)), Box::new(n(b))),
+            CExpr::BOr(a, b) => CExpr::BOr(Box::new(n(a)), Box::new(n(b))),
+            CExpr::Ite(c, t, f) => CExpr::Ite(Box::new(n(c)), Box::new(n(t)), Box::new(n(f))),
+            CExpr::LetIn { name, value, body } => CExpr::LetIn {
+                name: name.clone(),
+                value: Box::new(n(value)),
+                body: Box::new(n(body)),
+            },
+            CExpr::ModAdd(a, b, q) => CExpr::ModAdd(Box::new(n(a)), Box::new(n(b)), *q),
+            CExpr::ModSub(a, b, q) => CExpr::ModSub(Box::new(n(a)), Box::new(n(b)), *q),
+            CExpr::RotList { left, list, amount } => CExpr::RotList {
+                left: *left,
+                list: Box::new(n(list)),
+                amount: Box::new(n(amount)),
+            },
+            CExpr::ReverseList(a) => CExpr::ReverseList(Box::new(n(a))),
+        }
+    }
+    n(e)
+}
+
+pub fn compose_derived_fwd(rules: &[DerivedRule], input: CExpr) -> CExpr {
+    rules
+        .iter()
+        .rev()
+        .fold(input, |acc, r| app_rule_fwd(r, acc))
+}
+
+pub fn compose_derived_inv(rules: &[DerivedRule], input: CExpr) -> CExpr {
+    rules.iter().fold(input, |acc, r| app_rule_inv(r, acc))
+}
+
+pub fn check_derived_rules_for_scheme(
+    key_domain: &CDomain,
+    msg_domain: &CDomain,
+    rules_inv_order: &[DerivedRule],
+) -> bool {
+    let mut fwd: Vec<DerivedRule> = rules_inv_order.to_vec();
+    fwd.reverse();
+    check_derived_rules(key_domain, &fwd, msg_domain.clone()).is_some()
+}
+
 pub fn check_correct_proof(s: &CCScheme, proof: &CorrectProof) -> bool {
     match proof {
         CorrectProof::Exhaustive => kind_ok(s) && exhaustive_check(s),
@@ -781,6 +1616,16 @@ pub fn check_correct_proof(s: &CCScheme, proof: &CorrectProof) -> bool {
                         )),
                     }
         }
+        CorrectProof::Derived { rules } => {
+            kind_ok(s)
+                && params_ok(s)
+                && no_pre(s)
+                && check_derived_rules_for_scheme(&s.key_domain, &s.msg_domain, rules)
+                && normalize_c_expr(&s.encrypt.body)
+                    == normalize_c_expr(&compose_derived_fwd(rules, CExpr::Var("m".into())))
+                && normalize_c_expr(&s.decrypt.body)
+                    == normalize_c_expr(&compose_derived_inv(rules, CExpr::Var("c".into())))
+        }
     }
 }
 
@@ -807,11 +1652,13 @@ fn validate_expr(expr: &CExpr, depth: usize, nodes: &mut usize) -> Result<(), St
         | CExpr::NatLit(_)
         | CExpr::BoolLit(_)
         | CExpr::ListNil
+        | CExpr::NatList(_)
         | CExpr::Err => {}
         CExpr::Fst(a)
         | CExpr::Snd(a)
         | CExpr::Len(a)
-        | CExpr::BNot(a) => validate_expr(a, depth + 1, nodes)?,
+        | CExpr::BNot(a)
+        | CExpr::ReverseList(a) => validate_expr(a, depth + 1, nodes)?,
         CExpr::Pair(a, b)
         | CExpr::ListCons(a, b)
         | CExpr::Index(a, b)
@@ -847,6 +1694,10 @@ fn validate_expr(expr: &CExpr, depth: usize, nodes: &mut usize) -> Result<(), St
             validate_expr(list_a, depth + 1, nodes)?;
             validate_expr(list_b, depth + 1, nodes)?;
             validate_expr(body, depth + 1, nodes)?;
+        }
+        CExpr::RotList { list, amount, .. } => {
+            validate_expr(list, depth + 1, nodes)?;
+            validate_expr(amount, depth + 1, nodes)?;
         }
         CExpr::Ite(c, t, f) => {
             validate_expr(c, depth + 1, nodes)?;
@@ -917,6 +1768,43 @@ pub fn check_correct_cert_v3(cert: &ProofCertificateV3Correct) -> CertCheckResul
     }
     if let Err(e) = validate_core_limits(&cert.core) {
         return reject(&e);
+    }
+    if let CorrectProof::Derived { rules } = &cert.proof {
+        let mut nodes = 0usize;
+        fn validate_rule(rule: &DerivedRule, depth: usize, nodes: &mut usize) -> Result<(), String> {
+            if depth > MAX_CORRECT_EXPR_DEPTH {
+                return Err(format!("derived rule depth exceeds {}", MAX_CORRECT_EXPR_DEPTH));
+            }
+            *nodes += 1;
+            if *nodes > MAX_CORRECT_EXPR_NODES {
+                return Err(format!("derived rule node count exceeds {}", MAX_CORRECT_EXPR_NODES));
+            }
+            match rule {
+                DerivedRule::XorScalar { other }
+                | DerivedRule::XorList { other }
+                | DerivedRule::AddMod { other, .. }
+                | DerivedRule::SubMod { other, .. } => validate_expr(other, depth + 1, nodes)?,
+                DerivedRule::MapList { inner } => validate_rule(inner, depth + 1, nodes)?,
+                DerivedRule::RotList { amount, .. } => validate_expr(amount, depth + 1, nodes)?,
+                DerivedRule::Feistel { f } => validate_expr(f, depth + 1, nodes)?,
+                DerivedRule::Loop { body, .. } => {
+                    for b in body {
+                        validate_rule(b, depth + 1, nodes)?;
+                    }
+                }
+                DerivedRule::ReverseList
+                | DerivedRule::Permute { .. }
+                | DerivedRule::Sbox { .. }
+                | DerivedRule::SwapPair
+                | DerivedRule::Unsupported => {}
+            }
+            Ok(())
+        }
+        for r in rules {
+            if let Err(e) = validate_rule(r, 1, &mut nodes) {
+                return reject(&e);
+            }
+        }
     }
     if !check_correct_proof(&cert.core, &cert.proof) {
         return reject(&format!(
@@ -1080,6 +1968,17 @@ fn emit_lean_expr(e: &CExpr) -> String {
         CExpr::ModSub(a, b, q) => {
             format!("(.modSub {} {} {q})", emit_lean_expr(a), emit_lean_expr(b))
         }
+        CExpr::RotList { left, list, amount } => format!(
+            "(.rotList {} {} {})",
+            if *left { "true" } else { "false" },
+            emit_lean_expr(list),
+            emit_lean_expr(amount)
+        ),
+        CExpr::ReverseList(a) => format!("(.reverseList {})", emit_lean_expr(a)),
+        CExpr::NatList(xs) => format!(
+            "(.natList [{}])",
+            xs.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")
+        ),
         CExpr::Err => ".err".to_string(),
     }
 }
@@ -1107,6 +2006,62 @@ fn emit_lean_proof(p: &CorrectProof) -> String {
         CorrectProof::AddModScalar(q) => format!("(.addModScalar {q})"),
         CorrectProof::AddModListScalarKey(q) => format!("(.addModListScalarKey {q})"),
         CorrectProof::AddModZipKey(q) => format!("(.addModZipKey {q})"),
+        CorrectProof::Derived { rules } => {
+            let parts: Vec<String> = rules.iter().map(emit_lean_derived_rule).collect();
+            format!("(.derived [{}])", parts.join(", "))
+        }
+    }
+}
+
+fn emit_lean_rule_list(items: &[u64]) -> String {
+    format!(
+        "[{}]",
+        items.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn emit_lean_derived_rule(r: &DerivedRule) -> String {
+    match r {
+        DerivedRule::XorScalar { other } => format!("(.xorScalar {})", emit_lean_expr(other)),
+        DerivedRule::XorList { other } => format!("(.xorList {})", emit_lean_expr(other)),
+        DerivedRule::AddMod { q, other, lhs_data } => format!(
+            "(.addMod {q} {} {})",
+            emit_lean_expr(other),
+            if *lhs_data { "true" } else { "false" }
+        ),
+        DerivedRule::SubMod { q, other, lhs_data } => format!(
+            "(.subMod {q} {} {})",
+            emit_lean_expr(other),
+            if *lhs_data { "true" } else { "false" }
+        ),
+        DerivedRule::MapList { inner } => {
+            format!("(.mapList {})", emit_lean_derived_rule(inner))
+        }
+        DerivedRule::RotList { left, amount } => format!(
+            "(.rotList {} {})",
+            if *left { "true" } else { "false" },
+            emit_lean_expr(amount)
+        ),
+        DerivedRule::ReverseList => "(.reverseList)".to_string(),
+        DerivedRule::Permute { perm, inv } => format!(
+            "(.permute {} {})",
+            emit_lean_rule_list(perm),
+            emit_lean_rule_list(inv)
+        ),
+        DerivedRule::Sbox { table, inv_table } => format!(
+            "(.sbox {} {})",
+            emit_lean_rule_list(table),
+            emit_lean_rule_list(inv_table)
+        ),
+        DerivedRule::Feistel { f } => format!("(.feistel {})", emit_lean_expr(f)),
+        DerivedRule::SwapPair => "(.swapPair)".to_string(),
+        DerivedRule::Loop { values, var, body } => format!(
+            "(.loop {} {} [{}])",
+            emit_lean_rule_list(values),
+            lean_quote(var),
+            body.iter().map(emit_lean_derived_rule).collect::<Vec<_>>().join(", ")
+        ),
+        DerivedRule::Unsupported => "(.unsupported)".to_string(),
     }
 }
 
@@ -1123,6 +2078,7 @@ pub fn emit_lean_v3_correct_module(cert: &ProofCertificateV3Correct) -> String {
     out.push_str("-/\n\n");
     out.push_str("import ProofOven.Kernel.CoreV3Correct\n\n");
     out.push_str("open ProofOven.Kernel.CoreV3Correct\n\n");
+    out.push_str("set_option maxRecDepth 100000\n\n");
     out.push_str(&format!("def {core_id} : CCScheme := {{\n"));
     out.push_str(&format!("  schemeName := {},\n", lean_quote(&cert.core.scheme_name)));
     out.push_str(&format!("  kind := {},\n", cert.core.kind.as_lean()));
