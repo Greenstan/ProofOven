@@ -107,16 +107,37 @@ impl ProgramFlowAnalysis {
         let summaries = if user_defs.is_empty() {
             base.clone()
         } else if user_defs.iter().any(|d| base.contains_key(&d.qualified)) {
-            // User shadowing of an embedded stdlib callable: recompute the combined graph.
             let mut by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
             for embedded in embedded_stdlib_asts() {
                 collect_decl_defs(&embedded.items, &[], &mut by_name);
             }
-            for def in user_defs {
-                by_name.insert(def.qualified.clone(), def);
+            // Redefinitions that are identical to the embedded callable (same scope, params,
+            // roles and body, spans included) change nothing, e.g. when a stdlib module is
+            // itself being checked: reuse the cached fixed point instead of re-solving the
+            // whole stdlib graph for every file.
+            let only_identical = user_defs
+                .iter()
+                .filter(|d| base.contains_key(&d.qualified))
+                .all(|d| by_name.get(&d.qualified).is_some_and(|e| same_callable(e, d)));
+            if only_identical {
+                let fresh: Vec<CallableDef<'_>> = user_defs
+                    .into_iter()
+                    .filter(|d| !base.contains_key(&d.qualified))
+                    .collect();
+                if fresh.is_empty() {
+                    base.clone()
+                } else {
+                    solve_fixpoint(&fresh, base)
+                }
+            } else {
+                // Genuine user shadowing of an embedded stdlib callable: recompute the
+                // combined graph.
+                for def in user_defs {
+                    by_name.insert(def.qualified.clone(), def);
+                }
+                let all: Vec<CallableDef<'_>> = by_name.into_values().collect();
+                solve_fixpoint(&all, &BTreeMap::new())
             }
-            let all: Vec<CallableDef<'_>> = by_name.into_values().collect();
-            solve_fixpoint(&all, &BTreeMap::new())
         } else {
             solve_fixpoint(&user_defs, base)
         };
@@ -222,6 +243,15 @@ struct CallableDef<'a> {
     body: &'a [Spanned<Stmt>],
     role: CallableRole,
     role_overrides: BTreeMap<String, Vec<String>>,
+}
+
+fn same_callable(a: &CallableDef<'_>, b: &CallableDef<'_>) -> bool {
+    a.qualified == b.qualified
+        && a.scope == b.scope
+        && a.params == b.params
+        && a.role == b.role
+        && a.role_overrides == b.role_overrides
+        && a.body == b.body
 }
 
 fn parse_roles_attr(attrs: &[Attr]) -> BTreeMap<String, Vec<String>> {
