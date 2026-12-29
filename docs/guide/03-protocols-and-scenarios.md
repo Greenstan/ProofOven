@@ -56,13 +56,15 @@ Both styles compile to the exact same canonical `ProtoIR`.
 
 | Clause | Syntax / Arguments | Purpose |
 | :--- | :--- | :--- |
-| **`parties`** | `parties: C, S` or `parties: [C, S]` | Declares protocol participants explicitly (optional when inherited from `realizes F`; recommended on standalone L2/L3 protocols). Accepted in the header or inside the body. |
-| **`realizes`** | `realizes F_Name(args...)` | Links the protocol to its ideal `functionality` (required for simulation-based `oven bake`) and inherits `F_Name`'s `parties:` automatically |
-| **`requires`** | `requires ZKP.KnowledgeSoundness, ZKP.HVZK` | Declares primitive capabilities checked by Adequacy Gate 3 (e.g., `Extract` requires `KnowledgeSoundness`) |
-| **`assuming`** | `assuming DDH(G), DLOG(G)` or `DDH(G) \| MLWE(...)` | Declares computational hardness assumptions checked by Adequacy Gate 4 & `oven estimate` |
+| **`parties`** | `parties: C, S` or `parties: [C, S]` | Declares protocol participants explicitly (optional when inherited from `realizes F`; recommended on standalone L2/L3 protocols). Accepted in the header or inside the body; duplicate party labels and duplicate `parties:` clauses are rejected (`E_DUPLICATE_DECL` / parse error). |
+| **`realizes`** | `realizes F_Name(args...)` | Links the protocol to its ideal `functionality` (required for simulation-based `oven bake`) and inherits `F_Name`'s `parties:` automatically; repeated `realizes` clauses are parse errors |
+| **`requires`** | `requires ZKP.KnowledgeSoundness, ZKP.HVZK` | Declares primitive capabilities and assumptions checked by Adequacy Gate 3 and header resolution (`E_PROVER_UNKNOWN_ASSUMPTION` / `E_PROVER_UNKNOWN_ASSUMPTION_ARG` for unresolved names/arguments). Boolean preconditions such as `requires delta >= 1` are allowed. |
+| **`assuming`** | `assuming DDH(G), DLOG(G)` or `DDH(G) \| MLWE(...)` | Declares computational hardness assumptions checked by Adequacy Gate 4, header resolution, and `oven estimate` (unknown assumptions/arguments fail with `E_PROVER_UNKNOWN_ASSUMPTION` / `E_PROVER_UNKNOWN_ASSUMPTION_ARG`) |
 | **`threat`** | `threat <mode> [<adaptivity>] (<t-of-n>, <class>)` | `mode`: `semi-honest` \| `malicious` \| `covert`; `adaptivity`: `static` \| `adaptive`; `class`: `PPT` \| `QPT` \| `unbounded` |
-| **`oracles`** | `oracles H: ROM("tag"), G: QROM("tag2")` | Declares domain-separated Random Oracles (`ROM` for classical `PPT`; `QROM` required for `QPT`) |
-| **`channels`** | `channels c2s: authenticated` | Optional channel model (`authenticated` default, `secure`, or `unauthenticated` for MITM tests) |
+| **`oracles`** | `oracles H: ROM("tag"), G: QROM("tag2")` | Declares domain-separated oracle models from the closed set `ROM`, `QROM`, `AGM`, `GGM` (each with one argument; `ROM`/`QROM` tags must be string literals). Unknown models fail with `E_SYN_UNEXPECTED_TOKEN`; duplicate oracle names fail with `E_DUPLICATE_DECL`. |
+| **`channels`** | *(removed)* | Not implemented; `channels:` clauses are rejected with `E_SYN_UNEXPECTED_TOKEN`. Use inline message arrows `A -> B: expr` for transcripts and channel views. |
+
+Protocol header clauses are single-valued: repeating `parties`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, or `channels` in the same protocol header is a parse error. Duplicate top-level protocol names emit `E_DUPLICATE_DECL`.
 
 ### Party Declarations, Inheritance & `t-of-n` Validation (Adequacy Gate 7)
 
@@ -187,7 +189,7 @@ protocol MultiRound_PSICA(ZKP: SigmaBullets, delta: Nat, m_max: Nat)
        output RoundCard(r, enc.combine_dlog_small(sk_c, d_r, m_max))
 ```
 
-You can also define event-driven reactive protocol handlers directly using `on recv(chan, pat)`, `on input(party, pat)`, `on corrupt(party)`, and `on heal(party)`.
+You can also define event-driven reactive protocol handlers directly using `on recv(chan, pat)`, `on input(party, pat)`, `on query(...)`, `on corrupt(party)`, `on heal(party)`, and `on_heal(...)`. Handler triggers are a closed set (`input`, `recv`, `query`, `corrupt`, `heal`, `corrupt_msg`, `leakage`); unknown triggers are parse errors. `party P(params)` parameter lists are not supported (rejected at parse time), and `abort(...)` messages must be string literals or omitted. Functionality bodies accept only `parties:`, `state:`, `leakage:`, `cohort`, and `on ...` handlers, so misspelled clauses cannot silently become party blocks or statements.
 
 ### Inline Message Arrows (`A -> B: expr`)
 
@@ -283,10 +285,10 @@ Supported constraint clauses inside a `stub` block:
 
 | Clause | Purpose |
 | :--- | :--- |
-| **`properties:`** | Required cryptographic capability tags (closed monotonically, e.g., `AEAD` implies `IND_CCA2` and `INT_CTXT`, `LENGTH_EXTENSION_IMMUNE`, `ADDITIVE_HOMOMORPHIC`, `PQ_SAFE`) |
-| **`view:`** | Required operational traits (`stateless`, `public_nonce`, `unkeyed`, `randomized_api`, `associated_data`) |
-| **`forbid:`** | Disallowed capability tags (such as `QUANTUM_BROKEN`) |
-| **`threat:`** | Adversary class (`PPT`, `QPT`, or `Unbounded`) |
+| **`properties:`** | Required cryptographic capability tags (closed set validated by `oven check`; unknown tags fail with `E_SYN_UNEXPECTED_TOKEN`; e.g., `AEAD` implies `IND_CCA2` and `INT_CTXT`, `LENGTH_EXTENSION_IMMUNE`, `ADDITIVE_HOMOMORPHIC`, `PQ_SAFE`) |
+| **`view:`** | Required operational traits (closed set: `stateless`, `public_nonce`, `unkeyed`, `randomized_api`, `associated_data`, etc.; unknown traits fail with `E_SYN_UNEXPECTED_TOKEN`) |
+| **`forbid:`** | Disallowed capability tags (validated closed set, such as `QUANTUM_BROKEN`) |
+| **`threat:`** | Adversary class (`PPT`, `QPT`, or `Unbounded`; unknown levels fail with `E_SYN_UNEXPECTED_TOKEN`) |
 | **`min_bits:`** | Minimum concrete bit-security margins (`classical <N>, quantum <M>`) |
 | **`law <name>(args): <expr>`** | Executable behavioral laws evaluated across seeded `proofoven-eval` trials to filter candidates with concrete counterexamples |
 
@@ -385,7 +387,7 @@ protocol ProactiveSS
     share = share + delta
 ```
 
-- **Cohort threshold checks:** `oven check` statically validates every `cohort` declaration, rejecting impossible thresholds with **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** (when `threshold > size`) and flagging **`W_COHORT_ZERO_THRESHOLD`** when `threshold == 0`.
+- **Cohort threshold checks:** `oven check` statically validates every `cohort` declaration, rejecting impossible thresholds with **`E_COHORT_THRESHOLD_EXCEEDS_SIZE`** (when `threshold >= size`) and flagging **`W_COHORT_ZERO_THRESHOLD`** when `threshold == 0`. Cohorts are represented by dedicated `CohortDecl` AST nodes (not encoded handlers) and are propagated into `ProtocolIr.cohorts`.
 - **Mobile corruption adequacy (Gate 6):** Declaring `threat: Mobile(...)` without an `on_heal(...):` epoch-refresh / key-resharing hook fails Adequacy Gate 6 with **`E_ADEQ_MOBILE_MISSING_ON_HEAL`** (`◔ UNDERBAKED`). If an `on_heal` hook is present but does not sample fresh randomness (`<-$`) or update/reshare secret state, ProofOven emits **`W_MOBILE_ON_HEAL_NO_REFRESH`**.
 
 ---

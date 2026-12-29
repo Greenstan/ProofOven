@@ -173,6 +173,8 @@ fn stratified_lowering_and_effects() {
                     assuming: Vec::new(),
                     threat: Some("malicious PPT".to_string()),
                     oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("s/1".to_string()))]))],
+                    channels: Vec::new(),
+            cohorts: Vec::new(),
                     body: vec![
                         sp(ProtoStmt::ManualRound {
                             round_num: 1,
@@ -287,6 +289,8 @@ fn impure_io_blocked_in_protocol_and_theorem_fn_but_allowed_in_test_bench_toplev
             assuming: Vec::new(),
             threat: None,
             oracles: Vec::new(),
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![sp(ProtoStmt::Stmt(Stmt::Expr(io_call)))],
         }),
     ]);
@@ -434,6 +438,8 @@ fn gpu_fallback_warning_on_stateful_while_and_send_arrow() {
             assuming: Vec::new(),
             threat: None,
             oracles: Vec::new(),
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![sp(ProtoStmt::SendArrow {
                 from: "A".to_string(),
                 to: "B".to_string(),
@@ -460,6 +466,8 @@ fn missing_zkp_verify_warning() {
         assuming: Vec::new(),
         threat: None,
         oracles: Vec::new(),
+            channels: Vec::new(),
+        cohorts: Vec::new(),
         body: vec![
             sp(ProtoStmt::State(vec![("acc".to_string(), sp(Expr::Int(0)))])),
             sp(ProtoStmt::SendArrow {
@@ -489,6 +497,8 @@ fn missing_zkp_verify_warning() {
         assuming: Vec::new(),
         threat: None,
         oracles: Vec::new(),
+            channels: Vec::new(),
+        cohorts: Vec::new(),
         body: vec![
             sp(ProtoStmt::State(vec![("acc".to_string(), sp(Expr::Int(0)))])),
             sp(ProtoStmt::SendArrow {
@@ -537,6 +547,8 @@ fn adequacy_gates_1_through_5() {
                 ("H1".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
                 ("H2".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
             ],
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![
                 sp(ProtoStmt::State(vec![("c".to_string(), sp(Expr::Int(0)))])),
                 sp(ProtoStmt::LoopRound {
@@ -639,7 +651,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             name: "const_fn".to_string(),
             params: Vec::new(),
             ret: None,
-            cost: Some("O(1)".to_string()),
+            cost: Some(CostSpec { time: Some(proofoven_syntax::parse_expr("O(1)").unwrap()), ..Default::default() }),
             decreases: None,
             body: vec![sp(Stmt::Return(Some(sp(Expr::Int(42)))))],
         }),
@@ -649,7 +661,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             name: "lin_fn".to_string(),
             params: vec![param("n", None)],
             ret: None,
-            cost: Some("@ Cost { time: O(1) }".to_string()),
+            cost: Some(CostSpec { time: Some(proofoven_syntax::parse_expr("O(1)").unwrap()), ..Default::default() }),
             decreases: None,
             body: vec![sp(Stmt::For {
                 var: Pattern::Ident("i".to_string()),
@@ -663,7 +675,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             name: "quad_fn".to_string(),
             params: vec![param("n", None)],
             ret: None,
-            cost: Some("O(n^2)".to_string()),
+            cost: Some(CostSpec { time: Some(proofoven_syntax::parse_expr("O(n^2)").unwrap()), ..Default::default() }),
             decreases: None,
             body: vec![sp(Stmt::For {
                 var: Pattern::Ident("i".to_string()),
@@ -686,6 +698,8 @@ fn static_bigo_inference_and_mismatch_warning() {
             assuming: Vec::new(),
             threat: None,
             oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("mr".to_string()))]))],
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![sp(ProtoStmt::LoopRound {
                 var: "r".to_string(),
                 range: sp(Expr::Range {
@@ -742,6 +756,7 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
             parties: vec!["S".to_string(), "L".to_string()],
             state: vec![("round_idx".to_string(), sp(Expr::Int(0)))],
             leakage: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![],
         }),
         sp(TopDecl::Protocol {
@@ -757,6 +772,8 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
             assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
             threat: Some("malicious static (1-of-2, PPT)".to_string()),
             oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("psi_ca/w".to_string()))]))],
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![
                 sp(ProtoStmt::State(vec![
                     ("last_round".to_string(), sp(Expr::Int(0))),

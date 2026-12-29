@@ -1,6 +1,6 @@
 use proofoven_syntax::*;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::names::QualifiedName;
 use crate::types::{
@@ -17,6 +17,7 @@ pub fn lower_ast(ast: SourceFile) -> TypedIr {
     let proof_pure_digest = canonical_ast_digest(&stripped_items);
 
     let mut ctx = LowerCtx::default();
+    ctx.functionality_parties = collect_functionality_parties(&ast.items);
     ctx.visit_top_decls(&ast.items);
 
     let effects = if ctx.effects.is_empty() {
@@ -497,6 +498,7 @@ struct LowerCtx {
     effect_keys: BTreeSet<EffectKey>,
     effects: Vec<Effect>,
     declared_oracles: BTreeSet<String>,
+    functionality_parties: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for LowerCtx {
@@ -513,6 +515,7 @@ impl Default for LowerCtx {
             effect_keys: BTreeSet::new(),
             effects: Vec::new(),
             declared_oracles: BTreeSet::new(),
+            functionality_parties: BTreeMap::new(),
         }
     }
 }
@@ -745,6 +748,7 @@ impl LowerCtx {
                 threat,
                 oracles,
                 body,
+                cohorts,
                 ..
             } => {
                 if let Some(t) = threat {
@@ -764,14 +768,25 @@ impl LowerCtx {
                 }
                 self.scan_proto_stmts(body);
 
+                let inherited = if parties.is_empty() {
+                    realizes
+                        .as_ref()
+                        .and_then(|e| realizes_head_name(&e.node))
+                        .and_then(|fname| self.functionality_parties.get(&fname).cloned())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let proto_item = lower_proto_item(
                     name,
                     parties,
+                    &inherited,
                     realizes.as_ref().map(|e| &e.node),
                     requires,
                     assuming,
                     threat.as_deref(),
                     body,
+                    cohorts,
                     span,
                 );
                 self.proto_items.push(proto_item);
@@ -1436,58 +1451,77 @@ pub fn eval_const_u64(expr: &Expr) -> Option<u64> {
     }
 }
 
-/// Extract all `CohortIr` declarations from a sequence of `ProtoStmt`s (protocol or functionality).
-pub fn extract_cohorts(stmts: &[Spanned<ProtoStmt>]) -> Vec<CohortIr> {
-    let mut out = Vec::new();
-    collect_cohorts_rec(stmts, &mut out);
-    out
+/// Lower dedicated [`CohortDecl`] AST nodes into [`CohortIr`] entries (Spec 14 PRO-21).
+pub fn lower_cohort_decls(cohorts: &[Spanned<CohortDecl>]) -> Vec<CohortIr> {
+    cohorts
+        .iter()
+        .map(|item| {
+            let CohortDecl {
+                name,
+                size,
+                threshold,
+            } = &item.node;
+            let size_expr = format_expr(&size.node);
+            let size_const = eval_const_u64(&size.node);
+            let (threshold_expr, threshold_const) = match threshold {
+                Some(t) => (Some(format_expr(&t.node)), eval_const_u64(&t.node)),
+                None => (None, None),
+            };
+            CohortIr {
+                name: name.clone(),
+                size_expr,
+                size_const,
+                threshold_expr,
+                threshold_const,
+                span: item.span,
+            }
+        })
+        .collect()
 }
 
-fn collect_cohorts_rec(stmts: &[Spanned<ProtoStmt>], out: &mut Vec<CohortIr>) {
-    for item in stmts {
+fn collect_functionality_parties(items: &[Spanned<TopDecl>]) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for item in items {
         match &item.node {
-            ProtoStmt::OnHandler { trigger, args, .. } if trigger == "cohort" => {
-                if let Some(cohort) = lower_cohort_args(args, item.span) {
-                    out.push(cohort);
+            TopDecl::Functionality {
+                name,
+                parties,
+                cohorts,
+                ..
+            } => {
+                let mut resolved = Vec::new();
+                for p in parties {
+                    push_unique(&mut resolved, p);
                 }
+                for c in lower_cohort_decls(cohorts) {
+                    push_unique(&mut resolved, &c.name);
+                }
+                out.insert(name.clone(), resolved);
             }
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => {
-                collect_cohorts_rec(body, out);
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. } => {
+                out.extend(collect_functionality_parties(body));
             }
             _ => {}
         }
     }
+    out
 }
 
-fn lower_cohort_args(args: &[Spanned<Expr>], span: Span) -> Option<CohortIr> {
-    let name = match &args.first()?.node {
-        Expr::Ident(s) => s.clone(),
-        other => format_expr(other),
-    };
-    let size_node = &args.get(1)?.node;
-    let size_expr = format_expr(size_node);
-    let size_const = eval_const_u64(size_node);
-
-    let (threshold_expr, threshold_const) = match args.get(2) {
-        Some(t) => (Some(format_expr(&t.node)), eval_const_u64(&t.node)),
-        None => (None, None),
-    };
-
-    Some(CohortIr {
-        name,
-        size_expr,
-        size_const,
-        threshold_expr,
-        threshold_const,
-        span,
-    })
+fn realizes_head_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(s) => Some(s.clone()),
+        Expr::Field { field, .. } => Some(field.clone()),
+        Expr::Call { callee, .. } => realizes_head_name(&callee.node),
+        _ => None,
+    }
 }
 
 /// Lower every `TopDecl::Protocol` (including nested inside modules) into [`ProtocolIr`].
 pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
     let mut out = Vec::new();
+    let functionality_parties = collect_functionality_parties(&ast.items);
     for decl in collect_all_top_decls(&ast.items) {
         if let TopDecl::Protocol {
             name,
@@ -1497,17 +1531,29 @@ pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
             assuming,
             threat,
             body,
+            cohorts,
             ..
         } = &decl.node
         {
+            let inherited = if parties.is_empty() {
+                realizes
+                    .as_ref()
+                    .and_then(|e| realizes_head_name(&e.node))
+                    .and_then(|fname| functionality_parties.get(&fname).cloned())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             out.push(lower_protocol_ir(
                 name,
                 parties,
+                &inherited,
                 realizes.as_ref().map(|e| &e.node),
                 requires,
                 assuming,
                 threat.as_deref(),
                 body,
+                cohorts,
                 decl.span,
             ));
         }
@@ -1659,17 +1705,22 @@ pub fn parse_corruption_threshold(threat: &str) -> Option<(usize, usize)> {
 fn lower_protocol_ir(
     name: &str,
     declared_parties_in: &[String],
+    inherited_parties_in: &[String],
     realizes: Option<&Expr>,
     requires: &[Spanned<Expr>],
     assuming: &[Spanned<Expr>],
     threat: Option<&str>,
     body: &[Spanned<ProtoStmt>],
+    cohorts_in: &[Spanned<CohortDecl>],
     span: Span,
 ) -> ProtocolIr {
     let mut declared_parties = Vec::new();
     let mut parties = Vec::new();
     for p in declared_parties_in {
         push_unique(&mut declared_parties, p);
+        push_unique(&mut parties, p);
+    }
+    for p in inherited_parties_in {
         push_unique(&mut parties, p);
     }
     let mut manual_rounds = 0usize;
@@ -1680,7 +1731,10 @@ fn lower_protocol_ir(
     let mut has_send_arrow = false;
     let mut has_verify = false;
     let mut has_replay_guard = false;
-    let mut cohorts = Vec::new();
+    let cohorts = lower_cohort_decls(cohorts_in);
+    for c in &cohorts {
+        push_unique(&mut parties, &c.name);
+    }
     let mut on_heal_hooks = Vec::new();
 
     collect_proto_info(
@@ -1694,7 +1748,6 @@ fn lower_protocol_ir(
         &mut has_send_arrow,
         &mut has_verify,
         &mut has_replay_guard,
-        &mut cohorts,
         &mut on_heal_hooks,
     );
 
@@ -1740,21 +1793,25 @@ fn lower_protocol_ir(
 fn lower_proto_item(
     name: &str,
     declared_parties_in: &[String],
+    inherited_parties_in: &[String],
     realizes: Option<&Expr>,
     requires: &[Spanned<Expr>],
     assuming: &[Spanned<Expr>],
     threat: Option<&str>,
     body: &[Spanned<ProtoStmt>],
+    cohorts_in: &[Spanned<CohortDecl>],
     span: Span,
 ) -> ProtoItem {
     let p = lower_protocol_ir(
         name,
         declared_parties_in,
+        inherited_parties_in,
         realizes,
         requires,
         assuming,
         threat,
         body,
+        cohorts_in,
         span,
     );
     ProtoItem {
@@ -1785,7 +1842,6 @@ fn collect_proto_info(
     has_send_arrow: &mut bool,
     has_verify: &mut bool,
     has_replay_guard: &mut bool,
-    cohorts: &mut Vec<CohortIr>,
     on_heal_hooks: &mut Vec<OnHealHookIr>,
 ) {
     for item in stmts {
@@ -1804,7 +1860,6 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
-                    cohorts,
                     on_heal_hooks,
                 );
             }
@@ -1821,7 +1876,6 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
-                    cohorts,
                     on_heal_hooks,
                 );
             }
@@ -1837,7 +1891,6 @@ fn collect_proto_info(
                     has_send_arrow,
                     has_verify,
                     has_replay_guard,
-                    cohorts,
                     on_heal_hooks,
                 );
             }
@@ -1851,29 +1904,22 @@ fn collect_proto_info(
                 push_unique(parties, to);
             }
             ProtoStmt::OnHandler { trigger, args, body, .. } => {
-                if trigger == "cohort" {
-                    if let Some(c) = lower_cohort_args(args, item.span) {
-                        push_unique(parties, &c.name);
-                        cohorts.push(c);
-                    }
-                } else {
-                    *has_on = true;
-                    if trigger == "heal" {
-                        on_heal_hooks.push(OnHealHookIr {
-                            args: args.iter().map(|a| format_expr(&a.node)).collect(),
-                            refreshes_state: stmts_refresh_state(body),
-                            span: item.span,
-                        });
-                    }
-                    if matches!(trigger.as_str(), "input" | "recv" | "corrupt" | "heal") {
-                        if let Some(first) = args.first() {
-                            if let Expr::Ident(p) = &first.node {
-                                push_unique(parties, p);
-                            }
+                *has_on = true;
+                if trigger == "heal" {
+                    on_heal_hooks.push(OnHealHookIr {
+                        args: args.iter().map(|a| format_expr(&a.node)).collect(),
+                        refreshes_state: stmts_refresh_state(body),
+                        span: item.span,
+                    });
+                }
+                if matches!(trigger.as_str(), "input" | "recv" | "corrupt" | "heal") {
+                    if let Some(first) = args.first() {
+                        if let Expr::Ident(p) = &first.node {
+                            push_unique(parties, p);
                         }
                     }
-                    collect_stmt_proto_info(body, parties, has_loop, has_verify, has_replay_guard);
                 }
+                collect_stmt_proto_info(body, parties, has_loop, has_verify, has_replay_guard);
             }
             ProtoStmt::Stmt(s) => {
                 collect_single_stmt_proto_info(s, parties, has_loop, has_verify, has_replay_guard);

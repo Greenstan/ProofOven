@@ -37,7 +37,7 @@ fn feistel_encrypt(rounds: Nat, F, block: (Bits(64), Bits(64)), keys: Bits(64)[*
   return (l, r)
 ```
 
-Functions may also carry optional effect rows (`! Prob`, `! Abort`, `! Quantum`) and cost annotations (`@ Cost { time: O(n) }`), though both are inferred automatically when omitted.
+Functions may also carry optional effect rows (`! Prob`, `! Abort`, `! Quantum`) and structured cost annotations (`@ Cost { time: O(n), rounds: O(1) }`), though both are inferred automatically when omitted. `@ Cost` accepts a braced list of closed axes (`time`, `rounds`, `queries`, `space`, `comm_bits`) with one expression each; malformed annotations, unknown axes, and duplicate axes are parse errors. Root `secparam` declarations and `secparam` parameters require an explicit default value (`secparam lambda = 128`), and duplicate `secparam` declarations or parameter names emit `E_DUPLICATE_DECL`.
 
 ---
 

@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
 pub mod adequacy;
+pub mod assumptions;
 pub mod attrs;
 pub mod bigo;
 pub mod diag;
 pub mod diag_registry;
 pub mod lower;
 pub mod names;
+pub mod protocol_check;
 pub mod primitives;
 pub mod resolve;
 pub mod schemes;

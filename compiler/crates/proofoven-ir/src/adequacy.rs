@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
     callee_base_name, collect_all_top_decls, collect_expr_idents, collect_stmts_idents,
-    collect_used_parties, extract_cohorts, format_expr, is_quantum_text, lower_protocol_irs,
+    collect_used_parties, format_expr, lower_cohort_decls, is_quantum_text, lower_protocol_irs,
     parse_corruption_threshold, root_ident,
 };
 use crate::threat::{parse_structured_threat, ThreatThreshold};
@@ -1109,10 +1109,7 @@ fn analyze_proto_flow(stmts: &[Spanned<ProtoStmt>]) -> FlowStatus {
                     status.abort_span = sub.abort_span.or(Some(item.span));
                 }
             }
-            ProtoStmt::OnHandler { trigger, body, .. } => {
-                if trigger == "cohort" {
-                    continue;
-                }
+            ProtoStmt::OnHandler { body, .. } => {
                 handler_count += 1;
                 let sub = analyze_stmt_flow(body);
                 if sub.produced_output {
@@ -1282,16 +1279,6 @@ fn gate6_mobile_corruption(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
 //   - E_ADEQ_THREAT_PARTY_COUNT
 // ---------------------------------------------------------------------------
 
-fn body_has_cohorts(stmts: &[Spanned<ProtoStmt>]) -> bool {
-    stmts.iter().any(|s| match &s.node {
-        ProtoStmt::OnHandler { trigger, .. } => trigger == "cohort",
-        ProtoStmt::ManualRound { body, .. }
-        | ProtoStmt::LoopRound { body, .. }
-        | ProtoStmt::Phase { body, .. } => body_has_cohorts(body),
-        _ => false,
-    })
-}
-
 fn collect_checked_party_uses(
     body: &[Spanned<ProtoStmt>],
     allowed: &BTreeSet<String>,
@@ -1383,9 +1370,6 @@ fn collect_checked_party_uses_proto(
                 guard,
                 body,
             } => {
-                if trigger == "cohort" {
-                    continue;
-                }
                 match trigger.as_str() {
                     "input" | "recv" => {
                         if let Some(first) = args.first() {
@@ -1533,12 +1517,12 @@ fn gate7_party_declarations(
             name,
             parties,
             body,
+            cohorts,
             ..
         } = &decl.node
         {
-            let func_cohorts = extract_cohorts(body);
-            let has_cohorts = !func_cohorts.is_empty() || body_has_cohorts(body);
-            if parties.is_empty() && !has_cohorts {
+            let func_cohorts = lower_cohort_decls(cohorts);
+            if parties.is_empty() && func_cohorts.is_empty() {
                 diags.push(
                     DiagnosticEnvelope::error(
                         "E_ADEQ_MISSING_PARTIES",
