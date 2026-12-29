@@ -1,4 +1,4 @@
-# External Review Gate Report: `G-A` (End of Phase A — Exploration)
+# External Review Gate Report: `G-A` (End of Phase A — Exploration & 14-Crate Deep-Dive)
 
 - **Gate ID:** `G-A`
 - **Phase / Gate Label for Findings Filenames:** `G-A`
@@ -10,24 +10,27 @@
 
 ---
 
-## 1. What Was Done in Phase A (Read-Only Exploration)
+## 1. What Was Done in Phase A (Read-Only Exploration + 6-Track Adversarial Deep-Dive)
 
-No compiler, Lean kernel, runtime, test, or documentation files outside `specs/17-verified-reliability/` were modified. All Phase A artifacts were produced under `specs/17-verified-reliability/`:
+No compiler, Lean kernel, runtime, test, or documentation files outside `specs/17-verified-reliability/` were modified. All Phase A artifacts live under `specs/17-verified-reliability/`:
 
 - **A1 Codebase Baseline (`exploration/`):**
-  - `exploration/baseline.md` — fresh release build, full 14-crate workspace test suite, Spec 15 & Spec 16 harnesses, Lean 4.16.0 build, `oven audit-axioms`, `corpus_sweep.py`, and summary of the 735-target verdict snapshot.
+  - `exploration/baseline.md` — fresh release build, full 14-crate workspace test suite (180 binaries), Spec 15 & Spec 16 harnesses, Lean 4.16.0 build, `oven audit-axioms`, `corpus_sweep.py`, and summary of the 735-target verdict snapshot.
   - `exploration/baseline_verdicts.tsv` — 735-row verdict snapshot covering every `.oven` file in `tests/` (497), `benchmarks/` (79), `examples/` (22), and every fenced ```` ```oven ```` block in `docs/` and `README.md` (137).
-  - `exploration/claims_inventory.md` — audit of all verdict labels, 299 registered + 7 unregistered diagnostic codes, primitive/assumption/notion catalogs, docs, website, and CLI `--help`.
-  - `exploration/current_tcb.md` — complete 3-tier TCB map across all 36 `.lean` files, `proofoven-certcheck`, `proofoven-lean-bridge`, `proofoven-prover`, `proofoven-rewrite`, `proofoven-solver`, `proofoven-cli`, and `proofoven-wasm`.
+  - `exploration/claims_inventory.md` & `exploration/current_tcb.md` — full claims audit and 3-tier TCB map across all 36 `.lean` files and 14 Rust crates.
+- **A1/A4 Extended 6-Track Adversarial Deep-Dive (`exploration/deep_*.md`):**
+  - `deep_syntax_ir.md` (`proofoven-syntax`, `proofoven-ir`)
+  - `deep_eval_stdlib.md` (`proofoven-eval`, NIST/RFC/Wycheproof KATs, algebra, VM/AOT parity)
+  - `deep_lattice_estimators.md` (`proofoven-lattice`, `proofoven-estimators`, `estimator.rs`, `keyspace.rs`, `bound_algebra.rs`)
+  - `deep_solver_zk.md` (`proofoven-solver`, `zk_detectors.rs`, `zk_tx`, `@circuit`, `ac4_audit`, `lrat.rs`)
+  - `deep_kernel_rewrite.md` (`proofoven-certcheck`, `proofoven-lean-bridge`, `proofoven-rewrite`, `prover.rs`, `game_lower.rs`, `infoflow.rs`, `lean/ProofOven/**`)
+  - `deep_cryptanalysis_aux.md` (`proofoven-cryptanalysis`, `proofoven-latex`, `proofoven-wasm`, `proofoven-cli` subcommands)
 - **A2 Reference-Tool Study (`models/`):**
-  - Individual tool studies for Tamarin/SAPIC+ (`tamarin.md`), ProVerif (`proverif.md`), Squirrel & DY\* (`squirrel_dystar.md`), Lean 4 (`lean4.md`), EasyCrypt (`easycrypt.md`), CertiCrypt/SSProve/FCF/CryptHOL (`certicrypt_ssprove_fcf_crypthol.md`), CryptoVerif (`cryptoverif.md`), hax & `research/` papers (`hax.md`), Why3/Dafny/Kani/SV-COMP/SMT-LIB2 (`why3_dafny_kani_svcomp.md`), and `lattice-estimator` & NIST PQC (`lattice_estimator_nist.md`).
-  - Syntheses: `models/status_vocabulary.md`, `models/comparison.md`, `models/benchmark_comparison.md`.
+  - 10 tool notes (`tamarin.md`, `proverif.md`, `squirrel_dystar.md`, `lean4.md`, `easycrypt.md`, `certicrypt_ssprove_fcf_crypthol.md`, `cryptoverif.md`, `hax.md`, `why3_dafny_kani_svcomp.md`, `lattice_estimator_nist.md`) + `status_vocabulary.md`, `comparison.md`, `benchmark_comparison.md`.
 - **A3 Literature Study (`literature/`):**
-  - `literature/catalog.tsv` — 67 verified entries (40 `STANDING` + 27 `BROKEN`/`FLAWED-PROOF`/`ASSUMPTION-BROKEN`/`CRITIQUED`; `0` unverified references) with 67 individual notes under `literature/notes/`.
-  - `literature/flaw_taxonomy.md` — 12 flaw classes (`F1`–`F11` mandatory + `F12` ROM-to-standard-model concrete hash instantiation) mapped to checks, §7 oracles, and 40 Phase C corpus cases.
+  - `literature/catalog.tsv` (67 verified entries: 40 standing + 27 flawed/broken/critiqued, 0 unverified references, 67 notes under `literature/notes/`) and `literature/flaw_taxonomy.md` (12 flaw classes, 40 Phase C corpus cases).
 - **A4 Gap Analysis (`exploration/gaps.md`):**
-  - Feature-by-feature gap matrix across 16 ProofOven capabilities + 12 newly catalogued Phase A findings (`S17-A-01`..`S17-A-12`).
-- Created `auditor/` and `red_team/` directories ready for multi-model external findings files.
+  - Feature gap matrix across 16 ProofOven capabilities + **107 deduplicated Phase A findings** (`50 CRITICAL`, `44 HIGH`, `13 MED`).
 
 ---
 
@@ -43,47 +46,63 @@ No compiler, Lean kernel, runtime, test, or documentation files outside `specs/1
 | `oven --format plain audit-axioms` | PASS (`exit 0`) | `CLEAN`: 152/152 rewrite bijection, 783 theorems checked, 0 forbidden axioms; 0 `sorry`/custom `axiom`/`native_decide` across all 36 `.lean` files |
 | `python3 scripts/corpus_sweep.py --check-baseline` | PASS (`exit 0`) | 932 total (910 checked: 741 OK, 169 Fail; 22 Planned) |
 | Phase A1 735-target verdict snapshot (`bake --no-lean`) | Complete (`0` timeouts) | `BAKED=9`, `PROOFED=52`, `NO_CLAIMS=356`, `PAR_BAKED=9`, `UNDERBAKED=98`, `BURNT_WEAK=12`, `BURNT=60`, `RAW=139` |
+| Phase A + 6-Track Deep-Dive Findings (deduplicated) | **107 new findings** | **`50 CRITICAL`, `44 HIGH`, `13 MED`** (all major classes empirically reproduced against `oven 0.5.1`, incl. live Lean 4 `--certify-both` / `--both`) |
 
 ---
 
 ## 3. Focus Areas for External Auditors (`audit_prompt.md`)
 
-External auditors should cover all 14 workspace crates and `lean/` as directed in `audit_prompt.md`, with particular attention to areas **least covered** by Spec 16's 62 fixtures and Phase A1's TCB sweep:
+External auditors should cover all 14 workspace crates and `lean/` as directed in `audit_prompt.md` — using randomized applied-cryptographer questioning and live runs — looking specifically for **faults NOT already listed in §4 below**, including:
 
-1. **Syntax, lexer/parser & IR lowering (`proofoven-syntax`, `proofoven-ir`):** contextual keywords, operator precedence, dropped clauses, duplicate declarations, type erasure in lowering (`Bits(n)`, `Z(q)`, groups), alpha-renaming / desugaring divergence.
-2. **Solvers (`proofoven-solver`):** CDCL/SAT + LRAT checker soundness and bounds, `QF_BV` bit-blasting, `QF_FF` AC4/Gröbner solver (`solve_ac4_linear_first` / `UniquelyDetermined`), `QF_LRA`/`QF_UFLIA`, bundled `CaDiCaL`/`HiGHS` adapters, timeout/unknown handling.
-3. **Lattice algorithms & sampling (`proofoven-lattice`, `proofoven-estimators`):** LLL/BKZ reduction, HNF, SVP/CVP enumeration, q-ary/NTRU/HNP builders, Klein/GPV/CBD/discrete-Gaussian sampling bias, overflow/precision, estimator formulas (GNFS, Pollard rho, Core-SVP, ISD, BKW, Grover) vs. published literature.
-4. **Evaluator, algebra & stdlib runtime (`proofoven-eval`):** `GF(2^n)`, `Z(n)`, polynomials, matrices, elliptic curves/pairings, coercions, sampling bias, RNG seeding, KAT compliance of runtime primitives.
-5. **V3 semantic core lowering & certificate binding (`proofoven-lean-bridge`, `proofoven-certcheck`, `lean/ProofOven/Kernel/CoreV3*.lean`):** whether `.oven → CoreV3` lowering can silently misrepresent a user program, drop side conditions, or miss edge cases in Slices 1–4 and `CoreV3Correct`.
-6. **Cryptanalysis probes & replay (`proofoven-cryptanalysis`):** whether remaining detectors, brute-force/linear/substitution probes, ZK detectors, ROS detector, or `trace_equiv` can be bypassed, spoofed, or triggered as false positives/negatives.
-7. **Auxiliary surfaces & docs drift (`proofoven-latex`, `proofoven-wasm`, `docs/`, `website/`, CLI `--help`).**
+1. **Remaining V3 / Lean kernel / theorem-statement soundness bugs** in `CoreV3.lean`, `CoreV3Mac.lean`, `CoreV3Sim.lean`, `CoreV3Hybrid.lean`, `CoreV3Correct.lean`, `PRHL.lean`, `StatePkg.lean`, `Lrat.lean`, `CryptoExpr.lean`, and `RewriteSoundness.lean` (semantic edge cases, empty domains, statement vacuity, Lean 4.16.0 issues).
+2. **Stdlib runtime cryptographic correctness & negative KATs** beyond our Phase A KAT matrix: `FROST` protocol flow, `PathORAM`, `IPFE`, `PLBE`, `BroadcastEnc`, `LatticeTLP`, `PuncturedPRF`, `BLS12_381` subgroup/pairing edge cases, `MLKEM` FIPS 203 full ACVP vector parity, `Ascon`/`SPECK`/`Poseidon2` edge cases, `ElGamal`/`RSA` edge cases.
+3. **Solver, SAT/SMT & lattice internals** (`proofoven-solver`: `bv.rs` bit-blasting signed/unsigned div/rem/shift/overflow, `lra.rs` simplex precision/strict inequalities, `sat.rs` CDCL/1-UIP/watched-literals; `proofoven-lattice`: HNF, Babai, NTRU/HNP/q-ary builders, Klein/GPV/CBD statistical bias).
+4. **Syntax, parser, lowering & LSP / Kitchen / CLI ergonomics** (`proofoven-syntax`, `proofoven-ir`, `proofoven-cli` `lsp`/`init`/`sweep`/`bench`/`fmt`/`cook`, `website/` playground presets & docs).
+5. **Any Spec 14/15/16 or §4 finding that is broader than documented or regressed.**
 
 ---
 
 ## 4. Known Open Issues (Do Not Re-Report Unless Changed, Regressed, or Broader)
 
-External auditors should consult these lists first and only re-report an item if it was fixed incorrectly, regressed, or is materially broader than documented:
+Consult these lists before filing a finding; report an already-known issue only if it is materially broader, fixed incorrectly, or regressed:
 
 1. **Spec 14 open items** (`specs/14-language-audit-remediation/plan.md`): unchecked items (`PRF-20`, `PRF-26`, `PRO-02`, `PRO-08`, `PRO-09`, `PRO-10`, `PRO-14`, `PRO-16`, `PRO-17`, `PRO-18`, `PRO-22`..`25`, `DCL-05`, `DCL-06`, etc.).
-2. **Spec 15 open items** (`specs/15-semantic-core-and-security-notions/plan.md`): V2 `GameIr.lean` (`gexp = a + b`, `sampleSize <= 16`, unisolated `evalAdv`); unported tactics beyond Slices 1–4 (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`).
-3. **Spec 16 open read-only items & v0.5.1 known issues** (`specs/16-soundness-remediation/plan.md`):
-   - `KI-01` (`HIGH`): false `🔥 BURNT` (`E_PROVER_REDUCTION_ENDPOINT_MISMATCH`) on alpha-equivalent games (`game_lower.rs` binder numbering before inlining).
-   - `KI-02` (`MED`): `gate6_performance_budgets` fails (`2979.48 ms > 1000 ms` on full stdlib `verify-artifact`).
-   - Open unmanifested Spec 16 items: `PC-05` (Lean `LeanWitnessV2` checks `env.contains` without statement equality), `ES-12`, `ES-13`/`ES-15`, `ES-14`, `AT-07`, `SC-05` (35/38 unverified `constant_time: true`, 8 `runtime_backed: false`), `EV-03`, `EV-04`, `EV-05`, and residual `VD-03`/`VD-04` code paths (`bake.rs:4219-4220, 4299, 4558-4566`).
-4. **New Phase A findings already logged in `exploration/gaps.md`:**
-   - `S17-A-01`: Default `oven bake` awards `✓ BAKED` and prints `Trusted base: Lean 4 kernel` on pure-Rust V3 without invoking Lean 4.
-   - `S17-A-02`: Forged V2 certificates using `TreeForkingV2` (and arithmetic-only `QromO2hV2`, `IndiffV2`, `AgmV2`) pass `verify-cert --both` (Rust + live Lean 4) for unrelated games (`Bits(1)` vs `Bits(128)`).
-   - `S17-A-03`: `E_INFOFLOW_SECRET_LEAK` from `Owl` pre-pass is wrapped in `DiagnosticEnvelope::warning` (`bake.rs:4262-4274`), allowing `◌ PROOFED` (`exit 0`).
-   - `S17-A-04`: Advertised `symbolic_msr` Tier-0 symbolic protocol engine is completely unwired from `proofoven-cli` and `proofoven-wasm`; no Tamarin/ProVerif adapters exist yet.
-   - `S17-A-05`: Browser WASM `bake_l2` skips Stage 2 attacks and ignores all Stage 1 errors (`"Proofed"`, `ok: true`); `bake_and_certify_rust` skips legacy/roundtrip/notion checks and returns `ok: true` on `BurntWeak`.
-   - `S17-A-06`: Deferred-to-V3 hops set `mechanically_verified = true` in Stage 3, printing `✓ verified` under `--no-certify` or L2.
-   - `S17-A-07`: `W_ATTACK_INCONCLUSIVE` exits `0` with `○ NO CLAIMS` / `◌ PROOFED`.
-   - `S17-A-08`: `keyspace.rs:107-115` uses identifier-name matching (`is_key_param_name`); renaming `k: Bits(16)` → `material: Bits(16)` bypasses the 16-bit keyspace cap.
-   - `S17-A-09`: `apply_l3_cert_conditional_estimates` (`bake.rs:3971-3977`) does not exclude `v3_failed_theorems` when Rust accepts and Lean rejects.
-   - `S17-A-10`: `assumptions.rs:146-153` rates `GGH(3072)` as `132.0 b ✓ OK (GNFS)` and marks `LowOrder` as `shor_broken: false`; `primitives.rs` gives `TripleDES` `quantum_bits_num: 56 > classical_bits_num: 32`.
-   - `S17-A-11`: 35/38 `constant_time: true` catalog flags unverified; `E_ADEQ_QROM_CLASSICAL_INSPECT` documented as active but never emitted.
-   - `S17-A-12`: `verify_lean_source` (`runner.rs:274-277`) vacuously sets `axiom_audit_clean = true` if `#print axioms` output is absent; `audit.rs:212` skips `private` theorems; `AxiomAudit.lean` omits `CoreV3*`.
-   - Additional minor drifts in `claims_inventory.md`: `bake.rs:4293` ignores `--seed os` on scheme auto-properties; `verify-artifact` skips scheme auto-correctness & notion resolution; 7 unregistered emitted codes & 21 dead registered codes; 11/14 `std.notions` entries have no Core lowering; Lean `v4.16.0` predates upstream kernel bugs `#14576`/`#14806`.
+2. **Spec 15 open items** (`specs/15-semantic-core-and-security-notions/plan.md`): V2 `GameIr.lean` (`gexp = a + b`, `sampleSize <= 16`, unisolated `evalAdv`); unported tactics beyond Slices 1–4.
+3. **Spec 16 open items & v0.5.1 known issues** (`specs/16-soundness-remediation/plan.md`):
+   - `KI-01` (`HIGH`): false `🔥 BURNT` on alpha-equivalent games (`game_lower.rs` binder numbering before inlining).
+   - `KI-02` (`MED`): `gate6_performance_budgets` fails (`2979.48 ms > 1000 ms`, isolated to `frontier_modes.oven` Stage 2 step-cap and `frontier_advanced.oven` `KI-01` e-graph saturation).
+   - Open unmanifested Spec 16 items: `PC-05`, `ES-12`, `ES-13`/`ES-15`, `ES-14`, `AT-07`, `SC-05`, `EV-03`, `EV-04`, `EV-05`, and residual `VD-03`/`VD-04` code paths (`bake.rs:4219-4220, 4299, 4558-4566`).
+4. **Phase A Initial Findings (`S17-A-01`..`S17-A-12`, logged in `exploration/gaps.md` §3):**
+   - `S17-A-01`: Default `oven bake` awards `✓ BAKED` and prints `Trusted base: Lean 4 kernel` on Rust-only V3 without invoking Lean 4.
+   - `S17-A-02`: Forged V2 `TreeForkingV2` (and `QromO2hV2`/`IndiffV2`/`AgmV2`) certs pass `verify-cert --both` (Rust + live Lean 4) for unrelated games (`Bits(1)` vs `Bits(128)`).
+   - `S17-A-03`: `E_INFOFLOW_SECRET_LEAK` wrapped in `DiagnosticEnvelope::warning` (`bake.rs:4262-4274`), allowing `◌ PROOFED` (`rc=0`).
+   - `S17-A-04`: Advertised `symbolic_msr` Tier-0 symbolic engine is completely unwired from CLI & WASM; no Tamarin/ProVerif adapters exist yet.
+   - `S17-A-05`: Browser WASM `bake_l2` skips Stage 2 attacks and ignores all Stage 1 errors (`"Proofed"`, `ok: true`); `bake_and_certify_rust` drops Stage 1 `Burnt`/`BurntWeak` and returns `ok: true` on `BurntWeak`.
+   - `S17-A-06`: Deferred-to-V3 hops print `✓ verified` under `--no-certify` or L2.
+   - `S17-A-07`: `W_ATTACK_INCONCLUSIVE` exits `0` (`○ NO CLAIMS` / `◌ PROOFED`).
+   - `S17-A-08`: `keyspace.rs:107-115` uses `is_key_param_name` (renaming `k` → `material` bypasses 16-bit keyspace cap).
+   - `S17-A-09`: `apply_l3_cert_conditional_estimates` (`bake.rs:3971`) ignores `v3_failed_theorems` when Rust accepts and Lean rejects.
+   - `S17-A-10`: `assumptions.rs` rates `GGH(3072)` as `132.0 b ✓ OK` and `LowOrder` as `shor_broken: false`; `TripleDES` has `quantum_bits_num: 56 > classical_bits_num: 32`.
+   - `S17-A-11`: 35/38 `constant_time: true` catalog flags unverified; `E_ADEQ_QROM_CLASSICAL_INSPECT` never emitted.
+   - `S17-A-12`: `verify_lean_source` (`runner.rs:274-277`) vacuously sets `axiom_audit_clean = true` if `#print axioms` prints nothing; `audit.rs:212` skips `private` theorems; `AxiomAudit.lean` omits `CoreV3*`.
+5. **Phase A 6-Track Deep-Dive Findings (95 distinct findings, catalogued in `exploration/gaps.md` §4):**
+   - **V3 Kernel, Lowering, Correctness & Rewrite (`DEEP-KRN-01`..`15`, `RO1`):**
+     - Slice 3 `CoreV3Sim`: lowers only `corrupted_names.first()` (Shamir 2-of-3 certified secure vs 2-of-3 corruption, live Lean 4); takes only `msgs.first()` (plaintext leak after `ct` certified, live Lean 4); `pad <-$ Z(1)` & `% 2` & malicious threat ignored.
+     - Slice 4 `CoreV3Hybrid`: drops `Stmt::If`, overwrites earlier `return`, ignores `keygen`/`decrypt`/`R_KEM`/`R_DEM` (plaintext-returning `HybridPKE` certified, live Lean 4); `assumption_targets_param` certifies vacuous `TRIVIAL_K(K), TRIVIAL_D(D)`.
+     - Slice 2 `CoreV3Mac`: drops `Stmt::If`, overwrites earlier `return`, lowers any 2-arg call (`LeakKey`) to `PrfEval`, ignores `keygen`; `Bits(1 + 0)` falls back to 128-bit tag (all certified, live Lean 4).
+     - Slice 1 `CoreV3`: accepts `algebra G : Z_p_star` + `params: G = DummyTinyGroup` as `128.0 b ✓ BAKED` (live Lean 4); `CoreV3Correct.lean:773` defines `CorrectObligation (.pke | .kem) = True`.
+     - `CoreV3Correct`: `Stmt::Expr` drops trailing statements (`return 0` certifies); `<<<`/`>>>` lowered to unbounded `Shl`/`Shr`; `"__x"` helper capture causes FP & FN; `assert(false)` vacuously certifies `decrypt = 0` (all live Lean 4).
+     - Rewrite + V1/V3 binding: 128-bit OTP hiding 256-bit `m` passes `verify-cert --source --both` (live Lean 4); `rw_tdp_eval_invert`/`rw_kem_encaps_decaps_roundtrip`/`prf_stretch===prg_stretch` drop preconditions (live Lean 4); V3 `verify-cert --source` ignores broken second theorem not in cert; `infoflow.rs` misses implicit flows, renamed secrets, `hash_leak`, `FakeEnc`.
+   - **Solvers, LRAT & ZK (`DEEP-SLV-01`..`15`):**
+     - `LratUnsat`/`LratUnsatV2` never bind `cnf` to games/loss (`cnf=[[1],[-1]]` certifies `Bits(1)~=Bits(128)` with zero loss in live Lean 4); `AC4` tests only hardcoded `pub_i = i + 3` (misses `IsZero`/`FieldToBits`, false UNSAT on `w^2==x` mod `65537`); Tier 3 bit-blasts mod `2^16` instead of `F_65537`; `oven bake` awards `◌ PROOFED` to `zk_tx` `require: 1 == 0`; `solve_uflia` false `Unsat`; live panic on composite `prime = 15`; `AC4` silently ignores BN254/BLS12-381 `BigInt` primes & `GF(2)`; 4 symmetric LRAT "Wide Trail" certs are hardcoded 6–8 clause tautologies accepting a 1-round toy cipher; ZK name-based heuristics (`priv_*`, `amount`, `range_check`), `salt==salt`/`and`/`Pow>8` bypasses, `Ac4Result::Unknown` exiting `0`, `HiGHS` status/gap/fallback clamping, `CdclSolver` literal `0` strip & LRAT dup-literal divergence.
+   - **Lattice & Estimators (`DEEP-LAT-01`..`15`):**
+     - MLWE `q = 2^40 + 3329` `u32` wrap (`181.0 b ✓ OK`); `eta=0.0001`/`sigma=0.0001` clamped to `0.5` (`149.8 b ✓ OK`); ES-02 override-guard bypass (`Grover(4096)` → `4096 b ✓ OK`); `sqrt(Adv + 1/2)` drops `+ 1/2` and `sqrt(1/2^2000)` underflows to `∞`; `check_le` ignores negative terms; keyspace bypass via `k || 0:112`, `0:128`, `(pk, sk)` sum, `keyspace_cappable: false`; QROM query-degree scaling (+56..64 b); `sample_gaussian` infinite hang & truncation; `enum_svp` silent root abort on `f64` overflow; `ScaledGso` collapsing 2D lattices to 1D; `discrete_gauss` Box-Muller 10.4% TVD bias; `lpn.rs` $2^b$ double-count, `ml-dsa-*` omitting MSIS, `dual_attack` plateau, `sd.rs` BJMM; GNFS +4..6.6 b overestimate, `beta_sis=-5` → `1196 b`, `Z_p^*`/composite/pairing DDH undetected; silent `lll`/`bkz`/`--synthesize-params` clamping.
+   - **Syntax, Parser, Typechecker & IR (`DEEP-SYN-01`..`15`):**
+     - Broken-primitive scanner bypassed by decoy `scheme MD5:`, local alias `ns["MD5"]`, and comment `// #![allow(legacy_primitive)]`; wholesale `Z(p)`/`F(q)`/`G.Elem`/`Bits(n)`/`Secret→Public` type erasure; unchecked call-site arg types & mutable type-changing reassignment; `BRK-25`/`E_TYPE_NONCE_REUSE` bypassed by reassignment or `{ 0: pad }`/`[pad]`; silent `[secret]` parameter drop, duplicate `claim:` overwrite, and garbage effect rows; `@constant_time` (6 bypasses), `QReg` no-cloning (6 bypasses), L3 `decreases` (4 bypasses), cross-party `HKDF` bypass, Adequacy Gate 4/7 & zero-leakage bypasses; lexer/parser bit-width suffix collision; multi-kind scheme / AEAD / alias / duplicate-decl gaps; degenerate `Bits(0)`/`Bits(-8)`/`Z(0)`/`F(4)`; block-comment indentation break; `E_SYN_AMBIGUOUS_XOR` alias bypass.
+   - **Evaluator, Algebra & Stdlib (`DEEP-EVAL-01`..`21`):**
+     - `ZKP.verify`/`SigmaBullets.verify` accept arbitrary fake witnesses; Wesolowski `VDF.verify` accepts `(0, 0)` for $T=10^9$; `Pr[e1] == Pr[e2]` bypasses `EV-01`; `P256`/`Ristretto255`/`BLS12_381` `is_on_curve` ignores curve identity & accepts `x+p`; `FROST`/`AdaptorSig` accept `(O, 0)`; `Shamir.split` `n >= p` leaks plaintext at `x = p`; `Rabin`/`GM`/`Paillier` bogus/unvalidated outputs; AST vs VM `Byte` bitwise divergence; `exec_protocol` flat cross-party scope overwrite; `ThresholdExp` literal re-triggers `EV-02` hardcoded `sk_s = 1`; `OnHandler` silently ignored; composite-modulus `Matrix` det/inv false errors; `Bits(8)`/`Bytes(1)` sampling as `Int` & `Bits(5)||Bits(12)` → 24 bits; `Bits(-8)` OOM SIGABRT, `Set(Bool,-1)` panic, `1 clmul -1` infinite loop, `abs(-2^127)`/`1<<127` wrap, `0^-1 = inf`, cross-ring `<`, `<-$` deterministic RHS, `ElGamal` `r=0` & Ristretto255 6.67% modulo bias.
+   - **Cryptanalysis, `trace_equiv`, `symbolic_msr`, CLI & LaTeX (`DEEP-AUX-01`..`16`):**
+     - `RED-PSI-QUARTER` name-based fabricated `BURNT` on identical games (`guess`); `trace_equiv` returning `✓ EQUIVALENT` on 4 secret-leaking protocols (and FP on `if diff(0,1)==0: 42 else: 42`); Caesar claiming `IND_EAV` baking `◌ PROOFED` (`∞ b`); module-stripped witness cross-contamination; identity cipher `return m` baking `◌ PROOFED`; `cook --to rust --certify` printing `Lean 4 translation cert: VERIFIED` without running Lean on diverging `i64` Rust; unwired `symbolic_msr` returning `Verified` on budget hit; `run_l1_falsifier` defaulting JSON/WASM verdict to `"Baked"`; `BRK-22`/`23` `param_name_is_key`; `ConcurrentRosDetector` dead-code bypass & non-interactive FS FP; `BRK-25` 3-tuple bypass; `verify-artifact` awarding `SILVER` to empty file; `resolve` calling 40 primitives "L3-certified" when 0/13 stdlib files certify; `proofoven-latex` omitting theorems/admits/`with:` base/threat headers & corrupting `~=_s`; `mutate --suite soundness` counting `✓ BAKED` as `KILLED`; `NONCE-REUSE` FP on long-term AES-GCM key.
 
 ---
 

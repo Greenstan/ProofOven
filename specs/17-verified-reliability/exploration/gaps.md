@@ -160,3 +160,89 @@ Running `python3 specs/16-soundness-remediation/tools/run_fixtures.py compiler/t
 - **Location:** `compiler/crates/proofoven-lean-bridge/src/runner.rs:274-277`, `audit.rs:212`, `lean/ProofOven/Metatheory/AxiomAudit.lean:10-23`.
 - **Observed vs. Expected:** `verify_lean_source` checks `find_forbidden_axioms(&axioms_used).is_empty()` without asserting that `#print axioms <target_thm>` actually printed a line for the expected theorem; `audit.rs:212` skips `private` theorems; `AxiomAudit.lean` omits `CoreV3*`. (Read-only confirmed.)
 - **Proposed general fix (W1):** Require exact 1-to-1 theorem-name match in `parse_printed_axioms` (fail closed if missing), audit all theorems (including `CoreV3*` and `private`), compile emitted Lean with `-DwarningAsError=true`, and verify elaborated statement equality (O8).
+
+---
+
+## 4. Deep-Dive 14-Crate + Lean Adversarial Sweep (`deep_*.md`)
+
+Following the initial A1/A4 pass (`S17-A-01`..`S17-A-12`), a 6-track adversarial deep-dive covered **every single workspace crate and `lean/`** against the fresh `oven 0.5.1` release binary (including live Lean 4 `--certify-both` / `--both` and Python/NIST/RFC KATs). Full §6 repros, controls, family searches, and proposed fixes live in the six track reports under `specs/17-verified-reliability/exploration/`:
+
+| Track Report | Crates / Scope | Raw Findings | Distinct New | Severity Breakdown (`CRIT` / `HIGH` / `MED`) | Orchestrator Spot-Reproduced |
+|---|---|---:|---:|---|---|
+| `exploration/deep_syntax_ir.md` | `proofoven-syntax`, `proofoven-ir` | 15 | 15 | `5 / 7 / 3` (15 CLI-confirmed) | `DEEP-SYN-01`, `02`, `03` |
+| `exploration/deep_eval_stdlib.md` | `proofoven-eval`, stdlib KATs, VM/AOT parity | 21 | 19 *(2 cross-track overlaps)* | `4 / 10 / 5` (all CLI-confirmed; 2 overlap `AUX-06`, `LAT-11`) | `DEEP-EVAL-02`, `03` |
+| `exploration/deep_lattice_estimators.md` | `proofoven-lattice`, `proofoven-estimators`, `estimator.rs`, `keyspace.rs`, `bound_algebra.rs` | 15 | 15 | `7 / 6 / 2` (14 CLI-confirmed, 1 read-only) | `DEEP-LAT-01`, `02`, `03` |
+| `exploration/deep_solver_zk.md` | `proofoven-solver`, `zk_detectors.rs`, `zk_tx`, `@circuit`, `ac4_audit`, `lrat.rs` | 15 | 14 *(1 cross-track overlap)* | `9 / 4 / 1` (12 CLI-confirmed, 3 read-only; 1 overlaps `AUX-10`) | `DEEP-SLV-01` (live Lean 4), `05` |
+| `exploration/deep_kernel_rewrite.md` | `proofoven-certcheck`, `proofoven-lean-bridge`, `proofoven-rewrite`, `prover.rs`, `game_lower.rs`, `infoflow.rs`, `lean/ProofOven/**` | 16 | 16 | `14 / 1 / 1` (15 live CLI/Lean-confirmed, 1 read-only) | `DEEP-KRN-02`, `04`, `06` (all live Lean 4 `--certify-both`) |
+| `exploration/deep_cryptanalysis_aux.md` | `proofoven-cryptanalysis` (non-ZK), `proofoven-latex`, `proofoven-wasm`, `proofoven-cli` subcommands | 16 | 16 | `7 / 8 / 1` (15 CLI-confirmed, 1 read-only) | `DEEP-AUX-01`, `05` |
+| **Deep-Dive Total (deduplicated)** | **All 14 crates + `lean/`** | **98** | **95** | **`46 CRITICAL` · `36 HIGH` · `13 MED`** | **13/13 critical spot-repros confirmed** |
+| **Grand Total Phase A New Findings (`S17-A-*` + `DEEP-*`)** | **Full ProofOven toolchain** | **110** | **107** | **`50 CRITICAL` · `44 HIGH` · `13 MED`** | — |
+
+*(Cross-track overlaps deduplicated in counts above: `DEEP-EVAL-01` = `DEEP-AUX-06` [`cook --to rust --certify` tautological cert + `i64` codegen divergence]; `DEEP-EVAL-15` = `DEEP-LAT-11` [`discrete_gauss` Box-Muller TVD bias]; `DEEP-SLV-11` overlaps `DEEP-AUX-10` [`ConcurrentRosDetector` dead-code bypass].)*
+
+### 4.1 Critical Findings Index Across All 6 Tracks (46 Distinct Deep-Dive `CRITICAL`s)
+
+- **V3 Semantic Core, Lowering, Correctness & Rewrite (`deep_kernel_rewrite.md` — 14 `CRITICAL`, ALL live Lean 4 confirmed):**
+  - `DEEP-KRN-01`: Slice 3 `CoreV3Sim` lowers only `corrupted_names.first()` → certifies **Shamir 2-of-3 perfectly secure (`TVD=0`, `✓ BAKED`, live Lean 4) against 2-of-3 corruption**.
+  - `DEEP-KRN-02`: Slice 3 `CoreV3Sim` takes only `msgs.first()` → `OTPChannel` sending raw plaintext after `ct` gets **`✓ BAKED` (live Lean 4)**.
+  - `DEEP-KRN-03`: Slice 3 `CoreV3Sim` treats `pad <-$ Z(1)` (constant `0`) as uniform and drops `% 2` / malicious threat → **`✓ BAKED` (live Lean 4)**.
+  - `DEEP-KRN-04`: Slice 4 `CoreV3Hybrid` drops `Stmt::If`, overwrites earlier `return`, ignores `keygen`/`decrypt`/`R_KEM`/`R_DEM` → plaintext-returning `HybridPKE` gets **`✓ BAKED` + `✓ MEETS TARGET` (live Lean 4)** with identical `core_blake3`.
+  - `DEEP-KRN-05`: Slice 4 `CoreV3Hybrid` matches trailing `(<param>)` only → vacuous assumptions `TRIVIAL_K(K), TRIVIAL_D(D)` get **`✓ BAKED` (live Lean 4)**.
+  - `DEEP-KRN-06`: Slice 2 `CoreV3Mac` drops `Stmt::If`, overwrites earlier `return`, lowers any 2-arg call (`fn LeakKey(k, m): return k`) to `PrfEval`, ignores `keygen` → backdoored `PrfMac` gets **`✓ BAKED` + `✓ MEETS TARGET` (live Lean 4)**.
+  - `DEEP-KRN-07`: Slice 2 `CoreV3Mac` fails to evaluate `Bits(1 + 0)` and defaults to `128` → 1-bit MAC certified as `16 / 2^128` (**`✓ BAKED`, live Lean 4**).
+  - `DEEP-KRN-08`: Slice 1 `CoreV3` accepts `algebra G : Z_p_star` + `params: G = DummyTinyGroup` as **`✓ BAKED` + `128.0 b ✓ MEETS TARGET` (live Lean 4)**; `CoreV3Correct.lean:773-776` defines `CorrectObligation (.pke | .kem) = True` (accepts broken `decrypt`).
+  - `DEEP-KRN-09`: `CoreV3Correct` `Stmt::Expr` drops trailing statements (`return 0` certifies in live Lean 4).
+  - `DEEP-KRN-10`: `CoreV3Correct` lowers `<<<`/`>>>` to unbounded `Shl`/`Shr` (broken `Bits(4)` cipher certifies in live Lean 4); hardcoded `"__x"` helper capture causes both live Lean 4 FP and FN.
+  - `DEEP-KRN-11`: `CoreV3Correct` treats `assert`/`verify` as an implication hypothesis on `.exhaustive`; `assert(false)` vacuously certifies `decrypt = 0` in live Lean 4.
+  - `DEEP-KRN-12`: `game_lower` erases game parameter widths (`m: Bits(256)`), `rules.rs` defaults untyped symbols to `128`, `to_lean()` erases `$bits$128` to `"BitVec"` → 128-bit OTP hiding 256-bit `m` passes `verify-cert --source --both` (live Lean 4).
+  - `DEEP-KRN-13`: `rules.rs` / `CryptoExpr` drop Lean's `keyPair` preconditions (`rw_tdp_eval_invert`, `rw_kem_encaps_decaps_roundtrip`, `rw_*_rerand_dec`) and equate `prf_stretch === prg_stretch` → unrelated `td2` inverts `pk1` in live Lean 4.
+  - `DEEP-KRN-14`: V3 `verify-cert --source` checks only theorems present in the cert file, accepting a 1-theorem cert against a `--source` containing a broken second V3 theorem.
+- **Solvers, LRAT & ZK (`deep_solver_zk.md` — 9 `CRITICAL`):**
+  - `DEEP-SLV-01`: `LratUnsat` (V1) & `LratUnsatV2` (V2) never bind `cnf` to `from_game`/`to_game`/`loss` → `cnf = [[1], [-1]]` certifies `Bits(1) ~= Bits(128)` with **zero loss (`0/1`)** through **live Lean 4 (`verify-cert --both`, `✓ PARITY ACCEPTED`)**.
+  - `DEEP-SLV-02` & `DEEP-SLV-03`: `run_ac4_zk_audit` tests ONLY one hardcoded point (`pub_i = i + 3`) → false `✓ uniquely_determined` on Circom `IsZero`, `(x^2-25)*y==0`, and `FieldToBits` missing `< p`; false `OVER-CONSTRAINED UNSAT` on valid `w^2 == x` mod `65537` and `x*(x-1) == 0`.
+  - `DEEP-SLV-04`: Tier 3 boolean-gadget verifier bit-blasts mod `2^16 = 65536` instead of `F_65537` → false `UniqueLratCertified` on an under-constrained 1-bit circuit.
+  - `DEEP-SLV-05`: `oven bake` registers `zk_tx` as a claim but never runs ZK/AC4 checks → `require: 1 == 0` with unconstrained private witnesses bakes **`◌ PROOFED` (`rc=0`)**.
+  - `DEEP-SLV-06` `(read-only)`: `solve_uflia` splits multi-equality EUF conflicts on only the last pair → false `Unsat` on satisfiable `QF_UFLIA`.
+  - `DEEP-SLV-07`: Composite `state: { prime = 15 }` causes a **live panic (`rc=101`)** at `qf_ff.rs:611`.
+  - `DEEP-SLV-08`: `run_ac4_zk_audit` silently ignores 254-bit BN254/BLS12-381 `BigInt` primes and `GF(2)`, silently auditing in `F_65537`.
+  - `DEEP-SLV-09`: All 4 symmetric LRAT "certificates" (`symmetric_trails.rs`) are hardcoded 6–8 clause Horn tautologies; `oven attack --certify-lrat` prints `[LRAT CERTIFIED]` ("4-round AES Wide Trail >= 25 active S-boxes") for a broken **1-round toy cipher** with no MixColumns/ShiftRows.
+- **Lattice & Estimators (`deep_lattice_estimators.md` — 7 `CRITICAL`):**
+  - `DEEP-LAT-01`: `u64 as u32` wrap on MLWE `q = 2^40 + 3329` rates a 32.7-bit FHE parameter set **`181.0 b ✓ OK`**.
+  - `DEEP-LAT-02`: `eta.max(0.5)` / `sigma.max(0.5)` clamps noiseless `MLWE(eta=0.0001)` & `LWE(sigma=0.0001)` to **`149.8 b ✓ OK`** (true `0 b`).
+  - `DEEP-LAT-03`: ES-02 override-guard bypass fabricates `2048 b` / `4096 b ✓ OK` for user primitives, custom assumptions, and invalid MLWE params (`eta=10000` + `MLKEM1024` → `253.5 b ✓ OK`).
+  - `DEEP-LAT-04`: `sqrt(Adv(DLOG(P521)) + 1/2)` silently drops `+ 1/2` (`130.3 b ✓ OK`, true `0.5 b`); `sqrt(1/2^2000)` underflows to `Perfect-IT (∞ b)`.
+  - `DEEP-LAT-05`: `check_le` ignores negative terms in claimed bounds (`Adv(DDH) <= Adv(DDH) - 100 * Adv(DLOG)` passes with 0 errors and `128.0 b ✓ OK`).
+  - `DEEP-LAT-06`: `full_k = k || 0:112` or `0:128` bypasses `game_keyspace_bits`; `(pk, sk)` tuple sums widths; `DDH`/`MLWE`/`RSA`/`SIS` set `keyspace_cappable: false`.
+  - `DEEP-LAT-07`: QROM scaling multiplies residual bits by `0.5`/`2/3` instead of raising query degree ($q_H \to q_H^2$, $q_H^2 \to q_H^3$), overstating broken QROM regimes by +56..+64 bits.
+- **Cryptanalysis, `trace_equiv`, `symbolic_msr`, CLI & Codegen (`deep_cryptanalysis_aux.md` — 7 `CRITICAL`):**
+  - `DEEP-AUX-01`: `RED-PSI-QUARTER` fabricates a hardcoded `1/4` TVD `🔥 BURNT` witness (`✓ VERIFIED (re-executed)`) for ANY theorem whose name contains `guess`/`prop_a2`/`prop_a3`/`psi_guess` with `bound: 0` — even on identical games (`TVD = 0`).
+  - `DEEP-AUX-02`: `trace_equiv` (`--pillar equiv`) drops `for`/`while`/`on`/`state`/`recv`, collapses `List`/`HexBytes`/`Unary`/`Field` to `"opaque"`, truncates `encrypt` past 2 args, and returns **`✓ EQUIVALENT` (`rc=0`)** on 4 secret-leaking protocols.
+  - `DEEP-AUX-03`: `KEY_RECOVERY_REFUTED_NOTIONS` omits `IND_EAV`, so Caesar cipher claiming `IND_EAV` gets **`◌ PROOFED` + `✓ MEETS TARGET` + `Provable: ∞ (IT) b` (`rc=0`)**.
+  - `DEEP-AUX-04`: `scope_matches_ident` strips module qualifiers; unclaimed broken `LegacyMod.Cipher` burns `claim: SecureMod.Cipher is IND_CPA` (`🔥 BURNT`).
+  - `DEEP-AUX-05`: Identity cipher `encrypt(k, m) = return m` claiming `IND_CPA` gets **`◌ PROOFED` (`Provable: ∞ (IT) b`, `rc=0`)**; 128-bit fixed-key XOR gets `NO ATTACK FOUND`.
+  - `DEEP-AUX-06` *(also `DEEP-EVAL-01`)*: `oven cook --to rust --certify` prints **`✓ CERTIFIED` + `Lean 4 translation cert: VERIFIED`** without calling Lean 4 on a tautological `.cert.lean`, while `rust_codegen.rs` diverges semantically from `oven roast` (`i64::wrapping_mul`, truncating `/` vs floor `/`, duplicate `fn main()`).
+  - `DEEP-AUX-07` `(read-only)`: Unwired `symbolic_msr.rs` returns `MsrVerdict::Verified` after hitting `budget.max_depth` / `max_branching_per_rule`, uses name-based secret/DH matching, and collapses equal-length hex literals.
+- **Syntax, Parser, Typechecker & IR (`deep_syntax_ir.md` — 5 `CRITICAL`):**
+  - `DEEP-SYN-01`: Decoy `module Decoy: scheme MD5:` exempts `std.legacy.MD5` file-wide (`🔥 BURNT` → `◌ PROOFED`); local alias `let ns = std.legacy; ns["MD5"]` bypasses MD5; comment `// #![allow(legacy_primitive)]` silences warnings via raw `.contains(...)`.
+  - `DEEP-SYN-02`: Wholesale type erasure (`Z(17)↔Z(23)`, `F(7)↔F(13)`, `G1.Elem↔G2.Elem↔Str`, `Secret→Public`, `Bits(128) xor Bits(256)` all pass `oven check` with `0 error(s)`).
+  - `DEEP-SYN-03`: Call-site argument types discarded (`let _ = ...`); mutable variable type-changing reassignment passes `oven check` with `0 error(s)`.
+  - `DEEP-SYN-04`: Local reassignment (`let mut m = m1; ...; m = m2`) or storing `pad` in `{ 0: pad }` / `[pad]` bypasses BOTH `E_TYPE_NONCE_REUSE` AND `BRK-25`.
+  - `DEEP-SYN-05`: Parameter `[secret]` bracket attributes silently dropped (disabling `@constant_time`); duplicate `claim:`/`threat:`/`bound:` headers silently overwrite earlier ones; effect rows discard arbitrary garbage.
+- **Evaluator, Algebra & Stdlib Runtime (`deep_eval_stdlib.md` — 4 additional `CRITICAL`):**
+  - `DEEP-EVAL-02`: `ZKP.prove`/`SigmaBullets.prove` & `verify` ignore the statement-witness relation and prove a freshly hashed dummy scalar (`ZKP.verify(7*G, ZKP.prove(7*G, 999999)) == true`, `SigmaBullets.verify("dlog", "0 == 1", ...) == true`).
+  - `DEEP-EVAL-03`: Wesolowski `VDF.verify` accepts the $O(1)$ forgery `(y = 0, pi = 0)` for every `g`, `T = 10^9`, and `N >= 3`.
+  - `DEEP-EVAL-04`: `Pr[e1] == Pr[e2]` bypasses `EV-01` confidence intervals, comparing raw 1,000-trial point estimates (`assert(Pr[f(1e-6)] == Pr[1 == 2])` passes `oven test` with `Inconclusive: 0`).
+  - `DEEP-EVAL-05`: `P256`/`Ristretto255`/`BLS12_381` `is_on_curve` ignores curve identity (returns `true` for points from other curves), accepts non-canonical `x + p`, and `ec_add`/`ec_scalar_mul` skip curve/torsion validation.
+
+### 4.2 High & Medium Deep-Dive Findings Summary (36 `HIGH`, 13 `MED` — full details in `exploration/deep_*.md`)
+- **Syntax/IR (`deep_syntax_ir.md`):** `DEEP-SYN-06` (`@constant_time` 6 bypasses), `DEEP-SYN-07` (`QReg` no-cloning 6 bypasses), `DEEP-SYN-08` (L3 `decreases` 4 bypasses), `DEEP-SYN-09` (cross-party `HKDF` bypass), `DEEP-SYN-10` (Adequacy Gate 4/7 & zero-leakage bypasses), `DEEP-SYN-11` (bit-width suffix lexer/parser collision), `DEEP-SYN-12` (multi-kind scheme/AEAD/alias/duplicate-decl gaps), `DEEP-SYN-13` (degenerate `Bits(0)`/`Bits(-8)`/`Z(0)`/`F(4)`), `DEEP-SYN-14` (block-comment indentation break), `DEEP-SYN-15` (`E_SYN_AMBIGUOUS_XOR` alias bypass).
+- **Eval/Stdlib (`deep_eval_stdlib.md`):** `DEEP-EVAL-06` (`FROST`/`AdaptorSig` accept identity PK `O` & `(O, 0)`), `DEEP-EVAL-07` (`Shamir.split` `n >= p` leaks plaintext at `x = p`), `DEEP-EVAL-08` (`Rabin`/`GM`/`Paillier` bogus/unvalidated outputs), `DEEP-EVAL-09` (AST vs VM `Byte` bitwise divergence), `DEEP-EVAL-10` (`exec_protocol` flat scope overwrites across parties), `DEEP-EVAL-11` (`ThresholdExp` string literal re-triggers `EV-02` hardcoded `sk_s=1`), `DEEP-EVAL-12` (`OnHandler` silently ignored in protocols/functionalities), `DEEP-EVAL-13` (composite-modulus `Matrix` det/inv false singular errors), `DEEP-EVAL-14` (`Bits(8)`/`Bytes(1)` sample as `Int`, `Bits(5)||Bits(12)` → 24 bits), `DEEP-EVAL-16` (`Bits(-8)` OOM SIGABRT, `Set(Bool,-1)` panic, `uniform(0..=i128::MAX)` wrap), `DEEP-EVAL-17` (`1 clmul -1` infinite loop), `DEEP-EVAL-18` (`abs(-2^127)` & `1<<127` wrap, `0^-1 = inf`), `DEEP-EVAL-19` (cross-ring/field `<` & `GF` degree promotion), `DEEP-EVAL-20` (`<-$` accepts deterministic RHS), `DEEP-EVAL-21` (`ElGamal` `r=0` & 6.67% Ristretto255 modulo bias).
+- **Lattice/Estimators (`deep_lattice_estimators.md`):** `DEEP-LAT-08` (`sample_gaussian` infinite hang & truncation), `DEEP-LAT-09` (`enum_svp` silent root abort on `f64` overflow), `DEEP-LAT-10` (`ScaledGso` collapses 2D lattices to 1D), `DEEP-LAT-11` (`discrete_gauss` 10.4% TVD bias, also `DEEP-EVAL-15`), `DEEP-LAT-12` (`lpn.rs` double-counts $2^b$, `ml-dsa-*` omits MSIS, `dual_attack` plateau & ES-13 residual, `sd.rs` BJMM), `DEEP-LAT-13` (GNFS +4..6.6 b overestimate, negative `beta_sis=-5` → `1196 b`, `Z_p^*`/composite/pairing DDH undetected), `DEEP-LAT-14` (silent `lll`/`bkz`/`--synthesize-params` clamping), `DEEP-LAT-15` (`sd.rs`/`mq.rs` missing validation).
+- **Solvers/ZK (`deep_solver_zk.md`):** `DEEP-SLV-10` (ZK name-based heuristics `priv_*`/`amount`/`range_check`), `DEEP-SLV-12` (`salt==salt` bypass, `and`/`Pow>8` disables AC4, local reassignment false UNSAT), `DEEP-SLV-13` (`Ac4Result::Unknown` exits `0` as `NO WITNESS`), `DEEP-SLV-14` (`HiGHS` `UnboundedOrInfeasible` mapping & fallback clamping), `DEEP-SLV-15` (`CdclSolver` literal `0` strip & LRAT duplicate-literal divergence).
+- **Kernel (`deep_kernel_rewrite.md`):** `DEEP-KRN-15` (`infoflow.rs` misses implicit flows, renamed secrets, `hash_leak`, `FakeEnc`), `DEEP-KRN-RO1` (`tag_bits=0`, `threshold=0`, `modulus=1`, `ZMod(0)` collapse).
+- **Cryptanalysis/CLI/LaTeX/WASM (`deep_cryptanalysis_aux.md`):** `DEEP-AUX-08` (`run_l1_falsifier` defaults JSON/WASM verdict to `"Baked"`, `wasm::roast` swallows test errors), `DEEP-AUX-09` (`BRK-22`/`23` `param_name_is_key`), `DEEP-AUX-10` (`ConcurrentRosDetector` dead-code bypass, overlaps `DEEP-SLV-11`), `DEEP-AUX-11` (`BRK-25` bypassed by 3-tuple `(c1,c2,c3)`), `DEEP-AUX-12` (`verify-artifact` awards `SILVER` to empty file & unclaimed Caesar), `DEEP-AUX-13` (`resolve` calls 40 primitives "L3-certified" when 0/13 stdlib files certify), `DEEP-AUX-14` (`proofoven-latex` drops theorems/admits/`with:` base/threat headers & corrupts `~=_s`), `DEEP-AUX-15` (`mutate --suite soundness` counts `✓ BAKED` as `KILLED` via private checks), `DEEP-AUX-16` (`NONCE-REUSE` FP on long-term AES-GCM key; `trace_equiv` FP on `if diff(0,1)==0: 42 else: 42`).
+
+### 4.3 `KI-02` Root Cause Identified (`deep_cryptanalysis_aux.md`)
+Per-file `verify-artifact` profiling across all 13 `compiler/crates/proofoven-eval/stdlib/*.oven` files isolated ~2.5–2.6 s of the 2.98 s total to two files:
+1. `frontier_modes.oven` (`882–1408 ms`): Stage 2 cipher probing drives `complete_subtree_cover` to `CA_EVAL_MAX_STEPS = 200_000` (`W_ATTACK_INCONCLUSIVE`).
+2. `frontier_advanced.oven` (`1036–1760 ms`): Stage 3 saturates two large e-graphs hitting `KI-01` (`Red_FROST_Forking`: 1,353 nodes / 18 iters; `Red_BSW07_Pairing`: 1,959 nodes / 19 iters).
