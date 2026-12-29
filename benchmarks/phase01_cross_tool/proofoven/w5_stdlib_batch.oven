@@ -7,7 +7,7 @@ key = hex"00010203 04050607 08090a0b 0c0d0e0f"
 expected = hex"69c4e0d8 6a7b0430 d8cdb780 70b4c55a"
 
 for i in 0..500:
-  ct = AES128.encrypt(pt, key)
+  ct = AES128.encrypt(pt = pt, key = key)
   assert(ct == expected)
   h = SHA256(ct || i)
   assert(|h| == 32)

@@ -1089,14 +1089,36 @@ fn collect_primitive_subcomponent_trace(source: &str, start_step: usize) -> Vec<
                 let after = &r2[pos + pat.len()..];
                 if let Some(end) = after.find(')') {
                     let args = split_call_args_top_level(&after[..end]);
-                    let key = args
-                        .first()
-                        .and_then(|a| parse_simple_literal_bytes(a, &bindings))
-                        .unwrap_or_else(|| vec![0u8; 16]);
-                    let pt = args
-                        .get(1)
-                        .and_then(|a| parse_simple_literal_bytes(a, &bindings))
-                        .unwrap_or_else(|| vec![0u8; 16]);
+                    let mut key: Option<Vec<u8>> = None;
+                    let mut pt: Option<Vec<u8>> = None;
+                    let mut positional: Vec<&str> = Vec::new();
+                    for raw in &args {
+                        let raw = raw.trim();
+                        if let Some((name, rhs)) = raw.split_once('=') {
+                            let name = name.trim();
+                            let rhs = rhs.trim();
+                            let val = parse_simple_literal_bytes(rhs, &bindings);
+                            match name {
+                                "key" => key = val,
+                                "pt" | "ct" | "data" => pt = val,
+                                _ => {}
+                            }
+                        } else {
+                            positional.push(raw);
+                        }
+                    }
+                    if key.is_none() {
+                        key = positional
+                            .first()
+                            .and_then(|a| parse_simple_literal_bytes(a, &bindings));
+                    }
+                    if pt.is_none() {
+                        pt = positional
+                            .get(1)
+                            .and_then(|a| parse_simple_literal_bytes(a, &bindings));
+                    }
+                    let key = key.unwrap_or_else(|| vec![0u8; 16]);
+                    let pt = pt.unwrap_or_else(|| vec![0u8; 16]);
                     events.extend(trace_aes128_primitive(&key, &pt, &mut step));
                     r2 = &after[end + 1..];
                 } else {

@@ -26,9 +26,9 @@ module Crypto:
       k <-$ uniform(Byte[16])
       return k
     enc(k: Byte[16], m: Byte[16]) -> Byte[16]:
-      return AES128.encrypt(m, k)
+      return AES128.encrypt(pt = m, key = k)
     dec(k: Byte[16], c: Byte[16]) -> Byte[16]:
-      return AES128.decrypt(c, k)
+      return AES128.decrypt(ct = c, key = k)
 
 protocol HiddenCiphertext:
   round 1:
@@ -88,9 +88,9 @@ scheme Cipher is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], m: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(m, k)
+    return AES128.encrypt(pt = m, key = k)
   decrypt(k: Byte[16], c: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(c, k)
+    return AES128.decrypt(ct = c, key = k)
 
 protocol MixedFlow:
   round 1:

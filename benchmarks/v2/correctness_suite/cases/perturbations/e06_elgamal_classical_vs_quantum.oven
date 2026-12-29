@@ -18,7 +18,7 @@ module E06_ElGamal_ClassicalVsQuantum(secparam lambda = 128):
 
     round 1:
       Receiver:
-        (sk, pk) = ElGamal.keygen()
+        (pk, sk) = ElGamal.keygen()
       Receiver -> Sender: pk
 
     round 2:

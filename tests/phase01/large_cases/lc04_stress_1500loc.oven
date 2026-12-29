@@ -21,7 +21,7 @@ module StressMod_01(secparam lambda = 128):
 
   protocol Proto_01(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_01")
+    oracles  H: RandomOracle("stress/mod_01")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -58,7 +58,7 @@ module StressMod_02(secparam lambda = 128):
 
   protocol Proto_02(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_02")
+    oracles  H: RandomOracle("stress/mod_02")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -95,7 +95,7 @@ module StressMod_03(secparam lambda = 128):
 
   protocol Proto_03(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_03")
+    oracles  H: RandomOracle("stress/mod_03")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -132,7 +132,7 @@ module StressMod_04(secparam lambda = 128):
 
   protocol Proto_04(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_04")
+    oracles  H: RandomOracle("stress/mod_04")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -169,7 +169,7 @@ module StressMod_05(secparam lambda = 128):
 
   protocol Proto_05(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_05")
+    oracles  H: RandomOracle("stress/mod_05")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -206,7 +206,7 @@ module StressMod_06(secparam lambda = 128):
 
   protocol Proto_06(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_06")
+    oracles  H: RandomOracle("stress/mod_06")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -243,7 +243,7 @@ module StressMod_07(secparam lambda = 128):
 
   protocol Proto_07(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_07")
+    oracles  H: RandomOracle("stress/mod_07")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -280,7 +280,7 @@ module StressMod_08(secparam lambda = 128):
 
   protocol Proto_08(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_08")
+    oracles  H: RandomOracle("stress/mod_08")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -317,7 +317,7 @@ module StressMod_09(secparam lambda = 128):
 
   protocol Proto_09(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_09")
+    oracles  H: RandomOracle("stress/mod_09")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -354,7 +354,7 @@ module StressMod_10(secparam lambda = 128):
 
   protocol Proto_10(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_10")
+    oracles  H: RandomOracle("stress/mod_10")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -391,7 +391,7 @@ module StressMod_11(secparam lambda = 128):
 
   protocol Proto_11(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_11")
+    oracles  H: RandomOracle("stress/mod_11")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -428,7 +428,7 @@ module StressMod_12(secparam lambda = 128):
 
   protocol Proto_12(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_12")
+    oracles  H: RandomOracle("stress/mod_12")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -465,7 +465,7 @@ module StressMod_13(secparam lambda = 128):
 
   protocol Proto_13(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_13")
+    oracles  H: RandomOracle("stress/mod_13")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -502,7 +502,7 @@ module StressMod_14(secparam lambda = 128):
 
   protocol Proto_14(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_14")
+    oracles  H: RandomOracle("stress/mod_14")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -539,7 +539,7 @@ module StressMod_15(secparam lambda = 128):
 
   protocol Proto_15(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_15")
+    oracles  H: RandomOracle("stress/mod_15")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -576,7 +576,7 @@ module StressMod_16(secparam lambda = 128):
 
   protocol Proto_16(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_16")
+    oracles  H: RandomOracle("stress/mod_16")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -613,7 +613,7 @@ module StressMod_17(secparam lambda = 128):
 
   protocol Proto_17(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_17")
+    oracles  H: RandomOracle("stress/mod_17")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -650,7 +650,7 @@ module StressMod_18(secparam lambda = 128):
 
   protocol Proto_18(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_18")
+    oracles  H: RandomOracle("stress/mod_18")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -687,7 +687,7 @@ module StressMod_19(secparam lambda = 128):
 
   protocol Proto_19(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_19")
+    oracles  H: RandomOracle("stress/mod_19")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -724,7 +724,7 @@ module StressMod_20(secparam lambda = 128):
 
   protocol Proto_20(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_20")
+    oracles  H: RandomOracle("stress/mod_20")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -761,7 +761,7 @@ module StressMod_21(secparam lambda = 128):
 
   protocol Proto_21(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_21")
+    oracles  H: RandomOracle("stress/mod_21")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -798,7 +798,7 @@ module StressMod_22(secparam lambda = 128):
 
   protocol Proto_22(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_22")
+    oracles  H: RandomOracle("stress/mod_22")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -835,7 +835,7 @@ module StressMod_23(secparam lambda = 128):
 
   protocol Proto_23(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_23")
+    oracles  H: RandomOracle("stress/mod_23")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -872,7 +872,7 @@ module StressMod_24(secparam lambda = 128):
 
   protocol Proto_24(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_24")
+    oracles  H: RandomOracle("stress/mod_24")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -909,7 +909,7 @@ module StressMod_25(secparam lambda = 128):
 
   protocol Proto_25(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_25")
+    oracles  H: RandomOracle("stress/mod_25")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -946,7 +946,7 @@ module StressMod_26(secparam lambda = 128):
 
   protocol Proto_26(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_26")
+    oracles  H: RandomOracle("stress/mod_26")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -983,7 +983,7 @@ module StressMod_27(secparam lambda = 128):
 
   protocol Proto_27(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_27")
+    oracles  H: RandomOracle("stress/mod_27")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1020,7 +1020,7 @@ module StressMod_28(secparam lambda = 128):
 
   protocol Proto_28(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_28")
+    oracles  H: RandomOracle("stress/mod_28")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1057,7 +1057,7 @@ module StressMod_29(secparam lambda = 128):
 
   protocol Proto_29(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_29")
+    oracles  H: RandomOracle("stress/mod_29")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1094,7 +1094,7 @@ module StressMod_30(secparam lambda = 128):
 
   protocol Proto_30(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_30")
+    oracles  H: RandomOracle("stress/mod_30")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -1131,7 +1131,7 @@ module StressMod_31(secparam lambda = 128):
 
   protocol Proto_31(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_31")
+    oracles  H: RandomOracle("stress/mod_31")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1168,7 +1168,7 @@ module StressMod_32(secparam lambda = 128):
 
   protocol Proto_32(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_32")
+    oracles  H: RandomOracle("stress/mod_32")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1205,7 +1205,7 @@ module StressMod_33(secparam lambda = 128):
 
   protocol Proto_33(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_33")
+    oracles  H: RandomOracle("stress/mod_33")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1242,7 +1242,7 @@ module StressMod_34(secparam lambda = 128):
 
   protocol Proto_34(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_34")
+    oracles  H: RandomOracle("stress/mod_34")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -1279,7 +1279,7 @@ module StressMod_35(secparam lambda = 128):
 
   protocol Proto_35(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_35")
+    oracles  H: RandomOracle("stress/mod_35")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1316,7 +1316,7 @@ module StressMod_36(secparam lambda = 128):
 
   protocol Proto_36(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_36")
+    oracles  H: RandomOracle("stress/mod_36")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1353,7 +1353,7 @@ module StressMod_37(secparam lambda = 128):
 
   protocol Proto_37(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_37")
+    oracles  H: RandomOracle("stress/mod_37")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1390,7 +1390,7 @@ module StressMod_38(secparam lambda = 128):
 
   protocol Proto_38(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_38")
+    oracles  H: RandomOracle("stress/mod_38")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -1427,7 +1427,7 @@ module StressMod_39(secparam lambda = 128):
 
   protocol Proto_39(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_39")
+    oracles  H: RandomOracle("stress/mod_39")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1464,7 +1464,7 @@ module StressMod_40(secparam lambda = 128):
 
   protocol Proto_40(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_40")
+    oracles  H: RandomOracle("stress/mod_40")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1501,7 +1501,7 @@ module StressMod_41(secparam lambda = 128):
 
   protocol Proto_41(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_41")
+    oracles  H: RandomOracle("stress/mod_41")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1538,7 +1538,7 @@ module StressMod_42(secparam lambda = 128):
 
   protocol Proto_42(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_42")
+    oracles  H: RandomOracle("stress/mod_42")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -1575,7 +1575,7 @@ module StressMod_43(secparam lambda = 128):
 
   protocol Proto_43(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_43")
+    oracles  H: RandomOracle("stress/mod_43")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1612,7 +1612,7 @@ module StressMod_44(secparam lambda = 128):
 
   protocol Proto_44(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_44")
+    oracles  H: RandomOracle("stress/mod_44")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1649,7 +1649,7 @@ module StressMod_45(secparam lambda = 128):
 
   protocol Proto_45(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_45")
+    oracles  H: RandomOracle("stress/mod_45")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1686,7 +1686,7 @@ module StressMod_46(secparam lambda = 128):
 
   protocol Proto_46(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_46")
+    oracles  H: RandomOracle("stress/mod_46")
   :
     state: last_r = 0
     round r in 1..=4:
@@ -1723,7 +1723,7 @@ module StressMod_47(secparam lambda = 128):
 
   protocol Proto_47(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_47")
+    oracles  H: RandomOracle("stress/mod_47")
   :
     state: last_r = 0
     round r in 1..=5:
@@ -1760,7 +1760,7 @@ module StressMod_48(secparam lambda = 128):
 
   protocol Proto_48(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_48")
+    oracles  H: RandomOracle("stress/mod_48")
   :
     state: last_r = 0
     round r in 1..=2:
@@ -1797,7 +1797,7 @@ module StressMod_49(secparam lambda = 128):
 
   protocol Proto_49(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_49")
+    oracles  H: RandomOracle("stress/mod_49")
   :
     state: last_r = 0
     round r in 1..=3:
@@ -1834,7 +1834,7 @@ module StressMod_50(secparam lambda = 128):
 
   protocol Proto_50(G: PrimeOrderGroup(lambda))
     assuming DDH(G)
-    oracles  H: ROM("stress/mod_50")
+    oracles  H: RandomOracle("stress/mod_50")
   :
     state: last_r = 0
     round r in 1..=4:

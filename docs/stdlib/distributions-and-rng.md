@@ -33,12 +33,12 @@ ProofOven provides executable probability distributions, statistical distance / 
 #### Runnable Examples (Samplers, `choose(xs, k)`, & Statistical Distance)
 
 ```oven
-import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, choose, tvd, entropy, min_entropy}
+import std.dist.{uniform, bernoulli, cbd, discrete_gauss, laplace, choose, tvd, shannon_entropy, min_entropy}
 
 test "Distributions, subset sampling, and statistical estimators":
   // 1. Lattice noise: CBD(2) and discrete Gaussian
   cbd_samples = [ <-$ cbd(2) | _ in 0..2048 ]
-  h = entropy(cbd_samples)
+  h = shannon_entropy(cbd_samples)
   assert(h > 1.7 and h < 2.3, "CBD(2) entropy out of expected range")
   g_noise = discrete_gauss(3.2)
   assert(g_noise >= -40 and g_noise <= 40)

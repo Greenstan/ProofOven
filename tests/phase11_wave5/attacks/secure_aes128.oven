@@ -8,7 +8,7 @@ module RealAES128:
       return k
 
     fn encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
-      return AES128.encrypt(pt, key)
+      return AES128.encrypt(pt = pt, key = key)
 
     fn decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]:
-      return AES128.decrypt(ct, key)
+      return AES128.decrypt(ct = ct, key = key)

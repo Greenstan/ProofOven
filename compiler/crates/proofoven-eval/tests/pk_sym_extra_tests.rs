@@ -54,8 +54,8 @@ assert(tag1 == tag2)
 assert(Ascon.decrypt(k16, n16, "", ct1, tag1) == Utf8("hello"))
 assert(std.crypto.Ascon.open(k16, n16, "", ct2, tag2) == Utf8("hello"))
 
-let b = SPECK.encrypt(k16, n16)
-assert(std.crypto.SPECK.decrypt(k16, b) == n16)
+let b = SPECK.encrypt(key = k16, pt = n16)
+assert(std.crypto.SPECK.decrypt(key = k16, ct = b) == n16)
 
 // STD-13: small toy RSA keys require explicit allow_insecure_bits=true opt-in
 // RFC 8017 OAEP-SHA256 overhead is 2*32 + 2 = 66 bytes (528 bits), so use 768-bit key here
@@ -402,28 +402,28 @@ fn run_speck_kats() -> Bool:
   let k32 = Hex("0001080910111819")
   let p32 = Utf8("Lite")
   let c32 = Hex("f24268a8")
-  assert(SPECK.encrypt_32_64(k32, p32) == c32)
-  assert(SPECK.decrypt_32_64(k32, c32) == p32)
-  assert(SPECK.encrypt(k32, p32) == c32)
-  assert(SPECK.decrypt(k32, c32) == p32)
+  assert(SPECK.encrypt_32_64(key = k32, pt = p32) == c32)
+  assert(SPECK.decrypt_32_64(key = k32, ct = c32) == p32)
+  assert(SPECK.encrypt(key = k32, pt = p32) == c32)
+  assert(SPECK.decrypt(key = k32, ct = c32) == p32)
 
   // SPECK-64/128
   let k64 = Hex("0001020308090a0b1011121318191a1b")
   let p64 = Utf8("-Cutter;")
   let c64 = Hex("8b024e4548a56f8c")
-  assert(SPECK.encrypt_64_128(k64, p64) == c64)
-  assert(SPECK.decrypt_64_128(k64, c64) == p64)
-  assert(SPECK.encrypt(k64, p64) == c64)
-  assert(SPECK.decrypt(k64, c64) == p64)
+  assert(SPECK.encrypt_64_128(key = k64, pt = p64) == c64)
+  assert(SPECK.decrypt_64_128(key = k64, ct = c64) == p64)
+  assert(SPECK.encrypt(key = k64, pt = p64) == c64)
+  assert(SPECK.decrypt(key = k64, ct = c64) == p64)
 
   // SPECK-128/128
   let k128 = Hex("000102030405060708090a0b0c0d0e0f")
   let p128 = Utf8(" made it equival")
   let c128 = Hex("180d575cdffe60786532787951985da6")
-  assert(SPECK.encrypt_128_128(k128, p128) == c128)
-  assert(SPECK.decrypt_128_128(k128, c128) == p128)
-  assert(SPECK.encrypt(k128, p128) == c128)
-  assert(SPECK.decrypt(k128, c128) == p128)
+  assert(SPECK.encrypt_128_128(key = k128, pt = p128) == c128)
+  assert(SPECK.decrypt_128_128(key = k128, ct = c128) == p128)
+  assert(SPECK.encrypt(key = k128, pt = p128) == c128)
+  assert(SPECK.decrypt(key = k128, ct = c128) == p128)
 
   // Single 32-bit SPECK-64 ARX round check
   let (x1, y1) = SPECK.encrypt_round(0x3b726574, 0x7475432d, 0x03020100)
@@ -441,7 +441,7 @@ run_speck_kats()
     assert_eq!(vm_rep.last_value, ast_rep.last_value);
 
     // Unsupported (key_len, block_len) must return an error
-    let bad = parse_ok(r#"SPECK.encrypt(Hex("001122"), Hex("aabbccdd"))"#);
+    let bad = parse_ok(r#"SPECK.encrypt(key = Hex("001122"), pt = Hex("aabbccdd"))"#);
     assert!(roast_file(&bad, EvalOptions::default()).is_err());
 }
 

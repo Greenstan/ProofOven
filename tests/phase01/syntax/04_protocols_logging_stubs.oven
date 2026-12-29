@@ -9,7 +9,7 @@ stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 
 // 1. Manual 2-round Commit-Reveal protocol
 protocol CommitReveal
-  oracles H: ROM("commit_reveal/v1")
+  oracles H: RandomOracle("commit_reveal/v1")
 :
   round 1:
     Alice: r <-$ uniform(Bits(128))
@@ -25,7 +25,7 @@ protocol CommitReveal
 
 // 2. Loop-driven multi-round hash chain protocol
 protocol PingPongChain(rounds: Nat)
-  oracles H: ROM("pingpong/v1")
+  oracles H: RandomOracle("pingpong/v1")
 :
   state: last_r = 0, digest = 0x00:256
 

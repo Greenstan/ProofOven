@@ -14,7 +14,7 @@ module EX03_Pietrzak_VDF(secparam lambda = 128, log_T = 4):
   protocol PietrzakVDF
     assuming LowOrder(N), RSW(N, T)
     threat   malicious evaluator (PPT, depth < T)
-    oracles  H_halve: ROM("ex03/pietrzak_halving")
+    oracles  H_halve: RandomOracle("ex03/pietrzak_halving")
   :
     parties: [Challenger, Evaluator, Verifier]
 

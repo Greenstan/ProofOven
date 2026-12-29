@@ -23,7 +23,7 @@ module B10_MultiProtocol_Suite(secparam lambda = 128, epochs = 4):
     realizes F_AKE
     assuming DDH(G), PRF(SHA256)
     threat   malicious active (PPT)
-    oracles  H_ake: ROM("b10/nsl_ds_ake")
+    oracles  H_ake: RandomOracle("b10/nsl_ds_ake")
   :
     parties: [Alice, Bob]
     state:   last_round = 0

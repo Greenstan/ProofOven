@@ -3,7 +3,7 @@
 // additively homomorphic ElGamal + SigmaBullets ZKP under malicious static 1-of-2.
 
 level L3
-import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.RandomOracle
 import std.hash.SHA256
 import std.assump.{DDH, DLOG}
 
@@ -37,7 +37,7 @@ module PSI_SUM_Suite(secparam lambda = 128, delta = 4, v_max = 1024):
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("psi_sum/w")
+    oracles  H: RandomOracle("psi_sum/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc_sum = enc.zero()

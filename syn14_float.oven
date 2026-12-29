@@ -1,0 +1,4 @@
+level L1
+test "float overflow":
+  x = 1e999
+  assert(true)

@@ -432,7 +432,7 @@ pub fn call(
                 for b in chunk {
                     let bit = b.as_i128()?;
                     if bit != 0 && bit != 1 {
-                        return Err(format!("from_bits expects bits to be 0 or 1, got {bit}"));
+                        return Err(format!("from_bits expects bits 0 or 1, got {bit}"));
                     }
                     byte = (byte << 1) | (bit as u8);
                 }

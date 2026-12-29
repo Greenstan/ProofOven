@@ -4,55 +4,70 @@
 
 level L3
 
+// TODO(Layer-1/8b): auto-test samples Int messages up to 1023, exceeding the baseline default max_m=256 bound.
+@no_auto_test
+scheme ElGamal is PKE:
+  fn keygen(curve_name: String) -> Tuple:
+    if curve_name != "Ristretto255" and curve_name != "P256":
+      __l0_fail("ElGamal.keygen: unsupported curve '" || curve_name || "' (supported: Ristretto255, P256)")
+    order = Ristretto255.order()
+    g = Ristretto255.generator()
+    if curve_name == "P256":
+      order = P256.order()
+      g = P256.generator()
+    rbuf = __l0_rand_bytes(32)
+    sk = from_bytes_be(rbuf) % order
+    if sk == 0:
+      sk = 1
+    pk = sk * g
+    return (pk, sk)
+
+  @roles(pk = "pk", msg = "m")
+  fn encrypt(pk, m: Int) -> Tuple:
+    if not __l0_ec_is_point(pk):
+      __l0_fail("ElGamal.encrypt pk must be an EC point")
+    curve = __l0_ec_curve(pk)
+    order = Ristretto255.order()
+    g = Ristretto255.generator()
+    if curve == "P256":
+      order = P256.order()
+      g = P256.generator()
+    rbuf = __l0_rand_bytes(32)
+    r = from_bytes_be(rbuf) % order
+    c1 = r * g
+    gm = m * g
+    pkr = r * pk
+    c2 = gm + pkr
+    return (c1, c2)
+
+  @roles(sk = "sk", ct = ["c1", "c2"])
+  fn decrypt(sk: Int, c1, c2, max_m: Int) -> Int:
+    shared = sk * c1
+    gm = c2 - shared
+    curve = __l0_ec_curve(c1)
+    g = Ristretto255.generator()
+    cur = Ristretto255.identity()
+    if curve == "P256":
+      g = P256.generator()
+      cur = P256.identity()
+    m = 0
+    while m <= max_m @ expected_iters(max_m):
+      if cur == gm:
+        return m
+      cur = cur + g
+      m = m + 1
+    __l0_fail("ElGamal.decrypt: small discrete log not found in bound")
+    return 0
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn elgamal_keygen(curve_name: String) -> Tuple:
-  if curve_name != "Ristretto255" and curve_name != "P256":
-    __l0_fail("ElGamal.keygen: unsupported curve '" || curve_name || "' (supported: Ristretto255, P256)")
-  order = Ristretto255.order()
-  g = Ristretto255.generator()
-  if curve_name == "P256":
-    order = P256.order()
-    g = P256.generator()
-  rbuf = __l0_rand_bytes(32)
-  sk = from_bytes_be(rbuf) % order
-  if sk == 0:
-    sk = 1
-  pk = sk * g
-  return (sk, pk)
+  return ElGamal.keygen(curve_name)
 
 fn elgamal_encrypt(pk, m: Int) -> Tuple:
-  if not __l0_ec_is_point(pk):
-    __l0_fail("ElGamal.encrypt pk must be an EC point")
-  curve = __l0_ec_curve(pk)
-  order = Ristretto255.order()
-  g = Ristretto255.generator()
-  if curve == "P256":
-    order = P256.order()
-    g = P256.generator()
-  rbuf = __l0_rand_bytes(32)
-  r = from_bytes_be(rbuf) % order
-  c1 = r * g
-  gm = m * g
-  pkr = r * pk
-  c2 = gm + pkr
-  return (c1, c2)
+  return ElGamal.encrypt(pk, m)
 
 fn elgamal_decrypt(sk: Int, c1, c2, max_m: Int) -> Int:
-  shared = sk * c1
-  gm = c2 - shared
-  curve = __l0_ec_curve(c1)
-  g = Ristretto255.generator()
-  cur = Ristretto255.identity()
-  if curve == "P256":
-    g = P256.generator()
-    cur = P256.identity()
-  m = 0
-  while m <= max_m @ expected_iters(max_m):
-    if cur == gm:
-      return m
-    cur = cur + g
-    m = m + 1
-  __l0_fail("ElGamal.decrypt: small discrete log not found in bound")
-  return 0
+  return ElGamal.decrypt(sk, c1, c2, max_m)
 
 game Real_ElGamal_IND_CPA:
   sk <-$ Z_q

@@ -24,9 +24,9 @@ scheme Shift is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 "#;
 
 #[test]
@@ -117,9 +117,9 @@ scheme RandShift is SymEnc:
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
     r <-$ uniform(Byte[16])
-    return AES128.encrypt(pt xor r, k)
+    return AES128.encrypt(pt = pt xor r, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 
 fn bad(k: Byte[16], ct: Byte[16]):
   return RandShift.encrypt^-1(k, ct)

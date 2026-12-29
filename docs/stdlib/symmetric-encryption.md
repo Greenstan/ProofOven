@@ -18,13 +18,19 @@ Block ciphers, authenticated encryption (AEAD), NIST confidentiality modes, stre
 
 #### API & Signatures
 
-- `AES128.encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]`
-- `AES128.decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]`
+- `AES128.encrypt(key: Byte[16], pt: Byte[16]) -> Byte[16]`
+- `AES128.decrypt(key: Byte[16], ct: Byte[16]) -> Byte[16]`
+
+> **Deprecation release (Phase 11 Step 8b):** the canonical order is key-first. Because `key` and
+> `pt`/`ct` are both `Byte[16]`, positional calls are rejected during the deprecation release with
+> `E_AMBIGUOUS_ARG_ORDER`; use explicit named arguments (`key = ...`, `pt = ...` / `ct = ...`).
+> Key-first positional calls become legal one release later. Run
+> `python3 scripts/codemod_step8b.py --rule arg-order-8b` to migrate existing call sites.
 
 | Parameter | Type | Constraints / Notes |
 | :--- | :--- | :--- |
-| `pt` / `ct` | `Byte[16]` (or 16-byte `hex"..."`) | Single 128-bit AES block (must be exactly 16 bytes; plaintext/ciphertext comes **first**) |
-| `key` | `Byte[16]` (or 16-byte `hex"..."`) | 128-bit AES key (must be exactly 16 bytes; comes **second**) |
+| `key` | `Byte[16]` (or 16-byte `hex"..."`) | 128-bit AES key (must be exactly 16 bytes; comes **first**) |
+| `pt` / `ct` | `Byte[16]` (or 16-byte `hex"..."`) | Single 128-bit AES block (must be exactly 16 bytes; comes **second**) |
 | **Returns** | `Byte[16]` | 16-byte ciphertext or plaintext block |
 
 #### Runnable Examples (Single Block & CTR Mode + Encrypt-then-MAC)
@@ -36,14 +42,14 @@ import std.bytes.{to_bytes_be, xor_bytes}
 test "NIST FIPS 197 AES-128 Appendix B (single block)":
   pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
   key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
-  ct  = AES128.encrypt(pt, key)
+  ct  = AES128.encrypt(pt = pt, key = key)
   assert(ct == hex"3925841d 02dc09fb dc118597 196a0b32")
-  assert(AES128.decrypt(ct, key) == pt)
+  assert(AES128.decrypt(ct = ct, key = key) == pt)
 
 // Safe multi-block usage: AES-128-CTR + HMAC-SHA256 (Encrypt-then-MAC)
 fn aes_ctr_block(key: Byte[16], nonce12: Byte[12], ctr: Nat, blk: Byte[16]) -> Byte[16]:
   counter_blk = nonce12 || to_bytes_be(ctr, 4)
-  keystream   = AES128.encrypt(counter_blk, key)
+  keystream   = AES128.encrypt(pt = counter_blk, key = key)
   xor_bytes(blk, keystream)
 
 test "AES-128-CTR + HMAC-SHA256 authenticated block":
@@ -286,18 +292,24 @@ test "RFC 8439 ChaCha20-Poly1305 AEAD seal and open":
 
 #### API & Signatures
 
-- `AES_CFB.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
-- `AES_CFB.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
-- `AES_OFB.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
-- `AES_OFB.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
-- `AES_CTR.encrypt(data: Byte[*] | Str, key: Byte[16], iv: Byte[16]) -> Byte[*]`
-- `AES_CTR.decrypt(data: Byte[*], key: Byte[16], iv: Byte[16]) -> Byte[*]`
+- `AES_CFB.encrypt(key: Byte[16], iv: Byte[16], data: Byte[*] | Str) -> Byte[*]`
+- `AES_CFB.decrypt(key: Byte[16], iv: Byte[16], data: Byte[*]) -> Byte[*]`
+- `AES_OFB.encrypt(key: Byte[16], iv: Byte[16], data: Byte[*] | Str) -> Byte[*]`
+- `AES_OFB.decrypt(key: Byte[16], iv: Byte[16], data: Byte[*]) -> Byte[*]`
+- `AES_CTR.encrypt(key: Byte[16], iv: Byte[16], data: Byte[*] | Str) -> Byte[*]`
+- `AES_CTR.decrypt(key: Byte[16], iv: Byte[16], data: Byte[*]) -> Byte[*]`
+
+> **Deprecation release (Phase 11 Step 8b):** key-first positional order is canonical, but because
+> `key`, `iv`, and `data` are all byte strings, positional calls are rejected with
+> `E_AMBIGUOUS_ARG_ORDER` during the deprecation release. Pass named arguments
+> (`key = ...`, `iv = ...`, `data = ...`, or the aliases `pt = ...` / `ct = ...` for `data`); key-first
+> positional calls become legal one release later.
 
 | Parameter | Type | Constraints / Notes |
 | :--- | :--- | :--- |
-| `data` | `Byte[*] \| Str` | Arbitrary-length plaintext or ciphertext (comes **first**, matching `AES128.encrypt(pt, key)`) |
-| `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key) |
-| `iv` | `Byte[16]` | 16-byte initialization vector (`CFB`/`OFB`) or initial 128-bit counter block (`CTR`) |
+| `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key; comes **first**) |
+| `iv` | `Byte[16]` | 16-byte initialization vector (`CFB`/`OFB`) or initial 128-bit counter block (`CTR`; comes **second**) |
+| `data` | `Byte[*] \| Str` | Arbitrary-length plaintext or ciphertext (comes **third**; named alias `pt`/`ct` accepted for encryption/decryption) |
 | **Returns** | `Byte[*]` | Encrypted or decrypted bytes of identical length to `data` |
 
 #### Runnable Example (CFB, OFB & CTR + Encrypt-then-MAC)
@@ -311,19 +323,19 @@ test "NIST SP 800-38A AES-128 CFB, OFB, and CTR round-trips":
   iv  = hex"000102030405060708090a0b0c0d0e0f"
   msg = "Confidentiality-only mode -- pair with MAC!"
 
-  c_cfb = AES_CFB.encrypt(msg, key, iv)
-  assert(Utf8.decode(AES_CFB.decrypt(c_cfb, key, iv)) == msg)
+  c_cfb = AES_CFB.encrypt(data = msg, key = key, iv = iv)
+  assert(Utf8.decode(AES_CFB.decrypt(data = c_cfb, key = key, iv = iv)) == msg)
 
-  c_ofb = AES_OFB.encrypt(msg, key, iv)
-  assert(Utf8.decode(AES_OFB.decrypt(c_ofb, key, iv)) == msg)
+  c_ofb = AES_OFB.encrypt(data = msg, key = key, iv = iv)
+  assert(Utf8.decode(AES_OFB.decrypt(data = c_ofb, key = key, iv = iv)) == msg)
 
-  c_ctr = AES_CTR.encrypt(msg, key, iv)
-  assert(Utf8.decode(AES_CTR.decrypt(c_ctr, key, iv)) == msg)
+  c_ctr = AES_CTR.encrypt(data = msg, key = key, iv = iv)
+  assert(Utf8.decode(AES_CTR.decrypt(data = c_ctr, key = key, iv = iv)) == msg)
 
   // Always authenticate confidentiality-only ciphertexts (e.g., Encrypt-then-MAC)
   mac_k = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-  tag   = AES_CMAC.mac(mac_k, iv || c_ctr)
-  assert(AES_CMAC.verify(mac_k, iv || c_ctr, tag))
+  tag   = AES_CMAC.mac(key = mac_k, msg = iv || c_ctr)
+  assert(AES_CMAC.verify(key = mac_k, msg = iv || c_ctr, tag = tag))
 ```
 
 #### Further Reading
@@ -339,9 +351,9 @@ ProofOven supports opt-in, zero-overhead subcomponent tracing for symmetric prim
 
 #### API & Signatures
 
-- `AES128_trace(pt: Byte[16], key: Byte[16]) -> Map`
+- `AES128_trace(key: Byte[16], pt: Byte[16]) -> Map`
   - Returns a map with:
-    - `"ciphertext"`: `Byte[16]` (matches `AES128.encrypt(pt, key)` bit-for-bit)
+    - `"ciphertext"`: `Byte[16]` (matches `AES128.encrypt(key = key, pt = pt)` bit-for-bit)
     - `"initial_state"`: `Byte[16]` (state after initial `AddRoundKey` with `round_keys[0]`)
     - `"round_keys"`: `Byte[16][11]` (expanded FIPS 197 key schedule `K_0..K_10`)
     - `"rounds"`: list of 10 round maps (`1..=10`), each containing `"round"`, `"after_sub_bytes"`, `"after_shift_rows"`, `"after_mix_columns"`, and `"after_add_round_key"`
@@ -360,8 +372,8 @@ test "Step-by-step AES128_trace and ChaCha20_trace":
   // 1. FIPS 197 Appendix B traced block
   pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
   key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
-  t_aes = AES128_trace(pt, key)
-  assert(t_aes.ciphertext == AES128.encrypt(pt, key))
+  t_aes = AES128_trace(pt = pt, key = key)
+  assert(t_aes.ciphertext == AES128.encrypt(pt = pt, key = key))
   assert(len(t_aes.round_keys) == 11)
   assert(len(t_aes.rounds) == 10)
   assert(t_aes.rounds[9].after_add_round_key == t_aes.ciphertext)
@@ -395,7 +407,7 @@ Both `SPECK` and `Ascon` ship as concrete, pure-Rust `#![forbid(unsafe_code)]`, 
 
 #### API & Signatures
 
-- `SPECK.encrypt(key: Byte[16], pt: Byte[16]) -> Byte[16]` / `SPECK.decrypt(key: Byte[16], ct: Byte[16]) -> Byte[16]` *(default `SPECK-128/128`)*
+- `SPECK.encrypt(key: Byte[16], pt: Byte[16]) -> Byte[16]` / `SPECK.decrypt(key: Byte[16], ct: Byte[16]) -> Byte[16]` *(default `SPECK-128/128`; positional calls require named arguments during the Step 8b deprecation release)*
 - `SPECK.encrypt_32_64(key: Byte[8], pt: Byte[4]) -> Byte[4]` / `SPECK.decrypt_32_64(key: Byte[8], ct: Byte[4]) -> Byte[4]` *(22 rounds, 32-bit block / 64-bit key)*
 - `SPECK.encrypt_64_128(key: Byte[16], pt: Byte[8]) -> Byte[8]` / `SPECK.decrypt_64_128(key: Byte[16], ct: Byte[8]) -> Byte[8]` *(27 rounds, 64-bit block / 128-bit key)*
 - `SPECK.encrypt_128_128(key: Byte[16], pt: Byte[16]) -> Byte[16]` / `SPECK.decrypt_128_128(key: Byte[16], ct: Byte[16]) -> Byte[16]` *(32 rounds, 128-bit block / 128-bit key)*
@@ -409,20 +421,20 @@ test "SPECK-128/128, SPECK-64/128, and SPECK-32/64 round-trips":
   // 1. Default SPECK-128/128 (16-byte key, 16-byte block)
   k128 = hex"0f0e0d0c0b0a0908 0706050403020100"
   p128 = hex"6c61766975716520 7469206564616d20"
-  c128 = SPECK.encrypt(k128, p128)
-  assert(c128 == SPECK.encrypt_128_128(k128, p128))
-  assert(SPECK.decrypt(k128, c128) == p128)
+  c128 = SPECK.encrypt(key = k128, pt = p128)
+  assert(c128 == SPECK.encrypt_128_128(key = k128, pt = p128))
+  assert(SPECK.decrypt(key = k128, ct = c128) == p128)
 
   // 2. SPECK-64/128 (16-byte key, 8-byte block)
   p64 = hex"3b726574 7475432d"
-  c64 = SPECK.encrypt_64_128(k128, p64)
-  assert(SPECK.decrypt_64_128(k128, c64) == p64)
+  c64 = SPECK.encrypt_64_128(key = k128, pt = p64)
+  assert(SPECK.decrypt_64_128(key = k128, ct = c64) == p64)
 
   // 3. SPECK-32/64 (8-byte key, 4-byte block)
   k64 = hex"19181110 09080100"
   p32 = hex"6574694c"
-  c32 = SPECK.encrypt_32_64(k64, p32)
-  assert(SPECK.decrypt_32_64(k64, c32) == p32)
+  c32 = SPECK.encrypt_32_64(key = k64, pt = p32)
+  assert(SPECK.decrypt_32_64(key = k64, ct = c32) == p32)
 ```
 
 #### Further Reading

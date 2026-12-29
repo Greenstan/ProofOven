@@ -215,6 +215,9 @@ fn seal_etm(ek: Byte[32], mk: Byte[32], nonce: Byte[12], msg: Str) -> (Byte[*], 
 - `AES_CMAC.mac(key: Byte[16], msg: Byte[*] | Str) -> Byte[16]`
 - `AES_CMAC.verify(key: Byte[16], msg: Byte[*] | Str, tag: Byte[16]) -> Bool`
 
+> **Deprecation release (Phase 11 Step 8b):** positional calls to `AES_CMAC.mac`/`verify` are
+> rejected with `E_AMBIGUOUS_ARG_ORDER`; use named arguments (`key = ...`, `msg = ...`, `tag = ...`).
+
 | Parameter | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `key` | `Byte[16]` | Exactly 16 bytes (AES-128 key) |
@@ -231,15 +234,15 @@ test "RFC 4493 AES-128-CMAC empty and non-empty vectors":
   key = hex"2b7e151628aed2a6abf7158809cf4f3c"
 
   // RFC 4493 Example 1: empty message
-  tag0 = AES_CMAC.mac(key, hex"")
+  tag0 = AES_CMAC.mac(key = key, msg = hex"")
   assert(tag0 == hex"bb1d6929e95937287fa37d129b756746")
-  assert(AES_CMAC.verify(key, hex"", tag0))
+  assert(AES_CMAC.verify(key = key, msg = hex"", tag = tag0))
 
   // RFC 4493 Example 2: 16-byte message
   msg16 = hex"6bc1bee22e409f96e93d7e117393172a"
-  tag16 = AES_CMAC.mac(key, msg16)
+  tag16 = AES_CMAC.mac(key = key, msg = msg16)
   assert(tag16 == hex"070a16b46b4d4144f79bdd9dd04a287c")
-  assert(AES_CMAC.verify(key, msg16, tag16))
+  assert(AES_CMAC.verify(key = key, msg = msg16, tag = tag16))
 ```
 
 #### Further Reading

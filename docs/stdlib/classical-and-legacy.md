@@ -218,7 +218,7 @@ import std.crypto.AES128
 
 fn ecb_encrypt_two_blocks(key: Byte[16], b1: Byte[16], b2: Byte[16]) -> (Byte[16], Byte[16]):
   // BROKEN: identical blocks produce identical ciphertexts (caught by BRK-ECB)
-  (AES128.encrypt(key, b1), AES128.encrypt(key, b2))
+  (AES128.encrypt(key = key, pt = b1), AES128.encrypt(key = key, pt = b2))
 
 test "ECB leaks equal plaintext blocks":
   k = hex"00010203 04050607 08090a0b 0c0d0e0f"

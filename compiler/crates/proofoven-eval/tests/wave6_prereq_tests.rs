@@ -160,8 +160,8 @@ fn std10_bad_bit_and_chunk_sizes_rejected() {
     for (expr, needle) in [
         ("from_bits([2])", "bits 0 or 1"),
         ("chunks([1, 2], -1)", "non-negative"),
-        ("pad_10star(hex\"01\", -1)", "non-negative"),
-        ("to_bytes_be(1, -1)", "non-negative"),
+        ("pad_10star(hex\"01\", -1)", "block size must be > 0"),
+        ("to_bytes_be(1, -1)", "byte length must be a positive integer"),
     ] {
         assert_both_err(&format!("std10_{expr}"), expr, needle);
     }

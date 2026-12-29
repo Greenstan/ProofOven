@@ -13,6 +13,7 @@ pub mod protocol_check;
 pub mod primitives;
 pub mod resolve;
 pub mod schemes;
+pub mod stdlib_api;
 pub mod threat;
 pub mod type_canon;
 pub mod typecheck;

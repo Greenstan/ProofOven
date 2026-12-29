@@ -13,7 +13,7 @@ module A07_Schnorr_Strong_FS(secparam lambda = 128):
   protocol SchnorrStrongFS
     assuming DLOG(G)
     threat   malicious static (PPT)
-    oracles  H_fs: ROM("a07/schnorr_strong_fs")
+    oracles  H_fs: RandomOracle("a07/schnorr_strong_fs")
   :
     parties: [Prover, Verifier]
 

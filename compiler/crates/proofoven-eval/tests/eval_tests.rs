@@ -104,7 +104,7 @@ fn test_aes128_fips197_c1_and_differential_builtin() {
     );
 
     let e_builtin = parse_ok(
-        r#"Hex.encode(AES128.encrypt(Hex("00112233445566778899aabbccddeeff"), Hex("000102030405060708090a0b0c0d0e0f")))"#,
+        r#"Hex.encode(AES128.encrypt(pt = Hex("00112233445566778899aabbccddeeff"), key = Hex("000102030405060708090a0b0c0d0e0f")))"#,
     );
     let expr_builtin = match &e_builtin.items[0].node {
         proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(e)) => e.clone(),
@@ -115,7 +115,7 @@ fn test_aes128_fips197_c1_and_differential_builtin() {
 
     // Decrypt round-trip via built-in
     let e_dec = parse_ok(
-        r#"Hex.encode(AES128.decrypt(Hex("69c4e0d86a7b0430d8cdb78070b4c55a"), Hex("000102030405060708090a0b0c0d0e0f")))"#,
+        r#"Hex.encode(AES128.decrypt(ct = Hex("69c4e0d86a7b0430d8cdb78070b4c55a"), key = Hex("000102030405060708090a0b0c0d0e0f")))"#,
     );
     let expr_dec = match &e_dec.items[0].node {
         proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(e)) => e.clone(),

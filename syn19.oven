@@ -1,0 +1,2 @@
+fn f() -> Int:
+  return sum([x + y | x in 0..2 | y in 0..2])

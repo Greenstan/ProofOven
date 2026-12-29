@@ -567,16 +567,16 @@ pub fn call(
         })(),
         "AES128_trace" => (|| {
             if pos_args.len() != 2 {
-                return Err("AES128_trace(pt, key) expects 2 arguments".to_string());
+                return Err("AES128_trace(key, pt) expects 2 arguments".to_string());
             }
-            let pt_v = pos_args[0].as_bytes()?;
-            let key_v = pos_args[1].as_bytes()?;
-            let pt: [u8; 16] = pt_v
-                .try_into()
-                .map_err(|_| "AES128_trace requires a 16-byte plaintext".to_string())?;
+            let key_v = pos_args[0].as_bytes()?;
+            let pt_v = pos_args[1].as_bytes()?;
             let key: [u8; 16] = key_v
                 .try_into()
                 .map_err(|_| "AES128_trace requires a 16-byte key".to_string())?;
+            let pt: [u8; 16] = pt_v
+                .try_into()
+                .map_err(|_| "AES128_trace requires a 16-byte plaintext".to_string())?;
             Ok(aes128_trace_value(&pt, &key))
         })(),
         "ChaCha20_trace" => (|| {

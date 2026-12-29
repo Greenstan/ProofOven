@@ -205,9 +205,9 @@ module ClaimKeyDemo(secparam lambda = 128):
       k <-$ Bits(16)
       return k
     encrypt(k: Bits(16), m: Bytes) -> Bytes:
-      return AES128.encrypt(m, k)
+      return AES128.encrypt(pt = m, key = k)
     decrypt(k: Bits(16), c: Bytes) -> Bytes:
-      return AES128.decrypt(c, k)
+      return AES128.decrypt(ct = c, key = k)
 
   theorem tiny_key_prp
     assuming PRP(AES128)

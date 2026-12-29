@@ -25,9 +25,9 @@ scheme StreamCipher is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 "#;
 
 #[test]
@@ -64,9 +64,9 @@ scheme BoxAead is SymEnc + Aead:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 
 protocol AuthChannel:
   round 1:
@@ -96,9 +96,9 @@ scheme MacScheme is MAC:
     k <-$ uniform(Byte[16])
     return k
   tag(k: Byte[16], m: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(m, k)
+    return AES128.encrypt(pt = m, key = k)
   verify(k: Byte[16], m: Byte[16], t: Byte[16]) -> Bool:
-    return t == AES128.encrypt(m, k)
+    return t == AES128.encrypt(pt = m, key = k)
 
 protocol EtMChannel:
   round 1:
@@ -130,9 +130,9 @@ module Crypto:
       k <-$ uniform(Byte[16])
       return k
     enc(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-      return AES128.encrypt(pt, k)
+      return AES128.encrypt(pt = pt, key = k)
     dec(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-      return AES128.decrypt(ct, k)
+      return AES128.decrypt(ct = ct, key = k)
 
 protocol QualChannel:
   round 1:

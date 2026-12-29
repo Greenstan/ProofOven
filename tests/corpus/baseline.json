@@ -5421,7 +5421,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/frontier_advanced.oven": {
         "error_codes": [],
@@ -8850,8 +8852,8 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 122,
-        "ok": 198,
+        "failed": 125,
+        "ok": 195,
         "planned": 0,
         "total": 320
       },
@@ -8906,8 +8908,8 @@
       }
     },
     "checked": 879,
-    "failed": 166,
-    "ok": 713,
+    "failed": 169,
+    "ok": 710,
     "planned": 19,
     "total": 898
   }

@@ -1648,7 +1648,7 @@ proof:
     whenToUse:
       'Place in a protocol header to name domain-separated random oracles accessed in rounds.',
     example: `protocol FSProto
-  oracles H: ROM("fs/challenge")
+  oracles H: RandomOracle("fs/challenge")
 :
   party P:
     output true`,

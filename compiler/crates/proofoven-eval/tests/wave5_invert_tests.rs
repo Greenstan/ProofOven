@@ -44,9 +44,9 @@ scheme Shift is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 
 test "scheme inverse":
   k = hex"000102030405060708090a0b0c0d0e0f"
@@ -69,9 +69,9 @@ scheme SwappedShift is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(pt: Byte[16], k: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 
 test "swapped role inverse":
   k = hex"000102030405060708090a0b0c0d0e0f"
@@ -319,9 +319,9 @@ scheme Box is SymEnc:
     k <-$ uniform(Byte[16])
     return k
   encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
-    return AES128.encrypt(pt, k)
+    return AES128.encrypt(pt = pt, key = k)
   decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
-    return AES128.decrypt(ct, k)
+    return AES128.decrypt(ct = ct, key = k)
 "#,
     )
     .expect("write helper.oven");

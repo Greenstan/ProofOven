@@ -19,7 +19,7 @@ module ToyProofSyntax(secparam lambda = 128, delta = 16):
     realizes F_Toy
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("toy/h")
+    oracles  H: RandomOracle("toy/h")
   :
     round r in 1..=delta:
       L: a <-$ Z_q

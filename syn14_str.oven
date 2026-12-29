@@ -1,0 +1,5 @@
+level L1
+test "newline str":
+  s = "a
+b"
+  assert(true)

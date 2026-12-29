@@ -276,7 +276,7 @@ test "Batch EC scalar multiplication across curves":
 
 #### API & Signatures
 
-- `ElGamal.keygen(curve?) -> (sk, pk)` — generates `(secret_scalar, public_point)`; `curve` defaults to `Ristretto255` (or pass `P256`)
+- `ElGamal.keygen(curve?) -> (pk, sk)` — generates `(public_point, secret_scalar)`; `curve` defaults to `Ristretto255` (or pass `P256`); unknown curves raise an error (`STD-15`). `ElGamal` is declared as `scheme ElGamal is PKE` (Phase 11 Step 8b).
 - `ElGamal.encrypt(pk, m: Int) -> (c1, c2)` — exponential ElGamal ciphertext `(g^r, g^m * pk^r)`
 - `ElGamal.decrypt(sk, ct, max_m?) -> Int` — decrypts `(c1, c2)` by small discrete-log search in `0..=max_m` (`max_m` defaults to `256`)
 - `ElGamal.ThresholdExp(curve?, threshold?)` : real cryptographic threshold additive-in-exponent ElGamal (`STD-06`) supporting `Ristretto255` (default), `P256`, and `Curve.P384` with zero ambient variable coupling:
@@ -289,8 +289,8 @@ test "Batch EC scalar multiplication across curves":
 
 | Parameter | Function | Default / Notes |
 | :--- | :--- | :--- |
-| `curve` *(optional)* | `ElGamal.keygen(curve?)` | `Ristretto255` (default) or `P256` |
-| `sk`, `pk` | Returned by `keygen` | **Note order:** returns `(sk, pk)` — secret scalar first, public point second |
+| `curve` *(optional)* | `ElGamal.keygen(curve?)` | `Ristretto255` (default) or `P256`; unsupported curves error |
+| `pk`, `sk` | Returned by `keygen` | **Note order:** returns `(pk, sk)` — public point first, secret scalar second (standard PKE `keygen` tuple order) |
 | `max_m` *(optional)* | `ElGamal.decrypt(sk, ct, max_m?)` | Defaults to `256`; raise `max_m` when decrypting larger sums (e.g., `1024`) |
 
 #### Runnable Examples (Default Curve, Explicit `P256`, & Additive Homomorphism)
@@ -300,8 +300,8 @@ import std.crypto.ElGamal
 import std.ec.P256
 
 test "ElGamal default curve, explicit P-256, and homomorphic addition":
-  // 1. Default curve (Ristretto255): returns (sk, pk)
-  (sk, pk) = ElGamal.keygen()
+  // 1. Default curve (Ristretto255): returns (pk, sk)
+  (pk, sk) = ElGamal.keygen()
   ct1 = ElGamal.encrypt(pk, 17)
   ct2 = ElGamal.encrypt(pk, 25)
   assert(ElGamal.decrypt(sk, ct1) == 17)
@@ -311,7 +311,7 @@ test "ElGamal default curve, explicit P-256, and homomorphic addition":
   assert(ElGamal.decrypt(sk, ct_sum) == 42)
 
   // 3. Explicit P-256 curve + custom max_m bound for larger plaintexts
-  (sk_p, pk_p) = ElGamal.keygen(P256)
+  (pk_p, sk_p) = ElGamal.keygen(P256)
   ct_big = ElGamal.encrypt(pk_p, 350)
   assert(ElGamal.decrypt(sk_p, ct_big, 500) == 350)
 ```

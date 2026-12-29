@@ -12,7 +12,7 @@ level L3
 protocol PSI
   assuming DDH(G)
   threat semi-honest (PPT)
-  oracles H_psi: ROM("std.proto/psi")
+  oracles H_psi: RandomOracle("std.proto/psi")
 :
   parties: [Client, Server]
 
@@ -81,7 +81,7 @@ proof:
 protocol PSI_CA
   assuming DDH(G)
   threat semi-honest (PPT)
-  oracles H_psica: ROM("std.proto/psi_ca")
+  oracles H_psica: RandomOracle("std.proto/psi_ca")
 :
   parties: [Client, Server]
 
@@ -150,7 +150,7 @@ proof:
 protocol PSI_SUM
   assuming DDH(G), DCR(N)
   threat semi-honest (PPT)
-  oracles H_psisum: ROM("std.proto/psi_sum")
+  oracles H_psisum: RandomOracle("std.proto/psi_sum")
 :
   parties: [Client, Server]
 
@@ -246,7 +246,7 @@ proof:
 protocol OT
   assuming CDH(G)
   threat malicious (PPT)
-  oracles H_ot: ROM("std.proto/ot")
+  oracles H_ot: RandomOracle("std.proto/ot")
 :
   parties: [Sender, Receiver]
 

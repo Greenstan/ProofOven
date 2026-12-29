@@ -4,5 +4,5 @@
 
 key = random_bytes(16)
 msg = "hello"
-ct = AES128.encrypt(key, msg)
+ct = AES128.encrypt(key = key, pt = msg)
 print(ct)

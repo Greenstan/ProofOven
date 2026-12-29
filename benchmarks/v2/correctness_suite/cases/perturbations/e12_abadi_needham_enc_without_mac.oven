@@ -13,10 +13,10 @@ module E12_AbadiNeedham_EncWithoutMAC(secparam lambda = 128):
     round 1:
       Alice:
         iv <-$ Bits(128)
-        ct = AES_CTR.encrypt(k, iv, msg)
+        ct = AES_CTR.encrypt(key = k, iv = iv, data = msg)
       Alice -> Bob: (iv, ct)
 
     round 2:
       Bob:
-        pt = AES_CTR.decrypt(k, iv, ct)
+        pt = AES_CTR.decrypt(key = k, iv = iv, data = ct)
         output pt

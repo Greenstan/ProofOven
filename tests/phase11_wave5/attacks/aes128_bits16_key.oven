@@ -13,10 +13,10 @@ module SmallKeyAES:
       return to_bytes_be(from_bytes_be(k), 16)
 
     fn encrypt(pt: Byte[16], key: Bits(16)) -> Byte[16]:
-      return AES128.encrypt(pt, expand16(key))
+      return AES128.encrypt(pt = pt, key = expand16(key))
 
     fn decrypt(ct: Byte[16], key: Bits(16)) -> Byte[16]:
-      return AES128.decrypt(ct, expand16(key))
+      return AES128.decrypt(ct = ct, key = expand16(key))
 
   theorem weak_aes128_ind_cpa
     threat chosen-plaintext adversary (PPT)

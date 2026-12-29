@@ -347,7 +347,7 @@ import std.cipher.AES128
 h = SHA256("abc")
 k = hex"000102030405060708090a0b0c0d0e0f"
 pt = hex"00112233445566778899aabbccddeeff"
-ct = AES128.encrypt(k, pt)
+ct = AES128.encrypt(key = k, pt = pt)
 print("done")
 "#,
     )

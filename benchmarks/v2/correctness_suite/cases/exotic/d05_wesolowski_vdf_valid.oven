@@ -11,7 +11,7 @@ module D05_Wesolowski_VDF_Valid(secparam lambda = 128, delay_T = 500):
   protocol WesolowskiVDF
     assuming AdaptiveRoot(N), RSW(N, delay_T)
     threat   malicious evaluator (PPT, depth < delay_T)
-    oracles  H_prime: ROM("d05/wesolowski_prime")
+    oracles  H_prime: RandomOracle("d05/wesolowski_prime")
   :
     parties: [Challenger, Evaluator, Verifier]
 

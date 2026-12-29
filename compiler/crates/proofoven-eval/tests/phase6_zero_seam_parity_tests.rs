@@ -440,8 +440,8 @@ fn mlkem_encaps_raw(pk: Bytes) -> (Bytes, Bytes):
 fn parity_ast_vm_symmetric_aes128_aes_gcm_chacha20_poly1305() {
     let src = r#"
 fn aes128_rt(pt: Bytes, key: Bytes) -> (Bytes, Bytes, Bool):
-  let ct = AES128.encrypt(pt, key)
-  let dec = AES128.decrypt(ct, key)
+  let ct = AES128.encrypt(pt = pt, key = key)
+  let dec = AES128.decrypt(ct = ct, key = key)
   return (ct, dec, dec == pt)
 
 fn aes_gcm_rt(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -> (Bytes, Bytes, Bytes, Bool):
@@ -715,8 +715,8 @@ fn chacha_aead_dec_raw(key: Bytes, nonce: Bytes, aad: Bytes, ct: Bytes, tag: Byt
 fn parity_ast_vm_speck_and_ascon() {
     let src = r#"
 fn speck_auto_rt(key: Bytes, pt: Bytes) -> (Bytes, Bytes, Bool):
-  let ct = SPECK.encrypt(key, pt)
-  let dec = SPECK.decrypt(key, ct)
+  let ct = SPECK.encrypt(key = key, pt = pt)
+  let dec = SPECK.decrypt(key = key, ct = ct)
   return (ct, dec, dec == pt)
 
 fn speck_round_op(x: Int, y: Int, k: Int) -> (Int, Int):

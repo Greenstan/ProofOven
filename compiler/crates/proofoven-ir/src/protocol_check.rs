@@ -15,7 +15,8 @@ use crate::lower::format_expr;
 use crate::primitives::{CapTag, ViewTrait};
 use crate::resolve::ThreatLevel;
 
-const ALLOWED_ORACLE_MODELS: &[&str] = &["ROM", "QROM", "AGM", "GGM"];
+// `RandomOracle` is canonical (Step 8b, STD-28); `ROM` is the deprecated alias and still accepted.
+const ALLOWED_ORACLE_MODELS: &[&str] = &["RandomOracle", "ROM", "QROM", "AGM", "GGM"];
 
 struct ScopeIndex {
     declared_assumptions: BTreeSet<String>,
@@ -364,7 +365,7 @@ fn check_oracle_model(
                 Some(format!(
                     "oracle '{oname}' in protocol '{owner}' must pass exactly one model/tag argument (e.g. `{model}(\"tag\")`)"
                 ))
-            } else if matches!(model, "ROM" | "QROM") && !matches!(args[0].value.node, Expr::Str(_)) {
+            } else if matches!(model, "RandomOracle" | "ROM" | "QROM") && !matches!(args[0].value.node, Expr::Str(_)) {
                 Some(format!(
                     "oracle '{oname}' in protocol '{owner}' uses `{model}` with a non-string tag; expected `{model}(\"...\")`"
                 ))
@@ -373,7 +374,7 @@ fn check_oracle_model(
             }
         }
         _ => Some(format!(
-            "oracle '{oname}' in protocol '{owner}' must be declared as `oracles {oname}: ROM(\"tag\")` (allowed models: {})",
+            "oracle '{oname}' in protocol '{owner}' must be declared as `oracles {oname}: RandomOracle(\"tag\")` (allowed models: {})",
             ALLOWED_ORACLE_MODELS.join(", ")
         )),
     };
@@ -387,7 +388,7 @@ fn check_oracle_model(
             )
             .with_cause(BurnCause::SyntaxOrTypeError)
             .with_repair(format!(
-                "Use a closed oracle model ({}), e.g. `oracles {oname}: ROM(\"domain/tag\")`.",
+                "Use a closed oracle model ({}), e.g. `oracles {oname}: RandomOracle(\"domain/tag\")`.",
                 ALLOWED_ORACLE_MODELS.join(", ")
             )),
         );

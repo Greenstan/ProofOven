@@ -61,7 +61,7 @@ Both styles compile to the exact same canonical `ProtoIR`.
 | **`requires`** | `requires ZKP.KnowledgeSoundness, ZKP.HVZK` | Declares primitive capabilities and assumptions checked by Adequacy Gate 3 and header resolution (`E_PROVER_UNKNOWN_ASSUMPTION` / `E_PROVER_UNKNOWN_ASSUMPTION_ARG` for unresolved names/arguments). Boolean preconditions such as `requires delta >= 1` are allowed. |
 | **`assuming`** | `assuming DDH(G), DLOG(G)` or `DDH(G) \| MLWE(...)` | Declares computational hardness assumptions checked by Adequacy Gate 4, header resolution, and `oven estimate` (unknown assumptions/arguments fail with `E_PROVER_UNKNOWN_ASSUMPTION` / `E_PROVER_UNKNOWN_ASSUMPTION_ARG`) |
 | **`threat`** | `threat <mode> [<adaptivity>] (<t-of-n>, <class>)` | `mode`: `semi-honest` \| `malicious` \| `covert`; `adaptivity`: `static` \| `adaptive`; `class`: `PPT` \| `QPT` \| `unbounded` |
-| **`oracles`** | `oracles H: ROM("tag"), G: QROM("tag2")` | Declares domain-separated oracle models from the closed set `ROM`, `QROM`, `AGM`, `GGM` (each with one argument; `ROM`/`QROM` tags must be string literals). Unknown models fail with `E_SYN_UNEXPECTED_TOKEN`; duplicate oracle names fail with `E_DUPLICATE_DECL`. |
+| **`oracles`** | `oracles H: RandomOracle("tag"), G: QROM("tag2")` | Declares domain-separated oracle models from the closed set `RandomOracle`, `QROM`, `AGM`, `GGM` (each with one argument; `RandomOracle`/`QROM` tags must be string literals). `ROM` is a deprecated alias of `RandomOracle` and still accepted for one release. Unknown models fail with `E_SYN_UNEXPECTED_TOKEN`; duplicate oracle names fail with `E_DUPLICATE_DECL`. |
 | **`channels`** | *(removed)* | Not implemented; `channels:` clauses are rejected with `E_SYN_UNEXPECTED_TOKEN`. Use inline message arrows `A -> B: expr` for transcripts and channel views. |
 
 Protocol header clauses are single-valued: repeating `parties`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, or `channels` in the same protocol header is a parse error. Duplicate top-level protocol names emit `E_DUPLICATE_DECL`.
@@ -109,7 +109,7 @@ protocol SchnorrID(G: PrimeOrderGroup(lambda))
 protocol ECDH_PSI(G: PrimeOrderGroup(lambda))
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("psi/h2g")
+  oracles  H: RandomOracle("psi/h2g")
 :
   round 1:
     C: a <-$ Z_q
@@ -131,7 +131,7 @@ protocol ECDH_PSI(G: PrimeOrderGroup(lambda))
 protocol PSI_SUM(G: PrimeOrderGroup(lambda))
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("psi_sum/h2g")
+  oracles  H: RandomOracle("psi_sum/h2g")
 :
   enc = ElGamal.Exp(G)
   round 1:
@@ -167,7 +167,7 @@ protocol MultiRound_PSICA(ZKP: SigmaBullets, delta: Nat, m_max: Nat)
   requires ZKP.KnowledgeSoundness, ZKP.HVZK
   assuming DDH(G), DLOG(G)
   threat   malicious static (1-of-2, PPT)
-  oracles  H: ROM("psica/round_w")
+  oracles  H: RandomOracle("psica/round_w")
 :
   enc = ElGamal.ThresholdExp(G, 2-of-2)
   state: last_round = 0, acc = enc.zero()

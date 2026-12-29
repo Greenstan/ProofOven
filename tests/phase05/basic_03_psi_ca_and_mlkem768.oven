@@ -26,7 +26,7 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
     realizes F_PSICA_PQ
     assuming MLWE(768), DDH(G)
     threat   semi-honest PPT
-    oracles  H_psi: ROM("basic03/psica_mlkem768")
+    oracles  H_psi: RandomOracle("basic03/psica_mlkem768")
   :
     parties: [Client, Server]
 

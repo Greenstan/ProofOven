@@ -20,11 +20,8 @@ const ALLOWED_NO_AUTO_TEST: &[&str] = &[
     "RSA_OAEP",
     "RSA_PSS",
     "Paillier",
+    "ElGamal",
     "OTP",
-    "DoubleDES",
-    "TripleDES",
-    "AES_ECB",
-    "AES_CBC_NoMAC",
     "TextbookRSA",
 ];
 
