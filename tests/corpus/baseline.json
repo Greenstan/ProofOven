@@ -5415,6 +5415,10 @@
       "specs/16-soundness-remediation/plan.md#block01": {
         "status": "planned",
         "tag": "planned"
+      },
+      "specs/18-key-freshness/plan.md#block01": {
+        "status": "planned",
+        "tag": "planned"
       }
     },
     "stdlib": {
@@ -7136,6 +7140,61 @@
         "verdict": null,
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_caesar.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_feistel.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave7/derived/derived_mul_unsupported.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_rotbits_unsupported.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave7/derived/derived_toy_spn.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
         ]
       },
       "tests/phase11_wave7/l2_xor_otp_symenc.oven": {
@@ -8920,8 +8979,8 @@
         "checked": 0,
         "failed": 0,
         "ok": 0,
-        "planned": 20,
-        "total": 20
+        "planned": 21,
+        "total": 21
       },
       "stdlib": {
         "checked": 13,
@@ -8931,11 +8990,11 @@
         "total": 13
       },
       "tests": {
-        "checked": 172,
+        "checked": 177,
         "failed": 8,
-        "ok": 164,
+        "ok": 169,
         "planned": 0,
-        "total": 172
+        "total": 177
       },
       "website": {
         "checked": 161,
@@ -8945,10 +9004,10 @@
         "total": 161
       }
     },
-    "checked": 882,
+    "checked": 887,
     "failed": 167,
-    "ok": 715,
-    "planned": 20,
-    "total": 902
+    "ok": 720,
+    "planned": 21,
+    "total": 908
   }
 }

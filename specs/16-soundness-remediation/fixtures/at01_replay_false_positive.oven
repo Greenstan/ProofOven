@@ -1,6 +1,4 @@
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 import std.assump.DLOG
 
 // Identical to example 06 Part B except the replay guard variable is named `lr`

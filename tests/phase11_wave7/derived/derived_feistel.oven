@@ -1,0 +1,14 @@
+// Spec 13 Step 7 (Wave 7): L3 derived decrypt for a 4-round Feistel cipher.
+level L3
+
+fn toy_round(r: Bits(64), k: Bits(64)) -> Bits(64):
+  (r & k) xor (r <<< 7)
+
+scheme DerivedFeistel is BlockCipher:
+  fn encrypt(block: (Bits(64), Bits(64)), keys: Bits(64)[4]) -> (Bits(64), Bits(64)):
+    (l, r) = block
+    for i in 0..4:
+      (l, r) = (r, l xor toy_round(r, keys[i]))
+    return (l, r)
+
+  decrypt = encrypt^-1

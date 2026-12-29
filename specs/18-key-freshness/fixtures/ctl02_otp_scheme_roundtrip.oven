@@ -1,0 +1,15 @@
+// Control: encrypting once and decrypting that ciphertext with the same pad is a single use.
+level L2
+import std.bytes.xor_bytes
+scheme MyPad is SymEnc:
+  fn keygen() -> Bytes:
+    k <-$ Bytes(32)
+    return k
+  fn encrypt(k: Bytes, m: Bytes) -> Bytes:
+    return xor_bytes(m, k)
+  fn decrypt(k: Bytes, c: Bytes) -> Bytes:
+    return xor_bytes(c, k)
+fn roundtrip(m: Bytes) -> Bytes:
+  k <-$ Bytes(32)
+  c = MyPad.encrypt(k, m)
+  return MyPad.decrypt(k, c)

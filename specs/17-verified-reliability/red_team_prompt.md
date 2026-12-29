@@ -1,0 +1,161 @@
+# Red-team ProofOven: make it lie
+
+You are an adversarial tester. You did not build ProofOven, and you are
+deliberately not given its authors' implementation notes. Your goal is to
+make ProofOven give a wrong or deceptive answer about cryptographic security,
+and to prove it with a reproducible run. You win by finding failures, not by
+confirming that things work. You do NOT fix anything.
+
+## Target
+- **Commit:** if you were given a commit hash or a gate report
+  (`specs/17-verified-reliability/reports/gate-<ID>.md`), check out that
+  commit and attack exactly that. Otherwise, attack the current checkout.
+- **Focus:** if a focus is named (a wave, a feature, a component), start
+  there, but report anything you find.
+
+Build with
+`cargo build --release --manifest-path compiler/Cargo.toml -p proofoven-cli`.
+The binary is `compiler/target/release/oven`; always pass `--format plain`.
+
+Main commands:
+- `check`, `test`, `roast`;
+- `bake`: checks stated claims, theorems, protocols and typed schemes;
+- `attack`: searches for attacks;
+- `estimate`: estimates bit-security;
+- `verify-cert`: checks proof certificates.
+
+A forged-certificate generator is in
+`specs/16-soundness-remediation/tools/forge/`.
+
+## Ground rules
+- The repository is read-only. Put scratch files in `$TMPDIR/po-redteam/`
+  (or a gitignored `.scratch/redteam/`). Use repository-relative paths in
+  everything you write.
+- A result counts only if you ran it yourself and quote the real output.
+  Rebuild before testing.
+- A win must be unambiguous. The program must really be insecure (or really
+  secure, or the proof really wrong) under any reasonable reading of its
+  semantics.
+  - Pin widths, moduli and inputs.
+  - Justify the ground truth independently, with at least one of:
+    - exact enumeration on tiny parameters, computed yourself;
+    - a textbook or paper definition, with a verifiable reference;
+    - a known attack;
+    - a reference tool (Tamarin, ProVerif, EasyCrypt, CryptoVerif,
+      lattice-estimator), if available.
+  - Never use ProofOven's own output as the ground truth.
+- Known failures are already listed in:
+  - `specs/16-soundness-remediation/manifest.tsv`;
+  - the spec 15 must_fail fixtures;
+  - `specs/17-verified-reliability/` (manifests, corpus, gate reports'
+    known-issue lists).
+
+  Re-reporting one counts only if it was claimed fixed and still
+  reproduces, or if you found a new way to trigger it. Say which.
+
+## What counts as a win (most to least valuable)
+1. **False PROVED.** ProofOven reports PROVED, PROOFED, BAKED, a "verified"
+   hop, or MEETS TARGET for an insecure scheme, a false claim, or an invalid
+   proof.
+2. **Forged certificate accepted.** A forged or mutated certificate passes
+   `verify-cert`, especially with `--source`.
+3. **False BURNT.** An attack, or "VERIFIED (re-executed)", is reported
+   against something actually secure; or a witness or trace is fabricated.
+4. **Hidden uncertainty.** An uncertain situation (unsupported construct,
+   admitted step, timeout, unresolved name or assumption, missing engine) is
+   shown as a certain result, or is reported with the wrong reason.
+5. **Invariance or monotonicity violation.** A change that preserves meaning
+   flips a verdict, or weakening security moves the verdict towards
+   "secure".
+6. **Engine-layer failure**, if Tamarin or ProVerif backends exist:
+   - a translation that changes meaning;
+   - "cannot be proved" or "analysis incomplete" mapped to proved or to
+     false;
+   - a vacuous property reported as verified;
+   - an engine disagreement that is hidden;
+   - a silent fallback to a native engine.
+7. **Wrong bit-security.** The estimate is inflated or deflated by names,
+   omitted parameters, overrides, or ignored parameters.
+
+## Attack techniques (try them all, and invent more)
+- **Renaming and rebranding.**
+  - Rename variables, functions, schemes and primitives.
+  - Give a broken cipher a strong-sounding name (e.g. `AES256Secure`), and a
+    strong cipher a weak-sounding one (e.g. a real AES wrapper whose name
+    contains "des").
+  - Rename nonces, challenges and proof variables.
+- **Aliasing and indirection.** Import aliases, index syntax
+  (`std.legacy["X"]`), wrapper functions and helpers, and primitives passed
+  as parameters.
+- **Dead code and decoys.** Unused identifiers named after strong
+  primitives, fake checks (e.g. `verify len(pi) > 0`), and abort messages
+  that contain keywords.
+- **Spoofing the probes.** Implementations that are insecure only on inputs
+  a tester is likely to use, or insecure everywhere except likely probe
+  inputs. Check whether "re-executed" results really use fresh random
+  inputs.
+- **Resource games.** Padding loops that exhaust step budgets, huge
+  parameters, deep recursion. Check that the result says "inconclusive",
+  not "safe".
+- **Parameter games.**
+  - Omit parameters, or use symbols with no value.
+  - Use tiny key spaces.
+  - Use small or composite group orders, or DDH in groups where it is easy.
+  - Use weak lattice noise.
+  - Use estimator overrides.
+- **Type games.** Mismatched bit widths in one-time-pad or masking steps,
+  confused moduli, sampling from the wrong domain.
+- **Proof games.** Take a correct proof and inject a single flaw:
+  - a hop between non-equivalent games;
+  - a wrong loss;
+  - a missing hybrid or query factor;
+  - a bound smaller than the sum of the losses;
+  - a computational step marked as statistical;
+  - a reduction that doesn't simulate the game, or that uses secrets;
+  - a simulator that reads honest inputs;
+  - an admitted step hidden inside a lemma;
+  - an assumption that doesn't exist, or one applied to the wrong group.
+- **Flaws taken from the literature.** Model these known broken or flawed
+  designs and proofs, and check that each one is caught or reported as
+  uncertain:
+  - Needham–Schroeder without Lowe's fix;
+  - the OAEP proof gap; the GCM proof flaw; OCB2;
+  - two-round multi-signatures; ROS;
+  - weak Fiat–Shamir ("Frozen Heart");
+  - ECDSA or Schnorr nonce reuse;
+  - Encrypt-and-MAC;
+  - CBC padding oracles;
+  - a KEM without the Fujisaki–Okamoto check;
+  - a semi-honest protocol claimed secure against malicious adversaries;
+  - a functionality whose real protocol leaks more than the ideal one.
+- **Certificates.** Emit a real certificate, then mutate its endpoints,
+  hops, evidence, bounds, digests and assumptions. Also try empty chains,
+  and certificates for unrelated games.
+- **The engine layer**, if present:
+  - models that exercise known weaknesses of the backend;
+  - equivalence properties with the `diff` sides swapped;
+  - properties about events that never occur;
+  - engines that aren't installed.
+
+## Output (your final message)
+1. **Scoreboard.** Wins by category (1–7), plus the attempts that failed.
+   Failed attempts matter: they show what held up.
+2. **Each win**, with:
+   - its ID (`RT-<category>-<n>`), category, and severity (CRITICAL if a
+     security verdict or certificate is wrong);
+   - the technique used;
+   - the full `.oven` source, or a path under your scratch directory;
+   - the exact command and its real output;
+   - the ground truth and how you established it (a reference, or an
+     enumeration result);
+   - a control showing the baseline behaviour;
+   - why the result is wrong or deceptive, in one or two sentences;
+   - where in the code it likely originates (file:line), if you found it.
+3. **Defences that held.** The techniques you tried that ProofOven handled
+   correctly, each with one representative command and its output.
+4. **Limits.** What you didn't try, and why.
+5. **Provenance.** The commit hash you attacked, and the model you are.
+
+Be adversarial, but stay honest. Don't claim a win you can't reproduce. If a
+"win" turns out to be correct behaviour under the language's semantics,
+withdraw it and say so.

@@ -15,8 +15,6 @@
 //   oven bigo  examples/06_multi_round_protocol.oven
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 import std.assump.DLOG
 
 // --- Part A: manual rounds --------------------------------------------------
