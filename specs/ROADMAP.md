@@ -157,7 +157,14 @@ flowchart LR
   - The semantics truncates every domain to ≤16 values and gives the adversary the whole game state.
   - Nine false programs bake `✓ BAKED`, one of them through live Lean. See [`specs/15-semantic-core-and-security-notions/plan.md`](15-semantic-core-and-security-notions/plan.md) §0.
 
-### Semantic Core & Security Notions → Phase 11 → Phase 12 *(Planned; unified order in spec 15 §8 and spec 14 §J.6)*
+### Phase 11 — First-Class `scheme` Bundles, Auto-Correctness & Function Inverses *(Waves 5–9; see [`specs/13-phase11-first-class-schemes/plan.md`](13-phase11-first-class-schemes/plan.md))*
+* **Status (2026-12-29):**
+  - **Waves 3–8 (Steps 0–8b):** implemented and covered by `tests/phase11_wave*`, `tests/phase11_slice1`, `tests/phase11_slices234`, and `phase8_self_hosted_parity_tests.rs`: scoped scheme/module namespaces, `is Kind` contracts for all eight kinds, explicit `claim: S is N` notion resolution, auto-generated correctness properties, analyzer integration, Tier A/B/C function inverses, functor schemes, stdlib scheme migration, and key-first Step 8b normalization with codemods.
+  - **Wave 7 (Step 7):** L3 `CoreV3Correct` certificates discharge supported hand-written `SymEnc`/`BlockCipher`/`Codec` obligations (finite exhaustion, XOR/OTP zip-with-key, modular-additive cancellation). Embedded Layer-1 stdlib scheme obligations are explicitly deferred with `W_SCHEME_ROUNDTRIP_UNTESTABLE` (security theorems certified separately), and per-step L3 inverse lemmas for Tier C derived inverses remain an explicit extension point.
+  - **Wave 9 (Step 9):** docs/website sync covers the Schemes guide, exact parser precedence tables with golden tests, `is` position rules, the `scheme` WASM playground preset, and corrected stdlib Layer-1 labels. Remaining audit decisions are tracked in spec 14 §J.8.
+* **Build:** `scheme` declarations with shorthand methods and alias members, `is Kind` contract checking and body warnings, `@auto_test`/`@correctness`/`@roles`/`@inverse` attributes, `f^-1`/`inv(f)` Tier A–D inverses, scheme-aware analyzers/estimators/attacks, explicit-claim gating, and the L3 scheme correctness certificate path.
+
+### Semantic Core & Security Notions → Phase 11 → Phase 12 *(unified order in spec 15 §8 and spec 14 §J.6)*
 * **[Spec 15](15-semantic-core-and-security-notions/plan.md), runs first:**
   - One Core for schemes, games, adversaries, reductions, functionalities and simulators.
   - Security notions (IND-CPA, EUF-CMA, …) and assumptions as library games.

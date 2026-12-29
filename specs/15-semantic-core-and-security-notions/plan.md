@@ -1,10 +1,10 @@
 # Semantic Core & Security Notions
 
-> **Status:** Planned, 2026-12-28. This spec runs **ahead of** Phase 11 (spec 13) Steps 2+ and reshapes Phase 12 (spec 14) Wave 1. See §8 for the unified order.
+> **Status:** Implemented through Slice 4 and fail-closed F1–F6 (2026-12-29): `CoreV3`, `CoreV3Mac`, `CoreV3Sim`, and `CoreV3Hybrid` plus their Rust `proofoven-certcheck` mirrors are covered by `tests/phase11_slice1`, `tests/phase11_slices234`, and differential Lean tests; F1–F6 fail-closed behavior is covered by Wave 1' tests. Later slices and unported tactics in §4.5/§5 remain explicit gaps. See §8 for the unified order.
 > **Evidence in this folder:**
 > - `spike/ElGamalSpike.lean`: a checked Lean proof (§1). `spike/adv_curve.py`: advantage curves.
 > - `fixtures/must_fail/`: 9 programs the current tool wrongly certifies.
-> - `tools/run_must_fail.sh`: bakes the fixtures and exits 1 while any of them is `BAKED`. Today it exits 1, 9 of 9 wrong.
+> - `tools/run_must_fail.sh`: bakes the fixtures and exits non-zero if any is `BAKED`; wired into CI and currently passes (0/9 baked).
 > - `tools/verdict_impact.py`: reproduces every corpus number in §0, §5 and §6.
 >
 > **Working tree note:** `main` carries large uncommitted changes (`prover.rs`, `game_lower.rs`, `parser.rs`, `ast.rs`, `eval.rs`, `typecheck.rs`, cryptanalysis, LaTeX). Don't revert or reformat them.

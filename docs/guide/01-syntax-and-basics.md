@@ -54,6 +54,8 @@ xor      true     false    forall   exists
 
 All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`, `is` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `const F = GF(2^8, 0x11B)`; the legacy `field F = ...` declaration is parsed as the same constant and is deprecated in favor of `const`), so you can still use them freely as ordinary variable names:
 
+`is` is contextual in exactly two positions: after a scheme header (`scheme S is SymEnc` or `scheme S(params) is Kind`) and between a scheme expression and a notion name inside a `theorem`/`lemma` claim (`claim: S is IND_CPA`). Everywhere else it is an ordinary identifier.
+
 ```oven
 fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) -> Bits(128):
   field = key xor state
@@ -98,25 +100,27 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation — never bi
 
 | Prec | Operators (Canonical ASCII) | Assoc | Meaning |
 | :---: | :--- | :---: | :--- |
-| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `x^-1`, `adjoint(U)` | Left | Call, index, slice, bit-range, field access, postfix inverse (`f^-1(x)` is `(f^-1)(x)`), unitary dagger |
-| **13** | `-x`, `~x`, `not x` / `!x`, `\|S\|` | Prefix | Arithmetic negation, bitwise NOT, logical NOT, cardinality |
-| **12** | `^` | Right | Exponentiation (`g^a`, `2^lambda`, `X^256`, `x ^ -2`) |
-| **11** | `tensor`, `after` / `@>` | Left | Tensor product, sequential package composition |
-| **10** | `*`, `/`, `%`, `clmul` | Left | Multiply, divide, modulo, carry-less multiply |
-| **9** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word, set difference `A - B`) |
-| **8** | `<<<`, `>>>`, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
-| **7** | `inter` | Left | Set intersection (binds tighter than `union`/`||`) |
-| **6.5** | `\|\|`, `union` | Left | Concatenation / parallel comp; set union |
-| **6** | `&` | Left | Bitwise AND |
-| **5** | `xor` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
-| **4** | `\|` | Left | Bitwise OR (bit exprs) / hybrid assumption OR (`assuming DDH \| MLWE`) |
-| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons (including basis-independent `L1 == L2` on `Lattice`), set subset (`<=`), set/lattice membership (`x in S`, `v in L`), indistinguishability |
-| **2** | `and`, `&&` | Left | Logical AND |
-| **1** | `or` | Left | Logical OR |
-| **0.5** | `\|>` | Left | Dataflow pipe (`x \|> f`, `x \|> g(a, b)`, `x \|> xor(k)`) |
-| **0** | `=>` ; `==>`, `<==>` | Right | Arrow function; logical implication & equivalence |
+| **19** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `x^-1`, `Type { field: value }`, `adjoint(U)` | Left | Postfix call, index, slice, bit-range, field access, postfix inverse (`f^-1(x)` is `(f^-1)(x)`), struct literal, unitary dagger |
+| **18** | `^` | Right | Exponentiation (`g^a`, `2^lambda`, `X^256`, `x ^ -2`; exact `^-1` is postfix inverse, not Pow) |
+| **17** | `-x`, `~x` | Prefix | Arithmetic negation and bitwise NOT (bind looser than `^`: `-2^2 = -4`, `-x^-1 = -(x^-1)`) |
+| **16** | `tensor`, `after` / `@>` | Left | Tensor product, sequential package composition |
+| **15** | `*`, `/`, `%`, `clmul` | Left | Multiply, divide, modulo, carry-less multiply |
+| **14** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word, set difference `A - B`) |
+| **13** | `<<<`, `>>>`, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
+| **12** | `inter` | Left | Set intersection (binds tighter than `union` / `\|\|`) |
+| **11** | `\|\|`, `union` | Left | Concatenation / parallel composition; set union |
+| **10** | `&` | Left | Bitwise AND |
+| **9** | `xor` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
+| **8** | `\|` | Left | Bitwise OR (bit exprs) / assumption disjunction (`assuming DDH \| MLWE`) |
+| **7** | `\|>` | Left | Dataflow pipe (`x \|> f`, `x \|> g(a, b)`, `x \|> xor(k)`) |
+| **6** | `..`, `..=` | Left | Ranges (`0..n`, `1..=n`); chained ranges parse left-associatively |
+| **5** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=`, `~=_c`, `~=_s`, `===` | Left | Comparisons (chained comparisons parse left-associatively), set subset (`<=`), membership (`in`), indistinguishability relations |
+| **4** | `not x` / `!x` | Prefix | Logical NOT (looser than comparisons, tighter than `and`: `not a == b` is `not (a == b)`) |
+| **3** | `and`, `&&` | Left | Logical AND |
+| **2** | `or` | Left | Logical OR |
+| **1** | `==>`, `<==>` ; `realizes`, `indiff` | Right (`==>`, `<==>`); Left (`realizes`, `indiff`) | Implication and equivalence; contextual realization/indifferentiability relations. All four share the lowest binding level: `A realizes F ==> B` parses `(A realizes F) ==> B`, while `A ==> B realizes F` parses `A ==> (B realizes F)` |
 
-*(Inner product uses `inner(a, b)` so `<` and `>` never collide with comparison operators. Compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` are statement-level.)*
+*(The table matches `Parser::parse_expr_bp` / `Parser::infix_op` exactly. `not` is looser than comparisons (`not a == b` is `not (a == b)`), `|>` is tighter than comparisons (`x |> f == y` is `(x |> f) == y`), and comparisons chain left-associatively (`a < b < c` parses `(a < b) < c`). Cardinality `|expr|` and inline sampling `<-$ expr` parse their operand at the next level above `|` (including `xor` and every tighter operator); the closing `|` belongs to the cardinality form. The arrow-function form `(x) => expr` / `x => expr` is a primary expression whose body extends as far right as possible, not an infix operator. Inner product uses `inner(a, b)` so `<` and `>` never collide with comparisons; compound assignments `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` are statement-level.)*
 
 ---
 
@@ -127,7 +131,7 @@ Literals infer their numeric, field, or bitvector type from context — eliminat
 | Literal / Type | Examples | Notes |
 | :--- | :--- | :--- |
 | **Integers & Modular Rings** | `Nat`, `Int`, `Z_26`, `Z_q`, `Z(n)`, `Z_p^*`, `F_p` | `0`, `1`, `0x63`, `3329` infer width/modulus from surrounding type; `Z(n)` creates a modular ring |
-| **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0^lambda`); `hex"0011 22_33"` / `HEX"..."` byte literals |
+| **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0:128`); `hex"0011 22_33"` / `HEX"..."` byte literals |
 | **Extension, Poly & Lattice Types** | `GF(2^k, poly)`, `PolyRing(Z_q, X^256 + 1)`, `Matrix(F, rows)`, `Lattice(rows)` | Integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; exact `BigInt` lattices via `std.lattice.Lattice` with `L1 == L2` (HNF) and `v in L` |
 | **Reals & Probabilities** | `Real`, `Rat`, `Float`, `FixedPoint` | Exact rationals (`1/4`, `2^-128`) for bounds & TVD |
 | **Collections & Records** | `T[n]`, `T[*]`, `Set(T)`, `Map(K, V)`, `struct`, `enum` | Fixed-length arrays, dynamic lists, finite sets, maps |

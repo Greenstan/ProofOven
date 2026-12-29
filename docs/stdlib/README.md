@@ -65,6 +65,8 @@ ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)
    - `legacy_modes.oven`: `DoubleDES`, `TripleDES`, `AES_ECB`, `AES_CBC_NoMAC`, `CBC_MAC`, `TextbookRSA`
    - `protocols.oven`: `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`
 
+   Layer-1 stdlib algorithms are ordinary `scheme` declarations (with legacy free-function aliases), so `S.method(...)` and the existing names resolve to the same canonical declarations.
+
    Every Layer-1 module is verified across **13,195+ 1-to-1 Rust parity checks** and **13/13 L3 `--certify-both` certifications** (18 L3 certs total across the 13 embedded modules).
 
 Clicking **View Code / View Implementation** on any primitive card on the documentation site opens the exact underlying `.oven` or Rust implementation directly (with **Load in Playground** enabled for all Layer-1 `.oven` primitives).

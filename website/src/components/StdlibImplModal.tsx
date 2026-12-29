@@ -151,7 +151,7 @@ export function StdlibImplModal({ impl, onClose }: StdlibImplModalProps) {
             </span>
             <span>
               {isOven
-                ? 'Executed by ProofOven VM and certified at L3'
+                ? 'Executed by ProofOven VM; scheme correctness is round-trip tested, with L3 correctness certificates deferred where lowering is unsupported'
                 : 'Pure safe Rust (#![forbid(unsafe_code)]) kernel slice'}
             </span>
           </div>

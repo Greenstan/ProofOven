@@ -1,6 +1,6 @@
 # Phase 11 — First-Class `scheme` Bundles, Auto-Correctness & Function Inverses (`f^-1`)
 
-> **Status:** Planned (not started). Written as a hand-off for an implementing agent.
+> **Status:** Implemented through Step 8b (Waves 3–8); Step 9 docs/website/bookkeeping delivered on this branch. Step 7 `CoreV3Correct` L3 certificates cover supported hand-written `SymEnc`/`BlockCipher`/`Codec` obligations; per-step L3 inverse lemmas for Tier C derived inverses and embedded-stdlib scheme correctness lowering remain explicit extension points (`W_SCHEME_ROUNDTRIP_UNTESTABLE`).
 > **Amended 2026-12-28** to integrate with the language audit (`specs/14-language-audit-remediation/plan.md`, §J). **Read §0 first.** Phase 11 now runs as Waves 3–9 of the unified execution order (spec 14 §J.6), and several steps have prerequisites from the audit.
 > **Amended again 2026-12-28 for spec 15** (`specs/15-semantic-core-and-security-notions/plan.md`). Spec 15 runs **ahead of** Steps 2+ and defines what an L3 certificate means. See the "Spec 15" block in §0.
 > **Working tree note:** at the time of writing, `main` carries large uncommitted Phase 10 changes (`specs/12-phase10-proof-certificate-v2/`, `proofoven-certcheck` V2, Lean `GameIr`). Do **not** revert or reformat them. Work on a branch, and rebase once Phase 10 lands.
@@ -374,6 +374,8 @@ Each step should land as its own reviewable change, with tests and docs.
 
 ### Step 7 — L3 certificates, tier D (§7.4)
 
+> **Implementation status (2026-12-29):** supported hand-written `SymEnc`/`BlockCipher`/`Codec` shapes are discharged by `CoreV3Correct` certificates (`tests/phase11_wave7`, `verify-cert --both`); PKE/KEM/MAC/Sig lowering and per-step derived-inverse L3 lemmas remain explicit extension points.
+
 > **[Audit] Gate:** Step 7 may not start until spec 14 PRF-01, PRF-16, PRF-17, PRF-18, PRF-19 and PRF-22 are closed. Today an unproved L3 theorem with declared games bakes `✓ BAKED summed=0`, and unproved lemmas are trusted as zero-loss. The V2 bridge fabricates games, evidence and bounds. `LeanWitnessV2 { live_verified: true }` is accepted offline. Bound algebra uses `f64`. Under those conditions an "unproved → `E_L3_ADMIT_FORBIDDEN`" rule would not hold. The `BijectiveSample` evidence for derived inverses must come **only from the deriver's output**, never from V2-bridge synthesis.
 >
 > **[Spec 15] Second gate:** Step 7 also waits for spec 15 G-S1. Closing the PRF items doesn't make a certificate *mean* anything: "a game returning 1 ≈ₛ a game returning 0" passes live Lean today (spec 15 `mf01`). The deriver's per-step inverse lemmas are therefore emitted as Core steps (uniform translation / bijection) that carry Lean soundness lemmas, inside the V3 certificate. The `CryptoExpr` step-chain format below is replaced by that.
@@ -402,6 +404,8 @@ Each step should land as its own reviewable change, with tests and docs.
 - **Role inference (§6.2)** is unchanged; it still handles user schemes in any order. Update the §6.2 example text to the new stdlib orders.
 
 ### Step 9 — Docs, roadmap, website
+
+> **Implementation status (2026-12-29):** Schemes docs, `is` position rules, exact precedence docs + golden parser tests, roadmap status, `scheme` playground preset/WASM doctest, stdlib Layer-1 label corrections, and spec 13/14/15 bookkeeping are delivered; remaining audit decisions are listed in spec 14 §J.8.
 
 - **`docs/guide/02-functions-and-pipelines.md`**: new section "Schemes", covering declaration, method styles, inferred vs `is` contract kinds and their requirements table, body-level warnings, auto-tests and `^-1`.
 - **`docs/guide/01-syntax-and-basics.md` §2**: add `is` to the contextual keyword list (recognised only in scheme heads and, per spec 15 D12, in `claim: S is N`).

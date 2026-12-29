@@ -489,24 +489,27 @@ type Nonce = Bits(96)`,
     name: 'scheme',
     kind: 'contextual',
     category: 'Declarations',
-    summary: 'Declares an abstract cryptographic scheme interface (e.g., AEAD, KEM, Signature).',
+    summary: 'Declares a first-class cryptographic scheme, optionally bound to a kind contract (SymEnc, PKE, KEM, Sig, MAC, Hash, Codec, BlockCipher).',
     whenToUse:
-      'Use to specify the contract (keygen, enc, dec, or prove/verify) that concrete implementations satisfy.',
-    example: `scheme SymmetricEnc:
-  fn enc(k: Bits(128), m: Bits(128)) -> Bits(128):
-    return m xor k
-  fn dec(k: Bits(128), c: Bits(128)) -> Bits(128):
-    return c xor k`,
-    guidePath: '/guide/04-zkp-and-contracts',
-    guideLabel: 'ZKP & contracts',
+      'Group keygen/encrypt/decrypt or other methods under one namespace; add `is Kind` for contract checks and round-trip testing, and state security with `claim: S is Notion` in a theorem.',
+    example: `scheme ShiftCipher is SymEnc:
+  keygen() -> Z_26:
+    k <-$ uniform(Z_26)
+    return k
+  encrypt(k: Z_26, pt: Z_26) -> Z_26:
+    return (pt + k) % 26
+  decrypt(k: Z_26, ct: Z_26) -> Z_26:
+    return (ct + 26 - k) % 26`,
+    guidePath: '/guide/02-functions-and-pipelines',
+    guideLabel: 'Functions & pipelines',
   },
   impl: {
     name: 'impl',
     kind: 'contextual',
     category: 'Declarations',
-    summary: 'Attaches methods or implements a scheme interface for a concrete type.',
+    summary: 'Legacy implementation block; parses but its body is ignored with W_IMPL_IGNORED.',
     whenToUse:
-      'Pair with scheme or struct to organize scheme algorithms or concrete instantiations of an abstract interface.',
+      'Prefer `scheme ... is Kind` for contracts; keep `impl` only while migrating older code (it has no lowering or runtime effect).',
     example: `impl SymmetricEnc for XorCipher:
   fn enc(k: Bits(128), m: Bits(128)) -> Bits(128):
     return m xor k

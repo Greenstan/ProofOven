@@ -31,7 +31,9 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 `import`, `module`, `fn`, `if`, `then`, `else`, `match`, `for`, `while`, `loop`, `break`, `continue`, `in`, `return`, `verify`, `abort`, `send`, `recv`, `and`, `or`, `not`, `xor`, `true`, `false`, `forall`, `exists`.
 
 **Contextual Declaration & Clause Keywords** *(recognized only at declaration heads or specific clauses; freely usable as identifiers everywhere else)*:
-`level`, `secparam`, `const`, `field`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
+`level`, `secparam`, `const`, `field`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `is`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
+
+`is` is recognized only after a scheme header (`scheme S is Kind` / `scheme S(params) is Kind`) or between a scheme expression and a notion name in a theorem/lemma `claim: S is Notion`; it remains an ordinary identifier everywhere else.
 
 ### 2.2 Literals & Bidirectional Type Inference
 
@@ -39,7 +41,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 | :--- | :--- | :--- |
 | **Int / SymNat / Inferred Field** | `0`, `1`, `256`, `3329`, `0x63` | Inferred bidirectionally as `Nat`, `SymNat`, `Byte`, `Word(w)`, `GF(2^n)`, or `Z_q` from context! |
 | **Hex Byte Literal** | `hex"00112233"`, `HEX"0011_2233 4455"` | Exact `Bytes` literal (spaces/`_` allowed as visual separators; even hex-digit count enforced at lex time) |
-| **Explicit-Width Bitvector** | `0x1b:8`, `0b10110:5`, `0^lambda` | Optional `:w` width suffix when unconstrained by context |
+| **Explicit-Width Bitvector** | `0x1b:8`, `0b10110:5`, `0:128` | Optional `:w` width suffix when unconstrained by context (`^` is exponentiation or postfix `^-1`, never `0^lambda`) |
 | **Real / Exact Rational / Prob** | `0.25`, `1/4`, `3.2`, `2^-128` | Exact `Rat` / `Real` (critical for `ReductionFalsifier` & TVD bounds) |
 | **Polynomial Literal** | `X^256 + 1`, `X^8 + X^4 + X^3 + X + 1` | Folded directly inside `GF(2^n, ...)` (e.g., `0x11b`) / `PolyRing(...)` |
 | **Domain Tag / String** | `"psi_ca/w"`, `"H1"` | Automatically typed as `Domain<"psi_ca/w">` in oracle positions, else `Str` |
@@ -53,25 +55,27 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 
 | Prec | Canonical ASCII *(Optional Unicode / LSP Display)* | Assoc | Meaning |
 | :---: | :--- | :---: | :--- |
-| **14** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `adjoint(U)` *(U†)* | Left | Call, index, bit-slice, projection, path, unitary dagger |
-| **13** | `-x`, `~x`, `not x` / `!x`, `\|S\|` | Prefix | Negation, bitwise NOT, logical NOT, set/list cardinality |
-| **12** | `^` | Right | Exponentiation (`g^a`, `x^-1`, `2^lambda`, `X^n`) |
-| **11** | `tensor` *(⊗)*, `after` / `@>` *(∘)* | Left | Quantum/vector tensor product; package sequential composition |
-| **10** | `*`, `/`, `%`, `clmul` | Left | Multiplication, division, modulo, carry-less mul |
-| **9** | `+`, `-` | Left | Addition, subtraction (field, ring, modular word, `SymNat`) |
-| **8** | `<<<` *(⋘)*, `>>>` *(⋙)*, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
-| **7** | `inter` *(∩)* | Left | Set intersection (binds tighter than `union`/`||`) |
-| **6.5** | `\|\|` *(‖)*, `union` *(∪)* | Left | Bitvector concat; parallel package comp; set union |
-| **6** | `&` | Left | Bitwise AND |
-| **5** | `xor` *(⊕)* | Left | Bitwise XOR / direct sum (elementwise on matching-shape arrays/matrices) |
-| **4** | `\|` | Left | Bitwise OR (bit exprs) / Assumption disjunction (`assuming DDH \| MLWE`) |
-| **3.5** | `\|>` | Left | Pipeline application (`x \|> f` → `f(x)`, `x \|> f(a)` → `f(x, a)`, `x \|> xor(k)` → `x xor k`) |
-| **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` *(∈)*, `~=` *(≈)* | None | Comparisons, set membership, indistinguishability relation |
-| **2** | `and` / `&&` *(∧)* | Left | Logical AND |
-| **1** | `or` *(∨)* | Left | Logical OR (distinct from `\|\|` concat!) |
-| **0** | `=>` *(arrow fn)*; `==>` *(⇒)*, `<==>` *(⇔)* | Right | First-class arrow function `(x) => expr` (distinct from `->` return type / party send); logical implication & equivalence in specs/theorems |
+| **19** | `f(x)`, `a[i]`, `a[lo..hi]`, `a[i : w]`, `a.field`, `x^-1`, `Type { field: value }`, `adjoint(U)` *(U†)* | Left | Postfix call, index, slice/bit-range, field access, postfix inverse (`f^-1(x)` = `(f^-1)(x)`), struct literal, projection, unitary dagger |
+| **18** | `^` | Right | Exponentiation (`g^a`, `2^lambda`, `X^n`, `x ^ -2`; exact `^-1` is postfix inverse) |
+| **17** | `-x`, `~x` | Prefix | Negation, bitwise NOT (looser than `^`: `-2^2 = -4`, `-x^-1 = -(x^-1)`) |
+| **16** | `tensor` *(⊗)*, `after` / `@>` *(∘)* | Left | Quantum/vector tensor product; package sequential composition |
+| **15** | `*`, `/`, `%`, `clmul` | Left | Multiplication, division, modulo, carry-less mul |
+| **14** | `+`, `-` | Left | Addition, subtraction (field, ring, modular word, `SymNat`, set difference) |
+| **13** | `<<<` *(⋘)*, `>>>` *(⋙)*, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
+| **12** | `inter` *(∩)* | Left | Set intersection (binds tighter than `union` / `\|\|`) |
+| **11** | `\|\|` *(‖)*, `union` *(∪)* | Left | Bitvector concat; parallel package comp; set union |
+| **10** | `&` | Left | Bitwise AND |
+| **9** | `xor` *(⊕)* | Left | Bitwise XOR / direct sum (elementwise on matching-shape arrays/matrices) |
+| **8** | `\|` | Left | Bitwise OR (bit exprs) / assumption disjunction (`assuming DDH \| MLWE`) |
+| **7** | `\|>` | Left | Pipeline application (`x \|> f` → `f(x)`, `x \|> f(a)` → `f(x, a)`, `x \|> xor(k)` → `x xor k`) |
+| **6** | `..`, `..=` | Left | Ranges; chained ranges parse left-associatively |
+| **5** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` *(∈)*, `~=` *(≈)*, `~=_c`, `~=_s`, `===` | Left | Comparisons (chained comparisons parse left-associatively), set membership, indistinguishability relations |
+| **4** | `not x` / `!x` | Prefix | Logical NOT (looser than comparisons, tighter than `and`) |
+| **3** | `and` / `&&` *(∧)* | Left | Logical AND |
+| **2** | `or` *(∨)* | Left | Logical OR (distinct from `\|\|` concat) |
+| **1** | `==>` *(⇒)*, `<==>` *(⇔)* ; `realizes`, `indiff` | Right (`==>`, `<==>`); Left (`realizes`, `indiff`) | Logical implication/equivalence; contextual realization and indifferentiability. All share the lowest level: `A realizes F ==> B` = `(A realizes F) ==> B`, while `A ==> B realizes F` = `A ==> (B realizes F)` |
 
-*(Statement-level compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` desugar cleanly on identifier, nested index, and field targets. Inner product uses `inner(a, b)` or optional `⟨a, b⟩` so `<` and `>` never clash with comparisons.)*
+*(Matches `Parser::parse_expr_bp` / `Parser::infix_op`. Cardinality `|expr|` and inline sampling `<-$ expr` parse their operand at the next level above `|`. The arrow function `(x) => expr` / `x => expr` is a primary expression whose body extends as far right as possible, not an infix operator. Statement-level compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=` desugar cleanly on identifier, nested index, and field targets. Inner product uses `inner(a, b)` or optional `⟨a, b⟩` so `<` and `>` never clash with comparisons.)*
 
 ### 2.4 Turing Completeness & Sound Lean 4 Lowering Contract
 
@@ -97,7 +101,7 @@ Attr            ::= '[' ArgList ']' | '@' Ident ('(' ArgList? ')')?
 TopDecl         ::= LevelDecl | ImportDecl | ModuleDecl | SecParamDecl
                   | ConstDecl | TypeDecl | StructDecl | EnumDecl
                   | AlgebraDecl | SBoxDecl | SchemeDecl | ImplDecl | StubDecl
-                  | OracleDecl | OracleModelDecl | AssumptionDecl
+                  | OracleDecl | AssumptionDecl
                   | FunctionalityDecl | ProtocolDecl | ZkTxDecl | GameDecl
                   | SimulatorDecl | ScenarioDecl | DetectorDecl
                   | AttackModelDecl | TestDecl | PropertyDecl | BenchDecl | FnDecl | SketchDecl
@@ -122,7 +126,8 @@ SBoxDecl        ::= Attr* 'sbox' Ident '(' Ident ':' Type ')' '->' Type Attr?
 
 AlgebraDecl     ::= Attr* 'algebra' Ident ParamDeclList? (':' TraitBounds)?
                     ('=' Type NL | Block)
-SchemeDecl      ::= Attr* 'scheme' Ident ParamDeclList? (':' TraitBounds)? Block
+SchemeDecl      ::= Attr* 'scheme' Ident ParamDeclList? ('is' KindName ('+' KindName)*)? Block
+KindName        ::= 'SymEnc' | 'Aead' | 'AEAD' | 'PKE' | 'KEM' | 'Sig' | 'MAC' | 'Hash' | 'Codec' | 'BlockCipher'
 ImplDecl        ::= Attr* 'impl' Path ('for' Type)? ('where' PropExpr)? Block
 
 FnDecl          ::= Attr* 'fn' Ident ParamDeclList? ('->' Type)?
