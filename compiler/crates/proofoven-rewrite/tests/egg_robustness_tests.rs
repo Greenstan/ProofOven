@@ -37,11 +37,11 @@ fn assert_not_proved(lhs: &str, rhs: &str) {
 
 #[test]
 fn positive_otp_and_modq_and_elgamal_blinding() {
-    let t1 = assert_proved("(sample k U (xor k m))", "(sample k U k)");
+    let t1 = assert_proved("(sample k $bits$128 (xor k m$t$b$128))", "(sample k $bits$128 k)");
     assert!(t1.used_rules.contains(&"rw_otp_mask_elim".to_string()));
 
     // Commuted OTP: `(sample k U (xor m k))` proved via `rw_xor_mask_left_elim` or `rw_xor_comm` + `rw_otp_mask_elim`
-    let t2 = assert_proved("(sample k U (xor m k))", "(sample k U k)");
+    let t2 = assert_proved("(sample k $bits$128 (xor m$t$b$128 k))", "(sample k $bits$128 k)");
     assert!(
         t2.used_rules.contains(&"rw_otp_mask_elim".to_string())
             || t2.used_rules.contains(&"rw_xor_mask_left_elim".to_string()),
@@ -50,15 +50,15 @@ fn positive_otp_and_modq_and_elgamal_blinding() {
     );
 
     // Vigenère / modular OTP / Shamir blinding
-    let t3 = assert_proved("(sample k Zq (add k m))", "(sample k Zq k)");
+    let t3 = assert_proved("(sample k $zq$17 (add k m$t$z$17))", "(sample k $zq$17 k)");
     assert!(t3.used_rules.contains(&"rw_add_mask_elim".to_string()));
 
     // ElGamal / DDH re-randomization
-    let t4 = assert_proved("(sample r Zq (gexp g (add r x)))", "(sample r Zq (gexp g r))");
+    let t4 = assert_proved("(sample r $zq$17 (gexp g (add r x$t$z$17)))", "(sample r $zq$17 (gexp g r))");
     assert!(t4.used_rules.contains(&"rw_gexp_blind".to_string()));
 
     // Commuted ElGamal blinding `(add x r)`
-    let t5 = assert_proved("(sample r Zq (gexp g (add x r)))", "(sample r Zq (gexp g r))");
+    let t5 = assert_proved("(sample r $zq$17 (gexp g (add x$t$z$17 r)))", "(sample r $zq$17 (gexp g r))");
     assert!(t5.used_rules.contains(&"rw_gexp_blind".to_string()));
 }
 
@@ -94,9 +94,9 @@ fn positive_ro_and_ssp_and_sampling_rules() {
     assert_proved("(par p q)", "(par q p)");
 
     // Dead sample elimination (U and Zq)
-    let t_dead_u = assert_proved("(sample k U m)", "m");
+    let t_dead_u = assert_proved("(sample k $bits$128 m$t$b$128)", "m$t$b$128");
     assert!(t_dead_u.used_rules.contains(&"rw_dead_sample_elim".to_string()));
-    let t_dead_zq = assert_proved("(sample k Zq m)", "m");
+    let t_dead_zq = assert_proved("(sample k $zq$17 m$t$z$17)", "m$t$z$17");
     assert!(t_dead_zq.used_rules.contains(&"rw_dead_sample_elim_zq".to_string()));
 
     // Commuting independent samples (exact names and renamed binders)
@@ -142,9 +142,9 @@ fn reject_non_bijective_and_mask() {
 
 #[test]
 fn reject_self_canceling_key() {
-    assert_not_proved("(sample k U (xor k k))", "(sample k U k)");
-    // Note: `(sample k U (xor k k))` IS soundly equal to `0`.
-    assert_proved("(sample k U (xor k k))", "0");
+    assert_not_proved("(sample k $bits$128 (xor k k))", "(sample k $bits$128 k)");
+    // Note: `(sample k $bits$128 (xor k k))` IS soundly equal to `0`.
+    assert_proved("(sample k $bits$128 (xor k k))", "0");
 }
 
 #[test]
@@ -197,8 +197,8 @@ fn alpha_equivalence_and_binder_renaming() {
     assert!(!alpha_equiv(&e_free, &e_diff));
 
     // Renamed proof yields identical Proved verdict
-    let t_orig = assert_proved("(sample k U (xor k m))", "(sample k U k)");
-    let t_ren = assert_proved("(sample x_99 U (xor x_99 m))", "(sample z_42 U z_42)");
+    let t_orig = assert_proved("(sample k $bits$128 (xor k m$t$b$128))", "(sample k $bits$128 k)");
+    let t_ren = assert_proved("(sample x_99 $bits$128 (xor x_99 m$t$b$128))", "(sample z_42 $bits$128 z_42)");
     assert!(t_orig.replayed_valid && t_ren.replayed_valid);
     assert!(t_ren.used_rules.contains(&"rw_otp_mask_elim".to_string()));
 }
@@ -285,10 +285,13 @@ fn corrupted_trace_rejected_by_independent_replayer() {
     assert!(replay_trace(&forged_back_otp).is_err());
 
     // 6) Mutated valid OTP trace claiming `(sample k U m)`
-    let valid_otp = assert_proved("(sample k U (xor k m))", "(sample k U k)");
+    let valid_otp = assert_proved(
+        "(sample k $bits$128 (xor k m$t$b$128))",
+        "(sample k $bits$128 k)",
+    );
     let mut bad_otp = valid_otp.clone();
-    bad_otp.rhs = "(sample k U m)".to_string();
-    bad_otp.steps.last_mut().unwrap().after = "(sample k U m)".to_string();
+    bad_otp.rhs = "(sample k $bits$128 m$t$b$128)".to_string();
+    bad_otp.steps.last_mut().unwrap().after = "(sample k $bits$128 m$t$b$128)".to_string();
     assert!(replay_trace(&bad_otp).is_err());
 }
 
@@ -537,6 +540,7 @@ fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempoten
             const_conflict: conflict,
             is_uniform: u,
             sort,
+            domain: None,
         }
     };
 
@@ -912,9 +916,15 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
         ("(ntt (add zm_p1 zm_p2))", "(add (ntt zm_p1) (ntt zm_p2))"),
         ("(add (ntt 0) (intt 0))", "0"),
         ("(add (lwe_sample lwe_a lwe_s lwe_e) 0)", "(lwe_sample lwe_a lwe_s lwe_e)"),
-        ("(sample k U (xor msg k))", "(sample k U k)"),
-        ("(sample k Zq (add msg k))", "(sample k Zq k)"),
-        ("(sample k ZqStar (mul unit_m k))", "(sample k ZqStar k)"),
+        (
+            "(sample k $bits$128 (xor msg$t$b$128 k))",
+            "(sample k $bits$128 k)",
+        ),
+        (
+            "(sample k $zq$17 (add msg$t$z$17 k))",
+            "(sample k $zq$17 k)",
+        ),
+        ("(sample k $zqstar$17 (mul 1 k))", "(sample k $zqstar$17 k)"),
         ("(paillier_dec sk_p (paillier_rerand pk_p c_p r_p))", "(paillier_dec sk_p c_p)"),
         ("(elgamal_dec sk_eg (elgamal_rerand pk_eg c_eg r_eg))", "(elgamal_dec sk_eg c_eg)"),
         ("(gm_dec sk_gm (gm_rerand pk_gm c_gm r_gm))", "(gm_dec sk_gm c_gm)"),
@@ -922,7 +932,10 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
         // Family 4: Stateful Package / Oracle / AEAD / KEM / FO / PRF-PRG / Hybrid
         ("(pkg_seq id_pkg (pkg_seq pkg_p id_pkg))", "pkg_p"),
         ("(aead_dec k_aead n_aead ad_bad (aead_enc k_aead n_aead ad_good pt))", "bot"),
-        ("(sample s_rej U (kem_implicit_reject s_rej ct_bad))", "(sample s_rej U s_rej)"),
+        (
+            "(sample s_rej $bits$128 (kem_implicit_reject s_rej ct_bad))",
+            "(sample s_rej $bits$128 s_rej)",
+        ),
         ("(ro_dom_sep tag_a tag_b ro_x)", "(ro_dom_sep tag_b tag_a ro_x)"),
         ("(fo_enc pk_fo m_fo (ro tag_fo m_fo))", "(fo_derand_enc pk_fo tag_fo m_fo)"),
         ("(prf_stretch k_prf x_in)", "(prg_stretch k_prf x_in)"),

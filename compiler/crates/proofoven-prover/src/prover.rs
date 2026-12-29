@@ -3110,6 +3110,8 @@ impl<'a> ProofContext<'a> {
                 // When both `from_game` and `to_game` are concrete `.oven` `game` ASTs in scope
                 // and no explicit S-expr rewrite args (or `canonicalize`/`auto`/`game_equiv`) are given,
                 // canonicalize and lower directly into `CryptoExpr` + `proofoven-rewrite`!
+                let concrete_games_present =
+                    local_games.contains_key(from_game) && local_games.contains_key(to_game);
                 let wants_direct_game_lower = strategy.args.is_empty()
                     || (strategy.args.len() == 1
                         && matches!(
@@ -3307,6 +3309,99 @@ impl<'a> ProofContext<'a> {
                         );
                     }
                 } else {
+                    // PC-01: distributional/masking rewrite hints must have their
+                    // side conditions checked against the actual protocol when the
+                    // hop targets a protocol/simulator simulation case.
+                    let hint_names: Vec<String> = strategy
+                        .args
+                        .iter()
+                        .map(|a| expr_string_or_compact(&a.node))
+                        .collect();
+                    let uses_otp_hint = hint_names.iter().any(|h| {
+                        matches!(
+                            h.as_str(),
+                            "otp_perfect"
+                                | "rw_otp_mask_elim"
+                                | "vigenere_otp"
+                                | "rw_add_mask_elim"
+                                | "rw_xor_mask_left_elim"
+                        )
+                    });
+                    let distributional_hint = hint_names.iter().any(|h| {
+                        matches!(
+                            h.as_str(),
+                            "otp_perfect"
+                                | "rw_otp_mask_elim"
+                                | "vigenere_otp"
+                                | "shamir_blind"
+                                | "shamir_perfect"
+                                | "bijective_reparam"
+                                | "rw_add_mask_elim"
+                                | "rw_xor_mask_left_elim"
+                                | "rw_gexp_blind"
+                                | "rw_add_mask_left_elim"
+                                | "rw_mul_mask_left_elim"
+                        )
+                    });
+                    if concrete_games_present && distributional_hint {
+                        if let (Some(rf), Some(rt)) =
+                            (local_games.get(from_game), local_games.get(to_game))
+                        {
+                            match check_adjacent_games_equiv_with_params(
+                                &rf.body,
+                                &rf.params,
+                                &rt.body,
+                                &rt.params,
+                            ) {
+                                GameEquivResult::CanonIdentical { .. }
+                                | GameEquivResult::RewriteProved { .. } => {}
+                                GameEquivResult::NotEquivalent { reason, .. } => {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = format!(
+                                        "rewrite hint side-condition failed between '{from_game}' and '{to_game}': {reason}"
+                                    );
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_PROVER_REWRITE_FAIL",
+                                            OvenVerdict::Burnt,
+                                            span,
+                                            detail.clone(),
+                                        )
+                                        .with_repair(
+                                            "Make the typed game endpoints satisfy the rewrite rule's width/modulus/independence side conditions, or remove the hint.",
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if uses_otp_hint
+                        && in_declared_sim_case
+                        && self.ir.level == Level::L3
+                        && !self.defined_simulators.is_empty()
+                    {
+                        if let Some(proto_name) = real_protocol_name(from_game) {
+                            if let Some(proto_body) = self.protocol_body(&proto_name) {
+                                if let Err(reason) = protocol_otp_mask_precondition(proto_body) {
+                                    status = HopStatus::Failed;
+                                    detail = format!(
+                                        "OTP/mask rewrite hint side-condition failed on protocol '{proto_name}': {reason}"
+                                    );
+                                    // The hint is not mechanically justified on this protocol;
+                                    // fail closed as an unchecked tactic gap (Underbaked) without
+                                    // marking the hop verified.
+                                    self.record_unchecked_tactic_gap(
+                                        &detail,
+                                        span,
+                                        admit_count,
+                                        has_underbaked,
+                                        diags,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     let mut unknown_hints = Vec::new();
                     let mut checked_hints = Vec::new();
                     for arg in &strategy.args {
@@ -5483,6 +5578,17 @@ impl<'a> ProofContext<'a> {
         }
     }
 
+    fn protocol_body(&self, name: &str) -> Option<&'a [Spanned<ProtoStmt>]> {
+        for decl in &self.all_decls {
+            if let TopDecl::Protocol { name: n, body, .. } = &decl.node
+                && n == name
+            {
+                return Some(body.as_slice());
+            }
+        }
+        None
+    }
+
     /// Spec 15 Slice 3: Pre-check whether a `claim: P realizes F` theorem qualifies for
     /// `CoreV3Sim` handoff (declared `Protocol`, declared `Functionality`, at least one
     /// `case corrupt(...) using Sim:` branch, and EVERY referenced simulator is a declared
@@ -6290,17 +6396,374 @@ impl<'a> ProofContext<'a> {
     }
 }
 
+fn real_protocol_name(game_ref: &str) -> Option<String> {
+    let t = game_ref.trim();
+    let inner = t
+        .strip_prefix("Real(")
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(t)
+        .trim();
+    // Only treat protocol-style references (not local game identifiers with generic names).
+    if inner.is_empty() || inner == "Real" || inner == "Start" || inner == "Goal" {
+        return None;
+    }
+    Some(inner.split('(').next().unwrap_or(inner).trim().to_string())
+}
+
+fn collect_value_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(s) => {
+            out.insert(s.clone());
+        }
+        Expr::Unary { expr, .. }
+        | Expr::Field { base: expr, .. }
+        | Expr::Card(expr)
+        | Expr::Prob(expr)
+        | Expr::InlineSample(expr) => collect_value_idents(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_value_idents(&lhs.node, out);
+            collect_value_idents(&rhs.node, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_value_idents(&a.value.node, out);
+            }
+        }
+        Expr::Index { base, index } => {
+            collect_value_idents(&base.node, out);
+            collect_value_idents(&index.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_value_idents(&x.node, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_value_idents(&cond.node, out);
+            collect_value_idents(&then_expr.node, out);
+            collect_value_idents(&else_expr.node, out);
+        }
+        Expr::Range { start, end, .. } => {
+            collect_value_idents(&start.node, out);
+            collect_value_idents(&end.node, out);
+        }
+        Expr::Realizes { proto, func } => {
+            collect_value_idents(&proto.node, out);
+            collect_value_idents(&func.node, out);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_value_idents(&construction.node, out);
+            collect_value_idents(&ideal.node, out);
+            if let Some(s) = simulator {
+                collect_value_idents(&s.node, out);
+            }
+        }
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_)
+        | Expr::Lambda { .. } => {}
+        _ => {}
+    }
+}
+
+fn expr_head_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(s) => Some(s.clone()),
+        Expr::Field { base, field } => {
+            expr_head_name(&base.node).map(|b| format!("{b}.{field}"))
+        }
+        Expr::Call { callee, .. } => expr_head_name(&callee.node),
+        Expr::Index { base, .. } => expr_head_name(&base.node),
+        _ => None,
+    }
+}
+
+fn is_uniform_sample_dist_expr(expr: &Expr) -> bool {
+    let Some(head) = expr_head_name(expr) else {
+        return false;
+    };
+    let head = head.rsplit('.').next().unwrap_or(&head);
+    head.starts_with("Bits")
+        || head.starts_with("BitVec")
+        || head.starts_with("Z_")
+        || head.starts_with("Zq")
+        || head.starts_with("ZMod")
+        || head.starts_with("F_")
+        || head.starts_with("uniform")
+        || head.starts_with("Byte")
+        || head.starts_with("Bytes")
+        || head.starts_with("Alpha26")
+}
+
+fn bits_width_from_dist_expr(expr: &Expr) -> Option<u64> {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let name = format_expr_compact(&callee.node);
+            if matches!(name.as_str(), "Bits" | "BitVec" | "bits") {
+                if let Some(a) = args.first()
+                    && let Expr::Int(n) = &a.value.node
+                    && *n > 0
+                {
+                    return u64::try_from(*n).ok();
+                }
+            }
+            if name == "uniform" {
+                return args.first().and_then(|a| bits_width_from_dist_expr(&a.value.node));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn expr_bit_width(expr: &Expr, widths: &BTreeMap<String, Option<u64>>) -> Option<u64> {
+    match expr {
+        Expr::Bits { width: Some(w), .. } if *w > 0 => Some(*w as u64),
+        Expr::Ident(s) => widths.get(s).copied().flatten(),
+        Expr::Binary { op, lhs, rhs } if matches!(op, BinOp::Xor | BinOp::BitAnd | BinOp::BitOr) => {
+            let l = expr_bit_width(&lhs.node, widths);
+            let r = expr_bit_width(&rhs.node, widths);
+            match (l, r) {
+                (Some(a), Some(b)) if a == b => Some(a),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                _ => None,
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            let name = format_expr_compact(&callee.node);
+            if matches!(name.as_str(), "xor_bytes" | "xor") {
+                let w = args.iter().filter_map(|a| expr_bit_width(&a.value.node, widths)).collect::<Vec<_>>();
+                if let Some(first) = w.first().copied() {
+                    if w.iter().all(|x| *x == first) { Some(first) } else { None }
+                } else { None }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn collect_protocol_mask_facts_stmt(
+    stmt: &Stmt,
+    samples: &mut Vec<(String, Expr)>,
+    assigns: &mut Vec<(String, Expr)>,
+    sends: &mut Vec<Expr>,
+) {
+    match stmt {
+        Stmt::Sample { pattern, dist } => {
+            if let Pattern::Ident(name) = pattern {
+                samples.push((name.clone(), dist.node.clone()));
+            }
+        }
+        Stmt::Assign {
+            pattern: Pattern::Ident(name),
+            value,
+            ..
+        } => assigns.push((name.clone(), value.node.clone())),
+        Stmt::Send { msg, .. } | Stmt::Output(msg) | Stmt::Deliver { msg, .. } | Stmt::Yield(msg) => {
+            sends.push(msg.node.clone());
+        }
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            for s in then_branch {
+                collect_protocol_mask_facts_stmt(&s.node, samples, assigns, sends);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_protocol_mask_facts_stmt(&s.node, samples, assigns, sends);
+                }
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            for s in body {
+                collect_protocol_mask_facts_stmt(&s.node, samples, assigns, sends);
+            }
+        }
+        Stmt::Match { arms, .. } => {
+            for (_, body) in arms {
+                for s in body {
+                    collect_protocol_mask_facts_stmt(&s.node, samples, assigns, sends);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_protocol_mask_facts_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    samples: &mut Vec<(String, Expr)>,
+    assigns: &mut Vec<(String, Expr)>,
+    sends: &mut Vec<Expr>,
+) {
+    for ps in stmts {
+        match &ps.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::Phase { body, .. }
+            | ProtoStmt::LoopRound { body, .. } => {
+                collect_protocol_mask_facts_proto(body, samples, assigns, sends);
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for st in body {
+                    collect_protocol_mask_facts_stmt(&st.node, samples, assigns, sends);
+                }
+            }
+            ProtoStmt::SendArrow { msg, .. } => sends.push(msg.node.clone()),
+            ProtoStmt::Stmt(stmt) => {
+                collect_protocol_mask_facts_stmt(stmt, samples, assigns, sends)
+            }
+            ProtoStmt::State(_) => {}
+        }
+    }
+}
+
+fn protocol_otp_mask_precondition(body: &[Spanned<ProtoStmt>]) -> Result<(), String> {
+    let mut samples = Vec::new();
+    let mut assigns = Vec::new();
+    let mut sends = Vec::new();
+    collect_protocol_mask_facts_proto(body, &mut samples, &mut assigns, &mut sends);
+
+    let mut widths: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    let mut mask_vars: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for (name, dist) in &samples {
+        if is_uniform_sample_dist_expr(dist) {
+            let w = bits_width_from_dist_expr(dist);
+            widths.insert(name.clone(), w);
+            mask_vars.insert(name.clone(), w);
+        }
+    }
+    if mask_vars.is_empty() {
+        return Err("no uniform sampled mask variable found in protocol".to_string());
+    }
+
+    // Propagate widths and mask dependence through pure assignments.
+    for _ in 0..assigns.len().max(1) {
+        let mut changed = false;
+        for (lhs, rhs) in &assigns {
+            let w = expr_bit_width(rhs, &widths);
+            if widths.get(lhs).copied().flatten().is_none() && w.is_some() {
+                widths.insert(lhs.clone(), w);
+                changed = true;
+            }
+            let mut ids = BTreeSet::new();
+            collect_value_idents(rhs, &mut ids);
+            if ids.iter().any(|id| mask_vars.contains_key(id)) {
+                let old = mask_vars.get(lhs).copied();
+                if !mask_vars.contains_key(lhs) {
+                    // Propagate mask width when the rhs is a mask-derived expression.
+                    let mask_width = ids
+                        .iter()
+                        .find_map(|id| mask_vars.get(id).copied().flatten())
+                        .or(w);
+                    mask_vars.insert(lhs.clone(), mask_width);
+                    changed = true;
+                } else if old.is_none() && w.is_some() {
+                    mask_vars.insert(lhs.clone(), w);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut mask_reaches_output = false;
+    let mut combined_with_message = false;
+    let mut width_violation: Option<(u64, u64)> = None;
+
+    let mut inspect_expr = |expr: &Expr, is_sent: bool| {
+        let mut ids = BTreeSet::new();
+        collect_value_idents(expr, &mut ids);
+        let mask_ids: Vec<String> = ids
+            .iter()
+            .filter(|id| mask_vars.contains_key(*id))
+            .cloned()
+            .collect();
+        if mask_ids.is_empty() {
+            return;
+        }
+        let nonmask_ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !mask_vars.contains_key(*id))
+            .cloned()
+            .collect();
+        if !nonmask_ids.is_empty() {
+            combined_with_message = true;
+            let msg_width = nonmask_ids
+                .iter()
+                .find_map(|id| widths.get(id).copied().flatten())
+                .or_else(|| expr_bit_width(expr, &widths));
+            let mask_width = mask_ids
+                .iter()
+                .find_map(|id| mask_vars.get(id).copied().flatten())
+                .or_else(|| expr_bit_width(expr, &widths));
+            if let (Some(pw), Some(mw)) = (mask_width, msg_width) {
+                if pw < mw {
+                    width_violation = Some((pw, mw));
+                }
+            }
+        }
+        if is_sent {
+            mask_reaches_output = true;
+        }
+    };
+
+    for (_, rhs) in &assigns {
+        inspect_expr(rhs, false);
+    }
+    for msg in &sends {
+        inspect_expr(msg, true);
+    }
+
+    if let Some((pw, mw)) = width_violation {
+        return Err(format!(
+            "mask width {pw} is smaller than message width {mw} (OTP requires key width >= message width)"
+        ));
+    }
+    if !mask_reaches_output {
+        return Err("sampled mask does not flow into any sent/output ciphertext".to_string());
+    }
+    if !combined_with_message {
+        return Err("sampled mask is never combined with a message value".to_string());
+    }
+    Ok(())
+}
+
 /// Compile high-level algebraic/distributional `.oven` rewrite tactic names into concrete
 /// `CryptoLang` s-expression equivalence obligations that MUST be proved & replayed by `proofoven-rewrite`.
 fn algebraic_obligation_for_hint(hint: &str) -> Option<(&'static str, &'static str)> {
     match hint {
         "group_exp_comm" => Some(("(gmul (gexp g a) (gexp g b))", "(gexp g (add b a))")),
         "elgamal_hom_correct" => Some(("(gmul (gexp g a) (gexp g b))", "(gexp g (add a b))")),
-        "bijective_reparam" => Some(("(sample r Zq (gexp g (add r x)))", "(sample r Zq (gexp g r))")),
-        "otp_perfect" => Some(("(sample k U (xor k m))", "(sample k U k)")),
-        "shamir_blind" | "shamir_perfect" | "vigenere_otp" => {
-            Some(("(sample k Zq (add k m))", "(sample k Zq k)"))
-        }
+        "bijective_reparam" => Some((
+            "(sample r $zq$17 (gexp g (add r x$t$z$17)))",
+            "(sample r $zq$17 (gexp g r))",
+        )),
+        "otp_perfect" => Some((
+            "(sample k $bits$128 (xor k m$t$b$128))",
+            "(sample k $bits$128 k)",
+        )),
+        "shamir_blind" | "shamir_perfect" | "vigenere_otp" => Some((
+            "(sample k $zq$17 (add k m$t$z$17))",
+            "(sample k $zq$17 k)",
+        )),
         _ => None,
     }
 }

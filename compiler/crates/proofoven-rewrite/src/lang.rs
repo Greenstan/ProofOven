@@ -28,6 +28,7 @@ define_language! {
         "mod"    = Mod([Id; 2]),
         "0"      = Zero,
         "1"      = One,
+        "$bvlit" = BvLit([Id; 2]),
         Const(i64),
 
         // Stratum 1: Group / Pairing / TDP / NTT / Homomorphic
@@ -162,6 +163,134 @@ impl Sort {
     }
 }
 
+/// Typed cryptographic domain carried by a distribution or typed term.
+/// Width (`BitVec`) and modulus (`ZMod`) are preserved through lowering so rewrite
+/// side-conditions can require equal/matching domains and fail closed when unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DomainType {
+    BitVec(u64),
+    ZMod(u64),
+    ZqStar(u64),
+}
+
+impl DomainType {
+    pub fn is_bitvec(self) -> bool {
+        matches!(self, DomainType::BitVec(_))
+    }
+    pub fn is_zmod(self) -> bool {
+        matches!(self, DomainType::ZMod(_) | DomainType::ZqStar(_))
+    }
+    pub fn sort(self) -> Sort {
+        match self {
+            DomainType::BitVec(_) => Sort::BitVec,
+            DomainType::ZMod(_) | DomainType::ZqStar(_) => Sort::ZMod,
+        }
+    }
+}
+
+/// Parse a typed distribution atom emitted by lowering (`$bits$128`, `$zq$3329`, `$zqstar$17`).
+pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
+    if let Some(rest) = sym.strip_prefix("$bits$") {
+        if let Some(sym_name) = rest.strip_prefix("sym$") {
+            if sym_name.is_empty() {
+                return None;
+            }
+            let h = blake3::hash(sym_name.as_bytes());
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&h.as_bytes()[..8]);
+            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
+            return Some(DomainType::BitVec(tag));
+        }
+        let n = rest.parse::<u64>().ok()?;
+        (n > 0).then_some(DomainType::BitVec(n))
+    } else if let Some(rest) = sym.strip_prefix("$zq$") {
+        if rest == "q" || rest == "sym" {
+            return Some(DomainType::ZMod(0));
+        }
+        let q = rest.parse::<u64>().ok()?;
+        (q > 0).then_some(DomainType::ZMod(q))
+    } else if let Some(rest) = sym.strip_prefix("$zqstar$") {
+        if rest == "q" || rest == "sym" {
+            return Some(DomainType::ZqStar(0));
+        }
+        let q = rest.parse::<u64>().ok()?;
+        (q > 0).then_some(DomainType::ZqStar(q))
+    } else {
+        None
+    }
+}
+
+/// Parse a typed bit literal atom emitted by lowering (`$bvlit$128$deadbeef`).
+pub fn parse_typed_literal(sym: &str) -> Option<DomainType> {
+    let rest = sym.strip_prefix("$bvlit$")?;
+    let (w, _) = rest.split_once('$')?;
+    let n = w.parse::<u64>().ok()?;
+    (n > 0).then_some(DomainType::BitVec(n))
+}
+
+/// Parse the type tag suffix attached to a sampled variable (`name$t$b$128`, `name$t$z$17`).
+pub fn parse_var_type_tag(sym: &str) -> Option<DomainType> {
+    let idx = sym.rfind("$t$")?;
+    let tag = &sym[idx + 3..];
+    if let Some(rest) = tag.strip_prefix("b$") {
+        let n = rest.parse::<u64>().ok()?;
+        (n > 0).then_some(DomainType::BitVec(n))
+    } else if let Some(rest) = tag.strip_prefix("z$") {
+        let q = rest.parse::<u64>().ok()?;
+        (q > 0 || q == 0).then_some(DomainType::ZMod(q))
+    } else if let Some(rest) = tag.strip_prefix("s$") {
+        let q = rest.parse::<u64>().ok()?;
+        (q > 0 || q == 0).then_some(DomainType::ZqStar(q))
+    } else {
+        None
+    }
+}
+
+/// Default bit-width convention for untyped free game message inputs (ambient secparam).
+pub const DEFAULT_GAME_MESSAGE_BITS: u64 = 128;
+
+/// Is an inferred/declared key width at least `required` bits? Symbolic widths
+/// (`Bits(lambda)`) are assumed to come from a valid security parameter and cover the
+/// default message width; concrete widths are compared exactly.
+pub fn bitvec_width_at_least(key: u64, required: u64) -> bool {
+    let key_sym = (key & (1u64 << 63)) != 0;
+    if key_sym {
+        true
+    } else {
+        key >= required
+    }
+}
+
+/// True when `sym` is an untyped free game-input symbol (e.g. `m` in `c = m xor k`)
+/// rather than a typed literal, typed sampled variable, or distribution token.
+pub fn is_untyped_free_symbol(sym: &str) -> bool {
+    parse_var_type_tag(sym).is_none()
+        && parse_typed_literal(sym).is_none()
+        && parse_dist_token(sym).is_none()
+}
+
+/// Check whether a key bit-width is at least the message bit-width.
+/// Symbolic widths (top bit set by hashing the symbolic parameter) only cover the
+/// exact same symbolic parameter; a symbolic width cannot be compared to a concrete one.
+pub fn bitvec_width_covers(key: u64, msg: u64) -> bool {
+    let key_sym = (key & (1u64 << 63)) != 0;
+    let msg_sym = (msg & (1u64 << 63)) != 0;
+    match (key_sym, msg_sym) {
+        (true, true) => key == msg,
+        (false, false) => key >= msg,
+        _ => false,
+    }
+}
+
+/// Attach a type tag suffix to a sampled variable name.
+pub fn tag_var_name(var: &str, domain: DomainType) -> String {
+    match domain {
+        DomainType::BitVec(n) => format!("{var}$t$b${n}"),
+        DomainType::ZMod(q) => format!("{var}$t$z${q}"),
+        DomainType::ZqStar(q) => format!("{var}$t$s${q}"),
+    }
+}
+
 /// Semantic metadata carried by every e-class in `CryptoAnalysis`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CryptoData {
@@ -185,6 +314,8 @@ pub struct CryptoData {
     pub is_uniform: bool,
     /// Inferred cryptographic sort of this e-class.
     pub sort: Sort,
+    /// Known typed domain (width/modulus) when all merged terms agree; `None` = unknown/conflicting.
+    pub domain: Option<DomainType>,
 }
 
 /// E-class analysis tracking free variables, exact/minimal variable multiplicities,
@@ -291,6 +422,10 @@ impl CryptoAnalysis {
         };
         let is_uniform = a.is_uniform || b.is_uniform;
         let sort = a.sort.join(b.sort);
+        let domain = match (a.domain, b.domain) {
+            (Some(x), Some(y)) if x == y => Some(x),
+            _ => None,
+        };
         CryptoData {
             symbol,
             free_vars,
@@ -301,6 +436,7 @@ impl CryptoAnalysis {
             const_conflict,
             is_uniform,
             sort,
+            domain,
         }
     }
 
@@ -429,6 +565,7 @@ impl CryptoAnalysis {
             | CryptoLang::Hybrid([a, b])
             | CryptoLang::Inline([a, b]) => Sort::Pkg.join(child_sort(a)).join(child_sort(b)),
 
+            CryptoLang::BvLit(_) => Sort::BitVec,
             // Polymorphic literals, pairs, TDP, AEAD, KEM, FO, PRF/PRG, frames/games/oracles, and bare variables
             CryptoLang::Zero
             | CryptoLang::One
@@ -474,8 +611,18 @@ impl CryptoAnalysis {
             | CryptoLang::KzgOpen(_)
             | CryptoLang::KzgPair(_)
             | CryptoLang::GgmEncode(_)
-            | CryptoLang::GgmHandle(_)
-            | CryptoLang::Symbol(_) => Sort::Unknown,
+            | CryptoLang::GgmHandle(_) => Sort::Unknown,
+            CryptoLang::Symbol(sym) => {
+                if parse_dist_token(sym.as_str()).is_some() {
+                    Sort::Dist
+                } else if let Some(d) = parse_var_type_tag(sym.as_str())
+                    .or_else(|| parse_typed_literal(sym.as_str()))
+                {
+                    d.sort()
+                } else {
+                    Sort::Unknown
+                }
+            }
         }
     }
 }
@@ -495,6 +642,57 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                 cd.sort
             }
         });
+        let equal_bitvec = |ids: &[Id]| -> Option<DomainType> {
+            let mut out: Option<DomainType> = None;
+            for id in ids {
+                let dom = d(id).domain?;
+                match (out, dom) {
+                    (None, DomainType::BitVec(n)) => out = Some(DomainType::BitVec(n)),
+                    (Some(DomainType::BitVec(n1)), DomainType::BitVec(n2)) if n1 == n2 => {}
+                    _ => return None,
+                }
+            }
+            out
+        };
+        let equal_zmod = |ids: &[Id]| -> Option<DomainType> {
+            let mut out: Option<DomainType> = None;
+            for id in ids {
+                let dom = d(id).domain?;
+                match (out, dom) {
+                    (None, DomainType::ZMod(q)) => out = Some(DomainType::ZMod(q)),
+                    (Some(DomainType::ZMod(q1)), DomainType::ZMod(q2)) if q1 == q2 => {}
+                    _ => return None,
+                }
+            }
+            out
+        };
+        let const_u64 = |id: &Id| -> Option<u64> {
+            let data = d(id);
+            data.constant.and_then(|c| u64::try_from(c).ok())
+        };
+        let inferred_domain = match enode {
+            CryptoLang::Symbol(sym) => parse_var_type_tag(sym.as_str())
+                .or_else(|| parse_typed_literal(sym.as_str())),
+            CryptoLang::BvLit([w_id, _]) => const_u64(w_id)
+                .filter(|w| *w > 0)
+                .map(DomainType::BitVec),
+            CryptoLang::Xor([a, b])
+            | CryptoLang::And([a, b])
+            | CryptoLang::Or([a, b])
+            | CryptoLang::BAdd([a, b])
+            | CryptoLang::BSub([a, b])
+            | CryptoLang::BMul([a, b])
+            | CryptoLang::GlBit([a, b]) => equal_bitvec(&[*a, *b]),
+            CryptoLang::BNot(a) | CryptoLang::BNeg(a) => equal_bitvec(&[*a]),
+            CryptoLang::Add([a, b])
+            | CryptoLang::Sub([a, b])
+            | CryptoLang::Mul([a, b])
+            | CryptoLang::Mod([a, b]) => equal_zmod(&[*a, *b]),
+            CryptoLang::Neg(a) | CryptoLang::Inv(a) | CryptoLang::Ntt(a) | CryptoLang::Intt(a) => {
+                equal_zmod(&[*a])
+            }
+            _ => None,
+        };
 
         match enode {
             CryptoLang::Zero => CryptoData {
@@ -535,8 +733,9 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     domain_tags: BTreeSet::new(),
                     constant: None,
                     const_conflict: false,
-                    is_uniform: false,
+                    is_uniform: parse_dist_token(sym.as_str()).is_some(),
                     sort,
+                    domain: inferred_domain,
                 }
             }
             CryptoLang::Sample([var, dist, body])
@@ -565,6 +764,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     const_conflict: false,
                     is_uniform: false,
                     sort,
+                    domain: inferred_domain,
                 }
             }
             CryptoLang::DeadSample(body) => {
@@ -593,6 +793,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     const_conflict: false,
                     is_uniform: false,
                     sort,
+                    domain: inferred_domain,
                 }
             }
             CryptoLang::IndepRO([t1, t2]) => {
@@ -615,6 +816,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     const_conflict: false,
                     is_uniform: false,
                     sort,
+                    domain: inferred_domain,
                 }
             }
             CryptoLang::GExp([base, exp]) => {
@@ -633,6 +835,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     const_conflict: false,
                     is_uniform: false,
                     sort,
+                    domain: inferred_domain,
                 }
             }
             other => {
@@ -659,6 +862,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     const_conflict: false,
                     is_uniform: false,
                     sort,
+                    domain: inferred_domain,
                 }
             }
         }
@@ -676,6 +880,66 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
 /// Infer the cryptographic `Sort` of a concrete `RecExpr<CryptoLang>` subtree bottom-up.
 pub fn infer_subtree_sort(expr: &RecExpr<CryptoLang>, id: Id) -> Sort {
     CryptoAnalysis::infer_node_sort(&expr[id], |cid| infer_subtree_sort(expr, *cid))
+}
+
+/// Infer a concrete typed domain (bit width / modulus) for a subtree; `None` when unknown.
+pub fn infer_subtree_domain(expr: &RecExpr<CryptoLang>, id: Id) -> Option<DomainType> {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => {
+            parse_var_type_tag(sym.as_str()).or_else(|| parse_typed_literal(sym.as_str()))
+        }
+        CryptoLang::BvLit([w_id, _]) => match &expr[*w_id] {
+            CryptoLang::Const(n) if *n > 0 => Some(DomainType::BitVec(*n as u64)),
+            CryptoLang::Zero => None,
+            CryptoLang::One => Some(DomainType::BitVec(1)),
+            CryptoLang::Symbol(s) => s
+                .as_str()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(DomainType::BitVec),
+            _ => None,
+        },
+        CryptoLang::Xor([a, b])
+        | CryptoLang::And([a, b])
+        | CryptoLang::Or([a, b])
+        | CryptoLang::BAdd([a, b])
+        | CryptoLang::BSub([a, b])
+        | CryptoLang::BMul([a, b])
+        | CryptoLang::GlBit([a, b]) => {
+            let da = infer_subtree_domain(expr, *a)?;
+            let db = infer_subtree_domain(expr, *b)?;
+            (da == db && da.is_bitvec()).then_some(da)
+        }
+        CryptoLang::BNot(a) | CryptoLang::BNeg(a) => {
+            let da = infer_subtree_domain(expr, *a)?;
+            da.is_bitvec().then_some(da)
+        }
+        CryptoLang::Add([a, b])
+        | CryptoLang::Sub([a, b])
+        | CryptoLang::Mul([a, b])
+        | CryptoLang::Mod([a, b]) => {
+            let da = infer_subtree_domain(expr, *a)?;
+            let db = infer_subtree_domain(expr, *b)?;
+            (da == db && da.is_zmod()).then_some(da)
+        }
+        CryptoLang::Neg(a) | CryptoLang::Inv(a) | CryptoLang::Ntt(a) | CryptoLang::Intt(a) => {
+            let da = infer_subtree_domain(expr, *a)?;
+            da.is_zmod().then_some(da)
+        }
+        _ => None,
+    }
+}
+
+/// Extract the typed uniform domain from a distribution expression node.
+pub fn infer_dist_domain(expr: &RecExpr<CryptoLang>, id: Id) -> Option<DomainType> {
+    match &expr[id] {
+        CryptoLang::Symbol(sym) => parse_dist_token(sym.as_str()),
+        CryptoLang::Uniform => None,
+        CryptoLang::UniformZq => None,
+        CryptoLang::UniformZqStar => None,
+        _ => None,
+    }
 }
 
 /// Parse an s-expression string into a `RecExpr<CryptoLang>`.
@@ -854,7 +1118,12 @@ fn alpha_norm_rec(
             // Normalize `dist` under the outer environment (before binding `var`).
             let dist_id = alpha_norm_rec(expr, *dist, depth, prefix, env, out);
             if let CryptoLang::Symbol(orig_var) = expr[*var] {
-                let canon_var = Symbol::from(format!("{prefix}{depth}"));
+                let suffix = orig_var
+                    .as_str()
+                    .rfind("$t$")
+                    .map(|idx| &orig_var.as_str()[idx..])
+                    .unwrap_or("");
+                let canon_var = Symbol::from(format!("{prefix}{depth}{suffix}"));
                 let var_id = out.add(CryptoLang::Symbol(canon_var));
                 env.push((orig_var, canon_var));
                 let body_id = alpha_norm_rec(expr, *body, depth + 1, prefix, env, out);

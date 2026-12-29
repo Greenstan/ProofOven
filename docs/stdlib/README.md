@@ -2,7 +2,7 @@
 
 Every primitive, utility, and protocol in ProofOven's standard library is documented with a standardized **Security & Industry Profile Card** covering its security classification, hardness assumptions, concrete classical & quantum bit-security, real-world standards, known attacks/pitfalls, ProofOven diagnostics, and recommended migration targets, followed by exact `API & Signatures` and a runnable 100%-ASCII `.oven` example.
 
-> **2-Layer Hybrid `#![forbid(unsafe_code)]` Stdlib & Resolver Catalog (`STD-21`):** ProofOven's runtime stdlib provides 58 live `runtime_backed: true` registry primitives (including pure-Rust `P384`, `BLS12_381` Type-3 pairings, and `SigmaBullets` Ristretto255 Schnorr + Bulletproofs-style IPA) across safe Layer-0 Rust kernels and embedded Layer-1 `.oven` modules, paired with 152 Lean-verified rewrite rules in the certifying prover. Separately, 9 resolver catalog entries (`AES256`, `SHA512`, `SHA3_512`, `MLDSA`, `Ed25519`, `X25519`, `HKDF`, `Argon2id`, `Schnorr`) are marked `runtime_backed: false` and serve as planning/resolver metadata only rather than live executable runtime primitives.
+> **2-Layer Hybrid `#![forbid(unsafe_code)]` Stdlib & Resolver Catalog (`STD-21`):** ProofOven's runtime stdlib provides 57 live `runtime_backed: true` registry primitives (including pure-Rust `P384`, `BLS12_381` Type-3 pairings, and `SigmaBullets` Ristretto255 Schnorr + Bulletproofs-style IPA) across safe Layer-0 Rust kernels and embedded Layer-1 `.oven` modules, paired with 152 Lean-verified rewrite rules in the certifying prover. Separately, 8 resolver catalog entries (`SHA512`, `SHA3_512`, `MLDSA`, `Ed25519`, `X25519`, `HKDF`, `Argon2id`, `Schnorr`) are marked `runtime_backed: false` and serve as planning/resolver metadata only rather than live executable runtime primitives.
 
 ---
 
@@ -39,7 +39,7 @@ Intentional breaking/API-normalization changes on the canonical implementations 
 
 - **Key-first argument order (STD-25):** canonical key-first signatures are now:
   - `AES128.encrypt(key, pt)` / `AES128.decrypt(key, ct)` (was `(pt, key)` / `(ct, key)`)
-  - `AES256.encrypt(key, pt)` / `AES256.decrypt(key, ct)` (resolver metadata; was `(pt, key)` / `(ct, key)`)
+  - `AES256.encrypt(key, pt)` / `AES256.decrypt(key, ct)` (AES-256 block cipher, 32-byte key; was `(pt, key)` / `(ct, key)`)
   - `AES128_trace(key, pt)` (was `(pt, key)`)
   - `AES_CTR.encrypt` / `AES_CTR.decrypt` / `AES_CFB.encrypt` / `AES_CFB.decrypt` / `AES_OFB.encrypt` / `AES_OFB.decrypt` `(key, iv, data)` (was `(data, key, iv)`; named aliases `pt = ...` and `ct = ...` map to `data = ...`)
   - `SPECK.encrypt(key, pt)` / `SPECK.decrypt(key, ct)` and `_32_64`, `_64_128`, `_128_128` variants (signature unchanged key-first)

@@ -225,12 +225,13 @@ fn step2_typed_indistinguishability_operators_enforced() {
     let perf_ok = r#"
 level L3
 game Real_OTP:
-  k <-$ BitVec
+  m <-$ Bits(128)
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP:
-  u <-$ BitVec
+  u <-$ Bits(128)
   return u
 
 theorem otp_perfect_eq
@@ -688,6 +689,7 @@ level L3
 game Real_CPA:
   k <-$ Bits(lambda)
   y = F(k, x)
+  m <-$ Bits(lambda)
   c = y xor m
   return c
 
@@ -696,6 +698,7 @@ game Ideal_CPA:
   return u
 
 reduction Red_CPA_Ch(ch) for PRF:
+  m <-$ Bits(lambda)
   c = ch xor m
   return c
 

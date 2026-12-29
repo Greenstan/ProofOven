@@ -1,7 +1,9 @@
 use crate::lang::{
-    alpha_equiv, alpha_normalize, bound_var_names, extract_subtree, infer_subtree_sort, parse_expr,
-    recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars, subtree_var_counts,
-    CryptoAnalysis, CryptoLang, Sort,
+    alpha_equiv, alpha_normalize, bitvec_width_at_least, bitvec_width_covers, bound_var_names,
+    extract_subtree, infer_dist_domain, infer_subtree_domain, infer_subtree_sort,
+    is_untyped_free_symbol, parse_expr, recexpr_free_vars, rename_bound_vars, root_id,
+    subtree_free_vars, subtree_var_counts, CryptoAnalysis, CryptoLang, DomainType, Sort,
+    DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::relational::RelationalFactStore;
 use crate::rules::{all_rules, decode_egg_rule_name, rule_manifest, rules_for_stratum};
@@ -590,6 +592,17 @@ fn try_expand_dead_sample(
             }
         }
     }
+    if best_clean.is_none() {
+        // General case: the body e-class has a clean representative of its own
+        // (e.g. an inner masked sample simplified to `(sample k d k)`), not just a
+        // childless representative. Extract the smallest term from the e-class and
+        // verify it no longer depends on the dead binder.
+        let extractor = Extractor::new(egraph, AstSize);
+        let (_cost, cand) = extractor.find_best(body_canonical);
+        if !recexpr_free_vars(&cand).contains(&k_sym) {
+            best_clean = Some(cand);
+        }
+    }
     let clean_expr = best_clean?;
     let clean_str = clean_expr.to_string();
 
@@ -1002,6 +1015,15 @@ fn get_bare_sym(expr: &RecExpr<CryptoLang>, id: Id) -> Option<Symbol> {
     }
 }
 
+fn gcd_u64_replay(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
 fn check_rule_side_condition(
     rule_id: &str,
     direction: &str,
@@ -1016,44 +1038,166 @@ fn check_rule_side_condition(
     } else {
         (after, after_env)
     };
+    // Typed-domain conflict guard shared by algebraic / oracle / package rewrite rules:
+    // known bit widths / moduli among matched operands must agree; unknown domains stay
+    // unknown. Distributional rules manage their own typed side conditions (e.g. OTP key
+    // width may exceed the message width), so they are checked only by their dedicated guards.
+    let is_distributional = matches!(
+        rule_id,
+        "rw_otp_mask_elim"
+            | "rw_add_mask_elim"
+            | "rw_xor_mask_left_elim"
+            | "rw_add_mask_left_elim"
+            | "rw_mul_mask_left_elim"
+            | "rw_gexp_blind"
+            | "rw_dead_sample_elim"
+            | "rw_dead_sample_elim_zq"
+            | "rw_sample_commute"
+            | "rw_sample_unused_elim"
+            | "rw_frame_fresh_comm"
+            | "rw_frame_indep_drop_unused"
+            | "rw_itree_reject_unroll"
+            | "rw_itree_reject_uniform"
+            | "rw_kem_implicit_reject_uniform"
+    );
+    if !is_distributional {
+        let mut bv_width: Option<u64> = None;
+        let mut zm_mod: Option<u64> = None;
+        for &id in active_env.values() {
+            if let Some(dom) = infer_subtree_domain(expr, id) {
+                match dom {
+                    DomainType::BitVec(w) => {
+                        if let Some(prev) = bv_width {
+                            if prev != w {
+                                return false;
+                            }
+                        } else {
+                            bv_width = Some(w);
+                        }
+                    }
+                    DomainType::ZMod(q) => {
+                        if let Some(prev) = zm_mod {
+                            if prev != q {
+                                return false;
+                            }
+                        } else {
+                            zm_mod = Some(q);
+                        }
+                    }
+                    DomainType::ZqStar(_) => {}
+                }
+            }
+        }
+    }
     match rule_id {
         "rw_otp_mask_elim"
-        | "rw_add_mask_elim"
         | "rw_xor_mask_left_elim"
+        | "rw_add_mask_elim"
         | "rw_add_mask_left_elim"
         | "rw_mul_mask_left_elim" => {
             let Some(k_id) = get_var_id(active_env, "?k") else { return false };
             let Some(m_id) = get_var_id(active_env, "?m") else { return false };
+            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
             let fv = subtree_free_vars(expr, m_id);
             let counts = subtree_var_counts(expr, m_id);
-            !fv.contains(&k_sym) && counts.get(&k_sym).copied().unwrap_or(0) == 0
+            if fv.contains(&k_sym) || counts.get(&k_sym).copied().unwrap_or(0) != 0 {
+                return false;
+            }
+            let Some(key_dom) = infer_dist_domain(expr, d_id) else {
+                return false;
+            };
+            let msg_dom = infer_subtree_domain(expr, m_id);
+            match rule_id {
+                "rw_otp_mask_elim" | "rw_xor_mask_left_elim" => {
+                    let DomainType::BitVec(kw) = key_dom else { return false };
+                    match msg_dom {
+                        Some(DomainType::BitVec(mw)) => bitvec_width_covers(kw, mw),
+                        None => matches!(expr[m_id], CryptoLang::Symbol(s) if is_untyped_free_symbol(s.as_str()))
+                            && bitvec_width_at_least(kw, DEFAULT_GAME_MESSAGE_BITS),
+                        _ => false,
+                    }
+                }
+                "rw_add_mask_elim" | "rw_add_mask_left_elim" => {
+                    let DomainType::ZMod(kq) = key_dom else { return false };
+                    match msg_dom {
+                        Some(DomainType::ZMod(mq)) => mq == kq,
+                        None => matches!(
+                            &expr[m_id],
+                            CryptoLang::Const(_) | CryptoLang::Zero | CryptoLang::One
+                        ),
+                        _ => false,
+                    }
+                }
+                "rw_mul_mask_left_elim" => {
+                    let DomainType::ZqStar(q) = key_dom else { return false };
+                    let domain_ok = match msg_dom {
+                        Some(DomainType::ZMod(mq)) => mq == q,
+                        None => true,
+                        _ => false,
+                    };
+                    if !domain_ok {
+                        return false;
+                    }
+                    // Invertibility check when the message multiplier is a known constant.
+                    if q == 0 {
+                        return false;
+                    }
+                    let constant = match &expr[m_id] {
+                        CryptoLang::Const(c) => Some(*c),
+                        CryptoLang::One => Some(1),
+                        CryptoLang::Zero => Some(0),
+                        _ => None,
+                    };
+                    constant.is_some_and(|c| c != 0 && gcd_u64_replay(c.unsigned_abs(), q) == 1)
+                }
+                _ => false,
+            }
         }
         "rw_kem_implicit_reject_uniform" => {
             let Some(s_id) = get_var_id(active_env, "?s") else { return false };
             let Some(ct_id) = get_var_id(active_env, "?ct") else { return false };
+            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(s_sym) = get_bare_sym(expr, s_id) else { return false };
             let fv = subtree_free_vars(expr, ct_id);
             let counts = subtree_var_counts(expr, ct_id);
-            !fv.contains(&s_sym) && counts.get(&s_sym).copied().unwrap_or(0) == 0
+            if fv.contains(&s_sym) || counts.get(&s_sym).copied().unwrap_or(0) != 0 {
+                return false;
+            }
+            matches!(infer_dist_domain(expr, d_id), Some(DomainType::BitVec(w)) if w > 0)
         }
         "rw_gexp_blind" => {
             let Some(r_id) = get_var_id(active_env, "?r") else { return false };
             let Some(g_id) = get_var_id(active_env, "?g") else { return false };
             let Some(x_id) = get_var_id(active_env, "?x") else { return false };
+            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(r_sym) = get_bare_sym(expr, r_id) else { return false };
             if subtree_free_vars(expr, g_id).contains(&r_sym) {
                 return false;
             }
             let fv = subtree_free_vars(expr, x_id);
             let counts = subtree_var_counts(expr, x_id);
-            !fv.contains(&r_sym) && counts.get(&r_sym).copied().unwrap_or(0) == 0
+            if fv.contains(&r_sym) || counts.get(&r_sym).copied().unwrap_or(0) != 0 {
+                return false;
+            }
+            let Some(DomainType::ZMod(q)) = infer_dist_domain(expr, d_id) else {
+                return false;
+            };
+            matches!(infer_subtree_domain(expr, x_id), Some(DomainType::ZMod(qm)) if qm == q)
         }
         "rw_dead_sample_elim" | "rw_dead_sample_elim_zq" => {
             let Some(k_id) = get_var_id(active_env, "?k") else { return false };
             let Some(body_id) = get_var_id(active_env, "?body") else { return false };
+            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
-            !subtree_free_vars(expr, body_id).contains(&k_sym)
+            if subtree_free_vars(expr, body_id).contains(&k_sym) {
+                return false;
+            }
+            match (rule_id, infer_dist_domain(expr, d_id)) {
+                ("rw_dead_sample_elim", Some(DomainType::BitVec(w))) => w > 0,
+                ("rw_dead_sample_elim_zq", Some(DomainType::ZMod(q))) => q > 0 || q == 0,
+                _ => false,
+            }
         }
         "rw_sample_unused_elim" => {
             let Some(k_id) = get_var_id(active_env, "?k") else { return false };

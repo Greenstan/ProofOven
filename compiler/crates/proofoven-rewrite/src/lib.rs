@@ -14,8 +14,10 @@ pub use engine::{
 };
 pub use finite_verify::{eval_dist, tvd, verify_equiv_finite, ExactDist, FiniteDomain, Val};
 pub use lang::{
-    alpha_equiv, alpha_normalize, infer_subtree_sort, parse_expr, CryptoAnalysis, CryptoData,
-    CryptoLang, Sort,
+    alpha_equiv, alpha_normalize, infer_dist_domain, infer_subtree_domain, infer_subtree_sort,
+    bitvec_width_at_least, bitvec_width_covers, is_untyped_free_symbol, parse_dist_token,
+    parse_expr, parse_typed_literal, parse_var_type_tag, tag_var_name, CryptoAnalysis,
+    CryptoData, CryptoLang, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 pub use relational::{is_effectful_node, RelationalFact, RelationalFactStore};
 pub use rules::{all_rules, rule_manifest, rules_for_stratum};

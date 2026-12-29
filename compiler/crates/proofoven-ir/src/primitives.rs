@@ -1,6 +1,6 @@
 use proofoven_syntax::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Security classification for stdlib cryptographic primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -438,6 +438,8 @@ pub struct LegacyPrimitiveFinding {
     pub span: Span,
     pub context: String,
     pub in_protocol: Option<String>,
+    /// Enclosing function name when the use occurs inside a helper `fn` body.
+    pub in_function: Option<String>,
     pub is_import: bool,
     pub allowed_by_attr: bool,
 }
@@ -513,15 +515,15 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
         quantum_bits_num: 128,
         assumptions: &["AES256-PRP"],
         constant_time: true,
-        runtime_backed: false,
+        runtime_backed: true,
         perf_tier: 1,
     },
     PrimitiveInfo {
         name: "AES_GCM",
         category: "Authenticated Encryption (AEAD)",
         status: PrimitiveStatus::Recommended,
-        classical_bits: "128–256 bits (96-bit nonce)",
-        quantum_bits: "64–128 bits (Grover)",
+        classical_bits: "128 bits (96-bit nonce)",
+        quantum_bits: "64 bits (Grover)",
         known_attacks: "Catastrophic GHASH forgery & keystream reuse if a nonce is ever reused",
         replacement: "None (NIST SP 800-38D; use AES_GCM_SIV or XChaCha20Poly1305 for nonce-misuse resistance)",
         broken_assumption: "",
@@ -529,7 +531,6 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
         caps: &[
             CapTag::Aead,
             CapTag::PqSafe,
-            CapTag::ConstantTime,
             CapTag::HardwareAccelerated,
             CapTag::Standardized,
         ],
@@ -549,7 +550,7 @@ static STDLIB_PRIMITIVES: &[PrimitiveInfo] = &[
         classical_bits_num: 128,
         quantum_bits_num: 64,
         assumptions: &["AES-PRP"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 1,
     },
@@ -2624,6 +2625,18 @@ static PRIMITIVE_META_REGISTRY: &[PrimitiveMeta] = &[
         replacement: "AES-256-GCM or ChaCha20-Poly1305 for 128-bit post-quantum symmetric margin",
     },
     PrimitiveMeta {
+        id: "AES256",
+        namespace: "std.crypto",
+        status: SecurityStatus::Secure,
+        assumptions: "PRP security of AES-256 permutation (14-round SPN)",
+        classical_bits: "256",
+        quantum_bits: "128 (Grover)",
+        standards: "FIPS 197",
+        known_attacks: "Related-key attacks (theoretical); no practical single-key attacks",
+        detection: "Verify authenticated encryption mode before using as a raw block cipher",
+        replacement: "Pair with an authenticated mode (AES-256-GCM or ChaCha20-Poly1305)",
+    },
+    PrimitiveMeta {
         id: "ChaCha20",
         namespace: "std.crypto",
         status: SecurityStatus::Secure,
@@ -3356,14 +3369,12 @@ pub fn lookup_primitive_meta(name: &str) -> Option<&'static PrimitiveMeta> {
 }
 
 /// Exact lookup for broken or legacy primitives targeted by compiler lints and `oven bake`.
+/// Uses the single canonical alias resolver (`resolve_primitive_alias`) and accepts either
+/// a short name or a dotted path ending in the primitive name.
 pub fn lookup_weak_or_broken_primitive(name: &str) -> Option<&'static PrimitiveInfo> {
-    let canonical = match name {
-        "3DES" => "TripleDES",
-        "2DES" | "Double_DES" | "DES2" => "DoubleDES",
-        "Rail_Fence" => "RailFence",
-        "CBC-MAC" => "CBC_MAC",
-        other => other,
-    };
+    let trimmed = name.trim();
+    let short = trimmed.rsplit('.').next().unwrap_or(trimmed);
+    let canonical = resolve_primitive_alias(short);
     STDLIB_PRIMITIVES
         .iter()
         .find(|p| p.name == canonical && p.status != PrimitiveStatus::Recommended)
@@ -3501,12 +3512,16 @@ pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
     let file_allowed = file_allows_legacy_primitive(&ast.source);
     let mut shadowed_schemes = BTreeSet::new();
     collect_user_scheme_names(&ast.items, &mut shadowed_schemes);
+    let mut import_aliases = BTreeMap::new();
+    collect_legacy_import_aliases(&ast.items, &mut import_aliases);
     let mut findings = Vec::new();
     let mut ctx = ScanCtx {
         file_allowed,
         any_decl_allowed: false,
         any_decl_unallowed_for_prim: BTreeSet::new(),
         shadowed_schemes,
+        import_aliases,
+        current_fn: None,
         findings: &mut findings,
     };
     ctx.scan_top_decls(&ast.items, file_allowed, None);
@@ -3547,11 +3562,58 @@ fn collect_user_scheme_names(decls: &[Spanned<TopDecl>], out: &mut BTreeSet<Stri
     }
 }
 
+fn collect_legacy_import_aliases(
+    decls: &[Spanned<TopDecl>],
+    out: &mut BTreeMap<String, Vec<String>>,
+) {
+    for item in decls {
+        match &item.node {
+            TopDecl::Import(items) => {
+                for imp in items {
+                    if let Some(alias) = &imp.alias {
+                        out.insert(alias.clone(), imp.path.clone());
+                    } else if imp.group.is_empty() {
+                        if let Some(last) = imp.path.last() {
+                            out.entry(last.clone()).or_insert_with(|| imp.path.clone());
+                        }
+                    }
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. } => collect_legacy_import_aliases(body, out),
+            TopDecl::Assumption { games, .. } => collect_legacy_import_aliases(games, out),
+            _ => {}
+        }
+    }
+}
+
+fn expr_dotted_segments(expr: &Expr) -> Option<Vec<String>> {
+    match expr {
+        Expr::Ident(s) => Some(vec![s.clone()]),
+        Expr::Field { base, field } => {
+            let mut parts = expr_dotted_segments(&base.node)?;
+            parts.push(field.clone());
+            Some(parts)
+        }
+        _ => None,
+    }
+}
+
+fn static_string_index(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
 struct ScanCtx<'a> {
     file_allowed: bool,
     any_decl_allowed: bool,
     any_decl_unallowed_for_prim: BTreeSet<&'static str>,
     shadowed_schemes: BTreeSet<String>,
+    import_aliases: BTreeMap<String, Vec<String>>,
+    current_fn: Option<String>,
     findings: &'a mut Vec<LegacyPrimitiveFinding>,
 }
 
@@ -3573,9 +3635,31 @@ impl<'a> ScanCtx<'a> {
             span,
             context,
             in_protocol: in_protocol.map(str::to_string),
+            in_function: self.current_fn.clone(),
             is_import,
             allowed_by_attr: allowed,
         });
+    }
+
+    fn canonical_path(&self, segs: &[String]) -> Vec<String> {
+        let mut out = segs.to_vec();
+        if let Some(first) = out.first().cloned() {
+            if let Some(mapped) = self.import_aliases.get(&first) {
+                let mut replaced = mapped.clone();
+                replaced.extend(out.into_iter().skip(1));
+                out = replaced;
+            }
+        }
+        out
+    }
+
+    fn std_namespace_path(&self, segs: &[String]) -> Vec<String> {
+        let resolved = self.canonical_path(segs);
+        // `import std` / `import std.legacy` binds the last segment locally at runtime.
+        if resolved.first().map(String::as_str) == Some("std") {
+            return resolved;
+        }
+        resolved
     }
 
     fn scan_top_decls(
@@ -3651,7 +3735,9 @@ impl<'a> ScanCtx<'a> {
                         self.any_decl_allowed = true;
                     }
                     let ctx_lbl = format!("fn `{name}`");
+                    let prev_fn = self.current_fn.replace(name.clone());
                     self.scan_stmts(body, &ctx_lbl, proto_name, allow);
+                    self.current_fn = prev_fn;
                 }
                 TopDecl::SBox { attrs, name, table, body, .. } => {
                     let allow = inherited_allow || has_allow_legacy_attr(attrs);
@@ -4003,15 +4089,30 @@ impl<'a> ScanCtx<'a> {
     ) {
         match expr {
             Expr::Ident(name) => {
-                if !self.shadowed_schemes.contains(name) {
-                    if let Some(info) = lookup_weak_or_broken_primitive(name) {
+                let resolved = self.canonical_path(&[name.clone()]);
+                let candidate = resolved
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                if !self.shadowed_schemes.contains(name)
+                    && !self.shadowed_schemes.contains(&candidate)
+                {
+                    if let Some(info) = lookup_weak_or_broken_primitive(&candidate) {
                         self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
                     }
                 }
             }
             Expr::Field { base, field } => {
-                if !self.shadowed_schemes.contains(field) {
-                    if let Some(info) = lookup_weak_or_broken_primitive(field) {
+                let resolved = expr_dotted_segments(expr)
+                    .map(|segs| self.canonical_path(&segs));
+                let target_name = resolved
+                    .as_ref()
+                    .and_then(|p| p.last().cloned())
+                    .unwrap_or_else(|| field.clone());
+                if !self.shadowed_schemes.contains(field)
+                    && !self.shadowed_schemes.contains(&target_name)
+                {
+                    if let Some(info) = lookup_weak_or_broken_primitive(&target_name) {
                         self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
                     }
                 }
@@ -4037,6 +4138,43 @@ impl<'a> ScanCtx<'a> {
                 self.scan_expr(&rhs.node, rhs.span, ctx, proto_name, allowed);
             }
             Expr::Index { base, index } => {
+                if let Some(base_segs) = expr_dotted_segments(&base.node) {
+                    let canonical_base = self.std_namespace_path(&base_segs);
+                    if canonical_base.first().map(String::as_str) == Some("std") {
+                        if let Some(key) = static_string_index(&index.node) {
+                            let full = format!("{}.{}", canonical_base.join("."), key);
+                            if let Some(info) = lookup_weak_or_broken_primitive(&full) {
+                                self.record_usage(
+                                    info,
+                                    span,
+                                    format!("{ctx} via indexed `{full}`"),
+                                    proto_name,
+                                    false,
+                                    allowed,
+                                );
+                            }
+                        } else if canonical_base.len() >= 2
+                            && canonical_base[0] == "std"
+                            && matches!(canonical_base[1].as_str(), "legacy" | "classical")
+                        {
+                            // Dynamic key into a broken stdlib namespace is rejected fail-closed.
+                            let ns = canonical_base.join(".");
+                            let info = if canonical_base[1] == "classical" {
+                                &CLASSICAL_NAMESPACE_INFO
+                            } else {
+                                &LEGACY_NAMESPACE_INFO
+                            };
+                            self.record_usage(
+                                info,
+                                index.span,
+                                format!("dynamic non-static key indexing `{ns}` in {ctx}"),
+                                proto_name,
+                                false,
+                                allowed,
+                            );
+                        }
+                    }
+                }
                 self.scan_expr(&base.node, base.span, ctx, proto_name, allowed);
                 self.scan_expr(&index.node, index.span, ctx, proto_name, allowed);
             }

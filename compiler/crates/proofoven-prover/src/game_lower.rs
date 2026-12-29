@@ -257,10 +257,17 @@ impl DeepCryptoExpr {
                 format!("(.letBind {} {} {})", lean_str(x), r.to_lean(), b.to_lean())
             }
             DeepCryptoExpr::Sample(x, d, b) => {
+                let lean_dist = if d.starts_with("$bits$") {
+                    "BitVec"
+                } else if d.starts_with("$zq$") || d.starts_with("$zqstar$") {
+                    "ZMod"
+                } else {
+                    d.as_str()
+                };
                 format!(
                     "(.sample {} {} {})",
                     lean_str(x),
-                    lean_str(d),
+                    lean_str(lean_dist),
                     b.to_lean()
                 )
             }
@@ -288,10 +295,14 @@ impl DeepCryptoExpr {
                 format!("(game_let {} {} {})", sanitize_sexp_atom(x), r.to_sexp(), b.to_sexp())
             }
             DeepCryptoExpr::Sample(x, d, b) => {
-                let dist_tok = match d.as_str() {
-                    "BitVec" | "Bits" | "U" => "U",
-                    "ZMod" | "Z_q" | "Zq" => "Zq",
-                    other => other,
+                let dist_tok = if d.starts_with('$') {
+                    d.clone()
+                } else {
+                    match d.as_str() {
+                        "BitVec" | "Bits" | "U" => "U".to_string(),
+                        "ZMod" | "Z_q" | "Zq" => "Zq".to_string(),
+                        other => other.to_string(),
+                    }
                 };
                 format!("(sample {} {} {})", sanitize_sexp_atom(x), dist_tok, b.to_sexp())
             }
@@ -438,7 +449,7 @@ fn sanitize_sexp_atom(s: &str) -> String {
     let clean: String = s
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '$' {
                 c
             } else {
                 '_'
@@ -551,10 +562,31 @@ fn sexp_atom_to_crypto_expr(a: &str) -> DeepCryptoExpr {
 }
 
 fn normalize_sample_dist(d: &str) -> String {
+    if d.starts_with('$') {
+        return d.to_string();
+    }
     match d {
         "U" | "Bits" | "BitVec" | "Uniform" => "BitVec".to_string(),
         "Zq" | "Z_q" | "ZMod" | "UniformZq" => "ZMod".to_string(),
-        other => other.to_string(),
+        "ZqStar" | "ZModStar" => "ZqStar".to_string(),
+        other => {
+            if let Some(rest) = other.strip_prefix("Bits(").and_then(|s| s.strip_suffix(')')) {
+                if let Ok(n) = rest.parse::<u64>() {
+                    return format!("$bits${n}");
+                }
+            }
+            if let Some(rest) = other.strip_prefix("BitVec(").and_then(|s| s.strip_suffix(')')) {
+                if let Ok(n) = rest.parse::<u64>() {
+                    return format!("$bits${n}");
+                }
+            }
+            if let Some(rest) = other.strip_prefix("ZMod(").and_then(|s| s.strip_suffix(')')) {
+                if let Ok(q) = rest.parse::<u64>() {
+                    return format!("$zq${q}");
+                }
+            }
+            other.to_string()
+        }
     }
 }
 
@@ -857,7 +889,16 @@ pub fn lower_syntax_expr(expr: &Expr) -> CanonExpr {
         Expr::Float(f) => CanonExpr::Str(format!("{f}")),
         Expr::Bool(b) => CanonExpr::Bool(*b),
         Expr::Str(s) => CanonExpr::Str(s.clone()),
-        Expr::Bits { raw, .. } => CanonExpr::Str(raw.clone()),
+        Expr::Bits { raw, width } => {
+            if let Some(w) = width {
+                CanonExpr::Call {
+                    callee: "$bvlit".to_string(),
+                    args: vec![CanonExpr::Int(*w as i128), CanonExpr::Str(raw.clone())],
+                }
+            } else {
+                CanonExpr::Str(raw.clone())
+            }
+        }
         Expr::HexBytes(bs) => CanonExpr::Str(format!("{bs:?}")),
         Expr::Ident(s) => CanonExpr::Var(s.clone()),
         Expr::Unary {
@@ -1992,6 +2033,13 @@ pub fn canonicalize_game_decl(name: &str, stmts: &[Spanned<Stmt>]) -> CanonGame 
 
 /// Lower a `CanonExpr` into a deep-embedded `DeepCryptoExpr`.
 pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
+    lower_canon_expr_to_crypto_expr_env(expr, &BTreeMap::new())
+}
+
+fn lower_canon_expr_to_crypto_expr_env(
+    expr: &CanonExpr,
+    var_types: &BTreeMap<String, String>,
+) -> DeepCryptoExpr {
     match expr {
         CanonExpr::Int(0) => DeepCryptoExpr::Const(DeepCryptoConst::Zero),
         CanonExpr::Int(1) => DeepCryptoExpr::Const(DeepCryptoConst::One),
@@ -2003,9 +2051,12 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
         CanonExpr::Bool(true) => DeepCryptoExpr::Const(DeepCryptoConst::One),
         CanonExpr::Bool(false) => DeepCryptoExpr::Const(DeepCryptoConst::Zero),
         CanonExpr::Str(s) => DeepCryptoExpr::Const(DeepCryptoConst::Sym(s.clone())),
-        CanonExpr::Var(v) => DeepCryptoExpr::Var(v.clone()),
+        CanonExpr::Var(v) => {
+            let mapped = var_types.get(v).cloned().unwrap_or_else(|| v.clone());
+            DeepCryptoExpr::Var(mapped)
+        }
         CanonExpr::Unary { op, expr } => {
-            let inner = lower_canon_expr_to_crypto_expr(expr);
+            let inner = lower_canon_expr_to_crypto_expr_env(expr, var_types);
             let cop = match op {
                 CanonUnaryOp::Neg => DeepCryptoUnOp::Neg,
                 CanonUnaryOp::BitNot | CanonUnaryOp::Not => DeepCryptoUnOp::BvNot,
@@ -2013,8 +2064,8 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
             DeepCryptoExpr::UnOp(cop, Box::new(inner))
         }
         CanonExpr::Binary { op, lhs, rhs } => {
-            let l = lower_canon_expr_to_crypto_expr(lhs);
-            let r = lower_canon_expr_to_crypto_expr(rhs);
+            let l = lower_canon_expr_to_crypto_expr_env(lhs, var_types);
+            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
             let cop = match op {
                 CanonBinOp::Xor => Some(DeepCryptoBinOp::Xor),
                 CanonBinOp::BitAnd | CanonBinOp::And => Some(DeepCryptoBinOp::BvAnd),
@@ -2044,7 +2095,7 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
         CanonExpr::Call { callee, args } => {
             let lowered: Vec<DeepCryptoExpr> = args
                 .iter()
-                .map(lower_canon_expr_to_crypto_expr)
+                .map(|a| lower_canon_expr_to_crypto_expr_env(a, var_types))
                 .collect();
             let low = callee.to_ascii_lowercase();
             if lowered.len() == 2 {
@@ -2120,7 +2171,9 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
         }
         CanonExpr::Tuple(xs) => DeepCryptoExpr::App(
             "tuple".to_string(),
-            xs.iter().map(lower_canon_expr_to_crypto_expr).collect(),
+            xs.iter()
+                .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types))
+                .collect(),
         ),
         CanonExpr::IfExpr {
             cond,
@@ -2129,15 +2182,19 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
         } => DeepCryptoExpr::App(
             "ite".to_string(),
             vec![
-                lower_canon_expr_to_crypto_expr(cond),
-                lower_canon_expr_to_crypto_expr(then_expr),
-                lower_canon_expr_to_crypto_expr(else_expr),
+                lower_canon_expr_to_crypto_expr_env(cond, var_types),
+                lower_canon_expr_to_crypto_expr_env(then_expr, var_types),
+                lower_canon_expr_to_crypto_expr_env(else_expr, var_types),
             ],
         ),
         CanonExpr::Lambda { params, body } => {
+            let mut inner_env = var_types.clone();
+            for p in params {
+                inner_env.remove(p);
+            }
             let mut args: Vec<DeepCryptoExpr> =
                 params.iter().map(|p| DeepCryptoExpr::Var(p.clone())).collect();
-            args.push(lower_canon_expr_to_crypto_expr(body));
+            args.push(lower_canon_expr_to_crypto_expr_env(body, &inner_env));
             DeepCryptoExpr::App("lambda".to_string(), args)
         }
     }
@@ -2151,28 +2208,36 @@ pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
 /// reordered, or dead-code-eliminated.
 pub fn lower_canon_stmts_to_crypto_expr(stmts: &[CanonStmt]) -> DeepCryptoExpr {
     let empty = BTreeSet::new();
-    lower_canon_stmts_rec(stmts, &empty)
+    let types = BTreeMap::new();
+    lower_canon_stmts_rec(stmts, &empty, &types)
 }
 
 pub fn lower_canon_stmts_to_crypto_expr_with_params(
     stmts: &[CanonStmt],
     effect_params: &BTreeSet<String>,
 ) -> DeepCryptoExpr {
-    lower_canon_stmts_rec(stmts, effect_params)
+    let types = BTreeMap::new();
+    lower_canon_stmts_rec(stmts, effect_params, &types)
 }
 
-fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) -> DeepCryptoExpr {
+fn lower_canon_stmts_rec(
+    stmts: &[CanonStmt],
+    effect_params: &BTreeSet<String>,
+    var_types: &BTreeMap<String, String>,
+) -> DeepCryptoExpr {
     let Some((first, rest)) = stmts.split_first() else {
         return DeepCryptoExpr::Const(DeepCryptoConst::Zero);
     };
     match first {
         CanonStmt::Return(e) => e
             .as_ref()
-            .map(lower_canon_expr_to_crypto_expr)
+            .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types))
             .unwrap_or(DeepCryptoExpr::Const(DeepCryptoConst::Zero)),
         CanonStmt::Assign { var, rhs } => {
-            let r = lower_canon_expr_to_crypto_expr(rhs);
-            let b = lower_canon_stmts_rec(rest, effect_params);
+            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
+            let mut rest_env = var_types.clone();
+            rest_env.remove(var);
+            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
             if !is_pure_expr_with_params(rhs, effect_params) {
                 // Spec 15 F2: Effectful calls MUST NEVER be CSE-inlined, reordered, or dropped!
                 return DeepCryptoExpr::App(
@@ -2190,8 +2255,10 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) 
             }
         }
         CanonStmt::Recv { var, source } => {
-            let r = lower_canon_expr_to_crypto_expr(source);
-            let b = lower_canon_stmts_rec(rest, effect_params);
+            let r = lower_canon_expr_to_crypto_expr_env(source, var_types);
+            let mut rest_env = var_types.clone();
+            rest_env.remove(var);
+            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
             DeepCryptoExpr::App(
                 "effect_bind".to_string(),
                 vec![DeepCryptoExpr::Var(var.clone()), r, b],
@@ -2199,12 +2266,21 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) 
         }
         CanonStmt::Sample { var, dist } => {
             let dist_name = normalize_canon_dist(dist);
-            let b = lower_canon_stmts_rec(rest, effect_params);
-            DeepCryptoExpr::Sample(var.clone(), dist_name, Box::new(b))
+            let tagged_var = if let Some(domain) =
+                proofoven_rewrite::parse_dist_token(&dist_name)
+            {
+                proofoven_rewrite::tag_var_name(var, domain)
+            } else {
+                var.clone()
+            };
+            let mut rest_env = var_types.clone();
+            rest_env.insert(var.clone(), tagged_var.clone());
+            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
+            DeepCryptoExpr::Sample(tagged_var, dist_name, Box::new(b))
         }
         CanonStmt::Verify { cond, .. } => {
-            let c = lower_canon_expr_to_crypto_expr(cond);
-            let b = lower_canon_stmts_rec(rest, effect_params);
+            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
+            let b = lower_canon_stmts_rec(rest, effect_params, var_types);
             DeepCryptoExpr::App("verify".to_string(), vec![c, b])
         }
         CanonStmt::If {
@@ -2212,48 +2288,61 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) 
             then_branch,
             else_branch,
         } => {
-            let c = lower_canon_expr_to_crypto_expr(cond);
-            let t = lower_canon_stmts_rec(then_branch, effect_params);
-            let e = lower_canon_stmts_rec(else_branch, effect_params);
+            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
+            let t = lower_canon_stmts_rec(then_branch, effect_params, var_types);
+            let e = lower_canon_stmts_rec(else_branch, effect_params, var_types);
             let branch_expr = DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
             if rest.is_empty() {
                 branch_expr
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![branch_expr, lower_canon_stmts_rec(rest, effect_params)],
+                    vec![
+                        branch_expr,
+                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                    ],
                 )
             }
         }
         CanonStmt::For { var, iter, body } => {
-            let it = lower_canon_expr_to_crypto_expr(iter);
-            let bd = lower_canon_stmts_rec(body, effect_params);
-            let loop_expr =
-                DeepCryptoExpr::App("for".to_string(), vec![DeepCryptoExpr::Var(var.clone()), it, bd]);
+            let it = lower_canon_expr_to_crypto_expr_env(iter, var_types);
+            let mut body_env = var_types.clone();
+            body_env.remove(var);
+            let bd = lower_canon_stmts_rec(body, effect_params, &body_env);
+            let loop_expr = DeepCryptoExpr::App(
+                "for".to_string(),
+                vec![DeepCryptoExpr::Var(var.clone()), it, bd],
+            );
             if rest.is_empty() {
                 loop_expr
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![loop_expr, lower_canon_stmts_rec(rest, effect_params)],
+                    vec![
+                        loop_expr,
+                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                    ],
                 )
             }
         }
         CanonStmt::While { cond, body, .. } => {
-            let c = lower_canon_expr_to_crypto_expr(cond);
-            let bd = lower_canon_stmts_rec(body, effect_params);
+            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
+            let bd = lower_canon_stmts_rec(body, effect_params, var_types);
             let loop_expr = DeepCryptoExpr::App("while".to_string(), vec![c, bd]);
             if rest.is_empty() {
                 loop_expr
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![loop_expr, lower_canon_stmts_rec(rest, effect_params)],
+                    vec![
+                        loop_expr,
+                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                    ],
                 )
             }
         }
         CanonStmt::Send { to, msg } => {
-            let m = lower_canon_expr_to_crypto_expr(msg);
+            let m = lower_canon_expr_to_crypto_expr_env(msg, var_types);
             let send_expr = DeepCryptoExpr::App(
                 "send".to_string(),
                 vec![DeepCryptoExpr::Const(DeepCryptoConst::Sym(to.clone())), m],
@@ -2263,18 +2352,21 @@ fn lower_canon_stmts_rec(stmts: &[CanonStmt], effect_params: &BTreeSet<String>) 
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![send_expr, lower_canon_stmts_rec(rest, effect_params)],
+                    vec![
+                        send_expr,
+                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                    ],
                 )
             }
         }
         CanonStmt::EffectExpr(e) => {
-            let ex = lower_canon_expr_to_crypto_expr(e);
+            let ex = lower_canon_expr_to_crypto_expr_env(e, var_types);
             if rest.is_empty() {
                 ex
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![ex, lower_canon_stmts_rec(rest, effect_params)],
+                    vec![ex, lower_canon_stmts_rec(rest, effect_params, var_types)],
                 )
             }
         }
@@ -2338,15 +2430,45 @@ fn count_var_uses(e: &DeepCryptoExpr, var: &str) -> usize {
     }
 }
 
+fn canon_int_lit(e: &CanonExpr) -> Option<u64> {
+    match e {
+        CanonExpr::Int(n) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
 fn normalize_canon_dist(dist: &CanonExpr) -> String {
     match dist {
+        CanonExpr::Var(s) if s == "Z_q" || s == "ZMod" => "$zq$q".to_string(),
         CanonExpr::Var(s) => normalize_sample_dist(s),
-        CanonExpr::Call { callee, .. } => {
+        CanonExpr::Call { callee, args } => {
             let low = callee.to_ascii_lowercase();
-            if low == "bits" || low == "bitvec" || low == "uniform" {
-                "BitVec".to_string()
-            } else if low == "zmod" || low == "zq" || low == "z_q" {
-                "ZMod".to_string()
+            if low == "uniform" {
+                return args
+                    .first()
+                    .map(normalize_canon_dist)
+                    .unwrap_or_else(|| "BitVec".to_string());
+            }
+            if matches!(low.as_str(), "bits" | "bitvec" | "bits_dom") {
+                if let Some(n) = args.first().and_then(canon_int_lit) {
+                    format!("$bits${n}")
+                } else if let Some(CanonExpr::Var(sym)) = args.first() {
+                    format!("$bits$sym${sym}")
+                } else {
+                    "BitVec".to_string()
+                }
+            } else if matches!(low.as_str(), "zmod" | "zq" | "z_q" | "zq_dom") {
+                if let Some(q) = args.first().and_then(canon_int_lit) {
+                    format!("$zq${q}")
+                } else {
+                    "ZMod".to_string()
+                }
+            } else if matches!(low.as_str(), "zqstar" | "zq_star" | "zqstar_dom") {
+                if let Some(q) = args.first().and_then(canon_int_lit) {
+                    format!("$zqstar${q}")
+                } else {
+                    "ZqStar".to_string()
+                }
             } else {
                 callee.clone()
             }
@@ -4828,12 +4950,13 @@ game G_Right:
     fn direct_otp_game_lowering_proves_equivalent_without_manual_sexpr() {
         let src = r#"
 game Real_OTP:
-  k <-$ BitVec
+  m <-$ Bits(128)
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP:
-  r <-$ BitVec
+  r <-$ Bits(128)
   return r
 "#;
         let sf = proofoven_syntax::parse(src).expect("parse OTP games");

@@ -173,7 +173,6 @@ fn test_runtime_backed_flags_match_live_proofoven_eval_stdlib() {
     }
 
     let expected_metadata_only = [
-        "AES256",
         "SHA512",
         "SHA3_512",
         "Argon2id",
@@ -231,8 +230,18 @@ fn test_positive_domain_scenarios_25_plus() {
     let r1 = resolve_primitive(&q1);
     assert!(matches!(r1, ResolveOutcome::Resolved { .. }));
     assert_eq!(r1.candidates()[0].name, "ChaCha20_Poly1305");
-    assert!(r1.candidate_names().contains("AES_GCM"));
+    // SC-05: AES_GCM uses table-based GHASH and does not claim constant_time;
+    // a constant-time AEAD query must not select it.
+    assert!(!r1.candidate_names().contains("AES_GCM"));
     assert!(r1.candidate_names().contains("Ascon"));
+    let q1b = ResolveQuery::new()
+        .with_caps([CapTag::Aead, CapTag::IndCca2])
+        .with_view(ViewTrait::Stateless)
+        .with_view(ViewTrait::PublicNonce)
+        .with_forbid(CapTag::QuantumBroken)
+        .with_runtime_backed(true);
+    let r1b = resolve_primitive(&q1b);
+    assert!(r1b.candidate_names().contains("AES_GCM"));
 
     // 2. Runtime-backed AEAD with 128-bit quantum security -> uniquely ChaCha20_Poly1305
     let q2 = ResolveQuery::new()

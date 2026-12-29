@@ -10,7 +10,7 @@ use crate::stdlib::{
 };
 use crate::value::Value;
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
-use aes::Aes128;
+use aes::{Aes128, Aes256};
 use ark_bls12_381::{Bls12_381, Fq12, Fr as BlsFr, G1Affine, G1Projective, G2Affine, G2Projective};
 use ark_ec::hashing::curve_maps::wb::WBMap;
 use ark_ec::hashing::map_to_curve_hasher::MapToCurveBasedHasher;
@@ -3016,6 +3016,16 @@ pub fn aes128_namespace() -> Value {
         vec![
             ("encrypt", make_builtin_fn("AES128.encrypt")),
             ("decrypt", make_builtin_fn("AES128.decrypt")),
+        ],
+    )
+}
+
+pub fn aes256_namespace() -> Value {
+    make_namespace(
+        "AES256",
+        vec![
+            ("encrypt", make_builtin_fn("AES256.encrypt")),
+            ("decrypt", make_builtin_fn("AES256.decrypt")),
         ],
     )
 }
@@ -6923,6 +6933,34 @@ pub fn call(
                 return Err("AES128.decrypt requires 16-byte key and 16-byte ct".to_string());
             }
             let cipher = Aes128::new(GenericArray::from_slice(&key));
+            let mut block = GenericArray::clone_from_slice(&ct);
+            cipher.decrypt_block(&mut block);
+            Ok(Value::Bytes(block.to_vec()))
+        })(),
+        "AES256.encrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("AES256.encrypt(key, pt) expects 2 arguments".to_string());
+            }
+            let key = pos_args[0].as_bytes()?;
+            let pt = pos_args[1].as_bytes()?;
+            if pt.len() != 16 || key.len() != 32 {
+                return Err("AES256.encrypt requires 32-byte key and 16-byte pt".to_string());
+            }
+            let cipher = Aes256::new(GenericArray::from_slice(&key));
+            let mut block = GenericArray::clone_from_slice(&pt);
+            cipher.encrypt_block(&mut block);
+            Ok(Value::Bytes(block.to_vec()))
+        })(),
+        "AES256.decrypt" => (|| {
+            if pos_args.len() != 2 {
+                return Err("AES256.decrypt(key, ct) expects 2 arguments".to_string());
+            }
+            let key = pos_args[0].as_bytes()?;
+            let ct = pos_args[1].as_bytes()?;
+            if ct.len() != 16 || key.len() != 32 {
+                return Err("AES256.decrypt requires 32-byte key and 16-byte ct".to_string());
+            }
+            let cipher = Aes256::new(GenericArray::from_slice(&key));
             let mut block = GenericArray::clone_from_slice(&ct);
             cipher.decrypt_block(&mut block);
             Ok(Value::Bytes(block.to_vec()))

@@ -3417,6 +3417,7 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": [
+          "W_AN_ENC_WITHOUT_MAC",
           "W_BROKEN_PRIMITIVE"
         ]
       },
@@ -3450,6 +3451,7 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": [
+          "W_AN_ENC_WITHOUT_MAC",
           "W_BROKEN_PRIMITIVE"
         ]
       },
@@ -3659,6 +3661,7 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": [
+          "W_AN_ENC_WITHOUT_MAC",
           "W_BROKEN_PRIMITIVE"
         ]
       },

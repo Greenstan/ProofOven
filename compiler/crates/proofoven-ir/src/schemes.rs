@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::attrs::has_attr;
+use crate::flow::ProgramFlowAnalysis;
+use crate::primitives::{lookup_primitive_or_alias, ViewTrait};
 use crate::type_canon::{canonicalize_type, types_compatible, CanonType, TypeAliasTable};
 
 // ===========================================================================
@@ -391,61 +393,6 @@ const PROBABILISTIC_BUILTINS: &[&str] = &[
     "flip",
 ];
 
-const PROBABILISTIC_STDLIB_METHODS: &[&str] = &[
-    "keygen",
-    "gen",
-    "encapsulate",
-    "encaps",
-    "prove",
-    "commit",
-    "sample_gaussian",
-    "sample",
-];
-
-const RANDOMIZED_STDLIB_ENCRYPT_SCHEMES: &[&str] = &[
-    "ElGamal",
-    "Paillier",
-    "Rabin",
-    "GoldwasserMicali",
-    "RSA_OAEP",
-    "MLKEM",
-    "MLKEM512",
-    "MLKEM768",
-    "MLKEM1024",
-    "Kyber",
-    "Kyber512",
-    "Kyber768",
-    "Kyber1024",
-    "ECIES",
-    "FrodoKEM",
-    "NTRU",
-    "McEliece",
-    "LWE",
-    "Regev",
-    "BFV",
-    "BGV",
-    "CKKS",
-    "TFHE",
-];
-
-const RANDOMIZED_STDLIB_SIGN_SCHEMES: &[&str] = &[
-    "ECDSA",
-    "DSA",
-    "Schnorr",
-    "RSA_PSS",
-    "Dilithium",
-    "MLDSA",
-    "MLDSA44",
-    "MLDSA65",
-    "MLDSA87",
-    "Falcon",
-    "Falcon512",
-    "Falcon1024",
-    "ElGamalSig",
-    "FROST",
-    "MuSig2",
-];
-
 /// Returns `true` if `expr` performs random sampling or invokes any probabilistic builtin,
 /// probabilistic stdlib method, or function listed in `probabilistic_fns` (`J.7-8`).
 pub fn is_expr_probabilistic(expr: &Expr, probabilistic_fns: &BTreeSet<String>) -> bool {
@@ -654,52 +601,39 @@ fn is_callee_probabilistic(callee: &Expr, probabilistic_fns: &BTreeSet<String>) 
         Expr::Ident(name) => {
             PROBABILISTIC_BUILTINS.contains(&name.as_str()) || probabilistic_fns.contains(name)
         }
-        Expr::Field { base, field } => {
+        Expr::Field { field, .. } => {
             if let Some(parts) = expr_dotted_path(callee) {
                 let full = parts.join(".");
                 if probabilistic_fns.contains(&full) {
                     return true;
                 }
-                // Check `<ns>.<builtin>` such as `std.rand.uniform` or `rand.cbd`.
                 if parts.len() >= 2 {
-                    let owner = parts[parts.len() - 2];
-                    let method = parts[parts.len() - 1];
-                    if matches!(owner, "rand" | "random" | "prob" | "dist")
-                        && PROBABILISTIC_BUILTINS.contains(&method)
+                    let owner_last = parts[parts.len() - 2];
+                    // Distribution namespace builtins only (`std.dist.uniform`, `rand.cbd`, ...).
+                    if matches!(owner_last, "rand" | "random" | "prob" | "dist" | "bayes")
+                        && PROBABILISTIC_BUILTINS.contains(&field.as_str())
                     {
                         return true;
                     }
-                    // Check `S.method` suffix match in `probabilistic_fns` (e.g. `Scheme.helper`).
-                    let two_seg = format!("{owner}.{method}");
-                    if probabilistic_fns.contains(&two_seg) {
-                        return true;
+                    // Resolve the dotted owner path through the single primitive registry;
+                    // randomness is a catalog field (`ViewTrait::RandomizedApi`), never a
+                    // method-name fallback. `Util.sample` is therefore not probabilistic.
+                    if let Some(info) = lookup_primitive_or_alias(&parts[..parts.len() - 1].join(".")) {
+                        if info.views.contains(&ViewTrait::RandomizedApi) {
+                            return true;
+                        }
                     }
-                    if is_stdlib_method_probabilistic(owner, method) {
+                    // Local dotted callable from the transitive closure.
+                    let two_seg = format!("{owner_last}.{}", field.as_str());
+                    if probabilistic_fns.contains(&two_seg) {
                         return true;
                     }
                 }
             }
-            // Fallback for dynamic base expressions like `get_scheme().keygen()`
-            let _ = base;
-            PROBABILISTIC_STDLIB_METHODS.contains(&field.as_str())
+            false
         }
         _ => false,
     }
-}
-
-fn is_stdlib_method_probabilistic(owner: &str, method: &str) -> bool {
-    if PROBABILISTIC_STDLIB_METHODS.contains(&method) {
-        return true;
-    }
-    if matches!(method, "encrypt" | "enc")
-        && RANDOMIZED_STDLIB_ENCRYPT_SCHEMES.contains(&owner)
-    {
-        return true;
-    }
-    if method == "sign" && RANDOMIZED_STDLIB_SIGN_SCHEMES.contains(&owner) {
-        return true;
-    }
-    false
 }
 
 struct FnEntry<'a> {
@@ -804,6 +738,7 @@ fn build_visible_prob_set(prob_qualified: &BTreeSet<String>, scope: &str) -> BTr
 /// Pure function over `SourceFile`: requires no lowering and performs no I/O.
 pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
     let prob_closure = compute_probabilistic_fn_closure(ast);
+    let flow_analysis = ProgramFlowAnalysis::new(ast);
     let file_allow_missing_inverse = source_has_unattached_allow_tag(&ast.source, "scheme_missing_inverse");
     let mut root_aliases = TypeAliasTable::new();
     collect_local_type_aliases(&ast.items, &mut root_aliases);
@@ -814,6 +749,7 @@ pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
         &[],
         &root_aliases,
         &prob_closure,
+        &flow_analysis,
         file_allow_missing_inverse,
         &mut results,
     );
@@ -838,6 +774,7 @@ fn analyze_decls_recursive(
     module_prefix: &[String],
     inherited_aliases: &TypeAliasTable,
     prob_closure: &BTreeSet<String>,
+    flow_analysis: &ProgramFlowAnalysis,
     inherited_allow_missing_inverse: bool,
     out: &mut Vec<SchemeInfo>,
 ) {
@@ -857,6 +794,7 @@ fn analyze_decls_recursive(
                     &child_prefix,
                     &child_aliases,
                     prob_closure,
+                    flow_analysis,
                     child_allow,
                     out,
                 );
@@ -886,6 +824,7 @@ fn analyze_decls_recursive(
                     body,
                     &scheme_aliases,
                     prob_closure,
+                    flow_analysis,
                     inherited_allow_missing_inverse,
                 );
                 out.push(info);
@@ -917,6 +856,7 @@ fn analyze_single_scheme(
     body: &[Spanned<TopDecl>],
     aliases: &TypeAliasTable,
     prob_closure: &BTreeSet<String>,
+    flow_analysis: &ProgramFlowAnalysis,
     inherited_allow_missing_inverse: bool,
 ) -> SchemeInfo {
     let visible_prob = build_visible_prob_set(prob_closure, qualified_name);
@@ -1151,12 +1091,14 @@ fn analyze_single_scheme(
     // 5. Body-level warnings (§4.3 — ALWAYS warnings, never errors)
     check_body_warnings(
         name,
+        qualified_name,
         span,
         effective_kind,
         is_aead,
         &records,
         &by_role,
         roles.as_ref(),
+        flow_analysis,
         &mut body_warnings,
     );
 
@@ -3395,12 +3337,14 @@ fn check_verify_returns_bool(
 #[allow(clippy::too_many_arguments)]
 fn check_body_warnings(
     scheme_name: &str,
+    qualified_name: &str,
     scheme_span: Span,
     effective_kind: Option<SchemeKind>,
-    is_aead: bool,
+    _is_aead: bool,
     records: &[MethodRecord<'_>],
     by_role: &BTreeMap<&'static str, usize>,
     roles: Option<&InferredRoles>,
+    flow_analysis: &ProgramFlowAnalysis,
     warnings: &mut Vec<SchemeDiag>,
 ) {
     // 1. W_SCHEME_UNUSED_PARAM: required role param (key/nonce/iv/aad/pk/sk) never referenced in body
@@ -3533,29 +3477,42 @@ fn check_body_warnings(
         });
     }
 
-    // 4. W_SCHEME_DETERMINISTIC_ENCRYPT: SymEnc `encrypt` has no randomness and no nonce/iv param
-    //    (explicitly skipped for BlockCipher where deterministic permutation is intended).
+    // 4. W_SCHEME_DETERMINISTIC_ENCRYPT: randomness/nonce must actually flow into the
+    //    returned ciphertext (resolved value-flow summary, no parameter-name matching).
+    //    Explicitly skipped for BlockCipher where deterministic permutation is intended.
     if effective_kind == Some(SchemeKind::SymEnc) {
         if let Some(&enc_i) = by_role.get("encrypt") {
             let enc = &records[enc_i];
-            if !enc.info.is_alias && !enc.info.probabilistic {
-                let has_key = roles.and_then(|r| r.key.as_ref()).is_some()
-                    || enc.info.params.iter().any(|p| is_key_param_name(&p.name))
-                    || is_aead;
-                let has_nonce_or_iv = roles
-                    .is_some_and(|r| r.nonce.is_some() || r.iv.is_some())
-                    || enc.info.params.iter().any(|p| {
-                        is_nonce_param_name(&p.name, has_key) || is_iv_param_name(&p.name)
-                    });
-                if !has_nonce_or_iv {
+            if !enc.info.is_alias {
+                let summary = flow_analysis.method_summary(qualified_name, &enc.info.name);
+                let has_non_name_randomness = summary.is_some_and(|sum| {
+                    if sum.output_is_random {
+                        return true;
+                    }
+                    sum.params.iter().zip(sum.param_flows.iter()).any(|(p, pf)| {
+                        if !pf.flows_to_output {
+                            return false;
+                        }
+                        if pf.used_as_nonce {
+                            return true;
+                        }
+                        // Existing inferred nonce/iv roles are only honoured when the
+                        // parameter provably flows into the ciphertext.
+                        roles.is_some_and(|r| {
+                            r.nonce.as_deref() == Some(p.as_str())
+                                || r.iv.as_deref() == Some(p.as_str())
+                        })
+                    })
+                });
+                if !has_non_name_randomness {
                     warnings.push(SchemeDiag {
                         code: "W_SCHEME_DETERMINISTIC_ENCRYPT".to_string(),
                         is_error: false,
                         message: format!(
-                            "SymEnc scheme '{scheme_name}': `{}` uses no randomness and takes no `nonce`/`iv` parameter (deterministic encryption is not IND-CPA secure)",
+                            "SymEnc scheme '{scheme_name}': `{}` has no sampled randomness or fresh nonce flowing into its ciphertext (deterministic encryption is not IND-CPA secure)",
                             enc.info.name
                         ),
-                        repair: "Sample fresh randomness (`<-$`) inside `encrypt` or accept a `nonce`/`iv` parameter (or declare `is BlockCipher` if a deterministic permutation is intended).".to_string(),
+                        repair: "Sample fresh randomness (`<-$`) inside `encrypt` whose value reaches the ciphertext, or pass a fresh nonce/IV through a resolved encryption primitive (or declare `is BlockCipher` if a deterministic permutation is intended).".to_string(),
                         span: enc.info.span,
                     });
                 }
