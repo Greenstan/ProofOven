@@ -5,7 +5,9 @@
 level L2
 
 module B10_ECDSA_NonceReuse:
-  protocol ECDSA_NonceReuse:
+  protocol ECDSA_NonceReuse
+    threat active adversary (PPT)
+  :
     state: last_round = 0
     Signer:
       k <-$ Z_q

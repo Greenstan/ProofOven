@@ -1,5 +1,5 @@
-// Category B01b: Caesar Shift Cipher with Typed SymEnc Scheme Claim
-// Expected: oven bake -> BURNT (BRK-19 refutes default IND-CPA notion on scheme SymEnc)
+// Category B01b: Caesar Shift Cipher with Explicit IND_CPA Security Claim
+// Expected: oven bake -> BURNT (BRK-19 refutes explicit IND_CPA claim on scheme SymEnc)
 
 level L1
 import std.text.Alpha26
@@ -11,3 +11,10 @@ module B01b_CaesarSchemeClaim:
 
     fn caesar_dec(ct: Z_26[*], k: Z_26) -> Z_26[*]:
       return [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+  theorem caesar_ind_cpa_false
+    threat chosen-plaintext adversary (PPT)
+    claim: CaesarScheme is IND_CPA
+    bound: 0
+  proof:
+    by canonicalize

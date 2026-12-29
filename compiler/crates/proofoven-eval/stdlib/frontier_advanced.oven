@@ -58,46 +58,6 @@ fn sample_bls_fr_nonzero() -> Int:
 // 1. FROST (2-Round Commitment-Binding Threshold Schnorr over Ristretto255)
 // ===========================================================================
 
-fn frost_keygen(t: Int, n: Int) -> Tuple:
-  if t < 1 or t > n or n > 64:
-    __l0_fail("FROST.keygen(t, n) requires 1 <= t <= n <= 64")
-  l_ord = Ristretto255.order()
-  coeffs = []
-  k = 0
-  while k < t @ expected_iters(t):
-    coeffs = push(coeffs, sample_ristretto_scalar_nonzero())
-    k = k + 1
-  s_list = []
-  mul_scalars = [coeffs[0]]
-  i = 1
-  while i <= n @ expected_iters(n):
-    s_i = poly_eval(coeffs, i, l_ord)
-    s_list = push(s_list, s_i)
-    mul_scalars = push(mul_scalars, s_i)
-    i = i + 1
-  pk_vals = __l0_ec_batch_mul_base(mul_scalars)
-  group_pk = pk_vals[0]
-  shares = []
-  idx0 = 0
-  while idx0 < n @ expected_iters(n):
-    sh = { "__type": "FROSTShare", "id": idx0 + 1, "secret": s_list[idx0], "pk": pk_vals[idx0 + 1], "group_pk": group_pk, "t": t, "n": n }
-    shares = push(shares, sh)
-    idx0 = idx0 + 1
-  return (group_pk, shares)
-
-fn frost_nonce_commit(share) -> Tuple:
-  if not __l0_is_map(share):
-    __l0_fail("FROST.nonce_commit expects share map")
-  id = int(__l0_map_get(share, "id"))
-  d = sample_ristretto_scalar_nonzero()
-  e = sample_ristretto_scalar_nonzero()
-  pts = __l0_ec_batch_mul_base([d, e])
-  big_d = pts[0]
-  big_e = pts[1]
-  nonces = { "__type": "FROSTNonces", "id": id, "d": d, "e": e }
-  comm = { "__type": "FROSTComm", "id": id, "D": big_d, "E": big_e }
-  return (nonces, comm)
-
 fn frost_parse_comms(xs: List) -> List:
   n = len(xs)
   if n == 0:
@@ -196,67 +156,123 @@ fn frost_lagrange_coeff(id: Int, all_ids: List, l_ord: Int) -> Int:
   den_inv = mod_inv(den, l_ord)
   return (num * den_inv) % l_ord
 
+scheme FROST:
+  fn keygen(t: Int, n: Int) -> Tuple:
+    if t < 1 or t > n or n > 64:
+      __l0_fail("FROST.keygen(t, n) requires 1 <= t <= n <= 64")
+    l_ord = Ristretto255.order()
+    coeffs = []
+    k = 0
+    while k < t @ expected_iters(t):
+      coeffs = push(coeffs, sample_ristretto_scalar_nonzero())
+      k = k + 1
+    s_list = []
+    mul_scalars = [coeffs[0]]
+    i = 1
+    while i <= n @ expected_iters(n):
+      s_i = poly_eval(coeffs, i, l_ord)
+      s_list = push(s_list, s_i)
+      mul_scalars = push(mul_scalars, s_i)
+      i = i + 1
+    pk_vals = __l0_ec_batch_mul_base(mul_scalars)
+    group_pk = pk_vals[0]
+    shares = []
+    idx0 = 0
+    while idx0 < n @ expected_iters(n):
+      sh = { "__type": "FROSTShare", "id": idx0 + 1, "secret": s_list[idx0], "pk": pk_vals[idx0 + 1], "group_pk": group_pk, "t": t, "n": n }
+      shares = push(shares, sh)
+      idx0 = idx0 + 1
+    return (group_pk, shares)
+
+  fn nonce_commit(share) -> Tuple:
+    if not __l0_is_map(share):
+      __l0_fail("FROST.nonce_commit expects share map")
+    id = int(__l0_map_get(share, "id"))
+    d = sample_ristretto_scalar_nonzero()
+    e = sample_ristretto_scalar_nonzero()
+    pts = __l0_ec_batch_mul_base([d, e])
+    big_d = pts[0]
+    big_e = pts[1]
+    nonces = { "__type": "FROSTNonces", "id": id, "d": d, "e": e }
+    comm = { "__type": "FROSTComm", "id": id, "D": big_d, "E": big_e }
+    return (nonces, comm)
+
+  fn sign_share(id: Int, s_i: Int, group_pk, d_i: Int, e_i: Int, all_comms: List, msg: Bytes) -> Map:
+    comms = frost_parse_comms(all_comms)
+    all_ids = []
+    found = false
+    n = len(comms)
+    i = 0
+    while i < n @ expected_iters(n):
+      cid = comms[i][0]
+      all_ids = push(all_ids, cid)
+      if cid == id:
+        found = true
+      i = i + 1
+    if not found:
+      __l0_fail("FROST.sign_share: signer not present in all_comms")
+    encoded_comms = frost_encode_comms(comms)
+    l_ord = Ristretto255.order()
+    rho_i = frost_binding_factor(id, msg, encoded_comms)
+    r_pt = frost_group_commitment_enc(comms, msg, encoded_comms)
+    c = frost_schnorr_challenge(r_pt, group_pk, msg)
+    lambda_i = frost_lagrange_coeff(id, all_ids, l_ord)
+    z_i = (d_i + rho_i * e_i + lambda_i * s_i * c) % l_ord
+    return { "__type": "FROSTPartialSig", "id": id, "z_i": z_i }
+
+  fn aggregate(all_comms: List, zs: List, msg: Bytes) -> Tuple:
+    comms = frost_parse_comms(all_comms)
+    encoded_comms = frost_encode_comms(comms)
+    r_pt = frost_group_commitment_enc(comms, msg, encoded_comms)
+    l_ord = Ristretto255.order()
+    z_acc = 0
+    n = len(zs)
+    i = 0
+    while i < n @ expected_iters(n):
+      item = zs[i]
+      z_i = 0
+      if __l0_is_map(item):
+        z_i = int(__l0_map_get(item, "z_i"))
+      else:
+        z_i = int(item)
+      z_acc = (z_acc + z_i) % l_ord
+      i = i + 1
+    return (r_pt, z_acc)
+
+  fn verify(group_pk, msg_val, sig) -> Bool:
+    if not __l0_ec_is_point(group_pk):
+      return false
+    if not Ristretto255.is_on_curve(group_pk):
+      return false
+    (ok_s, r_pt, z) = __l0_unpack_schnorr_sig(sig)
+    if not ok_s:
+      return false
+    if not __l0_ec_is_point(r_pt):
+      return false
+    if not Ristretto255.is_on_curve(r_pt):
+      return false
+    msg = __l0_to_bytes_compact(msg_val)
+    c = frost_schnorr_challenge(r_pt, group_pk, msg)
+    g = Ristretto255.generator()
+    lhs = z * g
+    rhs = r_pt + c * group_pk
+    return lhs == rhs
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
+fn frost_keygen(t: Int, n: Int) -> Tuple:
+  return FROST.keygen(t, n)
+
+fn frost_nonce_commit(share) -> Tuple:
+  return FROST.nonce_commit(share)
+
 fn frost_sign_share_unpacked(id: Int, s_i: Int, group_pk, d_i: Int, e_i: Int, all_comms: List, msg: Bytes) -> Map:
-  comms = frost_parse_comms(all_comms)
-  all_ids = []
-  found = false
-  n = len(comms)
-  i = 0
-  while i < n @ expected_iters(n):
-    cid = comms[i][0]
-    all_ids = push(all_ids, cid)
-    if cid == id:
-      found = true
-    i = i + 1
-  if not found:
-    __l0_fail("FROST.sign_share: signer not present in all_comms")
-  encoded_comms = frost_encode_comms(comms)
-  l_ord = Ristretto255.order()
-  rho_i = frost_binding_factor(id, msg, encoded_comms)
-  r_pt = frost_group_commitment_enc(comms, msg, encoded_comms)
-  c = frost_schnorr_challenge(r_pt, group_pk, msg)
-  lambda_i = frost_lagrange_coeff(id, all_ids, l_ord)
-  z_i = (d_i + rho_i * e_i + lambda_i * s_i * c) % l_ord
-  return { "__type": "FROSTPartialSig", "id": id, "z_i": z_i }
+  return FROST.sign_share(id, s_i, group_pk, d_i, e_i, all_comms, msg)
 
 fn frost_aggregate_unpacked(all_comms: List, zs: List, msg: Bytes) -> Tuple:
-  comms = frost_parse_comms(all_comms)
-  encoded_comms = frost_encode_comms(comms)
-  r_pt = frost_group_commitment_enc(comms, msg, encoded_comms)
-  l_ord = Ristretto255.order()
-  z_acc = 0
-  n = len(zs)
-  i = 0
-  while i < n @ expected_iters(n):
-    item = zs[i]
-    z_i = 0
-    if __l0_is_map(item):
-      z_i = int(__l0_map_get(item, "z_i"))
-    else:
-      z_i = int(item)
-    z_acc = (z_acc + z_i) % l_ord
-    i = i + 1
-  return (r_pt, z_acc)
+  return FROST.aggregate(all_comms, zs, msg)
 
 fn frost_verify(group_pk, msg_val, sig) -> Bool:
-  if not __l0_ec_is_point(group_pk):
-    return false
-  if not Ristretto255.is_on_curve(group_pk):
-    return false
-  (ok_s, r_pt, z) = __l0_unpack_schnorr_sig(sig)
-  if not ok_s:
-    return false
-  if not __l0_ec_is_point(r_pt):
-    return false
-  if not Ristretto255.is_on_curve(r_pt):
-    return false
-  msg = __l0_to_bytes_compact(msg_val)
-  c = frost_schnorr_challenge(r_pt, group_pk, msg)
-  g = Ristretto255.generator()
-  lhs = z * g
-  rhs = r_pt + c * group_pk
-  return lhs == rhs
-
+  return FROST.verify(group_pk, msg_val, sig)
 // ===========================================================================
 // 2. IPFE (ABDP15 DDH Inner-Product Functional Encryption over Ristretto255)
 // ===========================================================================
@@ -274,83 +290,96 @@ fn ipfe_parse_int_vec(v, expected_dim: Int, name: Str) -> List:
     i = i + 1
   return out
 
+scheme IPFE:
+  fn setup(dim: Int) -> Tuple:
+    if dim < 1 or dim > 128:
+      __l0_fail("IPFE.setup(dim) requires 1 <= dim <= 128")
+    s_vec = []
+    i = 0
+    while i < dim @ expected_iters(dim):
+      s_vec = push(s_vec, sample_ristretto_scalar_nonzero())
+      i = i + 1
+    h_vec = __l0_ec_batch_mul_base(s_vec)
+    pk = { "__type": "IPFE_PK", "dim": dim, "h": h_vec }
+    msk = { "__type": "IPFE_MSK", "dim": dim, "s": s_vec }
+    return (pk, msk)
+
+  fn keygen(msk, y_vec) -> Map:
+    if not __l0_is_map(msk):
+      __l0_fail("IPFE.keygen expects msk map")
+    dim = int(__l0_map_get(msk, "dim"))
+    s_vals = __l0_map_get(msk, "s")
+    if not __l0_is_list(s_vals):
+      __l0_fail("invalid s vector in msk")
+    y = ipfe_parse_int_vec(y_vec, dim, "IPFE.keygen y_vec")
+    l_ord = Ristretto255.order()
+    acc = 0
+    i = 0
+    while i < dim @ expected_iters(dim):
+      s_i = int(s_vals[i])
+      acc = (acc + s_i * y[i]) % l_ord
+      i = i + 1
+    return { "__type": "IPFE_SK", "dim": dim, "y": y, "sk_y": acc }
+
+  fn encrypt(pk, x_vec) -> Map:
+    if not __l0_is_map(pk):
+      __l0_fail("IPFE.encrypt expects pk map")
+    dim = int(__l0_map_get(pk, "dim"))
+    h_vals = __l0_map_get(pk, "h")
+    if not __l0_is_list(h_vals):
+      __l0_fail("invalid h vector in pk")
+    x = ipfe_parse_int_vec(x_vec, dim, "IPFE.encrypt x_vec")
+    r = sample_ristretto_scalar_nonzero()
+    (ct0, cts) = __l0_ec_batch_ipfe_enc(h_vals, x, r)
+    return { "__type": "IPFE_CT", "dim": dim, "ct0": ct0, "cts": cts }
+
+  fn decrypt(sk_y, ct) -> Int:
+    if not __l0_is_map(sk_y):
+      __l0_fail("IPFE.decrypt expects sk_y map")
+    if not __l0_is_map(ct):
+      __l0_fail("IPFE.decrypt expects ct map")
+    dim = int(__l0_map_get(sk_y, "dim"))
+    ct_dim = int(__l0_map_get(ct, "dim"))
+    if dim != ct_dim:
+      __l0_fail("IPFE.decrypt dimension mismatch")
+    y = ipfe_parse_int_vec(__l0_map_get(sk_y, "y"), dim, "sk_y.y")
+    sk_scalar = int(__l0_map_get(sk_y, "sk_y"))
+    ct0 = __l0_map_get(ct, "ct0")
+    cts = __l0_map_get(ct, "cts")
+    if not __l0_is_list(cts):
+      __l0_fail("ct missing cts list")
+    if len(cts) != dim:
+      __l0_fail("ct.cts length mismatch")
+    scalars = []
+    pts = []
+    i = 0
+    while i < dim @ expected_iters(dim):
+      if y[i] != 0:
+        scalars = push(scalars, y[i])
+        pts = push(pts, cts[i])
+      i = i + 1
+    l_ord = Ristretto255.order()
+    neg_sk = (0 - sk_scalar) % l_ord
+    scalars = push(scalars, neg_sk)
+    pts = push(pts, ct0)
+    target = __l0_ec_ristretto_msm(scalars, pts)
+    (found, val) = __l0_ec_ristretto_bsgs(target, 100000)
+    if not found:
+      __l0_fail("IPFE.decrypt: discrete log outside [-100000, 100000]")
+    return val
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn ipfe_setup(dim: Int) -> Tuple:
-  if dim < 1 or dim > 128:
-    __l0_fail("IPFE.setup(dim) requires 1 <= dim <= 128")
-  s_vec = []
-  i = 0
-  while i < dim @ expected_iters(dim):
-    s_vec = push(s_vec, sample_ristretto_scalar_nonzero())
-    i = i + 1
-  h_vec = __l0_ec_batch_mul_base(s_vec)
-  pk = { "__type": "IPFE_PK", "dim": dim, "h": h_vec }
-  msk = { "__type": "IPFE_MSK", "dim": dim, "s": s_vec }
-  return (pk, msk)
+  return IPFE.setup(dim)
 
 fn ipfe_keygen(msk, y_vec) -> Map:
-  if not __l0_is_map(msk):
-    __l0_fail("IPFE.keygen expects msk map")
-  dim = int(__l0_map_get(msk, "dim"))
-  s_vals = __l0_map_get(msk, "s")
-  if not __l0_is_list(s_vals):
-    __l0_fail("invalid s vector in msk")
-  y = ipfe_parse_int_vec(y_vec, dim, "IPFE.keygen y_vec")
-  l_ord = Ristretto255.order()
-  acc = 0
-  i = 0
-  while i < dim @ expected_iters(dim):
-    s_i = int(s_vals[i])
-    acc = (acc + s_i * y[i]) % l_ord
-    i = i + 1
-  return { "__type": "IPFE_SK", "dim": dim, "y": y, "sk_y": acc }
+  return IPFE.keygen(msk, y_vec)
 
 fn ipfe_encrypt(pk, x_vec) -> Map:
-  if not __l0_is_map(pk):
-    __l0_fail("IPFE.encrypt expects pk map")
-  dim = int(__l0_map_get(pk, "dim"))
-  h_vals = __l0_map_get(pk, "h")
-  if not __l0_is_list(h_vals):
-    __l0_fail("invalid h vector in pk")
-  x = ipfe_parse_int_vec(x_vec, dim, "IPFE.encrypt x_vec")
-  r = sample_ristretto_scalar_nonzero()
-  (ct0, cts) = __l0_ec_batch_ipfe_enc(h_vals, x, r)
-  return { "__type": "IPFE_CT", "dim": dim, "ct0": ct0, "cts": cts }
+  return IPFE.encrypt(pk, x_vec)
 
 fn ipfe_decrypt(sk_y, ct) -> Int:
-  if not __l0_is_map(sk_y):
-    __l0_fail("IPFE.decrypt expects sk_y map")
-  if not __l0_is_map(ct):
-    __l0_fail("IPFE.decrypt expects ct map")
-  dim = int(__l0_map_get(sk_y, "dim"))
-  ct_dim = int(__l0_map_get(ct, "dim"))
-  if dim != ct_dim:
-    __l0_fail("IPFE.decrypt dimension mismatch")
-  y = ipfe_parse_int_vec(__l0_map_get(sk_y, "y"), dim, "sk_y.y")
-  sk_scalar = int(__l0_map_get(sk_y, "sk_y"))
-  ct0 = __l0_map_get(ct, "ct0")
-  cts = __l0_map_get(ct, "cts")
-  if not __l0_is_list(cts):
-    __l0_fail("ct missing cts list")
-  if len(cts) != dim:
-    __l0_fail("ct.cts length mismatch")
-  scalars = []
-  pts = []
-  i = 0
-  while i < dim @ expected_iters(dim):
-    if y[i] != 0:
-      scalars = push(scalars, y[i])
-      pts = push(pts, cts[i])
-    i = i + 1
-  l_ord = Ristretto255.order()
-  neg_sk = (0 - sk_scalar) % l_ord
-  scalars = push(scalars, neg_sk)
-  pts = push(pts, ct0)
-  target = __l0_ec_ristretto_msm(scalars, pts)
-  (found, val) = __l0_ec_ristretto_bsgs(target, 100000)
-  if not found:
-    __l0_fail("IPFE.decrypt: discrete log outside [-100000, 100000]")
-  return val
-
+  return IPFE.decrypt(sk_y, ct)
 // ===========================================================================
 // 3. ABE (Bethencourt-Sahai-Waters Threshold CP-ABE over BLS12-381 Pairings)
 // ===========================================================================
@@ -374,198 +403,211 @@ fn abe_hash_attr_g1(attr: Str):
   buf = Utf8("ProofOven::ABE::attr::") || Utf8(attr)
   return BLS12_381.hash_to_g1(buf)
 
+scheme ABE:
+  fn setup() -> Tuple:
+    alpha = sample_bls_fr_nonzero()
+    beta = sample_bls_fr_nonzero()
+    g1 = BLS12_381.g1()
+    g2 = BLS12_381.g2()
+    h2 = BLS12_381.scalar_mul_g2(g2, beta)
+    egg = BLS12_381.pairing(g1, g2)
+    egg_alpha = BLS12_381.gt_pow(egg, alpha)
+    pk = { "__type": "ABE_PK", "h2": h2, "egg_alpha": egg_alpha }
+    msk = { "__type": "ABE_MSK", "alpha": alpha, "beta": beta }
+    return (pk, msk)
+
+  fn keygen(msk, attrs_val) -> Map:
+    if not __l0_is_map(msk):
+      __l0_fail("ABE.keygen expects msk map")
+    r_ord = BLS12_381.order()
+    alpha = int(__l0_map_get(msk, "alpha")) % r_ord
+    beta = int(__l0_map_get(msk, "beta")) % r_ord
+    if beta == 0:
+      __l0_fail("ABE msk beta is zero")
+    beta_inv = mod_inv(beta, r_ord)
+    attrs = abe_parse_attr_list(attrs_val, "ABE.keygen attrs")
+    r_u = sample_bls_fr_nonzero()
+    g1 = BLS12_381.g1()
+    g2 = BLS12_381.g2()
+    d_exp = ((alpha + r_u) * beta_inv) % r_ord
+    d_point = BLS12_381.scalar_mul_g1(g1, d_exp)
+    g1_ru = BLS12_381.scalar_mul_g1(g1, r_u)
+    attr_keys = __l0_empty_map()
+    i = 0
+    while i < len(attrs) @ expected_iters(len(attrs)):
+      attr = attrs[i]
+      r_a = sample_bls_fr_nonzero()
+      h_a = abe_hash_attr_g1(attr)
+      ha_ra = BLS12_381.scalar_mul_g1(h_a, r_a)
+      d_a = BLS12_381.add_g1(g1_ru, ha_ra)
+      dp_a = BLS12_381.scalar_mul_g2(g2, r_a)
+      ak = { "d_a": d_a, "dp_a": dp_a }
+      attr_keys = __l0_map_set(attr_keys, attr, ak)
+      i = i + 1
+    return { "__type": "ABE_SK", "D": d_point, "attrs": attrs, "attr_keys": attr_keys }
+
+  fn encrypt(pk, required_attrs_val, threshold: Int, msg) -> Map:
+    if not __l0_is_map(pk):
+      __l0_fail("ABE.encrypt expects pk map")
+    h2 = __l0_map_get(pk, "h2")
+    if not __l0_bls_is_g2(h2):
+      __l0_fail("ABE.encrypt pk h2 must be a BLS12-381 G2 point")
+    egg_alpha = __l0_map_get(pk, "egg_alpha")
+    required_attrs = abe_parse_attr_list(required_attrs_val, "ABE.encrypt required_attrs")
+    m = len(required_attrs)
+    if threshold < 1 or threshold > m:
+      __l0_fail("ABE.encrypt requires 1 <= threshold <= len(required_attrs)")
+    r_ord = BLS12_381.order()
+    s = sample_bls_fr_nonzero()
+    coeffs = [s]
+    k = 1
+    while k < threshold @ expected_iters(threshold):
+      coeffs = push(coeffs, sample_bls_fr_nonzero())
+      k = k + 1
+    c_point = BLS12_381.scalar_mul_g2(h2, s)
+    kem_gt = BLS12_381.gt_pow(egg_alpha, s)
+    kem_bytes = __l0_bls_gt_bytes(kem_gt)
+    dek = SHA256(Utf8("ProofOven::ABE::kem::") || kem_bytes)
+    g2 = BLS12_381.g2()
+    policy_shares = []
+    aad = to_bytes_be(threshold, 4)
+    idx0 = 0
+    while idx0 < m @ expected_iters(m):
+      attr = required_attrs[idx0]
+      x = idx0 + 1
+      q_i = poly_eval(coeffs, x, r_ord)
+      c_i = BLS12_381.scalar_mul_g2(g2, q_i)
+      cp_i = BLS12_381.scalar_mul_g1(abe_hash_attr_g1(attr), q_i)
+      attr_bytes = Utf8(attr)
+      aad = aad || to_bytes_be(len(attr_bytes), 4) || attr_bytes
+      share = { "index": x, "attr": attr, "c_i": c_i, "cp_i": cp_i }
+      policy_shares = push(policy_shares, share)
+      idx0 = idx0 + 1
+    nonce = __l0_rand_bytes(12)
+    encoded_msg = __l0_encode_typed_msg(msg)
+    (body, tag) = frontier_aead_seal(dek, nonce, Utf8("ABE-BSW07-v1"), aad, encoded_msg)
+    return { "__type": "ABE_CT", "threshold": threshold, "C": c_point, "policy_shares": policy_shares, "nonce": nonce, "body": body, "tag": tag }
+
+  fn decrypt(sk, ct):
+    if not __l0_is_map(sk):
+      __l0_fail("ABE.decrypt expects sk map")
+    if not __l0_is_map(ct):
+      __l0_fail("ABE.decrypt expects ct map")
+    if not __l0_has_key(sk, "D"):
+      return None
+    d_point = __l0_map_get(sk, "D")
+    if not __l0_bls_is_g1(d_point):
+      return None
+    attr_keys = __l0_map_get(sk, "attr_keys")
+    if not __l0_is_map(attr_keys):
+      return None
+    threshold = int(__l0_map_get(ct, "threshold"))
+    if not __l0_has_key(ct, "C"):
+      return None
+    c_point = __l0_map_get(ct, "C")
+    if not __l0_bls_is_g2(c_point):
+      return None
+    policy_shares = __l0_map_get(ct, "policy_shares")
+    if not __l0_is_list(policy_shares):
+      return None
+    if not __l0_has_key(ct, "nonce") or not __l0_has_key(ct, "body") or not __l0_has_key(ct, "tag"):
+      return None
+    nonce_v = __l0_map_get(ct, "nonce")
+    body_v = __l0_map_get(ct, "body")
+    tag_v = __l0_map_get(ct, "tag")
+    if not __l0_is_bytes(nonce_v) and not __l0_is_str(nonce_v):
+      return None
+    if not __l0_is_bytes(body_v) and not __l0_is_str(body_v):
+      return None
+    if not __l0_is_bytes(tag_v) and not __l0_is_str(tag_v):
+      return None
+    nonce = __l0_to_bytes(nonce_v)
+    body = __l0_to_bytes(body_v)
+    tag = __l0_to_bytes(tag_v)
+    if len(nonce) != 12 or len(tag) != 32 or threshold <= 0:
+      return None
+    aad = to_bytes_be(threshold, 4)
+    matched = []
+    idx = 0
+    while idx < len(policy_shares) @ expected_iters(len(policy_shares)):
+      sh = policy_shares[idx]
+      if not __l0_is_map(sh):
+        return None
+      if not __l0_has_key(sh, "attr"):
+        return None
+      attr = __l0_map_get(sh, "attr")
+      if not __l0_is_str(attr):
+        return None
+      attr_bytes = Utf8(attr)
+      aad = aad || to_bytes_be(len(attr_bytes), 4) || attr_bytes
+      if len(matched) < threshold:
+        if __l0_has_key(attr_keys, attr):
+          ak = __l0_map_get(attr_keys, attr)
+          if __l0_is_map(ak):
+            if not __l0_has_key(sh, "index") or not __l0_has_key(sh, "c_i") or not __l0_has_key(sh, "cp_i"):
+              return None
+            if not __l0_has_key(ak, "d_a") or not __l0_has_key(ak, "dp_a"):
+              return None
+            sh_idx_v = __l0_map_get(sh, "index")
+            sh_idx_k = __l0_value_key_string(sh_idx_v)
+            if len(sh_idx_k) < 2 or sh_idx_k[0..2] != "i:":
+              return None
+            sh_idx = int(sh_idx_v)
+            c_i = __l0_map_get(sh, "c_i")
+            cp_i = __l0_map_get(sh, "cp_i")
+            d_a = __l0_map_get(ak, "d_a")
+            dp_a = __l0_map_get(ak, "dp_a")
+            if not __l0_bls_is_g2(c_i) or not __l0_bls_is_g1(cp_i) or not __l0_bls_is_g1(d_a) or not __l0_bls_is_g2(dp_a):
+              return None
+            matched = push(matched, (sh_idx, d_a, dp_a, c_i, cp_i))
+      idx = idx + 1
+    if len(matched) < threshold:
+      return None
+    r_ord = BLS12_381.order()
+    g1_terms = [d_point]
+    g2_terms = [c_point]
+    i = 0
+    while i < len(matched) @ expected_iters(len(matched)):
+      (x_i, d_a, dp_a, c_i, cp_i) = matched[i]
+      num = 1
+      den = 1
+      j = 0
+      while j < len(matched) @ expected_iters(len(matched)):
+        if i != j:
+          x_j = matched[j][0]
+          num = (num * (0 - x_j)) % r_ord
+          den = (den * (x_i - x_j)) % r_ord
+        j = j + 1
+      if den == 0:
+        return None
+      den_inv = mod_inv(den, r_ord)
+      lambda_i = (num * den_inv) % r_ord
+      neg_lambda_i = (0 - lambda_i) % r_ord
+      g1_terms = push(g1_terms, BLS12_381.scalar_mul_g1(d_a, neg_lambda_i))
+      g2_terms = push(g2_terms, c_i)
+      g1_terms = push(g1_terms, BLS12_381.scalar_mul_g1(cp_i, lambda_i))
+      g2_terms = push(g2_terms, dp_a)
+      i = i + 1
+    egg_alpha_s = __l0_bls_multi_pairing(g1_terms, g2_terms)
+    kem_bytes = __l0_bls_gt_bytes(egg_alpha_s)
+    dek = SHA256(Utf8("ProofOven::ABE::kem::") || kem_bytes)
+    pt = frontier_aead_open(dek, nonce, Utf8("ABE-BSW07-v1"), aad, body, tag)
+    if __l0_is_unit(pt):
+      return None
+    return __l0_decode_typed_msg(pt)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn abe_setup() -> Tuple:
-  alpha = sample_bls_fr_nonzero()
-  beta = sample_bls_fr_nonzero()
-  g1 = BLS12_381.g1()
-  g2 = BLS12_381.g2()
-  h2 = BLS12_381.scalar_mul_g2(g2, beta)
-  egg = BLS12_381.pairing(g1, g2)
-  egg_alpha = BLS12_381.gt_pow(egg, alpha)
-  pk = { "__type": "ABE_PK", "h2": h2, "egg_alpha": egg_alpha }
-  msk = { "__type": "ABE_MSK", "alpha": alpha, "beta": beta }
-  return (pk, msk)
+  return ABE.setup()
 
 fn abe_keygen(msk, attrs_val) -> Map:
-  if not __l0_is_map(msk):
-    __l0_fail("ABE.keygen expects msk map")
-  r_ord = BLS12_381.order()
-  alpha = int(__l0_map_get(msk, "alpha")) % r_ord
-  beta = int(__l0_map_get(msk, "beta")) % r_ord
-  if beta == 0:
-    __l0_fail("ABE msk beta is zero")
-  beta_inv = mod_inv(beta, r_ord)
-  attrs = abe_parse_attr_list(attrs_val, "ABE.keygen attrs")
-  r_u = sample_bls_fr_nonzero()
-  g1 = BLS12_381.g1()
-  g2 = BLS12_381.g2()
-  d_exp = ((alpha + r_u) * beta_inv) % r_ord
-  d_point = BLS12_381.scalar_mul_g1(g1, d_exp)
-  g1_ru = BLS12_381.scalar_mul_g1(g1, r_u)
-  attr_keys = __l0_empty_map()
-  i = 0
-  while i < len(attrs) @ expected_iters(len(attrs)):
-    attr = attrs[i]
-    r_a = sample_bls_fr_nonzero()
-    h_a = abe_hash_attr_g1(attr)
-    ha_ra = BLS12_381.scalar_mul_g1(h_a, r_a)
-    d_a = BLS12_381.add_g1(g1_ru, ha_ra)
-    dp_a = BLS12_381.scalar_mul_g2(g2, r_a)
-    ak = { "d_a": d_a, "dp_a": dp_a }
-    attr_keys = __l0_map_set(attr_keys, attr, ak)
-    i = i + 1
-  return { "__type": "ABE_SK", "D": d_point, "attrs": attrs, "attr_keys": attr_keys }
+  return ABE.keygen(msk, attrs_val)
 
 fn abe_encrypt(pk, required_attrs_val, threshold: Int, msg) -> Map:
-  if not __l0_is_map(pk):
-    __l0_fail("ABE.encrypt expects pk map")
-  h2 = __l0_map_get(pk, "h2")
-  if not __l0_bls_is_g2(h2):
-    __l0_fail("ABE.encrypt pk h2 must be a BLS12-381 G2 point")
-  egg_alpha = __l0_map_get(pk, "egg_alpha")
-  required_attrs = abe_parse_attr_list(required_attrs_val, "ABE.encrypt required_attrs")
-  m = len(required_attrs)
-  if threshold < 1 or threshold > m:
-    __l0_fail("ABE.encrypt requires 1 <= threshold <= len(required_attrs)")
-  r_ord = BLS12_381.order()
-  s = sample_bls_fr_nonzero()
-  coeffs = [s]
-  k = 1
-  while k < threshold @ expected_iters(threshold):
-    coeffs = push(coeffs, sample_bls_fr_nonzero())
-    k = k + 1
-  c_point = BLS12_381.scalar_mul_g2(h2, s)
-  kem_gt = BLS12_381.gt_pow(egg_alpha, s)
-  kem_bytes = __l0_bls_gt_bytes(kem_gt)
-  dek = SHA256(Utf8("ProofOven::ABE::kem::") || kem_bytes)
-  g2 = BLS12_381.g2()
-  policy_shares = []
-  aad = to_bytes_be(threshold, 4)
-  idx0 = 0
-  while idx0 < m @ expected_iters(m):
-    attr = required_attrs[idx0]
-    x = idx0 + 1
-    q_i = poly_eval(coeffs, x, r_ord)
-    c_i = BLS12_381.scalar_mul_g2(g2, q_i)
-    cp_i = BLS12_381.scalar_mul_g1(abe_hash_attr_g1(attr), q_i)
-    attr_bytes = Utf8(attr)
-    aad = aad || to_bytes_be(len(attr_bytes), 4) || attr_bytes
-    share = { "index": x, "attr": attr, "c_i": c_i, "cp_i": cp_i }
-    policy_shares = push(policy_shares, share)
-    idx0 = idx0 + 1
-  nonce = __l0_rand_bytes(12)
-  encoded_msg = __l0_encode_typed_msg(msg)
-  (body, tag) = frontier_aead_seal(dek, nonce, Utf8("ABE-BSW07-v1"), aad, encoded_msg)
-  return { "__type": "ABE_CT", "threshold": threshold, "C": c_point, "policy_shares": policy_shares, "nonce": nonce, "body": body, "tag": tag }
+  return ABE.encrypt(pk, required_attrs_val, threshold, msg)
 
 fn abe_decrypt(sk, ct):
-  if not __l0_is_map(sk):
-    __l0_fail("ABE.decrypt expects sk map")
-  if not __l0_is_map(ct):
-    __l0_fail("ABE.decrypt expects ct map")
-  if not __l0_has_key(sk, "D"):
-    return None
-  d_point = __l0_map_get(sk, "D")
-  if not __l0_bls_is_g1(d_point):
-    return None
-  attr_keys = __l0_map_get(sk, "attr_keys")
-  if not __l0_is_map(attr_keys):
-    return None
-  threshold = int(__l0_map_get(ct, "threshold"))
-  if not __l0_has_key(ct, "C"):
-    return None
-  c_point = __l0_map_get(ct, "C")
-  if not __l0_bls_is_g2(c_point):
-    return None
-  policy_shares = __l0_map_get(ct, "policy_shares")
-  if not __l0_is_list(policy_shares):
-    return None
-  if not __l0_has_key(ct, "nonce") or not __l0_has_key(ct, "body") or not __l0_has_key(ct, "tag"):
-    return None
-  nonce_v = __l0_map_get(ct, "nonce")
-  body_v = __l0_map_get(ct, "body")
-  tag_v = __l0_map_get(ct, "tag")
-  if not __l0_is_bytes(nonce_v) and not __l0_is_str(nonce_v):
-    return None
-  if not __l0_is_bytes(body_v) and not __l0_is_str(body_v):
-    return None
-  if not __l0_is_bytes(tag_v) and not __l0_is_str(tag_v):
-    return None
-  nonce = __l0_to_bytes(nonce_v)
-  body = __l0_to_bytes(body_v)
-  tag = __l0_to_bytes(tag_v)
-  if len(nonce) != 12 or len(tag) != 32 or threshold <= 0:
-    return None
-  aad = to_bytes_be(threshold, 4)
-  matched = []
-  idx = 0
-  while idx < len(policy_shares) @ expected_iters(len(policy_shares)):
-    sh = policy_shares[idx]
-    if not __l0_is_map(sh):
-      return None
-    if not __l0_has_key(sh, "attr"):
-      return None
-    attr = __l0_map_get(sh, "attr")
-    if not __l0_is_str(attr):
-      return None
-    attr_bytes = Utf8(attr)
-    aad = aad || to_bytes_be(len(attr_bytes), 4) || attr_bytes
-    if len(matched) < threshold:
-      if __l0_has_key(attr_keys, attr):
-        ak = __l0_map_get(attr_keys, attr)
-        if __l0_is_map(ak):
-          if not __l0_has_key(sh, "index") or not __l0_has_key(sh, "c_i") or not __l0_has_key(sh, "cp_i"):
-            return None
-          if not __l0_has_key(ak, "d_a") or not __l0_has_key(ak, "dp_a"):
-            return None
-          sh_idx_v = __l0_map_get(sh, "index")
-          sh_idx_k = __l0_value_key_string(sh_idx_v)
-          if len(sh_idx_k) < 2 or sh_idx_k[0..2] != "i:":
-            return None
-          sh_idx = int(sh_idx_v)
-          c_i = __l0_map_get(sh, "c_i")
-          cp_i = __l0_map_get(sh, "cp_i")
-          d_a = __l0_map_get(ak, "d_a")
-          dp_a = __l0_map_get(ak, "dp_a")
-          if not __l0_bls_is_g2(c_i) or not __l0_bls_is_g1(cp_i) or not __l0_bls_is_g1(d_a) or not __l0_bls_is_g2(dp_a):
-            return None
-          matched = push(matched, (sh_idx, d_a, dp_a, c_i, cp_i))
-    idx = idx + 1
-  if len(matched) < threshold:
-    return None
-  r_ord = BLS12_381.order()
-  g1_terms = [d_point]
-  g2_terms = [c_point]
-  i = 0
-  while i < len(matched) @ expected_iters(len(matched)):
-    (x_i, d_a, dp_a, c_i, cp_i) = matched[i]
-    num = 1
-    den = 1
-    j = 0
-    while j < len(matched) @ expected_iters(len(matched)):
-      if i != j:
-        x_j = matched[j][0]
-        num = (num * (0 - x_j)) % r_ord
-        den = (den * (x_i - x_j)) % r_ord
-      j = j + 1
-    if den == 0:
-      return None
-    den_inv = mod_inv(den, r_ord)
-    lambda_i = (num * den_inv) % r_ord
-    neg_lambda_i = (0 - lambda_i) % r_ord
-    g1_terms = push(g1_terms, BLS12_381.scalar_mul_g1(d_a, neg_lambda_i))
-    g2_terms = push(g2_terms, c_i)
-    g1_terms = push(g1_terms, BLS12_381.scalar_mul_g1(cp_i, lambda_i))
-    g2_terms = push(g2_terms, dp_a)
-    i = i + 1
-  egg_alpha_s = __l0_bls_multi_pairing(g1_terms, g2_terms)
-  kem_bytes = __l0_bls_gt_bytes(egg_alpha_s)
-  dek = SHA256(Utf8("ProofOven::ABE::kem::") || kem_bytes)
-  pt = frontier_aead_open(dek, nonce, Utf8("ABE-BSW07-v1"), aad, body, tag)
-  if __l0_is_unit(pt):
-    return None
-  return __l0_decode_typed_msg(pt)
-
+  return ABE.decrypt(sk, ct)
 // ===========================================================================
 // 4. PuncturedPRF (GGM Binary-Tree Punctured PRF, 128-bit Path)
 // ===========================================================================
@@ -601,60 +643,73 @@ fn pprf_extract_seed(k) -> Bytes:
 fn pprf_eval_raw(seed: Bytes, path: Bytes) -> Bytes:
   return __l0_ggm_chain(seed, path, 0)
 
-fn pprf_keygen() -> Bytes:
-  return __l0_rand_bytes(32)
+scheme PuncturedPRF:
+  fn keygen() -> Bytes:
+    return __l0_rand_bytes(32)
 
-fn pprf_eval(k, x) -> Bytes:
-  seed = pprf_extract_seed(k)
-  path = ggm_path_bytes(x)
-  return pprf_eval_raw(seed, path)
+  fn eval(k, x) -> Bytes:
+    seed = pprf_extract_seed(k)
+    path = ggm_path_bytes(x)
+    return pprf_eval_raw(seed, path)
 
-fn pprf_puncture(k, x_star) -> Map:
-  seed = pprf_extract_seed(k)
-  p_star = ggm_path_bytes(x_star)
-  l_pfx = Utf8("ProofOven::GGM::L::")
-  r_pfx = Utf8("ProofOven::GGM::R::")
-  copath = []
-  cur = seed
-  bi = 0
-  while bi < 16 @ expected_iters(16):
-    bv = int(p_star[bi])
-    sh = 7
-    while sh >= 0 @ expected_iters(8):
-      l_node = __l0_sha256_2(l_pfx, cur)
-      r_node = __l0_sha256_2(r_pfx, cur)
-      if ((bv >> sh) & 1) == 0:
-        copath = push(copath, r_node)
-        cur = l_node
-      else:
-        copath = push(copath, l_node)
-        cur = r_node
-      sh = sh - 1
-    bi = bi + 1
-  return { "__type": "PuncturedPRFKey", "depth": 128, "punctured_path": p_star, "copath": copath }
-
-fn pprf_eval_punctured_unpacked(p_star: Bytes, copath: List, x):
-  path = ggm_path_bytes(x)
-  diverge = -1
-  bi = 0
-  while bi < 16 @ expected_iters(16):
-    diff = int(path[bi]) xor int(p_star[bi])
-    if diff != 0:
+  fn puncture(k, x_star) -> Map:
+    seed = pprf_extract_seed(k)
+    p_star = ggm_path_bytes(x_star)
+    l_pfx = Utf8("ProofOven::GGM::L::")
+    r_pfx = Utf8("ProofOven::GGM::R::")
+    copath = []
+    cur = seed
+    bi = 0
+    while bi < 16 @ expected_iters(16):
+      bv = int(p_star[bi])
       sh = 7
       while sh >= 0 @ expected_iters(8):
-        if ((diff >> sh) & 1) != 0:
-          diverge = (bi * 8) + (7 - sh)
-          break
+        l_node = __l0_sha256_2(l_pfx, cur)
+        r_node = __l0_sha256_2(r_pfx, cur)
+        if ((bv >> sh) & 1) == 0:
+          copath = push(copath, r_node)
+          cur = l_node
+        else:
+          copath = push(copath, l_node)
+          cur = r_node
         sh = sh - 1
-      break
-    bi = bi + 1
-  if diverge < 0:
-    return None
-  cur = __l0_to_bytes(copath[diverge])
-  if len(cur) != 32:
-    __l0_fail("invalid copath node length")
-  return __l0_ggm_chain(cur, path, diverge + 1)
+      bi = bi + 1
+    return { "__type": "PuncturedPRFKey", "depth": 128, "punctured_path": p_star, "copath": copath }
 
+  fn eval_punctured(p_star: Bytes, copath: List, x):
+    path = ggm_path_bytes(x)
+    diverge = -1
+    bi = 0
+    while bi < 16 @ expected_iters(16):
+      diff = int(path[bi]) xor int(p_star[bi])
+      if diff != 0:
+        sh = 7
+        while sh >= 0 @ expected_iters(8):
+          if ((diff >> sh) & 1) != 0:
+            diverge = (bi * 8) + (7 - sh)
+            break
+          sh = sh - 1
+        break
+      bi = bi + 1
+    if diverge < 0:
+      return None
+    cur = __l0_to_bytes(copath[diverge])
+    if len(cur) != 32:
+      __l0_fail("invalid copath node length")
+    return __l0_ggm_chain(cur, path, diverge + 1)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
+fn pprf_keygen() -> Bytes:
+  return PuncturedPRF.keygen()
+
+fn pprf_eval(k, x) -> Bytes:
+  return PuncturedPRF.eval(k, x)
+
+fn pprf_puncture(k, x_star) -> Map:
+  return PuncturedPRF.puncture(k, x_star)
+
+fn pprf_eval_punctured_unpacked(p_star: Bytes, copath: List, x):
+  return PuncturedPRF.eval_punctured(p_star, copath, x)
 // ===========================================================================
 // 5. iO (Circuit Obfuscation Model & Sahai-Waters PKE Helper)
 // ===========================================================================
@@ -718,123 +773,142 @@ fn io_extract_raw_table(spec) -> List:
   __l0_fail("iO.obfuscate expects a Map or List circuit truth table/spec")
   return []
 
-fn io_obfuscate(tag, spec) -> Map:
-  tag_str = str(tag)
-  pairs = io_extract_raw_table(spec)
-  salt = __l0_rand_bytes(32)
-  entries = __l0_empty_map()
-  i = 0
-  while i < len(pairs) @ expected_iters(len(pairs)):
-    (k, v) = pairs[i]
-    dk = io_key_digest(salt, k)
-    entries = __l0_map_set(entries, dk, v)
-    i = i + 1
-  return { "__type": "ObfuscatedCircuit", "tag": tag_str, "salt": salt, "size": len(entries), "entries": entries }
-
-fn io_eval(circuit, x):
-  cur = circuit
-  while __l0_is_map(cur) @ expected_iters(4):
-    if __l0_has_key(cur, "__type"):
-      t_val = __l0_map_get(cur, "__type")
-      if __l0_is_str(t_val) and t_val == "ObfuscatedCircuit":
-        salt = __l0_to_bytes(__l0_map_get(cur, "salt"))
-        entries = __l0_map_get(cur, "entries")
-        if not __l0_is_map(entries):
-          __l0_fail("obf missing entries map")
-        dk = io_key_digest(salt, x)
-        if __l0_has_key(entries, dk):
-          return __l0_map_get(entries, dk)
-        return None
-    if __l0_has_key(cur, "table"):
-      cur = __l0_map_get(cur, "table")
-    else:
-      k_str = str(x)
-      if __l0_has_key(cur, k_str):
-        return __l0_map_get(cur, k_str)
-      return None
-  if __l0_is_list(cur):
-    all_pairs = len(cur) > 0
+scheme iO:
+  fn obfuscate(tag, spec) -> Map:
+    tag_str = str(tag)
+    pairs = io_extract_raw_table(spec)
+    salt = __l0_rand_bytes(32)
+    entries = __l0_empty_map()
     i = 0
-    while i < len(cur) @ expected_iters(len(cur)):
-      item = cur[i]
-      if not __l0_is_tuple(item):
-        all_pairs = false
-      else:
-        if len(item) != 2:
-          all_pairs = false
+    while i < len(pairs) @ expected_iters(len(pairs)):
+      (k, v) = pairs[i]
+      dk = io_key_digest(salt, k)
+      entries = __l0_map_set(entries, dk, v)
       i = i + 1
-    if all_pairs:
+    return { "__type": "ObfuscatedCircuit", "tag": tag_str, "salt": salt, "size": len(entries), "entries": entries }
+
+  fn eval(circuit, x):
+    cur = circuit
+    while __l0_is_map(cur) @ expected_iters(4):
+      if __l0_has_key(cur, "__type"):
+        t_val = __l0_map_get(cur, "__type")
+        if __l0_is_str(t_val) and t_val == "ObfuscatedCircuit":
+          salt = __l0_to_bytes(__l0_map_get(cur, "salt"))
+          entries = __l0_map_get(cur, "entries")
+          if not __l0_is_map(entries):
+            __l0_fail("obf missing entries map")
+          dk = io_key_digest(salt, x)
+          if __l0_has_key(entries, dk):
+            return __l0_map_get(entries, dk)
+          return None
+      if __l0_has_key(cur, "table"):
+        cur = __l0_map_get(cur, "table")
+      else:
+        k_str = str(x)
+        if __l0_has_key(cur, k_str):
+          return __l0_map_get(cur, k_str)
+        return None
+    if __l0_is_list(cur):
+      all_pairs = len(cur) > 0
       i = 0
       while i < len(cur) @ expected_iters(len(cur)):
         item = cur[i]
-        if __l0_values_equal(item[0], x):
-          return item[1]
+        if not __l0_is_tuple(item):
+          all_pairs = false
+        else:
+          if len(item) != 2:
+            all_pairs = false
         i = i + 1
-      return None
+      if all_pairs:
+        i = 0
+        while i < len(cur) @ expected_iters(len(cur)):
+          item = cur[i]
+          if __l0_values_equal(item[0], x):
+            return item[1]
+          i = i + 1
+        return None
+      else:
+        idx = int(x)
+        if idx >= 0 and idx < len(cur):
+          return cur[idx]
+        return None
+    __l0_fail("iO.eval expects an ObfuscatedCircuit or circuit table")
+    return None
+
+  fn check_equiv(c0, c1, domain) -> Bool:
+    inputs = []
+    if __l0_is_list(domain) or __l0_is_tuple(domain):
+      inputs = list(domain)
     else:
-      idx = int(x)
-      if idx >= 0 and idx < len(cur):
-        return cur[idx]
+      if __l0_is_map(domain) or __l0_is_str(domain) or __l0_is_bytes(domain) or __l0_is_unit(domain):
+        __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
+      vk = __l0_value_key_string(domain)
+      if len(vk) >= 2 and vk[0..2] == "i:":
+        n = int(domain)
+        if n < 0:
+          __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
+        k = 0
+        while k < n @ expected_iters(n):
+          inputs = push(inputs, k)
+          k = k + 1
+      else:
+        if len(vk) >= 1 and vk[0..1] == "{":
+          inputs = list(domain)
+        else:
+          __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
+    i = 0
+    while i < len(inputs) @ expected_iters(len(inputs)):
+      x = inputs[i]
+      y0 = io_eval(c0, x)
+      y1 = io_eval(c1, x)
+      if not __l0_values_equal(y0, y1):
+        return false
+      i = i + 1
+    return true
+
+  fn sw_pke_keygen() -> Tuple:
+    k = __l0_rand_bytes(32)
+    pk_commit = SHA256(Utf8("ProofOven::SW-PKE::pk::") || k)
+    obf_handle = __l0_sw_pke_register_obf(k)
+    pk = { "__type": "SW_PKE_PK", "pk_commit": pk_commit, "obf_handle": obf_handle }
+    sk = { "__type": "SW_PKE_SK", "prf_key": k }
+    return (pk, sk)
+
+  fn sw_pke_encrypt(obf_handle: Bytes, msg) -> Map:
+    r = __l0_rand_bytes(16)
+    (t, pad_key) = __l0_sw_pke_eval_obf(obf_handle, r)
+    nonce = t[0..12]
+    encoded_msg = __l0_encode_typed_msg(msg)
+    (body, mac_tag) = frontier_aead_seal(pad_key, nonce, Utf8("SW-PKE-v1"), t, encoded_msg)
+    return { "__type": "SW_PKE_CT", "t": t, "body": body, "tag": mac_tag }
+
+  fn sw_pke_decrypt(k: Bytes, t_val, t_bytes: Bytes, body: Bytes, mac_tag: Bytes):
+    path = ggm_path_bytes(t_val)
+    pad_key = pprf_eval_raw(k, path)
+    nonce = t_bytes[0..12]
+    pt = frontier_aead_open(pad_key, nonce, Utf8("SW-PKE-v1"), t_bytes, body, mac_tag)
+    if __l0_is_unit(pt):
       return None
-  __l0_fail("iO.eval expects an ObfuscatedCircuit or circuit table")
-  return None
+    return __l0_decode_typed_msg(pt)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
+fn io_obfuscate(tag, spec) -> Map:
+  return iO.obfuscate(tag, spec)
+
+fn io_eval(circuit, x):
+  return iO.eval(circuit, x)
 
 fn io_check_equiv(c0, c1, domain) -> Bool:
-  inputs = []
-  if __l0_is_list(domain) or __l0_is_tuple(domain):
-    inputs = list(domain)
-  else:
-    if __l0_is_map(domain) or __l0_is_str(domain) or __l0_is_bytes(domain) or __l0_is_unit(domain):
-      __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
-    vk = __l0_value_key_string(domain)
-    if len(vk) >= 2 and vk[0..2] == "i:":
-      n = int(domain)
-      if n < 0:
-        __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
-      k = 0
-      while k < n @ expected_iters(n):
-        inputs = push(inputs, k)
-        k = k + 1
-    else:
-      if len(vk) >= 1 and vk[0..1] == "{":
-        inputs = list(domain)
-      else:
-        __l0_fail("iO.check_equiv domain must be a list/set of inputs or non-negative int")
-  i = 0
-  while i < len(inputs) @ expected_iters(len(inputs)):
-    x = inputs[i]
-    y0 = io_eval(c0, x)
-    y1 = io_eval(c1, x)
-    if not __l0_values_equal(y0, y1):
-      return false
-    i = i + 1
-  return true
+  return iO.check_equiv(c0, c1, domain)
 
 fn io_sw_pke_keygen() -> Tuple:
-  k = __l0_rand_bytes(32)
-  pk_commit = SHA256(Utf8("ProofOven::SW-PKE::pk::") || k)
-  obf_handle = __l0_sw_pke_register_obf(k)
-  pk = { "__type": "SW_PKE_PK", "pk_commit": pk_commit, "obf_handle": obf_handle }
-  sk = { "__type": "SW_PKE_SK", "prf_key": k }
-  return (pk, sk)
+  return iO.sw_pke_keygen()
 
 fn io_sw_pke_encrypt_unpacked(obf_handle: Bytes, msg) -> Map:
-  r = __l0_rand_bytes(16)
-  (t, pad_key) = __l0_sw_pke_eval_obf(obf_handle, r)
-  nonce = t[0..12]
-  encoded_msg = __l0_encode_typed_msg(msg)
-  (body, mac_tag) = frontier_aead_seal(pad_key, nonce, Utf8("SW-PKE-v1"), t, encoded_msg)
-  return { "__type": "SW_PKE_CT", "t": t, "body": body, "tag": mac_tag }
+  return iO.sw_pke_encrypt(obf_handle, msg)
 
 fn io_sw_pke_decrypt_unpacked(k: Bytes, t_val, t_bytes: Bytes, body: Bytes, mac_tag: Bytes):
-  path = ggm_path_bytes(t_val)
-  pad_key = pprf_eval_raw(k, path)
-  nonce = t_bytes[0..12]
-  pt = frontier_aead_open(pad_key, nonce, Utf8("SW-PKE-v1"), t_bytes, body, mac_tag)
-  if __l0_is_unit(pt):
-    return None
-  return __l0_decode_typed_msg(pt)
-
+  return iO.sw_pke_decrypt(k, t_val, t_bytes, body, mac_tag)
 // ===========================================================================
 // 6. PathORAM (Stefanov et al. 2013 Binary-Tree Path ORAM)
 // ===========================================================================
@@ -859,91 +933,98 @@ fn oram_ascii_lower(s: Str) -> Str:
     i = i + 1
   return Utf8.decode(bs)
 
+scheme PathORAM:
+  fn init(num_blocks: Int, bucket_size: Int) -> Map:
+    if num_blocks < 1 or num_blocks > 4096:
+      __l0_fail("PathORAM.init requires 1 <= num_blocks <= 4096")
+    if bucket_size < 1 or bucket_size > 64:
+      __l0_fail("PathORAM.init requires 1 <= bucket_size <= 64")
+    height = 1
+    while (1 << height) < num_blocks @ expected_iters(12):
+      height = height + 1
+    num_leaves = 1 << height
+    total_nodes = (1 << (height + 1)) - 1
+    pos_map = []
+    i = 0
+    while i < num_blocks @ expected_iters(num_blocks):
+      pos_map = push(pos_map, oram_sample_below(num_leaves))
+      i = i + 1
+    tree = []
+    i = 0
+    while i < total_nodes @ expected_iters(total_nodes):
+      tree = push(tree, [])
+      i = i + 1
+    return { "__type": "PathORAMState", "num_blocks": num_blocks, "bucket_size": bucket_size, "height": height, "num_leaves": num_leaves, "pos_map": pos_map, "tree": tree, "stash": [] }
+
+  fn access(bucket_size: Int, height: Int, num_leaves: Int, old_leaf: Int, pm_vals: List, path_buckets: List, stash_vals: List, is_write: Bool, addr: Int, data) -> Tuple:
+    new_leaf = oram_sample_below(num_leaves)
+    new_pos_map = __l0_list_set(pm_vals, addr, new_leaf)
+    stash = stash_vals
+    // Step 2: Read buckets along path P(old_leaf) into stash
+    base_leaf = 1 << height
+    old_leaf_node = base_leaf + old_leaf
+    leaf_path = []
+    level = 0
+    while level <= height @ expected_iters(height):
+      node = old_leaf_node >> (height - level)
+      leaf_path = push(leaf_path, node)
+      entries = path_buckets[level]
+      en_len = len(entries)
+      j = 0
+      while j < en_len @ expected_iters(en_len):
+        stash = push(stash, entries[j])
+        j = j + 1
+      level = level + 1
+    // Step 3: Read (and optionally update) target block in stash
+    read_val = None
+    found_idx = -1
+    st_len = len(stash)
+    i = 0
+    while i < st_len @ expected_iters(st_len):
+      if stash[i][0] == addr:
+        read_val = stash[i][1]
+        found_idx = i
+        break
+      i = i + 1
+    if is_write:
+      if found_idx >= 0:
+        stash = __l0_list_set(stash, found_idx, (addr, data))
+      else:
+        stash = push(stash, (addr, data))
+      read_val = data
+    // Step 4: Bottom-up greedy eviction along P(old_leaf), levels height down to 0
+    tree_updates = []
+    level = height
+    while level >= 0 @ expected_iters(height):
+      shift = height - level
+      node = old_leaf_node >> shift
+      st_len = len(stash)
+      if st_len == 0:
+        tree_updates = push(tree_updates, (node - 1, []))
+      else:
+        kept = []
+        placed = []
+        placed_len = 0
+        i = 0
+        while i < st_len @ expected_iters(st_len):
+          entry = stash[i]
+          if placed_len < bucket_size and ((base_leaf + new_pos_map[entry[0]]) >> shift) == node:
+            placed = push(placed, entry)
+            placed_len = placed_len + 1
+          else:
+            kept = push(kept, entry)
+          i = i + 1
+        tree_updates = push(tree_updates, (node - 1, placed))
+        stash = kept
+      level = level - 1
+    return (new_pos_map, tree_updates, stash, read_val, leaf_path, len(stash))
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn oram_init(num_blocks: Int, bucket_size: Int) -> Map:
-  if num_blocks < 1 or num_blocks > 4096:
-    __l0_fail("PathORAM.init requires 1 <= num_blocks <= 4096")
-  if bucket_size < 1 or bucket_size > 64:
-    __l0_fail("PathORAM.init requires 1 <= bucket_size <= 64")
-  height = 1
-  while (1 << height) < num_blocks @ expected_iters(12):
-    height = height + 1
-  num_leaves = 1 << height
-  total_nodes = (1 << (height + 1)) - 1
-  pos_map = []
-  i = 0
-  while i < num_blocks @ expected_iters(num_blocks):
-    pos_map = push(pos_map, oram_sample_below(num_leaves))
-    i = i + 1
-  tree = []
-  i = 0
-  while i < total_nodes @ expected_iters(total_nodes):
-    tree = push(tree, [])
-    i = i + 1
-  return { "__type": "PathORAMState", "num_blocks": num_blocks, "bucket_size": bucket_size, "height": height, "num_leaves": num_leaves, "pos_map": pos_map, "tree": tree, "stash": [] }
+  return PathORAM.init(num_blocks, bucket_size)
 
 fn oram_access_path(bucket_size: Int, height: Int, num_leaves: Int, old_leaf: Int, pm_vals: List, path_buckets: List, stash_vals: List, is_write: Bool, addr: Int, data) -> Tuple:
-  new_leaf = oram_sample_below(num_leaves)
-  new_pos_map = __l0_list_set(pm_vals, addr, new_leaf)
-  stash = stash_vals
-  // Step 2: Read buckets along path P(old_leaf) into stash
-  base_leaf = 1 << height
-  old_leaf_node = base_leaf + old_leaf
-  leaf_path = []
-  level = 0
-  while level <= height @ expected_iters(height):
-    node = old_leaf_node >> (height - level)
-    leaf_path = push(leaf_path, node)
-    entries = path_buckets[level]
-    en_len = len(entries)
-    j = 0
-    while j < en_len @ expected_iters(en_len):
-      stash = push(stash, entries[j])
-      j = j + 1
-    level = level + 1
-  // Step 3: Read (and optionally update) target block in stash
-  read_val = None
-  found_idx = -1
-  st_len = len(stash)
-  i = 0
-  while i < st_len @ expected_iters(st_len):
-    if stash[i][0] == addr:
-      read_val = stash[i][1]
-      found_idx = i
-      break
-    i = i + 1
-  if is_write:
-    if found_idx >= 0:
-      stash = __l0_list_set(stash, found_idx, (addr, data))
-    else:
-      stash = push(stash, (addr, data))
-    read_val = data
-  // Step 4: Bottom-up greedy eviction along P(old_leaf), levels height down to 0
-  tree_updates = []
-  level = height
-  while level >= 0 @ expected_iters(height):
-    shift = height - level
-    node = old_leaf_node >> shift
-    st_len = len(stash)
-    if st_len == 0:
-      tree_updates = push(tree_updates, (node - 1, []))
-    else:
-      kept = []
-      placed = []
-      placed_len = 0
-      i = 0
-      while i < st_len @ expected_iters(st_len):
-        entry = stash[i]
-        if placed_len < bucket_size and ((base_leaf + new_pos_map[entry[0]]) >> shift) == node:
-          placed = push(placed, entry)
-          placed_len = placed_len + 1
-        else:
-          kept = push(kept, entry)
-        i = i + 1
-      tree_updates = push(tree_updates, (node - 1, placed))
-      stash = kept
-    level = level - 1
-  return (new_pos_map, tree_updates, stash, read_val, leaf_path, len(stash))
-
+  return PathORAM.access(bucket_size, height, num_leaves, old_leaf, pm_vals, path_buckets, stash_vals, is_write, addr, data)
 assumption DBDH(G_pair):
   game Real:
     alpha <-$ Z_r

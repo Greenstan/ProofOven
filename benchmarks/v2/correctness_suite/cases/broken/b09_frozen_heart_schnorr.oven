@@ -12,3 +12,10 @@ module B09_FrozenHeart_Schnorr:
       c = H(A)
       z = r + c * sk
       return (A, c, z)
+
+  theorem weak_schnorr_euf_cma_false
+    threat chosen-message adversary (PPT)
+    claim: WeakSchnorrFS is EUF_CMA
+    bound: 0
+  proof:
+    by canonicalize

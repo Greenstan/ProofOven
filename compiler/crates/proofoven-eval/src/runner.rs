@@ -213,6 +213,12 @@ fn run_scheme_auto_properties(
     ast: &SourceFile,
     opts: &EvalOptions,
 ) -> (Vec<TestOutcome>, Vec<String>) {
+    // Auto-generated scheme methods may be stdlib `.oven` declarations that rely on the
+    // Layer-0 internal helper builtins (`__l0_*`) injected into normal stdlib module sessions.
+    // Use a dedicated fork so explicit user tests never see these internal helpers.
+    let mut auto_base = base.fork_with_seed(base.opts.seed);
+    auto_base.using_stack = base.using_stack.clone();
+    crate::stdlib::self_hosted::inject_l0_helpers(&mut auto_base);
     let schemes = analyze_all_schemes(ast);
     let mut outcomes = Vec::new();
     let mut untestable_notes = Vec::new();
@@ -231,7 +237,7 @@ fn run_scheme_auto_properties(
         let scheme_seed = opts
             .seed
             .wrapping_add(((s_idx as u64) + 1).wrapping_mul(0x517C_C1B7_2722_0A95));
-        match run_single_scheme_auto_property(base, scheme, kind, opts, scheme_seed) {
+        match run_single_scheme_auto_property(&auto_base, scheme, kind, opts, scheme_seed) {
             SchemeAutoResult::Outcome(outcome) => outcomes.push(outcome),
             SchemeAutoResult::SkipUntestable(note) => untestable_notes.push(note),
             SchemeAutoResult::SkipSilent => {}

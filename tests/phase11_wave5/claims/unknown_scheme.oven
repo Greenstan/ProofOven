@@ -1,0 +1,16 @@
+// Wave 5 Step 4: `claim: S is N` must resolve S to a declared scheme.
+// Expected: Underbaked with E_PROVER_UNBOUND_GAME.
+
+level L1
+
+module UnknownScheme:
+  scheme ShiftCipher is SymEnc:
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+  theorem ghost_secure
+    claim: GhostScheme is IND_CPA
+  proof:
+    by canonicalize

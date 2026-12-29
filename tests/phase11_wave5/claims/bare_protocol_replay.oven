@@ -1,0 +1,17 @@
+// Wave 5 Step 4: bare protocol without security headers is not a claim.
+// Expected: NoClaims + W_UNCLAIMED_ATTACK_FOUND (PROTO-REPLAY).
+
+level L2
+
+module Wave5BareProtocol:
+  protocol BareReplay:
+    parties: A, B
+    state: last_round = 0
+    round 1:
+      A:
+        msg = 1
+      A -> B: (1, msg)
+    round 2:
+      A:
+        msg2 = 2
+      A -> B: (2, msg2)

@@ -70,12 +70,19 @@ fn shift_cipher_transform(input, shift: Int):
   __l0_fail("Caesar expects Str or List of Z_26 integers")
   return []
 
+scheme Caesar is SymEnc:
+  fn encrypt(pt, shift: Int):
+    return shift_cipher_transform(pt, shift)
+
+  fn decrypt(ct, shift: Int):
+    return shift_cipher_transform(ct, 0 - shift)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn shift_cipher_encrypt(input, shift: Int):
-  return shift_cipher_transform(input, shift)
+  return Caesar.encrypt(input, shift)
 
 fn shift_cipher_decrypt(input, shift: Int):
-  return shift_cipher_transform(input, 0 - shift)
-
+  return Caesar.decrypt(input, shift)
 // ===========================================================================
 // 2. Polyalphabetic Shift Cipher (`std.classical.Vigenere`)
 // ===========================================================================
@@ -158,12 +165,19 @@ fn poly_shift_transform(input, key, decrypt: Bool):
   __l0_fail("Vigenere expects Str or List of Z_26 integers")
   return []
 
+scheme Vigenere is SymEnc:
+  fn encrypt(pt, key):
+    return poly_shift_transform(pt, key, false)
+
+  fn decrypt(ct, key):
+    return poly_shift_transform(ct, key, true)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn poly_shift_encrypt(input, key):
-  return poly_shift_transform(input, key, false)
+  return Vigenere.encrypt(input, key)
 
 fn poly_shift_decrypt(input, key):
-  return poly_shift_transform(input, key, true)
-
+  return Vigenere.decrypt(input, key)
 // ===========================================================================
 // 3. Affine Cipher (`std.classical.Affine`)
 // ===========================================================================
@@ -209,12 +223,19 @@ fn affine_transform(input, a: Int, b: Int, decrypt: Bool):
   __l0_fail("Affine expects Str or List of Z_26 integers")
   return []
 
+scheme Affine is SymEnc:
+  fn encrypt(pt, a: Int, b: Int):
+    return affine_transform(pt, a, b, false)
+
+  fn decrypt(ct, a: Int, b: Int):
+    return affine_transform(ct, a, b, true)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn affine_encrypt(input, a: Int, b: Int):
-  return affine_transform(input, a, b, false)
+  return Affine.encrypt(input, a, b)
 
 fn affine_decrypt(input, a: Int, b: Int):
-  return affine_transform(input, a, b, true)
-
+  return Affine.decrypt(input, a, b)
 // ===========================================================================
 // 4. Monoalphabetic Substitution Cipher (`std.classical.Substitution`)
 // ===========================================================================
@@ -298,12 +319,19 @@ fn substitution_transform(input, perm, decrypt: Bool):
   __l0_fail("Substitution expects Str or List of Z_26 integers")
   return []
 
+scheme Substitution is SymEnc:
+  fn encrypt(pt, perm):
+    return substitution_transform(pt, perm, false)
+
+  fn decrypt(ct, perm):
+    return substitution_transform(ct, perm, true)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn substitution_encrypt(input, perm):
-  return substitution_transform(input, perm, false)
+  return Substitution.encrypt(input, perm)
 
 fn substitution_decrypt(input, perm):
-  return substitution_transform(input, perm, true)
-
+  return Substitution.decrypt(input, perm)
 // ===========================================================================
 // 5. 2x2 Hill Cipher (`std.classical.Hill`)
 // ===========================================================================
@@ -384,28 +412,53 @@ fn hill_transform(input, key, decrypt: Bool):
   __l0_fail("Hill expects Str or List of Z_26 integers")
   return []
 
+scheme Hill is SymEnc:
+  fn encrypt(pt, key):
+    return hill_transform(pt, key, false)
+
+  fn decrypt(ct, key):
+    return hill_transform(ct, key, true)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn hill_encrypt(input, key):
-  return hill_transform(input, key, false)
+  return Hill.encrypt(input, key)
 
 fn hill_decrypt(input, key):
-  return hill_transform(input, key, true)
-
+  return Hill.decrypt(input, key)
 // ===========================================================================
 // 6. One-Time Pad (`std.classical.OTP`)
 // ===========================================================================
 
-fn otp_crypt(data: Bytes, key: Bytes) -> Bytes:
-  d = __l0_to_bytes(data)
-  k = __l0_to_bytes(key)
-  n = len(d)
-  if len(k) < n:
-    __l0_fail("OTP requires key length >= data length")
-  if n == 0:
-    return Hex("")
-  if len(k) == n:
-    return xor_bytes(d, k)
-  return xor_bytes(d, k[0..n])
+// TODO(Layer-1/8b): auto-test samples independent pt/key lengths, but OTP requires len(key) >= len(pt) and has no keygen.
+@no_auto_test
+scheme OTP is SymEnc:
+  fn encrypt(pt: Bytes, key: Bytes) -> Bytes:
+    d = __l0_to_bytes(pt)
+    k = __l0_to_bytes(key)
+    n = len(d)
+    if len(k) < n:
+      __l0_fail("OTP requires key length >= pt length")
+    if n == 0:
+      return Hex("")
+    if len(k) == n:
+      return xor_bytes(d, k)
+    return xor_bytes(d, k[0..n])
 
+  fn decrypt(ct: Bytes, key: Bytes) -> Bytes:
+    d = __l0_to_bytes(ct)
+    k = __l0_to_bytes(key)
+    n = len(d)
+    if len(k) < n:
+      __l0_fail("OTP requires key length >= ct length")
+    if n == 0:
+      return Hex("")
+    if len(k) == n:
+      return xor_bytes(d, k)
+    return xor_bytes(d, k[0..n])
+
+// Compatibility alias: old free function delegates to the scheme method.
+fn otp_crypt(data: Bytes, key: Bytes) -> Bytes:
+  return OTP.encrypt(data, key)
 // ===========================================================================
 // 7. Rail Fence Transposition Cipher (`std.classical.RailFence`)
 // ===========================================================================
@@ -511,12 +564,19 @@ fn rail_fence_transform(input, rails: Int, decrypt: Bool):
   __l0_fail("RailFence expects Str or Bytes")
   return Hex("")
 
+scheme RailFence is SymEnc:
+  fn encrypt(pt, rails: Int):
+    return rail_fence_transform(pt, rails, false)
+
+  fn decrypt(ct, rails: Int):
+    return rail_fence_transform(ct, rails, true)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn rail_fence_encrypt(input, rails: Int):
-  return rail_fence_transform(input, rails, false)
+  return RailFence.encrypt(input, rails)
 
 fn rail_fence_decrypt(input, rails: Int):
-  return rail_fence_transform(input, rails, true)
-
+  return RailFence.decrypt(input, rails)
 // ===========================================================================
 // Formal Security Theorem (Shannon Perfect Secrecy of Single-Use OTP)
 // ===========================================================================

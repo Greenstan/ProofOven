@@ -1099,7 +1099,7 @@ theorem shift_cpa
     category: 'Declarations',
     summary: 'Built-in scheme kind for keyed permutations (encrypt, decrypt). Its notions are PRP (chosen-plaintext) and SPRP (chosen-ciphertext).',
     whenToUse:
-      'Write scheme S is BlockCipher: for a block cipher or Feistel network. oven bake checks it against PRP by default.',
+      'Write scheme S is BlockCipher: for a block cipher or Feistel network. State a security notion explicitly with claim: S is PRP or claim: S is SPRP inside a theorem.',
     example: `scheme Feistel3R is BlockCipher:
   fn encrypt(k: Int, x: Int) -> Int:
     return x xor k

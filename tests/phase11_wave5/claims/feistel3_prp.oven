@@ -1,0 +1,30 @@
+// Wave 5 Step 4: 3-round Feistel explicitly claiming PRP (Luby-Rackoff CPA-PRP).
+// Expected: NOT Burnt; BRK-21-CCA is outside the PRP notion.
+
+level L1
+import std.notions.PRP
+
+module Wave5FeistelPrp:
+  fn f_round(x, rk):
+    return x xor rk
+
+  scheme F3 is BlockCipher:
+    fn encrypt(block: (Bits(64), Bits(64)), rkeys: Bits(64)[3]) -> (Bits(64), Bits(64)):
+      (l, r) = block
+      for i in 0..3:
+        (l, r) = (r, l xor f_round(r, rkeys[i]))
+      return (l, r)
+
+    fn decrypt(ct: (Bits(64), Bits(64)), rkeys: Bits(64)[3]) -> (Bits(64), Bits(64)):
+      (l, r) = ct
+      for step in 0..3:
+        i = 2 - step
+        (l, r) = (r xor f_round(l, rkeys[i]), l)
+      return (l, r)
+
+  theorem f3_prp
+    threat chosen-plaintext adversary (CPA, PPT)
+    claim: F3 is PRP
+    bound: 0
+  proof:
+    by admit("open: 3-round Luby-Rackoff is a CPA-PRP")

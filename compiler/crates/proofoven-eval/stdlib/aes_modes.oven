@@ -5,96 +5,202 @@
 
 level L3
 
+scheme AES_CTR is SymEnc:
+  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(pt)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_CTR requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_CTR requires a 16-byte IV/counter block")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      counter = from_bytes_be(v)
+      ctr_mod = from_bytes_be(Hex("0100000000000000000000000000000000"))
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        ctr_blk = to_bytes_be(counter, 16)
+        ks = AES128.encrypt(ctr_blk, k)
+        if chunk_len == 16:
+          out = out || xor_bytes(d[off..end], ks)
+        else:
+          out = out || xor_bytes(d[off..end], ks[0..chunk_len])
+        counter = (counter + 1) % ctr_mod
+        off = end
+      return out
+
+  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(ct)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_CTR requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_CTR requires a 16-byte IV/counter block")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      counter = from_bytes_be(v)
+      ctr_mod = from_bytes_be(Hex("0100000000000000000000000000000000"))
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        ctr_blk = to_bytes_be(counter, 16)
+        ks = AES128.encrypt(ctr_blk, k)
+        if chunk_len == 16:
+          out = out || xor_bytes(d[off..end], ks)
+        else:
+          out = out || xor_bytes(d[off..end], ks[0..chunk_len])
+        counter = (counter + 1) % ctr_mod
+        off = end
+      return out
+
+// Compatibility alias: old free function delegates to the scheme method.
 fn aes_ctr_crypt(data: Bytes, key: Bytes, iv: Bytes) -> Bytes:
-  d = __l0_to_bytes(data)
-  k = __l0_to_bytes(key)
-  v = __l0_to_bytes(iv)
-  if len(k) != 16:
-    __l0_fail("AES_CTR requires a 16-byte key")
-  if len(v) != 16:
-    __l0_fail("AES_CTR requires a 16-byte IV/counter block")
-  n = len(d)
-  if n == 0:
-    return Hex("")
-  counter = from_bytes_be(v)
-  out = Hex("")
-  off = 0
-  while off < n @ expected_iters(n):
-    end = off + 16
-    if end > n:
-      end = n
-    chunk_len = end - off
-    ctr_blk = to_bytes_be(counter, 16)
-    ks = AES128.encrypt(ctr_blk, k)
-    if chunk_len == 16:
-      out = out || xor_bytes(d[off..end], ks)
-    else:
-      out = out || xor_bytes(d[off..end], ks[0..chunk_len])
-    counter = counter + 1
-    off = end
-  return out
+  return AES_CTR.encrypt(data, key, iv)
+scheme AES_OFB is SymEnc:
+  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(pt)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_OFB requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_OFB requires a 16-byte IV")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      state = v
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        state = AES128.encrypt(state, k)
+        if chunk_len == 16:
+          out = out || xor_bytes(d[off..end], state)
+        else:
+          out = out || xor_bytes(d[off..end], state[0..chunk_len])
+        off = end
+      return out
 
+  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(ct)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_OFB requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_OFB requires a 16-byte IV")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      state = v
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        state = AES128.encrypt(state, k)
+        if chunk_len == 16:
+          out = out || xor_bytes(d[off..end], state)
+        else:
+          out = out || xor_bytes(d[off..end], state[0..chunk_len])
+        off = end
+      return out
+
+// Compatibility alias: old free function delegates to the scheme method.
 fn aes_ofb_crypt(data: Bytes, key: Bytes, iv: Bytes) -> Bytes:
-  d = __l0_to_bytes(data)
-  k = __l0_to_bytes(key)
-  v = __l0_to_bytes(iv)
-  if len(k) != 16:
-    __l0_fail("AES_OFB requires a 16-byte key")
-  if len(v) != 16:
-    __l0_fail("AES_OFB requires a 16-byte IV")
-  n = len(d)
-  if n == 0:
-    return Hex("")
-  state = v
-  out = Hex("")
-  off = 0
-  while off < n @ expected_iters(n):
-    end = off + 16
-    if end > n:
-      end = n
-    chunk_len = end - off
-    state = AES128.encrypt(state, k)
-    if chunk_len == 16:
-      out = out || xor_bytes(d[off..end], state)
-    else:
-      out = out || xor_bytes(d[off..end], state[0..chunk_len])
-    off = end
-  return out
+  return AES_OFB.encrypt(data, key, iv)
+scheme AES_CFB is SymEnc:
+  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(pt)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_CFB requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_CFB requires a 16-byte IV")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      feedback = v
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        blk = d[off..end]
+        ks = AES128.encrypt(feedback, k)
+        y = Hex("")
+        if chunk_len == 16:
+          y = xor_bytes(blk, ks)
+          if false:
+            feedback = blk
+          else:
+            feedback = y
+        else:
+          y = xor_bytes(blk, ks[0..chunk_len])
+        out = out || y
+        off = end
+      return out
 
+  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+      d = __l0_to_bytes(ct)
+      k = __l0_to_bytes(key)
+      v = __l0_to_bytes(iv)
+      if len(k) != 16:
+        __l0_fail("AES_CFB requires a 16-byte key")
+      if len(v) != 16:
+        __l0_fail("AES_CFB requires a 16-byte IV")
+      n = len(d)
+      if n == 0:
+        return Hex("")
+      feedback = v
+      out = Hex("")
+      off = 0
+      while off < n @ expected_iters(n):
+        end = off + 16
+        if end > n:
+          end = n
+        chunk_len = end - off
+        blk = d[off..end]
+        ks = AES128.encrypt(feedback, k)
+        y = Hex("")
+        if chunk_len == 16:
+          y = xor_bytes(blk, ks)
+          if true:
+            feedback = blk
+          else:
+            feedback = y
+        else:
+          y = xor_bytes(blk, ks[0..chunk_len])
+        out = out || y
+        off = end
+      return out
+
+// Compatibility alias: old free function delegates to the scheme method.
 fn aes_cfb_crypt(data: Bytes, key: Bytes, iv: Bytes, is_decrypt: Bool) -> Bytes:
-  d = __l0_to_bytes(data)
-  k = __l0_to_bytes(key)
-  v = __l0_to_bytes(iv)
-  if len(k) != 16:
-    __l0_fail("AES_CFB requires a 16-byte key")
-  if len(v) != 16:
-    __l0_fail("AES_CFB requires a 16-byte IV")
-  n = len(d)
-  if n == 0:
-    return Hex("")
-  feedback = v
-  out = Hex("")
-  off = 0
-  while off < n @ expected_iters(n):
-    end = off + 16
-    if end > n:
-      end = n
-    chunk_len = end - off
-    blk = d[off..end]
-    ks = AES128.encrypt(feedback, k)
-    y = Hex("")
-    if chunk_len == 16:
-      y = xor_bytes(blk, ks)
-      if is_decrypt:
-        feedback = blk
-      else:
-        feedback = y
-    else:
-      y = xor_bytes(blk, ks[0..chunk_len])
-    out = out || y
-    off = end
-  return out
-
+  if is_decrypt:
+    return AES_CFB.decrypt(data, key, iv)
+  return AES_CFB.encrypt(data, key, iv)
 fn cmac_dbl(b: Bytes) -> Bytes:
   rb = Hex("00000000000000000000000000000087")
   shifted = b << 1
@@ -102,53 +208,60 @@ fn cmac_dbl(b: Bytes) -> Bytes:
     return xor_bytes(shifted, rb)
   return shifted
 
-fn aes_cmac_mac(key: Bytes, msg: Bytes) -> Bytes:
-  k = __l0_to_bytes(key)
-  m = __l0_to_bytes(msg)
-  if len(k) != 16:
-    __l0_fail("AES_CMAC.mac requires a 16-byte AES-128 key")
-  zero16 = Hex("00000000000000000000000000000000")
-  l_val = AES128.encrypt(zero16, k)
-  k1 = cmac_dbl(l_val)
-  k2 = cmac_dbl(k1)
-  n = len(m)
-  n_blocks = 1
-  complete = false
-  if n > 0:
-    if (n % 16) == 0:
-      n_blocks = n / 16
-      complete = true
-    else:
-      n_blocks = (n / 16) + 1
+scheme AES_CMAC is MAC:
+  fn mac(key: Byte[16], msg: Bytes) -> Bytes:
+      k = __l0_to_bytes(key)
+      m = __l0_to_bytes(msg)
+      if len(k) != 16:
+        __l0_fail("AES_CMAC.mac requires a 16-byte AES-128 key")
+      zero16 = Hex("00000000000000000000000000000000")
+      l_val = AES128.encrypt(zero16, k)
+      k1 = cmac_dbl(l_val)
+      k2 = cmac_dbl(k1)
+      n = len(m)
+      n_blocks = 1
       complete = false
-  last_off = (n_blocks - 1) * 16
-  m_last = zero16
-  if complete:
-    m_last = xor_bytes(m[last_off..n], k1)
-  else:
-    rem = m[last_off..n]
-    pad_zeros = 15 - len(rem)
-    padded = rem || Hex("80") || __l0_zero_bytes(pad_zeros)
-    m_last = xor_bytes(padded, k2)
-  x = zero16
-  b_idx = 0
-  while b_idx < (n_blocks - 1) @ expected_iters(n_blocks):
-    off = b_idx * 16
-    y = xor_bytes(x, m[off..(off + 16)])
-    x = AES128.encrypt(y, k)
-    b_idx = b_idx + 1
-  y_final = xor_bytes(x, m_last)
-  return AES128.encrypt(y_final, k)
+      if n > 0:
+        if (n % 16) == 0:
+          n_blocks = n / 16
+          complete = true
+        else:
+          n_blocks = (n / 16) + 1
+          complete = false
+      last_off = (n_blocks - 1) * 16
+      m_last = zero16
+      if complete:
+        m_last = xor_bytes(m[last_off..n], k1)
+      else:
+        rem = m[last_off..n]
+        pad_zeros = 15 - len(rem)
+        padded = rem || Hex("80") || __l0_zero_bytes(pad_zeros)
+        m_last = xor_bytes(padded, k2)
+      x = zero16
+      b_idx = 0
+      while b_idx < (n_blocks - 1) @ expected_iters(n_blocks):
+        off = b_idx * 16
+        y = xor_bytes(x, m[off..(off + 16)])
+        x = AES128.encrypt(y, k)
+        b_idx = b_idx + 1
+      y_final = xor_bytes(x, m_last)
+      return AES128.encrypt(y_final, k)
+
+  fn verify(key: Byte[16], msg: Bytes, tag: Bytes) -> Bool:
+      k = __l0_to_bytes(key)
+      m = __l0_to_bytes(msg)
+      t = __l0_to_bytes(tag)
+      if len(k) != 16:
+        __l0_fail("AES_CMAC.verify requires a 16-byte AES-128 key")
+      expected = aes_cmac_mac(k, m)
+      return __l0_ct_eq_bytes(expected, t)
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
+fn aes_cmac_mac(key: Bytes, msg: Bytes) -> Bytes:
+  return AES_CMAC.mac(key, msg)
 
 fn aes_cmac_verify(key: Bytes, msg: Bytes, tag: Bytes) -> Bool:
-  k = __l0_to_bytes(key)
-  m = __l0_to_bytes(msg)
-  t = __l0_to_bytes(tag)
-  if len(k) != 16:
-    __l0_fail("AES_CMAC.verify requires a 16-byte AES-128 key")
-  expected = aes_cmac_mac(k, m)
-  return __l0_ct_eq_bytes(expected, t)
-
+  return AES_CMAC.verify(key, msg, tag)
 assumption PRP(E):
   game Real:
     k <-$ Bits(128)

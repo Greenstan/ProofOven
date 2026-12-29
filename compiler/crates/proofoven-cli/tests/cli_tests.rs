@@ -385,7 +385,9 @@ fn bake_burns_protocols_using_broken_and_legacy_primitives_and_lint_respects_all
         r#"level L1
 import std.legacy.MD5
 
-protocol BrokenHashProto:
+protocol BrokenHashProto
+  threat active adversary (PPT)
+:
   round 1:
     A: h = MD5(x)
        c = DES.encrypt(k, x)
@@ -423,7 +425,9 @@ protocol BrokenHashProto:
         r#"level L1
 import std.legacy.TripleDES
 
-protocol LegacyTripleDesProto:
+protocol LegacyTripleDesProto
+  threat active adversary (PPT)
+:
   round 1:
     A: c = TripleDES.encrypt(k, m)
     A -> B: c

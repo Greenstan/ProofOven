@@ -1,0 +1,19 @@
+// Wave 5 Step 4: explicit threat header turns the protocol into a security claim.
+// Expected: Burnt via E_PROTO_REPLAY_FOUND.
+
+level L2
+
+module Wave5ThreatProtocol:
+  protocol BareReplay
+    threat active adversary (PPT)
+  :
+    parties: A, B
+    state: last_round = 0
+    round 1:
+      A:
+        msg = 1
+      A -> B: (1, msg)
+    round 2:
+      A:
+        msg2 = 2
+      A -> B: (2, msg2)

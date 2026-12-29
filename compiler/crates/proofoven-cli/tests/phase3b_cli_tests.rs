@@ -486,7 +486,7 @@ fn allowed_demo(x, k, iv, e, n):
 
     for (name, import_stmt, expr) in bake_burnt_cases {
         let src = format!(
-            "level L1\n{import_stmt}\n\nprotocol Broken_{name}_Proto:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
+            "level L1\n{import_stmt}\n\nprotocol Broken_{name}_Proto\n  threat active adversary (PPT)\n:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
         );
         let path = write_temp_oven(&format!("bake_burnt_{name}"), &src);
         let out = run_oven(&[
@@ -511,7 +511,7 @@ fn allowed_demo(x, k, iv, e, n):
 
     for (name, import_stmt, expr) in legacy_cases {
         let src = format!(
-            "level L1\n{import_stmt}\n\nprotocol Weak_{name}_Proto:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
+            "level L1\n{import_stmt}\n\nprotocol Weak_{name}_Proto\n  threat active adversary (PPT)\n:\n  round 1:\n    A: c = {expr}\n    A -> B: c\n    B: output c\n"
         );
         let path = write_temp_oven(&format!("bake_weak_{name}"), &src);
         let out = run_oven(&[
