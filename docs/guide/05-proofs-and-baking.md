@@ -2,6 +2,15 @@
 
 ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file through structured security proofs (`L3`) checked by `proofoven-certcheck` and the optional Lean 4 kernel. Under fail-closed semantics (Spec 15 F1-F6 and Slices 1-4), the compiler rejects undeclared assumptions at L2+ (`E_PROVER_UNKNOWN_ASSUMPTION`), validates `threat` clauses against a closed grammar, treats tactics without a mechanically checked Core soundness lemma as `admit`-equivalent, and awards `✓ BAKED` only when every theorem carries a verified V3 semantic Core certificate (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`), checked by pure-Rust `proofoven-certcheck` and optionally live Lean 4 (`[propext, Quot.sound]`, zero `sorry`, zero Mathlib).
 
+> **Current limitations (v0.5.0).** A soundness audit ([spec 16](../../specs/16-soundness-remediation/plan.md)) has reproduced cases where the tool reports more than it has established. Until its waves land, treat these outputs with care:
+> - **Rewrite hops** (`by egg`): `Bits(n)`/`Zq` widths are not yet checked by the OTP/masking rules, so a width-mismatched hop can show `✓ verified` (PC-01).
+> - **Certificates:** V2 statistical evidence and V1 opaque reductions are checked arithmetically, not against the games (PC-03/04).
+> - **Bit-security estimates:** a tiny proven bound, an `estimators:` override, missing parameters or an admitted proof can produce an estimate that's too high (ES-01–10). Estimates resting on admitted hops are labelled *conditional*.
+> - **Attack findings:** protocol detectors (replay, ZKP, Frozen Heart, nonce reuse) are static heuristics, labelled `⚠ HEURISTIC`, and can be evaded by renaming (AT-01–06).
+> - **Static checks:** broken primitives reached through index syntax or helpers, and dead identifiers, can change the reported criticality (SC-01–05).
+>
+> `python3 specs/16-soundness-remediation/tools/run_fixtures.py <oven>` lists the cases that still reproduce.
+
 ---
 
 ## 1. Progressive Formalization Levels (`L0` to `L3`)
