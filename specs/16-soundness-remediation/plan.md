@@ -449,6 +449,10 @@ Where spec 14 already lists a P0 item, it stays in spec 14's wave plan with **th
 | D7 | `realizes` / `indiff` in `test` blocks | Reject with `E_UNIMPLEMENTED_PROOF_ONLY` until spec 15 slice 3 implements real small-instance semantics. |
 | D8 | Opaque/unsupported reductions and tactics | `E_PROVER_UNCHECKED` / unsupported, never `✓ verified`; all of spec 14 PRF-11 follows this rule. |
 
+**Decided 2026-12-29 (user):** D1 yes; D2, D6, D7 already implemented as recommended (spec 14 waves); D3 **2^24 keys, wall-clock capped**, `W_SMALL_KEYSPACE` above it (replaces the 2^20 cap implemented in spec 13 Wave 5); D4 OS entropy by default, `--seed <n>` opt-in and labelled deterministic, `test`/properties keep a fixed seed and print it; D5 heuristic findings are never `BURNT`; D8 as recommended.
+
+**Runner integrity note (2026-12-29):** fixtures `es08_*`, `es09_*` and `sc02_unused_aead_silences_an.oven` predated Step 8b's key-first argument order and failed early with `E_AMBIGUOUS_ARG_ORDER`, so the runner reported them `ok` although the bug remained. They were migrated with `scripts/codemod_step8b.py`. A row counts as fixed only if the fixture gets past parsing and checking for the right reason. Before closing a row, confirm that its output contains no unrelated error.
+
 ## J. Exit criteria (for the whole spec)
 
 1. `python3 specs/16-soundness-remediation/tools/run_fixtures.py` exits 0 on a release build (all manifest rows `ok`).
