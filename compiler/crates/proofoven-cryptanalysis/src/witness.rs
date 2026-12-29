@@ -80,8 +80,12 @@ pub struct AttackWitness {
     pub goal: Option<AttackGoal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_model: Option<AccessModel>,
+    /// Oracle queries the attack itself needs under `access_model` (its query cost).
+    /// Excludes the attacker's offline computation (e.g. trying every key on the known
+    /// algorithm) and the fresh re-execution trials used to verify the witness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queries: Option<u64>,
+    /// Bytes submitted in those `queries`, with the same exclusions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_bytes: Option<u64>,
     pub repair_recipe: Vec<String>,

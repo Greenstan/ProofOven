@@ -1279,42 +1279,6 @@ fn collect_assignments<'a>(
     }
 }
 
-fn commitment_from_expr<'a>(expr: &'a Expr) -> Option<String> {
-    // `g^r` (exponentiation) or `r * G` / `G * r` (scalar multiplication).
-    match expr {
-        Expr::Binary {
-            op: BinOp::Pow,
-            rhs,
-            ..
-        } => match &rhs.node {
-            Expr::Ident(n) => Some(n.clone()),
-            _ => None,
-        },
-        Expr::Binary {
-            op: BinOp::Mul,
-            lhs,
-            rhs,
-        } => {
-            let li = match &lhs.node {
-                Expr::Ident(s) => Some(s.clone()),
-                _ => None,
-            };
-            let ri = match &rhs.node {
-                Expr::Ident(s) => Some(s.clone()),
-                _ => None,
-            };
-            match (li, ri) {
-                (Some(a), Some(b)) if a == "G" || b == "G" => {
-                    if a == "G" { Some(b) } else { Some(a) }
-                }
-                (Some(a), Some(_)) => Some(a),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 fn linear_response_parts(expr: &Expr) -> Option<(String, String, String)> {
     let expr = strip_outer_mod(expr);
     let Expr::Binary { op, lhs, rhs } = expr else {
@@ -1488,7 +1452,7 @@ fn find_weak_fs_findings(
         // not the response equation itself.
         let candidate_commits: Vec<(Span, String, &Expr)> = assigns
             .iter()
-            .filter(|(_, lhs, rhs)| lhs != resp_lhs)
+            .filter(|(_, lhs, _)| lhs != resp_lhs)
             .filter_map(|(sp, lhs, rhs)| {
                 let mut ids = BTreeSet::new();
                 collect_expr_idents(rhs, &mut ids);
@@ -2518,7 +2482,6 @@ enum ProbeOutcome {
     Witness(AttackWitness),
     DecryptHelper,
     NoMatch,
-    Inconclusive(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2798,7 +2761,6 @@ fn analyze_cipher_functions_via_eval(
                 }
                 Ok(ProbeOutcome::DecryptHelper) => continue,
                 Ok(ProbeOutcome::NoMatch) => {}
-                Ok(ProbeOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
                 Err(CallFailure::ShapeMismatch) => {}
                 Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
             }
@@ -2820,7 +2782,6 @@ fn analyze_cipher_functions_via_eval(
                 }
                 Ok(ProbeOutcome::DecryptHelper) => continue,
                 Ok(ProbeOutcome::NoMatch) => {}
-                Ok(ProbeOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
                 Err(CallFailure::ShapeMismatch) => {}
                 Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
             }
@@ -2846,7 +2807,6 @@ fn analyze_cipher_functions_via_eval(
                 continue;
             }
             Ok(FeistelCpaOutcome::NotFeistel) => {}
-            Ok(FeistelCpaOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
             Err(CallFailure::ShapeMismatch) => {}
             Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
         }
@@ -3290,10 +3250,6 @@ where
             continue;
         }
         let m0 = vec![0u8; pt_len];
-        let mut queries = 0u64;
-        let mut data_bytes = 0u64;
-        queries += 1;
-        data_bytes += pt_len as u64;
         let Some(ct0) = call(session, &m0, &key)? else {
             // Shape mismatch on this key/plaintext length: try another mode/length.
             continue;
@@ -3319,8 +3275,6 @@ where
                 .enumerate()
                 .map(|(i, &x)| (x + key[i % key_len]) % 26)
                 .collect::<Vec<_>>();
-            queries += 1;
-            data_bytes += pt_len as u64;
             if let Some(rt) = call(session, &ct, &key)?
                 && rt == p
             {
@@ -3333,8 +3287,6 @@ where
         if pt1.iter().all(|&x| x == pt1[0]) {
             pt1[0] = (pt1[0] + 1) % 26;
         }
-        queries += 1;
-        data_bytes += pt_len as u64;
         let Some(ct1) = call(session, &pt1, &key)? else {
             continue;
         };
@@ -3353,8 +3305,6 @@ where
             let trials = 4usize;
             for _ in 0..trials {
                 let pt = rng.z26_vec(pt_len);
-                queries += 1;
-                data_bytes += pt_len as u64;
                 let Some(c_orig) = call(session, &pt, &key)? else {
                     break;
                 };
@@ -3411,7 +3361,7 @@ where
                     goal: Some(AttackGoal::KeyRecovery),
                     access_model: Some(AccessModel::ChosenPlaintext),
                     queries: Some(1),
-                    data_bytes: Some(data_bytes),
+                    data_bytes: Some(pt_len as u64),
                     repair_recipe: repairs,
                     diagnostic: diag,
                 }));
@@ -3423,13 +3373,9 @@ where
         // exact period; measure that property across fresh random constant queries.
         let mut hits = 0usize;
         let trials = 4usize;
-        let mut fresh_queries = queries;
-        let mut fresh_bytes = data_bytes;
         for _ in 0..trials {
             let c = rng.range(26) as u8;
             let m = vec![c; pt_len];
-            fresh_queries += 1;
-            fresh_bytes += pt_len as u64;
             let Some(ct) = call(session, &m, &key)? else {
                 break;
             };
@@ -3474,7 +3420,7 @@ where
                 goal: Some(AttackGoal::Distinguisher),
                 access_model: Some(AccessModel::ChosenPlaintext),
                 queries: Some(1),
-                data_bytes: Some(fresh_bytes),
+                data_bytes: Some(pt_len as u64),
                 repair_recipe: repairs,
                 diagnostic: diag,
             }));
@@ -3651,18 +3597,12 @@ where
     if s2 == s1 {
         s2 = (s1 % 25) + 1;
     }
-    let mut queries = 0u64;
-    let mut data_bytes = 0u64;
-    queries += 1;
-    data_bytes += pt_len as u64;
     let Some(ct1) = call(session, &pt, s1)? else {
         return Ok(ProbeOutcome::NoMatch);
     };
     let Some(sh1) = uniform_z26_shift(&pt, &ct1) else {
         return Ok(ProbeOutcome::NoMatch);
     };
-    queries += 1;
-    data_bytes += pt_len as u64;
     let Some(ct2) = call(session, &pt, s2)? else {
         return Ok(ProbeOutcome::NoMatch);
     };
@@ -3679,8 +3619,6 @@ where
     if sh1 == s1 && sh2 == s2 {
         let mut matches = Vec::new();
         for s in 0u8..26 {
-            queries += 1;
-            data_bytes += pt_len as u64;
             if call(session, &pt, s)?.as_deref() == Some(ct1.as_slice()) {
                 matches.push(s);
             }
@@ -3693,8 +3631,6 @@ where
         for _ in 0..trials {
             let fresh = rng.z26_vec(pt_len);
             let k = (rng.range(25) + 1) as u8;
-            queries += 1;
-            data_bytes += pt_len as u64;
             let Some(ct_fresh) = call(session, &fresh, k)? else {
                 break;
             };
@@ -3719,7 +3655,7 @@ where
                 ],
                 Some(successes as f64 / trials as f64),
                 Some(1),
-                Some(data_bytes),
+                Some(pt_len as u64),
             )));
         }
     }
@@ -3732,8 +3668,6 @@ where
         for _ in 0..trials {
             let fresh = rng.z26_vec(pt_len);
             let k = rng.range(26) as u8;
-            queries += 1;
-            data_bytes += pt_len as u64;
             let Some(ct_fresh) = call(session, &fresh, k)? else {
                 break;
             };
@@ -3757,7 +3691,7 @@ where
                 ],
                 Some(successes as f64 / trials as f64),
                 Some(1),
-                Some(data_bytes),
+                Some(pt_len as u64),
             )));
         }
     }
@@ -3836,7 +3770,6 @@ enum FeistelCpaOutcome {
     Broken(AttackWitness),
     Survivor(FeistelCandidate),
     NotFeistel,
-    Inconclusive(String),
 }
 
 fn feistel_shapes_for_arity(arity: usize) -> &'static [FeistelShape] {
@@ -4220,11 +4153,7 @@ fn probe_feistel_cpa_eval(
     }
     let mut noswap = 0usize;
     let mut swap = 0usize;
-    let mut queries_1r = 0u64;
-    let mut bytes_1r = 0u64;
     for &(l0, r0) in &trials_1r {
-        queries_1r += 1;
-        bytes_1r += 16;
         let Some((cl, cr)) = eval_feistel_block(session, &fc, l0, r0)? else {
             return Ok(FeistelCpaOutcome::NotFeistel);
         };
@@ -4302,11 +4231,7 @@ fn probe_feistel_cpa_eval(
     }
     let mut noswap_2r = 0usize;
     let mut swap_2r = 0usize;
-    let mut queries_2r = 0u64;
-    let mut bytes_2r = 0u64;
     for &(l0a, l0b, r0) in &trials_2r {
-        queries_2r += 2;
-        bytes_2r += 32;
         let Some((cla, cra)) = eval_feistel_block(session, &fc, l0a, r0)? else {
             return Ok(FeistelCpaOutcome::Survivor(fc));
         };
@@ -4410,13 +4335,11 @@ fn probe_feistel_cca_pairs_eval(
             }
 
             let mut is_inverse = true;
-            let mut queries = 0u64;
             for &(l, r) in &inv_blocks {
                 let Some((cl, cr)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l, r)? else {
                     is_inverse = false;
                     break;
                 };
-                queries += 1;
                 if (cl, cr) == (l, r) {
                     is_inverse = false;
                     break;
@@ -4425,7 +4348,6 @@ fn probe_feistel_cca_pairs_eval(
                     is_inverse = false;
                     break;
                 };
-                queries += 1;
                 if (dl, dr) != (l, r) {
                     is_inverse = false;
                     break;
@@ -4441,19 +4363,15 @@ fn probe_feistel_cca_pairs_eval(
                 let Some((s1, t1)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l0, r0)? else {
                     continue;
                 };
-                queries += 1;
                 let Some((s2, t2)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l0 ^ delta, r0)? else {
                     continue;
                 };
-                queries += 1;
                 if let Some((_, r3_ns)) = eval_feistel_block_with_keys(session, dec, &enc.rkeys, s1, t1 ^ delta)? {
-                    queries += 1;
                     if s1 != s2 && r3_ns == (r0 ^ s1 ^ s2) {
                         hits_noswap += 1;
                     }
                 }
                 if let Some((_, r3_sw)) = eval_feistel_block_with_keys(session, dec, &enc.rkeys, s1 ^ delta, t1)? {
-                    queries += 1;
                     if t1 != t2 && r3_sw == (r0 ^ t1 ^ t2) {
                         hits_swap += 1;
                     }
@@ -4580,15 +4498,12 @@ fn probe_ecb_eval(
     for use_bytes in [true, false] {
         for swapped in [false, true] {
             let mode = EcbMode { use_bytes, swapped };
-            let mut queries = 0u64;
-            queries += 1;
             let Some(ct0) = call_ecb(session, &cand.dispatch_name, &m0, &key, mode)? else {
                 continue;
             };
             if ct0.len() != 32 || ct0 == m0 || ct0[..16] != ct0[16..32] {
                 continue;
             }
-            queries += 1;
             let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &key, mode)? else {
                 continue;
             };
@@ -4596,7 +4511,6 @@ fn probe_ecb_eval(
                 continue;
             }
             // Fresh random repeated-block verification (new random block D || D).
-            queries += 1;
             let Some(ct2) = call_ecb(session, &cand.dispatch_name, &m2, &key, mode)? else {
                 continue;
             };
@@ -4629,7 +4543,6 @@ fn probe_ecb_eval(
             for _ in 0..trials {
                 let block = rng.bytes(16);
                 let pt: Vec<u8> = block.iter().chain(block.iter()).copied().collect();
-                queries += 1;
                 let Some(ct) = call_ecb(session, &cand.dispatch_name, &pt, &key, mode)? else {
                     break;
                 };
@@ -5565,7 +5478,7 @@ fn probe_bounded_bruteforce_eval(
     // measure the success rate over several fresh inputs.
     let mut successes = 0usize;
     let trials = 4usize;
-    let mut data_bytes = 0u64;
+    let data_bytes = 0u64;
     for _ in 0..trials {
         let Some(pt_fresh) = sample_probe_value(msg_canon, rng.next(), None) else {
             break;
@@ -7762,22 +7675,6 @@ fn probe_key_reuse_game(
 // ---------------------------------------------------------------------------
 // Arithmetic & AST Helpers
 // ---------------------------------------------------------------------------
-
-fn mod_pow(mut base: u64, mut exp: u64, modulus: u64) -> u64 {
-    if modulus == 1 {
-        return 0;
-    }
-    let mut acc = 1u64;
-    base %= modulus;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            acc = ((acc as u128 * base as u128) % modulus as u128) as u64;
-        }
-        exp >>= 1;
-        base = ((base as u128 * base as u128) % modulus as u128) as u64;
-    }
-    acc
-}
 
 fn mod_inv(a: u64, modulus: u64) -> Option<u64> {
     let mut t = 0i128;

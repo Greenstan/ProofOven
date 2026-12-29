@@ -35,7 +35,7 @@ use proofoven_cryptanalysis::targeted_oven::{
 };
 use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
 use proofoven_cryptanalysis::{
-    run_l1_falsifier, run_l1_falsifier_with_options, witness_refutes_claim, AccessModel,
+    run_l1_falsifier_with_options, witness_refutes_claim, AccessModel,
     AnalysisReport, AttackGoal, AttackOptions, AttackWitness, EpistemicHorizonReceipt,
 };
 use proofoven_eval::EvalOptions;
