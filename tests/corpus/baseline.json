@@ -5412,6 +5412,10 @@
       "specs/16-soundness-remediation/plan.md#block01": {
         "status": "planned",
         "tag": "planned"
+      },
+      "specs/18-key-freshness/plan.md#block01": {
+        "status": "planned",
+        "tag": "planned"
       }
     },
     "stdlib": {
@@ -8972,8 +8976,8 @@
         "checked": 0,
         "failed": 0,
         "ok": 0,
-        "planned": 20,
-        "total": 20
+        "planned": 21,
+        "total": 21
       },
       "stdlib": {
         "checked": 13,
@@ -9000,7 +9004,7 @@
     "checked": 887,
     "failed": 167,
     "ok": 720,
-    "planned": 20,
-    "total": 907
+    "planned": 21,
+    "total": 908
   }
 }
