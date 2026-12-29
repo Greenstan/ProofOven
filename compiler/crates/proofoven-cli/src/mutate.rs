@@ -1696,6 +1696,7 @@ fn evaluate_source_bake_verdict(
         certify_both: false,
         strict: false,
         no_lean: false,
+        no_certify: false,
         cert_v2: false,
     };
     match certify_prover_report(

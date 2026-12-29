@@ -81,12 +81,37 @@ fn audit_default_rust_certcheck_vs_explicit_lean_and_both_and_no_lean() {
     assert!(!diffs.is_empty());
     assert!(diffs.iter().all(|d| d["agreed"] == true && d["rust_ok"] == true && d["lean_ok"] == true));
 
-    // 4. `--no-lean`: skips Stage 4 certification -> Proofed (exit 2 under --strict).
+    // 4. `--no-lean`: skips ONLY live Lean; pure-Rust proofoven-certcheck still runs.
     let no_out = run_oven(&["bake", target, "--no-lean", "--format", "json"]);
     assert_eq!(no_out.status.code(), Some(0));
     let no_j = parse_json(&no_out);
     assert_eq!(no_j["verdict"], "Proofed");
     assert_eq!(no_j["certification_backend"], "Uncertified");
+    assert!(
+        no_j["rust_certs"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(|c| c["accepted"] == true)),
+        "--no-lean must still run pure-Rust certcheck: {no_j}"
+    );
+    assert!(no_j["lean_cert"].is_null());
+
+    // 5. `--no-certify`: skips Stage 4 entirely -> fast uncertified `◌ PROOFED`.
+    let nc_out = run_oven(&["bake", target, "--no-certify", "--format", "json"]);
+    assert_eq!(nc_out.status.code(), Some(0));
+    let nc_j = parse_json(&nc_out);
+    assert_eq!(nc_j["verdict"], "Proofed");
+    assert_eq!(nc_j["certification_backend"], "Uncertified");
+    assert!(
+        nc_j["uncertified_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("--no-certify")),
+        "expected --no-certify uncertified reason: {nc_j}"
+    );
+    assert!(
+        nc_j["rust_certs"].as_array().is_none_or(|a| a.is_empty()),
+        "--no-certify must not run Rust certcheck: {nc_j}"
+    );
+    assert!(nc_j["lean_cert"].is_null());
 }
 
 #[test]

@@ -139,7 +139,7 @@ Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in s
 oven bake <file.oven> \
   [--level L1|L2|L3] [--strict] \
   [--target-bits <N>] [--metric br-fixed|mw-workfactor] [--quantum] \
-  [--cert-v2] [--certify-rust | --certify-lean | --certify-both] [--no-lean] [--emit-cert <path.json>] \
+  [--cert-v2] [--certify-rust | --certify-lean | --certify-both] [--no-lean] [--no-certify] [--emit-cert <path.json>] \
   [--synthesize-sim] [--auto-resolve] [--suggest-primitives] \
   [--export-lean <dir>]
 ```
@@ -160,7 +160,8 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--auto-resolve` | `--auto-resolve` | Auto-resolves constrained `stub` declarations at L0/L1/L2; rejected under `L3 --strict` with `E_L3_UNPINNED_AUTO_RESOLVE` so certified proofs always pin concrete primitives |
 | `--suggest-primitives` | `--suggest-primitives` | Prints ranked stdlib primitive recommendations for constrained `stub` declarations alongside the bake report |
 | `--strict` | `--strict` | Upgrades `◌ PROOFED` (uncertified), `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
-| `--no-lean` | `--no-lean` | Disables all Stage 4 certification unless an explicit certification flag (`--certify-rust`, `--certify-lean`, or `--certify-both`) is given (fast uncertified mode, `◌ PROOFED`); conflicts with `--certify-lean`/`--certify-both`. Unlike `verify-artifact --no-lean`, this also skips pure-Rust `proofoven-certcheck` |
+| `--no-lean` | `--no-lean` | Skips live Lean 4 invocation only; pure-Rust `proofoven-certcheck` Stage 4 certification still runs unless `--no-certify` is also passed; conflicts with `--certify-lean`/`--certify-both` |
+| `--no-certify` | `--no-certify` | Skips Stage 4 certification entirely (both pure-Rust `proofoven-certcheck` and live Lean 4), leaving the result uncertified (`◌ PROOFED` at best); conflicts with `--certify-rust`, `--certify-lean`, and `--certify-both` |
 | `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
 
 ```bash
@@ -514,7 +515,8 @@ Usage: bake [OPTIONS] [FILE]
 | `--export-lean <EXPORT_LEAN>` | Export emitted Lean 4 ProofCertificateV1 into this directory |
 | `--level <LEVEL>` | Target rigor level override (L0|L1|L2|L3) |
 | `--metric <METRIC>` | Concrete security metric (br-fixed|mw-workfactor) |
-| `--no-lean` | Skip all Stage 4 certification unless an explicit certification flag is given (fast uncertified mode; reports ◌ PROOFED). Unlike `verify-artifact --no-lean`, this disables pure-Rust certcheck too · possible values: `true`, `false` |
+| `--no-certify` | Skip Stage 4 certification entirely (both Rust and Lean; fast uncertified mode, reports ◌ PROOFED at best); conflicts with explicit certification flags · possible values: `true`, `false` |
+| `--no-lean` | Skip live Lean 4 invocation (still runs pure-Rust `proofoven-certcheck` certification); conflicts with --certify-lean/--certify-both · possible values: `true`, `false` |
 | `--quantum` | Evaluate quantum / post-quantum bit security · possible values: `true`, `false` |
 | `--strict` | Exit with code 2 on PAR-BAKED (open admits) · possible values: `true`, `false` |
 | `--suggest-primitives` | Display ranked primitive suggestions for constrained `stub` declarations · possible values: `true`, `false` |

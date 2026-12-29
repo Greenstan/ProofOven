@@ -95,6 +95,7 @@ pub struct BakeOptions<'a> {
     pub certify_rust: bool,
     pub certify_lean: bool,
     pub certify_both: bool,
+    pub no_certify: bool,
     pub emit_cert: Option<&'a Path>,
     pub cert_v2: bool,
 }
@@ -155,9 +156,16 @@ fn certify_verdict(
     rust_certified: bool,
     only_default_scheme_notions: bool,
     v3_semantic_certified: bool,
+    no_certify: bool,
 ) -> (OvenVerdict, Option<String>) {
     if verdict != OvenVerdict::Baked {
         return (verdict, None);
+    }
+    if no_certify {
+        return (
+            OvenVerdict::Proofed,
+            Some("Stage 4 certification skipped (--no-certify); result is uncertified".to_string()),
+        );
     }
     if only_default_scheme_notions {
         return (
@@ -2698,6 +2706,7 @@ pub(crate) struct Stage4CertOptions<'a> {
     pub certify_both: bool,
     pub strict: bool,
     pub no_lean: bool,
+    pub no_certify: bool,
     pub cert_v2: bool,
 }
 
@@ -2806,7 +2815,7 @@ fn certify_prover_report_v3(
 
     let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
     let want_lean = !opts.no_lean && (opts.certify_lean || certify_both || opts.strict);
-    let skip_stage4 = opts.no_lean && !opts.certify_rust && !opts.certify_lean && !opts.certify_both;
+    let skip_stage4 = opts.no_certify;
 
     let mut all_theorems_v3_certified = !prover_report.theorems.is_empty();
     let mut total_lean_ms = 0u128;
@@ -3018,7 +3027,7 @@ fn certify_prover_report_v3(
     }
 
     let mut lean_stage_note = if skip_stage4 {
-        "Skipped ProofCertificateV3 verification (--no-lean)".to_string()
+        "Skipped Stage 4 certification (--no-certify); result is uncertified".to_string()
     } else if eff_level != Level::L3 {
         format!(
             "ProofCertificateV3 requires L3 (current level {})",
@@ -3146,21 +3155,24 @@ fn certify_prover_report_v2(
 
     let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
     let certify_lean_only = opts.certify_lean && !certify_both;
-    let certify_rust_only =
-        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
+    // `--no-lean` skips ONLY live Lean; pure-Rust proofoven-certcheck still runs unless `--no-certify`.
+    let certify_rust_only = !opts.no_certify && !certify_both && !certify_lean_only;
 
-    let canonical_certs: Vec<ProofCertificateV2> = if opts.emit_cert.is_some()
-        || opts.export_lean.is_some()
-        || certify_rust_only
-        || certify_both
-        || certify_lean_only
+    let canonical_certs: Vec<ProofCertificateV2> = if !opts.no_certify
+        && (opts.emit_cert.is_some()
+            || opts.export_lean.is_some()
+            || certify_rust_only
+            || certify_both
+            || certify_lean_only)
     {
         emit_certcheck_v2(ir, prover_report, eff_level == Level::L3)
     } else {
         Vec::new()
     };
 
-    if let Some(cert_out) = opts.emit_cert {
+    if !opts.no_certify
+        && let Some(cert_out) = opts.emit_cert
+    {
         if let Some(parent) = cert_out.parent()
             && !parent.as_os_str().is_empty()
             && let Err(e) = fs::create_dir_all(parent)
@@ -3191,7 +3203,8 @@ fn certify_prover_report_v2(
         }
     }
 
-    let should_certify = !prover_report.theorems.is_empty()
+    let should_certify = !opts.no_certify
+        && !prover_report.theorems.is_empty()
         && (eff_level >= Level::L2 || opts.export_lean.is_some());
     if should_certify {
         if let Some(dir) = opts.export_lean {
@@ -3476,7 +3489,7 @@ fn certify_prover_report_v2(
                         .to_string();
             }
         } else if opts.no_lean {
-            lean_stage_note = "Skipped ProofCertificateV2 verification (--no-lean)".to_string();
+            lean_stage_note = "Skipped live Lean 4 check (--no-lean); Rust certificate check unavailable".to_string();
         } else if eff_level == Level::L3 && prover_report.verdict != OvenVerdict::Baked {
             lean_stage_note =
                 "Skipped ProofCertificateV2 check (Stage 3 did not reach BAKED)".to_string();
@@ -3486,6 +3499,8 @@ fn certify_prover_report_v2(
                 level_name(eff_level)
             );
         }
+    } else if opts.no_certify {
+        lean_stage_note = "Skipped Stage 4 certification (--no-certify); result is uncertified".to_string();
     } else if opts.export_lean.is_some() {
         lean_stage_note = "No theorems in file to emit ProofCertificateV2".to_string();
     } else {
@@ -3577,20 +3592,21 @@ pub(crate) fn certify_prover_report(
 
     let certify_both = opts.certify_both || (opts.certify_rust && opts.certify_lean);
     let certify_lean_only = opts.certify_lean && !certify_both;
-    // Default L3 certification uses independent pure-Rust `proofoven-certcheck`
-    // unless the user explicitly selects `--certify-lean`, `--certify-both`, or `--no-lean`.
-    let certify_rust_only =
-        !certify_both && !certify_lean_only && (opts.certify_rust || !opts.no_lean);
+    // `--no-lean` skips ONLY live Lean; pure-Rust proofoven-certcheck still runs unless `--no-certify`.
+    let certify_rust_only = !opts.no_certify && !certify_both && !certify_lean_only;
 
     // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
-    let canonical_certs: Vec<ProofCertificateV1> =
-        if opts.emit_cert.is_some() || certify_rust_only || certify_both {
-            emit_certcheck_v1(ir, prover_report, eff_level == Level::L3)
-        } else {
-            Vec::new()
-        };
+    let canonical_certs: Vec<ProofCertificateV1> = if !opts.no_certify
+        && (opts.emit_cert.is_some() || certify_rust_only || certify_both)
+    {
+        emit_certcheck_v1(ir, prover_report, eff_level == Level::L3)
+    } else {
+        Vec::new()
+    };
 
-    if let Some(cert_out) = opts.emit_cert {
+    if !opts.no_certify
+        && let Some(cert_out) = opts.emit_cert
+    {
         if let Some(parent) = cert_out.parent()
             && !parent.as_os_str().is_empty()
             && let Err(e) = fs::create_dir_all(parent)
@@ -3621,7 +3637,8 @@ pub(crate) fn certify_prover_report(
         }
     }
 
-    let should_emit_lean = !prover_report.theorems.is_empty()
+    let should_emit_lean = !opts.no_certify
+        && !prover_report.theorems.is_empty()
         && (eff_level >= Level::L2 || opts.export_lean.is_some());
     if should_emit_lean {
         if opts.export_lean.is_some() {
@@ -3872,7 +3889,7 @@ pub(crate) fn certify_prover_report(
                         .to_string();
             }
         } else if opts.no_lean {
-            lean_stage_note = "Skipped live Lean 4 check (--no-lean)".to_string();
+            lean_stage_note = "Skipped live Lean 4 check (--no-lean); Rust certificate check unavailable".to_string();
         } else if eff_level == Level::L3 && prover_report.verdict != OvenVerdict::Baked {
             lean_stage_note =
                 "Skipped live Lean 4 check (Stage 3 did not reach BAKED)".to_string();
@@ -3882,6 +3899,8 @@ pub(crate) fn certify_prover_report(
                 level_name(eff_level)
             );
         }
+    } else if opts.no_certify {
+        lean_stage_note = "Skipped Stage 4 certification (--no-certify); result is uncertified".to_string();
     } else if opts.export_lean.is_some() {
         lean_stage_note = "No theorems in file to emit Lean 4 certificate".to_string();
     } else {
@@ -3949,7 +3968,7 @@ pub(crate) fn certify_prover_report(
 /// L3 theorems are marked conditional and never claim `∞ (IT)`.
 pub(crate) fn apply_l3_cert_conditional_estimates(
     eff_level: Level,
-    no_lean: bool,
+    no_certify: bool,
     prover_report: &mut ProverReport,
     v3_outcomes: &[V3TheoremOutcome],
     v3_failed_theorems: &BTreeSet<String>,
@@ -3972,8 +3991,8 @@ pub(crate) fn apply_l3_cert_conditional_estimates(
         }
         let label = if v3_failed_theorems.contains(&thm.theorem_name) {
             "V3 semantic certification rejected".to_string()
-        } else if no_lean {
-            "V3 semantic certification skipped (--no-lean)".to_string()
+        } else if no_certify {
+            "V3 semantic certification skipped (--no-certify)".to_string()
         } else {
             "V3 semantic certificate not verified".to_string()
         };
@@ -4612,6 +4631,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         certify_both: opts.certify_both,
         strict: opts.strict,
         no_lean: opts.no_lean,
+        no_certify: opts.no_certify,
         cert_v2: opts.cert_v2,
     };
     let stage4 = match certify_prover_report(ir, &prover_report, eff_level, stem, &stage4_opts) {
@@ -4633,7 +4653,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // an information-theoretic `∞ (IT)` estimate or `✓ MEETS TARGET`.
     apply_l3_cert_conditional_estimates(
         eff_level,
-        opts.no_lean,
+        opts.no_certify,
         &mut prover_report,
         &stage4.v3_outcomes,
         &stage4.v3_failed_theorems,
@@ -4681,6 +4701,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         rust_certified,
         only_default_scheme_notions,
         v3_semantic_certified,
+        opts.no_certify,
     );
     let final_verdict = gated_verdict;
 
@@ -7459,12 +7480,241 @@ pub fn cmd_attack(
 /// pre-checker header binding mismatch between a `ProofCertificateV1` and the `.oven` source.
 pub const E_CERT_SOURCE_MISMATCH: &str = "E_CERT_SOURCE_MISMATCH";
 
+fn flatten_source_decls<'a>(
+    items: &'a [Spanned<TopDecl>],
+    out: &mut Vec<&'a Spanned<TopDecl>>,
+) {
+    for item in items {
+        out.push(item);
+        match &item.node {
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => flatten_source_decls(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// Resolve the source theorem's claimed game endpoints (`lhs ~= rhs`) from the AST.
+fn source_theorem_claim_endpoints(
+    ir: &TypedIr,
+    base_theorem_name: &str,
+) -> Option<(String, String, bool)> {
+    let mut all = Vec::new();
+    flatten_source_decls(&ir.ast.items, &mut all);
+    for d in all {
+        match &d.node {
+            TopDecl::Theorem { name, headers, .. }
+            | TopDecl::Lemma { name, headers, .. }
+                if name == base_theorem_name =>
+            {
+                if let Some(claim) = &headers.claim {
+                    if let Expr::Binary {
+                        op: BinOp::Indist
+                            | BinOp::IndistComp
+                            | BinOp::IndistStat
+                            | BinOp::IndistPerf,
+                        lhs,
+                        rhs,
+                    } = &claim.node
+                    {
+                        return Some((
+                            proofoven_prover::bound_algebra::format_expr_compact(&lhs.node),
+                            proofoven_prover::bound_algebra::format_expr_compact(&rhs.node),
+                            proofoven_prover::game_lower::expr_eq_ignore_span(&lhs.node, &rhs.node),
+                        ));
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceHopBinding {
+    from: String,
+    to: String,
+    loss: proofoven_certcheck::RatBound,
+}
+
+fn canonical_bound(mut b: proofoven_certcheck::RatBound) -> proofoven_certcheck::RatBound {
+    b.canonicalize();
+    b
+}
+
+/// Extract the mechanically verified source proof hop chain for a theorem (or one of its
+/// sanitized multi-case sub-certificates) from a fresh prover run over the `--source` IR.
+fn source_theorem_hops(
+    report: &ProverReport,
+    base_theorem_name: &str,
+    cert_theorem_name: &str,
+) -> Result<Vec<SourceHopBinding>, String> {
+    let thm = report
+        .theorems
+        .iter()
+        .find(|t| t.theorem_name == base_theorem_name)
+        .ok_or_else(|| format!("theorem `{base_theorem_name}` not found in prover report"))?;
+    let case_suffix = if cert_theorem_name == base_theorem_name {
+        None
+    } else {
+        cert_theorem_name
+            .strip_prefix(&format!("{base_theorem_name}__"))
+            .map(ToOwned::to_owned)
+    };
+    let selected: Vec<&proofoven_prover::HopVerification> = match &case_suffix {
+        None => thm.hops.iter().collect(),
+        Some(suffix) => thm
+            .hops
+            .iter()
+            .filter(|h| proofoven_lean_bridge::emit::sanitize_ident(&h.case_name) == *suffix)
+            .collect(),
+    };
+    if case_suffix.is_some() && selected.is_empty() && !thm.hops.is_empty() {
+        return Err(format!(
+            "source proof case `{}` not found for theorem `{}`",
+            cert_theorem_name, base_theorem_name
+        ));
+    }
+    let mut out = Vec::with_capacity(selected.len());
+    for (i, h) in selected.iter().enumerate() {
+        if h.status != HopStatus::Verified {
+            return Err(format!(
+                "source theorem `{base_theorem_name}` hop[{i}] ({} ~> {}) is not mechanically verified (status {:?})",
+                h.from_game, h.to_game, h.status
+            ));
+        }
+        out.push(SourceHopBinding {
+            from: h.from_game.clone(),
+            to: h.to_game.clone(),
+            loss: canonical_bound(parse_rat_bound(&h.loss_expr)),
+        });
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_claim_endpoints_and_hops(
+    cert_idx: usize,
+    cert_theorem_name: &str,
+    base_theorem_name: &str,
+    source_path: &Path,
+    ir: &TypedIr,
+    prover_report: &ProverReport,
+    cert_claim_start: &str,
+    cert_claim_end: &str,
+    cert_hops: &[SourceHopBinding],
+    source_games: &BTreeMap<String, proofoven_certcheck::GameIr>,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    let src_claim = source_theorem_claim_endpoints(ir, base_theorem_name);
+    let src_hops = match source_theorem_hops(prover_report, base_theorem_name, cert_theorem_name) {
+        Ok(h) => h,
+        Err(e) => {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{cert_theorem_name}`): source `{}` proof binding failed: {e}",
+                source_path.display()
+            ));
+            return mismatches;
+        }
+    };
+
+    // 1) Claim endpoints must equal the source theorem's claimed endpoints (or, for
+    //    non-indistinguishability claims, the endpoints of its source proof chain).
+    if let Some((lhs, rhs, identical)) = &src_claim {
+        if cert_claim_start != lhs || cert_claim_end != rhs {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{cert_theorem_name}`): claim endpoints mismatch (cert={} ~> {}, source={} ~> {})",
+                cert_claim_start, cert_claim_end, lhs, rhs
+            ));
+        }
+        if src_hops.is_empty() && !identical && cert_hops.is_empty() {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{cert_theorem_name}`): empty hop chain cannot discharge non-identical source endpoints {} ~> {}",
+                lhs, rhs
+            ));
+        }
+    } else if !src_hops.is_empty() {
+        let first_from = &src_hops[0].from;
+        let last_to = &src_hops[src_hops.len() - 1].to;
+        if cert_claim_start != first_from || cert_claim_end != last_to {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{cert_theorem_name}`): claim endpoints mismatch (cert={} ~> {}, source proof={} ~> {})",
+                cert_claim_start, cert_claim_end, first_from, last_to
+            ));
+        }
+    } else {
+        mismatches.push(format!(
+            "cert[{cert_idx}] (`{cert_theorem_name}`): source theorem has no resolvable claim endpoints or proof hops in `{}`",
+            source_path.display()
+        ));
+    }
+
+    // 2) Certificate hop chain must match the source proof's hop chain exactly
+    //    (length, endpoint games, and canonical losses).
+    if cert_hops.len() != src_hops.len() {
+        mismatches.push(format!(
+            "cert[{cert_idx}] (`{cert_theorem_name}`): hop chain length mismatch (cert={}, source={})",
+            cert_hops.len(),
+            src_hops.len()
+        ));
+    } else {
+        for (i, (ch, sh)) in cert_hops.iter().zip(src_hops.iter()).enumerate() {
+            if ch.from != sh.from || ch.to != sh.to {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{cert_theorem_name}`): hop[{i}] endpoints mismatch (cert={} ~> {}, source={} ~> {})",
+                    ch.from, ch.to, sh.from, sh.to
+                ));
+            }
+            if ch.loss != sh.loss {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{cert_theorem_name}`): hop[{i}] loss mismatch (cert={:?}, source={:?})",
+                    ch.loss, sh.loss
+                ));
+            }
+        }
+    }
+
+    // 3) Claim endpoints and every hop endpoint must name concrete source games.
+    let source_game_names: BTreeSet<&str> =
+        source_games.keys().map(String::as_str).collect();
+    let mut endpoint_names: Vec<&str> = vec![cert_claim_start, cert_claim_end];
+    for h in cert_hops {
+        endpoint_names.push(&h.from);
+        endpoint_names.push(&h.to);
+    }
+    let mut seen = BTreeSet::new();
+    for name in endpoint_names {
+        if !seen.insert(name) {
+            continue;
+        }
+        if !source_game_names.contains(name) {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{cert_theorem_name}`): endpoint game `{name}` is not a concrete game defined in source `{}`",
+                source_path.display()
+            ));
+        }
+    }
+    mismatches
+}
+
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
     ir: &TypedIr,
     source_path: &Path,
 ) -> Vec<String> {
     let mut mismatches = Vec::new();
+    let prover_report = prove_ir(
+        ir,
+        &ProverConfig {
+            strict_l3: ir.level == Level::L3,
+            ..ProverConfig::default()
+        },
+    );
+    let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
         if cert.typed_ir_blake3 != ir.blake3_digest {
@@ -7536,6 +7786,29 @@ fn check_cert_source_binding(
                 thm.bound.as_deref().unwrap_or("0")
             ));
         }
+
+        // 6) Claim endpoints, endpoint games, and hop chain bound to source theorem/proof
+        let cert_hops: Vec<SourceHopBinding> = cert
+            .hops
+            .iter()
+            .map(|h| SourceHopBinding {
+                from: h.from_game.clone(),
+                to: h.to_game.clone(),
+                loss: canonical_bound(h.loss.clone()),
+            })
+            .collect();
+        mismatches.extend(bind_claim_endpoints_and_hops(
+            idx,
+            &cert.theorem_name,
+            &thm.name,
+            source_path,
+            ir,
+            &prover_report,
+            &cert.claim_start,
+            &cert.claim_end,
+            &cert_hops,
+            &source_games,
+        ));
     }
     mismatches
 }
@@ -7546,6 +7819,14 @@ fn check_cert_v2_source_binding(
     source_path: &Path,
 ) -> Vec<String> {
     let mut mismatches = Vec::new();
+    let prover_report = prove_ir(
+        ir,
+        &ProverConfig {
+            strict_l3: ir.level == Level::L3,
+            ..ProverConfig::default()
+        },
+    );
+    let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
         if cert.typed_ir_blake3 != ir.blake3_digest {
@@ -7570,7 +7851,7 @@ fn check_cert_v2_source_binding(
                     .theorem_name
                     .starts_with(&format!("{}__", t.name))
         });
-        if matched_thm.is_none() {
+        let Some(thm) = matched_thm else {
             let available: Vec<&str> = ir.theorem_items.iter().map(|t| t.name.as_str()).collect();
             mismatches.push(format!(
                 "cert[{idx}]: theorem `{}` not declared in source `{}` (declared: [{}])",
@@ -7578,7 +7859,84 @@ fn check_cert_v2_source_binding(
                 source_path.display(),
                 available.join(", ")
             ));
+            continue;
+        };
+
+        // 4) Declared assumptions binding
+        let src_assumptions: BTreeSet<String> = thm
+            .assuming
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let cert_assumptions: BTreeSet<String> = cert
+            .declared_assumptions
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if cert_assumptions != src_assumptions {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): declared_assumptions mismatch (cert={:?}, source={:?})",
+                cert.theorem_name, cert_assumptions, src_assumptions
+            ));
         }
+
+        // 5) Claimed bound binding
+        let mut src_bound = parse_rat_bound(thm.bound.as_deref().unwrap_or("0"));
+        src_bound.canonicalize();
+        let cert_bound = canonical_bound(cert.claimed_bound.clone());
+        if cert_bound != src_bound {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): claimed_bound mismatch (cert={:?}, source={:?} from `{}`)",
+                cert.theorem_name,
+                cert_bound,
+                src_bound,
+                thm.bound.as_deref().unwrap_or("0")
+            ));
+        }
+
+        // 6) Carried GameIr table must match concrete source AST games exactly
+        for (game_name, game_ir) in &cert.games {
+            match source_games.get(game_name) {
+                Some(src_game) if src_game == game_ir => {}
+                Some(_) => mismatches.push(format!(
+                    "cert[{idx}] (`{}`): endpoint game `{game_name}` AST differs from source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                )),
+                None => mismatches.push(format!(
+                    "cert[{idx}] (`{}`): endpoint game `{game_name}` is not a concrete game defined in source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                )),
+            }
+        }
+
+        // 7) Claim endpoints and hop chain bound to source theorem/proof
+        let cert_hops: Vec<SourceHopBinding> = cert
+            .hops
+            .iter()
+            .map(|h| SourceHopBinding {
+                from: h.from_game.clone(),
+                to: h.to_game.clone(),
+                loss: canonical_bound(h.loss.clone()),
+            })
+            .collect();
+        mismatches.extend(bind_claim_endpoints_and_hops(
+            idx,
+            &cert.theorem_name,
+            &thm.name,
+            source_path,
+            ir,
+            &prover_report,
+            &cert.claim_start,
+            &cert.claim_end,
+            &cert_hops,
+            &source_games,
+        ));
     }
     mismatches
 }
