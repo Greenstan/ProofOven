@@ -14,8 +14,6 @@
 //   oven cook  examples/05_defining_a_protocol.oven --to latex --out tex/
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 import std.assump.DDH
 
 protocol DH_KeyAgreement(G: PrimeOrderGroup(lambda))

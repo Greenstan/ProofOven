@@ -3,8 +3,8 @@
   "rigor_level": "L3",
   "protocol_name": "P",
   "theorem_name": "elgamal_ind_cpa",
-  "typed_ir_blake3": "4b6a8c70bf5458ba531d5fc9b2efcb53570a0afbba770ce57c926305b32c731a",
-  "proof_pure_digest": "c6be92cf17e5293d42da0aee96cd7fbc076af9a48e6d2f2be55f9940f25a5ecd",
+  "typed_ir_blake3": "373dcd4c5c8e3acff62aaea9598a08231cd431f594d28c0a293a7e24f81d2b79",
+  "proof_pure_digest": "291c04e5744c86bd5c850eef6298dcc99e1801d39ae661446796abeda25021fe",
   "claim_start": "X",
   "claim_end": "X",
   "games": {

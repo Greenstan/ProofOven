@@ -17,13 +17,12 @@
 //   oven resolve examples/21_stubs_and_resolve.oven --emit-using
 
 level L1
-import std.hash.{SHA256, SHA3_256}
 
 // --- 1. Ideal stubs and `using` ---------------------------------------------
 stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 
 protocol HashCommit
-  oracles H: ROM("example21/commit")
+  oracles H: RandomOracle("example21/commit")
 :
   round 1:
     C: r <-$ Bits(256)

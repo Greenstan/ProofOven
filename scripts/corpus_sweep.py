@@ -29,6 +29,7 @@ ALL_CORPORA = (
     "tests",
     "audit_repros",
     "benchmarks",
+    "examples",
     "stdlib",
     "docs",
     "specs",
@@ -282,6 +283,20 @@ def enumerate_corpus(repo_root: Path, selected: set[str]) -> list[CorpusItem]:
                 items.append(
                     CorpusItem(
                         corpus="benchmarks",
+                        key=p.relative_to(repo_root).as_posix(),
+                        file_path=p,
+                        source=None,
+                        tag=None,
+                    )
+                )
+
+    if "examples" in selected:
+        ex_dir = repo_root / "examples"
+        if ex_dir.is_dir():
+            for p in sorted(ex_dir.rglob("*.oven")):
+                items.append(
+                    CorpusItem(
+                        corpus="examples",
                         key=p.relative_to(repo_root).as_posix(),
                         file_path=p,
                         source=None,

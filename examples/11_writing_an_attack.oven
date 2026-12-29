@@ -14,8 +14,6 @@
 //   oven test examples/11_writing_an_attack.oven --seed os
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 import std.math.{mod_inv, mod_pow}
 import std.bytes.xor_bytes
 import std.text.Utf8

@@ -12,8 +12,6 @@
 //   oven trace examples/08_scenarios.oven --scenario schnorr_honest --tui
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 import std.assump.DLOG
 
 protocol SchnorrID(G: PrimeOrderGroup(lambda))

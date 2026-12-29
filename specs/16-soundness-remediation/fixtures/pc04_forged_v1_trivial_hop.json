@@ -3,8 +3,8 @@
   "rigor_level": "L3",
   "protocol_name": "ElgamalIndCpa",
   "theorem_name": "elgamal_ind_cpa",
-  "typed_ir_blake3": "4b6a8c70bf5458ba531d5fc9b2efcb53570a0afbba770ce57c926305b32c731a",
-  "proof_pure_digest": "9f7ff46f7e808d883e4d85383f5acbb5d364073de70970455ecc663b36b4108d",
+  "typed_ir_blake3": "373dcd4c5c8e3acff62aaea9598a08231cd431f594d28c0a293a7e24f81d2b79",
+  "proof_pure_digest": "97bce6a2a32f18afa572415985169c3bc655b709c72e3d3885ad7b2b7d47c400",
   "claim_start": "FakeReal",
   "claim_end": "FakeIdeal",
   "declared_assumptions": [

@@ -14,9 +14,8 @@
 //   oven roast examples/03_generating_keys.oven --seed 0xC0FFEE
 
 level L1
-import std.crypto.{AES_GCM, ElGamal, MLKEM, Shamir, SHA256}
+import std.crypto.{AES_GCM, ElGamal, MLKEM, Shamir}
 import std.pk.RSA_PSS
-import std.ec.Ristretto255
 import std.text.Utf8
 
 // A user-defined key generation algorithm returning a (sk, pk) pair over
@@ -50,7 +49,7 @@ test "user-defined DH key pairs agree on a shared key":
   assert(AES_GCM.decrypt(k_bob, nonce, "ex03", ct, tag) == Utf8.encode("hi bob"))
 
 test "stdlib ElGamal key pair":
-  (sk, pk) = ElGamal.keygen()
+  (pk, sk) = ElGamal.keygen()
   ct = ElGamal.encrypt(pk, 42)
   assert(ElGamal.decrypt(sk, ct) == 42)
 

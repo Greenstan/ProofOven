@@ -21,7 +21,6 @@
 // the under-constrained-circuit detector today and reports `◌ PROOFED` here.
 
 level L1
-import std.hash.Poseidon2
 import std.zk.SigmaBullets
 
 // Correct: one private witness, fully determined by one equation, and every

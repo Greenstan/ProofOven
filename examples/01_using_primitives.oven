@@ -9,8 +9,7 @@
 //   oven eval  examples/01_using_primitives.oven 'SHA256("abc").to_hex()'
 
 level L1
-import std.crypto.{SHA256, SHA3_256, BLAKE3, HMAC_SHA256, ChaCha20, AES_GCM}
-import std.ec.Ristretto255
+import std.crypto.{ChaCha20, AES_GCM}
 import std.text.Utf8
 
 test "hash functions (SHA-256, SHA3-256, BLAKE3) match published vectors":

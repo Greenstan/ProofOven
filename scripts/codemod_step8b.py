@@ -452,6 +452,7 @@ def discover_files(root: Path) -> list[Path]:
     for base in [
         root / "tests",
         root / "benchmarks",
+        root / "examples",
         root / "compiler" / "crates",
         root / "docs",
         root / "specs",

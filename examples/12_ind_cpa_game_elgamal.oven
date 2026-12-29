@@ -78,11 +78,11 @@ module ElGamal_IND_CPA(secparam lambda = 128):
   refine elgamal_ind_cpa:
     profile: lambda = 128, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256
+    params:  G = P256
 
 // The scheme the games abstract is still executable:
 test "ElGamal decrypts and is additively homomorphic":
-  (sk, pk) = ElGamal.keygen()
+  (pk, sk) = ElGamal.keygen()
   (a1, a2) = ElGamal.encrypt(pk, 19)
   (b1, b2) = ElGamal.encrypt(pk, 23)
   assert(ElGamal.decrypt(sk, (a1, a2)) == 19)

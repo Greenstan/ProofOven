@@ -17,8 +17,6 @@
 //   oven test  examples/07_defining_a_functionality.oven
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 
 // 1. Oblivious transfer: R learns m_b, S learns nothing about b.
 functionality F_OT:
@@ -63,7 +61,7 @@ protocol SimpleOT(G: PrimeOrderGroup(lambda))
   realizes F_OT
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("example07/ot-kdf")
+  oracles  H: RandomOracle("example07/ot-kdf")
 :
   round 1:
     S: a <-$ Z_q
@@ -76,12 +74,12 @@ protocol SimpleOT(G: PrimeOrderGroup(lambda))
     R -> S: B
 
   round 3:
-    S: k0 = H(0 || B^a)[0..128]
-       k1 = H(1 || (B * A^-1)^a)[0..128]
+    S: k0 = H(0 || B^a)[0..16]
+       k1 = H(1 || (B * A^-1)^a)[0..16]
        e0 = m0 xor k0
        e1 = m1 xor k1
     S -> R: (e0, e1)
-    R: kb = H(b || A^r)[0..128]
+    R: kb = H(b || A^r)[0..16]
        out = (if b == 0 then e0 else e1) xor kb
        output out
 

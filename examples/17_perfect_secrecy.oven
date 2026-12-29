@@ -25,7 +25,7 @@
 //   oven test examples/17_perfect_secrecy.oven
 
 level L2
-import std.crypto.{Shamir, SHA256}
+import std.crypto.Shamir
 import std.bytes.xor_bytes
 import std.text.Utf8
 

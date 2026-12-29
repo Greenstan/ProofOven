@@ -780,7 +780,7 @@ protocol DH_PSI_CA
   realizes F_PSI_CA
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("psica/h2g")
+  oracles  H: RandomOracle("psica/h2g")
 :
   round 1:
     C: a <-$ Z_q

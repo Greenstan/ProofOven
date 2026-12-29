@@ -6,6 +6,7 @@ Rules:
                  without an import (STD-31).
   set-ops        Rewrite deprecated set-operation aliases to canonical operators
                  (STD-32): sym_diff -> xor, is_subset/is_superset -> <= / >=.
+  oracle-rom     (opt-in, not in `all`) `oracles H: ROM(...)` -> `RandomOracle(...)`.
   stdlib-aliases Rewrite deprecated stdlib namespace duplicates to canonical
                  spellings (STD-30, STD-32).
 
@@ -69,6 +70,11 @@ ALIAS_PATH_REWRITES: dict[str, str] = {
     "std.lattice.kannan": "Lattice.kannan",
     "std.lattice.hnp": "Lattice.hnp",
 }
+# `oracle-rom` is opt-in (not part of `all`): `ROM` is still an accepted
+# deprecated alias, and compiler tests deliberately exercise it. Apply it to
+# user-facing material with `--rule oracle-rom --only examples docs website`.
+ENABLE_ORACLE_ROM = False
+
 ALIAS_KEYS_LONGEST_FIRST = sorted(ALIAS_PATH_REWRITES, key=len, reverse=True)
 
 # Set-operation deprecations (STD-32); function calls are rewritten to operators.
@@ -381,6 +387,33 @@ def rewrite_aliases_in_oven(src: str) -> tuple[str, int]:
                 i = j if j > i else i + 1
                 continue
         i = j if j > i else i + 1
+
+    # Deprecated oracle model alias in protocol `oracles` clauses:
+    # `oracles H: ROM("tag")` -> `oracles H: RandomOracle("tag")`. Only clause
+    # entries are rewritten; threat clauses (`... in ROM(H)`) are a different
+    # construct and are left alone.
+    src_lines = src.splitlines()
+    for idx, tok in enumerate(toks if ENABLE_ORACLE_ROM else []):
+        if tok.kind != "ident" or tok.text != "ROM":
+            continue
+        nxt = toks[idx + 1] if idx + 1 < len(toks) else None
+        if nxt is None or nxt.kind != "punct" or nxt.text != "(":
+            continue
+        ln = line_of(src, tok.start)
+        if ln < 0 or ln >= len(src_lines):
+            continue
+        stripped = src_lines[ln].lstrip()
+        in_clause = stripped.startswith("oracles")
+        if not in_clause and re.match(r"[A-Za-z_]\w*\s*:\s*ROM\s*\(", stripped):
+            for back in range(ln - 1, max(-1, ln - 8), -1):
+                prev = src_lines[back].lstrip()
+                if prev.startswith("oracles"):
+                    in_clause = True
+                    break
+                if not re.match(r"[A-Za-z_]\w*\s*:", prev):
+                    break
+        if in_clause:
+            edits.append((tok.start, tok.end, "RandomOracle"))
 
     # Set operator call aliases: `sym_diff(A, B)` -> `(A xor B)`, etc.
     toks2 = tokenize_oven(src)
@@ -702,6 +735,7 @@ def discover_files(root: Path) -> list[Path]:
     for base in [
         root / "tests",
         root / "benchmarks",
+        root / "examples",
         root / "compiler" / "crates",
         root / "docs",
         root / "specs",
@@ -785,20 +819,33 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--rule",
-        choices=["all", "adv-imports", "set-ops", "stdlib-aliases"],
+        choices=["all", "adv-imports", "set-ops", "stdlib-aliases", "oracle-rom"],
         default="all",
     )
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        default=None,
+        help="restrict to these repo-relative top-level paths (e.g. examples docs website)",
+    )
     args = parser.parse_args(argv)
+    global ENABLE_ORACLE_ROM
     if args.rule == "all":
         rules = {"adv-imports", "stdlib-aliases", "set-ops"}
     elif args.rule == "set-ops":
         rules = {"stdlib-aliases", "set-ops"}
+    elif args.rule == "oracle-rom":
+        ENABLE_ORACLE_ROM = True
+        rules = {"stdlib-aliases"}
     else:
         rules = {args.rule}
     root = args.root.resolve()
     files = discover_files(root)
+    if args.only:
+        prefixes = tuple(o.rstrip("/") + "/" for o in args.only)
+        files = [f for f in files if f.relative_to(root).as_posix().startswith(prefixes)]
     # --check must not mutate files; use a temporary copy of each file?
     # process_file writes when changes happen; implement save/restore for check.
     changed_files: list[str] = []
