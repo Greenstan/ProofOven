@@ -1,0 +1,10 @@
+level L1
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c + k) % 26 | c in pt ]
+
+test "Tier C Caesar over Z_26":
+  pt = [1, 5, 25, 17]
+  ct = caesar_enc(pt, 3)
+  assert(inv(caesar_enc)(ct, 3) == pt)
+  true

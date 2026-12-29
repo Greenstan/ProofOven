@@ -654,14 +654,12 @@
         "warning_codes": []
       },
       "tests/audit/audit-1/t7.oven": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 1,
-        "status": "fail",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-1/t8.oven": {
@@ -1474,25 +1472,23 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t15.oven": {
-        "error_codes": [
-          "E_UNIMPLEMENTED_ATTR"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "verdict": "Underbaked",
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-3/t16.oven": {
         "error_codes": [
-          "E_UNIMPLEMENTED_ATTR"
+          "E_INVERSE_NOT_FOUND"
         ],
-        "exit_code": 3,
+        "exit_code": 1,
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "verdict": "Underbaked",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t17.oven": {
@@ -1615,12 +1611,14 @@
         ]
       },
       "tests/audit/audit-3/t27.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t28.oven": {
@@ -1752,16 +1750,14 @@
       },
       "tests/audit/audit-3/t3b.oven": {
         "error_codes": [
-          "E_TYPE_MISMATCH"
+          "E_SYN_UNEXPECTED_TOKEN"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 0,
+        "parse_error_count": 1,
         "status": "fail",
         "verdict": "Raw",
-        "warning_codes": [
-          "W_BIGO_MISMATCH"
-        ]
+        "warning_codes": []
       },
       "tests/audit/audit-3/t4.oven": {
         "error_codes": [
@@ -6528,6 +6524,170 @@
         "verdict": null,
         "warning_codes": []
       },
+      "tests/phase11_wave5/analyzers/aead_clears_warning.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/analyzers/aes_symenc_wrapper.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/analyzers/infoflow_hidden.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_ADEQ_MISSING_PARTIES",
+          "W_AN_ENC_WITHOUT_MAC",
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/analyzers/infoflow_raw_leak.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_ADEQ_MISSING_PARTIES"
+        ]
+      },
+      "tests/phase11_wave5/analyzers/mac_clears_warning.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/analyzers/symenc_no_mac.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_AN_ENC_WITHOUT_MAC",
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/additive_shift64.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/aes128_bits16_key.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/affine_scalar.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/attacks/dual_weak_schemes.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/otp_no_witness.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/attacks/secure_aes128.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/single_byte_xor.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/small_keyspace_40.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/attacks/substitution_cipher.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
       "tests/phase11_wave5/claims/bare_protocol_replay.oven": {
         "error_codes": [],
         "exit_code": 0,
@@ -6622,6 +6782,397 @@
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT",
           "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave5/inverses/dcl12_badtbl.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/dcl12_sbox_table.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/dcl13_extra_args.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/invalid/dcl13_extra_params.oven": {
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/inverse_pair.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/keyed_inverse.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/matrix_inverse.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/noninjective_fail.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/pke_not_invertible.oven": {
+        "error_codes": [
+          "E_NOT_INVERTIBLE"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/sbox_inverse.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/shift_inverse.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave5/inverses/std07_zero_mod.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/inverses/unknown_inverse.oven": {
+        "error_codes": [
+          "E_INVERSE_NOT_FOUND"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/golden/show_derived.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/aes128_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/affine_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/caesar_scheme_alias.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
+      },
+      "tests/phase11_wave6/inverses/caesar_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/feistel_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/negative_hash.oven": {
+        "error_codes": [
+          "E_NOT_INVERTIBLE"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/negative_plain_int.oven": {
+        "error_codes": [
+          "E_NOT_INVERTIBLE"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/shift_rows_mixcols.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/toy_spn_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/inverses/vigenere_tierc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/evl09_divmod.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/evl10_slicing.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/evl15_errors.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/evl15_shifts.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/evl16_lazy_ranges.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/g08_reversed.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/std10_helpers.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave6/prereqs/std11_gf.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave7/add_mod_otp_symenc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/l2_xor_otp_symenc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/small_domain_shift.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/small_domain_shift_l3_unclaimed.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/wrong_decrypt_l3_only.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/wrong_decrypt_small.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/wrong_decrypt_xor.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "tests/phase11_wave7/xor_otp_symenc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
         ]
       }
     },
@@ -8290,8 +8841,8 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 117,
-        "ok": 203,
+        "failed": 122,
+        "ok": 198,
         "planned": 0,
         "total": 320
       },
@@ -8331,11 +8882,11 @@
         "total": 13
       },
       "tests": {
-        "checked": 117,
-        "failed": 3,
-        "ok": 114,
+        "checked": 172,
+        "failed": 8,
+        "ok": 164,
         "planned": 0,
-        "total": 117
+        "total": 172
       },
       "website": {
         "checked": 160,
@@ -8345,10 +8896,10 @@
         "total": 160
       }
     },
-    "checked": 824,
-    "failed": 156,
-    "ok": 668,
+    "checked": 879,
+    "failed": 166,
+    "ok": 713,
     "planned": 19,
-    "total": 843
+    "total": 898
   }
 }

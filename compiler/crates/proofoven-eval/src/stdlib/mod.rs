@@ -734,6 +734,8 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
         "pad_10star",
         "transcript_encode",
         "xor_bytes",
+        "__bit_slice",
+        "reversed",
     ] {
         env.insert(name.to_string(), make_builtin_fn(name));
     }

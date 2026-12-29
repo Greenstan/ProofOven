@@ -1,0 +1,10 @@
+level L1
+
+scheme AESWrapper is SymEnc:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  encrypt(k: Byte[16], m: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(m, k)
+  decrypt(k: Byte[16], c: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(c, k)

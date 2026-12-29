@@ -1187,14 +1187,27 @@ impl<'a> Parser<'a> {
     fn parse_sbox_decl(&mut self, mut attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'sbox'
         let name = self.expect_ident("sbox name")?.node;
+        let params_span_start = self.peek().span;
         let params = self.parse_param_list();
-        let param = params.into_iter().next().unwrap_or(Param {
+        let param_count = params.len();
+        let mut params_iter = params.into_iter();
+        let param = params_iter.next().unwrap_or(Param {
             name: "x".to_string(),
             ty: None,
             default: None,
             is_secparam: false,
             is_const: false,
         });
+        if param_count > 1 {
+            let params_span_end = self.prev_span();
+            self.error_at(
+                params_span_start.merge(params_span_end),
+                format!(
+                    "sbox `{name}` accepts exactly one parameter, found {param_count}"
+                ),
+                Some("Declare an sbox with a single parameter, e.g. `sbox S(x: Byte) -> Byte = [...]`.".to_string()),
+            );
+        }
         let ret = if self.eat(&TokenKind::Arrow).is_some() {
             Some(self.parse_type())
         } else {
@@ -7227,7 +7240,41 @@ impl<'a> Parser<'a> {
                         );
                     } else {
                         let first = self.parse_expr_bp(8);
-                        if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                        if matches!(self.peek().kind, TokenKind::Colon) {
+                            // EVL-10: explicit bit-range syntax `a[i : w]` (start bit i, width w bits).
+                            self.advance();
+                            let width = self.parse_expr_bp(8);
+                            let close = self
+                                .expect(TokenKind::RBracket, "']'")
+                                .map(|t| t.span)
+                                .unwrap_or_else(|| self.prev_span());
+                            let span = expr.span.merge(close);
+                            let name_span = Span::new(span.start, span.start + 11, span.line, span.col);
+                            expr = Spanned::new(
+                                Expr::Call {
+                                    callee: Box::new(Spanned::new(
+                                        Expr::Ident("__bit_slice".to_string()),
+                                        name_span,
+                                    )),
+                                    using: Vec::new(),
+                                    args: vec![
+                                        CallArg {
+                                            name: None,
+                                            value: expr,
+                                        },
+                                        CallArg {
+                                            name: None,
+                                            value: first,
+                                        },
+                                        CallArg {
+                                            name: None,
+                                            value: width,
+                                        },
+                                    ],
+                                },
+                                span,
+                            );
+                        } else if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
                             self.advance();
                             let end_idx = if self.check(&TokenKind::RBracket) {
                                 None
@@ -7244,6 +7291,39 @@ impl<'a> Parser<'a> {
                                     base: Box::new(expr),
                                     start: Some(Box::new(first)),
                                     end: end_idx,
+                                },
+                                span,
+                            );
+                        } else if let Expr::Bits { raw, width: Some(w) } = &first.node {
+                            // EVL-10: no-space `a[0:8]` was lexed/parsed as a width-8
+                            // bit literal starting at 0; interpret it as the explicit
+                            // bit-range `a[0 : 8]` (start bit 0, width 8).
+                            let start = Spanned::new(
+                                Expr::Bits {
+                                    raw: raw.clone(),
+                                    width: None,
+                                },
+                                first.span,
+                            );
+                            let width_expr = Spanned::new(Expr::Int(*w as i128), first.span);
+                            let close = self
+                                .expect(TokenKind::RBracket, "']'")
+                                .map(|t| t.span)
+                                .unwrap_or_else(|| self.prev_span());
+                            let span = expr.span.merge(close);
+                            let name_span = Span::new(span.start, span.start + 11, span.line, span.col);
+                            expr = Spanned::new(
+                                Expr::Call {
+                                    callee: Box::new(Spanned::new(
+                                        Expr::Ident("__bit_slice".to_string()),
+                                        name_span,
+                                    )),
+                                    using: Vec::new(),
+                                    args: vec![
+                                        CallArg { name: None, value: expr },
+                                        CallArg { name: None, value: start },
+                                        CallArg { name: None, value: width_expr },
+                                    ],
                                 },
                                 span,
                             );

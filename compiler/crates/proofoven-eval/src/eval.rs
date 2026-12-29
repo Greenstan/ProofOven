@@ -11,6 +11,7 @@ use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
 use proofoven_ir::names::{display_from_any_internal, is_import_mangled, ImportMangle, QualifiedName};
+use proofoven_ir::schemes::{SchemeInfo, SchemeKind, SchemeMethodInfo};
 use proofoven_syntax::{
     BinOp, CallArg, Expr, ImportItem, InputBind, InputBindKind, LambdaBody, Param, Pattern,
     ProtoStmt, SourceFile, Spanned, Stmt, TopDecl, TypeArg, TypeExpr, UnaryOp,
@@ -28,6 +29,13 @@ pub struct FnDef {
     pub ret: Option<proofoven_syntax::TypeExpr>,
     pub body: Vec<Spanned<Stmt>>,
     pub env: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SchemeInverseRedirect {
+    pub target_key: String,
+    pub remap: Vec<usize>,
+    pub display: String,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +93,9 @@ pub const MAX_TREE_CALL_DEPTH: usize = 512;
 pub struct ImportedDefs {
     pub fns: BTreeMap<String, FnDef>,
     pub sboxes: BTreeMap<String, SBoxDef>,
+    pub inverse_pairs: BTreeMap<String, String>,
+    pub scheme_inverse_redirects: BTreeMap<String, SchemeInverseRedirect>,
+    pub scheme_inverse_blocked: BTreeMap<String, String>,
     pub protocols: BTreeMap<String, ProtocolDef>,
     pub zk_txs: BTreeMap<String, ZkTxDef>,
     pub enums: BTreeMap<String, Vec<String>>,
@@ -140,12 +151,322 @@ impl ControlFlow {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FiniteDomain {
+    Byte,
+    Bool,
+    Bits(u32),
+    Mod(i128),
+}
+
+fn scheme_method_not_invertible_reason(
+    info: &SchemeInfo,
+    kind: SchemeKind,
+    role: Option<&str>,
+    method: &SchemeMethodInfo,
+) -> Option<String> {
+    if info.one_way {
+        return Some(format!(
+            "scheme `{}` is marked @one_way and cannot be inverted",
+            info.name
+        ));
+    }
+    match kind {
+        SchemeKind::PKE => Some(match role {
+            Some("encrypt") => format!(
+                "public-key encryption: inverting `{}.encrypt` needs `sk`; call `{}.decrypt(sk, ct)`",
+                info.name, info.name
+            ),
+            Some("decrypt") => format!(
+                "public-key decryption: inverting `{}.decrypt` needs `sk`; use `{}.encrypt(pk, m)` with the public key",
+                info.name, info.name
+            ),
+            _ => format!(
+                "public-key scheme `{}` is not invertible without its secret key",
+                info.name
+            ),
+        }),
+        SchemeKind::KEM => Some(format!(
+            "key encapsulation: `{}.{}` is randomized / needs the decapsulation key; call `{}.decapsulate(sk, ct)`",
+            info.name, method.name, info.name
+        )),
+        SchemeKind::Sig => Some(format!(
+            "signature scheme: `{}.{}` is one-way; verify with `{}.verify(pk, m, sig)`",
+            info.name, method.name, info.name
+        )),
+        SchemeKind::MAC => Some(format!(
+            "message authentication code: `{}.{}` is one-way; verify with `{}.verify(k, m, tag)`",
+            info.name, method.name, info.name
+        )),
+        SchemeKind::Hash => Some(format!(
+            "hash function: `{}.{}` is one-way and cannot be inverted",
+            info.name, method.name
+        )),
+        SchemeKind::SymEnc | SchemeKind::BlockCipher if info.probabilistic_encrypt => {
+            if matches!(role, Some("encrypt") | Some("decrypt")) {
+                Some(format!(
+                    "probabilistic encryption: `{}.encrypt` is randomized and not a deterministic function; decrypt with `{}.decrypt(k, ct)`",
+                    info.name, info.name
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn compute_scheme_remap(
+    info: &SchemeInfo,
+    source: &SchemeMethodInfo,
+    target: &SchemeMethodInfo,
+) -> Option<Vec<usize>> {
+    if source.params.len() != target.params.len() {
+        return None;
+    }
+    let n = source.params.len();
+    let mut remap = vec![usize::MAX; n];
+    let mut used = vec![false; target.params.len()];
+    for (i, sp) in source.params.iter().enumerate() {
+        if let Some(j) = target.params.iter().position(|tp| tp.name == sp.name) {
+            if !used[j] {
+                remap[i] = j;
+                used[j] = true;
+            }
+        }
+    }
+    let roles = info.roles.as_ref();
+    let msg = roles.and_then(|r| r.msg.as_deref());
+    let ct_names: Vec<&str> = roles
+        .map(|r| r.ct.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    for (i, sp) in source.params.iter().enumerate() {
+        if remap[i] != usize::MAX {
+            continue;
+        }
+        if Some(sp.name.as_str()) == msg {
+            let cts: Vec<usize> = target
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(j, tp)| {
+                    !used[*j] && ct_names.iter().any(|c| *c == tp.name.as_str())
+                })
+                .map(|(j, _)| j)
+                .collect();
+            if cts.len() == 1 {
+                remap[i] = cts[0];
+                used[cts[0]] = true;
+                continue;
+            }
+            let unused: Vec<usize> = (0..target.params.len())
+                .filter(|j| !used[*j])
+                .collect();
+            if unused.len() == 1 {
+                remap[i] = unused[0];
+                used[unused[0]] = true;
+                continue;
+            }
+        } else if ct_names.contains(&sp.name.as_str()) {
+            if let Some(msg_name) = msg {
+                if let Some(j) = target.params.iter().enumerate().position(|(j, tp)| {
+                    !used[j] && tp.name == msg_name
+                }) {
+                    remap[i] = j;
+                    used[j] = true;
+                    continue;
+                }
+            }
+            let unused: Vec<usize> = (0..target.params.len())
+                .filter(|j| !used[*j])
+                .collect();
+            if unused.len() == 1 {
+                remap[i] = unused[0];
+                used[unused[0]] = true;
+                continue;
+            }
+        }
+    }
+    // Final positional fallback when the parameter counts line up.
+    for i in 0..n {
+        if remap[i] == usize::MAX && !used[i] {
+            remap[i] = i;
+            used[i] = true;
+        }
+    }
+    if remap.iter().any(|&j| j == usize::MAX) {
+        return None;
+    }
+    Some(remap)
+}
+
+pub(crate) fn make_inverse_value(
+    target: Value,
+    wrt: Option<String>,
+    remap: Option<Vec<usize>>,
+    display: String,
+) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__type".to_string(), Value::Str("Inverse".to_string()));
+    m.insert("target".to_string(), target);
+    m.insert(
+        "wrt".to_string(),
+        match wrt {
+            Some(s) => Value::Str(s),
+            None => Value::Unit,
+        },
+    );
+    m.insert(
+        "remap".to_string(),
+        match remap {
+            Some(r) => Value::List(r.into_iter().map(|i| Value::Int(i as i128)).collect()),
+            None => Value::Unit,
+        },
+    );
+    m.insert("display".to_string(), Value::Str(display));
+    Value::Map(m)
+}
+
+pub(crate) fn inverse_parts(
+    v: &Value,
+) -> Option<(Value, Option<String>, Option<Vec<usize>>, String)> {
+    let Value::Map(m) = v else {
+        return None;
+    };
+    if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") {
+        return None;
+    }
+    let target = m.get("target")?.clone();
+    let wrt = match m.get("wrt") {
+        Some(Value::Str(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let remap = match m.get("remap") {
+        Some(Value::List(xs)) => Some(
+            xs.iter()
+                .map(|x| x.as_i128().map(|n| n.max(0) as usize))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+        ),
+        _ => None,
+    };
+    let display = m
+        .get("display")
+        .and_then(|d| d.as_str().ok())
+        .unwrap_or("<inverse>")
+        .to_string();
+    Some((target, wrt, remap, display))
+}
+
+fn is_inverse_value(v: &Value) -> bool {
+    matches!(v, Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse"))
+}
+
+pub(crate) enum LazyIter {
+    Items(std::vec::IntoIter<Value>),
+    Range {
+        cur: i128,
+        start: i128,
+        end: i128,
+        inclusive: bool,
+        reversed: bool,
+        done: bool,
+    },
+}
+
+impl LazyIter {
+    pub(crate) fn range(start: i128, end: i128, inclusive: bool, reversed: bool) -> Self {
+        if !reversed {
+            Self::Range {
+                cur: start,
+                start,
+                end,
+                inclusive,
+                reversed,
+                done: false,
+            }
+        } else {
+            let nonempty = if inclusive { start <= end } else { start < end };
+            if !nonempty {
+                Self::Range {
+                    cur: start,
+                    start,
+                    end,
+                    inclusive,
+                    reversed,
+                    done: true,
+                }
+            } else {
+                Self::Range {
+                    cur: if inclusive { end } else { end - 1 },
+                    start,
+                    end,
+                    inclusive,
+                    reversed,
+                    done: false,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn next_value(&mut self) -> Option<Value> {
+        match self {
+            LazyIter::Items(it) => it.next(),
+            LazyIter::Range {
+                cur,
+                start,
+                end,
+                inclusive,
+                reversed,
+                done,
+            } => {
+                if *done {
+                    return None;
+                }
+                if !*reversed {
+                    let ok = if *inclusive { *cur <= *end } else { *cur < *end };
+                    if !ok {
+                        *done = true;
+                        return None;
+                    }
+                    let val = *cur;
+                    if let Some(next) = cur.checked_add(1) {
+                        *cur = next;
+                    } else {
+                        *done = true;
+                    }
+                    Some(Value::Int(val))
+                } else {
+                    if *cur < *start {
+                        *done = true;
+                        return None;
+                    }
+                    let val = *cur;
+                    if *cur == i128::MIN {
+                        *done = true;
+                    } else {
+                        *cur -= 1;
+                    }
+                    Some(Value::Int(val))
+                }
+            }
+        }
+    }
+}
+
 pub struct EvalSession {
     pub opts: EvalOptions,
     pub scopes: Vec<BTreeMap<String, Value>>,
     pub frame_bases: Vec<usize>,
     pub fns: BTreeMap<String, FnDef>,
     pub sboxes: BTreeMap<String, SBoxDef>,
+    pub inverse_pairs: BTreeMap<String, String>,
+    pub scheme_inverse_redirects: BTreeMap<String, SchemeInverseRedirect>,
+    pub scheme_inverse_blocked: BTreeMap<String, String>,
+    pub scheme_method_wrt: BTreeMap<String, String>,
+    pub derived_inverses: BTreeMap<String, String>,
+    pub const_exprs: BTreeMap<String, Spanned<Expr>>,
+    pub inverse_tables: BTreeMap<String, BTreeMap<String, Value>>,
     pub protocols: BTreeMap<String, ProtocolDef>,
     pub functionalities: BTreeMap<String, FunctionalityDef>,
     pub func_instances: BTreeMap<u64, FunctionalityInstance>,
@@ -217,6 +538,13 @@ impl EvalSession {
             frame_bases: vec![0],
             fns: BTreeMap::new(),
             sboxes: BTreeMap::new(),
+            inverse_pairs: BTreeMap::new(),
+            scheme_inverse_redirects: BTreeMap::new(),
+            scheme_inverse_blocked: BTreeMap::new(),
+            scheme_method_wrt: BTreeMap::new(),
+            derived_inverses: BTreeMap::new(),
+            const_exprs: BTreeMap::new(),
+            inverse_tables: BTreeMap::new(),
             protocols: BTreeMap::new(),
             functionalities: BTreeMap::new(),
             func_instances: BTreeMap::new(),
@@ -327,6 +655,13 @@ impl EvalSession {
         cloned.scopes = self.scopes.clone();
         cloned.fns = self.fns.clone();
         cloned.sboxes = self.sboxes.clone();
+        cloned.inverse_pairs = self.inverse_pairs.clone();
+        cloned.scheme_inverse_redirects = self.scheme_inverse_redirects.clone();
+        cloned.scheme_inverse_blocked = self.scheme_inverse_blocked.clone();
+        cloned.scheme_method_wrt = self.scheme_method_wrt.clone();
+        cloned.derived_inverses = self.derived_inverses.clone();
+        cloned.const_exprs = self.const_exprs.clone();
+        cloned.inverse_tables = self.inverse_tables.clone();
         cloned.protocols = self.protocols.clone();
         cloned.functionalities = self.functionalities.clone();
         cloned.func_instances = self.func_instances.clone();
@@ -386,6 +721,7 @@ impl EvalSession {
         self.consumed_channel_msgs.clear();
         self.sample_log = None;
         self.sample_replay = None;
+        self.inverse_tables.clear();
     }
 
     #[inline]
@@ -591,11 +927,808 @@ impl EvalSession {
         None
     }
 
-    pub fn load_file(&mut self, ast: &SourceFile) -> Result<Value, String> {
+    fn target_params_for(
+        &self,
+        target: &Value,
+    ) -> Result<Vec<(String, Option<TypeExpr>)>, String> {
+        match target {
+            Value::BuiltinFn(tag) => {
+                if let Some(key) = tag.strip_prefix("fn:") {
+                    let def = self
+                        .fns
+                        .get(key)
+                        .ok_or_else(|| format!("E_INVERSE_NOT_FOUND: undefined function `{}`", display_from_any_internal(key)))?;
+                    Ok(def
+                        .params
+                        .iter()
+                        .map(|p| (p.name.clone(), p.ty.clone()))
+                        .collect())
+                } else if let Some(key) = tag.strip_prefix("sbox:") {
+                    let def = self
+                        .sboxes
+                        .get(key)
+                        .ok_or_else(|| format!("E_INVERSE_NOT_FOUND: undefined sbox `{}`", display_from_any_internal(key)))?;
+                    Ok(vec![(def.param.name.clone(), def.param.ty.clone())])
+                } else {
+                    Err(format!(
+                        "E_NOT_INVERTIBLE: builtin `{tag}` is not invertible"
+                    ))
+                }
+            }
+            Value::Closure { params, .. } => Ok(params
+                .iter()
+                .map(|p| (p.name.clone(), p.ty.clone()))
+                .collect()),
+            other if is_inverse_value(&other) => {
+                let display = inverse_parts(&other)
+                    .map(|(_, _, _, d)| d)
+                    .unwrap_or_else(|| "<inverse>".to_string());
+                Err(format!(
+                    "E_NOT_INVERTIBLE: inverting `{display}` again is not supported"
+                ))
+            }
+            other => Err(format!(
+                "E_INVERSE_NOT_FOUND: cannot invert non-function value of type {}",
+                other.type_name()
+            )),
+        }
+    }
+
+    fn target_param_count(&self, target: &Value) -> Option<usize> {
+        match target {
+            Value::BuiltinFn(tag) => {
+                if let Some(key) = tag.strip_prefix("fn:") {
+                    self.fns.get(key).map(|d| d.params.len())
+                } else if tag.starts_with("sbox:") {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+            Value::Closure { params, .. } => Some(params.len()),
+            other if is_inverse_value(other) => inverse_parts(other)
+                .and_then(|(t, _, _, _)| self.target_param_count(&t)),
+            _ => None,
+        }
+    }
+
+    fn register_scheme_inverse_metadata(&mut self, ast: &SourceFile) {
+        let schemes = proofoven_ir::schemes::analyze_all_schemes(ast);
+        for info in &schemes {
+            let Some(kind) = info.effective_kind else {
+                continue;
+            };
+            let qparts: Vec<&str> = info.qualified_name.split('.').collect();
+            let scheme_name = qparts.last().copied().unwrap_or(info.name.as_str());
+            let module_path: Vec<String> = qparts[..qparts.len().saturating_sub(1)]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let key_for = |method: &str| {
+                QualifiedName::new(
+                    module_path.clone(),
+                    Some(scheme_name.to_string()),
+                    method,
+                )
+                .internal_name()
+            };
+            let role_method = |role: &str| {
+                info.methods
+                    .iter()
+                    .find(|m| m.role_key.as_deref() == Some(role))
+            };
+            if let Some(roles) = info.roles.as_ref() {
+                for m in &info.methods {
+                    let mkey = key_for(&m.name);
+                    let wrt_name = match m.role_key.as_deref() {
+                        Some("encrypt") | Some("encode") => roles.msg.clone(),
+                        Some("decrypt") | Some("decode") => roles.ct.first().cloned(),
+                        _ => None,
+                    };
+                    if let Some(w) = wrt_name {
+                        self.scheme_method_wrt.insert(mkey, w);
+                    }
+                }
+            }
+            for m in &info.methods {
+                let mkey = key_for(&m.name);
+                let role = m.role_key.as_deref();
+                if let Some(reason) = scheme_method_not_invertible_reason(info, kind, role, m) {
+                    self.scheme_inverse_blocked.insert(mkey, reason);
+                    continue;
+                }
+                if !matches!(
+                    kind,
+                    SchemeKind::SymEnc | SchemeKind::BlockCipher | SchemeKind::Codec
+                ) {
+                    self.scheme_inverse_blocked.insert(
+                        mkey,
+                        format!("scheme `{}` ({kind}) is not invertible", info.name),
+                    );
+                    continue;
+                }
+                let partner_role = match role {
+                    Some("encrypt") => Some("decrypt"),
+                    Some("decrypt") => Some("encrypt"),
+                    Some("encode") => Some("decode"),
+                    Some("decode") => Some("encode"),
+                    _ => None,
+                };
+                if let Some(pr) = partner_role {
+                    if let Some(partner) = role_method(pr) {
+                        if !partner.is_alias {
+                            if let Some(remap) = compute_scheme_remap(info, m, partner) {
+                                self.scheme_inverse_redirects.insert(
+                                    mkey,
+                                    SchemeInverseRedirect {
+                                        target_key: key_for(&partner.name),
+                                        remap,
+                                        display: format!("{}.{}", info.name, partner.name),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Build a first-class inverse value for a function/closure/sbox value.
+    pub(crate) fn invert_function_value(
+        &mut self,
+        target: Value,
+        wrt: Option<String>,
+    ) -> Result<Value, String> {
+        match target {
+            Value::BuiltinFn(tag) => {
+                if let Some(key) = tag.strip_prefix("fn:") {
+                    let wrt = wrt.or_else(|| self.scheme_method_wrt.get(key).cloned());
+                    if let Some(redirect) = self.scheme_inverse_redirects.get(key).cloned() {
+                        let target_val =
+                            Value::BuiltinFn(format!("fn:{}", redirect.target_key));
+                        return Ok(make_inverse_value(
+                            target_val,
+                            None,
+                            Some(redirect.remap),
+                            redirect.display,
+                        ));
+                    }
+                    if let Some(reason) = self.scheme_inverse_blocked.get(key) {
+                        return Err(format!("E_NOT_INVERTIBLE: {reason}"));
+                    }
+                    if let Some(partner) = self.inverse_pairs.get(key).cloned() {
+                        let target_val = if self.fns.contains_key(&partner) {
+                            Value::BuiltinFn(format!("fn:{partner}"))
+                        } else if self.sboxes.contains_key(&partner) {
+                            Value::BuiltinFn(format!("sbox:{partner}"))
+                        } else {
+                            return Err(format!(
+                                "E_INVERSE_NOT_FOUND: inverse `{}` registered for `{}` does not exist",
+                                display_from_any_internal(&partner),
+                                display_from_any_internal(key)
+                            ));
+                        };
+                        let Some(n) = self.target_param_count(&target_val) else {
+                            return Err(format!(
+                                "E_NOT_INVERTIBLE: function `{}` has no callable inverse target",
+                                display_from_any_internal(key)
+                            ));
+                        };
+                        return Ok(make_inverse_value(
+                            target_val,
+                            wrt,
+                            Some((0..n).collect()),
+                            format!("{}^-1", display_from_any_internal(key)),
+                        ));
+                    }
+                    if let Some(def) = self.fns.get(key) {
+                        if def.attrs.iter().any(|a| a.name == "one_way") {
+                            return Err(format!(
+                                "E_NOT_INVERTIBLE: function `{}` is marked @one_way and cannot be inverted",
+                                display_from_any_internal(key)
+                            ));
+                        }
+                    }
+                    return Ok(make_inverse_value(
+                        Value::BuiltinFn(tag.clone()),
+                        wrt,
+                        None,
+                        format!("{}^-1", display_from_any_internal(key)),
+                    ));
+                }
+                if let Some(key) = tag.strip_prefix("sbox:") {
+                    return Ok(make_inverse_value(
+                        Value::BuiltinFn(tag.clone()),
+                        wrt,
+                        None,
+                        format!("{}^-1", display_from_any_internal(key)),
+                    ));
+                }
+                Err(format!(
+                    "E_NOT_INVERTIBLE: builtin `{tag}` is not invertible"
+                ))
+            }
+            Value::Closure { .. } => Ok(make_inverse_value(
+                target,
+                wrt,
+                None,
+                "<lambda>^-1".to_string(),
+            )),
+            other if is_inverse_value(&other) => {
+                let display = inverse_parts(&other)
+                    .map(|(_, _, _, d)| d)
+                    .unwrap_or_else(|| "<inverse>".to_string());
+                Err(format!(
+                    "E_NOT_INVERTIBLE: inverting `{display}` again is not supported"
+                ))
+            }
+            other => Err(format!(
+                "E_INVERSE_NOT_FOUND: cannot invert non-function value of type {}",
+                other.type_name()
+            )),
+        }
+    }
+
+    fn finite_domain_spec(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        depth: usize,
+    ) -> Result<Option<FiniteDomain>, String> {
+        if depth > 16 {
+            return Ok(None);
+        }
+        let Some(ty) = ty else {
+            return Ok(None);
+        };
+        match ty {
+            TypeExpr::Bits(Some(expr)) => {
+                let w = self
+                    .eval_expr_cf(expr)
+                    .map_err(|e| e.into_error_string())?
+                    .as_i128()
+                    .map_err(|e| format!("invalid Bits width: {e}"))?;
+                if w <= 0 {
+                    return Err(format!("invalid Bits width {w}"));
+                }
+                if w > 16 {
+                    return Err(format!(
+                        "E_NOT_INVERTIBLE: Bits({w}) domain exceeds the tabulation limit Bits(<= 16)"
+                    ));
+                }
+                Ok(Some(FiniteDomain::Bits(w as u32)))
+            }
+            TypeExpr::Bits(None) => Ok(None),
+            TypeExpr::Named { path, args } => {
+                let last = path.last().map(String::as_str).unwrap_or("");
+                match last {
+                    "Byte" => return Ok(Some(FiniteDomain::Byte)),
+                    "Bool" => return Ok(Some(FiniteDomain::Bool)),
+                    _ => {}
+                }
+                if let Some(rest) = last.strip_prefix("Z_") {
+                    if let Ok(n) = rest.parse::<i128>() {
+                        if n <= 0 {
+                            return Err(format!("invalid modulus {n}"));
+                        }
+                        if n > 65_536 {
+                            return Err(format!(
+                                "E_NOT_INVERTIBLE: Z_{n} domain exceeds the tabulation limit 2^16"
+                            ));
+                        }
+                        return Ok(Some(FiniteDomain::Mod(n)));
+                    }
+                }
+                if last == "Z" && args.len() == 1 {
+                    if let TypeArg::Expr(e) = &args[0] {
+                        let n = self
+                            .eval_expr_cf(e)
+                            .map_err(|err| err.into_error_string())?
+                            .as_i128()
+                            .map_err(|err| format!("invalid modulus: {err}"))?;
+                        if n <= 0 {
+                            return Err(format!("invalid modulus {n}"));
+                        }
+                        if n > 65_536 {
+                            return Err(format!(
+                                "E_NOT_INVERTIBLE: Z({n}) domain exceeds the tabulation limit 2^16"
+                            ));
+                        }
+                        return Ok(Some(FiniteDomain::Mod(n)));
+                    }
+                }
+                if let Some(alias) = self.type_aliases.get(last).cloned() {
+                    return self.finite_domain_spec(Some(&alias), depth + 1);
+                }
+                if let Some(Value::Map(m)) = self.lookup_var(last) {
+                    if matches!(m.get("__type"), Some(Value::Str(t)) if t == "ModRing" || t == "GFField") {
+                        if let Some(modv) = m.get("modulus") {
+                            if let Ok(n) = value_to_bigint(modv)?.try_into() {
+                                let n: i128 = n;
+                                if n > 0 && n <= 65_536 {
+                                    return Ok(Some(FiniteDomain::Mod(n)));
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn finite_domain_values(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        display: &str,
+        wrt_name: &str,
+    ) -> Result<Vec<Value>, String> {
+        let spec = self
+            .finite_domain_spec(ty, 0)?
+            .ok_or_else(|| {
+                format!(
+                    "E_NOT_INVERTIBLE: cannot invert `{display}` by tabulation: parameter `{wrt_name}` has no small finite domain (supported: Byte, Bool, Bits(n <= 16), Z(n)/Z_n with n <= 2^16); register an explicit inverse with @inverse"
+                )
+            })?;
+        let raw_vals: Vec<Value> = match spec {
+            FiniteDomain::Byte => (0u16..=255).map(|b| Value::Byte(b as u8)).collect(),
+            FiniteDomain::Bool => vec![Value::Bool(false), Value::Bool(true)],
+            FiniteDomain::Bits(w) => (0u64..(1u64 << w))
+                .map(|i| Value::Int(i as i128))
+                .collect(),
+            FiniteDomain::Mod(n) => (0..n).map(|i| Value::Int(i)).collect(),
+        };
+        let mut out = Vec::with_capacity(raw_vals.len());
+        for v in raw_vals {
+            out.push(coerce_for_type_expr(v, ty, self)?);
+        }
+        Ok(out)
+    }
+
+    fn has_small_tab_domain(&self, ty: Option<&TypeExpr>) -> bool {
+        let Some(ty) = ty else { return false; };
+        match ty {
+            TypeExpr::Named { path, args } => {
+                let last = path.last().map(String::as_str).unwrap_or("");
+                match last {
+                    "Byte" | "Bool" => true,
+                    "Z" if args.len() == 1 => {
+                        if let TypeArg::Expr(e) = &args[0] {
+                            self.eval_const_i128(e).ok().is_some_and(|n| n > 0 && n <= 65_536)
+                        } else { false }
+                    }
+                    _ => {
+                        if let Some(rest) = last.strip_prefix("Z_") {
+                            rest.parse::<i128>().ok().is_some_and(|n| n > 0 && n <= 65_536)
+                        } else if let Some(alias) = self.type_aliases.get(last) {
+                            let alias = alias.clone();
+                            self.has_small_tab_domain(Some(&alias))
+                        } else { false }
+                    }
+                }
+            }
+            TypeExpr::Bits(Some(e)) => self
+                .eval_const_i128(e)
+                .ok()
+                .is_some_and(|w| (1..=16).contains(&w)),
+            _ => false,
+        }
+    }
+
+    fn eval_const_i128(&self, expr: &Spanned<Expr>) -> Result<i128, String> {
+        match &expr.node {
+            Expr::Int(n) => Ok(*n),
+            Expr::Bits { raw, .. } => {
+                let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+                if let Some(hex) = cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X")) {
+                    i128::from_str_radix(hex, 16).map_err(|e| e.to_string())
+                } else {
+                    cleaned.parse::<i128>().map_err(|e| e.to_string())
+                }
+            }
+            Expr::Unary { op: UnaryOp::Neg, expr: e } => Ok(-self.eval_const_i128(e)?),
+            Expr::Binary { op, lhs, rhs } => {
+                let a = self.eval_const_i128(lhs)?;
+                let b = self.eval_const_i128(rhs)?;
+                match op {
+                    BinOp::Add => a.checked_add(b).ok_or("overflow".to_string()),
+                    BinOp::Sub => a.checked_sub(b).ok_or("overflow".to_string()),
+                    BinOp::Mul => a.checked_mul(b).ok_or("overflow".to_string()),
+                    BinOp::Pow if (0..=63).contains(&b) => {
+                        a.checked_pow(b as u32).ok_or("overflow".to_string())
+                    }
+                    _ => Err("unsupported constant expression".to_string()),
+                }
+            }
+            Expr::Ident(n) => {
+                if let Some(e) = self.const_exprs.get(n) {
+                    self.eval_const_i128(e)
+                } else if let Some(Value::Int(v)) = self.lookup_var(n) {
+                    Ok(v)
+                } else {
+                    Err(format!("unknown constant `{n}`"))
+                }
+            }
+            _ => Err("unsupported constant expression".to_string()),
+        }
+    }
+
+    fn gf_desc_from_expr(&self, expr: &Expr) -> Option<(u8, u64)> {
+        let Expr::Call { callee, args, .. } = expr else { return None };
+        let Expr::Ident(name) = &callee.node else { return None };
+        if name != "GF" || args.is_empty() {
+            return None;
+        }
+        let order = self.eval_const_i128(&args[0].value).ok()?;
+        if order < 2 || (order & (order - 1)) != 0 {
+            return None;
+        }
+        let deg = (127 - order.leading_zeros()) as u8;
+        let mask = if deg >= 64 { u64::MAX } else { (1u64 << deg) - 1 };
+        let low = if let Some(a1) = args.get(1) {
+            let p = self.eval_const_i128(&a1.value).unwrap_or(0x11b) as u64;
+            if p & (1u64 << deg) != 0 && deg < 64 { p & mask } else { p & mask }
+        } else if deg == 8 {
+            0x1b
+        } else {
+            return None;
+        };
+        Some((deg, low))
+    }
+
+    fn build_derive_context(&self) -> proofoven_ir::invert::DeriveContext {
+        use proofoven_ir::invert::{DeriveContext, FnDecl};
+        let mut ctx = DeriveContext::default();
+        for (k, def) in &self.fns {
+            let decl = FnDecl {
+                name: k.clone(),
+                attrs: def.attrs.clone(),
+                params: def.params.clone(),
+                ret: def.ret.clone(),
+                body: def.body.clone(),
+                cost: None,
+                decreases: None,
+            };
+            ctx.functions.insert(k.clone(), decl);
+            let display = display_from_any_internal(k);
+            if display != *k {
+                if !ctx.functions.contains_key(&display) {
+                    ctx.functions.insert(display, ctx.functions.get(k).unwrap().clone());
+                }
+            }
+        }
+        for k in self.sboxes.keys() {
+            ctx.sboxes.insert(k.clone());
+            let display = display_from_any_internal(k);
+            if display != *k {
+                ctx.sboxes.insert(display);
+            }
+        }
+        for (k, expr) in &self.const_exprs {
+            ctx.consts.insert(k.clone(), expr.clone());
+            if let Some(spec) = self.gf_desc_from_expr(&expr.node) {
+                ctx.gf_fields.insert(k.clone(), spec);
+            }
+        }
+        ctx.type_aliases = self.type_aliases.clone();
+        ctx
+    }
+
+    fn try_derive_inverse_call(
+        &mut self,
+        target: &Value,
+        wrt_name: &str,
+        wrt_ty: &Option<TypeExpr>,
+        args: &[Value],
+        _display: &str,
+    ) -> Result<Option<Value>, String> {
+        let Value::BuiltinFn(tag) = target else {
+            return Ok(None);
+        };
+        let Some(key) = tag.strip_prefix("fn:") else {
+            return Ok(None);
+        };
+        if self.inverse_pairs.contains_key(key) {
+            return Ok(None);
+        }
+        let Some(def) = self.fns.get(key).cloned() else {
+            return Ok(None);
+        };
+        if def.attrs.iter().any(|a| a.name == "one_way") {
+            return Ok(None);
+        }
+        let cache_key = format!("{key}|{wrt_name}");
+        if let Some(internal) = self.derived_inverses.get(&cache_key).cloned() {
+            if self.fns.contains_key(&internal) {
+                let callee = Value::BuiltinFn(format!("fn:{internal}"));
+                let out = self.invoke_value(&callee, args.to_vec(), Vec::new(), Vec::new())?;
+                return Ok(Some(out));
+            }
+        }
+        let decl = proofoven_ir::invert::FnDecl {
+            name: key.to_string(),
+            attrs: def.attrs.clone(),
+            params: def.params.clone(),
+            ret: def.ret.clone(),
+            body: def.body.clone(),
+            cost: None,
+            decreases: None,
+        };
+        let ctx = self.build_derive_context();
+        match proofoven_ir::invert::derive_inverse(&decl, wrt_name, &ctx) {
+            Ok(derived) => {
+                let internal = format!("__po_derived_inv_{}", self.derived_inverses.len());
+                let new_def = FnDef {
+                    attrs: derived.attrs,
+                    params: derived.params,
+                    ret: derived.ret,
+                    body: derived.body,
+                    env: None,
+                };
+                self.fns.insert(internal.clone(), new_def);
+                self.derived_inverses.insert(cache_key, internal.clone());
+                let callee = Value::BuiltinFn(format!("fn:{internal}"));
+                let out = self.invoke_value(&callee, args.to_vec(), Vec::new(), Vec::new())?;
+                Ok(Some(out))
+            }
+            Err(err) => {
+                if self.has_small_tab_domain(wrt_ty.as_ref()) {
+                    Ok(None)
+                } else {
+                    Err(format!(
+                        "{} (and parameter `{wrt_name}` has no small finite domain for tabulation; supported: Byte, Bool, Bits(n <= 16), Z(n)/Z_n with n <= 2^16)",
+                        err.message()
+                    ))
+                }
+            }
+        }
+    }
+
+    fn invoke_inverse_value(
+        &mut self,
+        inv_target: &Value,
+        wrt: &Option<String>,
+        remap: &Option<Vec<usize>>,
+        display: &str,
+        pos_args: Vec<Value>,
+        named_args: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        let target = inv_target.clone();
+        if let Some(remap) = remap {
+            let n = self
+                .target_param_count(&target)
+                .unwrap_or(remap.len());
+            if pos_args.len() != remap.len() {
+                return Err(format!(
+                    "inverse `{display}` expects {} argument(s), got {}",
+                    remap.len(),
+                    pos_args.len()
+                ));
+            }
+            let mut args = vec![Value::Unit; n];
+            let mut filled = vec![false; n];
+            for (i, v) in pos_args.into_iter().enumerate() {
+                let j = remap[i];
+                if j >= n || filled[j] {
+                    return Err(format!(
+                        "inverse `{display}` has an invalid argument mapping"
+                    ));
+                }
+                args[j] = v;
+                filled[j] = true;
+            }
+            let mut extra_named = Vec::new();
+            let target_param_names: Vec<String> = match &target {
+                Value::BuiltinFn(tag) if tag.starts_with("fn:") => self
+                    .fns
+                    .get(&tag[3..])
+                    .map(|d| d.params.iter().map(|p| p.name.clone()).collect())
+                    .unwrap_or_default(),
+                Value::BuiltinFn(tag) if tag.starts_with("sbox:") => self
+                    .sboxes
+                    .get(&tag[5..])
+                    .map(|d| vec![d.param.name.clone()])
+                    .unwrap_or_default(),
+                Value::Closure { params, .. } => params.iter().map(|p| p.name.clone()).collect(),
+                _ => Vec::new(),
+            };
+            for (k, v) in named_args {
+                if let Some(j) = target_param_names.iter().position(|n| n == &k) {
+                    if j < n && !filled[j] {
+                        args[j] = v;
+                        filled[j] = true;
+                    } else {
+                        return Err(format!(
+                            "duplicate or unknown argument `{k}` for inverse `{display}`"
+                        ));
+                    }
+                } else {
+                    extra_named.push((k, v));
+                }
+            }
+            if filled.iter().any(|f| !f) {
+                return Err(format!(
+                    "inverse `{display}` is missing required argument(s)"
+                ));
+            }
+            return self.invoke_value(&target, args, extra_named, Vec::new());
+        }
+
+        let params = self.target_params_for(&target)?;
+        let wrt_idx = match wrt {
+            Some(name) => params
+                .iter()
+                .position(|(n, _)| n == name)
+                .ok_or_else(|| {
+                    format!(
+                        "E_NOT_INVERTIBLE: function `{display}` has no parameter named `{name}` (parameters: [{}])",
+                        params
+                            .iter()
+                            .map(|(n, _)| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?,
+            None => {
+                if params.is_empty() {
+                    return Err(format!(
+                        "E_NOT_INVERTIBLE: zero-argument function `{display}` has no wrt parameter to invert"
+                    ));
+                }
+                0
+            }
+        };
+        let wrt_name = params[wrt_idx].0.clone();
+        let mut args = vec![Value::Unit; params.len()];
+        let mut filled = vec![false; params.len()];
+        if pos_args.len() > params.len() {
+            return Err(format!(
+                "inverse `{display}` expects at most {} argument(s), got {}",
+                params.len(),
+                pos_args.len()
+            ));
+        }
+        for (i, v) in pos_args.into_iter().enumerate() {
+            args[i] = v;
+            filled[i] = true;
+        }
+        for (k, v) in named_args {
+            let Some(j) = params.iter().position(|(n, _)| n == &k) else {
+                return Err(format!(
+                    "unknown named argument '{k}' for inverse `{display}`"
+                ));
+            };
+            if filled[j] {
+                return Err(format!(
+                    "duplicate argument for parameter '{}' in inverse `{display}`",
+                    k
+                ));
+            }
+            args[j] = v;
+            filled[j] = true;
+        }
+        if filled.iter().any(|f| !f) {
+            return Err(format!(
+                "inverse `{display}` is missing required argument(s)"
+            ));
+        }
+        let target_key = value_key_string(&target);
+        let bound_keys: Vec<String> = (0..params.len())
+            .filter(|i| *i != wrt_idx)
+            .map(|i| value_key_string(&args[i]))
+            .collect();
+        let cache_key = format!("{}|{}|{}", target_key, wrt_idx, bound_keys.join(","));
+        // Phase 11 Step 6: Tier C static derivation (before Tier B fallback for
+        // functions whose wrt domain is not tabulatable).
+        if let Some(result) = self.try_derive_inverse_call(
+            &target,
+            &wrt_name,
+            &params[wrt_idx].1,
+            &args,
+            display,
+        )? {
+            return Ok(result);
+        }
+        let table = if let Some(existing) = self.inverse_tables.get(&cache_key) {
+            existing.clone()
+        } else {
+            let wrt_ty = params[wrt_idx].1.clone();
+            let domain = self.finite_domain_values(wrt_ty.as_ref(), display, &wrt_name)?;
+            let mut table: BTreeMap<String, Value> = BTreeMap::new();
+            for d in domain {
+                let mut call_args = args.clone();
+                call_args[wrt_idx] = d.clone();
+                let out = self.invoke_value(&target, call_args, Vec::new(), Vec::new())?;
+                let out_key = value_key_string(&out);
+                if let Some(prev) = table.get(&out_key) {
+                    if !values_equal(prev, &d) {
+                        return Err(format!(
+                            "E_NOT_INVERTIBLE: function `{display}` is not injective on parameter `{wrt_name}`: inputs {} and {} both map to {}",
+                            prev.to_display_string(),
+                            d.to_display_string(),
+                            out.to_display_string()
+                        ));
+                    }
+                } else {
+                    table.insert(out_key, d);
+                }
+            }
+            self.inverse_tables.insert(cache_key, table.clone());
+            table
+        };
+        let out_arg = &args[wrt_idx];
+        let out_key = value_key_string(out_arg);
+        match table.get(&out_key) {
+            Some(input) => Ok(input.clone()),
+            None => Err(format!(
+                "E_NOT_INVERTIBLE: inverse of `{display}` has no preimage for output {} on parameter `{wrt_name}`",
+                out_arg.to_display_string()
+            )),
+        }
+    }
+
+    fn eval_decl_sequence_in_ctx(
+        &mut self,
+        items: &[Spanned<TopDecl>],
+        ctx: &NamespaceCtx,
+        siblings: &BTreeMap<String, String>,
+        current_ns_key: Option<&str>,
+        ns_builders: &mut BTreeMap<String, NamespaceBuilder>,
+    ) -> Result<Value, ControlFlow> {
         let mut last = Value::Unit;
+        // Phase 1: constants and security parameters (so sbox tables can read them).
+        for item in items {
+            if matches!(
+                item.node,
+                TopDecl::Const { .. } | TopDecl::SecParam { .. }
+            ) {
+                last = self.eval_top_decl_in_ctx(
+                    &item.node,
+                    ctx,
+                    siblings,
+                    current_ns_key,
+                    ns_builders,
+                )?;
+            }
+        }
+        // Phase 2: sbox tables (DCL-12: evaluated after consts are registered).
+        for item in items {
+            if matches!(item.node, TopDecl::SBox { .. }) {
+                last = self.eval_top_decl_in_ctx(
+                    &item.node,
+                    ctx,
+                    siblings,
+                    current_ns_key,
+                    ns_builders,
+                )?;
+            }
+        }
+        // Phase 3: all remaining declarations/statements in source order.
+        for item in items {
+            if matches!(
+                item.node,
+                TopDecl::Const { .. } | TopDecl::SecParam { .. } | TopDecl::SBox { .. }
+            ) {
+                continue;
+            }
+            last = self.eval_top_decl_in_ctx(
+                &item.node,
+                ctx,
+                siblings,
+                current_ns_key,
+                ns_builders,
+            )?;
+        }
+        Ok(last)
+    }
+
+    pub fn load_file(&mut self, ast: &SourceFile) -> Result<Value, String> {
         let mut ns_builders: BTreeMap<String, NamespaceBuilder> = BTreeMap::new();
         let root_ctx = NamespaceCtx::default();
         let root_siblings: BTreeMap<String, String> = BTreeMap::new();
+        // Phase 11 Step 5/6: record scheme method invertibility/redirect metadata.
+        self.register_scheme_inverse_metadata(ast);
         // First pass: register declarations so mutual recursion and forward references work!
         self.register_decls_in_ctx(
             &ast.items,
@@ -604,19 +1737,16 @@ impl EvalSession {
             None,
             &mut ns_builders,
         );
-        // Second pass: evaluate constants, secparams, stubs, scheme aliases, statements
-        for item in &ast.items {
-            match self.eval_top_decl_in_ctx(
-                &item.node,
+        // Second pass: evaluate constants, sbox tables, then remaining declarations/statements.
+        let last = self
+            .eval_decl_sequence_in_ctx(
+                &ast.items,
                 &root_ctx,
                 &root_siblings,
                 None,
                 &mut ns_builders,
-            ) {
-                Ok(v) => last = v,
-                Err(cf) => return Err(cf.into_error_string()),
-            }
-        }
+            )
+            .map_err(|cf| cf.into_error_string())?;
         // Apply global using_overrides from EvalOptions
         if !self.opts.using_overrides.is_empty() {
             let mut map = BTreeMap::new();
@@ -700,6 +1830,22 @@ impl EvalSession {
                     self.vm_dirty = true;
                     self.invalidate_vm_luts();
                     self.define_local(key.clone(), Value::BuiltinFn(format!("fn:{key}")));
+                    // Phase 11 Step 5: register `@inverse(target)` pairs (both directions).
+                    for attr in attrs {
+                        if attr.name == "inverse" {
+                            if let Some(arg) = attr.args.first() {
+                                if let Expr::Ident(target_name) = &arg.value.node {
+                                    let target_key = siblings
+                                        .get(target_name)
+                                        .cloned()
+                                        .unwrap_or_else(|| ctx.key_for(target_name));
+                                    self.inverse_pairs
+                                        .insert(key.clone(), target_key.clone());
+                                    self.inverse_pairs.insert(target_key, key.clone());
+                                }
+                            }
+                        }
+                    }
                     if let Some(ns_key) = current_ns_key {
                         if let Some(b) = ns_builders.get_mut(ns_key) {
                             b.insert_fn(name, &key);
@@ -736,9 +1882,11 @@ impl EvalSession {
                     ..
                 } => {
                     let key = ctx.key_for(name);
+                    // DCL-12: defer table evaluation to the second pass so sibling
+                    // constants are already registered and non-integer cells error.
+                    let _ = table;
                     let mut rw_param = param.clone();
                     let mut rw_ret = ret.clone();
-                    let mut rw_table = table.clone();
                     let mut rw_body = body.clone();
                     if !siblings.is_empty() {
                         let mut shadowed = HashSet::new();
@@ -746,31 +1894,14 @@ impl EvalSession {
                         if let Some(r) = rw_ret.as_mut() {
                             rewrite_type_expr(r, siblings);
                         }
-                        if let Some(elems) = rw_table.as_mut() {
-                            let empty = HashSet::new();
-                            for e in elems.iter_mut() {
-                                rewrite_expr(e, siblings, &empty);
-                            }
-                        }
                         rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
                     }
-                    let parsed_table = rw_table.as_ref().and_then(|elems| {
-                        let vals: Vec<i128> = elems
-                            .iter()
-                            .filter_map(|e| self.eval_expr_cf(e).ok().and_then(|v| v.as_i128().ok()))
-                            .collect();
-                        if vals.len() == elems.len() {
-                            Some(vals)
-                        } else {
-                            None
-                        }
-                    });
                     self.sboxes.insert(
                         key.clone(),
                         SBoxDef {
                             param: rw_param,
                             ret: rw_ret,
-                            table: parsed_table,
+                            table: None,
                             body: rw_body,
                             env: None,
                         },
@@ -1114,6 +2245,7 @@ impl EvalSession {
                 let raw = self.eval_expr_cf(&rw_val)?;
                 let v =
                     coerce_for_type_expr(raw, rw_ty.as_ref(), self).map_err(ControlFlow::Error)?;
+                self.const_exprs.insert(key.clone(), rw_val.clone());
                 self.define_local(key, v.clone());
                 if let Some(ns_key) = current_ns_key {
                     if let Some(b) = ns_builders.get_mut(ns_key) {
@@ -1140,36 +2272,29 @@ impl EvalSession {
                 Ok(v)
             }
             TopDecl::SBox { name, table, .. } => {
-                // Re-evaluate S-box tables that depend on sibling constants now in scope.
+                // DCL-12: evaluate S-box tables in the second pass (after consts are
+                // registered); reject non-integer cells instead of silently dropping them.
                 if let Some(elems) = table {
                     let key = ctx.key_for(name);
-                    let needs_eval = self
-                        .sboxes
-                        .get(&key)
-                        .is_some_and(|sb| sb.table.is_none());
-                    if needs_eval {
-                        let empty = HashSet::new();
-                        let mut vals = Vec::with_capacity(elems.len());
-                        let mut all_ok = true;
-                        for e in elems {
-                            let mut rw = e.clone();
-                            if !siblings.is_empty() {
-                                rewrite_expr(&mut rw, siblings, &empty);
-                            }
-                            if let Ok(v) = self.eval_expr_cf(&rw).and_then(|v| {
-                                v.as_i128().map_err(ControlFlow::Error)
-                            }) {
-                                vals.push(v);
-                            } else {
-                                all_ok = false;
-                                break;
-                            }
+                    let empty = HashSet::new();
+                    let mut vals = Vec::with_capacity(elems.len());
+                    for (idx, e) in elems.iter().enumerate() {
+                        let mut rw = e.clone();
+                        if !siblings.is_empty() {
+                            rewrite_expr(&mut rw, siblings, &empty);
                         }
-                        if all_ok {
-                            if let Some(sb) = self.sboxes.get_mut(&key) {
-                                sb.table = Some(vals);
-                            }
-                        }
+                        let v = self.eval_expr_cf(&rw)?;
+                        let n = v.as_i128().map_err(|_| {
+                            ControlFlow::Error(format!(
+                                "sbox `{name}` table entry {idx} must be an integer, got {} ({})",
+                                v.to_display_string(),
+                                v.type_name()
+                            ))
+                        })?;
+                        vals.push(n);
+                    }
+                    if let Some(sb) = self.sboxes.get_mut(&key) {
+                        sb.table = Some(vals);
                     }
                 }
                 Ok(Value::Unit)
@@ -1223,16 +2348,13 @@ impl EvalSession {
                     }
                 }
                 self.sync_namespace_builder(&ns_key, ns_builders);
-                let mut last = Value::Unit;
-                for item in body {
-                    last = self.eval_top_decl_in_ctx(
-                        &item.node,
-                        &child_ctx,
-                        &child_siblings,
-                        Some(&ns_key),
-                        ns_builders,
-                    )?;
-                }
+                let last = self.eval_decl_sequence_in_ctx(
+                    body,
+                    &child_ctx,
+                    &child_siblings,
+                    Some(&ns_key),
+                    ns_builders,
+                )?;
                 self.sync_namespace_builder(&ns_key, ns_builders);
                 if let Some(parent_key) = current_ns_key {
                     let final_map = ns_builders[&ns_key].snapshot();
@@ -1280,16 +2402,13 @@ impl EvalSession {
                     }
                 }
                 self.sync_namespace_builder(&ns_key, ns_builders);
-                let mut last = Value::Unit;
-                for item in body {
-                    last = self.eval_top_decl_in_ctx(
-                        &item.node,
-                        &child_ctx,
-                        &child_siblings,
-                        Some(&ns_key),
-                        ns_builders,
-                    )?;
-                }
+                let last = self.eval_decl_sequence_in_ctx(
+                    body,
+                    &child_ctx,
+                    &child_siblings,
+                    Some(&ns_key),
+                    ns_builders,
+                )?;
                 self.sync_namespace_builder(&ns_key, ns_builders);
                 if let Some(parent_key) = current_ns_key {
                     let final_map = ns_builders[&ns_key].snapshot();
@@ -1567,6 +2686,15 @@ impl EvalSession {
         }
         for (k, v) in &defs.sboxes {
             self.sboxes.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.inverse_pairs {
+            self.inverse_pairs.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &defs.scheme_inverse_redirects {
+            self.scheme_inverse_redirects.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &defs.scheme_inverse_blocked {
+            self.scheme_inverse_blocked.insert(k.clone(), v.clone());
         }
         for (k, v) in &defs.protocols {
             self.protocols.entry(k.clone()).or_insert_with(|| v.clone());
@@ -2156,9 +3284,9 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_stmt_for(&mut self, var: &Pattern, iter: &Spanned<Expr>, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
-        let items = self.eval_iterable(iter)?;
+        let mut it = self.eval_iterable_lazy(iter)?;
         let mut last = Value::Unit;
-        for item in items {
+        while let Some(item) = it.next_value() {
             self.tick()?;
             self.bind_pattern_assign(var, item)?;
             match self.eval_block_cf(body) {
@@ -2250,14 +3378,16 @@ impl EvalSession {
         Ok(Value::Int(r as i128))
     }
 
-    fn eval_iterable(&mut self, expr: &Spanned<Expr>) -> Result<Vec<Value>, ControlFlow> {
+    fn eval_iterable_lazy(&mut self, expr: &Spanned<Expr>) -> Result<LazyIter, ControlFlow> {
         let v = self.eval_expr_cf(expr)?;
         if dist::is_range_value(&v) {
-            return dist::range_to_vec(&v).map_err(ControlFlow::Error);
+            let (start, end, inclusive, reversed) =
+                dist::range_bounds(&v).map_err(ControlFlow::Error)?;
+            return Ok(LazyIter::range(start, end, inclusive, reversed));
         }
-        match v {
-            Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Ok(xs),
-            Value::Bytes(bs) => Ok(bs.into_iter().map(Value::Byte).collect()),
+        let items = match v {
+            Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
+            Value::Bytes(bs) => bs.into_iter().map(Value::Byte).collect(),
             Value::Matrix {
                 rows, cols, data, ..
             } => {
@@ -2265,14 +3395,27 @@ impl EvalSession {
                 for r in 0..rows {
                     out.push(Value::List(data[r * cols..(r + 1) * cols].to_vec()));
                 }
-                Ok(out)
+                out
             }
-            Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
-            other => Err(ControlFlow::Error(format!(
-                "value of type {} is not iterable",
-                other.type_name()
-            ))),
+            Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
+            other => {
+                return Err(ControlFlow::Error(format!(
+                    "value of type {} is not iterable",
+                    other.type_name()
+                )))
+            }
+        };
+        Ok(LazyIter::Items(items.into_iter()))
+    }
+
+    #[allow(dead_code)]
+    fn eval_iterable(&mut self, expr: &Spanned<Expr>) -> Result<Vec<Value>, ControlFlow> {
+        let mut it = self.eval_iterable_lazy(expr)?;
+        let mut out = Vec::new();
+        while let Some(v) = it.next_value() {
+            out.push(v);
         }
+        Ok(out)
     }
 
     fn bind_pattern_assign(&mut self, pat: &Pattern, val: Value) -> Result<(), ControlFlow> {
@@ -2600,12 +3743,38 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_expr_unary(&mut self, op: UnaryOp, expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        if op == UnaryOp::Inv {
+            let v = match self.eval_expr_cf(expr) {
+                Ok(v) => v,
+                Err(ControlFlow::Error(msg))
+                    if matches!(&expr.node, Expr::Ident(_) | Expr::Field { .. })
+                        && (msg.starts_with("undefined identifier:")
+                            || msg.starts_with("undefined function:")
+                            || msg.starts_with("field '")) =>
+                {
+                    return Err(ControlFlow::Error(format!(
+                        "E_INVERSE_NOT_FOUND: unknown inverse target ({msg})"
+                    )));
+                }
+                Err(e) => return Err(e),
+            };
+            return self.eval_inverse_value(v);
+        }
         let v = self.eval_expr_cf(expr)?;
         match op {
             UnaryOp::Neg => eval_unary_neg(v),
             UnaryOp::BitNot => eval_unary_bitnot(v),
             UnaryOp::Not => Ok(Value::Bool(!v.as_bool().map_err(ControlFlow::Error)?)),
-            UnaryOp::Inv => eval_unary_inv(&v),
+            UnaryOp::Inv => unreachable!(),
+        }
+    }
+
+    pub(crate) fn eval_inverse_value(&mut self, v: Value) -> Result<Value, ControlFlow> {
+        if matches!(v, Value::BuiltinFn(_) | Value::Closure { .. }) || is_inverse_value(&v) {
+            self.invert_function_value(v, None)
+                .map_err(ControlFlow::Error)
+        } else {
+            eval_unary_inv(&v)
         }
     }
 
@@ -2678,9 +3847,9 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_expr_comp(&mut self, elem: &Spanned<Expr>, var: &Pattern, iter: &Spanned<Expr>, filter: Option<&Spanned<Expr>>, is_set: bool) -> Result<Value, ControlFlow> {
-        let items = self.eval_iterable(iter)?;
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
+        let mut it = self.eval_iterable_lazy(iter)?;
+        let mut out = Vec::new();
+        while let Some(item) = it.next_value() {
             self.tick()?;
             self.push_scope();
             self.bind_pattern_local(var, item)?;
@@ -2816,7 +3985,25 @@ impl EvalSession {
             BinOp::Mul => eval_bin_mul(&lv, &rv),
             BinOp::Div => eval_bin_div(&lv, &rv),
             BinOp::Mod => eval_bin_mod(&lv, &rv),
-            BinOp::Pow => eval_bin_pow(&lv, &rv),
+            BinOp::Pow => {
+                if matches!(&lv, Value::BuiltinFn(_) | Value::Closure { .. })
+                    || is_inverse_value(&lv)
+                {
+                    let is_neg_one = match &rv {
+                        Value::Int(-1) => true,
+                        Value::BigInt(b) => *b == BigInt::from(-1),
+                        _ => false,
+                    };
+                    if is_neg_one {
+                        self.invert_function_value(lv, None)
+                            .map_err(ControlFlow::Error)
+                    } else {
+                        eval_bin_pow(&lv, &rv)
+                    }
+                } else {
+                    eval_bin_pow(&lv, &rv)
+                }
+            }
             BinOp::ClMul => eval_bin_clmul(&lv, &rv),
             BinOp::Xor => eval_bin_xor(&lv, &rv),
             BinOp::BitAnd => eval_bin_bitand(&lv, &rv),
@@ -2942,25 +4129,11 @@ impl EvalSession {
                 }))
             }
             Value::Bytes(bs) => {
+                // EVL-10: `a[lo..hi]` is always byte/element slicing (no bit/byte heuristic).
+                // Use explicit `a[i : w]` bit-range syntax for bit slices.
                 let len = bs.len() as i128;
-                let s_raw = start.unwrap_or(0);
-                let e_raw = end.unwrap_or(len);
-                // Smart bit-slice support for `SHA256(...)[0..64]`, `H(...)[0..128]`, `block[32..64]`!
-                if (e_raw > len || (s_raw > 0 && s_raw >= len))
-                    && e_raw <= len * 8
-                    && s_raw % 8 == 0
-                    && e_raw % 8 == 0
-                {
-                    let sb = (s_raw / 8).clamp(0, len) as usize;
-                    let eb = (e_raw / 8).clamp(0, len) as usize;
-                    return Ok(Value::Bytes(if sb <= eb {
-                        bs[sb..eb].to_vec()
-                    } else {
-                        Vec::new()
-                    }));
-                }
-                let s = s_raw.clamp(0, len) as usize;
-                let e = e_raw.clamp(0, len) as usize;
+                let s = start.unwrap_or(0).clamp(0, len) as usize;
+                let e = end.unwrap_or(len).clamp(0, len) as usize;
                 Ok(Value::Bytes(if s <= e {
                     bs[s..e].to_vec()
                 } else {
@@ -3358,6 +4531,20 @@ impl EvalSession {
         named_args: Vec<(String, Value)>,
         using_vals: Vec<(String, Value)>,
     ) -> Result<Value, String> {
+        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") {
+            let map_val = Value::Map(m.clone());
+            if let Some((target, wrt, remap, display)) = inverse_parts(&map_val) {
+                return self.invoke_inverse_value(
+                    &target,
+                    &wrt,
+                    &remap,
+                    &display,
+                    pos_args,
+                    named_args,
+                );
+            }
+            return Err("malformed inverse function value".to_string());
+        }
         // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
         if let Some(Value::Str(target)) = m.get("__call") {
             return stdlib::call_builtin(target, &pos_args, &named_args, self);
@@ -3762,9 +4949,13 @@ impl EvalSession {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("undefined sbox: {name}"))?;
-        let raw_x = pos_args
-            .first()
-            .ok_or_else(|| format!("sbox {name} expects 1 argument"))?;
+        if pos_args.len() != 1 {
+            return Err(format!(
+                "sbox {name} expects exactly 1 argument, got {}",
+                pos_args.len()
+            ));
+        }
+        let raw_x = &pos_args[0];
         let x = coerce_for_type_expr(raw_x.clone(), def.param.ty.as_ref(), self)?;
         if let Some(tbl) = &def.table {
             let idx = x.as_i128()? as usize;
@@ -4119,14 +5310,18 @@ impl EvalSession {
                     self.exec_proto_stmts(body, round_arrays, party_outputs)?;
                 }
                 ProtoStmt::LoopRound { var, range, body } => {
-                    let mut items = self.eval_iterable(range)?;
+                    let mut it = self.eval_iterable_lazy(range)?;
                     // When caller passed a shorter round array (e.g., 2 RoundUpdates for delta=4), cap to actual supplied rounds
-                    for xs in round_arrays.values() {
-                        if !xs.is_empty() && xs.len() < items.len() {
-                            items.truncate(xs.len());
+                    let cap = round_arrays
+                        .values()
+                        .filter(|xs| !xs.is_empty())
+                        .map(|xs| xs.len())
+                        .min();
+                    let mut idx = 0usize;
+                    while let Some(item) = it.next_value() {
+                        if cap.is_some_and(|c| idx >= c) {
+                            break;
                         }
-                    }
-                    for (idx, item) in items.into_iter().enumerate() {
                         self.tick()?;
                         self.define_local(var.clone(), item.clone());
                         let rnum = item.as_i128().unwrap_or((idx + 1) as i128) as u64;
@@ -4138,6 +5333,7 @@ impl EvalSession {
                         }
                         self.record_trace("round", format!("round {var}={rnum}"));
                         self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                        idx += 1;
                     }
                 }
                 ProtoStmt::Phase { name, body } => {
@@ -4218,11 +5414,12 @@ impl EvalSession {
     ) -> Result<Value, String> {
         if let Some(idx) = index {
             if let Expr::Range { .. } = &idx.node {
-                let items = self
-                    .eval_iterable(idx)
+                let mut it = self
+                    .eval_iterable_lazy(idx)
                     .map_err(|e| e.into_error_string())?;
-                let mut out = Vec::with_capacity(items.len());
-                for r in items {
+                let mut out = Vec::new();
+                while let Some(r) = it.next_value() {
+                    self.tick().map_err(|e| e.into_error_string())?;
                     self.push_scope();
                     self.define_local("r".to_string(), r);
                     let res = self.eval_expr(gen_expr);
@@ -4249,11 +5446,12 @@ impl EvalSession {
     ) -> Result<Value, String> {
         if let Some(idx) = index {
             if let Expr::Range { .. } = &idx.node {
-                let items = self
-                    .eval_iterable(idx)
+                let mut it = self
+                    .eval_iterable_lazy(idx)
                     .map_err(|e| e.into_error_string())?;
-                let mut out = Vec::with_capacity(items.len());
-                for r in items {
+                let mut out = Vec::new();
+                while let Some(r) = it.next_value() {
+                    self.tick().map_err(|e| e.into_error_string())?;
                     out.push(self.invoke_value(gen_callee, vec![r], Vec::new(), Vec::new())?);
                 }
                 return Ok(Value::List(out));
@@ -6069,6 +7267,27 @@ fn prefix_module_defs(
     }
 
     let mut defs = ImportedDefs::default();
+    for (k, v) in &child.inverse_pairs {
+        let nk = fn_map.get(k).cloned().unwrap_or_else(|| k.clone());
+        let nv = fn_map.get(v).cloned().unwrap_or_else(|| v.clone());
+        defs.inverse_pairs.insert(nk, nv);
+    }
+    for (k, v) in &child.scheme_inverse_redirects {
+        let nk = fn_map.get(k).cloned().unwrap_or_else(|| k.clone());
+        let nv = SchemeInverseRedirect {
+            target_key: fn_map
+                .get(&v.target_key)
+                .cloned()
+                .unwrap_or_else(|| v.target_key.clone()),
+            remap: v.remap.clone(),
+            display: v.display.clone(),
+        };
+        defs.scheme_inverse_redirects.insert(nk, nv);
+    }
+    for (k, v) in &child.scheme_inverse_blocked {
+        let nk = fn_map.get(k).cloned().unwrap_or_else(|| k.clone());
+        defs.scheme_inverse_blocked.insert(nk, v.clone());
+    }
     for (k, v) in &child.fns {
         if let Some(new_k) = fn_map.get(k) {
             let mut d = v.clone();
@@ -7653,11 +8872,21 @@ pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             if *b == 0 {
                 return Err(ControlFlow::Error("division by zero".to_string()));
             }
+            // EVL-09: floor division, paired with floored modulo.
             // EVL-02: Avoid panic on `i128::MIN / -1` by promoting to BigInt on overflow.
-            match a.checked_div(*b) {
-                Some(q) => Ok(Value::Int(q)),
-                None => Ok(bigint_to_value(BigInt::from(*a) / BigInt::from(*b))),
+            let (q, r) = match (a.checked_div(*b), a.checked_rem(*b)) {
+                (Some(q), Some(r)) => (BigInt::from(q), BigInt::from(r)),
+                _ => {
+                    let ba = BigInt::from(*a);
+                    let bb = BigInt::from(*b);
+                    (&ba / &bb, &ba % &bb)
+                }
+            };
+            let mut q_floor = q;
+            if !r.is_zero() && (r.is_negative() != b.is_negative()) {
+                q_floor -= BigInt::from(1u8);
             }
+            Ok(bigint_to_value(q_floor))
         }
         _ => {
             let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
@@ -7665,8 +8894,18 @@ pub(crate) fn eval_bin_div(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             if b.is_zero() {
                 return Err(ControlFlow::Error("division by zero".to_string()));
             }
-            Ok(bigint_to_value(a / b))
+            let r = floor_mod_big(&a, &b);
+            Ok(bigint_to_value((a - r) / b))
         }
+    }
+}
+
+fn floor_mod_big(a: &BigInt, b: &BigInt) -> BigInt {
+    let r = a % b;
+    if !r.is_zero() && (r.is_negative() != b.is_negative()) {
+        r + b
+    } else {
+        r
     }
 }
 
@@ -7678,14 +8917,17 @@ pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             if *b == 0 {
                 return Err(ControlFlow::Error("modulo by zero".to_string()));
             }
-            // EVL-02: Avoid panic on `i128::MIN % -1` or `b == i128::MIN` by falling back to BigInt.
-            match a.checked_rem_euclid(*b) {
-                Some(r) => Ok(Value::Int(r)),
-                None => Ok(bigint_to_value(math::mod_norm(
-                    &BigInt::from(*a),
-                    &BigInt::from(*b),
-                ))),
-            }
+            // EVL-09: floored modulo (same sign as divisor), paired with floor division.
+            let r = match a.checked_rem(*b) {
+                Some(r) => BigInt::from(r),
+                None => BigInt::from(*a) % BigInt::from(*b),
+            };
+            let r_floor = if !r.is_zero() && (r.is_negative() != b.is_negative()) {
+                r + BigInt::from(*b)
+            } else {
+                r
+            };
+            Ok(bigint_to_value(r_floor))
         }
         _ => {
             let a = value_to_bigint(lv).map_err(ControlFlow::Error)?;
@@ -7693,7 +8935,7 @@ pub(crate) fn eval_bin_mod(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             if b.is_zero() {
                 return Err(ControlFlow::Error("modulo by zero".to_string()));
             }
-            Ok(bigint_to_value(math::mod_norm(&a, &b)))
+            Ok(bigint_to_value(floor_mod_big(&a, &b)))
         }
     }
 }
@@ -8172,12 +9414,45 @@ pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
     }
 }
 
+fn shift_rotate_count(rv: &Value, op: &str) -> Result<BigInt, ControlFlow> {
+    let b = value_to_bigint(rv).map_err(ControlFlow::Error)?;
+    if b.is_negative() {
+        return Err(ControlFlow::Error(format!(
+            "E_SHIFT_INVALID_COUNT: `{op}` count must be non-negative, got {b}"
+        )));
+    }
+    Ok(b)
+}
+
+fn bounded_shift_count(b: &BigInt, width: usize, op: &str) -> Result<usize, ControlFlow> {
+    if *b > BigInt::from(width) {
+        return Err(ControlFlow::Error(format!(
+            "E_SHIFT_INVALID_COUNT: `{op}` count {b} must be in 0..={width} (width-bounded)"
+        )));
+    }
+    Ok(b.to_usize().unwrap_or(width))
+}
+
+fn bigint_shift_count(b: &BigInt, op: &str) -> Result<usize, ControlFlow> {
+    const MAX_BIGINT_SHIFT: usize = 1_000_000;
+    if *b > BigInt::from(MAX_BIGINT_SHIFT) {
+        return Err(ControlFlow::Error(format!(
+            "E_SHIFT_INVALID_COUNT: `{op}` count {b} exceeds limit {MAX_BIGINT_SHIFT}"
+        )));
+    }
+    Ok(b.to_usize().unwrap_or(MAX_BIGINT_SHIFT))
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    let cb = shift_rotate_count(&rv, "<<")?;
     match lv {
-        Value::Byte(a) => Ok(Value::Byte(if s >= 8 { 0 } else { a << s })),
+        Value::Byte(a) => {
+            let s = bounded_shift_count(&cb, 8, "<<")?;
+            Ok(Value::Byte(if s >= 8 { 0 } else { a << s }))
+        }
         Value::GfElem { val, deg, poly } => {
+            let s = bounded_shift_count(&cb, deg as usize, "<<")?;
             let r = if s >= deg as usize {
                 0
             } else {
@@ -8186,23 +9461,41 @@ pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
             Ok(Value::GfElem { val: r, deg, poly })
         }
         Value::Bytes(bs) => {
-            let bits = bs.len() * 8;
-            let mask = (BigInt::from(1u8) << bits) - 1;
+            let width = bs.len() * 8;
+            let s = bounded_shift_count(&cb, width, "<<")?;
+            if s >= width {
+                return Ok(Value::Bytes(vec![0u8; bs.len()]));
+            }
+            let mask = (BigInt::from(1u8) << width) - 1;
             let v = (BigInt::from_bytes_be(Sign::Plus, &bs) << s) & mask;
             Ok(Value::Bytes(bigint_to_be_bytes_fixed(&v, bs.len())))
         }
-        Value::Int(a) => Ok(Value::Int(a << s.min(127))),
-        Value::BigInt(b) => Ok(bigint_to_value(b << s)),
+        Value::Int(a) => {
+            let s = bounded_shift_count(&cb, 128, "<<")?;
+            if s >= 128 {
+                Ok(Value::Int(0))
+            } else {
+                Ok(Value::Int(((a as u128) << s) as i128))
+            }
+        }
+        Value::BigInt(b) => {
+            let s = bigint_shift_count(&cb, "<<")?;
+            Ok(bigint_to_value(b << s))
+        }
         other => Err(ControlFlow::Error(format!("'<<' unsupported for {}", other.type_name()))),
     }
 }
 
 #[inline(never)]
 pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)? as usize;
+    let cb = shift_rotate_count(&rv, ">>")?;
     match lv {
-        Value::Byte(a) => Ok(Value::Byte(if s >= 8 { 0 } else { a >> s })),
+        Value::Byte(a) => {
+            let s = bounded_shift_count(&cb, 8, ">>")?;
+            Ok(Value::Byte(if s >= 8 { 0 } else { a >> s }))
+        }
         Value::GfElem { val, deg, poly } => {
+            let s = bounded_shift_count(&cb, deg as usize, ">>")?;
             let r = if s >= deg as usize {
                 0
             } else {
@@ -8211,43 +9504,84 @@ pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
             Ok(Value::GfElem { val: r, deg, poly })
         }
         Value::Bytes(bs) => {
+            let width = bs.len() * 8;
+            let s = bounded_shift_count(&cb, width, ">>")?;
+            if s >= width {
+                return Ok(Value::Bytes(vec![0u8; bs.len()]));
+            }
             let v = BigInt::from_bytes_be(Sign::Plus, &bs) >> s;
             Ok(Value::Bytes(bigint_to_be_bytes_fixed(&v, bs.len())))
         }
-        Value::Int(a) => Ok(Value::Int(a >> s.min(127))),
-        Value::BigInt(b) => Ok(bigint_to_value(b >> s)),
+        Value::Int(a) => {
+            let s = bounded_shift_count(&cb, 128, ">>")?;
+            if s >= 128 {
+                Ok(Value::Int(if a < 0 { -1 } else { 0 }))
+            } else {
+                Ok(Value::Int(a >> s))
+            }
+        }
+        Value::BigInt(b) => {
+            let s = bigint_shift_count(&cb, ">>")?;
+            Ok(bigint_to_value(b >> s))
+        }
         other => Err(ControlFlow::Error(format!("'>>' unsupported for {}", other.type_name()))),
     }
 }
 
 #[inline(never)]
 pub(crate) fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)?;
+    let cb = shift_rotate_count(&rv, "<<<")?;
     match lv {
-        Value::Byte(a) => Ok(Value::Byte(a.rotate_left(s.rem_euclid(8) as u32))),
-        Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
-            val: math::gf_rotl(val, deg, s),
-            deg,
-            poly,
-        }),
-        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_left(&bs, s.max(0) as usize))),
-        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_left(s.rem_euclid(64) as u32)) as i128)),
+        Value::Byte(a) => {
+            let s = bounded_shift_count(&cb, 8, "<<<")?;
+            Ok(Value::Byte(a.rotate_left((s % 8) as u32)))
+        }
+        Value::GfElem { val, deg, poly } => {
+            let s = bounded_shift_count(&cb, deg as usize, "<<<")?;
+            Ok(Value::GfElem {
+                val: math::gf_rotl(val, deg, s as i128),
+                deg,
+                poly,
+            })
+        }
+        Value::Bytes(bs) => {
+            let width = bs.len() * 8;
+            let s = bounded_shift_count(&cb, width, "<<<")?;
+            Ok(Value::Bytes(rot_bytes_left(&bs, s % width.max(1))))
+        }
+        Value::Int(a) => {
+            let s = bounded_shift_count(&cb, 128, "<<<")?;
+            Ok(Value::Int(((a as u128).rotate_left((s % 128) as u32)) as i128))
+        }
         other => Err(ControlFlow::Error(format!("'<<<' unsupported for {}", other.type_name()))),
     }
 }
 
 #[inline(never)]
 pub(crate) fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
-    let s = rv.as_i128().map_err(ControlFlow::Error)?;
+    let cb = shift_rotate_count(&rv, ">>>")?;
     match lv {
-        Value::Byte(a) => Ok(Value::Byte(a.rotate_right(s.rem_euclid(8) as u32))),
-        Value::GfElem { val, deg, poly } => Ok(Value::GfElem {
-            val: math::gf_rotr(val, deg, s),
-            deg,
-            poly,
-        }),
-        Value::Bytes(bs) => Ok(Value::Bytes(rot_bytes_right(&bs, s.max(0) as usize))),
-        Value::Int(a) => Ok(Value::Int(((a as u64).rotate_right(s.rem_euclid(64) as u32)) as i128)),
+        Value::Byte(a) => {
+            let s = bounded_shift_count(&cb, 8, ">>>")?;
+            Ok(Value::Byte(a.rotate_right((s % 8) as u32)))
+        }
+        Value::GfElem { val, deg, poly } => {
+            let s = bounded_shift_count(&cb, deg as usize, ">>>")?;
+            Ok(Value::GfElem {
+                val: math::gf_rotr(val, deg, s as i128),
+                deg,
+                poly,
+            })
+        }
+        Value::Bytes(bs) => {
+            let width = bs.len() * 8;
+            let s = bounded_shift_count(&cb, width, ">>>")?;
+            Ok(Value::Bytes(rot_bytes_right(&bs, s % width.max(1))))
+        }
+        Value::Int(a) => {
+            let s = bounded_shift_count(&cb, 128, ">>>")?;
+            Ok(Value::Int(((a as u128).rotate_right((s % 128) as u32)) as i128))
+        }
         other => Err(ControlFlow::Error(format!("'>>>' unsupported for {}", other.type_name()))),
     }
 }

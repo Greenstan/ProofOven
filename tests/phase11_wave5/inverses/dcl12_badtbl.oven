@@ -1,0 +1,3 @@
+level L1
+
+sbox BadTbl(x: Byte) -> Byte = [0, "oops", 3]

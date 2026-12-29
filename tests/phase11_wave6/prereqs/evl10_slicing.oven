@@ -1,0 +1,22 @@
+level L1
+
+fn split_bytes_ok(b: Bits(64)) -> (Bits(32), Bits(32)):
+  lo = b[0 : 32]
+  hi = b[32 : 32]
+  (lo, hi)
+
+fn join_back(b: Bits(64)) -> Bits(64):
+  lo = b[0 : 32]
+  hi = b[32 : 32]
+  hi || lo
+
+test "EVL-10 explicit byte vs bit slicing":
+  assert(hex"0102"[0..2] == hex"0102")
+  assert(hex"0102"[0..1] == hex"01")
+  assert(hex"0102"[1..2] == hex"02")
+  assert(hex"0102"[0 : 16] == hex"0102")
+  assert(hex"0102"[0 : 8] == hex"01")
+  assert(hex"0102"[0:8] == hex"01")
+  assert(0x1234[4 : 8] == 0x23)
+  assert(join_back(0x11223344AABBCCDD:64) == 0xAABBCCDD11223344:64)
+  true

@@ -1,0 +1,7 @@
+level L1
+
+fn collapse(x: Byte) -> Byte:
+  return Byte(x & 0x0f)
+
+f_inv = collapse^-1
+assert(f_inv(Byte(3)) == Byte(3))

@@ -41,7 +41,7 @@ protocol PingPongChain(rounds: Nat)
 
 // 3. Algorithmic input generator (both function & yield style)
 fn gen_msg(r: Nat) -> Bits(64):
-  SHA256(r || 0xABCD:16)[0..64]
+  SHA256(r || 0xABCD:16)[0 : 64]
 
 fn gen_stream(count: Nat):
   for r in 1..=count:

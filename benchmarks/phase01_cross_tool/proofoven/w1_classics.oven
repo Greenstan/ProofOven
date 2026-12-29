@@ -27,7 +27,7 @@ fn feistel_dec(l: Bits(64), r: Bits(64), keys: Bits(64)[*], f) -> (Bits(64), Bit
     (l, r) = (r xor f(l, k), l)
   return (l, r)
 
-f_round = (x, k) => SHA256(x || k)[0..64]
+f_round = (x, k) => SHA256(x || k)[0 : 64]
 pt = Alpha26("ATTACKATDAWNPROOFOVENBENCHMARK")
 k_vig = Alpha26("LEMON")
 ks = [0x0102030405060708:64, 0x1112131415161718:64, 0x2122232425262728:64, 0x3132333435363738:64]

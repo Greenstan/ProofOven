@@ -1,0 +1,9 @@
+level L1
+
+test "G08 lazy reversed ranges":
+  assert([ x | x in reversed(0..4) ] == [3, 2, 1, 0])
+  assert([ x | x in reversed(1..=4) ] == [4, 3, 2, 1])
+  assert([ x | x in reversed(4..4) ] == [])
+  assert(reverse([1, 2, 3]) == [3, 2, 1])
+  assert(reversed("abc") == "cba")
+  true

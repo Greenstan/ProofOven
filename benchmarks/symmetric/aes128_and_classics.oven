@@ -44,7 +44,7 @@ module SymmetricBenchmarks:
     return (l, r)
 
   fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
-    SHA256(x || k)[0..64]
+    SHA256(x || k)[0 : 64]
 
   // 4. Full From-Scratch AES-128 (NIST FIPS 197)
   type State = Byte[4][4]

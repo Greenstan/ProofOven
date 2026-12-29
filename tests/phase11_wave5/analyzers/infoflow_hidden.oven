@@ -1,0 +1,18 @@
+level L2
+
+scheme Cipher is SymEnc:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  enc(k: Byte[16], m: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(m, k)
+  dec(k: Byte[16], c: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(c, k)
+
+protocol HiddenCiphertext:
+  round 1:
+    P:
+      k <-$ uniform(Byte[16])
+      sk <-$ uniform(Byte[16])
+      ct = Cipher.enc(k, sk)
+    P -> V: ct

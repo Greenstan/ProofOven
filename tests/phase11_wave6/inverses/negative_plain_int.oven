@@ -1,0 +1,4 @@
+level L1
+fn bad(x: Int) -> Int:
+  (x + 3) % 10
+bad_inv = inv(bad)

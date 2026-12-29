@@ -40,8 +40,8 @@ import std.hash.SHA256
 recombined = rsa_crt_recombine(2, 3, 3, 5)
 assert(recombined == 8, "cross-cell rsa_crt_recombine failed")
 
-key = SHA256("proofoven-literate-key")[0..128]
-pt  = SHA256("proofoven-literate-msg")[0..128]
+key = SHA256("proofoven-literate-key")[0 : 128]
+pt  = SHA256("proofoven-literate-msg")[0 : 128]
 ct  = AES128.encrypt(pt, key)
 dec = AES128.decrypt(ct, key)
 assert(dec == pt, "AES128 encrypt/decrypt round-trip failed")

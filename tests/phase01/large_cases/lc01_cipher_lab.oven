@@ -72,7 +72,7 @@ module CipherLab:
     return (l, r)
 
   fn sha_f(x: Bits(64), k: Bits(64)) -> Bits(64):
-    SHA256(x || k)[0..64]
+    SHA256(x || k)[0 : 64]
 
   fn arx_f(x: Bits(64), k: Bits(64)) -> Bits(64):
     ((x <<< 13) xor (k >>> 7)) + (x xor k)

@@ -155,6 +155,12 @@ enum Mode:
   GCM
 ```
 
+### Arithmetic, Bitwise & Slicing Semantics
+
+- **Division / modulo pairing (floor semantics):** `/` and `%` use floor division and floored modulo, so `(a / b) * b + a % b == a` for all non-zero `b`, and the remainder has the sign of the divisor (e.g. `-7 / 2 == -4`, `-7 % 2 == 1`, `-3 % -5 == -3`). On typed rings (`Z(n)`, `Word(w)`, `GF`), `% n` normalizes within the ring.
+- **Width-bounded shifts & rotates:** `<<`, `>>`, `<<<`, `>>>` require a non-negative count no larger than the operand width (`Byte`: 8, `Int`: 128, `Bytes`: `8 * len`, `Word(w)`: `w`); out-of-range counts raise `E_SHIFT_INVALID_COUNT`. Rotating an `Int` uses its full 128-bit width. For unbounded `BigInt` values any non-negative count (up to 1,000,000) is accepted.
+- **Explicit byte vs bit slicing:** `a[lo..hi]` is always element/byte slicing (`hex"0102"[0..1] == hex"01"`), never a bit slice. Use the explicit bit-range form `a[i : w]` (start bit `i`, width `w` bits, MSB-first) for bit slices, e.g. `SHA256(x)[0 : 64]` or `block[32 : 32]`.
+
 ### `hex"..."` Byte Literals & Width-Aware `Byte`
 
 - **`hex"..."` / `HEX"..."` literals** decode directly into byte arrays and ignore spaces and `_` separators for readability (`hex"0011 22_33"` equals `hex"00112233"`).
@@ -242,11 +248,16 @@ only_a = A - B
 symdiff = A xor B
 is_sub = common <= A
 
-// Bit and array slicing
+// Explicit bit slicing (`a[i : w]` = start bit, width); `a[lo..hi]` is byte/element slicing
 fn split_block(b: Bits(128)) -> (Bits(64), Bits(64)):
-  left  = b[0..64]
-  right = b[64..128]
+  left  = b[0 : 64]
+  right = b[64 : 64]
   return (left, right)
+
+// Ranges are lazy in `for` loops and comprehensions (bounded by `--max-steps`);
+// `reversed(range)` iterates in reverse without materializing:
+for i in reversed(0..4):
+  assert(i <= 3)
 
 // Range forms: exclusive `0..4` => [0, 1, 2, 3], inclusive `1..=4` => [1, 2, 3, 4]
 ```

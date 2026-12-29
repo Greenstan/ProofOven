@@ -245,6 +245,18 @@ pub fn xor_bytes_slice(a: &[u8], b: &[u8]) -> Result<Vec<u8>, String> {
     Ok(a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect())
 }
 
+fn checked_size(v: &Value, what: &str) -> Result<usize, String> {
+    let n = v.as_i128()?;
+    if n < 0 {
+        return Err(format!("{what} must be non-negative, got {n}"));
+    }
+    let n = usize::try_from(n).map_err(|_| format!("{what} out of range: {n}"))?;
+    if n > 1_000_000 {
+        return Err(format!("{what} {n} exceeds limit 1000000"));
+    }
+    Ok(n)
+}
+
 pub fn call(
     name: &str,
     pos_args: &[Value],
@@ -280,6 +292,70 @@ pub fn call(
             let bs = pos_args.first().ok_or("Utf8.decode expects bytes")?.as_bytes()?;
             let s = String::from_utf8(bs).map_err(|e| format!("Utf8.decode error: {e}"))?;
             Ok(Value::Str(s))
+        })(),
+        "__bit_slice" => (|| {
+            if pos_args.len() != 3 {
+                return Err("__bit_slice(base, start, width) expects 3 arguments".to_string());
+            }
+            let start = pos_args[1].as_i128()?;
+            let width = pos_args[2].as_i128()?;
+            if start < 0 {
+                return Err(format!("bit slice start must be non-negative, got {start}"));
+            }
+            if width < 0 {
+                return Err(format!("bit slice width must be non-negative, got {width}"));
+            }
+            let width_u = usize::try_from(width).map_err(|_| "bit slice width out of range".to_string())?;
+            let start_u = usize::try_from(start).map_err(|_| "bit slice start out of range".to_string())?;
+            match &pos_args[0] {
+                Value::Bytes(bs) => {
+                    let total_bits = bs.len() * 8;
+                    let end = start_u.checked_add(width_u).ok_or("bit slice range overflow")?;
+                    if end > total_bits {
+                        return Err(format!(
+                            "bit slice [{start} : {width}] out of bounds for {total_bits}-bit value"
+                        ));
+                    }
+                    if width_u == 0 {
+                        return Ok(Value::Bytes(Vec::new()));
+                    }
+                    if start_u % 8 == 0 && width_u % 8 == 0 {
+                        let sb = start_u / 8;
+                        let eb = sb + width_u / 8;
+                        return Ok(Value::Bytes(bs[sb..eb].to_vec()));
+                    }
+                    let all = BigInt::from_bytes_be(Sign::Plus, bs);
+                    let shift = total_bits - end;
+                    let mask = (BigInt::from(1u8) << width_u) - 1u8;
+                    let seg = (all >> shift) & mask;
+                    Ok(bigint_to_value(seg))
+                }
+                Value::Byte(b) => {
+                    let total = 8usize;
+                    let end = start_u.checked_add(width_u).ok_or("bit slice range overflow")?;
+                    if end > total {
+                        return Err(format!(
+                            "bit slice [{start} : {width}] out of bounds for 8-bit value"
+                        ));
+                    }
+                    let mask = (BigInt::from(1u8) << width_u) - 1u8;
+                    let seg = (BigInt::from(*b) >> (total - end)) & mask;
+                    Ok(bigint_to_value(seg))
+                }
+                Value::Int(_) | Value::BigInt(_) => {
+                    let val = value_to_bigint(&pos_args[0])?;
+                    if width_u == 0 {
+                        return Ok(Value::Int(0));
+                    }
+                    let mask = (BigInt::from(1u8) << width_u) - 1u8;
+                    let seg = (val >> start_u) & mask;
+                    Ok(bigint_to_value(seg))
+                }
+                other => Err(format!(
+                    "bit slice expects Bytes/Int/Byte base, got {}",
+                    other.type_name()
+                )),
+            }
         })(),
         "to_bytes_be" => (|| {
             let x = value_to_bigint(pos_args.first().ok_or("to_bytes_be expects (x, len)")?)?;
@@ -371,7 +447,7 @@ pub fn call(
             if pos_args.len() != 2 {
                 return Err("chunks(xs, n) expects 2 arguments".to_string());
             }
-            let n = pos_args[1].as_i128()? as usize;
+            let n = checked_size(&pos_args[1], "chunks size")?;
             if n == 0 {
                 return Err("chunks size must be > 0".to_string());
             }
@@ -389,7 +465,10 @@ pub fn call(
         })(),
         "pad_pkcs7" => (|| {
             let mut bs = pos_args.first().ok_or("pad_pkcs7 expects (bs, blk)")?.as_bytes()?;
-            let blk = pos_args.get(1).ok_or("pad_pkcs7 expects block size")?.as_i128()? as usize;
+            let blk = checked_size(
+                pos_args.get(1).ok_or("pad_pkcs7 expects block size")?,
+                "pad_pkcs7 block size",
+            )?;
             if blk == 0 || blk > 255 {
                 return Err("pad_pkcs7 block size must be 1..=255".to_string());
             }

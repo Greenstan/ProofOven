@@ -434,32 +434,18 @@ fn g11_phase11_reserved_attrs_emit_unimplemented_attr() {
         );
     }
 
-    // Still reserved until Phase 11 Step 5: `@inverse`.
-    let cases = [(
-        "inverse",
-        "@inverse(enc)\nfn dec(c): return c\n",
-        "Phase 11 Step 5",
-    )];
-
-    for (label, src, expected_step) in cases {
-        let (_, diags) = check_src(src);
-        let d = diags
-            .iter()
-            .find(|d| d.code == "E_UNIMPLEMENTED_ATTR")
-            .unwrap_or_else(|| {
-                panic!("expected E_UNIMPLEMENTED_ATTR for `{label}`, got: {diags:#?}")
-            });
-        assert_eq!(
-            d.verdict_impact,
-            OvenVerdict::Underbaked,
-            "E_UNIMPLEMENTED_ATTR must have Underbaked verdict for `{label}`"
-        );
-        assert!(
-            d.message.contains(expected_step),
-            "expected `{expected_step}` in message for `{label}`, got: {}",
-            d.message
-        );
-    }
+    // Phase 11 Step 5: `@inverse` is now active and accepted cleanly.
+    let (_, inv_diags) = check_src(
+        "fn enc(c: Byte) -> Byte: return c\n@inverse(enc)\nfn dec(c: Byte) -> Byte: return c\n",
+    );
+    assert!(
+        !inv_diags.iter().any(|d| d.code == "E_UNIMPLEMENTED_ATTR"),
+        "@inverse must be Active (no E_UNIMPLEMENTED_ATTR), got: {inv_diags:#?}"
+    );
+    assert!(
+        inv_diags.is_empty(),
+        "valid @inverse pair should typecheck cleanly, got: {inv_diags:#?}"
+    );
 }
 
 #[test]
@@ -713,10 +699,10 @@ fn registry_metadata_invariants() {
             spec.status
         );
     }
-    let inv_spec = lookup_attr("inverse").expect("missing reserved attr `inverse`");
+    let inv_spec = lookup_attr("inverse").expect("missing active attr `inverse`");
     assert!(
-        matches!(inv_spec.status, AttrStatus::Reserved { .. }),
-        "`inverse` must stay Reserved until Step 5, got: {:?}",
+        matches!(inv_spec.status, AttrStatus::Active),
+        "`inverse` must be Active after Step 5, got: {:?}",
         inv_spec.status
     );
 
@@ -835,15 +821,22 @@ fn audit_repro_fixtures_emit_expected_attr_diagnostics() {
     assert!(t13_diags.iter().any(|d| d.code == "E_ATTR_INVALID_ARG"));
     assert!(t13_diags.iter().any(|d| d.code == "E_UNKNOWN_ATTR"));
 
-    // `audit-3/t15.oven`: `@inverse(a)` -> E_UNIMPLEMENTED_ATTR; `@one_way`, `@latex` & `@allow(scheme_missing_inverse)` active.
+    // `audit-3/t15.oven`: `@inverse(a)` is now active; `@one_way`, `@latex` & `@allow(scheme_missing_inverse)` active.
     let t15_src =
         std::fs::read_to_string(root.join("tests/audit/audit-3/t15.oven")).expect("read t15.oven");
     let (_, t15_diags) = check_src(&t15_src);
-    let unimpl: Vec<_> = t15_diags
-        .iter()
-        .filter(|d| d.code == "E_UNIMPLEMENTED_ATTR")
-        .collect();
-    assert_eq!(unimpl.len(), 1, "expected 1 E_UNIMPLEMENTED_ATTR (`@inverse`) for t15.oven, got: {t15_diags:#?}");
+    assert!(
+        !t15_diags.iter().any(|d| d.code == "E_UNIMPLEMENTED_ATTR"),
+        "@inverse must be active for t15.oven, got: {t15_diags:#?}"
+    );
+    // `audit-3/t16.oven`: `@inverse(a)` references an unknown function -> E_INVERSE_NOT_FOUND.
+    let t16_src =
+        std::fs::read_to_string(root.join("tests/audit/audit-3/t16.oven")).expect("read t16.oven");
+    let (_, t16_diags) = check_src(&t16_src);
+    assert!(
+        t16_diags.iter().any(|d| d.code == "E_INVERSE_NOT_FOUND"),
+        "unknown @inverse target in t16.oven must emit E_INVERSE_NOT_FOUND, got: {t16_diags:#?}"
+    );
 
     // Scenario unknown inline bracket attribute `[seed = 1, zorp = 2]` catches `zorp` as E_UNKNOWN_ATTR.
     let sc_src = r#"

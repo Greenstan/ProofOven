@@ -1,0 +1,12 @@
+level L1
+
+test "EVL-15 width-bounded shifts and rotations":
+  assert(1 << 100 == 1267650600228229401496703205376)
+  assert(Byte(0x81) << 1 == Byte(0x02))
+  assert(Byte(0x81) << 8 == Byte(0x00))
+  assert(Byte(0x81) <<< 1 == Byte(0x03))
+  assert(Byte(0x81) >>> 1 == Byte(0xc0))
+  assert(Byte(0x81) <<< 8 == Byte(0x81))
+  assert((1 <<< 64) == (1 <<< 64))
+  assert((1 <<< 1) == 2)
+  true

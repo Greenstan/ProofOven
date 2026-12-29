@@ -21,8 +21,8 @@ fn inv_shift_rows_4x4(s: Byte[4][4]) -> Byte[4][4]:
 
 // 3. Bit & array slicing
 fn split_and_swap(block: Bits(64)) -> Bits(64):
-  lo = block[0..32]
-  hi = block[32..64]
+  lo = block[0 : 32]
+  hi = block[32 : 32]
   return hi || lo
 
 // 4. Filtered 1D comprehension & set comprehension

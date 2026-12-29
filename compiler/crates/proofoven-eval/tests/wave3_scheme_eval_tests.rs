@@ -421,11 +421,9 @@ check()
             args: Vec::new(),
         },
     )))));
-    assert_vm_ast_err_contains(
-        "scheme_inv_deferred_err",
-        &call_inv_ast,
-        "function inversion (S1.encrypt^-1) is not yet supported until Phase 11 Step 5",
-    );
+    // Wave 6 Tier C derives the inverse of `encrypt(x, k) = x + k` over Int.
+    let inv_val = assert_vm_ast_eq("scheme_inv_tier_c", &call_inv_ast);
+    assert_eq!(inv_val, Value::Int(10));
 }
 
 #[test]

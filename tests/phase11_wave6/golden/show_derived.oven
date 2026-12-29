@@ -1,0 +1,11 @@
+level L1
+
+fn shift_add(c: Z_26, k: Z_26) -> Z_26:
+  (c + k) % 26
+
+fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ shift_add(c, k) | c in pt ]
+
+test "golden derived source":
+  pt = [1, 5, 25]
+  assert(inv(caesar_enc)(caesar_enc(pt, 3), 3) == pt)

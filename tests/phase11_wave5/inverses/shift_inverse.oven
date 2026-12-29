@@ -1,0 +1,17 @@
+level L1
+
+scheme Shift is SymEnc:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(pt, k)
+  decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(ct, k)
+
+k = hex"000102030405060708090a0b0c0d0e0f"
+pt = hex"00112233445566778899aabbccddeeff"
+ct = Shift.encrypt(k, pt)
+assert(Shift.encrypt^-1(k, ct) == pt)
+assert(Shift.decrypt^-1(k, pt) == ct)
+assert(Shift.encrypt^-1(k, Shift.encrypt(k, pt)) == pt)

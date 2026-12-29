@@ -1,0 +1,4 @@
+level L1
+
+sbox T(x: Byte) -> Byte = [0, 1, 2]
+assert(T(1, 2) == 1)
