@@ -1,0 +1,13 @@
+level L2
+module M(secparam lambda = 256):
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem t
+    assuming DDH(G)
+    claim: G0 ~=_c G0
+    bound: 1 / 2^100
+  proof:
+    by admit
+  refine t:
+    target: classical 256 bits

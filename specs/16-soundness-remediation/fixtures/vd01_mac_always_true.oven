@@ -1,0 +1,8 @@
+level L1
+scheme S is MAC:
+  fn keygen() -> Bits(128):
+    return <-$ Bits(128)
+  fn tag(k: Bits(128), m: Bits(128)) -> Bits(128):
+    return m xor k
+  fn verify(k: Bits(128), m: Bits(128), t: Bits(128)) -> Bool:
+    return true

@@ -1,0 +1,8 @@
+[package]
+name = "forge-cert"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+proofoven-certcheck = { path = "../../../../compiler/crates/proofoven-certcheck" }
+serde_json = "1"

@@ -1,0 +1,99 @@
+{
+  "schema_version": 2,
+  "rigor_level": "L3",
+  "protocol_name": "P",
+  "theorem_name": "forged_v2",
+  "typed_ir_blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+  "proof_pure_digest": "1d5a227133ce8d2ec8c157a2353b0657d690b42f278110f848086477bf350df7",
+  "claim_start": "Real",
+  "claim_end": "Ideal",
+  "games": {
+    "Ideal": {
+      "name": "Ideal",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "x",
+          "domain": {
+            "kind": "bits",
+            "n": 128
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "x"
+          }
+        }
+      ]
+    },
+    "Real": {
+      "name": "Real",
+      "params": [],
+      "private_state": [
+        "a"
+      ],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "a",
+          "domain": {
+            "kind": "bits",
+            "n": 1
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "a"
+          }
+        }
+      ]
+    }
+  },
+  "declared_assumptions": [],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {}
+  },
+  "hops": [
+    {
+      "from_game": "Real",
+      "to_game": "Ideal",
+      "loss": {
+        "const_part": {
+          "num": "0",
+          "den": "1"
+        },
+        "terms": {}
+      },
+      "evidence": {
+        "kind": "statistical_v2",
+        "rule": {
+          "kind": "failure_union_bound",
+          "count": 1,
+          "per_step": {
+            "num": "0",
+            "den": "1"
+          }
+        },
+        "distance_bound": {
+          "const_part": {
+            "num": "0",
+            "den": "1"
+          },
+          "terms": {}
+        }
+      }
+    }
+  ],
+  "axioms": [],
+  "lrat_proofs": []
+}

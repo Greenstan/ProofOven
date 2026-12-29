@@ -1,0 +1,20 @@
+level L2
+module M(secparam lambda = 128):
+  assumption FakeEntanglement:
+    game Real:
+      x <-$ Z_q
+      return x
+    game Ideal:
+      x <-$ Z_q
+      return x
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem t
+    assuming FakeEntanglement
+    claim: G0 ~=_c G0
+    bound: Adv(FakeEntanglement)
+  proof:
+    by admit
+  refine t:
+    target: quantum 128 bits

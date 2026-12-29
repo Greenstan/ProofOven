@@ -1,0 +1,21 @@
+level L3
+
+module OTP_Width(secparam lambda = 128):
+
+  game Real_Weak:
+    m = 0xdeadbeefdeadbeefdeadbeefdeadbeef:128
+    k <-$ Bits(1)
+    c = k xor m
+    return c
+
+  game Ideal_Uniform:
+    c <-$ Bits(128)
+    return c
+
+  theorem one_bit_key_is_perfect
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_Weak === Ideal_Uniform
+    bound:   0
+  proof:
+    Real_Weak
+      ~> Ideal_Uniform by egg | loss: 0

@@ -1,0 +1,15 @@
+level L2
+game Real:
+  k <-$ Bits(128)
+  ct = AES128.encrypt(m, k)
+  return ct
+game Ideal:
+  ct <-$ Bits(128)
+  return ct
+theorem weak_key_prp
+  assuming PRP(AES128)
+  threat IND-CPA adversary (PPT)
+  claim: Real ~= Ideal
+  bound: Adv(PRP(AES128))
+proof:
+  Real ~> Ideal by reduce PRP(AES128) | loss: Adv(PRP(AES128))

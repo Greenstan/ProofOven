@@ -1,0 +1,11 @@
+level L1
+protocol PSI_CA_FakeVerify:
+  state: last_round = 0, acc = 0
+  round r in 1..=delta:
+    L: (C_r, pi_L) <-$ enc(X_r)
+    L -> S: (r, C_r, pi_L)
+    S: verify r == last_round + 1 else abort("replay")
+       verify len(pi_L) > 0 else abort("bad_zkp")
+       acc = acc + C_r
+       last_round = r
+    S -> L: (r, acc)

@@ -1,0 +1,6 @@
+level L1
+fn circle_math(d: Int) -> (Int, Int):
+  r = 2
+  area = r * r * d
+  perim = (r * d) % 26
+  return (area, perim)

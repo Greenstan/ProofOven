@@ -1,0 +1,11 @@
+level L1
+fn sign_twice(sk: Int) -> (Int, Int):
+  r = 7
+  s1 = (sk + r) % 101
+  s2 = (sk * 3 + r) % 101
+  return (s1, s2)
+
+fn circle_math(r: Int) -> (Int, Int):
+  a = r * r
+  b = r % 26
+  return (a, b)

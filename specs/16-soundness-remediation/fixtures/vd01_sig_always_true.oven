@@ -1,0 +1,10 @@
+level L1
+scheme S is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    pk <-$ Bits(128)
+    return (pk, sk)
+  fn sign(sk: Bits(128), m: Bits(128)) -> Bits(128):
+    return m xor sk
+  fn verify(pk: Bits(128), m: Bits(128), sig: Bits(128)) -> Bool:
+    return true

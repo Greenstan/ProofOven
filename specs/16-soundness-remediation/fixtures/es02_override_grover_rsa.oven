@@ -1,0 +1,16 @@
+level L2
+import std.assump.RSA
+module M(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem t
+    assuming RSA
+    claim: G0 ~=_c G0
+    bound: Adv(RSA)
+  proof:
+    by admit
+  refine t:
+    target: classical 128 bits
+    estimators:
+      RSA = Grover(4096)

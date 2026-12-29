@@ -1,0 +1,9 @@
+level L1
+scheme Xor8 is SymEnc:
+  keygen() -> Byte:
+    k <-$ Byte
+    return k
+  encrypt(pt: Byte[*], k: Byte) -> Byte[*]:
+    [ b xor k | b in pt ]
+  decrypt(ct: Byte[*], k: Byte) -> Byte[*]:
+    [ b xor k | b in ct ]

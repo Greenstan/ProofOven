@@ -1,0 +1,7 @@
+level L1
+
+scheme Det1 is SymEnc:
+  encrypt(k: Byte[16], m: Bytes) -> Bytes:
+    return xor_bytes(m, k)
+  decrypt(k: Byte[16], ct: Bytes) -> Bytes:
+    return xor_bytes(ct, k)

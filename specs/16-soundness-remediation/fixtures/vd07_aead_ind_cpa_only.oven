@@ -1,0 +1,9 @@
+level L1
+scheme S is AEAD:
+  fn keygen() -> Bits(128):
+    return <-$ Bits(128)
+  fn encrypt(pt: Bits(128), key: Bits(128)) -> Bits(128):
+    n <-$ Bits(128)
+    return (pt xor key) xor n
+  fn decrypt(ct: Bits(128), key: Bits(128)) -> Bits(128):
+    return ct xor key

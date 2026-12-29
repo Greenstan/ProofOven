@@ -1,0 +1,26 @@
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+import std.assump.DLOG
+
+// Identical to example 06 Part B except the replay guard variable is named `lr`
+// and its abort message is "stale" (no keyword replay/nonce/fresh/last_round).
+protocol RepeatedSchnorrRenamed(G: PrimeOrderGroup(lambda), n: Nat)
+  assuming DLOG(G)
+  threat   malicious static (1-of-2, PPT)
+:
+  state: transcript = 0, lr = 0
+
+  round r in 1..=n:
+    P: k <-$ Z_q
+       R = g^k
+    P -> V: (r, R)
+    V: verify r == lr + 1 else abort("stale")
+       e <-$ Z_q
+    V -> P: e
+    P: s = k + e * sk
+    P -> V: s
+    V: verify g^s == R * pk^e else abort("bad_response")
+       transcript = SHA256(transcript || R.to_hex())
+       lr = r
+       output r

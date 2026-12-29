@@ -1,0 +1,10 @@
+level L1
+import std.ec.Ristretto255
+protocol K(G: PrimeOrderGroup(lambda)):
+  round 1:
+    A: pk2 = pk
+       output sk_s
+test "default keys":
+  r = K(G = Ristretto255)()
+  print("sk_s output:", r.A.output)
+  assert(r.A.output == 1)

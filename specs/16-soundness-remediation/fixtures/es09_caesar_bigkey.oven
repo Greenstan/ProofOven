@@ -1,0 +1,9 @@
+level L1
+scheme Caesar128 is SymEnc:
+  keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  encrypt(pt: Z_26[*], k: Bits(128)) -> Z_26[*]:
+    [ (c + (k % 26)) % 26 | c in pt ]
+  decrypt(ct: Z_26[*], k: Bits(128)) -> Z_26[*]:
+    [ (c + 26 - (k % 26)) % 26 | c in ct ]

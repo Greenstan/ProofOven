@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "rigor_level": "L3",
+  "protocol_name": "ElgamalIndCpa",
+  "theorem_name": "elgamal_ind_cpa",
+  "typed_ir_blake3": "4b6a8c70bf5458ba531d5fc9b2efcb53570a0afbba770ce57c926305b32c731a",
+  "proof_pure_digest": "7653666b18bd44ced2561ec10db83186f619d686954328bef5932a92dc93dac4",
+  "claim_start": "FakeStart",
+  "claim_end": "FakeStart",
+  "declared_assumptions": [
+    "DDH(G)"
+  ],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {
+      "Adv(DDH(G))": {
+        "num": "1",
+        "den": "1"
+      }
+    }
+  },
+  "hops": [],
+  "axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "lrat_proofs": []
+}

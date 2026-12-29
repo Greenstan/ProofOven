@@ -1,0 +1,15 @@
+level L1
+import std.ec.Ristretto255
+
+protocol P(G: PrimeOrderGroup(lambda))
+  assuming DLOG
+  threat semi-honest
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+       H = std.legacy["MD5"]("msg")
+    P -> V: (A, H)
+
+sk = 424242
+pk = Ristretto255.G * sk

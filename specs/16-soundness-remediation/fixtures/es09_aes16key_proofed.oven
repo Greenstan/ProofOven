@@ -1,0 +1,11 @@
+level L1
+fn expand(k: Byte[2]) -> Byte[16]:
+  return k || [ 0x00:8 | _ in 0..14 ]
+scheme WeakKeyAES is SymEnc:
+  keygen() -> Byte[2]:
+    k <-$ Byte[2]
+    return k
+  encrypt(pt: Byte[16], k: Byte[2]) -> Byte[16]:
+    AES128.encrypt(pt, expand(k))
+  decrypt(ct: Byte[16], k: Byte[2]) -> Byte[16]:
+    [ b | b in AES128.decrypt(ct, expand(k)) ]

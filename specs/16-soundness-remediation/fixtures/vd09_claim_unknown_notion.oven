@@ -1,0 +1,22 @@
+level L1
+import std.text.Alpha26
+
+scheme ShiftCipher:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+
+  fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c + k) % 26 | c in pt ]
+
+  fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c - k + 26) % 26 | c in ct ]
+
+test "Caesar round-trip":
+  pt = Alpha26("HELLO")
+  ct = ShiftCipher.encrypt(pt, 3)
+  assert(Alpha26.decode(ct) == "KHOOR", "expected KHOOR")
+  assert(ShiftCipher.decrypt(ct, 3) == pt, "decrypt mismatch")
+
+theorem shift_secure
+  claim: ShiftCipher is NOT_A_NOTION

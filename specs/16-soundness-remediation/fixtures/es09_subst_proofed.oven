@@ -1,0 +1,15 @@
+level L1
+scheme Subst is SymEnc:
+  keygen() -> Z_26[26]:
+    p = [ i | i in 0..26 ]
+    for i in 0..25:
+      j <-$ uniform(i..26)
+      (p[i], p[j]) = (p[j], p[i])
+    return p
+  encrypt(pt: Z_26[*], perm: Z_26[26]) -> Z_26[*]:
+    [ perm[c] | c in pt ]
+  decrypt(ct: Z_26[*], perm: Z_26[26]) -> Z_26[*]:
+    inv = [ 0 | _ in 0..26 ]
+    for i in 0..26:
+      inv[perm[i]] = i
+    return [ inv[c] | c in ct ]

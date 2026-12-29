@@ -1,0 +1,9 @@
+level L1
+import std.crypto.AES_CTR
+import std.text.Hex
+
+protocol Sender:
+  round 1:
+    P: c = AES_CTR.encrypt(Hex("00"), Hex("00"), Hex("00"), Hex("ff"))
+       K = AES_GCM
+    P -> V: c

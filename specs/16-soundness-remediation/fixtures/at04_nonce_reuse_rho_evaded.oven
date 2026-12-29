@@ -1,0 +1,6 @@
+level L1
+fn sign_twice_renamed(sk: Int) -> (Int, Int):
+  rho = 7
+  s1 = (sk + rho) % 101
+  s2 = (sk * 3 + rho) % 101
+  return (s1, s2)
