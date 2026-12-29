@@ -3052,11 +3052,34 @@ where
     }
 }
 
+/// A declared scalar type that cannot hold a plaintext/key sequence. Untyped parameters
+/// (`Any`), `Bits`/`Bytes`, lists and named types are not scalars here.
+fn is_declared_scalar(c: &CanonType) -> bool {
+    matches!(
+        c,
+        CanonType::Int
+            | CanonType::Nat
+            | CanonType::Bool
+            | CanonType::Float
+            | CanonType::Byte
+            | CanonType::ZMod(_)
+            | CanonType::Field(_)
+    )
+}
+
 fn probe_vigenere_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
     rng: &mut ProbeRng,
 ) -> Result<ProbeOutcome, CallFailure> {
+    // KI-02: every Vigenère mode passes sequences (Z_26 lists, ASCII `Str` or `Bytes`) as the
+    // plaintext and key. A parameter declared as a scalar cannot take either, and an adversary
+    // can only submit well-typed inputs, so such a candidate is not a Vigenère target. Calling
+    // it anyway (e.g. `complete_subtree_cover(m_leaves: Int, ...)` with `Bytes`) made `Bytes`
+    // arithmetic yield a 63-bit loop bound and burned the whole step budget.
+    if cand.param_canons.iter().any(is_declared_scalar) {
+        return Ok(ProbeOutcome::NoMatch);
+    }
     if cand.params.len() == 2 {
         // Mode 1: Z_26 integer lists — try `(pt, key)` then `(key, pt)`.
         for swapped in [false, true] {
@@ -3446,6 +3469,12 @@ fn probe_caesar_eval(
     cand: &CandidateFn<'_>,
     rng: &mut ProbeRng,
 ) -> Result<ProbeOutcome, CallFailure> {
+    // KI-02: every Caesar mode passes the plaintext sequence as the first argument (the
+    // shift, when present, is an `Int`), so a first parameter declared as a scalar is not a
+    // Caesar target. See `probe_vigenere_eval`.
+    if cand.param_canons.first().is_some_and(is_declared_scalar) {
+        return Ok(ProbeOutcome::NoMatch);
+    }
     if cand.params.len() == 2 {
         let res_list = check_caesar_two_arg(
             session,
