@@ -22,3 +22,10 @@ module SubstitutionCipher:
         if key[i] == c:
           out = i
       return out % 26
+
+  theorem subst_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: SubstScheme is IND_CPA
+    bound: 0
+  proof:
+    by admit("wave5 attack fixture")

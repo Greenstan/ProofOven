@@ -101,7 +101,9 @@ fn l3_xor_otp_bakes_emits_cert_and_verifies_with_source_and_lean() {
     );
     let bj = parse_json(&bake);
     assert_eq!(bj["ok"], true);
-    assert_eq!(bj["verdict"], "Proofed");
+    // Step 4 claims semantics: `scheme S is SymEnc` alone is not a security claim;
+    // the correctness gate still runs and records the discharged obligation.
+    assert_eq!(bj["verdict"], "NoClaims");
     assert_eq!(bj["level"], "L3");
     let entries = bj["scheme_correctness"]
         .as_array()
@@ -252,7 +254,7 @@ fn l3_add_mod_otp_certifies_alternative_subtraction_form_by_algebraic_proof() {
     );
     let j = parse_json(&out);
     assert_eq!(j["ok"], true);
-    assert_eq!(j["verdict"], "Proofed");
+    assert_eq!(j["verdict"], "NoClaims");
     let entries = j["scheme_correctness"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["accepted"], true);
@@ -366,7 +368,8 @@ fn l2_scheme_correctness_gate_is_unchanged() {
     let j = parse_json(&out);
     assert_eq!(j["level"], "L2");
     assert_eq!(j["ok"], true);
-    assert_eq!(j["verdict"], "Proofed");
+    // Under Step 4 claims semantics a contract-only scheme has no security claim.
+    assert_eq!(j["verdict"], "NoClaims");
     // No L3 correctness certificate/gate at L2.
     let entries = j["scheme_correctness"].as_array().expect("scheme_correctness");
     assert!(entries.is_empty(), "L2 must not gate on L3 correctness: {entries:?}");

@@ -1781,6 +1781,11 @@ fn analyze_cipher_functions_via_eval(
         }
         // Scheme dispatch is gated by declared kind + method role, never by method name
         // heuristics. Bare top-level/module functions retain their existing behavior.
+        // A scheme `decrypt` method is excluded from one-sided cipher probes (it is an
+        // inverse helper), but is still collected by the Feistel probe so 3-round
+        // enc/dec pairs can be checked for the pairwise Luby-Rackoff CCA distinguisher.
+        let is_scheme_decrypt =
+            cand.scheme.is_some() && matches!(cand.method_role(), Some("decrypt"));
         if let Some(sc) = &cand.scheme {
             if let Some(kind) = sc.kind
                 && !matches!(kind, SchemeKind::SymEnc | SchemeKind::BlockCipher)
@@ -1791,7 +1796,6 @@ fn analyze_cipher_functions_via_eval(
                 cand.method_role(),
                 Some(
                     "keygen"
-                        | "decrypt"
                         | "encapsulate"
                         | "decapsulate"
                         | "sign"
@@ -1809,26 +1813,28 @@ fn analyze_cipher_functions_via_eval(
             continue;
         }
 
-        // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`, 1-query CPA + exact key recovery)
-        match probe_vigenere_eval(&mut session, cand) {
-            ProbeOutcome::Witness(mut w) => {
-                tag_scheme_witness(cand, &mut w);
-                witnesses.push(w);
-                continue;
+        if !is_scheme_decrypt {
+            // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`, 1-query CPA + exact key recovery)
+            match probe_vigenere_eval(&mut session, cand) {
+                ProbeOutcome::Witness(mut w) => {
+                    tag_scheme_witness(cand, &mut w);
+                    witnesses.push(w);
+                    continue;
+                }
+                ProbeOutcome::DecryptHelper => continue,
+                ProbeOutcome::NoMatch => {}
             }
-            ProbeOutcome::DecryptHelper => continue,
-            ProbeOutcome::NoMatch => {}
-        }
 
-        // 2. Caesar / monoalphabetic shift (`BRK-19`, KPA + exhaustive key recovery)
-        match probe_caesar_eval(&mut session, cand) {
-            ProbeOutcome::Witness(mut w) => {
-                tag_scheme_witness(cand, &mut w);
-                witnesses.push(w);
-                continue;
+            // 2. Caesar / monoalphabetic shift (`BRK-19`, KPA + exhaustive key recovery)
+            match probe_caesar_eval(&mut session, cand) {
+                ProbeOutcome::Witness(mut w) => {
+                    tag_scheme_witness(cand, &mut w);
+                    witnesses.push(w);
+                    continue;
+                }
+                ProbeOutcome::DecryptHelper => continue,
+                ProbeOutcome::NoMatch => {}
             }
-            ProbeOutcome::DecryptHelper => continue,
-            ProbeOutcome::NoMatch => {}
         }
 
         // 3. Feistel 1-round & 2-round CPA (`BRK-21`), collecting survivors for 3-round CCA
@@ -1843,6 +1849,9 @@ fn analyze_cipher_functions_via_eval(
                 continue;
             }
             FeistelCpaOutcome::NotFeistel => {}
+        }
+        if is_scheme_decrypt {
+            continue;
         }
 
         // 4. Generic bounded brute force (`BRK-22`) + type-derived keyspace warnings.

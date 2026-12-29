@@ -7,3 +7,17 @@ module AffineScalar:
 
   fn affine_dec(ct: Z_26) -> Z_26:
     return (21 * (ct + 19)) % 26
+
+  scheme AffineScheme is SymEnc:
+    fn encrypt(pt: Z_26) -> Z_26:
+      return affine_enc(pt)
+
+    fn decrypt(ct: Z_26) -> Z_26:
+      return affine_dec(ct)
+
+  theorem affine_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: AffineScheme is IND_CPA
+    bound: 0
+  proof:
+    by admit("wave5 attack fixture")
