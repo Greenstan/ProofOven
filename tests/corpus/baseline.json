@@ -5408,6 +5408,10 @@
       "specs/15-semantic-core-and-security-notions/plan.md#block02": {
         "status": "planned",
         "tag": "planned"
+      },
+      "specs/16-soundness-remediation/plan.md#block01": {
+        "status": "planned",
+        "tag": "planned"
       }
     },
     "stdlib": {
@@ -8913,8 +8917,8 @@
         "checked": 0,
         "failed": 0,
         "ok": 0,
-        "planned": 19,
-        "total": 19
+        "planned": 20,
+        "total": 20
       },
       "stdlib": {
         "checked": 13,
@@ -8941,7 +8945,7 @@
     "checked": 882,
     "failed": 167,
     "ok": 715,
-    "planned": 19,
-    "total": 901
+    "planned": 20,
+    "total": 902
   }
 }

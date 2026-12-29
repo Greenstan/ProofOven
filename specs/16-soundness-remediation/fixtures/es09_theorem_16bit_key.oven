@@ -1,7 +1,7 @@
 level L2
 game Real:
   k <-$ Bits(16)
-  ct = AES128.encrypt(m, k || 0:112)
+  ct = AES128.encrypt(pt = m, key = k || 0:112)
   return ct
 game Ideal:
   ct <-$ Bits(128)

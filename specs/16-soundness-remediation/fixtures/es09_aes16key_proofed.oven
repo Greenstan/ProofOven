@@ -6,6 +6,6 @@ scheme WeakKeyAES is SymEnc:
     k <-$ Byte[2]
     return k
   encrypt(pt: Byte[16], k: Byte[2]) -> Byte[16]:
-    AES128.encrypt(pt, expand(k))
+    AES128.encrypt(pt = pt, key = expand(k))
   decrypt(ct: Byte[16], k: Byte[2]) -> Byte[16]:
-    [ b | b in AES128.decrypt(ct, expand(k)) ]
+    [ b | b in AES128.decrypt(ct = ct, key = expand(k)) ]

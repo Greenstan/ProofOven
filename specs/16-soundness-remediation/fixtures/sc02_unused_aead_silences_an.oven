@@ -4,6 +4,6 @@ import std.text.Hex
 
 protocol Sender:
   round 1:
-    P: c = AES_CTR.encrypt(Hex("00"), Hex("00"), Hex("00"), Hex("ff"))
+    P: c = AES_CTR.encrypt(key = Hex("00"), iv = Hex("00"), data = Hex("ff"))
        K = AES_GCM
     P -> V: c

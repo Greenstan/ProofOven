@@ -2,7 +2,7 @@ level L2
 fn MyAES128(m: Bits(128), k: Bits(128)) -> Bits(128):
   m xor k
 fn CodesignAES(m: Byte[16], k: Byte[16]) -> Byte[16]:
-  AES128.encrypt(m, k)
+  AES128.encrypt(pt = m, key = k)
 game Real:
   k <-$ Bits(128)
   ct = m xor k
