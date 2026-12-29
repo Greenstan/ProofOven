@@ -7,6 +7,7 @@ pub mod bigo;
 pub mod diag;
 pub mod diag_registry;
 pub mod flow;
+pub mod freshness;
 pub mod invert;
 pub mod limits;
 pub mod lower;

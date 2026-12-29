@@ -360,8 +360,18 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         category: DiagnosticCategory::SyntaxTypePurity,
         emitter_crate: "proofoven-ir",
         status: DiagnosticStatus::Active,
-        meaning: "Affine freshness violation: randomness sampled via `<-$` is passed as the nonce/randomness argument to two separate encryption/AEAD/signing/commitment calls, masks two distinct plaintexts via `xor`/`xor_bytes` (two-time pad), or is sampled outside a loop and reused as a nonce/mask inside the loop",
-        recommended_fix: "Sample a fresh independent randomness value via `<-$` inside the loop or before each encryption, signature, or masking call",
+        meaning: "One-time key/nonce reuse: a value sampled via `<-$` (including aliases, sliced subranges, and values flowing through helper `fn`s, scheme methods, or self-hosted stdlib bodies such as `OTP.encrypt`) is reused as a `OneTimeMask` pad across distinct plaintexts, reused as a `UniqueNonce` argument in two encryption/AEAD/signing/commitment calls, or sampled outside a loop/comprehension/lambda and consumed inside it; disjoint slices of one sample do not conflict and decrypting a ciphertext produced with the same pad is allowed. `@roles(pad = \"k\")` / `@roles(key = \"k\")` override inferred parameter policies; `@allow(two_time_pad)` downgrades intentional reuse to `W_TYPE_KEY_REUSE_ALLOWED`",
+        recommended_fix: "Sample a fresh independent randomness value via `<-$` inside the loop or before each encryption, signature, or masking call, or split one pad into provably disjoint slices; use `@roles(pad/key = ...)` when role inference needs correction",
+    },
+    DiagnosticSpec {
+        code: "W_TYPE_KEY_REUSE_ALLOWED",
+        severity: Severity::Warning,
+        verdict_hint: "",
+        category: DiagnosticCategory::SyntaxTypePurity,
+        emitter_crate: "proofoven-ir",
+        status: DiagnosticStatus::Active,
+        meaning: "`@allow(two_time_pad)` downgraded a one-time key/nonce reuse (`OneTimeMask` or `UniqueNonce`) to a warning; the program runs, but any theorem whose game contains it cannot be `PROOFED`/`BAKED` with loss 0",
+        recommended_fix: "Remove `@allow(two_time_pad)` and sample a fresh independent randomness value per consumer, or keep the suppression only for teaching/attack demos and expect the bake verdict to remain burnt/underbaked",
     },
     DiagnosticSpec {
         code: "E_PROOF_IMPURE_IO",
@@ -3111,6 +3121,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         status: DiagnosticStatus::Active,
         meaning: "Verified monoalphabetic substitution break: the substitution table is recovered from chosen/known plaintext (or frequency analysis plus hill climbing) and re-verified on a fresh plaintext, despite a `26!`-sized keyspace",
         recommended_fix: "Do not use substitution ciphers for confidentiality; use `AES128`/`ChaCha20` (AEAD)",
+    },
+    DiagnosticSpec {
+        code: "BRK-25",
+        severity: Severity::Error,
+        verdict_hint: "`sym` (freshness)",
+        category: DiagnosticCategory::CryptanalysisProtocolZk,
+        emitter_crate: "proofoven-cryptanalysis",
+        status: DiagnosticStatus::Active,
+        meaning: "Verified two-time pad / additive-mask reuse: a reused `<-$` pad yields `c1 xor c2 == m1 xor m2` (or `c1 - c2 == m1 - m2 mod n`) on fresh random messages re-executed through `proofoven-eval`",
+        recommended_fix: "Sample a fresh independent one-time pad/mask per message (or use an IND-CPA authenticated encryption scheme); never reuse a `OneTimeMask` sample",
     },
 ];
 

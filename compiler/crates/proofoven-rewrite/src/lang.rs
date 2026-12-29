@@ -126,6 +126,12 @@ define_language! {
         "ggm_encode"          = GgmEncode([Id; 2]),
         "ggm_handle"          = GgmHandle([Id; 2]),
 
+        // Opaque n-ary function calls (`(opaque head (opaque_args ...))`) so
+        // arbitrary `.oven` calls lower to parseable CryptoLang terms.
+        "opaque"              = OpaqueCall([Id; 2]),
+        "opaque_args"         = OpaqueArgs([Id; 2]),
+        "opaque_nil"          = OpaqueNil,
+
         // Variables & domain tags (kept last so keywords match first)
         Symbol(Symbol),
     }
@@ -611,7 +617,10 @@ impl CryptoAnalysis {
             | CryptoLang::KzgOpen(_)
             | CryptoLang::KzgPair(_)
             | CryptoLang::GgmEncode(_)
-            | CryptoLang::GgmHandle(_) => Sort::Unknown,
+            | CryptoLang::GgmHandle(_)
+            | CryptoLang::OpaqueCall(_)
+            | CryptoLang::OpaqueArgs(_)
+            | CryptoLang::OpaqueNil => Sort::Unknown,
             CryptoLang::Symbol(sym) => {
                 if parse_dist_token(sym.as_str()).is_some() {
                     Sort::Dist

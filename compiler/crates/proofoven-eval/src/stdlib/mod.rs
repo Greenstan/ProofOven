@@ -971,6 +971,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     byte_dom.insert("__call".to_string(), Value::Str("Byte".to_string()));
     env.insert("Byte".to_string(), Value::Map(byte_dom));
     env.insert("Bits".to_string(), make_builtin_fn("BitsType"));
+    env.insert("Bytes".to_string(), make_builtin_fn("BytesType"));
     env.insert("Set".to_string(), make_builtin_fn("SetType"));
     env.insert("Elem".to_string(), make_domain("Elem", None));
     env.insert("Nat".to_string(), make_domain("Nat", None));
@@ -1667,6 +1668,19 @@ fn call_builtin_impl(
             let mut m = BTreeMap::new();
             m.insert("__type".to_string(), Value::Str("BitsDomain".to_string()));
             m.insert("width".to_string(), Value::Int(bits));
+            Ok(Value::Map(m))
+        }
+        "BytesType" => {
+            let nbytes = pos_args
+                .first()
+                .ok_or("Bytes(n) expects 1 argument")?
+                .as_i128()?;
+            if nbytes < 0 || nbytes > 1_048_576 {
+                return Err(format!("Bytes(n) length out of range: {nbytes}"));
+            }
+            let mut m = BTreeMap::new();
+            m.insert("__type".to_string(), Value::Str("BitsDomain".to_string()));
+            m.insert("width".to_string(), Value::Int(nbytes * 8));
             Ok(Value::Map(m))
         }
         "SetType" => {

@@ -52,19 +52,33 @@ fn hop_verified(report: &proofoven_prover::ProverReport) -> bool {
 
 #[test]
 fn pc01_width_mismatch_and_unknown_width_are_rejected() {
-    for rel in [
-        "specs/16-soundness-remediation/fixtures/pc01_otp_width_egg.oven",
-        "specs/16-soundness-remediation/fixtures/pc01_otp_onebit.oven",
-    ] {
-        let report = compile_and_prove(&load_repo_file(rel));
-        assert_ne!(report.verdict, OvenVerdict::Baked, "{rel} must not bake");
-        assert!(
-            has_diag(&report, "E_PROVER_REWRITE_FAIL"),
-            "{rel}: expected rewrite rejection, got {:?}",
-            report.diagnostics
-        );
-        assert!(!hop_verified(&report), "{rel}: OTP hop must not be verified");
-    }
+    // Known 1-bit key vs known 128-bit literal message: genuine typed mismatch -> Burnt.
+    let width_rel = "specs/16-soundness-remediation/fixtures/pc01_otp_width_egg.oven";
+    let report = compile_and_prove(&load_repo_file(width_rel));
+    assert_ne!(report.verdict, OvenVerdict::Baked, "{width_rel} must not bake");
+    assert!(
+        has_diag(&report, "E_PROVER_REWRITE_FAIL"),
+        "{width_rel}: expected rewrite rejection, got {:?}",
+        report.diagnostics
+    );
+    assert!(!hop_verified(&report), "{width_rel}: OTP hop must not be verified");
+
+    // `pc01_otp_onebit.oven` has an untyped free message symbol, so the width
+    // side-condition cannot be decided: fail closed as unchecked (Underbaked), never bake.
+    let onebit_rel = "specs/16-soundness-remediation/fixtures/pc01_otp_onebit.oven";
+    let report = compile_and_prove(&load_repo_file(onebit_rel));
+    assert_eq!(
+        report.verdict,
+        OvenVerdict::Underbaked,
+        "{onebit_rel}: unknown message width should fail closed as Underbaked, got {:?}",
+        report.diagnostics
+    );
+    assert!(
+        has_diag(&report, "E_PROVER_UNCHECKED_TACTIC"),
+        "{onebit_rel}: expected E_PROVER_UNCHECKED_TACTIC, got {:?}",
+        report.diagnostics
+    );
+    assert!(!hop_verified(&report), "{onebit_rel}: OTP hop must not be verified");
 
     // A hop that only changes the width of a uniform distribution must be rejected.
     let width_change = r#"
@@ -112,9 +126,15 @@ module UnknownWidth:
     Real_Weak ~> Ideal_Uniform by egg | loss: 0
 "#;
     let rep = compile_and_prove(unknown_width);
-    assert_ne!(rep.verdict, OvenVerdict::Baked);
+    assert_eq!(
+        rep.verdict,
+        OvenVerdict::Underbaked,
+        "unknown-width diagnostics: {:?}",
+        rep.diagnostics
+    );
     assert!(
-        has_diag(&rep, "E_PROVER_REWRITE_FAIL"),
+        has_diag(&rep, "E_PROVER_UNCHECKED_TACTIC")
+            && !has_diag(&rep, "E_PROVER_REWRITE_FAIL"),
         "unknown-width diagnostics: {:?}",
         rep.diagnostics
     );

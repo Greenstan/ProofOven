@@ -316,13 +316,24 @@ impl DeepCryptoExpr {
                     acc
                 } else if args.is_empty() {
                     sanitize_sexp_atom(fn_name)
-                } else {
+                } else if is_native_grammar_app(fn_name, args.len()) {
                     let inner = args
                         .iter()
                         .map(DeepCryptoExpr::to_sexp)
                         .collect::<Vec<_>>()
                         .join(" ");
                     format!("({} {inner})", sanitize_sexp_atom(fn_name))
+                } else {
+                    // Encode arbitrary n-ary calls in the grammar's opaque-call form so
+                    // every lowered `.oven` game expression is parseable by CryptoLang.
+                    let mut args_list = "opaque_nil".to_string();
+                    for a in args.iter().rev() {
+                        args_list = format!("(opaque_args {} {args_list})", a.to_sexp());
+                    }
+                    format!(
+                        "(opaque {} {args_list})",
+                        sanitize_sexp_atom(fn_name)
+                    )
                 }
             }
         }
@@ -426,6 +437,19 @@ impl DeepCryptoExpr {
             }
         }
     }
+}
+
+fn is_native_grammar_app(fn_name: &str, arity: usize) -> bool {
+    matches!(
+        fn_name,
+        "$bvlit" | "opaque_args" if arity == 2
+    ) || matches!(
+        (fn_name, arity),
+        ("neg" | "bneg" | "bnot" | "not" | "ginv" | "inv" | "ntt" | "intt" | "ro_hash" | "sponge_pad" | "chop" | "md_chop" | "blind_handle" | "fst" | "snd", 1)
+            | ("xor" | "and" | "or" | "badd" | "bsub" | "bmul" | "rotl" | "rotr" | "shl" | "shr" | "concat" | "add" | "sub" | "mul" | "pow" | "mod" | "gexp" | "gmul" | "pairing" | "tdp_eval" | "tdp_inv" | "pedersen_commit" | "gl_bit" | "pair" | "seq" | "ro" | "lazy_ro" | "eager_ro" | "presample" | "indep_ro" | "ro_repeat" | "comp" | "pkg_seq" | "par" | "hybrid" | "inline" | "prf_stretch" | "prg_stretch" | "tape_read" | "tape_step" | "ro_lookup" | "itree_reject" | "pr_bad" | "perm_eval" | "bc_eval" | "sim_perm" | "lazy_perm" | "ggm_encode" | "ggm_handle", 2)
+            | ("ro_dom_sep" | "paillier_rerand" | "gm_rerand" | "elgamal_rerand" | "lwe_sample" | "fo_enc" | "fo_derand_enc" | "frame_bind" | "ro_commit" | "presample_val" | "itree_branch" | "game_let" | "game_rename" | "hcoeff_adv" | "good_ratio" | "em_enc" | "cbc_block" | "chop_md" | "md_comp", 3)
+            | ("aead_enc" | "aead_dec" | "table_put" | "ro_reprogram" | "sponge_absorb" | "agm_rep" | "agm_pair_check" | "kzg_open" | "kzg_pair", 4)
+    )
 }
 
 fn lean_str(s: &str) -> String {
@@ -598,6 +622,20 @@ fn expr_to_atom_name(e: &DeepCryptoExpr) -> String {
     }
 }
 
+fn decode_opaque_args(
+    expr: DeepCryptoExpr,
+    out: &mut Vec<DeepCryptoExpr>,
+) -> Result<(), String> {
+    match expr {
+        DeepCryptoExpr::App(ref head, ref args) if head == "opaque_args" && args.len() == 2 => {
+            out.push(args[0].clone());
+            decode_opaque_args(args[1].clone(), out)
+        }
+        DeepCryptoExpr::Var(ref name) if name == "opaque_nil" => Ok(()),
+        other => Err(format!("malformed opaque argument list: {:?}", other)),
+    }
+}
+
 fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result<DeepCryptoExpr, String> {
     // Special binder forms: `(sample x D body)` and `(game_let x rhs body)`
     if head == "sample" && args.len() == 3 {
@@ -611,6 +649,14 @@ fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result
         let rhs = args.pop().unwrap();
         let var = expr_to_atom_name(&args.pop().unwrap());
         return Ok(DeepCryptoExpr::LetBind(var, Box::new(rhs), Box::new(body)));
+    }
+    if head == "opaque" && args.len() == 2 {
+        let args_list = args.pop().unwrap();
+        let fn_expr = args.pop().unwrap();
+        let fn_name = expr_to_atom_name(&fn_expr);
+        let mut out_args = Vec::new();
+        decode_opaque_args(args_list, &mut out_args)?;
+        return Ok(DeepCryptoExpr::App(fn_name, out_args));
     }
 
     // Unary ops (1 arg)
@@ -2555,6 +2601,9 @@ pub enum GameEquivResult {
         lhs_expr: DeepCryptoExpr,
         rhs_expr: DeepCryptoExpr,
         reason: String,
+        /// Present when the failure is a fail-closed unchecked gap (unknown
+        /// width/modulus or a residual lowering/parse gap), not a proven mismatch.
+        unchecked_reason: Option<String>,
     },
 }
 
@@ -2602,6 +2651,88 @@ fn normalize_sample_binders_for_rewrite(expr: &DeepCryptoExpr) -> DeepCryptoExpr
 /// 1. Canonicalizing both game ASTs (alpha-renaming, dead pure assign elim, independent commuting, branch norm).
 /// 2. Checking structural equality of canonicalized games / lowered `DeepCryptoExpr`s.
 /// 3. Lowering to `CryptoLang` S-exprs and running `proofoven_rewrite::prove_equiv` + `replay_trace`.
+fn expr_has_unknown_domain(expr: &DeepCryptoExpr) -> bool {
+    let mut bound = BTreeSet::new();
+    expr_has_unknown_domain_rec(expr, &mut bound)
+}
+
+fn expr_has_unknown_domain_rec(expr: &DeepCryptoExpr, bound: &mut BTreeSet<String>) -> bool {
+    match expr {
+        DeepCryptoExpr::Var(name) => {
+            !bound.contains(name)
+                && proofoven_rewrite::parse_var_type_tag(name).is_none()
+                && proofoven_rewrite::parse_typed_literal(name).is_none()
+                && proofoven_rewrite::parse_dist_token(name).is_none()
+        }
+        DeepCryptoExpr::Const(_) => false,
+        DeepCryptoExpr::UnOp(_, e) => expr_has_unknown_domain_rec(e, bound),
+        DeepCryptoExpr::BinOp(_, l, r) => {
+            expr_has_unknown_domain_rec(l, bound) || expr_has_unknown_domain_rec(r, bound)
+        }
+        DeepCryptoExpr::LetBind(x, r, b) => {
+            if expr_has_unknown_domain_rec(r, bound) {
+                return true;
+            }
+            let inserted = bound.insert(x.clone());
+            let res = expr_has_unknown_domain_rec(b, bound);
+            if inserted {
+                bound.remove(x);
+            }
+            res
+        }
+        DeepCryptoExpr::Sample(x, dist, b) => {
+            if proofoven_rewrite::parse_dist_token(dist).is_none() {
+                return true;
+            }
+            let inserted = bound.insert(x.clone());
+            let res = expr_has_unknown_domain_rec(b, bound);
+            if inserted {
+                bound.remove(x);
+            }
+            res
+        }
+        DeepCryptoExpr::App(f, args) => {
+            if f == "effect_bind" && args.len() == 3 {
+                if expr_has_unknown_domain_rec(&args[1], bound) {
+                    return true;
+                }
+                if let DeepCryptoExpr::Var(binder) = &args[0] {
+                    let inserted = bound.insert(binder.clone());
+                    let res = expr_has_unknown_domain_rec(&args[2], bound);
+                    if inserted {
+                        bound.remove(binder);
+                    }
+                    return res;
+                }
+                return expr_has_unknown_domain_rec(&args[2], bound);
+            }
+            args.iter().any(|a| expr_has_unknown_domain_rec(a, bound))
+        }
+    }
+}
+
+fn classify_unchecked_reason(
+    e1: &DeepCryptoExpr,
+    e2: &DeepCryptoExpr,
+    reason: &str,
+) -> Option<String> {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("failed to parse")
+        || lower.contains("could not parse")
+        || lower.contains("malformed opaque")
+    {
+        return Some(format!(
+            "lowered game expression could not be parsed by CryptoLang ({reason}); treat as an unchecked lowering gap"
+        ));
+    }
+    if expr_has_unknown_domain(e1) || expr_has_unknown_domain(e2) {
+        return Some(format!(
+            "a width or modulus is unknown/untyped, so the rewrite side condition cannot be checked ({reason})"
+        ));
+    }
+    None
+}
+
 pub fn check_adjacent_games_equiv(
     g1: &[Spanned<Stmt>],
     g2: &[Spanned<Stmt>],
@@ -2645,11 +2776,16 @@ pub fn check_adjacent_games_equiv_with_params(
                 rhs_expr: e2,
                 trace,
             },
-            Err(err) => GameEquivResult::NotEquivalent {
-                lhs_expr: e1,
-                rhs_expr: e2,
-                reason: format!("rewrite trace replay failed: {err}"),
-            },
+            Err(err) => {
+                let reason = format!("rewrite trace replay failed: {err}");
+                let unchecked_reason = classify_unchecked_reason(&e1, &e2, &reason);
+                GameEquivResult::NotEquivalent {
+                    lhs_expr: e1,
+                    rhs_expr: e2,
+                    reason,
+                    unchecked_reason,
+                }
+            }
         },
         other => {
             // Congruence fallback: when both games share identical leading `(sample v d ...)`
@@ -2673,10 +2809,12 @@ pub fn check_adjacent_games_equiv_with_params(
                 }
                 EquivOutcome::Proved(_) => unreachable!(),
             };
+            let unchecked_reason = classify_unchecked_reason(&e1, &e2, &reason);
             GameEquivResult::NotEquivalent {
                 lhs_expr: e1,
                 rhs_expr: e2,
                 reason,
+                unchecked_reason,
             }
         }
     }
@@ -4553,6 +4691,7 @@ fn equiv_result_to_endpoint_trace(res: GameEquivResult) -> Result<ReductionEndpo
             lhs_expr,
             rhs_expr,
             reason,
+            ..
         } => Err(format!(
             "lhs `{}` != rhs `{}` ({reason})",
             lhs_expr.to_sexp(),

@@ -427,9 +427,52 @@ pub fn canonical_rule_table_len() -> usize {
     canonical_rule_table().len()
 }
 
-/// Parse an S-expression into `DeepCryptoExpr`, falling back to a symbolic atom if malformed.
+fn normalize_dist_for_lean(dist: &str) -> String {
+    if dist.starts_with("$bits$") {
+        "BitVec".to_string()
+    } else if dist.starts_with("$zq$") {
+        "ZMod".to_string()
+    } else if dist.starts_with("$zqstar$") {
+        "ZqStar".to_string()
+    } else {
+        dist.to_string()
+    }
+}
+
+fn normalize_expr_for_lean(expr: DeepCryptoExpr) -> DeepCryptoExpr {
+    match expr {
+        DeepCryptoExpr::UnOp(op, e) => {
+            DeepCryptoExpr::UnOp(op, Box::new(normalize_expr_for_lean(*e)))
+        }
+        DeepCryptoExpr::BinOp(op, l, r) => DeepCryptoExpr::BinOp(
+            op,
+            Box::new(normalize_expr_for_lean(*l)),
+            Box::new(normalize_expr_for_lean(*r)),
+        ),
+        DeepCryptoExpr::LetBind(x, r, b) => DeepCryptoExpr::LetBind(
+            x,
+            Box::new(normalize_expr_for_lean(*r)),
+            Box::new(normalize_expr_for_lean(*b)),
+        ),
+        DeepCryptoExpr::Sample(x, d, b) => DeepCryptoExpr::Sample(
+            x,
+            normalize_dist_for_lean(&d),
+            Box::new(normalize_expr_for_lean(*b)),
+        ),
+        DeepCryptoExpr::App(f, args) => DeepCryptoExpr::App(
+            f,
+            args.into_iter().map(normalize_expr_for_lean).collect(),
+        ),
+        atom => atom,
+    }
+}
+
+/// Parse an S-expression into `DeepCryptoExpr`, normalizing typed distribution
+/// tokens to the Lean kernel's `"BitVec"`/`"ZMod"` notation, falling back to a
+/// symbolic atom if malformed.
 pub fn sexp_to_deep_crypto_expr(sexp: &str) -> DeepCryptoExpr {
     DeepCryptoExpr::from_sexp(sexp)
+        .map(normalize_expr_for_lean)
         .unwrap_or_else(|_| DeepCryptoExpr::Const(DeepCryptoConst::Sym(sexp.to_string())))
 }
 

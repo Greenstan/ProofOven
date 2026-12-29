@@ -496,11 +496,13 @@ fn resolve_behavioral_law_positive_and_counterexample_rejection() {
 
     // Positive AEAD roundtrip + 96-bit nonce law:
     // ChaCha20_Poly1305 & AES_GCM PASS (96-bit nonce), Ascon FAILS (128-bit nonce) with counterexample!
+    // SC-05 intentionally marks AES_GCM `constant_time: false` (GHASH table lookups are
+    // secret-indexed), so requiring CONSTANT_TIME here would legitimately exclude AES_GCM.
     let pos_law_src = r#"
 level L1
 
 stub Channel : AEAD:
-  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  properties: [AEAD, IND_CCA2]
   view: [stateless, public_nonce]
   law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m
   law nonce96: nonce_len == 96

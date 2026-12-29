@@ -182,6 +182,7 @@ pub const ALLOWED_ALLOW_TAGS: &[&str] = &[
     "W_CBCMAC_VARLEN",
     "unused_assumption",
     "admit",
+    "two_time_pad",
     // Reserved Phase 11 Step 2 suppression tag:
     "scheme_missing_inverse",
 ];
@@ -194,7 +195,7 @@ pub const ALLOWED_LATEX_KEYS: &[&str] = &["fig", "style", "caption", "label", "t
 
 /// Valid `@roles(...)` role names (Spec 13 §3.3 / §6.2).
 pub const ALLOWED_ROLE_KEYS: &[&str] = &[
-    "msg", "key", "ct", "pk", "sk", "sig", "tag", "nonce", "aad", "iv", "ss",
+    "msg", "key", "ct", "pk", "sk", "sig", "tag", "nonce", "aad", "iv", "ss", "pad",
 ];
 
 /// Central registry of all recognized ProofOven attributes.
