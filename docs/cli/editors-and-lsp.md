@@ -1,6 +1,6 @@
 # Editors, Syntax Highlighting & LSP (`oven lsp`)
 
-ProofOven ships first-class editor and diff tooling in [`editors/`](https://github.com/Greenstan/ProofOven/blob/main/editors/README.md) alongside a built-in Language Server (`oven lsp`) powered by `tower-lsp` and `salsa` incremental compilation.
+ProofOven ships first-class editor and diff tooling in [`editors/`](https://github.com/Greenstan/ProofOven/blob/main/editors/README.md) alongside a built-in, dependency-free Language Server (`oven lsp`) that speaks JSON-RPC 2.0 / LSP framing over stdio with an in-memory per-document cache keyed by BLAKE3 digest.
 
 ---
 
@@ -20,7 +20,7 @@ Reload VS Code, then optionally select **File Icon Theme -> ProofOven File Icons
 
 ## 2. Neovim (`editors/neovim/`)
 
-Provides filetype detection (`*.oven`, `*.scenario.oven`, `*.pohint`, `*.kitchen`), Vim/Neovim syntax highlighting, buffer-local indent/comment settings, `nvim-web-devicons` icon registration, `oven lsp --stdio` auto-start (with math prettification inlay hints), and `:OvenBake` / `:OvenRoast` commands.
+Provides filetype detection (`*.oven`, `*.scenario.oven`, `*.pohint`, `*.kitchen`), Vim/Neovim syntax highlighting, buffer-local indent/comment settings, `nvim-web-devicons` icon registration, `oven lsp --stdio` auto-start (with LSP inlay hints when enabled), and `:OvenBake` / `:OvenRoast` commands.
 
 ### Installation with `lazy.nvim`
 
@@ -59,16 +59,21 @@ Start the LSP server over standard I/O:
 oven lsp --stdio
 ```
 
+The `--stdio` flag is accepted and defaults to `true`; the server always communicates over stdio. It is a small hand-rolled JSON-RPC 2.0 loop with no external LSP/salsa dependencies. Content is cached per document by BLAKE3 digest (identical `didChange` text is a cache hit), and every changed document is re-parsed and fully re-checked rather than incrementally recomputed.
+
 ### Features Provided by `oven lsp`
+
+The server advertises `textDocumentSync: 1` (full document sync), `hoverProvider`, `documentSymbolProvider`, `inlayHintProvider`, `codeLensProvider`, and `codeActionProvider` with the `refactor.rewrite` and `quickfix` kinds.
 
 | Feature | Description |
 | :--- | :--- |
-| **Incremental Diagnostics (`< 50 ms`)** | Powered by `salsa` — surfaces syntax, type, `E_SYN_AMBIGUOUS_XOR`, Adequacy Gates 1–6, `E_INFOFLOW_SECRET_LEAK`, `W_BROKEN_PRIMITIVE`, and `W_LEGACY_PRIMITIVE` diagnostics live as you type |
-| **Opt-In Visual Math Prettification** | Renders canonical ASCII operators (`xor`, `<-$`, `->`, `\|>`, `inter`, `union`, `lambda`, `delta`) as textbook math symbols on screen without mutating the ASCII bytes on disk |
-| **Hover Documentation & Types** | Shows inferred bit-widths, algebraic structures (`GF(2^8, 0x11B)`, `Z(n)`), primitive Security Profile summaries, and doc comments (`///`) |
-| **CodeLens Actions** | One-click `Roast Scenario`, `Run Test`, `Attack`, and `Bake Theorem` actions inline above `test`, `scenario`, `protocol`, and `theorem` blocks |
-| **Quick-Fixes** | Automatic fixes for `^` -> `xor` (`E_SYN_AMBIGUOUS_XOR`), missing domain separation tags, and deprecated/broken primitive migrations |
-| **DAP Time-Travel Debugging** | Pair with `oven trace <file.oven> --dap-stdio` for IDE breakpoint and reverse-stepping debugging |
+| **Full-Document Diagnostics** | `didOpen` / `didChange` / `didClose` publish diagnostics from syntax parsing, static checks, and adequacy gates (`lower_and_check`). Re-analysis is full-document after content changes; unchanged BLAKE3 digests reuse cached results |
+| **Document Symbols (`textDocument/documentSymbol`)** | Hierarchical symbols for modules, schemes (with nested methods/aliases), algebras, assumptions, `impl` blocks, and top-level declarations (`protocol`, `functionality`, `theorem`, `lemma`, `struct`, `enum`, `const`, `stub`, `oracle`, `scenario`, `test`, `property`, `bench`, `zk_tx`, etc.) |
+| **Hover Documentation & Types** | Shows IR summaries for functions/protocols/zk_tx/theorems (including Big-O and declaration status), scheme summaries and qualified scheme-member signatures/aliases, and stdlib primitive security metadata. It does not extract `///` doc comments |
+| **Inlay Hints (`textDocument/inlayHint`)** | Text-pattern hints outside strings/comments for a fixed set: `==>` -> `⇒`, `<-$` -> `←$`, `->` -> `→`, `<=` -> `≤`, `>=` -> `≥`, `xor` -> `⊕`, `delta` -> `δ`, and `lambda` -> `λ`. The `proofoven.lsp.inlayMath` editor setting is not currently read by the server |
+| **CodeLens** | Offers `▶ Bake Theorem (<name>)` (`proofoven.bakeTheorem` command) above `theorem` and `lemma` declarations only; scenario/test/protocol lenses are not emitted |
+| **Code Actions (`textDocument/codeAction`)** | `refactor.rewrite`: ``Group into `scheme <Name>` `` for top-level complementary role-suffixed functions (e.g. `*_encrypt`/`*_decrypt`, `*_keygen`, `*_encapsulate`/`*_decapsulate`, `*_sign`/`*_verify`, `*_encode`/`*_decode`). `quickfix`: ``Convert `impl` block to `scheme` `` (attaching matching `W_IMPL_IGNORED` diagnostics when present). No generic XOR/domain-tag/primitive-migration quick-fixes are implemented |
+| **No DAP Server** | The LSP does not implement Debug Adapter Protocol remote debugging and there is no `oven trace --dap-stdio` flag; use `oven trace --tui` for the local time-travel trace viewer |
 
 ---
 
@@ -94,5 +99,3 @@ See also [CLI Commands Reference](commands.md) and [Diagnostics Reference](../re
 ## Further Reading
 
 - [Language Server Protocol (LSP) Specification](https://microsoft.github.io/language-server-protocol/)
-- [Debug Adapter Protocol (DAP) Specification](https://microsoft.github.io/debug-adapter-protocol/)
-- [`tower-lsp` — Async Rust LSP Framework](https://github.com/ebkalderon/tower-lsp) · [`salsa` — Incremental Recomputation in Rust](https://github.com/salsa-rs/salsa)

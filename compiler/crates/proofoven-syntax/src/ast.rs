@@ -231,7 +231,8 @@ pub enum TopDecl {
         name: String,
         params: Vec<Param>,
         ty: Option<TypeExpr>,
-        as_ideal: Option<Spanned<Expr>>,
+        #[serde(default)]
+        as_ideal: Option<Spanned<StubIdealModel>>,
         #[serde(default)]
         constraints: StubConstraints,
         body: Vec<Spanned<Stmt>>,
@@ -422,6 +423,152 @@ impl StubConstraints {
             && self.threat.is_none()
             && self.min_bits.is_none()
             && self.laws.is_empty()
+    }
+}
+
+/// Structured ideal-object identifier for `stub ... as <IdealModel>` (Spec 14 DCL-19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StubIdealModelKind {
+    RandomOracle,
+    IdealPrf,
+    IdealCipher,
+    IdealPermutation,
+    IdealSignature,
+    Functionality,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StubIdealModel {
+    pub kind: StubIdealModelKind,
+    /// Source-level model identifier (e.g. `RandomOracle`, `IdealPRF`, `F_OT`).
+    pub name: String,
+    /// Structured argument texts (e.g. a domain tag or functionality argument).
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+fn ideal_arg_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Int(n) => n.to_string(),
+        Expr::BigInt(s) => s.clone(),
+        Expr::Float(f) => f.to_string(),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Str(s) => s.clone(),
+        Expr::Bits { raw, width } => match width {
+            Some(w) => format!("{raw}:{w}"),
+            None => raw.clone(),
+        },
+        Expr::HexBytes(bs) => bs.iter().map(|b| format!("{b:02x}")).collect(),
+        Expr::Ident(s) => s.clone(),
+        Expr::Field { base, field } => format!("{}.{field}", ideal_arg_text(&base.node)),
+        Expr::Unary { op, expr } => match op {
+            UnaryOp::Neg => format!("-{}", ideal_arg_text(&expr.node)),
+            UnaryOp::BitNot => format!("~{}", ideal_arg_text(&expr.node)),
+            UnaryOp::Not => format!("not {}", ideal_arg_text(&expr.node)),
+            UnaryOp::Inv => format!("{}^-1", ideal_arg_text(&expr.node)),
+        },
+        Expr::Binary { op, lhs, rhs } => {
+            format!("{} {:?} {}", ideal_arg_text(&lhs.node), op, ideal_arg_text(&rhs.node))
+        }
+        Expr::Tuple(xs) => format!(
+            "({})",
+            xs.iter().map(|x| ideal_arg_text(&x.node)).collect::<Vec<_>>().join(", ")
+        ),
+        Expr::List(xs) => format!(
+            "[{}]",
+            xs.iter().map(|x| ideal_arg_text(&x.node)).collect::<Vec<_>>().join(", ")
+        ),
+        Expr::Call { callee, args, .. } => format!(
+            "{}({})",
+            ideal_arg_text(&callee.node),
+            args.iter()
+                .map(|a| ideal_arg_text(&a.value.node))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => "<expr>".to_string(),
+    }
+}
+
+impl StubIdealModel {
+    pub fn from_expr(expr: &Expr) -> Self {
+        let (name, arg_exprs): (String, Vec<&Expr>) = match expr {
+            Expr::Ident(s) => (s.clone(), Vec::new()),
+            Expr::Call { callee, args, .. } => {
+                let cname = match &callee.node {
+                    Expr::Ident(s) => s.clone(),
+                    Expr::Field { base, field } => {
+                        format!("{}.{}", ideal_arg_text(&base.node), field)
+                    }
+                    other => ideal_arg_text(other),
+                };
+                (cname, args.iter().map(|a| &a.value.node).collect())
+            }
+            Expr::Field { field, .. } => (field.clone(), Vec::new()),
+            other => (ideal_arg_text(other), Vec::new()),
+        };
+        let norm: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let kind = match norm.as_str() {
+            "randomoracle" | "rom" | "qrom" | "ro" | "idealro" | "lazyro" | "eagerro"
+            | "randoracle" => StubIdealModelKind::RandomOracle,
+            "idealprf" | "prf" | "randomfunction" => StubIdealModelKind::IdealPrf,
+            "idealcipher" | "idealblockcipher" | "icm" => StubIdealModelKind::IdealCipher,
+            "idealpermutation" | "idealperm" | "randompermutation" | "randomperm" => {
+                StubIdealModelKind::IdealPermutation
+            }
+            "idealsignature" | "idealsig" => StubIdealModelKind::IdealSignature,
+            _ if name.starts_with("F_") || name.eq_ignore_ascii_case("functionality") => {
+                StubIdealModelKind::Functionality
+            }
+            _ => StubIdealModelKind::Other,
+        };
+        Self {
+            kind,
+            name,
+            args: arg_exprs.into_iter().map(ideal_arg_text).collect(),
+        }
+    }
+
+    pub fn is_random_oracle(&self) -> bool {
+        self.kind == StubIdealModelKind::RandomOracle
+    }
+
+    pub fn is_rom_or_fs(&self) -> bool {
+        if self.kind == StubIdealModelKind::RandomOracle {
+            return true;
+        }
+        let norm: String = self
+            .name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        matches!(
+            norm.as_str(),
+            "fiatshamir" | "fs" | "lazyro" | "eagerro"
+        )
+    }
+
+    pub fn random_oracle_tag(&self) -> Option<&str> {
+        if self.is_random_oracle() {
+            self.args.first().map(String::as_str)
+        } else {
+            None
+        }
+    }
+
+    pub fn id_string(&self) -> String {
+        if self.args.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}({})", self.name, self.args.join(","))
+        }
     }
 }
 

@@ -980,7 +980,7 @@ impl EvalSession {
                     });
                     let ideal = as_ideal
                         .as_ref()
-                        .map(|e| format!("{:?}", e.node))
+                        .map(|e| e.node.id_string())
                         .unwrap_or_else(|| "RandomOracle".to_string());
                     self.stubs.insert(key.clone(), ideal);
                     if let Some(out_bytes) = self.extract_stub_output_bytes(rw_ty.as_ref()) {

@@ -408,7 +408,7 @@ fn add(a: Int, b: Int) -> Int:
   return a + b
 "#,
     );
-    let expr_file = parse_ok("add(<-$ uniform(0..100), 1)");
+    let expr_file = parse_ok("add(<-$ uniform(0..100), 1) > 0");
     let expr = match &expr_file.items[0].node {
         proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(e)) => e.clone(),
         _ => unreachable!(),
@@ -442,4 +442,49 @@ fn add(a: Int, b: Int) -> Int:
     let rep = roast_file(&parse_ok("print(\"ok\"); 2 + 3"), EvalOptions::default()).unwrap();
     assert_eq!(rep.last_value, Value::Int(5));
     assert_eq!(rep.prints, vec!["ok".to_string()]);
+}
+
+
+#[test]
+fn test_sweep_requires_bool_true_and_errors_without_target() {
+    let src = parse_ok(
+        r#"
+fn add(a: Int, b: Int) -> Int:
+  return a + b
+"#,
+    );
+    let false_expr_file = parse_ok("1 == 2");
+    let false_expr = match &false_expr_file.items[0].node {
+        proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(e)) => e.clone(),
+        _ => unreachable!(),
+    };
+    let rep = run_sweep(&src, Some(&false_expr), 5, EvalOptions::default())
+        .expect("false Bool predicate is a valid sweep");
+    assert_eq!(rep.runs, 5);
+    assert_eq!(rep.passed, 0);
+    assert_eq!(rep.failed, 5);
+
+    let int_expr_file = parse_ok("1 + 1");
+    let int_expr = match &int_expr_file.items[0].node {
+        proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(e)) => e.clone(),
+        _ => unreachable!(),
+    };
+    let err = run_sweep(&src, Some(&int_expr), 5, EvalOptions::default()).unwrap_err();
+    assert!(err.contains("must evaluate to Bool"), "unexpected error: {err}");
+
+    let no_target = run_sweep(&src, None, 5, EvalOptions::default()).unwrap_err();
+    assert!(no_target.contains("requires a target"), "unexpected error: {no_target}");
+}
+
+#[test]
+fn test_bigo_returns_error_when_target_cannot_be_measured() {
+    let src = parse_ok(
+        r#"
+bench "fabricated":
+  bigo(does_not_exist, vary = (n: 1..16))
+"#,
+    );
+    let err = run_benches(&src, EvalOptions::default()).unwrap_err();
+    assert!(err.contains("failed to measure"), "unexpected error: {err}");
+    assert!(err.contains("does_not_exist"), "unexpected error: {err}");
 }
