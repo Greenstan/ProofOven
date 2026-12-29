@@ -111,8 +111,8 @@ This is the rewrite of today's flagship `tests/phase09/elgamal_ddh_verified_redu
 
 ```oven
 level L3
-import std.notions.IND_CPA            // game IND_CPA(S: PKE, A: adversary)
-import std.assump.DDH                 // games DDH_Real(G, B), DDH_Ideal(G, B)
+import std.notions.IND_CPA // game IND_CPA(S: PKE, A: adversary)
+import std.assump.DDH // games DDH_Real(G, B), DDH_Ideal(G, B)
 
 module ElGamalDemo(secparam lambda = 128):
   algebra G : PrimeOrderGroup(secparam = lambda)
@@ -145,7 +145,7 @@ module ElGamalDemo(secparam lambda = 128):
 
   refine elgamal_cpa:
     target: classical 128 bits
-    params: G = Curve.P256            // trusted instance: "P-256 satisfies PrimeOrderGroup"
+    params: G = P256            // trusted instance: "P-256 satisfies PrimeOrderGroup"
 ```
 
 - **`x <- f(...)`** runs a randomized or stateful procedure: adversary, oracle, or a probabilistic scheme method. The statement already parses, as `Stmt::Recv { from_recv: false }` (`parser.rs:4689`); today it only evaluates `f(...)` (spec 14 PRO-15). Core gives it the effect meaning, and `x <- recv …` stays the protocol form. `=` is for deterministic pure calls. At L1+, `=` on a randomized call is an error (`E_RANDOMIZED_CALL_NEEDS_ARROW`). This new diagnostic is registered in the shared diagnostic registry (spec 14 J.7-5, Wave 0). Randomness is therefore visible in the source, and the merge/reorder bugs can't be written silently.

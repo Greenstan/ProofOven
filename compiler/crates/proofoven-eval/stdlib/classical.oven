@@ -429,9 +429,15 @@ fn hill_decrypt(input, key):
 // 6. One-Time Pad (`std.classical.OTP`)
 // ===========================================================================
 
-// TODO(Layer-1/8b): auto-test samples independent pt/key lengths, but OTP requires len(key) >= len(pt) and has no keygen.
-@no_auto_test
+fn otp_keygen() -> Bytes:
+  return __l0_rand_bytes(32)
+
 scheme OTP is SymEnc:
+  // 32-byte default pad: the generated correctness sampler draws Bytes in 1..=32
+  // and OTP requires len(key) >= len(pt).
+  fn keygen() -> Bytes:
+    return otp_keygen()
+
   fn encrypt(pt: Bytes, key: Bytes) -> Bytes:
     d = __l0_to_bytes(pt)
     k = __l0_to_bytes(key)

@@ -3,8 +3,6 @@
 
 level L3
 import std.adv.FROST
-import std.crypto.SHA256
-import std.ec.Ristretto255
 import std.assump.{DLOG, PRF}
 
 module A10_FROST_ThresholdSchnorr(secparam lambda = 128, t = 2, n = 3):
@@ -93,7 +91,7 @@ module A10_FROST_ThresholdSchnorr(secparam lambda = 128, t = 2, n = 3):
   refine frost_euf_cma_security:
     profile: delta = 3, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "a10_frost_2of3_threshold_sign_and_forgery_rejection":
   (gpk, shares) = FROST.keygen(2, 3)

@@ -1136,8 +1136,10 @@ pub fn call(
     let res = match name {
         // --- RSA_OAEP & RSA_PSS keygen ---
         "RSA_OAEP.keygen" | "RSA_PSS.keygen" => (|| {
-            if pos_args.len() > 1 {
-                return Err(format!("{name}(bits?) expects 0 or 1 argument"));
+            if pos_args.len() > 2 {
+                return Err(format!(
+                    "{name}(bits?, allow_insecure_bits?) expects 0, 1, or 2 arguments"
+                ));
             }
             let bits = if let Some(v) = pos_args.first().or_else(|| find_named(named_args, "bits"))
             {
@@ -1149,7 +1151,10 @@ pub fn call(
             } else {
                 RSA_DEFAULT_BITS
             };
-            let allow_insecure_bits = match find_named(named_args, "allow_insecure_bits") {
+            let allow_insecure_bits = match pos_args
+                .get(1)
+                .or_else(|| find_named(named_args, "allow_insecure_bits"))
+            {
                 Some(v) => v.as_bool()?,
                 None => false,
             };

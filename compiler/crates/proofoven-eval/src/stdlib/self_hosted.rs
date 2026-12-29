@@ -125,6 +125,7 @@ fn scheme_member_targets(
             ("trapdoor_unlock", "LatticeTLP.trapdoor_unlock"),
         ],
         ("OTP", "std.classical.OTP") => &[
+            ("keygen", "std.classical.OTP.keygen"),
             ("encrypt", "std.classical.OTP.encrypt"),
             ("decrypt", "std.classical.OTP.decrypt"),
         ],
@@ -952,6 +953,15 @@ pub fn sigma_bullets_namespace() -> Value {
     )
 }
 
+pub fn otp_namespace() -> Value {
+    generated_scheme_namespace(
+        "std.sym.OTP",
+        "OTP",
+        "std.classical.OTP",
+        Vec::new(),
+    )
+}
+
 pub fn classical_namespace() -> Value {
     make_namespace(
         "std.classical",
@@ -1001,15 +1011,7 @@ pub fn classical_namespace() -> Value {
                     Vec::new(),
                 ),
             ),
-            (
-                "OTP",
-                generated_scheme_namespace(
-                    "std.classical.OTP",
-                    "OTP",
-                    "std.classical.OTP",
-                    Vec::new(),
-                ),
-            ),
+            ("OTP", otp_namespace()),
             (
                 "RailFence",
                 generated_scheme_namespace(
@@ -1266,6 +1268,7 @@ pub fn is_self_hosted_builtin(canonical_name: &str) -> bool {
             | "std.classical.Substitution.decrypt"
             | "std.classical.Hill.encrypt"
             | "std.classical.Hill.decrypt"
+            | "std.classical.OTP.keygen"
             | "std.classical.OTP.encrypt"
             | "std.classical.OTP.decrypt"
             | "std.classical.RailFence.encrypt"
@@ -3108,6 +3111,12 @@ pub fn call(
                 vec![pos_args[0].clone(), pos_args[1].clone()],
                 session,
             )
+        })(),
+        "std.classical.OTP.keygen" => (|| {
+            if !pos_args.is_empty() || !named_args.is_empty() {
+                return Err("OTP.keygen() expects no arguments".to_string());
+            }
+            invoke_self_hosted_fn(MOD_CLASSICAL, "otp_keygen", vec![], session)
         })(),
         "std.classical.OTP.encrypt" | "std.classical.OTP.decrypt" => (|| {
             if pos_args.len() != 2 {

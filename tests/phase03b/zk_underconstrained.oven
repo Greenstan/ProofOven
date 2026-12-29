@@ -5,7 +5,6 @@
 // properly constrained `zk_tx SafeWithdraw`.
 
 level L1
-import std.hash.Poseidon2
 
 struct MerklePath:
   siblings: Field[8]

@@ -124,8 +124,8 @@ fn slice1_bake_elgamal_v3_certify_both_emit_cert_under_5s() {
         "expected Trusted base Lean 4 kernel in output:\n{stdout}"
     );
     assert!(
-        stdout.contains("Curve.P256"),
-        "expected trusted instance Curve.P256 in output:\n{stdout}"
+        stdout.contains("P256"),
+        "expected trusted instance P256 in output:\n{stdout}"
     );
     assert!(
         stdout.contains("128 bits classical"),

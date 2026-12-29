@@ -1,6 +1,5 @@
 // Wave 5 / Phase 11 Step 4 regression: secure-looking stream cipher with 40-bit key -> W_SMALL_KEYSPACE only.
 level L1
-import std.hash.SHA256
 import std.bytes.xor_bytes
 
 module SmallKeyspace40:

@@ -3,7 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
 
 level L1
-import std.lattice.Lattice
 import std.math.{gcd, mod_inv}
 
 fn mh_keygen(n: Int) -> Tuple:

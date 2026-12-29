@@ -3,7 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
 
 level L1
-import std.lattice.Lattice
 
 fn ajtai_hash(A: List, x: List, q: Int) -> List:
   k = len(A)

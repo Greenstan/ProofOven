@@ -194,7 +194,8 @@ fn cbc_mac_mac(k: Bytes, m: Bytes) -> Bytes:
 // 6. Textbook RSA Modular Exponentiation (`std.legacy.TextbookRSA`)
 // ===========================================================================
 
-// TODO(Layer-1/8b): inferred SymEnc contract; textbook RSA is only a permutation on invertible residues and auto-samples arbitrary (x, exp, n).
+// TODO(Layer-1/8b): TextbookRSA has no keygen/pk/sk model; encrypt/decrypt both compute
+// x^exp mod n, so no round-trip inverse exists for arbitrary auto-sampled (x, exp, n).
 @no_auto_test
 scheme TextbookRSA:
   fn encrypt(x: Int, exp: Int, n: Int) -> Int:

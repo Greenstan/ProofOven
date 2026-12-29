@@ -3,7 +3,7 @@
 
 level L3
 import std.adv.iO
-import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM
 import std.bytes.to_bytes_be
 import std.text.Utf8
 import std.assump.{iO_Security, PRF}

@@ -135,10 +135,9 @@ fn gm_decrypt(p: Int, ct: Int) -> Int:
   return GoldwasserMicali.decrypt(p, ct)
 // --- Paillier Additively Homomorphic PKE ---
 
-// TODO(Layer-1/8b): auto-test samples keygen(bits) outside the scheme valid range 16..=512 (no key-domain annotation).
-@no_auto_test
+@auto_test(trials = 16)
 scheme Paillier is PKE:
-  fn keygen(bits: Int) -> Tuple:
+  fn keygen(bits: Int = 64) -> Tuple:
       if bits < 16 or bits > 512:
         __l0_fail("Paillier.keygen bit length must be in 16..=512")
       half = bits / 2

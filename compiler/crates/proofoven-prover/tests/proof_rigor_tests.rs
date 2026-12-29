@@ -106,7 +106,7 @@ module SecParamOk(secparam lambda = 128):
 
   refine eg_p256:
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
 "#;
     let (_, rep_sp) = compile_and_prove(src_secparam, &ProverConfig::default());
     // Spec 15 F3: L2 opaque `by reduce` yields ParBaked while algebra param checks remain clean.

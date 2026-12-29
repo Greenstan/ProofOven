@@ -2,7 +2,7 @@
 // Expected: oven bake -> BAKED (clean baseline for E04/E05 swap comparison)
 
 level L3
-import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM
 import std.text.Utf8
 import std.assump.{IND_CPA, PRF}
 

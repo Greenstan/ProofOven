@@ -394,7 +394,7 @@ module ElGamalProof(secparam lambda = 128):
   refine elgamal_ind_cpa:
     profile: q_H = 1, metric = br-fixed
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
     estimators:
       PPHH(G) = PollardRho
 "#;
@@ -439,7 +439,7 @@ module ElGamalProof(secparam lambda = 128):
   refine elgamal_ind_cpa:
     profile: q_H = 1, metric = br-fixed
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
 "#;
     let rep = compile_and_prove(src, &ProverConfig::default());
     let diags = all_diags(&rep);
@@ -479,7 +479,7 @@ module MismatchDemo(secparam lambda = 128):
 
   refine ddh_with_coresvp:
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
     estimators:
       DDH(G) = CoreSVP
 
@@ -548,7 +548,7 @@ module CustomDemo(secparam lambda = 128):
 
   refine custom_ok:
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
     estimators:
       MyCustomAssump(G) = PollardRho
 "#;

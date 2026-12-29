@@ -3,7 +3,7 @@
 // (eps, delta)-Differential Privacy noise injection and budget accounting.
 
 level L3
-import std.crypto.{Paillier, SHA256}
+import std.crypto.Paillier
 
 module EX22_PPML_FHE_MPC_DP(secparam lambda = 128, queries = 4):
   @latex(fig = "fig:ex22-ppml-dp", style = "cryptocode")

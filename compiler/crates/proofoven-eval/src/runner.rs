@@ -386,7 +386,9 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
             Ok(Value::List(out))
         }
         CanonType::Bool => Ok(Value::Bool(session.rng.r#gen::<bool>())),
-        CanonType::Nat | CanonType::Int => Ok(Value::Int((session.rng.next_u64() % 1024) as i128)),
+        // Keep generated Int/Nat samples within the common small-domain decrypt
+        // bound (256) used by stdlib schemes such as ElGamal.
+        CanonType::Nat | CanonType::Int => Ok(Value::Int((session.rng.next_u64() % 256) as i128)),
         CanonType::Str => {
             let n = (session.rng.next_u32() as usize % 16) + 1;
             let mut s = String::with_capacity(n);

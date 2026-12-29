@@ -3,8 +3,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 import std.assump.{DDH, PRF, IND_CPA}
 
 module D03_Signal_Mobile_Valid(secparam lambda = 128, epochs = 4):
@@ -139,7 +138,7 @@ module D03_Signal_Mobile_Valid(secparam lambda = 128, epochs = 4):
   refine signal_mobile_pcs_security:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "d03_signal_mobile_valid_heal":
   G = Ristretto255.generator()

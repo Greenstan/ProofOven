@@ -4,7 +4,6 @@
 // `oven test`, and `oven check`.
 
 level L1
-import std.crypto.HMAC_SHA256
 
 struct Ns78Ticket:
   session_key: String

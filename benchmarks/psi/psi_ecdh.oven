@@ -2,7 +2,7 @@
 // Computes X inter Y using commutative double-blinding H(x)^(a*b) over prime-order group G.
 
 level L3
-import std.ec.Ristretto255, std.oracle.RandomOracle
+import std.oracle.RandomOracle
 import std.assump.{DDH}
 
 module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
@@ -128,7 +128,7 @@ module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
   refine psi_ecdh_security:
     profile: n_max = 128, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
     estimators:
       DDH(G) = PollardRho
 

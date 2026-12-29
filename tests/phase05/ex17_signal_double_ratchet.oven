@@ -4,8 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 
 module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
   algebra G : PrimeOrderGroup(lambda)
@@ -143,7 +142,7 @@ module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
   refine double_ratchet_fs_pcs:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex17_signal_double_ratchet_dh_kdf_fs_pcs":
   G = Ristretto255.generator()

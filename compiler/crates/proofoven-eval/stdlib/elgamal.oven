@@ -4,10 +4,9 @@
 
 level L3
 
-// TODO(Layer-1/8b): auto-test samples Int messages up to 1023, exceeding the baseline default max_m=256 bound.
-@no_auto_test
+@auto_test(trials = 16)
 scheme ElGamal is PKE:
-  fn keygen(curve_name: String) -> Tuple:
+  fn keygen(curve_name: String = "Ristretto255") -> Tuple:
     if curve_name != "Ristretto255" and curve_name != "P256":
       __l0_fail("ElGamal.keygen: unsupported curve '" || curve_name || "' (supported: Ristretto255, P256)")
     order = Ristretto255.order()
@@ -41,7 +40,7 @@ scheme ElGamal is PKE:
     return (c1, c2)
 
   @roles(sk = "sk", ct = ["c1", "c2"])
-  fn decrypt(sk: Int, c1, c2, max_m: Int) -> Int:
+  fn decrypt(sk: Int, c1, c2, max_m: Int = 256) -> Int:
     shared = sk * c1
     gm = c2 - shared
     curve = __l0_ec_curve(c1)
@@ -112,4 +111,4 @@ proof:
 refine elgamal_ind_cpa_ddh:
   profile: lambda = 128, metric = br-fixed
   target: classical 128 bits
-  params: G = Curve.P384
+  params: G = P384

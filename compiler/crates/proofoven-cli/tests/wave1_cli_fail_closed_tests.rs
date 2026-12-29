@@ -90,7 +90,7 @@ module CleanElGamal(secparam lambda = 128):
   refine clean_cpa_ddh:
     profile: delta = 1, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256
+    params:  G = P256
 "#;
 
 const CLEAN_L3_V2_THEOREM: &str = r#"level L3

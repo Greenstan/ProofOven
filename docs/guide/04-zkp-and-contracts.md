@@ -1,20 +1,20 @@
 # 04 — Zero-Knowledge Proofs & Contracts
 
 ProofOven supports Zero-Knowledge Proofs at **two complementary levels of abstraction**:
-1. **Protocol-level `circuit` & `ZKP.prove` / `ZKP.verify`** — Fine-grained arithmetic relations, Sigma protocols, Bulletproofs, Groth16, PLONK, and recursive folding (Nova).
-2. **High-level `zk_tx` / `contract` blocks** — Concise, shielded-transaction / smart-contract syntax that automatically lowers to typed `circuit` constraints (R1CS / PLONKish) plus `ZKP.prove`/`ZKP.verify` wrappers.
+1. **Protocol-level `circuit` & `SigmaBullets` / `ZKP` proofs** — Fine-grained arithmetic relations, domain-separated Schnorr Sigma proofs over `Ristretto255`, homomorphic Pedersen commitments, and Bulletproofs-style inner-product arguments (IPA).
+2. **High-level `zk_tx` / `contract` blocks** — Concise shielded-transaction / smart-contract syntax with `public`, `private:`, `state:`, and declarative `require:` constraints checked by the direct interpreter and the circuit analyzers.
+
+The shipped `std.zk` namespace exposes `SigmaBullets` and the `ZKP` facade (`ZKP.prove`/`verify` map to `SigmaBullets`; `extract`/`sim_prove` provide extraction and HVZK simulation). No pairing-based SNARK or recursive-folding proving backend is bundled in this release.
 
 Both forms pass through ProofOven's **`Picus`-style `UnderConstrainedCircuitDetector`** and **Frozen Heart Fiat-Shamir Checker**. See also [ZKP & Commitments Stdlib](../stdlib/zkp-and-commitments.md).
 
 ---
 
-## 1. Arithmetic Circuits & `ZKP.prove` / `ZKP.verify`
+## 1. Arithmetic Circuits & `SigmaBullets` / `ZKP` Proofs
 
-Use `@circuit`, `Circuit(In -> Out)`, or `scheme Relation` to define explicit arithmetic constraint systems over a prime field `F_p`, then invoke any compatible proving backend (`SigmaBullets`, `Groth16`, `PLONK`, `FRI`):
+Use `@circuit` or `Circuit(In -> Out)` to define explicit relations over a prime field `F_p`, then prove and verify with the shipped `SigmaBullets`/`ZKP` Schnorr Sigma prover (or call `SigmaBullets.prove_ipa` for inner-product arguments). Domain tags bind the public statement and witness into the Fiat-Shamir transcript:
 
 ```oven
-import std.hash.Poseidon2
-import std.zk.{PLONK, SigmaBullets}
 
 // Explicit arithmetic relation for a commitment preimage check
 @circuit
@@ -22,27 +22,26 @@ fn commitment_rel(public_comm: F_p, x: F_p, r: F_p) -> Bool:
   c = Poseidon2(x || r)
   return c == public_comm
 
-// Calling ZKP.prove and ZKP.verify inside a protocol or standalone function
+// Calling SigmaBullets.prove and SigmaBullets.verify inside a protocol or standalone function
 fn prove_and_check(x: F_p, r: F_p) -> Bool:
   comm = Poseidon2(x || r)
-  pi   <-$ PLONK.prove("demo/preimage", comm, (x, r))
-  ok   =   PLONK.verify("demo/preimage", comm, pi)
+  pi   <-$ SigmaBullets.prove("demo/preimage", comm, (x, r))
+  ok   =   SigmaBullets.verify("demo/preimage", comm, pi)
   return ok
 ```
 
 ### Mandatory Domain Separation & Capability Enforcement
 
-- Every `ZKP.prove("tag", stmt, wit)` and `ZKP.verify("tag", stmt, pi)` takes an explicit domain tag string (`Domain<"tag">`), preventing cross-context proof replay.
-- When a security proof extracts a witness inside a simulator (`ZKP.extract(pi)`), Adequacy Gate 3 requires the protocol header to declare `requires ZKP.KnowledgeSoundness`. Supplying a proof system that only guarantees plain `Soundness` fails statically with **`E_ADEQ_WEAK_PRIMITIVE`**.
+- Every `SigmaBullets.prove("tag", stmt, wit)` / `SigmaBullets.verify("tag", stmt, pi)` (and the `ZKP.*` facade) takes an explicit domain tag string (`Domain<"tag">`), preventing cross-context proof replay.
+- When a security proof extracts a witness inside a simulator (`ZKP.extract(...)`), Adequacy Gate 3 requires the protocol header to declare `requires ZKP.KnowledgeSoundness`. Supplying a proof system that only guarantees plain `Soundness` fails statically with **`E_ADEQ_WEAK_PRIMITIVE`**.
 
 ---
 
 ## 2. High-Level `zk_tx` & `contract` Shielded Transactions
 
-Writing R1CS constraints by hand for shielded transfers, anonymous voting, or private rollups is verbose and error-prone. ProofOven provides first-class **`zk_tx`** (and its alias **`contract`**) declarations with explicit `public` parameters, `private` witnesses, optional `state`, and declarative `require:` constraints:
+Writing low-level circuit constraints by hand for shielded transfers, anonymous voting, or private rollups is verbose and error-prone. ProofOven provides first-class **`zk_tx`** (and its alias **`contract`**) declarations with explicit `public` parameters, `private` witnesses, optional `state`, and declarative `require:` constraints:
 
 ```oven
-import std.hash.Poseidon2
 
 struct Note:
   value:     F_p
@@ -157,6 +156,5 @@ c = H(A)
 - [Trail of Bits — Coordinated Disclosure of Frozen Heart Vulnerabilities (Weak Fiat-Shamir)](https://blog.trailofbits.com/2022/04/13/part-1-coordinated-disclosure-of-vulnerabilities-affecting-girault-bulletproofs-and-plonk/)
 - [Picus — Automated Verification of Under-Constrained ZK Circuits (PLDI 2023)](https://github.com/Veridise/Picus)
 - [zksecurity/zkbugs — Real-World Zero-Knowledge Circuit Exploits](https://github.com/zksecurity/zkbugs)
-- [Gabizon, Williamson & Ciobotaru — PLONK (ePrint 2019/953)](https://eprint.iacr.org/2019/953)
 
 Next: [05 — Security Proofs & Baking](05-proofs-and-baking.md).

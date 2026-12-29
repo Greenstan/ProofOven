@@ -3,7 +3,6 @@
 // demonstrates exact invertibility, 1r/2r CPA distinguishers, and O(r) scaling.
 
 level L1
-import std.hash.SHA256
 
 stub IdealPRF : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF
 

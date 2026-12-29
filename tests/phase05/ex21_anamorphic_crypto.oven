@@ -4,8 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 
 module EX21_AnamorphicCrypto(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
@@ -134,7 +133,7 @@ module EX21_AnamorphicCrypto(secparam lambda = 128):
   refine anamorphic_dictator_indistinguishability:
     profile: delta = 1, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex21_anamorphic_dual_channel_normal_and_covert_decryption":
   G = Ristretto255.generator()

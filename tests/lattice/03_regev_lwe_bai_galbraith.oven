@@ -3,7 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
 
 level L1
-import std.lattice.Lattice
 import std.math.mod_inv
 
 fn mat_vec_mod(A: List, s: List, q: Int) -> List:

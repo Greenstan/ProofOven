@@ -2,8 +2,7 @@
 // 100% Keyboard ASCII ProofOven L3 Specification
 
 level L3
-import std.crypto.{MLKEM, AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.{MLKEM, AES_GCM}
 import std.text.Utf8
 import std.assump.{MLWE, DDH}
 

@@ -1,6 +1,6 @@
 # Advanced Encryption, Obfuscation & Frontier Primitives (`std.adv.*`)
 
-As of **Phase 5 (V3.0+)**, all 11 frontier primitives under `std.adv.*` (also exposed as top-level stdlib namespaces) are backed by **concrete, pure-Rust `#![forbid(unsafe_code)]`, `wasm32`-compatible implementations** in [`compiler/crates/proofoven-eval/src/stdlib/frontier.rs`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/src/stdlib/frontier.rs) — runnable directly via `oven roast`, `oven test`, and `oven eval`, and paired with formal modeling hooks for `oven bake`.
+As of **Phase 5 (V3.0+)**, all frontier primitives under `std.adv.*` are opt-in and require an explicit `import std.adv.*` (they are not in the default prelude). They are backed by **concrete, pure-Rust `#![forbid(unsafe_code)]`, `wasm32`-compatible implementations** in [`compiler/crates/proofoven-eval/src/stdlib/frontier.rs`](https://github.com/Greenstan/ProofOven/blob/main/compiler/crates/proofoven-eval/src/stdlib/frontier.rs) — runnable directly via `oven roast`, `oven test`, and `oven eval`, and paired with formal modeling hooks for `oven bake`.
 
 ```oven
 import std.adv.{TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, iO, VDF, TLP, FROST, AdaptorSig, PathORAM}

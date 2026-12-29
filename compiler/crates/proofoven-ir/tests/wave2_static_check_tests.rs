@@ -331,7 +331,7 @@ fn chk04_import_not_found_on_bad_std_imports() {
     let valid_imports = r#"
 level L1
 import std.math.{crt, mod_pow, is_prime}
-import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM
 import std.assump.{DDH, MLWE}
 import std.io
 import std.oracle.ROM

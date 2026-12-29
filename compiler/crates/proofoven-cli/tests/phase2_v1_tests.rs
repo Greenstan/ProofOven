@@ -255,7 +255,7 @@ proof:
 
 refine ddh_hybrid:
   profile: delta = 1024
-  params: G = Curve.P384
+  params: G = P384
 "#,
     )
     .unwrap();

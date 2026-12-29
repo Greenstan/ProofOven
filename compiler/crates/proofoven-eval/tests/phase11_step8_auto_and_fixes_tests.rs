@@ -16,14 +16,7 @@ use proofoven_syntax::parse;
 
 /// Schemes that still cannot pass auto-generated correctness in Step 8 and therefore keep
 /// `@no_auto_test` with a `TODO(Layer-1/8b)` comment in the stdlib source.
-const ALLOWED_NO_AUTO_TEST: &[&str] = &[
-    "RSA_OAEP",
-    "RSA_PSS",
-    "Paillier",
-    "ElGamal",
-    "OTP",
-    "TextbookRSA",
-];
+const ALLOWED_NO_AUTO_TEST: &[&str] = &["TextbookRSA"];
 
 fn parse_ok(src: &str) -> proofoven_syntax::SourceFile {
     parse(src).unwrap_or_else(|errs| panic!("parse failed: {errs:?}"))

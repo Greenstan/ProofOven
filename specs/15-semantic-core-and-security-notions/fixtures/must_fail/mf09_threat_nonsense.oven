@@ -6,7 +6,6 @@
 // Expected: oven test PASS, oven bake -> BAKED (PerfectIT, bound = 0)
 
 level L3
-import std.crypto.SHA256
 import std.bytes.xor_bytes
 import std.text.Utf8
 

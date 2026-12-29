@@ -1,7 +1,6 @@
 // Benchmark v2 B7: BLS12-381 Type-3 Pairings + RFC 9591 FROST (t, N) Threshold Schnorr
 // Sweep parameter: const N in [3, 5, 10, 20] signers (threshold t = (N + 1) / 2)
 
-import std.ec.BLS12_381
 import std.adv.FROST
 
 const N = 5

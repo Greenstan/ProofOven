@@ -2,8 +2,7 @@
 // Expected: oven check / oven bake -> UNDERBAKED (E_ADEQ_MOBILE_MISSING_ON_HEAL)
 
 level L3
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 import std.assump.{DDH, PRF, IND_CPA}
 
 module D04_Signal_Missing_OnHeal_Mutant(secparam lambda = 128):

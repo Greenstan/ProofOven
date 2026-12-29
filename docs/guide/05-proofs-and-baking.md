@@ -72,7 +72,7 @@ For any indistinguishability claim (`claim: L ~= R`, `~=_c`, `~=_s`, or `===`), 
 | :--- | :--- | :--- |
 | **`profile:`** | Workload parameters (`delta = 1024, q_H = 2^40, U = 2^30`) + `metric = br-fixed \| mw-workfactor` | Sets adversary query/round/user budget and concrete security accounting metric |
 | **`target:`** | `classical <N> bits` and/or `quantum <N> bits` | Minimum provable bit-security (`lambda_prov < target` triggers `⚠ BURNT (WEAK)`) |
-| **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
+| **`params:`** | Concrete group/lattice/field bindings (`G = P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
 | **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
 
 `refine` blocks are parsed as structured entries with a closed field set (`profile`, `target`, `params`, `estimators`); unknown fields or keys are errors. `profile: metric = ...` accepts only `br-fixed` or `mw-workfactor` (invalid metrics are errors, never coerced), `target:` accepts only `[classical|quantum] <positive-integer> bits` (bare `<N> bits` means classical), a duplicate `refine <target>:` block emits `E_DUPLICATE_DECL`, and an orphan `refine` naming no declared theorem/lemma/protocol/functionality/scheme/game/simulator/module emits `E_REFINE_UNKNOWN_TARGET`.
@@ -167,10 +167,10 @@ module MultiUser_PKE(secparam lambda = 128):
   refine multiuser_pke_hybrid:
     profile: U = 2^30, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256   // 128 b - 30 b = 98 b -> flags BURNT (WEAK)! Use Curve.P384 to pass.
+    params:  G = P256   // 128 b - 30 b = 98 b -> flags BURNT (WEAK)! Use P384 to pass.
 ```
 
-Running `oven bake` on `Curve.P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`** (`E_COMPLEX_TIGHTNESS_COLLAPSE`) because the 30-bit hybrid loss drops provable security from 128 bits to 98 bits. Switching `params: G = Curve.P384` (192 bits - 30 bits = 162 bits >= 128 bits) clears the bit-security failure (leaving `◐ PAR-BAKED` at `L2` because `by hybrid` currently fails closed with `W_PROVER_UNCHECKED_TACTIC`).
+Running `oven bake` on `P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`** (`E_COMPLEX_TIGHTNESS_COLLAPSE`) because the 30-bit hybrid loss drops provable security from 128 bits to 98 bits. Switching `params: G = P384` (192 bits - 30 bits = 162 bits >= 128 bits) clears the bit-security failure (leaving `◐ PAR-BAKED` at `L2` because `by hybrid` currently fails closed with `W_PROVER_UNCHECKED_TACTIC`).
 
 #### Identical-Until-Bad (`by bad_event`)
 
@@ -385,7 +385,7 @@ proof:
 refine psica_malicious_security:
   profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
   target:  classical 128 bits
-  params:  G = Curve.P384
+  params:  G = P384
   estimators:
     DDH(G)  = PollardRho
     DLOG(G) = PollardRho

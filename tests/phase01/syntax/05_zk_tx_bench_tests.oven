@@ -3,7 +3,6 @@
 // and optional `@device(gpu)` placement hints.
 
 level L1
-import std.hash.Poseidon2
 
 struct Note:
   value:     F_p

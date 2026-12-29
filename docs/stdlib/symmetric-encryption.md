@@ -36,7 +36,7 @@ Block ciphers, authenticated encryption (AEAD), NIST confidentiality modes, stre
 #### Runnable Examples (Single Block & CTR Mode + Encrypt-then-MAC)
 
 ```oven
-import std.crypto.{AES128, HMAC_SHA256}
+import std.crypto.AES128
 import std.bytes.{to_bytes_be, xor_bytes}
 
 test "NIST FIPS 197 AES-128 Appendix B (single block)":

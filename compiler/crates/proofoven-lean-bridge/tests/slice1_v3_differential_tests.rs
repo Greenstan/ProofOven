@@ -52,7 +52,7 @@ module ElGamalDemo(secparam lambda = 128):
 
   refine elgamal_cpa:
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
 "#;
 
 fn is_valid_hex64(s: &str) -> bool {
@@ -125,7 +125,7 @@ fn slice1_elgamal_end_to_end_rust_and_live_lean_under_5s() {
     assert_eq!(digest, cert.core_blake3);
     assert_eq!(
         cert.trusted_instance.as_deref(),
-        Some("Curve.P256 satisfies PrimeOrderGroup")
+        Some("P256 satisfies PrimeOrderGroup")
     );
     assert_eq!(
         cert.cost_summary,
@@ -157,7 +157,7 @@ fn slice1_elgamal_end_to_end_rust_and_live_lean_under_5s() {
         outcome
             .trusted_base
             .iter()
-            .any(|s| s == "trusted instance: Curve.P256 satisfies PrimeOrderGroup"),
+            .any(|s| s == "trusted instance: P256 satisfies PrimeOrderGroup"),
         "trusted_base missing P-256 trusted instance entry: {:?}",
         outcome.trusted_base
     );

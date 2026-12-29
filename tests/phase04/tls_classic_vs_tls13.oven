@@ -3,8 +3,6 @@
 // `oven test`, and `oven check`.
 
 level L1
-import std.crypto.HMAC_SHA256
-import std.hash.SHA256
 
 fn modpow(base: Int, exp: Int, modulus: Int) -> Int:
   result = 1

@@ -5,7 +5,6 @@
 
 level L1
 import std.text.{Alpha26, Hex}
-import std.hash.SHA256
 
 module CipherLab:
   // =========================================================================

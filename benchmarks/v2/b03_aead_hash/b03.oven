@@ -1,5 +1,5 @@
 // ProofOven B3: Modern AEAD + Hash Batch (AES-128-GCM + ChaCha20-Poly1305 + SHA-256)
-import std.crypto.{AES_GCM, ChaCha20_Poly1305, SHA256}
+import std.crypto.{AES_GCM, ChaCha20_Poly1305}
 
 const N = 100
 

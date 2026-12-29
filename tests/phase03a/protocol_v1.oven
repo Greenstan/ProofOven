@@ -2,7 +2,6 @@
 // Baseline semi-honest 3-round interactive Schnorr protocol under DLOG.
 
 level L1
-import std.ec.Ristretto255
 
 protocol SchnorrID(G: PrimeOrderGroup(lambda))
   assuming DLOG

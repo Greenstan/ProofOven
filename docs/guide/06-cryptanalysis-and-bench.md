@@ -166,10 +166,9 @@ oven attack candidates.json --select-key --format json
 
 ### Scripting Custom Lattice Attacks in `.oven`
 
-Alongside automated `oven attack --pillar nt`, you can script custom lattice attacks directly in `.oven` using `std.lattice.Lattice` builders (`Lattice.ntru`, `Lattice.hnp`, `Lattice.knapsack`, `Lattice.kannan`, `Lattice.q_ary_perp`, `Lattice.q_ary_image`) paired with `.lll()`, `.bkz(block_size)`, `.svp()`, and `.cvp()` / `.cvp_exact()`. See [Lattices & Reduction (`std.lattice.Lattice`)](../stdlib/lattices.md) for the full API.
+Alongside automated `oven attack --pillar nt`, you can script custom lattice attacks directly in `.oven` using `std.lattice.Lattice` builders (`Lattice.ntru`, `Lattice.hnp`, `Lattice.knapsack`, `Lattice.kannan`, `Lattice.q_ary_perp`, `Lattice.q_ary_image`) paired with `.lll()`, `.bkz(block_size)`, `.svp()`, and `.cvp()` / `.cvp_exact()`. See [Lattices & Reduction (`Lattice`)](../stdlib/lattices.md) for the full API.
 
 ```oven
-import std.lattice.Lattice
 
 test "Custom lattice attack scripts: NTRU, knapsack, Kannan CVP, and HNP":
   // 1. Toy NTRU key recovery (N = 7, q = 127)

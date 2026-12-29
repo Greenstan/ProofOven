@@ -757,7 +757,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
   },
   {
     id: 'std_lattice',
-    title: 'std.lattice.Lattice (Integer Lattices, LLL/BKZ & Sampling)',
+    title: 'Lattice (Integer Lattices, LLL/BKZ & Sampling)',
     layer: 'rust-l0',
     repoPath: 'compiler/crates/proofoven-eval/src/stdlib/lattice.rs',
     moduleNotes: 'Exact BigInt Lattice namespace, q-ary/NTRU/HNP/knapsack/Kannan builders, 17 reduction/geometry/sampling methods, and HNF equality',

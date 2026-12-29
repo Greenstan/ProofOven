@@ -3,7 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Experiment
 
 level L1
-import std.lattice.Lattice
 import std.math.is_prime
 
 // Construct a Goldstein-Mayer random lattice of dimension n and prime determinant q:

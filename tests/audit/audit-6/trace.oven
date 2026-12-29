@@ -1,5 +1,5 @@
 level L1
-import std.crypto.{SHA256_trace, AES128_trace, ChaCha20_trace, NTT_trace, SHA256, AES128}
+import std.crypto.{SHA256_trace, AES128_trace, ChaCha20_trace, NTT_trace, AES128}
 import std.text.Hex
 
 test "SHA256_trace doc example":

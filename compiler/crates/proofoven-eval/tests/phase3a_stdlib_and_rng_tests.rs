@@ -51,14 +51,14 @@ ct
 
 #[test]
 fn test_sha3_256_fips202_vectors() {
-    let empty_digest = eval_bytes(r#"std.crypto.SHA3_256("")"#, EvalOptions::default());
+    let empty_digest = eval_bytes(r#"SHA3_256("")"#, EvalOptions::default());
     assert_eq!(
         empty_digest,
         hex_decode("a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"),
         "FIPS 202 SHA3-256(\"\") mismatch"
     );
 
-    let abc_digest = eval_bytes(r#"std.crypto.SHA3_256("abc")"#, EvalOptions::default());
+    let abc_digest = eval_bytes(r#"SHA3_256("abc")"#, EvalOptions::default());
     assert_eq!(
         abc_digest,
         hex_decode("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"),
@@ -72,7 +72,7 @@ fn test_hmac_sha256_rfc4231_cases_1_and_2() {
     let case1 = eval_bytes(
         r#"
 let key = std.text.Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
-std.crypto.HMAC_SHA256(key, "Hi There")
+HMAC_SHA256(key, "Hi There")
 "#,
         EvalOptions::default(),
     );
@@ -84,7 +84,7 @@ std.crypto.HMAC_SHA256(key, "Hi There")
 
     // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
     let case2 = eval_bytes(
-        r#"std.crypto.HMAC_SHA256("Jefe", "what do ya want for nothing?")"#,
+        r#"HMAC_SHA256("Jefe", "what do ya want for nothing?")"#,
         EvalOptions::default(),
     );
     assert_eq!(
@@ -96,14 +96,14 @@ std.crypto.HMAC_SHA256(key, "Hi There")
 
 #[test]
 fn test_blake3_standard_vectors() {
-    let empty_digest = eval_bytes(r#"std.crypto.BLAKE3("")"#, EvalOptions::default());
+    let empty_digest = eval_bytes(r#"BLAKE3("")"#, EvalOptions::default());
     assert_eq!(
         empty_digest,
         hex_decode("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
         "BLAKE3(\"\") mismatch"
     );
 
-    let abc_digest = eval_bytes(r#"std.crypto.BLAKE3("abc")"#, EvalOptions::default());
+    let abc_digest = eval_bytes(r#"BLAKE3("abc")"#, EvalOptions::default());
     assert_eq!(
         abc_digest,
         hex_decode("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"),

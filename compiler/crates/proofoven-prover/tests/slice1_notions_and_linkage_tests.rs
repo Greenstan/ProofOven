@@ -44,7 +44,7 @@ module ElGamalDemo(secparam lambda = 128):
 
   refine elgamal_cpa:
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
 "#;
 
 #[test]

@@ -2,8 +2,7 @@
 // 100% Keyboard ASCII ProofOven L3 Specification
 
 level L3
-import std.crypto.{ElGamal, SHA256}
-import std.ec.Ristretto255
+import std.crypto.ElGamal
 import std.zk.SigmaBullets
 import std.bytes.{from_bytes_be, to_bytes_be}
 import std.assump.{DDH, DLOG}

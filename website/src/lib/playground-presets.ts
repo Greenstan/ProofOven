@@ -37,7 +37,6 @@ test "Caesar round-trip":
     tagline: 'CRT, modular inverse, P-256 ECDH, and NIST FIPS 203 ML-KEM-768',
     defaultCmd: 'roast',
     code: `import std.math.{crt, egcd, mod_inv, is_prime}
-import std.ec.P256
 import std.crypto.MLKEM
 
 test "Number theory + P-256 ECDH + ML-KEM-768":
@@ -66,7 +65,6 @@ test "Number theory + P-256 ECDH + ML-KEM-768":
     tagline: 'NIST FIPS 197 AES-128 KAT and ChaCha20 + HMAC-SHA256 Encrypt-then-MAC',
     defaultCmd: 'roast',
     code: `import std.crypto.{AES128, ChaCha20}
-import std.hash.HMAC_SHA256
 import std.text.Utf8
 
 test "NIST FIPS 197 AES-128 & ChaCha20 Encrypt-then-MAC":
@@ -93,7 +91,6 @@ test "NIST FIPS 197 AES-128 & ChaCha20 Encrypt-then-MAC":
     tagline: 'Multi-party protocol execution, PartyView logs, and LaTeX export',
     defaultCmd: 'cook_latex',
     code: `level L1
-import std.ec.Ristretto255
 
 module SchnorrDemo(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
@@ -124,8 +121,7 @@ module SchnorrDemo(secparam lambda = 128):
     name: 'Under-Constrained ZK Bug',
     tagline: 'Click Attack to catch E_ZK_UNCONSTRAINED_WITNESS & missing range checks',
     defaultCmd: 'attack',
-    code: `import std.hash.Poseidon2
-
+    code: `
 // BUGGY: 'fee' is unconstrained and 'amount' has no range check!
 zk_tx BadWithdraw(old_comm: Field, new_comm: Field, recipient: Field)
   private: (sk: Field, balance: Field, amount: Field, fee: Field)
@@ -179,7 +175,7 @@ module ElGamalProof(secparam lambda = 128):
   refine elgamal_ind_cpa:
     profile: q_H = 1, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256
+    params:  G = P256
     estimators:
       DDH(G) = PollardRho
 `,
@@ -261,10 +257,9 @@ test "RSA-OAEP, RSA-PSS & SPECK-128/128":
   {
     id: 'lattice-reduction-ntru',
     name: 'Lattices: LLL/BKZ, q-ary SIS & Toy NTRU',
-    tagline: 'First-class std.lattice.Lattice with HNF equality, v in L, q-ary SIS, and BKZ-20 NTRU recovery',
+    tagline: 'First-class Lattice with HNF equality, v in L, q-ary SIS, and BKZ-20 NTRU recovery',
     defaultCmd: 'roast',
-    code: `import std.lattice.Lattice
-
+    code: `
 fn norm_sq(v: Int[*]) -> Int:
   sum([ x * x | x in v ])
 

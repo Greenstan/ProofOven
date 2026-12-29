@@ -3,8 +3,6 @@
 // Garbled Circuit evaluation, and `zk_tx ShieldedTransfer` with direct calls & logging.
 
 level L1
-import std.hash.{SHA256, Poseidon2}
-import std.ec.{P256, Ristretto255}
 import std.poly.{poly_eval, lagrange_interp}
 
 module MpcZkShowcase:

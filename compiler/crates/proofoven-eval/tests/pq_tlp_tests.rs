@@ -324,6 +324,7 @@ fn test_pq_tlp_tamper_and_wrong_trapdoor_return_unit() {
 fn test_pq_tlp_vm_vs_ast_exact_parity_and_namespaces() {
     let src = r#"
 level L1
+import std.adv.{LatticeTLP, PQ_TLP}
 
 fn run_demo():
   (pp, td) = std.adv.LatticeTLP.setup(24, 3329)

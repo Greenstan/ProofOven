@@ -32,8 +32,6 @@ Quantum-resistant lattice-based and hash-based primitives engineered for NIST FI
 
 ```oven
 import std.crypto.MLKEM
-import std.ec.Ristretto255
-import std.hash.SHA3_256
 import std.bytes.transcript_encode
 
 test "FIPS 203 ML-KEM-768 (default), ML-KEM-512, and implicit rejection":
@@ -63,7 +61,7 @@ test "FIPS 203 ML-KEM-768 (default), ML-KEM-512, and implicit rejection":
 - [Bos et al. — CRYSTALS-Kyber: A CCA-Secure Module-Lattice-Based KEM (ePrint 2017/634)](https://eprint.iacr.org/2017/634)
 - [Hofheinz, Hövelmanns & Kiltz — A Modular Analysis of the Fujisaki-Okamoto Transformation (ePrint 2017/604)](https://eprint.iacr.org/2017/604)
 
-To inspect the underlying q-ary lattices of ML-KEM/LWE instances directly in `.oven` (`Lattice.q_ary_perp`, `Lattice.q_ary_image`, `lll`, `bkz`, `sample_gaussian`), see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
+To inspect the underlying q-ary lattices of ML-KEM/LWE instances directly in `.oven` (`Lattice.q_ary_perp`, `Lattice.q_ary_image`, `lll`, `bkz`, `sample_gaussian`), see [Lattices & Reduction (`Lattice`)](lattices.md).
 
 ---
 
@@ -150,7 +148,7 @@ test "post-quantum lattice time-lock puzzle round-trip":
   assert(LatticeTLP.trapdoor_unlock(pp, td, puzzle) == "sealed-pq-bid:42")
 ```
 
-For direct lattice basis reduction, q-ary SIS/LWE lattice construction (`Lattice.q_ary_perp`, `Lattice.q_ary_image`), and Klein/GPV trapdoor sampling (`sample_gaussian`), see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
+For direct lattice basis reduction, q-ary SIS/LWE lattice construction (`Lattice.q_ary_perp`, `Lattice.q_ary_image`), and Klein/GPV trapdoor sampling (`sample_gaussian`), see [Lattices & Reduction (`Lattice`)](lattices.md).
 
 ---
 
@@ -208,7 +206,6 @@ fn mldsa_placeholder_check(norm_z: Int, gamma1: Int, beta: Int) -> Bool:
 #### Runnable Example *(WOTS+ hash-chain building block)*
 
 ```oven
-import std.hash.SHA3_256
 
 fn hash_chain(x: Byte[32], steps: Nat) -> Byte[32]:
   cur = x

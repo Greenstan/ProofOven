@@ -1,6 +1,5 @@
 // ProofOven W1: Caesar + Vigenere + 4-Round Feistel (from scratch)
 import std.text.Alpha26
-import std.crypto.SHA256
 
 fn caesar_enc(pt: Z_26[*], k: Z_26) -> Z_26[*]:
   [ (c + k) % 26 | c in pt ]

@@ -1,5 +1,5 @@
 // ProofOven W5: Built-in Stdlib Throughput (500x AES-128 + 500x SHA-256 + 500x CRT)
-import std.crypto.{AES128, SHA256}
+import std.crypto.AES128
 import std.math.crt
 
 pt = hex"00112233 44556677 8899aabb ccddeeff"

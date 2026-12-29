@@ -3,8 +3,7 @@
 // MUST reject this protocol with E_ADEQ_MOBILE_MISSING_ON_HEAL (no PCS healing).
 
 level L3
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 
 module EX17_SignalDoubleRatchet_Mutant(secparam lambda = 128):
   protocol SignalDoubleRatchetBroken

@@ -2,7 +2,7 @@
 // Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits)
 
 level L3
-import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM
 import std.bytes.xor_bytes
 import std.text.Utf8
 import std.assump.PRF

@@ -2,7 +2,6 @@
 // Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits)
 
 level L3
-import std.hash.SHA256
 import std.assump.PRF
 
 module A04_Feistel_4R_LubyRackoff(secparam lambda = 192):

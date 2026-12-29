@@ -3,8 +3,6 @@
 // concrete vs ideal stub OT, and Yao garbled NAND gate evaluation.
 
 level L1
-import std.hash.SHA256
-import std.ec.Ristretto255
 
 // ---------------------------------------------------------------------------
 // 1. Manual 3-Round Schnorr Identification Protocol

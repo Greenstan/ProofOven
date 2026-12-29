@@ -1,6 +1,5 @@
 // ProofOven B4: Math (CRT, egcd, mod_inv, is_prime) + P-256 ECC + Shamir (3,5) SS
 import std.math.{crt, egcd, mod_inv, is_prime}
-import std.ec.P256
 import std.crypto.Shamir
 
 const N = 10

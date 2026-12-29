@@ -2,7 +2,6 @@
 // Expected: oven attack --pillar zk -> BURNT (E_ZK_UNCONSTRAINED_WITNESS, E_ZK_UNDERDETERMINED_SYSTEM)
 
 level L1
-import std.hash.Poseidon2
 
 zk_tx BadWithdraw(root: Field, nullifier: Field, recipient: Field)
   private: (sk: Field, amount: Field, secret_nonce: Field)

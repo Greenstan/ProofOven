@@ -48,14 +48,12 @@ fn eval_err_parity(label: &str, src: &str, expected_substr: &str) {
 #[test]
 fn test_imports_constructors_and_properties_parity() {
     let src = r#"
-import std.lattice.Lattice
-import std.lattice.{from_generating_set, q_ary_perp, q_ary_image, ntru, knapsack, kannan, hnp}
 
 fn run_all() -> Tuple:
   // 1. Direct Lattice(rows) and Lattice(Matrix(rows))
   L1 = Lattice([[1, 2], [3, 5]])
   M = Matrix([[1, 2], [3, 5]])
-  L2 = std.lattice.Lattice(M)
+  L2 = Lattice(M)
   assert(L1 == L2)
   assert(L1.rank == 2)
   assert(L1.dim == 2)
@@ -75,7 +73,7 @@ fn run_all() -> Tuple:
 
   // 3. from_generating_set collapses rank-deficient generators to canonical HNF
   Lg1 = Lattice.from_generating_set([[6], [10]])
-  Lg2 = from_generating_set([[6], [10]])
+  Lg2 = Lattice.from_generating_set([[6], [10]])
   assert(Lg1 == Lg2)
   assert(Lg1.rank == 1)
   assert(Lg1.dim == 1)
@@ -89,7 +87,7 @@ fn run_all() -> Tuple:
   // 4. q_ary_perp and q_ary_image
   A = [[1, 2, 3], [4, 5, 6]]
   Lp = Lattice.q_ary_perp(A, 17)
-  Lp2 = q_ary_perp(Matrix(A), 17)
+  Lp2 = Lattice.q_ary_perp(Matrix(A), 17)
   assert(Lp == Lp2)
   assert(Lp.rank == 3)
   assert(Lp.dim == 3)
@@ -104,7 +102,7 @@ fn run_all() -> Tuple:
     assert((4 * row[0] + 5 * row[1] + 6 * row[2]) % 17 == 0)
 
   Li = Lattice.q_ary_image(A, 17)
-  Li2 = q_ary_image(A, 17)
+  Li2 = Lattice.q_ary_image(A, 17)
   assert(Li == Li2)
   assert(Li.rank == 2)
   assert(Li.dim == 2)
@@ -116,7 +114,7 @@ fn run_all() -> Tuple:
 
   // 5. NTRU lattice (2N x 2N)
   Lntru = Lattice.ntru([3, 5, 7, 11], 97)
-  Lntru2 = ntru([3, 5, 7, 11], 97)
+  Lntru2 = Lattice.ntru([3, 5, 7, 11], 97)
   assert(Lntru == Lntru2)
   assert(Lntru.rank == 8)
   assert(Lntru.dim == 8)
@@ -124,7 +122,7 @@ fn run_all() -> Tuple:
 
   // 6. Knapsack (CJLOSS) lattice
   Lknap = Lattice.knapsack([3, 7, 11, 23, 47], 3 + 11 + 47)
-  Lknap2 = knapsack([3, 7, 11, 23, 47], 61)
+  Lknap2 = Lattice.knapsack([3, 7, 11, 23, 47], 61)
   assert(Lknap == Lknap2)
   assert(Lknap.rank == 6)
   assert(Lknap.dim == 6)
@@ -132,7 +130,7 @@ fn run_all() -> Tuple:
 
   // 7. Kannan embedding (from Lattice and from raw rows, default and explicit weight)
   Lk1 = Lattice.kannan(L1, [4, 7])
-  Lk2 = kannan([[1, 2], [3, 5]], [4, 7], 1)
+  Lk2 = Lattice.kannan([[1, 2], [3, 5]], [4, 7], 1)
   Lk3 = Lattice.kannan(L1, [4, 7], 5)
   assert(Lk1 == Lk2)
   assert(Lk1.rank == 3)
@@ -141,7 +139,7 @@ fn run_all() -> Tuple:
 
   // 8. HNP lattice (3-tuples and 2-tuples with default leaked_bits=1)
   Lhnp3 = Lattice.hnp(101, [(13, 27, 2), (41, 55, 2), (73, 19, 2)])
-  Lhnp2 = hnp(101, [(13, 27), (41, 55)])
+  Lhnp2 = Lattice.hnp(101, [(13, 27), (41, 55)])
   assert(Lhnp3.rank == 5)
   assert(Lhnp3.dim == 5)
   assert(Lhnp3.modulus == 101)

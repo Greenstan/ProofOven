@@ -7831,14 +7831,20 @@ const STD_NAMESPACES: &[&str] = &[
     "notions",
     "oracle",
     "pk",
+    "mpc",
     "poly",
+    "pq",
     "proto",
+    "sym",
     "text",
     "zk",
 ];
 
 fn std_namespace_members(ns: &str) -> Option<&'static [&'static str]> {
     match ns {
+        "sym" => Some(&["OTP"]),
+        "pq" => Some(&["LWE", "MLWE", "MSIS", "SIS", "NTRU"]),
+        "mpc" => Some(&["PSI", "PSI_CA", "PSI_SUM", "OT", "NSL", "TLS13"]),
         "text" => Some(&["Alpha26", "Hex", "Utf8"]),
         "bytes" => Some(&[
             "to_bytes_be",
@@ -8279,19 +8285,6 @@ const PRELUDE_BUILTINS: &[&str] = &[
     "RSA_PSS",
     "SPECK",
     "Ascon",
-    "TraitorTracing",
-    "BroadcastEnc",
-    "IPFE",
-    "ABE",
-    "PuncturedPRF",
-    "iO",
-    "VDF",
-    "TLP",
-    "LatticeTLP",
-    "PQ_TLP",
-    "FROST",
-    "AdaptorSig",
-    "PathORAM",
     "pairing",
     // Type / Domain descriptors
     "Z_26",
@@ -8539,6 +8532,9 @@ fn validate_single_import(
                         &format!("std.{ns}"),
                         diags,
                     );
+                } else {
+                    let full = format!("std.{ns}.{member}");
+                    emit_import_deprecated_alias_warning(&full, span, diags);
                 }
             }
         } else if let Some(sub) = imp.path.get(2).map(String::as_str) {
@@ -8550,6 +8546,9 @@ fn validate_single_import(
                     &format!("std.{ns}"),
                     diags,
                 );
+            } else {
+                let full = format!("std.{ns}.{sub}");
+                emit_import_deprecated_alias_warning(&full, span, diags);
             }
         }
     } else if let Some(member) = imp.path.get(2).map(String::as_str) {
@@ -8561,8 +8560,37 @@ fn validate_single_import(
                 &format!("std.{ns}"),
                 diags,
             );
+        } else {
+            let full = format!("std.{ns}.{member}");
+            emit_import_deprecated_alias_warning(&full, span, diags);
         }
+    } else {
+        emit_import_deprecated_alias_warning(&imp.path.join("."), span, diags);
     }
+}
+
+fn emit_import_deprecated_alias_warning(
+    full: &str,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(alias) = crate::stdlib_api::lookup_alias(full).filter(|a| a.deprecated) else {
+        return;
+    };
+    diags.push(
+        DiagnosticEnvelope::warning(
+            "W_DEPRECATED_ATTR",
+            span,
+            format!(
+                "deprecated stdlib alias `{}` (use `{}`); this alias will be removed in a future release",
+                alias.alias, alias.canonical
+            ),
+        )
+        .with_repair(format!(
+            "Replace `{}` with `{}`.",
+            alias.alias, alias.canonical
+        )),
+    );
 }
 
 fn emit_import_not_found(
@@ -9226,6 +9254,22 @@ fn is_dynamic_domain_ident(
         || globals.contains(rest)
 }
 
+const FRONTIER_OPT_IN_NAMES: &[&str] = &[
+    "TraitorTracing",
+    "BroadcastEnc",
+    "IPFE",
+    "ABE",
+    "PuncturedPRF",
+    "iO",
+    "VDF",
+    "TLP",
+    "LatticeTLP",
+    "PQ_TLP",
+    "FROST",
+    "AdaptorSig",
+    "PathORAM",
+];
+
 fn check_ident_in_scope(
     name: &str,
     span: Span,
@@ -9237,6 +9281,22 @@ fn check_ident_in_scope(
         || globals.contains(name)
         || is_dynamic_domain_ident(name, globals, locals)
     {
+        return;
+    }
+
+    if FRONTIER_OPT_IN_NAMES.contains(&name) {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_NAME_UNDEFINED",
+                OvenVerdict::Raw,
+                span,
+                format!(
+                    "frontier namespace `{name}` is opt-in and not in the default prelude; import it explicitly"
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!("Add `import std.adv.{name}` at the top of the file.")),
+        );
         return;
     }
 

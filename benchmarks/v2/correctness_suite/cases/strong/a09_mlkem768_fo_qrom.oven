@@ -2,7 +2,7 @@
 // Expected: oven test PASS, oven bake -> BAKED (classical AND quantum safe!)
 
 level L3
-import std.crypto.{MLKEM, AES_GCM, SHA256}
+import std.crypto.{MLKEM, AES_GCM}
 import std.text.Utf8
 import std.assump.MLWE
 

@@ -2768,36 +2768,30 @@
         "warning_codes": []
       },
       "tests/audit/audit-6/imports.oven": {
-        "error_codes": [
-          "E_IMPORT_NOT_FOUND"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "verdict": "Raw",
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-6/imports2.oven": {
-        "error_codes": [
-          "E_IMPORT_NOT_FOUND"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "verdict": "Raw",
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-6/imports3.oven": {
-        "error_codes": [
-          "E_IMPORT_NOT_FOUND"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "verdict": "Raw",
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-6/kat.oven": {
@@ -7844,15 +7838,13 @@
         ]
       },
       "website/src/lib/keyword-reference.ts#import": {
-        "error_codes": [
-          "E_IMPORT_NOT_FOUND"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "fragment",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#in": {
@@ -8891,8 +8883,8 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 128,
-        "ok": 192,
+        "failed": 125,
+        "ok": 195,
         "planned": 0,
         "total": 320
       },
@@ -8940,15 +8932,15 @@
       },
       "website": {
         "checked": 161,
-        "failed": 21,
-        "ok": 140,
+        "failed": 20,
+        "ok": 141,
         "planned": 0,
         "total": 161
       }
     },
     "checked": 882,
-    "failed": 171,
-    "ok": 711,
+    "failed": 167,
+    "ok": 715,
     "planned": 19,
     "total": 901
   }

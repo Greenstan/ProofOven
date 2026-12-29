@@ -341,7 +341,6 @@ fn trace_into_primitives_emits_sha256_round_steps_and_zero_overhead_by_default()
     fs::write(
         &oven_file,
         r#"level L1
-import std.hash.SHA256
 import std.cipher.AES128
 
 h = SHA256("abc")

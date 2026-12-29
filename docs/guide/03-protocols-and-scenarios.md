@@ -241,7 +241,6 @@ Every `res.views.<Party>` object exposes eight read-only inspection fields:
 When prototyping or analyzing a protocol, you often want to run the **exact same protocol** once with a concrete primitive (like `SHA256` or `AES128`) and once with an idealized stub (like a lazy `RandomOracle` or `IdealPRF`). Declare a `stub` and swap implementations via `using`:
 
 ```oven fragment
-import std.hash.SHA256
 
 stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
 stub F_ideal : (Bits(64), Bits(64)) -> Bits(64) as IdealPRF

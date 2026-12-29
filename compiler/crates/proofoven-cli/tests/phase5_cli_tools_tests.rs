@@ -47,7 +47,6 @@ assert(out == 0xCC)
 
 const CLEAN_L3_ARTIFACT_OVEN: &str = r#"// Clean L3 artifact fixture (0 open admits)
 level L3
-import std.hash.SHA256
 import std.assump.DDH
 
 module CleanArtifact(secparam lambda = 128):

@@ -3,7 +3,6 @@
 // `merkle_root`, `batch_ec_mul`) under `--device auto|cpu|gpu`.
 
 level L1
-import std.ec.P256
 
 // 1. Forward & inverse NTT over Z_3329 (ML-KEM modulus q = 3329)
 v = [17, 42, 100, 3328, 0, 512, 1024, 2048]

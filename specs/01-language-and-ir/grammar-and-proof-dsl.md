@@ -574,7 +574,7 @@ module PSI_CA_Suite(secparam lambda = 128, delta, m_max):
   refine psi_ca_malicious_security:
     profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
     estimators:
       DDH(G)  = PollardRho
       DLOG(G) = PollardRho

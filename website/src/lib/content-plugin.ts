@@ -760,7 +760,6 @@ test "Caesar round-trip":
   math: {
     lang: 'oven',
     code: `import std.math.{crt, egcd, mod_inv, is_prime}
-import std.ec.P256
 
 fn demo_math():
   assert(crt([2, 3, 2], [3, 5, 7]) == 23)
@@ -774,7 +773,7 @@ fn demo_math():
   protocol: {
     lang: 'oven',
     code: `level L2
-import std.ec.Ristretto255, std.oracle.ROM, std.assump.DDH
+import std.oracle.ROM, std.assump.DDH
 
 protocol DH_PSI_CA
   parties: C, S

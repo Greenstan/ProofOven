@@ -20,4 +20,4 @@ module C03_Schnorr_Forking_TightnessCollapse(secparam lambda = 128):
   refine schnorr_forking_collapse:
     profile: q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384

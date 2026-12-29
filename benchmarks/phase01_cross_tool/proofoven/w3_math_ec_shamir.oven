@@ -1,6 +1,5 @@
 // ProofOven W3: Standalone Math (CRT, egcd, mod_inv) + P-256 ECC + Shamir (3,5) SS
 import std.math.{crt, egcd, mod_inv, mod_pow, is_prime}
-import std.ec.P256
 import std.crypto.Shamir
 
 G = P256.G

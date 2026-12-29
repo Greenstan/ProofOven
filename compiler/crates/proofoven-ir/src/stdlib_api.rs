@@ -365,6 +365,192 @@ pub const STDLIB_ALIASES: &[StdlibAliasInfo] = &[
         deprecated: true,
         kind: AliasKind::Global,
     },
+    // STD-32: duplicated set operations; operators are canonical.
+    StdlibAliasInfo {
+        alias: "sym_diff",
+        canonical: "xor",
+        deprecated: true,
+        kind: AliasKind::Global,
+    },
+    StdlibAliasInfo {
+        alias: "is_subset",
+        canonical: "<=",
+        deprecated: true,
+        kind: AliasKind::Global,
+    },
+    StdlibAliasInfo {
+        alias: "is_superset",
+        canonical: ">=",
+        deprecated: true,
+        kind: AliasKind::Global,
+    },
+    // STD-30: global/namespace duplicates. Global top-level names are canonical
+    // for the hash and curve families; `std.hash`, `std.crypto` hash members,
+    // `std.ec`, and `Curve` spellings are deprecated one-release aliases.
+    StdlibAliasInfo {
+        alias: "std.crypto.SHA256",
+        canonical: "SHA256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.crypto.SHA3_256",
+        canonical: "SHA3_256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.crypto.HMAC_SHA256",
+        canonical: "HMAC_SHA256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.crypto.BLAKE3",
+        canonical: "BLAKE3",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.crypto.Poseidon2",
+        canonical: "Poseidon2",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.hash.SHA256",
+        canonical: "SHA256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.hash.SHA3_256",
+        canonical: "SHA3_256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.hash.HMAC_SHA256",
+        canonical: "HMAC_SHA256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.hash.BLAKE3",
+        canonical: "BLAKE3",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.hash.Poseidon2",
+        canonical: "Poseidon2",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.ec.P256",
+        canonical: "P256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.ec.P384",
+        canonical: "P384",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.ec.Ristretto255",
+        canonical: "Ristretto255",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.ec.BLS12_381",
+        canonical: "BLS12_381",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.ec.batch_ec_mul",
+        canonical: "batch_ec_mul",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "Curve.P256",
+        canonical: "P256",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "Curve.P384",
+        canonical: "P384",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "Curve.Ristretto255",
+        canonical: "Ristretto255",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "Curve.BLS12_381",
+        canonical: "BLS12_381",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    // STD-30: canonical lattice static builders live on the global `Lattice`
+    // namespace; the `std.lattice.*` copies are deprecated aliases.
+    StdlibAliasInfo {
+        alias: "std.lattice.Lattice",
+        canonical: "Lattice",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.from_generating_set",
+        canonical: "Lattice.from_generating_set",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.q_ary_perp",
+        canonical: "Lattice.q_ary_perp",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.q_ary_image",
+        canonical: "Lattice.q_ary_image",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.ntru",
+        canonical: "Lattice.ntru",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.knapsack",
+        canonical: "Lattice.knapsack",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.kannan",
+        canonical: "Lattice.kannan",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
+    StdlibAliasInfo {
+        alias: "std.lattice.hnp",
+        canonical: "Lattice.hnp",
+        deprecated: true,
+        kind: AliasKind::NamespaceMember,
+    },
     StdlibAliasInfo {
         alias: "Ascon.seal",
         canonical: "Ascon.encrypt",
@@ -424,12 +610,11 @@ pub fn lookup_deprecated_alias_path(path: &str) -> Option<&'static StdlibAliasIn
         if path == alias.alias || path.ends_with(&format!(".{}", alias.alias)) {
             return Some(alias);
         }
-        // Global aliases may appear as the root of a namespace path, e.g.
-        // `PrimeOrderGroup.order()`.
-        if alias.kind == AliasKind::Global
-            && path
-                .strip_prefix(alias.alias)
-                .is_some_and(|rest| rest.starts_with('.'))
+        // Aliases may appear as the root of a longer namespace path, e.g.
+        // `PrimeOrderGroup.order()` or `Curve.P256.order()`.
+        if path
+            .strip_prefix(alias.alias)
+            .is_some_and(|rest| rest.starts_with('.'))
         {
             return Some(alias);
         }

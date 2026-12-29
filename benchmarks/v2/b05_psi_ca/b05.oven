@@ -1,5 +1,4 @@
 // ProofOven B5: Multi-Round Reactive PSI-CA (Ristretto255 + Protocol + Malicious Theorem)
-import std.ec.Ristretto255
 import std.pk.ElGamal
 import std.zk.SigmaBullets
 import std.oracle.RandomOracle
@@ -103,7 +102,7 @@ proof:
 refine psi_ca_malicious_security:
   profile: ROUNDS = 4, lambda = 256, q_H = 2^40, metric = br-fixed
   target:  classical 120 bits
-  params:  G = Curve.Ristretto255
+  params:  G = Ristretto255
   estimators:
     DDH(Ristretto255)  = PollardRho
     DLOG(Ristretto255) = PollardRho

@@ -3,8 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Protocol
 
 level L1
-import std.lattice.Lattice
-import std.crypto.SHA256
 import std.bytes.from_bytes_be
 import std.text.Utf8
 

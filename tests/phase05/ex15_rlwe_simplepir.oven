@@ -3,7 +3,7 @@
 // online LWE query qu = A * s + e + Delta * e_col mod q, and ML-KEM-768 hybrid channel.
 
 level L3
-import std.crypto.{MLKEM, SHA256}
+import std.crypto.MLKEM
 
 module EX15_RLWE_SimplePIR(secparam lambda = 128, q = 3329, p = 16):
   @latex(fig = "fig:ex15-simplepir", style = "cryptocode")

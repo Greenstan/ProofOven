@@ -239,7 +239,7 @@ module CustomU_MultiUser(secparam lambda = 128):
   refine multiuser_pke_custom_u:
     profile: U = 2^30, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256
+    params:  G = P256
 "#,
     )
     .unwrap();

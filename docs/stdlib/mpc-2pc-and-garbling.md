@@ -151,7 +151,6 @@ functionality F_PSI_SUM:
 #### Runnable Example
 
 ```oven
-import std.hash.BLAKE3
 
 fn free_xor_gate(a: Byte[32], b: Byte[32]) -> Byte[32]:
   a xor b

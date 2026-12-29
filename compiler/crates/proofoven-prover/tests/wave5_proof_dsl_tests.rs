@@ -94,7 +94,7 @@ fn prf07_refine_is_structured_and_strictly_validated() {
 
     // Valid structured refine blocks still parse and populate the profile.
     let src = format!(
-        "{}theorem t\n  claim: G0 === G1\n  bound: 0\nproof:\n  G0 ~> G1 by egg\nrefine t:\n  profile: delta = 1024, q_H = 2^40, metric = mw-workfactor\n  target: quantum 128 bits\n  params: G = Curve.P384, cipher = AES-128\n  estimators:\n    DDH(G) = PollardRho\n    DLOG(G) = PollardRho\n",
+        "{}theorem t\n  claim: G0 === G1\n  bound: 0\nproof:\n  G0 ~> G1 by egg\nrefine t:\n  profile: delta = 1024, q_H = 2^40, metric = mw-workfactor\n  target: quantum 128 bits\n  params: G = P384, cipher = AES-128\n  estimators:\n    DDH(G) = PollardRho\n    DLOG(G) = PollardRho\n",
         base_games()
     );
     let ast = parse(&src).expect("valid refine must parse");

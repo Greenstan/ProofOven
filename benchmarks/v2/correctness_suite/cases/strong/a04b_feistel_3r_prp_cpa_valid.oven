@@ -4,7 +4,6 @@
 // Expected: oven test PASS, oven bake -> BAKED (with W_ATTACK_OUTSIDE_THREAT_MODEL warning)
 
 level L3
-import std.hash.SHA256
 import std.assump.PRF
 
 module A04b_Feistel_3R_PRP_CPA_Valid(secparam lambda = 192):

@@ -4,8 +4,7 @@
 // and Mobile proactive share resharing (on_heal).
 
 import std.text.Utf8
-import std.crypto.{AES_GCM, MLKEM, SHA256, Shamir}
-import std.ec.Ristretto255
+import std.crypto.{AES_GCM, MLKEM, Shamir}
 import std.zk.SigmaBullets
 
 protocol HybridThresholdSettlement(delta: Nat)

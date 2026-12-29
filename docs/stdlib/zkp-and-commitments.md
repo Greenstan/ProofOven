@@ -41,7 +41,6 @@ Implemented concretely over prime-order `Ristretto255` under `#![forbid(unsafe_c
 #### Runnable Examples (Pedersen, Schnorr Sigma, & 8-Element Bulletproofs-Style IPA)
 
 ```oven
-import std.ec.Ristretto255
 
 test "SigmaBullets concrete Ristretto255 Pedersen, Schnorr, and 8-element IPA":
   // 1. Homomorphic Pedersen commitments on Ristretto255
@@ -91,7 +90,6 @@ test "SigmaBullets concrete Ristretto255 Pedersen, Schnorr, and 8-element IPA":
 #### Runnable Example
 
 ```oven
-import std.ec.Ristretto255
 
 fn pedersen_commit(H_gen: Ristretto255.Point, m: Int, r: Int) -> Ristretto255.Point:
   (Ristretto255.G * m) + (H_gen * r)
@@ -130,7 +128,6 @@ test "Pedersen additive homomorphism":
 
 ```oven
 import std.bytes.transcript_encode
-import std.hash.SHA256
 
 fn fs_challenge(domain: Str, pk: Byte[*], comm: Byte[*]) -> Byte[32]:
   // Always bind domain tag, public key/statement, AND first-round commitment
