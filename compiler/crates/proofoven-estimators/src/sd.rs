@@ -36,11 +36,19 @@ pub(crate) fn log2_binom(n: usize, k: usize) -> f64 {
 /// Prange (1962) ISD estimator.
 pub fn prange_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate {
     let r = params.n.saturating_sub(params.k);
-    let log2_iter = if params.w <= r {
-        (log2_binom(params.n, params.w) - log2_binom(r, params.w)).max(0.0)
-    } else {
-        0.0
-    };
+    if params.w > r {
+        // Prange requires all w errors to fall in the r parity-check positions;
+        // when w > r no information set can satisfy this, so the attack is
+        // impossible (infinite work, not one iteration).
+        return AttackEstimate {
+            attack: "Prange ISD".to_string(),
+            classical_bits: f64::INFINITY,
+            quantum_bits: f64::INFINITY,
+            block_size_beta: None,
+            notes: format!("n={}, k={}, w={}, Prange impossible (w > r)", params.n, params.k, params.w),
+        };
+    }
+    let log2_iter = (log2_binom(params.n, params.w) - log2_binom(r, params.w)).max(0.0);
     let gauss_cost = match metric {
         SecurityMetric::BrFixed => ((r as f64).max(2.0)).log2() * 2.0,
         SecurityMetric::MwWorkfactor => ((r as f64).max(2.0)).log2() * 2.5,
@@ -85,8 +93,10 @@ pub fn lee_brickell_attack(params: &SdParams, metric: SecurityMetric) -> AttackE
         let q = 0.5 * log2_iter + 0.5 * work_per_iter + poly_factor;
         if c < best_c {
             best_c = c;
-            best_q = q;
             best_p = p;
+        }
+        if q < best_q {
+            best_q = q;
         }
     }
 
@@ -141,9 +151,11 @@ pub fn stern_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate
             let q = 0.5 * log2_iter + iter_work + extra;
             if c < best_c {
                 best_c = c;
-                best_q = q;
                 best_p = p;
                 best_l = l;
+            }
+            if q < best_q {
+                best_q = q;
             }
         }
     }
@@ -210,9 +222,11 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
                 let q = 0.5 * log2_iter + iter_work + extra;
                 if c < best_c {
                     best_c = c;
-                    best_q = q;
                     best_p = p;
                     best_l = l;
+                }
+                if q < best_q {
+                    best_q = q;
                 }
             }
         }

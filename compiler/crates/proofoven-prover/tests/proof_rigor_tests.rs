@@ -290,6 +290,12 @@ theorem stat_ok_renyi
   bound: q^2 / 2^256
 proof:
   Real_R ~> Ideal_R by renyi (alpha = 2) | loss: q^2 / 2^256
+
+refine stat_ok_tvd:
+  profile: q = 2^20
+
+refine stat_ok_renyi:
+  profile: q = 2^20
 "#;
     let (_, rep_sok) = compile_and_prove(stat_ok, &ProverConfig::default());
     // Spec 15 F3: L2 `stat_tvd` / `renyi` pass structural checks and yield ParBaked until Core porting lands.

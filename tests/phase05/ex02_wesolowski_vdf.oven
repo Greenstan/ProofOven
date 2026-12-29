@@ -96,6 +96,9 @@ module EX02_Wesolowski_VDF(secparam lambda = 128, delay_T = 500):
       ~> H_soundness             by reduce AdaptiveRoot(N) using Red_WesolowskiSoundness | loss: Adv(AdaptiveRoot(N))
       ~> Ideal_UniqueSequentialVDF by reduce RSW(N, delay_T) using Red_RepeatedSquaring | loss: Adv(RSW(N, delay_T))
 
+  refine wesolowski_vdf_soundness_and_sequentiality:
+    params: modulus = RSA-3072
+
 test "ex02_wesolowski_vdf_eval_verify_and_tamper_rejection":
   p = 10000000000000000051
   q = 10000000000000000099

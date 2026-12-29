@@ -6789,12 +6789,14 @@
         "warning_codes": []
       },
       "tests/phase11_wave5/claims/not_a_notion.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PROVER_UNKNOWN_NOTION"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT",
           "W_SCHEME_NO_KEYGEN"
@@ -6810,12 +6812,14 @@
         "warning_codes": []
       },
       "tests/phase11_wave5/claims/unknown_scheme.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PROVER_UNBOUND_GAME"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT",
           "W_SCHEME_NO_KEYGEN"
@@ -8929,8 +8933,8 @@
       },
       "tests": {
         "checked": 172,
-        "failed": 8,
-        "ok": 164,
+        "failed": 10,
+        "ok": 162,
         "planned": 0,
         "total": 172
       },
@@ -8943,8 +8947,8 @@
       }
     },
     "checked": 882,
-    "failed": 167,
-    "ok": 715,
+    "failed": 169,
+    "ok": 713,
     "planned": 20,
     "total": 902
   }

@@ -798,6 +798,10 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
             .diagnostics
             .into_iter()
             .chain(check_adequacy(&loaded.ir))
+            .chain(crate::bake::validate_claim_notion_resolution(
+                &loaded.ast,
+                &loaded.ir,
+            ))
             .collect(),
     );
     let problem = problem_verdict(worst_diagnostic_verdict(&diags));

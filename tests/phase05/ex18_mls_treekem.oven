@@ -6,7 +6,7 @@ level L3
 import std.text.Utf8
 import std.crypto.AES_GCM
 
-module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
+module EX18_MLS_TreeKEM(secparam lambda = 128, q_H = 4):
   algebra G : PrimeOrderGroup(lambda)
 
   @latex(fig = "fig:ex18-mls-treekem", style = "cryptocode")
@@ -17,7 +17,7 @@ module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
     cohort Group(4, threshold: 2)
     state: last_round = 0
 
-    round r in 1..=group_size:
+    round r in 1..=q_H:
       Group:
         path_secret <-$ Z_q
         node_sk = SHA256(path_secret || r || "node")
@@ -127,15 +127,15 @@ module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat Mobile(threshold: 1)
     claim: Real_MLS_TreeKEM ~= Ideal_CGKA
-    bound: group_size * Adv(DDH(G)) + Adv(PRF(SHA256)) + Adv(IND_CPA(AES256_GCM))
+    bound: q_H * Adv(DDH(G)) + Adv(PRF(SHA256)) + Adv(IND_CPA(AES256_GCM))
   proof:
     Real_MLS_TreeKEM
-      ~> H_HPKE_Copath by reduce DDH(G) using Red_TreeKEM_HPKE             | loss: group_size * Adv(DDH(G))
+      ~> H_HPKE_Copath by reduce DDH(G) using Red_TreeKEM_HPKE             | loss: q_H * Adv(DDH(G))
       ~> H_Path_KDF    by reduce PRF(SHA256) using Red_TreeKEM_KDF         | loss: Adv(PRF(SHA256))
       ~> Ideal_CGKA    by reduce IND_CPA(AES256_GCM) using Red_TreeKEM_AEAD | loss: Adv(IND_CPA(AES256_GCM))
 
   refine mls_treekem_cgka_security:
-    profile: delta = 4, metric = br-fixed
+    profile: delta = 4, metric = br-fixed, q_H = 1024
     target:  classical 128 bits
     params:  G = P384
 

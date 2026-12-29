@@ -4,157 +4,251 @@
 
 use crate::primitives::{all_primitives, lookup_primitive_or_alias};
 
+/// High-level cryptographic family for a catalogued assumption.
+///
+/// Family decisions are exact catalog lookups by canonical identifier; no
+/// substring or ad-hoc name matching belongs in the estimator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssumptionClass {
+    GroupDlog,
+    FactoringRsa,
+    LatticeLwe,
+    LatticeSis,
+    QuantumPhysical,
+    Symmetric,
+}
+
+/// Metadata for a catalogued hardness assumption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssumptionMeta {
+    /// Canonical assumption-family identifier (e.g. `ddh`, `mlwe`).
+    pub id: &'static str,
+    pub class: AssumptionClass,
+    /// True when Shor's algorithm breaks the assumption in polynomial time.
+    pub shor_broken: bool,
+    /// True for decisional games (used by the MW-workfactor metric rule).
+    pub decision: bool,
+    /// True when security is capped by a symmetric/scheme key-space bound.
+    pub keyspace_cappable: bool,
+}
+
+/// Normalize an identifier for exact alias matching (strip separators, lowercase).
+pub fn normalize_ident_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Split an assumption identifier into lowercase alphanumeric tokens, respecting
+/// both punctuation boundaries and CamelCase transitions. Used only for exact
+/// alias/diagnostic matching, never for family decisions in the estimator.
+pub fn assumption_tokens(name: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for segment in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if segment.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = segment.chars().collect();
+        let mut start = 0usize;
+        for i in 1..chars.len() {
+            let prev = chars[i - 1];
+            let curr = chars[i];
+            let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            let boundary = ((prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                && curr.is_ascii_uppercase())
+                || (prev.is_ascii_uppercase() && curr.is_ascii_uppercase() && next_is_lower);
+            if boundary {
+                tokens.push(chars[start..i].iter().collect::<String>().to_ascii_lowercase());
+                start = i;
+            }
+        }
+        if start < chars.len() {
+            tokens.push(chars[start..].iter().collect::<String>().to_ascii_lowercase());
+        }
+    }
+    tokens
+}
+
+/// Exact catalog lookup for a standard cryptographic assumption.
+///
+/// Accepts parameterized and optionally `std.assump.`-qualified spellings, but
+/// never accepts an arbitrary prefix or a property name (e.g. `Correctness`).
+pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
+    let base = split_assumption_base(raw);
+    let mut trimmed = base.trim();
+    if let Some(rest) = trimmed.strip_prefix("std.assump.") {
+        trimmed = rest;
+    } else if let Some(rest) = trimmed.strip_prefix("std.notions.") {
+        trimmed = rest;
+    }
+    let key = normalize_ident_key(trimmed);
+    if key.is_empty() {
+        return None;
+    }
+
+    let group_meta = |id: &'static str, decision: bool| AssumptionMeta {
+        id,
+        class: AssumptionClass::GroupDlog,
+        shor_broken: true,
+        decision,
+        keyspace_cappable: false,
+    };
+    let rsa_meta = |id: &'static str| AssumptionMeta {
+        id,
+        class: AssumptionClass::FactoringRsa,
+        shor_broken: true,
+        decision: false,
+        keyspace_cappable: false,
+    };
+    let lwe_meta = |id: &'static str, decision: bool| AssumptionMeta {
+        id,
+        class: AssumptionClass::LatticeLwe,
+        shor_broken: false,
+        decision,
+        keyspace_cappable: false,
+    };
+    let sis_meta = |id: &'static str| AssumptionMeta {
+        id,
+        class: AssumptionClass::LatticeSis,
+        shor_broken: false,
+        decision: false,
+        keyspace_cappable: false,
+    };
+    let quantum_meta = |id: &'static str| AssumptionMeta {
+        id,
+        class: AssumptionClass::QuantumPhysical,
+        shor_broken: false,
+        decision: false,
+        keyspace_cappable: false,
+    };
+    let sym_meta = |id: &'static str, decision: bool| AssumptionMeta {
+        id,
+        class: AssumptionClass::Symmetric,
+        shor_broken: false,
+        decision,
+        keyspace_cappable: true,
+    };
+
+    let meta = match key.as_str() {
+        // ── Discrete-log / group / pairing (Shor-broken) ──
+        "ddh" | "ddhg1" | "ddhg2" => group_meta("ddh", true),
+        "cdh" => group_meta("cdh", false),
+        "dlog" | "dl" | "discretelog" | "ecdlp" => group_meta("dlog", false),
+        "ecdh" | "ecdsa" => group_meta("dlog", false),
+        "schnorr" => group_meta("schnorr", false),
+        "qsdh" | "q_sdh" => group_meta("q_sdh", false),
+        "sdh" => group_meta("sdh", false),
+        "bdh" => group_meta("bdh", false),
+        "dbdh" => group_meta("dbdh", true),
+        "sxdh" => group_meta("sxdh", true),
+        "xdh" => group_meta("xdh", false),
+        "gapdh" | "gapcdh" => group_meta("gapdh", false),
+        "omdl" | "onemoredl" => group_meta("omdl", false),
+        "lrsq" => group_meta("lrsq", false),
+        "elgamal" => group_meta("elgamal", false),
+        "pairing" | "bilinear" | "bilinearmap" => group_meta("pairing", true),
+        "bls" | "bls12381" | "bn254" => group_meta("pairing", false),
+        "secp256k1" | "p192" | "secp192" | "secp192r1" | "p256" | "secp256"
+        | "secp256r1" | "p384" | "secp384" | "secp384r1" | "p521" | "secp521"
+        | "secp521r1" | "curve25519" | "25519" | "x25519" | "ed25519"
+        | "ristretto255" | "ristretto" | "448" | "curve448" => group_meta("group", false),
+
+        // ── Factoring / RSA / hidden-order / timed (Shor-broken) ──
+        "rsa" | "strongrsa" => rsa_meta("rsa"),
+        "factoring" | "factor" | "fact" => rsa_meta("factoring"),
+        "rsw" | "rswtlp" => rsa_meta("rsw"),
+        "adaptiveroot" | "adaptiveroottlp" => rsa_meta("adaptiveroot"),
+        "tlp" | "timelockpuzzle" | "timelock" => rsa_meta("tlp"),
+        "vdf" | "wesolowski" | "wesolowskivdf" => rsa_meta("vdf"),
+        "rabin" => rsa_meta("rabin"),
+        "paillier" => rsa_meta("paillier"),
+        "qr" | "quadraticresiduosity" => rsa_meta("qr"),
+        "dcr" | "compositeresiduosity" => rsa_meta("dcr"),
+        "classgroup" | "classgrouporder" => rsa_meta("classgroup"),
+        "grouporder" => rsa_meta("grouporder"),
+        "hiddenorder" => rsa_meta("hiddenorder"),
+        "loworder" => AssumptionMeta {
+            id: "loworder",
+            class: AssumptionClass::FactoringRsa,
+            shor_broken: false,
+            decision: false,
+            keyspace_cappable: false,
+        },
+        "subgrouphiding" | "ggh" => rsa_meta("ggh"),
+
+        // ── Lattice / LWE / NTCF (post-quantum) ──
+        "mlwe" => lwe_meta("mlwe", true),
+        "rlwe" => lwe_meta("rlwe", true),
+        "lwe" => lwe_meta("lwe", true),
+        "lwe128" | "lwe192" | "lwe256" => lwe_meta("lwe", true),
+        "ntcf" | "ntcfhardcorebit" | "tcf" => lwe_meta("ntcf", true),
+        "circsmallsecretlwe" | "smallsecretlwe" => lwe_meta("lwe", true),
+        "latticetlp" | "pqtlp" | "lweltp" | "mlweltp" => lwe_meta("latticetlp", false),
+        "mlkem" | "kyber" | "mlkem512" | "mlkem768" | "mlkem1024" => {
+            lwe_meta("mlwe", true)
+        }
+        "ntru" => lwe_meta("ntru", false),
+
+        // ── SIS / lattice signatures ──
+        "sis" | "msis" | "ringsis" | "ringsismodule" => sis_meta("sis"),
+        "mldsa" | "mldsa44" | "mldsa65" | "mldsa87" => sis_meta("sis"),
+        "fndsa" => sis_meta("sis"),
+        "dilithium" | "dilithium2" | "dilithium3" | "dilithium5" => sis_meta("sis"),
+        "falcon" => sis_meta("sis"),
+
+        // ── Quantum-physical (catalogued models only; no substring inference) ──
+        "nocloning" => quantum_meta("nocloning"),
+        "tsirelsonchsh" | "chsh" => quantum_meta("tsirelsonchsh"),
+        "hiddensubspace" => quantum_meta("hiddensubspace"),
+        "cosetmonogamy" | "monogamy" => quantum_meta("cosetmonogamy"),
+        "unclonable" => quantum_meta("unclonable"),
+        "copyprotection" => quantum_meta("copyprotection"),
+
+        // ── Symmetric, hashes, and standard security notions ──
+        "prf" | "weakprf" => sym_meta("prf", true),
+        "prp" | "sprp" => sym_meta("prp", true),
+        "pprf" | "puncture" | "puncturedprf" | "puncturedprfsec" => {
+            sym_meta("puncturedprf", false)
+        }
+        "prg" | "prgsec" => sym_meta("prg", false),
+        "owf" | "owp" | "tdp" => sym_meta("owf", false),
+        "crhf" | "cr" | "collisionresistance" | "preimageresistance"
+        | "secondpreimageresistance" => sym_meta("crhf", false),
+        "indifferentiability" | "idealcipher" | "icm" => sym_meta("idealcipher", false),
+        "indcpa" | "symindcpa" | "indcca" | "indcca1" | "indcca2" => {
+            sym_meta("ind_cpa", true)
+        }
+        "otind" | "demotind" | "demindcpa" | "kemindcpa" | "kemindcca" | "owcpa" => {
+            sym_meta("ind_cpa", true)
+        }
+        "intctxt" | "intptxt" | "ae" | "aead" => sym_meta("aead", true),
+        "eufcma" | "sufcma" | "ufcma" => sym_meta("euf_cma", false),
+        "knowledgesoundness" | "specialsoundness" | "hvzk" | "zeroknowledge" | "zk" => {
+            sym_meta("zk", false)
+        }
+        "rom" | "qrom" | "agm" | "ggm" | "idealro" | "randomoracle" | "ro" | "xof" => {
+            sym_meta("rom", false)
+        }
+        "otp" | "shamir" | "ituniform" | "perfect" | "uniform" => {
+            sym_meta("perfect", false)
+        }
+        "io" | "ioind" | "iosecurity" => sym_meta("io", false),
+        "slhdsa" | "sphincs" => sym_meta("slh_dsa", false),
+        "aes" | "aes128" | "aes192" | "aes256" | "aes128gcm" | "aes192gcm"
+        | "aes256gcm" | "chacha20" | "chacha20poly1305" | "salsa20" | "des" | "tdes"
+        | "3des" | "tripledes" | "doubledes" | "rc4" | "sha1" | "sha256" | "sha512"
+        | "sha3256" | "sha3512" | "md5" | "blake3" | "keccak" | "poseidon"
+        | "ascon" | "speck" => sym_meta("primitive", true),
+        "hmac" | "mac" | "cbc" => sym_meta("mac", false),
+        _ => return None,
+    };
+    Some(meta)
+}
+
 /// Canonical registry of standard cryptographic assumptions (Spec 14 PRF-06).
 pub fn is_known_std_assumption(base: &str) -> bool {
-    let low = base.trim().to_ascii_lowercase();
-    if low.starts_with("zkp.")
-        || low.starts_with("std.assump.")
-        || low.starts_with("pke.")
-        || low.starts_with("kem.")
-        || low.starts_with("sig.")
-        || low.starts_with("aead.")
-        || low.starts_with("mac.")
-    {
-        return true;
-    }
-    matches!(
-        low.as_str(),
-        // Discrete-log, group, pairing, RSA, factoring
-        "ddh"
-            | "cdh"
-            | "dlog"
-            | "dl"
-            | "discretelog"
-            | "ecdlp"
-            | "onemoredl"
-            | "omdl"
-            | "gapdh"
-            | "gapcdh"
-            | "sdh"
-            | "q_sdh"
-            | "qsdh"
-            | "bdh"
-            | "dbdh"
-            | "sxdh"
-            | "xdh"
-            | "ddh_g1"
-            | "ddh_g2"
-            | "lrsq"
-            | "rsa"
-            | "strongrsa"
-            | "factoring"
-            | "rsw"
-            | "adaptiveroot"
-            | "loworder"
-            | "qr"
-            | "dcr"
-            | "paillier"
-            | "rabin"
-            | "subgrouphiding"
-            | "ggh"
-            | "x25519"
-            | "ed25519"
-            | "curve25519"
-            // Post-quantum / lattice assumptions
-            | "lwe"
-            | "rlwe"
-            | "mlwe"
-            | "sis"
-            | "msis"
-            | "ntru"
-            | "circsmallsecretlwe"
-            | "ntcf_hardcorebit"
-            | "ntcf"
-            | "ml_kem"
-            | "mlkem"
-            | "ml_dsa"
-            | "mldsa"
-            | "slh_dsa"
-            | "falcon"
-            | "kyber"
-            | "dilithium"
-            | "latticetlp"
-            | "pq_tlp"
-            // Symmetric, hash, and generic primitives
-            | "prf"
-            | "weakprf"
-            | "prp"
-            | "sprp"
-            | "pprf"
-            | "puncture"
-            | "puncturedprf"
-            | "puncturedprf_sec"
-            | "prg"
-            | "prg_sec"
-            | "owf"
-            | "owp"
-            | "tdp"
-            | "crhf"
-            | "collisionresistance"
-            | "preimageresistance"
-            | "secondpreimageresistance"
-            | "indifferentiability"
-            | "idealcipher"
-            | "icm"
-            // Standard security notions / properties
-            | "ind_cpa"
-            | "ind_cca"
-            | "ind_cca1"
-            | "ind_cca2"
-            | "ot_ind"
-            | "kem_ind_cpa"
-            | "kem_ind_cca"
-            | "dem_ot_ind"
-            | "dem_ind_cpa"
-            | "sym_ind_cpa"
-            | "ow_cpa"
-            | "cr"
-            | "int_ctxt"
-            | "int_ptxt"
-            | "ae"
-            | "aead"
-            | "euf_cma"
-            | "suf_cma"
-            | "uf_cma"
-            | "knowledgesoundness"
-            | "hvzk"
-            | "zeroknowledge"
-            | "zk"
-            | "soundness"
-            | "specialsoundness"
-            | "completeness"
-            | "binding"
-            | "hiding"
-            | "extractability"
-            | "unforgeability"
-            | "correctness"
-            | "privacy"
-            | "anonymity"
-            | "unlinkability"
-            // Idealized models & IT primitives
-            | "rom"
-            | "qrom"
-            | "agm"
-            | "ggm"
-            | "otp"
-            | "shamir"
-            | "it_uniform"
-            | "perfect"
-            | "uniform"
-            // Exotic / frontier / quantum / timed assumptions
-            | "io"
-            | "io_ind"
-            | "io_security"
-            | "vdf"
-            | "tlp"
-            | "nocloning"
-            | "cosetmonogamy"
-            | "hiddensubspace"
-            | "tsirelsonchsh"
-            | "chsh"
-            | "bell"
-            | "monogamy"
-    )
+    lookup_assumption_meta(base).is_some()
 }
 
 /// Standard notions in `std.notions` v1 (Spec 15 Sec. 3.3 Wave 4).
@@ -239,13 +333,6 @@ pub fn split_assumption_base(raw: &str) -> &str {
         .split_once('(')
         .map(|(base, _)| base.trim())
         .unwrap_or_else(|| raw.trim())
-}
-
-fn normalize_ident_key(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
 }
 
 /// Exact stdlib primitive lookup mirroring the prover resolver.
@@ -409,7 +496,9 @@ pub fn is_resolved_assumption_base(
         let prefix_in_scope = scope_prefixes.contains(prefix)
             || lookup_stdlib_primitive_name(prefix).is_some()
             || prefix.eq_ignore_ascii_case("ZKP")
-            || prefix.eq_ignore_ascii_case("std");
+            || prefix.eq_ignore_ascii_case("std.notions")
+            || (prefix.eq_ignore_ascii_case("std.assump")
+                && is_known_std_assumption(suffix));
         if prefix_in_scope {
             let suf_low = suffix.to_ascii_lowercase();
             if declared_assumptions.contains(&suf_low)

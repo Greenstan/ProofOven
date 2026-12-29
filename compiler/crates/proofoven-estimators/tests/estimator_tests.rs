@@ -141,9 +141,12 @@ fn synthesize_mlwe_recommendations() {
     let r192 = synthesize_mlwe_params(192.0, false);
     let r256 = synthesize_mlwe_params(256.0, false);
 
-    assert_eq!(r128.scheme, "ML-KEM-512");
-    assert_eq!(r192.scheme, "ML-KEM-768");
-    assert_eq!(r256.scheme, "ML-KEM-1024");
+    // ES-15: recommendations are hard-filtered to meet their own target.
+    assert_eq!(r128.scheme, "ML-KEM-768");
+    assert!(r128.achieved_classical_bits >= 128.0);
+    assert_eq!(r192.scheme, "ML-KEM-1024");
+    assert!(r192.achieved_classical_bits >= 192.0);
+    assert!(r256.achieved_classical_bits >= 256.0);
 
     // Verify quantum synthesis scales up appropriately
     let rq128 = synthesize_mlwe_params(128.0, true);

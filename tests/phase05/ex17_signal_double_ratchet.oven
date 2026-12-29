@@ -6,7 +6,7 @@ level L3
 import std.text.Utf8
 import std.crypto.AES_GCM
 
-module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
+module EX17_SignalDoubleRatchet(secparam lambda = 128, q_H = 4):
   algebra G : PrimeOrderGroup(lambda)
 
   @latex(fig = "fig:ex17-double-ratchet", style = "cryptocode")
@@ -17,7 +17,7 @@ module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
     parties: [Alice, Bob]
     state: last_round = 0
 
-    round r in 1..=epochs:
+    round r in 1..=q_H:
       Alice:
         a_r <-$ Z_q
         DH_a = a_r * G
@@ -132,15 +132,15 @@ module EX17_SignalDoubleRatchet(secparam lambda = 128, epochs = 4):
     assuming DDH(G), PRF(SHA256), IND_CPA(AES256_GCM)
     threat Mobile(threshold: 1)
     claim: Real_DoubleRatchet ~= Ideal_FS_PCS_Channel
-    bound: epochs * Adv(DDH(G)) + Adv(PRF(SHA256)) + epochs * Adv(IND_CPA(AES256_GCM))
+    bound: q_H * Adv(DDH(G)) + Adv(PRF(SHA256)) + q_H * Adv(IND_CPA(AES256_GCM))
   proof:
     Real_DoubleRatchet
-      ~> H_DH_Ratchet         by reduce DDH(G) using Red_DR_DH               | loss: epochs * Adv(DDH(G))
+      ~> H_DH_Ratchet         by reduce DDH(G) using Red_DR_DH               | loss: q_H * Adv(DDH(G))
       ~> H_KDF_Chain          by reduce PRF(SHA256) using Red_DR_KDF         | loss: Adv(PRF(SHA256))
-      ~> Ideal_FS_PCS_Channel by reduce IND_CPA(AES256_GCM) using Red_DR_AEAD | loss: epochs * Adv(IND_CPA(AES256_GCM))
+      ~> Ideal_FS_PCS_Channel by reduce IND_CPA(AES256_GCM) using Red_DR_AEAD | loss: q_H * Adv(IND_CPA(AES256_GCM))
 
   refine double_ratchet_fs_pcs:
-    profile: delta = 4, metric = br-fixed
+    profile: delta = 4, metric = br-fixed, q_H = 1024
     target:  classical 128 bits
     params:  G = P384
 

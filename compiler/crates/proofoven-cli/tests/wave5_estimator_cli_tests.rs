@@ -66,3 +66,85 @@ fn estimate_caps_aes128_with_bits16_key_at_16_classical_and_8_quantum() {
     let qv: serde_json::Value = serde_json::from_slice(&qjson.stdout).expect("valid JSON");
     assert_eq!(qv["estimates"][0]["overall_provable_bits"], 8.0);
 }
+
+#[test]
+fn estimate_agrees_with_bake_on_conditional_bits() {
+    let src = include_str!("../../proofoven-prover/tests/fixtures/wave5_estimator/aes128_bits16.oven");
+    let path = write_fixture("aes128_bits16_agree.oven", src);
+    let p = path.to_str().unwrap();
+
+    let est_out = run_oven(&["estimate", p, "--format", "json"]);
+    let bake_out = run_oven(&["bake", "--no-lean", p, "--format", "json"]);
+    let est: serde_json::Value = serde_json::from_slice(&est_out.stdout).expect("estimate JSON");
+    let bake: serde_json::Value = serde_json::from_slice(&bake_out.stdout).expect("bake JSON");
+    assert_eq!(
+        est["estimates"][0]["overall_provable_bits"],
+        bake["complexity"][0]["overall_provable_bits"],
+        "estimate and bake must agree"
+    );
+    assert_eq!(
+        est["estimates"][0]["components"][0]["direct_classical_bits"],
+        bake["complexity"][0]["components"][0]["direct_classical_bits"]
+    );
+    assert_eq!(
+        est["estimates"][0]["conditional_on"].as_array().map(|a| a.len()),
+        bake["complexity"][0]["conditional_on"].as_array().map(|a| a.len())
+    );
+}
+
+#[test]
+fn uncertified_l3_perfect_it_is_unestablished_not_infinity_in_estimate_and_bake() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for rel in [
+        "benchmarks/v2/correctness_suite/cases/strong/a01_otp_perfect_it.oven",
+        "specs/15-semantic-core-and-security-notions/fixtures/must_fail/mf04_otp_without_pad.oven",
+    ] {
+        let path = root.join(rel);
+        let p = path.to_str().unwrap();
+
+        let est_out = run_oven(&["estimate", p, "--format", "json"]);
+        let est: serde_json::Value =
+            serde_json::from_slice(&est_out.stdout).expect("estimate JSON");
+        assert_ne!(est["estimates"][0]["regime"], "PerfectIT", "{rel}");
+        assert_eq!(est["estimates"][0]["overall_provable_bits"], 0.0, "{rel}");
+        assert!(
+            !est["estimates"][0]["conditional_on"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{rel}: uncertified theorem must be conditional"
+        );
+
+        let bake_out = run_oven(&["bake", "--no-lean", p, "--format", "json"]);
+        let bake: serde_json::Value = serde_json::from_slice(&bake_out.stdout).expect("bake JSON");
+        assert_ne!(bake["complexity"][0]["regime"], "PerfectIT", "{rel}");
+        assert_eq!(bake["complexity"][0]["overall_provable_bits"], 0.0, "{rel}");
+        assert!(
+            !bake["complexity"][0]["conditional_on"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{rel}: uncertified theorem must be conditional"
+        );
+        assert_eq!(
+            est["estimates"][0]["overall_provable_bits"],
+            bake["complexity"][0]["overall_provable_bits"],
+            "{rel}: estimate and bake must agree"
+        );
+
+        let est_plain = run_oven(&["estimate", p, "--format", "plain"]);
+        let text = String::from_utf8_lossy(&est_plain.stdout);
+        assert!(!text.contains("∞"), "{rel}: estimate must not claim IT infinity:
+{text}");
+        assert!(
+            !text.contains("✓ MEETS TARGET"),
+            "{rel}: uncertified estimate must not claim MEETS TARGET:
+{text}"
+        );
+        assert!(
+            text.contains("conditional on"),
+            "{rel}: estimate must explain its condition:
+{text}"
+        );
+    }
+}

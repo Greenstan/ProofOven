@@ -1,4 +1,8 @@
-use crate::common::{emit_io_error, estimate_outcome, metric_label, parse_and_lower_file, short_digest};
+use crate::common::{
+    dedup_diagnostics, emit_io_error, estimate_outcome, metric_label, parse_and_lower_file,
+    short_digest,
+};
+use crate::render::render_diagnostics;
 use crate::render::{make_table, render_card, RenderConfig};
 use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
@@ -11,10 +15,10 @@ use proofoven_estimators::{
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
 use proofoven_latex::{render_plot_pgfplots, render_plot_svg, PlotSeries, PlotSpec};
 use proofoven_prover::{
-    estimate_gnfs, estimate_ir, estimate_pollard_rho, estimate_symmetric, AssumptionBitSecurity,
+    estimate_gnfs, estimate_pollard_rho, estimate_symmetric, prove_ir, AssumptionBitSecurity,
     ComplexityEstimate, ProverConfig, SecurityMetric, SecurityRegime,
 };
-use proofoven_syntax::Span;
+use proofoven_syntax::{Level, Span};
 use std::fs;
 use std::path::Path;
 
@@ -46,12 +50,17 @@ fn format_cq_pair(c: f64, q: Option<f64>) -> String {
 }
 
 fn target_status_text(meets: bool, conditional_on: &[String], cfg: &RenderConfig) -> String {
-    if meets {
-        if !conditional_on.is_empty() {
+    if !conditional_on.is_empty() {
+        if meets {
             cfg.amber(&format!("conditional on {}", conditional_on.join(", ")))
         } else {
-            cfg.emerald("✓ MEETS TARGET")
+            cfg.amber(&format!(
+                "conditional on {} (below target)",
+                conditional_on.join(", ")
+            ))
         }
+    } else if meets {
+        cfg.emerald("✓ MEETS TARGET")
     } else {
         cfg.orange("⚠ BELOW TARGET")
     }
@@ -67,6 +76,27 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
         est.regime == SecurityRegime::PerfectIT || est.overall_provable_bits + 1e-6 >= est.target_bits;
     let status_badge = target_status_text(meets_overall, &est.conditional_on, cfg);
 
+    let has_unverified_component = est
+        .components
+        .iter()
+        .any(|c| !c.conditional_on.is_empty());
+    let provable_line = if has_unverified_component {
+        format!(
+            "  Provable: unverified (nominal {} b)  ·  Target: {:.1} b  ·  Tightness Gap: {:.1} b  ·  Bottleneck: {}",
+            format_bits(est.overall_provable_bits),
+            est.target_bits,
+            est.tightness_gap_bits,
+            cfg.bold(&est.bottleneck)
+        )
+    } else {
+        format!(
+            "  Provable: {} b  ·  Target: {:.1} b  ·  Tightness Gap: {:.1} b  ·  Bottleneck: {}",
+            format_bits(est.overall_provable_bits),
+            est.target_bits,
+            est.tightness_gap_bits,
+            cfg.bold(&est.bottleneck)
+        )
+    };
     let mut lines = vec![
         format!(
             "{}  {}  ·  Regime: {}  ·  Metric: {}",
@@ -75,13 +105,7 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
             cfg.cyan(regime_label),
             cfg.bold(metric_label(est.metric))
         ),
-        format!(
-            "  Provable: {} b  ·  Target: {:.1} b  ·  Tightness Gap: {:.1} b  ·  Bottleneck: {}",
-            format_bits(est.overall_provable_bits),
-            est.target_bits,
-            est.tightness_gap_bits,
-            cfg.bold(&est.bottleneck)
-        ),
+        provable_line,
     ];
 
     if !est.components.is_empty() {
@@ -893,10 +917,17 @@ pub fn cmd_estimate(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
-    let loaded = match parse_and_lower_file(file, cfg) {
+    let mut loaded = match parse_and_lower_file(file, cfg) {
         Ok(l) => l,
         Err(code) => return code,
     };
+    loaded
+        .diagnostics
+        .extend(crate::bake::validate_claim_notion_resolution(
+            &loaded.ast,
+            &loaded.ir,
+        ));
+    loaded.diagnostics = dedup_diagnostics(loaded.diagnostics);
 
     let prover_cfg = ProverConfig {
         target_bits,
@@ -905,7 +936,43 @@ pub fn cmd_estimate(
         strict_l3: false,
         cli_strict: false,
     };
-    let estimates = estimate_ir(&loaded.ir, &prover_cfg);
+    let mut prover_report = prove_ir(&loaded.ir, &prover_cfg);
+    let mut stage4_diags = Vec::new();
+    if loaded.ir.level == Level::L3 {
+        let stage4_opts = crate::bake::Stage4CertOptions::default();
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("estimate");
+        if let Ok(stage4) = crate::bake::certify_prover_report(
+            &loaded.ir,
+            &prover_report,
+            loaded.ir.level,
+            stem,
+            &stage4_opts,
+        ) {
+            crate::bake::apply_l3_cert_conditional_estimates(
+                loaded.ir.level,
+                stage4_opts.no_lean,
+                &mut prover_report,
+                &stage4.v3_outcomes,
+                &stage4.v3_failed_theorems,
+            );
+            stage4_diags = stage4.diagnostics;
+        }
+    }
+    let estimates: Vec<ComplexityEstimate> = prover_report
+        .theorems
+        .iter()
+        .filter_map(|t| t.complexity.clone())
+        .collect();
+    let mut all_diags = loaded.diagnostics.clone();
+    all_diags.extend(prover_report.diagnostics.clone());
+    all_diags.extend(stage4_diags);
+    for thm in &prover_report.theorems {
+        all_diags.extend(thm.diagnostics.clone());
+    }
+    let all_diags = dedup_diagnostics(all_diags);
     let param_rec = if synthesize_params {
         Some(synthesize_mlwe_params(target_bits, quantum))
     } else {
@@ -949,14 +1016,45 @@ pub fn cmd_estimate(
         }
         out
     };
-    let verdict = if any_weak {
+    let verdict_rank = |v: OvenVerdict| -> u8 {
+        match v {
+            OvenVerdict::Baked => 0,
+            OvenVerdict::Proofed => 1,
+            OvenVerdict::NoClaims => 2,
+            OvenVerdict::ParBaked => 3,
+            OvenVerdict::BurntWeak => 4,
+            OvenVerdict::Underbaked => 5,
+            OvenVerdict::Burnt => 6,
+            OvenVerdict::Raw => 7,
+        }
+    };
+    let estimator_error_verdict = all_diags
+        .iter()
+        .filter(|d| {
+            d.severity == proofoven_ir::Severity::Error
+                && matches!(
+                    d.code.as_str(),
+                    "E_REFINE_PARAM_MISMATCH"
+                        | "E_NAME_UNDEFINED"
+                        | "E_PROVER_UNKNOWN_ASSUMPTION"
+                        | "E_PROVER_UNKNOWN_ASSUMPTION_ARG"
+                        | "E_PROVER_UNKNOWN_NOTION"
+                )
+        })
+        .map(|d| d.verdict_impact)
+        .max_by_key(|v| verdict_rank(*v));
+    let verdict = if let Some(v) = estimator_error_verdict {
+        v
+    } else if any_weak {
         OvenVerdict::BurntWeak
     } else {
         OvenVerdict::Baked
     };
     let (est_status, est_problem, est_badge, est_border) =
         estimate_outcome(verdict, &conditional_on, cfg);
-    let exit_code = if any_weak {
+    let exit_code = if let Some(v) = estimator_error_verdict {
+        v.exit_code(false).max(1)
+    } else if any_weak {
         OvenVerdict::BurntWeak.exit_code(false)
     } else {
         0
@@ -1005,6 +1103,7 @@ pub fn cmd_estimate(
             "quantum": quantum,
             "estimates": estimates,
             "conditional_on": conditional_on,
+            "diagnostics": all_diags,
             "synthesized_params": param_rec,
             "plot": braille_plot,
             "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
@@ -1040,6 +1139,12 @@ pub fn cmd_estimate(
 
     if let Some(ref p) = braille_plot {
         sections.push(p.lines().map(|l| l.to_string()).collect());
+    }
+
+    if !all_diags.is_empty() {
+        let mut dsec = vec![cfg.bold("Diagnostics")];
+        dsec.extend(render_diagnostics(&loaded.path, &loaded.source, &all_diags, cfg));
+        sections.push(dsec);
     }
 
     if !export_notes.is_empty() {

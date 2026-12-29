@@ -5,7 +5,7 @@ level L3
 import std.text.Utf8
 import std.zk.SigmaBullets
 
-module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
+module EX20_WikstromHeliosMixnet(secparam lambda = 128, q_H = 4):
   algebra G : PrimeOrderGroup(lambda)
 
   @latex(fig = "fig:ex20-mixnet", style = "cryptocode")
@@ -101,14 +101,14 @@ module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
     assuming DDH(G), KnowledgeSoundness(SigmaBullets)
     threat malicious static (1-of-2, PPT)
     claim: Real_Mixnet_Shuffle ~= Ideal_Anonymous_Tally
-    bound: num_ballots * Adv(DDH(G)) + Adv(KnowledgeSoundness(SigmaBullets))
+    bound: q_H * Adv(DDH(G)) + Adv(KnowledgeSoundness(SigmaBullets))
   proof:
     Real_Mixnet_Shuffle
       ~> H_ExtractPerm         by reduce KnowledgeSoundness(SigmaBullets) using Red_Mix_Extract | loss: Adv(KnowledgeSoundness(SigmaBullets))
-      ~> Ideal_Anonymous_Tally by reduce DDH(G) using Red_Mix_Rerand                            | loss: num_ballots * Adv(DDH(G))
+      ~> Ideal_Anonymous_Tally by reduce DDH(G) using Red_Mix_Rerand                            | loss: q_H * Adv(DDH(G))
 
   refine wikstrom_mixnet_privacy_verifiability:
-    profile: delta = 4, metric = br-fixed
+    profile: delta = 4, metric = br-fixed, q_H = 1024
     target:  classical 128 bits
     params:  G = P384
 
