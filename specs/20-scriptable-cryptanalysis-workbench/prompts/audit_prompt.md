@@ -125,14 +125,30 @@ security verdict or evidence class.
      interop require external tools for core workflows? Are migration recipes
      and native-parity benchmarks accurate?
 
-9. **Integration and compatibility**
+9. **Reference workloads and historical attack replication**
+   - Verify the 14 workload matrix rows in section 7.4: are commands runnable,
+     dependencies/versions recorded, evidence classes correct, native-only rows
+     truly free of external installs, and targets met? Re-run them.
+   - Verify historical fixtures (section 7.5): primary citations exist and are
+     accurately represented; model assumptions/abstraction gaps are stated;
+     broken version reproduces the attack with a verified witness/trace; fixed
+     control resists under the same threat model; scoreboard status matches
+     actual runs; no `model_only`/`out_of_scope` row claimed as replicated.
+   - Check that historical fixtures stay offline/local, contain no live
+     targets, real secrets, or operational exploit payloads, and that
+     `failed_to_replicate`/`out_of_scope` entries are reported with reasons.
+   - Check for workload cherry-picking, reclassification without approval,
+     self-graded pass, or reuse of expected outputs to bypass actual attack
+     execution.
+
+10. **Integration and compatibility**
    - Do legacy `detector` / `attack_model` / `--plugin` paths still behave?
    - Do spec 16 and 18 manifests and the existing correctness/examples suites
      retain expected results? Any unreviewed verdict changes?
    - Are docs, CLI help, diagnostics registry, JSON/SARIF, and actual runtime
      behaviour in parity? Are horizon receipts complete?
 
-10. **Plan fidelity and scope**
+11. **Plan fidelity and scope**
    - What plan items are claimed complete but not actually implemented or
      tested?
    - Are non-goals kept (no proof-side claims, no side-channel promises, no

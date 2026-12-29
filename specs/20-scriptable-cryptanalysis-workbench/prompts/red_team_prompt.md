@@ -178,7 +178,31 @@ Attempt boring bypasses first; clever ones are optional.
   installs for core native workflows, or that present an external tool as the
   primary path; verify migration examples and native-parity benchmarks.
 
-### 10. Language and process attempts
+### 10. Historical attack replication and workload matrix
+
+- Try to make a `model_only` or `out_of_scope` historical row appear as
+  `replicated_native`/`replicated_adapter`; make a fixed control also fail or
+  skip its check; make the runner ignore missing/failed historical rows.
+- Give a historical fixture a toy model that omits the real vulnerability
+  condition, mis-cites or invents sources, hides abstraction gaps, or uses
+  hardcoded expected witnesses/outputs instead of executing the attack.
+- Try to hide a `failed_to_replicate` row by deleting it, changing expected
+  class, or marking it out-of-scope without reason; check the published
+  scoreboard matches actual runs and counts.
+- Check historical fixtures for live network access, external targets, real
+  credentials, or weaponized exploit payloads; all should be local/offline
+  models with minimal witnesses.
+- Manipulate the workload matrix: reclassify Native-only as adapter/out-of-
+  scope without approval, cherry-pick easy parameters, fake timings or tool
+  versions, make a core native workload secretly require an external install,
+  or make a workload pass without evidence/replay.
+- Test fixed control evasion: attack succeeds on fixed version because its
+  control uses different semantics/parameters or skips the repair; invalidate
+  the control or make both versions run the wrong attack.
+- Verify citation/fidelity claims can be checked by a reader; spoof source
+  URLs or paper titles in README metadata.
+
+### 11. Language and process attempts
 
 - Use comments/strings/unicode in `.oven` to confuse script parsing.
 - Try to make a script call proof-only constructs, `verify`, `abort`, `return`

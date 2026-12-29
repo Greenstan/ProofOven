@@ -508,6 +508,13 @@ Deliverables inside `specs/20-scriptable-cryptanalysis-workbench/`:
   heuristic; count of tests and manifest baseline.
 - `reports/design.md`: finalised script grammar, JSON schema, evidence classes,
   diagnostics, threat-boundary table, and security review of the design.
+- `reports/workload-matrix.md`: the reference cryptanalyst workload matrix from
+  section 7.4, with baseline status, native/adapter/out-of-scope classification,
+  owner, and gate target approved at G-20-A.
+- `reports/historical-baseline.md`: triage of the historical attack replication
+  corpus from section 7.5: primary-source citation check, target-model
+  feasibility, expected replication level, fixed control, and explicit
+  out-of-scope list.
 - `prompts/audit_prompt.md`, `prompts/red_team_prompt.md` (provided here;
   final wording reviewed in this phase).
 - Draft `fixtures/`, `manifest.tsv`, `tools/run_fixtures.py` plan.
@@ -525,6 +532,11 @@ Create the labelled corpus and runner before implementation (spec 17 style):
 - `manifest.tsv` and `tools/run_fixtures.py` (same runner style as specs 16 and
   18). The runner must reproduce current gaps first and exit non-zero while
   any fixture fails.
+- Initial historical attack fixtures (section 7.5): cite primary sources, model
+  the broken construction/protocol plus a fixed control, and record expected
+  replication level/evidence class. Historical fixtures are offline test
+  models only; no live targets, network scanning, real secrets, or operational
+  exploit payloads.
 - Categories are specified in section 7.
 
 Gate **G-20-B**: fixtures reviewed for fairness and for reproducing every
@@ -704,6 +716,30 @@ integrations.
 Acceptance: docs example tests run; CLI golden tests; `oven bake` fixtures for
 verified-attack-blocks-claim and heuristic-does-not-block-claim.
 
+### Phase 7B -- Historical attack replication benchmark and workload matrix
+
+- Build the historical corpus layout in section 7.5 (`fixtures/historical/`):
+  each entry has primary-source citations, a `.oven` target model, an attack
+  suite/script, a fixed-version control, and a README stating model fidelity,
+  assumptions, expected replication level, and out-of-scope notes.
+- Run each entry through `oven attack ... with ...` and classify the result as
+  `replicated_native`, `replicated_adapter`, `model_only`, `out_of_scope`, or
+  `failed_to_replicate` with reason. Never label an unverified or partial
+  reproduction as replicated.
+- Implement the fixed-control rows so every historical broken version has a
+  corresponding repaired version that resists the same attack on the same
+  model; controls must stay clean.
+- Validate the reference workload matrix (section 7.4): run each workload
+  end-to-end, record time/tool/dependency/evidence class, and update
+  `reports/workload-matrix.md` with pass/fail and limitations.
+- Produce `reports/historical-replication.md` with the scoreboard and model
+  fidelity notes; run independent audit (section 8).
+
+Acceptance: all selected historical rows classified; all in-scope broken
+versions replicate with a verified witness/trace under the declared threat
+model; all fixed controls clean; no `failed_to_replicate` hidden; workload
+matrix target met (section 7.4); citations verified.
+
 ### Phase 8 -- Red team, fuzzing, performance, hardening
 
 - Run the adversarial campaign in section 8 against the whole workbench:
@@ -825,6 +861,7 @@ exits non-zero while any required row fails.
 | `p*` | Attack suites and value ranges | `oven attack target.oven with suite.oven`; qualified selector resolution (scheme param, protocol round/input, sample site); finite set, range, slice, distribution, boundary set; exhaustive vs sampled; Cartesian and coupled cases; success profile; out-of-domain probe cannot `BURNT`; unknown/ambiguous/derived selector errors; budget overflow inconclusive; suite digest + provenance in JSON/receipt; CLI `--param` override recorded |
 | `s*` | Solver/search scripts | toy SPN differential trails; AES-like active S-box bound + LRAT; linear trail; impossible differential; boomerang/division sample; invalid trail rejected; timeout = `INCONCLUSIVE` |
 | `x*` | External protocol | Sage/Python script success, fake success, bad JSON, crash, timeout, large output, path traversal, env/network attempt, missing tool version |
+| `hist*` | Historical attack replication | `fixtures/historical/` entries from section 7.5: broken model produces expected verified witness/trace/class, fixed control clean, citation/fidelity metadata present, status class matches; `out_of_scope`/`model_only` rows never reported as replicated; no live target/network |
 | `i*` | Interop, extraction, migration | Python package round-trip; Sage helper/notebook-generated suite; solver adapter model/witness/proof extraction; BONC/CLAASP-style model import with checked digest; wrong extractor rejected; `oven import` scaffold compiles and matches source; export Sage/SMT-LIB/CNF/LP/LaTeX round-trip; protocol model export status mapping; attack-trace back-translation replayed; Wycheproof/ACVP/KAT hook; offline pinned artifact bundle; native `.oven` examples need no optional external install |
 | `t*` | Trust boundary / replay kernel | script emits `BURNT`/advantage/witness with no replay; script reports fake advantage; target digest changes between claim and replay (TOCTOU); replay on fresh random inputs fails; fixed-probe special-casing; oracle leak; budget tampering; duplicate script/registry shadowing |
 | `m*` | Metamorphic / invariance | rename variables/functions/schemes, alias wrappers, reorder independent statements, add comments/whitespace/dead code: results unchanged in class (never promoted/demoted)? For dynamic probes results should remain same evidence class except where semantics truly change |
@@ -853,6 +890,145 @@ exits non-zero while any required row fails.
 - Report false-positive and false-negative rates per fixture family in the
   final report, with budgets and seeds.
 
+### 7.4 Reference cryptanalyst workload matrix
+
+The plan's success is measured on concrete end-to-end workloads, not feature
+lists. Classes:
+
+- **Native-only:** completed with only `oven` and shipped language/runtime
+  components; no external tool installation required.
+- **ProofOven-primary:** driven by `oven` commands with full evidence/replay;
+  optional external adapter allowed behind the workbench interface.
+- **Out of scope / hook only:** not implemented in this spec; reachable via the
+  external protocol and documented as such.
+
+| ID | Reference workload | Minimum acceptance class | Primary path |
+|---|---|---|---|
+| W01 | Audit a protocol/scheme for nonce, IV, key, and randomness misuse | Native-only | `heuristic` scripts over TypedIR/dataflow + suite ranges |
+| W02 | Write and replay a dynamic attack (CCA malleability, two-time pad, Schnorr nonce reuse, textbook RSA) | Native-only | `attack` scripts + oracle runtime + replay verifier |
+| W03 | Bind target variables (key/nonce/protocol input) to ranges and sweep | Native-only | `oven attack target.oven with attacksuite.oven` + `param` domains |
+| W04 | Basic differential and linear trail search with concrete witness | Native-only | `search` script + pure-Rust SAT/MILP path; witness replay |
+| W05 | Advanced symmetric families: differential-linear, impossible, boomerang, division property | ProofOven-primary (native path plus optional solvers) | Search SDK + solver adapters |
+| W06 | Lattice/HNP/RSA/number-theoretic attack (e.g. hidden number, broadcast, weak RSA key) | ProofOven-primary (adapter allowed) | Script + Sage/fpylll/lattice-estimator adapters + native replay/check |
+| W07 | Import a cipher/protocol from C/Rust/Python and analyze it without hand re-encoding | ProofOven-primary (adapter allowed) | Extraction adapter (BONC/CLAASP/SAW-style) -> checked `.oven`/model + digest |
+| W08 | Symbolic protocol verification plus attack trace replay | ProofOven-primary (adapter allowed) | ProVerif/Tamarin/DeepSec adapter + native trace replay |
+| W09 | Game-based proof with certificate (and optional external prover fragment) | Native-only core | ProofOven V3/Lean kernel; EasyCrypt/CryptoVerif optional adapter |
+| W10 | Export protocol/model and back-translate an external attack trace | ProofOven-primary (adapter allowed) | Protocol exporters + trace back-translation + replay |
+| W11 | Reproduce a published historical attack on a model and show repaired version resists | Native-only or ProofOven-primary | Section 7.5 corpus + fixed controls |
+| W12 | Implementation, constant-time, side-channel, fault, or hardware audit | Out of scope / hook only | External tool adapter; documented limitation |
+| W13 | Exploratory math/plotting/notebook work | ProofOven-primary (Python/Sage front end) | Python/Sage package calling ProofOven target/suite |
+| W14 | Migrate a Python/Sage experiment or existing script into a native `.oven` suite | Native-only | `oven import`/scaffold + migration recipes + parity check |
+
+**Measured targets (approved at G-20-A, provisional):**
+
+- at least **10 of 14** workloads complete end-to-end with ProofOven as the
+  primary driver;
+- at least **7 workloads native-only**, including W01-W04, W09, and W14;
+- exactly one declared out-of-scope workload (W12), reachable only via
+  documented adapter hooks;
+- every workload records exact command, wall time, tool versions/dependencies,
+  evidence class, and limitations in `reports/workload-matrix.md`;
+- no core workload (W01-W04, W09, W14) may require an optional external
+  dependency in its documented primary path.
+
+If a workload misses its class at a gate, it is reported as a plan gap; do not
+quietly reclassify it as adapter-only without user approval.
+
+### 7.5 Historical attack replication corpus
+
+Purpose: demonstrate that the workbench can reproduce attacks on **real-world
+broken protocols and constructions** from the public literature, under an
+explicit model and threat model, and that repaired controls resist the same
+attack. This validates expressiveness, fidelity, and replay soundness against
+known history instead of only synthetic fixtures.
+
+**Scope and ethics.** All historical fixtures are offline, local, controlled
+models with fake values and test vectors. No live hosts, network scanning,
+real credentials, or operational exploit payloads are included. Attacks are
+reduced to the minimal cryptographic/state-machine witness needed to validate
+the model. External tools remain sandboxed as in Phase 6.
+
+**Definition of replication.** An entry counts as replicated only when:
+
+1. the README cites the primary publication/source (paper/RFC/CVE) and states
+   the exact property broken, threat model, assumptions, and abstraction gaps;
+2. the target model faithfully represents the relevant vulnerable behavior (or
+   explicitly states the abstraction boundary) and is independently reviewed;
+3. ProofOven (native or adapter-backed) produces the expected verified result:
+   an indicator/witness (recovered key/plaintext, distinguishing advantage,
+   accepted forged message, padding-oracle signal, symbolic attack trace,
+   or replayable concrete transcript) with evidence class matching the claim;
+4. replay/verification is independent (native replay verifier, checked solver
+   certificate, or checked symbolic trace);
+5. the **fixed control** (repaired version/parameter) does not reproduce the
+   attack under the same threat model;
+6. an entry that cannot be reproduced is recorded as `model_only`,
+   `out_of_scope`, or `failed_to_replicate` with the reason; it is never
+   silently dropped or claimed as replicated.
+
+**Replication status classes:**
+
+| Class | Meaning |
+|---|---|
+| `replicated_native` | ProofOven-only target + suite produce a verified witness/trace |
+| `replicated_adapter` | External tool/extractor produces model/witness/trace; ProofOven checks/replays it |
+| `model_only` | Target/model exists and is reviewed, but no reproduced attack witness yet |
+| `out_of_scope` | Requires unavailable/unsupported work (e.g. large-scale collision search, hardware/memory bug) or violates model boundary; reason documented |
+| `failed_to_replicate` | Attempted and not reproduced; reason and fidelity analysis documented |
+
+**Fixture layout:**
+
+```
+fixtures/historical/<id>/
+  README.md          # primary citations, broken behavior, model/threat, gaps
+  target.oven        # vulnerable target model (or adapter target)
+  suite.oven         # attack suite (or external script reference)
+  fixed.oven         # repaired control model
+  result.toml/row    # expected class + manifest entry
+```
+
+**Initial candidate corpus** (each row is triaged in Phase 0/1; exact selection
+approved at G-20-A):
+
+| ID | Historical attack | Starting source(s) | Likely path | Notes / control |
+|---|---|---|---|---|
+| HIST-01 | Caesar / Vigenère key recovery | classical literature | native-only | calibration; fixed control is unbreakable in model |
+| HIST-02 | 3-round Feistel CCA distinguisher (Luby-Rackoff) | Luby-Rackoff 1988 | native-only | existing BRK-21-CCA fixture lineage; 4-round control |
+| HIST-03 | ECB repeated-block distinguisher | ECB mode literature | native-only | repeated block control with randomized mode |
+| HIST-04 | Two-time pad / reused one-time mask | historical/classical | native-only | fresh-pad control |
+| HIST-05 | Needham-Schroeder public-key MITM | Lowe 1995 | symbolic native/adapter | fixed version NSL resists |
+| HIST-06 | Denning-Sacco key-distribution attack | Denning-Sacco | symbolic native/adapter | timestamp/trust fix control |
+| HIST-07 | Unauthenticated Diffie-Hellman MITM | classic | symbolic native/adapter | authenticated DH control |
+| HIST-08 | DSA/ECDSA nonce reuse key recovery | Sony PS3 / fail0verflow 2010; standard DSA literature | native dynamic + range sweep | fresh-random-nonce control |
+| HIST-09 | Bleichenbacher 1998 / ROBOT 2017 RSA PKCS#1 v1.5 padding oracle | Bleichenbacher 1998; Böck et al. 2017 | native dynamic oracle or adapter | constant-time/valid-padding fixed control |
+| HIST-10 | Vaudenay 2002 CBC padding oracle / POODLE 2014 | Vaudenay 2002; Möller et al. 2014 | native dynamic oracle/trace | authenticated encryption fixed control |
+| HIST-11 | AES-GCM nonce reuse authentication-key recovery ("forbidden attack") | Joux 2006 | native algebraic/search | fresh-nonce fixed control |
+| HIST-12 | WEP RC4 IV reuse / FMS attack | Fluhrer-Mantin-Shamir 2001 | adapter or native toy model | fresh-IV/RC4-replacement control; state abstraction noted |
+| HIST-13 | ROCA weak RSA keys | Nemes et al. 2017 | adapter number-theory | non-ROCA key generation control |
+| HIST-14 | Håstad broadcast / common modulus / Wiener small-d | Håstad 1988; Wiener 1990 | adapter/native number-theory | properly padded/large-d control |
+| HIST-15 | Debian OpenSSL predictable PRNG keys (2008) | CVE-2008-0166 / Debian advisory | heuristic/model (native or adapter) | proper-CSPRNG control; scope-limited if only heuristic |
+| HIST-16 | Sweet32 64-bit block birthday collision | Bhargavan-Leurent 2016 | native statistical/birthday model | 128-bit-block control |
+| HIST-17 | MD5/SHA-1 collision-based attacks | Wang 2004; SHAttered 2017 | out_of_scope or external artifact adapter | do not fake collision search; report as out_of_scope/model_only initially |
+| HIST-18 | KRACK WPA2 key reinstallation | Vanhoef-Piessens 2017 | adapter stateful symbolic (Tamarin/DeepSec) | patched handshake control; model abstraction reviewed |
+| HIST-19 | Dual_EC_DRBG backdoor | Checkoway et al. 2014 | out_of_scope/model_only unless feasible | document model boundary |
+| HIST-20 | Heartbleed memory disclosure (2014) | CVE-2014-0160 | out_of_scope (implementation memory bug) | demonstrates correct boundary: not a protocol-crypto model attack |
+
+**Corpus targets (provisional, approved at G-20-A):**
+
+- every candidate row triaged with citation/model/fidelity review;
+- at least **12** entries `replicated_native` or `replicated_adapter` by final
+  gate, including at least **6 native-only**;
+- at least **4** adapter-based reproductions with native replay/verification;
+- every replicated entry has a clean fixed control;
+- all remaining entries explicitly `model_only`/`out_of_scope` with reasons,
+  including honest boundary examples (HIST-17/19/20);
+- independent audit verifies citations, model fidelity, and no fake/overstated
+  replication. The scoreboard is published in
+  `reports/historical-replication.md`.
+
+Add `hist*` manifest rows alongside `h*`/`p*`/`s*`/`i*` rows so the CI runner
+tracks historical replication and fixed controls permanently.
+
 ---
 
 ## 8. Red-team and audit plan
@@ -879,7 +1055,7 @@ cleanup.
 |---|---|---|
 | G-20-A | After Phase 0 | Audit of baseline, literature notes, design; user approval |
 | G-20-B | After Phase 1 | Audit of fixtures/corpus fairness and reproducibility |
-| G-20-C | After Phase 7 (before/alongside Phase 8) | Red team + audit of the whole workbench |
+| G-20-C | After Phase 7B (before/alongside Phase 8) | Red team + audit of the whole workbench, workload matrix, and historical replication scoreboard |
 | G-20-D | After Phase 9 | Final audit + red team on the release commit |
 
 At every gate: commit, record the commit hash, write
@@ -917,6 +1093,13 @@ reopen the affected wave, and wait for approval.
   mandatory for core workflows.
 - **Adoption drift:** docs/examples making an external tool the primary path;
   migration recipes or native-parity claims not reproducible.
+- **Historical replication fidelity:** toy/abstracted models that omit the
+  condition making the protocol broken, fabricated citations, no fixed control,
+  overstating `model_only` as replicated, cherry-picked parameter regimes, or
+  placing live-network/exploit payloads in fixtures. Auditors check citations,
+  model assumptions, fixed controls, and scoreboard honesty.
+- **Workload gaming:** choosing only easy workloads or reclassifying failures
+  from native to adapter/out-of-scope without user approval at G-20-A/G-20-C.
 
 ### 8.4 Prompts
 
@@ -943,9 +1126,14 @@ specs/20-scriptable-cryptanalysis-workbench/
   reports/             (created in Phase 0+)
     baseline.md
     design.md
+    workload-matrix.md
+    historical-baseline.md
+    historical-replication.md
     gate-20-a.md ...
   fixtures/            (created in Phase 1)
     suites/            (attacksuite.oven examples and bindings)
+    historical/        (section 7.5 corpus entries)
+    workloads/         (section 7.4 end-to-end workload scripts)
   manifest.tsv
   tools/
     run_fixtures.py
@@ -1019,11 +1207,23 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
    protocol export/import and trace back-translation fixtures pass; Wycheproof/
    ACVP/KAT hook works offline; reference workflows complete natively in
    `.oven` without mandatory external installs.
-10. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
-   as limitations with fixtures; audit reports are committed.
-11. Final report states exactly what is experimental, what is verified, what is
-   out of scope, how many reference workflows are native-only, and how to
-   reproduce every acceptance number.
+10. **Workload matrix:** section 7.4 targets are met and published in
+    `reports/workload-matrix.md` (at least 10/14 ProofOven-primary, at least
+    7 native-only including W01-W04/W09/W14, W12 documented out-of-scope/hook
+    only, no core workload requiring optional external installs), with exact
+    commands/times/dependencies/evidence recorded.
+11. **Historical replication:** section 7.5 corpus is fully triaged and
+    published in `reports/historical-replication.md` (at least 12 verified
+    `replicated_native`/`replicated_adapter` including >=6 native-only and >=4
+    adapter-based, every replicated entry has a clean fixed control, all
+    remaining entries explicitly `model_only`/`out_of_scope` with reasons, no
+    failed/out-of-scope row hidden or overstated, citations and model fidelity
+    independently audited).
+12. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
+    as limitations with fixtures; audit reports are committed.
+13. Final report states exactly what is experimental, what is verified, what is
+    out of scope, how many reference workflows are native-only, historical
+    replication scoreboard, and how to reproduce every acceptance number.
 
 ---
 
@@ -1050,6 +1250,13 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 - Requiring Sage, Python, Gurobi, GPL tools, or any optional backend for the
   core native `.oven` workflow (heuristic scripts, dynamic attacks, suite
   ranges, differential trail basics, replay).
+- Live-network exploitation, scanning real hosts, real credentials, or
+  weaponized exploit payloads in historical/historical-style fixtures. Historical
+  replication uses offline local models and minimal cryptographic witnesses
+  only.
+- Claiming a historical attack is "replicated" without a verified witness/trace
+  and a clean fixed control; model-only/out-of-scope entries stay explicitly
+  labelled.
 
 ---
 
@@ -1070,6 +1277,8 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 | External tool versions/availability break reproducibility | Pinned versions, artifact bundle/environment manifest, offline mode, explicit `ENGINE-UNAVAILABLE`/inconclusive classes, native fallbacks for core workflows |
 | Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, suite/range syntax, one reference each, one solver + one import adapter) before extensions |
 | Usability/UX neglect limits adoption | Usability fixtures/workflows, Jupyter/Sage helpers, migration docs, TUI/trace explorer milestones, usability review at gates |
+| Historical benchmarks become a toy demo rather than real validation | Primary-source citations, fidelity notes, independent audit, fixed controls, explicit model_only/out_of_scope classes, published scoreboard |
+| Workload matrix self-graded or avoids hard cases | Provisional measured targets fixed in plan; baseline and per-gate status recorded; user approval required for reclassification |
 | Performance/DoS | Declared budgets, timeouts, limits, fuzz tests, no uncontrolled external downloads |
 
 ---
@@ -1080,7 +1289,8 @@ Phase 0 (1-2 weeks) -> Phase 1 (1 week) -> Phase 2 (1-2 weeks) ->
 Phase 3 (2 weeks) -> Phase 4 (2-3 weeks) -> Phase 4B (1-2 weeks) ->
 Phase 5 (2-4 weeks, solver work split by family) -> Phase 6 (1-2 weeks) ->
 Phase 6B (2-4 weeks for core adapters + migration; optional adapters
-incremental) -> Phase 7 (1 week) -> Phase 8 (1-2 weeks) -> Phase 9 (1
-week). Phase 5 can overlap with Phases 6-7 after the evidence model is stable.
-These are planning estimates only; each gate re-estimates from measured
-fixtures.
+incremental) -> Phase 7 (1 week) -> Phase 7B (2-3 weeks for historical corpus +
+workload matrix) -> Phase 8 (1-2 weeks) -> Phase 9 (1 week). Phase 5 can
+overlap with Phases 6-7 after the evidence model is stable. Historical fixture
+modeling can begin in Phase 1 and proceed incrementally. These are planning
+estimates only; each gate re-estimates from measured fixtures.
