@@ -627,3 +627,95 @@ fn mutation_suites_v2_soundness_soundness_and_all_achieve_100_percent_kill_rate(
     assert_eq!(allj["survived"], 0);
     assert!((allj["kill_rate"].as_f64().unwrap() - 100.0).abs() < 1e-6);
 }
+
+
+#[test]
+fn pc02_v2_source_binding_rejects_games_and_hop_chain_mutations() {
+    let root = repo_root();
+    let dir = temp_dir("pc02_v2_source_binding");
+    let spec = dir.join("honest_v2_source.oven");
+    fs::write(&spec, HONEST_V2_PRHL_SPEC).unwrap();
+    let cert_path = dir.join("honest_v2_source.cert.json");
+    let bake = run_oven(
+        &root,
+        &[
+            "bake",
+            spec.to_str().unwrap(),
+            "--level",
+            "L3",
+            "--cert-v2",
+            "--certify-rust",
+            "--emit-cert",
+            cert_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        bake.status.code(),
+        Some(0),
+        "V2 bake failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake.stdout),
+        String::from_utf8_lossy(&bake.stderr)
+    );
+    let raw = fs::read_to_string(&cert_path).unwrap();
+    let mut cert: ProofCertificateV2 = serde_json::from_str(&raw).expect("parse V2 cert");
+
+    // Baseline source-bound verification accepts the genuine V2 cert.
+    let ok = run_oven(
+        &root,
+        &[
+            "verify-cert",
+            cert_path.to_str().unwrap(),
+            "--source",
+            spec.to_str().unwrap(),
+            "--rust",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "genuine V2 source-bound cert rejected:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Mutate the carried endpoint GameIr to differ from the source AST game definition.
+    let g0 = cert.games.get_mut("G0").expect("cert G0 game");
+    if let proofoven_certcheck::GameStmt::Sample { domain, .. } = &mut g0.stmts[0] {
+        *domain = proofoven_certcheck::Domain::Bits { n: 256 };
+    } else {
+        panic!("expected first G0 statement to be Sample");
+    }
+    cert.seal_pure_digest();
+    let bad_game_path = dir.join("bad_game.cert.json");
+    fs::write(&bad_game_path, serde_json::to_string_pretty(&cert).unwrap()).unwrap();
+    let out = run_oven(
+        &root,
+        &[
+            "verify-cert",
+            bad_game_path.to_str().unwrap(),
+            "--source",
+            spec.to_str().unwrap(),
+            "--lean",
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let j = parse_json(&out);
+    assert_eq!(j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{j}");
+    let joined = j["source_mismatch_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("endpoint game `G0` AST differs from source"),
+        "expected game AST binding reason:\n{joined}"
+    );
+}

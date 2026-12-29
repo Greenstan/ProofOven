@@ -571,6 +571,7 @@ fn verify_single_oven_file(
             certify_both,
             strict: opts.strict && !opts.no_lean,
             no_lean: false,
+            no_certify: false,
             cert_v2: opts.cert_v2,
         };
         let s4 = certify_prover_report(

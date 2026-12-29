@@ -392,7 +392,7 @@ fn slice4_hybrid_pke_kem_dem_v3_cli_e2e() {
 }
 
 #[test]
-fn slices234_bake_plain_output_and_no_lean_downgrade() {
+fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrades() {
     for spec in SLICE234_FIXTURES {
         let fixture = fixture_path(spec.file);
         // Plain output without --no-lean reaches `✓ BAKED`
@@ -411,7 +411,8 @@ fn slices234_bake_plain_output_and_no_lean_downgrade() {
             spec.file
         );
 
-        // `--no-lean` skips Stage 4 certification and yields `◌ PROOFED` (never `✓ BAKED`)
+        // `--no-lean` skips ONLY Lean: the pure-Rust V3 certificate check still runs and
+        // therefore still reaches `✓ BAKED` for these semantic-core certificates.
         let no_lean_out = run_oven(&[
             "bake",
             fixture.to_str().unwrap(),
@@ -419,13 +420,46 @@ fn slices234_bake_plain_output_and_no_lean_downgrade() {
             "--format",
             "json",
         ]);
+        assert_eq!(
+            no_lean_out.status.code(),
+            Some(0),
+            "[{}] --no-lean must still pass the Rust V3 check:\nstdout:\n{}\nstderr:\n{}",
+            spec.file,
+            String::from_utf8_lossy(&no_lean_out.stdout),
+            String::from_utf8_lossy(&no_lean_out.stderr)
+        );
         let nl_j = parse_json(&no_lean_out);
         assert_eq!(
-            nl_j["verdict"], "Proofed",
-            "[{}] --no-lean must downgrade to Proofed, got: {nl_j}",
+            nl_j["verdict"], "Baked",
+            "[{}] --no-lean must keep the Rust V3 check, got: {nl_j}",
             spec.file
         );
-        assert_eq!(nl_j["v3_semantic_certified"], false);
+        assert_eq!(nl_j["v3_semantic_certified"], true, "[{}]", spec.file);
+        assert!(nl_j["lean_cert"].is_null(), "[{}] --no-lean must not invoke Lean", spec.file);
+
+        // `--no-certify` skips Stage 4 entirely and must downgrade to `◌ PROOFED` / uncertified.
+        let no_cert_out = run_oven(&[
+            "bake",
+            fixture.to_str().unwrap(),
+            "--no-certify",
+            "--format",
+            "json",
+        ]);
+        let nc_j = parse_json(&no_cert_out);
+        assert_eq!(
+            nc_j["verdict"], "Proofed",
+            "[{}] --no-certify must downgrade to Proofed, got: {nc_j}",
+            spec.file
+        );
+        assert_eq!(nc_j["v3_semantic_certified"], false, "[{}]", spec.file);
+        assert_eq!(nc_j["certification_backend"], "Uncertified", "[{}]", spec.file);
+        assert!(
+            nc_j["uncertified_reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("--no-certify")),
+            "[{}] expected --no-certify reason: {nc_j}",
+            spec.file
+        );
     }
 }
 

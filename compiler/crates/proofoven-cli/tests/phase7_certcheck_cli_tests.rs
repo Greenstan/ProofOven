@@ -459,3 +459,187 @@ fn bake_honest_receipt_labels_distinguish_rust_lean_and_dual_backends() {
     assert_eq!(bj["certification_backend"], "Uncertified");
     assert!(bj["differential_certs"].as_array().is_some_and(|a| a.len() == 1 && a[0]["agreed"] == true));
 }
+
+
+#[test]
+fn pc02_source_binding_binds_claim_endpoint_games_and_hop_chain() {
+    use proofoven_certcheck::{CryptoExpr, HopEvidence, HopProof, ProofCertificateV1, RatBound};
+
+    let dir = temp_dir("pc02_source_binding");
+    let genuine = dir.join("example12.genuine.cert.json");
+    let bake = run_oven(&[
+        "bake",
+        "examples/12_ind_cpa_game_elgamal.oven",
+        "--emit-cert",
+        genuine.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bake.status.code(),
+        Some(0),
+        "bake example 12 failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake.stdout),
+        String::from_utf8_lossy(&bake.stderr)
+    );
+
+    // Genuine V1 certificate for example 12 must still be ACCEPTED with source binding.
+    for flag in ["--rust", "--lean", "--both"] {
+        let ok = run_oven(&[
+            "verify-cert",
+            genuine.to_str().unwrap(),
+            "--source",
+            "examples/12_ind_cpa_game_elgamal.oven",
+            flag,
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            ok.status.code(),
+            Some(0),
+            "genuine cert rejected under {flag}:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&ok.stdout),
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        let j = parse_json(&ok);
+        assert_eq!(j["ok"], true, "{flag}: {j}");
+        assert_eq!(j["accepted"], true, "{flag}: {j}");
+        assert_eq!(j["source_bound"], true, "{flag}: {j}");
+        assert_eq!(j["source_matched"], true, "{flag}: {j}");
+        if flag != "--rust" {
+            assert_eq!(j["lean_ok"], true, "{flag}: {j}");
+        }
+    }
+
+    // The three regenerated PC-02/03/04 forged fixtures must be rejected with a real
+    // source-binding mismatch in BOTH pure-Rust and Lean modes (never accepted).
+    let fixtures = [
+        (
+            "specs/16-soundness-remediation/fixtures/pc02_forged_v1_empty.json",
+            "claim endpoints mismatch",
+        ),
+        (
+            "specs/16-soundness-remediation/fixtures/pc03_forged_v2_empty.json",
+            "claim endpoints mismatch",
+        ),
+        (
+            "specs/16-soundness-remediation/fixtures/pc04_forged_v1_trivial_hop.json",
+            "hop chain length mismatch",
+        ),
+    ];
+    for (fixture, expected_reason) in fixtures {
+        for flag in ["--rust", "--lean"] {
+            let out = run_oven(&[
+                "verify-cert",
+                fixture,
+                "--source",
+                "examples/12_ind_cpa_game_elgamal.oven",
+                flag,
+                "--format",
+                "json",
+            ]);
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "{fixture} {flag} unexpectedly accepted:\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let j = parse_json(&out);
+            assert_eq!(j["ok"], false, "{fixture} {flag}: {j}");
+            assert_eq!(j["accepted"], false, "{fixture} {flag}: {j}");
+            assert_eq!(j["source_bound"], true, "{fixture} {flag}: {j}");
+            assert_eq!(j["source_matched"], false, "{fixture} {flag}: {j}");
+            assert_eq!(j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{fixture} {flag}: {j}");
+            let reasons = j["source_mismatch_reasons"].as_array().expect("mismatch reasons");
+            let joined = reasons.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join("\n");
+            assert!(
+                joined.contains(expected_reason),
+                "{fixture} {flag}: expected `{expected_reason}` in reasons:\n{joined}"
+            );
+            assert!(
+                joined.contains("endpoint game") || joined.contains("hop chain"),
+                "{fixture} {flag}: expected endpoint game/hop chain binding failure:\n{joined}"
+            );
+        }
+    }
+
+    // Forged cert using a real source game name but a different claim endpoint than the
+    // source theorem: internally valid empty chain `Real_EG === Real_EG`, rejected by --source.
+    let raw = std::fs::read_to_string(&genuine).unwrap();
+    let mut claim_forged: ProofCertificateV1 = serde_json::from_str(&raw).expect("parse genuine");
+    claim_forged.claim_start = "Real_EG".into();
+    claim_forged.claim_end = "Real_EG".into();
+    claim_forged.hops.clear();
+    claim_forged.seal_pure_digest();
+    let claim_path = dir.join("claim_forged.cert.json");
+    std::fs::write(&claim_path, serde_json::to_string_pretty(&claim_forged).unwrap()).unwrap();
+    let standalone = run_oven(&["verify-cert", claim_path.to_str().unwrap(), "--rust", "--format", "json"]);
+    assert_eq!(
+        standalone.status.code(),
+        Some(0),
+        "internal empty-chain cert should be accepted without --source"
+    );
+    let out = run_oven(&[
+        "verify-cert",
+        claim_path.to_str().unwrap(),
+        "--source",
+        "examples/12_ind_cpa_game_elgamal.oven",
+        "--rust",
+        "--format",
+        "json",
+    ]);
+    assert_ne!(out.status.code(), Some(0));
+    let j = parse_json(&out);
+    assert_eq!(j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+    let joined = j["source_mismatch_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("claim endpoints mismatch") && joined.contains("hop chain length mismatch"), "{joined}");
+
+    // Forged cert with correct source endpoints + bound but a trivial single hop instead of
+    // source's two-hop proof chain: internally valid standalone, rejected by --source.
+    let mut trivial = serde_json::from_str::<ProofCertificateV1>(&raw).expect("parse genuine");
+    trivial.hops = vec![HopProof {
+        from_game: "Real_EG".into(),
+        to_game: "Ideal_EG".into(),
+        loss: RatBound::zero(),
+        evidence: HopEvidence::CryptoExprEquiv {
+            lhs: CryptoExpr::Var("x".into()),
+            rhs: CryptoExpr::Var("x".into()),
+            steps: Vec::new(),
+        },
+    }];
+    trivial.seal_pure_digest();
+    let trivial_path = dir.join("trivial_source_names.cert.json");
+    std::fs::write(&trivial_path, serde_json::to_string_pretty(&trivial).unwrap()).unwrap();
+    let standalone = run_oven(&["verify-cert", trivial_path.to_str().unwrap(), "--rust", "--format", "json"]);
+    assert_eq!(
+        standalone.status.code(),
+        Some(0),
+        "internally valid trivial-hop cert should be accepted without --source"
+    );
+    let out = run_oven(&[
+        "verify-cert",
+        trivial_path.to_str().unwrap(),
+        "--source",
+        "examples/12_ind_cpa_game_elgamal.oven",
+        "--lean",
+        "--format",
+        "json",
+    ]);
+    assert_ne!(out.status.code(), Some(0));
+    let j = parse_json(&out);
+    assert_eq!(j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+    let joined = j["source_mismatch_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("hop chain length mismatch"), "{joined}");
+}

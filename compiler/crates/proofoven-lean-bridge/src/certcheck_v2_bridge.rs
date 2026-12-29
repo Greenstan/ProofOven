@@ -395,6 +395,15 @@ fn collect_proof_local_games(
     }
 }
 
+/// Public source-binding helper: lower all concrete AST games (with transitive `with:`
+/// patches and proof-local games) to certificate `GameIr`s for comparison against a
+/// certificate's carried game table.
+pub fn source_game_ir_map(ir: &TypedIr) -> BTreeMap<String, GameIr> {
+    let mut out = BTreeMap::new();
+    collect_ast_games(&ir.ast.items, &mut out);
+    out
+}
+
 /// Collect all AST games with transitive `game H2 = H1 with:` patches applied (Spec 14 PRF-13).
 /// NEVER substitutes synthetic `default_canonical_game` entries (Spec 14 PRF-17).
 fn collect_ast_games(items: &[Spanned<TopDecl>], out: &mut BTreeMap<String, GameIr>) {

@@ -329,9 +329,12 @@ enum Commands {
         /// Export emitted Lean 4 ProofCertificateV1 into this directory
         #[arg(long)]
         export_lean: Option<PathBuf>,
-        /// Skip all Stage 4 certification unless an explicit certification flag is given (fast uncertified mode; reports ◌ PROOFED). Unlike `verify-artifact --no-lean`, this disables pure-Rust certcheck too.
+        /// Skip live Lean 4 invocation (still runs pure-Rust `proofoven-certcheck` certification); conflicts with --certify-lean/--certify-both
         #[arg(long)]
         no_lean: bool,
+        /// Skip Stage 4 certification entirely (both Rust and Lean; fast uncertified mode, reports ◌ PROOFED at best); conflicts with explicit certification flags
+        #[arg(long = "no-certify", conflicts_with_all = ["certify_rust", "certify_lean", "certify_both"])]
+        no_certify: bool,
         /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
         #[arg(long = "synthesize-sim")]
         synthesize_sim: bool,
@@ -869,6 +872,7 @@ where
             quantum,
             export_lean,
             no_lean,
+            no_certify,
             synthesize_sim,
             auto_resolve,
             suggest_primitives,
@@ -909,6 +913,7 @@ where
                 quantum: quantum || resolved.quantum,
                 export_lean: export_lean.as_deref(),
                 no_lean,
+                no_certify,
                 synthesize_sim,
                 auto_resolve,
                 suggest_primitives,

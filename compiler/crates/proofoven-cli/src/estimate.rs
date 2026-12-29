@@ -953,7 +953,7 @@ pub fn cmd_estimate(
         ) {
             crate::bake::apply_l3_cert_conditional_estimates(
                 loaded.ir.level,
-                stage4_opts.no_lean,
+                stage4_opts.no_certify,
                 &mut prover_report,
                 &stage4.v3_outcomes,
                 &stage4.v3_failed_theorems,
