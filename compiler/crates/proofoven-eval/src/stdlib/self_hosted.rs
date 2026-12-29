@@ -27,6 +27,216 @@
 //! Each `.oven` module is embedded via `include_str!` (zero filesystem dependency, 100% `wasm32`-clean)
 //! and lazily parsed + compiled ONCE into cached VM bytecode (`OnceLock<CompiledStdModule>`).
 
+/// Static member tables generated from the `scheme` declarations embedded in the
+/// stdlib `.oven` modules (Spec 13 Step 8 / Spec 14 STD-27, STD-28).
+/// Each entry maps a namespace member to its canonical Layer-1 dispatch name.
+fn scheme_member_targets(
+    scheme_name: &str,
+    canonical_prefix: &str,
+) -> &'static [(&'static str, &'static str)] {
+    match (scheme_name, canonical_prefix) {
+        ("ABE", "ABE") => &[
+            ("setup", "ABE.setup"),
+            ("keygen", "ABE.keygen"),
+            ("encrypt", "ABE.encrypt"),
+            ("decrypt", "ABE.decrypt"),
+        ],
+        ("AES_CBC_NoMAC", "std.legacy.AES_CBC_NoMAC") => &[
+            ("encrypt", "std.legacy.AES_CBC_NoMAC.encrypt"),
+            ("decrypt", "std.legacy.AES_CBC_NoMAC.decrypt"),
+        ],
+        ("AES_CFB", "AES_CFB") => &[
+            ("encrypt", "AES_CFB.encrypt"),
+            ("decrypt", "AES_CFB.decrypt"),
+        ],
+        ("AES_CMAC", "AES_CMAC") => &[("mac", "AES_CMAC.mac"), ("verify", "AES_CMAC.verify")],
+        ("AES_CTR", "AES_CTR") => &[
+            ("encrypt", "AES_CTR.encrypt"),
+            ("decrypt", "AES_CTR.decrypt"),
+        ],
+        ("AES_ECB", "std.legacy.AES_ECB") => &[
+            ("encrypt", "std.legacy.AES_ECB.encrypt"),
+            ("decrypt", "std.legacy.AES_ECB.decrypt"),
+        ],
+        ("AES_OFB", "AES_OFB") => &[
+            ("encrypt", "AES_OFB.encrypt"),
+            ("decrypt", "AES_OFB.decrypt"),
+        ],
+        ("AdaptorSig", "AdaptorSig") => &[
+            ("keygen", "AdaptorSig.keygen"),
+            ("gen_statement", "AdaptorSig.keygen"),
+            ("pre_sign", "AdaptorSig.pre_sign"),
+            ("pre_verify", "AdaptorSig.pre_verify"),
+            ("adapt", "AdaptorSig.adapt"),
+            ("verify", "AdaptorSig.verify"),
+            ("extract", "AdaptorSig.extract"),
+        ],
+        ("Affine", "std.classical.Affine") => &[
+            ("encrypt", "std.classical.Affine.encrypt"),
+            ("decrypt", "std.classical.Affine.decrypt"),
+        ],
+        ("BroadcastEnc", "BroadcastEnc") => &[
+            ("setup", "BroadcastEnc.setup"),
+            ("keygen", "BroadcastEnc.keygen"),
+            ("encrypt", "BroadcastEnc.encrypt"),
+            ("decrypt", "BroadcastEnc.decrypt"),
+        ],
+        ("CBC_MAC", "std.legacy.CBC_MAC") => &[("mac", "std.legacy.CBC_MAC.mac")],
+        ("Caesar", "std.classical.Caesar") => &[
+            ("encrypt", "std.classical.Caesar.encrypt"),
+            ("decrypt", "std.classical.Caesar.decrypt"),
+        ],
+        ("DoubleDES", "std.legacy.DoubleDES") => &[
+            ("encrypt", "std.legacy.DoubleDES.encrypt"),
+            ("decrypt", "std.legacy.DoubleDES.decrypt"),
+        ],
+        ("FROST", "FROST") => &[
+            ("keygen", "FROST.keygen"),
+            ("nonce_commit", "FROST.nonce_commit"),
+            ("sign_share", "FROST.sign_share"),
+            ("aggregate", "FROST.aggregate"),
+            ("verify", "FROST.verify"),
+        ],
+        ("GoldwasserMicali", "GoldwasserMicali") => &[
+            ("keygen", "GoldwasserMicali.keygen"),
+            ("encrypt", "GoldwasserMicali.encrypt"),
+            ("decrypt", "GoldwasserMicali.decrypt"),
+        ],
+        ("HMAC_SHA256", "HMAC_SHA256") => &[("mac", "HMAC_SHA256.mac")],
+        ("Hill", "std.classical.Hill") => &[
+            ("encrypt", "std.classical.Hill.encrypt"),
+            ("decrypt", "std.classical.Hill.decrypt"),
+        ],
+        ("IPFE", "IPFE") => &[
+            ("setup", "IPFE.setup"),
+            ("keygen", "IPFE.keygen"),
+            ("encrypt", "IPFE.encrypt"),
+            ("decrypt", "IPFE.decrypt"),
+        ],
+        ("LatticeTLP", "LatticeTLP") => &[
+            ("setup", "LatticeTLP.setup"),
+            ("lock", "LatticeTLP.lock"),
+            ("unlock", "LatticeTLP.unlock"),
+            ("trapdoor_unlock", "LatticeTLP.trapdoor_unlock"),
+        ],
+        ("OTP", "std.classical.OTP") => &[
+            ("encrypt", "std.classical.OTP.encrypt"),
+            ("decrypt", "std.classical.OTP.decrypt"),
+        ],
+        ("Paillier", "Paillier") => &[
+            ("keygen", "Paillier.keygen"),
+            ("encrypt", "Paillier.encrypt"),
+            ("decrypt", "Paillier.decrypt"),
+        ],
+        ("PathORAM", "PathORAM") => &[("init", "PathORAM.init"), ("access", "PathORAM.access")],
+        ("PuncturedPRF", "PuncturedPRF") => &[
+            ("keygen", "PuncturedPRF.keygen"),
+            ("eval", "PuncturedPRF.eval"),
+            ("puncture", "PuncturedPRF.puncture"),
+            ("eval_punctured", "PuncturedPRF.eval_punctured"),
+        ],
+        ("RSA_OAEP", "RSA_OAEP") => &[
+            ("keygen", "RSA_OAEP.keygen"),
+            ("encrypt", "RSA_OAEP.encrypt"),
+            ("decrypt", "RSA_OAEP.decrypt"),
+        ],
+        ("RSA_PSS", "RSA_PSS") => &[
+            ("keygen", "RSA_PSS.keygen"),
+            ("sign", "RSA_PSS.sign"),
+            ("verify", "RSA_PSS.verify"),
+        ],
+        ("Rabin", "Rabin") => &[
+            ("keygen", "Rabin.keygen"),
+            ("eval", "Rabin.eval"),
+            ("invert", "Rabin.invert"),
+        ],
+        ("RailFence", "std.classical.RailFence") => &[
+            ("encrypt", "std.classical.RailFence.encrypt"),
+            ("decrypt", "std.classical.RailFence.decrypt"),
+        ],
+        ("Shamir", "Shamir") => &[
+            ("split", "Shamir.split"),
+            ("reconstruct", "Shamir.reconstruct"),
+        ],
+        ("SigmaBullets", "SigmaBullets") => &[
+            ("prove", "SigmaBullets.prove"),
+            ("verify", "SigmaBullets.verify"),
+            ("pedersen_commit", "SigmaBullets.pedersen_commit"),
+            ("prove_ipa", "SigmaBullets.prove_ipa"),
+            ("verify_ipa", "SigmaBullets.verify_ipa"),
+        ],
+        ("Substitution", "std.classical.Substitution") => &[
+            ("encrypt", "std.classical.Substitution.encrypt"),
+            ("decrypt", "std.classical.Substitution.decrypt"),
+        ],
+        ("TLP", "TLP") => &[
+            ("setup", "TLP.setup"),
+            ("lock", "TLP.lock"),
+            ("unlock", "TLP.unlock"),
+            ("trapdoor_unlock", "TLP.trapdoor_unlock"),
+        ],
+        ("TextbookRSA", "std.legacy.TextbookRSA") => &[
+            ("encrypt", "std.legacy.TextbookRSA.encrypt"),
+            ("decrypt", "std.legacy.TextbookRSA.decrypt"),
+        ],
+        ("TraitorTracing", "TraitorTracing") => &[
+            ("setup", "TraitorTracing.setup"),
+            ("keygen", "TraitorTracing.keygen"),
+            ("encrypt", "TraitorTracing.encrypt"),
+            ("encrypt_index", "TraitorTracing.encrypt_index"),
+            ("decrypt", "TraitorTracing.decrypt"),
+            ("trace_keys", "TraitorTracing.trace_keys"),
+        ],
+        ("TripleDES", "std.legacy.TripleDES") => &[
+            ("encrypt", "std.legacy.TripleDES.encrypt"),
+            ("decrypt", "std.legacy.TripleDES.decrypt"),
+        ],
+        ("VDF", "VDF") => &[
+            ("eval", "VDF.eval"),
+            ("verify", "VDF.verify"),
+            ("challenge_prime", "VDF.challenge_prime"),
+        ],
+        ("Vigenere", "std.classical.Vigenere") => &[
+            ("encrypt", "std.classical.Vigenere.encrypt"),
+            ("decrypt", "std.classical.Vigenere.decrypt"),
+        ],
+        ("ZKP", "ZKP") => &[
+            ("prove", "SigmaBullets.prove"),
+            ("verify", "ZKP.verify"),
+            ("pedersen_commit", "SigmaBullets.pedersen_commit"),
+            ("prove_ipa", "SigmaBullets.prove_ipa"),
+            ("verify_ipa", "SigmaBullets.verify_ipa"),
+        ],
+        ("iO", "iO") => &[
+            ("obfuscate", "iO.obfuscate"),
+            ("eval", "iO.eval"),
+            ("check_equiv", "iO.check_equiv"),
+            ("sw_pke_keygen", "iO.sw_pke_keygen"),
+            ("sw_pke_encrypt", "iO.sw_pke_encrypt"),
+            ("sw_pke_decrypt", "iO.sw_pke_decrypt"),
+        ],
+        _ => &[],
+    }
+}
+
+fn generated_scheme_namespace(
+    tag: &str,
+    scheme_name: &str,
+    canonical_prefix: &str,
+    extras: Vec<(&str, Value)>,
+) -> Value {
+    let mut members: BTreeMap<String, Value> = BTreeMap::new();
+    for (name, target) in scheme_member_targets(scheme_name, canonical_prefix) {
+        members.insert((*name).to_string(), make_layer1_fn(target));
+    }
+    for (k, v) in extras {
+        members.insert(k.to_string(), v);
+    }
+    members.insert("__type".to_string(), Value::Str("Namespace".to_string()));
+    members.insert("__name".to_string(), Value::Str(tag.to_string()));
+    Value::Map(members)
+}
+
 use crate::eval::{EvalSession, FnDef};
 use crate::stdlib::crypto::{self, EdPoint};
 use crate::stdlib::math::{mod_inv_big, mod_norm};
@@ -429,6 +639,16 @@ const L0_HELPER_NAMES: &[&str] = &[
     "__l0_sw_pke_eval_obf",
 ];
 
+/// Inject the Layer-0 internal helper builtins (`__l0_*`) into a session's root scope.
+/// This is the same helper context that embedded stdlib modules use at compile time.
+pub fn inject_l0_helpers(session: &mut EvalSession) {
+    if let Some(root) = session.scopes.first_mut() {
+        for &h in L0_HELPER_NAMES {
+            root.insert(h.to_string(), make_builtin_fn(h));
+        }
+    }
+}
+
 impl CompiledStdModule {
     fn compile(spec: &SelfHostedModuleSpec) -> Self {
         let ast = proofoven_syntax::parse(spec.source).unwrap_or_else(|errs| {
@@ -438,11 +658,7 @@ impl CompiledStdModule {
             )
         });
         let mut s = EvalSession::new(EvalOptions::default()).with_vm(true);
-        if let Some(root) = s.scopes.first_mut() {
-            for &h in L0_HELPER_NAMES {
-                root.insert(h.to_string(), make_builtin_fn(h));
-            }
-        }
+        inject_l0_helpers(&mut s);
         s.load_file(&ast).unwrap_or_else(|e| {
             panic!(
                 "self-hosted stdlib module '{}' failed to load: {e}",
@@ -593,53 +809,23 @@ pub fn make_layer1_fn(canonical: &str) -> Value {
 }
 
 pub fn aes_ctr_namespace() -> Value {
-    make_namespace(
-        "AES_CTR",
-        vec![
-            ("encrypt", make_layer1_fn("AES_CTR.encrypt")),
-            ("decrypt", make_layer1_fn("AES_CTR.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("AES_CTR", "AES_CTR", "AES_CTR", Vec::new())
 }
 
 pub fn aes_ofb_namespace() -> Value {
-    make_namespace(
-        "AES_OFB",
-        vec![
-            ("encrypt", make_layer1_fn("AES_OFB.encrypt")),
-            ("decrypt", make_layer1_fn("AES_OFB.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("AES_OFB", "AES_OFB", "AES_OFB", Vec::new())
 }
 
 pub fn aes_cfb_namespace() -> Value {
-    make_namespace(
-        "AES_CFB",
-        vec![
-            ("encrypt", make_layer1_fn("AES_CFB.encrypt")),
-            ("decrypt", make_layer1_fn("AES_CFB.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("AES_CFB", "AES_CFB", "AES_CFB", Vec::new())
 }
 
 pub fn aes_cmac_namespace() -> Value {
-    make_namespace(
-        "AES_CMAC",
-        vec![
-            ("mac", make_layer1_fn("AES_CMAC.mac")),
-            ("verify", make_layer1_fn("AES_CMAC.verify")),
-        ],
-    )
+    generated_scheme_namespace("AES_CMAC", "AES_CMAC", "AES_CMAC", Vec::new())
 }
 
 pub fn shamir_namespace() -> Value {
-    make_namespace(
-        "Shamir",
-        vec![
-            ("split", make_layer1_fn("Shamir.split")),
-            ("reconstruct", make_layer1_fn("Shamir.reconstruct")),
-        ],
-    )
+    generated_scheme_namespace("Shamir", "Shamir", "Shamir", Vec::new())
 }
 
 pub fn elgamal_namespace() -> Value {
@@ -656,250 +842,111 @@ pub fn elgamal_namespace() -> Value {
 }
 
 pub fn rabin_namespace() -> Value {
-    make_namespace(
-        "Rabin",
-        vec![
-            ("keygen", make_layer1_fn("Rabin.keygen")),
-            ("eval", make_layer1_fn("Rabin.eval")),
-            ("invert", make_layer1_fn("Rabin.invert")),
-        ],
-    )
+    generated_scheme_namespace("Rabin", "Rabin", "Rabin", Vec::new())
 }
 
 pub fn goldwasser_micali_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
         "GoldwasserMicali",
-        vec![
-            ("keygen", make_layer1_fn("GoldwasserMicali.keygen")),
-            ("encrypt", make_layer1_fn("GoldwasserMicali.encrypt")),
-            ("decrypt", make_layer1_fn("GoldwasserMicali.decrypt")),
-        ],
+        "GoldwasserMicali",
+        "GoldwasserMicali",
+        Vec::new(),
     )
 }
 
 pub fn paillier_namespace() -> Value {
-    make_namespace(
-        "Paillier",
-        vec![
-            ("keygen", make_layer1_fn("Paillier.keygen")),
-            ("encrypt", make_layer1_fn("Paillier.encrypt")),
-            ("decrypt", make_layer1_fn("Paillier.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("Paillier", "Paillier", "Paillier", Vec::new())
 }
 
 pub fn rsa_oaep_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
         "RSA_OAEP",
-        vec![
-            // RSA prime sieve keygen stays in Layer 0; padding/unpadding is Layer 1 `.oven`
-            ("keygen", make_builtin_fn("RSA_OAEP.keygen")),
-            ("encrypt", make_layer1_fn("RSA_OAEP.encrypt")),
-            ("decrypt", make_layer1_fn("RSA_OAEP.decrypt")),
-        ],
+        "RSA_OAEP",
+        "RSA_OAEP",
+        vec![("keygen", make_builtin_fn("RSA_OAEP.keygen"))],
     )
 }
 
 pub fn rsa_pss_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
         "RSA_PSS",
-        vec![
-            ("keygen", make_builtin_fn("RSA_PSS.keygen")),
-            ("sign", make_layer1_fn("RSA_PSS.sign")),
-            ("verify", make_layer1_fn("RSA_PSS.verify")),
-        ],
+        "RSA_PSS",
+        "RSA_PSS",
+        vec![("keygen", make_builtin_fn("RSA_PSS.keygen"))],
     )
 }
 
 pub fn vdf_namespace() -> Value {
-    make_namespace(
-        "VDF",
-        vec![
-            ("eval", make_layer1_fn("VDF.eval")),
-            ("verify", make_layer1_fn("VDF.verify")),
-            ("challenge_prime", make_layer1_fn("VDF.challenge_prime")),
-        ],
-    )
+    generated_scheme_namespace("VDF", "VDF", "VDF", Vec::new())
 }
 
 pub fn tlp_namespace() -> Value {
-    make_namespace(
-        "TLP",
-        vec![
-            ("setup", make_layer1_fn("TLP.setup")),
-            ("lock", make_layer1_fn("TLP.lock")),
-            ("unlock", make_layer1_fn("TLP.unlock")),
-            ("trapdoor_unlock", make_layer1_fn("TLP.trapdoor_unlock")),
-        ],
-    )
+    generated_scheme_namespace("TLP", "TLP", "TLP", Vec::new())
 }
 
 pub fn lattice_tlp_namespace() -> Value {
-    make_namespace(
-        "LatticeTLP",
-        vec![
-            ("setup", make_layer1_fn("LatticeTLP.setup")),
-            ("lock", make_layer1_fn("LatticeTLP.lock")),
-            ("unlock", make_layer1_fn("LatticeTLP.unlock")),
-            (
-                "trapdoor_unlock",
-                make_layer1_fn("LatticeTLP.trapdoor_unlock"),
-            ),
-        ],
-    )
+    generated_scheme_namespace("LatticeTLP", "LatticeTLP", "LatticeTLP", Vec::new())
 }
 
 pub fn adaptor_sig_namespace() -> Value {
-    make_namespace(
-        "AdaptorSig",
-        vec![
-            ("keygen", make_layer1_fn("AdaptorSig.keygen")),
-            ("gen_statement", make_layer1_fn("AdaptorSig.gen_statement")),
-            ("pre_sign", make_layer1_fn("AdaptorSig.pre_sign")),
-            ("pre_verify", make_layer1_fn("AdaptorSig.pre_verify")),
-            ("adapt", make_layer1_fn("AdaptorSig.adapt")),
-            ("verify", make_layer1_fn("AdaptorSig.verify")),
-            ("extract", make_layer1_fn("AdaptorSig.extract")),
-        ],
-    )
+    generated_scheme_namespace("AdaptorSig", "AdaptorSig", "AdaptorSig", Vec::new())
 }
 
 pub fn broadcast_enc_namespace() -> Value {
-    make_namespace(
-        "BroadcastEnc",
-        vec![
-            ("setup", make_layer1_fn("BroadcastEnc.setup")),
-            ("keygen", make_layer1_fn("BroadcastEnc.keygen")),
-            ("encrypt", make_layer1_fn("BroadcastEnc.encrypt")),
-            ("decrypt", make_layer1_fn("BroadcastEnc.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("BroadcastEnc", "BroadcastEnc", "BroadcastEnc", Vec::new())
 }
 
 pub fn traitor_tracing_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
         "TraitorTracing",
-        vec![
-            ("setup", make_layer1_fn("TraitorTracing.setup")),
-            ("keygen", make_layer1_fn("TraitorTracing.keygen")),
-            ("encrypt", make_layer1_fn("TraitorTracing.encrypt")),
-            ("encrypt_index", make_layer1_fn("TraitorTracing.encrypt_index")),
-            ("decrypt", make_layer1_fn("TraitorTracing.decrypt")),
-            ("trace_keys", make_layer1_fn("TraitorTracing.trace_keys")),
-        ],
+        "TraitorTracing",
+        "TraitorTracing",
+        Vec::new(),
     )
 }
 
 pub fn frost_namespace() -> Value {
-    make_namespace(
-        "FROST",
-        vec![
-            ("keygen", make_layer1_fn("FROST.keygen")),
-            ("nonce_commit", make_layer1_fn("FROST.nonce_commit")),
-            ("sign_share", make_layer1_fn("FROST.sign_share")),
-            ("aggregate", make_layer1_fn("FROST.aggregate")),
-            ("verify", make_layer1_fn("FROST.verify")),
-        ],
-    )
+    generated_scheme_namespace("FROST", "FROST", "FROST", Vec::new())
 }
 
 pub fn ipfe_namespace() -> Value {
-    make_namespace(
-        "IPFE",
-        vec![
-            ("setup", make_layer1_fn("IPFE.setup")),
-            ("keygen", make_layer1_fn("IPFE.keygen")),
-            ("encrypt", make_layer1_fn("IPFE.encrypt")),
-            ("decrypt", make_layer1_fn("IPFE.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("IPFE", "IPFE", "IPFE", Vec::new())
 }
 
 pub fn abe_namespace() -> Value {
-    make_namespace(
-        "ABE",
-        vec![
-            ("setup", make_layer1_fn("ABE.setup")),
-            ("keygen", make_layer1_fn("ABE.keygen")),
-            ("encrypt", make_layer1_fn("ABE.encrypt")),
-            ("decrypt", make_layer1_fn("ABE.decrypt")),
-        ],
-    )
+    generated_scheme_namespace("ABE", "ABE", "ABE", Vec::new())
 }
 
 pub fn punctured_prf_namespace() -> Value {
-    make_namespace(
-        "PuncturedPRF",
-        vec![
-            ("keygen", make_layer1_fn("PuncturedPRF.keygen")),
-            ("eval", make_layer1_fn("PuncturedPRF.eval")),
-            ("puncture", make_layer1_fn("PuncturedPRF.puncture")),
-            (
-                "eval_punctured",
-                make_layer1_fn("PuncturedPRF.eval_punctured"),
-            ),
-        ],
-    )
+    generated_scheme_namespace("PuncturedPRF", "PuncturedPRF", "PuncturedPRF", Vec::new())
 }
 
 pub fn io_namespace() -> Value {
-    make_namespace(
-        "iO",
-        vec![
-            ("obfuscate", make_layer1_fn("iO.obfuscate")),
-            ("eval", make_layer1_fn("iO.eval")),
-            ("check_equiv", make_layer1_fn("iO.check_equiv")),
-            ("sw_pke_keygen", make_layer1_fn("iO.sw_pke_keygen")),
-            ("sw_pke_encrypt", make_layer1_fn("iO.sw_pke_encrypt")),
-            ("sw_pke_decrypt", make_layer1_fn("iO.sw_pke_decrypt")),
-        ],
-    )
+    generated_scheme_namespace("iO", "iO", "iO", Vec::new())
 }
 
 pub fn path_oram_namespace() -> Value {
-    make_namespace(
-        "PathORAM",
-        vec![
-            ("init", make_layer1_fn("PathORAM.init")),
-            ("access", make_layer1_fn("PathORAM.access")),
-        ],
-    )
+    generated_scheme_namespace("PathORAM", "PathORAM", "PathORAM", Vec::new())
 }
 
 pub fn zkp_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
+        "ZKP",
+        "ZKP",
         "ZKP",
         vec![
-            ("prove", make_layer1_fn("ZKP.prove")),
-            ("verify", make_layer1_fn("ZKP.verify")),
-            // ZKP.extract stays in Layer 0
             ("extract", make_builtin_fn("ZKP.extract")),
             ("sim_prove", make_layer1_fn("ZKP.sim_prove")),
-            (
-                "pedersen_commit",
-                make_layer1_fn("SigmaBullets.pedersen_commit"),
-            ),
-            ("prove_ipa", make_layer1_fn("SigmaBullets.prove_ipa")),
-            ("verify_ipa", make_layer1_fn("SigmaBullets.verify_ipa")),
         ],
     )
 }
 
 pub fn sigma_bullets_namespace() -> Value {
-    let zkp = zkp_namespace();
-    make_namespace(
+    generated_scheme_namespace(
         "SigmaBullets",
-        vec![
-            ("Default", zkp),
-            ("prove", make_layer1_fn("SigmaBullets.prove")),
-            ("verify", make_layer1_fn("SigmaBullets.verify")),
-            (
-                "pedersen_commit",
-                make_layer1_fn("SigmaBullets.pedersen_commit"),
-            ),
-            ("prove_ipa", make_layer1_fn("SigmaBullets.prove_ipa")),
-            ("verify_ipa", make_layer1_fn("SigmaBullets.verify_ipa")),
-        ],
+        "SigmaBullets",
+        "SigmaBullets",
+        vec![("Default", zkp_namespace())],
     )
 }
 
@@ -909,84 +956,65 @@ pub fn classical_namespace() -> Value {
         vec![
             (
                 "Caesar",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.Caesar",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.classical.Caesar.encrypt")),
-                        ("decrypt", make_layer1_fn("std.classical.Caesar.decrypt")),
-                    ],
+                    "Caesar",
+                    "std.classical.Caesar",
+                    Vec::new(),
                 ),
             ),
             (
                 "Vigenere",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.Vigenere",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.classical.Vigenere.encrypt")),
-                        ("decrypt", make_layer1_fn("std.classical.Vigenere.decrypt")),
-                    ],
+                    "Vigenere",
+                    "std.classical.Vigenere",
+                    Vec::new(),
                 ),
             ),
             (
                 "Affine",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.Affine",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.classical.Affine.encrypt")),
-                        ("decrypt", make_layer1_fn("std.classical.Affine.decrypt")),
-                    ],
+                    "Affine",
+                    "std.classical.Affine",
+                    Vec::new(),
                 ),
             ),
             (
                 "Substitution",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.Substitution",
-                    vec![
-                        (
-                            "encrypt",
-                            make_layer1_fn("std.classical.Substitution.encrypt"),
-                        ),
-                        (
-                            "decrypt",
-                            make_layer1_fn("std.classical.Substitution.decrypt"),
-                        ),
-                    ],
+                    "Substitution",
+                    "std.classical.Substitution",
+                    Vec::new(),
                 ),
             ),
             (
                 "Hill",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.Hill",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.classical.Hill.encrypt")),
-                        ("decrypt", make_layer1_fn("std.classical.Hill.decrypt")),
-                    ],
+                    "Hill",
+                    "std.classical.Hill",
+                    Vec::new(),
                 ),
             ),
             (
                 "OTP",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.OTP",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.classical.OTP.encrypt")),
-                        ("decrypt", make_layer1_fn("std.classical.OTP.decrypt")),
-                    ],
+                    "OTP",
+                    "std.classical.OTP",
+                    Vec::new(),
                 ),
             ),
             (
                 "RailFence",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.classical.RailFence",
-                    vec![
-                        (
-                            "encrypt",
-                            make_layer1_fn("std.classical.RailFence.encrypt"),
-                        ),
-                        (
-                            "decrypt",
-                            make_layer1_fn("std.classical.RailFence.decrypt"),
-                        ),
-                    ],
+                    "RailFence",
+                    "std.classical.RailFence",
+                    Vec::new(),
                 ),
             ),
         ],
@@ -1008,25 +1036,23 @@ pub fn legacy_namespace() -> Value {
                     ],
                 ),
             ),
-            // Layer-1 self-hosted legacy wrappers
+            // Layer-1 self-hosted legacy wrappers (generated from scheme declarations)
             (
                 "TripleDES",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.TripleDES",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.legacy.TripleDES.encrypt")),
-                        ("decrypt", make_layer1_fn("std.legacy.TripleDES.decrypt")),
-                    ],
+                    "TripleDES",
+                    "std.legacy.TripleDES",
+                    Vec::new(),
                 ),
             ),
             (
                 "DoubleDES",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.DoubleDES",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.legacy.DoubleDES.encrypt")),
-                        ("decrypt", make_layer1_fn("std.legacy.DoubleDES.decrypt")),
-                    ],
+                    "DoubleDES",
+                    "std.legacy.DoubleDES",
+                    Vec::new(),
                 ),
             ),
             (
@@ -1044,45 +1070,38 @@ pub fn legacy_namespace() -> Value {
             ("CRC32", make_builtin_fn("std.legacy.CRC32")),
             (
                 "AES_ECB",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.AES_ECB",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.legacy.AES_ECB.encrypt")),
-                        ("decrypt", make_layer1_fn("std.legacy.AES_ECB.decrypt")),
-                    ],
+                    "AES_ECB",
+                    "std.legacy.AES_ECB",
+                    Vec::new(),
                 ),
             ),
             (
                 "AES_CBC_NoMAC",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.AES_CBC_NoMAC",
-                    vec![
-                        (
-                            "encrypt",
-                            make_layer1_fn("std.legacy.AES_CBC_NoMAC.encrypt"),
-                        ),
-                        (
-                            "decrypt",
-                            make_layer1_fn("std.legacy.AES_CBC_NoMAC.decrypt"),
-                        ),
-                    ],
+                    "AES_CBC_NoMAC",
+                    "std.legacy.AES_CBC_NoMAC",
+                    Vec::new(),
                 ),
             ),
             (
                 "TextbookRSA",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.TextbookRSA",
-                    vec![
-                        ("encrypt", make_layer1_fn("std.legacy.TextbookRSA.encrypt")),
-                        ("decrypt", make_layer1_fn("std.legacy.TextbookRSA.decrypt")),
-                    ],
+                    "TextbookRSA",
+                    "std.legacy.TextbookRSA",
+                    Vec::new(),
                 ),
             ),
             (
                 "CBC_MAC",
-                make_namespace(
+                generated_scheme_namespace(
                     "std.legacy.CBC_MAC",
-                    vec![("mac", make_layer1_fn("std.legacy.CBC_MAC.mac"))],
+                    "CBC_MAC",
+                    "std.legacy.CBC_MAC",
+                    Vec::new(),
                 ),
             ),
         ],
@@ -1093,23 +1112,50 @@ pub fn legacy_namespace() -> Value {
 pub fn std_proto_namespace() -> Value {
     let make_proto_entry = |name: &str, theorem: &str, assumptions: &str| {
         let mut m = BTreeMap::new();
-        m.insert("__type".to_string(), Value::Str("StdProtoTemplate".to_string()));
+        m.insert(
+            "__type".to_string(),
+            Value::Str("StdProtoTemplate".to_string()),
+        );
         m.insert("name".to_string(), Value::Str(name.to_string()));
-        m.insert("module".to_string(), Value::Str("protocols.oven".to_string()));
+        m.insert(
+            "module".to_string(),
+            Value::Str("protocols.oven".to_string()),
+        );
         m.insert("theorem".to_string(), Value::Str(theorem.to_string()));
-        m.insert("assumptions".to_string(), Value::Str(assumptions.to_string()));
+        m.insert(
+            "assumptions".to_string(),
+            Value::Str(assumptions.to_string()),
+        );
         m.insert("source".to_string(), Value::Str(SRC_PROTOCOLS.to_string()));
         Value::Map(m)
     };
     make_namespace(
         "std.proto",
         vec![
-            ("PSI", make_proto_entry("PSI", "std_proto_psi_security", "DDH(G)")),
-            ("PSI_CA", make_proto_entry("PSI_CA", "std_proto_psi_ca_security", "DDH(G)")),
-            ("PSI_SUM", make_proto_entry("PSI_SUM", "std_proto_psi_sum_security", "DDH(G), DCR(N)")),
-            ("OT", make_proto_entry("OT", "std_proto_ot_security", "CDH(G)")),
-            ("NSL", make_proto_entry("NSL", "std_proto_nsl_security", "IND_CCA2(PKE)")),
-            ("TLS13", make_proto_entry("TLS13", "std_proto_tls13_security", "DDH(G), PRF(SHA256)")),
+            (
+                "PSI",
+                make_proto_entry("PSI", "std_proto_psi_security", "DDH(G)"),
+            ),
+            (
+                "PSI_CA",
+                make_proto_entry("PSI_CA", "std_proto_psi_ca_security", "DDH(G)"),
+            ),
+            (
+                "PSI_SUM",
+                make_proto_entry("PSI_SUM", "std_proto_psi_sum_security", "DDH(G), DCR(N)"),
+            ),
+            (
+                "OT",
+                make_proto_entry("OT", "std_proto_ot_security", "CDH(G)"),
+            ),
+            (
+                "NSL",
+                make_proto_entry("NSL", "std_proto_nsl_security", "IND_CCA2(PKE)"),
+            ),
+            (
+                "TLS13",
+                make_proto_entry("TLS13", "std_proto_tls13_security", "DDH(G), PRF(SHA256)"),
+            ),
         ],
     )
 }
@@ -1251,7 +1297,9 @@ pub fn call_rust_reference(
     if let Some(r) = crate::stdlib::crypto::call(canonical_name, pos_args, named_args, session) {
         return Some(r);
     }
-    if let Some(r) = crate::stdlib::pk_sym_extra::call(canonical_name, pos_args, named_args, session) {
+    if let Some(r) =
+        crate::stdlib::pk_sym_extra::call(canonical_name, pos_args, named_args, session)
+    {
         return Some(r);
     }
     if let Some(r) = crate::stdlib::frontier::call(canonical_name, pos_args, named_args, session) {
@@ -1362,18 +1410,30 @@ fn extract_rsa_sk_fields(
     ))
 }
 
-fn curve_name_from_arg(v: Option<&Value>) -> &'static str {
-    if let Some(Value::Map(m)) = v {
-        if let Some(Value::Str(name)) = m.get("__name") {
-            if name == "P256" {
-                return "P256";
-            }
-            if name == "P384" {
-                return "P384";
-            }
-        }
+fn curve_name_from_arg(v: Option<&Value>) -> Result<&'static str, String> {
+    let unsupported = |name: &str| {
+        format!("ElGamal.keygen: unsupported curve '{name}' (supported: Ristretto255, P256)")
+    };
+    match v {
+        None => Ok("Ristretto255"),
+        Some(Value::Map(m)) => match m.get("__name") {
+            Some(Value::Str(name)) if name == "P256" => Ok("P256"),
+            Some(Value::Str(name)) if name == "Ristretto255" => Ok("Ristretto255"),
+            Some(Value::Str(name)) => Err(unsupported(name)),
+            _ => Err(
+                "ElGamal.keygen: expected a curve namespace (Ristretto255 or P256)".to_string(),
+            ),
+        },
+        Some(Value::Str(name)) => match name.as_str() {
+            "P256" => Ok("P256"),
+            "Ristretto255" => Ok("Ristretto255"),
+            other => Err(unsupported(other)),
+        },
+        Some(other) => Err(format!(
+            "ElGamal.keygen: expected a curve namespace (Ristretto255 or P256), got {}",
+            other.type_name()
+        )),
     }
-    "Ristretto255"
 }
 
 pub fn call(
@@ -1399,29 +1459,43 @@ pub fn call(
         // --- 2. AES Modes & CMAC (`aes_modes.oven`) ---
         "AES_CTR.encrypt" | "AES_CTR.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{canonical_name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!(
+                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                ));
             }
             invoke_self_hosted_fn(
                 MOD_AES_MODES,
                 "aes_ctr_crypt",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
         "AES_OFB.encrypt" | "AES_OFB.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{canonical_name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!(
+                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                ));
             }
             invoke_self_hosted_fn(
                 MOD_AES_MODES,
                 "aes_ofb_crypt",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
         "AES_CFB.encrypt" | "AES_CFB.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{canonical_name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!(
+                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                ));
             }
             let is_dec = canonical_name.ends_with(".decrypt");
             invoke_self_hosted_fn(
@@ -1454,7 +1528,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_AES_MODES,
                 "aes_cmac_verify",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -1502,7 +1580,7 @@ pub fn call(
 
         // --- 4. Exponential ElGamal (`elgamal.oven`) ---
         "ElGamal.keygen" => (|| {
-            let curve = curve_name_from_arg(pos_args.first());
+            let curve = curve_name_from_arg(pos_args.first())?;
             invoke_self_hosted_fn(
                 MOD_ELGAMAL,
                 "elgamal_keygen",
@@ -1531,7 +1609,10 @@ pub fn call(
                 Value::Tuple(t) | Value::List(t) if t.len() == 2 => (t[0].clone(), t[1].clone()),
                 _ => return Err("ElGamal.decrypt ct must be (c1, c2)".to_string()),
             };
-            let max_m = pos_args.get(2).and_then(|v| v.as_i128().ok()).unwrap_or(256);
+            let max_m = pos_args
+                .get(2)
+                .and_then(|v| v.as_i128().ok())
+                .unwrap_or(256);
             invoke_self_hosted_fn(
                 MOD_ELGAMAL,
                 "elgamal_decrypt",
@@ -1584,9 +1665,16 @@ pub fn call(
                     }
                 }
             } else {
-                return Err("Rabin.invert(p, q, y) expects 3 arguments (or ((p, q), y))".to_string());
+                return Err(
+                    "Rabin.invert(p, q, y) expects 3 arguments (or ((p, q), y))".to_string()
+                );
             };
-            invoke_self_hosted_fn(MOD_RABIN_GM_PAILLIER, "rabin_invert", vec![p, q, y], session)
+            invoke_self_hosted_fn(
+                MOD_RABIN_GM_PAILLIER,
+                "rabin_invert",
+                vec![p, q, y],
+                session,
+            )
         })(),
         "GoldwasserMicali.keygen" => (|| {
             let bits = match pos_args.first() {
@@ -1618,12 +1706,19 @@ pub fn call(
                 other => {
                     let v = other.as_i128()?;
                     if v != 0 && v != 1 {
-                        return Err("GoldwasserMicali.encrypt bit must be 0, 1, or Bool".to_string());
+                        return Err(
+                            "GoldwasserMicali.encrypt bit must be 0, 1, or Bool".to_string()
+                        );
                     }
                     Value::Int(v)
                 }
             };
-            invoke_self_hosted_fn(MOD_RABIN_GM_PAILLIER, "gm_encrypt", vec![n, x, bit], session)
+            invoke_self_hosted_fn(
+                MOD_RABIN_GM_PAILLIER,
+                "gm_encrypt",
+                vec![n, x, bit],
+                session,
+            )
         })(),
         "GoldwasserMicali.decrypt" => (|| {
             if pos_args.len() != 2 {
@@ -1640,8 +1735,9 @@ pub fn call(
         })(),
         "Paillier.keygen" => (|| {
             let bits = match pos_args.first() {
-                Some(v) => usize::try_from(v.as_i128()?)
-                    .map_err(|_| "Paillier.keygen(bits?) expects positive bit length".to_string())?,
+                Some(v) => usize::try_from(v.as_i128()?).map_err(|_| {
+                    "Paillier.keygen(bits?) expects positive bit length".to_string()
+                })?,
                 None => 64,
             };
             invoke_self_hosted_fn(
@@ -1694,7 +1790,9 @@ pub fn call(
         // --- 6. RSA-OAEP & RSA-PSS (`rsa_padding.oven`) ---
         "RSA_OAEP.encrypt" => (|| {
             if pos_args.len() < 2 || pos_args.len() > 3 {
-                return Err("RSA_OAEP.encrypt(pk, msg, label?) expects 2 or 3 arguments".to_string());
+                return Err(
+                    "RSA_OAEP.encrypt(pk, msg, label?) expects 2 or 3 arguments".to_string()
+                );
             }
             let (n, e, bits) = extract_rsa_pk_fields(&pos_args[0], "RSA_OAEP.encrypt")?;
             let msg = Value::Bytes(pos_args[1].as_bytes()?);
@@ -1731,8 +1829,7 @@ pub fn call(
             if pos_args.len() < 2 || pos_args.len() > 3 {
                 return Err("RSA_PSS.sign(sk, msg, salt_len?) expects 2 or 3 arguments".to_string());
             }
-            let (n, d, bits, has_crt, p, q) =
-                extract_rsa_sk_fields(&pos_args[0], "RSA_PSS.sign")?;
+            let (n, d, bits, has_crt, p, q) = extract_rsa_sk_fields(&pos_args[0], "RSA_PSS.sign")?;
             let msg = Value::Bytes(pos_args[1].as_bytes()?);
             let salt_len = match pos_args
                 .get(2)
@@ -1920,7 +2017,8 @@ pub fn call(
         "AdaptorSig.pre_verify" => (|| {
             if pos_args.len() != 4 {
                 return Err(
-                    "AdaptorSig.pre_verify(pk, stmt_T, msg, pre_sig) expects 4 arguments".to_string(),
+                    "AdaptorSig.pre_verify(pk, stmt_T, msg, pre_sig) expects 4 arguments"
+                        .to_string(),
                 );
             }
             invoke_self_hosted_fn(
@@ -1954,7 +2052,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_FRONTIER_MODES,
                 "adaptor_verify",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -2008,7 +2110,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_FRONTIER_MODES,
                 "broadcast_encrypt",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -2021,7 +2127,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_FRONTIER_MODES,
                 "broadcast_decrypt",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -2033,12 +2143,7 @@ pub fn call(
             if n <= 0 {
                 return Err("TraitorTracing.setup(n) requires n >= 1".to_string());
             }
-            invoke_self_hosted_fn(
-                MOD_FRONTIER_MODES,
-                "tt_setup",
-                vec![Value::Int(n)],
-                session,
-            )
+            invoke_self_hosted_fn(MOD_FRONTIER_MODES, "tt_setup", vec![Value::Int(n)], session)
         })(),
         "TraitorTracing.keygen" => (|| {
             if pos_args.len() != 2 {
@@ -2069,7 +2174,8 @@ pub fn call(
         "TraitorTracing.encrypt_index" => (|| {
             if pos_args.len() != 3 {
                 return Err(
-                    "TraitorTracing.encrypt_index(pk, msg, cutoff_i) expects 3 arguments".to_string(),
+                    "TraitorTracing.encrypt_index(pk, msg, cutoff_i) expects 3 arguments"
+                        .to_string(),
                 );
             }
             let cutoff = pos_args[2].as_i128()?;
@@ -2097,7 +2203,8 @@ pub fn call(
         "TraitorTracing.trace_keys" => (|| {
             if pos_args.len() != 3 {
                 return Err(
-                    "TraitorTracing.trace_keys(pk, msk, traitor_sks) expects 3 arguments".to_string(),
+                    "TraitorTracing.trace_keys(pk, msk, traitor_sks) expects 3 arguments"
+                        .to_string(),
                 );
             }
             let keys: Vec<Value> = match &pos_args[2] {
@@ -2281,7 +2388,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,
                 "frost_verify",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -2293,7 +2404,12 @@ pub fn call(
             if dim <= 0 {
                 return Err("IPFE.setup(dim) requires dim >= 1".to_string());
             }
-            invoke_self_hosted_fn(MOD_FRONTIER_ADV, "ipfe_setup", vec![Value::Int(dim)], session)
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "ipfe_setup",
+                vec![Value::Int(dim)],
+                session,
+            )
         })(),
         "IPFE.keygen" => (|| {
             if pos_args.len() != 2 {
@@ -2474,7 +2590,11 @@ pub fn call(
             invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,
                 "io_check_equiv",
-                vec![pos_args[0].clone(), pos_args[1].clone(), pos_args[2].clone()],
+                vec![
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                    pos_args[2].clone(),
+                ],
                 session,
             )
         })(),
@@ -2513,10 +2633,7 @@ pub fn call(
             let Value::Map(ctm) = &pos_args[1] else {
                 return Err("iO.sw_pke_decrypt expects ct map".to_string());
             };
-            let k = skm
-                .get("prf_key")
-                .ok_or("sk missing prf_key")?
-                .as_bytes()?;
+            let k = skm.get("prf_key").ok_or("sk missing prf_key")?.as_bytes()?;
             if k.len() != 32 {
                 return Ok(Value::Unit);
             }
@@ -2552,13 +2669,15 @@ pub fn call(
         })(),
         "PathORAM.init" => (|| {
             if pos_args.len() != 2 {
-                return Err("PathORAM.init(num_blocks, bucket_size) expects 2 arguments".to_string());
+                return Err(
+                    "PathORAM.init(num_blocks, bucket_size) expects 2 arguments".to_string()
+                );
             }
             let nb = pos_args[0].as_i128()?;
             let bz = pos_args[1].as_i128()?;
             if nb <= 0 || bz <= 0 {
                 return Err(
-                    "PathORAM.init requires positive num_blocks and bucket_size".to_string(),
+                    "PathORAM.init requires positive num_blocks and bucket_size".to_string()
                 );
             }
             invoke_self_hosted_fn(
@@ -2588,10 +2707,19 @@ pub fn call(
                     "PathORAM.access op must be \"read\" or \"write\", got \"{op_lower}\""
                 ));
             }
-            let num_blocks = sm.get("num_blocks").ok_or("missing num_blocks")?.as_i128()?;
-            let bucket_size = sm.get("bucket_size").ok_or("missing bucket_size")?.as_i128()?;
+            let num_blocks = sm
+                .get("num_blocks")
+                .ok_or("missing num_blocks")?
+                .as_i128()?;
+            let bucket_size = sm
+                .get("bucket_size")
+                .ok_or("missing bucket_size")?
+                .as_i128()?;
             let height_i = sm.get("height").ok_or("missing height")?.as_i128()?;
-            let num_leaves = sm.get("num_leaves").ok_or("missing num_leaves")?.as_i128()?;
+            let num_leaves = sm
+                .get("num_leaves")
+                .ok_or("missing num_leaves")?
+                .as_i128()?;
             let addr = pos_args[2].as_i128()?;
             if addr < 0 || addr >= num_blocks {
                 return Err("PathORAM.access addr out of bounds".to_string());
@@ -2688,7 +2816,10 @@ pub fn call(
                 }
             }
             let mut new_state = BTreeMap::new();
-            new_state.insert("__type".to_string(), Value::Str("PathORAMState".to_string()));
+            new_state.insert(
+                "__type".to_string(),
+                Value::Str("PathORAMState".to_string()),
+            );
             new_state.insert("num_blocks".to_string(), Value::Int(num_blocks));
             new_state.insert("bucket_size".to_string(), Value::Int(bucket_size));
             new_state.insert("height".to_string(), Value::Int(height_i));
@@ -2768,12 +2899,7 @@ pub fn call(
             }
             let v = bigint_to_value(value_to_bigint(&pos_args[0])?);
             let r = bigint_to_value(value_to_bigint(&pos_args[1])?);
-            invoke_self_hosted_fn(
-                MOD_ZK_HELPERS,
-                "sigma_pedersen_commit",
-                vec![v, r],
-                session,
-            )
+            invoke_self_hosted_fn(MOD_ZK_HELPERS, "sigma_pedersen_commit", vec![v, r], session)
         })(),
         "SigmaBullets.prove_ipa" => (|| {
             if pos_args.len() != 2 {
@@ -3077,7 +3203,9 @@ pub fn call(
         })(),
         "std.legacy.AES_ECB.encrypt" => (|| {
             if pos_args.len() != 2 {
-                return Err("std.legacy.AES_ECB.encrypt(data, key_16) expects 2 arguments".to_string());
+                return Err(
+                    "std.legacy.AES_ECB.encrypt(data, key_16) expects 2 arguments".to_string(),
+                );
             }
             let d = Value::Bytes(pos_args[0].as_bytes()?);
             let k = Value::Bytes(pos_args[1].as_bytes()?);
@@ -3085,7 +3213,9 @@ pub fn call(
         })(),
         "std.legacy.AES_ECB.decrypt" => (|| {
             if pos_args.len() != 2 {
-                return Err("std.legacy.AES_ECB.decrypt(data, key_16) expects 2 arguments".to_string());
+                return Err(
+                    "std.legacy.AES_ECB.decrypt(data, key_16) expects 2 arguments".to_string(),
+                );
             }
             let d = Value::Bytes(pos_args[0].as_bytes()?);
             let k = Value::Bytes(pos_args[1].as_bytes()?);
@@ -3168,9 +3298,7 @@ pub fn call(
         })(),
         "LatticeTLP.lock" => (|| {
             if pos_args.len() != 3 && pos_args.len() != 4 {
-                return Err(
-                    "LatticeTLP.lock(pp, msg, T, td?) expects 3 or 4 arguments".to_string(),
-                );
+                return Err("LatticeTLP.lock(pp, msg, T, td?) expects 3 or 4 arguments".to_string());
             }
             let t = value_to_bigint(&pos_args[2])?
                 .to_i128()
@@ -3476,7 +3604,9 @@ fn decode_typed_msg_l0(raw: &[u8]) -> Value {
 fn parse_recipient_ids_l0(v: &Value, n: usize) -> Result<Vec<Value>, String> {
     let items = match v {
         Value::List(xs) | Value::Set(xs) | Value::Tuple(xs) => xs,
-        _ => return Err("BroadcastEnc recipient_set must be a list or set of user IDs".to_string()),
+        _ => {
+            return Err("BroadcastEnc recipient_set must be a list or set of user IDs".to_string());
+        }
     };
     let mut ids = BTreeSet::new();
     for item in items {
@@ -3540,19 +3670,11 @@ pub fn call_l0_helper(
             Ok(Value::Bytes(value_to_bytes_compact(v)?))
         })(),
         "__l0_bit_len" => (|| {
-            let bi = value_to_bigint(
-                pos_args
-                    .first()
-                    .ok_or("__l0_bit_len(x) expects 1 arg")?,
-            )?;
+            let bi = value_to_bigint(pos_args.first().ok_or("__l0_bit_len(x) expects 1 arg")?)?;
             Ok(Value::Int(bi.bits() as i128))
         })(),
         "__l0_bigint_be" => (|| {
-            let bi = value_to_bigint(
-                pos_args
-                    .first()
-                    .ok_or("__l0_bigint_be(x) expects 1 arg")?,
-            )?;
+            let bi = value_to_bigint(pos_args.first().ok_or("__l0_bigint_be(x) expects 1 arg")?)?;
             let (_, be) = bi.to_bytes_be();
             Ok(Value::Bytes(be))
         })(),
@@ -3564,7 +3686,10 @@ pub fn call_l0_helper(
             let idx = pos_args[1].as_i128()? as usize;
             let val = pos_args[2].as_u8()?;
             if idx >= bs.len() {
-                return Err(format!("__l0_set_byte index {idx} out of range {}", bs.len()));
+                return Err(format!(
+                    "__l0_set_byte index {idx} out of range {}",
+                    bs.len()
+                ));
             }
             bs[idx] = val;
             Ok(Value::Bytes(bs))
@@ -3586,7 +3711,9 @@ pub fn call_l0_helper(
             Ok(Value::Bool(eq))
         })(),
         "__l0_ec_is_point" => (|| {
-            let v = pos_args.first().ok_or("__l0_ec_is_point(v) expects 1 arg")?;
+            let v = pos_args
+                .first()
+                .ok_or("__l0_ec_is_point(v) expects 1 arg")?;
             Ok(Value::Bool(crypto::is_ec_point(v)))
         })(),
         "__l0_ec_curve" => (|| {
@@ -3712,7 +3839,10 @@ pub fn call_l0_helper(
             let n = pos_args[1].as_i128()? as usize;
             match parse_recipient_ids_l0(&pos_args[0], n) {
                 Ok(ids) => Ok(Value::Tuple(vec![Value::Bool(true), Value::List(ids)])),
-                Err(_) => Ok(Value::Tuple(vec![Value::Bool(false), Value::List(Vec::new())])),
+                Err(_) => Ok(Value::Tuple(vec![
+                    Value::Bool(false),
+                    Value::List(Vec::new()),
+                ])),
             }
         })(),
         "__l0_unpack_adaptor_presig" => (|| {
@@ -3723,9 +3853,8 @@ pub fn call_l0_helper(
                 Value::Map(m) => (|| -> Result<(Value, Value, Value), String> {
                     let r = m.get("R").ok_or("missing R")?.clone();
                     let t = m.get("T").ok_or("missing T")?.clone();
-                    let s_hat = bigint_to_value(value_to_bigint(
-                        m.get("s_hat").ok_or("missing s_hat")?,
-                    )?);
+                    let s_hat =
+                        bigint_to_value(value_to_bigint(m.get("s_hat").ok_or("missing s_hat")?)?);
                     Ok((r, t, s_hat))
                 })(),
                 Value::Tuple(xs) | Value::List(xs) if xs.len() == 3 => (|| {
@@ -3752,15 +3881,15 @@ pub fn call_l0_helper(
                 .first()
                 .ok_or("__l0_unpack_schnorr_sig(v) expects 1 arg")?;
             let parsed = match v {
-                Value::Tuple(t) | Value::List(t) if t.len() == 2 => (|| -> Result<(Value, Value), String> {
-                    Ok((t[0].clone(), bigint_to_value(value_to_bigint(&t[1])?)))
-                })(),
+                Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                    (|| -> Result<(Value, Value), String> {
+                        Ok((t[0].clone(), bigint_to_value(value_to_bigint(&t[1])?)))
+                    })()
+                }
                 Value::Map(m) => (|| -> Result<(Value, Value), String> {
                     let r = m.get("R").ok_or("missing R")?.clone();
                     let z = bigint_to_value(value_to_bigint(
-                        m.get("z")
-                            .or_else(|| m.get("s"))
-                            .ok_or("missing z/s")?,
+                        m.get("z").or_else(|| m.get("s")).ok_or("missing z/s")?,
                     )?);
                     Ok((r, z))
                 })(),
@@ -3917,14 +4046,16 @@ pub fn call_l0_helper(
                     ])
                 })(),
                 Value::List(rows) if rows.len() == 2 => match (&rows[0], &rows[1]) {
-                    (Value::List(r0), Value::List(r1)) if r0.len() == 2 && r1.len() == 2 => (|| {
-                        Ok([
-                            r0[0].as_i128()?,
-                            r0[1].as_i128()?,
-                            r1[0].as_i128()?,
-                            r1[1].as_i128()?,
-                        ])
-                    })(),
+                    (Value::List(r0), Value::List(r1)) if r0.len() == 2 && r1.len() == 2 => {
+                        (|| {
+                            Ok([
+                                r0[0].as_i128()?,
+                                r0[1].as_i128()?,
+                                r1[0].as_i128()?,
+                                r1[1].as_i128()?,
+                            ])
+                        })()
+                    }
                     _ => Err("not 2x2".to_string()),
                 },
                 Value::List(flat) if flat.len() == 4 => (|| {
@@ -3955,23 +4086,22 @@ pub fn call_l0_helper(
         })(),
         "__l0_ec_ristretto_bsgs" => (|| {
             if pos_args.len() != 2 {
-                return Err(
-                    "__l0_ec_ristretto_bsgs(target_pt, bound) expects 2 args".to_string(),
-                );
+                return Err("__l0_ec_ristretto_bsgs(target_pt, bound) expects 2 args".to_string());
             }
             let target = EdPoint::from_value(&pos_args[0])?;
             let bound = i64::try_from(pos_args[1].as_i128()?)
                 .map_err(|_| "__l0_ec_ristretto_bsgs bound out of i64 range".to_string())?;
             match crate::stdlib::frontier::ipfe_bsgs_solve(target, bound) {
-                Some(val) => Ok(Value::Tuple(vec![Value::Bool(true), Value::Int(val as i128)])),
+                Some(val) => Ok(Value::Tuple(vec![
+                    Value::Bool(true),
+                    Value::Int(val as i128),
+                ])),
                 None => Ok(Value::Tuple(vec![Value::Bool(false), Value::Int(0)])),
             }
         })(),
         "__l0_ec_batch_ipfe_enc" => (|| {
             if pos_args.len() != 3 {
-                return Err(
-                    "__l0_ec_batch_ipfe_enc(h_list, x_list, r) expects 3 args".to_string(),
-                );
+                return Err("__l0_ec_batch_ipfe_enc(h_list, x_list, r) expects 3 args".to_string());
             }
             let Value::List(h_vals) = &pos_args[0] else {
                 return Err("__l0_ec_batch_ipfe_enc expects h_list as List".to_string());
@@ -4076,9 +4206,7 @@ pub fn call_l0_helper(
         })(),
         "__l0_bls_multi_pairing" => (|| {
             if pos_args.len() != 2 {
-                return Err(
-                    "__l0_bls_multi_pairing(g1_list, g2_list) expects 2 args".to_string(),
-                );
+                return Err("__l0_bls_multi_pairing(g1_list, g2_list) expects 2 args".to_string());
             }
             let Value::List(g1_vals) = &pos_args[0] else {
                 return Err("__l0_bls_multi_pairing expects g1_list as List".to_string());
@@ -4137,9 +4265,7 @@ pub fn call_l0_helper(
         })(),
         "__l0_des_block" => (|| {
             if pos_args.len() != 3 {
-                return Err(
-                    "__l0_des_block(block8, key8, decrypt_bool) expects 3 args".to_string(),
-                );
+                return Err("__l0_des_block(block8, key8, decrypt_bool) expects 3 args".to_string());
             }
             let blk: [u8; 8] = pos_args[0]
                 .as_bytes()?
@@ -4230,7 +4356,9 @@ pub fn call_l0_helper(
         })(),
         "__l0_ggm_chain" => (|| {
             if pos_args.len() != 3 {
-                return Err("__l0_ggm_chain(seed_32, path_16, start_depth) expects 3 args".to_string());
+                return Err(
+                    "__l0_ggm_chain(seed_32, path_16, start_depth) expects 3 args".to_string(),
+                );
             }
             let seed_bs = pos_args[0].as_bytes()?;
             let path_bs = pos_args[1].as_bytes()?;
@@ -4256,9 +4384,7 @@ pub fn call_l0_helper(
         })(),
         "__l0_lwe_seq_chain" => (|| {
             if pos_args.len() != 5 {
-                return Err(
-                    "__l0_lwe_seq_chain(seed_A, v0, T, n, q) expects 5 args".to_string(),
-                );
+                return Err("__l0_lwe_seq_chain(seed_A, v0, T, n, q) expects 5 args".to_string());
             }
             let seed_a = pos_args[0].as_bytes()?;
             if seed_a.len() != 32 {

@@ -370,9 +370,9 @@ def build_test_plan() -> List[Dict[str, Any]]:
              (["attack"], "attack", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"], None, True),
              (["bake"], "bake", ["NoClaims"], True, None, ["W_BAKE_NO_CLAIMS", "W_UNCLAIMED_ATTACK_FOUND"], None),
          ]),
-        ("B01b", "Caesar Cipher Scheme SymEnc Claim (BRK-19)", "cases/broken/b01b_caesar_scheme_claim.oven",
-         "bake BURNT (BRK-19 vs default IND-CPA)", [
-             (["bake"], "bake", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"], ["checked against default IND-CPA"], True),
+        ("B01b", "Caesar Cipher Scheme Explicit IND_CPA Claim (BRK-19)", "cases/broken/b01b_caesar_scheme_claim.oven",
+         "bake BURNT (BRK-19 vs explicit IND-CPA claim)", [
+             (["bake"], "bake", ["Burnt"], False, ["BRK-19", "E_CA_ATTACK_VERIFIED"], None, True),
          ]),
         ("B02", "Repeating-Key Vigenere Bare Fn (attack BRK-20 / bake NoClaims)", "cases/broken/b02_vigenere_repeating.oven",
          "attack BURNT (BRK-20, reexec) + bake NO CLAIMS", [

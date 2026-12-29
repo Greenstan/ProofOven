@@ -1,0 +1,11 @@
+// Wave 5 Step 4: `scheme S is SymEnc` alone implies no security claim.
+// Expected: NoClaims + W_UNCLAIMED_ATTACK_FOUND (BRK-19), not Burnt.
+
+level L1
+
+module BrokenShiftSymEncOnly:
+  scheme ShiftCipher is SymEnc:
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26)) % 26 | c in ct ]

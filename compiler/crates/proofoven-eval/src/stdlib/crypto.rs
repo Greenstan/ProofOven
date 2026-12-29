@@ -5253,12 +5253,56 @@ pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result
     Ok(ed_encode_point(p_cur) == ed_encode_point(rhs))
 }
 
-fn make_threshold_exp_instance(curve: &str) -> Value {
+fn parse_threshold_exp_threshold(args: &[Value]) -> Result<String, String> {
+    match args {
+        [] => Ok("2-of-2".to_string()),
+        [Value::Str(raw)] => {
+            let Some((t_raw, n_raw)) = raw.split_once("-of-") else {
+                return Err(format!(
+                    "ElGamal.ThresholdExp: invalid threshold '{raw}' (expected t-of-n)"
+                ));
+            };
+            let t = t_raw.trim().parse::<u32>().map_err(|_| {
+                format!("ElGamal.ThresholdExp: invalid threshold '{raw}' (expected t-of-n)")
+            })?;
+            let n = n_raw.trim().parse::<u32>().map_err(|_| {
+                format!("ElGamal.ThresholdExp: invalid threshold '{raw}' (expected t-of-n)")
+            })?;
+            if t != 2 || n != 2 {
+                return Err(format!(
+                    "ElGamal.ThresholdExp: unsupported threshold '{raw}' (only 2-of-2 is implemented)"
+                ));
+            }
+            Ok("2-of-2".to_string())
+        }
+        [t_val, n_val] => {
+            let t = t_val.as_i128().map_err(|_| {
+                "ElGamal.ThresholdExp: threshold t must be an integer".to_string()
+            })?;
+            let n = n_val.as_i128().map_err(|_| {
+                "ElGamal.ThresholdExp: threshold n must be an integer".to_string()
+            })?;
+            if t != 2 || n != 2 {
+                return Err(format!(
+                    "ElGamal.ThresholdExp: unsupported threshold {t}-of-{n} (only 2-of-2 is implemented)"
+                ));
+            }
+            Ok("2-of-2".to_string())
+        }
+        _ => Err(
+            "ElGamal.ThresholdExp(curve?, threshold?) expects a curve and optional threshold"
+                .to_string(),
+        ),
+    }
+}
+
+fn make_threshold_exp_instance(curve: &str, threshold: &str) -> Value {
     let prefix = format!("ThresholdExp::{curve}");
     make_namespace(
         "ElGamal.ThresholdExp",
         vec![
             ("curve", Value::Str(curve.to_string())),
+            ("threshold", Value::Str(threshold.to_string())),
             ("keygen", make_builtin_fn(&format!("{prefix}::keygen"))),
             ("zero", make_builtin_fn(&format!("{prefix}::zero"))),
             ("encrypt", make_builtin_fn(&format!("{prefix}::encrypt"))),
@@ -7222,13 +7266,19 @@ pub fn call(
             }
             Err("ElGamal.decrypt: small discrete log not found in bound".to_string())
         })(),
-        "ElGamal.ThresholdExp" => {
+        "ElGamal.ThresholdExp" => (|| {
             let curve = pos_args
                 .first()
                 .and_then(is_curve_namespace)
                 .unwrap_or("Ristretto255");
-            Ok(make_threshold_exp_instance(curve))
-        }
+            let threshold_args = if pos_args.len() > 1 {
+                &pos_args[1..]
+            } else {
+                &[][..]
+            };
+            let threshold = parse_threshold_exp_threshold(threshold_args)?;
+            Ok(make_threshold_exp_instance(curve, &threshold))
+        })(),
         "ZKP.sim_prove" => sim_prove_zkp_call(pos_args, &mut session.rng),
         "ZKP.prove" | "SigmaBullets.prove" => (|| {
             if pos_args.len() == 2 {

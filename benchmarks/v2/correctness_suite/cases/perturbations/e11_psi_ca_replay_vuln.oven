@@ -6,7 +6,9 @@ level L2
 import std.pk.ElGamal, std.zk.SigmaBullets
 
 module E11_PSICA_Replay_Vuln(secparam lambda = 128, delta = 4):
-  protocol PSI_CA_NoReplayGuard:
+  protocol PSI_CA_NoReplayGuard
+    threat active adversary (PPT)
+  :
     state: acc = 0
 
     round r in 1..=delta:

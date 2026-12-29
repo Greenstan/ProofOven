@@ -3,8 +3,8 @@
 //! Wave 2 End-to-End Integration Tests:
 //! 1. Claim-gated `oven bake` (`OvenVerdict::NoClaims` on bare functions, `W_BAKE_NO_CLAIMS`,
 //!    `W_UNCLAIMED_ATTACK_FOUND`) vs claim-free `oven attack` (`Burnt`, `reexecuted_verified: true`).
-//! 2. Default `scheme` security notions (`SymEnc` -> `IND-CPA`), burning broken schemes and
-//!    downgrading uncertified clean schemes to `Proofed`.
+//! 2. Explicit `claim: S is N` scheme security notions (an `is <Kind>` scheme with no
+//!    claim returns `NoClaims`).
 //! 3. Threat-model soundness: 3-round Feistel CPA-PRP (`a04b`) certifies `Baked` with
 //!    `W_ATTACK_OUTSIDE_THREAT_MODEL` while CCA-SPRP (`b03c`) burns via `BRK-21-CCA`.
 //! 4. Property-dependent legacy hash burning: critical MD5 (`e05`) burns with honest
@@ -146,7 +146,7 @@ fn bake_on_claimed_broken_cases_burns_with_verified_witnesses() {
         (
             "benchmarks/v2/correctness_suite/cases/broken/b01b_caesar_scheme_claim.oven",
             "BRK-19",
-            Some("checked against default IND-CPA (scheme CaesarScheme)"),
+            None,
         ),
         (
             "benchmarks/v2/correctness_suite/cases/broken/b02b_vigenere_ind_eav_claim.oven",
@@ -320,7 +320,7 @@ proof:
 }
 
 #[test]
-fn clean_typed_scheme_without_theorem_downgrades_to_proofed_not_baked() {
+fn clean_typed_scheme_without_theorem_returns_no_claims() {
     let dir = temp_dir("clean_scheme");
     let _guard = DirGuard(dir.clone());
     let path = dir.join("clean_scheme.oven");
@@ -340,23 +340,24 @@ scheme CleanAead: AEAD:
     assert_eq!(
         out.status.code(),
         Some(0),
-        "clean typed scheme should exit 0 (Proofed):\n{}",
+        "clean typed scheme without a claim should exit 0 (NoClaims):\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
     let j = parse_json(&out);
-    assert_eq!(j["verdict"], "Proofed", "clean scheme without theorem must downgrade to Proofed: {j}");
-    let reason = j["uncertified_reason"].as_str().unwrap_or("");
+    assert_eq!(
+        j["verdict"], "NoClaims",
+        "scheme is <Kind> alone must not imply a security claim: {j}"
+    );
+    let diags = j["diagnostics"].as_array().expect("diagnostics");
     assert!(
-        reason.contains("checked against default scheme notion"),
-        "unexpected uncertified_reason: {reason}"
+        diags.iter().any(|d| d["code"] == "W_BAKE_NO_CLAIMS"),
+        "expected W_BAKE_NO_CLAIMS in {diags:?}"
     );
     let notions = j["checked_default_notions"]
         .as_array()
         .expect("checked_default_notions");
     assert!(
-        notions
-            .iter()
-            .any(|n| n.as_str() == Some("checked against default IND-CPA (scheme CleanAead)")),
-        "expected default IND-CPA notion in {notions:?}"
+        notions.is_empty(),
+        "no implicit default scheme notions should be checked: {notions:?}"
     );
 }

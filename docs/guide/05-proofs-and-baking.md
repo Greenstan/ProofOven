@@ -618,7 +618,7 @@ Every `oven bake` invocation terminates in one of eight deterministic verdicts (
 | :--- | :--- | :--- | :---: |
 | **`BAKED`** | `✓ BAKED` | **V3 Semantic Core Certificate (Spec 15 Slices 1-4):** Every theorem carries a verified `schema_version: 3` certificate (`ind_cpa_ddh`, `euf_cma`, `simulation`, or `hybrid_kem_dem`) with its `core_blake3` / `sim_blake3` digest bound to the lowered `CoreV3` programs from the user's `.oven` AST, checked in pure-Rust `proofoven-certcheck` and optionally live Lean 4 (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`, `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib), zero `admit`, Gate 5 non-vacuity, and `lambda_prov >= target` | `0` |
 | **`PROOFED`** | `◌ PROOFED` | **Structurally Clean, Not V3-Certified:** Best verdict for structurally clean `L0`-`L2` runs and legacy V1/V2 `L3` runs without V3 semantic certificates. No attack, broken hop, unchecked tactic, or adequacy failure was found | `0` (`2` with `--strict`) |
-| **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** File compiles without errors, but declares no security claims, theorems, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions (emits `W_BAKE_NO_CLAIMS`). `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
+| **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** File compiles without errors, but declares no security claims (theorem/lemma claims, protocols with explicit security headers, `zk_tx` contracts, or explicit `claim: S is N` notion claims). Emits `W_BAKE_NO_CLAIMS`. `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
 | **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1-6 passed, checked hops & exact rational bound algebra valid, zero attacks found, but `>= 1` open `admit` or unchecked tactic (`W_PROVER_UNCHECKED_TACTIC`) remains | `0` (`2` with `--strict`) |
 | **`UNDERBAKED`** | `◔ UNDERBAKED` | **Inadequate Model, Unchecked Tactic at L3, or Budget Exhausted:** Blocked by Adequacy Gates 1-6, unchecked tactics at `L3` (`E_PROVER_UNCHECKED_TACTIC`), missing assumption, invalid threat (`E_THREAT_INVALID`), or solver budget timeout (`Inconclusive`) | `3` |
 | **`BURNT (WEAK)`** | `⚠ BURNT (WEAK)` | **Weak / Marginal Bit-Security:** Proof is valid, but concrete classical or quantum `lambda_prov < target` (e.g., under-sized parameters or non-tight `q_H`/`delta`/forking tightness collapse) | `4` |
@@ -640,58 +640,78 @@ Spec 15 enforces six fail-closed invariants across `proofoven-ir`, `proofoven-pr
 
 ### 5.1 Claim-Gated `BURNT` Rule
 
-`oven bake` evaluates security strictly relative to declared claims. Plain cipher or helper files that declare no theorems, lemmas, protocols with security clauses, `zk_tx` contracts, or typed `scheme` notions return **`○ NO CLAIMS`** (`OvenVerdict::NoClaims`, exit `0` non-strict / `2` with `--strict`) with `W_BAKE_NO_CLAIMS`:
+`oven bake` evaluates security strictly relative to declared claims. Plain cipher or helper files that declare no theorem/lemma claims, no `protocol` with explicit security headers, no `zk_tx` contract, and no explicit `claim: S is N` scheme notion return **`○ NO CLAIMS`** (`OvenVerdict::NoClaims`, exit `0` non-strict / `2` with `--strict`) with `W_BAKE_NO_CLAIMS`:
 
-- **No vacuous passes and no claimless burns:** If a file has no security claim, `oven bake` never reports `PROOFED`, `BAKED`, or `BURNT`. If the bounded falsifier discovers an attack on an unclaimed function, `oven bake` emits `W_UNCLAIMED_ATTACK_FOUND` and leaves the verdict at `○ NO CLAIMS` (use `oven attack` to run claimless cryptanalysis directly).
+- **No vacuous passes and no claimless burns:** If a file has no security claim, `oven bake` never reports `PROOFED`, `BAKED`, or `BURNT`. If the bounded falsifier discovers an attack on an unclaimed function, `oven bake` emits `W_UNCLAIMED_ATTACK_FOUND` and leaves the verdict at `○ NO CLAIMS` (use `oven attack` to run claimless cryptanalysis directly). In particular, `scheme S is <Kind>:` alone states no security notion, and a bare `protocol P:` without `threat`, `realizes`, `assuming`, or `requires` is an executable message flow rather than a security claim.
 - **Threat-model and bound gating:** A verified `AttackWitness` burns a declared claim (`🔥 BURNT`) only when both conditions hold:
   1. The witness's `goal` and `access_model` fit within the claim's threat model (`KeyRecovery => MessageRecovery => Distinguisher`, while stronger oracle models such as `ChosenCiphertext` cannot refute a CPA-only or passive claim).
   2. Its measured `observed_advantage` strictly exceeds the claim's declared `bound:`.
 - **Out-of-model attacks warn instead of burning:** When a verified attack requires a stronger access model than the stated claim (for example, the 3-query Luby-Rackoff CCA distinguisher `BRK-21-CCA` on 3-round Feistel evaluated against a CPA-only `PRP` claim), `oven bake` emits **`W_ATTACK_OUTSIDE_THREAT_MODEL`** instead of burning the claim.
 - **Property-dependent legacy hash burning:** Legacy hashes (`MD5`, `SHA1`, `CRC32`) escalate to `E_BROKEN_PRIMITIVE` (`🔥 BURNT`) when used in a security-critical role such as commitments, signatures, MACs, or theorems `assuming CRHF`/`ROM`/`PRF`. When used only in a non-critical context such as public AAD, they emit `W_BROKEN_PRIMITIVE` instead unless `--strict` is enabled.
 
-### 5.2 Optional Default `scheme` Notions
+### 5.2 Scheme Kinds, Correctness & Explicit Security Notions
 
-To have `oven bake` check a concrete implementation against a standard security notion without writing a full game-hop theorem, declare the scheme's kind with `is`. Each kind has a default notion:
+`scheme S is <Kind>:` declares the scheme kind contract and enables the generated round-trip correctness property (`decrypt(encrypt(...)) == ...`) run by `oven test` and included in `oven bake` at `L1`+. It does not state a security claim. A scheme that fails the contract check still fails `oven bake` with `E_SCHEME_ROUNDTRIP_FAILED` (`🔥 BURNT`); that is a correctness contract, not a security notion claim. A scheme that only has `is <Kind>` and no explicit claim returns `○ NO CLAIMS` plus `W_UNCLAIMED_ATTACK_FOUND` when an attack exists (run `oven attack` for claimless cryptanalysis).
 
-| Declaration | Default Security Notion | Threat Model Checked by `oven bake` |
-| :--- | :--- | :--- |
-| `scheme Name is PKE:` | Public-key encryption (`IND_CPA`) | Chosen-plaintext adversary (`ChosenPlaintext`) |
-| `scheme Name is SymEnc:` | Symmetric encryption (`IND-CPA`) | Chosen-plaintext adversary (`ChosenPlaintext`) |
-| `scheme Name is BlockCipher:` | Pseudorandom permutation (`PRP`) | Chosen-plaintext forward-oracle distinguisher (`ChosenPlaintext`) |
-| `scheme Name is MAC:` | Message authentication code (`EUF-CMA`) | Chosen-message forgery adversary |
-| `scheme Name is Sig:` | Digital signature (`EUF-CMA`) | Chosen-message forgery adversary |
-| `scheme Name is KEM:` | Key encapsulation mechanism (`IND-CCA`) | Chosen-ciphertext key-indistinguishability adversary (`ChosenCiphertext`) |
-
-Explicit notion claims use the `is` syntax inside `theorem` declarations, such as `claim: MyElGamal is IND_CPA`, `claim: PrfMac is EUF_CMA`, or `claim: HybridPKE is IND_CPA` (importing from `std.notions`). Scheme-typed functor declarations such as `scheme HybridPKE(K: KEM, D: SymEnc) is PKE:` compose generic building blocks, can be instantiated with concrete schemes (`HybridPKE(MLKEM, AES_GCM)`) for execution and testing (with arity validated by `E_SCHEME_FUNCTOR_ARITY`), and are certified generically over all lawful `KEM` and `SymEnc` components in Slice 4 (`CoreV3Hybrid`).
-
-A kind can support more than one notion. `BlockCipher` covers both `PRP` (forward oracle only) and `SPRP` (forward and inverse oracles). Until `SPRP` notion claims land in a later release, a `BlockCipher` is checked against `PRP`, and an attack that needs inverse queries is reported as `W_ATTACK_OUTSIDE_THREAT_MODEL` rather than burning. `PRP` and `SPRP` are notions, not kinds, so `scheme X: PRP:` is rejected with `E_SCHEME_UNKNOWN_KIND`.
+To state a scheme security notion, write a theorem with `claim: S is N`:
 
 ```oven
-// Checked automatically against IND-CPA by `oven bake` (burns via BRK-20)
-scheme RepeatingShift is SymEnc:
-  fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
-    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
-  fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
-    [ (ct[i] + 26 - key[i % len(key)]) % 26 | i in 0..len(ct) ]
+level L1
+import std.notions.IND_CPA
 
-// Checked against PRP: 3-round Feistel passes the CPA checks, and the
-// 3-query CCA distinguisher BRK-21-CCA is reported as W_ATTACK_OUTSIDE_THREAT_MODEL.
-scheme Feistel3R is BlockCipher:
-  fn f_round(x: Int, rk: Int) -> Int:
-    ((x * 0x9e3779b9) + rk) xor (x >> 7)
+module ShiftDemo:
+  scheme ShiftCipher is SymEnc:
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26)) % 26 | c in ct ]
 
-  fn encrypt(l: Int, r: Int, rks: Int[*]) -> (Int, Int):
-    (l1, r1) = (r, l xor f_round(r, rks[0]))
-    (l2, r2) = (r1, l1 xor f_round(r1, rks[1]))
-    (r2, l2 xor f_round(r2, rks[2]))
-
-  fn decrypt(l: Int, r: Int, rks: Int[*]) -> (Int, Int):
-    (l2, r2) = (r xor f_round(l, rks[2]), l)
-    (l1, r1) = (r2 xor f_round(l2, rks[1]), l2)
-    (r1 xor f_round(l1, rks[0]), l1)
+  theorem shift_ind_cpa_false
+    threat chosen-plaintext adversary (PPT)
+    claim: ShiftCipher is IND_CPA
+    bound: 0
+  proof:
+    by admit("open: BRK-19 refutes IND-CPA")
 ```
 
-An untyped `scheme Name:` without a kind (and without any other theorem, protocol security clause, or `zk_tx` contract) still yields `○ NO CLAIMS` under `oven bake`.
+Strict resolution rules:
+
+- Every notion name `N` in `claim: S is N` is resolved against the `std.notions` registry and `game` declarations in scope. An unknown notion is rejected with `E_PROVER_UNKNOWN_NOTION` (`◔ UNDERBAKED`) naming the notion and suggesting close matches. Registered `std.notions` entries are `IND_CPA`, `Sym_IND_CPA`, `IND_CCA2`, `OW_CPA`, `EUF_CMA`, `sUF_CMA`, `PRF`, `PRP`, `SPRP`, `CR`, `KEM_IND_CPA`, `KEM_IND_CCA`, `Hiding`, and `Binding`.
+- The scheme name `S` in `claim: S is N` must resolve to a declared `scheme` in scope. An unknown scheme is rejected with `E_PROVER_UNBOUND_GAME` (`◔ UNDERBAKED`).
+- A `protocol` declaration contributes a security claim only when it has at least one explicit security header (`threat`, `realizes`, `assuming`, or `requires`). A bare `protocol P:` without headers and without a referencing theorem returns `○ NO CLAIMS` plus `W_UNCLAIMED_ATTACK_FOUND`.
+- Witness-to-notion claim gating uses an explicit table. `BRK-19` and `BRK-20` (classical key recovery) refute confidentiality notions, `PRP`, `SPRP`, `PRF`, `EUF_CMA`, and `sUF_CMA`. `BRK-21` and `BRK-ECB` (CPA distinguishers) refute `PRP`, `SPRP`, `PRF`, and IND-CPA/IND-CCA confidentiality notions. `BRK-21-CCA` (the 3-query Luby-Rackoff chosen-ciphertext distinguisher) refutes `SPRP` and CCA confidentiality notions, but not `PRP`. Witnesses outside the notion's model are reported as `W_ATTACK_OUTSIDE_THREAT_MODEL`.
+
+`BlockCipher` supports both `PRP` (forward oracle only) and `SPRP` (forward and inverse oracles). A 3-round Feistel network burns via `BRK-21-CCA` under `claim: F3 is SPRP`, while `claim: F3 is PRP` does not burn from that witness and reports `W_ATTACK_OUTSIDE_THREAT_MODEL`. `PRP` and `SPRP` are notions, not kinds, so `scheme X is PRP:` is rejected with `E_SCHEME_UNKNOWN_KIND`.
+
+```oven
+fn f_round(x: Bits(64), rk: Bits(64)) -> Bits(64):
+  return x xor rk
+
+scheme F3 is BlockCipher:
+  fn encrypt(block: (Bits(64), Bits(64)), rkeys: Bits(64)[3]) -> (Bits(64), Bits(64)):
+    (l, r) = block
+    for i in 0..3:
+      (l, r) = (r, l xor f_round(r, rkeys[i]))
+    return (l, r)
+  fn decrypt(ct: (Bits(64), Bits(64)), rkeys: Bits(64)[3]) -> (Bits(64), Bits(64)):
+    (l, r) = ct
+    for step in 0..3:
+      i = 2 - step
+      (l, r) = (r xor f_round(l, rkeys[i]), l)
+    return (l, r)
+
+// Burns via BRK-21-CCA:
+theorem f3_sprp
+  threat chosen-ciphertext adversary (CCA, PPT)
+  claim: F3 is SPRP
+  bound: 0
+proof:
+  by admit("open: CCA distinguisher refutes SPRP")
+```
+
+Explicit notion claims use the `is` syntax inside `theorem` declarations, such as `claim: MyElGamal is IND_CPA`, `claim: PrfMac is EUF_CMA`, or `claim: HybridPKE is IND_CPA`. Scheme-typed functor declarations such as `scheme HybridPKE(K: KEM, D: SymEnc) is PKE:` compose generic building blocks, can be instantiated with concrete schemes (`HybridPKE(MLKEM, AES_GCM)`) for execution and testing (with arity validated by `E_SCHEME_FUNCTOR_ARITY`), and are certified generically over all lawful `KEM` and `SymEnc` components in Slice 4 (`CoreV3Hybrid`).
+
+An untyped `scheme Name:` without a kind (and without any other theorem, protocol security header, or `zk_tx` contract) also yields `○ NO CLAIMS` under `oven bake`.
 
 ---
 

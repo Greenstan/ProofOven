@@ -44,106 +44,142 @@ fn sample_coprime_mod(n: Int) -> Int:
 
 // --- Rabin Trapdoor Permutation ---
 
+scheme Rabin:
+  fn keygen(bits: Int) -> Tuple:
+      if bits < 16 or bits > 512:
+        __l0_fail("Rabin.keygen bit length must be in 16..=512")
+      half = bits / 2
+      p = sample_prime_bits(half, true)
+      q = sample_prime_bits(bits - half, true)
+      while q == p @ expected_iters(2):
+        q = sample_prime_bits(bits - half, true)
+      n = p * q
+      return (n, (p, q))
+
+  fn eval(n: Int, x: Int) -> Int:
+      if n <= 1:
+        __l0_fail("Rabin.eval modulus n must be > 1")
+      return mod_pow(x, 2, n)
+
+  fn invert(p: Int, q: Int, y: Int) -> Int:
+      if (p % 4) != 3 or (q % 4) != 3:
+        __l0_fail("Rabin.invert requires Blum primes p == q == 3 (mod 4)")
+      exp_p = (p + 1) / 4
+      exp_q = (q + 1) / 4
+      rp = mod_pow(y, exp_p, p)
+      rq = mod_pow(y, exp_q, q)
+      return crt([(rp, p), (rq, q)])
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn rabin_keygen(bits: Int) -> Tuple:
-  if bits < 16 or bits > 512:
-    __l0_fail("Rabin.keygen bit length must be in 16..=512")
-  half = bits / 2
-  p = sample_prime_bits(half, true)
-  q = sample_prime_bits(bits - half, true)
-  while q == p @ expected_iters(2):
-    q = sample_prime_bits(bits - half, true)
-  n = p * q
-  return (n, (p, q))
+  return Rabin.keygen(bits)
 
 fn rabin_eval(n: Int, x: Int) -> Int:
-  if n <= 1:
-    __l0_fail("Rabin.eval modulus n must be > 1")
-  return mod_pow(x, 2, n)
+  return Rabin.eval(n, x)
 
 fn rabin_invert(p: Int, q: Int, y: Int) -> Int:
-  if (p % 4) != 3 or (q % 4) != 3:
-    __l0_fail("Rabin.invert requires Blum primes p == q == 3 (mod 4)")
-  exp_p = (p + 1) / 4
-  exp_q = (q + 1) / 4
-  rp = mod_pow(y, exp_p, p)
-  rq = mod_pow(y, exp_q, q)
-  return crt([(rp, p), (rq, q)])
-
+  return Rabin.invert(p, q, y)
 // --- Goldwasser-Micali Quadratic Residuosity PKE ---
 
+scheme GoldwasserMicali is PKE:
+  fn keygen(bits: Int) -> Tuple:
+      if bits < 16 or bits > 512:
+        __l0_fail("GoldwasserMicali.keygen bit length must be in 16..=512")
+      half = bits / 2
+      p = sample_prime_bits(half, false)
+      q = sample_prime_bits(bits - half, false)
+      while q == p @ expected_iters(2):
+        q = sample_prime_bits(bits - half, false)
+      n = p * q
+      ep = (p - 1) / 2
+      eq = (q - 1) / 2
+      pm1 = p - 1
+      qm1 = q - 1
+      x = 0
+      found = false
+      while not found @ expected_iters(4):
+        cand = sample_coprime_mod(n)
+        lp = mod_pow(cand, ep, p)
+        lq = mod_pow(cand, eq, q)
+        if lp == pm1 and lq == qm1:
+          x = cand
+          found = true
+      return ((n, x), (p, q))
+
+  fn encrypt(pk, bit) -> Int:
+    (n, x) = pk
+    if bit != 0 and bit != 1:
+      __l0_fail("GoldwasserMicali.encrypt bit must be 0, 1, or Bool")
+    r = sample_coprime_mod(n)
+    r2 = (r * r) % n
+    if bit == 1:
+      return (r2 * x) % n
+    return r2
+
+  fn decrypt(sk, ct) -> Int:
+    p = sk
+    ep = (p - 1) / 2
+    legendre = mod_pow(ct, ep, p)
+    if legendre == 1:
+      return 0
+    return 1
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn gm_keygen(bits: Int) -> Tuple:
-  if bits < 16 or bits > 512:
-    __l0_fail("GoldwasserMicali.keygen bit length must be in 16..=512")
-  half = bits / 2
-  p = sample_prime_bits(half, false)
-  q = sample_prime_bits(bits - half, false)
-  while q == p @ expected_iters(2):
-    q = sample_prime_bits(bits - half, false)
-  n = p * q
-  ep = (p - 1) / 2
-  eq = (q - 1) / 2
-  pm1 = p - 1
-  qm1 = q - 1
-  x = 0
-  found = false
-  while not found @ expected_iters(4):
-    cand = sample_coprime_mod(n)
-    lp = mod_pow(cand, ep, p)
-    lq = mod_pow(cand, eq, q)
-    if lp == pm1 and lq == qm1:
-      x = cand
-      found = true
-  return ((n, x), (p, q))
+  return GoldwasserMicali.keygen(bits)
 
 fn gm_encrypt(n: Int, x: Int, bit: Int) -> Int:
-  if bit != 0 and bit != 1:
-    __l0_fail("GoldwasserMicali.encrypt bit must be 0, 1, or Bool")
-  r = sample_coprime_mod(n)
-  r2 = (r * r) % n
-  if bit == 1:
-    return (r2 * x) % n
-  return r2
+  return GoldwasserMicali.encrypt((n, x), bit)
 
 fn gm_decrypt(p: Int, ct: Int) -> Int:
-  ep = (p - 1) / 2
-  legendre = mod_pow(ct, ep, p)
-  if legendre == 1:
-    return 0
-  return 1
-
+  return GoldwasserMicali.decrypt(p, ct)
 // --- Paillier Additively Homomorphic PKE ---
 
+// TODO(Layer-1/8b): auto-test samples keygen(bits) outside the scheme valid range 16..=512 (no key-domain annotation).
+@no_auto_test
+scheme Paillier is PKE:
+  fn keygen(bits: Int) -> Tuple:
+      if bits < 16 or bits > 512:
+        __l0_fail("Paillier.keygen bit length must be in 16..=512")
+      half = bits / 2
+      while true @ expected_iters(2):
+        p = sample_prime_bits(half, false)
+        q = sample_prime_bits(bits - half, false)
+        while q == p @ expected_iters(2):
+          q = sample_prime_bits(bits - half, false)
+        n = p * q
+        lam = lcm(p - 1, q - 1)
+        if gcd(n, lam) == 1:
+          mu = mod_inv(lam, n)
+          g = n + 1
+          return ((n, g), (n, lam, mu))
+      return ((0, 0), (0, 0, 0))
+
+  fn encrypt(pk, m: Int) -> Int:
+    (n, g) = pk
+    m_norm = m % n
+    n2 = n * n
+    r = sample_coprime_mod(n)
+    gm = mod_pow(g, m_norm, n2)
+    rn = mod_pow(r, n, n2)
+    return (gm * rn) % n2
+
+  fn decrypt(sk, ct: Int) -> Int:
+    (n, lam, mu) = sk
+    n2 = n * n
+    u = mod_pow(ct, lam, n2)
+    l_val = (u - 1) / n
+    return (l_val * mu) % n
+
+// Compatibility aliases: old free functions delegate to the scheme methods.
 fn paillier_keygen(bits: Int) -> Tuple:
-  if bits < 16 or bits > 512:
-    __l0_fail("Paillier.keygen bit length must be in 16..=512")
-  half = bits / 2
-  while true @ expected_iters(2):
-    p = sample_prime_bits(half, false)
-    q = sample_prime_bits(bits - half, false)
-    while q == p @ expected_iters(2):
-      q = sample_prime_bits(bits - half, false)
-    n = p * q
-    lam = lcm(p - 1, q - 1)
-    if gcd(n, lam) == 1:
-      mu = mod_inv(lam, n)
-      g = n + 1
-      return ((n, g), (n, lam, mu))
-  return ((0, 0), (0, 0, 0))
+  return Paillier.keygen(bits)
 
 fn paillier_encrypt(n: Int, g: Int, m: Int) -> Int:
-  m_norm = m % n
-  n2 = n * n
-  r = sample_coprime_mod(n)
-  gm = mod_pow(g, m_norm, n2)
-  rn = mod_pow(r, n, n2)
-  return (gm * rn) % n2
+  return Paillier.encrypt((n, g), m)
 
 fn paillier_decrypt(n: Int, lam: Int, mu: Int, ct: Int) -> Int:
-  n2 = n * n
-  u = mod_pow(ct, lam, n2)
-  l_val = (u - 1) / n
-  return (l_val * mu) % n
-
+  return Paillier.decrypt((n, lam, mu), ct)
 assumption QR(N):
   game Real:
     r <-$ J_N

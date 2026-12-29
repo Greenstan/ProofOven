@@ -5,6 +5,8 @@
 level L3
 
 fn elgamal_keygen(curve_name: String) -> Tuple:
+  if curve_name != "Ristretto255" and curve_name != "P256":
+    __l0_fail("ElGamal.keygen: unsupported curve '" || curve_name || "' (supported: Ristretto255, P256)")
   order = Ristretto255.order()
   g = Ristretto255.generator()
   if curve_name == "P256":

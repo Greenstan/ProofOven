@@ -234,17 +234,15 @@ fn json_to_value(j: serde_json::Value) -> Value {
     }
 }
 
-pub fn xor_bytes_slice(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let len = a.len().max(b.len());
-    let mut out = vec![0u8; len];
-    let a_off = len - a.len();
-    let b_off = len - b.len();
-    for i in 0..len {
-        let av = if i >= a_off { a[i - a_off] } else { 0 };
-        let bv = if i >= b_off { b[i - b_off] } else { 0 };
-        out[i] = av ^ bv;
+pub fn xor_bytes_slice(a: &[u8], b: &[u8]) -> Result<Vec<u8>, String> {
+    if a.len() != b.len() {
+        return Err(format!(
+            "xor_bytes requires equal-length byte strings, got {} and {}",
+            a.len(),
+            b.len()
+        ));
     }
-    out
+    Ok(a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect())
 }
 
 pub fn call(
@@ -285,12 +283,48 @@ pub fn call(
         })(),
         "to_bytes_be" => (|| {
             let x = value_to_bigint(pos_args.first().ok_or("to_bytes_be expects (x, len)")?)?;
-            let len = pos_args.get(1).ok_or("to_bytes_be expects len")?.as_i128()? as usize;
+            let len_raw = pos_args.get(1).ok_or("to_bytes_be expects len")?.as_i128()?;
+            if len_raw <= 0 {
+                return Err(format!(
+                    "to_bytes_be: byte length must be a positive integer, got {len_raw}"
+                ));
+            }
+            let len = usize::try_from(len_raw)
+                .map_err(|_| format!("to_bytes_be: byte length {len_raw} is too large"))?;
+            if x.sign() == Sign::Minus {
+                return Err(format!(
+                    "to_bytes_be: value must be non-negative, got {x}"
+                ));
+            }
+            let (_, raw) = x.to_bytes_be();
+            if raw.len() > len {
+                return Err(format!(
+                    "to_bytes_be: value {x} does not fit in {len} byte(s)"
+                ));
+            }
             Ok(Value::Bytes(bigint_to_be_bytes_fixed(&x, len)))
         })(),
         "to_bytes_le" => (|| {
             let x = value_to_bigint(pos_args.first().ok_or("to_bytes_le expects (x, len)")?)?;
-            let len = pos_args.get(1).ok_or("to_bytes_le expects len")?.as_i128()? as usize;
+            let len_raw = pos_args.get(1).ok_or("to_bytes_le expects len")?.as_i128()?;
+            if len_raw <= 0 {
+                return Err(format!(
+                    "to_bytes_le: byte length must be a positive integer, got {len_raw}"
+                ));
+            }
+            let len = usize::try_from(len_raw)
+                .map_err(|_| format!("to_bytes_le: byte length {len_raw} is too large"))?;
+            if x.sign() == Sign::Minus {
+                return Err(format!(
+                    "to_bytes_le: value must be non-negative, got {x}"
+                ));
+            }
+            let (_, raw) = x.to_bytes_le();
+            if raw.len() > len {
+                return Err(format!(
+                    "to_bytes_le: value {x} does not fit in {len} byte(s)"
+                ));
+            }
             Ok(Value::Bytes(bigint_to_le_bytes_fixed(&x, len)))
         })(),
         "from_bytes_be" => (|| {
@@ -320,7 +354,11 @@ pub fn call(
             for chunk in xs.chunks(8) {
                 let mut byte = 0u8;
                 for b in chunk {
-                    byte = (byte << 1) | ((b.as_i128()? & 1) as u8);
+                    let bit = b.as_i128()?;
+                    if bit != 0 && bit != 1 {
+                        return Err(format!("from_bits expects bits to be 0 or 1, got {bit}"));
+                    }
+                    byte = (byte << 1) | (bit as u8);
                 }
                 if chunk.len() < 8 {
                     byte <<= 8 - chunk.len();
@@ -375,10 +413,11 @@ pub fn call(
         })(),
         "pad_10star" => (|| {
             let mut bs = pos_args.first().ok_or("pad_10star expects (bs, blk)")?.as_bytes()?;
-            let blk = pos_args.get(1).ok_or("pad_10star expects block size")?.as_i128()? as usize;
-            if blk == 0 {
+            let blk_raw = pos_args.get(1).ok_or("pad_10star expects block size")?.as_i128()?;
+            if blk_raw <= 0 {
                 return Err("pad_10star block size must be > 0".to_string());
             }
+            let blk = blk_raw as usize;
             bs.push(0x80);
             while bs.len() % blk != 0 {
                 bs.push(0x00);
@@ -405,7 +444,7 @@ pub fn call(
             }
             let a = pos_args[0].as_bytes()?;
             let b = pos_args[1].as_bytes()?;
-            Ok(Value::Bytes(xor_bytes_slice(&a, &b)))
+            Ok(Value::Bytes(xor_bytes_slice(&a, &b)?))
         })(),
         "io.read_json" => (|| {
             let path = pos_args.first().ok_or("io.read_json expects path")?.as_str()?;

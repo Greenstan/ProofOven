@@ -3121,6 +3121,69 @@ impl EvalSession {
             .map_err(ControlFlow::Error)
     }
 
+    fn extract_threshold_literal(expr: &Spanned<Expr>) -> Option<(i128, i128)> {
+        if let Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } = &expr.node
+        {
+            // Left-associative parse of `t-of-n`: `(t - of) - n`.
+            if let (
+                Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs: inner_l,
+                    rhs: inner_r,
+                },
+                Expr::Int(n),
+            ) = (&lhs.node, &rhs.node)
+            {
+                if let (Expr::Int(t), Expr::Ident(id)) = (&inner_l.node, &inner_r.node) {
+                    if id == "of" {
+                        return Some((*t, *n));
+                    }
+                }
+            }
+            // Defensive alternative for right-associative `t - (of - n)`.
+            if let (
+                Expr::Int(t),
+                Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs: inner_l,
+                    rhs: inner_r,
+                },
+            ) = (&lhs.node, &rhs.node)
+            {
+                if let (Expr::Ident(id), Expr::Int(n)) = (&inner_l.node, &inner_r.node) {
+                    if id == "of" {
+                        return Some((*t, *n));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn eval_threshold_exp_args(&mut self, args: &[CallArg]) -> Result<Vec<Value>, ControlFlow> {
+        let mut out = Vec::with_capacity(args.len().max(1));
+        if let Some(a0) = args.first() {
+            out.push(self.eval_expr_cf(&a0.value)?);
+        } else {
+            out.push(crypto::ristretto255_namespace());
+        }
+        if args.len() >= 2 {
+            if let Some((t, n)) = Self::extract_threshold_literal(&args[1].value) {
+                out.push(Value::Str(format!("{t}-of-{n}")));
+            } else {
+                out.push(self.eval_expr_cf(&args[1].value)?);
+            }
+            for arg in &args[2..] {
+                out.push(self.eval_expr_cf(&arg.value)?);
+            }
+        }
+        Ok(out)
+    }
+
     #[cold]
     #[inline(never)]
     fn try_eval_call_threshold_exp(
@@ -3130,12 +3193,8 @@ impl EvalSession {
     ) -> Result<Option<Value>, ControlFlow> {
         let cv = self.eval_expr_cf(callee)?;
         if matches!(&cv, Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
-            let curve_arg = if let Some(a0) = args.first() {
-                self.eval_expr_cf(&a0.value)?
-            } else {
-                crypto::ristretto255_namespace()
-            };
-            let out = crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
+            let vals = self.eval_threshold_exp_args(args)?;
+            let out = crypto::call("ElGamal.ThresholdExp", &vals, &[], self)
                 .unwrap()
                 .map_err(ControlFlow::Error)?;
             return Ok(Some(out));
@@ -3146,12 +3205,8 @@ impl EvalSession {
     #[cold]
     #[inline(never)]
     fn eval_call_threshold_exp(&mut self, args: &[CallArg]) -> Result<Value, ControlFlow> {
-        let curve_arg = if let Some(a0) = args.first() {
-            self.eval_expr_cf(&a0.value)?
-        } else {
-            crypto::ristretto255_namespace()
-        };
-        crypto::call("ElGamal.ThresholdExp", &[curve_arg], &[], self)
+        let vals = self.eval_threshold_exp_args(args)?;
+        crypto::call("ElGamal.ThresholdExp", &vals, &[], self)
             .unwrap()
             .map_err(ControlFlow::Error)
     }
@@ -7990,14 +8045,20 @@ pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
                 data,
             })
         }
-        (Value::Bytes(a), Value::Bytes(b)) => Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, b))),
+        (Value::Bytes(a), Value::Bytes(b)) => text_bytes::xor_bytes_slice(a, b)
+            .map(Value::Bytes)
+            .map_err(ControlFlow::Error),
         (Value::Bytes(a), _) => {
             let b = bigint_to_be_bytes_fixed(&value_to_bigint(rv).map_err(ControlFlow::Error)?, a.len());
-            Ok(Value::Bytes(text_bytes::xor_bytes_slice(a, &b)))
+            text_bytes::xor_bytes_slice(a, &b)
+                .map(Value::Bytes)
+                .map_err(ControlFlow::Error)
         }
         (_, Value::Bytes(b)) => {
             let a = bigint_to_be_bytes_fixed(&value_to_bigint(lv).map_err(ControlFlow::Error)?, b.len());
-            Ok(Value::Bytes(text_bytes::xor_bytes_slice(&a, b)))
+            text_bytes::xor_bytes_slice(&a, b)
+                .map(Value::Bytes)
+                .map_err(ControlFlow::Error)
         }
         (Value::GfElem { .. }, _) | (_, Value::GfElem { .. }) => {
             let (a, b, deg, poly) = coerce_gf_pair(lv, rv)?;

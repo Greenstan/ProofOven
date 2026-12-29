@@ -4930,7 +4930,10 @@ fn exec_vm_inner(
                                 if let (Value::Bytes(ab), Value::Bytes(bb)) =
                                     (aa.as_ref(), ba.as_ref())
                                 {
-                                    let out = stdlib::text_bytes::xor_bytes_slice(ab, bb);
+                                    let out = match stdlib::text_bytes::xor_bytes_slice(ab, bb) {
+                                        Ok(out) => out,
+                                        Err(e) => bail_err!(e),
+                                    };
                                     stack.truncate(stack_start);
                                     stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
                                     pc = next_pc;

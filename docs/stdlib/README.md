@@ -6,6 +6,22 @@ Every primitive, utility, and protocol in ProofOven's standard library is docume
 
 ---
 
+## Changes (Phase 11 Step 8 follow-up)
+
+Intentional behavior changes on the canonical implementations (parity baselines updated only for these affected cases):
+
+- **STD-08 `to_bytes_be` / `to_bytes_le`:** now require a positive byte length, a non-negative integer value, and a value that fits in the requested width. Negative lengths, negative values, zero lengths, and truncating encodings now raise an error instead of panicking, dropping the sign, or silently truncating.
+- **STD-09 `xor_bytes` and byte `xor` infix:** now require equal-length operands and raise an error on length mismatch instead of zero-padding the shorter operand. `AES_CTR` wraps its 128-bit counter explicitly modulo `2^128` so counter wraparound remains well-defined.
+- **STD-10 `from_bits` / `pad_10star`:** `from_bits` rejects elements outside `0`/`1`; `pad_10star` rejects non-positive block sizes (`chunks` is handled separately).
+- **STD-15 `ElGamal.keygen`:** unsupported curve names/namespaces/types (including `P384` and unknown strings such as `"foo"`) now raise a clear error instead of silently falling back to `Ristretto255`. Supported curves remain `Ristretto255` (default) and `P256`, accepted as curve namespaces or matching name strings; signatures and keygen return order are unchanged (`(sk, pk)`).
+- **STD-18 `TLP.lock` / `TLP.trapdoor_unlock`:** validate the supplied Euler totient `phi_N`. `TLP.lock` falls back to sequential squaring when `phi_N` is invalid; `TLP.trapdoor_unlock` returns `None` for an invalid `phi_N` instead of opening with a forged totient. No signature changed.
+- **STD-19 `Shamir.reconstruct([])`:** now raises an error (`Shamir.reconstruct requires at least one share`) instead of returning `0`.
+- **STD-24 `ElGamal.ThresholdExp`:** threshold argument is now validated instead of ignored. Only the implemented `2-of-2` threshold is accepted, in bare `2-of-2`, string `"2-of-2"`, or `(2, 2)` form; other thresholds raise an error. The returned namespace now exposes `threshold: "2-of-2"`. No keygen/argument-order change.
+- **STD-13 RSA keygen bounds:** verified already at `2048`-bit default/minimum, `4096`-bit maximum, and explicit `allow_insecure_bits=true` opt-in down to `512` bits (`RSA_OAEP.keygen(512)` / `RSA_PSS.keygen(512)` reject by default).
+- **Stdlib scheme auto-properties:** migrated `.oven` schemes no longer blanket-disable generated correctness checks; auto-property execution now injects the same `__l0_*` helper context as embedded stdlib modules. Nine concrete schemes still carry `@no_auto_test` with `TODO(Layer-1/8b)` reasons because their current auto-sampling/contract shape cannot generate valid inputs: `RSA_OAEP`, `RSA_PSS`, `Paillier`, `OTP`, `DoubleDES`, `TripleDES`, `AES_ECB`, `AES_CBC_NoMAC`, `TextbookRSA`.
+
+---
+
 ## 2-Layer Hybrid Stdlib Architecture
 
 ProofOven organizes its standard library into two clean, `#![forbid(unsafe_code)]`, `wasm32`-compatible layers:

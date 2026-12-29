@@ -4339,16 +4339,13 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block14": {
-        "error_codes": [
-          "E_SCHEME_ROLE_AMBIGUOUS",
-          "E_SCHEME_SHAPE_MISMATCH"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT",
           "W_SCHEME_NO_KEYGEN"
@@ -4375,6 +4372,16 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block17": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/05-proofs-and-baking.md#block18": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -5371,7 +5378,10 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_NO_KEYGEN",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/classical.oven": {
         "error_codes": [],
@@ -5380,7 +5390,11 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/elgamal.oven": {
         "error_codes": [],
@@ -5398,7 +5412,12 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_CONTRACT_MISSING_PARAM",
+          "W_SCHEME_ROLE_AMBIGUOUS",
+          "W_SCHEME_SHADOWS_STDLIB",
+          "W_SCHEME_SHAPE_MISMATCH"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/frontier_modes.oven": {
         "error_codes": [],
@@ -5407,7 +5426,11 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_CONTRACT_MISSING_PARAM",
+          "W_SCHEME_ROLE_AMBIGUOUS",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/hmac_sha256.oven": {
         "error_codes": [],
@@ -5416,7 +5439,11 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_MISSING_VERIFY",
+          "W_SCHEME_NO_KEYGEN",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/legacy_modes.oven": {
         "error_codes": [],
@@ -5425,7 +5452,13 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_CBCMAC_VARLEN",
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_MISSING_VERIFY",
+          "W_SCHEME_NO_KEYGEN",
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/pq_tlp.oven": {
         "error_codes": [],
@@ -5434,7 +5467,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/protocols.oven": {
         "error_codes": [],
@@ -5452,7 +5487,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/rsa_padding.oven": {
         "error_codes": [],
@@ -5461,7 +5498,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/shamir.oven": {
         "error_codes": [],
@@ -5470,7 +5509,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       },
       "compiler/crates/proofoven-eval/stdlib/zk_and_helpers.oven": {
         "error_codes": [],
@@ -5479,7 +5520,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHADOWS_STDLIB"
+        ]
       }
     },
     "tests": {
@@ -6468,6 +6511,102 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": []
+      },
+      "tests/phase11_wave5/claims/bare_protocol_replay.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/claims/broken_shift_ind_cpa.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave5/claims/broken_shift_symenc_only.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave5/claims/correct_scheme_broken_roundtrip.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave5/claims/feistel3_prp.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/claims/feistel3_sprp.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/claims/not_a_notion.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
+      },
+      "tests/phase11_wave5/claims/threat_protocol_replay.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "tests/phase11_wave5/claims/unknown_scheme.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       }
     },
     "website": {
@@ -8148,11 +8287,11 @@
         "total": 79
       },
       "docs": {
-        "checked": 133,
-        "failed": 10,
-        "ok": 123,
+        "checked": 134,
+        "failed": 9,
+        "ok": 125,
         "planned": 0,
-        "total": 133
+        "total": 134
       },
       "editors": {
         "checked": 1,
@@ -8176,11 +8315,11 @@
         "total": 13
       },
       "tests": {
-        "checked": 108,
+        "checked": 117,
         "failed": 3,
-        "ok": 105,
+        "ok": 114,
         "planned": 0,
-        "total": 108
+        "total": 117
       },
       "website": {
         "checked": 160,
@@ -8190,10 +8329,10 @@
         "total": 160
       }
     },
-    "checked": 814,
-    "failed": 157,
-    "ok": 657,
+    "checked": 824,
+    "failed": 156,
+    "ok": 668,
     "planned": 19,
-    "total": 833
+    "total": 843
   }
 }

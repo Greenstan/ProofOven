@@ -54,8 +54,8 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/aes_modes.oven',
     moduleNotes: 'NIST SP 800-38A Counter Mode over Layer-0 AES128',
     certifiedL3: true,
-    startMatch: /^fn aes_ctr_crypt\(/,
-    endMatch: /^fn aes_ofb_crypt\(/,
+    startMatch: /^scheme AES_CTR is SymEnc:/,
+    endMatch: /^scheme AES_OFB is SymEnc:/,
   },
   {
     id: 'AES_OFB',
@@ -64,8 +64,8 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/aes_modes.oven',
     moduleNotes: 'NIST SP 800-38A Output Feedback Mode over Layer-0 AES128',
     certifiedL3: true,
-    startMatch: /^fn aes_ofb_crypt\(/,
-    endMatch: /^fn aes_cfb_crypt\(/,
+    startMatch: /^scheme AES_OFB is SymEnc:/,
+    endMatch: /^scheme AES_CFB is SymEnc:/,
   },
   {
     id: 'AES_CFB',
@@ -74,7 +74,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/aes_modes.oven',
     moduleNotes: 'NIST SP 800-38A Cipher Feedback Mode (128-bit) over Layer-0 AES128',
     certifiedL3: true,
-    startMatch: /^fn aes_cfb_crypt\(/,
+    startMatch: /^scheme AES_CFB is SymEnc:/,
     endMatch: /^fn cmac_dbl\(/,
   },
   {
@@ -84,7 +84,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/aes_modes.oven',
     moduleNotes: 'NIST SP 800-38B / RFC 4493 Cipher-Based MAC over Layer-0 AES128',
     certifiedL3: true,
-    startMatch: /^fn cmac_dbl\(/,
+    startMatch: /^scheme AES_CMAC is MAC:/,
   },
   {
     id: 'Shamir',
@@ -140,8 +140,8 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/rsa_padding.oven',
     moduleNotes: 'RFC 8017 Section 7.1 RSAES-OAEP with MGF1-SHA256 in pure .oven',
     certifiedL3: true,
-    startMatch: /^\/\/ ProofOven Layer-1/,
-    endMatch: /^fn rsa_pss_sign\(/,
+    startMatch: /^scheme RSA_OAEP is PKE:/,
+    endMatch: /^scheme RSA_PSS is Sig:/,
   },
   {
     id: 'RSA_PSS',
@@ -150,7 +150,7 @@ const STDLIB_SPECS: StdlibSourceSpec[] = [
     repoPath: 'compiler/crates/proofoven-eval/stdlib/rsa_padding.oven',
     moduleNotes: 'RFC 8017 Sections 8.1/9.1 RSASSA-PSS with MGF1-SHA256 and L3 proof',
     certifiedL3: true,
-    startMatch: /^fn rsa_pss_sign\(/,
+    startMatch: /^scheme RSA_PSS is Sig:/,
   },
   {
     id: 'RSA_OAEP_PSS',

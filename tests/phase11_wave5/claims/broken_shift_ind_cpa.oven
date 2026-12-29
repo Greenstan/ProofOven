@@ -1,0 +1,18 @@
+// Wave 5 Step 4: explicit `claim: S is IND_CPA` on broken Caesar shift.
+// Expected: Burnt via BRK-19.
+
+level L1
+
+module BrokenShiftIndCpa:
+  scheme ShiftCipher is SymEnc:
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+  theorem shift_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: ShiftCipher is IND_CPA
+    bound: 0
+  proof:
+    by canonicalize

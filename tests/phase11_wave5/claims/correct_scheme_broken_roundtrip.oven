@@ -1,0 +1,11 @@
+// Wave 5 Step 4: round-trip correctness failure still burns without a security claim.
+// Expected: Burnt with E_SCHEME_ROUNDTRIP_FAILED.
+
+level L1
+
+module Wave5BrokenRoundtrip:
+  scheme BrokenRoundtrip is SymEnc:
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26) + 1) % 26 | c in ct ]
