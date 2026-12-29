@@ -137,7 +137,7 @@ test "ChaCha20 string, binary, and counter-seeking usage":
 | **Concrete Security** | Infinite classical & quantum confidentiality (`eps = 0`) for single-use uniform keys; **0 b** if key is reused (two-time pad) or non-uniform |
 | **Standards & Industry Use** | Shannon (1949), Katz-Lindell §2.2; QKD key consumption (BB84), formal IT security teaching & MVP benchmark |
 | **Known Attacks & Pitfalls** | **Two-time pad** (`c1 xor c2 = m1 xor m2`) completely breaks confidentiality; provides **zero integrity** (arbitrary ciphertext bit-flipping without an IT Wegman-Carter MAC) |
-| **ProofOven Detection** | `oven attack --pillar proto` catches key/nonce reuse (`E_NONCE_REUSE`) and missing authentication (`W_KEY_OR_AUTH_BROKEN`); `oven bake` certifies `eps = 0` IT security in Lean 4 |
+| **ProofOven Detection** | Static `oven check` reports `E_TYPE_NONCE_REUSE` for one-time key/nonce reuse through helpers, scheme methods, aliases, slices, and comprehensions/lambdas (interprocedural `OneTimeMask`/`UniqueNonce` summaries); `oven attack` / `oven bake` re-executes the flagged function or game on fresh random message pairs and emits a verified `BRK-25` witness when `c1 xor c2 == m1 xor m2` (or `c1 - c2 == m1 - m2 mod n`); the prover/Lean certificate certifies `eps = 0` IT security for sound OTP games |
 | **Recommended Replacement** | For practical multi-message encryption, use `ChaCha20` + `HMAC_SHA256` or `AES-GCM` |
 
 #### API & Signatures

@@ -2499,6 +2499,40 @@ impl<'a> ProofContext<'a> {
         }
     }
 
+    fn record_unchecked_rewrite_gap(
+        &self,
+        detail: &str,
+        span: Span,
+        admit_count: &mut usize,
+        has_underbaked: &mut bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        *admit_count += 1;
+        let repair = "Annotate explicit sample widths/moduli (e.g. `k <-$ Bits(128)` or `Z_26`), or replace the hinted rewrite with verified `by egg` / `by reduce ... using <DeclaredReduction>` steps.";
+        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
+            *has_underbaked = true;
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_UNCHECKED_TACTIC",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!("unchecked rewrite (fail-closed): {detail}"),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair(repair),
+            );
+        } else {
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_PROVER_UNCHECKED_TACTIC",
+                    span,
+                    format!("unchecked rewrite (fail-closed): {detail}"),
+                )
+                .with_repair(repair),
+            );
+        }
+    }
+
     fn record_unchecked_tactic_gap(
         &self,
         tactic_desc: &str,
@@ -3180,18 +3214,36 @@ impl<'a> ProofContext<'a> {
                                     hop_loss,
                                 );
                             }
-                            GameEquivResult::NotEquivalent { reason, .. } => {
-                                status = HopStatus::Failed;
-                                *has_failure = true;
-                                detail = format!(
-                                    "direct game lowering failed to equate '{from_game}' and '{to_game}': {reason}"
-                                );
-                                diags.push(DiagnosticEnvelope::error(
-                                    "E_PROVER_REWRITE_FAIL",
-                                    OvenVerdict::Burnt,
-                                    span,
-                                    detail.clone(),
-                                ));
+                            GameEquivResult::NotEquivalent {
+                                reason,
+                                unchecked_reason,
+                                ..
+                            } => {
+                                if let Some(unchecked) = unchecked_reason {
+                                    status = HopStatus::Admitted;
+                                    detail = format!(
+                                        "direct game lowering between '{from_game}' and '{to_game}' failed closed as unchecked: {unchecked}"
+                                    );
+                                    self.record_unchecked_rewrite_gap(
+                                        &detail,
+                                        span,
+                                        admit_count,
+                                        has_underbaked,
+                                        diags,
+                                    );
+                                } else {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = format!(
+                                        "direct game lowering failed to equate '{from_game}' and '{to_game}': {reason}"
+                                    );
+                                    diags.push(DiagnosticEnvelope::error(
+                                        "E_PROVER_REWRITE_FAIL",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        detail.clone(),
+                                    ));
+                                }
                                 return (
                                     HopVerification {
                                         case_name: case_name.to_string(),
@@ -3355,23 +3407,41 @@ impl<'a> ProofContext<'a> {
                             ) {
                                 GameEquivResult::CanonIdentical { .. }
                                 | GameEquivResult::RewriteProved { .. } => {}
-                                GameEquivResult::NotEquivalent { reason, .. } => {
-                                    status = HopStatus::Failed;
-                                    *has_failure = true;
-                                    detail = format!(
-                                        "rewrite hint side-condition failed between '{from_game}' and '{to_game}': {reason}"
-                                    );
-                                    diags.push(
-                                        DiagnosticEnvelope::error(
-                                            "E_PROVER_REWRITE_FAIL",
-                                            OvenVerdict::Burnt,
+                                GameEquivResult::NotEquivalent {
+                                    reason,
+                                    unchecked_reason,
+                                    ..
+                                } => {
+                                    if let Some(unchecked) = unchecked_reason {
+                                        status = HopStatus::Admitted;
+                                        detail = format!(
+                                            "rewrite hint side-condition between '{from_game}' and '{to_game}' failed closed as unchecked: {unchecked}"
+                                        );
+                                        self.record_unchecked_rewrite_gap(
+                                            &detail,
                                             span,
-                                            detail.clone(),
-                                        )
-                                        .with_repair(
-                                            "Make the typed game endpoints satisfy the rewrite rule's width/modulus/independence side conditions, or remove the hint.",
-                                        ),
-                                    );
+                                            admit_count,
+                                            has_underbaked,
+                                            diags,
+                                        );
+                                    } else {
+                                        status = HopStatus::Failed;
+                                        *has_failure = true;
+                                        detail = format!(
+                                            "rewrite hint side-condition failed between '{from_game}' and '{to_game}': {reason}"
+                                        );
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_PROVER_REWRITE_FAIL",
+                                                OvenVerdict::Burnt,
+                                                span,
+                                                detail.clone(),
+                                            )
+                                            .with_repair(
+                                                "Make the typed game endpoints satisfy the rewrite rule's width/modulus/independence side conditions, or remove the hint.",
+                                            ),
+                                        );
+                                    }
                                 }
                             }
                         }

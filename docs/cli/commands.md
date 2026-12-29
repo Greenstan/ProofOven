@@ -239,7 +239,7 @@ Passing a concrete target (a `target.json`, RSA key file, `.oven` symbol/scenari
 | `--tui` | `oven attack target.oven --tui` | Launch the interactive terminal UI cryptanalysis dashboard to inspect pillars, witnesses, and horizon receipts |
 
 ```bash
-oven attack caesar.oven --pillar sym                           # Classical / symmetric breaks (BRK-19..21, BRK-ECB)
+oven attack caesar.oven --pillar sym                           # Classical / symmetric / freshness breaks (BRK-19..25, BRK-ECB)
 oven attack --pillar sym --sym-mode all                        # Impossible-diff, BCT boomerang, rot-XOR & division engines
 oven attack aes_4r.oven --pillar sym --certify-lrat            # SAT + Lean 4 LRAT S-box lower bound
 oven attack tests/phase06/p62_trace_equiv/rfid_unlinkability_broken.oven --pillar equiv  # Symbolic trace-equivalence distinguisher

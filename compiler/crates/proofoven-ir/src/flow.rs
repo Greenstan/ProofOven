@@ -11,10 +11,10 @@
 //! - resolved stdlib primitive calls (randomness from `ViewTrait::RandomizedApi`),
 //! - runtime sampling builtins and `<-$` statements.
 
-use crate::primitives::{lookup_primitive_or_alias, ViewTrait};
+use crate::primitives::{lookup_primitive_or_alias, CapTag, ViewTrait};
 use crate::stdlib_api;
 use proofoven_syntax::{
-    BinOp, CallArg, Expr, LambdaBody, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl,
+    Attr, BinOp, CallArg, Expr, LambdaBody, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -36,11 +36,19 @@ pub struct ParamFlow {
     pub used_in_mask: bool,
     /// Is the parameter consumed in a resolved nonce/IV slot (or a callee nonce parameter)?
     pub used_as_nonce: bool,
+    /// Explicit `@roles(pad=...)` / `@roles(key=...)` / `@roles(nonce=...)` override.
+    pub policy_override: Option<ParamPolicy>,
+    /// Human-readable sink chain, e.g. `xor_bytes at line 8` or `MyPad.encrypt -> xor_bytes`.
+    pub mask_sink: Option<String>,
+    pub nonce_sink: Option<String>,
 }
 
 impl ParamFlow {
-    /// Conservative policy projection used by future freshness checks (Spec 18).
+    /// Conservative policy projection used by freshness checks (Spec 18, Phase 3).
     pub fn policy(&self) -> ParamPolicy {
+        if let Some(over) = self.policy_override {
+            return over;
+        }
         if self.used_in_mask {
             ParamPolicy::OneTimeMask
         } else if self.used_as_nonce {
@@ -49,6 +57,15 @@ impl ParamFlow {
             ParamPolicy::Reusable
         }
     }
+}
+
+/// Role of a callable for the decrypt exemption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CallableRole {
+    #[default]
+    Function,
+    Encrypt,
+    Decrypt,
 }
 
 /// Per-callable value-flow summary.
@@ -61,6 +78,10 @@ pub struct FunctionFlowSummary {
     /// Does newly sampled randomness (or a resolved randomized primitive call) flow
     /// into the returned/output value?
     pub output_is_random: bool,
+    /// Encrypt/decrypt/plain role for interprocedural freshness.
+    pub role: CallableRole,
+    /// Parameter index carrying the plaintext/ciphertext data input, when identifiable.
+    pub data_param: Option<usize>,
 }
 
 impl FunctionFlowSummary {
@@ -74,13 +95,50 @@ impl FunctionFlowSummary {
 #[derive(Debug, Clone, Default)]
 pub struct ProgramFlowAnalysis {
     summaries: BTreeMap<String, FunctionFlowSummary>,
+    names: Vec<String>,
 }
 
 impl ProgramFlowAnalysis {
     pub fn new(ast: &SourceFile) -> Self {
-        let defs = collect_defs(ast);
-        let summaries = solve_fixpoint(&defs);
-        Self { summaries }
+        let base = embedded_stdlib_summaries();
+        let mut user_defs_by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
+        collect_decl_defs(&ast.items, &[], &mut user_defs_by_name);
+        let user_defs: Vec<CallableDef<'_>> = user_defs_by_name.into_values().collect();
+        let summaries = if user_defs.is_empty() {
+            base.clone()
+        } else if user_defs.iter().any(|d| base.contains_key(&d.qualified)) {
+            // User shadowing of an embedded stdlib callable: recompute the combined graph.
+            let mut by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
+            for embedded in embedded_stdlib_asts() {
+                collect_decl_defs(&embedded.items, &[], &mut by_name);
+            }
+            for def in user_defs {
+                by_name.insert(def.qualified.clone(), def);
+            }
+            let all: Vec<CallableDef<'_>> = by_name.into_values().collect();
+            solve_fixpoint(&all, &BTreeMap::new())
+        } else {
+            solve_fixpoint(&user_defs, base)
+        };
+        let names = summaries.keys().cloned().collect();
+        Self { summaries, names }
+    }
+
+    /// Resolve a callee expression to its flow summary (user fn / scheme method / self-hosted).
+    pub fn resolve_callee(
+        &self,
+        callee: &Expr,
+        scope: &[String],
+    ) -> Option<(&str, &FunctionFlowSummary)> {
+        let path = expr_path(callee)?;
+        let name = resolve_callable(&path, scope, &self.summaries, &self.names)?;
+        let summary = self.summaries.get(&name)?;
+        // Safely map the key lifetime back to the map entry.
+        let key = self
+            .summaries
+            .get_key_value(&name)
+            .map(|(k, _)| k.as_str())?;
+        Some((key, summary))
     }
 
     pub fn summary_for(&self, qualified: &str) -> Option<&FunctionFlowSummary> {
@@ -162,15 +220,69 @@ struct CallableDef<'a> {
     scope: Vec<String>,
     params: Vec<String>,
     body: &'a [Spanned<Stmt>],
+    role: CallableRole,
+    role_overrides: BTreeMap<String, Vec<String>>,
 }
 
-fn collect_defs<'a>(ast: &'a SourceFile) -> Vec<CallableDef<'a>> {
-    let mut by_name: BTreeMap<String, CallableDef<'a>> = BTreeMap::new();
-    for embedded in embedded_stdlib_asts() {
-        collect_decl_defs(&embedded.items, &[], &mut by_name);
+fn parse_roles_attr(attrs: &[Attr]) -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    for attr in attrs {
+        if attr.name != "roles" {
+            continue;
+        }
+        for arg in &attr.args {
+            let Some(key) = &arg.name else { continue };
+            match &arg.value.node {
+                Expr::Str(s) if !s.is_empty() => {
+                    map.insert(key.clone(), vec![s.clone()]);
+                }
+                Expr::List(elems) => {
+                    let vals: Vec<String> = elems
+                        .iter()
+                        .filter_map(|e| match &e.node {
+                            Expr::Str(s) if !s.is_empty() => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    if !vals.is_empty() {
+                        map.insert(key.clone(), vals);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    collect_decl_defs(&ast.items, &[], &mut by_name);
-    by_name.into_values().collect()
+    map
+}
+
+fn has_inverse_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "inverse")
+}
+
+fn callable_role_for_fn(method_name: &str, attrs: &[Attr]) -> CallableRole {
+    if has_inverse_attr(attrs) {
+        return CallableRole::Decrypt;
+    }
+    match crate::schemes::canonical_method_role(method_name) {
+        Some("encrypt") => CallableRole::Encrypt,
+        Some("decrypt") => CallableRole::Decrypt,
+        _ => CallableRole::Function,
+    }
+}
+
+/// Cached summaries of the embedded self-hosted stdlib. Computed once per process;
+/// user ASTs solve only their own callables on top of this fixed point unless they
+/// shadow an embedded qualified name.
+fn embedded_stdlib_summaries() -> &'static BTreeMap<String, FunctionFlowSummary> {
+    static SUMMARIES: OnceLock<BTreeMap<String, FunctionFlowSummary>> = OnceLock::new();
+    SUMMARIES.get_or_init(|| {
+        let mut by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
+        for embedded in embedded_stdlib_asts() {
+            collect_decl_defs(&embedded.items, &[], &mut by_name);
+        }
+        let defs: Vec<CallableDef<'_>> = by_name.into_values().collect();
+        solve_fixpoint(&defs, &BTreeMap::new())
+    })
 }
 
 fn collect_decl_defs<'a>(
@@ -181,7 +293,11 @@ fn collect_decl_defs<'a>(
     for item in items {
         match &item.node {
             TopDecl::Fn {
-                name, params, body, ..
+                attrs,
+                name,
+                params,
+                body,
+                ..
             } => {
                 let qualified = if prefix.is_empty() {
                     name.clone()
@@ -196,6 +312,8 @@ fn collect_decl_defs<'a>(
                         scope: prefix.to_vec(),
                         params: params_vec,
                         body: body.as_slice(),
+                        role: callable_role_for_fn(name, attrs),
+                        role_overrides: parse_roles_attr(attrs),
                     },
                 );
             }
@@ -204,6 +322,11 @@ fn collect_decl_defs<'a>(
             | TopDecl::Algebra { name, body, .. } => {
                 let mut child = prefix.to_vec();
                 child.push(name.clone());
+                collect_decl_defs(body, &child, out);
+            }
+            TopDecl::Impl { path, body, .. } => {
+                let mut child = prefix.to_vec();
+                child.extend(path.iter().cloned());
                 collect_decl_defs(body, &child, out);
             }
             _ => {}
@@ -215,6 +338,9 @@ fn collect_decl_defs<'a>(
 struct FlowVal {
     random: bool,
     params: BTreeSet<usize>,
+    /// Parameters syntactically/arithmetically reaching this value as a mask operand
+    /// (cleared across opaque cryptographic primitive calls).
+    mask_params: BTreeSet<usize>,
 }
 
 impl FlowVal {
@@ -226,37 +352,49 @@ impl FlowVal {
                 .union(&other.params)
                 .copied()
                 .collect::<BTreeSet<_>>(),
+            mask_params: self
+                .mask_params
+                .union(&other.mask_params)
+                .copied()
+                .collect::<BTreeSet<_>>(),
         }
     }
     fn union_assign(&mut self, other: &FlowVal) {
         self.random |= other.random;
         self.params.extend(other.params.iter().copied());
+        self.mask_params.extend(other.mask_params.iter().copied());
     }
     fn from_param(idx: usize) -> Self {
         let mut params = BTreeSet::new();
         params.insert(idx);
+        let mut mask_params = BTreeSet::new();
+        mask_params.insert(idx);
         FlowVal {
             random: false,
             params,
+            mask_params,
         }
     }
 }
 
-fn solve_fixpoint(defs: &[CallableDef<'_>]) -> BTreeMap<String, FunctionFlowSummary> {
-    let mut summaries: BTreeMap<String, FunctionFlowSummary> = defs
-        .iter()
-        .map(|d| {
-            (
-                d.qualified.clone(),
-                FunctionFlowSummary {
-                    qualified: d.qualified.clone(),
-                    params: d.params.clone(),
-                    param_flows: vec![ParamFlow::default(); d.params.len()],
-                    output_is_random: false,
-                },
-            )
-        })
-        .collect();
+fn solve_fixpoint(
+    defs: &[CallableDef<'_>],
+    base: &BTreeMap<String, FunctionFlowSummary>,
+) -> BTreeMap<String, FunctionFlowSummary> {
+    let mut summaries: BTreeMap<String, FunctionFlowSummary> = base.clone();
+    for d in defs {
+        summaries.insert(
+            d.qualified.clone(),
+            FunctionFlowSummary {
+                qualified: d.qualified.clone(),
+                params: d.params.clone(),
+                param_flows: vec![ParamFlow::default(); d.params.len()],
+                output_is_random: false,
+                role: d.role,
+                data_param: None,
+            },
+        );
+    }
 
     // Monotone boolean dataflow over the call graph (recursion / mutual recursion converge).
     for _ in 0..64 {
@@ -273,7 +411,19 @@ fn solve_fixpoint(defs: &[CallableDef<'_>]) -> BTreeMap<String, FunctionFlowSumm
                         pf.flows_to_output |= old.flows_to_output;
                         pf.used_in_mask |= old.used_in_mask;
                         pf.used_as_nonce |= old.used_as_nonce;
+                        if pf.policy_override.is_none() {
+                            pf.policy_override = old.policy_override;
+                        }
+                        if pf.mask_sink.is_none() {
+                            pf.mask_sink = old.mask_sink.clone();
+                        }
+                        if pf.nonce_sink.is_none() {
+                            pf.nonce_sink = old.nonce_sink.clone();
+                        }
                     }
+                }
+                if computed.data_param.is_none() {
+                    computed.data_param = prev.data_param;
                 }
             }
             if next.get(&def.qualified) != Some(&computed) {
@@ -312,11 +462,72 @@ fn analyze_callable(
     for (i, pf) in param_flows.iter_mut().enumerate() {
         pf.flows_to_output |= output.params.contains(&i);
     }
+    // Stdlib primitive/scheme methods carry canonical API role metadata even when the
+    // self-hosted body does not route the IV through a primitive nonce slot.
+    let mut data_param = None;
+    if let Some((owner, method)) = def.qualified.rsplit_once('.') {
+        let owner_short = owner.rsplit('.').next().unwrap_or(owner);
+        if let Some(spec) = crate::stdlib_api::lookup_arg_order(&format!("{owner_short}.{method}")) {
+            for (idx, pname) in spec.params.iter().enumerate() {
+                if let Some(pf) = param_flows.get_mut(idx) {
+                    if matches!(*pname, "nonce" | "iv" | "rand" | "randomness") {
+                        pf.used_as_nonce = true;
+                        if pf.nonce_sink.is_none() {
+                            pf.nonce_sink = Some(format!("{owner_short}.{method}"));
+                        }
+                    }
+                    if matches!(*pname, "data" | "pt" | "ct" | "msg" | "m")
+                        && matches!(def.role, CallableRole::Encrypt | CallableRole::Decrypt)
+                    {
+                        data_param.get_or_insert(idx);
+                    }
+                }
+            }
+        }
+    }
+    for (role, names) in &def.role_overrides {
+        for name in names {
+            let Some(idx) = def.params.iter().position(|p| p == name) else {
+                continue;
+            };
+            match role.as_str() {
+                "pad" => {
+                    if let Some(pf) = param_flows.get_mut(idx) {
+                        pf.policy_override = Some(ParamPolicy::OneTimeMask);
+                        pf.used_in_mask = true;
+                        if pf.mask_sink.is_none() {
+                            pf.mask_sink = Some("@roles(pad)".to_string());
+                        }
+                    }
+                }
+                "key" => {
+                    if let Some(pf) = param_flows.get_mut(idx) {
+                        pf.policy_override = Some(ParamPolicy::Reusable);
+                    }
+                }
+                "nonce" | "iv" => {
+                    if let Some(pf) = param_flows.get_mut(idx) {
+                        pf.policy_override = Some(ParamPolicy::UniqueNonce);
+                        pf.used_as_nonce = true;
+                        if pf.nonce_sink.is_none() {
+                            pf.nonce_sink = Some(format!("@roles({role})"));
+                        }
+                    }
+                }
+                "msg" | "ct" => {
+                    data_param.get_or_insert(idx);
+                }
+                _ => {}
+            }
+        }
+    }
     FunctionFlowSummary {
         qualified: def.qualified.clone(),
         params: def.params.clone(),
         param_flows,
         output_is_random: output.random,
+        role: def.role,
+        data_param,
     }
 }
 
@@ -588,16 +799,31 @@ fn resolve_callable(
     Some(first)
 }
 
-fn mark_params(
+fn mark_params_with_sink(
     val: &FlowVal,
     param_flows: &mut [ParamFlow],
     mask: bool,
     nonce: bool,
+    sink: Option<&str>,
 ) {
-    for &pidx in &val.params {
-        if let Some(pf) = param_flows.get_mut(pidx) {
-            pf.used_in_mask |= mask;
-            pf.used_as_nonce |= nonce;
+    if mask {
+        for &pidx in &val.mask_params {
+            if let Some(pf) = param_flows.get_mut(pidx) {
+                pf.used_in_mask = true;
+                if pf.mask_sink.is_none() {
+                    pf.mask_sink = sink.map(str::to_string);
+                }
+            }
+        }
+    }
+    if nonce {
+        for &pidx in &val.params {
+            if let Some(pf) = param_flows.get_mut(pidx) {
+                pf.used_as_nonce = true;
+                if pf.nonce_sink.is_none() {
+                    pf.nonce_sink = sink.map(str::to_string);
+                }
+            }
         }
     }
 }
@@ -626,7 +852,55 @@ fn is_random_builtin(path: &[String]) -> bool {
     RANDOM_NAMESPACES.contains(&owner)
 }
 
+fn flow_callee_path(callee: &Expr) -> Option<Vec<String>> {
+    expr_path(callee)
+}
+
+/// Map call arguments to callable parameter indices, honoring named arguments and
+/// Step-8b canonical stdlib parameter aliases (e.g. `data` -> `pt` for AES_CTR).
+pub(crate) fn map_call_args_to_params(
+    callee: &Expr,
+    args: &[CallArg],
+    params: &[String],
+) -> Vec<(usize, usize)> {
+    let spec = flow_callee_path(callee).and_then(|path| {
+        if path.len() < 2 {
+            return None;
+        }
+        let method = path.last()?;
+        let owner = path[path.len() - 2].clone();
+        let full = path.join(".");
+        stdlib_api::lookup_arg_order(&full)
+            .or_else(|| stdlib_api::lookup_arg_order(&format!("{owner}.{method}")))
+    });
+    let mut out = Vec::new();
+    for (arg_idx, arg) in args.iter().enumerate() {
+        let param_idx = if let Some(raw_name) = arg.name.as_deref() {
+            if let Some(idx) = params.iter().position(|p| p == raw_name) {
+                Some(idx)
+            } else if let Some(sp) = spec {
+                let canon = stdlib_api::canonical_named_param(sp, raw_name)
+                    .unwrap_or(raw_name);
+                sp.params
+                    .iter()
+                    .position(|p| *p == canon)
+                    .filter(|pos| *pos < params.len())
+                    .or_else(|| params.iter().position(|p| p == canon))
+            } else {
+                None
+            }
+        } else {
+            (arg_idx < params.len()).then_some(arg_idx)
+        };
+        if let Some(pidx) = param_idx {
+            out.push((arg_idx, pidx));
+        }
+    }
+    out
+}
+
 fn eval_call(
+    callee_expr: &Expr,
     path: &[String],
     args: &[CallArg],
     env: &BTreeMap<String, FlowVal>,
@@ -642,8 +916,9 @@ fn eval_call(
 
     // Mark direct mask usage by runtime xor helpers.
     if is_mask_builtin(path) {
+        let leaf = path.last().map(String::as_str).unwrap_or("mask");
         for v in &arg_vals {
-            mark_params(v, param_flows, true, false);
+            mark_params_with_sink(v, param_flows, true, false, Some(leaf));
         }
     }
 
@@ -653,51 +928,115 @@ fn eval_call(
             let mut out = FlowVal {
                 random: sum.output_is_random,
                 params: BTreeSet::new(),
+                mask_params: BTreeSet::new(),
             };
-            for (j, av) in arg_vals.iter().enumerate() {
-                let pf = sum.param_flows.get(j).cloned().unwrap_or_default();
-                // Callee parameter usage propagates back to caller parameters.
-                mark_params(av, param_flows, pf.used_in_mask, pf.used_as_nonce);
+            let mapping = map_call_args_to_params(callee_expr, args, &sum.params);
+            for (arg_idx, param_idx) in mapping {
+                let av = &arg_vals[arg_idx];
+                let pf = sum.param_flows.get(param_idx).cloned().unwrap_or_default();
+                match pf.policy() {
+                    ParamPolicy::OneTimeMask => {
+                        let sink = format!(
+                            "{} -> {}",
+                            callee_name,
+                            pf.mask_sink.as_deref().unwrap_or("mask")
+                        );
+                        mark_params_with_sink(av, param_flows, true, false, Some(&sink));
+                    }
+                    ParamPolicy::UniqueNonce => {
+                        let sink = format!(
+                            "{} -> {}",
+                            callee_name,
+                            pf.nonce_sink.as_deref().unwrap_or("nonce")
+                        );
+                        mark_params_with_sink(av, param_flows, false, true, Some(&sink));
+                    }
+                    ParamPolicy::Reusable => {}
+                }
                 if pf.flows_to_output {
-                    out.union_assign(av);
+                    out.params.extend(av.params.iter().copied());
                 }
                 if av.random && pf.flows_to_output {
                     out.random = true;
                 }
             }
-            // If a local function returns a sampled/random value without parameter
-            // dependency, `sum.output_is_random` already set `out.random`.
+            // Call results are opaque for mask-position provenance; callee policy
+            // propagation above already marked the relevant caller parameters.
             return out;
         }
     }
 
-    // 2. Resolved stdlib primitive call.
-    if path.len() >= 2 {
-        let owner = path[..path.len() - 1].join(".");
-        let method = path.last().map(String::as_str).unwrap_or("");
-        if let Some(info) = lookup_primitive_or_alias(&owner) {
-            let randomized = info.views.contains(&ViewTrait::RandomizedApi);
-            // Use the Step-8b canonical argument names when available.
-            let spec = stdlib_api::lookup_arg_order(&format!("{}.{}", info.name, method))
-                .or_else(|| stdlib_api::lookup_arg_order(&format!("{}.{}", owner, method)));
-            let spec_params = spec.map(|s| s.params);
-            for (j, av) in arg_vals.iter().enumerate() {
-                let arg_name = args
-                    .get(j)
-                    .and_then(|a| a.name.as_deref())
-                    .or_else(|| spec_params.and_then(|p| p.get(j).copied()));
-                if arg_name.is_some_and(is_nonce_slot_name) {
-                    mark_params(av, param_flows, false, true);
+    // 2. Resolved stdlib primitive call (dotted method or bare primitive function).
+    if !path.is_empty() {
+        let (owner, method, bare) = if path.len() >= 2 {
+            (
+                Some(path[..path.len() - 1].join(".")),
+                path.last().map(String::as_str).unwrap_or(""),
+                false,
+            )
+        } else {
+            (Some(path[0].clone()), "", true)
+        };
+        if let Some(owner_s) = owner {
+            if let Some(info) = lookup_primitive_or_alias(&owner_s) {
+                let randomized = info.views.contains(&ViewTrait::RandomizedApi);
+                let spec = if bare {
+                    None
+                } else {
+                    stdlib_api::lookup_arg_order(&format!("{}.{}", info.name, method))
+                        .or_else(|| stdlib_api::lookup_arg_order(&format!("{}.{}", owner_s, method)))
+                };
+                let spec_params = spec.map(|s| s.params);
+                let has_stream_otp = info.caps.contains(&CapTag::StreamOtp);
+                let mut saw_key_arg = false;
+                for (j, av) in arg_vals.iter().enumerate() {
+                    let arg_name = args
+                        .get(j)
+                        .and_then(|a| a.name.as_deref())
+                        .or_else(|| spec_params.and_then(|p| p.get(j).copied()));
+                    if arg_name.is_some_and(is_nonce_slot_name) {
+                        mark_params_with_sink(
+                            av,
+                            param_flows,
+                            false,
+                            true,
+                            Some(&format!("{}.{}", info.name, method)),
+                        );
+                    }
+                    if has_stream_otp
+                        && arg_name.is_some_and(|n| matches!(n, "key" | "k" | "pad"))
+                    {
+                        saw_key_arg = true;
+                        mark_params_with_sink(
+                            av,
+                            param_flows,
+                            true,
+                            false,
+                            Some(&format!("{} (StreamOtp)", info.name)),
+                        );
+                    }
                 }
+                if has_stream_otp && !saw_key_arg {
+                    if let Some(av) = arg_vals.first() {
+                        mark_params_with_sink(
+                            av,
+                            param_flows,
+                            true,
+                            false,
+                            Some(&format!("{} (StreamOtp)", info.name)),
+                        );
+                    }
+                }
+                let mut out = FlowVal {
+                    random: randomized,
+                    params: BTreeSet::new(),
+                    mask_params: BTreeSet::new(),
+                };
+                for av in &arg_vals {
+                    out.params.extend(av.params.iter().copied());
+                }
+                return out;
             }
-            let mut out = FlowVal {
-                random: randomized,
-                params: BTreeSet::new(),
-            };
-            for av in &arg_vals {
-                out.union_assign(av);
-            }
-            return out;
         }
     }
 
@@ -706,6 +1045,7 @@ fn eval_call(
         let mut out = FlowVal {
             random: true,
             params: BTreeSet::new(),
+            mask_params: BTreeSet::new(),
         };
         for av in &arg_vals {
             out.union_assign(av);
@@ -722,6 +1062,16 @@ fn eval_call(
     out
 }
 
+fn expr_is_multiplicative(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary { op, .. } => matches!(
+            op,
+            BinOp::Mul | BinOp::Div | BinOp::ClMul | BinOp::Pow
+        ),
+        _ => false,
+    }
+}
+
 fn eval_expr(
     expr: &Expr,
     env: &BTreeMap<String, FlowVal>,
@@ -736,6 +1086,7 @@ fn eval_expr(
             FlowVal {
                 random: true,
                 params: BTreeSet::new(),
+                mask_params: BTreeSet::new(),
             }
         }
         Expr::Ident(name) => env.get(name).cloned().unwrap_or_default(),
@@ -747,9 +1098,15 @@ fn eval_expr(
         Expr::Binary { op, lhs, rhs } => {
             let lv = eval_expr(&lhs.node, env, param_flows, scope, summaries, names);
             let rv = eval_expr(&rhs.node, env, param_flows, scope, summaries, names);
-            if matches!(op, BinOp::Xor | BinOp::Add | BinOp::Sub) {
-                mark_params(&lv, param_flows, true, false);
-                mark_params(&rv, param_flows, true, false);
+            let is_add_mask = matches!(op, BinOp::Add | BinOp::Sub)
+                && !expr_is_multiplicative(&lhs.node)
+                && !expr_is_multiplicative(&rhs.node);
+            if matches!(op, BinOp::Xor) {
+                mark_params_with_sink(&lv, param_flows, true, false, Some("xor"));
+                mark_params_with_sink(&rv, param_flows, true, false, Some("xor"));
+            } else if is_add_mask {
+                mark_params_with_sink(&lv, param_flows, true, false, Some("additive mask"));
+                mark_params_with_sink(&rv, param_flows, true, false, Some("additive mask"));
             }
             lv.union(&rv)
         }
@@ -763,6 +1120,7 @@ fn eval_expr(
             }
             if let Some(path) = expr_path(&callee.node) {
                 eval_call(
+                    &callee.node,
                     &path,
                     args,
                     env,

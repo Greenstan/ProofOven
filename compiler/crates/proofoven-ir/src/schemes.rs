@@ -737,6 +737,9 @@ fn build_visible_prob_set(prob_qualified: &BTreeSet<String>, scope: &str) -> BTr
 ///
 /// Pure function over `SourceFile`: requires no lowering and performs no I/O.
 pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
+    if !contains_scheme_decl(&ast.items) {
+        return Vec::new();
+    }
     let prob_closure = compute_probabilistic_fn_closure(ast);
     let flow_analysis = ProgramFlowAnalysis::new(ast);
     let file_allow_missing_inverse = source_has_unattached_allow_tag(&ast.source, "scheme_missing_inverse");
@@ -754,6 +757,23 @@ pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
         &mut results,
     );
     results
+}
+
+fn contains_scheme_decl(items: &[Spanned<TopDecl>]) -> bool {
+    for item in items {
+        match &item.node {
+            TopDecl::Scheme { .. } => return true,
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if contains_scheme_decl(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn collect_local_type_aliases(items: &[Spanned<TopDecl>], aliases: &mut TypeAliasTable) {

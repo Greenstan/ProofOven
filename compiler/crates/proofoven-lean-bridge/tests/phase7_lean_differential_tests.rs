@@ -382,12 +382,13 @@ fn differential_parity_valid_real_oven_protocols_and_speedup_benchmark() {
 level L3
 game Real_OTP:
   dead = 1 + 2
-  k <-$ BitVec
+  m = 0xdeadbeefdeadbeefdeadbeefdeadbeef:128
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP:
-  u <-$ BitVec
+  u <-$ Bits(128)
   return u
 
 theorem otp_l3_diff

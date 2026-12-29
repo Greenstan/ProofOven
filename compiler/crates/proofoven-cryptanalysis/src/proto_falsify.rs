@@ -312,6 +312,9 @@ pub fn falsify_protocols_with_options(
         );
     }
 
+    // Spec 18 Phase 6: executed two-time pad / additive-mask witnesses (`BRK-25`).
+    probe_key_reuse_eval(ir, &fn_candidates, attack_opts, &mut out.witnesses);
+
     out
 }
 
@@ -6717,6 +6720,1043 @@ fn probe_substitution_eval(
         }));
     }
     Ok(None)
+}
+
+
+// ---------------------------------------------------------------------------
+// 9. Executed two-time pad / additive-mask reuse witnesses (`BRK-25`, Spec 18 Phase 6)
+// ---------------------------------------------------------------------------
+
+const KEY_REUSE_TRIALS: usize = 4;
+const KEY_REUSE_SYNTH_FN: &str = "__po_brk25_probe";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyReuseRelation {
+    Xor,
+    Additive(Option<u64>),
+}
+
+impl KeyReuseRelation {
+    fn label(self) -> String {
+        match self {
+            KeyReuseRelation::Xor => "c1 xor c2 == m1 xor m2".to_string(),
+            KeyReuseRelation::Additive(Some(n)) => {
+                format!("c1 - c2 == m1 - m2 (mod {n})")
+            }
+            KeyReuseRelation::Additive(None) => "c1 - c2 == m1 - m2".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct KeyReuseGameTarget {
+    path: Vec<String>,
+    name: String,
+    body: Vec<Spanned<Stmt>>,
+    span: Span,
+    has_base_or_patches: bool,
+}
+
+fn key_reuse_relations(
+    group: &[proofoven_ir::freshness::KeyReuseFinding],
+) -> Vec<KeyReuseRelation> {
+    use proofoven_ir::freshness::ReuseOperation;
+    let mut out: Vec<KeyReuseRelation> = Vec::new();
+    for f in group {
+        let mut push = |rel: KeyReuseRelation| {
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        };
+        match f.operation {
+            ReuseOperation::Xor => push(KeyReuseRelation::Xor),
+            ReuseOperation::Additive => push(KeyReuseRelation::Additive(f.modulus)),
+            ReuseOperation::Unknown => {
+                push(KeyReuseRelation::Xor);
+                push(KeyReuseRelation::Additive(f.modulus));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(KeyReuseRelation::Xor);
+    }
+    out
+}
+
+fn probe_key_reuse_eval(
+    ir: &TypedIr,
+    candidates: &[CandidateFn<'_>],
+    attack_opts: crate::AttackOptions,
+    witnesses: &mut Vec<AttackWitness>,
+) {
+    let findings = proofoven_ir::freshness::scan_key_reuse(ir);
+    let mut groups: BTreeMap<(String, bool), Vec<proofoven_ir::freshness::KeyReuseFinding>> =
+        BTreeMap::new();
+    for f in findings {
+        if f.policy != proofoven_ir::freshness::ReusePolicy::OneTimeMask {
+            continue;
+        }
+        groups
+            .entry((f.target.clone(), f.in_function))
+            .or_default()
+            .push(f);
+    }
+    if groups.is_empty() {
+        return;
+    }
+
+    // Domain-separate the key-reuse probe RNG from the cipher probes; seed still
+    // comes exclusively from AttackOptions / CLI `--seed`.
+    let mut rng = ProbeRng::new(attack_opts.seed ^ 0x4B52_3235_0000_0001);
+    let mut fn_session = if groups.keys().any(|(_, is_fn)| *is_fn) {
+        Some(build_eval_session(&ir.ast, attack_opts.seed))
+    } else {
+        None
+    };
+
+    for ((target, in_function), group) in groups {
+        let witness = if in_function {
+            match fn_session.as_mut() {
+                Some(session) => {
+                    probe_key_reuse_function(session, candidates, &target, &group, &mut rng)
+                }
+                None => None,
+            }
+        } else {
+            probe_key_reuse_game(ir, &target, &group, attack_opts.seed, &mut rng)
+        };
+        if let Some(w) = witness {
+            witnesses.push(w);
+        }
+    }
+}
+
+fn fresh_random_bytes(rng: &mut ProbeRng, len: usize) -> Value {
+    Value::Bytes(rng.bytes(len))
+}
+
+fn fresh_message_len(rng: &mut ProbeRng) -> usize {
+    16 + rng.range_usize(17)
+}
+
+fn canon_is_bytes_like(canon: &CanonType) -> bool {
+    matches!(
+        canon,
+        CanonType::Any
+            | CanonType::Bytes
+            | CanonType::Bits(_)
+            | CanonType::Array(_, _)
+    )
+}
+
+fn fresh_arg_for_canon(
+    canon: &CanonType,
+    rng: &mut ProbeRng,
+    len_hint: Option<usize>,
+) -> Option<Value> {
+    match canon {
+        CanonType::Any | CanonType::Bytes | CanonType::Bits(None) => {
+            let len = match len_hint {
+                Some(n) => n,
+                None => fresh_message_len(rng),
+            };
+            Some(fresh_random_bytes(rng, len))
+        }
+        other => sample_probe_value(other, rng.next(), len_hint),
+    }
+}
+
+fn fresh_message_pair_for_canons(
+    c1: &CanonType,
+    c2: &CanonType,
+    rng: &mut ProbeRng,
+    len_hint: Option<usize>,
+) -> Option<(Value, Value)> {
+    if canon_is_bytes_like(c1) && canon_is_bytes_like(c2) {
+        for _ in 0..8 {
+            let len = len_hint.unwrap_or_else(|| fresh_message_len(rng));
+            let m1 = fresh_random_bytes(rng, len);
+            let m2 = fresh_random_bytes(rng, len);
+            if m1 != m2 {
+                return Some((m1, m2));
+            }
+        }
+        return None;
+    }
+    for _ in 0..16 {
+        let m1 = fresh_arg_for_canon(c1, rng, None)?;
+        let m2 = fresh_arg_for_canon(c2, rng, None)?;
+        if m1 != m2 {
+            return Some((m1, m2));
+        }
+    }
+    None
+}
+
+fn extract_output_pair(out: &Value) -> Option<(Value, Value)> {
+    match out {
+        Value::Tuple(xs) | Value::List(xs) if xs.len() == 2 => {
+            Some((xs[0].clone(), xs[1].clone()))
+        }
+        _ => None,
+    }
+}
+
+fn value_as_i128(v: &Value) -> Option<i128> {
+    match v {
+        Value::Int(n) => Some(*n),
+        Value::Byte(b) => Some(*b as i128),
+        Value::BigInt(n) => n.to_i128(),
+        Value::ModInt { val, .. } => val.to_i128(),
+        _ => None,
+    }
+}
+
+fn value_modulus(v: &Value) -> Option<i128> {
+    match v {
+        Value::ModInt { modulus, .. } => modulus.to_i128().filter(|m| *m > 0),
+        _ => None,
+    }
+}
+
+fn check_xor_relation_values(m1: &Value, m2: &Value, c1: &Value, c2: &Value) -> bool {
+    if m1 == m2 || (c1 == m1 && c2 == m2) {
+        return false;
+    }
+    match (m1, m2, c1, c2) {
+        (Value::Bytes(a), Value::Bytes(b), Value::Bytes(c), Value::Bytes(d)) => {
+            !a.is_empty()
+                && a.len() == b.len()
+                && a.len() == c.len()
+                && a.len() == d.len()
+                && (0..a.len()).all(|i| (a[i] ^ b[i]) == (c[i] ^ d[i]))
+        }
+        (Value::List(a), Value::List(b), Value::List(c), Value::List(d)) => {
+            !a.is_empty()
+                && a.len() == b.len()
+                && a.len() == c.len()
+                && a.len() == d.len()
+                && (0..a.len()).all(|i| {
+                    check_xor_relation_values(&a[i], &b[i], &c[i], &d[i])
+                })
+        }
+        _ => match (
+            value_as_i128(m1),
+            value_as_i128(m2),
+            value_as_i128(c1),
+            value_as_i128(c2),
+        ) {
+            (Some(a), Some(b), Some(c), Some(d)) => {
+                (a ^ b) == (c ^ d) && !(c == a && d == b)
+            }
+            _ => false,
+        },
+    }
+}
+
+fn check_additive_relation_values(
+    m1: &Value,
+    m2: &Value,
+    c1: &Value,
+    c2: &Value,
+    modulus: Option<u64>,
+) -> bool {
+    if m1 == m2 || (c1 == m1 && c2 == m2) {
+        return false;
+    }
+    match (m1, m2, c1, c2) {
+        (Value::Bytes(a), Value::Bytes(b), Value::Bytes(c), Value::Bytes(d)) => {
+            let Some(n) = modulus.map(i128::from).or_else(|| value_modulus(c1)) else {
+                return false;
+            };
+            if n <= 0
+                || a.is_empty()
+                || a.len() != b.len()
+                || a.len() != c.len()
+                || a.len() != d.len()
+            {
+                return false;
+            }
+            let norm = |x: u8| (x as i128).rem_euclid(n);
+            a.iter().zip(b.iter()).zip(c.iter().zip(d.iter())).all(
+                |((&a_i, &b_i), (&c_i, &d_i))| {
+                    (norm(c_i) - norm(d_i)).rem_euclid(n)
+                        == (norm(a_i) - norm(b_i)).rem_euclid(n)
+                },
+            )
+        }
+        (Value::List(a), Value::List(b), Value::List(c), Value::List(d)) => {
+            !a.is_empty()
+                && a.len() == b.len()
+                && a.len() == c.len()
+                && a.len() == d.len()
+                && (0..a.len()).all(|i| {
+                    check_additive_relation_values(&a[i], &b[i], &c[i], &d[i], modulus)
+                })
+        }
+        _ => {
+            let n = modulus
+                .map(i128::from)
+                .or_else(|| {
+                    value_modulus(m1)
+                        .filter(|&q| value_modulus(m2) == Some(q))
+                        .filter(|&q| value_modulus(c1) == Some(q))
+                        .filter(|&q| value_modulus(c2) == Some(q))
+                })
+                .or_else(|| value_modulus(c1));
+            let Some(n) = n.filter(|q| *q > 0) else {
+                return false;
+            };
+            match (
+                value_as_i128(m1),
+                value_as_i128(m2),
+                value_as_i128(c1),
+                value_as_i128(c2),
+            ) {
+                (Some(a), Some(b), Some(c), Some(d)) => {
+                    let diff_m = (a - b).rem_euclid(n);
+                    let diff_c = (c - d).rem_euclid(n);
+                    diff_m != 0 && diff_m == diff_c && !(c == a && d == b)
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+fn relation_holds(
+    relation: KeyReuseRelation,
+    m1: &Value,
+    m2: &Value,
+    c1: &Value,
+    c2: &Value,
+) -> bool {
+    match relation {
+        KeyReuseRelation::Xor => check_xor_relation_values(m1, m2, c1, c2),
+        KeyReuseRelation::Additive(n) => check_additive_relation_values(m1, m2, c1, c2, n),
+    }
+}
+
+fn value_message_bytes(v: &Value) -> u64 {
+    match v {
+        Value::Bytes(b) => b.len() as u64,
+        Value::List(xs) => xs.iter().map(value_message_bytes).sum(),
+        Value::Int(_) | Value::Byte(_) => 8,
+        Value::BigInt(_) | Value::ModInt { .. } => 16,
+        _ => 0,
+    }
+}
+
+fn verify_key_reuse_trials<F>(
+    session: &mut EvalSession,
+    dispatch: &str,
+    relation: KeyReuseRelation,
+    mut build_args: F,
+    rng: &mut ProbeRng,
+) -> Option<u64>
+where
+    F: FnMut(&mut ProbeRng) -> Option<(Vec<Value>, Value, Value)>,
+{
+    let mut data_bytes = 0u64;
+    for _ in 0..KEY_REUSE_TRIALS {
+        let (args, m1, m2) = build_args(rng)?;
+        let out = call_fn_with_budget(session, dispatch, args, CA_EVAL_MAX_STEPS).ok()?;
+        let (c1, c2) = extract_output_pair(&out)?;
+        if !relation_holds(relation, &m1, &m2, &c1, &c2) {
+            return None;
+        }
+        data_bytes += value_message_bytes(&m1) + value_message_bytes(&m2);
+    }
+    Some(data_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_key_reuse_witness(
+    target_display: &str,
+    span: Span,
+    var_name: Option<&str>,
+    relation: KeyReuseRelation,
+    trials: usize,
+    queries: u64,
+    data_bytes: u64,
+) -> AttackWitness {
+    let rel_desc = relation.label();
+    let var_desc = var_name
+        .map(|v| format!("sample `{v}`"))
+        .unwrap_or_else(|| "sampled pad".to_string());
+    let summary = format!(
+        "Two-time pad / additive-mask reuse in `{target_display}`: re-executed `{target_display}` on {trials} fresh random message pairs through proofoven-eval; {rel_desc} held {trials}/{trials} trials -> VERIFIED"
+    );
+    let repairs = vec![
+        "Sample a fresh independent one-time pad/mask per message; never reuse a `OneTimeMask` sample across distinct plaintexts.".to_string(),
+        "Or use an IND-CPA authenticated encryption scheme (AES-GCM / ChaCha20-Poly1305) with unique nonces.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-25",
+        &repairs,
+    );
+    AttackWitness {
+        attack_id: "BRK-25".to_string(),
+        attack_class: "Distinguisher".to_string(),
+        target_name: target_display.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!(
+                "Static freshness finding: OneTimeMask {var_desc} is reused as a one-time mask in `{target_display}` (Spec 18)"
+            ),
+            format!(
+                "Re-executed `{target_display}` via proofoven-eval on {trials} fresh random plaintext pairs (AttackOptions probe RNG)"
+            ),
+            format!("Verified {rel_desc} on all {trials} trials -> VERIFIED"),
+        ],
+        recovered_secret: None,
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::Distinguisher),
+        access_model: Some(AccessModel::KnownPlaintext),
+        queries: Some(queries),
+        data_bytes: Some(data_bytes),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    }
+}
+
+fn probe_key_reuse_function(
+    session: &mut EvalSession,
+    candidates: &[CandidateFn<'_>],
+    target: &str,
+    group: &[proofoven_ir::freshness::KeyReuseFinding],
+    rng: &mut ProbeRng,
+) -> Option<AttackWitness> {
+    let cand = candidates
+        .iter()
+        .find(|c| c.dispatch_name == target || c.name == target)?;
+
+    #[derive(Debug, Clone, Copy)]
+    enum ArgPlan {
+        Pair(usize, usize),
+        List(usize),
+    }
+
+    let n = cand.params.len();
+    let mut plans: Vec<ArgPlan> = Vec::new();
+    if n == 1 {
+        if canon_is_bytes_like(&cand.param_canons[0])
+            || matches!(cand.param_canons[0], CanonType::Array(..))
+        {
+            plans.push(ArgPlan::List(0));
+        }
+    } else if n >= 2 {
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let ci = &cand.param_canons[i];
+                let cj = &cand.param_canons[j];
+                let compatible = types_compatible(ci, cj)
+                    || (canon_is_bytes_like(ci) && canon_is_bytes_like(cj));
+                if compatible {
+                    plans.push(ArgPlan::Pair(i, j));
+                }
+            }
+        }
+    }
+    if plans.is_empty() {
+        if n >= 2 {
+            plans.push(ArgPlan::Pair(0, 1));
+        } else if n == 1 {
+            plans.push(ArgPlan::List(0));
+        }
+    }
+
+    let relations = key_reuse_relations(group);
+    let var_name = group.first().map(|f| f.var_name.as_str());
+    let len_attempts: Vec<Option<usize>> = vec![
+        Some(32),
+        Some(16),
+        Some(24),
+        Some(20),
+        Some(48),
+        Some(64),
+        None,
+    ];
+    for plan in plans {
+        for relation in relations.iter().copied() {
+            for len_attempt in len_attempts.iter().copied() {
+                let verified = match plan {
+                    ArgPlan::Pair(i, j) => {
+                        let ci = cand.param_canons.get(i)?.clone();
+                        let cj = cand.param_canons.get(j)?.clone();
+                        verify_key_reuse_trials(
+                            session,
+                            &cand.dispatch_name,
+                            relation,
+                            |rng| {
+                                let (m1, m2) =
+                                    fresh_message_pair_for_canons(&ci, &cj, rng, len_attempt)?;
+                                let mut args = Vec::with_capacity(n);
+                                for idx in 0..n {
+                                    if idx == i {
+                                        args.push(m1.clone());
+                                    } else if idx == j {
+                                        args.push(m2.clone());
+                                    } else {
+                                        let canon = cand.param_canons.get(idx)?;
+                                        args.push(fresh_arg_for_canon(canon, rng, None)?);
+                                    }
+                                }
+                                Some((args, m1, m2))
+                            },
+                            rng,
+                        )
+                    }
+                    ArgPlan::List(idx) => {
+                        let _ = idx;
+                        verify_key_reuse_trials(
+                            session,
+                            &cand.dispatch_name,
+                            relation,
+                            |rng| {
+                                let len = len_attempt.unwrap_or_else(|| fresh_message_len(rng));
+                                let m1 = fresh_random_bytes(rng, len);
+                                let m2 = fresh_random_bytes(rng, len);
+                                if m1 == m2 {
+                                    return None;
+                                }
+                                // Single-argument functions receive a list of two messages.
+                                let args = vec![Value::List(vec![m1.clone(), m2.clone()])];
+                                Some((args, m1, m2))
+                            },
+                            rng,
+                        )
+                    }
+                };
+                if let Some(data_bytes) = verified {
+                    return Some(build_key_reuse_witness(
+                        cand.name,
+                        cand.span,
+                        var_name,
+                        relation,
+                        KEY_REUSE_TRIALS,
+                        (2 * KEY_REUSE_TRIALS) as u64,
+                        data_bytes,
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_key_reuse_game_in(
+    items: &[Spanned<TopDecl>],
+    prefix: &mut Vec<String>,
+    target: &str,
+    out: &mut Option<KeyReuseGameTarget>,
+) {
+    if out.is_some() {
+        return;
+    }
+    for item in items {
+        match &item.node {
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Scheme { name, body, .. }
+            | TopDecl::Algebra { name, body, .. } => {
+                prefix.push(name.clone());
+                find_key_reuse_game_in(body, prefix, target, out);
+                prefix.pop();
+                if out.is_some() {
+                    return;
+                }
+            }
+            TopDecl::Game {
+                name,
+                params,
+                base,
+                patches,
+                body,
+                ..
+            } => {
+                let mut path = prefix.clone();
+                path.push(name.clone());
+                if path.join(".") == target {
+                    *out = Some(KeyReuseGameTarget {
+                        path: prefix.clone(),
+                        name: name.clone(),
+                        body: body.clone(),
+                        span: item.span,
+                        has_base_or_patches: base.is_some()
+                            || !patches.is_empty()
+                            || !params.is_empty(),
+                    });
+                    return;
+                }
+            }
+            TopDecl::Assumption { games, .. } => {
+                find_key_reuse_game_in(games, prefix, target, out);
+                if out.is_some() {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn insert_key_reuse_probe_fn(
+    items: &mut Vec<Spanned<TopDecl>>,
+    path: &[String],
+    game_name: &str,
+    probe_fn: &Spanned<TopDecl>,
+) -> bool {
+    if path.is_empty() {
+        if items
+            .iter()
+            .any(|it| matches!(&it.node, TopDecl::Game { name, .. } if name == game_name))
+        {
+            items.push(probe_fn.clone());
+            return true;
+        }
+        return false;
+    }
+    for item in items.iter_mut() {
+        match &mut item.node {
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Scheme { name, body, .. }
+            | TopDecl::Algebra { name, body, .. }
+                if name == &path[0] =>
+            {
+                if insert_key_reuse_probe_fn(body, &path[1..], game_name, probe_fn) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn collect_key_reuse_known_names(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module {
+                name, params, body, ..
+            }
+            | TopDecl::Scheme {
+                name, params, body, ..
+            }
+            | TopDecl::Algebra {
+                name, params, body, ..
+            } => {
+                out.insert(name.clone());
+                for p in params {
+                    out.insert(p.name.clone());
+                }
+                collect_key_reuse_known_names(body, out);
+            }
+            TopDecl::SecParam { name, .. }
+            | TopDecl::Const { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::Enum { name, .. }
+            | TopDecl::TypeAlias { name, .. }
+            | TopDecl::Protocol { name, .. }
+            | TopDecl::Functionality { name, .. }
+            | TopDecl::Game { name, .. }
+            | TopDecl::Fn { name, .. } => {
+                out.insert(name.clone());
+            }
+            TopDecl::Assumption { name, games, .. } => {
+                out.insert(name.clone());
+                collect_key_reuse_known_names(games, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_key_reuse_pattern(pat: &Pattern, out: &mut BTreeSet<String>) {
+    match pat {
+        Pattern::Ident(s) => {
+            if s != "_" {
+                out.insert(s.clone());
+            }
+        }
+        Pattern::Tuple(xs) | Pattern::Constructor { args: xs, .. } => {
+            for x in xs {
+                collect_key_reuse_pattern(x, out);
+            }
+        }
+        Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+            out.insert(base.clone());
+        }
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+    }
+}
+
+fn collect_key_reuse_free_expr(
+    expr: &Expr,
+    bound: &BTreeSet<String>,
+    known: &BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    let mut add = |s: &str| {
+        if s != "_"
+            && s != "true"
+            && s != "false"
+            && s != "None"
+            && s != "Some"
+            && !bound.contains(s)
+            && !known.contains(s)
+            && !out.iter().any(|x| x == s)
+        {
+            out.push(s.to_string());
+        }
+    };
+    match expr {
+        Expr::Ident(s) => add(s),
+        Expr::Unary { expr, .. }
+        | Expr::Field { base: expr, .. }
+        | Expr::Card(expr)
+        | Expr::Prob(expr)
+        | Expr::InlineSample(expr) => {
+            collect_key_reuse_free_expr(&expr.node, bound, known, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_key_reuse_free_expr(&lhs.node, bound, known, out);
+            collect_key_reuse_free_expr(&rhs.node, bound, known, out);
+        }
+        Expr::Call { args, using, .. } => {
+            for (_, e) in using {
+                collect_key_reuse_free_expr(&e.node, bound, known, out);
+            }
+            for a in args {
+                collect_key_reuse_free_expr(&a.value.node, bound, known, out);
+            }
+        }
+        Expr::Index { base, index } => {
+            collect_key_reuse_free_expr(&base.node, bound, known, out);
+            collect_key_reuse_free_expr(&index.node, bound, known, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_key_reuse_free_expr(&base.node, bound, known, out);
+            if let Some(s) = start {
+                collect_key_reuse_free_expr(&s.node, bound, known, out);
+            }
+            if let Some(e) = end {
+                collect_key_reuse_free_expr(&e.node, bound, known, out);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_key_reuse_free_expr(&x.node, bound, known, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                collect_key_reuse_free_expr(&k.node, bound, known, out);
+                collect_key_reuse_free_expr(&v.node, bound, known, out);
+            }
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        }
+        | Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => {
+            collect_key_reuse_free_expr(&iter.node, bound, known, out);
+            let mut inner = bound.clone();
+            collect_key_reuse_pattern(var, &mut inner);
+            collect_key_reuse_free_expr(&elem.node, &inner, known, out);
+            if let Some(f) = filter {
+                collect_key_reuse_free_expr(&f.node, &inner, known, out);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner = bound.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    collect_key_reuse_free_expr(&e.node, &inner, known, out);
+                }
+                LambdaBody::Block(stmts) => {
+                    collect_key_reuse_free_stmts(stmts, &inner, known, out);
+                }
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_key_reuse_free_expr(&cond.node, bound, known, out);
+            collect_key_reuse_free_expr(&then_expr.node, bound, known, out);
+            collect_key_reuse_free_expr(&else_expr.node, bound, known, out);
+        }
+        Expr::Range { start, end, .. } => {
+            collect_key_reuse_free_expr(&start.node, bound, known, out);
+            collect_key_reuse_free_expr(&end.node, bound, known, out);
+        }
+        Expr::Realizes { proto, func } => {
+            collect_key_reuse_free_expr(&proto.node, bound, known, out);
+            collect_key_reuse_free_expr(&func.node, bound, known, out);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            collect_key_reuse_free_expr(&construction.node, bound, known, out);
+            collect_key_reuse_free_expr(&ideal.node, bound, known, out);
+            if let Some(s) = simulator {
+                collect_key_reuse_free_expr(&s.node, bound, known, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_key_reuse_free_stmts(
+    stmts: &[Spanned<Stmt>],
+    bound: &BTreeSet<String>,
+    known: &BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    let mut local = bound.clone();
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, value, .. } => {
+                collect_key_reuse_free_expr(&value.node, &local, known, out);
+                collect_key_reuse_pattern(pattern, &mut local);
+            }
+            Stmt::Sample { pattern, dist } => {
+                collect_key_reuse_free_expr(&dist.node, &local, known, out);
+                collect_key_reuse_pattern(pattern, &mut local);
+            }
+            Stmt::Recv { pattern, source, .. } => {
+                collect_key_reuse_free_expr(&source.node, &local, known, out);
+                collect_key_reuse_pattern(pattern, &mut local);
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                collect_key_reuse_free_expr(&cond.node, &local, known, out);
+            }
+            Stmt::Print(xs) | Stmt::Log(xs) => {
+                for x in xs {
+                    collect_key_reuse_free_expr(&x.node, &local, known, out);
+                }
+            }
+            Stmt::Output(e) | Stmt::Yield(e) => {
+                collect_key_reuse_free_expr(&e.node, &local, known, out);
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                collect_key_reuse_free_expr(&msg.node, &local, known, out);
+            }
+            Stmt::Leak(args) => {
+                for a in args {
+                    collect_key_reuse_free_expr(&a.value.node, &local, known, out);
+                }
+            }
+            Stmt::Return(Some(e)) => {
+                collect_key_reuse_free_expr(&e.node, &local, known, out);
+            }
+            Stmt::For { var, iter, body } => {
+                collect_key_reuse_free_expr(&iter.node, &local, known, out);
+                let mut inner = local.clone();
+                collect_key_reuse_pattern(var, &mut inner);
+                collect_key_reuse_free_stmts(body, &inner, known, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_key_reuse_free_expr(&cond.node, &local, known, out);
+                collect_key_reuse_free_stmts(body, &local, known, out);
+            }
+            Stmt::Loop { body } => {
+                collect_key_reuse_free_stmts(body, &local, known, out);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_key_reuse_free_expr(&cond.node, &local, known, out);
+                collect_key_reuse_free_stmts(then_branch, &local, known, out);
+                if let Some(eb) = else_branch {
+                    collect_key_reuse_free_stmts(eb, &local, known, out);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                collect_key_reuse_free_expr(&scrutinee.node, &local, known, out);
+                for (pat, body) in arms {
+                    let mut inner = local.clone();
+                    collect_key_reuse_pattern(pat, &mut inner);
+                    collect_key_reuse_free_stmts(body, &inner, known, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn probe_key_reuse_game(
+    ir: &TypedIr,
+    target: &str,
+    group: &[proofoven_ir::freshness::KeyReuseFinding],
+    attack_seed: u64,
+    rng: &mut ProbeRng,
+) -> Option<AttackWitness> {
+    let mut game_opt = None;
+    find_key_reuse_game_in(&ir.ast.items, &mut Vec::new(), target, &mut game_opt);
+    let game = game_opt?;
+    if game.has_base_or_patches {
+        return None;
+    }
+
+    let mut known = BTreeSet::new();
+    collect_key_reuse_known_names(&ir.ast.items, &mut known);
+    let mut free_inputs = Vec::new();
+    collect_key_reuse_free_stmts(
+        &game.body,
+        &BTreeSet::new(),
+        &known,
+        &mut free_inputs,
+    );
+    if free_inputs.is_empty() {
+        return None;
+    }
+
+    let probe_params: Vec<Param> = free_inputs
+        .iter()
+        .map(|name| Param {
+            name: name.clone(),
+            ty: None,
+            default: None,
+            is_secparam: false,
+            is_const: false,
+        })
+        .collect();
+    let probe_fn = Spanned::new(
+        TopDecl::Fn {
+            attrs: Vec::new(),
+            name: KEY_REUSE_SYNTH_FN.to_string(),
+            params: probe_params,
+            ret: None,
+            cost: None,
+            decreases: None,
+            body: game.body.clone(),
+        },
+        game.span,
+    );
+    let mut augmented = ir.ast.clone();
+    if !insert_key_reuse_probe_fn(&mut augmented.items, &game.path, &game.name, &probe_fn) {
+        return None;
+    }
+    let mut session = build_eval_session(&augmented, attack_seed);
+    let dispatch = if game.path.is_empty() {
+        KEY_REUSE_SYNTH_FN.to_string()
+    } else {
+        format!("{}.{KEY_REUSE_SYNTH_FN}", game.path.join("."))
+    };
+
+    #[derive(Clone, Copy)]
+    enum GamePlan {
+        Pair(usize, usize),
+        List,
+    }
+    let n = free_inputs.len();
+    let mut plans: Vec<GamePlan> = Vec::new();
+    if n == 1 {
+        plans.push(GamePlan::List);
+    } else if n >= 2 {
+        for i in 0..n {
+            for j in (i + 1)..n {
+                plans.push(GamePlan::Pair(i, j));
+            }
+        }
+    }
+
+    let relations = key_reuse_relations(group);
+    let var_name = group.first().map(|f| f.var_name.as_str());
+    let len_attempts: Vec<Option<usize>> = vec![
+        Some(32),
+        Some(16),
+        Some(24),
+        Some(20),
+        Some(48),
+        Some(64),
+        None,
+    ];
+    for plan in plans {
+        for relation in relations.iter().copied() {
+            for len_attempt in len_attempts.iter().copied() {
+                let verified = match plan {
+                    GamePlan::Pair(i, j) => verify_key_reuse_trials(
+                        &mut session,
+                        &dispatch,
+                        relation,
+                        |rng| {
+                            let len = len_attempt.unwrap_or_else(|| fresh_message_len(rng));
+                            let m1 = fresh_random_bytes(rng, len);
+                            let m2 = fresh_random_bytes(rng, len);
+                            if m1 == m2 {
+                                return None;
+                            }
+                            let mut args = Vec::with_capacity(n);
+                            for idx in 0..n {
+                                if idx == i {
+                                    args.push(m1.clone());
+                                } else if idx == j {
+                                    args.push(m2.clone());
+                                } else {
+                                    let len = fresh_message_len(rng);
+                                    args.push(fresh_random_bytes(rng, len));
+                                }
+                            }
+                            Some((args, m1, m2))
+                        },
+                        rng,
+                    ),
+                    GamePlan::List => verify_key_reuse_trials(
+                        &mut session,
+                        &dispatch,
+                        relation,
+                        |rng| {
+                            let len = len_attempt.unwrap_or_else(|| fresh_message_len(rng));
+                            let m1 = fresh_random_bytes(rng, len);
+                            let m2 = fresh_random_bytes(rng, len);
+                            if m1 == m2 {
+                                return None;
+                            }
+                            let args = vec![Value::List(vec![m1.clone(), m2.clone()])];
+                            Some((args, m1, m2))
+                        },
+                        rng,
+                    ),
+                };
+                if let Some(data_bytes) = verified {
+                    return Some(build_key_reuse_witness(
+                        &game.name,
+                        game.span,
+                        var_name,
+                        relation,
+                        KEY_REUSE_TRIALS,
+                        (2 * KEY_REUSE_TRIALS) as u64,
+                        data_bytes,
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------

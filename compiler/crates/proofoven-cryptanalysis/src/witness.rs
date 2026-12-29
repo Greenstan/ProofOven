@@ -347,6 +347,7 @@ impl EpistemicHorizonReceipt {
                 "BRK-21 1-round / 2-round Feistel CPA distinguisher (proofoven-eval)".to_string(),
                 "BRK-21-CCA 3-round Feistel Luby-Rackoff CCA distinguisher (proofoven-eval)".to_string(),
                 "BRK-ECB Repeated-block 1-query CPA ECB distinguisher (proofoven-eval)".to_string(),
+                "BRK-25 Two-time pad / additive-mask reuse executed distinguisher (proofoven-eval)".to_string(),
                 "PROTO-REPLAY Multi-round missing replay guard (static AST heuristic)".to_string(),
                 "PROTO-MISSING-ZKP Missing dominating zkpVfy check (static AST heuristic)".to_string(),
                 "PROTO-FROZEN-HEART Weak Fiat-Shamir transcript binding (static AST heuristic)".to_string(),

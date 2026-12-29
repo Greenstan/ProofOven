@@ -2491,7 +2491,7 @@ fn explicit_notion_witness_refutes(
     let key = canonical_notion_key(notion);
     let refuted = match w.attack_id.as_str() {
         "BRK-19" | "BRK-20" => KEY_RECOVERY_REFUTED_NOTIONS,
-        "BRK-21" | "BRK-ECB" => CPA_DISTINGUISHER_REFUTED_NOTIONS,
+        "BRK-21" | "BRK-ECB" | "BRK-25" => CPA_DISTINGUISHER_REFUTED_NOTIONS,
         "BRK-21-CCA" => CCA_DISTINGUISHER_REFUTED_NOTIONS,
         _ => return None,
     };
@@ -4092,7 +4092,14 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
     }
 
-    if let Some(worst) = worst_diagnostic_verdict(&loaded.diagnostics)
+    let allowed_key_reuse = loaded
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "W_TYPE_KEY_REUSE_ALLOWED");
+    let worst_loaded = worst_diagnostic_verdict(&loaded.diagnostics).or_else(|| {
+        allowed_key_reuse.then_some(OvenVerdict::Underbaked)
+    });
+    if let Some(worst) = worst_loaded
         && (worst == OvenVerdict::Raw || worst == OvenVerdict::Underbaked)
     {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;

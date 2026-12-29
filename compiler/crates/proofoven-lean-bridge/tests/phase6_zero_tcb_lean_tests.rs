@@ -67,12 +67,13 @@ fn live_lean4_verifies_five_canonical_lowered_protocols_zero_tcb() {
 level L3
 game Real_OTP:
   dead = 1 + 2
-  k <-$ BitVec
+  m = 0xdeadbeefdeadbeefdeadbeefdeadbeef:128
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP:
-  u <-$ BitVec
+  u <-$ Bits(128)
   return u
 
 theorem otp_l3_zero_tcb
@@ -393,12 +394,13 @@ proof:
     let otp_verified_src = r#"
 level L3
 game Real_OTP_Bench:
-  k <-$ BitVec
+  m = 0xdeadbeefdeadbeefdeadbeefdeadbeef:128
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP_Bench:
-  u <-$ BitVec
+  u <-$ Bits(128)
   return u
 
 theorem otp_warm_bench
