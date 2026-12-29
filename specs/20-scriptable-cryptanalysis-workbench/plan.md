@@ -104,6 +104,22 @@ replay machinery in the kernel.
    import/export adapters let analysts keep their preferred math tools without
    giving up ProofOven's provenance and replay guarantees. External results are
    untrusted until verified.
+10. **Views are explicit and replayable.** Reading an intermediate value, a
+    party's state, public parameters, a transcript, a leak or a fault requires
+    a declared view. No script gets an implicit secret read, and replay uses
+    the same view and model that produced the witness.
+11. **Statistics never become BURNT.** A statistical result is a candidate with
+    its measured quantity, sample size, confidence interval, null model and
+    evidence class. Only an independent verifier over a concrete witness can
+    produce `BURNT`.
+12. **No magic thresholds.** Every success or bias decision uses a
+    pre-registered sample size and confidence level (or an exact computation)
+    calibrated against a null model, with negative controls. No arbitrary
+    constant turns a candidate into evidence.
+13. **Helpers carry their evidence class and assumptions.** Every library
+    result is labelled `heuristic`, `statistical_candidate`, `verified_witness`
+    (after replay) or `inconclusive`, and names the target, view and model
+    assumptions it used.
 
 ---
 
@@ -159,7 +175,94 @@ The SDK must expose, at minimum:
 - adversarial challenge/guess interfaces, state, loops, budgets;
 - success predicate and goal kind (`KeyRecovery`, `MessageRecovery`,
   `Forgery`, `Distinguisher`, `Unlinkability`, `SoundnessBreak`);
-- transcript capture for independent replay.
+- transcript capture for independent replay;
+- declared views and visibility queries (defined below).
+
+**Views and visibility**
+
+A view is a declared, named observation of the target. It is part of the
+threat model, named in the script manifest, recorded with the witness, and
+reused unchanged by the replay kernel. There is no implicit access to an
+intermediate value.
+
+View kinds (v1; final names and syntax in the Phase 0 design gate):
+
+- `public_parameters(target)` --- resolved public parameters with
+  provenance/trust metadata (`registered`, `derived`, `assumed`) and a digest.
+- `transcript.messages()` --- ordered `send`/`recv` records with round,
+  party, sender, receiver, channel, payload shape and provenance, taken from
+  the party views the evaluator already records.
+- `party_state(round, party)` and `intermediate(round, party, var)` --- a
+  corrupted party's own state, secrets and intermediate values. This reads
+  only that party's state; reading another party's state requires a declared
+  leak or fault view.
+- `view(party)` --- the malicious/corrupted party sees its own state, its
+  secrets and the messages it sends and receives.
+- `view(public)` --- the Dolev--Yao network attacker: read, drop, replay,
+  reorder, inject, duplicate sessions. It is backed by the existing symbolic
+  services (Horn/MSR/diff; spec 17/21). The workbench wraps them and does not
+  add a new symbolic engine; if no symbolic engine is available the view is
+  unavailable and labelled as such.
+- `view(leaked(site))` --- an explicit leak model: nonce reuse, RNG state,
+  partial state disclosure, debug-log exposure, fault. The site is a resolved
+  selector (section 4.8). The leak is declared and recorded.
+- `view(fault(round, party, kind))` --- a model-level fault: skip round, bit
+  flip, zero register, fault before/after a hash or signature step. The fault
+  is a declared model transformation. Physical fault measurement is out of
+  scope (section 11).
+- `view(side_channel(kind))` --- an abstract, model-only observation (timing,
+  branch, table index, cache line, Hamming weight). It is labelled
+  `model_only` and cannot be backed by, or presented as, a real trace. Real
+  side-channel measurement is out of scope (section 11, W12).
+
+Visibility queries:
+
+- `taint(value)` / `dataflow(value)` --- the IR-level provenance and flow
+  chain of a value (definitions, sampling sites, state writes), with a
+  location for the report.
+- `sees(party, value)` and `exposed_in_transcript(value)` --- whether a value
+  is in a party's view or in the public transcript, computed from the
+  declared view and the recorded flows, with the path shown.
+
+A script cannot read a secret outside its declared views; an attempt does not
+succeed silently (it produces a diagnostic naming the view or secret). Unknown
+or unimplemented view kinds fail closed with a named reason. The view is part
+of the witness: a `verified_witness` records the view kind and its parameters,
+the target and script digests, and the transcript the view produced. Replay
+draws fresh randomness for the view and the target unless the attack declares
+a deterministic view, in which case it checks all branches.
+
+Attack helpers built on views (nonce/replay/session mix-up, transcript
+binding and domain separation, commitment opening, Fiat--Shamir hash inputs,
+key confirmation, identity misbinding, unknown-key share, parallel sessions,
+state rollback, session-ID collisions, ROS scheduling, DFA) are recipes or
+heuristics, not built-in detectors.
+
+**Statistics and measurement**
+
+A shared SDK pack for measurement and classical analysis (listed in
+section 4.9):
+
+- distribution and distance tools: chi-square, KS, TVD, entropy, mutual
+  information, autocorrelation, index of coincidence, unigram/bigram/trigram
+  language models with configurable language and corpus;
+- confidence intervals and sample sizes (binomial/Wilson), Monte Carlo
+  p-values, multiple-testing correction, null-model simulation;
+- classical helpers: Kasiski/Friedman key length, column split/recombine, crib
+  dragging, dictionary/known-plaintext helpers, substitution
+  hill-climbing/simulated annealing/MCMC with confidence, affine/linear
+  solvers over arbitrary moduli, transposition/rail-fence/route patterns, and
+  simulators for Caesar, Vigenere, Affine, Hill, Substitution, Playfair, Rail
+  Fence and OTP;
+- randomness screens: monobit, runs, serial, frequency, compression ratio,
+  birthday-collision estimator. Diagnostic only.
+
+Every statistical result is a `statistical_candidate` with the measured
+quantity, estimate, sample size, interval/p-value, delta, null model, seed
+policy and the negative controls it was calibrated against. No statistical
+result can be `BURNT`; `BURNT` needs a concrete verified witness (sections 4.4
+and 4.5). Defaults are OS-random; `--seed` is opt-in and labelled. Budget or
+timeout exhaustion is `INCONCLUSIVE`.
 
 **Solver/search API**
 
@@ -200,8 +303,9 @@ A reference Python/Sage runner and one worked example will ship in `tools/`.
 | Evidence source | Result class | May change bake verdict? |
 |---|---|---|
 | Heuristic finding | `W_*` / `suspected` with location + dataflow chain | No; reported separately |
+| Statistical result with interval/p-value and null model, no concrete witness | `statistical_candidate` | No; shown as a candidate |
 | Dynamic attack with no replay | `inconclusive` / `external_unverified` | No |
-| Dynamic attack replayed by independent verifier on fresh random inputs with measured success above threshold | `BURNT` / verified witness | Yes, if a claim is matched |
+| Dynamic attack replayed by an independent verifier on fresh random inputs with a pre-registered success criterion (exact success, or a declared sample size and confidence level against a null model; section 4.2) and the declared view | `BURNT` / verified witness | Yes, if a claim is matched |
 | Solver trail/model with checked witness or LRAT/SMT certificate | `verified` search result | Yes only for the exact checked obligation |
 | Solver/model with unchecked output or timeout | `inconclusive` / `unverified` | No |
 | Script error or malformed output | `E_SCRIPT_*` diagnostic | Fails the run as a tool error, never "no attack" |
@@ -209,25 +313,40 @@ A reference Python/Sage runner and one worked example will ship in `tools/`.
 No script result can mark a theorem `PROVED`, `BAKED`, or a target
 `MEETS TARGET`. Proofs remain the prover and certificate kernel's job.
 
+`statistical_candidate` and `heuristic` are never aggregated into a `BURNT`
+verdict. A `verified_witness` carries its declared view, the model and the
+evidence class; it is bound to the target/script digests (section 4.5).
+
 ### 4.5 Replay kernel
 
 The replay kernel is a separate crate/module boundary from the script runner:
 
 1. receives a candidate witness plus the target digest, script digest, model,
-   oracle trace, budget, and the declared success predicate;
+   the declared view and its parameters, oracle trace, budget, and the
+   declared success predicate;
 2. checks the script and target digests match the current inputs (no TOCTOU);
-3. re-runs the target and witness execution in a clean evaluator instance;
-4. draws fresh runtime randomness for all randomized choices in the witness,
-   unless the attack explicitly claims deterministic success (then checks all
-   branches/inputs);
+3. re-runs the target and witness execution in a clean evaluator instance
+   under the same view (the declared leak, fault or side-channel model is
+   applied and recorded again);
+4. draws fresh runtime randomness for all randomized choices in the witness
+   and the view, unless the attack explicitly claims deterministic success
+   (then checks all branches/inputs);
 5. measures success/advantage over a declared number of trials or exact
-   predicate;
-6. independently verifies the returned goal (e.g. recovered key reproduces
-   observed ciphertexts; plaintext equals challenge plaintext; distinguisher
-   advantage is measured);
+   predicate using the pre-registered criterion, not an ad hoc threshold;
+6. independently verifies the returned goal with a typed verifier
+   (`verify_recovered_key`, `verify_recovered_plaintext`, `verify_table`,
+   `verify_trail`, `verify_collision`, `verify_forgery`,
+   `verify_shared_state`, ...): a recovered key reproduces the observed
+   ciphertexts, a plaintext equals the challenge plaintext, a trail replays
+   on the target with the claimed probability, a forgery is accepted by the
+   target verifier, a shared state matches the records;
 7. returns `verified` or `replay_failed(reason)`.
 
-A verified witness is bound to the exact target/script/model digests and
+The typed verifiers live in the replay kernel, not in user scripts. A script
+produces a candidate witness; only the kernel's own verifier decides whether
+it counts.
+
+A verified witness is bound to the exact target/script/model/view digests and
 recorded in JSON and the horizon receipt.
 
 ### 4.6 Budgets, randomness, and sandboxing
@@ -415,16 +534,61 @@ cryptanalysts. They feed the ProofOven workbench; they do not replace it.
 
 **Cryptanalysis primitive library**
 
-- S-box/Boolean analysis: DDT, LAT, BCT, differential/linear uniformity,
-  algebraic degree, ANF, component/linearity/divisibility, equivalence.
+The library is primitives and deterministic helpers only. Attack recipes,
+heuristics and detectors are example scripts and suites, never new built-in
+detectors (section 3 principle 1). Every helper result carries its evidence
+class and assumptions (section 3 principle 13).
+
+- S-box/Boolean analysis: DDT, LAT, BCT, ACT, differential/linear uniformity,
+  nonlinearity, algebraic degree, ANF, component/linearity/divisibility,
+  branch number, bijectivity, equivalence.
 - Trail/model primitives: differential, linear, differential-linear, impossible
   differential, boomerang, division property, integral, zero-correlation,
-  meet-in-the-middle, algebraic; model builders to SAT/SMT/MILP.
-- Word/bit-vector operations for ARX and SPN structures, round/word slicing,
-  endianness, key-schedule extraction, partial-decryption/filter helpers for
-  key-recovery scripts.
+  rotational-XOR, meet-in-the-middle, algebraic; model builders to SAT/SMT/MILP;
+  concrete pair/quartet/sample extraction.
+- Cipher structure views over `BitWordIR`: `rounds()`, `state_after(round)`,
+  `round_function`, `key_schedule`, S-box, permutation and constants, for the
+  ciphers the IR can lower. Key-schedule helpers: invert the schedule, weak and
+  semi-weak keys, complementation, slide and related-key difference helpers.
+- Word/bit-vector operations for ARX and SPN structures: round/word slicing,
+  endianness, modular-add carry tracing, rotation masks, XOR-difference versus
+  modular-difference conversion, carry probability, partial-decryption/filter
+  helpers for key-recovery scripts.
+- Mode helpers: ECB block equality, CBC bit-flipping and padding oracle, CTR
+  nonce reuse, OFB/CFB state reuse, AEAD nonce-reuse checks.
+- Search templates: brute force, meet-in-the-middle with memory budget,
+  dissection, birthday, distinguished points, Hellman/rainbow table skeleton,
+  Pollard-rho and BSGS templates, constraint search, solver and lattice hooks.
+  All take declared budgets; exhaustion is inconclusive.
+- Stream-cipher helpers: LFSR modeling, Berlekamp--Massey linear complexity,
+  correlation tests, guess-and-determine scaffolding, RC4 bias helpers.
+- Hash, MAC, KDF: Merkle--Damgård padding and length-extension (resume the
+  internal state), sponge/duplex state model, collision/multicollision and
+  herding templates with budgets, truncated tags and tag-length confusion,
+  HMAC inner/outer construction helpers, KDF/salt/work-factor and offline guess
+  cost, test-vector and encoding helpers.
+- Classical and statistics pack (section 4.2): language models, chi-square,
+  index of coincidence, entropy, mutual information, autocorrelation,
+  Kasiski/Friedman, crib dragging, substitution hill-climbing, affine/linear
+  solvers, classical cipher simulators, randomness screens.
+- Number theory and public key: gcd/common modulus, CRT, modular linear
+  algebra, polynomial gcd/roots/resultants, BSGS, Pollard-rho, Pohlig--Hellman;
+  RSA helpers (common factor, small exponent/broadcast, Franklin--Reiter,
+  Wiener, Coppersmith via `std.lattice`, Bleichenbacher/Manger interval
+  oracle); EC validation (small subgroup, twist, invalid curve), ECDSA/DSA
+  nonce reuse and bias lattice helpers, fault helpers.
+- ZK and transcripts: transcript reconstruction, weak Fiat--Shamir and
+  domain-separation checks, small challenge space/grinding, Schnorr nonce
+  reuse, Frozen Heart helper, commitment binding/equivocation tests, proof
+  malleability, soundness-parameter checks. These are script helpers using
+  views and transcripts, not hard-coded Rust detectors.
+- RNG: small-seed PRNG, LCG, xorshift state recovery, repeated-state and
+  fork/rollback detection through views, nonce bias analysis (leading zeros,
+  low Hamming weight, modulo bias, linear relations). Screening batteries are
+  diagnostic only and never security evidence.
 - Literatures/tools to draw from: Biham-Shamir, Matsui, Knudsen, Wagner, Todo;
-  Mouha et al. MILP trail search; BONC; CLAASP; CryptoSMT; `cry`.
+  Mouha et al. MILP trail search; BONC; CLAASP; CryptoSMT; `cry`; standard
+  textbook treatments of classical, RSA, EC and hash attacks.
 
 **Protocol and proof-tool interop**
 
@@ -545,17 +709,23 @@ claimed gap; controls pass today; baseline report committed.
 ### Phase 2 -- Evidence model, script registry, and replay kernel
 
 - Define Rust data types for `ScriptId`, `ScriptKind`, `ScriptManifest`,
-  `EvidenceClass`, `Finding`, `Witness`, `ReplayResult`, `Budget`, and
-  `ScriptDiagnostic` in a new module or crate boundary (proposed:
+  `EvidenceClass`, `Finding`, `Witness`, `ViewSpec`, `ReplayResult`, `Budget`,
+  and `ScriptDiagnostic` in a new module or crate boundary (proposed:
   `proofoven-cryptanalysis/src/workbench/` with the replay verifier in a
-  separate module with no dependency on script execution code).
-- Script discovery, digesting, versioning, capability manifests, stable error
-  codes. Legacy `detector`/`attack_model` values map into the same evidence
-  model without breaking existing tests.
+  separate module with no dependency on script execution code). The evidence
+  class enum includes `heuristic`, `statistical_candidate`, `verified_witness`,
+  `inconclusive`, `external_unverified`.
+- Script discovery, digesting, versioning, capability manifests (including the
+  declared views), stable error codes. Legacy `detector`/`attack_model` values
+  map into the same evidence model without breaking existing tests.
 - Independent replay verifier with fresh-input execution, budget enforcement,
-  digest binding, and result schema.
-- Unit/fuzz tests for evidence serialization, digest binding, and assignment of
-  `heuristic` vs `verified_witness`.
+  digest binding, the declared view re-applied unchanged, and result schema.
+- The typed witness verifiers belong to the replay kernel boundary:
+  `verify_recovered_key`, `verify_recovered_plaintext`, `verify_table`,
+  `verify_trail`, `verify_collision`, `verify_forgery`,
+  `verify_shared_state`. They are not callable from script code.
+- Unit/fuzz tests for evidence serialization, digest binding, view binding, and
+  assignment of `heuristic` / `statistical_candidate` vs `verified_witness`.
 
 Acceptance: trust-boundary tests in section 7 pass; no script path can create
 `BURNT` without the replay verifier; existing health/correctness suites stay
@@ -569,6 +739,10 @@ green.
   minimal and document the dependency.
 - Implement `heuristic` declarations in `.oven` with `report(...)` findings and
   evidence chains.
+- Expose the declared-view queries the heuristics need: `taint(value)` and
+  `dataflow(value)` over the TypedIR, `sees(party, value)` and
+  `exposed_in_transcript(value)` using the protocol model and the transcript
+  shape. These are answers computed from a declared view, not claims.
 - Port representative existing checks as scripts to prove the API is enough:
   nonce/IV reuse (direct, aliased, via helper/scheme, in loops/manual rounds),
   deterministic encryption, small keyspace/low-entropy sampling, key reuse
@@ -589,6 +763,14 @@ chain and evidence location.
 - Build the evaluator oracle harness and clean-instance replay. Ensure secret
   values are not visible to the attack script except through declared oracles;
   record every oracle query for replay.
+- Implement the view runtime and visibility queries from section 4.2:
+  `public_parameters`, `transcript.messages`, `party_state`/`intermediate`,
+  `view(party)`, `view(public)` (symbolic services), `view(leaked(site))`,
+  `view(fault(...))` (model-level), and `view(side_channel(...))` (model-only).
+  Record the view kind and parameters in the witness; replay re-applies it.
+  Unknown views and attempts to read outside a declared view fail closed with
+  a named reason. The evaluator work needed for leak and fault views is part
+  of this phase's design and is reviewed against the semantic core.
 - Reference attacks as executable scripts and tests:
   - Saffron/ElGamal CCA re-randomization with a decryption oracle;
   - one-time pad / two-time pad plaintext recovery;
@@ -598,6 +780,12 @@ chain and evidence location.
   - Vigenere/Caesar chosen-plaintext recovery;
   - negative controls (AES-GCM with fresh nonces, honest CTR, random cipher)
     must not yield verified `BURNT`.
+- Reference view-based recipes (scripts, not built-in detectors): transcript
+  binding and domain separation, commitment opening, Fiat--Shamir hash inputs,
+  key confirmation, identity misbinding, unknown-key share, parallel sessions,
+  state rollback, session-ID collisions, nonce/replay/session mix-up, and
+  model-level fault attacks (Bellcore RSA-CRT, ECDSA fault, round skip, bit
+  flip, zero register).
 - Spoofing/budget/timeout cases: attacks that special-case fixed probes, exceed
   budgets, return malformed output, or claim unearned advantages must not be
   `BURNT`.
@@ -634,9 +822,19 @@ metadata; budget overflow is honest and inconclusive.
 ### Phase 5 -- Solver/search SDK for symmetric and algebraic analysis
 
 - Expose round/function model extraction from `BitWordIR`, bit-vector ops,
-  S-box declarations and tables, derived DDT/LAT/BCT.
+  S-box declarations and tables, derived DDT/LAT/BCT, the cipher structure
+  views (`rounds()`, `state_after(round)`, `round_function`, `key_schedule`,
+  S-box, permutation, constants), and the helper list of section 4.9: ACT,
+  branch number, bijectivity, ANF, ARX carry tracing, XOR-versus-modular
+  difference conversion, carry probability, key-schedule helpers, mode
+  helpers, search templates and stream-cipher helpers.
 - Implement `search` scripts with solver host calls (native pure-Rust SAT/MILP
   where available, plus solver backends) and model/witness extraction.
+- Ship the reference recipes that use the helpers: DES weak/semi-weak keys and
+  the complementation property, 2DES/3DES meet-in-the-middle, AES S-box and
+  integral (Square) property check, GCM nonce-reuse polynomial root finding,
+  Poly1305 one-time-key reuse forgery, ChaCha nonce-reuse keystream recovery,
+  stream-cipher linear complexity and correlation helpers.
 - Reference search scripts:
   - differential trail search on a small SPN (and a known suboptimal trail is
     found);
@@ -689,6 +887,13 @@ Acceptance: external fixtures behave; no external output can directly produce
   back-translation and native replay.
 - Add test-vector/implementation hooks (Wycheproof, NIST ACVP/CAVP, KATs,
   optional Kani/CBMC/SAW/Jasmin/etc. adapters through the external protocol).
+- Add the native classical/statistics helper pack (language models, chi-square,
+  IoC, entropy, mutual information, autocorrelation, Kasiski/Friedman, crib
+  dragging, substitution hill-climbing/MCMC, affine/linear solvers, classical
+  cipher simulators, randomness screens, confidence intervals, null models,
+  multiple-testing correction) and the hash/MAC/KDF, number-theory/EC/ZK and
+  RNG helper packs from section 4.9. Every result carries its evidence class;
+  statistics never become `BURNT`.
 - Add reproducible artifact bundle format, pinned-environment/CI recipe,
   run caching, parallel sweep runner, and migration recipes/benchmarks.
 - Document the adoption ladder: journal/notebook import -> hybrid external
@@ -699,7 +904,9 @@ offline; imported models match source behavior on a test corpus and extraction
 mismatches are rejected; no external export path bypasses evidence/replay;
 the documented native `.oven` path covers the reference workflows without
 requiring external installs, except explicitly optional solver/literature
-integrations.
+integrations; the statistical and classical helpers produce their declared
+evidence classes and pass the negative controls; helper outputs cannot reach
+`BURNT` without the replay kernel.
 
 ### Phase 7 -- CLI, bake, diagnostics, docs, and compatibility
 
@@ -732,6 +939,12 @@ verified-attack-blocks-claim and heuristic-does-not-block-claim.
 - Validate the reference workload matrix (section 7.4): run each workload
   end-to-end, record time/tool/dependency/evidence class, and update
   `reports/workload-matrix.md` with pass/fail and limitations.
+- Ship the worked recipe suite: Caesar/Vigenere/substitution, ECB/CBC/GCM
+  nonce reuse, ECDSA nonce reuse, RSA padding oracle, DES weak keys and 2DES
+  MITM, ChaCha nonce reuse, Poly1305 one-time-key reuse, hash length
+  extension, weak Fiat--Shamir, and one view-based protocol recipe. Each recipe
+  states command, view or threat model, expected evidence class and the
+  negative control.
 - Produce `reports/historical-replication.md` with the scoreboard and model
   fidelity notes; run independent audit (section 8).
 
@@ -884,6 +1097,14 @@ exits non-zero while any required row fails.
 
 - Positive attacks must report a measured advantage/success ratio or exact
   predicate, not a hard-coded `1.0` literal.
+- Statistical candidate decisions use a pre-registered sample size and
+  confidence level (or an exact computation) calibrated against a null model;
+  no fixed magic threshold. Negative controls include random ciphertext, OTP
+  with fresh randomness, fresh nonce, honest AES-GCM and the clean fixed
+  version of every historical attack.
+- Statistical results never become `BURNT`; every `BURNT` has a concrete
+  witness accepted by the replay kernel's typed verifier under its declared
+  view.
 - Negative controls must produce zero verified witnesses.
 - Every `BURNT` result in the entire corpus must be traceable to a replay
   verifier acceptance record; a corpus audit script enumerates this.
@@ -904,8 +1125,8 @@ lists. Classes:
 
 | ID | Reference workload | Minimum acceptance class | Primary path |
 |---|---|---|---|
-| W01 | Audit a protocol/scheme for nonce, IV, key, and randomness misuse | Native-only | `heuristic` scripts over TypedIR/dataflow + suite ranges |
-| W02 | Write and replay a dynamic attack (CCA malleability, two-time pad, Schnorr nonce reuse, textbook RSA) | Native-only | `attack` scripts + oracle runtime + replay verifier |
+| W01 | Audit a protocol/scheme for nonce, IV, key, and randomness misuse, including visibility of intermediate values | Native-only | `heuristic` scripts over TypedIR/dataflow + declared views + suite ranges |
+| W02 | Write and replay a dynamic attack (CCA malleability, two-time pad, Schnorr nonce reuse, textbook RSA) with a declared view | Native-only | `attack` scripts + explicit view + oracle runtime + replay verifier |
 | W03 | Bind target variables (key/nonce/protocol input) to ranges and sweep | Native-only | `oven attack target.oven with attacksuite.oven` + `param` domains |
 | W04 | Basic differential and linear trail search with concrete witness | Native-only | `search` script + pure-Rust SAT/MILP path; witness replay |
 | W05 | Advanced symmetric families: differential-linear, impossible, boomerang, division property | ProofOven-primary (native path plus optional solvers) | Search SDK + solver adapters |
@@ -918,17 +1139,19 @@ lists. Classes:
 | W12 | Implementation, constant-time, side-channel, fault, or hardware audit | Out of scope / hook only | External tool adapter; documented limitation |
 | W13 | Exploratory math/plotting/notebook work | ProofOven-primary (Python/Sage front end) | Python/Sage package calling ProofOven target/suite |
 | W14 | Migrate a Python/Sage experiment or existing script into a native `.oven` suite | Native-only | `oven import`/scaffold + migration recipes + parity check |
+| W15 | Inspect intermediate values through declared views and check transcript binding, domain separation and visibility (`sees`, `exposed_in_transcript`, `taint`) | Native-only | View/visibility SDK + protocol recipe scripts + replay under the same view |
+| W16 | Classical/statistical analysis and RNG bias checks with calibrated candidates (Caesar/Vigenere/substitution, chi-square/IoC, PRNG state recovery and null controls) | Native-only | Statistics/classical helper pack + `statistical_candidate` evidence class + negative controls |
 
 **Measured targets (approved at G-20-A, provisional):**
 
-- at least **10 of 14** workloads complete end-to-end with ProofOven as the
+- at least **12 of 16** workloads complete end-to-end with ProofOven as the
   primary driver;
-- at least **7 workloads native-only**, including W01-W04, W09, and W14;
+- at least **9 workloads native-only**, including W01-W04, W09, and W14-W16;
 - exactly one declared out-of-scope workload (W12), reachable only via
   documented adapter hooks;
 - every workload records exact command, wall time, tool versions/dependencies,
   evidence class, and limitations in `reports/workload-matrix.md`;
-- no core workload (W01-W04, W09, W14) may require an optional external
+- no core workload (W01-W04, W09, W14-W16) may require an optional external
   dependency in its documented primary path.
 
 If a workload misses its class at a gate, it is reported as a plan gap; do not
@@ -1012,6 +1235,11 @@ approved at G-20-A):
 | HIST-18 | KRACK WPA2 key reinstallation | Vanhoef-Piessens 2017 | adapter stateful symbolic (Tamarin/DeepSec) | patched handshake control; model abstraction reviewed |
 | HIST-19 | Dual_EC_DRBG backdoor | Checkoway et al. 2014 | out_of_scope/model_only unless feasible | document model boundary |
 | HIST-20 | Heartbleed memory disclosure (2014) | CVE-2014-0160 | out_of_scope (implementation memory bug) | demonstrates correct boundary: not a protocol-crypto model attack |
+| HIST-21 | DES weak/semi-weak keys and complementation; 2DES/3DES meet-in-the-middle | DES/2DES literature (verify primary sources in Phase 0/1) | native search + recipe | 3DES with sufficient keying control; no cheap key recovery |
+| HIST-22 | Poly1305 one-time-key/nonce reuse tag forgery | Poly1305 (Bernstein 2005) and reuse literature (verify) | native algebraic | fresh one-time-key control |
+| HIST-23 | ChaCha/AES-CTR nonce reuse keystream reuse | ChaCha (Bernstein 2008); CTR mode literature | native dynamic + recipe | fresh-nonce control |
+| HIST-24 | Merkle--Damgård length extension on a naive hash MAC | Merkle 1989; Damgård 1989; length-extension literature | native recipe (hash helper) | HMAC/fixed control |
+| HIST-25 | Weak Fiat--Shamir / Frozen Heart transcript omissions | Bernhard--Pereira--Warinschi 2012; Frozen Heart disclosures 2022 | native heuristic/recipe over views | domain-separated, full transcript control |
 
 **Corpus targets (provisional, approved at G-20-A):**
 
@@ -1186,14 +1414,18 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 2. All fixture families in section 7 pass, with zero verified false positives
    on controls. Every `BURNT` in the corpus has a replay acceptance record.
 3. A user can write and run a new `.oven` heuristic, a dynamic attack with an
-   oracle, and a differential-trail search without editing compiler code.
+   oracle and a declared view, and a differential-trail search without editing
+   compiler code. The view is recorded in the witness and replay uses the same
+   view. A statistical or classical helper produces a `statistical_candidate`
+   with its calibration and never `BURNT`.
 4. A user can define a scheme/protocol target and a separate attack suite, run
    `oven attack <target.oven> with <attacksuite.oven>`, bind target variables
    by resolved selector, and sweep declared value ranges with recorded
    domains, coverage, assignments, and evidence classes.
 5. A user can run a Python/Sage external script through the documented
    protocol; unverified external output cannot become `BURNT` or affect a proof
-   verdict.
+   verdict. Every `BURNT` is accepted by a typed replay-kernel verifier bound
+   to the target, script and view digests.
 6. No substring/name-based decision in new workbench code or ported scripts;
    lints/gates enforce fail-closed budgets, fresh random probes, and measured
    advantage.
@@ -1208,8 +1440,8 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
    ACVP/KAT hook works offline; reference workflows complete natively in
    `.oven` without mandatory external installs.
 10. **Workload matrix:** section 7.4 targets are met and published in
-    `reports/workload-matrix.md` (at least 10/14 ProofOven-primary, at least
-    7 native-only including W01-W04/W09/W14, W12 documented out-of-scope/hook
+    `reports/workload-matrix.md` (at least 12/16 ProofOven-primary, at least
+    9 native-only including W01-W04/W09/W14-W16, W12 documented out-of-scope/hook
     only, no core workload requiring optional external installs), with exact
     commands/times/dependencies/evidence recorded.
 11. **Historical replication:** section 7.5 corpus is fully triaged and
@@ -1237,8 +1469,10 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 - Turning heuristics into proofs. A `NO FINDING` from any script is never a
   security proof.
 - Verifying native primitive implementations, side-channel resistance, or
-  physical attacks in this spec. (The SDK leaves room for external constant-time
-  tools later.)
+  physical attacks in this spec. Abstract, model-only leak, fault and
+  side-channel views are in scope and are labelled as such; real timing, cache,
+  power or hardware measurements are not. (The SDK leaves room for external
+  constant-time tools later.)
 - Replacing EasyCrypt/CryptoVerif/Tamarin/ProVerif with native engines; spec 17
   governs reference-tool integration, and spec 20 adds adapters around the
   proofoven workbench rather than making any external tool the primary UI.
@@ -1247,6 +1481,15 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
   reproducible.
 - Implementing full implementation-verification or side-channel toolchains in
   this spec; adapters/hooks only, with external tools invoked separately.
+- Building a new symbolic protocol engine inside the workbench. `view(public)`
+  uses the existing Horn/MSR/diff services or the reference engines from spec
+  17/21; if none is available the view is unavailable and labelled.
+- Turning runtime taint into a new language-level type system. The workbench
+  exposes IR dataflow queries and transcript provenance; a true runtime taint
+  tag would be a semantic-core change outside this spec.
+- Statistical or heuristic results reaching `BURNT` without a concrete witness
+  accepted by the replay kernel, or a helper's output deciding a verdict on
+  its own.
 - Requiring Sage, Python, Gurobi, GPL tools, or any optional backend for the
   core native `.oven` workflow (heuristic scripts, dynamic attacks, suite
   ranges, differential trail basics, replay).
