@@ -3001,6 +3001,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         meaning: "A `LeanWitnessV2` hop has `live_verified: false` (cannot be accepted offline by pure-Rust `proofoven-certcheck` without live Lean 4 auditing)",
         recommended_fix: "Verify the certificate with `--certify-lean` / `--certify-both` (or `oven verify-cert --lean` / `--both`) so Lean 4 audits the theorem and its axiom cone",
     },
+    DiagnosticSpec {
+        code: "E_ZK_WITNESS_MISSING",
+        severity: Severity::Error,
+        verdict_hint: "`🔥 BURNT`",
+        category: DiagnosticCategory::CryptanalysisProtocolZk,
+        emitter_crate: "proofoven-cryptanalysis",
+        status: DiagnosticStatus::Active,
+        meaning: "A protocol step uses a zero-knowledge proof whose witness is never bound or supplied by the proving party (distinct from `E_PROOF_SIM_FAIL` transcript divergence)",
+        recommended_fix: "Bind the witness in the proving party's scope and pass it to the proof (e.g. `ZKP.prove(stmt, witness)`)",
+    },
     // ── Wave 5 (Spec 13 Phase 11 Step 4): resolved-identity estimator, notion resolution, keyspace ──
     DiagnosticSpec {
         code: "E_PROVER_UNKNOWN_NOTION",
