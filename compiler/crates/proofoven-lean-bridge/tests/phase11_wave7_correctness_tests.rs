@@ -5,8 +5,8 @@ use proofoven_lean_bridge::{
     V3_ALLOWED_AXIOMS,
 };
 use proofoven_certcheck::core_v3_correct::{
-    check_correct_cert_v3, check_correct_cert_v3_json, sanitize_lean_ident, CExpr,
-    ProofCertificateV3Correct,
+    check_correct_cert_v3, check_correct_cert_v3_json, sanitize_lean_ident, CExpr, CorrectProof,
+    DerivedRule, ProofCertificateV3Correct,
 };
 use std::path::PathBuf;
 
@@ -130,4 +130,173 @@ fn strict_json_rejects_unknown_fields_and_duplicate_keys() {
     assert_eq!(sanitize_lean_ident("XorOtp_correct"), "XorOtp_correct");
     let _ = CExpr::Err;
     let _: Option<ProofCertificateV3Correct> = None;
+}
+
+
+#[test]
+fn derived_decrypt_fixtures_certify_rust_and_lean() {
+    for rel in [
+        "tests/phase11_wave7/derived/derived_caesar.oven",
+        "tests/phase11_wave7/derived/derived_toy_spn.oven",
+        "tests/phase11_wave7/derived/derived_feistel.oven",
+    ] {
+        let ir = compile(rel);
+        let outcomes = synthesize_correct_v3_for_ir(&ir);
+        assert_eq!(outcomes.len(), 1, "{rel}");
+        let (_, res) = &outcomes[0];
+        let out = res
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{rel}: derived lowering failed: {e}"));
+        assert!(
+            out.rust_accepted,
+            "{rel}: rust certcheck failed: {:?}",
+            out.failure_reason
+        );
+        let cert = out.certificate.as_ref().expect("derived cert present");
+        assert_eq!(cert.proof.kind_label(), "derived_steps");
+        let json = serde_json::to_string_pretty(cert).unwrap();
+        let parsed = check_correct_cert_v3_json(&json);
+        assert!(parsed.accepted, "{rel}: strict JSON rejected: {:?}", parsed.error);
+        let lean = certify_correct_v3_with_lean(cert, Some(&lean_root()));
+        assert!(
+            lean.accepted,
+            "{rel}: Lean rejected: {:?}\nstderr:\n{}\nsource:\n{}",
+            lean.error, lean.stderr, lean.lean_source
+        );
+        assert!(lean.forbidden_axioms.is_empty(), "{rel}");
+        for ax in &lean.axioms {
+            assert!(V3_ALLOWED_AXIOMS.contains(&ax.as_str()), "{rel}: axiom {ax}");
+        }
+    }
+}
+
+#[test]
+fn derived_unsupported_rules_fail_closed() {
+    for rel in [
+        "tests/phase11_wave7/derived/derived_mul_unsupported.oven",
+        "tests/phase11_wave7/derived/derived_rotbits_unsupported.oven",
+    ] {
+        let ir = compile(rel);
+        let outcomes = synthesize_correct_v3_for_ir(&ir);
+        assert_eq!(outcomes.len(), 1, "{rel}");
+        let (_, res) = &outcomes[0];
+        match res {
+            Err(msg) => {
+                assert!(
+                    msg.contains("derived inverse step has no kernel lemma")
+                        || msg.contains("not yet supported")
+                        || msg.contains("derived inverse")
+                        || msg.contains("unsupported"),
+                    "{rel}: unexpected unsupported-rule error: {msg}"
+                );
+            }
+            Ok(out) => {
+                assert!(
+                    !out.rust_accepted,
+                    "{rel}: unsupported derived rule was accepted"
+                );
+                assert_eq!(out.proof_kind_label(), "derived_steps");
+                assert!(out.failure_reason.is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn derived_mutated_step_rejected_by_rust_and_lean() {
+    let rel = "tests/phase11_wave7/derived/derived_caesar.oven";
+    let ir = compile(rel);
+    let scheme = ir.schemes.iter().find(|s| s.name == "DerivedCaesar").unwrap();
+    let honest = synthesize_correct_v3_for_scheme(&ir, scheme).unwrap();
+    let cert = honest.certificate.expect("honest derived cert");
+    assert!(check_correct_cert_v3(&cert).accepted);
+
+    let mut mutated = cert.clone();
+    let CorrectProof::Derived { rules } = &mut mutated.proof else {
+        panic!("expected derived proof");
+    };
+    let mut changed = false;
+    for rule in rules.iter_mut() {
+        if let DerivedRule::MapList { inner } = rule {
+            if let DerivedRule::AddMod { other, .. } = inner.as_mut() {
+                *other = CExpr::Xor(
+                    Box::new(CExpr::Var("k".into())),
+                    Box::new(CExpr::NatLit(1)),
+                );
+                changed = true;
+            }
+        }
+    }
+    assert!(changed, "expected AddMod step in Caesar derived rules");
+
+    // Core digest is over the core scheme only, so the proof mutation leaves the
+    // digest intact; rejection must come from proof/kernel checking.
+    assert_eq!(mutated.core_blake3, cert.core_blake3);
+    assert!(!check_correct_cert_v3(&mutated).accepted);
+    let json = serde_json::to_string_pretty(&mutated).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+
+    let lean = certify_correct_v3_with_lean(&mutated, Some(&lean_root()));
+    assert!(
+        !lean.accepted,
+        "mutated derived step was wrongly accepted by live Lean\nsource:\n{}",
+        lean.lean_source
+    );
+    assert!(lean.error.is_some());
+}
+
+trait OutcomeKindLabel {
+    fn proof_kind_label(&self) -> &'static str;
+}
+impl OutcomeKindLabel for proofoven_lean_bridge::CorrectV3Outcome {
+    fn proof_kind_label(&self) -> &'static str {
+        self.certificate
+            .as_ref()
+            .map(|c| c.proof.kind_label())
+            .unwrap_or("")
+    }
+}
+
+
+#[test]
+fn derived_decrypt_body_and_dropped_real_body_rejected_by_rust_and_lean() {
+    let rel = "tests/phase11_wave7/derived/derived_caesar.oven";
+    let ir = compile(rel);
+    let scheme = ir.schemes.iter().find(|s| s.name == "DerivedCaesar").unwrap();
+    let honest = synthesize_correct_v3_for_scheme(&ir, scheme).unwrap();
+    let cert = honest.certificate.expect("honest derived cert");
+    assert!(check_correct_cert_v3(&cert).accepted);
+
+    // Derived decrypt body does not match composeDerivedInv(rules).
+    let mut bad_dec = cert.clone();
+    bad_dec.core.decrypt.body = CExpr::Var("c".into());
+    bad_dec.seal_core_blake3();
+    assert!(!check_correct_cert_v3(&bad_dec).accepted);
+    let json = serde_json::to_string_pretty(&bad_dec).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+    let lean = certify_correct_v3_with_lean(&bad_dec, Some(&lean_root()));
+    assert!(
+        !lean.accepted,
+        "decrypt-body mutant was wrongly accepted by live Lean\nsource:\n{}",
+        lean.lean_source
+    );
+
+    // Real encrypt/decrypt bodies but proof trace omitted a real step.
+    let mut dropped = cert.clone();
+    if let CorrectProof::Derived { rules } = &mut dropped.proof {
+        assert!(!rules.is_empty());
+        rules.pop();
+    } else {
+        panic!("expected derived proof");
+    }
+    dropped.seal_core_blake3();
+    assert!(!check_correct_cert_v3(&dropped).accepted);
+    let json = serde_json::to_string_pretty(&dropped).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+    let lean = certify_correct_v3_with_lean(&dropped, Some(&lean_root()));
+    assert!(
+        !lean.accepted,
+        "dropped-step certificate was wrongly accepted by live Lean\nsource:\n{}",
+        lean.lean_source
+    );
 }

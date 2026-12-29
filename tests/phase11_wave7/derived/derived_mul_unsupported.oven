@@ -1,0 +1,12 @@
+// Spec 13 Step 7 (Wave 7): derived rule with no kernel lemma must fail closed at L3.
+level L3
+
+scheme DerivedMulUnsupported is SymEnc:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+
+  fn encrypt(pt: Z_26, k: Z_26) -> Z_26:
+    (pt * k) % 26
+
+  decrypt = encrypt^-1

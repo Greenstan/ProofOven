@@ -3,10 +3,10 @@
 //! `lean/ProofOven/Kernel/CoreV3Correct.lean`.
 
 use proofoven_certcheck::core_v3_correct::{
-    check_correct_cert_v3, check_correct_cert_v3_json, correct_domains_within_exhaustive_budget,
-    emit_lean_v3_correct_module, sanitize_lean_ident, CCMethod, CCScheme, CCKind, CDomain, CExpr,
-    CorrectProof, ProofCertificateV3Correct, CORE_V3_CORRECT_KIND,
-    CORE_V3_CORRECT_SCHEMA_VERSION,
+    check_correct_cert_v3, check_correct_cert_v3_json, compose_derived_fwd, compose_derived_inv,
+    correct_domains_within_exhaustive_budget, emit_lean_v3_correct_module, flatten_derived_rules,
+    sanitize_lean_ident, CCMethod, CCScheme, CCKind, CDomain, CExpr, CorrectProof, DerivedRule,
+    ProofCertificateV3Correct, CORE_V3_CORRECT_KIND, CORE_V3_CORRECT_SCHEMA_VERSION,
 };
 
 fn var(s: &str) -> CExpr {
@@ -417,4 +417,265 @@ fn lean_emitter_and_identifier_sanitizer() {
     assert_eq!(sanitize_lean_ident("my-scheme.correct"), "my_scheme_correct");
     assert_eq!(sanitize_lean_ident("9lives"), "m9lives");
     assert_eq!(sanitize_lean_ident("theorem"), "po_theorem");
+}
+
+
+// ---------------------------------------------------------------------------
+// 5. Derived inverse step rules (Tier C trace mirror)
+// ---------------------------------------------------------------------------
+
+fn derived_scheme(kd: CDomain, md: CDomain, rules: &[DerivedRule]) -> CCScheme {
+    let enc = compose_derived_fwd(rules, var("m"));
+    let dec = compose_derived_inv(rules, var("c"));
+    scheme(CCKind::SymEnc, kd, md, enc, dec)
+}
+
+fn accept_derived(kd: CDomain, md: CDomain, rules: Vec<DerivedRule>) {
+    let core = derived_scheme(kd, md, &rules);
+    assert_accepts(core, CorrectProof::Derived { rules });
+}
+
+#[test]
+fn derived_rules_cover_xor_mod_rotate_permute_sbox_feistel_and_swap() {
+    accept_derived(
+        CDomain::AnyNat,
+        CDomain::AnyNat,
+        vec![DerivedRule::XorScalar { other: var("k") }],
+    );
+    accept_derived(
+        CDomain::ListOf(Box::new(CDomain::Nat(256)), Some(2)),
+        CDomain::ListOf(Box::new(CDomain::Nat(256)), Some(2)),
+        vec![DerivedRule::XorList { other: var("k") }],
+    );
+    accept_derived(
+        CDomain::Nat(26),
+        CDomain::Nat(26),
+        vec![DerivedRule::AddMod { q: 26, other: var("k"), lhs_data: true }],
+    );
+    accept_derived(
+        CDomain::Nat(26),
+        CDomain::Nat(26),
+        vec![DerivedRule::SubMod { q: 26, other: var("k"), lhs_data: true }],
+    );
+    accept_derived(
+        CDomain::Nat(26),
+        CDomain::Nat(26),
+        vec![DerivedRule::SubMod { q: 26, other: var("k"), lhs_data: false }],
+    );
+    accept_derived(
+        CDomain::Nat(26),
+        CDomain::ListOf(Box::new(CDomain::Nat(26)), None),
+        vec![DerivedRule::MapList {
+            inner: Box::new(DerivedRule::AddMod {
+                q: 26,
+                other: var("k"),
+                lhs_data: true,
+            }),
+        }],
+    );
+    accept_derived(
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(256)), None),
+        vec![DerivedRule::RotList { left: true, amount: nat(1) }],
+    );
+    accept_derived(
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(256)), Some(3)),
+        vec![DerivedRule::ReverseList],
+    );
+    accept_derived(
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(4)), Some(4)),
+        vec![DerivedRule::Permute {
+            perm: vec![1, 2, 0, 3],
+            inv: vec![2, 0, 1, 3],
+        }],
+    );
+    accept_derived(
+        CDomain::Nat(2),
+        CDomain::Nat(2),
+        vec![DerivedRule::Sbox {
+            table: vec![1, 0],
+            inv_table: vec![1, 0],
+        }],
+    );
+    accept_derived(
+        CDomain::Nat(8),
+        CDomain::Pair(Box::new(CDomain::Nat(8)), Box::new(CDomain::Nat(8))),
+        vec![
+            DerivedRule::Feistel { f: xor(var("__x"), var("k")) },
+            DerivedRule::Feistel { f: xor(var("__x"), var("k")) },
+        ],
+    );
+    accept_derived(
+        CDomain::Nat(1),
+        CDomain::Pair(Box::new(CDomain::Nat(2)), Box::new(CDomain::Nat(4))),
+        vec![DerivedRule::SwapPair],
+    );
+    accept_derived(
+        CDomain::Nat(4),
+        CDomain::ListOf(Box::new(CDomain::Nat(4)), None),
+        vec![
+            DerivedRule::RotList { left: true, amount: nat(1) },
+            DerivedRule::MapList {
+                inner: Box::new(DerivedRule::AddMod {
+                    q: 4,
+                    other: var("k"),
+                    lhs_data: true,
+                }),
+            },
+        ],
+    );
+}
+
+#[test]
+fn derived_loop_flatten_reverses_values_and_substitutes_var() {
+    let loop_rule = DerivedRule::Loop {
+        values: vec![0, 1],
+        var: "r".to_string(),
+        body: vec![DerivedRule::XorScalar {
+            other: CExpr::Index(Box::new(var("k")), Box::new(var("r"))),
+        }],
+    };
+    let flat = flatten_derived_rules(&[loop_rule]);
+    assert_eq!(flat.len(), 2);
+    match &flat[0] {
+        DerivedRule::XorScalar { other } => {
+            assert_eq!(
+                other,
+                &CExpr::Index(Box::new(var("k")), Box::new(nat(1)))
+            );
+        }
+        _ => panic!("unexpected flattened rule"),
+    }
+    match &flat[1] {
+        DerivedRule::XorScalar { other } => {
+            assert_eq!(
+                other,
+                &CExpr::Index(Box::new(var("k")), Box::new(nat(0)))
+            );
+        }
+        _ => panic!("unexpected flattened rule"),
+    }
+}
+
+#[test]
+fn derived_mutated_step_and_unsupported_rules_rejected_by_rust_and_strict_json() {
+    // Mutate an Sbox inverse table on an otherwise honest certificate.
+    let rules = vec![DerivedRule::Sbox {
+        table: vec![1, 0],
+        inv_table: vec![1, 0],
+    }];
+    let core = derived_scheme(CDomain::Nat(2), CDomain::Nat(2), &rules);
+    let mut cert = cert_for(core, CorrectProof::Derived { rules });
+    if let CorrectProof::Derived { rules } = &mut cert.proof {
+        if let DerivedRule::Sbox { inv_table, .. } = &mut rules[0] {
+            *inv_table = vec![0, 1];
+        } else {
+            panic!("expected sbox rule");
+        }
+    }
+    assert!(!check_correct_cert_v3(&cert).accepted);
+    let json = serde_json::to_string(&cert).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+
+    // Mutate a rotated step's direction; body equality and domain chain fail.
+    let rules = vec![DerivedRule::RotList { left: true, amount: nat(1) }];
+    let core = derived_scheme(
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(256)), None),
+        &rules,
+    );
+    let mut cert = cert_for(core, CorrectProof::Derived { rules });
+    if let CorrectProof::Derived { rules } = &mut cert.proof {
+        rules[0] = DerivedRule::RotList { left: false, amount: nat(1) };
+    }
+    assert!(!check_correct_cert_v3(&cert).accepted);
+
+    // Reverse the order of a composed step list while leaving core fixed.
+    let rules = vec![
+        DerivedRule::RotList { left: true, amount: nat(1) },
+        DerivedRule::MapList {
+            inner: Box::new(DerivedRule::AddMod {
+                q: 4,
+                other: var("k"),
+                lhs_data: true,
+            }),
+        },
+    ];
+    let core = derived_scheme(
+        CDomain::Nat(4),
+        CDomain::ListOf(Box::new(CDomain::Nat(4)), None),
+        &rules,
+    );
+    let mut cert = cert_for(core, CorrectProof::Derived { rules });
+    if let CorrectProof::Derived { rules } = &mut cert.proof {
+        rules.reverse();
+    }
+    assert!(!check_correct_cert_v3(&cert).accepted);
+
+    // Unsupported and Loop rules must fail closed at the kernel checker.
+    let core = derived_scheme(CDomain::Nat(26), CDomain::Nat(26), &[]);
+    let unsupported = cert_for(core.clone(), CorrectProof::Derived {
+        rules: vec![DerivedRule::Unsupported],
+    });
+    assert!(!check_correct_cert_v3(&unsupported).accepted);
+    let looped = cert_for(core, CorrectProof::Derived {
+        rules: vec![DerivedRule::Loop {
+            values: vec![0],
+            var: "r".to_string(),
+            body: vec![DerivedRule::SwapPair],
+        }],
+    });
+    assert!(!check_correct_cert_v3(&looped).accepted);
+    let _ = var("");
+}
+
+
+#[test]
+fn derived_body_mismatch_and_dropped_rule_are_rejected() {
+    let rules = vec![
+        DerivedRule::RotList { left: true, amount: nat(1) },
+        DerivedRule::MapList {
+            inner: Box::new(DerivedRule::AddMod {
+                q: 4,
+                other: var("k"),
+                lhs_data: true,
+            }),
+        },
+    ];
+    let kd = CDomain::Nat(4);
+    let md = CDomain::ListOf(Box::new(CDomain::Nat(4)), None);
+    let honest_core = derived_scheme(kd.clone(), md.clone(), &rules);
+    assert!(check_correct_cert_v3(&cert_for(
+        honest_core.clone(),
+        CorrectProof::Derived { rules: rules.clone() }
+    ))
+    .accepted);
+
+    // Derived decrypt body does not equal composeDerivedInv(rules).
+    let mut bad_dec = honest_core.clone();
+    bad_dec.decrypt.body = bad_dec.encrypt.body.clone();
+    let cert = cert_for(bad_dec, CorrectProof::Derived { rules: rules.clone() });
+    assert!(!check_correct_cert_v3(&cert).accepted);
+    let json = serde_json::to_string(&cert).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+
+    // Real encrypt body but proof drops one step: canonical body mismatch.
+    let dropped_rules = vec![rules[0].clone()];
+    let cert = cert_for(
+        honest_core.clone(),
+        CorrectProof::Derived { rules: dropped_rules.clone() },
+    );
+    assert!(!check_correct_cert_v3(&cert).accepted);
+    let json = serde_json::to_string(&cert).unwrap();
+    assert!(!check_correct_cert_v3_json(&json).accepted);
+
+    // A forged certificate can be internally self-consistent with a dropped
+    // rule; source binding must catch it (tested at the CLI layer). At the
+    // certcheck layer, any mismatch between encrypt body and composeFwd fails.
+    let mut bad_enc = honest_core;
+    bad_enc.encrypt.body = var("m");
+    let cert = cert_for(bad_enc, CorrectProof::Derived { rules });
+    assert!(!check_correct_cert_v3(&cert).accepted);
 }
