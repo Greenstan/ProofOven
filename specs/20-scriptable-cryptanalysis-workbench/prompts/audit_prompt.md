@@ -72,7 +72,24 @@ security verdict or evidence class.
    - Are external/unverified witnesses rejected or labelled correctly?
    - Do negative controls remain clean (no false `BURNT`)?
 
-5. **Solver/search SDK and symmetric analysis**
+5. **Attack suites and target-variable value ranges**
+   - Does `oven attack <target.oven> with <attacksuite.oven>` parse, resolve
+     selectors against the target TypedIR, and type-check domains correctly?
+   - Are missing/ambiguous/derived/unsupported selectors errors? Are bindings
+     applied only at the intended site, with provenance recorded?
+   - Can an out-of-domain assignment (outside declared type, keygen support, or
+     protocol input domain) become verified `BURNT`, or is it classified as an
+     out-of-domain probe/warning?
+   - Are domain cardinality, exhaustive-vs-sampled mode, coverage, trials,
+     seed policy, and success profiles reported honestly (no silent truncation
+     or cherry-picked assignments)?
+   - Does replay re-check the concrete assignment and fresh randomness of all
+     unbound sites? Are suite digest, `--param` overrides, and resolution table
+     bound into evidence/receipts?
+   - Can a suite define proof claims, alter target theorem statements, or
+     override proof-checker settings?
+
+6. **Solver/search SDK and symmetric analysis**
    - Are trail/model weights and probability semantics correct?
    - Are witnesses (differential pairs/quartets, linear samples, integral
      distinguishers, lattice/HNP models) replayed against the actual `.oven`
@@ -82,7 +99,7 @@ security verdict or evidence class.
    - Are timeouts/budget exhaustion classified `INCONCLUSIVE`, never
      "no attack found"?
 
-6. **External script protocol and sandbox**
+7. **External script protocol and sandbox**
    - Can a Python/Sage script claim success, alter stdio/JSON to change class,
      escape its working directory, read environment secrets, use network, or
      exhaust resources?
@@ -90,14 +107,14 @@ security verdict or evidence class.
    - Are malformed/oversized/injected outputs handled safely in terminal,
      JSON, SARIF, LaTeX, and Lean emission paths?
 
-7. **Integration and compatibility**
+8. **Integration and compatibility**
    - Do legacy `detector` / `attack_model` / `--plugin` paths still behave?
    - Do spec 16 and 18 manifests and the existing correctness/examples suites
      retain expected results? Any unreviewed verdict changes?
    - Are docs, CLI help, diagnostics registry, JSON/SARIF, and actual runtime
      behaviour in parity? Are horizon receipts complete?
 
-8. **Plan fidelity and scope**
+9. **Plan fidelity and scope**
    - What plan items are claimed complete but not actually implemented or
      tested?
    - Are non-goals kept (no proof-side claims, no side-channel promises, no

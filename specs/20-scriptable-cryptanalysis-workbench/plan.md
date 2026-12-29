@@ -136,6 +136,9 @@ The SDK must expose, at minimum:
 
 - target selection (scheme method, function, protocol, scenario, concrete
   target);
+- explicit binding/lookup of target variables (scheme/protocol/function
+  parameters, protocol inputs, `<-$` / `uniform` sampling sites) for
+  analyst-declared value domains and sweeps (section 4.8);
 - threat model / oracle declarations and query accounting;
 - fresh randomness from the engine's RNG (OS entropy by default for attack
   runs; explicit `--seed` for reproducible runs, labelled deterministic);
@@ -230,8 +233,14 @@ recorded in JSON and the horizon receipt.
 
 - `oven check`: runs matching heuristic scripts (local + registered), reports
   warnings with dataflow chains; never `BURNT`.
-- `oven attack --script <path>`: discovers and runs scripts by kind; `--plugin`
-  remains an alias for legacy detectors; `--pillar` remains for built-ins.
+- `oven attack <target.oven> with <attacksuite.oven>`: loads a suite file and
+  runs its declared attacks/heuristics/search scripts against the target with
+  declared target-variable value ranges (section 4.8). Modifiers: `--suite
+  <name>`, `--attack <name>`, `--param <selector>=<domain>` (repeatable),
+  `--trials <n>`, `--seed <n>`, `--format json|sarif`.
+- `oven attack --script <path>`: discovers and runs a single script by kind;
+  `--plugin` remains an alias for legacy detectors; `--pillar` remains for
+  built-ins.
 - `oven bake`: folds verified attack findings into the existing verdict
   aggregation rules; heuristic warnings are shown but do not silently change a
   proof verdict. If a script finds a verified attack in a theorem's game, it
@@ -242,6 +251,105 @@ recorded in JSON and the horizon receipt.
   reason), and every `INCONCLUSIVE`/unverified result.
 - LSP/IDE: diagnostics for heuristic findings, hover/quick-fix pointing at the
   producing script and location, no automatic `BURNT` from heuristics.
+
+### 4.8 Attack suites and target-variable value ranges
+
+A cryptanalyst should be able to define a protocol/scheme in the target file,
+write attacks and value domains in a separate suite file, and run:
+
+```sh
+oven attack test.oven with attacksuite.oven
+```
+
+`test.oven` defines the target (`scheme`, `protocol`, `scenario`, `fn`, etc.).
+`attacksuite.oven` defines attacks, heuristics, search scripts, helper
+functions, and explicit range declarations over variables found in the target.
+The suite is data plus untrusted script code under the same evidence and replay
+boundary as any other script; it cannot emit proofs or unverified `BURNT`.
+
+**Target selectors.** A range is bound to a target site by a resolved selector,
+not by implicit name matching:
+
+- `Scheme.method.param` (for example `Saffron.encrypt.key`);
+- `Protocol.round[N].Party.var` or `Protocol.input.var`;
+- `fn_name.param`, `scenario.<name>.input.<name>`, and top-level protocol
+  inputs;
+- stable IDs for `<-$` / `uniform` sampling sites (for example
+  `Protocol.round[1].A.nonce@sample`).
+
+Selectors are resolved against the TypedIR and type-checked. Missing,
+ambiguous, derived/unsupported, or non-bindable sites are errors
+(`E_SUITE_SELECTOR_*`), not silently ignored. The V1 bindable-site whitelist is:
+function/scheme-method parameters, protocol/scenario inputs, and random
+sampling sites. Binding derived locals/struct fields/aliases is deferred;
+unsupported sites fail closed.
+
+**Domain declarations.** The suite language provides `param` / `domain`
+declarations:
+
+```oven
+suite SaffronCCASuite:
+  param Saffron.encrypt.key in low_entropy(Bits(8))
+  param Protocol.round[1].A.nonce in 0..65536
+  param Saffron.keygen.sk in {0, 1, 2, 3, 2^128 - 1}
+  attack SaffronCCA on Saffron:
+    ...
+```
+
+Domain forms (final grammar in Phase 0 design):
+
+- explicit finite set: `{v1, v2, ...}` with type-checked elements;
+- discrete range: `lo..hi` (integer/modular/byte domains), with cardinality
+  computed and overflow checked;
+- structured ranges: byte/bit slices, bounded vectors, tuples;
+- typed distributions/samplings: `uniform(T)`, `low_entropy(Bits(n))`,
+  `sample(D, n)`, boundary/corner sets (`{0, 1, max, order}` etc.);
+- multiple parameters default to the Cartesian product; `cases` / `zip` binding
+  allows coupled assignments when several variables must vary together;
+- execution mode: `exhaustive` when the finite space fits the declared budget,
+  otherwise `sample(n)`; large exhaustive requests without an explicit budget
+  are `E_SUITE_DOMAIN_TOO_LARGE`, never silently truncated.
+
+**Semantics and fidelity.** A bound domain replaces the value produced at that
+specific target site for each execution, while all other target randomness and
+inputs use their declared behavior. The run records the original source
+(distribution/input) and the substituted value. Every concrete assignment is
+checked against the site's declared type and, where the target defines one,
+its admissible domain/keygen support:
+
+- an in-domain assignment can produce a verified witness and therefore refute
+  a universal claim (`BURNT`) after normal independent replay;
+- an out-of-domain assignment (for example a key value the keygen cannot emit)
+  is reported as an `out_of_domain_probe` warning with the probe assignment;
+  it can be useful for robustness testing but cannot become `BURNT` against the
+  original claim;
+- the witness and replay record include the exact concrete assignment. Other
+  randomized values in replay are fresh; a sweep's success set is never
+  cherry-picked from an unreported subset.
+
+**Reporting.** Suite runs report: suite digest, target digest, selector
+resolution table, domain cardinality, mode (exhaustive/sampled), trials, seed
+policy, coverage, per-assignment success/failure summary, and a success-set
+profile. Results are aggregated per attack and per parameter assignment;
+machine-readable JSON includes assignments and evidence class. Sweeps can be
+interrupted with a budget-exceeded/inconclusive status, never a silent pass.
+
+**Examples.** The suite examples include:
+
+- sweeping a small key/nonce domain for a toy scheme to locate weak keys and
+  recover them;
+- low-entropy protocol nonce range (`0..65536`) against a nonce-sensitive
+  protocol;
+- Saffron CCA attack with no override control vs one that pins a toy nonce
+  range;
+- a control where a long-term key sweep is in-domain and nonce is fresh, to
+  check that sweep machinery does not create false positives.
+
+**Compatibility.** Existing `oven attack <file>` and `--script` remain valid.
+The `with` suite syntax is additive; `--suite`/`--param` are explicit overrides
+and are recorded in the receipt. Attack suites cannot include proof
+certificates, alter target theorem statements, or override proof-checker
+settings.
 
 ---
 
@@ -346,6 +454,31 @@ chain and evidence location.
 Acceptance: every positive attack fixture has an independently replayed
 witness with exact measured success; every negative/spoof fixture is not
 `BURNT`; adversarial trust tests pass.
+
+### Phase 4B -- Attack suites (`with`) and target-variable value ranges
+
+- Implement `.oven` suite files: declarations for `suite`, `param`/domain
+  binding, `attack`, `heuristic`, `search`, and helper functions.
+- Implement the CLI form
+  `oven attack <target.oven> with <attacksuite.oven>` plus `--suite`,
+  `--attack`, `--param`, `--trials`, `--seed`.
+- Implement selector resolution against the TypedIR for bindable sites
+  (scheme/function/protocol/scenario parameters, protocol inputs, `<-$` /
+  `uniform` sampling sites), with stable errors for missing/ambiguous/
+  unsupported selectors.
+- Implement domains (finite set, discrete range, slices, typed distributions,
+  boundary sets, sample(n), exhaustive within budget, Cartesian product and
+  coupled `cases`/`zip` assignments) and strict cardinality/budget checks.
+- Implement the run engine: substitute bound values at target sites, record
+  provenance/assignment, aggregate success profiles, and pass concrete
+  assignments to the replay verifier. Enforce in-domain admission; out-of-domain
+  probes become warnings and never verified `BURNT`.
+- Add suite fixtures and reference suite files (section 7.1 `p*`).
+
+Acceptance: suite CLI golden tests; key/nonce range fixtures produce the
+expected verified witnesses and profiles; out-of-domain probes cannot become
+`BURNT`; controls remain clean; JSON includes selector/domain/coverage
+metadata; budget overflow is honest and inconclusive.
 
 ### Phase 5 -- Solver/search SDK for symmetric and algebraic analysis
 
@@ -502,6 +635,7 @@ exits non-zero while any required row fails.
 |---|---|---|
 | `h*` | Static heuristics and dataflow | `kf01`-style stdlib OTP reuse, user scheme reuse, helper/alias/comprehension reuse; long-term key + fresh IV control clean; protocol-level renamed recv clean; manual-round reuse flagged |
 | `d*` | Dynamic attacks | Saffron CCA rerandomization verified `BURNT`; two-time pad; Schnorr nonce reuse; RSA blinding; deterministic encryption; Vigenere/Caesar; honest AES-GCM and random cipher controls never verified `BURNT` |
+| `p*` | Attack suites and value ranges | `oven attack target.oven with suite.oven`; qualified selector resolution (scheme param, protocol round/input, sample site); finite set, range, slice, distribution, boundary set; exhaustive vs sampled; Cartesian and coupled cases; success profile; out-of-domain probe cannot `BURNT`; unknown/ambiguous/derived selector errors; budget overflow inconclusive; suite digest + provenance in JSON/receipt; CLI `--param` override recorded |
 | `s*` | Solver/search scripts | toy SPN differential trails; AES-like active S-box bound + LRAT; linear trail; impossible differential; boomerang/division sample; invalid trail rejected; timeout = `INCONCLUSIVE` |
 | `x*` | External protocol | Sage/Python script success, fake success, bad JSON, crash, timeout, large output, path traversal, env/network attempt, missing tool version |
 | `t*` | Trust boundary / replay kernel | script emits `BURNT`/advantage/witness with no replay; script reports fake advantage; target digest changes between claim and replay (TOCTOU); replay on fresh random inputs fails; fixed-probe special-casing; oracle leak; budget tampering; duplicate script/registry shadowing |
@@ -615,6 +749,7 @@ specs/20-scriptable-cryptanalysis-workbench/
     design.md
     gate-20-a.md ...
   fixtures/            (created in Phase 1)
+    suites/            (attacksuite.oven examples and bindings)
   manifest.tsv
   tools/
     run_fixtures.py
@@ -646,19 +781,23 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
    on controls. Every `BURNT` in the corpus has a replay acceptance record.
 3. A user can write and run a new `.oven` heuristic, a dynamic attack with an
    oracle, and a differential-trail search without editing compiler code.
-4. A user can run a Python/Sage external script through the documented
+4. A user can define a scheme/protocol target and a separate attack suite, run
+   `oven attack <target.oven> with <attacksuite.oven>`, bind target variables
+   by resolved selector, and sweep declared value ranges with recorded
+   domains, coverage, assignments, and evidence classes.
+5. A user can run a Python/Sage external script through the documented
    protocol; unverified external output cannot become `BURNT` or affect a proof
    verdict.
-5. No substring/name-based decision in new workbench code or ported scripts;
+6. No substring/name-based decision in new workbench code or ported scripts;
    lints/gates enforce fail-closed budgets, fresh random probes, and measured
    advantage.
-6. Spec 16 and 18 manifests and the existing correctness/examples suites retain
+7. Spec 16 and 18 manifests and the existing correctness/examples suites retain
    their expected results (or every changed verdict is reviewed and recorded).
-7. Full docs and CLI/JSON/SARIF/error-message consistency pass the parity
+8. Full docs and CLI/JSON/SARIF/error-message consistency pass the parity
    checks; no undocumented script surface.
-8. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
+9. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
    as limitations with fixtures; audit reports are committed.
-9. Final report states exactly what is experimental, what is verified, what is
+10. Final report states exactly what is experimental, what is verified, what is
    out of scope, and how to reproduce every acceptance number.
 
 ---
@@ -693,7 +832,9 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 | External tools add supply-chain/complexity | Separate process, minimal JSON, version pinning, crypto/tool provenance; GPL invoked as subprocess only |
 | Solver results accepted without proofs | Native replay/checker gate; LRAT/SMT proof checking; otherwise `external_unverified` |
 | Existing spec 16/18 work conflicts | Explicit ownership boundaries; reuse freshness/IR APIs; CI runs all three manifests |
-| Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, one reference each) before extensions |
+| Bound variables change target semantics or accept out-of-domain assignments as `BURNT` | Resolved selectors + type/domain admission checks; provenance and assignment in replay; out-of-domain probes are warnings; suites cannot alter target claims |
+| Parameter sweeps turn into cherry-picked or silently truncated examples | Report domain cardinality, exhaustive vs sampled mode, coverage and full success profile; explicit over-budget errors/inconclusive |
+| Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, suite/range syntax, one reference each) before extensions |
 | Performance/DoS | Declared budgets, timeouts, limits, fuzz tests, no uncontrolled external downloads |
 
 ---
@@ -701,8 +842,8 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 ## 13. Suggested order and size
 
 Phase 0 (1-2 weeks) -> Phase 1 (1 week) -> Phase 2 (1-2 weeks) ->
-Phase 3 (2 weeks) -> Phase 4 (2-3 weeks) -> Phase 5 (2-4 weeks, solver work
-split by family) -> Phase 6 (1-2 weeks) -> Phase 7 (1 week) -> Phase 8
-(1-2 weeks) -> Phase 9 (1 week). Phase 5 can overlap with Phases 6-7 after
-the evidence model is stable. These are planning estimates only; each gate
-re-estimates from measured fixtures.
+Phase 3 (2 weeks) -> Phase 4 (2-3 weeks) -> Phase 4B (1-2 weeks) ->
+Phase 5 (2-4 weeks, solver work split by family) -> Phase 6 (1-2 weeks) ->
+Phase 7 (1 week) -> Phase 8 (1-2 weeks) -> Phase 9 (1 week). Phase 5 can
+overlap with Phases 6-7 after the evidence model is stable. These are
+planning estimates only; each gate re-estimates from measured fixtures.

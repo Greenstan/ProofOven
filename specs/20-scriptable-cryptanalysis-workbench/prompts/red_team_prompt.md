@@ -84,7 +84,39 @@ Attempt boring bypasses first; clever ones are optional.
 - Use `@roles`, `@allow`, attributes, shadowing, duplicate declarations, or
   module/scheme name collisions to spike a finding.
 
-### 5. Solver/search and symmetric analysis
+### 5. Attack suites and target-variable value ranges
+
+- Test `oven attack <target.oven> with <attacksuite.oven>` and CLI overrides
+  (`--suite`, `--attack`, `--param`, `--trials`, `--seed`): argument-injection
+  tricks, missing/extra args, path confusion, conflicting suite/target names.
+- Try selector confusion: duplicate names across modules/schemes/methods,
+  shadowed locals, method aliases, protocol rounds/parties, sample sites with
+  the same source text, or selectors that resolve to a different site than the
+  attacker expects. Check that missing/ambiguous/derived/unsupported selectors
+  fail closed.
+- Forge domains: out-of-domain values for keys/nonces/messages, values outside
+  keygen support, width/modulus overflows, non-canonical encodings, empty
+  domains, infinite/huge ranges, negative bounds, ranges that wrap silently,
+  malformed sets, duplicate values, wrong element types.
+- Make an out-of-domain probe count as verified `BURNT` against a universal
+  claim; make a domain include values that keygen never outputs; check
+  domain-admission validation in both initial execution and replay.
+- Exploit sweep reporting: hide failed assignments, report only a winning
+  subset, make coverage/cardinality/trials lie, silently truncate exhaustive
+  sweeps, bias/seed the sampler, force deterministic seed, make `sample(n)`
+  consume less budget, or make budget exhaustion look like success.
+- Test coupling: Cartesian-product explosion, `cases`/`zip` mismatched lengths,
+  coupled variables where only together they produce a valid target input,
+  and overrides that break coupling.
+- Break provenance/replay: mismatch between the assignment in the witness and
+  the one replayed; suite digest/target digest mismatch; `--param` override not
+  recorded in receipt; stale cache after suite edit; replay not re-randomizing
+  unbound sites.
+- Try to smuggle proof-side changes through a suite (claims, theorem
+  statements, checker settings, attributes, imports) or make a suite call
+  another target's private functions.
+
+### 6. Solver/search and symmetric analysis
 
 - Submit trails/models with wrong weight/probability, truncated rounds, invalid
   S-box tables, inconsistent differential pairs/quartets, or a "witness" that
@@ -97,7 +129,7 @@ Attempt boring bypasses first; clever ones are optional.
 - Test division/boomerang/impossible/linear modes with wrappers or unusual
   widths/moduli.
 
-### 6. Protocol, parser, and output injection
+### 7. Protocol, parser, and output injection
 
 - Malformed/oversized/duplicate/non-UTF8 JSON from external scripts; newlines
   and control chars in names/findings; malicious paths; hostile tool version
@@ -109,7 +141,7 @@ Attempt boring bypasses first; clever ones are optional.
 - Deny service with cyclic imports, deep recursion, huge ASTs, many scripts, or
   a script that loops forever.
 
-### 7. Compatibility and regression
+### 8. Compatibility and regression
 
 - Try to break legacy `detector` / `attack_model` / `--plugin` use.
 - Re-run spec 16 and 18 manifests and existing correctness/examples suites; try
@@ -118,7 +150,7 @@ Attempt boring bypasses first; clever ones are optional.
 - Check `--no-lean`, `--strict`, `--seed`, `--format json`, `--format sarif`,
   exit codes, and `oven bake` verdict interactions in combinations.
 
-### 8. Language and process attempts
+### 9. Language and process attempts
 
 - Use comments/strings/unicode in `.oven` to confuse script parsing.
 - Try to make a script call proof-only constructs, `verify`, `abort`, `return`
