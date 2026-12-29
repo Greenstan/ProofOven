@@ -10,7 +10,7 @@ Declare a file's rigor level with `level L0`..`level L3` (or override on the com
 
 | Level | Name | Permitted Constructs | What `oven bake` Checks |
 | :---: | :--- | :--- | :--- |
-| **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`) |
+| **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`). Calling a `sketch` from code is always an error (`E_CALL_NON_CALLABLE`) at every level; replace it with a concrete `fn` first. |
 | **L1** | **Runnable** | Concrete algebras/params, structured `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
 | **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)` | Adequacy Gates 1-6, structural proof & exact rational bound ledger -> **`◐ PAR-BAKED`** if any `admit` or unchecked tactic remains (`W_PROVER_UNCHECKED_TACTIC`), **`🔥 BURNT`** on broken hops |
 | **L3** | **Strict / Certified** | Zero `sketch`, zero `admit`, zero unchecked tactics, concrete `refine` bounds, proven termination | Full `L3` rules + `proofoven-certcheck` (`--certify-rust`) or Lean 4 (`--certify-lean` / `--certify-both`) + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** when every theorem is verified by a V3 semantic Core certificate (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`), **`◌ PROOFED`** for structurally clean legacy V1/V2 runs outside Slices 1-4, **`◔ UNDERBAKED`** on any unchecked tactic or adequacy gap, **`⚠ BURNT (WEAK)`** when `lambda_prov < target` |
@@ -77,7 +77,7 @@ For any indistinguishability claim (`claim: L ~= R`, `~=_c`, `~=_s`, or `===`), 
 | **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
 | **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
 
-`refine` blocks are parsed as structured entries with a closed field set (`profile`, `target`, `params`, `estimators`); unknown fields or keys are errors. `profile: metric = ...` accepts only `br-fixed` or `mw-workfactor` (invalid metrics are errors, never coerced), `target:` accepts only `[classical|quantum] <positive-integer> bits` (bare `<N> bits` means classical), and a duplicate `refine <target>:` block emits `E_DUPLICATE_DECL`.
+`refine` blocks are parsed as structured entries with a closed field set (`profile`, `target`, `params`, `estimators`); unknown fields or keys are errors. `profile: metric = ...` accepts only `br-fixed` or `mw-workfactor` (invalid metrics are errors, never coerced), `target:` accepts only `[classical|quantum] <positive-integer> bits` (bare `<N> bits` means classical), a duplicate `refine <target>:` block emits `E_DUPLICATE_DECL`, and an orphan `refine` naming no declared theorem/lemma/protocol/functionality/scheme/game/simulator/module emits `E_REFINE_UNKNOWN_TARGET`.
 
 ### `PrimeOrderGroup` Parameter Disambiguation
 

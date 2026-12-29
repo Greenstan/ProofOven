@@ -77,6 +77,36 @@ pub struct ImportItem {
     pub alias: Option<String>,
 }
 
+/// A `cohort <Name>(size, threshold: t)` participant cohort declaration
+/// (Spec 14 PRO-21). Dedicated AST node instead of an encoded `OnHandler`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CohortDecl {
+    pub name: String,
+    pub size: Spanned<Expr>,
+    pub threshold: Option<Spanned<Expr>>,
+}
+
+/// Structured `@ Cost { ... }` annotation on a function (Spec 14 DCL-21).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CostSpec {
+    #[serde(default)]
+    pub time: Option<Spanned<Expr>>,
+    #[serde(default)]
+    pub rounds: Option<Spanned<Expr>>,
+    #[serde(default)]
+    pub queries: Option<Spanned<Expr>>,
+    #[serde(default)]
+    pub space: Option<Spanned<Expr>>,
+    #[serde(default)]
+    pub comm_bits: Option<Spanned<Expr>>,
+}
+
+impl CostSpec {
+    pub fn time_expr(&self) -> Option<&Spanned<Expr>> {
+        self.time.as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
@@ -192,6 +222,8 @@ pub enum TopDecl {
         attrs: Vec<Attr>,
         path: Vec<String>,
         for_ty: Option<TypeExpr>,
+        #[serde(default)]
+        where_clause: Option<Spanned<Expr>>,
         body: Vec<Spanned<TopDecl>>,
     },
     Stub {
@@ -236,6 +268,8 @@ pub enum TopDecl {
         state: Vec<(String, Spanned<Expr>)>,
         leakage: Vec<(String, Option<TypeExpr>)>,
         body: Vec<Spanned<ProtoStmt>>,
+        #[serde(default)]
+        cohorts: Vec<Spanned<CohortDecl>>,
     },
     Protocol {
         attrs: Vec<Attr>,
@@ -248,7 +282,11 @@ pub enum TopDecl {
         assuming: Vec<Spanned<Expr>>,
         threat: Option<String>,
         oracles: Vec<(String, Spanned<Expr>)>,
+        #[serde(default)]
+        channels: Vec<Spanned<String>>,
         body: Vec<Spanned<ProtoStmt>>,
+        #[serde(default)]
+        cohorts: Vec<Spanned<CohortDecl>>,
     },
     ZkTx {
         attrs: Vec<Attr>,
@@ -318,7 +356,8 @@ pub enum TopDecl {
         name: String,
         params: Vec<Param>,
         ret: Option<TypeExpr>,
-        cost: Option<String>,
+        #[serde(default)]
+        cost: Option<CostSpec>,
         #[serde(default)]
         decreases: Option<Spanned<Expr>>,
         body: Vec<Spanned<Stmt>>,

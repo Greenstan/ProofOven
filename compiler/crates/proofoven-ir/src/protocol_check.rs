@@ -1,0 +1,628 @@
+//! Static validation for protocol/functionality header clauses (Spec 14
+//! PRO-03, PRO-20, PRO-26) and stub constraint tags (Spec 14 DCL-18).
+
+use proofoven_syntax::*;
+use std::collections::BTreeSet;
+
+use crate::assumptions::{
+    canonical_assumption_name, is_generic_metavariable_name, is_known_std_assumption,
+    is_known_std_notion, is_numeric_assumption_arg, is_resolved_assumption_base,
+    lookup_curve_name, lookup_stdlib_primitive_name, parse_assumption_parts,
+    parse_rsa_modulus_bits, split_assumption_base,
+};
+use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
+use crate::lower::format_expr;
+use crate::primitives::{CapTag, ViewTrait};
+use crate::resolve::ThreatLevel;
+
+const ALLOWED_ORACLE_MODELS: &[&str] = &["ROM", "QROM", "AGM", "GGM"];
+
+struct ScopeIndex {
+    declared_assumptions: BTreeSet<String>,
+    imported_assumptions: BTreeSet<String>,
+    imported_notions: BTreeSet<String>,
+    declared_names: BTreeSet<String>,
+    prefixes: BTreeSet<String>,
+}
+
+impl ScopeIndex {
+    fn collect(decls: &[&Spanned<TopDecl>]) -> Self {
+        let mut idx = Self {
+            declared_assumptions: BTreeSet::new(),
+            imported_assumptions: BTreeSet::new(),
+            imported_notions: BTreeSet::new(),
+            declared_names: BTreeSet::new(),
+            prefixes: BTreeSet::new(),
+        };
+        for decl in decls {
+            idx.collect_decl(&decl.node);
+        }
+        idx
+    }
+
+    fn collect_params(&mut self, params: &[Param]) {
+        for p in params {
+            self.declared_names.insert(p.name.clone());
+        }
+    }
+
+    fn collect_decl(&mut self, decl: &TopDecl) {
+        match decl {
+            TopDecl::Assumption { name, params, .. } => {
+                let base = name.split('(').next().unwrap_or(name).trim();
+                self.declared_assumptions.insert(base.to_ascii_lowercase());
+                self.declared_names.insert(base.to_string());
+                self.prefixes.insert(base.to_string());
+                self.collect_params(params);
+            }
+            TopDecl::Import(items) => {
+                for imp in items {
+                    let is_assump = imp.path.len() >= 2
+                        && imp.path[0].eq_ignore_ascii_case("std")
+                        && imp.path[1].eq_ignore_ascii_case("assump");
+                    let is_notion = imp.path.len() >= 2
+                        && imp.path[0].eq_ignore_ascii_case("std")
+                        && imp.path[1].eq_ignore_ascii_case("notions");
+                    if is_assump {
+                        if let Some(alias) = &imp.alias {
+                            self.imported_assumptions
+                                .insert(alias.to_ascii_lowercase());
+                        }
+                        if let Some(last) = imp.path.last() {
+                            if last != "*" {
+                                self.imported_assumptions
+                                    .insert(last.to_ascii_lowercase());
+                            }
+                        }
+                        for g in &imp.group {
+                            if g != "*" {
+                                self.imported_assumptions.insert(g.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                    if is_notion {
+                        if let Some(alias) = &imp.alias {
+                            self.imported_notions.insert(alias.to_ascii_lowercase());
+                        }
+                        if let Some(last) = imp.path.last() {
+                            if last != "*" {
+                                self.imported_notions
+                                    .insert(last.to_ascii_lowercase());
+                            }
+                        }
+                        for g in &imp.group {
+                            if g != "*" {
+                                self.imported_notions.insert(g.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                    if let Some(alias) = &imp.alias {
+                        self.declared_names.insert(alias.clone());
+                    }
+                    if let Some(last) = imp.path.last() {
+                        if last != "*" {
+                            self.declared_names.insert(last.clone());
+                        }
+                    }
+                    for g in &imp.group {
+                        if g != "*" {
+                            self.declared_names.insert(g.clone());
+                        }
+                    }
+                }
+            }
+            TopDecl::Module { name, params, .. }
+            | TopDecl::Scheme { name, params, .. }
+            | TopDecl::Algebra { name, params, .. }
+            | TopDecl::Functionality { name, params, .. }
+            | TopDecl::Protocol { name, params, .. }
+            | TopDecl::Reduction { name, params, .. }
+            | TopDecl::Stub { name, params, .. }
+            | TopDecl::Oracle { name, params, .. } => {
+                self.declared_names.insert(name.clone());
+                self.prefixes.insert(name.clone());
+                self.collect_params(params);
+            }
+            TopDecl::Fn { name, params, .. } => {
+                self.declared_names.insert(name.clone());
+                self.prefixes.insert(name.clone());
+                self.collect_params(params);
+            }
+            TopDecl::Game { name, params, .. } => {
+                self.declared_names.insert(name.clone());
+                self.collect_params(params);
+            }
+            TopDecl::Simulator { name, .. }
+            | TopDecl::Const { name, .. }
+            | TopDecl::TypeAlias { name, .. }
+            | TopDecl::Struct { name, .. }
+            | TopDecl::Enum { name, .. }
+            | TopDecl::SBox { name, .. }
+            | TopDecl::ZkTx { name, .. }
+            | TopDecl::Scenario { name, .. }
+            | TopDecl::Detector { name, .. }
+            | TopDecl::AttackModel { name, .. }
+            | TopDecl::SecParam { name, .. }
+            | TopDecl::Sketch { name, .. }
+            | TopDecl::Theorem { name, .. }
+            | TopDecl::Lemma { name, .. } => {
+                self.declared_names.insert(name.clone());
+                self.prefixes.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn arg_resolves(&self, arg: &str) -> bool {
+        let trimmed = arg.trim();
+        if trimmed.is_empty()
+            || is_numeric_assumption_arg(trimmed)
+            || parse_rsa_modulus_bits(trimmed).is_some()
+            || lookup_curve_name(trimmed).is_some()
+            || lookup_stdlib_primitive_name(trimmed).is_some()
+            || is_generic_metavariable_name(trimmed)
+        {
+            return true;
+        }
+        if self.declared_names.contains(trimmed) {
+            return true;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if self
+            .declared_names
+            .iter()
+            .any(|n| n.to_ascii_lowercase() == low)
+        {
+            return true;
+        }
+        // Named generic arguments like `n = 256` / `threshold: 3`.
+        if let Some((_, rhs)) = trimmed.split_once('=') {
+            if is_numeric_assumption_arg(rhs) || is_generic_metavariable_name(rhs.trim()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_resolved_assumption(&self, raw: &str) -> bool {
+        if is_resolved_assumption_base(
+            raw,
+            &self.declared_assumptions,
+            &self.imported_assumptions,
+            &self.imported_notions,
+            &self.prefixes,
+        ) {
+            return true;
+        }
+        // Capability form `<Scheme|Primitive|ZKP>.<Capability>`.
+        let base = split_assumption_base(raw);
+        if let Some((prefix, suffix)) = base.rsplit_once('.') {
+            let prefix_ok = self.prefixes.contains(prefix)
+                || lookup_stdlib_primitive_name(prefix).is_some()
+                || prefix.eq_ignore_ascii_case("ZKP")
+                || prefix.eq_ignore_ascii_case("SigmaBullets");
+            if prefix_ok && is_known_capability_name(suffix) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_known_capability_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    is_known_std_assumption(name)
+        || is_known_std_notion(name)
+        || matches!(
+            low.as_str(),
+            "hvzk"
+                | "zeroknowledge"
+                | "zk"
+                | "soundness"
+                | "knowledgesoundness"
+                | "special_soundness"
+                | "completeness"
+                | "extractability"
+                | "ind_cpa"
+                | "ind_cca"
+                | "ind_cca2"
+                | "euf_cma"
+                | "suf_cma"
+                | "prf"
+                | "prp"
+                | "sprp"
+                | "cr"
+                | "hiding"
+                | "binding"
+        )
+}
+
+fn compact_expr_text(expr: &Expr) -> String {
+    canonical_assumption_name(&format_expr(expr))
+}
+
+/// Split `DDH(G) | MLWE(...)` assumption alternates into individual atoms.
+fn assumption_atoms<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::Binary {
+            op: BinOp::BitOr | BinOp::Or,
+            lhs,
+            rhs,
+        } => {
+            assumption_atoms(&lhs.node, out);
+            assumption_atoms(&rhs.node, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn is_precondition_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary { op, .. } => matches!(
+            op,
+            BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies
+                | BinOp::Iff
+                | BinOp::In
+        ),
+        Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bits { .. } => true,
+        Expr::Unary { op: UnaryOp::Not, .. } => true,
+        _ => false,
+    }
+}
+
+fn check_assumption_like(
+    kind_label: &str,
+    owner: &str,
+    expr: &Expr,
+    span: Span,
+    idx: &ScopeIndex,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if is_precondition_expr(expr) {
+        return;
+    }
+    let raw = compact_expr_text(expr);
+    if raw.is_empty() {
+        return;
+    }
+    let (base, args) = parse_assumption_parts(&raw);
+    if !idx.is_resolved_assumption(&base) {
+        let message = format!(
+            "protocol '{owner}' {} unknown {} '{raw}' (not declared in scope or registered in std.assump)",
+            if kind_label == "assumes" { "assumes" } else { "requires" },
+            if kind_label == "assumes" {
+                "assumption"
+            } else {
+                "capability or assumption"
+            }
+        );
+        let base_hint = split_assumption_base(&raw).split('(').next().unwrap_or(&raw);
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_PROVER_UNKNOWN_ASSUMPTION",
+                OvenVerdict::Underbaked,
+                span,
+                message,
+            )
+            .with_cause(BurnCause::CapabilityGap)
+            .with_repair(format!(
+                "Declare `assumption {}:` in scope, use a standard assumption from `std.assump.*`, or use a declared capability `<Scheme>.<Capability>`.",
+                base_hint
+            )),
+        );
+        return;
+    }
+    for arg in &args {
+        if !idx.arg_resolves(arg) {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_UNKNOWN_ASSUMPTION_ARG",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "protocol '{owner}' {} `{base}({arg})` with unresolved assumption argument '{arg}' (not a stdlib primitive, declared algebra/scheme/function, curve, or generic metavariable)"
+                    , if kind_label == "assumes" { "assumes" } else { "requires" }
+                ),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair(format!(
+                    "Name a catalogued stdlib primitive (e.g. `AES128`, `Curve.P256`), a declared algebra/scheme/function, or a generic parameter instead of `{arg}`."
+                )),
+            );
+        }
+    }
+}
+
+fn check_oracle_model(
+    owner: &str,
+    oname: &str,
+    expr: &Expr,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let model_err = match expr {
+        Expr::Call { callee, args, .. } => {
+            let model = match &callee.node {
+                Expr::Ident(s) => s.as_str(),
+                Expr::Field { field, .. } => field.as_str(),
+                _ => "",
+            };
+            if !ALLOWED_ORACLE_MODELS.contains(&model) {
+                Some(format!(
+                    "unknown oracle model '{model}' for oracle '{oname}' in protocol '{owner}' (allowed: {})",
+                    ALLOWED_ORACLE_MODELS.join(", ")
+                ))
+            } else if args.len() != 1 {
+                Some(format!(
+                    "oracle '{oname}' in protocol '{owner}' must pass exactly one model/tag argument (e.g. `{model}(\"tag\")`)"
+                ))
+            } else if matches!(model, "ROM" | "QROM") && !matches!(args[0].value.node, Expr::Str(_)) {
+                Some(format!(
+                    "oracle '{oname}' in protocol '{owner}' uses `{model}` with a non-string tag; expected `{model}(\"...\")`"
+                ))
+            } else {
+                None
+            }
+        }
+        _ => Some(format!(
+            "oracle '{oname}' in protocol '{owner}' must be declared as `oracles {oname}: ROM(\"tag\")` (allowed models: {})",
+            ALLOWED_ORACLE_MODELS.join(", ")
+        )),
+    };
+    if let Some(message) = model_err {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_SYN_UNEXPECTED_TOKEN",
+                OvenVerdict::Raw,
+                span,
+                message,
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Use a closed oracle model ({}), e.g. `oracles {oname}: ROM(\"domain/tag\")`.",
+                ALLOWED_ORACLE_MODELS.join(", ")
+            )),
+        );
+    }
+}
+
+pub fn check_protocol_header_clauses(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let idx = ScopeIndex::collect(decls);
+
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Protocol {
+                name,
+                parties,
+                requires,
+                assuming,
+                oracles,
+                channels,
+                ..
+            } => {
+                // PRO-19 / REM-03: `channels` protocol clauses are not implemented.
+                for ch in channels {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_SYN_UNEXPECTED_TOKEN",
+                            OvenVerdict::Raw,
+                            ch.span,
+                            format!(
+                                "protocol '{name}' uses the unsupported `channels` clause (`{}`)",
+                                ch.node.trim()
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Remove `channels:`; message arrows `A -> B: expr` already record views and channels.",
+                        ),
+                    );
+                }
+                // PRO-03: reject duplicate party labels.
+                let mut seen_parties = BTreeSet::new();
+                for p in parties {
+                    if !seen_parties.insert(p.as_str()) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_DUPLICATE_DECL",
+                                OvenVerdict::Raw,
+                                decl.span,
+                                format!("duplicate party '{p}' in protocol '{name}' `parties:` list"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "List each party once in protocol '{name}' (remove the duplicate '{p}')."
+                            )),
+                        );
+                    }
+                }
+                // PRO-03: validate `requires` capabilities/assumptions.
+                for r in requires {
+                    let mut atoms = Vec::new();
+                    assumption_atoms(&r.node, &mut atoms);
+                    for atom in atoms {
+                        check_assumption_like("requires", name, atom, r.span, &idx, diags);
+                    }
+                }
+                // PRO-03: validate `assuming` assumptions (same code/message as prover for dedup).
+                for a in assuming {
+                    let mut atoms = Vec::new();
+                    assumption_atoms(&a.node, &mut atoms);
+                    for atom in atoms {
+                        let raw = compact_expr_text(atom);
+                        if !raw.is_empty() && !idx.is_resolved_assumption(&raw) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_UNKNOWN_ASSUMPTION",
+                                    OvenVerdict::Underbaked,
+                                    a.span,
+                                    format!(
+                                        "protocol '{name}' assumes unknown assumption '{raw}' (not declared in scope or registered in std.assump)"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `assumption {}:` in scope or use a standard assumption from `std.assump.*`.",
+                                    split_assumption_base(&raw)
+                                )),
+                            );
+                        } else if !raw.is_empty() {
+                            let (_, args) = parse_assumption_parts(&raw);
+                            for arg in args {
+                                if !idx.arg_resolves(&arg) {
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_PROVER_UNKNOWN_ASSUMPTION_ARG",
+                                            OvenVerdict::Underbaked,
+                                            a.span,
+                                            format!(
+                                                "protocol '{name}' assumes `{raw}` with unresolved assumption argument '{arg}' (not a stdlib primitive, declared algebra/scheme/function, curve, or generic metavariable)"
+                                            ),
+                                        )
+                                        .with_cause(BurnCause::CapabilityGap)
+                                        .with_repair(format!(
+                                            "Name a catalogued stdlib primitive (e.g. `AES128`, `Curve.P256`), a declared algebra/scheme/function, or a generic parameter instead of `{arg}`."
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                // PRO-03: closed oracle-model enum + duplicate oracle names.
+                let mut seen_oracles = BTreeSet::new();
+                for (oname, oexpr) in oracles {
+                    if !seen_oracles.insert(oname.as_str()) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_DUPLICATE_DECL",
+                                OvenVerdict::Raw,
+                                oexpr.span,
+                                format!("duplicate oracle declaration '{oname}' in protocol '{name}'"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Give each oracle in protocol '{name}' a distinct name."
+                            )),
+                        );
+                    }
+                    check_oracle_model(name, oname, &oexpr.node, oexpr.span, diags);
+                }
+            }
+            TopDecl::Functionality { name, parties, .. } => {
+                let mut seen_parties = BTreeSet::new();
+                for p in parties {
+                    if !seen_parties.insert(p.as_str()) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_DUPLICATE_DECL",
+                                OvenVerdict::Raw,
+                                decl.span,
+                                format!("duplicate party '{p}' in functionality '{name}' `parties:` list"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "List each party once in functionality '{name}' (remove the duplicate '{p}')."
+                            )),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Validate closed stub constraint tags (Spec 14 DCL-18).
+pub fn check_stub_constraints(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for decl in decls {
+        let TopDecl::Stub {
+            name, constraints, ..
+        } = &decl.node
+        else {
+            continue;
+        };
+        for p in &constraints.properties {
+            if CapTag::parse(&p.node).is_none() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_SYN_UNEXPECTED_TOKEN",
+                        OvenVerdict::Raw,
+                        p.span,
+                        format!("unknown stub property tag '{}' on stub '{name}'", p.node),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use a registered capability tag (e.g. AEAD, IND_CCA2, CONSTANT_TIME, PQ_SAFE) instead of '{}'.",
+                        p.node
+                    )),
+                );
+            }
+        }
+        for v in &constraints.view {
+            if ViewTrait::parse(&v.node).is_none() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_SYN_UNEXPECTED_TOKEN",
+                        OvenVerdict::Raw,
+                        v.span,
+                        format!("unknown stub view trait '{}' on stub '{name}'", v.node),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use a registered view trait (e.g. stateless, stateful, public_nonce) instead of '{}'.",
+                        v.node
+                    )),
+                );
+            }
+        }
+        for f in &constraints.forbid {
+            if CapTag::parse(&f.node).is_none() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_SYN_UNEXPECTED_TOKEN",
+                        OvenVerdict::Raw,
+                        f.span,
+                        format!("unknown stub forbidden tag '{}' on stub '{name}'", f.node),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use a registered capability tag (e.g. QUANTUM_BROKEN, DETERMINISTIC) instead of '{}'.",
+                        f.node
+                    )),
+                );
+            }
+        }
+        if let Some(t) = &constraints.threat {
+            if ThreatLevel::parse(&t.node).is_none() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_SYN_UNEXPECTED_TOKEN",
+                        OvenVerdict::Raw,
+                        t.span,
+                        format!("unknown stub threat level '{}' on stub '{name}'", t.node),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use one of `PPT`, `QPT`, or `Unbounded` instead of '{}'.",
+                        t.node
+                    )),
+                );
+            }
+        }
+    }
+}

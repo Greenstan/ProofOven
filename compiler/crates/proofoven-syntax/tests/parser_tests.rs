@@ -1244,100 +1244,119 @@ functionality F_Committee:
 
     match &sf.items[0].node {
         TopDecl::Protocol {
-            name, threat, body, ..
+            name,
+            threat,
+            body,
+            cohorts,
+            ..
         } => {
             assert_eq!(name, "ProactiveCommittee");
             assert_eq!(threat.as_deref(), Some("Mobile(threshold: 2)"));
-            assert_eq!(body.len(), 5);
+            assert!(body.is_empty());
+            assert_eq!(cohorts.len(), 5);
 
             // 1. cohort Validators(n, threshold: t)
-            match &body[0].node {
-                ProtoStmt::OnHandler {
-                    trigger,
-                    args,
-                    guard,
-                    body: hbody,
+            match &cohorts[0].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
                 } => {
-                    assert_eq!(trigger, "cohort");
-                    assert!(guard.is_none());
-                    assert!(hbody.is_empty());
-                    assert_eq!(args.len(), 3);
-                    assert_eq!(args[0].node, Expr::Ident("Validators".to_string()));
-                    assert_eq!(args[1].node, Expr::Ident("n".to_string()));
-                    assert_eq!(args[2].node, Expr::Ident("t".to_string()));
+                    assert_eq!(name, "Validators");
+                    assert_eq!(size.node, Expr::Ident("n".to_string()));
+                    assert_eq!(
+                        threshold.as_ref().map(|t| &t.node),
+                        Some(&Expr::Ident("t".to_string()))
+                    );
                 }
-                other => panic!("expected cohort OnHandler, got {other:?}"),
             }
 
             // 2. cohort Committee(size: 7, threshold: 2)
-            match &body[1].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args.len(), 3);
-                    assert_eq!(args[0].node, Expr::Ident("Committee".to_string()));
-                    assert_eq!(args[1].node, Expr::Int(7));
-                    assert_eq!(args[2].node, Expr::Int(2));
+            match &cohorts[1].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Committee");
+                    assert_eq!(size.node, Expr::Int(7));
+                    assert_eq!(threshold.as_ref().map(|t| &t.node), Some(&Expr::Int(2)));
                 }
-                other => panic!("expected cohort OnHandler, got {other:?}"),
             }
 
             // 3. cohort Reversed(threshold: 1, size: 4)
-            match &body[2].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args.len(), 3);
-                    assert_eq!(args[0].node, Expr::Ident("Reversed".to_string()));
-                    assert_eq!(args[1].node, Expr::Int(4));
-                    assert_eq!(args[2].node, Expr::Int(1));
+            match &cohorts[2].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Reversed");
+                    assert_eq!(size.node, Expr::Int(4));
+                    assert_eq!(threshold.as_ref().map(|t| &t.node), Some(&Expr::Int(1)));
                 }
-                other => panic!("expected cohort OnHandler, got {other:?}"),
             }
 
             // 4. cohort Quorum[5]
-            match &body[3].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args.len(), 2);
-                    assert_eq!(args[0].node, Expr::Ident("Quorum".to_string()));
-                    assert_eq!(args[1].node, Expr::Int(5));
+            match &cohorts[3].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Quorum");
+                    assert_eq!(size.node, Expr::Int(5));
+                    assert!(threshold.is_none());
                 }
-                other => panic!("expected cohort OnHandler, got {other:?}"),
             }
 
             // 5. cohort Dynamic[n]
-            match &body[4].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args.len(), 2);
-                    assert_eq!(args[0].node, Expr::Ident("Dynamic".to_string()));
-                    assert_eq!(args[1].node, Expr::Ident("n".to_string()));
+            match &cohorts[4].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Dynamic");
+                    assert_eq!(size.node, Expr::Ident("n".to_string()));
+                    assert!(threshold.is_none());
                 }
-                other => panic!("expected cohort OnHandler, got {other:?}"),
             }
         }
         other => panic!("expected Protocol, got {other:?}"),
     }
 
     match &sf.items[1].node {
-        TopDecl::Functionality { name, body, .. } => {
+        TopDecl::Functionality {
+            name,
+            body,
+            cohorts,
+            ..
+        } => {
             assert_eq!(name, "F_Committee");
-            assert_eq!(body.len(), 2);
-            match &body[0].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args[0].node, Expr::Ident("Signers".to_string()));
-                    assert_eq!(args[1].node, Expr::Int(3));
-                    assert_eq!(args[2].node, Expr::Int(1));
+            assert!(body.is_empty());
+            assert_eq!(cohorts.len(), 2);
+            match &cohorts[0].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Signers");
+                    assert_eq!(size.node, Expr::Int(3));
+                    assert_eq!(threshold.as_ref().map(|t| &t.node), Some(&Expr::Int(1)));
                 }
-                other => panic!("expected functionality cohort, got {other:?}"),
             }
-            match &body[1].node {
-                ProtoStmt::OnHandler { trigger, args, .. } => {
-                    assert_eq!(trigger, "cohort");
-                    assert_eq!(args[0].node, Expr::Ident("Observers".to_string()));
-                    assert_eq!(args[1].node, Expr::Ident("m".to_string()));
+            match &cohorts[1].node {
+                CohortDecl {
+                    name,
+                    size,
+                    threshold,
+                } => {
+                    assert_eq!(name, "Observers");
+                    assert_eq!(size.node, Expr::Ident("m".to_string()));
+                    assert!(threshold.is_none());
                 }
-                other => panic!("expected functionality cohort, got {other:?}"),
             }
         }
         other => panic!("expected Functionality, got {other:?}"),
@@ -1400,12 +1419,14 @@ proof:
     let sf = must_parse(src);
     assert_eq!(sf.items.len(), 7);
 
-    // 1. Inline threat + both on_heal and `on heal` with `if` guard
+    // 1. Inline threat + dedicated cohort + both on_heal and `on heal` with `if` guard
     match &sf.items[0].node {
-        TopDecl::Protocol { threat, body, .. } => {
+        TopDecl::Protocol { threat, body, cohorts, .. } => {
             assert_eq!(threat.as_deref(), Some("Mobile(threshold: 2)"));
-            assert_eq!(body.len(), 3);
-            match &body[1].node {
+            assert_eq!(cohorts.len(), 1);
+            assert_eq!(cohorts[0].node.name, "Validators");
+            assert_eq!(body.len(), 2);
+            match &body[0].node {
                 ProtoStmt::OnHandler {
                     trigger,
                     args,
@@ -1421,7 +1442,7 @@ proof:
                 }
                 other => panic!("expected heal handler, got {other:?}"),
             }
-            match &body[2].node {
+            match &body[1].node {
                 ProtoStmt::OnHandler {
                     trigger,
                     args,

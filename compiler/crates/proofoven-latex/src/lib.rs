@@ -579,6 +579,8 @@ mod tests {
             assuming: vec![ident("DDH"), ident("ML_KEM")],
             threat: Some("Malicious(L), SemiHonest(S)".to_string()),
             oracles: Vec::new(),
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![
                 sp(ProtoStmt::ManualRound {
                     round_num: 1,
@@ -848,6 +850,8 @@ mod tests {
             assuming: Vec::new(),
             threat: None,
             oracles: Vec::new(),
+            channels: Vec::new(),
+            cohorts: Vec::new(),
             body: vec![
                 sp(ProtoStmt::SendArrow {
                     from: "L".to_string(),

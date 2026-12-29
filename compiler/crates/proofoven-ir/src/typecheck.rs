@@ -6,7 +6,7 @@ use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{
     callee_base_name, callee_base_name_of_call, collect_all_top_decls, collect_expr_idents,
     collect_pattern_idents, collect_stmt_idents, collect_stmts_idents, expr_contains_verify_call,
-    extract_cohorts, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
+    lower_cohort_decls, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
 };
 use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
 use crate::type_canon::{
@@ -214,6 +214,11 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 21. Wave 4 Scheme kind inference, contract verification, role inference, and body warnings
     //     (Spec 13 §4, §5 Step 2, §6.2; Spec 14 J.7-8; Spec 15 §3.3)
     emit_scheme_contract_diagnostics(ir, &mut diags);
+
+    // 22. Protocol/functionality header clause validation (PRO-03, PRO-20, PRO-26)
+    //     and closed stub constraint tags (DCL-18).
+    crate::protocol_check::check_protocol_header_clauses(&all_decls, &mut diags);
+    crate::protocol_check::check_stub_constraints(&all_decls, &mut diags);
 
     diags
 }
@@ -2277,15 +2282,17 @@ fn check_cohort_declarations(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     for decl in decls {
-        let (owner_kind, owner_name, body) = match &decl.node {
-            TopDecl::Protocol { name, body, .. } => ("protocol", name.as_str(), body.as_slice()),
-            TopDecl::Functionality { name, body, .. } => {
-                ("functionality", name.as_str(), body.as_slice())
+        let (owner_kind, owner_name, cohorts) = match &decl.node {
+            TopDecl::Protocol { name, cohorts, .. } => {
+                ("protocol", name.as_str(), cohorts.as_slice())
+            }
+            TopDecl::Functionality { name, cohorts, .. } => {
+                ("functionality", name.as_str(), cohorts.as_slice())
             }
             _ => continue,
         };
 
-        for cohort in extract_cohorts(body) {
+        for cohort in lower_cohort_decls(cohorts) {
             if let (Some(size), Some(threshold)) = (cohort.size_const, cohort.threshold_const) {
                 if threshold >= size {
                     diags.push(
@@ -7501,6 +7508,7 @@ fn check_duplicate_declarations(
             }
             TopDecl::SBox { name, .. } => Some(("sbox", name.as_str())),
             TopDecl::Protocol { name, .. } => Some(("protocol", name.as_str())),
+            TopDecl::SecParam { name, .. } => Some(("secparam", name.as_str())),
             TopDecl::Functionality { name, .. } => Some(("functionality", name.as_str())),
             TopDecl::Scheme { name, .. } => Some(("scheme", name.as_str())),
             TopDecl::Theorem { name, .. } => Some(("theorem", name.as_str())),
@@ -7515,6 +7523,48 @@ fn check_duplicate_declarations(
             TopDecl::Algebra { name, .. } => Some(("algebra", name.as_str())),
             _ => None,
         };
+
+        // Duplicate parameter names within a declaration (e.g. repeated `secparam lambda`).
+        let params_opt: Option<&[Param]> = match &item.node {
+            TopDecl::Module { params, .. }
+            | TopDecl::Scheme { params, .. }
+            | TopDecl::Algebra { params, .. }
+            | TopDecl::Functionality { params, .. }
+            | TopDecl::Protocol { params, .. }
+            | TopDecl::Reduction { params, .. }
+            | TopDecl::Stub { params, .. }
+            | TopDecl::Oracle { params, .. }
+            | TopDecl::Assumption { params, .. }
+            | TopDecl::Fn { params, .. }
+            | TopDecl::Sketch { params, .. }
+            | TopDecl::Game { params, .. }
+            | TopDecl::Lemma { params, .. }
+            | TopDecl::Theorem { params, .. } => Some(params.as_slice()),
+            _ => None,
+        };
+        if let Some(params) = params_opt {
+            let mut seen_params: BTreeMap<&str, Span> = BTreeMap::new();
+            for p in params {
+                if let Some(&prev_span) = seen_params.get(p.name.as_str()) {
+                    let mut d = DiagnosticEnvelope::error(
+                        "E_DUPLICATE_DECL",
+                        OvenVerdict::Raw,
+                        item.span,
+                        format!("duplicate parameter '{}' in declaration", p.name),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Rename or remove the duplicate parameter '{}'.",
+                        p.name
+                    ));
+                    d.secondary_spans
+                        .push((prev_span, format!("first declaration of parameter '{}'", p.name)));
+                    diags.push(d);
+                } else {
+                    seen_params.insert(p.name.as_str(), item.span);
+                }
+            }
+        }
 
         if let Some((kind, name)) = entry {
             if let Some(&(prev_kind, prev_span)) = seen.get(name) {
@@ -10480,6 +10530,7 @@ enum ContainerKind {
     Scheme,
     FunctorScheme { arity: usize },
     Module,
+    Sketch,
 }
 
 #[derive(Default, Clone)]
@@ -10574,12 +10625,18 @@ fn collect_direct_containers(
                         TopDecl::Module { name: mname, .. } => {
                             members.insert(mname.clone(), ContainerKind::Module);
                         }
+                        TopDecl::Sketch { name: skname, .. } => {
+                            members.insert(skname.clone(), ContainerKind::Sketch);
+                        }
                         _ => {}
                     }
                 }
                 if !members.is_empty() {
                     scope.module_members.insert(name.clone(), members);
                 }
+            }
+            TopDecl::Sketch { name, .. } => {
+                scope.containers.insert(name.clone(), ContainerKind::Sketch);
             }
             TopDecl::Fn { name, .. }
             | TopDecl::Const { name, .. }
@@ -11163,6 +11220,22 @@ fn check_calls_in_expr(
                             .with_cause(BurnCause::SyntaxOrTypeError)
                             .with_repair(format!(
                                 "Access `{mname}.<member>` directly using its default parameters, or define a concrete module."
+                            )),
+                        );
+                    }
+                    Some((ContainerKind::Sketch, sname)) => {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_CALL_NON_CALLABLE",
+                                OvenVerdict::Raw,
+                                span,
+                                format!(
+                                    "cannot call `sketch {sname}`: sketches are opaque placeholders with no implementation"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Replace `sketch {sname}` with a concrete `fn {sname}(...)` definition before calling it."
                             )),
                         );
                     }

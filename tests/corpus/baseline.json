@@ -284,7 +284,7 @@
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 1,
+        "parse_error_count": 3,
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": []
@@ -621,12 +621,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-1/t4.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-1/t5.oven": {
@@ -1416,11 +1418,11 @@
       },
       "tests/audit/audit-3/t10.oven": {
         "error_codes": [
-          "E_TYPE_MISMATCH"
+          "E_SYN_UNEXPECTED_TOKEN"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 0,
+        "parse_error_count": 1,
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": []
@@ -1436,13 +1438,14 @@
       },
       "tests/audit/audit-3/t12.oven": {
         "error_codes": [
+          "E_CALL_NON_CALLABLE",
           "E_REFINE_UNKNOWN_TARGET"
         ],
-        "exit_code": 3,
+        "exit_code": 1,
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "verdict": "Underbaked",
+        "verdict": "Raw",
         "warning_codes": [
           "W_DRAFT_SKETCH"
         ]
@@ -1719,15 +1722,15 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t37.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": [
-          "W_BIGO_MISMATCH"
-        ]
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
       },
       "tests/audit/audit-3/t38.oven": {
         "error_codes": [],
@@ -1792,21 +1795,25 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t42.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t43.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t44.oven": {
@@ -2011,12 +2018,16 @@
         "warning_codes": []
       },
       "tests/audit/audit-4/misc.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_DUPLICATE_DECL",
+          "E_PROVER_UNKNOWN_ASSUMPTION",
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/mob.oven": {
@@ -2133,6 +2144,7 @@
       "tests/audit/audit-4/t1.oven": {
         "error_codes": [
           "E_ADEQ_UNKNOWN_PARTY",
+          "E_SYN_UNEXPECTED_TOKEN",
           "E_THREAT_INVALID"
         ],
         "exit_code": 1,
@@ -2173,6 +2185,7 @@
       },
       "tests/audit/audit-4/t3.oven": {
         "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN",
           "E_THREAT_INVALID"
         ],
         "exit_code": 1,
@@ -2205,13 +2218,14 @@
       },
       "tests/audit/audit-4/t6.oven": {
         "error_codes": [
-          "E_ADEQ_UNKNOWN_PARTY"
+          "E_ADEQ_UNKNOWN_PARTY",
+          "E_DUPLICATE_DECL"
         ],
-        "exit_code": 3,
+        "exit_code": 1,
         "ok": false,
         "parse_error_count": 0,
         "status": "fail",
-        "verdict": "Underbaked",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-4/t7.oven": {

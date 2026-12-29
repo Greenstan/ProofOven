@@ -55,7 +55,11 @@ pub fn analyze_bigo_with_diagnostics(ir: &TypedIr) -> (Vec<BigOEstimate>, Vec<Di
                 let time_str = time.format_bigo();
                 let space_str = ctx.space.format_bigo();
 
-                let (matches_declared, normalized_mismatch) = match cost.as_deref() {
+                let declared_time = cost
+                    .as_ref()
+                    .and_then(|spec| spec.time.as_ref())
+                    .map(|expr| format_expr(&expr.node).replace(' ', ""));
+                let (matches_declared, normalized_mismatch) = match declared_time.as_deref() {
                     Some(decl_cost) => {
                         let decl_norm = parse_declared_cost(decl_cost);
                         let ok = costs_match(&decl_norm, &time_str);
@@ -83,7 +87,7 @@ pub fn analyze_bigo_with_diagnostics(ir: &TypedIr) -> (Vec<BigOEstimate>, Vec<Di
                     rounds: "O(1)".to_string(),
                     queries: queries_str,
                     space: space_str,
-                    declared_cost: cost.clone(),
+                    declared_cost: declared_time,
                     matches_declared,
                 });
             }

@@ -45,6 +45,7 @@ struct Parser<'a> {
     stop_before_by: bool,
     stop_before_comp_close: Option<TokenKind>,
     in_braced_block: bool,
+    pending_cohorts: Vec<Spanned<CohortDecl>>,
 }
 
 impl<'a> Parser<'a> {
@@ -58,6 +59,7 @@ impl<'a> Parser<'a> {
             stop_before_by: false,
             stop_before_comp_close: None,
             in_braced_block: false,
+            pending_cohorts: Vec::new(),
         }
     }
 
@@ -955,10 +957,19 @@ impl<'a> Parser<'a> {
 
     fn parse_secparam_decl(&mut self, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'secparam'
-        let name = self.expect_ident("security parameter name")?.node;
+        let name_tok = self.expect_ident("security parameter name")?;
+        let name = name_tok.node;
         let default = if self.eat(&TokenKind::Eq).is_some() {
             Some(self.parse_expr())
         } else {
+            let tok = self.peek().clone();
+            self.error_at(
+                tok.span,
+                format!(
+                    "`secparam {name}` requires an explicit default value (e.g. `secparam {name} = 128`)"
+                ),
+                Some(format!("Write `secparam {name} = <value>`; omitting the default silently assumed 128.")),
+            );
             None
         };
         Some(Spanned::new(
@@ -1788,20 +1799,18 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        if self.eat_kw("where").is_some() {
-            while !self.check(&TokenKind::Colon)
-                && !self.check(&TokenKind::LBrace)
-                && !self.is_eof()
-            {
-                self.advance();
-            }
-        }
+        let where_clause = if self.eat_kw("where").is_some() {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
         let body = self.parse_top_decl_block();
         Some(Spanned::new(
             TopDecl::Impl {
                 attrs,
                 path,
                 for_ty,
+                where_clause,
                 body,
             },
             start.merge(self.prev_span()),
@@ -2447,6 +2456,7 @@ impl<'a> Parser<'a> {
         let mut state = Vec::new();
         let mut leakage = Vec::new();
         let mut body = Vec::new();
+        let prev_cohorts = std::mem::take(&mut self.pending_cohorts);
 
         let parse_item = |p: &mut Parser<'_>,
                           parties: &mut Vec<String>,
@@ -2480,7 +2490,26 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if let Some(ps) = p.parse_proto_stmt() {
-                body.push(ps);
+                if let ProtoStmt::OnHandler { trigger, .. } = &ps.node {
+                    if matches!(
+                        trigger.as_str(),
+                        "input" | "recv" | "corrupt" | "heal" | "query" | "corrupt_msg" | "leakage"
+                    ) {
+                        body.push(ps);
+                    } else {
+                        p.error_at(
+                            ps.span,
+                            format!("unsupported handler trigger `{trigger}` in functionality body"),
+                            Some("Use `on input`, `on recv`, `on query`, `on corrupt`, or `on heal`.".to_string()),
+                        );
+                    }
+                } else {
+                    p.error_at(
+                        ps.span,
+                        "unexpected statement or party block in functionality body".to_string(),
+                        Some("Functionalities support `parties:`, `state:`, `leakage:`, `cohort`, and `on input`/`on recv` handlers; check clause spelling.".to_string()),
+                    );
+                }
             }
         };
 
@@ -2511,6 +2540,7 @@ impl<'a> Parser<'a> {
             }
         }
 
+        let cohorts = std::mem::replace(&mut self.pending_cohorts, prev_cohorts);
         Some(Spanned::new(
             TopDecl::Functionality {
                 attrs,
@@ -2520,6 +2550,7 @@ impl<'a> Parser<'a> {
                 state,
                 leakage,
                 body,
+                cohorts,
             },
             start.merge(self.prev_span()),
         ))
@@ -2540,6 +2571,9 @@ impl<'a> Parser<'a> {
         let mut assuming = Vec::new();
         let mut threat = None;
         let mut oracles = Vec::new();
+        let mut channels: Vec<Spanned<String>> = Vec::new();
+        let mut seen_clauses: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let prev_cohorts = std::mem::take(&mut self.pending_cohorts);
 
         // Parse header clauses (optionally indented above a lone ':' line, or inline).
         let mut entered_header_indent = false;
@@ -2552,11 +2586,19 @@ impl<'a> Parser<'a> {
         }
 
         while self.is_proto_header_at(0) {
+            let clause_span = self.peek().span;
             let kw = match &self.peek().kind {
                 TokenKind::Ident(s) => s.clone(),
                 _ => break,
             };
             self.advance();
+            if !seen_clauses.insert(kw.clone()) {
+                self.error_at(
+                    clause_span,
+                    format!("duplicate `{kw}` clause in protocol '{name}' header"),
+                    Some("Declare each protocol header clause at most once; combine comma-separated lists instead.".to_string()),
+                );
+            }
             match kw.as_str() {
                 "parties" => {
                     self.eat(&TokenKind::Colon);
@@ -2594,7 +2636,9 @@ impl<'a> Parser<'a> {
                     }
                 },
                 "channels" => {
-                    let _ = self.consume_line_text();
+                    let text = self.consume_line_text();
+                    let span = clause_span.merge(self.prev_span());
+                    channels.push(Spanned::new(text, span));
                 }
                 _ => break,
             }
@@ -2605,7 +2649,8 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Dedent);
         }
 
-        let body = self.parse_protocol_body(&mut threat, &mut parties);
+        let body = self.parse_protocol_body(&mut threat, &mut parties, &mut seen_clauses);
+        let cohorts = std::mem::replace(&mut self.pending_cohorts, prev_cohorts);
         Some(Spanned::new(
             TopDecl::Protocol {
                 attrs,
@@ -2617,7 +2662,9 @@ impl<'a> Parser<'a> {
                 assuming,
                 threat,
                 oracles,
+                channels,
                 body,
+                cohorts,
             },
             start.merge(self.prev_span()),
         ))
@@ -2665,6 +2712,7 @@ impl<'a> Parser<'a> {
         &mut self,
         threat: &mut Option<String>,
         parties: &mut Vec<String>,
+        seen_clauses: &mut std::collections::BTreeSet<String>,
     ) -> Vec<Spanned<ProtoStmt>> {
         let mut items = Vec::new();
         if self.eat(&TokenKind::LBrace).is_some() {
@@ -2672,16 +2720,18 @@ impl<'a> Parser<'a> {
             self.in_braced_block = true;
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 let before = self.pos;
-                if self.try_parse_inline_parties(parties) {
+                if self.try_parse_inline_parties(parties, seen_clauses) {
                     while self.eat(&TokenKind::Semicolon).is_some() {}
                     continue;
                 }
-                if threat.is_none() && self.try_parse_inline_threat(threat) {
+                if self.try_parse_inline_threat(threat, seen_clauses) {
                     while self.eat(&TokenKind::Semicolon).is_some() {}
                     continue;
                 }
                 if let Some(ps) = self.parse_proto_stmt() {
                     items.push(ps);
+                } else {
+                    self.eat_stmt_end();
                 }
                 while self.eat(&TokenKind::Semicolon).is_some() {}
                 if self.pos == before && !self.check(&TokenKind::RBrace) {
@@ -2700,11 +2750,11 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Indent).is_some() {
                 while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                     let before = self.pos;
-                    if self.try_parse_inline_parties(parties) {
+                    if self.try_parse_inline_parties(parties, seen_clauses) {
                         self.eat_stmt_end();
                         continue;
                     }
-                    if threat.is_none() && self.try_parse_inline_threat(threat) {
+                    if self.try_parse_inline_threat(threat, seen_clauses) {
                         self.eat_stmt_end();
                         continue;
                     }
@@ -2721,13 +2771,13 @@ impl<'a> Parser<'a> {
         } else {
             while !self.at_line_end() {
                 let before = self.pos;
-                if self.try_parse_inline_parties(parties) {
+                if self.try_parse_inline_parties(parties, seen_clauses) {
                     if self.eat(&TokenKind::Semicolon).is_none() {
                         break;
                     }
                     continue;
                 }
-                if threat.is_none() && self.try_parse_inline_threat(threat) {
+                if self.try_parse_inline_threat(threat, seen_clauses) {
                     if self.eat(&TokenKind::Semicolon).is_none() {
                         break;
                     }
@@ -2747,7 +2797,11 @@ impl<'a> Parser<'a> {
         items
     }
 
-    fn try_parse_inline_parties(&mut self, parties: &mut Vec<String>) -> bool {
+    fn try_parse_inline_parties(
+        &mut self,
+        parties: &mut Vec<String>,
+        seen_clauses: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
         if self.check_kw("parties")
             && matches!(self.peek_at(1).kind, TokenKind::Colon)
             && !matches!(
@@ -2755,15 +2809,27 @@ impl<'a> Parser<'a> {
                 TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
             )
         {
+            let clause_span = self.peek().span;
             self.advance(); // 'parties'
             self.advance(); // ':'
+            if !seen_clauses.insert("parties".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `parties` clause in protocol".to_string(),
+                    Some("Declare `parties:` at most once per protocol.".to_string()),
+                );
+            }
             self.parse_party_ident_list(parties);
             return true;
         }
         false
     }
 
-    fn try_parse_inline_threat(&mut self, threat: &mut Option<String>) -> bool {
+    fn try_parse_inline_threat(
+        &mut self,
+        threat: &mut Option<String>,
+        seen_clauses: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
         if self.check_kw("threat")
             && matches!(self.peek_at(1).kind, TokenKind::Colon)
             && !matches!(
@@ -2771,8 +2837,16 @@ impl<'a> Parser<'a> {
                 TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
             )
         {
+            let clause_span = self.peek().span;
             self.advance(); // 'threat'
             self.advance(); // ':'
+            if !seen_clauses.insert("threat".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `threat` clause in protocol".to_string(),
+                    Some("Declare `threat:` at most once per protocol.".to_string()),
+                );
+            }
             *threat = Some(self.consume_threat_text());
             return true;
         }
@@ -2890,6 +2964,12 @@ impl<'a> Parser<'a> {
             self.advance();
             let party = self.expect_ident("party name")?.node;
             if self.check(&TokenKind::LParen) {
+                let param_span = self.peek().span;
+                self.error_at(
+                    param_span,
+                    format!("parameters on `party {party}(...)` are not supported"),
+                    Some("Remove the parameter list from the party block header.".to_string()),
+                );
                 let _ = self.parse_param_list();
             }
             let body = self.parse_stmt_block();
@@ -2899,8 +2979,9 @@ impl<'a> Parser<'a> {
             ));
         }
         if self.check_kw("cohort") {
-            if let Some(cohort_stmt) = self.try_parse_cohort_decl(start) {
-                return Some(cohort_stmt);
+            if let Some(cohort_decl) = self.try_parse_cohort_decl(start) {
+                self.pending_cohorts.push(cohort_decl);
+                return None;
             }
         }
         if self.check_kw("on_heal") {
@@ -3041,11 +3122,32 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.advance(); // 'on'
-        let trigger = match self.advance().kind {
+        let trigger_tok = self.advance();
+        let trigger_span = trigger_tok.span;
+        let trigger = match trigger_tok.kind {
             TokenKind::Ident(s) => s,
             TokenKind::Recv => "recv".to_string(),
             _ => unreachable!(),
         };
+        const VALID_HANDLER_TRIGGERS: &[&str] = &[
+            "input",
+            "recv",
+            "corrupt",
+            "heal",
+            "query",
+            "corrupt_msg",
+            "leakage",
+        ];
+        if !VALID_HANDLER_TRIGGERS.contains(&trigger.as_str()) {
+            self.error_at(
+                trigger_span,
+                format!(
+                    "unknown handler trigger `{trigger}` (expected one of: {})",
+                    VALID_HANDLER_TRIGGERS.join(", ")
+                ),
+                Some("Use a supported `on <trigger>(...)` handler trigger.".to_string()),
+            );
+        }
         // Support `on query H(r, C_r):` as well as `on input(S, InitSet(Y)):`
         let mut args = Vec::new();
         if self.check_ident_or_lparen_on_trigger() {
@@ -3088,9 +3190,9 @@ impl<'a> Parser<'a> {
 
     /// Contextually parses `cohort <Name>(<size> [, threshold: <thresh>])`
     /// or `cohort <Name>(size: <size>, threshold: <thresh>)` or `cohort <Name>[<size>]`
-    /// into `ProtoStmt::OnHandler { trigger: "cohort", args: [Ident(name), size, threshold?], .. }`.
+    /// into a dedicated [`CohortDecl`] AST node.
     /// Leaves `cohort` usable as a normal variable/parameter identifier everywhere else.
-    fn try_parse_cohort_decl(&mut self, start: Span) -> Option<Spanned<ProtoStmt>> {
+    fn try_parse_cohort_decl(&mut self, start: Span) -> Option<Spanned<CohortDecl>> {
         if !self.check_kw("cohort")
             || !self.is_ident_at(1)
             || !matches!(self.peek_at(2).kind, TokenKind::LParen | TokenKind::LBracket)
@@ -3099,7 +3201,7 @@ impl<'a> Parser<'a> {
         }
         self.advance(); // 'cohort'
         let name_tok = self.expect_ident("cohort name")?;
-        let name_expr = Spanned::new(Expr::Ident(name_tok.node), name_tok.span);
+        let name = name_tok.node;
 
         let is_bracket = self.eat(&TokenKind::LBracket).is_some();
         if !is_bracket {
@@ -3167,17 +3269,11 @@ impl<'a> Parser<'a> {
             }
         };
 
-        let mut args = vec![name_expr, size];
-        if let Some(t) = threshold_expr {
-            args.push(t);
-        }
-
         Some(Spanned::new(
-            ProtoStmt::OnHandler {
-                trigger: "cohort".to_string(),
-                args,
-                guard: None,
-                body: Vec::new(),
+            CohortDecl {
+                name,
+                size,
+                threshold: threshold_expr,
             },
             start.merge(self.prev_span()),
         ))
@@ -4163,25 +4259,9 @@ impl<'a> Parser<'a> {
                 let _ = self.parse_dot_path();
             }
         }
-        // Optional `@ CostSpec`
+        // Optional `@ Cost { key: expr, ... }`
         let cost = if self.eat(&TokenKind::At).is_some() {
-            let cs = self.peek().span.start;
-            while !self.check(&TokenKind::Colon)
-                && !self.check(&TokenKind::LBrace)
-                && !self.check_kw("decreases")
-                && !self.is_eof()
-            {
-                if matches!(self.peek().kind, TokenKind::LBrace) {
-                    break;
-                }
-                if self.check_kw("Cost") && matches!(self.peek_at(1).kind, TokenKind::LBrace) {
-                    self.advance();
-                    self.skip_balanced_braces();
-                    break;
-                }
-                self.advance();
-            }
-            Some(self.slice_tokens_text(cs, self.prev_span().end))
+            Some(self.parse_cost_spec())
         } else {
             None
         };
@@ -4218,6 +4298,118 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
+    }
+
+    fn parse_cost_spec(&mut self) -> CostSpec {
+        let start_tok = self.peek().clone();
+        if !self.eat_kw("Cost").is_some() {
+            self.error_at(
+                start_tok.span,
+                format!(
+                    "expected `Cost` after `@`, found {}",
+                    start_tok.kind.describe()
+                ),
+                Some("Write `@ Cost { time: O(n), ... }`.".to_string()),
+            );
+            // Recover to the next header delimiter so parsing can continue.
+            while !self.check(&TokenKind::Colon)
+                && !self.check(&TokenKind::LBrace)
+                && !self.check_kw("decreases")
+                && !self.is_eof()
+            {
+                self.advance();
+            }
+            return CostSpec::default();
+        }
+        if self.eat(&TokenKind::LBrace).is_none() {
+            let tok = self.peek().clone();
+            self.error_at(
+                tok.span,
+                format!(
+                    "expected `{{` after `@ Cost`, found {}",
+                    tok.kind.describe()
+                ),
+                Some("Write `@ Cost { time: O(n) }` with at least one cost axis.".to_string()),
+            );
+            while !self.check(&TokenKind::Colon)
+                && !self.check_kw("decreases")
+                && !matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Newline | TokenKind::Eof)
+            {
+                self.advance();
+            }
+            return CostSpec::default();
+        }
+        let mut spec = CostSpec::default();
+        let mut seen_keys = std::collections::BTreeSet::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let key_tok = match self.peek().kind.clone() {
+                TokenKind::Ident(s) => {
+                    let tok = self.advance();
+                    (s, tok.span)
+                }
+                _ => {
+                    let tok = self.peek().clone();
+                    self.error_at(
+                        tok.span,
+                        format!(
+                            "expected cost axis (`time`, `rounds`, `queries`, `space`, `comm_bits`), found {}",
+                            tok.kind.describe()
+                        ),
+                        None,
+                    );
+                    // Consume until comma/rbrace to avoid an infinite loop.
+                    while !self.check(&TokenKind::Comma)
+                        && !self.check(&TokenKind::RBrace)
+                        && !self.is_eof()
+                    {
+                        self.advance();
+                    }
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let (key, key_span) = key_tok;
+            if !matches!(
+                key.as_str(),
+                "time" | "rounds" | "queries" | "space" | "comm_bits"
+            ) {
+                self.error_at(
+                    key_span,
+                    format!("unknown cost axis `{key}`"),
+                    Some("Allowed cost axes are: time, rounds, queries, space, comm_bits.".to_string()),
+                );
+            } else if !seen_keys.insert(key.clone()) {
+                self.error_at(
+                    key_span,
+                    format!("duplicate cost axis `{key}`"),
+                    Some("Specify each cost axis at most once.".to_string()),
+                );
+            }
+            if self.eat(&TokenKind::Colon).is_none() {
+                let tok = self.peek().clone();
+                self.error_at(
+                    tok.span,
+                    format!("expected `:` after cost axis `{key}`, found {}", tok.kind.describe()),
+                    Some("Use `time: O(n)` syntax.".to_string()),
+                );
+            }
+            let value = self.parse_expr();
+            match key.as_str() {
+                "time" => spec.time = Some(value),
+                "rounds" => spec.rounds = Some(value),
+                "queries" => spec.queries = Some(value),
+                "space" => spec.space = Some(value),
+                "comm_bits" => spec.comm_bits = Some(value),
+                _ => {}
+            }
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBrace, "'}'");
+        spec
     }
 
     fn parse_sketch_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
@@ -5354,7 +5546,8 @@ impl<'a> Parser<'a> {
     fn parse_param(&mut self) -> Option<Param> {
         let is_secparam = self.eat_kw("secparam").is_some();
         let is_const = self.eat_kw("const").is_some();
-        let name = self.expect_ident("parameter name")?.node;
+        let name_tok = self.expect_ident("parameter name")?;
+        let name = name_tok.node;
         let ty = if self.eat(&TokenKind::Colon).is_some() {
             let parsed_ty = self.parse_type();
             if self.looks_like_type_attr_bracket() {
@@ -5369,6 +5562,15 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if is_secparam && default.is_none() {
+            self.error_at(
+                name_tok.span,
+                format!(
+                    "secparam parameter `{name}` requires an explicit default value (e.g. `secparam {name} = 128`)"
+                ),
+                Some(format!("Write `secparam {name} = <value>`; omitting the default silently assumed 128.")),
+            );
+        }
         Some(Param {
             name,
             ty,
@@ -5649,7 +5851,10 @@ impl<'a> Parser<'a> {
                     matches!(self.peek_at(1).kind, TokenKind::LParen)
                 }
                 "step" => self.check_kw_at(1, "round"),
-                "output" | "yield" => self.starts_expr_after_kw(),
+                "output" | "yield" => {
+                    self.starts_expr_after_kw()
+                        || matches!(self.peek_at(1).kind, TokenKind::LParen)
+                }
                 "let" => {
                     self.check_kw_at(1, "mut")
                         || matches!(
@@ -5892,7 +6097,10 @@ impl<'a> Parser<'a> {
                         start.merge(self.prev_span()),
                     ));
                 }
-                "output" if self.starts_expr_after_kw() => {
+                "output"
+                    if self.starts_expr_after_kw()
+                        || matches!(self.peek_at(1).kind, TokenKind::LParen) =>
+                {
                     self.advance();
                     let val = self.parse_expr();
                     return Some(Spanned::new(
@@ -5900,7 +6108,10 @@ impl<'a> Parser<'a> {
                         start.merge(self.prev_span()),
                     ));
                 }
-                "yield" if self.starts_expr_after_kw() => {
+                "yield"
+                    if self.starts_expr_after_kw()
+                        || matches!(self.peek_at(1).kind, TokenKind::LParen) =>
+                {
                     self.advance();
                     let val = self.parse_expr();
                     return Some(Spanned::new(
@@ -6147,6 +6358,15 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RParen => None,
                 _ => {
+                    let tok = self.peek().clone();
+                    self.error_at(
+                        tok.span,
+                        format!(
+                            "abort message must be a string literal, found {}",
+                            tok.kind.describe()
+                        ),
+                        Some("Use `abort(\"message\")` or `abort()`.".to_string()),
+                    );
                     let _ = self.parse_expr();
                     None
                 }

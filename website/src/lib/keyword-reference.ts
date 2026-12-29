@@ -1659,11 +1659,10 @@ proof:
     name: 'channels',
     kind: 'contextual',
     category: 'Protocols',
-    summary: 'Declares named communication channels in a protocol header.',
+    summary: 'Removed protocol header clause; `channels:` is rejected. Use inline message arrows instead.',
     whenToUse:
-      'Use in protocol headers when documenting explicit authenticated or private channel links.',
+      'Do not use `channels:`; express communication with `A -> B: expr` message arrows (recorded in PartyView and trace output).',
     example: `protocol AuthProto
-  channels: auth_ch
 :
   party A:
     output true`,
