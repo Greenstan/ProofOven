@@ -66,6 +66,16 @@ Scratch work goes in `$TMPDIR/proofoven-*` or in a gitignored `.scratch/`
 at the repository root. Create `auditor/` and `red_team/` before the first
 external gate so reviewers can write their single findings file there.
 
+**Subagent and resource cap (Spec 17-wide):** run at most **6 subagents
+total at any time**. Each subagent must have a dedicated, non-overlapping
+scope (crate/file/area/artifact and output contract) assigned by the
+orchestrator before spawning; never let two write agents touch the same
+files or worktrees, and do not duplicate an active agent's work. Be
+resource-conscious: monitor disk and RAM, keep enough free disk for builds
+and worktrees (never fill the volume; keep at least 15 GB free), limit
+concurrent heavy builds/fuzzers/Lean/solver jobs, and clean up scratch
+dirs, worktrees and `target/` copies promptly. See §13.
+
 Multiple models may review the same phase. Every model writes its own
 self-contained findings file; never overwrite or merge away another
 model's file. The orchestrator reads all of them and preserves per-model
@@ -1127,15 +1137,42 @@ the user explicitly accepts the risk in writing.
 ==============================================================================
 ## 13. Subagent operating rules
 
-- Every subagent prompt includes:
+- **Hard cap: at most 6 subagents total at any time.** This includes
+  exploration, research, implementation, oracle, corpus, audit and
+  red-team agents. Do not exceed it; queue work instead. External audit
+  and red-team prompts may impose their own smaller cap (the audit prompt
+  caps exploration subagents at 3).
+- **Dedicated, non-overlapping scopes.** Before spawning, assign and record
+  each subagent's unique scope: owned crates/files/areas, artifacts,
+  worktree (if any), and output contract. Reject or merge overlapping
+  requests; never run two write agents editing the same file, worktree or
+  generated artifact, and don't duplicate an active agent's question.
+  Hand off or sequence dependent work instead of racing it.
+- **Every subagent prompt includes:**
   - the principles (§2), the rubric (§6) and the relevant oracles (§7);
   - the repository context (§3);
-  - its exact scope;
-  - the known findings, so it reports only new ones.
+  - its exact scope (files/areas it owns and what it must not touch);
+  - the known findings, so it reports only new ones;
+  - the relevant output contract and resource limits.
 - Exploration and audit agents are read-only except that an external
   auditor/red-teamer may write its single findings file
   (`auditor/` or `red_team/` under this spec folder). Internal write agents
   get one worktree each, with non-overlapping scopes.
+- **Disk and RAM discipline:**
+  - Check free disk and available memory before spawning more agents or
+    starting builds; keep at least **15 GB disk free** and stop adding work
+    if memory pressure or OOM risk appears.
+  - Limit concurrent heavy jobs: avoid more than one full release build /
+    Lean build / long fuzzing / solver or lattice batch at a time unless
+    measured disk, RAM and CPU headroom is comfortable. Bound each job
+    with timeouts and job caps (`-j`, `CARGO_BUILD_JOBS`, fuzz/query
+    budgets) instead of letting it consume the machine.
+  - Worktrees and `target/` directories are large. Reuse the release
+    binary and shared build artifacts where safe, avoid duplicating
+    multiple `target/` trees for trivial tasks, and remove scratch,
+    temp corpora and dead worktrees when done.
+  - Record any heavy tool/run and its resource footprint in its report
+    (so the orchestrator can decide when to serialize or stop).
 - Output contracts:
   - findings: the §6 format, written to the model's
     `auditor/<LLM_MODELNAME>_Findings_<PHASE>.md` or

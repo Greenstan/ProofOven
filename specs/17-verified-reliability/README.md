@@ -72,3 +72,8 @@ At each gate:
 Multiple models may run the audit or red-team prompts at the same gate; each
 writes its own findings file and the orchestrator reads and reconciles all
 of them into the gate report.
+
+Orchestrator resource rules: **at most 6 subagents total at any time**,
+each with a dedicated non-overlapping scope; monitor disk/RAM, keep at
+least 15 GB free, serialize heavy builds/fuzzers/solvers as needed, and
+clean up scratch/worktrees/target trees promptly.

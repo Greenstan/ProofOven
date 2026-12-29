@@ -40,6 +40,10 @@ A forged-certificate generator is in
   write.
 - Multiple models may red-team the same phase. Keep each model's findings
   file self-contained; the orchestrator reads all of them separately.
+- If you use subagents, stay within Spec 17's cap of **at most 6 subagents
+  total at any time**, give each a dedicated non-overlapping scope, and be
+  mindful of disk/RAM (avoid concurrent heavy builds/fuzzers, keep at least
+  15 GB disk free, clean up scratch files).
 
 ## Two-phase red team: black-box, then glass-box
 

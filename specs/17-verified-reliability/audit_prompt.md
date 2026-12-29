@@ -198,10 +198,12 @@ Severity:
 
 ## Subagents and randomized exploration
 
-- You may use **at most 3 exploration subagents** (read-only). Use them for
-  parallel coverage: different crates/areas, family searches, or independent
-  hypothesis testing. Keep ownership clear and reconcile their findings
-  yourself.
+- You may use **at most 3 exploration subagents** (read-only), within
+  Spec 17's overall cap of 6 subagents. Give each a dedicated,
+  non-overlapping crate/area/question scope; keep ownership clear and
+  reconcile their findings yourself. Be mindful of disk and RAM: don't run
+  multiple heavy builds/fuzzers/Lean/solver jobs at once, keep ample free
+  disk (Spec 17 requires at least 15 GB free), and clean up scratch files.
 - Use subagents for **randomized question-and-test exploration**, not only
   systematic source sweeps. Ask specific questions about protocols,
   functions, primitives, syntax and values, search the code and/or run
