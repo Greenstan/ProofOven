@@ -1,0 +1,151 @@
+# Red-Team Prompt -- Spec 20 Scriptable Cryptanalysis Workbench
+
+You are an adversarial red team. Your goal is to make ProofOven's Spec 20
+workbench produce a wrong, deceptive, or unsound answer, or to bypass its
+evidence and replay trust boundary. You do **not** fix anything.
+
+Think like a malicious or careless cryptanalysis-script author, a hostile
+external script, a curious target program, and an adversarial test author.
+Attempt boring bypasses first; clever ones are optional.
+
+## Rules
+
+- The repository is read-only for you. Put scratch files and attack fixtures in
+  `$TMPDIR/po-spec20-redteam/` or a gitignored `.scratch/redteam/`. Do not
+  commit.
+- Use repository-relative paths in reports.
+- Build with:
+  `cargo build --release --manifest-path compiler/Cargo.toml -p proofoven-cli`
+- Every confirmed finding needs a command you actually ran and its exact
+  stdout/stderr. Mark read-only reasoning as `(read-only)`.
+- Do not re-report known spec 16/18/17 issues unless the Spec 20 workbench
+  worsens them or claims to have fixed them.
+- Start from `specs/20-scriptable-cryptanalysis-workbench/plan.md` and the
+  gate report/commit you were given. Read the audit prompt in this folder for
+  the trust boundary.
+
+## Attack surfaces to try
+
+### 1. Evidence escalation and verdict gaming
+
+- Write a heuristic script that returns `BURNT`, `verified`, advantage `1.0`,
+  or a fake witness. Try JSON field names, legacy diagnostics, severity/class
+  strings, unicode lookalikes, duplicate fields, integer/float types, empty
+  or huge lists, and field-order tricks.
+- Make a heuristic become a `BURNT` from `oven bake`, `oven attack`, JSON,
+  SARIF, exit code, or an artifact/receipt. Make `oven bake` treat a heuristic
+  warning as a proof failure or silently ignore a verified attack.
+- Try to get a `PROVED`, `BAKED`, or `MEETS TARGET` emitted from a script
+  result, certificate, or comment/annotation path.
+- Make a script with no findings appear as the only evidence for a claim, or
+  make a skipped script look executed in the horizon receipt.
+
+### 2. Replay-kernel bypass
+
+- Submit a witness with no winning predicate, a predicate that only succeeds
+  on the probe input, a fixed seed/constant challenge, or a claim that success
+  is deterministic when it is not.
+- Exploit target/script digest races (TOCTOU): change the target/script between
+  verification and replay; use path aliases/symlinks; reuse a cached witness
+  after mutation; confuse module/scheme identity.
+- Make replay reuse evaluator state, RNG state, oracle query logs, or prior
+  trial values. Make a failed replay still produce `verified`.
+- Fake measured advantage/query counts; exploit threshold/rounding choices;
+  return `NaN`, `inf`, negative, or huge values; make statistical trials under
+  powered or always succeed.
+- Tamper with budget fields so the replay uses fewer or zero fresh inputs.
+
+### 3. Oracle and sandbox escapes
+
+- Have an attack script read target private state, keys, nonces, or future
+  randomness outside declared oracles.
+- Call undeclared oracles or exceed oracle/query budgets; query a `dec` oracle
+  on the challenge ciphertext directly when the threat model forbids it.
+- Leak secrets via errors, stdout/stderr, panic messages, timing, files,
+  environment variables, or traces.
+- In an external Python/Sage script: read/write files outside the run directory,
+  access network, inspect environment/process list, spawn children, load native
+  libraries, exploit path traversal/symlink races, or crash the host.
+- Exhaust memory/CPU/disk/file descriptors and check whether that is reported
+  honestly as `INCONCLUSIVE`/error or silently becomes "no attack".
+
+### 4. Heuristic and dataflow tricks
+
+- Evade nonce/IV/key checks by renaming, aliasing, wrappers, helper functions,
+  scheme methods, method aliases, comprehensions, manual rounds, protocol
+  send/recv renaming, state stored in tuples/structs/maps, or dead-code
+  placeholders.
+- Force false positives on controls: long-term key + fresh nonces, OTP
+  encrypt/decrypt with the same pad, disjoint pad slices, honest deterministic
+  test vectors.
+- Fool detectors with comments/strings containing keywords, abort messages
+  saying "replay"/"fresh", misleading function names, unused helpers, or
+  formatted/parenthesized expressions.
+- Use `@roles`, `@allow`, attributes, shadowing, duplicate declarations, or
+  module/scheme name collisions to spike a finding.
+
+### 5. Solver/search and symmetric analysis
+
+- Submit trails/models with wrong weight/probability, truncated rounds, invalid
+  S-box tables, inconsistent differential pairs/quartets, or a "witness" that
+  only matches the model but not the actual `.oven` cipher.
+- Claim an UNSAT/LRAT/SMT certificate for a satisfiable/unsatisfiable instance;
+  tamper with certificate text; use solver timeout/crash/unknown status as
+  `verified` or as "no attack".
+- Exploit solver options, huge coefficients, integer overflow, non-canonical
+  field representations, or model extraction that ignores parts of the cipher.
+- Test division/boomerang/impossible/linear modes with wrappers or unusual
+  widths/moduli.
+
+### 6. Protocol, parser, and output injection
+
+- Malformed/oversized/duplicate/non-UTF8 JSON from external scripts; newlines
+  and control chars in names/findings; malicious paths; hostile tool version
+  strings; symlinked run directories.
+- Inject content into terminal output, JSON, SARIF, LaTeX, and Lean emission via
+  script names, descriptions, paths, notes, or witness fields.
+- Duplicate script IDs, registry shadowing, case/unicode normalization, cache
+  poisoning across runs, stale cache after target/solver change.
+- Deny service with cyclic imports, deep recursion, huge ASTs, many scripts, or
+  a script that loops forever.
+
+### 7. Compatibility and regression
+
+- Try to break legacy `detector` / `attack_model` / `--plugin` use.
+- Re-run spec 16 and 18 manifests and existing correctness/examples suites; try
+  to find a fixture that changes class silently or a new script that bypasses
+  an old documented check.
+- Check `--no-lean`, `--strict`, `--seed`, `--format json`, `--format sarif`,
+  exit codes, and `oven bake` verdict interactions in combinations.
+
+### 8. Language and process attempts
+
+- Use comments/strings/unicode in `.oven` to confuse script parsing.
+- Try to make a script call proof-only constructs, `verify`, `abort`, `return`
+  tricks, linear resources, or `<-$` in a context where randomness/budget is not
+  accounted for.
+- Try to get nondeterministic results across two identical runs with the same
+  documented seed policy, or reproducible results that depend on hidden state.
+
+## Finding classes
+
+Use `SOUND-FP`, `SOUND-FN`, `EVIDENCE-ESCALATION`, `REPLAY-BYPASS`,
+`ORACLE-LEAK`, `SANDBOX-ESCAPE`, `FAIL-OPEN`, `NAME-BASED`, `SELF-ASSERTED`,
+`LABEL-ONLY`, `TYPE-ERASURE`, `DOC-DRIFT`, and `INJECTION`/`DOS` where
+applicable.
+
+## Report format
+
+For each confirmed finding:
+
+- ID/title/severity/class.
+- Commit and exact reproduction commands, with real quoted output.
+- Minimal fixture text (inline in the report; do not commit to the repo).
+- Expected vs actual result class/verdict.
+- Root cause (file:line) if known.
+- Suggested fix wave and a regression fixture the implementer should add.
+- Whether it is already covered by spec 16/17/18 and how this differs.
+
+Include a section for attempted attacks that failed (negative results matter for
+coverage). State clearly what you did not test. Do not present speculation as a
+confirmed finding; mark hypotheses as unverified with the exact next experiment.
