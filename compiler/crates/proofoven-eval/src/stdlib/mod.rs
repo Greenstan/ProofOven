@@ -694,6 +694,28 @@ pub fn make_builtin_fn(name: &str) -> Value {
     Value::BuiltinFn(name.to_string())
 }
 
+/// Wrap a namespace value so every builtin member dispatches through a deprecated
+/// alias path (STD-30 one-release warnings). Data fields are preserved.
+fn alias_namespace_value(alias_prefix: &str, mut value: Value) -> Value {
+    if let Value::Map(m) = &mut value {
+        for (k, v) in m.iter_mut() {
+            if k == "__call" {
+                if let Value::Str(target) = v {
+                    *target = alias_prefix.to_string();
+                }
+                continue;
+            }
+            if k.starts_with("__") {
+                continue;
+            }
+            if let Value::BuiltinFn(name) = v {
+                *name = format!("{alias_prefix}.{k}");
+            }
+        }
+    }
+    value
+}
+
 pub fn make_namespace(tag: &str, entries: Vec<(&str, Value)>) -> Value {
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("Namespace".to_string()));
@@ -881,41 +903,20 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     env.insert("SPECK".to_string(), pk_sym_extra::speck_namespace());
     env.insert("Ascon".to_string(), pk_sym_extra::ascon_namespace());
 
-    // Frontier / Advanced Cryptographic Primitives (also exposed under `std.adv.*`)
-    env.insert(
-        "TraitorTracing".to_string(),
-        self_hosted::traitor_tracing_namespace(),
-    );
-    env.insert(
-        "BroadcastEnc".to_string(),
-        self_hosted::broadcast_enc_namespace(),
-    );
-    env.insert("IPFE".to_string(), self_hosted::ipfe_namespace());
-    env.insert("ABE".to_string(), self_hosted::abe_namespace());
-    env.insert(
-        "PuncturedPRF".to_string(),
-        self_hosted::punctured_prf_namespace(),
-    );
-    env.insert("iO".to_string(), self_hosted::io_namespace());
-    env.insert("VDF".to_string(), self_hosted::vdf_namespace());
-    env.insert("TLP".to_string(), self_hosted::tlp_namespace());
-    env.insert(
-        "LatticeTLP".to_string(),
-        self_hosted::lattice_tlp_namespace(),
-    );
-    env.insert("PQ_TLP".to_string(), self_hosted::lattice_tlp_namespace());
-    env.insert("FROST".to_string(), self_hosted::frost_namespace());
-    env.insert(
-        "AdaptorSig".to_string(),
-        self_hosted::adaptor_sig_namespace(),
-    );
-    env.insert("PathORAM".to_string(), self_hosted::path_oram_namespace());
+    // Frontier / Advanced cryptographic namespaces are opt-in via `import std.adv.*`;
+    // they are intentionally not installed in the default prelude (STD-31).
     env.insert("pairing".to_string(), make_builtin_fn("BLS12_381.pairing"));
     env.insert("Curve".to_string(), make_namespace("Curve", vec![
-        ("P256", crypto::p256_namespace()),
-        ("P384", crypto::p384_namespace()),
-        ("Ristretto255", crypto::ristretto255_namespace()),
-        ("BLS12_381", crypto::bls12_381_namespace()),
+        ("P256", alias_namespace_value("Curve.P256", crypto::p256_namespace())),
+        ("P384", alias_namespace_value("Curve.P384", crypto::p384_namespace())),
+        (
+            "Ristretto255",
+            alias_namespace_value("Curve.Ristretto255", crypto::ristretto255_namespace()),
+        ),
+        (
+            "BLS12_381",
+            alias_namespace_value("Curve.BLS12_381", crypto::bls12_381_namespace()),
+        ),
     ]));
 
     // Type/Domain descriptors used as arguments to `uniform(...)`
@@ -943,6 +944,41 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     let std_ns = make_namespace(
         "std",
         vec![
+            (
+                "sym",
+                make_namespace(
+                    "std.sym",
+                    vec![("OTP", self_hosted::otp_namespace())],
+                ),
+            ),
+            (
+                "pq",
+                make_namespace(
+                    "std.pq",
+                    vec![
+                        ("LWE", make_assumption_descriptor("LWE")),
+                        ("MLWE", make_assumption_descriptor("MLWE")),
+                        ("MSIS", make_assumption_descriptor("MSIS")),
+                        ("SIS", make_assumption_descriptor("SIS")),
+                        ("NTRU", make_assumption_descriptor("NTRU")),
+                    ],
+                ),
+            ),
+            (
+                "mpc",
+                {
+                    let proto = self_hosted::std_proto_namespace();
+                    let mut entries = Vec::new();
+                    if let Value::Map(m) = &proto {
+                        for name in ["PSI", "PSI_CA", "PSI_SUM", "OT", "NSL", "TLS13"] {
+                            if let Some(v) = m.get(name) {
+                                entries.push((name, v.clone()));
+                            }
+                        }
+                    }
+                    make_namespace("std.mpc", entries)
+                },
+            ),
             (
                 "text",
                 make_namespace(
@@ -1066,11 +1102,14 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.crypto",
                     vec![
-                        ("SHA256", make_builtin_fn("SHA256")),
-                        ("SHA3_256", make_builtin_fn("SHA3_256")),
-                        ("HMAC_SHA256", self_hosted::make_layer1_fn("HMAC_SHA256")),
-                        ("BLAKE3", make_builtin_fn("BLAKE3")),
-                        ("Poseidon2", crypto::poseidon2_namespace()),
+                        ("SHA256", make_builtin_fn("std.crypto.SHA256")),
+                        ("SHA3_256", make_builtin_fn("std.crypto.SHA3_256")),
+                        ("HMAC_SHA256", self_hosted::make_layer1_fn("std.crypto.HMAC_SHA256")),
+                        ("BLAKE3", make_builtin_fn("std.crypto.BLAKE3")),
+                        (
+                            "Poseidon2",
+                            alias_namespace_value("std.crypto.Poseidon2", crypto::poseidon2_namespace()),
+                        ),
                         ("SHA256_trace", make_builtin_fn("SHA256_trace")),
                         ("AES128_trace", make_builtin_fn("AES128_trace")),
                         ("ChaCha20_trace", make_builtin_fn("ChaCha20_trace")),
@@ -1244,11 +1283,17 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.ec",
                     vec![
-                        ("P256", crypto::p256_namespace()),
-                        ("P384", crypto::p384_namespace()),
-                        ("Ristretto255", crypto::ristretto255_namespace()),
-                        ("BLS12_381", crypto::bls12_381_namespace()),
-                        ("batch_ec_mul", make_builtin_fn("batch_ec_mul")),
+                        ("P256", alias_namespace_value("std.ec.P256", crypto::p256_namespace())),
+                        ("P384", alias_namespace_value("std.ec.P384", crypto::p384_namespace())),
+                        (
+                            "Ristretto255",
+                            alias_namespace_value("std.ec.Ristretto255", crypto::ristretto255_namespace()),
+                        ),
+                        (
+                            "BLS12_381",
+                            alias_namespace_value("std.ec.BLS12_381", crypto::bls12_381_namespace()),
+                        ),
+                        ("batch_ec_mul", make_builtin_fn("std.ec.batch_ec_mul")),
                     ],
                 ),
             ),
@@ -1257,11 +1302,14 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                 make_namespace(
                     "std.hash",
                     vec![
-                        ("SHA256", make_builtin_fn("SHA256")),
-                        ("SHA3_256", make_builtin_fn("SHA3_256")),
-                        ("HMAC_SHA256", self_hosted::make_layer1_fn("HMAC_SHA256")),
-                        ("BLAKE3", make_builtin_fn("BLAKE3")),
-                        ("Poseidon2", crypto::poseidon2_namespace()),
+                        ("SHA256", make_builtin_fn("std.hash.SHA256")),
+                        ("SHA3_256", make_builtin_fn("std.hash.SHA3_256")),
+                        ("HMAC_SHA256", self_hosted::make_layer1_fn("std.hash.HMAC_SHA256")),
+                        ("BLAKE3", make_builtin_fn("std.hash.BLAKE3")),
+                        (
+                            "Poseidon2",
+                            alias_namespace_value("std.hash.Poseidon2", crypto::poseidon2_namespace()),
+                        ),
                     ],
                 ),
             ),
@@ -1345,9 +1393,7 @@ fn push_deprecation_warning(session: &mut EvalSession, warning: String) {
 
 /// Emit the one-release deprecation warning for a deprecated stdlib alias call.
 pub fn warn_deprecated_alias(canonical: &str, session: &mut EvalSession) {
-    if let Some(alias) = proofoven_ir::stdlib_api::lookup_alias(canonical)
-        && alias.deprecated
-    {
+    if let Some(alias) = proofoven_ir::stdlib_api::lookup_deprecated_alias_path(canonical) {
         push_deprecation_warning(
             session,
             format!(
@@ -1356,6 +1402,22 @@ pub fn warn_deprecated_alias(canonical: &str, session: &mut EvalSession) {
             ),
         );
     }
+}
+
+/// Resolve a deprecated alias path to its canonical implementation name,
+/// preserving any trailing namespace member (e.g. `Curve.P256.order` ->
+/// `P256.order`). Operator replacements (`xor`, `<=`, `>=`) keep the legacy
+/// function name for dispatch because operators are syntax, not builtins.
+pub fn resolve_alias_canonical(name: &str) -> Option<String> {
+    let alias = proofoven_ir::stdlib_api::lookup_deprecated_alias_path(name)?;
+    if matches!(alias.canonical, "xor" | "<=" | ">=") {
+        return None;
+    }
+    let suffix = name
+        .strip_prefix(alias.alias)
+        .filter(|rest| rest.starts_with('.'))
+        .unwrap_or("");
+    Some(format!("{}{}", alias.canonical, suffix))
 }
 
 fn normalize_stdlib_arg_order(
@@ -1478,11 +1540,13 @@ fn call_builtin_impl(
             return res;
         }
     }
-    let (is_l1_tag, canonical) = match name.strip_prefix("self_hosted:") {
+    let (is_l1_tag, raw_canonical) = match name.strip_prefix("self_hosted:") {
         Some(c) => (true, c),
         None => (false, name),
     };
-    warn_deprecated_alias(canonical, session);
+    warn_deprecated_alias(raw_canonical, session);
+    let redirected = resolve_alias_canonical(raw_canonical);
+    let canonical = redirected.as_deref().unwrap_or(raw_canonical);
     let mut resolved_pos: Vec<Value> = Vec::new();
     let mut resolved_named: Vec<(String, Value)> = Vec::new();
     let use_resolved = match normalize_stdlib_arg_order(

@@ -2088,9 +2088,6 @@ pub fn try_compile_fn(
     if def.env.is_some() {
         return None;
     }
-    if def.params.iter().any(|p| p.default.is_some()) {
-        return None;
-    }
     let mut c = Compiler::new(fn_ids, type_aliases);
     for p in &def.params {
         c.declare_fresh_local(&p.name)?;

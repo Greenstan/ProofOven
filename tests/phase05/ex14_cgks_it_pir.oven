@@ -3,7 +3,6 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.SHA256
 
 module EX14_CGKS_IT_PIR(secparam lambda = 128, db_size = 16):
   @latex(fig = "fig:ex14-cgks-pir", style = "cryptocode")

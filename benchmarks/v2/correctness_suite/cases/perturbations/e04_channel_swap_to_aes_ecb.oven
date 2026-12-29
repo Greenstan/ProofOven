@@ -3,7 +3,6 @@
 
 level L3
 import std.legacy.AES_ECB
-import std.crypto.SHA256
 import std.assump.PRF
 
 module E04_Channel_Swap_AES_ECB(secparam lambda = 128):

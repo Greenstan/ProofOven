@@ -1,7 +1,6 @@
 level L1
 import std.text.{Hex, Utf8}
 import std.crypto.{AES_GCM, AES_CMAC, ChaCha20_Poly1305, AES_CTR, AES_CFB, AES_OFB, Ascon, SPECK, AES128}
-import std.hash.HMAC_SHA256
 
 test "AES-GCM NIST empty":
   (ct, tag) = AES_GCM.encrypt(hex"00000000000000000000000000000000", hex"000000000000000000000000", Utf8(""), Utf8(""))

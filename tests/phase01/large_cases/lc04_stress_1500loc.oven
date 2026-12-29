@@ -3,7 +3,6 @@
 // multi-round protocols, scenarios, lemmas, and unit tests in 100% keyboard ASCII.
 
 level L2
-import std.hash.SHA256
 import std.assump.DDH
 
 module StressMod_01(secparam lambda = 128):

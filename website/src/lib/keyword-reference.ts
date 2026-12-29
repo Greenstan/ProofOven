@@ -806,7 +806,7 @@ proof:
     example: `refine elgamal_ind_cpa:
   profile: q_H = 1, metric = br-fixed
   target:  classical 128 bits
-  params:  G = Curve.P256`,
+  params:  G = P256`,
     guidePath: '/guide/05-proofs-and-baking',
     guideLabel: 'Proofs & baking',
   },
@@ -964,9 +964,8 @@ print("Value:", pt)`,
     category: 'Declarations',
     summary: 'First-class exact BigInt integer lattice type and builder namespace from std.lattice.',
     whenToUse:
-      'Import std.lattice.Lattice to construct exact integer bases, q-ary/NTRU/knapsack/Kannan/HNP lattices, run LLL/BKZ reduction, check HNF equality (L1 == L2) or membership (v in L), solve SVP/CVP, or draw Klein/GPV discrete Gaussian samples.',
-    example: `import std.lattice.Lattice
-
+      'Import Lattice to construct exact integer bases, q-ary/NTRU/knapsack/Kannan/HNP lattices, run LLL/BKZ reduction, check HNF equality (L1 == L2) or membership (v in L), solve SVP/CVP, or draw Klein/GPV discrete Gaussian samples.',
+    example: `
 L = Lattice([[1, 1, 1], [-1, 0, 2], [3, 5, 6]])
 (L_red, U) = L.lll_with_transform()
 assert(L == L_red and U * L.basis == L_red.basis)

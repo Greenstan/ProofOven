@@ -40,22 +40,48 @@ pub fn lattice_namespace() -> Value {
     Value::Map(m)
 }
 
-/// `std.lattice` namespace exposing `Lattice` and direct static aliases.
+/// Deprecated alias namespace for `std.lattice` (STD-30). Canonical static
+/// builders live on the global `Lattice` namespace.
+fn alias_namespace_value(alias_prefix: &str, mut value: Value) -> Value {
+    if let Value::Map(m) = &mut value {
+        for (k, v) in m.iter_mut() {
+            if k == "__call" {
+                if let Value::Str(target) = v {
+                    *target = alias_prefix.to_string();
+                }
+                continue;
+            }
+            if k.starts_with("__") {
+                continue;
+            }
+            if let Value::BuiltinFn(name) = v {
+                *name = format!("{alias_prefix}.{k}");
+            }
+        }
+    }
+    value
+}
+
+/// `std.lattice` namespace exposing deprecated aliases for the global `Lattice`
+/// namespace and its static builders.
 pub fn std_lattice_namespace() -> Value {
     make_namespace(
         "std.lattice",
         vec![
-            ("Lattice", lattice_namespace()),
+            (
+                "Lattice",
+                alias_namespace_value("std.lattice.Lattice", lattice_namespace()),
+            ),
             (
                 "from_generating_set",
-                make_builtin_fn("Lattice.from_generating_set"),
+                make_builtin_fn("std.lattice.from_generating_set"),
             ),
-            ("q_ary_perp", make_builtin_fn("Lattice.q_ary_perp")),
-            ("q_ary_image", make_builtin_fn("Lattice.q_ary_image")),
-            ("ntru", make_builtin_fn("Lattice.ntru")),
-            ("knapsack", make_builtin_fn("Lattice.knapsack")),
-            ("kannan", make_builtin_fn("Lattice.kannan")),
-            ("hnp", make_builtin_fn("Lattice.hnp")),
+            ("q_ary_perp", make_builtin_fn("std.lattice.q_ary_perp")),
+            ("q_ary_image", make_builtin_fn("std.lattice.q_ary_image")),
+            ("ntru", make_builtin_fn("std.lattice.ntru")),
+            ("knapsack", make_builtin_fn("std.lattice.knapsack")),
+            ("kannan", make_builtin_fn("std.lattice.kannan")),
+            ("hnp", make_builtin_fn("std.lattice.hnp")),
         ],
     )
 }

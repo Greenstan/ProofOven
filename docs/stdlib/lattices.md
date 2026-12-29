@@ -1,10 +1,10 @@
-# Lattices & Reduction (`std.lattice.Lattice`)
+# Lattices & Reduction (`Lattice`)
 
-ProofOven ships first-class exact integer lattices (`std.lattice.Lattice`) backed by the pure-Rust `#![forbid(unsafe_code)]` `proofoven-lattice` engine. Bases are stored as arbitrary-precision `BigInt` row matrices, so basis transformations, Hermite Normal Form (HNF) canonicalization, LLL/BKZ reduction, enumeration, and Klein/GPV sampling run identically across the native CLI and the browser WebAssembly runtime.
+ProofOven ships first-class exact integer lattices (`Lattice`) backed by the pure-Rust `#![forbid(unsafe_code)]` `proofoven-lattice` engine. Bases are stored as arbitrary-precision `BigInt` row matrices, so basis transformations, Hermite Normal Form (HNF) canonicalization, LLL/BKZ reduction, enumeration, and Klein/GPV sampling run identically across the native CLI and the browser WebAssembly runtime.
 
 ---
 
-## 1. `std.lattice.Lattice` (Exact Integer Lattices, LLL/BKZ & Geometry)
+## 1. `Lattice` (Exact Integer Lattices, LLL/BKZ & Geometry)
 
 | Attribute | Details |
 | :--- | :--- |
@@ -32,7 +32,7 @@ ProofOven ships first-class exact integer lattices (`std.lattice.Lattice`) backe
 
 ## API & Signatures
 
-Import `Lattice` via `import std.lattice.Lattice` (or import static builders directly via `import std.lattice.{q_ary_perp, ntru, ...}`).
+`Lattice` is available in the default prelude; the old `std.lattice.Lattice` and direct `std.lattice.{q_ary_perp, ntru, ...}` spellings are one-release deprecated aliases (STD-30). Use `Lattice.*` as the canonical spelling.
 
 ### Constructors & Static Builders
 
@@ -87,7 +87,6 @@ Import `Lattice` via `import std.lattice.Lattice` (or import static builders dir
 ### Example 1: LLL, Unimodular Transform & Basis-Independent HNF Equality
 
 ```oven
-import std.lattice.Lattice
 
 test "LLL reduction, unimodular transform, and HNF equality":
   L = Lattice([
@@ -111,7 +110,6 @@ test "LLL reduction, unimodular transform, and HNF equality":
 ### Example 2: q-ary SIS Short Vector (`Lattice.q_ary_perp`)
 
 ```oven
-import std.lattice.Lattice
 
 fn norm_sq(v: Int[*]) -> Int:
   sum([ x * x | x in v ])
@@ -142,7 +140,6 @@ test "q-ary SIS short vector via LLL":
 ### Example 3: Toy NTRU Key Recovery (`Lattice.ntru` + `bkz(20)`)
 
 ```oven
-import std.lattice.Lattice
 
 fn norm_sq(v: Int[*]) -> Int:
   sum([ x * x | x in v ])
@@ -176,7 +173,6 @@ test "Toy NTRU key recovery with BKZ-20":
 ### Example 4: Klein/GPV Discrete Gaussian Trapdoor Sampling
 
 ```oven
-import std.lattice.Lattice
 
 test "Klein/GPV discrete Gaussian sampling over a reduced q-ary trapdoor":
   q = 97

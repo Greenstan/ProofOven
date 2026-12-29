@@ -4,8 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 import std.assump.{DDH, PRF, IND_CPA}
 
 module A12_SignalDoubleRatchet_PCS(secparam lambda = 128, epochs = 4):
@@ -141,7 +140,7 @@ module A12_SignalDoubleRatchet_PCS(secparam lambda = 128, epochs = 4):
   refine double_ratchet_fs_pcs:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "a12_signal_double_ratchet_fs_pcs_healing":
   G = Ristretto255.generator()

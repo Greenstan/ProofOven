@@ -265,7 +265,6 @@ fn test_control_flow_closures_comprehensions_and_psi_ca() {
     let psi_ca_src = r#"
 level L3
 import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
-import std.hash.SHA256
 import std.assump.{DDH, DLOG}
 
 module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):

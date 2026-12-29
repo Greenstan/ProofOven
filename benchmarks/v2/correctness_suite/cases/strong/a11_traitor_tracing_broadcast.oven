@@ -127,7 +127,7 @@ module A11_TraitorTracing_Broadcast(secparam lambda = 128, users = 16):
   refine traitor_tracing_broadcast_security:
     profile: delta = 16, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "a11_plbe_traitor_tracing_and_nnl01_broadcast":
   (pk_tt, msk_tt) = TraitorTracing.setup(12)

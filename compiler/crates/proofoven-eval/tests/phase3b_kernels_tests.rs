@@ -228,12 +228,12 @@ assert(r1 == r2)
 
 let pts1 = batch_ec_mul(P256, [3, 5, 7])
 let pts2 = batch_ec_mul("P256", [3, 5, 7])
-let pts3 = std.ec.batch_ec_mul(P256, [3, 5, 7])
+let pts3 = batch_ec_mul(P256, [3, 5, 7])
 assert(pts1 == pts2)
 assert(pts2 == pts3)
 
 let ris1 = batch_ec_mul(Ristretto255, [2, 4])
-let ris2 = std.ec.batch_ec_mul("Ristretto255", [2, 4])
+let ris2 = batch_ec_mul("Ristretto255", [2, 4])
 assert(ris1 == ris2)
 true
 "#;

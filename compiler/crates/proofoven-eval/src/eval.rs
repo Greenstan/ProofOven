@@ -4871,7 +4871,18 @@ impl EvalSession {
         pos_args: &[Value],
         named_args: &[(String, Value)],
     ) -> Result<Value, String> {
-        if self.vm_enabled && named_args.is_empty() {
+        // VM-compiled functions receive a full positional argument list. If omitted
+        // trailing parameters all have defaults, use the tree-walker so defaults are
+        // evaluated with the normal binding semantics.
+        let omitted_defaults = self.fns.get(name).is_some_and(|def| {
+            def.params.len() > pos_args.len()
+                && def
+                    .params
+                    .iter()
+                    .skip(pos_args.len())
+                    .all(|p| p.default.is_some())
+        });
+        if self.vm_enabled && named_args.is_empty() && !omitted_defaults {
             let overridden = !self.using_stack.is_empty()
                 && self.using_stack.iter().rev().any(|u| u.contains_key(name));
             if !overridden {

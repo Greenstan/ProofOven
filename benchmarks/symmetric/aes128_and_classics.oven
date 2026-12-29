@@ -4,7 +4,6 @@
 
 level L1
 import std.text.{Alpha26, Hex}
-import std.hash.SHA256
 
 module SymmetricBenchmarks:
   // 1. Caesar Cipher (Z_26)

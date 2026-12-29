@@ -2,7 +2,6 @@
 // 100% Keyboard ASCII ProofOven L3 Specification with Linear Quantum Register QReg
 
 level L3
-import std.crypto.SHA256
 import std.bytes.to_bytes_be
 import std.assump.NoCloning
 

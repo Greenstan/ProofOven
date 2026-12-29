@@ -1,4 +1,6 @@
-# Hashing, MACs & Random Oracles (`std.hash`, `std.crypto`, `std.oracle.ROM`)
+# Hashing, MACs & Random Oracles (`SHA256`, `SHA3_256`, `BLAKE3`, `HMAC_SHA256`, `std.oracle.ROM`)
+
+> **Canonical spellings (STD-30):** the global prelude names `SHA256`, `SHA3_256`, `HMAC_SHA256`, `BLAKE3`, and `Poseidon2` are canonical. The duplicated `std.hash.*` and `std.crypto.*` hash members are one-release deprecated aliases (warn with `W_DEPRECATED_ATTR`).
 
 Cryptographic hash functions, keyed message authentication codes, parallel Merkle trees, algebraic ZK hashes, and idealized Random Oracles.
 
@@ -28,7 +30,6 @@ Cryptographic hash functions, keyed message authentication codes, parallel Merkl
 #### Runnable Examples (String, Raw Bytes & Domain-Separated Hashing)
 
 ```oven
-import std.hash.SHA256
 import std.bytes.transcript_encode
 import std.text.Hex
 
@@ -67,7 +68,6 @@ For pedagogical inspection, KAT debugging, and differential/compression analysis
 #### Runnable Example (`SHA256_trace` Verification)
 
 ```oven
-import std.hash.SHA256
 import std.crypto.SHA256_trace
 
 test "SHA256_trace matches SHA256 bit-for-bit":
@@ -100,7 +100,6 @@ test "SHA256_trace matches SHA256 bit-for-bit":
 #### Runnable Example
 
 ```oven
-import std.hash.SHA3_256
 import std.text.Hex
 
 test "FIPS 202 SHA3-256 vector":
@@ -134,7 +133,6 @@ test "FIPS 202 SHA3-256 vector":
 #### Runnable Example
 
 ```oven
-import std.hash.BLAKE3
 
 test "BLAKE3 digest length and determinism":
   d1 = BLAKE3("ProofOven")
@@ -175,7 +173,6 @@ test "BLAKE3 digest length and determinism":
 #### Runnable Examples (RFC 4231 KAT & Verify-Before-Decrypt Pattern)
 
 ```oven
-import std.hash.HMAC_SHA256
 import std.crypto.ChaCha20
 import std.text.Hex
 
@@ -355,7 +352,7 @@ fn derive_tag(x: Str) -> Byte[32]:
 
 #### API & Signatures
 
-Available in both `std.hash.Poseidon2` and `std.crypto.Poseidon2`:
+Canonical in the global prelude (`Poseidon2`); `std.hash.Poseidon2` and `std.crypto.Poseidon2` are deprecated one-release aliases:
 
 - `Poseidon2(inputs...) -> Int` / `Poseidon2.hash(inputs...) -> Int` — concrete Goldilocks sponge hash (`t = 8`, rate `4`, capacity `4`, domain-separated by input length)
 - `Poseidon2.permute(state: Int[8]) -> Int[8]` — forward 8-element Goldilocks algebraic permutation ($R_F = 8$ external rounds with $M_E = \mathrm{circ}(2 M_4, M_4)$, $R_P = 22$ internal rounds with $M_I = \mathrm{diag}(\mu) + J$, S-box $x^7$)
@@ -365,7 +362,6 @@ Available in both `std.hash.Poseidon2` and `std.crypto.Poseidon2`:
 #### Runnable Example (Sponge Hash & Exact Permutation Invertibility)
 
 ```oven
-import std.hash.Poseidon2
 
 fn note_commitment(val: Int, nonce: Int) -> Int:
   Poseidon2.hash(val, nonce)

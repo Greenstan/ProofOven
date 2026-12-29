@@ -3,9 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
 
 level L1
-import std.lattice.Lattice
-import std.ec.P256
-import std.crypto.SHA256
 import std.bytes.from_bytes_be
 import std.math.mod_inv
 import std.text.Utf8

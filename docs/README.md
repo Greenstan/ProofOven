@@ -146,7 +146,6 @@ ProofOven also works as a cryptographic calculator and scripting language:
 
 ```oven
 import std.math.{crt, egcd, mod_inv, is_prime}
-import std.ec.P256
 
 fn demo_math():
   x = crt([2, 3, 2], [3, 5, 7])
@@ -175,7 +174,6 @@ Model a 3-move Schnorr identification protocol or a Private Set Intersection Car
 
 ```oven
 level L2
-import std.ec.Ristretto255
 import std.oracle.RandomOracle
 import std.assump.{DDH, DLOG}
 

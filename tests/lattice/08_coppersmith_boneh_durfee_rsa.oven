@@ -3,7 +3,6 @@
 // 100% Keyboard ASCII ProofOven L1 Executable Cryptanalysis
 
 level L1
-import std.lattice.Lattice
 import std.math.{gcd, is_prime, mod_inv, mod_pow}
 
 fn next_prime_mod3_eq2(start: Int) -> Int:

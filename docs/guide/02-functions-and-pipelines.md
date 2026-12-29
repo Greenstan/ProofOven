@@ -81,7 +81,7 @@ Cipher states and matrix pipelines frequently alternate between per-cell operati
 | **Ordering & Aggregation** | `sort(xs)`, `reverse(xs)`, `reversed(xs)`, `sum(xs)`, `prod(xs)`, `min(xs)`, `max(xs)`, `len(x)` | `sort` sorts integers, floats, or strings ascending; `reverse`/`reversed` work on lists, bytes, and strings; `reversed(range)` returns a lazy reversed range iterator |
 | **Map Inspection** | `keys(m)`, `values(m)` | Returns non-internal map keys or values as a list |
 | **Type Conversions** | `int(x)`, `float(x)`, `str(x)`, `bytes(x)`, `list(x)`, `set(x)`, `Byte(x)` | `int("0xff")` parses decimal or hex strings; `set(xs)` deduplicates iterables |
-| **Value Methods & Properties** | `xs.map(f)`, `x.len` / `x.len()`, `x.to_hex` / `x.to_hex()`, `tup.0` / `tup.1`, `L.lll()`, `L.bkz(20)`, `L.basis`, `L.rank`, `L.dim` | `.to_hex` works on `Bytes`, `Str`, and elliptic-curve points (`P256`, `Ristretto255`, `BLS12_381`); `.len` works on `List`, `Bytes`, `Str`, `Tuple`, and `Map`; `std.lattice.Lattice` exposes reduction, SVP/CVP, and sampling methods plus `v in L` and basis-independent `L1 == L2` |
+| **Value Methods & Properties** | `xs.map(f)`, `x.len` / `x.len()`, `x.to_hex` / `x.to_hex()`, `tup.0` / `tup.1`, `L.lll()`, `L.bkz(20)`, `L.basis`, `L.rank`, `L.dim` | `.to_hex` works on `Bytes`, `Str`, and elliptic-curve points (`P256`, `Ristretto255`, `BLS12_381`); `.len` works on `List`, `Bytes`, `Str`, `Tuple`, and `Map`; `Lattice` exposes reduction, SVP/CVP, and sampling methods plus `v in L` and basis-independent `L1 == L2` |
 
 ```oven
 test "Collection helpers, conversions, and built-in methods":

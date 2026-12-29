@@ -165,7 +165,7 @@ test "AES MixColumns MDS matrix & modular matrix inverse":
 
 - [Daemen & Rijmen — The Design of Rijndael (AES MDS Diffusion Layer)](https://link.springer.com/book/10.1007/978-3-662-60769-5)
 
-For exact integer lattice bases, LLL/BKZ reduction, HNF canonicalization, SVP/CVP solvers, cryptographic lattice builders (`q_ary_perp`, `ntru`, `hnp`), and Klein/GPV discrete Gaussian sampling, see [Lattices & Reduction (`std.lattice.Lattice`)](lattices.md).
+For exact integer lattice bases, LLL/BKZ reduction, HNF canonicalization, SVP/CVP solvers, cryptographic lattice builders (`q_ary_perp`, `ntru`, `hnp`), and Klein/GPV discrete Gaussian sampling, see [Lattices & Reduction (`Lattice`)](lattices.md).
 
 ---
 
@@ -263,9 +263,9 @@ test "Native set algebra":
   assert((A inter B) == { 3, 4 })
   assert((A union B) == { 1, 2, 3, 4, 5 })
   assert((A - B) == { 1, 2 } and set_diff(A, B) == { 1, 2 })
-  assert((A xor B) == { 1, 2, 5 } and sym_diff(A, B) == { 1, 2, 5 })
-  assert((A inter B) <= A and is_subset(A inter B, A))
-  assert(A >= (A inter B) and is_superset(A, A inter B))
+  assert((A xor B) == { 1, 2, 5 } and (A xor B) == { 1, 2, 5 })
+  assert((A inter B) <= A and (A inter B <= A))
+  assert(A >= (A inter B) and (A >= A inter B))
   assert(|A inter B| == 2)
 ```
 

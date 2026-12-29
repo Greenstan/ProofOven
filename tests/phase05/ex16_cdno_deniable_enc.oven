@@ -3,8 +3,6 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.SHA256
-import std.ec.Ristretto255
 
 module EX16_CDNO_DeniableEnc(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
@@ -96,7 +94,7 @@ module EX16_CDNO_DeniableEnc(secparam lambda = 128):
   refine cdno_sender_deniability:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 fn cdno_slot_encrypt(G: Ristretto255.Point, pk: Ristretto255.Point, r: Int, in_set: Int) -> Tuple:
   // In translucent set (in_set == 1): genuine DDH tuple (r*G, r*pk)

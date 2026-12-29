@@ -3,7 +3,6 @@
 
 level L3
 import std.adv.TLP
-import std.crypto.SHA256
 import std.bytes.{from_bytes_be, to_bytes_be}
 import std.math.mod_pow
 import std.assump.{LowOrder, RSW}

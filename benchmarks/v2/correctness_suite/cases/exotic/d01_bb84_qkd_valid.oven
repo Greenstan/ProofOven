@@ -2,7 +2,6 @@
 // Expected: oven test PASS, oven bake -> BAKED
 
 level L3
-import std.crypto.SHA256
 import std.bytes.to_bytes_be
 import std.assump.NoCloning
 

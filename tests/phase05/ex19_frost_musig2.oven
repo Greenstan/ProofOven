@@ -4,8 +4,6 @@
 
 level L3
 import std.adv.FROST
-import std.crypto.SHA256
-import std.ec.Ristretto255
 
 module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
   algebra G : PrimeOrderGroup(lambda)
@@ -81,7 +79,7 @@ module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
   refine frost_euf_cma_security:
     profile: delta = 3, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex19_frost_rfc9591_2of3_threshold_sign_and_forgery_rejection":
   // 1) Distributed 2-of-3 FROST key generation (RFC 9591 over Ristretto255)

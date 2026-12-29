@@ -67,4 +67,4 @@ module EC04_Hybrid_MultiUser_ElGamal(secparam lambda = 128):
   refine multiuser_elgamal_ind_cpa:
     profile: N = 1024, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384

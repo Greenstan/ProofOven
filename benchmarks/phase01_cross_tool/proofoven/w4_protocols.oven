@@ -1,5 +1,4 @@
 // ProofOven W4: Manual 3-Round Schnorr + Reactive Multi-Round PSI-CA
-import std.ec.Ristretto255
 import std.pk.ElGamal
 import std.zk.SigmaBullets
 import std.oracle.RandomOracle

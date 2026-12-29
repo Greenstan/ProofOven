@@ -2,7 +2,6 @@
 // Expected: oven bake -> BURNT (BRK-21-CCA 3-query CCA distinguisher refutes SPRP under CCA)
 
 level L3
-import std.hash.SHA256
 import std.assump.PRF
 
 module B03c_Feistel_3R_SPRP_CCA_Burnt(secparam lambda = 192):

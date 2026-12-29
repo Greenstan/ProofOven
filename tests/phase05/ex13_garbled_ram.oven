@@ -4,7 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
+import std.crypto.AES_GCM
 import std.adv.PathORAM
 
 module EX13_GarbledRAM(secparam lambda = 128, cycles = 8):

@@ -3,7 +3,7 @@
 // RFC 4231 HMAC-SHA256, and standard BLAKE3 test vectors using hex"..." literals.
 
 level L1
-import std.crypto.{ChaCha20, SHA3_256, BLAKE3, HMAC_SHA256}
+import std.crypto.ChaCha20
 import std.text.Utf8
 
 // 1. RFC 8439 Section 2.4.2 ChaCha20 Encryption & Decryption KAT

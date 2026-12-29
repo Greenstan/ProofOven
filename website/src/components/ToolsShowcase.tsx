@@ -193,7 +193,7 @@ const TOOLS: ToolSpec[] = [
     listItems: [
       { tag: '--pillar proto', text: 'Tier-0 Horn-Clause + Stateful MSR symbolic engine (unbounded-session secrecy, injective agreement & replay)' },
       { tag: '--pillar equiv', text: 'Unbounded symbolic observational/trace equivalence (diff bi-processes, POR & witness re-execution)' },
-      { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE (plus scriptable std.lattice.Lattice builders)' },
+      { tag: '--pillar nt', text: 'CRT/Hastad, Coppersmith, Wiener, Pollard-rho, LLL/BKZ HNP & small LWE (plus scriptable Lattice builders)' },
       { tag: 'target.json', text: 'Mode B RSA/CRT (incl. multi-prime), Boneh-Durfee/CFRAC/SQUFOF/Pollard/ECM/Coppersmith, Bellcore, common-modulus RSA, product-tree batch-GCD, PEM/DER/X.509/OpenSSH keys, DLP, BKZ ECDSA HNP, LWE, S-box audits & --select-key' },
       { tag: '--pillar sym', text: 'HiGHS MILP & CaDiCaL SAT differential/linear trails plus --sym-mode impossible|boomerang|rot-xor|division|all' },
       { tag: '--pillar bv', text: 'Pure-Rust CDCL SAT solver with LRAT proofs and bit-vector bit-blasting' },

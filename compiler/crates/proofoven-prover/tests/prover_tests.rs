@@ -171,7 +171,7 @@ module CompSuite(secparam lambda = 128, delta = 16):
   refine elgamal_ddh_cpa:
     profile: delta = 1, metric = br-fixed
     target: classical 128 bits
-    params: G = Curve.P256
+    params: G = P256
 
   refine schnorr_fs_euf_cma:
     profile: q_H = 4, metric = br-fixed
@@ -457,7 +457,7 @@ refine collapse_ristretto:
 refine safe_p384:
   profile: delta = 1024, metric = br-fixed
   target: classical 128 bits
-  params: G = Curve.P384
+  params: G = P384
 "#;
     let (compiled, report) = compile_and_prove(src, &ProverConfig::default());
 
@@ -507,12 +507,12 @@ proof:
 refine metric_br:
   profile: delta = 1024, metric = br-fixed
   target: classical 128 bits
-  params: G = Curve.P384
+  params: G = P384
 
 refine metric_mw:
   profile: delta = 1024, metric = mw-workfactor
   target: classical 128 bits
-  params: G = Curve.P384
+  params: G = P384
 "#;
     let (compiled, _) = compile_and_prove(src, &ProverConfig::default());
     let ests = estimate_ir(&compiled.ir, &ProverConfig::default());

@@ -99,7 +99,6 @@ fn test_full_differential_parity_all_5_workloads_and_phase02_ergonomics() {
     // removed ambient `InitSet`/`r` mock in `ElGamal.ThresholdExp`; exercise the same
     // SchnorrID + 2-round PSI-CA differential workload with explicit ThresholdExp arguments.
     let w4_protocols_explicit = r#"
-import std.ec.Ristretto255
 import std.pk.ElGamal
 import std.zk.SigmaBullets
 import std.oracle.ROM

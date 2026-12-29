@@ -3,7 +3,6 @@
 // `oven test`, and `oven check`.
 
 level L1
-import std.crypto.HMAC_SHA256
 
 struct X509Cert:
   serial: Int

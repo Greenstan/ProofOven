@@ -2,8 +2,6 @@
 // Expected: oven test PASS, oven bake -> BAKED (Computational, >= 128 bits, zero FS warnings)
 
 level L3
-import std.crypto.SHA256
-import std.ec.Ristretto255
 import std.bytes.{from_bytes_be, to_bytes_be}
 import std.assump.DLOG
 
@@ -77,7 +75,7 @@ module A07_Schnorr_Strong_FS(secparam lambda = 128):
   refine schnorr_strong_fs_soundness:
     profile: lambda = 256, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "a07_schnorr_strong_fiat_shamir_verify_and_forgery_reject":
   G = Ristretto255.generator()

@@ -38,7 +38,7 @@ fn eval_bytes(src: &str, opts: EvalOptions) -> Vec<u8> {
 fn test_sha256_trace_fips180_4_abc_and_session_tracing() {
     let src = r#"
 let tr = std.crypto.SHA256_trace("abc")
-let d = std.crypto.SHA256("abc")
+let d = SHA256("abc")
 assert(tr.digest == d)
 assert(len(tr.padded_blocks) == 1)
 assert(len(tr.schedule[0]) == 64)
@@ -110,7 +110,7 @@ tr
     );
 
     // Session trace_into_primitives: false (zero overhead) vs true (64 round events)
-    let ast = parse_ok(r#"std.crypto.SHA256("abc")"#);
+    let ast = parse_ok(r#"SHA256("abc")"#);
     let rep_off = roast_file(&ast, EvalOptions::default()).unwrap();
     assert_eq!(
         rep_off
@@ -420,23 +420,23 @@ true
 fn test_concrete_poseidon2_algebraic_invertibility_and_avalanche() {
     let src = r#"
 // Both callable `Poseidon2(...)` and `Poseidon2.hash([...])` work and match
-let h1 = std.crypto.Poseidon2(1, 2, 3)
-let h2 = std.crypto.Poseidon2.hash([1, 2, 3])
-let h3 = std.crypto.Poseidon2(1, 2, 4)
+let h1 = Poseidon2(1, 2, 3)
+let h2 = Poseidon2.hash([1, 2, 3])
+let h3 = Poseidon2(1, 2, 4)
 assert(h1 == h2)
 assert(h1 != h3)
-assert(h1 >= 0 && h1 < std.crypto.Poseidon2.prime)
+assert(h1 >= 0 && h1 < Poseidon2.prime)
 
 // Algebraic permutation invertibility: permute_inv(permute(state)) == state
 let st = [0, 1, 2, 3, 4, 5, 6, 7]
-let out = std.crypto.Poseidon2.permute(st)
+let out = Poseidon2.permute(st)
 assert(out != st)
-let back = std.crypto.Poseidon2.permute_inv(out)
+let back = Poseidon2.permute_inv(out)
 assert(back == st)
 
 // Non-zero avalanche on single-lane delta
 let st2 = [1, 1, 2, 3, 4, 5, 6, 7]
-let out2 = std.crypto.Poseidon2.permute(st2)
+let out2 = Poseidon2.permute(st2)
 assert(out[0] != out2[0] && out[7] != out2[7])
 true
 "#;

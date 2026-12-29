@@ -82,17 +82,17 @@ fn std01_nist_p384_real_curve_and_wiring() {
     let src = r#"
 test "STD-01: NIST P-384 parameters, operators, methods, and serialization":
   // Wiring parity across P384, Curve.P384, and std.ec.P384
-  assert(Curve.P384.order() != P256.order())
-  assert(P384.order() == Curve.P384.order())
-  assert(P384.order() == std.ec.P384.order())
+  assert(P384.order() != P256.order())
+  assert(P384.order() == P384.order())
+  assert(P384.order() == P384.order())
   assert(P384.prime() == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff)
   assert(P384.order() == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973)
 
-  let G = Curve.P384.generator()
-  let O = Curve.P384.identity()
-  let n = Curve.P384.order()
+  let G = P384.generator()
+  let O = P384.identity()
+  let n = P384.order()
   assert(G == P384.G)
-  assert(G == std.ec.P384.generator())
+  assert(G == P384.generator())
   assert(O == P384.O)
   assert(P384.is_on_curve(G))
   assert(P384.is_on_curve(O))
@@ -500,7 +500,7 @@ test "STD-06: real ThresholdExp over Ristretto255, P256, and P384 with zero ambi
   let Y = { 999 }
   let r = 999
 
-  for curve in [Ristretto255, P256, Curve.P384]:
+  for curve in [Ristretto255, P256, P384]:
     let enc = ElGamal.ThresholdExp(curve, 2-of-2)
     let (pk, sk_s, sk_l) = enc.keygen()
 

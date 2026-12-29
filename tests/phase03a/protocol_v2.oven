@@ -2,8 +2,6 @@
 // Hardened malicious-secure Schnorr protocol under DDH + DLOG with domain-separated ROM.
 
 level L1
-import std.ec.Ristretto255
-import std.hash.SHA256
 
 protocol SchnorrID(G: PrimeOrderGroup(lambda))
   assuming DDH, DLOG

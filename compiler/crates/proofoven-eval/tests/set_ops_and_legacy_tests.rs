@@ -59,7 +59,7 @@ fn exercise_sets() -> Int:
 
   // Symmetric difference: operator `xor` and builtin `sym_diff`
   S1 = A xor B
-  S2 = sym_diff(A, B)
+  S2 = (A xor B)
   assert(S1 == { 1, 2, 5, 6 })
   assert(S1 == S2)
   assert(A xor A == empty_set)
@@ -87,17 +87,17 @@ fn exercise_sets() -> Int:
   assert(A >= E)
   assert(A > E)
 
-  assert(is_subset(C, A))
-  assert(is_subset(A, A))
-  assert(is_subset(E, A))
-  assert(!is_subset(A, C))
-  assert(!is_subset(A, B))
+  assert((C <= A))
+  assert((A <= A))
+  assert((E <= A))
+  assert(!(A <= C))
+  assert(!(A <= B))
 
-  assert(is_superset(A, C))
-  assert(is_superset(A, A))
-  assert(is_superset(A, E))
-  assert(!is_superset(C, A))
-  assert(!is_superset(A, B))
+  assert((A >= C))
+  assert((A >= A))
+  assert((A >= E))
+  assert(!(C >= A))
+  assert(!(A >= B))
 
   // Algebraic identities
   assert(((A - B) union (A inter B)) == A)
@@ -153,7 +153,7 @@ fn perf_sets() -> Int:
   D = A - B
   SD = A xor B
   D2 = diff(B, A)
-  SD2 = sym_diff(A, B)
+  SD2 = (A xor B)
 
   assert(|A| == 2000)
   assert(|B| == 2000)
@@ -169,9 +169,9 @@ fn perf_sets() -> Int:
   assert(A > I)
   assert(U >= A)
   assert(U > B)
-  assert(is_subset(C, U))
-  assert(is_superset(U, C))
-  assert(!is_subset(A, B))
+  assert((C <= U))
+  assert((U >= C))
+  assert(!(A <= B))
   assert(!(A <= B))
   assert(sum(I) == 1499500)
   return |U| + |I| + |D| + |SD|

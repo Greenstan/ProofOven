@@ -35,7 +35,6 @@ plaintext block from `SHA256`, and verifies an `AES128` encrypt/decrypt
 round-trip.
 
 ```oven
-import std.hash.SHA256
 
 recombined = rsa_crt_recombine(2, 3, 3, 5)
 assert(recombined == 8, "cross-cell rsa_crt_recombine failed")
@@ -54,7 +53,6 @@ Finally, we verify scalar additivity and Diffie-Hellman commutativity on
 NIST `P256`.
 
 ```oven
-import std.ec.P256
 
 a <-$ P256.Scalar
 b <-$ P256.Scalar

@@ -4,8 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 
 module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
   algebra G : PrimeOrderGroup(lambda)
@@ -138,7 +137,7 @@ module EX18_MLS_TreeKEM(secparam lambda = 128, group_size = 4):
   refine mls_treekem_cgka_security:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex18_mls_treekem_4member_ratchet_tree_and_epoch_derivation":
   G = Ristretto255.generator()

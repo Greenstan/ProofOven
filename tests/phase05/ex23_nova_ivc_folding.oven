@@ -3,8 +3,6 @@
 // multi-step recursive IVC accumulator check, and Bulletproofs IPA verification.
 
 level L3
-import std.crypto.SHA256
-import std.ec.Ristretto255
 import std.zk.SigmaBullets
 
 module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
@@ -85,7 +83,7 @@ module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
   refine nova_ivc_folding_soundness:
     profile: delta = 3, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex23_nova_ivc_pedersen_commitment_folding_and_recursive_step":
   // 1) Step 1 & Step 2 relaxed R1CS witness commitments via SigmaBullets Pedersen

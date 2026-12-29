@@ -82,7 +82,6 @@ fn lattice_all_9_academic_paper_and_protocol_oven_tests_pass() {
 fn lattice_ast_vm_wasm_and_cli_exact_parity() {
     let src = r#"
 level L1
-import std.lattice.Lattice
 
 fn parity_suite() -> Tuple:
   // 1. lll_with_transform, hnf, ==, and exact membership `in`
@@ -227,7 +226,6 @@ fn lattice_constant_time_cli_lint_flags_secret_lll() {
         &bad_path,
         r#"
 level L1
-import std.lattice.Lattice
 
 @constant_time
 fn leaky_reduce(B: Secret(Matrix)) -> Lattice:
@@ -266,7 +264,6 @@ fn leaky_reduce(B: Secret(Matrix)) -> Lattice:
         &ok_path,
         r#"
 level L1
-import std.lattice.Lattice
 
 @constant_time
 fn public_reduce(B: Matrix) -> Lattice:

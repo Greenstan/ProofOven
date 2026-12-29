@@ -5,7 +5,6 @@
 level L3
 import std.adv.AdaptorSig
 import std.zk.SigmaBullets
-import std.ec.Ristretto255
 
 module EX24_ZKCP_Adaptor(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
@@ -101,7 +100,7 @@ module EX24_ZKCP_Adaptor(secparam lambda = 128):
   refine zkcp_adaptor_atomic_fairness:
     profile: delta = 1, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex24_zkcp_adaptor_signature_full_lifecycle_and_exact_witness_extraction":
   // 1) Buyer generates Schnorr adaptor signing keypair; Seller generates witness_t and statement T = t*G

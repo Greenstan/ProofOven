@@ -6,7 +6,6 @@
 
 level L3
 import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.RandomOracle
-import std.hash.SHA256
 import std.assump.{DDH, DLOG}
 
 module PSI_StandardSuite(secparam lambda = 128, delta = 4, m_max = 64):
@@ -365,7 +364,7 @@ module PSI_StandardSuite(secparam lambda = 128, delta = 4, m_max = 64):
   refine psi_ca_suite_theorem:
     profile: delta = 1024, m_max = 64, q_H = 2^40, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
     estimators:
       DDH(G)  = PollardRho
       DLOG(G) = PollardRho

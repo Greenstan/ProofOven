@@ -278,7 +278,7 @@ test "DoubleDES educational round-trip (~57-bit MitM broken)":
 | **Standards & Industry Use** | Historical ISO/IEC 9797-1 MAC Algorithm 1; superseded by **CMAC (NIST SP 800-38B)** and **HMAC** |
 | **Known Attacks & Pitfalls** | **Variable-length forgery:** given `t1 = CBC_MAC(k, m1)` and `t2 = CBC_MAC(k, m2)` (each 1 block), the 2-block message `m1 \|\| (m2 xor t1)` has the exact same tag `t2` without knowing `k`! |
 | **ProofOven Detection** | `oven lint` / `oven check` emits **`W_CBCMAC_VARLEN`** (and `W_BROKEN_PRIMITIVE`) when `CBC_MAC` is used; recommends `std.crypto.AES_CMAC` |
-| **Recommended Replacement** | `std.crypto.AES_CMAC` (NIST SP 800-38B) or `std.hash.HMAC_SHA256` |
+| **Recommended Replacement** | `std.crypto.AES_CMAC` (NIST SP 800-38B) or `HMAC_SHA256` |
 
 #### API & Signatures
 
@@ -310,27 +310,30 @@ test "Raw CBC_MAC variable-length forgery (caught by W_CBCMAC_VARLEN)":
 
 ---
 
-## 3. Legacy Deprecated Primitives (`std.legacy.*`: `3DES`, `CBC-PKCS7`, `RSA-PKCS1v15`)
+## 3. Legacy Deprecated & Broken Primitives (`std.legacy.*`: `TripleDES`, `AES_CBC_NoMAC`, `TextbookRSA`)
 
 | Attribute | Details |
 | :--- | :--- |
-| **Security Status** | `LEGACY (DEPRECATED)` |
-| **Required Assumptions** | Deprecated 64-bit block cipher (`3DES`), unauthenticated padding (`CBC-PKCS7`), or fragile PKCS#1 v1.5 decryption (`RSA-PKCS1v15`) |
-| **Concrete Security** | `3DES`: <= 112 b key / **32 b block birthday (Sweet32)** · `CBC-PKCS7`: `0 b` under padding oracle · `RSA-PKCS1v15`: `0 b` under Bleichenbacher oracle / `0 b` quantum |
-| **Standards & Industry Use** | Disallowed by NIST SP 800-131A Rev 2 (after 2023) and removed from TLS 1.3; legacy banking/enterprise interop only |
-| **Known Attacks & Pitfalls** | Sweet32 (`2^32` 64-bit blocks), Vaudenay/POODLE/Lucky13 CBC padding oracles, Bleichenbacher/ROBOT PKCS#1 v1.5 chosen-ciphertext oracles |
-| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_LEGACY_PRIMITIVE`**; `oven attack --pillar proto` flags unauthenticated decryption (`W_KEY_OR_AUTH_BROKEN`) |
+| **Security Status** | `LEGACY (DEPRECATED)` / `BROKEN` |
+| **Required Assumptions** | Deprecated 64-bit block cipher (`TripleDES`), unauthenticated CBC mode (`AES_CBC_NoMAC`), or textbook RSA without padding (`TextbookRSA`) |
+| **Concrete Security** | `TripleDES`: <= 112 b key / **32 b block birthday (Sweet32)** · `AES_CBC_NoMAC`: confidentiality only, `0 b` integrity under padding/bit-flipping oracles · `TextbookRSA`: deterministic, `0 b` IND-CPA / malleable / `0 b` quantum |
+| **Standards & Industry Use** | 3DES disallowed by NIST SP 800-131A Rev 2 (after 2023) and removed from TLS 1.3; raw CBC and textbook RSA are historical/pedagogical only |
+| **Known Attacks & Pitfalls** | Sweet32 (`2^32` 64-bit blocks), CBC padding/bit-flipping oracles (Vaudenay/POODLE/Lucky13), Bleichenbacher/ROBOT on padded RSA, Håstad broadcast / Coppersmith on textbook RSA |
+| **ProofOven Detection** | `oven check` / `oven lint` emits **`W_LEGACY_PRIMITIVE`** / **`W_BROKEN_PRIMITIVE`**; `oven attack --pillar proto` flags unauthenticated decryption (`W_KEY_OR_AUTH_BROKEN`) and `--pillar nt` runs Hastad/Coppersmith on textbook RSA |
 | **Recommended Replacement** | Migrate to `ChaCha20` + `HMAC_SHA256` / `AES-GCM` (symmetric) and `MLKEM` / `RSA-OAEP` (public-key) |
+
+> **Not implemented:** names such as `CBC-PKCS7` / `CBC_PKCS7` and `RSA-PKCS1v15` are not exported runtime primitives in this release. The actual `std.legacy` exports are `TripleDES`, `AES_CBC_NoMAC`, and `TextbookRSA` (plus the broken historical kernels listed above). Use `AES_GCM`/`AES_CTR` and `RSA_OAEP`/`RSA_PSS` instead.
 
 #### API & Signatures
 
-- `std.legacy.TripleDES.{encrypt, decrypt}`
-- `std.legacy.AES_CBC_NoMAC.{encrypt, decrypt}` *(all emit `W_LEGACY_PRIMITIVE`)*
+- `std.legacy.TripleDES.{encrypt, decrypt}` — 64-bit block 3-key Triple DES
+- `std.legacy.AES_CBC_NoMAC.{encrypt, decrypt}` — AES-128 CBC without authentication (requires block-aligned input; no PKCS#7 helper is exported)
+- `std.legacy.TextbookRSA.{encrypt, decrypt}` — unpadded `x^e mod n` / `c^d mod n`
 
 #### Runnable Example *(Safe Encrypt-then-MAC replacement)*
 
 ```oven
-import std.crypto.{ChaCha20, HMAC_SHA256}
+import std.crypto.ChaCha20
 
 fn safe_encrypt_then_mac(ek: Byte[32], mk: Byte[32], nonce: Byte[12], msg: Str) -> (Byte[*], Byte[32]):
   ct  = ChaCha20.encrypt(ek, nonce, 1, msg)

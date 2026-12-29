@@ -30,4 +30,4 @@ module EC12_KZG_AGM_Binding(secparam lambda = 128):
   refine kzg_eval_binding_agm:
     profile: d = 16, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P256
+    params:  G = P256

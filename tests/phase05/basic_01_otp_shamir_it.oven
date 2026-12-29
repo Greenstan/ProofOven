@@ -2,7 +2,7 @@
 // 100% Keyboard ASCII ProofOven L3 Specification
 
 level L3
-import std.crypto.{Shamir, SHA256}
+import std.crypto.Shamir
 import std.bytes.{xor_bytes}
 import std.text.Utf8
 

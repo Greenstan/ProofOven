@@ -4,8 +4,7 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.{AES_GCM, SHA256}
-import std.ec.Ristretto255
+import std.crypto.AES_GCM
 import std.assump.{DDH, PRF, IND_CPA}
 
 module A13_MLS_TreeKEM_Group(secparam lambda = 128, group_size = 4):
@@ -132,7 +131,7 @@ module A13_MLS_TreeKEM_Group(secparam lambda = 128, group_size = 4):
   refine mls_treekem_cgka_security:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "a13_mls_treekem_4member_ratchet_tree_and_epoch_heal":
   G = Ristretto255.generator()

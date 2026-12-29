@@ -3,8 +3,6 @@
 
 level L3
 import std.text.Utf8
-import std.crypto.SHA256
-import std.ec.Ristretto255
 import std.zk.SigmaBullets
 
 module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
@@ -112,7 +110,7 @@ module EX20_WikstromHeliosMixnet(secparam lambda = 128, num_ballots = 4):
   refine wikstrom_mixnet_privacy_verifiability:
     profile: delta = 4, metric = br-fixed
     target:  classical 128 bits
-    params:  G = Curve.P384
+    params:  G = P384
 
 test "ex20_wikstrom_helios_elgamal_reencryption_shuffle_and_decryption":
   G = Ristretto255.generator()

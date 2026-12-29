@@ -3,8 +3,7 @@
 // and Signal Double Ratchet + PSI-CA Hybrid with full L3 security proofs for `oven bake`.
 
 level L3
-import std.crypto.{AES_GCM, SHA256, MLKEM}
-import std.ec.Ristretto255
+import std.crypto.{AES_GCM, MLKEM}
 import std.assump.{DDH, DLOG, PRF, IND_CPA, MLWE}
 
 module B10_MultiProtocol_Suite(secparam lambda = 128, epochs = 4):

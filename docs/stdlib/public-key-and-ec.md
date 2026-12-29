@@ -30,7 +30,6 @@ Prime-order elliptic curve groups, Type-III bilinear pairings, batch scalar mult
 #### Runnable Examples (ECDH Key Agreement, Identity & Curve Validation)
 
 ```oven
-import std.ec.P256
 
 test "P-256 ECDH, curve validation, and group laws":
   a <-$ P256.Scalar
@@ -53,9 +52,9 @@ test "P-256 ECDH, curve validation, and group laws":
 
 ---
 
-## 1b. `P384` / `Curve.P384` (NIST P-384 / secp384r1)
+## 1b. `P384` (NIST P-384 / secp384r1)
 
-Implemented concretely in pure Rust (`#![forbid(unsafe_code)]`, `STD-01`) over the FIPS 186-5 / SEC 2 `secp384r1` curve (`p = 2^384 - 2^128 - 2^96 + 2^32 - 1`), wired identically under `P384`, `Curve.P384`, and `std.ec.P384`.
+Implemented concretely in pure Rust (`#![forbid(unsafe_code)]`, `STD-01`) over the FIPS 186-5 / SEC 2 `secp384r1` curve (`p = 2^384 - 2^128 - 2^96 + 2^32 - 1`), wired identically under the canonical global `P384`; `Curve.P384` and `std.ec.P384` are one-release deprecated aliases (STD-30).
 
 | Attribute | Details |
 | :--- | :--- |
@@ -69,8 +68,8 @@ Implemented concretely in pure Rust (`#![forbid(unsafe_code)]`, `STD-01`) over t
 
 #### API & Signatures
 
-- `P384.G` (alias `P384.generator()`, `Curve.P384.generator()`, `std.ec.P384.generator()`) : canonical `secp384r1` base point
-- `P384.O` (alias `P384.identity()`, `Curve.P384.identity()`) : point at infinity (additive identity)
+- `P384.G` (alias `P384.generator()`) : canonical `secp384r1` base point
+- `P384.O` (alias `P384.identity()`) : point at infinity (additive identity)
 - `P384.prime() -> Int` : base field prime `p`
 - `P384.order() -> Int` : prime subgroup order `n`
 - `P384.is_on_curve(P) -> Bool` : validates that `P` is a valid `secp384r1` point (rejects points from other curves such as `P256.G`)
@@ -81,12 +80,11 @@ Implemented concretely in pure Rust (`#![forbid(unsafe_code)]`, `STD-01`) over t
 #### Runnable Example (NIST P-384 Group Laws & SEC1 Serialization)
 
 ```oven
-import std.ec.P384
 
 test "P-384 secp384r1 group laws and SEC1 roundtrip":
-  G = Curve.P384.generator()
-  O = Curve.P384.identity()
-  n = Curve.P384.order()
+  G = P384.generator()
+  O = P384.identity()
+  n = P384.order()
 
   assert(G == P384.G and P384.is_on_curve(G))
   assert(!P384.is_on_curve(P256.G))
@@ -122,7 +120,6 @@ test "P-384 secp384r1 group laws and SEC1 roundtrip":
 #### Runnable Examples (DH Agreement & Pedersen-Style Linear Combination)
 
 ```oven
-import std.ec.Ristretto255
 
 test "Ristretto255 prime-order DH and linear combination":
   a <-$ Ristretto255.Scalar
@@ -184,7 +181,6 @@ Implemented concretely via `ark-bls12-381` under `#![forbid(unsafe_code)]` (zero
 #### Runnable Examples (Bilinearity, `pairing_check`, & Concrete BLS Signatures)
 
 ```oven
-import std.ec.BLS12_381
 
 test "BLS12-381 concrete Type-3 pairings and BLS short signatures":
   g1 = BLS12_381.g1()
@@ -242,7 +238,6 @@ test "BLS12-381 concrete Type-3 pairings and BLS short signatures":
 #### Runnable Examples (P-256 & Ristretto255 Batch Multiplication)
 
 ```oven
-import std.ec.{P256, Ristretto255, batch_ec_mul}
 
 test "Batch EC scalar multiplication across curves":
   pts = batch_ec_mul(P256, [3, 7, 42])
@@ -297,7 +292,6 @@ test "Batch EC scalar multiplication across curves":
 
 ```oven
 import std.crypto.ElGamal
-import std.ec.P256
 
 test "ElGamal default curve, explicit P-256, and homomorphic addition":
   // 1. Default curve (Ristretto255): returns (pk, sk)

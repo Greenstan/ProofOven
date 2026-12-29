@@ -28,11 +28,13 @@ fn rsa_sk_modpow(n: Int, d: Int, has_crt: Bool, p: Int, q: Int, c: Int) -> Int:
     return m2 + h * q
   return mod_pow(c, d, n)
 
-// TODO(Layer-1/8b): auto-test keygen returns the raw Layer-0 key map without the normalized `has_crt` field expected by this scheme method.
-@no_auto_test
+@auto_test(trials = 8)
 scheme RSA_OAEP is PKE:
-  fn keygen() -> Tuple:
-    return std.pk.RSA_OAEP.keygen()
+  // 1024-bit toy key for fast generated correctness checks; the public
+  // `RSA_OAEP.keygen` builtin keeps the secure 2048-bit default.
+  fn keygen(bits: Int = 1024, allow_insecure_bits: Bool = true) -> Tuple:
+    (pk, sk) = std.pk.RSA_OAEP.keygen(bits, allow_insecure_bits)
+    return (pk, __l0_map_set(sk, "has_crt", true))
 
   fn encrypt(pk, msg: Bytes, label: Bytes) -> Bytes:
     n = __l0_map_get(pk, "n")
@@ -117,14 +119,14 @@ fn rsa_oaep_encrypt(n: Int, e: Int, bits: Int, msg: Bytes, label: Bytes) -> Byte
 
 fn rsa_oaep_decrypt(n: Int, d: Int, bits: Int, has_crt: Bool, p: Int, q: Int, ct: Bytes, label: Bytes):
   return RSA_OAEP.decrypt({ "n": n, "d": d, "bits": bits, "has_crt": has_crt, "p": p, "q": q }, ct, label)
-// TODO(Layer-1/8b): auto-test keygen returns the raw Layer-0 key map without the normalized `has_crt` field expected by this scheme method.
-@no_auto_test
+@auto_test(trials = 8)
 scheme RSA_PSS is Sig:
-  fn keygen() -> Tuple:
-    return std.pk.RSA_PSS.keygen()
+  fn keygen(bits: Int = 1024, allow_insecure_bits: Bool = true) -> Tuple:
+    (pk, sk) = std.pk.RSA_PSS.keygen(bits, allow_insecure_bits)
+    return (pk, __l0_map_set(sk, "has_crt", true))
 
   @roles(sk = "sk", msg = "msg")
-  fn sign(sk, msg: Bytes, salt_len: Int) -> Bytes:
+  fn sign(sk, msg: Bytes, salt_len: Int = 32) -> Bytes:
     n = __l0_map_get(sk, "n")
     d = __l0_map_get(sk, "d")
     bits = __l0_map_get(sk, "bits")
@@ -164,7 +166,7 @@ scheme RSA_PSS is Sig:
     return to_bytes_be(s_rep, k)
 
   @roles(pk = "pk", msg = "msg", sig = "sig")
-  fn verify(pk, msg: Bytes, sig: Bytes, salt_len: Int) -> Bool:
+  fn verify(pk, msg: Bytes, sig: Bytes, salt_len: Int = 32) -> Bool:
     n = __l0_map_get(pk, "n")
     e = __l0_map_get(pk, "e")
     bits = __l0_map_get(pk, "bits")
