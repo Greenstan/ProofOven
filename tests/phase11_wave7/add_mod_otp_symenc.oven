@@ -1,0 +1,16 @@
+// Spec 13 Step 7 (Wave 7): modular-additive OTP SymEnc correctness at L3.
+// Uses a large modulus (> 2^20) so L1 key search does not dominate the CLI path;
+// the proof obligation itself is discharged algebraically by add_mod_list_scalar_key.
+level L3
+
+
+scheme AddOtp is SymEnc:
+  fn keygen() -> Z_1000000007:
+    k <-$ Z_1000000007
+    return k
+
+  fn encrypt(pt: Z_1000000007[4], key: Z_1000000007) -> Z_1000000007[4]:
+    return [ (pt[i] + key) % 1000000007 | i in 0..|pt| ]
+
+  fn decrypt(ct: Z_1000000007[4], key: Z_1000000007) -> Z_1000000007[4]:
+    return [ (ct[i] - key + 1000000007) % 1000000007 | i in 0..|ct| ]

@@ -242,7 +242,7 @@ pub fn certify_any_v3_with_lean(
 }
 
 /// Shared live Lean 4 execution & strict `["propext", "Quot.sound"]` axiom audit helper.
-fn run_and_audit_lean_v3(
+pub(crate) fn run_and_audit_lean_v3(
     lean_source: String,
     lean_root: Option<&Path>,
     tmp_prefix: &str,

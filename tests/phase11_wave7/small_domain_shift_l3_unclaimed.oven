@@ -1,0 +1,15 @@
+// Spec 13 Step 7 (Wave 7): inferred small-domain shift cipher (L3 exhaustion).
+// No explicit `is` wager claim is present, so a clean L3 bake reaches NoClaims while
+// still executing the correctness gate (no L1 security-witness burn on this fixture).
+level L3
+
+scheme SmallShiftInferred:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+
+  fn encrypt(pt: Z_26, key: Z_26) -> Z_26:
+    return (pt + key) % 26
+
+  fn decrypt(ct: Z_26, key: Z_26) -> Z_26:
+    return (ct + 26 - key) % 26

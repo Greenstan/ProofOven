@@ -22,6 +22,7 @@ pub mod resolve;
 pub mod roast;
 pub mod rust_codegen;
 pub mod sarif;
+pub mod scheme_correct;
 pub mod studio;
 pub mod tui;
 pub mod tui_attack;

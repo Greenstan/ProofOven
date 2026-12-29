@@ -1,0 +1,19 @@
+// Wave 5 / Phase 11 Step 4 regression: AES-128 wrapper with a 16-bit key -> BRK-22.
+level L1
+import std.bytes.to_bytes_be
+import std.bytes.from_bytes_be
+
+module SmallKeyAES:
+  scheme WeakAES128 is SymEnc:
+    fn keygen() -> Bits(16):
+      k <-$ Bits(16)
+      return k
+
+    fn expand16(k: Bits(16)) -> Byte[16]:
+      return to_bytes_be(from_bytes_be(k), 16)
+
+    fn encrypt(pt: Byte[16], key: Bits(16)) -> Byte[16]:
+      return AES128.encrypt(pt, expand16(key))
+
+    fn decrypt(ct: Byte[16], key: Bits(16)) -> Byte[16]:
+      return AES128.decrypt(ct, expand16(key))
