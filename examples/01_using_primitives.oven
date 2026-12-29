@@ -1,0 +1,44 @@
+// Example 01: Using Standard-Library Primitives
+//
+// ProofOven ships concrete, test-vector-checked primitives (hashes, MACs,
+// stream ciphers, AEADs, elliptic curves, post-quantum KEMs). You can call
+// them directly as a cryptographic scripting language: no protocol, no proof.
+//
+// Try:
+//   oven test  examples/01_using_primitives.oven
+//   oven eval  examples/01_using_primitives.oven 'SHA256("abc").to_hex()'
+
+level L1
+import std.crypto.{SHA256, SHA3_256, BLAKE3, HMAC_SHA256, ChaCha20, AES_GCM}
+import std.ec.Ristretto255
+import std.text.Utf8
+
+test "hash functions (SHA-256, SHA3-256, BLAKE3) match published vectors":
+  assert(SHA256("abc") == hex"ba7816bf 8f01cfea 414140de 5dae2223 b00361a3 96177a9c b410ff61 f20015ad")
+  assert(SHA3_256("abc") == hex"3a985da7 4fe225b2 045c172d 6bd390bd 855f086e 3e9d525b 46bfe245 11431532")
+  assert(BLAKE3("abc") == hex"6437b3ac 38465133 ffb63b75 273a8db5 48c55846 5d79db03 fd359c6c d5bd9d85")
+
+test "HMAC-SHA256 (RFC 4231 test case 2)":
+  tag = HMAC_SHA256("Jefe", "what do ya want for nothing?")
+  assert(tag == hex"5bdcc146 bf60754e 6a042426 089575c7 5a003f08 9d273983 9dec58b9 64ec3843")
+
+test "ChaCha20 stream cipher round-trip":
+  key   = hex"00010203 04050607 08090a0b 0c0d0e0f 10111213 14151617 18191a1b 1c1d1e1f"
+  nonce = hex"00000000 0000004a 00000000"
+  ct = ChaCha20.encrypt(key, nonce, 1, "attack at dawn")
+  assert(ChaCha20.decrypt(key, nonce, 1, ct) == Utf8.encode("attack at dawn"))
+
+test "AES-GCM authenticated encryption with associated data":
+  key   = hex"000102030405060708090a0b0c0d0e0f"
+  nonce = hex"000000000000000000000001"
+  (ct, tag) = AES_GCM.encrypt(key, nonce, "header:v1", "secret payload")
+  assert(AES_GCM.decrypt(key, nonce, "header:v1", ct, tag) == Utf8.encode("secret payload"))
+
+test "elliptic-curve scalar multiplication on Ristretto255":
+  a = 1234567
+  b = 7654321
+  A = Ristretto255.G * a
+  B = Ristretto255.G * b
+  // Diffie-Hellman commutativity: (g^a)^b == (g^b)^a
+  assert(A * b == B * a)
+  print("A =", A.to_hex())

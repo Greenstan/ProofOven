@@ -1,0 +1,66 @@
+// Example 04: Defining Your Own Primitive (AES-128 from scratch)
+//
+// Rather than calling the stdlib, you can specify a primitive yourself using
+// algebraic building blocks: a binary extension field `GF(2^8, poly)`, an MDS
+// `Matrix`, width-aware `Byte` rotations, `chunks`/`flatten`, `.map(f)` and
+// `|>` pipelines. The S-box is computed (field inverse + affine map), not
+// table-driven, so the spec reads like FIPS 197.
+//
+// Try:
+//   oven test   examples/04_defining_a_primitive.oven
+//   oven bigo   examples/04_defining_a_primitive.oven
+//   oven attack examples/04_defining_a_primitive.oven --pillar sym
+
+level L1
+
+field F = GF(2^8, X^8 + X^4 + X^3 + X + 1)
+const MDS = Matrix(F, [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]])
+
+/// AES S-box: multiplicative inverse in GF(2^8) followed by the affine map.
+fn sbox(x: Byte) -> Byte:
+  fx = F(x)
+  b = Byte(if fx == F(0) then F(0) else fx^-1)
+  b xor (b <<< 1) xor (b <<< 2) xor (b <<< 3) xor (b <<< 4) xor 0x63
+
+fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
+  [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+fn mix_col(col: Byte[4]) -> Byte[4]:
+  MDS * col
+
+fn mix_cols(st: Byte[4][4]) -> Byte[4][4]:
+  st.map(mix_col)
+
+fn expand_key(key: Byte[16]) -> Byte[4][4][11]:
+  w = chunks(key, 4)
+  for i in 4..44:
+    t = w[i - 1]
+    if i % 4 == 0:
+      t = rotl(t, 1).map(sbox)
+      t[0] xor= Byte(F(2)^(i / 4 - 1))
+    w[i] = w[i - 4] xor t
+  chunks(w, 4)
+
+fn aes128_encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+  rks = expand_key(key)
+  st = chunks(pt, 4) |> xor(rks[0])
+  for r in 1..10:
+    st = st.map(sbox) |> shift_rows |> mix_cols |> xor(rks[r])
+  st.map(sbox) |> shift_rows |> xor(rks[10]) |> flatten
+
+test "computed S-box matches the FIPS 197 table":
+  assert(sbox(Byte(0x00)) == Byte(0x63))
+  assert(sbox(Byte(0x01)) == Byte(0x7c))
+  assert(sbox(Byte(0x53)) == Byte(0xed))
+
+test "FIPS 197 Appendix B known-answer test":
+  pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
+  key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
+  ct  = hex"3925841d 02dc09fb dc118597 196a0b32"
+  assert(aes128_encrypt(pt, key) == ct)
+
+test "FIPS 197 Appendix C.1 known-answer test":
+  pt  = hex"00112233 44556677 8899aabb ccddeeff"
+  key = hex"00010203 04050607 08090a0b 0c0d0e0f"
+  ct  = hex"69c4e0d8 6a7b0430 d8cdb780 70b4c55a"
+  assert(aes128_encrypt(pt, key) == ct)

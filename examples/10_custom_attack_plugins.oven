@@ -1,0 +1,50 @@
+// Example 10: Defining Your Own Attack Models & Detectors (plugins)
+//
+// The cryptanalysis engine is open-world: you can register organisation- or
+// course-specific checks in plain `.oven` without touching the compiler.
+//
+// Each plugin names the IR layer it inspects (`on proto`, `on sym`, `on zk`, ...).
+//
+//   detector     - static policy checks over the file (e.g. minimum security
+//                  parameter, every protocol must contain a `verify` step)
+//   attack_model - forbidden primitives / modes / patterns, reported with a
+//                  witness and a repair hint
+//
+// Try:
+//   oven attack examples/10_custom_attack_plugins.oven --plugin NoLegacyCrypto
+//   oven attack examples/10_custom_attack_plugins.oven --plugin MinSecurityPolicy
+//   oven attack examples/10_custom_attack_plugins.oven            // all plugins + built-ins
+
+level L1
+
+secparam lambda = 80
+
+// --- The code under audit ----------------------------------------------------
+
+// A handshake with no verification step and an 80-bit security parameter.
+protocol LegacyHandshake:
+  round 1:
+    C: nonce <-$ Bits(64)
+    C -> S: nonce
+    S: output nonce
+
+fn legacy_block_encrypt(k, pt):
+  return ECB_encrypt(k, pt)
+
+fn legacy_fingerprint(data):
+  return MD5(data)
+
+// --- User-defined plugins ----------------------------------------------------
+
+detector MinSecurityPolicy on proto:
+  code = "E_POLICY_MIN_SECPARAM"
+  severity = "error"
+  min_secparam = 128
+  require_verify = true
+  repair_hint = "Raise secparam lambda to at least 128 and add a verify step to every protocol."
+
+attack_model NoLegacyCrypto on sym:
+  code = "E_POLICY_NO_LEGACY"
+  severity = "error"
+  forbid = ["ECB_encrypt", "MD5", "SHA1", "RC4"]
+  repair_hint = "Use AES_GCM / ChaCha20_Poly1305 for encryption and SHA256 / BLAKE3 for hashing."

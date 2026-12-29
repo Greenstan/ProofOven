@@ -1,0 +1,50 @@
+// Example 21: Ideal Stubs, `using` Swaps & Property-Directed Primitive Choice
+//
+// 1. `stub Name : Type as RandomOracle` declares an *ideal* primitive. The
+//    same protocol can run with the real primitive or the ideal one, selected
+//    per call with `using` (or on the CLI with `--using H=SHA256`).
+//
+// 2. A *constrained* stub states what a primitive must satisfy (security
+//    properties, API traits, threat class, minimum bits, executable laws)
+//    without naming one. `oven resolve` searches the stdlib catalog, ranks
+//    candidates that satisfy every constraint, and explains impossible
+//    combinations.
+//
+// Try:
+//   oven test    examples/21_stubs_and_resolve.oven
+//   oven resolve examples/21_stubs_and_resolve.oven
+//   oven resolve examples/21_stubs_and_resolve.oven --quantum
+//   oven resolve examples/21_stubs_and_resolve.oven --emit-using
+
+level L1
+import std.hash.{SHA256, SHA3_256}
+
+// --- 1. Ideal stubs and `using` ---------------------------------------------
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle
+
+protocol HashCommit
+  oracles H: ROM("example21/commit")
+:
+  round 1:
+    C: r <-$ Bits(256)
+       com = H(r || v)
+    C -> R: com
+  round 2:
+    C -> R: (r, v)
+    R: verify H(r || v) == com else abort("bad_opening")
+       output v
+
+// --- 2. A constrained stub, resolved against the catalog --------------------
+stub SessionCipher : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce, associated_data]
+  forbid: [QUANTUM_BROKEN]
+  threat: QPT
+  min_bits: classical 128, quantum 128
+  law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m
+
+test "the same protocol runs with SHA-256, SHA3-256 and an ideal random oracle":
+  r1 = HashCommit(using H = SHA256)(C.v = 42)
+  r2 = HashCommit(using H = SHA3_256)(C.v = 42)
+  r3 = HashCommit(using H = H_ideal)(C.v = 42)
+  assert(r1.R.output == 42 and r2.R.output == 42 and r3.R.output == 42)

@@ -1,0 +1,74 @@
+// Example 03: Generating Keys & Sampling Randomness
+//
+// `x <-$ D` samples x from distribution D. Sampling is driven by a
+// deterministic ChaCha20 RNG so every run is reproducible; pass
+// `--seed <hex>` for a different tape or `--seed os` for live OS entropy.
+//
+// This file covers: symmetric keys, scalar/group key pairs, ElGamal,
+// RSA-PSS, post-quantum ML-KEM key pairs, Shamir key shares, and a hand-written
+// KeyGen function.
+//
+// Try:
+//   oven test  examples/03_generating_keys.oven
+//   oven test  examples/03_generating_keys.oven --seed os
+//   oven roast examples/03_generating_keys.oven --seed 0xC0FFEE
+
+level L1
+import std.crypto.{AES_GCM, ElGamal, MLKEM, Shamir, SHA256}
+import std.pk.RSA_PSS
+import std.ec.Ristretto255
+import std.text.Utf8
+
+// A user-defined key generation algorithm returning a (sk, pk) pair over
+// Ristretto255: sk is a uniform scalar, pk = G * sk.
+fn dh_keygen():
+  sk <-$ Ristretto255.Scalar
+  pk = Ristretto255.G * sk
+  return (sk, pk)
+
+// Key derivation: turn a shared group element into a 128-bit AES key.
+fn kdf(shared, label: Str) -> Bytes:
+  SHA256(label || shared.to_hex())[0..16]
+
+test "uniform symmetric keys and nonces":
+  k1 <-$ uniform(Bits(128))
+  k2 <-$ uniform(Bits(128))
+  assert(k1 != k2, "two fresh 128-bit keys should differ")
+
+test "user-defined DH key pairs agree on a shared key":
+  (a, A) = dh_keygen()
+  (b, B) = dh_keygen()
+  assert(A * b == B * a)
+  k_alice = kdf(B * a, "example03/kdf")
+  k_bob   = kdf(A * b, "example03/kdf")
+  assert(k_alice == k_bob)
+  assert(len(k_alice) == 16)
+
+  // Use the derived key with an AEAD
+  nonce = hex"000000000000000000000007"
+  (ct, tag) = AES_GCM.encrypt(k_alice, nonce, "ex03", "hi bob")
+  assert(AES_GCM.decrypt(k_bob, nonce, "ex03", ct, tag) == Utf8.encode("hi bob"))
+
+test "stdlib ElGamal key pair":
+  (sk, pk) = ElGamal.keygen()
+  ct = ElGamal.encrypt(pk, 42)
+  assert(ElGamal.decrypt(sk, ct) == 42)
+
+test "RSA-PSS signing key pair (2048-bit default)":
+  (pk, sk) = RSA_PSS.keygen()
+  sig = RSA_PSS.sign(sk, "approve:tx-42")
+  assert(RSA_PSS.verify(pk, "approve:tx-42", sig))
+  assert(not RSA_PSS.verify(pk, "approve:tx-99", sig))
+
+test "post-quantum ML-KEM-768 key pair and encapsulation":
+  (ek, dk) = MLKEM.keygen(768)
+  (ct, ss_sender) = MLKEM.encaps(ek)
+  ss_receiver = MLKEM.decaps(dk, ct)
+  assert(ss_sender == ss_receiver)
+
+test "splitting a master key into Shamir 3-of-5 shares":
+  master = 271828182845904523
+  shares = Shamir.split(master, 3, 5)
+  assert(len(shares) == 5)
+  assert(Shamir.reconstruct([shares[0], shares[2], shares[4]]) == master)
+  assert(Shamir.reconstruct([shares[1], shares[3]]) != master)

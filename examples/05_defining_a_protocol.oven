@@ -1,0 +1,52 @@
+// Example 05: Defining a Two-Party Protocol (Diffie-Hellman Key Agreement)
+//
+// A `protocol` lists its header clauses (assumptions, threat model, parties)
+// and rounds. Declaring `parties:` is optional at L0/L1 but makes every
+// party label typo-checked (E_ADEQ_UNKNOWN_PARTY). Inside a round, `P: ...` runs local code on party P and
+// `P -> Q: msg` sends a message. Protocols are directly callable: pass each
+// party's private inputs by name and inspect `res.<Party>.output` and the
+// per-party transcript `res.views.<Party>`.
+//
+// Try:
+//   oven test  examples/05_defining_a_protocol.oven
+//   oven roast examples/05_defining_a_protocol.oven
+//   oven trace examples/05_defining_a_protocol.oven
+//   oven cook  examples/05_defining_a_protocol.oven --to latex --out tex/
+
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+import std.assump.DDH
+
+protocol DH_KeyAgreement(G: PrimeOrderGroup(lambda))
+  assuming DDH(G)
+  threat   semi-honest (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice: a <-$ Z_q
+           A = g^a
+    Alice -> Bob: A
+
+  round 2:
+    Bob: b <-$ Z_q
+         B = g^b
+         k_bob = SHA256(A^b)
+         output k_bob
+    Bob -> Alice: B
+
+  round 3:
+    Alice: k_alice = SHA256(B^a)
+           output k_alice
+
+test "both parties derive the same session key":
+  res = DH_KeyAgreement(G = Ristretto255)()
+  assert(res.Alice.output == res.Bob.output, "keys must agree")
+  assert(res.aborted == None)
+
+test "party views record exactly what each party saw":
+  res = DH_KeyAgreement(G = Ristretto255)()
+  log(res.views.Alice, res.views.Bob)
+  assert(len(res.views.Alice.sent) == 1)
+  assert(len(res.views.Bob.received) == 1)
+  print("Alice sent:", res.views.Alice.sent)

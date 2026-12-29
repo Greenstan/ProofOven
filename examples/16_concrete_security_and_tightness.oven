@@ -1,0 +1,98 @@
+// Example 16: Concrete Security, Tightness Loss & Parameter Selection
+//
+// An asymptotic proof says nothing about which curve to deploy. `refine`
+// blocks bind a theorem to concrete parameters and a workload profile, and
+// Stage 5 of `oven bake` computes the *provable* bit-security:
+//
+//     provable bits = (cost of breaking the assumption) - (tightness loss)
+//
+// Here the single-user ElGamal lemma (fully verified, as in example 12) is
+// lifted to U = 2^30 users by a hybrid argument, losing log2(U) = 30 bits.
+//
+//   theorem on P-256 : 128 - 30 =  98 bits  < 128 target  -> ⚠ BURNT (WEAK)
+//   theorem on P-384 : 192 - 30 = 162 bits >= 128 target  -> passes the probe
+//
+// The verdict is `⚠ BURNT (WEAK)` for the P-256 theorem. The `by hybrid` hop
+// is also flagged as an open (fail-closed) step, so even the P-384 theorem
+// stays at `◐ PAR-BAKED` for now.
+//
+// Try:
+//   oven bake     examples/16_concrete_security_and_tightness.oven
+//   oven estimate examples/16_concrete_security_and_tightness.oven
+//   oven bake     examples/16_concrete_security_and_tightness.oven --quantum   // DDH is quantum-broken
+
+level L2
+import std.assump.DDH
+
+module MultiUser_ElGamal(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_Blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  // One user: fully mechanically checked.
+  lemma single_user_ind_cpa
+    assuming DDH(G)
+    claim:   Real_EG ~=_c Ideal_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_EG
+      ~> H_Blind  by egg                                 | loss: 0
+      ~> Ideal_EG by reduce DDH(G) using Red_ElGamal_DDH | loss: Adv(DDH(G))
+
+  // U users on a 256-bit curve.
+  theorem multi_user_p256
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser ~= Ideal_MultiUser
+    bound:   U * Adv(DDH(G))
+  proof:
+    Real_MultiUser
+      ~> Ideal_MultiUser by hybrid u in 1..=U using single_user_ind_cpa | loss: U * Adv(DDH(G))
+
+  refine multi_user_p256:
+    profile: U = 2^30, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P256
+
+  // Same theorem, larger curve.
+  theorem multi_user_p384
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_MultiUser ~= Ideal_MultiUser
+    bound:   U * Adv(DDH(G))
+  proof:
+    Real_MultiUser
+      ~> Ideal_MultiUser by hybrid u in 1..=U using single_user_ind_cpa | loss: U * Adv(DDH(G))
+
+  refine multi_user_p384:
+    profile: U = 2^30, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = Curve.P384

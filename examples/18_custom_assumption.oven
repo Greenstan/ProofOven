@@ -1,0 +1,61 @@
+// Example 18: Declaring Your Own Hardness Assumption
+//
+// Beyond the built-in assumptions (std.assump: DDH, DLOG, CDH, PRF, LWE,
+// MLWE, ...), you can declare a new one as a pair of games, `Real` and
+// `Ideal`. A `reduction ... for MyAssumption:` is then checked exactly like
+// the built-in ones: the prover inlines MyAssumption.Real / .Ideal into the
+// reduction and proves both endpoints equal to the hop's games.
+//
+// Here: the Square Diffie-Hellman assumption
+//     (g^a, g^(a*a))  ~=_c  (g^a, g^c)
+// and a toy one-key "squared ElGamal" whose ciphertext is (g^a, m * g^(a*a)).
+//
+// Expected: `◌ PROOFED` at L3 with the reduction hop `✓ verified`.
+//
+// Note: the checked rewrite language works over group/field/bit operations.
+// Assumptions phrased with arbitrary uninterpreted functions (e.g. `PRG(s)`)
+// parse, but their reduction endpoints cannot be checked yet.
+//
+// Try:
+//   oven bake examples/18_custom_assumption.oven
+//   Break it: change the reduction to `return (A, m * A)` -> E_PROVER_REDUCTION_ENDPOINT_MISMATCH
+
+level L3
+
+module SquareDH_Example(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  assumption SqDH:
+    game Real:
+      a <-$ Z_q
+      return (g^a, g^(a * a))
+    game Ideal:
+      a <-$ Z_q
+      c <-$ Z_q
+      return (g^a, g^c)
+
+  game Real_SqEG:
+    a <-$ Z_q
+    A = g^a
+    ct = m * g^(a * a)
+    return (A, ct)
+
+  game Ideal_SqEG:
+    a <-$ Z_q
+    c <-$ Z_q
+    A = g^a
+    ct = m * g^c
+    return (A, ct)
+
+  // B receives an SqDH challenge (A, Z) and uses Z as the mask.
+  reduction Red_SqEG(ch) for SqDH:
+    (A, z) = ch
+    return (A, m * z)
+
+  theorem squared_elgamal_hides_m
+    assuming SqDH
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_SqEG ~=_c Ideal_SqEG
+    bound:   Adv(SqDH)
+  proof:
+    Real_SqEG ~> Ideal_SqEG by reduce SqDH using Red_SqEG | loss: Adv(SqDH)

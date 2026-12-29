@@ -1,0 +1,94 @@
+// Example 11: Writing an Attack as an Adversary Program
+//
+// Besides the automated engine (examples 09 and 10), you can write an attack
+// yourself as ordinary `.oven` code: an adversary function that gets oracle
+// access to (or transcripts from) a victim and returns the secret. Tests then
+// prove the attack works by checking the recovered value.
+//
+//   A. Schnorr signature nonce reuse   -> full secret-key recovery
+//   B. Two-time pad                    -> plaintext recovery via crib
+//   C. Textbook RSA malleability       -> chosen-ciphertext decryption
+//
+// Try:
+//   oven test examples/11_writing_an_attack.oven
+//   oven test examples/11_writing_an_attack.oven --seed os
+
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+import std.math.{mod_inv, mod_pow}
+import std.bytes.xor_bytes
+import std.text.Utf8
+
+// --- A. Schnorr signatures with a (buggy) fixed nonce ----------------------
+fn challenge(R, msg: Str) -> Nat:
+  int("0x" || SHA256(R.to_hex() || msg).to_hex()) % Ristretto255.order()
+
+fn buggy_sign(sk: Nat, k: Nat, msg: Str):
+  q = Ristretto255.order()
+  R = Ristretto255.G * k
+  e = challenge(R, msg)
+  return (R, (k + e * sk) % q)
+
+fn verify_sig(pk, msg: Str, sig) -> Bool:
+  (R, s) = sig
+  Ristretto255.G * s == R + pk * challenge(R, msg)
+
+/// Adversary: two signatures sharing R reveal sk = (s1 - s2) / (e1 - e2).
+fn nonce_reuse_adversary(m1: Str, sig1, m2: Str, sig2) -> Nat:
+  q = Ristretto255.order()
+  (R, s1) = sig1
+  (_, s2) = sig2
+  e1 = challenge(R, m1)
+  e2 = challenge(R, m2)
+  ((s1 - s2 + q) % q) * mod_inv((e1 - e2 + q) % q, q) % q
+
+// --- B. Two-time pad ---------------------------------------------------------
+/// Adversary: c1 xor c2 = m1 xor m2; xor with a guessed m1 ("crib") gives m2.
+fn two_time_pad_adversary(c1: Bytes, c2: Bytes, crib: Bytes) -> Bytes:
+  xor_bytes(xor_bytes(c1, c2), crib)
+
+// --- C. Textbook RSA ---------------------------------------------------------
+const P_TOY = 1000000007
+const Q_TOY = 998244353
+const E_TOY = 65537
+
+fn rsa_keygen() -> (Nat, Nat):
+  n = P_TOY * Q_TOY
+  d = mod_inv(E_TOY, (P_TOY - 1) * (Q_TOY - 1))
+  return (n, d)
+
+/// Adversary with a decryption oracle that refuses the target ciphertext:
+/// blind it with 2^e, decrypt the blinded value, then unblind.
+fn rsa_malleability_adversary(n: Nat, c_target: Nat, dec_oracle) -> Nat:
+  c_blind = (c_target * mod_pow(2, E_TOY, n)) % n
+  m_blind = dec_oracle(c_blind)
+  (m_blind * mod_inv(2, n)) % n
+
+test "A: nonce reuse leaks the Schnorr secret key":
+  sk <-$ Ristretto255.Scalar
+  pk = Ristretto255.G * sk
+  k  <-$ Ristretto255.Scalar
+  sig1 = buggy_sign(sk, k, "pay alice 10")
+  sig2 = buggy_sign(sk, k, "pay bob 20")
+  assert(verify_sig(pk, "pay alice 10", sig1) and verify_sig(pk, "pay bob 20", sig2))
+  recovered = nonce_reuse_adversary("pay alice 10", sig1, "pay bob 20", sig2)
+  assert(recovered == sk, "adversary must recover sk")
+  // ...and can now forge on any message
+  forged = buggy_sign(recovered, 7, "pay mallory 1000000")
+  assert(verify_sig(pk, "pay mallory 1000000", forged))
+
+test "B: reusing a one-time pad leaks the second plaintext":
+  pad = SHA256("one-time pad, used twice")
+  m1 = Utf8("ATTACK AT DAWN FROM THE NORTH!!!")
+  m2 = Utf8("RETREAT AT DUSK TO THE SOUTH!!!!")
+  c1 = xor_bytes(m1, pad)
+  c2 = xor_bytes(m2, pad)
+  assert(two_time_pad_adversary(c1, c2, m1) == m2)
+
+test "C: textbook RSA is malleable under chosen ciphertexts":
+  (n, d) = rsa_keygen()
+  secret = 123456789
+  c = mod_pow(secret, E_TOY, n)
+  dec_oracle = (x) => if x == c then 0 else mod_pow(x, d, n)
+  assert(rsa_malleability_adversary(n, c, dec_oracle) == secret)

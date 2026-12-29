@@ -1,0 +1,48 @@
+// Example 15: Typed Schemes with Built-In Security Notions
+//
+// You don't have to write games to state a claim. Declaring a scheme's kind
+// with `is` (`SymEnc`, `BlockCipher`, `MAC`, `Sig`, `KEM`, `PKE`, ...) is a
+// contract: the compiler checks the required methods (`encrypt`/`decrypt`,
+// optional `keygen`), auto-generates a correctness property that `oven test`
+// runs (decrypt(encrypt(m, k), k) == m over 1000 trials), and `oven bake`
+// checks the scheme against the kind's default security notion:
+//
+//   SymEnc      -> IND-CPA (chosen-plaintext adversary)
+//   BlockCipher -> PRP     (forward oracle only)
+//
+// Methods are namespaced: call them as `RepeatingShift.encrypt(...)`.
+// (`scheme X: SymEnc:` is the legacy spelling; prefer `is`.)
+//
+// Expected: `🔥 BURNT` with BRK-20 on `encrypt` (the repeating key leaks after
+// a single chosen-plaintext query), and W_SCHEME_DETERMINISTIC_ENCRYPT from
+// `oven check`.
+//
+// Threat-model gating: declare a 3-round Feistel network `is BlockCipher` in
+// its own file and bake it. The 3-query chosen-ciphertext attack BRK-21-CCA
+// is found but needs inverse queries that the PRP notion does not grant, so
+// it is reported as W_ATTACK_OUTSIDE_THREAT_MODEL instead of burning.
+//
+// Note: keep ONE scheme per file for now. With two schemes that both define
+// `encrypt`, the attack engine currently attacks neither (false PROOFED).
+//
+// Try:
+//   oven check examples/15_scheme_security_notions.oven
+//   oven test  examples/15_scheme_security_notions.oven
+//   oven bake  examples/15_scheme_security_notions.oven
+
+level L1
+
+scheme RepeatingShift is SymEnc:
+  fn keygen() -> Z_26[*]:
+    return [ (<-$ Z_26) | _ in 0..5 ]
+
+  fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+
+  fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    [ (ct[i] + 26 - key[i % len(key)]) % 26 | i in 0..len(ct) ]
+
+test "Vigenere round-trip":
+  k = RepeatingShift.keygen()
+  pt = [7, 4, 11, 11, 14, 22, 14, 17, 11, 3]
+  assert(RepeatingShift.decrypt(RepeatingShift.encrypt(pt, k), k) == pt)
