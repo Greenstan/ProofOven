@@ -1,5 +1,4 @@
 level L1
-import std.ec.Ristretto255
 
 fn fingerprint(x: Bytes) -> Bytes:
   return std.legacy.MD5(x)
