@@ -131,7 +131,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         emitter_crate: "proofoven-ir",
         status: DiagnosticStatus::Active,
         meaning: "C-style `^` used on bitvectors/bytes/words where bitwise XOR was intended (`^` is strictly exponentiation)",
-        recommended_fix: "Replace `^` with `xor` (or `^^`)",
+        recommended_fix: "Replace `^` with `xor`",
     },
     DiagnosticSpec {
         code: "E_SYN_UNEXPECTED_TOKEN",

@@ -8,7 +8,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 
 | Code | Severity | Meaning & Typical Trigger | Recommended Fix |
 | :--- | :---: | :--- | :--- |
-| **`E_SYN_AMBIGUOUS_XOR`** | Error | C-style `^` used on bitvectors/bytes/words where bitwise XOR was intended (`^` is strictly exponentiation) | Replace `^` with `xor` (or `^^`) |
+| **`E_SYN_AMBIGUOUS_XOR`** | Error | C-style `^` used on bitvectors/bytes/words where bitwise XOR was intended (`^` is strictly exponentiation) | Replace `^` with `xor` |
 | **`E_SYN_UNEXPECTED_TOKEN`** | Error (`✗ RAW`) | Lexer or parser encountered an unexpected token, malformed literal, unterminated block comment, or inconsistent indentation | Fix syntax at the reported span, close unterminated comments or literals, or align block indentation |
 | **`E_SYN_UNSUPPORTED_QUANTIFIER`** | Error (`✗ RAW`) | Reserved quantifier token (`forall` / `∀` or `exists` / `∃`) used inside an expression or `claim:` header | Express universally quantified claims using parameterized `lemma` or `theorem` arguments (e.g., `lemma foo(x: T): claim: ...`) or a `property` block |
 | **`E_SYN_INVALID_ASSIGN_TARGET`** | Error (`✗ RAW`) | Left-hand side of an assignment is not a valid binding target (e.g. a literal `1 = 2` or function call `g(x) = 1`) | Assign only to identifiers, tuples, index targets (`a[i]`), or struct/map fields (`s.f`) |

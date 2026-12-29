@@ -314,7 +314,7 @@ for i in 0..10:
     name: 'xor',
     kind: 'hard',
     category: 'Logic & Operators',
-    summary: 'Bitwise exclusive-OR (also written ^^; prettified as ⊕ in LSP and \\oplus in LaTeX).',
+    summary: 'Bitwise exclusive-OR (prettified as ⊕ in LSP and \\oplus in LaTeX).',
     whenToUse:
       'Use for stream ciphers, one-time pads, Feistel rounds, AEAD masking, and symmetric set difference.',
     example: `fn otp(m: Bits(128), k: Bits(128)) -> Bits(128):
